@@ -57,6 +57,8 @@
 .approval-card div.words :is(h1, h2, h3, h4, h5, h6) { margin: 0 0 8px; font-size: inherit; }
 .approval-card pre.words, .approval-card div.words { max-height: min(20rem, 35dvh); font: inherit; }
 .approval-card .inline-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+/* Hundreds of steps: the list scrolls in its card, the question and the buttons stay in view. */
+.approval-card ul.approval-steps { max-height: min(24rem, 35dvh); overflow: auto; }
 .approval-card form { display: flex; flex-direction: column; gap: 12px; }
 .approval-card fieldset { display: flex; flex-direction: column; gap: 4px; margin: 0; padding: 0; border: 0; }
 .approval-card legend { padding: 0; margin: 0 0 8px; font-size: 14px; font-weight: 600; }
@@ -143,7 +145,7 @@
 .recent-conversations .list-row[aria-current] { border-color: var(--accent); background: var(--surface); }
 .recent-conversation-row { display: flex; align-items: center; gap: 4px; min-width: 0; }
 .recent-conversation-row .list-row { flex: 1; min-width: 0; }
-.recent-conversations .conversation-delete-button { width: auto; flex: none; min-height: 44px; padding: 8px; font-size: 12px; }
+.recent-conversations .conversation-delete-button { width: 32px; flex: none; min-height: 44px; padding: 8px; justify-content: center; color: var(--muted); }
 .context-dialog.conversation-delete-dialog { max-width: 480px; padding: 24px; border-radius: var(--radius); overflow-wrap: anywhere; }
 .conversation-delete-dialog h2 { margin-top: 0; }
 .conversation-delete-dialog footer { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; margin-top: 24px; }

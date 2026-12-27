@@ -109,7 +109,6 @@
            "type": "null"
           }
          ],
-         "default": null,
          "title": "Archived"
         },
         "identity": {
@@ -125,7 +124,6 @@
            "type": "null"
           }
          ],
-         "default": null,
          "title": "Read"
         },
         "resolved": {
@@ -137,7 +135,6 @@
            "type": "null"
           }
          ],
-         "default": null,
          "title": "Resolved"
         },
         "revision": {
@@ -153,7 +150,6 @@
            "type": "null"
           }
          ],
-         "default": null,
          "title": "Snoozed Until"
         }
        },
@@ -520,21 +516,18 @@
       "name": "lumen_server_routine_preview"
      },
      {
-      "description": "Replace the specified routine revision and pause it for review. Only private, readable sources are accepted.",
+      "description": "Change the specified routine revision and pause it for review; what you leave out stays, an empty value clears. Only private, readable sources are accepted.",
       "inputSchema": {
        "properties": {
         "cron": {
-         "default": "0 9 * * *",
          "title": "Cron",
          "type": "string"
         },
         "interval_minutes": {
-         "default": 1440,
          "title": "Interval Minutes",
          "type": "integer"
         },
         "kind": {
-         "default": "assistant",
          "title": "Kind",
          "type": "string"
         },
@@ -543,7 +536,6 @@
          "type": "string"
         },
         "prompt": {
-         "default": "",
          "title": "Prompt",
          "type": "string"
         },
@@ -567,7 +559,6 @@
            "type": "null"
           }
          ],
-         "default": null,
          "title": "Service Ids"
         },
         "source_ids": {
@@ -582,24 +573,20 @@
            "type": "null"
           }
          ],
-         "default": null,
          "title": "Source Ids"
         },
         "timezone": {
-         "default": "",
          "title": "Timezone",
          "type": "string"
         },
         "trigger": {
-         "default": "interval",
          "title": "Trigger",
          "type": "string"
         }
        },
        "required": [
         "routine_id",
-        "revision",
-        "name"
+        "revision"
        ],
        "title": "lumen_server_routine_editArguments",
        "type": "object"
@@ -823,7 +810,7 @@
       "name": "lumen_server_project_create"
      },
      {
-      "description": "Update a requested project after reading its current revision. Preserve unrelated fields. Archiving never deletes linked originals.",
+      "description": "Change a requested project after reading its current revision. What you leave out stays, an empty value clears. Archiving never deletes linked originals.",
       "inputSchema": {
        "properties": {
         "archived": {
@@ -849,10 +836,7 @@
        },
        "required": [
         "project_id",
-        "revision",
-        "title",
-        "notes",
-        "archived"
+        "revision"
        ],
        "title": "lumen_server_project_updateArguments",
        "type": "object"
@@ -1060,11 +1044,10 @@
       "name": "lumen_server_project_task_update"
      },
      {
-      "description": "Set the user's personal reminder with a future ISO timestamp and timezone, or cancel with empty due. phone=True only when requested. Read the top-level reminder_revision first, including when reminder is null. Does not execute Code.",
+      "description": "Set the user's personal reminder with a future ISO timestamp and timezone, or cancel with empty due; due and phone you leave out stay. phone=True only when requested. Read the top-level reminder_revision first, including when reminder is null.",
       "inputSchema": {
        "properties": {
         "due": {
-         "default": "",
          "title": "Due",
          "type": "string"
         },
@@ -1073,7 +1056,6 @@
          "type": "string"
         },
         "phone": {
-         "default": false,
          "title": "Phone",
          "type": "boolean"
         },
@@ -1615,7 +1597,7 @@
       "name": "lumen_inbox_contacts"
      },
      {
-      "description": "Save a contact explicitly requested by the user. New ID/revision 0 or actual existing ID/revision; preserve unchanged details. Never writes provider contacts or sends mail.",
+      "description": "Save a contact explicitly requested by the user. New ID/revision 0 or actual existing ID/revision; a change keeps what you leave out, an empty value clears. Never writes provider contacts or sends mail.",
       "inputSchema": {
        "properties": {
         "contact": {
@@ -1748,7 +1730,7 @@
       "name": "lumen_inbox_rule_prepare"
      },
      {
-      "description": "Propose a fixed mail/reply draft with explicit cc/bcc and original source reference. Does NOT send: user reviews and approves in Inbox. Reuse request_id on retry. For a new draft supply account_id, recipients, subject and body. To add files to an existing draft, supply draft and attachments with your request_id.",
+      "description": "Propose a fixed mail/reply draft with explicit cc/bcc and original source reference. Does NOT send: user reviews and allows sending in Inbox. Reuse request_id on retry. Supply account_id, recipients, subject and body.",
       "inputSchema": {
        "properties": {
         "account_id": {
@@ -1883,25 +1865,6 @@
          "default": null,
          "title": "Cc"
         },
-        "draft": {
-         "additionalProperties": false,
-         "description": "Append attachments to this open draft. Read its id and revision in Inbox. Supply only draft and attachments for this operation.",
-         "properties": {
-          "id": {
-           "format": "uuid",
-           "type": "string"
-          },
-          "revision": {
-           "minimum": 1,
-           "type": "integer"
-          }
-         },
-         "required": [
-          "id",
-          "revision"
-         ],
-         "type": "object"
-        },
         "recipients": {
          "items": {
           "type": "string"
@@ -1931,7 +1894,11 @@
         }
        },
        "required": [
-        "request_id"
+        "request_id",
+        "account_id",
+        "recipients",
+        "subject",
+        "body"
        ],
        "title": "lumen_inbox_draftArguments",
        "type": "object"
@@ -2028,7 +1995,7 @@
       "name": "lumen_inbox_calendar_availability"
      },
      {
-      "description": "Prepare native event edit for personal Inbox review:change={request_id,event full observed id/revision and requested fields,whole_series:false}. Current access/revision required. No approval or invitation.",
+      "description": "Propose a change or cancellation of a Lumen event for Inbox review:change={request_id,event:{id,revision,changed fields only},occurrence?:occurrence_key of one time of a series,whole_series?,cancel?}. No approval, no invitation, nobody is informed.",
       "inputSchema": {
        "properties": {
         "calendar_id": {
@@ -2124,7 +2091,7 @@
          "type": "string"
         },
         "timezone": {
-         "default": "UTC",
+         "default": "",
          "title": "Timezone",
          "type": "string"
         },
@@ -2204,7 +2171,7 @@
       "name": "lumen_calendar_events"
      },
      {
-      "description": "Propose a single event; does NOT write to the provider. User reviews and approves in Inbox. Dates require timezone or all-day ISO date. Editing needs original path and observed ETag; series/invitations cannot be edited. Reuse request_id on retry.",
+      "description": "Propose a single event; does NOT write to the provider. User reviews and approves in Inbox. Dates require timezone or all-day ISO date. Editing needs original path and observed ETag; series/invitations cannot be edited; description and location you leave out stay. Reuse request_id on retry.",
       "inputSchema": {
        "properties": {
         "account_id": {
@@ -2216,7 +2183,6 @@
          "type": "string"
         },
         "description": {
-         "default": "",
          "title": "Description",
          "type": "string"
         },
@@ -2230,7 +2196,6 @@
          "type": "string"
         },
         "location": {
-         "default": "",
          "title": "Location",
          "type": "string"
         },
@@ -2287,7 +2252,7 @@
       "name": "lumen_media_library"
      },
      {
-      "description": "Queue local transcription of a chosen mono 16kHz/16-bit WAV (up to 15 minutes). Requires tasks and artifacts. Never records a microphone. Reuse request_id on retry.",
+      "description": "Queue local transcription of a chosen recording (WAV, MP3, OGG, FLAC, WebM or MP4 audio of any length). Requires tasks and artifacts. Never records a microphone. Reuse request_id on retry.",
       "inputSchema": {
        "properties": {
         "file_id": {

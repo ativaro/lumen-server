@@ -1,6 +1,7 @@
 import {useEffect,useRef,useState} from 'react';
 import {Sparkles} from 'lucide-react';
 import {api,type Task} from './api';
+import {ProviderNote} from './conversations';
 import {tr} from './i18n';
 import type {SentencePlan} from './code-sentence-plan';
 
@@ -45,11 +46,11 @@ export function FirstProposal({request,change,plan,propose,disabled=false,automa
   finally{if(live.current)setStopping(false);}
  }
  return <section className="lc-goal" aria-label={tr('Automation aus einem Ziel entwerfen')}>
-  <label>{tr('Was soll passieren?')}<textarea rows={4} maxLength={12000} value={request} disabled={disabled||sending||working} onChange={e=>{change(e.target.value);setError('');setReady(false);}}/></label>
+  <label>{tr('Was soll passieren?')}<textarea rows={4} value={request} disabled={disabled||sending||working} onChange={e=>{change(e.target.value);setError('');setReady(false);}}/></label>
   <div className="lc-actions"><button type="button" disabled={disabled||sending||working||stopping||!request.trim()} onClick={()=>void suggest()}><Sparkles size={17}/>{tr('Entwurf vorschlagen')}</button>{working&&<button type="button" disabled={stopping} onClick={()=>void stop()}>{tr('Stoppen')}</button>}{task?.state==='completed'&&error&&!ignored.current.has(task.id)&&<button type="button" disabled={disabled} onClick={()=>setRetry(v=>v+1)}>{tr('Ergebnis erneut laden')}</button>}</div>
   <p className="muted">{tr('Beschreibe Auslöser und Ergebnis oder stelle die Bausteine selbst zusammen. Ein neuer Vorschlag ersetzt den Entwurf nur, wenn du ihn währenddessen nicht änderst.')}</p>
   <p className="muted">{tr('Nur diese Beschreibung geht an deine eingerichtete KI. Quellen und Ziele wählst du danach. Vorschlagen und Speichern führen den Ablauf nicht aus.')}</p>
-  {(sending||working)&&<p role="status">{tr('Lumen entwirft Auslöser und Bausteine …')}</p>}{stopping&&<p role="status">{tr('Vorschlag wird gestoppt …')}</p>}
+  {(sending||working)&&<p role="status">{tr('Lumen entwirft Auslöser und Bausteine …')}</p>}{working&&<ProviderNote task={task!}/>}{stopping&&<p role="status">{tr('Vorschlag wird gestoppt …')}</p>}
   {ready&&<p role="status">{tr('Der Entwurf ist bereit. Prüfe und bearbeite jetzt die Bausteine.')}</p>}{task&&ignored.current.has(task.id)&&!stopping&&<p role="status">{tr('Vorschlag nicht übernommen. Dein Entwurf bleibt erhalten.')}</p>}
   {error&&<p className="error" role="alert">{error}</p>}
  </section>;

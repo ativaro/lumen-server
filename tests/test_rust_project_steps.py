@@ -93,6 +93,29 @@ def test_a_project_is_set_in_full_as_a_step_and_zuruecknehmen_restores_what_stoo
     assert stored(project)["title"] == "Haus 3" and stored(project)["notes"] == "Von Hand geändert"
 
 
+def test_a_later_step_of_the_card_that_takes_the_title_back_is_made(clock):
+    owner, user = account()
+    run = silent(owner, clock)
+    project = collection(owner, "Haus")["id"]
+    revision = project_revision(project)
+    asked = [make(run, "project_update", project_id=project, revision=revision, title=title, notes="") for title in ("Hof", "Haus")]
+    for step in asked:
+        assert owner.post("/api/acts/" + step["act"] + "/decision", json=dict(allow=True)).json()["state"] == "done"
+    assert stored(project)["title"] == "Haus"
+
+
+def test_a_later_step_that_names_only_the_old_title_keeps_what_the_step_before_it_set(clock):
+    owner, user = account()
+    run = silent(owner, clock)
+    project = collection(owner, "Haus")["id"]
+    revision = project_revision(project)
+    asked = [make(run, "project_update", project_id=project, revision=revision, **fields)
+             for fields in (dict(title="Hof", notes="Dach prüfen", archived=True), dict(title="Haus"))]
+    for step in asked:
+        assert owner.post("/api/acts/" + step["act"] + "/decision", json=dict(allow=True)).json()["state"] == "done"
+    assert {key: stored(project)[key] for key in ("title", "notes", "archived")} == dict(title="Haus", notes="Dach prüfen", archived=True)
+
+
 def test_the_levels_of_the_area_decide_and_a_members_question_takes_no_step_in_the_owners_projects(clock):
     owner, user = account()
     run = silent(owner, clock)

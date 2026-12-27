@@ -92,6 +92,9 @@ if not all(os.environ.get(name) for name in ("LUMEN_DATABASE_URL", "LUMEN_SETUP_
     os.environ.setdefault("LUMEN_SECRET_KEY", settings["LUMEN_SECRET_KEY"])
 os.environ["LUMEN_ORIGIN"] = "http://testserver"
 os.environ["LUMEN_COOKIE_SECURE"] = "false"
+# No test asks a real provider with its made-up key: a closed port answers for every built-in provider address
+# (debug builds; a test with a stand-in of its own sets its address).
+os.environ.setdefault("LUMEN_TEST_PROVIDER_ADDRESS", "http://127.0.0.1:9")
 
 # The server fixtures must import after the isolated test environment is selected.
 from test_rust_api import rust_server as rust_server  # noqa: E402
@@ -117,6 +120,11 @@ def code_runtime(monkeypatch):
                 self.rfile.readline()
                 if not size:
                     break
+            if self.path == "/health":  # as the real runtime does, for whoever asks whether it is there
+                self.send_response(200)
+                self.send_header("content-length", "0")
+                self.end_headers()
+                return
             _, _, owner, entry, path = self.path.split("?")[0].split("/", 4)
             try:
                 body = json.loads(raw) if raw else None

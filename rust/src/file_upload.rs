@@ -59,6 +59,8 @@ struct Upload {
     request: Option<Uuid>,
     revision: Option<i64>,
     photos: bool,
+    /// The id the new row takes, where the caller knows it: what made the file is found by it (`outflow::her_file`).
+    identity: Option<Uuid>,
     // audio: an Audio Studio recording keeps its app/task reader through publication.
     recording: bool,
 }
@@ -246,6 +248,7 @@ pub(crate) async fn upload(
         sha,
         source,
         photos,
+        identity: None,
         folder: optional(&fields, "folder")?,
         replaces: optional(&fields, "replaces")?,
         request: optional(&fields, "request_id")?,
@@ -420,6 +423,42 @@ pub(crate) fn python_digest(text: &str) -> String {
         .collect()
 }
 
+/// The name asked for, or with the next free number, "plan (2).txt", if that folder of the Drive has one of that name.
+pub(crate) async fn free_name(
+    tx: &mut RequestTransaction,
+    owner: &Owner,
+    folder: Option<Uuid>,
+    name: &str,
+) -> Result<String, ApiError> {
+    let path = std::path::Path::new(name);
+    let stem: String = path
+        .file_stem()
+        .and_then(|v| v.to_str())
+        .unwrap_or(name)
+        .chars()
+        .take(145)
+        .collect();
+    let suffix: String = path
+        .extension()
+        .and_then(|v| v.to_str())
+        .map(|v| format!(".{v}").chars().take(15).collect())
+        .unwrap_or_default();
+    let mut candidate = name.to_owned();
+    for number in 2.. {
+        let taken: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM files WHERE data_owner=$1::text::lumen_data_owner AND folder_id IS NOT DISTINCT FROM $2 AND name=$3 AND purpose='user' AND current AND NOT trashed)")
+            .bind(owner.sql())
+            .bind(folder)
+            .bind(&candidate)
+            .fetch_one(tx.connection())
+            .await?;
+        if !taken {
+            break;
+        }
+        candidate = format!("{stem} ({number}){suffix}");
+    }
+    Ok(candidate)
+}
+
 async fn publish(
     database: Database,
     headers: HeaderMap,
@@ -513,6 +552,7 @@ pub(super) async fn publish_staged(
         request: uuid("request_id")?,
         revision: meta["revision"].as_i64(),
         photos: false,
+        identity: None,
         recording: false,
     };
     publish_in_tx(database, tx, body, Some(row)).await
@@ -521,17 +561,29 @@ pub(super) async fn publish_staged(
 async fn publish_in_tx(
     database: &Database,
     mut tx: RequestTransaction,
+    body: Upload,
+    staged: Option<&crate::drive_upload::Transfer>,
+) -> Result<Value, ApiError> {
+    let saved = publish_into(database, &mut tx, body, staged).await?;
+    tx.commit().await?;
+    Ok(saved)
+}
+
+/// The publication itself; the caller commits.
+async fn publish_into(
+    database: &Database,
+    tx: &mut RequestTransaction,
     mut body: Upload,
     staged: Option<&crate::drive_upload::Transfer>,
 ) -> Result<Value, ApiError> {
     let owner = if let Some(row) = staged {
         row.owner.clone()
     } else {
-        destination(&mut tx, &mut body.folder, body.replaces).await?
+        destination(tx, &mut body.folder, body.replaces).await?
     };
     // All version/quota/share mutations already serialize on this owner key in Python.
     tx.transfer_turn(&owner.key()).await?;
-    access(&mut tx, &owner, &body).await?;
+    access(tx, &owner, &body).await?;
     let photo_mime = photo_mime(&body.name, &body.mime);
     let mut photo_area = body.photos;
     if body.photos {
@@ -541,9 +593,9 @@ async fn publish_in_tx(
                 "Dieses Dateiformat wird von Photos nicht unterstützt.",
             ))?
             .into();
-        body.folder = Some(photo_folder(&mut tx, &owner, body.folder).await?);
+        body.folder = Some(photo_folder(tx, &owner, body.folder).await?);
     }
-    let inside = is_photo(&mut tx, &owner, body.folder).await?;
+    let inside = is_photo(tx, &owner, body.folder).await?;
     if matches!(
         tx.session.device,
         Device::Mobile(_) | Device::Desktop { .. }
@@ -560,7 +612,7 @@ async fn publish_in_tx(
     // The attachment of a chat message is judged by its transfer (`drive_upload::authority::check`).
     let attaching = staged.is_some() && crate::drive_upload::authority::attaching(&tx.session);
     if !attaching {
-        mobile_lock(&mut tx, photo_area).await?;
+        mobile_lock(tx, photo_area).await?;
     }
     let principal = match tx.session.device {
         Device::Paired(id) => id,
@@ -569,6 +621,7 @@ async fn publish_in_tx(
     };
     let id = staged
         .map(|row| row.id)
+        .or(body.identity)
         .or_else(|| {
             body.request
                 .map(|r| Uuid::new_v5(&principal, format!("{}:{r}", owner.key()).as_bytes()))
@@ -598,7 +651,7 @@ async fn publish_in_tx(
     }
     let fingerprint = fingerprint(&owner, &body);
     if body.recording {
-        crate::audio_media::upload_reader(&mut tx, database.origin()).await?;
+        crate::audio_media::upload_reader(tx, database.origin()).await?;
     }
     if let Some(SqlJson(old)) =
         sqlx::query_scalar::<_, SqlJson<Value>>("SELECT to_jsonb(f) FROM files f WHERE id=$1")
@@ -612,7 +665,6 @@ async fn publish_in_tx(
                 "Anfragekennung bereits anders verwendet.",
             ));
         }
-        tx.commit().await?;
         return Ok(public(old));
     }
     tx.upload_quota(&owner, body.size, quota()?).await?;
@@ -624,29 +676,33 @@ async fn publish_in_tx(
             &target,
             id,
             body.source.try_clone().await.map_err(io)?.into_std().await,
-            false,
         )
         .await?;
     if !attaching {
-        mobile_lock(&mut tx, photo_area).await?;
+        mobile_lock(tx, photo_area).await?;
     }
     if body.recording {
-        crate::audio_media::upload_reader(&mut tx, database.origin()).await?;
+        crate::audio_media::upload_reader(tx, database.origin()).await?;
     }
     if let Some(row) = staged {
-        crate::drive_upload::authority::check(&mut tx, row).await?;
+        crate::drive_upload::authority::check(tx, row).await?;
     }
     if body.photos {
-        photo_folder(&mut tx, &owner, body.folder).await?;
+        photo_folder(tx, &owner, body.folder).await?;
     }
     tx.upload_quota(&owner, body.size, quota()?).await?;
-    access(&mut tx, &owner, &body).await?;
+    access(tx, &owner, &body).await?;
     if let Some(folder) = body.folder
         && !tx
             .upload_folder_exists(&owner, folder, body.replaces.is_some())
             .await?
     {
         return Err(ApiError(StatusCode::NOT_FOUND, "Ordner nicht gefunden."));
+    }
+    // Chosen here, under the owner's turn, so nobody else takes it before this one stands. The fingerprint above stays
+    // over the name asked for: the same request finds its file again.
+    if staged.is_some_and(|row| row.metadata["numbered"] == true) && body.replaces.is_none() {
+        body.name = free_name(tx, &owner, body.folder, &body.name).await?;
     }
     let previous=sqlx::query("SELECT id,family,version,revision FROM files WHERE data_owner=$1::text::lumen_data_owner AND name=$2 AND folder_id IS NOT DISTINCT FROM $3 AND purpose='user' AND current AND NOT trashed FOR UPDATE")
         .bind(owner.sql()).bind(&body.name).bind(body.folder).fetch_optional(tx.connection()).await?;
@@ -690,16 +746,16 @@ async fn publish_in_tx(
     sqlx::query("INSERT INTO events(data_owner,kind,payload) VALUES($1::text::lumen_data_owner,'file.created',$2)")
         .bind(owner.sql()).bind(SqlJson(json!({"id":id,"family":family}))).execute(tx.connection()).await?;
     if body.recording {
-        crate::audio_media::upload_reader(&mut tx, database.origin()).await?;
+        crate::audio_media::upload_reader(tx, database.origin()).await?;
     }
     tx.complete_upload(&target, id).await?;
     if staged.is_some() {
         tx.complete_transfer(id).await?;
     }
-    tx.commit().await?;
     Ok(public(row))
 }
-// audio: `POST /api/media/recordings` publishes its fully received body as a personal file.
+// audio: `POST /api/media/recordings` publishes its fully received body as a personal file; so does the recording of a
+// meeting (`meeting_recording.rs`), which is none of Audio Studio's (`audio`).
 pub(crate) async fn recording(
     database: &Database,
     tx: RequestTransaction,
@@ -707,6 +763,7 @@ pub(crate) async fn recording(
     mime: String,
     source: std::fs::File,
     request: Uuid,
+    audio: bool,
 ) -> Result<Value, ApiError> {
     let mut source = tokio::fs::File::from_std(source);
     let (size, sha) = crate::file_write::digest(&mut source).await?;
@@ -721,18 +778,22 @@ pub(crate) async fn recording(
         request: Some(request),
         revision: None,
         photos: false,
-        recording: true,
+        identity: None,
+        recording: audio,
     };
     publish_in_tx(database, tx, body, None).await
 }
 // audio: end.
 
-pub(crate) async fn restore_version(
+/// `source`, described by `original` (its type, size and sum), as the next version of the file `current`, which keeps
+/// its name and place; refused where `current` is no longer the file. The caller commits.
+pub(crate) async fn next_version(
     database: &Database,
-    tx: RequestTransaction,
+    tx: &mut RequestTransaction,
     source: tokio::fs::File,
     original: &Value,
     current: &Value,
+    identity: Option<Uuid>,
 ) -> Result<Value, ApiError> {
     let body = Upload {
         name: current["name"].as_str().ok_or(CHANGED)?.into(),
@@ -745,9 +806,10 @@ pub(crate) async fn restore_version(
         revision: current["revision"].as_i64(),
         request: None,
         photos: false,
+        identity,
         recording: false,
     };
-    publish_in_tx(database, tx, body, None).await
+    publish_into(database, tx, body, None).await
 }
 pub(crate) fn public(mut row: Value) -> Value {
     for field in ["data_owner", "owner_user_id", "owner_project_id"] {
@@ -801,6 +863,7 @@ mod tests {
                 request: None,
                 revision: None,
                 photos: false,
+                identity: None,
                 recording: false,
             };
             assert_eq!(

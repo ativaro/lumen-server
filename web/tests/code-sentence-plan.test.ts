@@ -51,12 +51,11 @@ assert.ok(sentenceError({...legacyWithPdf,nodes:legacyWithPdf.nodes.filter(n=>n.
 assert.ok(sentenceError({...legacyWithPdf,nodes:legacyWithPdf.nodes.filter(n=>n.kind!=='notify')}),'removing notification breaks legacy PDF branch');
 assert.ok(sentenceError({...legacyWithPdf,nodes:[legacyWithPdf.nodes[0],legacyWithPdf.nodes[2],legacyWithPdf.nodes[1],legacyWithPdf.nodes[3]]}),'reordering reader breaks legacy PDF branch');
 const legacyUnicode={version:2,nodes:[legacy.nodes[0],{...makeNode('ai'),config:'ä'.repeat(4000)},{...makeNode('ai'),config:'ä'.repeat(4000)}]} as SentencePlan;
-assert.equal(sentenceError(legacyUnicode),'Ablauf ist zu groß.','legacy keeps the original ASCII escaped budget');
+assert.equal(sentenceError(legacyUnicode),'','a long instruction is the model\'s to refuse, in the old form too');
 assert.equal(sentenceError({version:2,nodes:[legacy.nodes[0],makeNode('if_pdf'),{...makeNode('read_file'),config:'{'}]}),'Ungültige Bausteineinstellung.','raw config errors take precedence over temporary PDF dependency errors');
 assert.equal(sentenceError(flatten([{...start,config:JSON.stringify({kind:'file',ref:validRef})},emptyAction])),'','shared conversation ref');
 assert.equal(sentenceError(flatten([{...start,config:JSON.stringify({kind:'file',ref:{...validRef,path:'/private'}})},emptyAction])),'Ungültige Quellenreferenz.','no extra path fields');
-assert.equal(sentenceError(flatten([{...start,config:JSON.stringify({kind:'text',text:'ä'.repeat(8000)})},emptyAction])),'','Unicode uses compact UTF8 byte budget');
-assert.equal(sentenceError(flatten([{...start,config:JSON.stringify({kind:'text',text:'ä'.repeat(8000)})},{...emptyAction,config:'ä'.repeat(9000)}])),'Ablauf ist zu groß.','combined compact UTF8 budget');
+assert.equal(sentenceError(flatten([{...start,config:JSON.stringify({kind:'text',text:'ä'.repeat(300000)})},{...emptyAction,config:'ä'.repeat(300000)}])),'','neither a text nor an instruction has a length of its own');
 for(const number of ['1e-07','1e-06','1.0']){
  const control={id:'a'.repeat(32),kind:'choose',title:'Zahlenweg',config:'{"cases":[{"when":{"field":"hour","op":"less","value":'+number+'},"nodes":["'+action.id+'"]}],"otherwise":[]}'};
  const plan:SentencePlan={version:3,nodes:[start,control,action]};

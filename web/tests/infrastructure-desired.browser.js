@@ -33,7 +33,7 @@ async (page, screenshot) => {
   const advisory = {id: id("4", 1), title: "Sicherheitslücke in der Firewall-Software 24.7", text: "Ein Fehler in der Web-Schnittstelle lässt sich von außen ausnutzen.",
     severity: "important", affects: "24.7 bis 24.7.2", fixed: "24.7.3", url: "https://vendor.example/security/2026-11", source: "Sicherheitsmeldung 2026-11", read: at(40),
     dismissed: null, systems: [{system_id: fw.id, version: "24.7", at: at(30)}]};
-  const state = {access: "confirm", systems: [fw, db], findings: [deviation], plans: [], log: [], proposals: [], stopped: false, objects: [], connections: [], services: [],
+  const state = {access: "confirm", systems: [fw, db], findings: [deviation], log: [], proposals: [], stopped: false, objects: [], connections: [], services: [],
     intro: {title: "Kennenlernen", hash: "c".repeat(64), purpose: "", commands: []}, can_add_ssh: true, admin: false, ranges: [], checked: null, last_run: null, 
     metrics: [], thresholds: [], incidents: [], events: [], desired: [proposed, confirmed], desired_results: results, advisories: [advisory], wishes: [], standing: [], wake_groups: []};
   const task = {id: id("7", 1), title: "Infrastruktur", prompt: "", state: "running", result: null, error: null, revision: 1, created: at(0), kind: "assistant", can_write: true};

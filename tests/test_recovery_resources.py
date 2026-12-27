@@ -4,6 +4,7 @@ import io
 import ipaddress
 import json
 from pathlib import Path
+import tarfile
 from types import SimpleNamespace
 from unittest.mock import Mock
 import pytest
@@ -142,3 +143,21 @@ def test_host_routes_include_lan_and_vpn_but_not_default(tmp_path, monkeypatch):
       f'vpn0 {encoded("172.20.0.0")} 00000000 0001 0 0 0 {encoded("255.252.0.0")}\n')
     monkeypatch.setattr(recovery,'Path',lambda _:path)
     assert recovery.host_networks()==[ipaddress.ip_network('172.16.0.0/24'),ipaddress.ip_network('172.20.0.0/14')]
+
+
+def test_the_fetched_engine_is_cut_out_of_the_copy_and_nothing_else_changes(tmp_path):
+    path, kept = tmp_path / 'app.tar', {'./drive/' + 'n' * 180: b'long name', './code-runtime/token': b'key',
+                                        './code-runtime/engineer': b'another folder', './z': bytes(3000000)}
+    with tarfile.open(path, 'w', format=tarfile.PAX_FORMAT) as archive:
+        for name, data in [('./code-runtime/engine/2.4.6/opencode', bytes(2000001)), *kept.items()]:
+            member = tarfile.TarInfo(name)
+            member.size, member.uid, member.mode = len(data), 10001, 0o640
+            archive.addfile(member, io.BytesIO(data))
+    recovery.leave_out(path, 'code-runtime/engine')
+    with tarfile.open(path) as archive:
+        assert {m.name: archive.extractfile(m).read() for m in archive} == kept
+        assert {(m.uid, m.mode) for m in archive} == {(10001, 0o640)}
+    assert path.stat().st_size < 3100000
+    once = path.read_bytes()
+    recovery.leave_out(path, 'code-runtime/engine')
+    assert path.read_bytes()[:len(once)] == once

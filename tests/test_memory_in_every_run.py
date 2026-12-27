@@ -87,6 +87,19 @@ def test_every_run_gets_the_memory_that_fits_and_only_a_run_without_tools_the_no
     assert held["id"] in {item["id"] for item in sources["items"]}
 
 
+def test_a_memory_the_prompt_shows_only_in_part_says_so(model):
+    client, _ = account()
+    guide = memory(client, "Zahnarzt Anleitung", "Zahnarzt Termin: " + "Schritt. " * 600 + "SCHLUSS")
+    short = memory(client)
+    task = executed(submit(client, QUESTION, tools=True))
+    assert task["state"] == "completed", task["error"]
+    (_, context), = model.seen
+    assert "SCHLUSS" not in context
+    cut = "(only a part of it: read all of it with lumen_memory_read before you change it)"
+    assert f"Source-ID: {guide['id']}\nSource-kind: memory; revision: 1; reader: lumen_memory_read {cut}\n" in context
+    assert f"Source-ID: {short['id']}\nSource-kind: memory; revision: 1; reader: lumen_memory_read\n" in context
+
+
 def switched_off(client, user):
     preferences(client, enabled=False)
     return submit(client, QUESTION, tools=True)
@@ -394,17 +407,14 @@ def test_a_deleted_or_withdrawn_memory_ends_the_run_and_its_conversation(model, 
 
 @pytest.mark.parametrize("change_of", ["note", "memory"])
 def test_only_a_memory_that_is_gone_is_said_to_be_gone(model, change_of):
-    """A conversation with a chosen note and a given memory: where the note changed, the note's words stay."""
+    """A conversation with a chosen note and a given memory: where the note is gone, the words are those of a chosen source."""
     client, _ = account()
     held = memory(client)
     noted = note(client, "Plan", "Erste Fassung", ai_allowed=True)
     first = executed(submit(client, QUESTION, tools=True,
                             attachments=[dict(id=noted["id"], kind="note", revision=noted["revision"], mode="reference")]))
     assert first["state"] == "completed" and {row["id"] for row in first["context_sources"]} >= {held["id"]}, first["error"]
-    if change_of == "note":
-        client.patch("/api/documents/" + noted["id"], json={**noted, "body": "Zweite Fassung"}).raise_for_status()
-    else:
-        delete(client, held)
+    delete(client, noted if change_of == "note" else held)
     second = executed(submit(client, "Und jetzt?", tools=True, parent_id=str(first["id"])))
     assert second["state"] == "failed", second["error"]
     assert second["error"].startswith("Frühere Quelle geändert") if change_of == "note" else second["error"] == GONE

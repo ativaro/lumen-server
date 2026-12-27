@@ -53,6 +53,11 @@ impl Answer {
         self.over
     }
 
+    /// The provider refused inside the stream: no whole answer, though the stream may end in order.
+    pub(crate) fn refused(&self) -> bool {
+        self.refused
+    }
+
     pub(crate) fn read(&mut self, bytes: &[u8]) {
         let Some(events) = &mut self.events else {
             self.began |= !bytes.is_empty();

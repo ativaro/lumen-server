@@ -48,8 +48,8 @@ def charge(row):
     return used, 0 if row['state'] in FINISHED else max(RUN - used, 0)
 
 
-def budget_status(db, user_id, *, lock=False, only=''):
-    """The person's budget as the server counts it; `only` narrows the counted runs (an SQL condition on the root `r`)."""
+def budget_status(db, user_id, *, lock=False):
+    """The person's budget as the server counts it."""
     if lock:
         db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ('task-user:' + str(user_id),))
     preference = db.execute('SELECT daily_tokens,revision FROM automatic_model_preferences WHERE user_id=%s',
@@ -61,7 +61,7 @@ def budget_status(db, user_id, *, lock=False, only=''):
         coalesce((t.engine_trace#>>'{{spent,tokens}}')::bigint,0) AS spent,
         coalesce((t.engine_trace#>>'{{learning,spent,tokens}}')::bigint,0) AS learned
         FROM tasks t JOIN tasks r ON r.id=coalesce(t.delegated_by,t.id) WHERE t.actor_id=%s
-        AND t.created > now()-interval '24 hours' AND NOT r.manual_run AND {AUTOMATIC} {only}
+        AND t.created > now()-interval '24 hours' AND NOT r.manual_run AND {AUTOMATIC}
         ORDER BY t.created DESC""", (user_id,)).fetchall()
     used = held = 0
     resumes = None

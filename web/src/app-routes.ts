@@ -5,7 +5,8 @@ import about from "../../server/lumen_about.json";
 const pages = new Set(about.apps.map(app => app.id));
 export type AppRoute = { page: string; jump: { id: string; kind: string; task?:string;meeting?:string;revision?:number;occurrence?:string;page?:number;offset?:number } | null };
 const referenceApps: Record<string, string> = { notes: "note", projects: "projects", code: "code", audio: "media", inbox:"inbox", photos:"photos", chat:"chat" };
-// A chat message is named by its UUID, or by its running number in the chat (a notice's `origin.item_ref`).
+// A chat message is named by its UUID, or by its running number in the chat (a notice's `origin.item_ref`, a hit of the
+// search, a source of Lumen). A line said in a meeting has such a number too; the chat opens the transcript there.
 const chatMessage = /^(?:[1-9]\d{0,17}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/;
 export function desktopReferenceRoute(value: unknown, app: string | undefined): AppRoute | null {
   if (!app || !Object.hasOwn(referenceApps, app) || !value || typeof value !== "object" || Array.isArray(value)) return null;
@@ -19,7 +20,7 @@ export function desktopReferenceRoute(value: unknown, app: string | undefined): 
   return { page: ref.app as string, jump: { id: ref.id, kind: app==="inbox"?(hasTask?"calendar_event":"inbox_message"):app === "projects" ? "project" : app === "chat" ? "chat" : app === "notes" ? "note" : app === "audio" ? "record" : app === "photos" ? "photo" : "code", ...(hasTask ? {task:ref.item_id as string} : {}), ...(hasMeeting ? {meeting:ref.meeting as string} : {}) } };
 }
 
-declare global { interface Window { __lumenOpenReference?: (value: unknown) => boolean | null; __lumenNativeAppLinks?: unknown } }
+declare global { interface Window { __lumenOpenReference?: (value: unknown) => boolean | null; __lumenNativeAppLinks?: unknown; __lumenShare?: (text: string, files: boolean) => boolean } }
 export function useDesktopReferenceNavigation(app: string | undefined, enabled: boolean, choose: (route: AppRoute) => boolean | null) {
   const current = useRef(choose); current.current = choose;
   useEffect(() => {
@@ -28,6 +29,27 @@ export function useDesktopReferenceNavigation(app: string | undefined, enabled: 
     window.__lumenOpenReference = open;
     return () => { if (window.__lumenOpenReference === open) delete window.__lumenOpenReference; };
   }, [app, enabled]);
+}
+/** "In Chat teilen" of Lumen Desktop: its chat window calls this and then sends one F24. A file chooser only opens for
+ *  a key or a click, and the window answers this one, unseen, with exactly the files she picked on the computer. */
+export function useDesktopShare(enabled: boolean, take: (share: { text: string; files: File[] }) => void) {
+  const current = useRef(take); current.current = take;
+  useEffect(() => {
+    if (!enabled) return;
+    let armed: ((event: KeyboardEvent) => void) | undefined;
+    const disarm = () => { if (armed) removeEventListener("keydown", armed, true); armed = undefined; };
+    window.__lumenShare = (text, files) => {
+      disarm();
+      if (!files) { current.current({ text, files: [] }); return true; }
+      const input = document.createElement("input");
+      input.type = "file"; input.multiple = true;
+      input.onchange = () => { if (input.files?.length) current.current({ text, files: [...input.files] }); };
+      armed = event => { if (event.key !== "F24") return; event.preventDefault(); disarm(); input.click(); };
+      addEventListener("keydown", armed, true);
+      return true;
+    };
+    return () => { disarm(); delete window.__lumenShare; };
+  }, [enabled]);
 }
 // Presentation only: the server session still authorizes every API request.
 export function isDesktopPresentation(url = new URL(location.href)) {
@@ -57,7 +79,7 @@ export function readAppRoute(url = new URL(location.href)): AppRoute {
     const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
     // `meeting` opens the entrance of a meeting of that chat.
     if (chat && uuid.test(chat))
-      return {page, jump:{kind:"chat", id:chat, ...(message && chatMessage.test(message) ? {task:message} : {}), ...(meeting && uuid.test(meeting) ? {meeting} : {})}};
+      return {page, jump:{kind:"chat", id:chat, ...(message && (message === "lumen" || chatMessage.test(message)) ? {task:message} : {}), ...(meeting && uuid.test(meeting) ? {meeting} : {})}};
   }
   const id = query.get("file");
   const position: {page?:number;offset?:number}={};
@@ -86,9 +108,23 @@ let replaceUntil = 0;
 /** The next change of the route takes the place of the entry she is on instead of a new one: a turn that continues the one she
  *  reads, so that "back" leaves the conversation and does not return to the turn before its answer. */
 export const replaceRoute = () => { replaceUntil = Date.now() + 1000; };
+let here = false;
+/** What the page is told of just now, a message of the chat she is on already, is no step of its own: it takes the place
+ *  of the one she is on. */
+export const sameRoute = () => { here = true; queueMicrotask(() => { here = false; }); };
 
 // Browser history holds navigation only, never conversation text or credentials.
-export function useAppHistory(route: AppRoute, enabled: boolean, restore: (route: AppRoute) => void, canLeave: (route: AppRoute) => boolean, sourceLinks = true) {
+// A meeting she is in stands on a step of its own (`meeting-keys`: `chMeeting`, the marks of the chat's own steps off):
+// leaving that one for another page, the page takes its place, so that „Zurück“ leads to the chat at once.
+// A step of the chat itself during a meeting keeps the mark, so that going back over it asks nothing.
+function add(state: object, url: string | URL, leaves: boolean) {
+  const { chMeeting, chThread, chRead } = history.state ?? {};
+  if (leaves && chMeeting && chThread === false && chRead === false) history.replaceState(state, "", url);
+  else history.pushState(chMeeting && !leaves ? { ...state, chMeeting } : state, "", url);
+}
+
+/** `canLeave`: `link` for a click on a link, which „Zurück“ is not. */
+export function useAppHistory(route: AppRoute, enabled: boolean, restore: (route: AppRoute) => void, canLeave: (route: AppRoute, link?: boolean) => boolean, sourceLinks = true) {
   const latest = useRef({ route, restore, canLeave }); latest.current = { route, restore, canLeave };
   const previous = useRef("");
   const restoring = useRef(false);
@@ -104,7 +140,7 @@ export function useAppHistory(route: AppRoute, enabled: boolean, restore: (route
     const serialized = JSON.stringify(route);
     if (restoring.current) { restoring.current = false; previous.current = serialized; return; }
     if (previous.current === serialized) return;
-    const replace = Date.now() < replaceUntil;
+    const replace = here || Date.now() < replaceUntil;
     replaceUntil = 0;
     const url = new URL(location.href);
     const fromConversation = url.searchParams.get("app") === "conversations";
@@ -163,8 +199,9 @@ export function useAppHistory(route: AppRoute, enabled: boolean, restore: (route
     if (route.jump && ["reader", "file"].includes(route.jump.kind)) url.searchParams.set("file", route.jump.id);
     const push = !!previous.current && !replace;
     const state = { lumenRoute: route, position: push ? ++position.current : position.current };
-    if (push) history.pushState(state, "", url);
-    else history.replaceState(state, "", url);
+    if (push) add(state, url, route.page !== "chat");
+    // A step that is replaced keeps its marks (thread, sheet, meeting, an open chat), also the first one after a reload.
+    else history.replaceState({ ...history.state, ...state }, "", url);
     previous.current = serialized;
   }, [route.page, route.jump?.id, route.jump?.kind,route.jump?.task,route.jump?.revision,route.jump?.page,route.jump?.offset, enabled]);
   useEffect(() => {
@@ -212,9 +249,9 @@ export function useAppHistory(route: AppRoute, enabled: boolean, restore: (route
       const next = readAppRoute(url);
       if (next.page === 'missing') return;
       event.preventDefault();
-      if (!latest.current.canLeave(next)) return;
+      if (!latest.current.canLeave(next, true)) return;
       // Internal source and setup links preserve the mounted conversation and its draft.
-      history.pushState({lumenRoute: next, position: ++position.current}, '', presentationLink(url.href));
+      add({lumenRoute: next, position: ++position.current}, presentationLink(url.href), next.page !== "chat");
       restoring.current = true;
       latest.current.restore(next);
     };

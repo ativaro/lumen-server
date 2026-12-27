@@ -1,6 +1,7 @@
 //! APNs provider configuration. Keys stay local. A hint names at most a chat or a person, never what was written
 //! (the fields: docs/notifications.md); a call (VoIP) also names who calls and in which group, because the iPhone
 //! has to show that the moment it rings.
+use crate::held::Watched as _;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use ring::{
     rand::SystemRandom,
@@ -233,7 +234,7 @@ impl Connection {
                 .header("apns-push-type", "voip")
                 .header("apns-expiration", "0"),
         };
-        let Ok(mut response) = request.send().await else {
+        let Ok(mut response) = request.watched().send().await else {
             return (Delivery::Deferred, Duration::from_secs(30));
         };
         if response.version() != reqwest::Version::HTTP_2 {

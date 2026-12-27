@@ -41,6 +41,7 @@ async page => {
     if (room && method === 'GET') return send({ ...room, admin: false, messages: [room.last], marks: [], reactions: [], links: [], names, pins: [], older: false, more: false, runs });
     if (path.endsWith('/lumen') && method === 'POST') {
       const body = request.postDataJSON();
+      if (body.about === 0) errors.push('about 0 sent');
       asked.push(body.prompt);
       // Lumen has asked and made the proposal.
       if (body.prompt.startsWith('Ich möchte Ruhe')) {
@@ -89,8 +90,13 @@ async page => {
     assert((await page.locator('.ch-foryou').innerText()).includes('Kantine') && await row('Kantine').locator('.ch-at').count() === 1, 'a mention is offered');
     one.idle = await head(); one.idleOverflow = await wide();
     assert(one.idle.inside && one.idleOverflow <= 0, 'idle head fits: ' + JSON.stringify(one.idle) + one.idleOverflow);
-    // A tap is a sentence to Lumen, about nothing in this chat; the proposal is on its card.
+    // A tap sets a sentence into Lumen's field; she sends it. It is about nothing in this chat; the proposal is on its card.
     await rest().click();
+    const sentence = page.getByRole('textbox', { name: 'Nachricht an Lumen' });
+    await page.waitForFunction(() => document.querySelector('#ch-side textarea')?.value.startsWith('Ich möchte Ruhe'));
+    assert(!asked.length, 'sent by the tap: ' + asked);
+    assert(await sentence.inputValue() !== '', 'the sentence stands in the field');
+    await page.getByRole('button', { name: 'An Lumen senden', exact: true }).click();
     await page.getByRole('heading', { name: 'Soll ich das tun?' }).waitFor();
     assert(asked.length === 1 && asked[0].startsWith('Ich möchte Ruhe') && !asked[0].includes('Gefragt im Chat'), 'asked: ' + asked);
     one.cardOverflow = await wide();
@@ -123,7 +129,9 @@ async page => {
     await page.waitForFunction(() => window.counted.at(-1) === 8, null, { timeout: 8000 });
     assert(asked.length === 0, 'no sentence to Lumen: ' + asked);
     assert(undone.length === 1 && /^POST \/api\/acts\/q1\/undo /.test(undone[0]), 'taken back: ' + undone);
-    assert((await rest().getAttribute('aria-pressed')) === 'false' && await page.locator('.quiet-note').count() === 0, 'nothing held, no line');
+    // The count is told a moment before the page is drawn anew.
+    await page.locator('.ch-filters button[aria-pressed=false]', { hasText: 'Ruhe' }).waitFor({ timeout: 8000 });
+    assert(await page.locator('.quiet-note').count() === 0, 'nothing held, no line');
     assert(other ? page.url().includes(moving) : await page.locator('.ch-page[data-open=true]').count() === 0, 'the tap moved her to no other chat: ' + page.url());
     const tap = undone[0];
     // The line below the list ends it with one tap, the same call; the list reads again and the count comes back.
@@ -172,6 +180,35 @@ async page => {
     await page.waitForTimeout(300);
     assert(!(await page.locator('.ch-side[aria-label=Lumen]').innerText()).includes('Wartet auf deine Erlaubnis'), 'a lost connection is not a missing right');
     barred = false;
+    // Words added to the sentence, also over a reload: still about no chat, and the column says so.
+    const field = page.getByRole('textbox', { name: 'Nachricht an Lumen' }), send = page.getByRole('button', { name: 'An Lumen senden', exact: true });
+    const context = () => page.locator('.ch-side .ch-context').innerText();
+    const sent = async () => { const before = asked.length; await send.click(); for (let i = 0; i < 50 && asked.length === before; i++) await page.waitForTimeout(100); return asked.at(-1) ?? ''; };
+    const hush = async () => {
+      quiet = null; runs = []; acts = [];
+      await page.goto(origin + '/?app=chat');
+      await row('Kantine').waitFor();
+      await rest().click();
+      await page.waitForFunction(() => document.querySelector('#ch-side textarea')?.value.startsWith('Ich möchte Ruhe'));
+    };
+    for (const reload of [false, true]) {
+      asked.length = 0;
+      await hush();
+      await field.press('Control+End'); await field.pressSequentially(' Bis 9 Uhr.');
+      if (reload) { await page.reload(); await page.getByRole('button', { name: 'Lumen öffnen' }).click(); }
+      assert((await context()).trim() === 'Ohne Bezug zu diesem Chat', label + ' reload ' + reload + ', context: ' + await context());
+      if (!reload) await page.screenshot({ path: 'output/playwright/klick-ruhe-bezug-' + label + '.png' });
+      const words = await sent();
+      assert(words.startsWith('Ich möchte Ruhe') && words.endsWith('Bis 9 Uhr.') && !words.includes('Gefragt im Chat'), 'edited sentence, reload ' + reload + ': ' + words);
+    }
+    // The field emptied, or the X: the next question is about the chat again.
+    await hush();
+    await field.fill(''); await field.fill('Was steht an?');
+    assert((await context()).includes('Zu '), 'emptied, context: ' + await context());
+    assert((await sent()).includes('Gefragt im Chat'), 'emptied: ' + asked.at(-1));
+    await hush();
+    await page.getByRole('button', { name: 'Wieder zu diesem Chat fragen', exact: true }).click();
+    assert((await sent()).includes('Gefragt im Chat'), 'after the X: ' + asked.at(-1));
   }
   // The filter row at every width of the list (320 px wide on a desktop, 264 px from 761 to 1150 px, the window below) in both
   // languages, idle and pressed: one line, as high as a pill, nothing past the edge of the list, nothing cut off in a pill.

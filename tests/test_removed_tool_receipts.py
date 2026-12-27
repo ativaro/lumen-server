@@ -33,16 +33,16 @@ def follow(client, parent, monkeypatch):
 def test_a_conversation_with_a_removed_tool_goes_on_and_its_sources_still_count(isolated_database, monkeypatch):
     client, _ = account()
     note = client.post("/api/documents", json=dict(title="Quelle", body="Alt", ai_allowed=True)).json()
-    for changed in (False, True):
+    for locked in (False, True):
         parent = client.post("/api/tasks", json=dict(prompt="Sieh nach", idempotency_key=str(uuid4()))).json()
         assert answered(parent, monkeypatch) == ("completed", True)
-        call = receipt(parent, GONE, {"ok": True}, sources={note["id"]: 1})
+        call = receipt(parent, GONE, {"ok": True}, sources={note["id"]: note["revision"]})
         with connection() as db:
             db.execute("UPDATE assistant_tool_calls SET sources=%s WHERE id=%s", (json.dumps([note["id"]]), call))
-        if changed:
-            client.patch("/api/documents/" + note["id"], json=dict(
-                revision=1, title="Quelle", body="Neu", ai_allowed=True)).raise_for_status()
-        assert follow(client, parent, monkeypatch) == (("failed", False) if changed else ("completed", True))
+        # Changed, the note ends nothing; closed to Lumen, it does.
+        note = client.patch("/api/documents/" + note["id"], json=dict(
+            revision=note["revision"], title="Quelle", body="Neu", ai_override=not locked)).json()
+        assert follow(client, parent, monkeypatch) == (("failed", False) if locked else ("completed", True))
 
 
 def test_what_others_read_stays_closed_to_a_removed_tool(isolated_database, monkeypatch):

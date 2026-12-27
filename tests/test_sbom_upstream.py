@@ -9,16 +9,17 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 script = runpy.run_path(str(ROOT / "scripts/sbom_upstream.py"))
+VERSION = json.loads((ROOT / "deploy/engine/upstream.json").read_bytes())["version"]
 
 
 def fixture(tmp_path):
     source = tmp_path / "source"
     source.mkdir()
-    pin = {"version": "2.4.6", "commit": "a" * 40, "files": {}}
+    pin = {"version": VERSION, "commit": "a" * 40, "files": {}}
     for name in script["REQUIRED"]:
         file = source / name
         file.parent.mkdir(parents=True, exist_ok=True)
-        file.write_text('{"version":"2.4.6"}' if name.endswith("package.json") else "test")
+        file.write_text(json.dumps({"version": VERSION}) if name.endswith("package.json") else "test")
         pin["files"][name] = hashlib.sha256(file.read_bytes()).hexdigest()
     return source, pin
 
@@ -26,6 +27,14 @@ def fixture(tmp_path):
 def test_inventory_is_bound_to_the_shared_engine():
     pin = json.loads((ROOT / "deploy/engine/upstream.json").read_text())
     script["check_pin"](ROOT, pin)
+    assert script["REQUIRED"] <= set(pin["files"])
+    # What the license inventory and its license text say of the same release; the other files are only checked
+    # where they are read (scripts/sbom_upstream.py).
+    inventory = json.loads((ROOT / "licenses/opencode/manifest.json").read_text())
+    assert (pin["version"], pin["commit"]) == (inventory["version"], inventory["source_commit"])
+    license = hashlib.sha256((ROOT / "licenses/opencode/OpenCode-LICENSE").read_bytes()).hexdigest()
+    assert [pin["files"][name] for name in ("bun.lock", "packages/desktop/Cargo.lock", "LICENSE")] == [
+        inventory["bun_lock_sha256"], inventory["cargo_lock_sha256"], license]
     with pytest.raises(ValueError, match="version"):
         script["check_pin"](ROOT, dict(pin, version="1.18.34"))
 
@@ -37,7 +46,7 @@ def test_only_pinned_inputs_reach_the_inventory(tmp_path):
     script["collect"](pin, source, dest)
     assert not (dest / "stale.json").exists()
     assert json.loads((dest / "provenance.json").read_text()) == {
-        "tag": "v2.4.6",
+        "tag": "v" + VERSION,
         "commit": pin["commit"],
         "files": pin["files"],
     }
@@ -76,7 +85,7 @@ def test_publish_only_after_both_scanner_outputs_are_present(tmp_path, monkeypat
     (engine / "upstream.json").write_text(json.dumps(pin))
     client = tmp_path / "rust/shared/engine/src"
     client.mkdir(parents=True)
-    (client / "v2.rs").write_text('pub const V2_VERSION: &str = "2.4.6";')
+    (client / "v2.rs").write_text(f'pub const V2_VERSION: &str = "{VERSION}";')
     previous = tmp_path / ".runtime/image-sbom/opencode-upstream.cdx.json"
     previous.parent.mkdir(parents=True)
     previous.write_text("previous run")

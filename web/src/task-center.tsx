@@ -45,7 +45,7 @@ function origin(task: Task) {
 function statusDetail(task: Task) {
   switch (task.state) {
     case "queued":
-      return waitsForProvider(task) ? "Wartet auf den Anbieter" : "Wartet auf einen freien Ausführungsplatz. Startet automatisch.";
+      return waitsForProvider(task) ? "Wartet auf das Modell" : "Startet automatisch.";
     case "running":
       return task.result
         ? "Lumen arbeitet. Das bisherige Ergebnis wird laufend aktualisiert."
@@ -527,6 +527,7 @@ export function TaskCenter({
               </div>
             )}
           {selected.state === "waiting_approval" && !waitsForPart(selected) && <ToolApprovals key={"approvals-"+selected.id} task={selected.id} writable={writable} plans={selected.infrastructure_plans} service={selected.waits_for_service}/>}
+          {(selected.state === "failed" || selected.state === "interrupted") && <ToolApprovals key={"ended-"+selected.id} task={selected.id} writable={writable} ended/>}
             <TaskChanges taskId={selected.id} writable={writable} />
             {writable && <TaskHandoff task={selected} refresh={refresh} />}
             <details className="task-events">

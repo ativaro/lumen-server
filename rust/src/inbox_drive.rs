@@ -165,8 +165,7 @@ pub(crate) async fn attach(
             let temporary = tokio::task::spawn_blocking(crate::file_content::scratch_file)
                 .await
                 .map_err(|_| invalid())??;
-            let object =
-                crate::file_storage::Object::open(tx.file_storage(file).await?, false).await?;
+            let object = crate::file_storage::Object::open(tx.file_storage(file).await?).await?;
             let mut output = crate::file_copy::verified(object, &row, Some(temporary), true)
                 .await?
                 .ok_or_else(invalid)?;

@@ -12,6 +12,7 @@ from psycopg.types.json import Jsonb
 
 import native_tool as tools
 from database import connection
+from test_account_sync import share
 from test_auth import account
 from test_drive_sharing import create, grant
 from test_project_sync import paired
@@ -92,14 +93,14 @@ def test_shared_conversation_cannot_disclose_private_files(native):
     result = direct(native, task, receipt(task, "lumen_files_search", {}))
     assert [row["id"] for row in result["result"]] == [str(common["id"])]
     assert str(personal["id"]) not in json.dumps(result)
-    assert direct(native, task, receipt(task, "lumen_drive_search", {}))["status"] == 403
     # A project with only its owner is still a valid private conversation audience.
     with connection() as db:
         db.execute(
             "DELETE FROM project_collection_members WHERE project_id=%s AND user_id=%s",
             (project.project_id, other["id"]),
         )
-    assert direct(native, task, receipt(task, "lumen_drive_search", {}))["result"]
+    rows = direct(native, task, receipt(task, "lumen_files_search", {}))["result"]
+    assert {row["id"] for row in rows} == {str(personal["id"]), str(common["id"])}
     assert isinstance(user["data_owner"], DataOwner)
 
 
@@ -259,8 +260,6 @@ def test_native_edits_keep_revision_bytes_and_automation_origin(native):
     for action, extra in [
         ("rename", {"name": "Renamed.txt"}),
         ("move", {"folder_id": folder["id"]}),
-        ("trash", {}),
-        ("restore", {}),
     ]:
         args = {"id": str(file["id"]), "revision": file["revision"], "action": action, **extra}
         proof = receipt(task, "lumen_drive_edit", args)
@@ -276,7 +275,7 @@ def test_native_edits_keep_revision_bytes_and_automation_origin(native):
             "SELECT payload->'automation_origin' origin FROM events WHERE payload->>'family'=%s ORDER BY id",
             (str(file["family"]),),
         ).fetchall()
-    assert len(origins) == 4 and all(row["origin"] == origin for row in origins)
+    assert len(origins) == 2 and all(row["origin"] == origin for row in origins)
 
 
 def test_native_copy_exact_bytes_retry_and_permissions(native, ready, monkeypatch):
@@ -323,7 +322,6 @@ def test_mcp_read_uses_native_device_authority_without_fake_tasks(native, rust_s
 
     names = {
         "lumen_files_search": {},
-        "lumen_drive_search": {},
         "lumen_files_versions": {"id": str(file["id"])},
         "lumen_drive_info": {"id": str(file["id"])},
         "lumen_storage_usage": {},
@@ -332,11 +330,15 @@ def test_mcp_read_uses_native_device_authority_without_fake_tasks(native, rust_s
     with connection() as db:
         before = db.execute("SELECT count(*) n FROM tasks").fetchone()["n"]
     results = {name: value(read(name, args))["result"] for name, args in names.items()}
-    for name in ("lumen_files_search", "lumen_drive_search", "lumen_files_versions"):
+    for name in ("lumen_files_search", "lumen_files_versions"):
         assert [r["id"] for r in results[name]] == [str(file["id"])]
     assert results["lumen_drive_info"]["id"] == str(file["id"])
     assert results["lumen_drive_folders"] == [] and results["lumen_storage_usage"]
     assert read("lumen_drive_create_folder", {"name": "No write"})["isError"]
+    for name, arguments in (("lumen_trash_list", {}),
+                            ("lumen_drive_edit", {"id": str(file["id"]), "revision": 1, "action": "rename", "name": "x"}),
+                            ("lumen_trash", {"action": "trash", "items": [{"kind": "file", "id": str(file["id"]), "revision": 1}]})):
+        assert read(name, arguments)["isError"]
     forged = {
         "device": device["id"],
         "name": "lumen_drive_create_folder",

@@ -19,8 +19,8 @@ UI runtime; the existing Rust backend and updater keep their own boundaries.
 A tool saves an instruction and starts a fresh existing Lumen task for each new input. Input and output are optional free descriptions, such as notes/calendar data and a planning summary. There is no fixed eight-rule limit; the existing definition and task size contract still applies. Descriptions do not grant access to sources or run result actions. Renaming preserves the existing definition. Native Mobile and Web use the same server contract. **Save as a tool** in a conversation creates an editable draft; private attachments, service permissions and history are not copied. Select the sources needed for each run. Existing task status, cancellation, approval and changes remain in the task view.
 
 Automations can use the current typed v3 block-run path with explicit sources,
-conditions, results and manual/scheduled starts. Saving invalidates the tested
-revision and pauses activation; a successful test is required before automatic
+conditions, results and manual/scheduled starts. Saving a changed flow invalidates
+the tested revision and pauses activation; a successful test is required before automatic
 starts. Existing routine-linked entries retain their compatible path. Archiving
 pauses the linked automation; restoring does not activate it. See
 [current block-run contract](code-automation-v3.md).
@@ -39,16 +39,18 @@ configuration, executable bits and empty folders stream into a private copy;
 there is no whole-project JSON or fixed file/count/project-size admission cap.
 Actual disk space, server capacity and the selected model's context remain finite.
 
-OpenCode uses its normal file/shell tools and persistent sessions. Beside them it has the tools Lumen offers every run by the
-person's rights (the one catalogue) and its project's own tools; its own web tools are off, so the network runs only through
-Lumen's tools. Choose Plan
+OpenCode uses its normal file tools and persistent sessions. Beside them it has the tools Lumen offers every run by the
+person's rights (the one catalogue) and its project's own tools. Its own shell, subagents and web tools are off: commands run
+through `lumen_computer_run` (on Lumen's computer or the selected SSH target) and keep running when the turn ends, part jobs
+of a Build turn through `lumen_subtask`, and the network only through Lumen's tools. Choose Plan
 for read-only files or Build for edits and commands. The file editor shares the
 same private files. Save local editor changes before a model turn. Review the
 actual diff and explicitly Apply that exact tree; a changed tree requires a new
 review. A snapshot does not change the user's own Git branch or index.
-Each main conversation has its own OS-isolated OpenCode profile. Native subagents
-share only that conversation and inherit its selected materials; they cannot receive
-separate human turns or new material grants. History, continuation and questions
+Each main conversation has its own OS-isolated OpenCode profile.
+An agent instruction file at the project's root is a file the model can read, not an order; one in a folder below, the engine
+gives along when it reads a file there.
+History, continuation and questions
 recheck all prior material references and current device rights. Global SDK events
 are not exposed; questions and replies require the selected conversation.
 Conversations and messages are paged without discarding older history. Unsent
@@ -107,6 +109,33 @@ independent of later source edits. Apps can use a configured launch command and
 all selected service ports. Project downloads include the full private folder
 and the user's Git metadata; app publication excludes Git metadata.
 
+## An automation waits for the person (2026-12-26)
+
+A Lumen or tool step is not over while something it holds waits for the person (a change, a proposal, a request) or a
+turn of it still works. This includes the turn that goes on after their answer: allowing or declining wakes the
+conversation of the step as in a chat (`wake::allowed`), and a step whose seven days ran out counts as an answer too,
+told as not allowed in time, and so does an allowed step they took back before the automation looked again. The result the next block gets is the answer of the last of these turns
+(`code_flow::standing`). The turn after the answer is published by the automation's own next look, not at the moment
+of the answer: it first takes what the step itself changed into what the run has read (as after the run's own save
+actions), so that an allowed change of its own project or mail does not end the run, and the woken turn reads the
+earlier ones against that record. Only what a change of the step names counts as its own: allowing something else
+covers no change of the mail or project by someone else. Where someone else changed the watched project as well, the
+trigger's mark stays before that change, so that it still starts a run; that start takes its cause from the other
+change, not from the automation's own (no false feedback loop). Rights are checked as before, and a turn in the
+conversation of a step is no run of the person for their computer or for adding Drive files without asking
+(`own_computer::her_run`), as the step is none. Where the turn after their answer cannot be published, the step fails
+rather than taking the answer given before it.
+
+The run stays `running`; its step reads `waiting_approval` and names the turn that holds the card
+(`steps[cursor].waiting`), and the run views link there (“Review and allow”). A run that waits does not count toward the
+ten open ones; the clock neither reads its sources again nor looks for a new event of the same automation until the
+answer is there, and then catches up with the latest state. Cancel ends the waiting with the run: its turns stop, its
+open cards read as declined and no further turn is woken. Saving the automation does the same to a run that waits, since
+a run of an earlier definition never goes on. Pause keeps the card, and Resume goes on waiting. While a run stands at a
+step, the conversation of that step cannot be deleted, and stopping a question the person asked there does not stop the
+step. A routine run that waits for permission counts as running: the routine starts no second one beside it, and an
+external event is refused as busy.
+
 ## Wake-ups set by Lumen (2026-12-01)
 
 A run can set, change and end a later start of itself: the tool `lumen_wake`
@@ -122,11 +151,17 @@ for me”: Lumen proposes, the person agrees.
 (`wake_conversation`), `once` (one-time), `until` (end date), `chain` (the chain it was set from),
 `ended`, `after_foreign` (set after reading foreign content), `edited` (task changed by Lumen),
 `resumed` (the person let it go on) and `pending` (events from the quiet time). There is no
-table, run type, template or phase of its own. Migration 262 only adds columns; every existing routine
-stays “by the person” and unchanged. The routine paths of the person (editing, running once)
+table, run type, template or phase of its own. A wake-up keeps the services the person handed to the run
+that set its task (`service_refs`; a new task takes the services of the run that writes it), so a woken run
+reads them and proposes changes like that run. Migration 262 only adds columns; every existing routine
+stays “by the person” and unchanged. A routine of the person carries `after_foreign` for its text too (migration 463,
+[Tools](assistant-tools.md)); unlike a wake-up's it goes once she has seen the text. The routine paths of the person (editing, running once)
 reject a wake-up. Deleting it in the list ends it and stops a queued or running turn
 (switched off, revision increased); `lumen_wake end` lets its own run continue. A stopped
-wake-up is let go on by the person with “Let it go on”; the model cannot do that. An ended
+wake-up is let go on by the person with “Let it go on”. When the person asks in any conversation, `lumen_routine_edit`
+does both for them, as in the list (`end: true`, `enabled: true`), and like every change: at once in a watched
+conversation that read nothing foreign, otherwise once they allow it. `lumen_wake` cannot do either for another
+conversation. An ended
 wake-up stays for two days, so that its runs count in the budget of the last 24 hours; the clock then
 removes it, but not while a run of it is still working or waiting for permission. The clock also ends wake-ups
 with a passed end date or a deleted conversation.
@@ -141,8 +176,8 @@ origin='lumen' AND ended IS NULL AND trigger IN ('computer.back','command.done')
 **Tool.** `action` is `set`, `change` or `end`. The start is exactly one of `at` (a
 point in time with time zone, at most one year ahead; afterwards the wake-up is ended), `every`
 (`minutes` from 1 or `cron` in the person's time zone from Settings → Me → Notifications and quiet hours; as often as
-every minute; for a wake-up, the daily share, quiet time and the rule of twelve runs without a report limit the starts) and `on` (`document.changed`, `file.created`, `mail.received`,
-`chat.message`, `external`, `computer.back`, `command.done`). `auftrag` is the text of the woken run (at most 1500 characters of plain text; control
+every minute; for a wake-up, the daily budget, quiet time and the rule of twelve runs without a report limit the starts) and `on` (`document.changed`, `file.created`, `mail.received`,
+`chat.message`, `external`, `computer.back`, `command.done`). `auftrag` is the text of the woken run (plain text of any length; control
 and invisible characters are rejected), `bis` an end date. `change` and `end` concern only wake-ups of the own
 conversation. The answer says in words when Lumen will report again. The tool exists only in
 personal conversations.
@@ -184,11 +219,11 @@ list as “Task last changed on …, by Lumen”; it produces no further notific
 | Rule | Value and reason |
 | --- | --- |
 | Quiet time | A wake-up in the person's quiet time starts after it ends, and the answer of `lumen_wake` then names this start; the person's routines keep running at their time as before. An external event in the quiet time is accepted and waits; several then give one run (deduplication by the event key; an event that has already started a run does not start a second one; beyond 20 waiting ones, the oldest are honestly counted as “not taken over”). |
-| Budget | The tokens of every woken run and its subtasks count in the AI budget (`automation_policy::admitted`); if it is used up, the wake-up remains and starts when budget becomes free. All wake-ups of a person together consume at most half of the daily budget in tokens (decision, changeable); the person's routines and Infrastructure keep their part. If the half is smaller than what a run costs at least (20,000 tokens), no wake-up starts: `lumen_wake set` rejects it. |
+| Budget | The tokens of every woken run and its subtasks count in the AI budget (`automation_policy::admitted`); if it is used up, the wake-up remains and starts when budget becomes free. Wake-ups have no part of their own in it: the one budget holds them as it holds every automatic run. `lumen_wake set` rejects a wake-up only where the whole daily budget is smaller than what a run costs at least (20,000 tokens). |
 | One turn per conversation | If a turn is still running in the conversation, the clock asks again after one minute. There is no minimum interval between two starts: due wake-ups of the same conversation start one after another as soon as the turn ends; conversations do not wait for each other. |
 | Chain | The chain of the setting run is stored with the wake-up; length (32) and feedback apply, also when wake-ups set each other. In addition, burst protection and no second run next to a running one. |
 | Upper limit | At most 20 wake-ups existing at the same time per person; with the ended ones of the last two days at most 100 rows, so that a set-and-end loop does not create rows without limit. |
-| Idle | Only for wake-ups by the clock (`at`, `every`): a wake-up on an event runs only when something arrived, and then mostly stays silent rightly. If a wake-up by the clock has triggered a run twelve times in a row that reported nothing and changed nothing (no completed writing tool call except `lumen_wake`; a failure counts as empty), the next one does not start: it is stopped and the person learns this once. Silent watching should be possible; the budget share limits it. |
+| Idle | Only for wake-ups by the clock (`at`, `every`): a wake-up on an event runs only when something arrived, and then mostly stays silent rightly. If a wake-up by the clock has triggered a run twelve times in a row that reported nothing and changed nothing (no completed writing tool call except `lumen_wake`; a failure counts as empty), the next one does not start: it is stopped and the person learns this once. Silent watching should be possible; the daily budget limits it. |
 | Rights | At the start, the rights of that moment apply: a blocked account or a role without write permission starts nothing. The task text gets no rights that an ordinary run without a viewer does not have. |
 
 A wake-up with `on: external` needs an address and a key; the person sets them up in the list
@@ -200,14 +235,16 @@ A routine of the person (`trigger`) and a wake-up (`on`) start on `mail.received
 and `file.created` (`routine_jobs::ARRIVALS`; mail counts as below: only what really arrived new in the inbox). Whether the
 mail means something is decided by the model using the person's task text; the server reads no content. For each
 of these three triggers, what has arrived since the last run is listed below the task text: kind and IDs, at most 50,
-plus `weitere` with the number of those not named. A further source is one entry in `ARRIVALS`, its wording
+plus `weitere` with the number of those not named. A note saves itself while it is written, so its change starts a run
+only once nobody has written in it for a minute (`routine_jobs::rested`; the same for a code block that starts on a new
+or changed note). A further source is one entry in `ARRIVALS`, its wording
 for the person and its value in the tool contract.
 
 How fast: the mail is seen at the person's fetch interval (Inbox settings, default 5 minutes; with “Manually
 only” not until fetching), after which the clock looks every 15 seconds. Several mails up to then give one
 run; while a run of this routine is working, the next ones collect for the following one. For a wake-up,
-quiet time, one turn per conversation and the half daily share also apply; a routine of the person knows of these only
-the daily budget and the burst protection. The run is an ordinary run without a viewer: its changing tools follow the
+quiet time and one turn per conversation also apply; a routine of the person knows of these two nothing, and both
+obey the daily budget and the burst protection. The run is an ordinary run without a viewer: its changing tools follow the
 level of their area, and after reading mail every change waits for permission.
 
 ## Only mail from … (2026-12-09)
@@ -308,7 +345,7 @@ While a Code entry is running, up to eight entries can be queued in the same con
 
 In the composer, the model of the set-up provider connection is chosen per task. The selection and Plan/Build are part of the saved task; a running task shows its bound model. Another provider has to be connected in the regular way first. Model capabilities are not added across the board, and running tasks do not silently switch providers.
 
-SSH processes get an execution receipt with a file fingerprint before and after the command, the target and the real exit code. Native OpenCode shell calls are visible in Processes too. A successful exit code proves only this command; changes since its input version are marked as outdated. Commands that change files themselves therefore deliberately show both file states.
+SSH processes get an execution receipt with a file fingerprint before and after the command, the target and the real exit code. A successful exit code proves only this command; changes since its input version are marked as outdated. Commands that change files themselves therefore deliberately show both file states.
 
 “Work in parallel” creates an independent Code copy with a new work branch. Profiles, processes, SSH cache and file edits are separate per copy. Up to four Code projects can work at the same time. The takeover compares every change with the common starting version; conflicts are reported before any takeover. Running tasks and processes must be finished in both copies for this. The Git repository belongs to the file copy; OpenCode profiles and Lumen shares are created anew and separately. No global workspace is created.
 

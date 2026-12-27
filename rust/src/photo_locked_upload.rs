@@ -196,8 +196,7 @@ async fn receive(
     let target = tx.upload_target(true).await?;
     db.register_upload(&target, id).await?;
     tx.upload_publication_lock(&target, id).await?;
-    db.write_upload(&target, id, file.into_std().await, false)
-        .await?;
+    db.write_upload(&target, id, file.into_std().await).await?;
     sqlx::query("INSERT INTO files(id,data_owner,author_id,name,mime,size,sha256,family,storage_target,storage_key,purpose) VALUES($1,$2::text::lumen_data_owner,$3,$4,'application/octet-stream',$5,$6,$1,$7,$8,'photo_locked')")
         .bind(id).bind(owner.sql()).bind(actor).bind(format!("{id}.lumen-photo")).bind(size as i64).bind(checksum).bind(&target).bind(id.to_string()).execute(tx.connection()).await?;
     sqlx::query(

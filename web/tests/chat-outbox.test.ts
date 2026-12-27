@@ -99,6 +99,18 @@ await settle();
 assert.deepEqual(sent.slice(2), ["von früher"], "what a gone page left goes, what this one has already does not");
 assert.deepEqual([...device], []);
 
+// Where the server says why, its sentence stays at the entry while it waits; a try without one keeps none of it.
+let why: string | true = "Speicherziel nicht erreichbar.";
+const told = createOutbox<Outgoing>(async () => { throw new Error("503"); }, async () => ({ error: "abgewiesen" }),
+  { is: () => why, wait: () => new Promise<void>(done => { wake = done; }) });
+told.add({ key: "w", owner: "ich", chat: "1" });
+await settle();
+assert.deepEqual([told.all()[0].held, told.all()[0].error], ["Speicherziel nicht erreichbar.", undefined]);
+why = true;
+wake();
+await settle();
+assert.equal(told.all()[0].held, true, "the older sentence is gone");
+
 // What is typed and picked stays under its account and chat; "Abmelden" takes all of one account and no other's, and
 // nothing of it is written afterwards, until that account is back.
 const stored = new Map<string, string>([["lumen:andere", "bleibt"]]);

@@ -41,11 +41,23 @@ pub(crate) struct Source {
     pub revision: Value,
 }
 
+/// Holds a source in the version it was chosen in.
 pub(crate) async fn check(
     tx: &mut RequestTransaction,
     project: Option<Uuid>,
     source: &Source,
     revision: i64,
+) -> Result<Value, ApiError> {
+    hold(tx, project, source, Some(revision)).await
+}
+
+/// Without a `revision` a note is held as it stands (`project_tool::standing`), also when somebody goes on writing
+/// in it meanwhile.
+pub(crate) async fn hold(
+    tx: &mut RequestTransaction,
+    project: Option<Uuid>,
+    source: &Source,
+    revision: Option<i64>,
 ) -> Result<Value, ApiError> {
     if let Some(project) = project {
         project_collections::current(tx, project).await?;
@@ -77,14 +89,14 @@ pub(crate) async fn check(
             "Diese Notiz ist für Lumen gesperrt. Bitte zuerst in Lumen Notes freigeben.",
         ));
     }
-    if row[if source.kind == "file" {
+    let now = row[if source.kind == "file" {
         "version"
     } else {
         "revision"
     }]
     .as_i64()
-        != Some(revision)
-    {
+    .ok_or_else(invalid)?;
+    if revision.is_some_and(|revision| revision != now) {
         return Err(ApiError(
             StatusCode::CONFLICT,
             "Die ausgewählte Quellenversion stimmt nicht überein.",
@@ -95,7 +107,7 @@ pub(crate) async fn check(
             .bind(project)
             .bind(&source.kind)
             .bind(source.id)
-            .bind(revision as i32)
+            .bind(now as i32)
             .execute(tx.connection())
             .await
             .map_err(|e| {
@@ -108,13 +120,14 @@ pub(crate) async fn check(
         .bind(source.id)
         .fetch_optional(tx.connection())
         .await?;
-    if held.is_none_or(|current| current.0 != row) {
-        return Err(ApiError(
+    held.map(|held| held.0)
+        .filter(|held| {
+            *held == row || revision.is_none() && held["ai_allowed"] == row["ai_allowed"]
+        })
+        .ok_or(ApiError(
             StatusCode::CONFLICT,
             "Die Quelle wurde geändert oder entzogen.",
-        ));
-    }
-    Ok(row)
+        ))
 }
 
 pub(crate) fn decoder(error: Error) -> Result<Response, ApiError> {

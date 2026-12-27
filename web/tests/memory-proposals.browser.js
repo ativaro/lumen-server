@@ -25,6 +25,10 @@ async page => {
     revision: 2, generation: 1, attachments: [], can_control: true, waits_for_part: false, waits_for_service: false,
     routine_id: '40000000-0000-4000-8000-000000000009', routine_name: 'Plan-Wache'};
   const note = row('p-notiz', task.id, 'Plan', 'Kurz gefasst.', {document_id: 'm-plan', before: {kind: 'note', title: 'Plan', body: 'Lang gefasst.', revision: 4}});
+  // A long note with a line added at its end: the card shows the change, the whole text on request.
+  const lines = Array.from({length: 400}, (_, at) => 'Zeile ' + (at + 1) + ' der Packliste').join('\n');
+  const long = row('p-lang', task.id, 'Packliste', lines + '\nSchlafsack', {document_id: 'm-lang', before: {kind: 'note', title: 'Packliste', body: lines, revision: 7}});
+  let longNote = false;
   let proposals, posted;
   await page.unrouteAll({behavior: 'wait'});
   await page.addInitScript(() => { if (!localStorage.getItem('lumen-language')) localStorage.setItem('lumen-language', 'de'); });
@@ -44,7 +48,7 @@ async page => {
     if (['/api/documents', '/api/files', '/api/services', '/api/note-collections', '/api/vault/assistant/requests', '/api/vault/assistant/catalogue', '/api/translate/pdf'].includes(pathname)) json = [];
     if (pathname === '/api/tasks') json = [task];
     if (pathname === '/api/tasks/' + task.id) json = task;
-    if (pathname === '/api/tasks/' + task.id + '/proposals') json = [note];
+    if (pathname === '/api/tasks/' + task.id + '/proposals') json = [longNote ? long : note];
     if (pathname.endsWith('/tool-approvals')) json = url.searchParams.get('view') === 'effects' ? {history: [], pending: [], outputs: []} : [];
     if (pathname === '/api/documents') json = [{id: 'm-router', kind: 'memory', title: 'Router', body: 'Der Router steht im Flur.', revision: 3, confirmed: true, updated: '2026-12-04T07:00:00Z', created: '2026-12-01T07:00:00Z', collection: '', tags: [], memory_meta: {}}];
     if (pathname === '/api/health') json = {worker: true};
@@ -150,6 +154,24 @@ async page => {
     await card.getByText('Zurückgenommen', {exact: true}).waitFor();
     assert(JSON.stringify(posted) === JSON.stringify([['p-notiz', 'approve'], ['p-notiz', 'undo']]), 'Wrong decisions at the task ' + JSON.stringify(posted));
   }
+  longNote = true;
+  for (const [width, height] of [[1440, 900], [390, 844]]) {
+    await page.setViewportSize({width, height});
+    await page.goto(origin + '/?app=tasks');
+    await page.getByRole('region', {name: 'Auftragsliste'}).getByRole('button', {name: /^Plan kürzen/}).click();
+    const card = page.locator('.proposals article', {has: page.getByRole('heading', {name: 'Notiz überarbeiten'})});
+    const texts = () => card.locator('.proposal-text').allInnerTexts();
+    await card.getByRole('button', {name: 'Ganzen Text zeigen', exact: true}).waitFor();
+    assert(JSON.stringify(await texts()) === JSON.stringify(['…\nZeile 399 der Packliste\nZeile 400 der Packliste', '…\nZeile 399 der Packliste\nZeile 400 der Packliste\nSchlafsack']),
+      'The card does not show the change of a long note at ' + width + ': ' + JSON.stringify(await texts()).slice(0, 300));
+    await card.scrollIntoViewIfNeeded();
+    await shot('lange-notiz-' + width);
+    await card.getByRole('button', {name: 'Ganzen Text zeigen', exact: true}).click();
+    assert(JSON.stringify(await texts()) === JSON.stringify([lines, lines + '\nSchlafsack']), 'Not the whole text at ' + width);
+    await card.getByRole('button', {name: 'Nur die Änderung zeigen', exact: true}).click();
+    assert((await texts())[0].startsWith('…'), 'The short view does not come back at ' + width);
+  }
+  longNote = false;
   // English.
   proposals = [router, guide, better]; posted = [];
   await page.evaluate(() => localStorage.setItem('lumen-language', 'en'));

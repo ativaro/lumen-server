@@ -18,10 +18,11 @@ const rows: Record<string, Step[]> = {
   held: [
     {id:"held-1",name:"lumen_notes_create",label:"Notiz anlegen",state:"completed",error:null,source:"receipt",step:"proposed"},
     {id:"held-2",name:"lumen_notification_remind",label:"Erinnerung anlegen",state:"completed",error:null,source:"receipt",step:"done"},
-    {id:"held-3",name:"lumen_inbox_task_create",label:"Aufgabe anlegen",state:"completed",error:null,source:"receipt",step:"declined"},
+    {id:"held-3",name:"lumen_inbox_task_create",label:"Aufgabe speichern",state:"completed",error:null,source:"receipt",step:"declined"},
     {id:"held-4",name:"lumen_project_update",label:"Projekt ändern",state:"completed",error:null,source:"receipt",step:"failed"},
     {id:"held-5",name:"lumen_notes_search",label:"Notizen und Projekte suchen",state:"completed",error:null,source:"receipt",step:null},
     {id:"held-6",name:"lumen_notes_delete",label:"Notiz löschen",state:"completed",error:null,source:"receipt",step:"expired"},
+    {id:"held-7",name:"lumen_trash",label:"In den Papierkorb legen oder zurückholen",state:"completed",error:null,source:"receipt",step:"partly"},
   ],
   // Tools that had no name on this page (the server says what each is called with its steps).
   unnamed: [

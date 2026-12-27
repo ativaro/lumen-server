@@ -77,8 +77,14 @@ pub(crate) fn section(row: &Value) -> String {
         .unwrap_or(&row["body"])
         .as_str()
         .unwrap_or("");
+    // A part that does not say so is taken for the whole text and written back as one.
+    let cut = if row["cut"] == true {
+        format!(" (only a part of it: read all of it with {reader} before you change it)")
+    } else {
+        String::new()
+    };
     format!(
-        "Source-ID: {}\nSource-kind: {}; revision: {}; reader: {reader}\n{}\n{text}",
+        "Source-ID: {}\nSource-kind: {}; revision: {}; reader: {reader}{cut}\n{}\n{text}",
         row["id"].as_str().unwrap_or(""),
         row["kind"].as_str().unwrap_or(""),
         row["revision"],
@@ -387,7 +393,15 @@ pub(crate) async fn inherit(
             }
         }
     }
-    task["attachments"] = attachments.into_iter().map(|(_, value)| value).collect();
+    let mut attachments: Vec<Value> = attachments.into_iter().map(|(_, value)| value).collect();
+    crate::proposal_sources::still_there(
+        tx,
+        uuid(&task["id"])?,
+        &mut attachments,
+        &mut context_ids,
+    )
+    .await?;
+    task["attachments"] = json!(attachments);
     task["context_ids"] = json!(context_ids);
     Ok(())
 }

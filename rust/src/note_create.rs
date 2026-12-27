@@ -59,17 +59,20 @@ async fn execute(input: &[u8]) -> Result<Value, ApiError> {
         &std::env::var("LUMEN_ORIGIN").map_err(|_| invalid())?,
     )
     .await?;
-    let mut call = db
+    let call = db
         .tool_call(proof.task, proof.call, proof.generation, true)
         .await?;
     if call.name != "lumen_notes_create" {
         return Err(invalid());
     }
-    let result = match crate::acts::hold(&db, &mut call, Some(proof.call)).await? {
-        Some(held) => held,
-        None => create(&mut call, proof.call).await?,
+    let result = match crate::acts::hold(&db, call, Some(proof.call)).await? {
+        crate::acts::Hold::Taken(held) => held,
+        crate::acts::Hold::Goes(mut call) => {
+            let made = create(&mut call, proof.call).await?;
+            call.finish().await?;
+            made
+        }
     };
-    call.finish().await?;
     db.close().await;
     Ok(result)
 }

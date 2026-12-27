@@ -54,3 +54,19 @@ def test_a_muted_group_tells_only_her_name_and_her_own_choice_holds():
     value["modes"] = dict(reminder="immediate")
     ok(ben.client.put("/api/notifications/delivery", json=value))
     assert told(ben, chat) == {False: AT_ONCE, True: AT_ONCE}
+
+
+def test_reading_part_of_a_chat_keeps_what_still_waits():
+    """A chat that opens at „Neu ab hier“ is read piece by piece: the notices stay for what lies further down."""
+    anna, ben = person("Anna"), person("Ben")
+    chat = group(anna, ben)
+    for text in ("Erstens", "@Ben zweitens", "Drittens"):
+        ok(send(anna, chat, text))
+    first, named, last = [message["seq"] for message in show(ben, chat)["messages"] if message["sender"] == anna.id][-3:]
+    read = lambda seq: ok(ben.client.post(f"{CHATS}/{chat}/read", json=dict(seq=seq)))
+    read(first)
+    assert told(ben, chat) == {False: AT_ONCE, True: AT_ONCE}, "the message that names him still waits"
+    read(named)
+    assert told(ben, chat) == {False: AT_ONCE, True: (False, "immediate")}
+    read(last)
+    assert told(ben, chat) == {False: (False, "immediate"), True: (False, "immediate")}

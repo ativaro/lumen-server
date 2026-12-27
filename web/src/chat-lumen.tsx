@@ -2,21 +2,29 @@
 // A run is an ordinary task; nobody else is shown it.
 import { useEffect, useRef, type RefObject } from "react";
 import { api, stateLabel, waitsForProvider, type Task } from "./api";
+import { useEngine } from "./engine-program";
 import { Answer } from "./answer";
 import { AgainButton, useRerun } from "./conversations";
 import { Way } from "./chat-links";
 import { tr } from "./i18n";
 import { LumenHalo } from "./lumen-halo";
 import { ToolApprovals } from "./tool-approval";
+import { TaskChanges } from "./proposals";
 import { TaskSteps } from "./task-steps";
 import "./conversations.css";
 
 export type Marked = { chat: string; message: string };
 export type Run = {
   task: string; key: string; message: string | null; /** The number of the message the question was about („Mach das“). */ about?: number | null; created: string; state: string; waits_for_part?: boolean; /** Of the run's own trace the server tells only whether it waits for the model provider. */ engine_trace?: Task["engine_trace"];
-  error?: string | null; result?: string | null; question?: string | null; sent?: boolean; steps?: number; waiting?: number;
+  error?: string | null; result?: string | null; question?: string | null; sent?: boolean; steps?: number; /** Steps and changes that wait for her yes. */ waiting?: number;
+  /** How many changes this run proposed, decided or not (`proposals.tsx`); missing where the session cannot read them. */ proposals?: number | null;
   /** Lumen continued its own answer after her yes (`wake::allowed`): the turn has no question of hers. */
   woken?: boolean;
+  /** A run that works for this chat and that she never asked from here (a routine, a wake set elsewhere): the name
+      of its routine, and `aside`, so that her next question does not go on from it. */
+  job?: string | null; aside?: boolean;
+  /** The conversation of this run went on after it. */
+  followed?: boolean;
   /** The messages the yes of this run marked and that still carry that mark, each with its chat: not always the one
       the question stands in. */
   marked?: Marked[] | null;
@@ -41,7 +49,7 @@ export function lumenPrompt(words: string, title: string, chat: string, alone: b
     thread ? fill("Gefragt im Faden zu Nachricht Nummer {0}.", String(thread)) : "",
     quoted && quoted !== thread ? fill("Es geht um Nachricht Nummer {0}.", String(quoted)) : "",
     since ? fill("Neu sind für mich die Nachrichten ab Nummer {0}.", String(since)) : "",
-    meeting === undefined ? "" : fill("Gemeint ist die laufende Besprechung dieses Chats{0}. Ihre Mitschrift sind die gesprochenen Zeilen (spoken) des Chats seit ihrem Beginn.", meeting ? fill(" (begonnen {0})", meeting) : ""),
+    meeting === undefined ? "" : fill("In diesem Chat läuft gerade eine Besprechung{0}. Ihre Mitschrift sind die gesprochenen Zeilen (spoken) des Chats seit ihrem Beginn.", meeting ? fill(" (begonnen {0}, die Mitschrift läuft noch)", meeting) : ""),
     tr(alone ? "Die Antwort sehe nur ich." : "Alle dort sehen die Frage. Schick die Antwort als Nachricht in diesen Chat."),
   ];
   return `${words}\n\n(${from.filter(Boolean).join(" ")})`;
@@ -50,15 +58,29 @@ export function lumenPrompt(words: string, title: string, chat: string, alone: b
 const works = (run: Run) => run.state === "queued" || run.state === "running";
 /** Waiting or at work, also for a subtask: its box follows it. */
 export const active = (run: Run) => !["completed", "failed", "cancelled", "interrupted"].includes(run.state);
-/** Its answer stands in the chat as a message: the box has nothing more to say. */
-export const settled = (run: Run) => !!run.message && run.state === "completed" && !!run.sent;
+/** Something it prepared waits for her yes, also after it ended badly. */
+const holds = (run: Run) => !!run.waiting || !!run.cards?.some(card => card.state === "proposed");
+/** It waits for her yes, not for a part of itself that works. */
+export const awaitsHer = (run: Run) => holds(run) || run.state === "waiting_approval" && !run.waits_for_part;
+// What waited for her while this page was open stays in view after her yes: there she reads what came of it.
+const waited = new Set<string>();
+/** Whether something of the run waits for her yes, or did while this page is open. */
+export const asksStill = (run: Run) => { if (holds(run)) waited.add(run.task); return waited.has(run.task); };
+/** Its answer stands in the chat as a message and nothing is hers to decide: the box has nothing more to say. */
+export const settled = (run: Run) => !asksStill(run) && !run.proposals && !!run.message && run.state === "completed" && !!run.sent;
 
 /** `turn`: one turn of the conversation in the panel; otherwise the folding box among the messages. */
-export function LumenRun({ run, newest, turn, take, unmark, changed, failed }: {
-  run: Run; newest: boolean; turn?: boolean; take?: (words: string) => void; unmark?: (marked: Marked[]) => void;
+export function LumenRun({ run, newest, turn, again, answer, take, unmark, changed, failed }: {
+  run: Run; newest: boolean; turn?: boolean; /** Where „Erneut versuchen“ may stand. */ again?: boolean;
+  /** Where a job may be answered. */ answer?: () => void;
+  take?: (words: string) => void; unmark?: (marked: Marked[]) => void;
   changed?: () => void; failed?: (error: unknown) => void;
 }) {
   const asks = run.state === "waiting_approval" && !run.waits_for_part;
+  // A run that failed or was interrupted still holds what it prepared: her yes sends its message.
+  const ended = run.state === "failed" || run.state === "interrupted";
+  const approvals = (asks || ended && asksStill(run)) && <ToolApprovals task={run.task} writable ended={ended} />;
+  const engine = useEngine(run.state === "queued");
   const rerun = useRerun();
   const question = run.question?.replace(where, "");
   const box = useRef<HTMLElement>(null);
@@ -77,26 +99,30 @@ export function LumenRun({ run, newest, turn, take, unmark, changed, failed }: {
   }, [newest]);
   const body = <>
     {question && <p className="ch-asked">{question}</p>}
-    {run.woken && <p className="muted">{tr("Automatisch fortgesetzt")}</p>}
-    {works(run) && <p role="status">{tr(waitsForProvider(run) ? "Wartet auf den Anbieter" : "Lumen arbeitet …")}</p>}
+    {run.job ? <p className="muted">{fill("Auftrag „{0}“", run.job)}</p> : run.woken && <p className="muted">{tr("Automatisch fortgesetzt")}</p>}
+    {works(run) && <p role="status">{engine || tr(waitsForProvider(run) ? "Wartet auf das Modell" : "Lumen arbeitet …")}</p>}
     {run.result && <Answer text={run.result} headings={3} />}
     {run.marked && unmark && <p className="ch-marked">{tr("Markiert.")} <button type="button" className="secondary" onClick={() => unmark(run.marked!)}>{tr("Zurücknehmen")}</button></p>}
-    {run.steps ? <TaskSteps task={run.task} state={run.waits_for_part ? "running" : waitsForProvider(run) ? "waiting_provider" : run.state} waiting={run.waiting}>{asks && <ToolApprovals task={run.task} writable />}</TaskSteps>
-      : asks && <ToolApprovals task={run.task} writable />}
+    {run.steps ? <TaskSteps task={run.task} state={run.waits_for_part ? "running" : waitsForProvider(run) ? "waiting_provider" : run.state} waiting={run.waiting}>{approvals}</TaskSteps>
+      : approvals}
+    {!!run.proposals && <TaskChanges taskId={run.task} writable navigation={false} at={`${run.state} ${run.proposals} ${run.waiting}`} waiting={!run.steps && !!run.waiting} />}
     {/* A device with the right "chat" alone cannot read the steps: it learns only that some wait for her yes. */}
-    {!run.steps && !!run.waiting && <p role="status">{tr("Wartet auf deine Erlaubnis im Browser oder am Handy")}</p>}
-    {!works(run) && !asks && !run.result && !run.steps && !run.waiting && <p role="status">{tr(run.error || stateLabel(run))}</p>}
+    {run.steps == null && !!run.waiting && <p role="status">{tr("Wartet auf deine Erlaubnis im Browser oder am Handy")}</p>}
+    {/* A run that was repeated stands only for what it still asks. */}
+    {!works(run) && !asks && !run.result && !run.steps && !run.waiting && !run.retried && <p role="status">{tr(run.error || stateLabel(run))}</p>}
     {/* In the Lumen column, at its last answer, as in the conversation page. */}
-    {turn && newest && !!run.revision && <AgainButton run={() => rerun({ id: run.task, revision: run.revision! }).then(changed, failed)} />}
+    {again && !!run.revision && <AgainButton run={() => rerun({ id: run.task, revision: run.revision! }).then(changed, failed)} />}
     {run.task && <div className="ch-lumenacts">
       {active(run) && <button type="button" className="ch-quiet" onClick={() => void api(`/tasks/${run.task}/cancel`, {}).then(changed, failed)}>{tr("Stoppen")}</button>}
-      {run.result && take && <button type="button" className="secondary" onClick={() => take(run.result!)}>{tr("Übernehmen")}</button>}
+      {answer && <button type="button" className="secondary" onClick={answer}>{tr("Antworten")}</button>}
+      {/* Sent or done already, there is nothing to take over into the chat. */}
+      {run.result && take && !run.sent && !run.cards?.some(card => card.state === "done") && <button type="button" className="secondary" onClick={() => take(run.result!.replace(/!\[([^\]]*)\]\(\/api\/[^)\s]*\)/g, "$1"))}>{tr("Übernehmen")}</button>}
       <Way card={{ kind: "conversation", id: run.task }} className="ch-quiet">{tr("Gespräch öffnen")}</Way>
     </div>}
   </>;
   if (turn) return <article ref={box} className="ch-turn">{body}</article>;
   // Older ones that are done fold away.
-  return <details ref={box as RefObject<HTMLDetailsElement>} className="ch-lumen" open={newest || active(run)}>
+  return <details ref={box as RefObject<HTMLDetailsElement>} className="ch-lumen" open={newest || active(run) || asksStill(run)}>
     <summary><LumenHalo active={works(run)} size={20} /><b>Lumen</b>{question && <span className="ch-lumenq">{question}</span>}<small>{tr("Das siehst nur du")}</small></summary>
     {body}
   </details>;

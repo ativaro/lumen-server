@@ -52,9 +52,9 @@ async page => {
   const wide = () => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
   const words = {
     de: { accept: 'Annehmen', later: 'Später', lumen: 'Später, Lumen sagt Bescheid', start: 'Ich komme später. Sag mir Bescheid, wenn in dieser Besprechung mein Name fällt oder etwas entschieden wird, das mich betrifft.',
-      asked: 'Gefragt im Chat „Umzug Büro“ (Chat-Kennung ' + moving + ').', meeting: 'Gemeint ist die laufende Besprechung dieses Chats.', spoken: 'gesprochenen Zeilen (spoken)', alone: 'Die Antwort sehe nur ich.' },
+      asked: 'Gefragt im Chat „Umzug Büro“ (Chat-Kennung ' + moving + ').', meeting: 'In diesem Chat läuft gerade eine Besprechung.', spoken: 'gesprochenen Zeilen (spoken)', alone: 'Die Antwort sehe nur ich.' },
     en: { accept: 'Accept', later: 'Later', lumen: 'Later, Lumen lets me know', start: "I'll come later. Let me know when my name comes up in this meeting or something is decided that concerns me.",
-      asked: 'Asked in the chat “Umzug Büro” (chat ID ' + moving + ').', meeting: 'This is about the meeting going on in this chat.', spoken: 'spoken lines (spoken)', alone: 'Only I see the answer.' },
+      asked: 'Asked in the chat “Umzug Büro” (chat ID ' + moving + ').', meeting: 'A meeting is going on in this chat.', spoken: 'spoken lines (spoken)', alone: 'Only I see the answer.' },
   };
   const results = {};
   for (const language of ['de', 'en']) {
@@ -103,6 +103,8 @@ async page => {
       const prompt = asked[0];
       one.prompt = prompt;
       for (const part of [w.start, w.asked, w.meeting, w.spoken, w.alone]) assert(prompt.includes(part), 'the sentence says "' + part + '": ' + prompt);
+      // It rings: nothing says a transcript runs.
+      assert(!/läuft noch|still running/.test(prompt), 'no transcript is claimed: ' + prompt);
       assert(!prompt.includes('Alex') && !/Erlauben|Allow/.test(prompt), 'nothing in it needs a yes: ' + prompt);
       // Asked beside the chat that rang, and its answer is there to read.
       assert(await page.locator('.ch-page[data-open=true]').count() === 1, 'the chat that rang is open');

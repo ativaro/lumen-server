@@ -3,6 +3,7 @@ import { KeyRound, Plus, LockKeyhole } from "lucide-react";
 import { api } from "./api";
 import { locale, tr } from "./i18n";
 import { RemoteMCP } from "./remote-mcp";
+import { AllowAddresses, missingSignIn, signInAddress, SignInFields } from "./service-setup";
 type Action = (fn: () => Promise<unknown>) => Promise<void>;
 type Operation = { id: string; title: string; method: string; path: string };
 type Service = {
@@ -13,10 +14,10 @@ type Service = {
   always_on: boolean;
   unlocked: boolean;
   operations: Operation[];
-  /** How the token is sent now; the text in front of it and an ID stay on the server. */
-  sent?: { auth: string; header: string; prefix: string; text: boolean };
+  /** How the token is sent now; the text in front of it, an ID and a secret stay on the server. */
+  sent?: { auth: string; header: string; prefix: string; text: boolean; token_url?: string; scope?: string };
 };
-const sendings: Record<string, string> = { bearer: "Bearer", api_key: "In einer eigenen Kopfzeile", token_pair: "Token-ID + Secret" };
+const sendings: Record<string, string> = { bearer: "Bearer", api_key: "In einer eigenen Kopfzeile", token_pair: "Token-ID + Secret", client_credentials: "Anwendungs-ID + Geheimnis" };
 const saved: Record<string, string> = {
   accepted: "Gespeichert. Der Dienst hat den Schlüssel angenommen.",
   unclear: "Gespeichert. Die Antwort des Dienstes zeigt nicht, ob er den Schlüssel angenommen hat.",
@@ -58,6 +59,8 @@ export function Services({
   const [creating, setCreating] = useState(false),
     [auth, setAuth] = useState("bearer"),
     [address, setAddress] = useState(""),
+    [signInUrl, setSignInUrl] = useState(""),
+    [scope, setScope] = useState(""),
     [busy, setBusy] = useState(false);
   const [submitted, setSubmitted] = useState(false);
   const [remoteRefresh, setRemoteRefresh] = useState(0);
@@ -101,6 +104,8 @@ export function Services({
     setDone("");
     setAuth(service ? "" : "bearer");
     setAddress(service?.origin ?? "");
+    setSignInUrl(service?.sent?.token_url ?? "");
+    setScope(service?.sent?.scope ?? "");
     setOperations(service ? service.operations : first());
     if (!service && wanted) {
       const url = new URL(location.href);
@@ -119,9 +124,20 @@ export function Services({
       });
   }, [wanted]);
   const httpsOrigins=origins.filter(o=>o.origin.startsWith("https://"));
-  // The stored text before the token stays with the address it was entered for: at another one it is entered anew.
-  const moved = Boolean(editing?.sent?.text) && address !== editing?.origin;
-  const way = moved && !auth ? "api_key" : auth;
+  // The stored text before the token and a stored ID stay with the address they were entered for: at another one
+  // they are entered anew, so their fields are there.
+  const elsewhere = Boolean(editing) && address !== editing?.origin, was = editing?.sent?.auth;
+  const moved = Boolean(editing?.sent?.text) && elsewhere;
+  const again = !elsewhere ? "" : moved ? "api_key" : was === "token_pair" || was === "client_credentials" ? was : "";
+  const way = auth || again;
+  // Whether the stored ID and secret still count: the same kind at the same address, for a sign-in the same one.
+  const keeps = Boolean(editing) && (!way || way === was && !elsewhere && (way !== "client_credentials" || signInAddress(signInUrl) === editing?.sent?.token_url));
+  const signsIn = (way || was) === "client_credentials";
+  // At another address every token or secret is entered anew; so is it where a sign-in comes, goes or changes.
+  const anew = !editing || elsewhere || !keeps && (way === "client_credentials" || was === "client_credentials");
+  const shut = signsIn ? missingSignIn(way ? signInUrl : editing?.sent?.token_url ?? "", origins.length ? origins.map(o => o.origin) : null) : "";
+  // In a box of its own: the settings draw a button that stands directly in a form as a quiet one.
+  const allow = shut && <div><AllowAddresses missing={[shut]} mayAllow={admin} busy={busy} allow={() => void run(() => api("/services/origins", { origin: shut }))} recheck={() => void run(async () => {})}/></div>;
   return (
     <section className="panel form-panel service-panel">
       <div className="section-heading">
@@ -290,7 +306,6 @@ export function Services({
                   aria-label={tr("Auftrag mit diesem Dienst")}
                   name="prompt"
                   required
-                  maxLength={20000}
                   rows={3}
                 />
               </label>
@@ -354,6 +369,7 @@ export function Services({
               prefix: way === "token_pair" ? data.get("prefix") : "Token",
               token_id: data.get("token_id") || "",
               token_secret: data.get("token_secret"),
+              ...(way === "client_credentials" ? { token_url: signInAddress(signInUrl), scope: scope.trim() } : {}),
               always_on: data.get("always_on") === "on",
               operations,
             };
@@ -414,7 +430,7 @@ export function Services({
               value={way}
               onChange={(e) => setAuth(e.target.value)}
             >
-              {editing && <option value="" disabled={moved}>{`${tr("Wie bisher")} (${editing.sent?.auth === "api_key" ? tr("Kopfzeile „{0}“").replace("{0}", () => String(editing.sent?.header)) : tr(sendings[editing.sent?.auth ?? "bearer"])})`}</option>}
+              {editing && <option value="" disabled={Boolean(again)}>{`${tr("Wie bisher")} (${editing.sent?.auth === "api_key" ? tr("Kopfzeile „{0}“").replace("{0}", () => String(editing.sent?.header)) : tr(sendings[editing.sent?.auth ?? "bearer"])})`}</option>}
               {Object.entries(sendings).map(([value, label]) => <option key={value} value={value}>{tr(label)}</option>)}
             </select>
           </label>
@@ -453,26 +469,38 @@ export function Services({
                   name="token_id"
                   type="password"
                   autoComplete="off"
-                  required={editing?.sent?.auth !== "token_pair"}
+                  required={!keeps}
                   maxLength={4000}
                 />
               </label>
-              {editing?.sent?.auth === "token_pair" && <p className="muted">{tr("Leer behält die bisherige Token-ID.")}</p>}
+              {keeps && <p className="muted">{tr("Leer behält die bisherige Token-ID.")}</p>}
+            </>
+          )}
+          {way === "client_credentials" && (
+            <>
+              <label>
+                {tr("Anwendungs-ID")}
+                <input name="token_id" autoComplete="off" autoCapitalize="none" spellCheck={false} required={!keeps} maxLength={4000} />
+              </label>
+              {keeps && <p className="muted">{tr("Leer behält die bisherige Anwendungs-ID.")}</p>}
             </>
           )}
           <label>
-            {tr("Token / Secret")}
+            {tr(signsIn ? "Geheimnis" : "Token / Secret")}
             <input
               name="token_secret"
               type="password"
               autoComplete="new-password"
-              required={!editing}
+              required={anew}
               autoFocus={!!editing}
               minLength={8}
               maxLength={4000}
             />
           </label>
-          {editing && <p className="muted">{tr("Leer behält den bisherigen Token. Er wird nie angezeigt.")}</p>}
+          {!anew && <p className="muted">{tr(signsIn ? "Leer behält das bisherige Geheimnis. Es wird nie angezeigt." : "Leer behält den bisherigen Token. Er wird nie angezeigt.")}</p>}
+          {way === "client_credentials"
+            ? <SignInFields url={signInUrl} setUrl={setSignInUrl} scope={scope} setScope={setScope} required>{allow}</SignInFields>
+            : allow}
           <h3>{tr("Erlaubte Aktionen")}</h3>
           <p>
             {tr(
@@ -564,10 +592,10 @@ export function Services({
           </p>
           {refused && <p className="error" role="alert">{refused}</p>}
           <div className="inline-form">
-            <button className="primary" disabled={busy || !editing && !httpsOrigins.length}>
+            <button className="primary" disabled={busy || !editing && !httpsOrigins.length || Boolean(shut)}>
               {tr(editing ? "Prüfen und speichern" : "Verschlüsselt speichern und freigeben")}
             </button>
-            {refused && <button className="secondary" name="anyway" disabled={busy}>{tr("Trotzdem speichern")}</button>}
+            {refused && <button className="secondary" name="anyway" disabled={busy || Boolean(shut)}>{tr("Trotzdem speichern")}</button>}
             <button
               type="button"
               className="secondary"
@@ -642,7 +670,11 @@ export function Services({
                     )}
                   </div>
                 )}
-                {call.result !== null && (
+                {(call.result as { lumen_answer_not_kept?: string } | null)?.lumen_answer_not_kept ? (
+                  <p>{tr("Die Antwort wurde nicht gespeichert: Beim Eintreffen ließ sich nicht bestätigen, dass Lumen sie behalten darf.")}</p>
+                ) : call.state === "failed" && call.status_code === null && (call.result as { lumen_not_sent?: string } | null)?.lumen_not_sent ? (
+                  <p>{tr("Es wurde nichts gesendet.")} {tr((call.result as { lumen_not_sent: string }).lumen_not_sent)}</p>
+                ) : call.result !== null && (
                   <details>
                     <summary>{tr("Antwort anzeigen")}</summary>
                     <pre>{JSON.stringify(call.result, null, 2)}</pre>

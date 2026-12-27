@@ -78,8 +78,9 @@ AGENT_TEXT = ("co-authored-by:", "generated with claude", "generated with [claud
               "generated with [codex")
 AGENT_FILES = {"agents.md", "claude.md"}
 AGENT_FOLDERS = {".claude", ".codex", ".cursor", ".opencode", ".git", "tasks"}
-# Unchanged foreign programs that carry such words themselves. Only the agent text rules are lifted for them.
-FOREIGN = {"usr/local/bin/opencode"}
+# The engine's program holds a part under other people's terms: it is in no published image. Lumen fetches it from its
+# makers at run time (rust/src/engine_program.rs).
+ENGINE = "usr/local/bin/opencode"
 ENVELOPE = {"index.json", "manifest.json", "repositories", "oci-layout"}  # of `docker image save`, never pushed
 
 
@@ -166,27 +167,29 @@ def named(path, folder):
     return None
 
 
-def walk(raw, where, member, deny, hits, envelope=False):
+def walk(raw, where, deny, hits, envelope=False):
     """Look at one stream; compressed data and archives are opened, however deep they are nested."""
     head = b""
     while len(head) < 512 and (more := raw.read(512 - len(head))):
         head += more
     stream = Rewound(head, raw)
-    words = deny if member in FOREIGN else deny + [word.encode() for word in AGENT_TEXT]
+    words = deny + [word.encode() for word in AGENT_TEXT]
 
     def entry(name, link, folder, content):
         inner = name.removeprefix("./").strip("/")
         spot = where + "!" + inner if where else inner
         if rule := named(inner, folder):
             hits.add(spot + ": " + rule)
+        if inner == ENGINE:
+            hits.add(spot + ": OpenCode, which is not passed on")
         text = (inner + "\0" + link).lower().encode(errors="surrogateescape")
         hits.update(spot + ": " + word.decode() for word in deny if word in text)
         if content:
-            walk(content, spot, inner, deny, hits)
+            walk(content, spot, deny, hits)
 
     try:
         if opener := decompressor(head):
-            return walk(opener(stream), where, member, deny, hits)
+            return walk(opener(stream), where, deny, hits)
         if head[257:262] == b"ustar":
             with tarfile.open(fileobj=stream, mode="r|") as archive:
                 for item in archive:
@@ -233,13 +236,13 @@ def check(target, deny):
                 hits.add(inner + ": " + rule)
             if item.is_file() and not item.is_symlink():
                 with item.open("rb") as stream:
-                    walk(stream, inner, inner, deny, hits)
+                    walk(stream, inner, deny, hits)
     elif path.is_file():
         with path.open("rb") as stream:
-            walk(stream, "", path.name, deny, hits)
+            walk(stream, "", deny, hits)
     else:
         with subprocess.Popen(["docker", "image", "save", str(target)], stdout=subprocess.PIPE) as save:
-            walk(save.stdout, "", "", deny, hits, envelope=True)
+            walk(save.stdout, "", deny, hits, envelope=True)
             while save.stdout.read(1 << 20):
                 pass
         if save.returncode:
@@ -351,6 +354,8 @@ def build(output, registry, photo_models, channel, public_key, deny, only=(), us
                 command += ["--label", f"org.opencontainers.image.{label}={value}"]
         if key == "api":
             command += ["--build-context", f"photo-models={photo_models}"]
+        if key in ("api", "code_runtime"):
+            command += ["--build-arg", "LUMEN_ENGINE=fetched"]  # OpenCode is not passed on (ENGINE above).
         subprocess.run(command + [str(export / context)], check=True)
         refuse(tag, deny)
         digest = subprocess.check_output(["docker", "image", "inspect", "--format", "{{.Id}}", tag], text=True).strip()

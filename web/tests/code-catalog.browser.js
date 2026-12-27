@@ -96,7 +96,12 @@ async page => {
  await dialog.getByRole('button',{name:'Übernehmen',exact:true}).click();
  await type.selectOption('goal');
  await page.getByRole('textbox',{name:'Dein Ziel',exact:true}).fill('Ein neuer Routinevorschlag');
+ // While the model does not answer, the suggestion says why it waits and when it is asked again.
+ Object.assign(goalTask,{state:'running',engine_trace:{provider:{state:'waiting',until:new Date(Date.now()+120000).toISOString(),quote:'Overloaded'}}});
  await page.getByRole('button',{name:'Vorschlag erstellen',exact:true}).click();
+ await page.locator('.provider-note').getByText('Wartet auf das Modell. Nächster Versuch:',{exact:false}).waitFor();
+ await page.screenshot({path:'output/playwright/code-catalog-waits.png',animations:'disabled'});
+ Object.assign(goalTask,{state:'completed',engine_trace:null});
  let confirmations=0;
  const refuse=async d=>{if(d.type()==='confirm')confirmations++;await d.dismiss();};
  page.on('dialog',refuse);

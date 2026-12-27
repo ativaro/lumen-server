@@ -1,4 +1,5 @@
 //! One bounded Streamable HTTP exchange. Authority and durable receipts belong to the caller.
+use crate::held::Watched as _;
 use crate::{api::ApiError, mcp_frames as frames, mcp_sessions as sessions};
 use axum::{
     body::{Body, Bytes},
@@ -74,11 +75,10 @@ pub(crate) struct Credential {
     pub program: Option<crate::mcp_desktop::Program>,
 }
 
+pub(crate) const UNAVAILABLE: &str =
+    "Lumen MCP-Verbindung nicht verfügbar oder nicht mehr freigegeben.";
 fn error(status: StatusCode) -> ApiError {
-    ApiError(
-        status,
-        "Lumen MCP-Verbindung nicht verfügbar oder nicht mehr freigegeben.",
-    )
+    ApiError(status, UNAVAILABLE)
 }
 fn upstream() -> ApiError {
     error(StatusCode::BAD_GATEWAY)
@@ -420,7 +420,7 @@ impl Back {
             .post(self.url.clone())
             .headers(headers)
             .body(message.to_string());
-        let _ = tokio::time::timeout(Duration::from_secs(10), request.send()).await;
+        let _ = tokio::time::timeout(Duration::from_secs(10), request.watched().send()).await;
     }
 }
 
@@ -519,7 +519,7 @@ pub(crate) async fn relay(
     let authority = credential.authority.clone();
     let result = watch
         .wait(async {
-            request.send().await.map_err(|failed| {
+            request.watched().send().await.map_err(|failed| {
                 // Nobody there: nothing went out.
                 if failed.is_connect() {
                     upstream()

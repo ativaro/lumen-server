@@ -67,8 +67,9 @@ async (page, screenshot) => {
     if (single && method === "PATCH") {
       const row = found(single[1]);
       assert(!("ai_allowed" in input) && !("checklist" in input), "Save must leave derived fields to the server");
+      // Only what changed is named; the server keeps the rest.
       if (row.revision !== input.revision) return send({detail: "Inzwischen geändert. Bitte den aktuellen Stand laden."}, 409);
-      Object.assign(row, {title: input.title, body: input.body, collection: input.collection, ai_override: input.ai_override});
+      Object.assign(row, Object.fromEntries(["title", "body", "collection", "ai_override"].filter(key => key in input).map(key => [key, input[key]])));
       row.ai_allowed = row.ai_override ?? (rules.find(rule => rule.collection === row.collection)?.allowed ?? true);
       folders.add(row.collection); return send(change(row));
     }
@@ -92,7 +93,8 @@ async (page, screenshot) => {
     // A conversation task: the fixture plays the engine, the page only shows what the server reports.
     if (path === "/tasks" && method === "POST") {
       const source = found(input.attachments[0].id), id = "70000000-0000-4000-8000-" + String(tasks.size + 1).padStart(12, "0");
-      const task = {id, title: "Notiz", prompt: input.prompt, state: "running", result: null, error: null, revision: 1, created: now, kind: "assistant", can_write: true, polls: 0};
+      // The first run asks her one step before it goes on.
+      const task = {id, title: "Notiz", prompt: input.prompt, state: tasks.size ? "running" : "waiting_approval", result: null, error: null, revision: 1, created: now, kind: "assistant", can_write: true, polls: 0};
       tasks.set(id, task);
       proposals.set(id, {id: "80000000-0000-4000-8000-" + String(tasks.size).padStart(12, "0"), document_id: source.id, operation: "remember", title: source.title,
         body: "## Kurz gesagt\n\nDrei Punkte, zwei offen.\n\n" + source.body, before: {title: source.title, body: source.body, kind: "note", revision: source.revision, review: {reason: "Zusammenfassung vorangestellt", targets: []}},
@@ -104,8 +106,15 @@ async (page, screenshot) => {
       const row = tasks.get(task[1]), done = row.state === "completed";
       if (task[2] === "/tools") return send([{id: "s1", name: "lumen_notes_read", label: "Notiz lesen", state: "completed", error: null}, {id: "s2", name: "lumen_notes_propose_edit", label: "Notizänderung vorbereiten", state: done ? "completed" : "started", error: null}]);
       if (task[2] === "/proposals") return send(done ? [proposals.get(row.id)] : []);
-      if (++row.polls >= 2) Object.assign(row, {state: "completed", result: "Ich habe eine kurze Zusammenfassung vorangestellt. Bitte prüfe den Vorschlag.", revision: 2});
+      if (row.state === "running" && ++row.polls >= 2) Object.assign(row, {state: "completed", result: "Ich habe eine kurze Zusammenfassung vorangestellt. Bitte prüfe den Vorschlag.", revision: 2});
       return send(row);
+    }
+    const step = /^\/tasks\/([^/]+)\/(tool-approvals|approvals\/tool\/web)$/.exec(path);
+    if (step && tasks.has(step[1])) {
+      const row = tasks.get(step[1]);
+      if (step[2] === "tool-approvals") return send(row.state === "waiting_approval" ? [{id: "web", title: "Internetseite lesen", body: "https://example.org/angebot", together: false}] : []);
+      row.state = "running";
+      return send({state: "queued"});
     }
     const decision = /^\/proposals\/([^/]+)(\/approve|\/undo)?$/.exec(path);
     if (decision) {
@@ -158,7 +167,6 @@ async (page, screenshot) => {
   await collection("Journal").click(); await settled();
   assert(dialogs === 0 && await page.getByLabel("Notiztitel").inputValue() === "stefan day 2 – Entwurf", "A collection change keeps the unsaved draft without asking");
   assert(await geometry() === frame, "An unsaved draft must not move a pane");
-  await page.getByRole("button", {name: "Speichern", exact: true}).click();
   await page.getByText(/Gespeichert · Version 2/).waitFor();
   await collection("Alle Notizen").click(); await settled();
 
@@ -237,12 +245,18 @@ async (page, screenshot) => {
   assert(await sheet.getByText("Diese Notiz ist für Lumen gesperrt.").isVisible() && await sheet.getByRole("textbox").count() === 0, "A locked note cannot be discussed");
   if (screenshot) await screenshot("lumen-gesperrt");
   await sheet.getByRole("button", {name: "Lesen für diese Notiz erlauben"}).click();
-  assert(await sheet.getByText("Bitte zuerst speichern.").isVisible() && !calls.some(call => call.path === "/tasks"), "Only the saved state is discussed");
-  await sheet.getByRole("button", {name: "Speichern"}).click();
   await sheet.getByRole("button", {name: "Kurz zusammenfassen"}).waitFor();
+  assert(!calls.some(call => call.path === "/tasks"), "Allowing asks nothing by itself");
   const source = notes.find(item => item.title === "2026-10-21");
   await sheet.getByRole("button", {name: "Kurz zusammenfassen"}).click();
+  // What the run asks her stands in the sheet, on the card of the conversation.
+  const allow = sheet.getByRole("button", {name: "Erlauben", exact: true});
+  await allow.waitFor();
+  assert((await sheet.innerText()).includes("https://example.org/angebot"), "What the step would read is not shown");
+  if (screenshot) await screenshot("lumen-schritt");
+  await allow.click();
   await sheet.locator(".note-discuss-working").waitFor();
+  assert(calls.filter(call => call.path.endsWith("/approvals/tool/web")).length === 1, "Her yes to the step is not one call");
   const asked = calls.find(call => call.path === "/tasks").input;
   assert(JSON.stringify(asked.attachments) === JSON.stringify([{id: source.id, kind: "note", revision: source.revision, mode: "reference"}]), "The note is attached as a reference at its saved revision");
   assert(asked.prompt.includes("Vorschlag") && asked.kind === "assistant", "The request is a prompt for the model");

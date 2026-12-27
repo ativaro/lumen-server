@@ -35,7 +35,7 @@ from test_rust_api import auth, rust_server as rust_server  # noqa: F401
 from test_taskexec_audio import media, recording, wav  # noqa: F401
 
 NAME = "lumen_media_transcribe"
-GONE = dict(id="00000000-0000-4000-8000-000000000001", revision=1, action="trash")
+GONE = dict(id="00000000-0000-4000-8000-000000000001", revision=1, action="rename", name="neu.txt")
 
 
 def turns(run):
@@ -92,6 +92,9 @@ def test_her_yes_wakes_the_conversation_with_what_became_of_the_step(isolated_da
 def test_one_card_wakes_one_turn_which_knows_every_step_of_it(isolated_database, rust_server, people):
     anna, ben, _ = people
     run = others_words_read(anna, ben)
+    services = [dict(id=str(uuid.uuid4()), revision=1)]
+    with connection() as db:
+        db.execute("UPDATE tasks SET service_refs=%s::jsonb WHERE id=%s", (json.dumps(services), run["id"]))
     holds(run, "lumen_drive_edit", GONE)
     holds(run, "lumen_drive_create_folder", dict(name="Ablage"))
     edit, folder = steps(anna, run)
@@ -104,6 +107,8 @@ def test_one_card_wakes_one_turn_which_knows_every_step_of_it(isolated_database,
     prompt = woken["prompt"]
     assert "lumen_drive_edit" in prompt and "not done: Datei nicht gefunden." in prompt and "lumen_drive_create_folder" in prompt and "Ablage" in prompt, prompt
     assert woken["parent_id"] == run["id"]
+    # The turn keeps the services of the run whose order it goes on with.
+    assert woken["service_refs"] == services
     # Once: a second yes to a step that is decided is refused, and nothing wakes again.
     assert anna.client.post(f"/api/acts/{folder['id']}/decision", json=dict(allow=True)).status_code == 409
     assert len(turns(run)) == 2
@@ -312,8 +317,9 @@ def test_a_card_allowed_after_stopping_never_writes_the_conversation_on(isolated
     holds(run, "lumen_notes_create", dict(title="Selbst", body="x"))
     step, = steps(anna, run)
     stop(anna, run)
-    # As before: a card of a stopped run makes nothing any more, and nothing wakes the conversation.
-    assert decide(anna, step)["state"] == "failed"
+    # A stop ends what the run had prepared: it reads as declined, her yes is refused and nothing wakes the conversation.
+    assert anna.client.post(f"/api/acts/{step['id']}/decision", json=dict(allow=True)).status_code == 409
+    assert [row["state"] for row in steps(anna, run)] == ["declined"]
     assert len(turns(run)) == 1 and notes(anna) == [] and wakes(run) == []
     # A later answer of the same conversation is stopped while the card of an earlier one is still open.
     run = others_words_read(anna, ben)

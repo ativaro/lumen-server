@@ -25,6 +25,8 @@
 .infra-view, .infra-side { min-height: 0; overflow-y: auto; scrollbar-gutter: stable; }
 .infra-view { padding-right: 20px; }
 .infra-side { display: flex; flex-direction: column; gap: 12px; padding: 0 4px 0 20px; border-left: 1px solid var(--line); }
+/* The column scrolls; a card of hers in it is never squeezed to its buttons. */
+.infra-side > * { flex-shrink: 0; }
 .infra-side > header { display: flex; align-items: center; min-height: 32px; }
 .infra-side > header h2 { flex: 1; margin: 0; }
 .infra-close { display: none; }
@@ -372,6 +374,8 @@ a.infra-row:hover { background: var(--soft); }
 .infra-plan li.changes { margin-left: -8px; padding-left: 6px; border-left: 2px solid var(--warning); }
 .infra-plan .infra-free { color: var(--warning); }
 .infra-plan .infra-free a { color: inherit; }
+.infra-fed { margin-top: 4px; }
+.infra-fed summary { cursor: pointer; color: var(--muted); font-size: 12px; }
 .infra-adopt { display: flex; flex-direction: column; gap: 6px; }
 @media (max-width: 520px) {
   .infra-plan li { flex-wrap: wrap; }

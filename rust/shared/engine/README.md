@@ -46,15 +46,17 @@ side.
   - An engine that is idle for 15 s without finishing the reply and without waiting has given up (a
     model it does not know, a failing plugin): `Observer::abandoned()` makes the error and gets the
     first line of the engine's last `session.error`. Such an error alone ends nothing.
+- `jobs` and `cancel_job` (OpenCode 2): the subagents and shell commands that still run, of one
+  session and its agents' or of all. `response` does not look at them; the desktop service does.
+  Engines that share a database list each other's work: `runs_shell` says whether the asked process
+  runs a shell command.
 - `frames`: complete SSE and JSON frames, checked before use (duplicate keys, size, secrets that
   must not be reflected); the engine's event stream and the server's MCP relay read them alike.
 - `python`: JSON text as Python's `json.dumps` writes it, for digests and stamps that must stay
   byte-identical with ones Python wrote.
 - `PLUGIN`: the plugin (`src/lumen-continuity.mjs`) both sides load into every engine, with the
-  engine's own hooks and no patch to it: guidance for a compaction; the system text of the session's
-  prompt for the steps the engine takes under its own "Continue" message after compacting; and a
-  context size of 128,000 tokens for a model the engine knows none for, which would otherwise never
-  be compacted by itself (`limit.context` in the engine's configuration states a model's own).
+  engine's own hook and no patch to it: guidance for a compaction. `PLUGIN_V2` also keeps what the person wrote
+  and no model had answered before a compaction, word for word, until the engine shortens again after an answer.
 
 ## Checks
 

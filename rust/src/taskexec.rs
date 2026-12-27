@@ -57,12 +57,50 @@ fn hidden(error: ApiError) -> Failure {
         Failure::Denied
     } else if busy(&error) {
         shown(BUSY)
+    } else if crate::service_config::broken(&error) {
+        // Where a broken access ends something after all, the person reads exactly that.
+        shown(error.1)
     } else {
         Failure::Other
     }
 }
 fn shown(text: &str) -> Failure {
     Failure::Shown(text.to_owned())
+}
+
+/// Every run is given the memory that fits its task, by the rights of the person, with `notes` the notes too: what
+/// `rows` do not hold yet, each cut to an excerpt, the memory best first and whole entries only (`MEMORY_CHARS`).
+async fn given_along(
+    tx: &mut crate::access::RequestTransaction,
+    task: &Value,
+    notes: bool,
+    rows: &mut Vec<Value>,
+) -> Result<(), Failure> {
+    let recalled = crate::memory_sources::recall(tx, task, notes)
+        .await
+        .map_err(hidden)?;
+    let mut room = MEMORY_CHARS;
+    for mut row in recalled.as_array().cloned().unwrap_or_default() {
+        if rows.iter().any(|known| known["id"] == row["id"]) {
+            continue;
+        }
+        let excerpt = row
+            .get("excerpt")
+            .unwrap_or(&row["body"])
+            .as_str()
+            .unwrap_or("");
+        row["excerpt"] = json!(head(excerpt, 1900));
+        if row["kind"] == "memory" {
+            // Best first, whole entries only; two line breaks set each apart.
+            let size = context::section(&row).chars().count() + 2;
+            if size > room {
+                continue;
+            }
+            room -= size;
+        }
+        rows.push(row);
+    }
+    Ok(())
 }
 
 struct Body {
@@ -84,6 +122,17 @@ struct Body {
     run_lock: Arc<OnceLock<std::fs::File>>,
     /// The audio of a rendering; it becomes the task's result file.
     audio: Mutex<Option<Vec<u8>>>,
+    /// Where the run is, for the log of one that fails: a fixed name, never anything of the run.
+    step: Mutex<&'static str>,
+}
+
+/// How often the clock has queued the run again because what ran it was gone (`engine_trace.resume.count`). A Code
+/// turn keeps its generation then, so this tells its attempts apart. A wait starts it again at 0.
+fn restarts(task: &Value) -> i32 {
+    task["engine_trace"]["resume"]["count"]
+        .as_i64()
+        .and_then(|count| i32::try_from(count).ok())
+        .unwrap_or(0)
 }
 
 /// The automation run whose step this task is, if it is one.
@@ -179,6 +228,16 @@ impl Body {
         Ok(task["tools_enabled"] == true)
     }
 
+    fn at(&self, step: &'static str) {
+        if let Ok(mut at) = self.step.lock() {
+            *at = step;
+        }
+    }
+
+    fn step(&self) -> &'static str {
+        self.step.lock().map(|step| *step).unwrap_or("unknown")
+    }
+
     fn row(&self) -> Value {
         self.task
             .lock()
@@ -192,6 +251,23 @@ impl Body {
     }
     async fn actor(&self) -> Result<RequestTransaction, Failure> {
         Ok(self.db.mcp_actor(self.actor).await?)
+    }
+
+    /// Whether the turn was queued again in the same generation while this attempt stood still: what it would still
+    /// end or write is the later attempt's. A stopped turn keeps its count.
+    async fn superseded(&self) -> bool {
+        let Ok(mut tx) = self.db.mcp_actor(self.actor).await else {
+            return false;
+        };
+        sqlx::query_scalar("SELECT coalesce((engine_trace#>>'{resume,count}')::int,0)<>$3 FROM tasks WHERE id=$1 AND generation=$2")
+            .bind(self.id)
+            .bind(self.generation)
+            .bind(restarts(&self.row()))
+            .fetch_optional(tx.connection())
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or(false)
     }
 
     /// Live consent of the running task (`consent`); a refusal over a memory that is gone says so.
@@ -254,8 +330,8 @@ impl Body {
             .await
             .map_err(|_| Failure::Other)?;
         crate::taskexec_photo::background(&mut tx, &task, &self.owner).await?;
-        let valid: Option<String> = sqlx::query_scalar("UPDATE tasks t SET lease_until=now()+interval '60 seconds' WHERE t.actor_id=lumen_uid() AND t.id=$1 AND t.generation=$2 AND t.state='running' AND t.lease_until>now() AND lumen_data_role(t.data_owner) IN ('manager','editor') AND (t.routine_id IS NULL OR EXISTS(SELECT 1 FROM routines r WHERE r.id=t.routine_id AND (r.enabled OR t.manual_run) AND r.revision=t.routine_revision)) RETURNING t.state")
-            .bind(self.id).bind(self.generation).fetch_optional(tx.connection()).await?;
+        let valid: Option<String> = sqlx::query_scalar("UPDATE tasks t SET lease_until=now()+interval '60 seconds' WHERE t.actor_id=lumen_uid() AND t.id=$1 AND t.generation=$2 AND t.state='running' AND t.lease_until>now() AND coalesce((t.engine_trace#>>'{resume,count}')::int,0)=$3 AND lumen_data_role(t.data_owner) IN ('manager','editor') AND (t.routine_id IS NULL OR EXISTS(SELECT 1 FROM routines r WHERE r.id=t.routine_id AND (r.enabled OR t.manual_run) AND r.revision=t.routine_revision)) RETURNING t.state")
+            .bind(self.id).bind(self.generation).bind(restarts(&task)).fetch_optional(tx.connection()).await?;
         guard(&self.db, &mut tx, self.id, &task)
             .await
             .map_err(hidden)?;
@@ -456,15 +532,20 @@ impl Body {
             None
         };
         if let Some(scope) = project.as_mut() {
-            // Its name and notes stand in the prompt: with others' words in it (354) the run, and so its
-            // conversation, has read them.
-            let others: bool = sqlx::query_scalar(
-                "SELECT EXISTS(SELECT 1 FROM project_collections WHERE id=($1::text)::uuid AND holds_foreign)",
+            // Its name and notes stand in the prompt: where others may have written them (a shared project, or their
+            // words in it, 354) the run, and so its conversation, has read them.
+            let hers = crate::outflow::own_read(
+                &mut tx,
+                "lumen_project_read",
+                &json!({"project_id":scope["project_id"]}),
+                &Value::Null,
+                &[],
+                &Default::default(),
+                None,
             )
-            .bind(scope["project_id"].as_str().unwrap_or(""))
-            .fetch_one(tx.connection())
-            .await?;
-            if others {
+            .await
+            .map_err(hidden)?;
+            if !hers {
                 crate::outflow::stated(&mut tx, self.id, json!({"foreign":true}))
                     .await
                     .map_err(hidden)?;
@@ -499,31 +580,7 @@ impl Body {
             None
         };
         if assistant && !continued && !closed {
-            // Every run is given the memory that fits its task, by the rights of the person.
-            let recalled = crate::memory_sources::recall(&mut tx, &task, !tooled)
-                .await
-                .map_err(hidden)?;
-            let mut room = MEMORY_CHARS;
-            for mut row in recalled.as_array().cloned().unwrap_or_default() {
-                if rows.iter().any(|known| known["id"] == row["id"]) {
-                    continue;
-                }
-                let excerpt = row
-                    .get("excerpt")
-                    .unwrap_or(&row["body"])
-                    .as_str()
-                    .unwrap_or("");
-                row["excerpt"] = json!(head(excerpt, 1900));
-                if row["kind"] == "memory" {
-                    // Best first, whole entries only; two line breaks set each apart.
-                    let size = context::section(&row).chars().count() + 2;
-                    if size > room {
-                        continue;
-                    }
-                    room -= size;
-                }
-                rows.push(row);
-            }
+            given_along(&mut tx, &task, !tooled, &mut rows).await?;
         }
         tx.commit().await?;
         let refs = task["attachments"].as_array().cloned().unwrap_or_default();
@@ -710,11 +767,28 @@ impl Body {
     async fn result(self: &Arc<Self>) -> Result<String, Failure> {
         let task = self.row();
         let kind = task["kind"].as_str().unwrap_or("");
+        self.at("context");
         let text = self.context().await?;
+        self.at(match kind {
+            "transcription" => "transcription",
+            "speech" => "speech",
+            _ => "instructions",
+        });
         match kind {
             "transcription" => {
-                crate::taskexec_audio::transcribe(&self.db, &task, self.actor, &self.owner, &**self)
-                    .await
+                let text = crate::taskexec_audio::transcribe(
+                    &self.db,
+                    &task,
+                    self.actor,
+                    &self.owner,
+                    &**self,
+                )
+                .await?;
+                // Stepped aside for another recording: queued again already, so nothing is published.
+                if text.is_none() {
+                    self.waiting.store(true, Ordering::Release);
+                }
+                Ok(text.unwrap_or_default())
             }
             "speech" => {
                 let audio = crate::taskexec_audio::render(&self.db, &task, &**self, None).await?;
@@ -961,26 +1035,16 @@ impl Body {
     }
 
     async fn tooled(self: &Arc<Self>, run: Run<'_>, text: &str) -> Result<String, Failure> {
+        self.at("session");
         if self.asking().await? {
             self.waiting.store(true, Ordering::Release);
             return Ok(String::new());
         }
-        let (session, notice) = match self.continuation().await? {
+        let (session, mut notice) = match self.continuation().await? {
             Some((session, notice)) => (Some(session), notice),
             None => (None, String::new()),
         };
-        let (mut run, text) = if session.is_some() {
-            (
-                Run {
-                    prompt: &notice,
-                    ..run
-                },
-                "",
-            )
-        } else {
-            (run, text)
-        };
-        let token = crate::access::secret(32).map_err(engine::shown)?;
+        self.at("services");
         let mut remote = crate::tool_remote::configuration(
             &self.db,
             crate::tool_remote::Run {
@@ -991,12 +1055,37 @@ impl Body {
         )
         .await
         .map_err(hidden)?;
+        // A run that begins reads what it cannot use with its order, one that goes on with what it is told then.
+        let mut text = text.to_owned();
+        if let Some(note) = remote.note() {
+            let told = if session.is_some() {
+                &mut notice
+            } else {
+                &mut text
+            };
+            *told = format!("{told}\n\n{note}");
+        }
+        let (mut run, text) = if session.is_some() {
+            (
+                Run {
+                    prompt: &notice,
+                    ..run
+                },
+                String::new(),
+            )
+        } else {
+            (run, text)
+        };
+        let token = crate::access::secret(32).map_err(engine::shown)?;
+        self.at("tools");
         let tools = self.dispatcher().await?;
         let hook = tools.clone();
         // Her own connection, or her replacement while the run's note says so.
+        self.at("model");
         let connection = Arc::new(engine::connection(&self.db, self.actor, self.id).await?.0);
         let saved = connection.clone();
         let task = self.id;
+        self.at("listener");
         let listener = Listener::start(
             token.clone(),
             std::mem::take(&mut remote.relays),
@@ -1060,7 +1149,8 @@ impl Body {
             body: self,
             tools: &tools,
         };
-        let answered = engine::respond(&self.db, &run, text, &guard).await;
+        self.at("engine");
+        let answered = engine::respond(&self.db, &run, &text, &guard).await;
         engine::finish_native(&self.db, &run, &binding).await;
         drop(listener);
         // A request of the run waits for the person: the run waits with it, with its folder and
@@ -1090,40 +1180,39 @@ impl Body {
             self.waiting.store(true, Ordering::Release);
             return Ok(String::new());
         }
-        // The provider takes no request for now: the run gives up its place and goes on later. A cancel or a pause that
-        // came meanwhile stands, and nothing is written over it.
         if let Err(Failure::Later(plan)) = &answered {
-            if !crate::taskexec_later::postpone(
-                &self.db,
-                self.actor,
-                self.id,
-                self.generation,
-                plan,
-            )
-            .await?
-            {
-                return Err(shown(engine::LIMITED));
-            }
-            // Like a wait: the run keeps its folder and publishes nothing (`wait_in` finds it queued already).
-            self.waiting.store(true, Ordering::Release);
-            // What it holds for her Erlaubnis waits now, not only once the provider answers again. The run is queued
-            // already: a notice that fails must not fail it, its end says the same.
-            let said = async {
-                let mut tx = self.actor().await?;
-                if crate::acts::waits(&mut tx, self.id).await.map_err(hidden)? {
-                    self.announce(&mut tx, &self.row(), "")
-                        .await
-                        .map_err(hidden)?;
-                    tx.commit().await?;
-                }
-                Ok::<_, Failure>(())
-            };
-            if said.await.is_err() {
-                crate::worker::log("task.notice_failed", &self.id.to_string());
-            }
+            self.later(plan).await?;
             return Ok(String::new());
         }
         answered
+    }
+
+    /// The provider takes no request for now: the run gives up its place and goes on later. A cancel or a pause that
+    /// came meanwhile stands, and nothing is written over it.
+    async fn later(&self, plan: &crate::taskexec_later::Plan) -> Result<(), Failure> {
+        if !crate::taskexec_later::postpone(&self.db, self.actor, self.id, self.generation, plan)
+            .await?
+        {
+            return Err(shown(engine::LIMITED));
+        }
+        // Like a wait: the run keeps its folder and publishes nothing (`wait_in` finds it queued already).
+        self.waiting.store(true, Ordering::Release);
+        // What it holds for her Erlaubnis waits now, not only once the provider answers again. The run is queued
+        // already: a notice that fails must not fail it, its end says the same.
+        let said = async {
+            let mut tx = self.actor().await?;
+            if crate::acts::waits(&mut tx, self.id).await.map_err(hidden)? {
+                self.announce(&mut tx, &self.row(), "")
+                    .await
+                    .map_err(hidden)?;
+                tx.commit().await?;
+            }
+            Ok::<_, Failure>(())
+        };
+        if said.await.is_err() {
+            crate::worker::log("task.notice_failed", &self.id.to_string());
+        }
+        Ok(())
     }
 
     /// Publish the result with its optional result file; `false` when the task was no longer
@@ -1165,7 +1254,8 @@ impl Body {
                     })?,
             )
         };
-        let changed: Option<Uuid> = sqlx::query_scalar("UPDATE tasks SET state='completed',result=$1,updated=now(),revision=revision+1 WHERE id=$2 AND state='running' AND lease_until>now() AND generation=$3 RETURNING id")
+        // `origin_tracked`: what this run read stands in its receipts, so it can count as her own (`conversation_read`).
+        let changed: Option<Uuid> = sqlx::query_scalar("UPDATE tasks SET state='completed',result=$1,updated=now(),revision=revision+1,engine_trace=coalesce(engine_trace-'heard','{}')||'{\"origin_tracked\":true}' WHERE id=$2 AND state='running' AND lease_until>now() AND generation=$3 RETURNING id")
             .bind(result).bind(self.id).bind(self.generation).fetch_optional(tx.connection()).await?;
         if changed.is_none() {
             tx.commit().await?;
@@ -1315,13 +1405,12 @@ impl Body {
         // What waits for her Erlaubnis is the run's one wait notice, as `wait_in` says it: her choice for decisions holds
         // for it, and it is done once no step is open (`acts`).
         let waits = crate::acts::waits(tx, self.id).await?;
-        let announce: bool = sqlx::query_scalar(concat!("SELECT ", notification_delivery::asked_from_device!("$1"), " AND ($3 OR NOT EXISTS(SELECT 1 FROM notifications WHERE user_id=lumen_uid() AND (source_key=$2 OR (task_id=$1 AND origin->'final'='true'::jsonb AND jsonb_exists(origin,'evidence')))))"))
+        let (asked, told): (bool, bool) = sqlx::query_as(concat!("SELECT ", notification_delivery::asked_from_device!("$1"), ",EXISTS(SELECT 1 FROM notifications WHERE user_id=lumen_uid() AND (source_key=$2 OR (task_id=$1 AND origin->'final'='true'::jsonb AND jsonb_exists(origin,'evidence'))))"))
             .bind(self.id)
             .bind(format!("task-message:{}", self.id))
-            .bind(waits)
             .fetch_one(tx.connection())
             .await?;
-        if !announce {
+        if !asked || told && !waits {
             return Ok(());
         }
         // A conversation about a mail is named after it, and a mail may have no subject.
@@ -1333,6 +1422,33 @@ impl Body {
             .take(300)
             .collect();
         let prefs = notification_delivery::settings(tx).await?;
+        // With decisions only in Lumen the one wait notice reaches no device: where her choice for results does, the
+        // answer is said as one as well, so that she hears once that it is there.
+        let unheard = |kind: &str| {
+            matches!(
+                prefs.modes.get(kind),
+                Some(notification_delivery::Mode::Inbox)
+            )
+        };
+        if waits && !told && !result.is_empty() && unheard("decision") && !unheard("result") {
+            notification_delivery::publish_run(
+                tx,
+                Notice {
+                    task_id: Some(self.id),
+                    title: &title,
+                    body: "Die Antwort steht im Gespräch.",
+                    kind: "result",
+                    key: &format!("task-result:{}", self.id),
+                    origin: json!({"kind":"task","id":self.id}),
+                    attention: false,
+                    proactive: false,
+                    visible: jiff::Timestamp::now(),
+                },
+                &prefs,
+                &self.owner,
+            )
+            .await?;
+        }
         notification_delivery::publish_run(
             tx,
             Notice {
@@ -1648,8 +1764,8 @@ async fn fail(
 ) -> Result<(), ApiError> {
     let message = head(message, 300);
     let mut tx = db.worker_actor(actor).await?;
-    let failed: Option<Uuid> = sqlx::query_scalar("UPDATE tasks SET state='failed',error=$1,updated=now() WHERE id=$2 AND state=$4 AND generation=$3 RETURNING id")
-        .bind(message).bind(id).bind(generation).bind(from).fetch_optional(tx.connection()).await?;
+    let failed: Option<Uuid> = sqlx::query_scalar("UPDATE tasks SET state='failed',error=$1,updated=now() WHERE id=$2 AND state=$4 AND generation=$3 AND coalesce((engine_trace#>>'{resume,count}')::int,0)=$5 RETURNING id")
+        .bind(message).bind(id).bind(generation).bind(from).bind(restarts(task)).fetch_optional(tx.connection()).await?;
     let quiet = quiet(task);
     if failed.is_some() && task["inbox_notice"] == true {
         sqlx::query("UPDATE tasks SET dismissed=true,lease_until=NULL WHERE id=$1")
@@ -1658,40 +1774,72 @@ async fn fail(
             .await?;
     }
     if failed.is_some() && !quiet {
-        let delivery = notification_delivery::settings(&mut tx).await?;
         let waits = notification_delivery::from_device(&mut tx, id).await?
             && crate::acts::waits(&mut tx, id).await?;
-        notification_delivery::publish_run(
-            &mut tx,
-            Notice {
-                task_id: Some(id),
-                title: if waits {
-                    WAITS
-                } else {
-                    "Lumen konnte den Auftrag nicht abschließen"
-                },
-                body: message,
-                kind: if waits { "decision" } else { "problem" },
-                key: &format!(
-                    "{}:{}",
-                    if waits {
-                        "task-approval"
-                    } else {
-                        "task-problem"
-                    },
-                    id
-                ),
-                origin: json!({"kind":"task","id":id}),
-                attention: true,
-                proactive: false,
-                visible: jiff::Timestamp::now(),
-            },
-            &delivery,
-            owner,
-        )
-        .await?;
+        tell(&mut tx, id, waits, message, owner).await?;
     }
     crate::drive_edit::event(&mut tx, owner, "task.changed", json!({"id":id})).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// The notice of a run that ended without its result: that it waits for her permission, where she can still allow
+/// something it had prepared, else that it could not be done.
+async fn tell(
+    tx: &mut RequestTransaction,
+    id: Uuid,
+    waits: bool,
+    body: &str,
+    owner: &Owner,
+) -> Result<(), ApiError> {
+    let (title, kind, key) = if waits {
+        (WAITS, "decision", "task-approval")
+    } else {
+        (
+            "Lumen konnte den Auftrag nicht abschließen",
+            "problem",
+            "task-problem",
+        )
+    };
+    let delivery = notification_delivery::settings(tx).await?;
+    notification_delivery::publish_run(
+        tx,
+        Notice {
+            task_id: Some(id),
+            title,
+            body,
+            kind,
+            key: &format!("{key}:{id}"),
+            origin: json!({"kind":"task","id":id}),
+            attention: true,
+            proactive: false,
+            visible: jiff::Timestamp::now(),
+        },
+        &delivery,
+        owner,
+    )
+    .await?;
+    Ok(())
+}
+
+/// A run the clock ended as interrupted: what it had prepared she can still allow, so where she asked it from a device
+/// she hears that it waits, as after a run that failed (`fail`).
+pub(crate) async fn interrupted(db: &Database, id: Uuid) -> Result<(), ApiError> {
+    let Some(task) = stored(db, id).await? else {
+        return Ok(());
+    };
+    if quiet(&task) {
+        return Ok(());
+    }
+    let owner = crate::photo_publish::owner(&task)?;
+    let mut tx = db.worker_actor(uuid(&task["actor_id"])?).await?;
+    if !notification_delivery::from_device(&mut tx, id).await?
+        || !crate::acts::waits(&mut tx, id).await?
+    {
+        return Ok(());
+    }
+    let error = task["error"].as_str().unwrap_or_default();
+    tell(&mut tx, id, true, error, &owner).await?;
     tx.commit().await?;
     Ok(())
 }
@@ -1754,6 +1902,19 @@ pub(crate) async fn execute(db: &Database, id: Uuid, generation: i32) -> Result<
         return Ok(());
     };
     if !native(&row) {
+        return Ok(());
+    }
+    // The engine's program is still being fetched: back to the clock's own list, which holds the task until it is
+    // there (`worker::clock`). No start is counted.
+    if crate::engine_program::KINDS
+        .iter()
+        .any(|kind| row["kind"] == *kind)
+        && crate::engine_program::binary().is_none()
+    {
+        let mut tx = db.worker_transaction().await?;
+        sqlx::query("UPDATE outbox o SET queued=false FROM tasks t WHERE o.task_id=$1 AND t.id=o.task_id AND t.state='queued' AND t.generation=$2")
+            .bind(id).bind(generation).execute(&mut *tx).await?;
+        tx.commit().await?;
         return Ok(());
     }
     let actor = uuid(&row["actor_id"])?;
@@ -1821,6 +1982,7 @@ pub(crate) async fn execute(db: &Database, id: Uuid, generation: i32) -> Result<
         waiting: AtomicBool::new(false),
         run_lock: Arc::default(),
         audio: Mutex::default(),
+        step: Mutex::new("check"),
     });
     let ran = async {
         body.check().await?;
@@ -1837,10 +1999,12 @@ pub(crate) async fn execute(db: &Database, id: Uuid, generation: i32) -> Result<
         tx.commit().await?;
         if row["coding"] == true {
             // A Code turn settles its own task and has no follow-ups.
+            body.at("code");
             body.coding().await?;
             return Ok(false);
         }
         if task["kind"] == "compose_pdf" {
+            body.at("pdf");
             // The isolated PDF mode publishes and settles the task itself.
             let run = Run {
                 task: id,
@@ -1855,6 +2019,7 @@ pub(crate) async fn execute(db: &Database, id: Uuid, generation: i32) -> Result<
             return Ok(false);
         }
         if photo(&task) {
+            body.at("photo");
             // The isolated publisher settles the task; only the follow-ups remain here.
             let granted = body.phone.lock().ok().and_then(|revision| *revision);
             let run = crate::taskexec_photo::Photo {
@@ -1869,9 +2034,11 @@ pub(crate) async fn execute(db: &Database, id: Uuid, generation: i32) -> Result<
         }
         let result = body.result().await?;
         if body.waiting.load(Ordering::Acquire) {
+            body.at("wait");
             body.wait().await?;
             return Ok(false);
         }
+        body.at("publish");
         body.complete(&result).await
     }
     .await;
@@ -1882,9 +2049,11 @@ pub(crate) async fn execute(db: &Database, id: Uuid, generation: i32) -> Result<
         }
         Ok(false) => Ok(()),
         Err(Failure::Denied) => denied(db, actor, id, generation).await,
+        // A restart of what runs a Code turn is no failure of it (`Body::lost`).
+        Err(_) if row["coding"] == true && body.lost().await => Ok(()),
         Err(Failure::Shown(text)) if text == crate::engine_process::SLOW.1 => put_back(&body).await,
         Err(failure) => {
-            crate::worker::log("task.failed", &id.to_string());
+            crate::worker::log_step("task.failed", &id.to_string(), body.step());
             // Known user-facing texts only; never provider bodies, secrets or prompts.
             let message = match &failure {
                 Failure::Shown(text) => text.as_str(),
@@ -1913,9 +2082,10 @@ pub(crate) async fn execute(db: &Database, id: Uuid, generation: i32) -> Result<
             && current == generation
         {
             crate::engine_process::discard(actor, id);
-            // A subtask that ended keeps its port on Lumen's computer only while a command of it runs.
-            if ended && crate::task_read::part(&body.row()) {
-                crate::own_computer::over(id).await;
+            // Nobody takes the calls of an ended run's commands any more, and a subtask that ended keeps its port
+            // on Lumen's computer only while a command of it runs.
+            if ended {
+                crate::own_computer::over(id, true).await;
             }
         }
     }
@@ -1976,6 +2146,7 @@ async fn seam(db: &Database, request: &Value) -> Result<Value, ApiError> {
         waiting: AtomicBool::new(false),
         run_lock: Arc::default(),
         audio: Mutex::default(),
+        step: Mutex::new("check"),
     });
     let tools = body
         .dispatcher()
@@ -2006,7 +2177,7 @@ async fn seam(db: &Database, request: &Value) -> Result<Value, ApiError> {
         // the next message adds about writing calls that no step of the session shows.
         operation @ ("resume" | "unshown") => {
             let messages = request["messages"].as_array().ok_or(BAD)?;
-            crate::taskexec_resume::settle(db, actor, id, generation, messages)
+            crate::taskexec_resume::settle(db, actor, id, generation, None, messages)
                 .await
                 .map(|(parts, missing)| match operation {
                     "resume" => Value::from(parts),
@@ -2022,7 +2193,9 @@ async fn seam(db: &Database, request: &Value) -> Result<Value, ApiError> {
         "execute" => {
             let call = uuid(&request["call"])?;
             let name = request["name"].as_str().ok_or(BAD)?;
-            let result = tools.execute(name, &request["arguments"], call).await?;
+            let result = tools
+                .execute(name, &request["arguments"], call, false, None)
+                .await?;
             // The model reads a refused call as its result; the seam answers with its status as well.
             match crate::tool_dispatch::TOLD
                 .lock()

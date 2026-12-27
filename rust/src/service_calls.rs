@@ -193,7 +193,7 @@ async fn authorize(
             "Dienstzugang gesperrt. Bitte in Einstellungen entsperren.",
         ));
     }
-    service_config::approved(tx, cfg["origin"].as_str().ok_or_else(invalid)?).await?;
+    service_config::approved_access(tx, &cfg).await?;
     Ok(cfg)
 }
 fn operation<'a>(cfg: &'a Value, call: &Value) -> Result<&'a Value, ApiError> {
@@ -234,34 +234,18 @@ pub(crate) async fn execute(
             .execute(tx.connection())
             .await?;
         tx.commit().await?;
-        let outcome = async {
+        let allowed = async {
             let mut tx = caller.begin(&db).await?;
             let current = owned(&mut tx, id).await?;
             let cfg = caller
                 .authorize(&db, &mut tx, &current, "executing")
                 .await?;
-            sqlx::query("SET LOCAL idle_in_transaction_session_timeout='30s'")
-                .execute(tx.connection())
-                .await?;
-            let result = service_decision::send(&cfg, &current).await;
+            // No connection is held while the service answers (`service_decision::kept`).
             tx.commit().await?;
-            result
+            Ok::<_, ApiError>((cfg, current))
         }
         .await;
-        let (state, status, result) = match outcome {
-            Ok((status, result)) => (
-                if (200..300).contains(&status) {
-                    "completed"
-                } else if read {
-                    "failed"
-                } else {
-                    "uncertain"
-                },
-                Some(i32::from(status)),
-                result,
-            ),
-            Err(_) => (if read { "failed" } else { "uncertain" }, None, Value::Null),
-        };
+        let (state, status, result) = service_decision::carry_out(&db, actor, read, allowed).await;
         let result = db
             .settle_service_call(actor, id, task, state, status, result)
             .await?;
@@ -331,24 +315,12 @@ pub(crate) async fn propose_as(
     };
     let op = operation(&cfg, &json!({"operation":body.operation}))?;
     let read = op["method"] == "GET";
-    // The same for every run: where nobody watches, a change is not stored for sending but left to the
-    // person to ask for (`tasks.watched`, written when the task was created). Nobody watches the access
-    // of a paired computer either (`Database::reader_tool`).
-    if task.as_ref().is_some_and(|task| task["watched"] != true) && !read {
-        return Err(ApiError(
-            StatusCode::FORBIDDEN,
-            "In einem Lauf, dem niemand zuschaut, ändert Lumen nichts an einem Dienst und sendet nichts. Schlage die Änderung der Person in deiner Meldung vor.",
-        ));
-    }
-    if matches!(caller, Caller::Mcp(_)) {
-        // Classify the registered operation, never a method supplied by the client.
-        let tool = if read {
-            "lumen_service_read"
-        } else {
-            "lumen_service_propose"
-        };
-        let watched = matches!(tx.session.device, Device::Mobile(_));
-        crate::acts::offered(&mut tx, tool, watched, None).await?;
+    // A run stores a change for the person's card, whether she watches it or not. Nobody watches the access of a
+    // paired computer (`Database::reader_tool`): a program asks for no change. The method is the registered
+    // operation's, never one the client supplied.
+    if !read && matches!(caller, Caller::Mcp(_)) && !matches!(tx.session.device, Device::Mobile(_))
+    {
+        return Err(ApiError(StatusCode::FORBIDDEN, crate::acts::OUTSIDE_TASK));
     }
     if read && !body.body.is_empty() {
         return Err(ApiError(
@@ -385,19 +357,12 @@ pub(crate) async fn propose_as(
         return Ok(service_decision::public(previous.0));
     }
     if let Some((task, _)) = binding {
-        let (count,pending):(i64,bool)=sqlx::query_as("SELECT count(*),coalesce(bool_or(state IN ('pending','executing')),false) FROM service_calls WHERE task_id=$1 AND user_id=lumen_uid()")
-            .bind(task).fetch_one(tx.connection()).await?;
-        if pending {
+        if sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM service_calls WHERE task_id=$1 AND user_id=lumen_uid() AND state IN ('pending','executing'))")
+            .bind(task).fetch_one(tx.connection()).await? {
             return Err(changed());
         }
-        if count >= 6 {
-            return Err(ApiError(
-                StatusCode::TOO_MANY_REQUESTS,
-                "Das Limit von sechs Dienstanfragen wurde erreicht.",
-            ));
-        }
-        if !read && sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM service_calls WHERE task_id=$1 AND user_id=lumen_uid() AND service_id=$2 AND operation=$3 AND body=$4)")
-            .bind(task).bind(id).bind(&body.operation).bind(SqlJson(&body.body)).fetch_one(tx.connection()).await? {
+        if !read && sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM service_calls WHERE task_id=$1 AND user_id=lumen_uid() AND service_id=$2 AND operation=$3 AND body=$4 AND NOT (state='failed' AND result->>$5 IS NOT NULL))")
+            .bind(task).bind(id).bind(&body.operation).bind(SqlJson(&body.body)).bind(service_decision::NOT_SENT).fetch_one(tx.connection()).await? {
             return Err(ApiError(StatusCode::CONFLICT,"Diese Änderung wurde bereits vorgeschlagen. Prüfe den Dienst und erteile bei Bedarf einen neuen Auftrag."));
         }
     }
@@ -455,8 +420,9 @@ async fn overdue(db: &Database) -> Result<(usize, usize), ApiError> {
         .fetch_all(&mut *tx).await?;
     let stale: Vec<Uuid> = sqlx::query_scalar("SELECT DISTINCT c.user_id FROM service_calls c JOIN users u ON u.id=c.user_id WHERE u.active AND c.state='executing' AND c.started<now()-interval '2 minutes'")
         .fetch_all(&mut *tx).await?;
-    // Apply the existing expiry rules to the plans a task waits for even when nobody opens the app.
-    let plan_owners: Vec<Uuid> = sqlx::query_scalar("SELECT DISTINCT p.user_id FROM infrastructure_proposals p JOIN tasks t ON t.id=p.task_id JOIN users u ON u.id=p.user_id WHERE u.active AND t.state='waiting_approval' AND p.task_generation=t.generation AND (p.state='pending' AND p.expires<=clock_timestamp() OR p.state='executing')")
+    // Apply the existing expiry rules even when nobody opens the app: to the plans a task waits for, and to every
+    // plan that was cut off while it ran, also one that no task waits for (without a question, under a Dauerfreigabe).
+    let plan_owners: Vec<Uuid> = sqlx::query_scalar("SELECT DISTINCT p.user_id FROM infrastructure_proposals p LEFT JOIN tasks t ON t.id=p.task_id JOIN users u ON u.id=p.user_id WHERE u.active AND (p.state='pending' AND p.expires<=clock_timestamp() AND t.state='waiting_approval' AND p.task_generation=t.generation OR p.state='executing' AND (p.started<now()-interval '12 minutes' OR p.started IS NULL AND p.decided<now()-interval '4 hours'))")
         .fetch_all(&mut *tx).await?;
     tx.commit().await?;
     let mut declined = crate::tool_approval::expire(db).await?;

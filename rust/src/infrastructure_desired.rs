@@ -215,7 +215,7 @@ pub(crate) async fn compared(
         && !same(before, reading)
     {
         // A plan of Lumen that began to run at the system since then may have changed it.
-        let lumen: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM infrastructure_proposals WHERE user_id=lumen_uid() AND system_id=$1 AND started IS NOT NULL AND started>=$2::text::timestamptz)")
+        let lumen: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM infrastructure_proposals WHERE user_id=lumen_uid() AND system_id=$1 AND started IS NOT NULL AND started>=$2::text::timestamptz AND steps @> '[{\"kind\":\"changes\"}]')")
             .bind(system)
             .bind(at)
             .fetch_one(tx.connection())

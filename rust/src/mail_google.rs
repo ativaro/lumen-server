@@ -822,7 +822,9 @@ impl Asked {
             Read::Recent(look) => return Ok(Self::Recent(look)),
             Read::Headers(page) => page,
             Read::Scan(scan) => scan.page,
-            Read::Attachment(_) | Read::Messages(_) => return Err(invalid()),
+            Read::Attachment(_) | Read::Messages(_) | Read::Original(_) => {
+                return Err(invalid());
+            }
         };
         let label = crate::mail_transport::mailbox_name(&page.folder)?;
         let token = match page.before {
@@ -1313,7 +1315,7 @@ pub(crate) async fn source(
 /// The bytes of one attachment, checked against what she released.
 async fn content(file: Attachment) -> Result<(Value, Vec<u8>), ApiError> {
     let size = file.row["size"].as_u64().ok_or_else(invalid)?;
-    let mut object = crate::file_storage::Object::open(file.location, true).await?;
+    let mut object = crate::file_storage::Object::open(file.location).await?;
     let mut bytes = Vec::new();
     while object.size == size && (bytes.len() as u64) < size {
         let part = object.read(bytes.len() as u64, 57 * 1024).await?;

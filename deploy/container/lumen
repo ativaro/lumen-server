@@ -96,6 +96,8 @@ text() { # key [value ...]
   en.update_keeps_version) fmt='Lumen is already installed, and the update service manages its version. The version in this package is not installed; the running version stays as it is. Install newer versions under Settings → Administration → Server updates.';;
   de.step_prepare) fmt='%s/%s · Installation vorbereiten …';;
   en.step_prepare) fmt='%s/%s · Prepare the installation …';;
+  de.download_again) fmt='Das Herunterladen hat nicht geklappt. Neuer Versuch …';;
+  en.download_again) fmt='The download did not work. Trying again …';;
   de.origin_differs) fmt='Diese Installation hat schon eine andere Webadresse, und die lässt sich noch nicht ändern. Den Befehl ohne --origin ausführen.';;
   en.origin_differs) fmt='This installation already has a different web address, and it cannot be changed yet. Run the command without --origin.';;
   de.name_taken) fmt='Installationsname wird bereits von einer anderen Installation verwendet.';;
@@ -244,6 +246,8 @@ case $(docker info --format '{{json .SecurityOptions}}') in *rootless*) fail doc
 engine() {
  env -i PATH="$PATH" HOME="$HOME" DOCKER_CONFIG="${DOCKER_CONFIG:-$HOME/.docker}" DOCKER_HOST="${DOCKER_HOST:-$endpoint}" docker "$@"
 }
+# Docker gives up on a download when one connection drops, but keeps what it already has: up to three attempts.
+again() { "$@" || { say download_again; sleep 3; "$@"; } || { say download_again; sleep 10; "$@"; }; }
 need_x86_64 "$(engine info --format '{{.Architecture}}')"
 # Checked before anything is built or downloaded.
 if [ "$kubernetes" = false ]; then
@@ -277,7 +281,7 @@ prepare_images() {
   engine build -f "$source_root/deploy/Dockerfile.code-runtime" -t "lumen-code-runtime:$build_tag" "$source_root" || fail image_build_failed Code "$retry"
   engine build -t "lumen-rest-server:$build_tag" "$source_root/deploy/rest-server" || fail image_build_failed Backup "$retry"
   db=postgres:18.7-bookworm@sha256:1757c628698dd1ca67ff7a5fc386bfd91040afc62a45484c346c788b0cbe5402
-  engine image inspect "$db" >/dev/null 2>&1 || engine pull "$db"
+  engine image inspect "$db" >/dev/null 2>&1 || again engine pull "$db"
   temporary=$(mktemp)
   {
    for role in API WEB CODE_RUNTIME REST; do
@@ -400,7 +404,7 @@ probe() {
 }
 case "$action" in
  install)
-  engine image inspect "$LUMEN_API_IMAGE" >/dev/null 2>&1 || engine pull "$LUMEN_API_IMAGE"
+  engine image inspect "$LUMEN_API_IMAGE" >/dev/null 2>&1 || again engine pull "$LUMEN_API_IMAGE"
   engine run --rm --network=none --read-only --cap-drop=ALL --security-opt=no-new-privileges --env "LUMEN_LANG=$lang" --entrypoint /usr/local/bin/lumen-backend "$LUMEN_API_IMAGE" container-install preflight
   step=$((step + 1)); say step_prepare "$step" "$steps"
   if [ ! -e "$directory/.env" ]; then
@@ -443,7 +447,7 @@ for container in $(engine ps -aq --filter "label=com.docker.compose.project=$nam
 done
 case "$action" in
  install|start)
-  if [ "$pull" = true ]; then compose pull; fi
+  if [ "$pull" = true ]; then again compose pull; fi
   step=$((step + 1)); say step_start "$step" "$steps"
   # A first database setup that is cut off (power cut, restart) leaves half a database that PostgreSQL never opens
   # again. The note is made while the database folder is empty and removed once the database listens on the network,

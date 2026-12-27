@@ -324,7 +324,6 @@ def send_turn(client, base, session, text="Hallo", model="prov/m1"):
 def test_slow_engine_metadata_never_blocks_project_operations(runtime):
     from concurrent.futures import ThreadPoolExecutor
     base, _ = project(runtime)
-    assert runtime.post(base + "/open", json={"configuration": {}}).status_code == 200
     slow = runtime.post(base + "/engine/session", json={"title": "slow"}).json()["id"]
     with ThreadPoolExecutor(max_workers=1) as pool:
         # V2 checks the bound session metadata immediately before the prompt.
@@ -356,18 +355,26 @@ def test_managed_targets_over_http(runtime):
     assert runtime.request("DELETE", "/ssh-targets/" + row["id"], json={"revision": 1}).json() == {"removed": True}
 
 
+def test_only_a_turn_starts_an_engine_and_it_names_its_conversation(runtime):
+    base, _ = project(runtime)
+    refused = runtime.post(base + "/open", json={"configuration": turn_config(), "mode": "build"})
+    assert refused.status_code == 500, refused.text
+    assert not (folder(runtime, base) / "profiles").exists()
+
+
 def test_engine_conversations_stay_inside_their_project_and_profile(runtime):
     base, head = project(runtime)
-    opened = runtime.post(base + "/open", json={"configuration": {"model": "prov/m1", "permission": {"edit": "allow"}}, "mode": "plan"})
+    created = runtime.post(base + "/engine/session", json={"title": "Erstes Gespräch"})
+    assert created.status_code == 200, created.text
+    session = created.json()["id"]
+    opening = {"configuration": turn_config(permission={"edit": "allow"}), "session_id": session, "mode": "plan"}
+    opened = runtime.post(base + "/open", json=opening)
     assert opened.status_code == 200, opened.text
     assert opened.json()["head"] == head and opened.json()["preview_port"] > 0
     assert runtime.get(base + "/status").json()["mode"] == "plan"
     assert runtime.put(base + "/file", params={"path": "x"}, content=b"x").status_code == 403
-    assert runtime.post(base + "/open", json={"configuration": {}, "mode": "review"}).status_code == 422
-    assert runtime.post(base + "/open", json={"configuration": {}, "directory": "/"}).status_code == 500
-    created = runtime.post(base + "/engine/session", json={"title": "Erstes Gespräch"})
-    assert created.status_code == 200, created.text
-    session = created.json()["id"]
+    assert runtime.post(base + "/open", json=opening | {"mode": "review"}).status_code == 422
+    assert runtime.post(base + "/open", json=opening | {"directory": "/"}).status_code == 500
     assert [row["id"] for row in runtime.get(base + "/engine/session").json()] == [session]
     assert runtime.get(f"{base}/engine/session/{session}").json()["title"] == "Erstes Gespräch"
     assert runtime.get(base + "/engine/session/ses_unknown").status_code == 404
@@ -388,10 +395,10 @@ def test_engine_conversations_stay_inside_their_project_and_profile(runtime):
     assert answer["echo"]["text"] == "Hallo" and answer["path"] == f"/api/session/{session}/prompt"
     assert answer["instruction"] == "Test instruction" and answer["env"]["OPENCODE_DB"] == ":memory:"
     config = answer["config"]
-    # Lumen owns these settings: no directory outside the project, no shell without a build target.
+    # Lumen owns these settings: no directory outside the project, no shell of the engine's own.
     assert config["permission"]["external_directory"] == "deny" and config["permission"]["bash"] == "deny"
-    assert config["shell"].endswith("lumen-code-shell") and config["plugins"][-1].endswith("/plugins/continuity/")
-    assert answer["env"]["LUMEN_CODE_MODE"] == "plan" and answer["env"]["LUMEN_CODE_WORKLOAD_URL"] is None
+    assert "shell" not in config and config["plugins"][-1].endswith("/plugins/continuity/")
+    assert answer["env"]["LUMEN_CODE_MODE"] == "plan" and answer["env"]["SHELL"] is None
     # The engine never inherits the runtime's own capability.
     assert answer["env"]["LUMEN_CODE_RUNTIME_TOKEN"] is None
     # The isolation request: the profile is the only writable folder, the project read-only outside a build.
@@ -420,6 +427,23 @@ def test_engine_conversations_stay_inside_their_project_and_profile(runtime):
     assert len(runtime.get(base + "/engine/session", params={"limit": 1}).json()) == 1
 
 
+def test_a_stored_conversation_is_read_and_continued_under_any_engine_version(runtime):
+    """A stored conversation carries the format of its record, not the engine's version: a switch of the engine
+    loses none, and after a return the older server reads what was written meanwhile."""
+    base, _ = project(runtime)
+    session = runtime.post(base + "/engine/session", json={}).json()["id"]
+    index = folder(runtime, base) / ".sessions-v2.json"
+    records = json.loads(index.read_text())
+    records[session]["info"]["version"] = "2.4.6"  # as stored by the servers before this one
+    index.write_text(json.dumps(records))
+    read = runtime.get(f"{base}/engine/session/{session}")
+    assert (read.status_code, read.json().get("version")) == (200, "2.4.6"), read.text
+    start_turn(runtime, base, session)
+    assert send_turn(runtime, base, session)["echo"]["text"] == "Hallo"
+    new = runtime.post(base + "/engine/session", json={}).json()["id"]
+    assert json.loads(index.read_text())[new]["info"]["version"] == "2.4.6"
+
+
 def test_reading_a_conversation_never_takes_the_engine_from_a_starting_turn(runtime):
     """Staging, 10.12.2026: the page reads while a turn starts. The engine the turn opened stays until its answer."""
     from concurrent.futures import ThreadPoolExecutor
@@ -445,35 +469,6 @@ def test_reading_a_conversation_never_takes_the_engine_from_a_starting_turn(runt
     answer = send_turn(runtime, base, mine, model="prov/turn")
     assert answer["config"]["model"] == "prov/turn", "the prompt reaches the engine the turn opened"
     assert read(other) != held, "with the answer the engine is free again"
-
-
-def test_reading_the_open_conversation_never_ends_a_new_one(runtime):
-    """„Neues Gespräch“: the page keeps reading the open conversation until the new one is there."""
-    from concurrent.futures import ThreadPoolExecutor
-    base, _ = project(runtime)
-    old = runtime.post(base + "/engine/session", json={}).json()["id"]
-    held = (409, "OpenCode arbeitet noch in einem anderen Gespräch.")
-
-    def read():
-        reply = runtime.get(f"{base}/engine/session/{old}/message")
-        return reply.status_code, reply.json().get("detail")
-
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        creating = pool.submit(runtime.post, base + "/engine/session", json={"title": "second, slowly"})
-        time.sleep(0.7)  # the new conversation's engine runs, the conversation is not there yet
-        meanwhile = read()
-        created = creating.result(timeout=20)
-        assert (created.status_code, created.json().get("id")) == (200, "ses_second"), created.text
-        assert meanwhile == held
-    assert read() != held, "with the new conversation the engine is free again"
-
-    # Also when the asker leaves in the middle (the page is closed): nothing stays held.
-    with pytest.raises(httpx.ReadTimeout):
-        runtime.post(base + "/engine/session", json={"title": "second, slowly"}, timeout=0.7)
-    deadline = time.monotonic() + 10
-    while read() == held:
-        assert time.monotonic() < deadline, "the engine stayed held after the asker left"
-        time.sleep(0.2)
 
 
 from test_code_external_execution import AGENTS, ssh_target as ssh_target  # noqa: E402  a real loopback sshd
@@ -610,7 +605,7 @@ def test_readiness_check_reports_only_the_target_and_refuses_what_is_not_safe(ss
     assert client.post(base + "/execution-check", json={"target": "builder"}).status_code == 500
 
 
-def test_plan_mode_engine_cannot_run_commands_on_the_target(ssh_target, monkeypatch, tmp_path):
+def test_no_engine_has_a_way_of_its_own_to_the_target(ssh_target, monkeypatch, tmp_path):
     from code_runtime_native import runtime as native
     monkeypatch.setenv("LUMEN_CODE_RUNTIME_TOKEN", TOKEN)
     base = f"/projects/{ssh_target.root.parent.name}/{uuid4()}"
@@ -621,20 +616,20 @@ def test_plan_mode_engine_cannot_run_commands_on_the_target(ssh_target, monkeypa
         client = service.client
         assert client.post(base + "/create").status_code == 200
         assert client.post(base + "/execution", json={"target": "builder"}).json()["available"] is True
-        assert client.post(base + "/open", json={"configuration": {}, "mode": "plan"}).status_code == 200
         session = client.post(base + "/engine/session", json={}).json()["id"]
         start_turn(client, base, session, mode="plan")
-        env = send_turn(client, base, session)["env"]
-        # A planning engine gets no way to the target at all, even with a target selected.
-        assert env["LUMEN_CODE_MODE"] == "plan" and env["LUMEN_CODE_WORKLOAD_URL"] is None
-        assert env["LUMEN_CODE_WORKLOAD_TOKEN"] is None
-        assert client.post(base + "/open", json={"configuration": {}, "mode": "build"}).status_code == 200
-        building = client.post(base + "/engine/session", json={}).json()["id"]
-        start_turn(client, base, building, mode="build")
-        env = send_turn(client, base, building)["env"]
-        assert env["LUMEN_CODE_MODE"] == "build" and env["LUMEN_CODE_WORKLOAD_URL"].startswith("http://127.0.0.1:")
-        # The broker itself checks its token.
-        assert httpx.get(env["LUMEN_CODE_WORKLOAD_URL"] + "/jobs").status_code in (401, 403)
+        sessions = {"plan": session}
+        # Even with a target selected: commands reach it through `lumen_computer_run` only, never from the engine.
+        for mode in ("plan", "build"):
+            if mode not in sessions:
+                sessions[mode] = client.post(base + "/engine/session", json={}).json()["id"]
+                start_turn(client, base, sessions[mode], mode=mode)
+            answer = send_turn(client, base, sessions[mode])
+            env, config = answer["env"], answer["config"]
+            assert env["LUMEN_CODE_MODE"] == mode and env["SHELL"] is None
+            assert env["LUMEN_CODE_WORKLOAD_URL"] is None and env["LUMEN_CODE_WORKLOAD_TOKEN"] is None
+            assert "shell" not in config and config["permission"]["bash"] == "deny"
+            assert answer["start"]["scope"]["tool_port"] is None
     assert not list((tmp_path / "remote").glob("*/working/BAD"))
     assert not (tmp_path / base.split("/")[2] / base.split("/")[3] / "working" / "BAD").exists()
 
@@ -808,7 +803,7 @@ anyio.run(main)
         assert client.post(base + "/create").status_code == 200
         assert client.post(base + "/execution", json={"target": "builder"}).json()["available"] is True
         # Programs on the target serve a conversation that builds; a planning one never reaches them.
-        assert client.post(base + "/open", json={"configuration": {}, "mode": "build"}).status_code == 200
+        assert client.post(base + "/mode", json={"mode": "build"}).status_code == 200
         listed = client.get(base + "/stdio").json()
         assert listed["names"] == []
         binding = str(uuid4())
@@ -844,7 +839,10 @@ def test_the_engine_uses_only_the_bundled_plugin_and_keeps_the_model_choice(runt
     config = send_turn(runtime, base, session, model=model)["config"]
     assert "plugin" not in config and config["plugins"] == [
         "-opencode.provider.ollama", "-opencode.provider.lmstudio", "-opencode.provider.vllm",
-        "-opencode.tools", "file:///runner/plugins/continuity/"]
+        "-opencode.tools", "-opencode.mcp.skill", "-opencode.tool.cross-session", "-opencode.provider.claude-context-caps",
+        "-opencode.provider.openai-context-caps", "file:///runner/plugins/continuity/"]
+    # No turn has the engine's subagents (`permission` of the turn), so nothing is set for them.
+    assert "experimental" not in config
     assert config["model"] == "selected-provider/selected-model"
     assert config["permission"]["external_directory"] == "deny" and config["permission"]["bash"] == "deny"
     assert "COPY rust/shared/engine/src/lumen-continuity-v2.mjs /runner/plugins/continuity/index.mjs" in (

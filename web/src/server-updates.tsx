@@ -60,6 +60,8 @@ type Status = {
   bridge_blocked?: boolean;
   active?: number;
   devices?: Device[];
+  /** Why an update did not happen: a sentence Lumen or its release tool wrote. */
+  reason?: { de: string; en: string } | null;
 };
 type Panel = "install" | "later" | "rollback" | "policy";
 type Intent = { panel: Panel; target?: Release; offer?: string; impact?: string };
@@ -287,6 +289,9 @@ export function ServerUpdates({ active: visible = true, before }: {
             ? tr("Ein Auftrag läuft noch. Lumen wartet, bis er fertig ist.")
             : tr("{0} Aufträge laufen noch. Lumen wartet, bis sie fertig sind.").replace("{0}", String(active));
   const consequences = JSON.stringify([deviceRisk, s?.mode, s?.returnable]);
+  // After a way back the page is older than the sentence, so it brings its English along. One without is the
+  // update service's own, whose English is in the catalogue.
+  const why = s?.reason ? (s.reason.en && !locale().startsWith("de") ? s.reason.en : tr(s.reason.de)) : "";
   function open(panel: Panel, target = candidate) {
     setDialog({ panel, target, offer: s?.offer, impact: consequences });
     setMode(bridges && s?.mode === "automatic" ? "download" : (s?.mode ?? "notify"));
@@ -302,6 +307,7 @@ export function ServerUpdates({ active: visible = true, before }: {
     if (phase === "recovery_failed")
       return [
         failedTitle,
+        ...(why ? [why] : []),
         tr("Lumen bleibt vorerst geschlossen. Jemand muss am Server nachsehen. Deine Daten und die Sicherung bleiben erhalten."),
       ];
     if (phase === "opening_failed")
@@ -309,7 +315,8 @@ export function ServerUpdates({ active: visible = true, before }: {
     if (phase === "recovering")
       return [failedTitle, tr("Die vorige Version wird wiederhergestellt. Diese Seite macht von selbst weiter.")];
     if (running) {
-      if (phase === "waiting") return [tr("Lumen wartet auf laufende Aufträge"), activity, tr("Danach geht es von selbst weiter.")];
+      if (phase === "waiting")
+        return [why ? tr("Das Update wartet noch") : tr("Lumen wartet auf laufende Aufträge"), why || activity, tr("Danach geht es von selbst weiter.")];
       if (phase === "downloading") return [tr("Update wird geladen"), tr("Du kannst weiterarbeiten.")];
       if (phase === "scheduled") {
         if (!cluster) return [tr("Update beginnt gleich"), tr("Lumen fängt in wenigen Augenblicken an.")];
@@ -349,26 +356,33 @@ export function ServerUpdates({ active: visible = true, before }: {
             : "Die Prüfung ist fehlgeschlagen. Lumen bleibt, wie es ist. Suche später noch einmal.",
         ),
       ];
+    if (missed && why) return [tr("Das Update wurde nicht installiert"), why, tr("Lumen ist unverändert.")];
     if (missed)
       return [
         tr("Das Update wurde nicht installiert"),
         tr("Die gewählte Zeit ist vorbei, Lumen ist unverändert. Installiere es, wenn es dir passt."),
         ...(cluster ? [tr("Der Rechner, der die Updates einspielt, muss dafür eingeschaltet sein.")] : []),
       ];
-    if (phase === "recovered")
-      return cluster
-        ? [tr("Die vorige Version läuft wieder"), tr("Du musst nichts tun.")]
+    if (phase === "recovered") {
+      if (cluster) return [tr("Die vorige Version läuft wieder"), tr("Du musst nichts tun.")];
+      return why
+        ? [failedTitle, tr("Die vorige Version läuft wieder."), why, tr("Deine Daten sind da.")]
         : [failedTitle, tr(s?.message), tr("Deine Daten sind da.")];
+    }
     if (phase === "failed") {
+      // Also a check or download that did not get through: nothing was switched.
+      if (!cluster && why) return [tr("Das hat nicht geklappt"), why, tr("Lumen läuft weiter wie bisher.")];
       if (!cluster)
-        // Also a check or download that did not get through: nothing was switched.
         return [
           tr("Das hat nicht geklappt"),
           tr("Lumen läuft weiter wie bisher. Versuch es noch einmal. Der Grund steht unter „Technische Details“."),
         ];
+      // With a reason, what it asks for comes first; the version that failed stays used up until it is offered again.
       return candidate
-        ? [failedTitle, tr("Lumen läuft mit der bisherigen Version. Wer deinen Server betreut, muss nachsehen, bevor du es noch einmal versuchen kannst.")]
-        : [tr("Das Update ist noch nicht bestätigt"), tr("Die neue Version läuft. Wer deinen Server betreut, muss noch nachsehen.")];
+        ? [failedTitle, ...(why
+            ? [why, tr("Lumen läuft mit der bisherigen Version. Wer deinen Server betreut, muss das Update danach neu anbieten.")]
+            : [tr("Lumen läuft mit der bisherigen Version. Wer deinen Server betreut, muss nachsehen, bevor du es noch einmal versuchen kannst.")])]
+        : [tr("Das Update ist noch nicht bestätigt"), ...(why ? [why] : []), tr("Die neue Version läuft. Wer deinen Server betreut, muss noch nachsehen.")];
     }
     if (phase === "changed")
       return [tr("Auf dem Server läuft eine andere Version"), tr("Sie wurde nicht über diese Seite installiert. Du musst nichts tun.")];
@@ -576,6 +590,7 @@ export function ServerUpdates({ active: visible = true, before }: {
                   ? "Du bist zur vorigen Version zurückgegangen. Diese Version installiert Lumen nicht von selbst noch einmal."
                   : "Diese Version hat beim letzten Mal nicht geklappt. Lumen installiert sie nicht von selbst noch einmal.",
               )}
+              {!s.held_by_choice && !wrong && why && " " + why}
             </p>
           )}
           {deviceRisk && offered && (
@@ -622,7 +637,19 @@ export function ServerUpdates({ active: visible = true, before }: {
               {fact("Meldung", s.message && tr(s.message))}
               {fact(
                 "Letzter Termin",
-                s.last_plan && slot(s.last_plan) + " · " + tr(outcomes[s.outcome || phase] ?? "Läuft"),
+                s.last_plan &&
+                  slot(s.last_plan) + " · " + tr(missed && why ? "Nicht installiert" : (outcomes[s.outcome || phase] ?? "Läuft")),
+              )}
+              {fact(
+                "Mehr dazu",
+                // No sentence for it: where the person who looks after the server finds the cause.
+                !why &&
+                  (missed || ["failed", "recovered", "recovery_failed"].includes(phase)) &&
+                  tr(
+                    cluster
+                      ? "Die Dateien ship-*.log auf dem Rechner, der die Updates einspielt"
+                      : "updater/diagnostic.json im Datenordner von Lumen auf dem Server",
+                  ),
               )}
               {fact("Sicherung", s.snapshot)}
               {fact(

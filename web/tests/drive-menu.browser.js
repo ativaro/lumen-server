@@ -71,6 +71,7 @@ async page => {
     if(p.endsWith('/content')) return route.fulfill({contentType:'text/plain',body:'Bewusst ausgewählte synthetische Workshopnotiz.'});
     if(p==='/api/notifications') return route.fulfill({json:{items:[],unread:0,next:null}});
     if(p==='/api/conversations') return route.fulfill({json:{items:[],next:null}});
+    if(p==='/api/context/sources') return route.fulfill({json:{items:[],next_offset:null}});
     if(p==='/api/sync-preferences') return route.fulfill({json:{enabled:false,revision:1,profile:{}}});
     if(p==='/api/persona') return route.fulfill({json:{presets:[],profile:{}}});
     return route.fulfill({json:[]});

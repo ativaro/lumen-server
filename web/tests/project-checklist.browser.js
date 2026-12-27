@@ -41,7 +41,8 @@ async page=>{
       if(tail==='/action'){
         if(method==='POST'){runCount++;runReads=0;t.last_action={kind:'task',id:'40000000-0000-4000-8000-000000000001',entry_id:action.id};}
         else runReads++;
-        data={kind:'task',run:{id:'40000000-0000-4000-8000-000000000001',revision:1,state:runReads>0?'completed':'queued',result:runReads>0?'Studio Nord: Montage enthalten.\n\nStudio Süd: Montage zusätzlich.':''}};
+        // Its model takes nothing at first, then the result is there.
+        data={kind:'task',run:{id:'40000000-0000-4000-8000-000000000001',revision:1,...runReads>1?{state:'completed',result:'Studio Nord: Montage enthalten.\n\nStudio Süd: Montage zusätzlich.'}:{state:'running',result:'',engine_trace:{provider:{state:'waiting',until:'2099-01-01T10:00:00Z',quote:'Overloaded'}}}}};
       }
     }
     await route.fulfill({json:structuredClone(data)});
@@ -76,6 +77,8 @@ async page=>{
   assert(runCount===0,'Preview executed Code');
   await review.getByRole('button',{name:'Ausführen',exact:true}).click();
   await detail.getByText(/Aufgabe weiterhin offen/).waitFor();
+  await detail.locator('.provider-note').getByText('Wartet auf das Modell. Nächster Versuch:',{exact:false}).waitFor({timeout:5000});
+  await detail.locator('.provider-note').waitFor({state:'detached'});
   assert(runCount===1&&!rows[0].done,'Execution completed the human to-do');
   await detail.getByRole('checkbox',{name:'Als erledigt markieren',exact:true}).check();
   assert(rows[0].done,'Checkbox did not persist');

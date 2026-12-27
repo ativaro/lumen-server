@@ -2,7 +2,7 @@
 async (page, origin) => {
   const check=(value,message)=>{if(!value)throw new Error(message);};
   const id='10000000-0000-4000-8000-000000000001';
-  let entry,trigger,acknowledgeCreate,creates=0,updates=0,activation=0,conflict=false;
+  let entry,trigger,acknowledgeCreate,runs=[],creates=0,updates=0,activation=0,conflict=false;
   const errors=[],queries=[],writes=[];
   page.on('pageerror',e=>errors.push(e.message));
   await page.route('**/api/**',async route=>{
@@ -37,7 +37,7 @@ async (page, origin) => {
     }
     if(path.endsWith('/block-trigger'))return reply(trigger);
     if(path.endsWith('/block-preview'))return reply({labels:['Start','Mitteilung'],writes:false});
-    if(path.endsWith('/block-runs'))return reply([]);
+    if(path.endsWith('/block-runs'))return reply(runs);
     if(path==='/project-collections')return reply({items:[],next_offset:null});
     if(path.includes('stream'))return route.fulfill({contentType:'text/event-stream',body:': ready\n\n'});
     if(path.includes('notifications'))return reply({items:[],unread:0});
@@ -103,5 +103,16 @@ async (page, origin) => {
   check(!await button('mein Team informiert ist',editor).isEnabled(),'active flow read only');
   await button('Pausieren',editor).click();await button('Aktivieren',editor).waitFor();
   check(activation===2&&queries.includes('tool')&&errors.length===0,'navigation and explicit activation: '+JSON.stringify({activation,queries,errors}));
+  // A run that waits for her says so on the automation and leads to the card.
+  const card='20000000-0000-4000-8000-000000000002';
+  runs=[{id,state:'running',cursor:1,value:{steps:[{state:'completed'},{state:'waiting_approval',waiting:card}]}}];
+  await button('Automationen',nav).click();await page.locator('[data-select-entry]').first().click();
+  const allow=editor.getByRole('link',{name:'Ansehen und erlauben'});await allow.waitFor();
+  check((await allow.getAttribute('href')).includes('task='+card),'the waiting run leads to its card');
+  for(const width of [1080,390]){
+    await page.setViewportSize({width,height:940});
+    check(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),'overflow of the waiting run at '+width);
+    await page.screenshot({path:`output/playwright/waiting-${width}.png`});
+  }
   return {creates,updates,activation,errors};
 }

@@ -10,13 +10,16 @@ use crate::{
     mail_folders::Principal,
 };
 use axum::http::StatusCode;
-use serde_json::Value;
+use serde_json::{Value, json};
 use uuid::Uuid;
 
 const CHANGED: ApiError = ApiError(
     StatusCode::CONFLICT,
     "Der Schritt ist inzwischen anders entschieden worden.",
 );
+
+/// The mailbox did not let us in: the steps of the same mailbox need not be tried (`acts::undo_card`).
+pub(crate) const UNREACHED: &str = "Das Postfach war nicht erreichbar; nichts wurde geändert.";
 
 /// Takes a done change of a mail back. The state is already `undoing` and committed.
 pub(crate) async fn undo(db: &Database, who: Who, id: Uuid) -> Result<Value, ApiError> {
@@ -29,10 +32,12 @@ pub(crate) async fn undo(db: &Database, who: Who, id: Uuid) -> Result<Value, Api
     }
     // What the mail looks like before the change is what taking it back restores. Where the steps made after it on the
     // same card were taken back again, the mail stands at what they left.
+    // The mailbox is asked under one key per try: a try it refused is over, and its receipt would answer every later one.
+    let refused = row["undo"]["refused"].as_u64().unwrap_or(0);
     let prepared = async {
         let mut change = Change::from_step(&row["undo"]["change"])?;
         change.revision = crate::acts::chain_back(&mut tx, &row, change.revision).await?;
-        let action = change.action(Uuid::new_v5(&id, b"back"))?;
+        let action = change.action(Uuid::new_v5(&id, format!("back{refused}").as_bytes()))?;
         Ok::<_, ApiError>(action)
     }
     .await;
@@ -42,6 +47,9 @@ pub(crate) async fn undo(db: &Database, who: Who, id: Uuid) -> Result<Value, Api
         Who::Actor(actor) => Principal::Actor(*actor),
     };
     let outcome = async { crate::mail_actions::perform(db, mailbox, prepared?).await }.await;
+    let unreached = matches!(&outcome, Ok(receipt) if receipt["unreached"] == true);
+    // What she is told of a refusal (`acts::refused`); the words of the mailbox stay with the step.
+    let mut why = "Zurücknehmen ist nicht gelungen; nichts wurde geändert.";
     let (state, undo, error) = match outcome {
         Ok(receipt) if receipt["state"] == "accepted" => {
             // A step of a tool passes on where the mail stands now to the steps before it (`chain_back`).
@@ -55,20 +63,19 @@ pub(crate) async fn undo(db: &Database, who: Who, id: Uuid) -> Result<Value, Api
             ("undone", kept, String::new())
         }
         // Refused before the mailbox changed anything: the step is done still, a way back is still open.
-        Ok(receipt) if receipt["state"] == "rejected" => (
-            "done",
-            None,
-            receipt["detail"].as_str().unwrap_or("").to_owned(),
-        ),
-        Err(error) if error.0.is_client_error() || error.0 == StatusCode::SERVICE_UNAVAILABLE => (
-            "done",
-            None,
-            if error.0 == StatusCode::CONFLICT {
-                "Inzwischen geändert. Zurücknehmen würde etwas Neueres überschreiben, darum bleibt es so.".to_owned()
-            } else {
-                error.1.to_owned()
-            },
-        ),
+        Ok(receipt) if receipt["state"] == "rejected" => {
+            let mut undo = row["undo"].clone();
+            undo["refused"] = json!(refused + 1);
+            (
+                "done",
+                Some(undo),
+                receipt["detail"].as_str().unwrap_or("").to_owned(),
+            )
+        }
+        Err(error) if error.0.is_client_error() || error.0 == StatusCode::SERVICE_UNAVAILABLE => {
+            why = crate::acts::refused(error.1);
+            ("done", None, why.to_owned())
+        }
         _ => (
             "undo_failed",
             None,
@@ -80,16 +87,10 @@ pub(crate) async fn undo(db: &Database, who: Who, id: Uuid) -> Result<Value, Api
         crate::acts::settle_outside(db, &who, id, state, &row["result"], undo.as_ref(), &error)
             .await?;
     if state == "done" {
-        return Err(ApiError(StatusCode::CONFLICT, error_text(&error)));
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            if unreached { UNREACHED } else { why },
+        ));
     }
     Ok(value)
-}
-
-/// The answer of a refused „Zurücknehmen“: the reason, as `acts::undo` words it for a step that stays.
-fn error_text(error: &str) -> &'static str {
-    if error.starts_with("Inzwischen geändert") {
-        "Inzwischen geändert. Zurücknehmen würde etwas Neueres überschreiben, darum bleibt es so."
-    } else {
-        "Zurücknehmen ist nicht gelungen; nichts wurde geändert."
-    }
 }

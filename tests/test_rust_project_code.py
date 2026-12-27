@@ -49,6 +49,23 @@ def test_native_project_tool_action_preserves_code_receipts_and_separate_complet
     assert rust_server.post(path,headers=auth(owner),json={**body,'request_id':str(uuid4())}).status_code==409
 
 
+@pytest.mark.parametrize('what',['her own','shared','others words in the project','from a mail'])
+def test_the_button_of_a_to_do_that_is_not_surely_hers_marks_the_run(rust_server,what):
+    """The server puts the project's name and the to-do's title and notes into the order of the run; where someone else
+    may have written them (`outflow::own_read`), the run has read what is not hers, and so has every later reader."""
+    owner,user=account();_,member=account();project=collection(owner)['id'];item=task(owner,project)
+    tool=owner.post('/api/code-library',json={'kind':'tool','title':'Compare','definition':{'prompt':'Compare the supplied evidence.'}}).json()
+    notes='Two actual offers'+(' /?app=inbox&message=1' if what=='from a mail' else '')
+    item=edit(owner,project,item,notes=notes,code_entry_id=tool['id'],code_revision=tool['revision']).json()
+    with connection() as db:
+        if what=='shared':db.execute("INSERT INTO project_collection_members VALUES(%s,%s,'editor')",(project,member['id']))
+        if what=='others words in the project':db.execute('UPDATE project_collections SET holds_foreign=true WHERE id=%s',(project,))
+    started=rust_server.post(f'/api/project-collections/{project}/tasks/{item["id"]}/action',headers=auth(owner),json={'revision':item['revision'],'request_id':str(uuid4())})
+    assert started.status_code==200,started.text
+    with connection() as db:trace=db.execute('SELECT engine_trace FROM tasks WHERE id=%s',(started.json()['run']['id'],)).fetchone()['engine_trace']
+    assert trace.get('words')=='Compare the supplied evidence.' and trace.get('foreign') is (None if what=='her own' else True),trace
+
+
 @pytest.mark.parametrize('kind',['desktop','mobile'])
 def test_native_project_tool_keeps_original_device_grant(rust_server,kind):
     if kind=='desktop':
@@ -756,6 +773,7 @@ def test_native_mail_flow_local_effects_keep_source_and_do_not_send(imap_server,
     from test_rust_mail_folders import mailbox
     from test_rust_mail_body import mixed
     mixed(imap_server);owner,user,cfg,_=mailbox(imap_server,monkeypatch,tmp_path)
+    with connection(user['id']) as db:db.execute("UPDATE mail_accounts SET preferences=jsonb_set(preferences,'{signature}','\"Gruss Alex\"') WHERE id=%s",(cfg['id'],))
     project=collection(owner)['id'];item=task(owner,project)
     if action['action']=='project':action={**action,'project_id':project,'revision':owner.get('/api/project-collections/'+project).json()['project']['revision']}
     source={'kind':'message','trigger':{'kind':'message','account_id':cfg['id'],'mailbox':'INBOX','sample':{'uid':1,'validity':'7'}}}
@@ -784,7 +802,7 @@ def test_native_mail_flow_local_effects_keep_source_and_do_not_send(imap_server,
         else:
             drafts=db.execute('SELECT * FROM mail_drafts').fetchall();assert len(drafts)==1
             assert drafts[0]['state']=='pending' and drafts[0]['recipients']==['sender@example.test']
-            assert 'Grüsse aus dem Testpostfach.' in drafts[0]['body']
+            assert 'Grüsse aus dem Testpostfach.' in drafts[0]['body'] and drafts[0]['body'].endswith('\n\nGruss Alex')
             assert drafts[0]['details']['source_id']==str(row['id'])
 
 

@@ -1,4 +1,5 @@
 //! Microsoft token envelopes. A token about to run out is renewed with no transaction open (`renew`).
+use crate::held::Watched as _;
 use crate::{
     access::{Database, RequestTransaction},
     account_sign_in,
@@ -161,7 +162,7 @@ pub(crate) async fn provider_json(
     } else {
         http.get(url)
     };
-    let response = request.send().await.map_err(|_| failed())?;
+    let response = request.watched().send().await.map_err(|_| failed())?;
     let status = response.status();
     let mut stream = response.bytes_stream();
     let mut bytes = Vec::new();

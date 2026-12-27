@@ -349,9 +349,35 @@ pub(crate) async fn details(
     let id = id.parse().map_err(|_| invalid())?;
     let mut row = result(&mut tx, id, db.origin(), task_read::Columns::Full).await?;
     crate::task_sources::report::attach(&mut tx, &mut row, db.origin()).await?;
+    if row["parent_id"].is_string() || row["rerun_of"].is_string() {
+        let before = crate::taskexec_resume::asking_before(&mut tx, id).await?;
+        if !before.is_empty() {
+            row["asks_before"] = json!(before);
+        }
+    }
     crate::notifications::shown(&mut tx, &[id], crate::notifications::visible(&headers)).await?;
     tx.commit().await?;
     Ok(Json(row))
+}
+
+/// No list shows what a person wrote to Lumen and it may be long: a row carries the beginning of the order, of what
+/// followed it, of a handed-over state and of the turns a repeat keeps; the task itself has them whole.
+fn beginnings(value: &mut Value) {
+    if let Value::Array(rows) = value {
+        rows.iter_mut().for_each(beginnings);
+    } else if let Value::Object(fields) = value {
+        for (key, value) in fields {
+            match (key.as_str(), value) {
+                ("prompt" | "checkpoint" | "text", Value::String(words)) => {
+                    if let Some((end, _)) = words.char_indices().nth(2000) {
+                        words.truncate(end);
+                    }
+                }
+                ("said" | "history_snapshot", value) => beginnings(value),
+                _ => {}
+            }
+        }
+    }
 }
 
 pub(crate) async fn list(
@@ -400,7 +426,8 @@ pub(crate) async fn list(
         let found = page(&mut tx, &ids, db.origin(), columns).await?;
         for ((id, active, created), row) in rows.into_iter().zip(found) {
             cursor = Some((active, created, id));
-            if let Some(row) = row {
+            if let Some(mut row) = row {
+                beginnings(&mut row);
                 result.push(row);
             }
             if result.len() == limit as usize {

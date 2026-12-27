@@ -298,7 +298,7 @@ where
                 Segment::Bytes(bytes)=>{block(&mut io,&bytes).await?;sent+=bytes.len() as u64;},
                 Segment::File(file)=>{
                     let expected=file.row["size"].as_u64().ok_or_else(denied)?;
-                    let mut object=crate::file_storage::Object::open(file.location,true).await?;
+                    let mut object=crate::file_storage::Object::open(file.location).await?;
                     if object.size!=expected{return Err(broken());}
                     let mut at=0;let mut carry=Vec::new();let mut digest=Sha256::new();
                     while at<expected {

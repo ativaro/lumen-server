@@ -59,6 +59,8 @@ def livekit(monkeypatch):
             grant = claims(self.headers["authorization"].removeprefix("Bearer "))["video"]
             method = self.path.removeprefix("/twirp/livekit.RoomService/")
             live.calls.append((method, body, grant))
+            if method == "SendData":
+                time.sleep(getattr(live, "slow", 0))
             self.send_response(live.status)
             self.send_header("content-length", "2")
             self.end_headers()
@@ -232,7 +234,7 @@ def test_a_guest_link_opens_this_meeting_and_nothing_else(livekit, people):
     meeting = ok(start(anna, chat, title="  Planung\nSamstag "))["id"]
     key = meetings(ben)[meeting]["key"]
     # All a guest learns before joining.
-    assert ok(invited(key)) == dict(title="Planung Samstag", by="Anna", starts=None, script=False)
+    assert ok(invited(key)) == dict(title="Planung Samstag", by="Anna", starts=None, script=False, recording=False)
     entry = ok(enter(key, "  Dora \n Beispiel "))
     token = claims(entry["token"])
     assert entry["url"] == PUBLIC and entry["identity"] == token["sub"] and token["sub"].startswith("guest:")
@@ -333,13 +335,14 @@ def test_the_page_brings_livekit_only_with_a_meeting_and_has_english_texts():
     root = Path(__file__).resolve().parents[1]
     english = json.loads((root / "web/src/en.json").read_text())
     sources = {path.name: path.read_text() for path in (root / "web/src").glob("*.ts*")}
-    page = "".join(sources[name] for name in ("chat-meetings.tsx", "meeting.tsx", "meeting-guest.tsx"))
+    page = "".join(sources[name] for name in ("chat-meetings.tsx", "meeting.tsx", "meeting-guest.tsx", "meeting-record.ts"))
     used = {m[1] for m in re.finditer(r'(?:\btr|\bsay)\(\s*"((?:[^"\\]|\\.)*)"', page)}
     assert used and not sorted(used - set(english))
     details = set(re.findall(r'ApiError\(\s*StatusCode::\w+,\s*"([^"]+)"', (root / "rust/src/chat_meetings.rs").read_text()))
     assert details and not sorted(details - set(english))
-    # Only the meeting itself knows LiveKit's library, and nobody loads it before a meeting is opened.
-    assert [name for name, text in sources.items() if 'from "livekit-client"' in text] == ["meeting.tsx"]
+    # Only the meeting itself (and its recording) knows LiveKit's library, and nobody loads it before a meeting is opened.
+    assert sorted(name for name, text in sources.items() if 'from "livekit-client"' in text) == ["meeting-record.ts", "meeting.tsx"]
+    assert [name for name, text in sources.items() if '"./meeting-record"' in text] == ["meeting.tsx"]
     assert not [name for name, text in sources.items() if re.search(r'^import [^\n]*"\./meeting"', text, re.M)]
 
 

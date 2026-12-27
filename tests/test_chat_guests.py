@@ -2,6 +2,7 @@
 group. Every case of misuse of the plan has its own test; the guest is always a client without a session.
 """
 import json
+import os
 import re
 import time
 import uuid
@@ -21,7 +22,7 @@ from gateway_app import app
 from test_chat import CHATS, attach, changed, cursor, drive, group, ok, send, show, texts
 from test_chat_links import event, note, places, project, ref
 from test_chat_lumen import asks, asks_alone, claimed, decide, heard, parked, person, refused, turns, waiting
-from test_chat_meetings import act, claims, livekit as livekit, report, start  # noqa: F401  (fixture)
+from test_chat_meetings import act, claims, enter, livekit as livekit, meetings, report, start  # noqa: F401  (fixture)
 from test_chat_marks import found, marking, marks
 from test_chat_meetings import guest as visitor
 from test_meeting_script import HEARD, MINUTES, hearing as hearing, lines, said  # noqa: F401  (fixture)
@@ -538,9 +539,9 @@ def test_lumen_invites_with_her_yes_and_never_learns_the_link(people):
 def test_the_contract_says_what_the_error_says_one_call_carries_one_thing():
     """The description of lumen_chat_write and the error of a call that mixes them use the same words (exactly one, separately)."""
     tool = json.loads(CONTRACT.read_text())["tools"]["lumen_chat_write"]
-    assert "A call carries exactly one of text, mark or guest" in tool["description"], tool["description"]
+    assert "A call carries exactly one of text, mark, guest or group" in tool["description"], tool["description"]
     assert "make the calls separately" in tool["description"], tool["description"]
-    assert tool["inputSchema"]["required"] == ["chat"] and tool["inputSchema"]["additionalProperties"] is False
+    assert "required" not in tool["inputSchema"] and tool["inputSchema"]["additionalProperties"] is False  # chat: all but a group
 
 
 SHUT = "Hier lesen andere mit"
@@ -739,6 +740,20 @@ def test_only_a_few_guest_requests_run_at_once(people):
     ok(look(guest["key"]))
 
 
+def test_many_guests_write_at_the_same_moment(people):
+    """Seventy send together: each waits for one of the few places instead of being sent away."""
+    anna, ben, _ = people
+    chat = group(anna, ben)
+    keys = [invite(anna, chat, f"Gast {number}")["key"] for number in range(70)]
+    with connection() as db, ThreadPoolExecutor(len(keys)) as pool:
+        held(db, chat)
+        writes = [pool.submit(say, key, f"Nachricht {number}") for number, key in enumerate(keys)]
+        time.sleep(1)
+        db.commit()
+        answers = [write.result() for write in writes]
+    assert [answer.status_code for answer in answers] == [200] * len(keys), {answer.text for answer in answers}
+
+
 def test_a_flooding_guest_does_not_queue_for_the_chat(people):
     anna, ben, _ = people
     chat = group(anna, ben)
@@ -781,6 +796,35 @@ def test_an_ended_guest_is_not_let_back_to_the_meeting_with_the_pass_they_hold(l
     assert ways(member) == [204] * 3
     assert gate("/rtc?access_token=" + held_pass[:-3] + "AAA") == 204
     assert gate("/rtc") == 204
+
+
+def test_the_guests_of_a_meeting_come_in_at_the_same_moment(livekit, people):
+    """Twenty-five have the link and join when it begins: the gate lets each in, in turn."""
+    anna, ben, _ = people
+    meeting = ok(start(anna, group(anna, ben)))["id"]
+    key = meetings(anna)[meeting]["key"]
+    passes = [ok(enter(key, f"Gast {number}"))["token"] for number in range(25)]
+    with psycopg.connect(os.environ["LUMEN_DATABASE_URL"]) as db, ThreadPoolExecutor(25) as pool:
+        # Every question to the database waits, so all of them are under way together.
+        db.execute("LOCK TABLE chat_guests IN ACCESS EXCLUSIVE MODE")
+        asked = [pool.submit(gate, "/rtc?access_token=" + held_pass) for held_pass in passes]
+        time.sleep(1)
+        db.commit()
+        assert [answer.result() for answer in asked] == [204] * 25
+
+
+def test_the_guests_of_a_chat_join_the_meeting_at_the_same_moment(livekit, people):
+    """They press the button together when it begins: none is sent away for that."""
+    anna, ben, _ = people
+    chat = group(anna, ben)
+    keys = [invite(anna, chat, f"Gast {number}")["key"] for number in range(25)]
+    ok(start(anna, chat))
+    with psycopg.connect(os.environ["LUMEN_DATABASE_URL"]) as db, ThreadPoolExecutor(25) as pool:
+        db.execute("LOCK TABLE chat_guests IN ACCESS EXCLUSIVE MODE")
+        asked = [pool.submit(lambda key: stranger().post(f"{GUEST}/meeting", json=dict(key=key)), key) for key in keys]
+        time.sleep(1)
+        db.commit()
+        assert [answer.result().status_code for answer in asked] == [200] * 25
 
 
 def test_a_disabled_host_takes_the_guest_out_of_the_meeting(livekit, people):

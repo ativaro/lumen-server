@@ -227,6 +227,43 @@ def test_a_group_is_managed_a_newcomer_reads_from_joining_and_the_removed_sees_n
     assert notes(cleo, chat)[-1] == ("left", ben.id)
 
 
+def test_co_managing_can_be_taken_back_and_someone_keeps_managing(people):
+    anna, ben, cleo = people
+    chat = group(anna, ben)
+    ok(anna.client.post(f"{CHATS}/{chat}/members/{ben.id}/admin", json={}))
+    before = cursor(ben)
+    ok(anna.client.delete(f"{CHATS}/{chat}/members/{ben.id}/admin"))
+    assert not show(ben, chat)["admin"] and show(anna, chat)["admin"]
+    assert changed(ben, before) == [chat]
+    assert ben.client.delete(f"{CHATS}/{chat}/members/{anna.id}/admin").status_code == 403
+    # The last one who manages stays it, and asking again for someone who does not changes nothing.
+    assert anna.client.delete(f"{CHATS}/{chat}/members/{anna.id}/admin").status_code == 409
+    ok(anna.client.delete(f"{CHATS}/{chat}/members/{ben.id}/admin"))
+    assert show(anna, chat)["admin"]
+    assert anna.client.delete(f"{CHATS}/{chat}/members/{cleo.id}/admin").status_code == 404
+    ok(anna.client.post(f"{CHATS}/{chat}/members/{ben.id}/admin", json={}))
+    ok(anna.client.delete(f"{CHATS}/{chat}/members/{anna.id}/admin"))
+    assert not show(anna, chat)["admin"] and show(ben, chat)["admin"]
+
+
+def test_the_list_brings_the_first_unread_words_that_want_her(people):
+    anna, ben, cleo = people
+    chat = group(anna, ben)
+    direct = ok(anna.client.post(CHATS, json=dict(person=ben.id)))["id"]
+    assert listed(anna)[chat]["call"] is None
+    ok(send(ben, chat, "Nur so"))
+    assert listed(anna)[chat]["call"] is None
+    ok(send(ben, chat, "@Anna bringst du Brot?"))
+    ok(send(ben, chat, "@Anna und Butter?"))
+    ok(send(ben, direct, "Mach du den Einkauf"))
+    ok(send(ben, direct, "Bitte heute"))
+    assert (listed(anna)[chat]["call"]["sender"], listed(anna)[chat]["call"]["text"]) == (ben.id, "@Anna bringst du Brot?")
+    assert listed(anna)[direct]["call"]["text"] == "Mach du den Einkauf"
+    assert listed(ben)[direct]["call"] is None
+    ok(anna.client.post(f"{CHATS}/{direct}/read", json=dict(seq=last(anna, direct)["seq"])))
+    assert listed(anna)[direct]["call"] is None
+
+
 def test_when_the_last_manager_leaves_the_oldest_member_takes_over(people):
     anna, ben, cleo = people
     chat = group(anna, ben)
@@ -374,6 +411,16 @@ def test_a_voice_message_is_a_recording_with_its_length(people):
     played = ben.client.get(f"{CHATS}/{chat}/messages/{row['id']}/file", params=dict(preview=1),
                             headers=dict(range="bytes=0-3"))
     assert (played.status_code, played.content, played.headers["content-type"]) == (206, b"RIFF", "audio/wav")
+    # A browser that can record small sends AAC in MP4: taken, and handed out under its own kind, in parts.
+    small = drive(anna, "Sprachnachricht.m4a", b"\0\0\0\x18ftypM4A ", "audio/mp4")
+    ok(attach(anna, chat, small["id"], voice=9))
+    row = last(ben, chat)
+    assert (row["voice"], row["file"]["mime"]) == (9, "audio/mp4")
+    url = f"{CHATS}/{chat}/messages/{row['id']}/file"
+    played = ben.client.get(url, params=dict(preview=1), headers=dict(range="bytes=4-7"))
+    assert (played.status_code, played.content, played.headers["content-type"]) == (206, b"ftyp", "audio/mp4")
+    # Without asking for it to be shown the kind is not said, which is why the player asks.
+    assert ben.client.get(url).headers["content-type"] == "application/octet-stream"
     note = drive(anna, "a.txt", b"x")
     for response in (attach(anna, chat, note["id"], voice=3), attach(anna, chat, take["id"], voice=0),
                      attach(anna, chat, take["id"], voice=601), attach(anna, chat, None, "Text", voice=3),

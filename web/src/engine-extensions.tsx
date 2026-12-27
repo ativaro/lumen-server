@@ -6,7 +6,7 @@ import "./engine-extensions.css";
 
 type Extension = {name:string; description:string; status:string; source:string; content?:string};
 type Inventory = {mcp:Extension[]; plugins:Extension[]|null; skills:Extension[]; issues:string[]};
-const labels:Record<string,string> = {configured:"Eingerichtet", disabled:"Ausgeschaltet", approval_required:"Ziel freigeben", auth_required:"Anmeldung nötig", not_granted:"Für Lumen nicht freigegeben"};
+const labels:Record<string,string> = {configured:"Eingerichtet", disabled:"Ausgeschaltet", approval_required:"Ziel freigeben", auth_required:"Anmeldung nötig", not_granted:"Für Lumen nicht freigegeben", unreadable:"Lässt sich nicht lesen"};
 const kinds = [{id:"mcp",title:"MCP",description:"Verbindungen, über die Lumen Werkzeuge deiner Dienste nutzen kann."},
   {id:"plugins",title:"Plugins",description:"Zusätzliche Erweiterungen der OpenCode-Laufzeit."},
   {id:"skills",title:"Skills",description:"Anleitungen, mit denen Lumen seine Werkzeuge sinnvoll einsetzt."}] as const;

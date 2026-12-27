@@ -2,7 +2,7 @@
 // same search with a filter set. The magnifier of an open chat searches in the chat itself (chat-find.tsx). What may be found is
 // decided by the server.
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
-import { FileText, X } from "lucide-react";
+import { FileText, Mic, X } from "lucide-react";
 import { api } from "./api";
 import { isDesktopPresentation, isMobilePresentation } from "./app-routes";
 import { AppIcon } from "./app-icon";
@@ -16,7 +16,7 @@ type App = "chat" | "note" | "memory" | "file" | "mail" | "event" | "project" | 
 const apps: [App, string, string][] = [["chat", "Chat & Meet", "chat"], ["note", "Notes", "wissen"], ["memory", "Gedächtnis", "mark"], ["file", "Drive", "drive"], ["mail", "E-Mail", "inbox"], ["event", "Kalender", "inbox"], ["project", "Projekte", "workbench"], ["task", "Aufgaben", "mark"]];
 /** Each resource hit keeps its kind and parent IDs so its existing detail route opens exactly that item. */
 type Hit = {
-  id: string; text: string; found?: Inside;
+  id: string; text: string; found?: Inside; said?: Said;
   chat: string; sender: string; lumen: boolean; file: { name: string } | null; voice: number | null; created: string;
   group: boolean; name: string; icon: string; peer: string | null; link?: Card;
   title: string; updated: string; kind?: Card["kind"] | "task"; project_id?: string; calendar_id?: string; calendar?: string;
@@ -29,6 +29,8 @@ export const openSearch = (preset: Preset = {}) => window.dispatchEvent(new Cust
 
 const say = (text: string, value: string) => tr(text).replace("{0}", () => value);
 /** From where to where a chosen time reaches, by the calendar of this device. */
+/** The word as it is searched: from two characters on, or one sign like „?“. One letter or digit finds too much. */
+export const searched = (q: string) => { const word = q.trim(); return /^[\p{L}\p{N}]?$/u.test(word) ? "" : word.slice(0, 200); };
 function range(time: string, since: string, until: string): [string?, string?] {
   const day = (value: Date, add = 0) => {
     value.setHours(0, 0, 0, 0); value.setDate(value.getDate() + add);
@@ -43,6 +45,16 @@ export type Inside = { title: string; text?: string; page?: number };
 export function Passage({ found, words, named = true }: { found: Inside; words: string[]; named?: boolean }) {
   const head = [named ? found.title : "", found.page ? `${tr("Seite")} ${found.page}` : ""].filter(Boolean).join(" · ");
   return <><FileText size={16} aria-hidden="true" /><span className="sx-line">{marked(head, words)}{head && found.text ? ": " : ""}{marked(found.text ?? "", words)}</span></>;
+}
+/** What was said in a meeting: who said it and in which meeting. The line is the text of the hit, and its number opens
+ * the transcript there; in the search over all apps and under the search of one chat (chat-find.tsx). */
+export type Said = { from: string; meeting: string };
+export function Spoken({ said, text, own, words, when }: { said: Said; text: string; own: boolean; words: string[]; when?: string }) {
+  // A guest speaks under a name with the word after it that the server wrote.
+  const from = own ? tr("Du") : said.from.replace(/ \(Gast\)$/, ` (${tr("Gast")})`);
+  const where = said.meeting ? say("Gesagt in „{0}“", said.meeting) : tr("Gesagt in einer Besprechung");
+  return <><span className="sx-line">{from}: {marked(text, words)}</span>
+    <span><Mic size={16} aria-hidden="true" /><span className="sx-line">{when ? `${where} · ${when}` : where}</span></span></>;
 }
 function marked(text: string, words: string[]) {
   if (!words.length) return text;
@@ -67,7 +79,7 @@ export function Search({ me }: { me: string }) {
   const only = !!(person || attachment);
   // Inside Lumen's desktop and phone apps the device searches chats only.
   const chats = only || isDesktopPresentation() || isMobilePresentation();
-  const word = q.trim().length < 2 ? "" : q.trim().slice(0, 200);
+  const word = searched(q);
   const [from, to] = range(time, since, until);
   const asked = new URLSearchParams(Object.entries({
     q: word, app: chats ? "" : app, person, attachment: attachment ? "true" : "", from: from ?? "", to: to ?? "",
@@ -102,12 +114,13 @@ export function Search({ me }: { me: string }) {
     if (!asked) setFound(undefined);
     if (!shown || !asked) return;
     const controller = new AbortController();
-    // The hits shown stay until the next ones are here; a short rest, so that not every letter asks.
-    const timer = setTimeout(() => api<Found>("/search?" + asked, undefined, undefined, controller.signal).then(
+    // The hits shown stay until the next ones are here. Every letter asks at once, and the next one calls the question
+    // off: a rest before asking was longer than the answer takes.
+    api<Found>("/search?" + asked, undefined, undefined, controller.signal).then(
       next => { if (!controller.signal.aborted) setFound({ ...next, asked }); },
       error => { if (!controller.signal.aborted) { setFound(undefined); setFailed((error as Error).message); } },
-    ), 120);
-    return () => { clearTimeout(timer); controller.abort(); };
+    );
+    return () => controller.abort();
   }, [shown, asked, again]);
   useEffect(() => {
     if (!added.current) return;
@@ -158,6 +171,12 @@ export function Search({ me }: { me: string }) {
         <span className="sx-line">{marked(hit.text || hit.calendar || "", words)}</span></span>
     </>;
     const title = hit.group ? hit.name : nameOf(hit.peer!);
+    if (hit.said) return <>
+      <Face group={hit.group} icon={hit.icon} person={hit.peer ?? undefined} name={title} />
+      <span className="sx-text"><span><b>{title}</b><small>{stamp(hit.created)}</small></span>
+        <Spoken said={hit.said} text={hit.text} own={hit.sender === me} words={words} />
+      </span>
+    </>;
     const sender = hit.lumen ? "Lumen" : hit.sender === me ? tr("Du") : nameOf(hit.sender);
     const line = plain(hit.text) || (hit.voice ? say("Sprachnachricht {0}", mmss(hit.voice)) : hit.link ? cardTitle(hit.link) : "");
     const file = hit.voice ? "" : hit.file?.name ?? "";
@@ -165,6 +184,7 @@ export function Search({ me }: { me: string }) {
       <Face group={hit.group} icon={hit.icon} person={hit.peer ?? undefined} name={title} />
       <span className="sx-text"><span><b>{title}</b><small>{stamp(hit.created)}</small></span>
         <span className="sx-line">{sender}: {marked(line || file, words)}</span>
+        {!!hit.voice && !!hit.text && <span><Mic size={16} aria-hidden="true" /><span className="sx-line">{say("Sprachnachricht {0}", mmss(hit.voice))}</span></span>}
         {line && file && file !== hit.found?.title && <span><FileText size={16} aria-hidden="true" /><span className="sx-line">{marked(file, words)}</span></span>}
         {/* The file's name stands above already where the message is nothing but that file. */}
         {hit.found && <span><Passage found={hit.found} words={words} named={!!line || hit.found.title !== file} /></span>}

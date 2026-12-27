@@ -4,6 +4,7 @@
 //! no timer. For the administration every bookmark may be asked, for every other account only one at an approved
 //! service target (`reach`).
 
+use crate::held::Watched as _;
 use crate::{
     access::{Database, RequestTransaction, Scope, ToolCall},
     api::{ApiError, invalid},
@@ -406,7 +407,7 @@ fn image_type(claimed: &str, bytes: &[u8]) -> Option<&'static str> {
 /// The first of these addresses that answers with an image of at most `LOGO` bytes.
 async fn logo(client: &reqwest::Client, addresses: Vec<reqwest::Url>) -> Option<Logo> {
     'next: for url in addresses {
-        let Ok(mut reply) = client.get(url).send().await else {
+        let Ok(mut reply) = client.get(url).watched().send().await else {
             continue;
         };
         if reply.status() != StatusCode::OK {
@@ -522,7 +523,7 @@ async fn probe(
     let Ok(client) = client.build() else {
         return unasked;
     };
-    let Ok(mut reply) = client.get(url).send().await else {
+    let Ok(mut reply) = client.get(url).watched().send().await else {
         return silent;
     };
     if matches!(reply.status().as_u16(), 502..=504) {

@@ -20,7 +20,9 @@ passed on to former members.
 Code, check the preview and start it explicitly. The link starts nothing. Task
 text and project reference serve as input; the Code action keeps its own sources,
 shares, revisions and execution confirmations. Result and run status are visible
-in the project. A completed run does not change the human checkmark.
+in the project. A completed run does not change the human checkmark. Where the project or the to-do is not surely
+the person's (shared, holding words of others, or a to-do that came from a mail), the run of a tool counts as
+having read foreign content ([Tools](assistant-tools.md)).
 
 ## Common data and tool path
 

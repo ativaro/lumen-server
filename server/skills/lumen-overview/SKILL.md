@@ -22,7 +22,8 @@ reports what is there. This skill grants no access.
   `overdue` tell them apart).
 - `done` holds what got done since the moment: tasks ticked off (`kind: task`) and
   Lumen's own steps (`kind: lumen`, `asked` false = without asking, true = after the
-  person's permission, `taken_back` true = undone again).
+  person's permission, `taken_back` true = undone again, `partly` true = only part of it
+  was done: never call that one done).
 - `decisions` holds what waits for the person now, whenever it came: open questions
   and decisions (a step to allow, a plan).
 

@@ -1,4 +1,5 @@
 //! A person confirms Lumen notes or project tasks after reviewing actual Code project content.
+use crate::held::Watched as _;
 use crate::{
     access::{Database, Device, RequestTransaction, Scope},
     api::{ApiError, invalid},
@@ -222,6 +223,7 @@ async fn reviewed(tx: &mut RequestTransaction, id: Uuid, body: &Input) -> Result
         .get(url)
         .bearer_auth(token)
         .header("x-lumen-code-head", head)
+        .watched()
         .send()
         .await
         .map_err(|_| code_preview::RUNTIME_DOWN)?;
@@ -254,7 +256,7 @@ async fn store(tx: &mut RequestTransaction, id: Uuid, body: Input) -> Result<Val
         return Err(LENGTH);
     }
     // A Code file's or an app's text, copied into the project: her confirming does not make it hers (354).
-    crate::outflow::stamp_foreign(tx.connection()).await?;
+    crate::outflow::stamp_foreign(tx.connection(), true).await?;
     let create = crate::project_items::Create {
         id: operation,
         parent_id: project,

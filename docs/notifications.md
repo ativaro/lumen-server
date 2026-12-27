@@ -323,12 +323,14 @@ or the target address.
 
 **What is waiting is said once.** If a run for their question from the iPhone or browser holds steps for their permission,
 it sends, instead of the answer, its one waiting notification (`task-approval`, type `decision`: “The task is waiting
-for your permission”), even if it has already reported something itself; if it fails, it carries this title and
-the error. Their choice for “Decisions” applies to it. The notification per step stays in Lumen, even if
+for your permission”), even if it has already reported something itself; if it fails or a restart interrupts it, it carries this title and
+the error (they can still allow what it prepared, a message of that run too). Their choice for “Decisions” applies to it. With “Decisions” only in Lumen nothing would reach a
+device: where their choice for “Results” does, such a run also reports that the answer is there (`task-result`), unless it
+has already reported itself, so they hear it once. The notification per step stays in Lumen, even if
 they have chosen something for this type: the same question rings only once. With the last decided or withdrawn step, the
 waiting notification is done and is no longer delivered, unless the run itself is still waiting
-(confirmation, service request, plan): then it is done as soon as the run continues and no step is
-open anymore, so after a permitted plan only after execution. An infrastructure plan that
+(confirmation, service request, plan): then it is done as soon as they have allowed the last thing
+it waits for, or else when the run continues and no step is open anymore. An infrastructure plan that
 such a run is waiting for also reports as `task-approval`.
 
 **What is no longer waiting, the clock cleans up** (`acts::tidy`, in the cleanup run `service_calls::lapse`). No path that

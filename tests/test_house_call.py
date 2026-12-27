@@ -17,6 +17,7 @@ from database import connection
 from test_auth import account
 from test_lumen_acts import connected_house, house as house, levels, waits_for_provider  # noqa: F401
 from test_rust_api import rust_server as rust_server  # noqa: F401
+from test_run_continuity import session, step
 from test_tool_rights import READS, autonomous, names, read_all, refused, routine_task, step_of
 import tool_dispatch
 
@@ -254,3 +255,20 @@ def test_a_house_call_reaches_the_house_once_while_its_run_waits_for_the_provide
     assert done.status_code == 200 and done.json()["state"] == "done", done.text
     assert house["calls"] == [("HassClimateSetTemperature", dict(name="Bad", temperature=7))]
     assert decide(client, held["act"]).status_code == 409
+
+
+def test_a_reading_of_the_house_that_a_restart_cut_off_is_simply_made_again(house, rust_server):
+    client, user, home, run = house_run(house)
+    read = dict(tool="GetLiveContext")
+    house["hold"] = threading.Event()
+    with ThreadPoolExecutor(1) as pool:
+        waiting = pool.submit(tool_dispatch.call, run, "lumen_house_read", read, 1)
+        assert house["asked"].wait(10)
+        # The run goes on while the old call still waits for the house: nothing was sent that changes anything.
+        cut = step("lumen_lumen_house_read", "running")
+        cut["state"]["input"] = read
+        (part,) = tool_dispatch._dispatch(run, "resume", messages=session(cut))
+        house["hold"].set()
+        waiting.result(30)
+    assert "before this call set anything off" in part["state"]["error"], part
+    assert "21" in tool_dispatch.invoke(run, "lumen_house_read", read)["text"]

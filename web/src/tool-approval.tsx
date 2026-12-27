@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { api } from "./api";
+import { api, type Task } from "./api";
 import { isDesktopPresentation, isMobilePresentation } from "./app-routes";
 import { tr } from "./i18n";
 
@@ -93,7 +93,7 @@ export function ApprovalCard({ ask, writable, busy, answer }: { ask: Ask; writab
   return <article className="panel approval-card">
     <h3>{ask.title}</h3>
     <AskText ask={ask} />
-    {asks ? <form onSubmit={event => { event.preventDefault(); answer(ask.id, true, undefined, undefined, filled(event.currentTarget, fields)); }}>
+    {asks ? <form onSubmit={event => { event.preventDefault(); event.stopPropagation(); answer(ask.id, true, undefined, undefined, filled(event.currentTarget, fields)); }}>
       <Fields fields={fields} />
       {buttons}
     </form> : buttons}
@@ -101,38 +101,46 @@ export function ApprovalCard({ ask, writable, busy, answer }: { ask: Ask; writab
   </article>;
 }
 
-export function ToolApprovals({ task, writable, service, plans }: { task: string; writable: boolean; service?: boolean; plans?: string[] }) {
+/** `ended`: the run failed or was interrupted; what still waits of it is a message her yes itself sends. Everything else
+ *  it asked is over, so its requests are read anew. */
+export function ToolApprovals({ task, writable, service, plans, ended }: { task: string; writable: boolean; service?: boolean; plans?: string[]; ended?: boolean }) {
   const [rows, setRows] = useState<Ask[] | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [refresh, setRefresh] = useState(0);
+  const [found, setFound] = useState<string[]>();
   useEffect(() => {
     let active = true;
-    api<Ask[]>("/tasks/" + task + "/tool-approvals?repeat=true")
-      .then(data => { if (active) setRows(data); })
+    // A page without the run's row (a chat, an earlier run) learns here which plans the run waits for: once, as her
+    // answer to a question changes none, and not in a window of the desktop, which decides none.
+    const waits = plans || ended || refresh || isDesktopPresentation() ? undefined
+      : api<Task>("/tasks/" + task).then(run => run.infrastructure_plans, () => undefined);
+    Promise.all([api<Ask[]>("/tasks/" + task + "/tool-approvals?repeat=true"), waits])
+      .then(([data, ids]) => { if (active) { setRows(data); if (waits) setFound(ids); } })
       .catch(e => { if (active) setError(e.message); });
     return () => { active = false; };
-  }, [task, refresh]);
+  }, [task, refresh, ended]);
 
   async function answer(id: string, allow: boolean, repeat?: string, renewed?: string, values?: Values) {
     setBusy(true); setError(""); setMessage("");
     try {
       const result = await api<{ state: string }>("/tasks/" + task + "/approvals/tool/" + id, { allow, repeat, renewed, values });
       setRows(current => (current ?? []).filter(row => row.id !== id));
-      setMessage(tr(result.state !== "queued" ? "Abgelehnt." : values ? "Antwort gesendet. Der Auftrag geht weiter." : "Erlaubt. Der Auftrag geht weiter."));
+      setMessage(tr(result.state !== "queued" ? "Abgelehnt." : ended ? "Erlaubt." : values ? "Antwort gesendet. Der Auftrag geht weiter." : "Erlaubt. Der Auftrag geht weiter."));
     } catch (e) { setError((e as Error).message); }
     finally { setBusy(false); setRefresh(value => value + 1); }
   }
 
+  const held = plans ?? (ended ? undefined : found);
   return <>
     {error && <p role="alert" className="error">{error}</p>}
     {message && <p role="status">{message}</p>}
-    {writable && plans?.map((id, index) => <a className="secondary" key={id}
-      href={"/?app=infrastructure&plan=" + encodeURIComponent(id)}>{tr("Plan ansehen")}{plans.length > 1 ? " " + (index + 1) : ""}</a>)}
+    {writable && held?.map((id, index) => <a className="secondary" key={id}
+      href={"/?app=infrastructure&plan=" + encodeURIComponent(id)}>{tr("Plan ansehen")}{held.length > 1 ? " " + (index + 1) : ""}</a>)}
     {service && writable &&
       <a href="/?app=settings&section=connections#service-requests">{tr("Dienstanfrage prüfen")}</a>}
-    {(isDesktopPresentation() || isMobilePresentation()) && rows?.length === 0 && !message && !service && !plans?.length &&
+    {(isDesktopPresentation() || isMobilePresentation()) && rows?.length === 0 && !message && !service && !held?.length && !ended &&
       <p role="status">{tr("Diesen Schritt erlaubst du in Lumen im Browser.")}</p>}
     {rows?.map(row => <ApprovalCard key={row.id} ask={row} writable={writable} busy={busy} answer={answer} />)}
   </>;

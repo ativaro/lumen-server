@@ -156,7 +156,7 @@ pub(crate) async fn tool(
     }
     let action = change.action(operation)?;
     // The mailbox answers while no lock is held on the task; every transaction of the change proves the call again.
-    call.finish().await?;
+    call.release().await?;
     let receipt = crate::mail_actions::perform(db, Principal::Call(proof), action).await?;
     if !allowed {
         return Ok(told(&receipt));

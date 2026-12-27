@@ -52,8 +52,7 @@ def test_project_operations_reach_the_runtime_with_the_saved_head(code_runtime, 
     assert code_runtime.calls[0]["owner"] == str(user["id"]) and code_runtime.calls[0]["head"] is None
     assert code_runtime.calls[0]["authorization"] == "Bearer " + "synthetic-runtime-token-" * 2
     assert client.get(base + "/info").json() == {k: entry[k] for k in ("id", "revision", "title", "kind")}
-    for route, body, sent in [("open", {}, {"mode": None, "passive": True}), ("open", {"mode": "plan"}, {"mode": "plan", "passive": True}),
-                              ("mode", {}, {"mode": "build"})]:
+    for route, body, sent in [("open", {}, {"mode": None, "passive": True}), ("open", {"mode": "plan"}, {"mode": "plan", "passive": True})]:
         code_runtime.calls.clear()
         assert client.post(base + "/" + route, json=body).status_code == 200
         call = code_runtime.calls[0]
@@ -62,6 +61,10 @@ def test_project_operations_reach_the_runtime_with_the_saved_head(code_runtime, 
             "enabled_providers": [],
             "permission": {"*": "allow", "external_directory": "deny", "lumen_*": "ask"},
         }, **sent}
+    # Choosing the mode is a call of its own: it starts no engine, and only it changes the mode.
+    code_runtime.calls.clear()
+    assert client.post(base + "/mode", json={}).status_code == 200
+    assert [(call["path"], call["head"], call["body"]) for call in code_runtime.calls] == [("mode", HEAD, {"mode": "build"})]
     for body in ({"mode": None}, {"mode": "other"}, {"other": 1}):
         assert client.post(base + "/open", json=body).status_code == 422
     code_runtime.calls.clear()

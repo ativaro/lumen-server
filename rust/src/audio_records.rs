@@ -18,7 +18,10 @@ use sqlx::types::Json as SqlJson;
 use std::{collections::HashMap, io::Write};
 use uuid::Uuid;
 
-const MAX_PAYLOAD: usize = 128 * 1024;
+/// The longest text of a record: as long as a note may be, so that a long recording's text fits both.
+pub(crate) const TEXT: usize = 200_000;
+/// A record as it is stored and as it is sent: that text in any script, and what stands beside it.
+const MAX_PAYLOAD: usize = 1 << 20;
 const AREAS: &[&str] = &["tasks", "media"];
 const MISSING: ApiError = ApiError(
     StatusCode::NOT_FOUND,
@@ -65,7 +68,7 @@ fn content(value: Value, create: bool) -> Result<Body, ApiError> {
     }
     if !(1..=200).contains(&body.title.chars().count())
         || !matches!(body.mode.as_str(), "meeting" | "radio")
-        || body.text.chars().count() > 18000
+        || body.text.chars().count() > TEXT
         || body.attachments.len() > 20
     {
         return Err(invalid());
@@ -174,7 +177,7 @@ pub(crate) async fn load(
         return Err(INCOMPLETE);
     }
     let location = tx.file_storage(expected).await?;
-    let mut source = crate::file_storage::Object::open(location, true).await?;
+    let mut source = crate::file_storage::Object::open(location).await?;
     let mut raw = Vec::new();
     while (raw.len() as u64) < source.size.min(MAX_PAYLOAD as u64 + 1) {
         let chunk = source.read(raw.len() as u64, 64 * 1024).await?;
@@ -313,7 +316,7 @@ async fn save(
         std::io::Seek::rewind(&mut source).map_err(crate::file_write::io_error)?;
         db.register_upload(&target, file).await?;
         tx.upload_publication_lock(&target, file).await?;
-        db.write_upload(&target, file, source, true).await?;
+        db.write_upload(&target, file, source).await?;
         sqlx::query("INSERT INTO files(id,data_owner,author_id,name,mime,size,sha256,family,storage_target,purpose) VALUES($1,$2::text::lumen_data_owner,$3,$4,'application/json',$5,$6,$1,$7,'context')")
             .bind(file).bind(owner.sql()).bind(owner.0).bind(&name).bind(raw.len() as i64).bind(&digest).bind(&target)
             .execute(tx.connection()).await?;
@@ -347,7 +350,7 @@ async fn input(
         .await?
         .commit()
         .await?;
-    let (headers, value, _slot) = crate::notes::body(request, 256 * 1024).await?;
+    let (headers, value, _slot) = crate::notes::body(request, MAX_PAYLOAD).await?;
     Ok((headers, content(value, create)?))
 }
 
@@ -504,8 +507,21 @@ pub(crate) async fn archive(
     let archived = crate::drive_edit::boolean(&value, "archived", None)?;
     let mut tx = begin(&db, &headers, &Method::PATCH, Some(AREAS)).await?;
     let origin = db.origin();
-    authorize(&mut tx, origin).await?;
-    let old = row(&mut tx, id, true).await?;
+    let value = archive_in(&mut tx, id, revision, archived, origin).await?;
+    tx.commit().await?;
+    Ok(Json(metadata(&value)))
+}
+
+/// A recording into its bin or out of it, at the revision the caller saw.
+pub(crate) async fn archive_in(
+    tx: &mut RequestTransaction,
+    id: Uuid,
+    revision: i64,
+    archived: bool,
+    origin: &str,
+) -> Result<Value, ApiError> {
+    authorize(tx, origin).await?;
+    let old = row(tx, id, true).await?;
     if old["revision"] != json!(revision) {
         return Err(ApiError(
             StatusCode::CONFLICT,
@@ -515,8 +531,7 @@ pub(crate) async fn archive(
     let SqlJson(value): SqlJson<Value> = sqlx::query_scalar("UPDATE audio_records SET archived=$1,revision=revision+1,updated=now() WHERE id=$2 RETURNING to_jsonb(audio_records)")
         .bind(archived).bind(id)
         .fetch_one(tx.connection()).await?;
-    changed(&mut tx, id, &value["revision"]).await?;
-    authorize(&mut tx, origin).await?;
-    tx.commit().await?;
-    Ok(Json(metadata(&value)))
+    changed(tx, id, &value["revision"]).await?;
+    authorize(tx, origin).await?;
+    Ok(value)
 }

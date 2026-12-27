@@ -48,8 +48,8 @@ the content view is not an Office editor and not a faithful page preview.
 PDF selection from Files, page change, zoom, extractable page text and saved
 page and text highlights. Highlights are stored separately and stay with the
 immutable file ID and version; the original is not changed. Readers may
-view them, editors and managers may create or remove them. MCP can read released
-highlights in the private device area (`lumen_reader_marks`).
+view them, editors and managers may create or remove them. Lumen reads the highlights of
+a PDF in its runs (`lumen_reader_marks`), a paired program with the artifacts capability of its device.
 
 PDF.js 6.5.438 runs on demand in the browser worker. No PDF scripting or XFA layer,
 no automatically opened links or attachments, no external resource sources.
@@ -107,9 +107,15 @@ A shared entry with two tabs: upload recordings and play them deliberately,
 transcribe on the server, summarise chosen texts or notes or turn them
 into a listening script. Local CPU recognition uses whisper.cpp 1.9.4 and
 the separately installable, hash-checked Whisper small model (190 MB).
-At most 15 minutes and 64 MB per recognition. The server reads the recording itself and converts
-WAV, MP3, OGG, FLAC, WebM and MP4 with FFmpeg to mono 16 kHz if needed, in the same limited
-offline process without network access; no copy is created in Drive. With the optional voices model
+A recording has no length or size of its own: disk space and the account's quota bound it. The server
+reads the recording itself and converts WAV, MP3, OGG, FLAC, WebM and MP4 with FFmpeg to mono 16 kHz if
+needed, in the same limited offline process without network access; no copy is created in Drive. It is
+recognized in pieces of at most five minutes, cut at quiet places. The task shows how far it is
+(“… · 10 of 60 minutes”), keeps what it has heard for a restart of the server, and after a piece lets
+another waiting recording have its turn. The browser sends a recording over 64 MiB in parts; through the
+desktop and mobile apps an upload takes at most 128 MB. The browser's own recorder still stops at 15
+minutes. A record (the text field of the Audio Studio) holds up to 200,000 characters, turning a text into
+speech takes up to 18,000; the order for a summary adds no limit of its own. Another try after a failure or a stop goes on behind what was heard. With the optional voices model
 (WeSpeaker ResNet34-LM, CC BY 4.0, 27 MB, through the same setup) each passage with several speakers
 states who is speaking; names apply only within the recording, voice vectors are not stored. The normal tasks offer cancellation,
 result files, quotas and the access rights of the sources used.
@@ -168,6 +174,12 @@ the line “New from here”, unread counters. Ticks: “sent” (the server has
 could see it has loaded the chat list) and “read” (everyone had the chat open). Meetings exist where
 a meeting service runs (below). Lumen reads a person's chats at their request (“@Lumen”) and
 writes there only once they permit exactly this text; a device's chat window may permit or reject exactly this step.
+On request Lumen also prepares a new group (`lumen_chat_write` with `group`: name, people, optionally a first
+message). The card names the group, the people and the message and binds the account ids; accounts whose names can be read
+as one another ("Dora", "Dora Weber") are told apart by the chats the person shares with them, never by a mail address. The group is made only when they permit it,
+by the function that also makes a group by hand (`chat::group`), and its first message is marked as written by Lumen;
+if one of the people has no active account any more, nothing is made and the card says who. Lumen adds no account to a
+group that exists (`tests/test_chat_new_group.py`).
 If a device lacks the right `tasks`, a message with “@Lumen” still goes out, and the
 page says which right is missing and where to give it; a question with “Only me” on the desktop continues, as everywhere, the person's own
 conversation. The chat window of Lumen Desktop has, for this and for everything further (“Make something from this”, next
@@ -176,7 +188,25 @@ closed there. If the device holds the right `tasks`, the chat window also shows 
 under the message of the run, with Allow, Not now and Take back (on the desktop with the person's key,
 `docs/acts.md`); without the right it only says that something is waiting for their permission. If the question is in the chat, their run also reaches no connected services
 (remote MCP, Vault, programs of the computer) of the person; with “Only me” they remain. Question and answer of such a run are read along with the chat only by someone who may also read their conversations
-(device right `tasks`). An image opens large in the chat, with “Save” and “Close” (the image view of
+(device right `tasks`).
+
+A question in the chat may set a wake (“ask again on Friday”): only on a time or on something in that chat, not on
+anything of the person. The turn it starts stands under the same question with the same limits as the question, and what
+it sends answers it there, in its thread in a group, again only with their Allow. It returns there only if every turn of
+that conversation stood in the chat; after a turn “Only me” it stays theirs. If they have left the chat or withdrawn the
+question, or a guest reads along by now, it stays with the task and says why. With a guest in the chat no wake can be set
+(`tests/test_chat_jobs.py`).
+
+A run that works for a chat (of a routine or of a wake on `chat.message` or `meeting.ended`) stands in that chat’s
+“Only me” of the person (`chat::job`): its card with Allow, its result and, while something waits for them, a dot on
+the Lumen button; its notification leads there. Nobody else in the chat sees any of it. Their next question there
+continues their own conversation, not the job, unless they answer the job with “Reply”, offered where nothing followed
+it. A run that came on its own into a conversation they did not begin there with their own “Only me” question stays a
+job, also after they answered it once: it never holds the input, and a question continues at the end of that
+conversation once that is done (while it still works, a new conversation begins). Standing there gives the run
+nothing: what was closed to Lumen in that chat stays closed to it until they ask from there themselves
+(`chat::asked_here`, `tests/test_chat_jobs.py`, `web/tests/chat-job.browser.js`). After they leave the chat, the
+notification leads to the task again. An image opens large in the chat, with “Save” and “Close” (the image view of
 Photos, `web/tests/chat-stage1.browser.js`).
 
 In a group, the menu of a message has “Reply” and “Reply in thread” side by side. “Reply”
@@ -200,6 +230,12 @@ own messages of a chat go one after another in the order written: one that did n
 written after it until it is sent again or discarded; every waiting one can be discarded. Another
 account in the same tab sees nothing of this and does not wait for it. The page shows new items as soon as the event stream
 reports them (migration 287). Measuring speed, only with test accounts: `scripts/check_chat_speed.cjs`.
+Before a delivery it runs short with `LUMEN_GATE=1` and says for each goal “met”, “MISSED” or “not measured”; its
+head comment lists what it needs. A “MISSED” counts only when the machine does nothing else: under load every time
+grows, while old against new in turn (`old=url,new=url`) still compares. Meetings, push notices to a locked phone and
+everything that needs real devices are not measured by it.
+A file from the device has no goal beyond what the line itself takes: with the upload slowed (`LUMEN_NET`) the run
+prints its time beside that, without a verdict.
 
 A file that is still being uploaded to Drive shows a bar and percentage in its bubble and “Cancel” under it. That
 takes the message away, lets Drive discard the part already arrived (`DELETE /api/drive/uploads/{id}`, the
@@ -301,6 +337,23 @@ it (`DELETE …/messages/{id}/access`). Older messages and links without the sen
 chooses “Let them read it here” under them (`POST …/messages/{id}/access`). That works the same in the browser, on the phone and in Lumen
 Desktop; ending works with the right “Chat & Meet” alone.
 
+**Writing a note together** (`rust/src/chat_note.rs`, `chat_links.writable`): under the sentence, a note of one's own
+(not a project's) has the tick “Write together”, off until the sender sets it, for this message alone; on the sent
+message it is switched on and off apart from reading (off ends it for that note in the whole chat, as ending reading
+does). Writing includes reading. Whoever sees the message and is no
+guest then changes and deletes the note's **text** with the sender's right, asked anew at every save and live update
+(message still there, flag set, sender still in the chat and still the only owner, writer a member who sees the
+message), also where the note is closed to Lumen. Title, collection, tags, the approval for Lumen, deleting the note
+and its earlier versions stay with the owner; forwarding the card carries reading only. The card opens the Notes
+editor beside the chat (phone: the whole page). Saves go through the same `note_merge` path as in Notes; what somebody
+else wrote counts as foreign content for the note from then on, and the version keeps who wrote it. `GET …/note/{id}/live`
+is an event stream without a table: a new revision, who else has it open, and “ended” at once when the right is gone.
+Lumen, asked in that chat, does it with the asking person's right: `lumen_chat_read` names such a note,
+`lumen_notes_read` and `lumen_notes_propose_edit` open it (also one closed to Lumen; no rule of the owner's collections
+applies to others). The change is a card only the asking person sees and allows (in the chat under “Open
+conversation”); it is never applied by itself, and
+the owner's earlier versions are the way back, not a button at the card. The version and the paragraph say “Lumen for Anna”.
+
 “Shared” in the info of a chat is the list of its messages with a file or link, newest first, 30
 messages per portion, each entry with a jump to the message (`GET /api/chats/{chat}/shared?before=<seq>`, right “Chat
 & Meet”). Every entry is the same card as on the message: what you may not see or what has ended stands as a
@@ -388,9 +441,30 @@ waking of other streams; the report goes in the server process to the open views
 would need PostgreSQL notifications). Whoever is not in the chat can neither report nor listen; a stream checks every
 ten seconds whether its person is still in the chat, and ends with `revoked`. There is no switch to turn it off.
 
-A file or image from the device and voice messages (recording up to five minutes, WAV, about 1.9 MB per minute) are placed by the
-existing Drive upload into the sending person's own Drive; only a file of your own can be sent. Until
-sending, what was chosen waits locally in the draft of the respective chat. Whoever may read the
+A file or image from the device and voice messages (recording up to five minutes) are placed by the existing Drive
+upload into the sending person's own Drive; only a file of your own can be sent. A voice message goes as AAC in MP4,
+which every device of a chat plays, where the browser can record that (asked for at 32 kbit/s, about a quarter of a
+megabyte per minute where the encoder follows). Elsewhere (Firefox, Chromium on Linux) and for a recording recovered
+after a reload or a crash it goes as WAV, about 1.9 MB per minute; while recording, the sound is kept on the device as
+WAV pieces either way.
+
+Where the server's speech recognition is set up, every new voice message is also written down
+(`rust/src/chat_said.rs`, migration 461): in the background, one after the other, in the same line as dictation and the
+transcript of a meeting and behind what waits there. The words stand under the player, long ones folded. A recording
+longer than 30 s is recognized in pieces cut at quiet places, so a dictation or a meeting gets in between. Whoever may
+hear the message reads them, guests too, and nobody else: taken back, in the trash or deleted, and the words are gone
+with the sound; forwarded, they go along, also when it was passed on before they were written. An older message, or one sent before recognition was set up, offers “As text”
+(`POST /api/chats/{chat}/messages/{id}/text`) to everyone who reads it. Silence says that no speech was detected; a
+failure says so and offers to try again. What waits is kept with the message and written after a restart. The search
+finds these words (`lumen_chat_find`), and the chat list, quotes, pins and threads show the first of them instead of the
+length of the recording; all read them through `lumen_chat_words`. So does
+Lumen: reading and searching a chat (`lumen_chat_read`), a voice message comes with its words like a written one, its
+`voice_seconds` beside them, and `transcript` says whether they are still being written or failed. The cards she allows
+(answer, thread, mark, guest) quote them too. The recording itself is never lent to Lumen as a file. A routine that waits for
+words in a chat (`chat.message`) starts once the words of a new voice message are written; one without words started when
+it was sent.
+
+Until sending, what was chosen waits locally in the draft of the respective chat. Whoever may read the
 message reads exactly this version (`GET /api/chats/{chat}/messages/{id}/file`) as long as it is not in the
 trash; it does not appear in the others' Drive, and a removed person loses access.
 
@@ -460,6 +534,17 @@ back; locking out means removing from the chat or renewing the link. Afterwards 
 ten minutes, because a self-run LiveKit does not revoke it. Whoever was removed from the chat knows the
 guest link until it is renewed. Rescheduling means cancelling and scheduling anew.
 
+**Recording.** Every member with an account can press “Record” in the meeting (guests cannot); everyone sees the whole
+time that it is being recorded and by whom (an attribute of the participant that only the server sets). The recording
+is made in that person's browser (`web/src/meeting-record.ts`): the picture is the shared screen, otherwise whoever
+speaks, with everyone's sound, and no further service is needed. The pieces go to the server while it records
+(`meeting_recording.rs`, folder `meeting-recordings` in `LUMEN_DATA`, no table). After the end, when the person leaves
+or when nothing more has arrived for a minute, FFmpeg rewrites the file so that its length shows and one can jump
+within it. It then lies in the person's Drive as an ordinary file and in the chat as their file message; their storage
+limit and the reserve apply as for an upload. MP4 where the browser can record it, otherwise WebM; about 0.5 GB an
+hour. If a browser cannot record, the button is missing. Whoever puts the meeting into the background in a phone's
+browser may record nothing during that time.
+
 **Ringing.** A meeting started at once rings for 45 seconds with the others (“Accept”, “Later”), not during
 their quiet hours, not during a permitted “Quiet until” (unless the chat gets through in it, `lumen_quiet_until`) and
 not with the chat muted. If it ends without anyone having accepted, tapped “Later” or read the notice, their notification stays as missed (unread, “… missed”, the ringing expired); the others count as done. The notice to the iPhone then carries the category `lumen_ring`. No path of its own: the notification carries the end in `origin.ring` (when read, additionally in `ring_left` the remaining seconds by the server's clock),
@@ -476,6 +561,10 @@ when they joined, running or ended (no expiry, no size limit, no paging); guests
 at the note “Meeting ended”, in the bar of a running meeting and through every time `[mm:ss]` of the minutes
 (seconds since the first spoken line; without a line within three seconds it says so and highlights none).
 
+While it is off, a member reads at the entrance and below the title of the room that what is said does not get into
+the minutes, with a switch; guests do not. A choice made at the entrance switches it on once inside, for that entry only.
+Where the server cannot write what is said (`hears` in `GET /meetings`) the sentence stands without the switch.
+
 **Minutes.** No run of its own: whoever switches the transcript on while no task for it is yet waiting in this chat gets from the page an ordinary, one-time
 routine on `meeting.ended` in this chat (changeable and deletable under Routines; needs “Tasks”, a device without
 the right says that it did not work). It starts one minute after the end, for the last sentences, and only if something was transcribed. At the end the note “Meeting ended” stands in the chat; if no transcript ran, it says
@@ -485,8 +574,11 @@ times [mm:ss]), how Lumen reads the lines and that it is written as a reply to t
 skill (`server/skills/lumen-chat/SKILL.md`), not in the page code. It is also available if someone asks for the minutes
 by hand. Routines already created keep their earlier text. Lumen writes with
 `lumen_chat_write` only after permission. The chat shows its
-reply to the note as a minutes card with “Create my tasks”; people do not reply to the
-note. “What did I miss?” in the meeting asks Lumen in the side window, only for the asking person.
+reply to the note as a minutes card. Its button “Prepare request” puts a sentence into the person’s own Lumen column
+(tasks, events, email drafts, asking again; theirs to change) and nothing starts until they send it. A draft of theirs
+stays as it is; the reference to the minutes stays with the draft it was set for and is sent only with it. People do not
+reply to the note. While the transcript runs, “What did I miss?” in the meeting asks Lumen beside it, only for the asking person;
+closing Lumen's column leads back to the meeting.
 
 ## Household
 

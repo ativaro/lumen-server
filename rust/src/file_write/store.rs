@@ -30,17 +30,14 @@ const RESERVE: ApiError = ApiError(
 
 async fn verify(location: &Location, size: u64, digest: &str) -> Result<(), ApiError> {
     use sha2::{Digest, Sha256};
-    let mut object = Object::open(
-        Location {
-            target: location.target.clone(),
-            key: location.key.clone(),
-            kind: location.kind.clone(),
-            checked: location.checked,
-            config: location.config.clone(),
-            header: location.header.clone(),
-        },
-        false,
-    )
+    let mut object = Object::open(Location {
+        target: location.target.clone(),
+        key: location.key.clone(),
+        kind: location.kind.clone(),
+        checked: location.checked,
+        config: location.config.clone(),
+        header: location.header.clone(),
+    })
     .await?;
     if object.size != size {
         return Err(EXISTS);

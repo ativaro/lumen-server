@@ -1,5 +1,6 @@
 import native_worker
-"""An explicit source refresh drops stale model context without rewriting history or granting other sources."""
+"""A source chosen again: a note is read as it stands and the conversation goes on (the owner's decision of 25.12.2026); a text confirmed
+as a copy drops the stale model context, without rewriting history or granting other sources."""
 
 import json
 from uuid import uuid4
@@ -23,8 +24,8 @@ def note(client, body=OLD):
     return result.json()
 
 
-def ref(source, revision=1):
-    return dict(id=source['id'], kind='note', revision=revision, mode='reference')
+def ref(source, revision=1, mode='reference'):
+    return dict(id=source['id'], kind='note', revision=revision, mode=mode)
 
 
 def send(client, parent=None, **extra):
@@ -117,20 +118,33 @@ def test_refresh_does_not_bypass_another_revoked_explicit_source(isolated_databa
 
 
 
-def test_unversioned_source_reselection_uses_current_revision_and_keeps_new_section(isolated_database, model):
+# Given along the model has the text; an attached note is named to it with its version, and read with the tool.
+@pytest.mark.parametrize('given, seen', [
+    (lambda row: dict(context_ids=[row['id']]), lambda body, revision: body),
+    (lambda row: dict(attachments=[ref(row, row['revision'])]), lambda body, revision: 'revision %d. Content has not been read' % revision),
+], ids=['given along', 'attached'])
+def test_a_changed_note_is_read_as_it_stands_and_the_conversation_goes_on(given, seen, isolated_database, model):
     client, _ = account()
-    source = note(client)
-    first = send(client, context_ids=[source['id']])
+    source = note(client, 'FIRST_VERSION')
+    first = send(client, **given(source))
     task_execution.execute(first['id'])
-    update(client, source)
-    current = send(client, first['id'], context_ids=[source['id']])
-    task_execution.execute(current['id'])
-    assert client.get('/api/tasks/'+current['id']).json()['state'] == 'completed'
-    assert CURRENT in model[-1] and OLD not in model[-1]
-    following = send(client, current['id'])
-    task_execution.execute(following['id'])
-    assert client.get('/api/tasks/'+following['id']).json()['state'] == 'completed'
-    assert CURRENT in model[-1] and OLD not in model[-1] and 'Source context refreshed' in model[-1]
+    assert seen('FIRST_VERSION', 1) in model[-1]
+    # Changed and given again, then not even given again: the note as it stands, and what was said before.
+    updated = update(client, source)
+    parent = first['id']
+    for extra in (given(updated), {}, given(source)):
+        current = send(client, parent, **extra)
+        parent = current['id']
+        task_execution.execute(parent)
+        saved = client.get('/api/tasks/'+parent).json()
+        assert saved['state'] == 'completed', saved['error']
+        assert seen('FIRST_VERSION', 1) not in model[-1] and OLD in model[-1] and 'Source context refreshed' not in model[-1]
+        assert seen(CURRENT, 2) in model[-1]
+    # The bin and the lock end it as before.
+    client.delete('/api/documents/'+source['id'], params=dict(revision=updated['revision'])).raise_for_status()
+    last = send(client, parent)
+    task_execution.execute(last['id'])
+    assert client.get('/api/tasks/'+last['id']).json()['state'] == 'failed' and len(model) == 4
 
 
 
@@ -157,7 +171,7 @@ def test_selected_project_refresh_checks_current_inventory_and_preserves_other_s
         new_scope = db.execute('SELECT sources FROM project_chat_contexts WHERE task_id=%s', (current['id'],)).fetchone()
     assert {item['id']: item['revision'] for item in old_scope['sources']} == {source['id']: 1, other['id']: 1}
     assert {item['id']: item['revision'] for item in new_scope['sources']} == {source['id']: 2, other['id']: 1}
-    assert OLD not in model[-1]
+    assert OLD in model[-1] and 'Source context refreshed' not in model[-1]  # its answer from the note's first version stays said
     outside = note(client, 'OUTSIDE_PROJECT')
     denied = client.post('/api/tasks', json=dict(prompt='Try to expand', parent_id=current['id'],
         attachments=[ref(outside)], idempotency_key=str(uuid4())))
@@ -176,10 +190,11 @@ def test_selected_project_refresh_checks_current_inventory_and_preserves_other_s
 def test_rerun_snapshot_and_checkpoint_cannot_restore_pre_refresh_content(isolated_database, model):
     client, _ = account()
     source = note(client)
-    first = send(client, attachments=[ref(source)])
+    first = send(client, attachments=[ref(source, mode='copy')])
     task_execution.execute(first['id'])
-    updated = update(client, source)
-    current = send(client, first['id'], attachments=[ref(updated, 2)])
+    assert OLD in model[-1]
+    update(client, source)
+    current = send(client, first['id'], attachments=[ref(source, 2, 'copy')])
     with connection() as db:
         db.execute('UPDATE tasks SET checkpoint=%s WHERE id=%s', (OLD, current['id']))
     task_execution.execute(current['id'])

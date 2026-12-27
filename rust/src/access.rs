@@ -21,6 +21,7 @@ pub(crate) mod auth_sessions;
 pub(crate) use auth_sessions::token as secret; // taskexec: bearer of a task-bound tool listener
 pub use auth_sessions::trust_forwarding_proxy; // auth: login budget behind the gateway
 mod calendar_sync;
+pub(crate) mod chat_said; // chat_said: what waits for the words of a voice message
 mod compose_pdf;
 // devices: registry reads and capability-free paired routes.
 mod devices;
@@ -40,7 +41,7 @@ mod push;
 mod routine_jobs;
 mod share;
 mod tool;
-pub(crate) use tool::{ToolCall, Yes, confirmation_authority};
+pub(crate) use tool::{ToolCall, Yes, confirmation_authority, leased, mark, outlives, unstopped};
 pub(crate) use worker::StepLock;
 mod transfer;
 mod upload;
@@ -172,6 +173,7 @@ pub struct RequestTransaction {
     transaction: Transaction<'static, Postgres>,
     automation_origin: Vec<String>,
     pub(crate) tool_scope: Option<crate::subtask::ToolScope>,
+    _held: crate::held::Held,
 }
 
 impl RequestTransaction {
@@ -768,7 +770,8 @@ impl Database {
 
     /// The conversation of the desktop application, where the person types: the device token as for every
     /// paired route, or the person's own key of that desktop (`devices.seat_hash`, issued only when she pairs).
-    /// Only the route that creates a task asks for it; every other route, MCP included, takes the token alone.
+    /// Only the route that creates a task asks for it, and the desktop's line, which looks it up itself
+    /// (`desktop_line`); every other route, MCP included, takes the token alone.
     /// The key gives the rights of the device and nothing more. It marks the transaction for
     /// `task_create::mark` (`lumen.seat`, local to the transaction: `on` with the key, `lapsed` with the key once her
     /// confirmation of the desktop is over, `off` with the device token of a desktop that has no key yet), which is
@@ -782,26 +785,42 @@ impl Database {
         self.begin_bearer(headers, Some(capability), true).await
     }
 
+    /// The person and device of a paired desktop's bearer, and whether it is her own key of it (`seat_hash`) rather
+    /// than the device token; `None` for a paired device that is no desktop. For the desktop's line (`mcp_desktop`)
+    /// alone, which takes the key too and asks up to four times a second: nothing is held, so it never waits behind
+    /// what else that desktop does (an upload holds its device row while it publishes). That the desktop is there
+    /// (`last_seen`) is only noted while the row is free.
+    pub(crate) async fn desktop_line(
+        &self,
+        headers: &HeaderMap,
+    ) -> Result<Option<(Uuid, Uuid, bool)>, Error> {
+        let row = sqlx::query("WITH who AS (SELECT d.user_id,d.id,d.kind='desktop' AS desktop,coalesce(d.kind='desktop' AND d.seat_hash=$1 AND d.token_hash<>$1,false) AS seated FROM devices d JOIN users u ON u.id=d.user_id WHERE u.active AND NOT d.revoked AND (d.token_hash=$1 OR (d.kind='desktop' AND d.seat_hash=$1))), seen AS (UPDATE devices SET last_seen=now() WHERE id=(SELECT id FROM devices WHERE id=(SELECT id FROM who) FOR NO KEY UPDATE SKIP LOCKED)) SELECT user_id,id,desktop,seated FROM who")
+            .bind(paired_hash(headers)?)
+            .fetch_optional(&self.pool)
+            .await?
+            .ok_or(Error::RevokedDeviceToken)?;
+        if !row.try_get::<bool, _>("desktop")? {
+            return Ok(None);
+        }
+        Ok(Some((
+            row.try_get("user_id")?,
+            row.try_get("id")?,
+            row.try_get("seated")?,
+        )))
+    }
+
     async fn begin_bearer(
         &self,
         headers: &HeaderMap,
         capability: Option<&str>,
         seat: bool,
     ) -> Result<RequestTransaction, Error> {
-        let value = single_header(headers, "authorization").ok_or(Error::MissingDeviceToken)?;
-        let (scheme, token) = value.split_once(' ').unwrap_or((value, ""));
-        if !scheme.eq_ignore_ascii_case("bearer") {
-            return Err(Error::MissingDeviceToken);
-        }
-        if token.is_empty() || token.chars().count() > 200 {
-            return Err(Error::InvalidDeviceToken);
-        }
         let credential = if seat {
             PairedCredential::DeviceOrSeat
         } else {
             PairedCredential::Device
         };
-        self.begin_paired_hash(&digest(token), capability, credential)
+        self.begin_paired_hash(&paired_hash(headers)?, capability, credential)
             .await
     }
 
@@ -894,6 +913,7 @@ impl Database {
             transaction: tx,
             automation_origin: vec![],
             tool_scope: None,
+            _held: Default::default(),
         })
     }
 
@@ -1227,6 +1247,7 @@ impl Database {
             transaction: tx,
             automation_origin: vec![],
             tool_scope: None,
+            _held: Default::default(),
         })
     }
 
@@ -1286,7 +1307,7 @@ impl Database {
             sqlx::query("RESET ROLE").execute(&mut *tx).await?;
         }
         // A session the person sits at (a browser, the phone, a session of her desktop application issued with her own
-        // key) writes what is hers (`lumen.origin` `person`, read by the trigger `note_origin` of `documents`); a session
+        // key) writes what is hers (`lumen.origin` `person`, read by the triggers that mark foreign content); a session
         // of the desktop application issued without the key, a bearer of a paired program (`begin_bearer`), a worker
         // (`mcp_actor`) and any path that never says write as foreign. Where her yes applies what a run proposed, the writer declares
         // the origin of the run instead (`outflow::stamp`).
@@ -1405,6 +1426,7 @@ impl Database {
             transaction: tx,
             automation_origin: vec![],
             tool_scope: None,
+            _held: Default::default(),
         })
     }
 
@@ -1416,6 +1438,19 @@ impl Database {
 /// The mark of a transaction that was shown the person's own key of a desktop.
 fn seat_mark(confirmed: bool) -> &'static str {
     if confirmed { "on" } else { "lapsed" }
+}
+
+/// The hash of the one bearer of a request to a paired route.
+pub(crate) fn paired_hash(headers: &HeaderMap) -> Result<String, Error> {
+    let value = single_header(headers, "authorization").ok_or(Error::MissingDeviceToken)?;
+    let (scheme, token) = value.split_once(' ').unwrap_or((value, ""));
+    if !scheme.eq_ignore_ascii_case("bearer") {
+        return Err(Error::MissingDeviceToken);
+    }
+    if token.is_empty() || token.chars().count() > 200 {
+        return Err(Error::InvalidDeviceToken);
+    }
+    Ok(digest(token))
 }
 
 fn single_header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {

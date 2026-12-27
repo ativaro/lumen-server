@@ -10,11 +10,12 @@ import { Modal } from "./chat-make";
 import { locale, tr } from "./i18n";
 import { liveRefresh } from "./live-refresh";
 import { Loading } from "./loading";
+import { mayLeaveMeeting } from "./meeting-keys";
 import { refreshQueue } from "./refresh-queue";
 import { later } from "./ui";
 import "./chat-meetings.css";
 
-type Meeting = { id: string; chat: string; title: string; starts: string | null; created: string; by: string; host: boolean; key: string; script: boolean; date: { calendar: string; event: string } | null };
+type Meeting = { id: string; chat: string; title: string; starts: string | null; created: string; by: string; host: boolean; key: string; script: boolean; recording: boolean; date: { calendar: string; event: string } | null };
 const MeetingRoom = later(() => import("./meeting").then(module => ({ default: module.MeetingRoom })));
 const say = (text: string, value: string) => tr(text).replace("{0}", () => value);
 const guestLink = (key: string) => `${location.origin}/gast#${key}`;
@@ -31,32 +32,39 @@ function TermLink({ date }: { date: NonNullable<Meeting["date"]> }) {
 
 /** What the chat page shows of meetings: header buttons, bars above the messages and the open meeting. */
 export function useMeetings(chat: string, title: string, me: string, nameOf: (id: string) => string, entering: () => void, missed: (chat: string, began: string) => void, asking: boolean, reading: (meeting: string) => void) {
-  const [on, setOn] = useState(false);
+  // Undefined until the server has said it: a first read without a connection says nothing.
+  const [on, setOn] = useState<boolean>();
+  const [hears, setHears] = useState(true);
   const [meetings, setMeetings] = useState<Meeting[]>([]);
   // `visit` tells one entrance from the next, so a second call replaces the meeting on screen.
   const [joined, setJoined] = useState<{ visit: number; chat: string; meeting?: string; title: string } | null>(null);
+  // The names of the chats she has had open: the meeting keeps that of its own while another chat stands beside it.
+  const named = useRef<Record<string, string>>({});
+  if (title) named.current[chat] = title;
   const [talk, setTalk] = useState(false);
   const [dialog, setDialog] = useState<"plan" | Meeting | null>(null);
   const [error, setError] = useState(""), [said, setSaid] = useState(""), [busy, setBusy] = useState(false);
 
   // Who may not use this chat (no right "chat") is refused here and so sees no meeting controls.
-  const load = useCallback(() => api<{ on: boolean; meetings: Meeting[] }>("/meetings").then(page => { setOn(page.on); setMeetings(page.meetings); }, () => undefined), []);
+  const load = useCallback(() => api<{ on: boolean; hears?: boolean; meetings: Meeting[] }>("/meetings").then(page => { setOn(page.on); setHears(page.hears !== false); setMeetings(page.meetings); },
+    (refused: { status?: number }) => { if (refused.status === 403) setOn(false); }), []);
   useEffect(() => { void load(); }, [load]);
   // Meetings travel with the events of their chat; those that come together are read once.
   useEffect(() => {
-    if (!on) return;
+    if (on === false) return;
     const updates = refreshQueue(load);
     const stop = liveRefresh(updates.request, 60000, kind => kind.startsWith("chat."));
     return () => { stop(); updates.dispose(); };
   }, [on, load]);
   useEffect(() => { setError(""); setSaid(""); }, [chat]);
-  // A meeting covers the whole window: what lies behind it is out of reach of the keyboard too.
+  // A meeting covers the whole window: what lies behind it is out of reach of the keyboard too. A dialog is never behind
+  // it: it opens in front, like the search (Ctrl+K).
   const inside = !!joined;
   useEffect(() => {
     if (!inside) return;
     const behind: HTMLElement[] = [];
     for (let part = document.querySelector<HTMLElement>(".ch-page"); part?.parentElement && part !== document.body; part = part.parentElement)
-      for (const beside of part.parentElement.children as HTMLCollectionOf<HTMLElement>) if (beside !== part && !beside.inert) { beside.inert = true; behind.push(beside); }
+      for (const beside of part.parentElement.children as HTMLCollectionOf<HTMLElement>) if (beside !== part && !beside.inert && beside.tagName !== "DIALOG") { beside.inert = true; behind.push(beside); }
     return () => { for (const part of behind) part.inert = false; };
   }, [inside]);
 
@@ -91,17 +99,26 @@ export function useMeetings(chat: string, title: string, me: string, nameOf: (id
   /** The entrance of a meeting of `of`; without one, of a meeting that is yet to be started. */
   const enter = (of: string, meeting?: string, title = "") => { entering(); setTalk(false); setJoined({ visit: Date.now(), chat: of, meeting, title }); };
   const open = (meeting?: Meeting) => enter(chat, meeting?.id, meeting?.title);
-  /** From a Mitteilung: the entrance while that meeting is still on or to come. After it (a missed call) the chat
-   *  alone, where its note stands, and no entrance nobody can pass. */
-  const arrive = (of: string, meeting: string) => void api<{ meetings: Meeting[] }>("/meetings")
-    .then(page => { if (page.meetings.some(row => row.id === meeting)) enter(of, meeting); }, () => undefined);
+  /** From a Mitteilung: `show` opens its chat, and the entrance follows while that meeting is still on or to come.
+   *  After it (a missed call) the chat alone, where its note stands, and no entrance nobody can pass. The meeting on
+   *  screen stays as it is; another one she is in she leaves only after being asked, and declined, the chat beside it
+   *  stays too. */
+  const arrive = (of: string, meeting: string, show: () => void) => {
+    if (!joined) show();
+    const beside = () => { if (joined) show(); };
+    void api<{ meetings: Meeting[] }>("/meetings").then(page => {
+      if (joined?.meeting === meeting || !page.meetings.some(row => row.id === meeting)) return beside();
+      if (!mayLeaveMeeting()) return;
+      beside(); enter(of, meeting);
+    }, beside);
+  };
 
   const scheduling = () => { setError(""); setDialog("plan"); };
   // A narrow header keeps only the call; planning is in the chat's info too.
   const schedule = on && <button type="button" className="secondary ch-meet-head" onClick={scheduling}><CalendarClock size={18} aria-hidden="true" />{tr("Besprechung ansetzen")}</button>;
   const head = on && <>
-    <button className="secondary ch-panel ch-meet-head ch-wide" aria-label={tr("Besprechung ansetzen")} onClick={scheduling}><CalendarClock size={18} aria-hidden="true" /><span>{tr("Ansetzen")}</span></button>
-    {!running && <button className="primary ch-panel ch-meet-head" aria-label={tr("Besprechung starten")} onClick={() => open()}><Video size={18} aria-hidden="true" /><span>{tr("Besprechung starten")}</span></button>}
+    <button className="secondary ch-panel ch-meet-head ch-wide" aria-label={tr("Besprechung ansetzen")} title={tr("Besprechung ansetzen")} onClick={scheduling}><CalendarClock size={18} aria-hidden="true" /><span>{tr("Ansetzen")}</span></button>
+    {!running && <button className="primary ch-panel ch-meet-head" aria-label={tr("Besprechung starten")} title={tr("Besprechung starten")} onClick={() => open()}><Video size={18} aria-hidden="true" /><span>{tr("Besprechung starten")}</span></button>}
   </>;
 
   const bars = on && <>
@@ -122,6 +139,7 @@ export function useMeetings(chat: string, title: string, me: string, nameOf: (id
   </>;
 
   const current = joined?.meeting ? meetings.find(row => row.id === joined.meeting) : undefined;
+  const began = current?.starts ?? current?.created ?? "";
   const room = <>
     {dialog === "plan" && <Modal title={tr("Besprechung ansetzen")} close={() => setDialog(null)}
       action={<button className="primary" form="ch-plan" disabled={busy}>{tr("Ansetzen")}</button>}>
@@ -138,9 +156,9 @@ export function useMeetings(chat: string, title: string, me: string, nameOf: (id
       {error && <p className="error" role="alert">{error}</p>}
     </Modal>}
     {joined && <Suspense fallback={<div className="ch-meet-loading"><Loading /></div>}>
-      <MeetingRoom key={joined.visit} title={current?.title || joined.title || (joined.chat === chat ? title : "")} back={() => { setJoined(null); setTalk(false); void load(); }} talk={talk && !asking}
-        setTalk={next => { entering(); setTalk(next); }} missed={() => { setTalk(true); missed(joined.chat, current?.starts ?? current?.created ?? ""); }}
-        link={current && guestLink(current.key)} changed={() => void load()} scripted={current?.script}
+      <MeetingRoom key={joined.visit} title={current?.title || joined.title || named.current[joined.chat] || ""} back={() => { setJoined(null); setTalk(false); void load(); }} talk={talk && !asking}
+        setTalk={next => { entering(); setTalk(next); }} missed={() => missed(joined.chat, began)}
+        link={current && guestLink(current.key)} changed={() => void load()} scripted={current?.script} recorded={current?.recording} hears={hears}
         enter={async () => {
           // Starting now creates the meeting only here: leaving the entrance leaves nothing behind.
           const id = joined.meeting ?? (await api<{ id: string }>(`/chats/${joined.chat}/meetings`, {})).id;
@@ -152,5 +170,10 @@ export function useMeetings(chat: string, title: string, me: string, nameOf: (id
     </Suspense>}
   </>;
 
-  return { head, schedule, bars, room, arrive, mode: joined ? talk ? "talk" : "on" : undefined, running: (id: string) => meetings.some(row => row.chat === id && !row.starts) };
+  // Lumen's column stands beside the meeting while it is open; closed, she is where she was before.
+  /** The chat beside the meeting, with its input: there goes what she takes over from Lumen's column. */
+  const talking = () => { entering(); setTalk(true); };
+  return { head, schedule, bars, room, arrive, talking, mode: joined ? talk || asking ? "talk" : "on" : undefined, running: (id: string) => meetings.some(row => row.chat === id && !row.starts),
+    /** Since when the meeting of this chat she is in has run, while its transcript is written. */
+    written: joined?.chat === chat && current?.script ? began : undefined };
 }

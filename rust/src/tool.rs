@@ -8,10 +8,12 @@ use serde_json::{Value, json};
 use std::io::{Read, Write};
 use uuid::Uuid;
 
-const INPUT_LIMIT: usize = 1024 * 1024;
+/// One tool call, also one that carries an order (a routine): what a request with an order may weigh.
+const INPUT_LIMIT: usize = crate::task_create::PROMPT_BODY;
 
 fn output_limit(name: &str) -> usize {
-    if crate::document_tool::reads(name) {
+    // A proposal for a long note carries its whole text twice, before and after.
+    if crate::document_tool::reads(name) || name.starts_with("lumen_notes_propose_") {
         // A portion with its blocks, or a picture.
         8 * 1024 * 1024
     } else if name == "lumen_reader_marks" {
@@ -62,15 +64,6 @@ enum Invocation {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Search {
-    #[serde(default)]
-    query: String,
-    #[serde(default)]
-    offset: i32,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Folder {
     name: String,
     #[serde(default)]
@@ -101,13 +94,21 @@ struct Organize {
 enum Action {
     Rename,
     Move,
-    Trash,
-    Restore,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Target {
+    #[default]
+    File,
+    Folder,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Edit {
+    #[serde(default)]
+    kind: Target,
     id: Uuid,
     revision: i64,
     action: Action,
@@ -181,7 +182,26 @@ pub(crate) async fn unlocked<T>(
     proof: &[u8],
     wait: impl Future<Output = Result<T, ApiError>>,
 ) -> Result<(crate::access::ToolCall, T), ApiError> {
-    call.finish().await?;
+    call.release().await?;
+    proven(database, proof, wait).await
+}
+
+/// `unlocked` for a wait that sends and stores nothing: the receipt keeps that nothing has happened yet.
+pub(crate) async fn unlocked_reading<T>(
+    database: &Database,
+    call: crate::access::ToolCall,
+    proof: &[u8],
+    wait: impl Future<Output = Result<T, ApiError>>,
+) -> Result<(crate::access::ToolCall, T), ApiError> {
+    call.pause().await?;
+    proven(database, proof, wait).await
+}
+
+async fn proven<T>(
+    database: &Database,
+    proof: &[u8],
+    wait: impl Future<Output = Result<T, ApiError>>,
+) -> Result<(crate::access::ToolCall, T), ApiError> {
     let value = wait.await?;
     // Only the proof is asked again where the database is short a moment, never what was waited for.
     let (call, _) = crate::acts::again(|| authorize(database, proof)).await?;
@@ -255,18 +275,48 @@ async fn run_one(
     {
         crate::notifications::due_time(due)?;
     }
-    // After foreign content a watched run changes only with her yes, where the change can wait as a step.
-    if let Some(held) = crate::acts::hold(database, &mut call, operation).await? {
-        call.finish().await?;
-        return Ok((held, limit));
+    if call.name == "lumen_inbox_task_create" {
+        crate::inbox_task_tool::check(&call.arguments)?;
     }
+    if call.name == "lumen_project_update"
+        && ["title", "notes", "archived"]
+            .iter()
+            .all(|field| call.arguments[field].is_null())
+    {
+        return Err(ApiError(
+            axum::http::StatusCode::UNPROCESSABLE_ENTITY,
+            "Nenne, was sich ändern soll: title, notes oder archived.",
+        ));
+    }
+    if call.name == "lumen_inbox_contact_save"
+        && call.arguments["contact"]["revision"].as_i64().unwrap_or(0) < 1
+        && call.arguments["contact"]["name"].is_null()
+    {
+        return Err(ApiError(
+            axum::http::StatusCode::UNPROCESSABLE_ENTITY,
+            "Ein neuer Kontakt braucht einen Namen.",
+        ));
+    }
+    if call.name == crate::inbox_draft_tool::EDIT {
+        crate::inbox_draft_tool::check(&call.arguments)?;
+    }
+    if call.name == "lumen_drive_update" {
+        return crate::file_transfer::update(database, call, operation.ok_or_else(invalid)?, input)
+            .await
+            .map(|value| (value, limit));
+    }
+    // After foreign content a watched run changes only with her yes, where the change can wait as a step.
+    let mut call = match crate::acts::hold(database, call, operation).await? {
+        crate::acts::Hold::Goes(call) => call,
+        crate::acts::Hold::Taken(held) => return Ok((held, limit)),
+    };
     // The export runs in its own process when the run asks (`tool_dispatch::mode`); on her yes it runs here.
     if call.name == "lumen_drive_pdf_export" && call.allowed() {
         return crate::document_export::tool(database, call, operation, input.to_vec())
             .await
             .map(|value| (value, limit));
     }
-    if call.name == "lumen_inbox_draft" {
+    if call.name == "lumen_inbox_draft" || call.name == crate::inbox_draft_tool::EDIT {
         return crate::inbox_draft_tool::create(
             database,
             call,
@@ -489,13 +539,18 @@ async fn run_one(
                 .await
                 .map(|value| (value, limit));
         }
+        "lumen_project_task_action" | "lumen_project_task_result" => {
+            return crate::project_tool::linked(database, call, operation, input)
+                .await
+                .map(|value| (value, limit));
+        }
         _ => {}
     }
     // A copy waits for its place before the call's transaction, not inside it.
     let mut place = None;
     if call.name == "lumen_drive_copy" {
         let free = async { Ok(database.copying_place(crate::waiting::RUN_WAIT).await?) };
-        (call, place) = unlocked(database, call, input, free).await?;
+        (call, place) = unlocked_reading(database, call, input, free).await?;
     }
     let result = in_transaction(database, &mut call, operation, place).await?;
     call.finish().await?;
@@ -523,9 +578,8 @@ async fn in_transaction(
         | "lumen_server_routine_preview"
         | "lumen_server_routine_create"
         | "lumen_server_routine_edit"
-        | "lumen_server_routine_enable" => {
-            crate::routines::control_tool(database, call, operation).await?
-        }
+        | "lumen_server_routine_enable"
+        | "lumen_routine_edit" => crate::routines::control_tool(database, call, operation).await?,
         "lumen_wake" => crate::wake::tool(database, call, operation).await?,
         "lumen_subtask" => crate::subtask::tool(database, call, operation).await?,
         "lumen_routines_list"
@@ -556,7 +610,6 @@ async fn in_transaction(
         }
         "lumen_infrastructure_read"
         | "lumen_infrastructure_record"
-        | "lumen_infrastructure_plan"
         | "lumen_infrastructure_inventory"
         | "lumen_infrastructure_measure"
         | "lumen_infrastructure_incident"
@@ -581,10 +634,12 @@ async fn in_transaction(
             crate::inbox_contact_tool::execute(call, operation).await?
         }
         "lumen_inbox_rule_prepare" => {
+            let foreign = crate::routines::writes_foreign(call).await?;
             crate::inbox_rules::prepare(
                 &mut call.request,
                 operation.ok_or_else(invalid)?,
                 call.arguments.clone(),
+                foreign,
             )
             .await?
         }
@@ -601,9 +656,23 @@ async fn in_transaction(
             if call.allowed()
                 && let Some(named) = changes["revision"].as_i64()
             {
-                let (now, _) = crate::acts::chain(call, id, named).await?;
-                changes["revision"] = json!(now);
+                let (now, base) = crate::acts::chain(call, id, named).await?;
                 let old = crate::inbox_messages::reference(&mut call.request, id, true).await?;
+                if let (Some(Value::Object(base)), Some(set)) = (base, changes.as_object_mut()) {
+                    set.remove("revision");
+                    // Where the card began: a field that no step before has set stands so still.
+                    let mut stood = crate::inbox_messages::organized_before(&old, set.keys());
+                    stood.extend(base);
+                    // A time says the same however it is written: the run read it with decimals the row leaves out.
+                    let time =
+                        |v: &Value| v.as_str().and_then(|v| v.parse::<jiff::Timestamp>().ok());
+                    crate::acts::meant(set, |key, value| {
+                        stood.get(key).is_some_and(|was| {
+                            was == value || time(was).is_some_and(|was| time(value) == Some(was))
+                        })
+                    });
+                }
+                changes["revision"] = json!(now);
                 let keys = changes.as_object().into_iter().flat_map(|c| c.keys());
                 was = Some((now, crate::inbox_messages::organized_before(&old, keys)));
             }
@@ -625,8 +694,6 @@ async fn in_transaction(
         "lumen_project_task_update"
         | "lumen_project_task_remind"
         | "lumen_project_task_archive"
-        | "lumen_project_task_action"
-        | "lumen_project_task_result"
         | "lumen_project_task_actions"
         | "lumen_project_read"
         | "lumen_project_link"
@@ -638,7 +705,7 @@ async fn in_transaction(
         | "lumen_project_tasks"
         | "lumen_project_task_read"
         | "lumen_project_task_create" => {
-            crate::project_tool::execute(database, call, operation, database.origin()).await?
+            crate::project_tool::execute(call, operation, database.origin()).await?
         }
         "lumen_notes_read" => crate::note_tool::read(call).await?,
         "lumen_memory_read" => crate::memory_retrieval::read(call).await?,
@@ -660,16 +727,7 @@ async fn in_transaction(
             .await?;
             crate::reader_marks::rows(&mut call.request, args.file_id).await?
         }
-        "lumen_files_search" | "lumen_drive_search" => {
-            let args: Search =
-                serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
-            if args.query.chars().count() > 200 || !(0..=5000).contains(&args.offset) {
-                return Err(invalid());
-            }
-            let owners = call.file_owners().await?;
-            let page = crate::drive::Page::at(args.offset);
-            crate::drive::search_files(&mut call.request, &args.query, page, owners, None).await?
-        }
+        "lumen_files_search" => crate::drive::find(call).await?,
         "lumen_drive_folders" => {
             empty(&call.arguments)?;
             let owners = call.file_owners().await?;
@@ -723,6 +781,7 @@ async fn in_transaction(
                 .await?;
                 let mut value = crate::file_read::public(row);
                 value["open_url"] = json!(format!("/?app=reader&file={}", args.id));
+                crate::drive::pictures(call.request.connection(), &mut value).await?;
                 value
             }
         }
@@ -732,33 +791,74 @@ async fn in_transaction(
             if args.revision < 1 {
                 return Err(invalid());
             }
-            let (row, _) = call.file(args.id, database.origin()).await?;
-            let name = match args.action {
-                Action::Rename => json!(args.name.ok_or(ApiError(
+            if matches!(args.action, Action::Rename) && args.name.is_none() {
+                return Err(ApiError(
                     axum::http::StatusCode::UNPROCESSABLE_ENTITY,
-                    "Der neue Dateiname fehlt."
-                ))?),
-                _ => row["name"].clone(),
+                    "Der neue Name fehlt.",
+                ));
+            }
+            // On her yes: the thing as the steps before it on the card left it, a file under the id of a new version too.
+            // Beside what the action is about, a field that still says what stood when the card began stays as it is now,
+            // unless the call says nothing else: then it takes an earlier step of the card back (`acts::meant`).
+            let (id, at, base) = crate::acts::chain_file(call, args.id, args.revision).await?;
+            let (parent, row) = match args.kind {
+                Target::File => ("folder_id", call.file(id, database.origin()).await?.0),
+                Target::Folder => ("parent_id", call.folder(id).await?),
             };
-            let folder = match args.action {
-                Action::Move => json!(args.folder_id),
-                _ => row["folder_id"].clone(),
+            // What the call names. An empty folder beside a rename is no move: to the root goes „move“.
+            let (about, value) = match args.action {
+                Action::Rename => ("name", json!(args.name)),
+                Action::Move => (parent, json!(args.folder_id)),
             };
-            let trash = match args.action {
-                Action::Trash => json!(true),
-                Action::Restore => json!(false),
-                _ => row["trashed"].clone(),
+            let mut set = serde_json::Map::new();
+            if let Some(name) = args.name {
+                set.insert("name".to_owned(), json!(name));
+            }
+            if let Some(folder) = args.folder_id {
+                set.insert(parent.to_owned(), json!(folder));
+            }
+            set.insert(about.to_owned(), value.clone());
+            if let Some(base) = &base {
+                crate::acts::meant(&mut set, |key, value| base[key] == *value);
+                set.insert(about.to_owned(), value);
+            }
+            // A new name, a new place or both.
+            let name = set.remove("name").unwrap_or_else(|| row["name"].clone());
+            let folder = set.remove(parent).unwrap_or_else(|| row[parent].clone());
+            let change = json!({"revision":at,"name":name,parent:folder,"trashed":row["trashed"]});
+            let mut answer = match args.kind {
+                Target::File => {
+                    crate::drive_edit::edit_file(
+                        &mut call.request,
+                        id,
+                        &change,
+                        false,
+                        false,
+                        database.origin(),
+                    )
+                    .await?
+                }
+                Target::Folder => {
+                    let mut answer =
+                        crate::drive_edit::edit_folder(&mut call.request, Some(id), &change, false)
+                            .await?;
+                    // The owner tuple is for the app's own request only.
+                    if let Some(answer) = answer.as_object_mut() {
+                        answer.remove("data_owner");
+                    }
+                    answer
+                }
             };
-            crate::drive_edit::edit_file(
-                &mut call.request,
-                args.id,
-                &json!({"revision":args.revision,"name":name,"folder_id":folder,"trashed":trash}),
-                false,
-                false,
-                database.origin(),
-            )
-            .await?
+            // No way back, only where the thing stands now, for the steps after it (`acts::chain`).
+            crate::acts::way_back(
+                call.allowed(),
+                &mut answer,
+                |answer| json!({"target":id,"from":at,"to":answer["revision"],"before":{"name":row["name"],parent:row[parent]}}),
+            );
+            answer
         }
+        "lumen_trash" => crate::trash_tool::change(call, database.origin()).await?,
+        "lumen_trash_list" => crate::trash_tool::list(call).await?,
         "lumen_drive_copy" => {
             let args: Copy =
                 serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
@@ -771,8 +871,9 @@ async fn in_transaction(
             crate::acts::way_back(
                 call.allowed(),
                 &mut copy,
-                |copy| json!({"op":"file","file":copy["id"],"revision":copy["revision"],"name":copy["name"],"folder_id":copy["folder_id"],"made":{"kind":"file","id":copy["id"]}}),
+                |copy| json!({"op":"file","file":copy["id"],"revision":copy["revision"],"made":{"kind":"file","id":copy["id"]}}),
             );
+            crate::drive::pictures(call.request.connection(), &mut copy).await?;
             copy
         }
         _ => return Err(invalid()),

@@ -20,8 +20,8 @@ const checks = [
 const languages = ["Deutsch", "Englisch", "Französisch", "Italienisch", "Spanisch"];
 const translation = (language: string) => tr("Übersetze den Inhalt in diese Zielsprache:") + " " + tr(language) + ". " + tr("Erhalte Bedeutung, Namen, Zahlen und die Gliederung.");
 
-export function AIActionEditor({ value, change, check = false, maxLength = 4096 }: {
-  value: string; change: (prompt: string, title?: string) => void; check?: boolean; maxLength?: number;
+export function AIActionEditor({ value, change, check = false }: {
+  value: string; change: (prompt: string, title?: string) => void; check?: boolean;
 }) {
   const options = check ? checks : aiActions;
   const language = check ? undefined : languages.find(language => value === translation(language));
@@ -38,7 +38,7 @@ export function AIActionEditor({ value, change, check = false, maxLength = 4096 
       onChange={event => change(translation(event.target.value), tr("Übersetzen") + " · " + tr(event.target.value))}>
       {languages.map(language => <option key={language} value={language}>{tr(language)}</option>)}
     </select></label>}
-    <label>{tr(check ? "Prüffrage an Lumen" : "Auftrag an Lumen")}<textarea rows={4} maxLength={maxLength}
+    <label>{tr(check ? "Prüffrage an Lumen" : "Auftrag an Lumen")}<textarea rows={4}
       value={value} onChange={event => change(event.target.value)} /></label>
     <p className="muted">{tr("Diese Anleitung und die gewählte Eingabe gehen beim Ausführen an dein eingestelltes KI-Modell. Du kannst die Anleitung anpassen; Speichern führt nichts aus.")}</p>
   </>;

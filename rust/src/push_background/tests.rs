@@ -611,3 +611,24 @@ fn a_click_on_an_update_notice_opens_the_updates_page() {
     );
     assert_eq!(page(&notice("inbox:7", "push")), "/?app=notifications");
 }
+
+#[test]
+fn a_click_on_the_notice_of_a_run_of_a_chat_opens_that_chat() {
+    let (task, chat) = (Uuid::from_u128(1), Uuid::from_u128(2));
+    let run = |origin: Value| json!({"task_id":task,"origin":origin,"push_mode":"immediate"});
+    // A job: her own window there. A question that stands there: its message.
+    assert_eq!(
+        page(&run(json!({"chat":chat}))),
+        format!("/?app=chat&chat={chat}&message=lumen")
+    );
+    assert_eq!(
+        page(&run(
+            json!({"kind":"task","id":task,"chat":chat,"chat_message":7})
+        )),
+        format!("/?app=chat&chat={chat}&message=7")
+    );
+    assert_eq!(
+        page(&run(json!({}))),
+        format!("/?app=conversations&task={task}")
+    );
+}

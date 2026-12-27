@@ -13,6 +13,9 @@ let grants=0,renewals=0,failMetadata=false;
 const connectionID='f10a2026-1022-4000-8000-000000000050';
 const params=new URLSearchParams(location.search);
 if(params.get('vault')==='1')rows=[{id:connectionID,revision:1,title:'Lumen Vault MCP',origin:'https://remote.test',enabled:true,has_headers:false,allow_plaintext:false,allow_tools:true,target_approval_required:false,credential_source:'vault',vault_entry_title:'Synthetic Bearer',grant_expires:new Date(Date.now()+(params.get('short')==='1'?2000:600000)).toISOString()}];
+if(params.has('broken'))rows=[{id:connectionID,revision:3,title:'Kaputter Zugang',origin:'https://remote.test',broken:'Lässt sich nicht lesen. Neu verbinden oder entfernen.',enabled:false,has_headers:false,allow_plaintext:false,allow_tools:false,target_approval_required:false,credential_source:'stored',grant_expires:null},
+  {id:'f10a2026-1022-4000-8000-000000000052',revision:1,title:'Heiler Zugang',origin:'https://remote.test',enabled:true,has_headers:true,allow_plaintext:false,allow_tools:true,target_approval_required:false,credential_source:'stored'}];
+if(params.get('broken')==='all')rows=rows.filter(row=>row.broken);
 (window as any).remoteFixture = { bodies, release: () => { hold?.(); hold = null; },status:()=>({rows,grants,renewals,storedWrites:bodies.length}),failMetadata:(value:boolean)=>{failMetadata=value;},externalRevoke:()=>{rows[0].grant_expires=null;rows[0].revision++;} };
 window.fetch = async (input, init = {}) => {
   const path = String(input), method = init.method ?? "GET";

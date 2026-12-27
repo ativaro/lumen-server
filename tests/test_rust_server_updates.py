@@ -124,6 +124,7 @@ def test_maintenance_holds_writes_but_not_reads_or_the_update_controls(control, 
         assert (held.status_code, held.json()["detail"]) == (
             503, "Lumen installiert gerade ein Update. Bitte gleich noch einmal versuchen.")
         assert held.headers["retry-after"] == "30"
+        assert held.headers["connection"] == "close"  # refused before its body was read
         assert client.get("/api/notifications").status_code == 200
         assert client.get("/api/server-updates").status_code != 503
     finally:
@@ -368,10 +369,16 @@ def test_managed_offer_to_browser_booking_to_single_claim_and_readback(control, 
     window = command("offer", release=release)["window"]
     assert window["id"] != old["id"]
     assert command("claim", offer=pin, id=old["id"])["phase"] == "scheduled"
+    # The release tool refuses before it claims: the page says why, and what passes by itself keeps the booking.
+    why = dict(de="Auf dem Server war noch nicht alles bereit.", en="Not everything on the server was ready yet.", wait=True)
+    assert command("report", offer=pin, id=window["id"], passed=False, reason=why)["phase"] == "waiting"
+    shown = client.get(path).json()
+    assert (shown["phase"], shown["reason"]) == ("waiting", why) and shown["plan"]
     receipt = command("claim", offer=pin, id=window["id"])
     assert receipt["phase"] == "claimed" and receipt["window"]["id"] != old["id"]
     assert "window" not in command("claim", offer=pin, id=window["id"])
-    assert client.get(path).json()["busy"]
+    shown = client.get(path).json()
+    assert shown["busy"] and shown["reason"] is None
     assert command("report", offer=pin, id=receipt["window"]["id"], passed=True)["phase"] == "complete"
     assert client.get(path).json()["current"]["sequence"] == 2
     if paired:
@@ -401,6 +408,20 @@ def test_a_cluster_offer_that_no_longer_applies_takes_its_notice_along(control, 
         status.update(phase="recovered", candidate=None, current={"sequence": 10})
         step("updates", socket_env)
         assert notices() == [("Update angehalten: 1.4", True)]
+    finally:
+        updater.close()
+
+
+def test_a_refused_booking_points_to_the_page_for_the_reason(control, isolated_database):
+    status = {"candidate": {"sequence": 3, "version": "3"}, "phase": "missed", "last_plan": {"id": "first"},
+              "reason": {"de": "Zu wenig Platz.", "en": "Not enough room."}}
+    updater = Updater(control, lambda request: {"ok": True, "data": status})
+    try:
+        _, chief = admin()
+        step("updates", {"LUMEN_UPDATER_SOCKET": str(control / "control.sock")})
+        with connection() as db:
+            row, = db.execute("SELECT body FROM notifications WHERE user_id=%s AND NOT resolved", (chief["id"],)).fetchall()
+        assert row["body"].endswith("Auf der Seite steht, warum.")
     finally:
         updater.close()
 

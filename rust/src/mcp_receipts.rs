@@ -19,14 +19,34 @@ pub(crate) struct Record {
     meta: Value,
     /// What the engine asked, as the receipt keeps it.
     pub arguments: Value,
+    /// To a tool the service declares reading: the same call may go out again, whatever became of an earlier one.
+    pub reads: bool,
     reserved: AtomicBool,
 }
-/// Her answer to a question the service asked about this very call in this run (`mcp_questions`).
+/// How the JSON-RPC id of a call that a command made begins (`tool_dispatch::service`). The engine counts its ids.
+pub(crate) const COMMAND: &str = "lumen-tool:";
+pub(crate) fn by_command(rpc: &Value) -> bool {
+    rpc.as_str().is_some_and(|id| id.starts_with(COMMAND))
+}
+/// The receipt of the call with this JSON-RPC id. The engine of a continuation (generation 2 and later) counts its
+/// ids from one again: its calls must not meet the receipts of the engine before it. A command goes on through a
+/// restart, and its call keeps its name.
+pub(crate) fn receipt_id(task: Uuid, connection: Uuid, rpc: &Value, generation: i32) -> Uuid {
+    let identity = if generation > 1 && !by_command(rpc) {
+        json!([connection, rpc, generation])
+    } else {
+        json!([connection, rpc])
+    };
+    let identity = file_upload::python_ascii(&file_upload::python_json(&identity));
+    Uuid::new_v5(&task, identity.as_bytes())
+}
+/// Her answer to the card of this very call in this run (`mcp_questions`): the service's question, or her permission
+/// (a question with no forms).
 pub(crate) enum Answered {
     Yes(Value),
     No,
 }
-/// Whether a service's question of this run waits for her.
+/// Whether the card of a call to a service of this run waits for her.
 pub(crate) async fn asked(tx: &mut RequestTransaction, task: Uuid) -> Result<bool, ApiError> {
     Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM assistant_tool_calls WHERE task_id=$1 AND actor_id=lumen_uid() AND decision_state='pending' AND jsonb_exists(confirmation,'question'))")
         .bind(task).fetch_one(tx.connection()).await?)
@@ -122,28 +142,29 @@ impl Record {
             .ok_or_else(bad)?;
         let origin = reference["origin"].as_str().ok_or_else(bad)?;
         let hash = request_hash(name, &arguments, secret);
-        // The engine of a continuation (generation 2 and later) counts its JSON-RPC ids from one
-        // again: its calls must not meet the receipts of the engine before it.
-        let identity = if generation > 1 {
-            json!([connection, rpc, generation])
-        } else {
-            json!([connection, rpc])
-        };
-        let identity = file_upload::python_ascii(&file_upload::python_json(&identity));
         // Kept like the arguments of Lumen's own tools. The service's key is a header the relay adds; it is not
         // among them. jsonb keeps no NUL, so the copy has a replacement sign there; the call goes out as it is.
         let kept = serde_json::from_str(&arguments.to_string().replace("\\u0000", "\\ufffd"))
             .map_err(|_| bad())?;
         Ok(Self {
-            id: Uuid::new_v5(&task, identity.as_bytes()),
+            id: receipt_id(task, connection, rpc, generation),
             actor,
             task,
             generation,
             rpc: rpc.clone(),
             arguments: kept,
+            reads: false,
             reserved: AtomicBool::new(false),
             meta: json!({"id":connection,"revision":revision,"origin":origin,"generation":generation,"tool":name,"request_hash":hash}),
         })
+    }
+    fn revisions(&self) -> Value {
+        let mut revisions = json!({"_remote_mcp":self.meta});
+        // What a command read is not told after a restart or a pause (`taskexec_resume::writes`).
+        if self.reads && by_command(&self.rpc) {
+            revisions["command:read"] = true.into();
+        }
+        revisions
     }
     /// Persists the intent; says what she answered if the service asked about this very call before.
     pub async fn reserve(&self, mut tx: RequestTransaction) -> Result<Option<Answered>, ApiError> {
@@ -169,11 +190,11 @@ impl Record {
                 "Der Lauf wartet auf die Antwort der Person auf eine frühere Anfrage. Solange startet nichts Neues.",
             ));
         }
-        // A call repeats an earlier one when it is the same request to the same service and that one is
-        // unfinished, unclear, or finished but its result never reached the engine that asked
+        // A call that may change something repeats an earlier one when it is the same request to the same service
+        // and that one is unfinished, unclear, or finished but its result never reached the engine that asked
         // (`taskexec_resume`: the receipts a continuation carried over).
-        let repeated:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM assistant_tool_calls WHERE task_id=$1 AND (id=$2 OR (source_revisions->'_remote_mcp'->>'id'=$3 AND source_revisions->'_remote_mcp'->>'request_hash'=$4 AND (state='started' OR result->>'uncertain'='true' OR id::text IN (SELECT jsonb_array_elements_text(coalesce((SELECT engine_trace->'resume'->'carried' FROM tasks WHERE id=$1),'[]'::jsonb)))))))")
-            .bind(self.task).bind(self.id).bind(self.meta["id"].as_str()).bind(self.meta["request_hash"].as_str()).fetch_one(tx.connection()).await?;
+        let repeated:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM assistant_tool_calls WHERE task_id=$1 AND (id=$2 OR (NOT $5 AND source_revisions->'_remote_mcp'->>'id'=$3 AND source_revisions->'_remote_mcp'->>'request_hash'=$4 AND (state='started' OR result->>'uncertain'='true' OR id::text IN (SELECT jsonb_array_elements_text(coalesce((SELECT engine_trace->'resume'->'carried' FROM tasks WHERE id=$1),'[]'::jsonb)))))))")
+            .bind(self.task).bind(self.id).bind(self.meta["id"].as_str()).bind(self.meta["request_hash"].as_str()).bind(self.reads).fetch_one(tx.connection()).await?;
         if repeated {
             return Err(ApiError(
                 StatusCode::CONFLICT,
@@ -186,7 +207,7 @@ impl Record {
             self.meta["tool"].as_str().ok_or_else(invalid)?
         );
         sqlx::query("INSERT INTO assistant_tool_calls(id,task_id,data_owner,actor_id,name,arguments,source_revisions,delivered_foreign) SELECT $1,id,data_owner,actor_id,$3,$5,$4,false FROM tasks WHERE id=$2 AND actor_id=lumen_uid()")
-            .bind(self.id).bind(self.task).bind(name).bind(Json(json!({"_remote_mcp":self.meta}))).bind(Json(&self.arguments)).execute(tx.connection()).await?;
+            .bind(self.id).bind(self.task).bind(name).bind(Json(self.revisions())).bind(Json(&self.arguments)).execute(tx.connection()).await?;
         let answered = self.answered(&mut tx).await?;
         self.event(&mut tx).await?;
         tx.commit().await?;
@@ -282,6 +303,7 @@ impl Record {
                 "success" => None,
                 "refused" => Some(REFUSED),
                 "asked" => Some("Der Dienst fragt nach; noch nichts ausgeführt."),
+                "held" => Some("Wartet auf deine Erlaubnis; noch nichts ausgeführt."),
                 "declined" => Some("Nicht ausgeführt: abgelehnt oder nicht beantwortet."),
                 "unanswered" => Some("Der Dienst verlangt etwas, das Lumen nicht weiterreicht; nichts ausgeführt."),
                 _ => Some("MCP-Ausführung fehlgeschlagen oder Ausgang unklar."),

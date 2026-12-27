@@ -1164,6 +1164,11 @@ fn uid_values(
     }
     Ok(out)
 }
+/// A session that stays open (`worker::mail_watch`) starts over what it may receive.
+pub(crate) fn refill(session: &mut Mailbox) {
+    session.get_mut().remaining = BUDGET;
+}
+
 /// The session of one change. Signing in is its own step: it waits for the server with nothing else held.
 pub(crate) async fn sign_in(
     target: &Value,
@@ -1353,6 +1358,95 @@ where
         if let Some(output)=&mut output {output.flush().await.map_err(|_|unavailable())?;}
         Ok(json!({"name":if part.name.is_empty(){"attachment"}else{&part.name},"mime":part.mime,"size":written,"sha256":digest.finalize().iter().map(|v|format!("{v:02x}")).collect::<String>()}))
     }).await.map_err(|_|unavailable())?
+}
+
+/// The largest mail whose signature is checked; a larger one stays „nicht geprüft“.
+const ORIGINAL_LIMIT: usize = 40 * 1024 * 1024;
+
+/// The mail as the mailbox holds it, byte for byte, and when it arrived; `None` for one too large to check.
+pub(crate) async fn original(
+    target: &Value,
+    username: &str,
+    password: &str,
+    oauth: bool,
+    page: MessagePage,
+) -> Result<Option<(Vec<u8>, Option<i64>)>, ApiError> {
+    credentials(username, password)?;
+    let folder = mailbox_name(&page.folder)?;
+    if page.uid == 0 || page.validity == 0 {
+        return Err(unavailable());
+    }
+    tokio::time::timeout(Duration::from_secs(40), async {
+        // The kept session: a list of checked mails asks for one after the other.
+        let (key, mut session, mailbox) =
+            examine(target, username, password, oauth, &folder).await?;
+        if mailbox.uid_validity != Some(page.validity) {
+            return Err(unavailable());
+        }
+        let uid = page.uid.to_string();
+        let (size, arrived) = {
+            let mut response = session
+                .uid_fetch(&uid, "(UID RFC822.SIZE INTERNALDATE)")
+                .await
+                .map_err(|_| unavailable())?;
+            let row = response
+                .try_next()
+                .await
+                .map_err(|_| unavailable())?
+                .filter(|row| row.uid == Some(page.uid))
+                .ok_or_else(unavailable)?;
+            let found = (
+                row.size.ok_or_else(unavailable)? as usize,
+                row.internal_date().map(|date| date.timestamp()),
+            );
+            if response
+                .try_next()
+                .await
+                .map_err(|_| unavailable())?
+                .is_some()
+            {
+                return Err(unavailable());
+            }
+            found
+        };
+        if size > ORIGINAL_LIMIT {
+            return Ok(None);
+        }
+        let mut raw = Vec::with_capacity(size);
+        while raw.len() < size {
+            let amount = (size - raw.len()).min(256 * 1024);
+            session.get_mut().remaining = amount + 65536;
+            let query = format!("(UID BODY.PEEK[]<{}.{amount}>)", raw.len());
+            let mut response = session
+                .uid_fetch(&uid, query)
+                .await
+                .map_err(|_| unavailable())?;
+            let row = response
+                .try_next()
+                .await
+                .map_err(|_| unavailable())?
+                .filter(|row| row.uid == Some(page.uid))
+                .ok_or_else(unavailable)?;
+            let part = row
+                .body()
+                .filter(|part| !part.is_empty() && part.len() <= amount)
+                .ok_or_else(unavailable)?
+                .to_vec();
+            if response
+                .try_next()
+                .await
+                .map_err(|_| unavailable())?
+                .is_some()
+            {
+                return Err(unavailable());
+            }
+            raw.extend(part);
+        }
+        keep(key, session);
+        Ok(Some((raw, arrived)))
+    })
+    .await
+    .map_err(|_| unavailable())?
 }
 
 async fn write_attachment(

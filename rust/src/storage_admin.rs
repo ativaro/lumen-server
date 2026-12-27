@@ -1,5 +1,6 @@
 //! vault2: pinned storage placement for administrators. External locations are
 //! deployment-allowlisted; a check writes one probe object and never falls back locally.
+use crate::held::Watched as _;
 use std::{env, os::fd::OwnedFd, time::Duration};
 
 use axum::{
@@ -378,6 +379,7 @@ async fn probe_rest() -> Result<(), ApiError> {
         .0
         .get(url)
         .timeout(Duration::from_secs(5))
+        .watched()
         .send()
         .await
         .map_err(|_| UNAVAILABLE)?;
@@ -861,7 +863,7 @@ async fn digest(
     copy: bool,
 ) -> Result<(String, Option<std::fs::File>), ApiError> {
     use std::io::{Seek, Write};
-    let mut object = Object::open(location, false).await?;
+    let mut object = Object::open(location).await?;
     let mut file = if copy {
         Some(tempfile::tempfile().map_err(|_| OS_UNAVAILABLE)?)
     } else {

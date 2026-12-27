@@ -10,10 +10,33 @@ Existing resource rights and RLS, revision check when editing and archiving,
 ID-based repeatable creation. New entries arise personally; existing
 IDs keep their historical ACL assignment. The existing limit of 500 active
 entries per internal storage binding remains.
-Archiving keeps receipts and data. MCP reads and writes only
-with an explicitly released separate household capability; for new
-file links the artifact right is additionally needed. No direct
+Archiving keeps receipts and data. No direct
 deletion through the model. Visible source links follow the same file rights.
+
+**In a run.** `lumen_household_list` reads the entries (`archived` for the archive) and
+`lumen_household_save` adds or changes one, with the rights of the person; on a phone or
+computer only with its household capability. A save names only what changes: what is left
+out stays, `null` or an empty value takes it away. It is a change of the area Tasks
+(`acts::hold`): after others' words, or where nobody watches and the level asks for it, it
+waits for the person's permission; “Take back” restores the fields from before as long as
+the entry was not changed since, and a new entry goes to the archive. Reading counts by
+content (`reads_foreign: "content"`), entry by entry. An entry is the person's when it is hers
+alone, every word in it (title, provider, reference, notes) is from her or from a run that had
+read nothing foreign up to then, it was not made from another's chat message, and the receipts
+it names are hers. A save that takes a message's words over names it (`from_message`) and
+records it in the same transaction. A receipt is not hers, among other things, while someone
+else may edit it (a share on it or on a folder above), or once a run that had read foreign
+content renamed it, her permission included. An entry is foreign once someone else wrote into
+it (also after the share ended), a program writing it directly, or a run that had read foreign
+content, her permission included; that mark stays (`household.holds_foreign`, migration 464).
+What a run saves counts by what that run has read, also where a program started it. Entries
+from before count as hers. Reading her own
+entries holds nothing back; a page with one foreign entry counts as foreign. A shared
+entry keeps the rights of its project: readers cannot save it. On a phone or computer an
+entry with receipts is only saved with the artifacts capability as well.
+
+A paired program reads with `lumen_household_entries`, only with the household capability;
+saving outside a task is refused like every change.
 
 Deadlines appear in the app with date and lead time. Optionally the user sets up,
 through the existing routines, a daily deadline check: own time zone,

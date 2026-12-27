@@ -164,6 +164,8 @@ run_clippy() {
   for manifest in $(crates); do
     cargo clippy --locked --quiet --manifest-path "$manifest" --all-targets -- -D warnings || return 1
   done
+  # The delivered program has no `debug_assertions`: what only the debug build knows must not be missing there.
+  RUSTFLAGS="${RUSTFLAGS:-} -A warnings" cargo check --locked --quiet --release --manifest-path rust/Cargo.toml || return 1
 }
 
 run_build() {
@@ -267,6 +269,10 @@ run_pytest() {
     # Four chunks per process, largest files first: whichever process is free takes the next one.
     count=$((jobs * 4))
     [ "$count" -le ${#files[@]} ] || count=${#files[@]}
+    # Some tests run "cargo test" themselves. Compiling then holds Cargo's lock for minutes, and every other test
+    # waits for it at its first "cargo build": so the test program is built before they start.
+    ! grep -qE "['\"]cargo['\"], ?['\"]test['\"]" "${files[@]}" \
+      || cargo test --locked --quiet --no-run --lib --manifest-path rust/Cargo.toml || return 1
     ls -S "${files[@]}" | awk -v n="$count" -v dir="$TEST_ROOT" '{ print > (dir "/chunk-" (NR - 1) % n ".txt") }'
     for ((index = 0; index < count; index++)); do
       while [ "$(jobs -rp | wc -l)" -ge "$jobs" ]; do wait -n; done
@@ -337,6 +343,8 @@ main() {
     fi
     took[$name]=$((SECONDS - start))
     [ "${status[$name]}" -eq 0 ] || echo "== $name failed"
+    # Nothing after a failed build can run: every test would only try to build again, until its time is up.
+    [ "$name" != build ] || [ "${status[$name]}" -eq 0 ] || break
   done
   echo "== summary"
   for name in "${ran[@]}"; do

@@ -1,10 +1,15 @@
 # OpenCode in the Linux x64 images
 
+An image built from source carries the program (`LUMEN_ENGINE=carried`, the default). The published images do
+not (`LUMEN_ENGINE=fetched`, set by [container_release.py](../container_release.py), which refuses a published image
+that holds it): the running server loads the same pinned release from its makers, checks size and SHA-256 against
+the pin and places it in `code-runtime/engine/<version>/` of its data folder; a new pin needs nothing else for that.
+
 The API and Code builds use the same upstream Linux x64 baseline binary. The
 [pin](upstream.json) names the upstream commit, source metadata hashes, archive
 size and digest, executable size and digest, and notice inventory digest.
 Both Dockerfiles run the same [verification step](build-engine.py). The build
-fetches the pinned public release. No downloads are needed at engine start.
+fetches the pinned public release. An image that carries it downloads nothing at engine start.
 
 Run the step from the repository root using an existing archive and new paths
 for the work and output directories. Use Python 3.12 or newer on Linux x64.
@@ -34,11 +39,23 @@ engine change; a test fails while it belongs to another binary. Without network:
 unshare -rn sh -c 'ip link set lo up && python3 deploy/engine/catalog.py --binary "$BUILD/engine-output/opencode"'
 ```
 
-For a version change, review the new upstream assets and license sources, refresh
-the metadata, `engine-catalog.json.gz` and inventory, and update the shared client's version through its
-source repository. Rebuild the [source inventory](../../docs/dependencies.md),
-then compare the executable and receipt inside both built images. Check the
-active local plugin, provider choice, tools, recovery and rollback before use.
+For a version change, in this order:
+
+1. Review the new upstream assets and license sources.
+2. Set the version in the shared client in its source repository and copy it
+   (`scripts/update_shared_crates.py`).
+3. Write the pin, the license inventory, `engine-catalog.json.gz` and the
+   [source inventory](../../docs/dependencies.md) anew.
+4. With both engine files and no network, continue a waiting run and a Code
+   conversation on the new engine and back on the old one. Stored conversations
+   keep their format identifier (`CONVERSATION_FORMAT`); it changes only together
+   with a translation of them.
+5. Compare the tools, plugins, built-in settings and model windows with the old
+   engine; what is new and reaches past Lumen's rights or lowers a window goes on
+   the plugin list.
+6. Compare the executable and receipt inside both built images, and check the
+   active local plugin, provider choice, tools, recovery and rollback before use.
+
 Verify the receipt, executable, notices and source inventory for this release.
 Only the full rebuild of both images drops the legacy SDK from the shipped files.
 

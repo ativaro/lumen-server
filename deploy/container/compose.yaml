@@ -213,7 +213,9 @@ services:
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     pids_limit: 512
-    mem_limit: 1g
+    # A limit, not a reservation. Seventy people in one meeting, everyone receiving every sound, took 2.1 GB; at 1 GiB
+    # LiveKit is killed and the meeting ends for all of them.
+    mem_limit: 4g
 networks:
   private:
     internal: true

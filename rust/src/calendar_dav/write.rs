@@ -1,5 +1,6 @@
 use super::{Client, LIMIT, invalid};
 use crate::api::ApiError;
+use crate::held::Watched as _;
 use axum::http::StatusCode;
 use futures_util::StreamExt;
 use icalendar::{Component, Event, Property};
@@ -163,7 +164,14 @@ fn edited_document(original: Option<&str>, values: &Value) -> Result<(String, Va
         ("DESCRIPTION", "description"),
         ("LOCATION", "location"),
     ] {
-        event.add_property(key, values[field].as_str().ok_or_else(invalid)?);
+        match values[field].as_str() {
+            Some(text) => {
+                event.add_property(key, text);
+            }
+            // Not named by the change: the event keeps its own line.
+            None if original.is_some() && key != "SUMMARY" => replaced.retain(|name| *name != key),
+            None => return Err(invalid()),
+        }
     }
     if !keep_times {
         event.append_property(time("DTSTART", &values["start"])?);
@@ -262,6 +270,7 @@ impl Client {
                 .http
                 .get(self.base.join(&path).map_err(|_| invalid())?)
                 .header("Authorization", &self.authorization)
+                .watched()
                 .send()
                 .await
                 .map_err(|_| invalid())?;
@@ -314,7 +323,7 @@ impl Client {
         } else {
             request = request.header("If-Match", etag);
         }
-        let response = request.send().await.map_err(|_| invalid())?;
+        let response = request.watched().send().await.map_err(|_| invalid())?;
         Ok(response.status().as_u16())
     }
 }

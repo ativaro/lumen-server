@@ -5796,14 +5796,14 @@
     },
     {
       "type": "application",
-      "bom-ref": "pkg:generic/opencode@2.4.6",
+      "bom-ref": "pkg:generic/opencode@2.6.7",
       "name": "opencode",
-      "version": "2.4.6",
-      "purl": "pkg:generic/opencode@2.4.6",
+      "version": "2.6.7",
+      "purl": "pkg:generic/opencode@2.6.7",
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "0ca5e1a52f4854d8c75b60bd10de1bcde087defbde90f1344e6d65dd0c242971"
+          "content": "e92f7128630d206bd32ae5a8e9adfed106b1c97082ffdc591e742ae6a396d34f"
         }
       ],
       "licenses": [
@@ -5816,17 +5816,23 @@
       "externalReferences": [
         {
           "type": "distribution",
-          "url": "https://github.com/anomalyco/opencode/releases/download/v2.4.6/opencode-linux-x64-baseline.tar.gz",
+          "url": "https://github.com/anomalyco/opencode/releases/download/v2.6.7/opencode-linux-x64-baseline.tar.gz",
           "hashes": [
             {
               "alg": "SHA-256",
-              "content": "fea03236fe825c9fcdebe879dc227d88031580656769fb38742ccdd7cce90fa9"
+              "content": "528ca8f31e1260ac12e3a1898227637fec5254fd0286f0b56dbe740b8ba87217"
             }
           ]
         },
         {
           "type": "vcs",
-          "url": "https://github.com/anomalyco/opencode/tree/9f37636147b5426080bb14cac524cca7ca71f116"
+          "url": "https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2"
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "Not in the published images: the running server downloads it from its makers. An image built from source carries it."
         }
       ]
     },
@@ -5858,7 +5864,7 @@
       "properties": [
         {
           "name": "lumen:scope",
-          "value": "CPU recognizer built from pinned source"
+          "value": "CPU recognizer built from pinned source, changed by deploy/fetch_speech.py"
         }
       ]
     },
@@ -14445,7 +14451,7 @@
         "container:rust:1.99.1-alpine@sha256:44819b27be4c97b0e4d7203bd2e02c4820f97700211b6a37fb4c246a2de59383",
         "container:golang:1.27-alpine@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1",
         "container:alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf",
-        "pkg:generic/opencode@2.4.6",
+        "pkg:generic/opencode@2.6.7",
         "pkg:generic/whisper.cpp@1.9.4",
         "pkg:generic/whisper-small-q5_1@5359861c739e955e79d9a303bcbc70fb988958b1",
         "pkg:generic/llama.cpp@b11433",

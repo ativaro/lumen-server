@@ -6,7 +6,7 @@ use crate::{
     inbox_recipients::{self, Connected},
 };
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Map, Value};
 use uuid::Uuid;
 
 #[derive(Default, Deserialize)]
@@ -20,7 +20,7 @@ struct List {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Save {
-    contact: inbox_contacts::Contact,
+    contact: Map<String, Value>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -93,12 +93,25 @@ pub(crate) async fn execute(
         }
         "lumen_inbox_contact_save" => {
             operation.ok_or_else(invalid)?;
-            let args: Save =
+            let Save { contact: mut named } =
                 serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
-            let target = (args.contact.revision > 0).then_some(args.contact.id);
             inbox_contacts::write_lock(&mut call.request).await?;
-            let mut value =
-                inbox_contacts::save_in(&mut call.request, args.contact, target).await?;
+            // A change keeps what it does not name; a new contact (revision 0) has that empty.
+            if named.get("revision").and_then(Value::as_i64) > Some(0) {
+                let id = named.get("id").and_then(|id| id.as_str()?.parse().ok());
+                let stored = inbox_contacts::row(&mut call.request, id.ok_or_else(invalid)?)
+                    .await?
+                    .ok_or(inbox_contacts::MISSING)?;
+                let Value::Object(mut contact) = inbox_contacts::record(stored)? else {
+                    return Err(invalid());
+                };
+                contact.extend(named);
+                named = contact;
+            }
+            let contact: inbox_contacts::Contact =
+                serde_json::from_value(Value::Object(named)).map_err(|_| invalid())?;
+            let target = (contact.revision > 0).then_some(contact.id);
+            let mut value = inbox_contacts::save_in(&mut call.request, contact, target).await?;
             // A new contact of a run about a message leads back to it; one that is only changed was not made from it.
             if let (None, Some(task), Some(id)) = (
                 target,

@@ -17,7 +17,10 @@ use std::{
     process::{ExitCode, Stdio},
     time::Duration,
 };
-use tokio::{io::AsyncReadExt, process::Command};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    process::Command,
+};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// What is kept of a line's output; a changing line keeps its beginning and its end.
@@ -169,6 +172,7 @@ async fn run(key: &Path, job: &Job) -> Answer {
         answer.detail = "known_hosts could not be written".into();
         return answer;
     }
+    let input = lumen_outpost::input(job).to_owned();
     let child = Command::new("ssh")
         .arg("-T")
         .arg("-i")
@@ -202,7 +206,11 @@ async fn run(key: &Path, job: &Job) -> Answer {
             ("HOME", "/nonexistent"),
             ("LC_ALL", "C"),
         ])
-        .stdin(Stdio::null())
+        .stdin(if input.is_empty() {
+            Stdio::null()
+        } else {
+            Stdio::piped()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true)
@@ -217,6 +225,10 @@ async fn run(key: &Path, job: &Job) -> Answer {
         }
     };
     answer.sent = true;
+    if let Some(mut stdin) = child.stdin.take() {
+        // A command that ends without reading all of it breaks the pipe: its exit status says how it ended.
+        tokio::spawn(async move { stdin.write_all(input.as_bytes()).await });
+    }
     let (out, err) = (child.stdout.take(), child.stderr.take());
     // Both streams at once, each bounded, so that neither can stall the other.
     // Past 4 MiB the rest is read and dropped: a changing line is never stopped for its output.

@@ -327,7 +327,7 @@ pub(crate) async fn download(
     if let Some((target, key)) = locator {
         let location = tx.vault_object(&target, &key).await?;
         tx.commit().await?;
-        let object = Object::open(location, false).await?;
+        let object = Object::open(location).await?;
         if object.size != size as u64 {
             return Err(DAMAGED);
         }
@@ -703,7 +703,7 @@ pub(crate) async fn migrate(
     db.write_vault_object(&target.id, &key, output.into_std().await)
         .await?;
     let location = crate::access::vault::vault_location(&mut admin, &target.id, &key).await?;
-    if object_digest(Object::open(location, false).await?).await? != sha {
+    if object_digest(Object::open(location).await?).await? != sha {
         return Err(ApiError(
             StatusCode::SERVICE_UNAVAILABLE,
             "Übertragung nicht bestätigt. Quellfassung bleibt erhalten.",

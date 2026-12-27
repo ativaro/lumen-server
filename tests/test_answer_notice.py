@@ -553,6 +553,38 @@ def test_a_run_that_fails_still_says_that_something_waits(api, monkeypatch, tmp_
     assert wait_notice(anna.account, identity) == DONE
 
 
+def test_trying_again_says_that_the_same_change_still_waits(api, monkeypatch, tmp_path):
+    """„Erneut versuchen“ asks for the same change again: the one step stands on the new run, which says that it waits
+    and not that the answer is in the conversation."""
+    monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
+    anna, chat = others_chat()
+    phone, _ = enrolled(api, anna.account)
+    no_quiet(anna.client)
+
+    def fail(native):
+        raise RuntimeError("Der Anbieter antwortet nicht.")
+
+    monkeypatch.setattr(native_worker, "respond", holds(chat, 1, fail))
+    first = submit(phone, "Leg alles ab.", tools=True)
+    native_worker.execute(first)
+    assert settle(first)["state"] == "failed"
+    monkeypatch.setattr(native_worker, "respond", holds(chat, 1))
+    again = api.post(f"/api/tasks/{first}/rerun", headers=auth(phone),
+                     json={"revision": settle(first)["revision"], "request_id": str(uuid4())})
+    assert again.status_code == 200, again.text
+    second = again.json()["id"]
+    native_worker.execute(second)
+    assert settle(second)["state"] == "completed", settle(second)["error"]
+    (step,) = [row for row in anna.client.get("/api/acts").json() if row["state"] == "proposed"]
+    assert step["task_id"] == second
+    assert [row["body"] for row in going_out(anna.account) if row["source_key"] == "task-approval:" + second] == [WAITS]
+    assert sorted(open_decisions(anna.account)) == sorted([f"act:{step['id']}", "task-approval:" + second])
+    api.post(f"/api/acts/{step['id']}/decision", headers=auth(phone), json={"allow": True}).raise_for_status()
+    with connection() as db:
+        assert db.execute("SELECT count(*) n FROM documents WHERE kind='note' AND title='Ablage 0'").fetchone()["n"] == 1
+    assert wait_notice(anna.account, second) == DONE
+
+
 @pytest.fixture
 def planning(target, api, monkeypatch, tmp_path):  # noqa: F811
     """An administrator with her phone and a system that asks before a change; `propose` asks for one, in a run."""
@@ -645,6 +677,13 @@ def test_a_decided_plan_ends_the_wait_notice_when_the_run_goes_on(planning, monk
     assert settle(identity)["state"] == "completed", settle(identity)["error"]
     assert wait_notice(planning.user, identity) == DONE
     assert [row["source_key"] for row in notices(planning.user) if not row["resolved"]] == ["task-result:" + identity]
+
+
+def test_her_yes_to_a_plan_ends_the_wait_notice_before_the_run_goes_on(planning, monkeypatch, tmp_path):
+    identity, _ = asking(planning, monkeypatch, tmp_path, lambda task: planning.propose(task, "eins"))
+    decide_plan(planning.owner, identity, allow=True)
+    assert settle(identity)["state"] == "waiting_approval"
+    assert wait_notice(planning.user, identity) == DONE
 
 
 def test_a_decided_plan_leaves_the_wait_notice_to_a_held_step(planning, monkeypatch, tmp_path):
@@ -796,11 +835,33 @@ def test_a_change_that_was_made_keeps_its_outcome_whoever_holds_the_row_of_its_r
     assert row["state"] == "done" and row["result"], row
 
 
-@pytest.mark.parametrize("kind,rings", [("result", 1), ("decision", 0)],
-                         ids=["results only in Lumen", "decisions only in Lumen"])
-def test_the_wait_notice_follows_her_choice_for_decisions(api, monkeypatch, tmp_path, kind, rings):
-    anna, identity, _, _ = held(api, monkeypatch, tmp_path, 1, **{kind: "inbox"})
-    assert [row["source_key"] for row in going_out(anna.account)] == ["task-approval:" + identity] * rings
+@pytest.mark.parametrize("modes,rings", [({"result": "inbox"}, ["task-approval"]), ({"decision": "inbox"}, ["task-result"]),
+                                        ({"result": "inbox", "decision": "inbox"}, [])],
+                         ids=["results only in Lumen", "decisions only in Lumen", "both only in Lumen"])
+def test_the_wait_notice_follows_her_choice_for_decisions(api, monkeypatch, tmp_path, modes, rings):
+    """With decisions only in Lumen nothing told her that the answer is there: it says so under her choice for results."""
+    anna, identity, _, _ = held(api, monkeypatch, tmp_path, 1, **modes)
+    assert [row["source_key"] for row in going_out(anna.account)] == [f"{kind}:{identity}" for kind in rings]
+    # What waits for her stays said in Lumen whatever she chose.
+    assert "task-approval:" + identity in open_decisions(anna.account)
+
+
+def test_her_yes_ends_the_wait_notice_while_the_step_is_still_being_made(api, monkeypatch, tmp_path):
+    anna, identity, (step,), decide = held(api, monkeypatch, tmp_path, 1)
+    with ThreadPoolExecutor(1) as pool:
+        with connection() as lock:
+            lock.execute("LOCK TABLE documents IN SHARE ROW EXCLUSIVE MODE")
+            making = pool.submit(decide, step, True)
+            until = time.monotonic() + 10
+            while True:
+                with connection() as db:
+                    if db.execute("SELECT state FROM acts WHERE id=%s", (step,)).fetchone()["state"] == "executing":
+                        break
+                assert time.monotonic() < until, making
+                time.sleep(0.05)
+            assert wait_notice(anna.account, identity) == DONE
+            assert not making.done()
+        making.result(timeout=30)
 
 
 def held_then(chat, ask):
@@ -1008,7 +1069,7 @@ def test_a_step_that_ran_out_of_time_takes_its_notice_and_the_wait_notice_along(
 @pytest.mark.parametrize("ended", ["cancelled", "failed"])
 def test_a_waiting_run_that_the_server_ends_from_outside_takes_its_wait_notice_along(api, monkeypatch, tmp_path, ended):
     """A subtask whose run ended, a routine switched off, a right withdrawn: each ends the run with a statement of its
-    own, and none of them has to know about notices."""
+    own, and none of them has to know about notices. A run that failed still holds its message for her yes."""
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     browser, user = account()
     phone, _ = enrolled(api, user)
@@ -1022,7 +1083,7 @@ def test_a_waiting_run_that_the_server_ends_from_outside_takes_its_wait_notice_a
     with connection() as db:
         db.execute("UPDATE tasks SET state=%s,revision=revision+1 WHERE id=%s", (ended, identity))
     native_worker.step("requests")
-    assert wait_notice(user, identity) == DONE
+    assert wait_notice(user, identity) == (DONE if ended == "cancelled" else OPEN)
 
 
 @modern

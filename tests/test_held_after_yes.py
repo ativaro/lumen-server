@@ -128,8 +128,15 @@ def code_control(anna):
             lambda: next(row["state"] for row in anna.client.get(runs).json() if row["id"] == run["id"]))
 
 
+def household(anna):
+    identity = str(uuid4())
+    entry = anna.client.put(f"/api/household/{identity}", json=dict(id=identity, title="Haftpflicht")).json()
+    return (dict(entry=dict(id=identity, revision=entry["revision"], due="2027-03-31")),
+            lambda: anna.client.get("/api/household").json()[0]["due"])
+
+
 RECIPES = dict(
-    lumen_project_task_update=update, lumen_project_task_remind=remind, lumen_project_task_archive=archive,
+    lumen_household_save=household, lumen_project_task_update=update, lumen_project_task_remind=remind, lumen_project_task_archive=archive,
     lumen_project_task_action=action, lumen_inbox_contact_archive=contact_archive, lumen_notification_state=notification_state,
     lumen_code_start=code_start, lumen_code_activation=code_activation, lumen_code_control=code_control)
 
@@ -194,7 +201,7 @@ def test_the_notice_of_a_held_change_names_the_tool_as_the_person_reads_it_in_an
         ("lumen_drive_create_folder", dict(name="Wartet")),
         ("lumen_drive_create_folder", dict(name="Gemacht")),
         ("lumen_drive_create_folder", dict(name="Nein")),
-        ("lumen_drive_edit", dict(id=str(uuid4()), revision=1, action="trash")),
+        ("lumen_drive_edit", dict(id=str(uuid4()), revision=1, action="rename", name="neu.txt")),
         ("lumen_notes_create", dict(title="Zurück", body="x")),
     ):
         assert tool_dispatch.invoke(run, name, arguments)["done"] is False

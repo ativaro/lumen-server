@@ -30,7 +30,7 @@ async (page, screenshot) => {
   const beside = system(3, "infra-neben", [guide(5, "Dienste neu starten", "draft", [["changes", "svc restart web"]], {drafted: true}), guide(6, "Zustand prüfen", "draft", [["reads", "uptime"]], {drafted: true})],
     {reader: {way: "ssh", own: false, user: "lumen-lesen", uid: 1001, at: earlier, public_key: "ssh-ed25519 AAAAC3Synthetic3"}});
   const systems = [reading, plain, beside];
-  const state = {access: "read_only", systems, findings: [], plans: [], log: [], proposals: [], stopped: false, objects: [], connections: [], services: [],
+  const state = {access: "read_only", systems, findings: [], log: [], proposals: [], stopped: false, objects: [], connections: [], services: [],
     intro: {title: "Kennenlernen", hash: "c".repeat(64), purpose: "", commands: [{kind: "reads", command: "uname -a"}]}, can_add_ssh: true, admin: true, ranges: [], checked: null, last_run: null, metrics: [], thresholds: [], incidents: [], events: [], desired: [], desired_results: [], advisories: [], wishes: [], standing: [], wake_groups: []};
   const tasks = new Map(), calls = [];
   await page.unroute("**/api/**");

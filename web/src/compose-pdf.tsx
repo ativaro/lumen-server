@@ -3,6 +3,7 @@ import { Download, FileText, LoaderCircle, Upload, X } from 'lucide-react';
 import { api, csrf, states, type Task } from './api';
 import { locale, tr } from './i18n';
 import { Empty, later } from './ui';
+import { ProviderNote } from './conversations';
 
 const PdfReader = later(() => import('./pdf-reader'));
 type PdfTask = Task & { original_url: string; result_url: string | null; layout: { reduced: { scale: number }[]; pages?: number } | null };
@@ -86,6 +87,7 @@ export function ComposePdf({ canCreate, mode, language, style, setLanguage, setS
           {active(job) && <button type="button" className="secondary" onClick={async () => { try { setJob(await api<PdfTask>('/translate/pdf/' + job.id + '/cancel', {})); } catch (e) { fail(e); } }}><X size={16}/>{tr('Abbrechen')}</button>}
           {job.result_url && <a className="secondary" href={job.result_url} download><Download size={16}/>{tr('Neue PDF herunterladen')}</a>}
         </div>
+        <ProviderNote task={job}/>
         {job.error && <p className="error" role="alert">{tr(job.error)}</p>}
         {job.layout && <p className="compose-pdf-report">{job.layout.reduced.length ? tr('Schrift verkleinert in Textblöcken:') + ' ' + job.layout.reduced.length : tr('Layout geprüft. Keine Schriftverkleinerung nötig.')}</p>}
         <div className="compose-pdf-pages"><section><h3>{tr('Original')}</h3><Suspense fallback={<p role="status">{tr('PDF wird geladen …')}</p>}>

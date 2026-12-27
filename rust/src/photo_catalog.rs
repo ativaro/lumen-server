@@ -78,6 +78,9 @@ pub(crate) const ELIGIBLE: &str = "f.current AND f.purpose='user' AND f.mime=ANY
 /// not once per photo.
 pub(crate) const LISTED: &str = "f.current AND f.purpose='user' AND f.mime=ANY($1) AND NOT f.trashed AND f.folder_id=ANY(ARRAY(SELECT lumen_photo_folders()))";
 
+/// A visible face of one of the people bound right after it, followed by `))`; on a query whose files are `f`.
+pub(crate) const FACE: &str = "EXISTS(SELECT 1 FROM photo_faces x WHERE x.file_id=f.id AND x.data_owner=f.data_owner AND NOT x.hidden AND x.person_id=ANY(";
+
 pub(crate) const PROJECTION: &str = "SELECT f.id,lumen_data_role(f.data_owner) IN ('manager','editor') AS can_write,f.name,f.mime,f.size,f.created,f.version,f.family,f.revision,f.folder_id,f.trashed,EXISTS(SELECT FROM file_favorites v WHERE v.family=f.family) AS favorite,p.width,p.height,p.metadata,p.processed_at,p.thumbnail_id IS NOT NULL AS ready FROM files f LEFT JOIN photos p ON p.file_id=f.id";
 
 pub(crate) const CAPTURE_DAY: &str = "CASE WHEN left(p.metadata->>'captured_local',10) ~ '^[0-9]{4}[:-][0-9]{2}[:-][0-9]{2}$' AND pg_input_is_valid(replace(left(p.metadata->>'captured_local',10),':','-'),'date') THEN replace(left(p.metadata->>'captured_local',10),':','-')::date END";
@@ -327,13 +330,16 @@ pub(crate) async fn library(
             sql.push(" AND EXISTS(SELECT FROM photo_album_items a WHERE a.family=f.family AND a.data_owner=f.data_owner AND a.album_id=").push_bind(id).push(")");
         }
         if let Some(id) = person {
-            sql.push(" AND EXISTS(SELECT FROM photo_faces x WHERE x.file_id=f.id AND x.data_owner=f.data_owner AND NOT x.hidden AND x.person_id=").push_bind(id).push(")");
+            sql.push(" AND ").push(FACE).push_bind(vec![id]).push("))");
         }
         if let Some(v) = params.get("category") {
             sql.push(" AND EXISTS(SELECT FROM photo_analysis a CROSS JOIN LATERAL jsonb_array_elements(a.categories)c WHERE a.file_id=f.id AND c->>'category'=").push_bind(v.clone()).push(")");
         }
         if let Some(v) = params.get("place") {
-            sql.push(" AND (floor((p.metadata->>'latitude')::numeric * 10)::int::text || ':' || floor((p.metadata->>'longitude')::numeric * 10)::int::text)=").push_bind(v.clone());
+            sql.push(" AND ")
+                .push(crate::photo_places::CELL)
+                .push("=")
+                .push_bind(v.clone());
         }
         sql.push(" ORDER BY f.owner_project_id,f.created DESC,f.id DESC LIMIT ")
             .push_bind(limit + 1)

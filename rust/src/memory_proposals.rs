@@ -27,7 +27,12 @@ pub(crate) struct Proposal {
     pub manual_review: bool,
     #[serde(default)]
     pub related_notes: Vec<Uuid>,
+    /// The server built this note text from the whole current note (`note_tool`), so it is as long as Notes allows. A
+    /// text sent as a whole is bounded by what one read showed.
+    #[serde(skip)]
+    pub composed: bool,
 }
+const TOO_LONG: &str = "Diese Notiz ist zu lang, um sie als Ganzes zu ersetzen: Ein Teil würde fehlen. Ändere eine Stelle mit „replace“ oder hänge mit „append“ an.";
 fn remember() -> String {
     "remember".into()
 }
@@ -40,15 +45,17 @@ pub(crate) struct Prepared {
     pub shown_foreign: bool,
 }
 
+/// Checks and locks one change. A note saved since `document_revision` keeps a whole new text only where the places it
+/// changes are still as they were: `body` then holds the merged title and text on the current revision.
 pub(crate) async fn prepare(
     tx: &mut RequestTransaction,
     task: Uuid,
-    body: &Proposal,
+    body: &mut Proposal,
 ) -> Result<Prepared, ApiError> {
     if !matches!(body.operation.as_str(), "remember" | "forget")
         || body.title.is_empty()
         || body.title.chars().count() > 200
-        || body.body.chars().count() > 16000
+        || body.body.chars().count() > if body.composed { 200000 } else { 16000 }
         || body.reason.chars().count() > 2000
         || body.title.contains('\0')
         || body.body.contains('\0')
@@ -163,11 +170,43 @@ pub(crate) async fn prepare(
                 "Dieser Eintrag ist nicht für Lumen freigegeben.",
             ));
         }
-        if row["revision"] != body.document_revision {
-            return Err(ApiError(
+        let behind = || {
+            ApiError(
                 StatusCode::CONFLICT,
                 "Notiz inzwischen geändert. Aktuelle Fassung laden.",
-            ));
+            )
+        };
+        let base = if row["revision"] == body.document_revision {
+            None
+        } else if row["kind"] == "note" && body.operation == "remember" {
+            let version = crate::document_write::version(tx, id, body.document_revision).await?;
+            Some(version.ok_or_else(behind)?)
+        } else {
+            return Err(behind());
+        };
+        // Who sends the whole text must have been able to read the whole of the one it replaces.
+        let read = match &base {
+            Some((_, text)) => Some(text.as_str()),
+            None => row["body"].as_str(),
+        };
+        if row["kind"] == "note"
+            && !body.composed
+            && read.is_some_and(|text| text.chars().count() > crate::note_tool::READ_PAGE)
+        {
+            return Err(ApiError(StatusCode::CONFLICT, TOO_LONG));
+        }
+        if let Some((title, text)) = base {
+            [body.title, body.body] = crate::document_write::merge(
+                [&title, &text],
+                [
+                    row["title"].as_str().unwrap_or(""),
+                    row["body"].as_str().unwrap_or(""),
+                ],
+                [&body.title, &body.body],
+                true,
+            )
+            .ok_or_else(behind)?;
+            body.document_revision = row["revision"].as_i64().ok_or_else(invalid)?;
         }
         if body.operation == "forget" && row["kind"] != "memory" {
             return Err(ApiError(
@@ -220,7 +259,7 @@ pub(crate) async fn prepare(
 pub(crate) async fn create(
     tx: &mut RequestTransaction,
     task: Uuid,
-    body: Proposal,
+    mut body: Proposal,
 ) -> Result<Value, ApiError> {
     let Prepared {
         destination,
@@ -228,7 +267,7 @@ pub(crate) async fn create(
         metadata,
         shown_foreign,
         ..
-    } = prepare(tx, task, &body).await?;
+    } = prepare(tx, task, &mut body).await?;
     let count: i64 = sqlx::query_scalar("SELECT count(*) FROM proposals WHERE task_id=$1")
         .bind(task)
         .fetch_one(tx.connection())

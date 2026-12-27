@@ -36,6 +36,7 @@ impl object_store::client::HttpConnector for Connector {
     }
 }
 pub(crate) fn connector() -> Result<Connector, ApiError> {
+    crate::held::network();
     static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
     if CLIENT.get().is_none() {
         let _ = rustls::crypto::ring::default_provider().install_default();
@@ -239,12 +240,8 @@ pub(crate) fn local_target(
     Ok((directory, name))
 }
 
-fn local_file(
-    location: &Location,
-    config: &Value,
-    dedicated: bool,
-) -> Result<std::fs::File, ApiError> {
-    let (directory, name) = local_target(location, config, dedicated, false)?;
+fn local_file(location: &Location, config: &Value) -> Result<std::fs::File, ApiError> {
+    let (directory, name) = local_target(location, config, false, false)?;
     // Walk relative components by descriptor; neither a symlink nor an absolute key escapes the root.
     let mut directory = directory;
     let parts: Vec<_> = name.split('/').collect();
@@ -444,7 +441,7 @@ impl Object {
             encryption: None,
         }
     }
-    pub async fn open(location: Location, dedicated: bool) -> Result<Self, ApiError> {
+    pub async fn open(location: Location) -> Result<Self, ApiError> {
         if location.key.is_empty()
             || location.key.len() > 240
             || location.key.contains("..")
@@ -457,14 +454,6 @@ impl Object {
             || location.target.contains("..")
         {
             return Err(UNAVAILABLE);
-        }
-        if dedicated
-            && (!location.checked || !matches!(location.kind.as_str(), "filesystem" | "s3"))
-        {
-            return Err(ApiError(
-                StatusCode::CONFLICT,
-                "Bitte zuerst zusätzlichen geprüften Speicher für Vault und Sicherungen einrichten.",
-            ));
         }
         let config = config(location.config.as_deref())?;
         let (raw, length) = if location.kind == "s3" {
@@ -490,7 +479,7 @@ impl Object {
             )
         } else {
             let file = tokio::task::spawn_blocking(move || {
-                local_file(&location, &config, dedicated).map(|file| (file, location))
+                local_file(&location, &config).map(|file| (file, location))
             })
             .await
             .map_err(|_| UNAVAILABLE)??;

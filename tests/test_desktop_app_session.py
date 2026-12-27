@@ -334,7 +334,8 @@ def test_notes_write_roundtrip_receipts_conflicts_and_collection_lifecycle():
     changed = client.patch(route, json=change)
     assert changed.status_code == 200, changed.text
     assert client.patch(route, json=change).json()['revision'] == changed.json()['revision']
-    assert client.patch(route, json={**change, 'operation_id': str(uuid4())}).status_code == 409
+    again = client.patch(route, json={**change, 'operation_id': str(uuid4())})
+    assert again.status_code == 200 and again.json()['body'] == 'Second version'  # the same change holds once
     assert client.patch(route, json={**change, 'body': 'Reused operation'}).status_code == 409
     renamed = client.patch('/api/note-collections?document_id=' + note['id'], json={'collection': 'Focus', 'target': 'Reviewed'})
     assert renamed.status_code == 200, renamed.text

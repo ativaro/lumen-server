@@ -23,6 +23,7 @@ window.fetch=async(input,init={})=>{const url=new URL(input,location.origin),p=u
  if(p.endsWith('/reference')){const {body,body_html,...header}=rows.find(r=>p.includes(r.reference_id))||rows[0];return Response.json(header);}
  if(p==='/api/inbox/messages/ahead'){await mailbox();count('aheadReads');document.documentElement.dataset.aheadIds=[document.documentElement.dataset.aheadIds,url.searchParams.get('ids')].filter(Boolean).join(',');return Response.json({messages:url.searchParams.get('ids').split(',').map(id=>rows.find(r=>r.reference_id===id)).filter(Boolean)});}
  if(p==='/api/inbox/messages/actions'){await mailbox();count('actions');return Response.json({id:'receipt',state:'accepted',detail:'',results:[]});}
+ if(p.endsWith('/sender'))return Response.json(p.includes('message-0')?{sender:'news@example.test',whole:true}:{sender:null});
  if(p.endsWith('/analyses'))return Response.json([]);
  if(p.endsWith('/links'))return Response.json({items:p.includes('message-0')?[{kind:'task',id:'task-1',title:'Angebot prüfen',done:false},{kind:'note',id:'note-1',url:location.origin+'/?app=note&note=note-1'},{kind:'rule',id:'entry-1',title:'Rechnungen ablegen',state:'completed',run:'run-1'}]:[]});
  if(p.endsWith('/thread'))return Response.json({items:[],truncated:false,coverage:'complete'});

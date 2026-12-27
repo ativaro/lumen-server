@@ -1,5 +1,5 @@
 import {useEffect,useRef,useState} from 'react';
-import {api} from './api';
+import {api,waitingTurn} from './api';
 import {tr} from './i18n';
 import {editBody,type Entry,type Project} from './code-library';
 import {BlockEditor,type BlockDraft} from './code-block-editor';
@@ -7,7 +7,7 @@ import {FirstProposal} from './code-first-proposal';
 import {SentenceBuilder,newSentence,sentenceError,type SentencePlan} from './code-sentence-editor';
 import {makeNode} from './code-sentence-plan';
 import type {BlockTrigger} from './code-schedule-control';
-import {isDesktopPresentation} from './app-routes';
+import {isDesktopPresentation,presentationLink} from './app-routes';
 import {CodeTrashAction} from './code-management';
 
 type Draft={title:string;description:string;project_id:string|null;plan:SentencePlan};
@@ -28,7 +28,7 @@ export function LivingAutomation({initial,initialPrompt="",projects,onDirty,back
   const [saving,setSaving]=useState(false),[saveError,setSaveError]=useState(''),[statusError,setStatusError]=useState('');
   const [trigger,setTrigger]=useState<BlockTrigger|null>(null),[loading,setLoading]=useState(!!initial),[busy,setBusy]=useState(false);
   const [details,setDetails]=useState<'test'|'history'|null>(null),[refresh,setRefresh]=useState(0);
-  const [running,setRunning]=useState(false);
+  const [running,setRunning]=useState(false),[waiting,setWaiting]=useState<string>();
   const advancedDrafts=useRef(new Map<string,BlockDraft>()),mounted=useRef(true),writing=useRef(false),operation=useRef(''),creating=useRef<Draft|null>(null);
   const signature=JSON.stringify(draft),dirty=signature!==baseline;
   const problem=sentenceError(draft.plan)||(!draft.title.trim()?tr('Bitte einen Namen eingeben.'):'');
@@ -46,8 +46,8 @@ export function LivingAutomation({initial,initialPrompt="",projects,onDirty,back
     if(!entry||details)return;
     const c=new AbortController(),base='/code-library/'+entry.id;
     setStatusError('');
-    Promise.all([api<BlockTrigger>(base+'/block-trigger',undefined,undefined,c.signal),api<{state:string}[]>(base+'/block-runs',undefined,undefined,c.signal)])
-      .then(([value,runs])=>{if(!c.signal.aborted){setTrigger(value);setRunning(runs.some(r=>['running','waiting_approval'].includes(r.state)));}})
+    Promise.all([api<BlockTrigger>(base+'/block-trigger',undefined,undefined,c.signal),api<Parameters<typeof waitingTurn>[0][]>(base+'/block-runs',undefined,undefined,c.signal)])
+      .then(([value,runs])=>{if(!c.signal.aborted){setTrigger(value);setRunning(runs.some(r=>['running','waiting_approval'].includes(r.state)));setWaiting(runs.map(waitingTurn).find(Boolean));}})
       .catch(e=>{if(!c.signal.aborted)setStatusError(e.message);})
       .finally(()=>{if(!c.signal.aborted)setLoading(false);});
     return()=>c.abort();
@@ -102,7 +102,7 @@ export function LivingAutomation({initial,initialPrompt="",projects,onDirty,back
   const persisted=!!entry&&!dirty&&!saving&&!problem,ready=!!trigger?.test_run_id&&trigger.entry_revision===entry?.revision;
   const status=saving?tr('Wird gespeichert …'):saveError?tr('Speichern fehlgeschlagen'):dirty?(problem||tr('Änderungen werden gespeichert …')):entry?tr('Gespeichert'):tr('Noch nicht angelegt');
   return <article className="lc-living-editor">
-    <header className="lc-living-head"><div><small>{tr('Automation')}</small><h1>{draft.title||tr('Neue Automation')}</h1><p role="status">{tr(trigger?.enabled?'Aktiv':'Pausiert')} · {status}</p></div>
+    <header className="lc-living-head"><div><small>{tr('Automation')}</small><h1>{draft.title||tr('Neue Automation')}</h1><p role="status">{tr(trigger?.enabled?'Aktiv':'Pausiert')} · {status}</p>{waiting&&<p role="status"><strong>{tr('Wartet auf Erlaubnis')}</strong> · <a href={presentationLink('/?app=conversations&task='+waiting)}>{tr('Ansehen und erlauben')}</a></p>}</div>
       <button className="primary" disabled={!persisted||!trigger||busy||loading||!!statusError}
         onClick={()=>{if(trigger?.enabled||running)void toggle(false);else if(scheduled&&ready)void toggle(true);else setDetails('test');}}>
         {tr(running?'Durchlauf pausieren':trigger?.enabled?'Pausieren':scheduled&&ready?'Aktivieren':scheduled?'Vor Aktivierung testen':'Testlauf')}</button></header>

@@ -5,6 +5,10 @@
 //! `own_computer::admit` with her one yes, and a write into Drive the rule of `lumen_drive_copy`
 //! (`acts::offered`: a conversation she watches, or her own routines and wakes). A call that names her computer
 //! runs in the API process, where its mailbox lives.
+//!
+//! `lumen_drive_update`: what Lumen changed on its own computer as the new version of the Drive file it read, instead of
+//! a second file beside it. It changes something of hers, so it waits like every change (`acts::hold`); her permission
+//! binds the file, its state (`revision`) and the bytes (`sha256`), and what cannot work is refused before she is asked.
 use crate::{
     access::{Database, ToolCall},
     api::{ApiError, invalid},
@@ -61,6 +65,26 @@ const STORAGE: ApiError = ApiError(
     "Der Verarbeitungsbereich ist nicht erreichbar oder hat zu wenig freien Speicher.",
 );
 const NOT_IN_DRIVE: ApiError = ApiError(StatusCode::NOT_FOUND, "Diese Datei liegt nicht in Drive.");
+const STALE: ApiError = ApiError(
+    StatusCode::CONFLICT,
+    "Diese Datei wurde seit dem Lesen geändert. Nichts wurde gespeichert.",
+);
+const OTHER_BYTES: ApiError = ApiError(
+    StatusCode::CONFLICT,
+    "Die Datei auf Lumens Rechner ist nicht die, deren Summe (sha256) genannt ist. Nichts wurde gespeichert.",
+);
+const CHANGED_SINCE: ApiError = ApiError(
+    StatusCode::CONFLICT,
+    "Die Datei auf Lumens Rechner wurde seit dem Vorschlag geändert. Nichts wurde gespeichert.",
+);
+const NOT_WRITABLE: ApiError = ApiError(
+    StatusCode::FORBIDDEN,
+    "Dieser Inhalt ist nicht zum Bearbeiten freigegeben.",
+);
+const UNREACHED: ApiError = ApiError(
+    StatusCode::CONFLICT,
+    "Lumens Rechner war nicht erreichbar. Nichts wurde gespeichert.",
+);
 const WITHIN_DRIVE: ApiError = ApiError(
     StatusCode::UNPROCESSABLE_ENTITY,
     "Innerhalb von Drive kopiert lumen_drive_copy und verschiebt lumen_drive_edit.",
@@ -286,13 +310,13 @@ async fn from_drive(
     let (owner, _) = crate::drive_edit::row(&mut call.request, id, false, false).await?;
     let folder = crate::drive_edit::id(&row, "folder_id")?;
     crate::drive_edit::mobile(&mut call.request, &owner, folder).await?;
-    let stored = Object::open(call.request.file_storage(id).await?, false).await?;
+    let stored = Object::open(call.request.file_storage(id).await?).await?;
     let file = crate::file_copy::verified(stored, &row, Some(output), true)
         .await?
         .ok_or(STORAGE)?
         .into_std()
         .await;
-    call.finish().await?;
+    call.pause().await?;
     let text = |key: &str| row[key].as_str().map(str::to_owned).ok_or_else(invalid);
     Ok(Held {
         file,
@@ -409,11 +433,11 @@ async fn into_drive(
         tokio::fs::File::from_std(held.file),
     )
     .await?;
+    let mut answer = json!({"place":"drive","file_id":saved["id"],"folder_id":folder,"name":name,
+        "size":held.size,"sha256":held.sha256});
+    crate::drive::pictures(call.request.connection(), &mut answer).await?;
     call.finish().await?;
-    Ok(
-        json!({"place":"drive","file_id":saved["id"],"folder_id":folder,"name":name,
-        "size":held.size,"sha256":held.sha256}),
-    )
+    Ok(answer)
 }
 
 async fn into_computer(
@@ -534,7 +558,7 @@ async fn transfer(
         Source::Mail { id, part } => from_mail(database, call, proof, id, part, output).await?,
         Source::Computer { path, .. } => {
             // No task or source lock is held while a computer is asked.
-            call.finish().await?;
+            call.pause().await?;
             from_computer(source.ok_or_else(invalid)?, receipt, &path, output, LIMIT).await?
         }
     };
@@ -557,6 +581,121 @@ pub(crate) async fn tool(
     tokio::time::timeout(DEADLINE, transfer(database, call, proof))
         .await
         .map_err(|_| SLOW)?
+}
+
+#[derive(Deserialize)]
+struct Update {
+    id: Uuid,
+    revision: i64,
+    path: String,
+    sha256: String,
+}
+
+/// The Drive file `id` as it can take a new version now: hers to change, still the file, as it was at `revision`.
+async fn replaceable(
+    database: &Database,
+    call: &mut ToolCall,
+    id: Uuid,
+    revision: i64,
+) -> Result<Value, ApiError> {
+    call.document_area("drive").await?;
+    let (row, _) = call.file(id, database.origin()).await?;
+    crate::tool::user_file(&row)?;
+    if row["current"] != true || row["trashed"] != false || row["revision"] != revision {
+        return Err(STALE);
+    }
+    let writable: bool = sqlx::query_scalar(
+        "SELECT lumen_drive_file_write(data_owner,family) FROM files WHERE id=$1",
+    )
+    .bind(id)
+    .fetch_one(call.request.connection())
+    .await?;
+    if !writable {
+        return Err(NOT_WRITABLE);
+    }
+    Ok(row)
+}
+
+/// `lumen_drive_update`. It holds itself: what it reads decides whether there is anything to ask her.
+pub(crate) async fn update(
+    database: &Database,
+    mut call: ToolCall,
+    operation: Uuid,
+    proof: &[u8],
+) -> Result<Value, ApiError> {
+    call.workflow(database).await?;
+    let task = call.task_id().ok_or(ApiError(
+        StatusCode::FORBIDDEN,
+        "Dateien überträgt Lumen nur innerhalb eines Auftrags.",
+    ))?;
+    let Update {
+        id,
+        revision,
+        path,
+        sha256,
+    } = serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
+    // On her permission: the file as the steps before it on the card left it (renamed, moved, a new version).
+    let (id, revision, _) = crate::acts::chain_file(&mut call, id, revision).await?;
+    replaceable(database, &mut call, id, revision).await?;
+    let computer = computer(&mut call, operation, task, "").await??;
+    let output = tokio::task::spawn_blocking(crate::file_content::scratch_file)
+        .await
+        .map_err(|_| STORAGE)??;
+    // No task or source lock is held while the computer is asked. Nothing is saved yet: whatever goes wrong there is a
+    // refusal, never an unclear outcome of her step.
+    let (mut call, mut held) = crate::tool::unlocked(database, call, proof, async {
+        // Her card shows what this says, so it names no tool: the computer's own word about the file, else one sentence.
+        tokio::time::timeout(
+            DEADLINE,
+            from_computer(computer, operation, &path, output, LIMIT),
+        )
+        .await
+        .map_err(|_| UNREACHED)?
+        .map_err(|error| match error.0.is_client_error() {
+            true => ApiError(StatusCode::CONFLICT, error.1),
+            false => UNREACHED,
+        })
+    })
+    .await?;
+    if held.sha256 != sha256 {
+        // On her permission the sum was right when she was asked: the file there was changed since.
+        return Err(if call.allowed() {
+            CHANGED_SINCE
+        } else {
+            OTHER_BYTES
+        });
+    }
+    let current = replaceable(database, &mut call, id, revision).await?;
+    let mut call = match crate::acts::hold(database, call, Some(operation)).await? {
+        crate::acts::Hold::Goes(call) => call,
+        crate::acts::Hold::Taken(waits) => return Ok(waits),
+    };
+    let _slot = database
+        .upload_slot_now()
+        .map_err(|error| ApiError(StatusCode::CONFLICT, error.1))?;
+    sqlx::query("SET LOCAL idle_in_transaction_session_timeout='250s'")
+        .execute(call.request.connection())
+        .await?;
+    held.file.rewind().map_err(|_| STORAGE)?;
+    // The new version's id is the receipt of the call: it says where the bytes came from (`outflow::her_file`).
+    let mut saved = file_upload::next_version(
+        database,
+        &mut call.request,
+        tokio::fs::File::from_std(held.file),
+        &json!({"mime":current["mime"],"size":held.size,"sha256":held.sha256}),
+        &current,
+        Some(operation),
+    )
+    .await?;
+    saved["open_url"] = json!(format!("/?app=reader&file={operation}"));
+    crate::drive::pictures(call.request.connection(), &mut saved).await?;
+    crate::acts::way_back(
+        call.allowed(),
+        &mut saved,
+        |saved| json!({"op":"version","file":operation,"previous":id,"at":revision,"now":saved["revision"],"sha256":sha256}),
+    );
+    call.finish().await?;
+    Ok(saved)
 }
 
 #[cfg(test)]

@@ -1,12 +1,20 @@
 """Real native Compose PDF admission, source bytes and session-bound receipts."""
+import json
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from uuid import uuid4
+
 import pytest
 
+import native_worker
 from database import connection
 from test_auth import account
 from test_compose_pdf_jobs import ready as ready
 from test_desktop_app_tasks import environment as environment
+from test_own_model import ENGINE, MODEL, server as server  # noqa: F401
 from test_rust_api import auth, rust_server as rust_server
+from test_rust_provider import allow
 
 
 def submit(rust,ready,key=None,client=None,raw=None,query='mode=correct'):
@@ -123,3 +131,50 @@ def test_native_pdf_phase_renews_live_generation_and_rejects_cancelled_publicati
     assert denied.value.status_code==409
     with connection() as db:
         assert db.execute('SELECT output_id FROM compose_pdf_jobs WHERE task_id=%s',(identity,)).fetchone()['output_id'] is None
+
+
+@pytest.mark.skipif(not Path(ENGINE).is_file(), reason="needs the engine of the image")
+def test_a_pdf_translation_says_that_its_model_does_not_answer(ready, request, server):
+    """Its model runs are throw-away ones without tools: the task says why it waits all the same, and no longer once
+    the model answers."""
+    rust = request.getfixturevalue('rust_server')
+    allow(ready['user'], server.origin)
+    saved = ready['owner'].post('/api/provider/setup', headers=auth(ready['owner']), json={
+        'provider': 'local', 'base_url': server.origin + '/v1', 'api_key': '', 'model': MODEL})
+    assert saved.status_code == 200, saved.text
+
+    def model(value):
+        said = json.dumps([m['content'] for m in value['messages'] if m['role'] == 'user'], ensure_ascii=False)
+        if '<source_data>' not in said:
+            return 'Titel'
+        content = next(m['content'] for m in value['messages'] if m['role'] == 'user')
+        text = content if isinstance(content, str) else ''.join(part.get('text', '') for part in content)
+        segments = json.loads(text.split('<source_data>\n', 1)[1].split('\n</source_data>')[0])
+        return json.dumps({'segments': [dict(id=s['id'], parts=['Grüezi'] * len(s['parts'])) for s in segments]})
+
+    server.script, server.refusing = model, {MODEL: 503}
+    created = submit(rust, ready)
+    assert created.status_code == 200, created.text
+    path = '/api/translate/pdf/' + created.json()['id']
+
+    def shown():
+        answer = rust.get(path, headers=auth(ready['client']))
+        assert answer.status_code == 200, answer.text
+        return answer.json()
+
+    with ThreadPoolExecutor(1) as pool:
+        running = pool.submit(native_worker.execute, created.json()['id'])
+        note = None
+        for _ in range(600):
+            current = shown()
+            note = (current.get('engine_trace') or {}).get('provider')
+            if note or current['state'] not in ('queued', 'running'):
+                break
+            time.sleep(.2)
+        server.refusing = {}
+        running.result(180)
+    assert note and note['state'] == 'waiting' and 'does not support chat' in note['quote'], (note, shown()['error'])
+    assert 'lumen' not in note, note  # the provider's words are not Lumen's
+    done = shown()
+    assert done['state'] == 'completed', done['error']
+    assert not (done['engine_trace'] or {}).get('provider'), done['engine_trace']

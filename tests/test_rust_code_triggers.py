@@ -12,6 +12,7 @@ from test_auth import account
 from code_plans import node, plan
 from test_code_runtime_v3 import entry
 from test_code_triggers_v3 import clock_source, due, enable, test_saved
+from test_projects import collection
 from test_rust_mail_folders import imap_server as imap_server
 import native_worker
 
@@ -60,6 +61,80 @@ def test_parallel_ticks_start_one_run():
         for future in [pool.submit(tick, now) for _ in range(4)]:
             future.result(timeout=30)
     assert len(live(user, item)) == 1
+
+
+@pytest.mark.parametrize('event', ['changed', 'created'])
+def test_a_note_starts_a_block_once_when_nobody_writes_in_it_any_more(event):
+    client, user = account()
+    paper = lambda title: client.post('/api/documents', json=dict(title=title, body='-', ai_allowed=True)).json()
+    known, trigger_ = paper('Known'), dict(kind='note', event=event)
+    if event == 'created':
+        project = collection(client)
+        path = '/api/project-collections/' + project['id'] + '/links'
+
+        def add(row):
+            added = client.post(path, json=dict(revision=project['revision'], kind='note', resource_id=row['id']))
+            assert added.status_code == 200, added.text
+            project.update(added.json())
+        add(known)
+        trigger_['project_id'] = project['id']
+    source = dict(kind='file', ref=dict(kind='note', id=known['id'], revision=1, mode='reference'), trigger=trigger_)
+    item = entry(client, plan(source, node('notify')))
+    test_saved(client, item)
+    response = enable(client, item)
+    assert response.status_code == 200, response.text
+
+    def looks():
+        now = datetime.now(timezone.utc)
+        due(item, now)
+        tick(now, rested=False)
+        return live(user, item)
+
+    def rests(note):
+        with connection() as db:
+            db.execute("UPDATE events SET created=created-interval '2 minutes' WHERE kind='document.changed' AND subject=%s", (note['id'],))
+
+    assert looks() == []
+    if event == 'created':
+        known = paper('New')
+        add(known)
+    for text in ('Half a', 'Half a sentence.'):
+        saved = client.patch('/api/documents/' + known['id'], json=dict(revision=known['revision'], title=known['title'], body=text))
+        assert saved.status_code == 200, saved.text
+        known = saved.json()
+        assert looks() == []
+    rests(paper('Other'))  # written later by a transaction that began earlier: a higher number and an older time
+    assert looks() == []
+    rests(known)
+    if event == 'created':  # and it was switched on before that
+        with connection() as db:
+            db.execute("UPDATE code_block_triggers SET observed=jsonb_set(observed,'{since}',to_jsonb((now()-interval '3 minutes')::text)) WHERE entry_id=%s", (item['id'],))
+    for _ in range(2):
+        [run] = looks()
+        assert run['value']['event']['observed']['ref']['revision'] == known['revision'] == 3, run['value']['event']
+    if event == 'created':
+        return
+    # A number is taken at the insert, the event is seen at the commit: a change that is not committed yet is not passed
+    # by a later note that is already there and still too young.
+    saved = client.patch('/api/documents/' + known['id'], json=dict(revision=3, title=known['title'], body='Once more.'))
+    assert saved.status_code == 200, saved.text
+
+    def all_rest():
+        with connection() as db:
+            db.execute("UPDATE events SET created=created-interval '5 minutes'")
+
+    with connection() as held, held.transaction():
+        held.execute("INSERT INTO events(data_owner,project_id,kind,payload) "
+                     "SELECT data_owner,project_id,kind,payload FROM events WHERE kind='document.changed' "
+                     "AND subject=%s ORDER BY id DESC LIMIT 1", (known['id'],))
+        with connection() as db:
+            db.execute("DELETE FROM events WHERE id=(SELECT max(id) FROM events WHERE kind='document.changed' AND subject=%s)",
+                       (known['id'],))
+        all_rest()
+        paper('Later')
+        assert len(looks()) == 1
+    all_rest()
+    assert len(looks()) == 2, 'the change never started the block'
 
 
 def test_changed_saved_revision_stops_trigger_and_fences_its_running_run():

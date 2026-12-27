@@ -49,5 +49,18 @@ async tab=>{
  assert((await preferred.locator('option:checked').textContent()).startsWith('Privat'),'The accounts are missing after one failed preferences load');
  await button('Post').click();
  assert(await page.getByRole('combobox',{name:'Mailkonto'}).inputValue()!=='','No mail account is selected after one failed preferences load');
+ // A change Lumen proposed there is allowed where she asked, on a wide window and on a narrow one.
+ for(const width of [1440,390]){
+  await page.setViewportSize({width,height:900});
+  await tab.goto('http://127.0.0.1:18670/tests/inbox-chat.html?scenario=preferences&area=preferences&change=1');
+  await button('Mit Lumen abstimmen').click();await button('An Lumen senden').click();
+  await button('Einmal erlauben').waitFor({state:'visible'});
+  assert(await button('Einmal erlauben').count()===1,'Her card does not stand once');
+  assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'The card overflows the viewport');
+  await button('Einmal erlauben').scrollIntoViewIfNeeded();
+  if(process.env.BILDER)await page.screenshot({path:`${process.env.BILDER}/karte-inbox-${width}.png`});
+  await button('Einmal erlauben').click();await page.getByText('Übernommen',{exact:true}).waitFor({state:'visible'});
+  assert(await button('Einmal erlauben').count()===0&&await button('Änderung zurücknehmen').count()===1,'Not what came of it with its way back');
+ }
  return {keyboard:true,section_draft_preservation:true,hidden_validation:true,shared_fields_preserved:true,discard:true,explicit_lumen_help:true,conflict_reload:true,failed_load_retry:true};
 }

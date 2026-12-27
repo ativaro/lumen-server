@@ -71,6 +71,14 @@ async page => {
   const [,fromSummary]=await calls('/media/records/'+record+'/note');
   assert(fromSummary&&/^[0-9a-f-]{36}$/.test(fromSummary.body.summary||''),'Note did not take the summary: '+JSON.stringify(fromSummary));
   await page.getByRole('link',{name:'Notiz: Küche: Angebote vergleichen – Zusammenfassung',exact:true}).waitFor();
+  // A recording too large for one request goes up in parts, and the page says how far it is.
+  await page.evaluate(()=>{const input=document.querySelector('input[aria-label="Aufnahme hochladen"]'),data=new DataTransfer();
+    data.items.add(new File([new Uint8Array(65*1024**2)],'Lange Vorlesung.wav',{type:'audio/wav'}));input.files=data.files;input.dispatchEvent(new Event('change',{bubbles:true}));});
+  await page.getByText(/^Wird übertragen … [1-9]\d? %$/).waitFor();
+  await shoot('large-upload');
+  await page.getByRole('textbox',{name:'Titel der Aufnahme',exact:true}).and(page.locator('[value="Lange Vorlesung"]')).waitFor();
+  const sent=await page.evaluate(()=>window.__calls.filter(call=>call.path.startsWith('/api/drive/uploads/')&&call.method==='PUT').length);
+  assert(sent===17&&!(await calls('/api/files')).length,'A large recording was not sent in parts: '+sent);
   assert(!errors.length,errors.join('\n'));
   return {passed:true,images,notes:2,projectMaterial:true};
 }

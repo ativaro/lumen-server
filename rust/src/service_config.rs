@@ -144,10 +144,12 @@ fn decode(path: &Path, token: &str) -> Result<Value, ApiError> {
     serde_json::from_slice(&raw).map_err(|_| unavailable())
 }
 
+fn location() -> std::ffi::OsString {
+    std::env::var_os("LUMEN_SERVICE_KEY_FILE").unwrap_or_else(|| ".runtime/service-keys/key".into())
+}
+
 pub(crate) fn decrypt(token: &str) -> Result<Value, ApiError> {
-    let path = std::env::var_os("LUMEN_SERVICE_KEY_FILE")
-        .unwrap_or_else(|| ".runtime/service-keys/key".into());
-    decode(Path::new(&path), token)
+    decode(Path::new(&location()), token)
 }
 
 pub(crate) fn encrypt(value: &Value) -> Result<String, ApiError> {
@@ -169,16 +171,29 @@ pub(crate) fn ticket(token: &str, ttl: u64) -> Result<Value, ApiError> {
     crate::mcp_frames::json(&raw).map_err(|_| denied())
 }
 
+/// A saved access whose stored data the service key does not open. The page of the connections shows the sentence.
+pub(crate) const UNREADABLE: &str = "Lässt sich nicht lesen. Neu verbinden oder entfernen.";
+/// A saved access whose stored data belongs to another entry, person or address.
+pub(crate) const MISASSIGNED: &str = "Die Zuordnung dieses Dienstzugangs ist ungültig.";
+
+/// Whether an error of `config` is about this one access alone, not about the server's key: whoever goes through all
+/// of the person's accesses leaves it out and goes on.
+pub(crate) fn broken(error: &ApiError) -> bool {
+    matches!(error.1, UNREADABLE | MISASSIGNED)
+}
+
 pub(crate) fn config(row: &Value) -> Result<Value, ApiError> {
-    let value = decrypt(row["config_cipher"].as_str().ok_or_else(unavailable)?)?;
+    let value = match decrypt(row["config_cipher"].as_str().ok_or_else(unavailable)?) {
+        Ok(value) => value,
+        // Without a usable key file nothing can be read: that stays a matter of the server backup.
+        Err(error) if key(Path::new(&location())).is_err() => return Err(error),
+        Err(_) => return Err(ApiError(StatusCode::LOCKED, UNREADABLE)),
+    };
     if ["id", "user_id", "data_owner", "revision", "origin"]
         .iter()
         .any(|key| value[key] != row[key])
     {
-        return Err(ApiError(
-            StatusCode::CONFLICT,
-            "Die Zuordnung dieses Dienstzugangs ist ungültig.",
-        ));
+        return Err(ApiError(StatusCode::CONFLICT, MISASSIGNED));
     }
     Ok(value)
 }
@@ -191,6 +206,31 @@ pub(crate) fn mcp(cfg: &Value) -> bool {
 
 pub(crate) async fn endpoint(value: &str, origin: &str, plaintext: bool) -> Result<(), ApiError> {
     target(value, origin, plaintext).await.map(|_| ())
+}
+
+pub(crate) const SIGN_IN_UNAPPROVED: ApiError = ApiError(
+    StatusCode::FORBIDDEN,
+    "Die Adresse der Anmeldung ist nicht freigegeben.",
+);
+
+/// Every address an access sends anything to is still approved: the service's, and the one of its sign-in.
+pub(crate) async fn approved_access(
+    tx: &mut crate::access::RequestTransaction,
+    cfg: &Value,
+) -> Result<(), ApiError> {
+    approved(tx, cfg["origin"].as_str().ok_or_else(crate::api::invalid)?).await?;
+    let Some(url) = cfg["token_url"].as_str().filter(|url| !url.is_empty()) else {
+        return Ok(());
+    };
+    approved(tx, &crate::mcp_oauth_protocol::origin(url)?)
+        .await
+        .map_err(|error| {
+            if error.0 == StatusCode::FORBIDDEN {
+                SIGN_IN_UNAPPROVED
+            } else {
+                error
+            }
+        })
 }
 
 pub(crate) async fn approved(
@@ -344,6 +384,7 @@ pub(crate) async fn addresses(
             "Das Dienstziel ist nicht erreichbar oder nicht erlaubt.",
         )
     };
+    crate::held::network();
     let addresses = tokio::time::timeout(
         std::time::Duration::from_secs(5),
         tokio::net::lookup_host((host, port)),

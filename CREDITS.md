@@ -33,10 +33,17 @@ LGPL and MPL programs that ship in our images is offered in `licenses/SOURCE-OFF
   photos and videos. Video formats such as H.264 and H.265 are covered by patents in some countries.
   The programs' licenses are met by our source offer; patent licenses are a separate matter that we do
   not grant. We ship these programs in the form Debian builds them.
-- **OpenCode** (MIT) is our coding agent engine. It runs on the **Bun** runtime, which contains
-  **JavaScriptCore** and **WebCore** (LGPL-2), **tinycc** (LGPL-2.1) and other libraries. Their source
-  code is part of our source package set, and `licenses/SOURCE-OFFER.txt` says how to get it and how to
-  replace a library.
+- **OpenCode** (MIT) is our coding agent engine. The published images do not contain it: a running
+  server downloads it from its makers, and their terms apply to it. Images up to release 2026.12.7 and
+  images you build yourself contain it. It runs on the **Bun** runtime, which contains
+  **JavaScriptCore** and **WebCore** (LGPL-2), **tinycc** (LGPL-2.1) and other libraries;
+  `licenses/SOURCE-OFFER.txt` says how to get their source code and how to replace a library. Its
+  built-in web page is written with **Rune** and **PsychoScript** (MIT) and uses
+  the **Inter**, **CommitMono**, **OpenMono** and **IBM Plex Mono** fonts, **Nerd Fonts** icons, the
+  **KaTeX** fonts, the **SCOWL** spelling dictionary and **spellbook** (MPL-2.0). Its terminal is drawn by
+  **OpenTUI** (MIT), which builds on **Ghostty** (MIT) and links **FFmpeg** (LGPL-2.1); those sources are
+  named in the source offer. Code is highlighted there by
+  **tree-sitter** grammars (MIT) with **nvim-treesitter** queries (Apache-2.0).
 
 ## Data, fonts and artwork
 

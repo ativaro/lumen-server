@@ -16,6 +16,35 @@ fn stamp(value: &Value) -> Option<Timestamp> {
     value.as_str().and_then(|v| v.parse().ok())
 }
 
+/// A Mitteilung of a run of a chat leads into that chat only while she is in it, then to its task again.
+pub(crate) async fn chats_left(
+    tx: &mut RequestTransaction,
+    rows: &mut [Value],
+) -> Result<(), ApiError> {
+    let chats: Vec<Uuid> = rows
+        .iter()
+        .filter_map(|row| id(&row["origin"]["chat"]))
+        .collect();
+    if chats.is_empty() {
+        return Ok(());
+    }
+    let left: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT chat FROM unnest($1::uuid[]) chat WHERE lumen_chat_since(chat) IS NULL",
+    )
+    .bind(&chats)
+    .fetch_all(tx.connection())
+    .await?;
+    for row in rows {
+        if id(&row["origin"]["chat"]).is_some_and(|chat| left.contains(&chat))
+            && let Some(origin) = row["origin"].as_object_mut()
+        {
+            origin.remove("chat");
+            origin.remove("chat_message");
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn timing(event: &Value) -> Option<(Timestamp, Timestamp)> {
     let minutes = event["reminder_minutes"].as_i64().filter(|v| *v > 0)?;
     let value = event["start"].as_str()?;
@@ -161,6 +190,7 @@ pub(crate) async fn decorate(
     rows: &mut [Value],
     origin: &str,
 ) -> Result<(), ApiError> {
+    chats_left(tx, rows).await?;
     // A stored outcome never grants a device or a later reader access to the underlying task.
     let outcomes = rows
         .iter_mut()

@@ -39,7 +39,7 @@ export function MakeDialog({ path, chat, message, text, links, project, close, d
   const outside = choice === "vault" && isDesktopPresentation();
   // The same dialog creates one thing: trying again after a failure repeats it instead of adding another.
   const operation = useRef(crypto.randomUUID());
-  // A tile and an entry in Geräte & Verträge have no such repeat: what already exists is only recorded again.
+  // A tile has no such repeat: what already exists is only recorded again.
   const saved = useRef<Partial<Record<Choice, string>>>({});
   // A tile needs an address; it is offered for a message that names one.
   const address = text.match(/https?:\/\/[^\s<>"']+/i)?.[0].replace(/[.,;:!?)\]]+$/, "");
@@ -128,9 +128,9 @@ export function MakeDialog({ path, chat, message, text, links, project, close, d
           title, definition: { prompt: text || title }, from_message: message });
         thing = { kind: choice, id: made.id }; app = "Code & Automation"; recorded = true;
       } else if (choice === "household") {
-        saved.current.household ??= (await api<{ id: string }>("/household/" + operation.current,
-          { id: operation.current, kind: String(data.get("type")), title, notes: text }, "PUT")).id;
-        thing = { kind: "household", id: saved.current.household! }; app = "Geräte & Verträge";
+        const made = await api<{ id: string }>("/household/" + operation.current,
+          { id: operation.current, kind: String(data.get("type")), title, notes: text, from_message: message }, "PUT");
+        thing = { kind: "household", id: made.id }; app = "Geräte & Verträge"; recorded = true;
       } else if (choice === "bookmark") {
         saved.current.bookmark ??= (await api<{ tiles: { id: string }[] }>("/bookmarks", { tiles: [{ url: address, name: title.slice(0, 80) }] })).tiles[0].id;
         thing = { kind: "bookmark", id: saved.current.bookmark! }; app = "Lesezeichen";
@@ -149,7 +149,7 @@ export function MakeDialog({ path, chat, message, text, links, project, close, d
         thing = { kind: "inbox_task", id: made.id }; app = "Inbox";
       }
       if (!recorded) await api(path, thing);
-      done(app ? say("In {0} angelegt. Dort steht der Weg zurück.", tr(app)) : tr("Ins Projekt aufgenommen."));
+      done(app ? say("In {0} angelegt.", tr(app)) : tr("Ins Projekt aufgenommen."));
     } catch (e) { setError((e as Error).message); setBusy(false); }
   }
 

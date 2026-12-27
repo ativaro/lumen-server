@@ -1,12 +1,14 @@
 async page => {
  const assert=(v,m)=>{if(!v)throw Error(m)};
  const requests=[],errors=[];
+ let waiting=null;
  page.on('dialog',dialog=>dialog.accept());
  page.on('pageerror',e=>errors.push(e.message));
  await page.route('**/api/**',async route=>{
   const r=route.request(),body=r.postDataJSON();
   if(body)requests.push({method:r.method(),url:r.url(),body});
-  const value=r.method()==='GET'?[]:r.url().endsWith('/tool-test')?{id:'trial',state:'completed',result:'Wochenplan geprüft'}:{...body,id:'saved',revision:2};
+  const trial=r.url().endsWith('/tool-test')||r.url().endsWith('/tasks/trial');
+  const value=trial?(waiting?{id:'trial',state:'running',engine_trace:{provider:waiting}}:{id:'trial',state:'completed',result:'Wochenplan geprüft'}):r.method()==='GET'?[]:{...body,id:'saved',revision:2};
   await route.fulfill({json:value});
  });
  const url='http://127.0.0.1:18826/tests/tool-editor-craft.html';
@@ -25,6 +27,14 @@ async page => {
   assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),'Overflow '+theme+width);
   const path='../web-fixed/tool-'+theme+'-'+width+'.png';await page.screenshot({path,fullPage:true,animations:'disabled'});shots.push(path);
  }
+ // A trial whose model does not answer says why it waits.
+ waiting={state:'waiting',until:new Date(Date.now()+120000).toISOString(),quote:'Overloaded'};
+ await page.getByRole('button',{name:'Beispiel prüfen',exact:true}).click();
+ await page.locator('.provider-note').getByText('Wartet auf das Modell. Nächster Versuch:',{exact:false}).waitFor();
+ await page.locator('.provider-note').scrollIntoViewIfNeeded();
+ await page.screenshot({path:'output/playwright/tool-waits.png',animations:'disabled'});
+ waiting=null;
+ await page.getByText('Wochenplan geprüft',{exact:true}).waitFor();
  await page.getByRole('button',{name:'Änderungen prüfen',exact:true}).click();
  await page.getByRole('button',{name:'Version speichern',exact:true}).click();
  await page.getByText('Prüffassung gespeichert',{exact:true}).waitFor();

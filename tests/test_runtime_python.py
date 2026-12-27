@@ -37,6 +37,15 @@ def imports(path):
     return local, external
 
 
+def test_the_two_engine_variants_are_never_taken_for_each_other():
+    # With an empty stage, BuildKit took `COPY --from=engine / /` for the same step in both variants: a build after a
+    # public one had no OpenCode (measured 26.12.2026 with a stand-in recipe).
+    for recipe in ("Dockerfile", "Dockerfile.code-runtime"):
+        text = (ROOT / "deploy" / recipe).read_text()
+        fetched = text[text.index("FROM scratch AS engine-fetched"):text.index("FROM engine-${LUMEN_ENGINE} AS engine")]
+        assert "\nCOPY " in fetched, recipe
+
+
 def test_the_image_ships_no_python_program():
     names = shipped()
     # The photo models were the last Python helpers; `lumen-photo-ai` (rust/photo-ai) runs them now.

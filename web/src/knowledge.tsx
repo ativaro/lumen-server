@@ -9,6 +9,9 @@ import { NoteEditor } from "./note-editor";
 import { noteSummary } from "./note-rich-document";
 import { NoteTagsEditor } from "./note-tags-editor";
 import { tr, locale } from "./i18n";
+import { drop, editNote, flushNote, heldNote, watchNotes, type SaveState, type Send } from "./note-save";
+import { SaveStatus, UnsavedText } from "./note-status";
+import { flushSync } from "react-dom";
 import "./knowledge.css";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
@@ -59,6 +62,17 @@ export type Doc = {
   ai_override: boolean | null;
   updated: string;
 };
+/** Only what she changed goes out beside title and text: a window that is behind takes nothing back. */
+const sendNote: Send = (base, sent, operation) => {
+  const changed = (key: "collection" | "ai_override" | "confirmed") => sent[key] === base[key] ? undefined : sent[key];
+  return api("/documents/" + base.id, {
+    revision: base.revision, title: sent.title, body: sent.body, base: {title: base.title, body: base.body},
+    collection: changed("collection"), ai_override: changed("ai_override"), confirmed: changed("confirmed"),
+    operation_id: operation,
+  }, "PATCH", undefined, {keepalive: true});
+};
+/** A read that left before her own save answers must not put the older state back into the editor. */
+const newer = (next: Doc | null) => (now: Doc | null) => next && now?.id === next.id && next.revision < now.revision ? now : next;
 function day(value: string) {
   const date = new Date(value);
   return date.toDateString() === new Date().toDateString() ? tr("Heute")
@@ -109,21 +123,53 @@ export function Documents({
   selectedNote.current = doc;
   const editing = useRef(false);
   editing.current = dirty || busy;
-  // The last state the server confirmed for the open entry.
+  // The last state the server confirmed for the open entry: what she typed on.
   const saved = useRef(doc);
   if (!dirty) saved.current = doc;
+  // How far the open note's own saving is (`note-save`); a memory entry is saved by its button.
+  const [saving, setSaving] = useState<{state: SaveState; error: string}>({state: "saved", error: ""});
+  // The entry whose save was refused, and her own text once the current state took its place in the editor.
+  const [refused, setRefused] = useState(""),
+    [kept, setKept] = useState<{ id: string; text: string } | null>(null);
   const list = useRef<HTMLDivElement>(null), shown = useRef(""), discussButton = useRef<HTMLButtonElement>(null);
 
   const query = new URLSearchParams({ kind, q });
   if (kind === "note" && collection !== null)
     query.set("collection", collection);
   if (kind === "memory" && collection !== null) query.set("memory_category", collection);
+  const stuck = dirty && (saving.state === "refused" || saving.state === "ended");
   // Not an ordinary effect: that one reaches the shell a render later, and a "Zurück" arriving in between would leave unasked.
+  // A note on its way is not held up: it is saved also after leaving.
+  const unsaved = (kind === "note" ? stuck : dirty) || !!kept;
   useLayoutEffect(() => {
-    onDirty(dirty);
+    onDirty(unsaved);
     return () => onDirty(false);
-  }, [dirty, onDirty]);
+  }, [unsaved, onDirty]);
   const load = async () => setRefresh((n) => n + 1);
+  useEffect(() => watchNotes((id, held, answered) => {
+    const show = () => {
+      if (held.state === "saved") setDocs(rows => rows.map(row => row.id === id ? held.draft as Doc : row));
+      if (selectedNote.current?.id !== id) return;
+      setDoc(held.draft as Doc);
+      setDirty(held.state !== "saved");
+      setSaving({state: held.state, error: held.error});
+    };
+    if (answered) flushSync(show); else show();
+  }), []);
+  // A note opened again with a save still on its way shows her draft, not what the server has so far.
+  useLayoutEffect(() => {
+    const held = kind === "note" && doc ? heldNote(doc.id) : undefined;
+    if (kind !== "note") return;
+    setDirty(!!held);
+    setSaving({state: held?.state ?? "saved", error: held?.error ?? ""});
+    if (held) setDoc(held.draft as Doc);
+  }, [kind, doc?.id]);
+  /** She changed the open entry. A note saves itself; a memory entry waits for its button. */
+  function change(next: Doc) {
+    setDoc(next);
+    if (kind !== "note") setDirty(true);
+    else editNote(saved.current?.id === next.id ? saved.current : doc!, next, sendNote);
+  }
   useEffect(() => {
     let active = true;
     // The previous list stays in place until the new one has arrived; one last read for this selection shows at once.
@@ -186,7 +232,7 @@ export function Documents({
         setAccount(profile);
         setDocs(items);
         setCollections(folders);
-        setDoc(current ?? null);
+        setDoc(newer(current ?? null));
       } catch {
         // Keep the visible content and draft; normal user actions report errors.
       } finally { pending = false; }
@@ -229,14 +275,15 @@ export function Documents({
   const trashAllowed = knownWritable || hasDeletedNote;
   const trashButton = useRef<HTMLButtonElement>(null);
   const moreButton = useRef<HTMLButtonElement>(null);
-  const recovery = kind === "note" && !dirty && initial &&
+  const recovery = kind === "note" && initial &&
     ((initial.kind === "note_trash" && trashAllowed) ||
      (initial.kind === "note_versions" && doc?.id === initial.id && doc.can_write)) ? initial : null;
   function choose(next: Doc | null) {
     if (next?.id === doc?.id) return;
-    if (dirty && !confirm(tr("Ungespeicherte Änderungen verwerfen?"))) return;
+    if ((kind === "note" ? !!kept : unsaved) && !confirm(tr("Ungespeicherte Änderungen verwerfen?"))) return;
     setDoc(next);
     setDirty(false);
+    setKept(null);
   }
   async function mutate(fn: () => Promise<void>) {
     setBusy(true);
@@ -248,11 +295,11 @@ export function Documents({
   }
   useEffect(() => {
     const prevent = (e: BeforeUnloadEvent) => {
-      if (dirty) e.preventDefault();
+      if (unsaved) e.preventDefault();
     };
     window.addEventListener("beforeunload", prevent);
     return () => window.removeEventListener("beforeunload", prevent);
-  }, [dirty]);
+  }, [unsaved]);
   // Only the list follows the selection: the open entry and its draft stay as they are.
   function selectCollection(next: string | null) {
     if (next === collection && !q) return;
@@ -266,7 +313,7 @@ export function Documents({
     if (!id || editing.current) return;
     try {
       const next = await api<Doc>("/documents/" + id);
-      if (selectedNote.current?.id === id && !editing.current) setDoc(next);
+      if (selectedNote.current?.id === id && !editing.current) setDoc(newer(next));
     } catch {
       // The regular refresh reports an entry that is gone.
     }
@@ -274,14 +321,39 @@ export function Documents({
   const save = () =>
     mutate(async () => {
       if (!doc) return;
-      const updated = await api("/documents/" + doc.id, {...doc, ai_allowed: undefined, checklist: undefined, memory_kind: kind === "memory" ? doc.memory_meta?.kind || "fact" : undefined}, "PATCH");
-      setDoc(updated);
-      setDirty(false);
+      const typedOn = saved.current?.id === doc.id ? saved.current : doc;
+      const category = (entry: Doc) => entry.memory_meta?.kind || "fact";
+      try {
+        const updated = await api("/documents/" + doc.id, {
+          revision: typedOn.revision, title: doc.title, body: doc.body,
+          // A memory's confirmation is always said: an edit without it would take it away.
+          confirmed: doc.confirmed,
+          memory_kind: category(doc) !== category(typedOn) ? category(doc) : undefined,
+        }, "PATCH");
+        setDoc(updated);
+        setDirty(false);
+        setRefused("");
+      } catch (error) {
+        if ((error as { status?: number }).status === 409) setRefused(doc.id);
+        throw error;
+      }
       await load();
+    });
+  /** After a refused save: the current state takes the editor, her own text stays beside it to take over by hand. */
+  const loadCurrent = () =>
+    mutate(async () => {
+      if (!doc) return;
+      const now = await api<Doc>("/documents/" + doc.id);
+      const own = (doc.title === now.title ? "" : doc.title + "\n\n") + doc.body;
+      setKept({ id: doc.id, text: kept?.id === doc.id ? kept.text + "\n\n" + own : own });
+      drop(doc.id, now);
+      setDoc(now);
+      setDirty(false);
+      setRefused("");
     });
   const create = () =>
     mutate(async () => {
-      if (dirty && !confirm(tr("Ungespeicherte Änderungen verwerfen?"))) return;
+      if (kind !== "note" && dirty && !confirm(tr("Ungespeicherte Änderungen verwerfen?"))) return;
       const created = await api("/documents", {
         kind,
         memory_kind: kind === "memory" && collection && ["fact","preference","decision","solution"].includes(collection) ? collection : undefined,
@@ -322,7 +394,8 @@ export function Documents({
       try {
         const updated = await api<Doc>("/notes/" + item.id + "/checklist", { revision: item.revision, line: point.line, done });
         setDocs(rows => rows.map(row => row.id === updated.id ? updated : row));
-        if (selectedNote.current?.id === updated.id) setDoc(updated);
+        // A draft in the editor stays: saving it keeps the tick beside it.
+        if (selectedNote.current?.id === updated.id && !editing.current) setDoc(updated);
         setTicked(old => {
           const kept = (old[item.id]?.revision === item.revision ? old[item.id].points : []).filter(row => row.line !== point.line);
           return { ...old, [item.id]: { revision: updated.revision, points: done ? [...kept, point] : kept } };
@@ -433,7 +506,7 @@ export function Documents({
           )}
           <div className="knowledge-collection-list">
             {collectionRow(null, kind === "note" ? tr("Alle Notizen") : tr("Alle Gedächtnis-Einträge"), <BookOpen size={16} />, kind === "note" ? total : undefined)}
-            {kind === "note" && trashAllowed && <div className="knowledge-collection"><button ref={trashButton} type="button" disabled={dirty || busy}
+            {kind === "note" && trashAllowed && <div className="knowledge-collection"><button ref={trashButton} type="button" disabled={busy}
               onClick={() => navigate({kind:"note_trash", id:""})}><Trash2 size={16}/><span>{tr("Papierkorb")}</span></button></div>}
             {kind === "memory" && Object.entries(memoryCategories).map(([key, title]) => collectionRow(key, tr(title), <Brain size={16} />))}
             {kind === "note" && collectionRow("", tr("Ohne Sammlung"), <Folder size={16} />, collections.find(row => !row.name)?.count ?? 0)}
@@ -463,7 +536,7 @@ export function Documents({
             <h2 title={heading}>{heading}</h2>
             {count !== undefined && <span className="knowledge-count">{count}</span>}
             {kind === "note" && collection && editable(collection) && <KnowledgePermissions key={(collectionDoc?.id ?? "personal") + collection}
-              documentId={collectionDoc?.id} collection={collection} disabled={busy || dirty} action={action}
+              documentId={collectionDoc?.id} collection={collection} disabled={busy} action={action}
               changed={() => { void reopen(); void load(); }} />}
             <span className="knowledge-new">
               <button
@@ -475,7 +548,7 @@ export function Documents({
                 <Plus size={16} />
                 {tr("Neu")}
               </button>
-              {kind === "note" && <NoteCapture disabled={!canCreate || busy || dirty} collection={collection ?? ""}
+              {kind === "note" && <NoteCapture disabled={!canCreate || busy} collection={collection ?? ""}
                 failed={message => void action(() => Promise.reject(Error(message)))}
                 created={next => { setDoc(next); setDirty(false); setView("notes"); void load(); }}/>}
             </span>
@@ -526,7 +599,6 @@ export function Documents({
                   <label className={point.done ? "done" : undefined} key={point.line}>
                     <input type="checkbox" checked={ticking?.id === item.id && ticking.line === point.line ? ticking.done : point.done}
                       disabled={!item.can_write || busy || ticking?.id === item.id || (dirty && item.id === doc?.id)}
-                      title={dirty && item.id === doc?.id ? tr("Diese Notiz hat ungespeicherte Änderungen. Bitte zuerst speichern.") : undefined}
                       onChange={e => tick(item, point, e.target.checked)} />
                     <span>{point.text}</span>
                   </label>
@@ -576,10 +648,7 @@ export function Documents({
                 disabled={readOnly || busy}
                 aria-label={tr("Für Lumen und meine verbundenen Geräte freigeben")}
                 title={tr("Änderungen mit Speichern übernehmen.")}
-                onClick={() => {
-                  setDoc({ ...doc, confirmed: !doc.confirmed });
-                  setDirty(true);
-                }}
+                onClick={() => change({ ...doc, confirmed: !doc.confirmed })}
               >
                 {shared ? <Unlock size={14} /> : <LockKeyhole size={14} />}
                 {shared
@@ -604,12 +673,9 @@ export function Documents({
               value={doc.title}
               maxLength={200}
               readOnly={readOnly || busy}
-              onChange={(e) => {
-                setDoc({ ...doc, title: e.target.value });
-                setDirty(true);
-              }}
+              onChange={(e) => change({ ...doc, title: e.target.value })}
             />
-            {kind === "note" && <NoteTagsEditor compact key={doc.id} value={doc.body} readOnly={readOnly || busy} onChange={body => { setDoc({...doc, body}); setDirty(true); }}/>}
+            {kind === "note" && <NoteTagsEditor compact key={doc.id} value={doc.body} readOnly={readOnly || busy} onChange={body => change({...doc, body})}/>}
             </div>
             <NoteConnections key={"connections:" + doc.id} id={doc.id} revision={doc.revision}/>
             {kind === "note" && <InChat closed kind="note" id={doc.id} title={doc.title}/>}
@@ -617,14 +683,11 @@ export function Documents({
             <NoteEditor key={"editor:" + doc.id}
               value={doc.body}
               readOnly={readOnly || busy}
-              onChange={(body) => {
-                setDoc({ ...doc, body });
-                setDirty(true);
-              }}
+              onChange={(body) => change({ ...doc, body })}
             />
             {kind === "memory" && <label>{tr("Kategorie")}
               <select disabled={readOnly || busy} value={doc.memory_meta?.kind || "fact"}
-                onChange={e => {setDoc({...doc, memory_meta: {...doc.memory_meta, kind:e.target.value}}); setDirty(true);}}>
+                onChange={e => change({...doc, memory_meta: {...doc.memory_meta, kind:e.target.value}})}>
                 {["fact","preference","decision","solution"].map(key => <option key={key} value={key}>{tr(memoryCategories[key])}</option>)}
               </select>
             </label>}
@@ -638,27 +701,33 @@ export function Documents({
             )}
             <div className="knowledge-save">
               <p className="muted">
-                <span role="status">
-                  {dirty
-                    ? tr("Ungespeicherte Änderungen")
-                    : tr("Gespeichert · Version ") + doc.revision}
-                </span>
+                <SaveStatus state={!dirty ? "saved" : kind !== "note" ? "typed" : doc.title.trim() ? saving.state : "untitled"}
+                  error={saving.error} revision={doc.revision}/>
                 {" · "}{tr("Geändert: ")}
                 <time dateTime={doc.updated}>
                   {new Date(doc.updated).toLocaleString(locale())}
                 </time>
               </p>
-              <button
+              {(kind === "note" ? stuck && saving.state === "refused" : refused === doc.id && dirty)
+                && <button className="secondary" disabled={busy} onClick={loadCurrent}>{tr("Aktuellen Stand laden")}</button>}
+              {kind === "memory" && <button
                 className="primary"
                 disabled={readOnly || busy || !dirty || !doc.title.trim()}
                 onClick={save}
               >
                 <Save size={16} />
                 {tr("Speichern")}
-              </button>
+              </button>}
             </div>
-            {kind === "note" && discuss && <NoteDiscuss key={doc.id} doc={doc} dirty={dirty} readOnly={readOnly} canCreate={canCreate} saving={busy}
-              save={save} allow={() => { setDoc({ ...doc, ai_override: true }); setDirty(true); }}
+            {kept?.id === doc.id && <UnsavedText text={kept.text} action={action} discard={() => setKept(null)}/>}
+            {kind === "note" && stuck && saving.state === "ended" && <UnsavedText text={doc.body} action={action}
+              discard={() => { drop(doc.id, doc); setDoc(null); void load(); }}/>}
+            {kind === "note" && discuss && <NoteDiscuss key={doc.id} doc={doc} readOnly={readOnly} canCreate={canCreate}
+              flush={async () => {
+                const now = await flushNote(doc.id);
+                if (heldNote(doc.id)) throw new Error(tr("Die Notiz ist noch nicht gespeichert."));
+                return (now as Doc | null) ?? selectedNote.current!;
+              }} allow={() => change({ ...doc, ai_override: true })}
               changed={() => { void reopen(); void load(); }}
               close={() => { setDiscuss(false); discussButton.current?.focus(); }} />}
           </section>
@@ -682,10 +751,9 @@ export function Documents({
       </Columns>
       {menu && managed !== null && (
         <Menu target={menu} label={tr("Sammlung verwalten")} close={() => setMenu(null)}>
-          <button role="menuitem" disabled={busy || dirty} onClick={() => renameCollection(managed)}><Pencil size={16} />{tr("Umbenennen oder verschieben …")}</button>
+          <button role="menuitem" disabled={busy} onClick={() => renameCollection(managed)}><Pencil size={16} />{tr("Umbenennen oder verschieben …")}</button>
           <button role="menuitem" disabled={busy || collections.some(row => row.name === managed && row.count > 0)}
             onClick={() => void removeCollection(managed)}><Trash2 size={16} />{tr("Leere Sammlung entfernen")}</button>
-          {dirty && <p>{tr("Umbenennen geht erst nach dem Speichern der offenen Notiz.")}</p>}
           {collections.some(row => row.name === managed && row.count > 0) && <p>{tr("Entfernen geht nur, wenn die Sammlung leer ist.")}</p>}
         </Menu>
       )}
@@ -694,10 +762,9 @@ export function Documents({
           <div className="lf-menu-caption">{tr("Verschieben nach")}</div>
           {["", ...named.map(row => row.name)].map(name => (
             <button role="menuitemradio" aria-checked={doc.collection === name} key={name}
-              onClick={() => { if (name !== doc.collection) { setDoc({ ...doc, collection: name }); setDirty(true); } }}>
+              onClick={() => { if (name !== doc.collection) change({ ...doc, collection: name }); }}>
               <Check size={14} />{name || tr("Ohne Sammlung")}</button>
           ))}
-          <p>{tr("Neue Auswahl mit „Speichern“ übernehmen.")}</p>
         </Menu>
       )}
       {menu?.id === "access" && doc && (
@@ -705,26 +772,27 @@ export function Documents({
           <div className="lf-menu-caption">{tr("KI-Zugriff auf diese Notiz")}</div>
           {([[null, "Regel der Sammlung übernehmen"], [true, "Lesen für diese Notiz erlauben"], [false, "Lesen für diese Notiz sperren"]] as const).map(([value, text]) => (
             <button role="menuitemradio" aria-checked={doc.ai_override === value} key={text}
-              onClick={() => { if (value !== doc.ai_override) { setDoc({ ...doc, ai_override: value }); setDirty(true); } }}>
+              onClick={() => { if (value !== doc.ai_override) change({ ...doc, ai_override: value }); }}>
               <Check size={14} />{tr(text)}</button>
           ))}
           <p>{tr("Gilt für Aufträge und Routinen auf diesem Server. Gewählte Inhalte können an deinen KI-Anbieter gesendet werden. Bereits angehängte Kopien bleiben erhalten.")}</p>
-          <p>{tr("Neue Auswahl mit „Speichern“ übernehmen.")}</p>
         </Menu>
       )}
       {menu?.id === "more" && doc && (
         <Menu target={menu} label={tr("Mehr")} close={() => setMenu(null)}>
-          {kind === "note" && doc.can_write && <button role="menuitem" disabled={dirty || busy}
-            onClick={() => {setMenu(null); navigate({kind:"note_versions", id:doc.id});}}>
+          {kind === "note" && doc.can_write && <button role="menuitem" disabled={busy}
+            onClick={() => {setMenu(null); void flushNote(doc.id).then(() => navigate({kind:"note_versions", id:doc.id}));}}>
             <History size={16}/>{tr("Frühere Versionen")}</button>}
           {dirty
-            ? <p>{tr("Für den Export zuerst deine Änderungen speichern.")}</p>
+            ? <p>{tr(kind === "note" ? "Exportieren geht, sobald die Notiz gespeichert ist." : "Für den Export zuerst deine Änderungen speichern.")}</p>
             : <a role="menuitem" href={"/api/documents/" + doc.id + "/export"}><Download size={16} />{tr("Als Markdown exportieren")}</a>}
           <button role="menuitem" disabled={readOnly || busy}
             onClick={() =>
               mutate(async () => {
                 if (!confirm(tr("Diese Notiz löschen?"))) return;
-                await api("/documents/" + doc.id + "?revision=" + doc.revision, undefined, "DELETE");
+                const now = await flushNote(doc.id) ?? doc;
+                await api("/documents/" + doc.id + "?revision=" + now.revision, undefined, "DELETE");
+                drop(doc.id, now);
                 setDoc(null);
                 setDirty(false);
                 await load();

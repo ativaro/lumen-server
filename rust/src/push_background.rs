@@ -22,9 +22,10 @@ use tokio::{
 use uuid::Uuid;
 
 async fn current_notice(tx: &mut RequestTransaction, id: i64) -> Result<Option<Value>, ApiError> {
-    let Some(row) = tx.pending_push(id).await? else {
+    let Some(mut row) = tx.pending_push(id).await? else {
         return Ok(None);
     };
+    crate::notification_sources::chats_left(tx, std::slice::from_mut(&mut row)).await?;
     if !crate::notification_sources::calendar_active(tx, std::slice::from_ref(&row))
         .await?
         .contains(&id)
@@ -104,17 +105,22 @@ const ASKS: &str = "Lumen hat eine Frage an dich.";
 /// The longest name the hint gives Apple: the longest a chat may be called.
 const NAME: usize = 60;
 
-/// A name as the lock screen shows it: on one line, at most `NAME` letters, cut with "…".
+/// A name as the lock screen shows it.
 fn shown(name: &str) -> String {
-    let flat = name
+    shortened(name, NAME)
+}
+
+/// A name or text on one line, at most `most` letters, cut with "…".
+pub(crate) fn shortened(text: &str, most: usize) -> String {
+    let flat = text
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect::<String>();
     let one = flat.split_whitespace().collect::<Vec<_>>().join(" ");
-    if one.chars().count() <= NAME {
+    if one.chars().count() <= most {
         return one;
     }
-    let cut = one.chars().take(NAME - 1).collect::<String>();
+    let cut = one.chars().take(most - 1).collect::<String>();
     format!("{}…", cut.trim_end())
 }
 
@@ -264,6 +270,13 @@ fn page(notice: &Value) -> String {
                 None | Some("task" | "service_call")
             )
         {
+            // A run of a chat is told there: at her question's message, or in her own window beside the chat.
+            if let Some(chat) = id(&origin["chat"]) {
+                let at = origin["chat_message"]
+                    .as_i64()
+                    .map_or_else(|| "lumen".to_owned(), |seq| seq.to_string());
+                return format!("/?app=chat&chat={chat}&message={at}");
+            }
             return format!("/?app=conversations&task={task}");
         }
     }

@@ -25,7 +25,7 @@ def main():
     manifest = {
         "scanner": version["version"],
         "images": [],
-        "scope": "Squashed Compose images only; no volumes or container runtime data. Embedded JavaScript in the pinned OpenCode/Bun binary is not fully identified; combine with source.cdx.json and upstream notices. Missing license metadata is not a license clearance.",
+        "scope": "Squashed Compose images only; no volumes or container runtime data. Published images contain no OpenCode: a running server loads it from its makers into its data folder. In an image built from source with it, embedded JavaScript in the pinned OpenCode/Bun binary is not fully identified; combine with source.cdx.json and upstream notices. Missing license metadata is not a license clearance.",
     }
     seen = {}
     for service in ("api", "worker", "web", "db", "rest"):

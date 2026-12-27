@@ -3,6 +3,7 @@
 //! and never stores, logs or returns a credential.
 mod plan;
 
+use crate::held::Watched as _;
 use crate::{
     access::{Database, RequestTransaction, ToolCall},
     api::{ApiError, invalid},
@@ -110,23 +111,31 @@ fn entry_kinds(action: &Value) -> &'static [&'static str] {
 /// The proposing task run still holds its Vault authority. Only MCP renewals from a
 /// browser carry no task. Checked in a savepoint so a refused lock leaves `tx` usable.
 async fn bound(tx: &mut RequestTransaction, row: &Value) -> Result<bool, ApiError> {
-    let run = row["task_id"]
-        .as_str()
-        .and_then(|s| s.parse::<Uuid>().ok())
-        .zip(
-            row["task_generation"]
-                .as_i64()
-                .and_then(|g| i32::try_from(g).ok()),
-        );
-    let Some((task, generation)) = run else {
+    let Some(task) = row["task_id"].as_str().and_then(|s| s.parse::<Uuid>().ok()) else {
         return Ok(row["task_id"].is_null() && row["action"]["kind"] == "mcp");
     };
     sqlx::query("SAVEPOINT vault_task")
         .execute(tx.connection())
         .await?;
-    let held = crate::access::confirmation_authority(tx, task, generation, "lumen_vault_request")
-        .await
-        .is_ok();
+    // Her yes is for the request, not for the attempt that made it: the run goes into its next generation when it is put
+    // back, restarts or hears from a service, also while her yes is carried out. Only a handoff leaves the request behind.
+    let generation: Option<i32> = sqlx::query_scalar("SELECT t.generation FROM tasks t JOIN vault_use_requests v ON v.task_id=t.id WHERE v.id=$1 AND NOT EXISTS(SELECT 1 FROM handoffs h WHERE h.task_id=t.id AND h.generation>v.task_generation) FOR SHARE OF t")
+        .bind(
+            row["id"]
+                .as_str()
+                .and_then(|s| s.parse::<Uuid>().ok())
+                .ok_or_else(invalid)?,
+        )
+        .fetch_optional(tx.connection())
+        .await?;
+    let held = match generation {
+        Some(generation) => {
+            crate::access::confirmation_authority(tx, task, generation, "lumen_vault_request")
+                .await
+                .is_ok()
+        }
+        None => false,
+    };
     let end = if held {
         "RELEASE SAVEPOINT vault_task"
     } else {
@@ -636,7 +645,7 @@ async fn exchange(
         if let Some(body) = request.body {
             outbound = outbound.body(body);
         }
-        let response = outbound.send().await.map_err(|_| Stop)?;
+        let response = outbound.watched().send().await.map_err(|_| Stop)?;
         let status = response.status().as_u16();
         if (300..400).contains(&status) {
             return Err(Stop);
@@ -963,13 +972,10 @@ pub(crate) async fn approve(
                 {
                     return Err(Stop);
                 }
-                sqlx::query("SET LOCAL idle_in_transaction_session_timeout='30s'")
-                    .execute(tx.connection())
-                    .await
-                    .map_err(|_| Stop)?;
-                let result = send_once(cfg, &target_origin, &row["action"]).await;
+                // No connection is held while the service answers; the rights are asked again below, before
+                // the answer is kept.
                 tx.commit().await.map_err(|_| Stop)?;
-                result
+                send_once(cfg, &target_origin, &row["action"]).await
             }
             .await
         }

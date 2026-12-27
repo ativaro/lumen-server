@@ -101,7 +101,8 @@ def test_own_proposal_receipt_never_accepts_a_later_manual_edit(monkeypatch):
     changed = owner.patch('/api/documents/' + source['id'], json={
         'revision': applied.json()['revision'], 'title': 'Lumen manueller Stand', 'body': 'Nicht überschreiben'})
     assert changed.status_code == 200, changed.text
-    assert code.get('/api/tasks/' + task['id']).status_code == 409
+    # Her edit closes neither the run nor the conversation, but taking the proposal back would overwrite it.
+    assert code.get('/api/tasks/' + task['id']).status_code == 200
     seat(device['id'])
     assert code.post(url + '/undo', json={}).status_code == 409
     assert owner.get('/api/documents/' + source['id']).json()['body'] == 'Nicht überschreiben'

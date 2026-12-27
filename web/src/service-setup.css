@@ -16,3 +16,5 @@
 .service-list .list-row small { display: block; overflow-wrap: anywhere; }
 .service-list .list-row > span { flex: 1 1 220px; min-width: 0; }
 .service-list .list-row { flex-wrap: wrap; }
+.service-setup label.checkbox-label { display: flex; align-items: flex-start; gap: 8px; line-height: 1.55; }
+.service-setup label.checkbox-label input { flex: none; width: auto; margin-top: 4px; }

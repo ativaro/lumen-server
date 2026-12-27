@@ -1,6 +1,6 @@
 # Engine contexts
 
-Source state for OpenCode 2.4.6. The installed version has to be checked separately.
+Source state for OpenCode 2.6.7. The installed version has to be checked separately.
 
 Since 2026-11-04, anonymous OpenCode inference and its automatic model selection are
 disabled. Set-up access, OpenCode with your own key and explicitly
@@ -37,6 +37,12 @@ with broader rights. Requirement: x86_64/aarch64, Landlock ABI ≥ 6
 use Vault, Files and deterministic reports; AI tasks report the missing
 sandbox support. Docker settings stay without additional capabilities.
 
+The program itself is the one in the image (`LUMEN_OPENCODE_BIN`, `/usr/local/bin/opencode`). The published
+images come without it: there the API process loads the pinned release from its makers into
+`LUMEN_DATA/code-runtime/engine/<version>/opencode`, beside the key file of the Code runtime
+(`rust/src/engine_program.rs`); worker and Code runtime only read it. The sandbox allows reading and executing that
+one file, not the folder around it, so the key stays out of reach.
+
 Allowed for reading: system programs and libraries, CA certificates, DNS configuration,
 its own process information and the public CPU/memory parameters it needs.
 For writing: only its own engine profile. Symlink targets are subject to the
@@ -58,6 +64,12 @@ In the native memory path, additionally only the MCP port assigned to this run
 is reachable; the service checks a short-lived access bound to the task.
 This is not a domain allowlist: HTTPS targets stay reachable. Landlock does not hide
 file metadata through `stat`; that gives no permission to read.
+What OpenCode 2.6.7 turns on by itself stays off through the plugin list of both settings (normal runs and
+Code): skills offered by connected MCP servers (`opencode.mcp.skill`), the tool that reaches into other sessions
+(`opencode.tool.cross-session`) and the context caps for Claude and OpenAI models. The OpenAI plugin also limits
+a ChatGPT sign-in; Lumen's server sends API keys only, so nothing is lost with it. A Code turn also has neither
+the engine's shell nor its subagents: what they still do after the turn ends never reaches the conversation.
+
 OpenCode's permissions start with `* = deny`. Normal tasks can use
 Lumen domain tools through the server-side broker. In the native path, the specific Lumen skill and the task-bound
 MCP catalogue are permitted. Arbitrary shell and file system tools stay blocked;

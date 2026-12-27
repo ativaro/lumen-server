@@ -7,6 +7,8 @@ a read access, change only with the permission for exactly this plan.
 
 The outpost only runs what the server sends and checks for itself: a changing line only together
 with the plan that somebody has permitted, and only if the hash of the plan matches exactly these steps.
+A text that a command reads on its input is taken from that plan. For a plan with such a text the program must be
+from your server's current version; an older one refuses its changing lines.
 This catches mistakes of the server; whoever controls the server also controls the outpost. It stores
 nothing but its own keys. If you revoke it in Lumen, the server no longer accepts it and
 it exits; a command that is running at that moment is not cancelled. The token is its access: whoever has

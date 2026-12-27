@@ -197,6 +197,8 @@ pub(crate) async fn perform(
     let asked = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     // One connection for all the mails of a Gmail mailbox.
     let mut google = None;
+    // Whether the mailbox did not let us in: told to a caller that has more to do with it (`acts_mail::undo`).
+    let mut unreached = false;
     let outcome:Result<(),ApiError>=async{
         for ((account,folder,validity,_),selected) in groups {
             // The mailbox's turn comes first: waiting for it holds no transaction and none of the mails, in the order
@@ -205,7 +207,7 @@ pub(crate) async fn perform(
             // Signed in with nothing held: a server that never answers takes no place below and no transaction. A
             // mailbox a connection carries has no session of its own.
             let connected=turn.connected();
-            let session=match connected{None=>Some(crate::mail_folders::sign_in(db,principal,account,&turn).await?),Some(_)=>None};
+            let session=match connected{None=>Some(crate::mail_folders::sign_in(db,principal,account,&turn).await.inspect_err(|_|unreached=true)?),Some(_)=>None};
             let _place=match &session{Some(_)=>Some(tokio::time::timeout(std::time::Duration::from_secs(5),MAIL_CHANGES.acquire()).await.map_err(|_|ApiError(StatusCode::SERVICE_UNAVAILABLE,"Die Postfachaktionen sind gerade ausgelastet. Bitte erneut versuchen."))?.map_err(|_|invalid())?),None=>None};
             let mut tx=principal.begin(db).await?;
             let mut ids=Vec::new();
@@ -227,7 +229,7 @@ pub(crate) async fn perform(
                     tx.commit().await?;
                     let (actor,service)=connected.ok_or_else(invalid)?;
                     if google.as_ref().is_none_or(|(known,_)|*known!=account){
-                        google=Some((account,crate::mail_google::open(db,actor,service).await?));
+                        google=Some((account,crate::mail_google::open(db,actor,service).await.inspect_err(|_|unreached=true)?));
                     }
                     let (_,google)=google.as_mut().ok_or_else(invalid)?;
                     let response=crate::mail_google::change(db,principal,google,account,change,body.source.as_deref()).await?;
@@ -274,7 +276,11 @@ pub(crate) async fn perform(
     if state == "pending" {
         return Err(crate::service_questions::ASKED);
     }
-    Ok(public(row.0))
+    let mut receipt = public(row.0);
+    if unreached {
+        receipt["unreached"] = json!(true);
+    }
+    Ok(receipt)
 }
 pub(crate) async fn action(
     State(db): State<Database>,

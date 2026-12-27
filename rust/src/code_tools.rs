@@ -22,6 +22,8 @@ struct Caller {
     actor: Uuid,
     device: Option<Uuid>,
     revision: Option<i32>,
+    /// Whether the run that writes a flow has read what others wrote (`code_writes::mark_foreign`).
+    foreign: bool,
 }
 
 impl Caller {
@@ -54,10 +56,13 @@ impl Caller {
                 );
             }
         }
+        let foreign =
+            call.name == "lumen_code_prepare" && crate::routines::writes_foreign(call).await?;
         Ok(Self {
             actor,
             device,
             revision,
+            foreign,
         })
     }
 
@@ -73,7 +78,7 @@ impl Caller {
         let ticket =
             crate::service_config::encrypt(&json!({"purpose":"code-tool","actor":self.actor,
             "device":self.device,"method":method.as_str(),"path":path,"entry":entry,
-            "revision":self.revision,"runtime":null}))?;
+            "revision":self.revision,"runtime":null,"foreign":self.foreign}))?;
         let uri = if query.is_empty() {
             path.to_owned()
         } else {
@@ -97,7 +102,8 @@ impl Caller {
             .await
             .map_err(|_| unavailable())?;
         let status = response.status();
-        let bytes = axum::body::to_bytes(response.into_body(), 8 * 1024 * 1024)
+        // Our own route's answer: it may hold a whole order with what was made of it.
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
             .await
             .map_err(|_| unavailable())?;
         let value: Value = serde_json::from_slice(&bytes).map_err(|_| unavailable())?;
@@ -179,7 +185,7 @@ pub(crate) async fn execute(
     let caller = Caller::of(&mut call).await?;
     let name = call.name.clone();
     // The Code owner proves the caller again in its own transaction; none stays open here.
-    call.finish().await?;
+    call.release().await?;
     let entry = || args.entry_id.ok_or_else(invalid);
     let revision = || args.revision.filter(|r| *r >= 1).ok_or_else(invalid);
     match name.as_str() {
@@ -472,7 +478,7 @@ pub(crate) async fn project(
     let owner = call.request.session.id;
     let head = crate::code_preview::head(&mut call.request, entry).await?;
     // The runtime works without any task or project lock; the turn is proven again after.
-    call.finish().await?;
+    call.release().await?;
     let result = crate::code_runtime::tool(owner, entry, &head, method, &path, body).await?;
     let (mut again, _) = crate::tool::authorize(db, proof).await?;
     if turn(&mut again).await?.0 != entry {

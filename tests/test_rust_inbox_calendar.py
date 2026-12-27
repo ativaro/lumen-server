@@ -1,4 +1,5 @@
 """Native mail target allow-list writes and explicit text-only mail analyses."""
+import json
 from uuid import uuid4
 
 from database import connection
@@ -49,6 +50,11 @@ def test_native_analysis_is_text_only_idempotent_and_fenced_by_device(imap_serve
     assert task['attachments'] == [] and task['context_ids'] == [] and source['body'] in task['prompt']
     assert task['prompt'].startswith('Welche konkreten nächsten Schritte') and str(row['original_device']) == device['id']
     assert [a['id'] for a in client.get(path).json()] == [body['operation_id']]
+    # A model that takes nothing for now: the analysis says why, as its task does.
+    note = dict(state='waiting', until='2026-12-26T12:00:00Z', quote='Overloaded')
+    with connection() as db:
+        db.execute('UPDATE tasks SET engine_trace=%s WHERE id=%s', (json.dumps(dict(provider=note)), value['task_id']))
+    assert client.get(path).json()[0]['engine_trace'] == dict(provider=note)
     foreign, _ = account()
     assert native.get(path, headers=auth(foreign)).status_code == 404
     owner.put('/api/devices/' + device['id'] + '/permissions', json={'capabilities': ['inbox', 'tasks']})

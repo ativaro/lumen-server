@@ -36,7 +36,27 @@ occupies no worker slot. The real `rerun_of` chain of an AI child is also
 checked again against the original run, cancellation, plan and sources before the model.
 
 A Lumen step is an ordinary run with tools. It hands on the last message of that run, not what
-the run said on the way.
+the run said on the way. Where a mail, an appointment or a service brought the source of the block run, where a
+saved source is not surely the person's (a shared project or one holding others' words, to-dos of it, a
+conversation that read foreign content, a note, file or web link others may have written, an Inbox to-do), or an
+earlier step of the run read foreign content, the step counts as having read it
+([Tools](assistant-tools.md#where-content-comes-from)). An address in the saved instruction itself still opens: that
+text is the person's, as the text of a routine is. An instruction that a run wrote after it had read foreign content
+(`lumen_code_prepare`, `lumen_inbox_rule_prepare`), and one a program on a paired computer wrote, is not hers: its step counts as having read it, also after she
+saved the flow with that text unchanged or put an earlier version of it back; a text she changed is hers
+(`definition.foreign_steps`: the server writes it, what a client sends can only add to it). A change such a step,
+like any other, may only propose waits until the person allows it, and the run waits with it
+([An automation waits for the person](code-automation.md#an-automation-waits-for-the-person-2026-12-26)).
+
+What a flow itself writes into a note, a project or a project task counts as the person's only where the run knows
+that all of it is (`run.value.foreign` is `false`, `code_v3::surely_hers`): it starts from stored content that carries
+her mark (notes, projects and their to-dos, conversations, saved links) and no step read foreign content. It stays
+foreign, as before, with any of these: words that stand in the block itself (typed or pasted), a mail, appointment or
+service from outside, a file (also one a run saved), a Code tool step, and every version 2 flow. The flow itself has
+to say it too: `code_library.surely_hers` is written where a flow is made, true where its maker had read nothing
+foreign, and a run or program that had read some takes it away where it writes more of the flow than the instructions
+of its Lumen steps (those are `foreign_steps`). It never comes back, and flows saved before the column existed
+(migration 463) do not carry it, so what they write stays foreign.
 
 Test runs read sources and really run AI, but create no result file,
 note, task or notification. Real result actions use a
@@ -70,8 +90,13 @@ event as the start of an AI routine”.
 
 Activating requires a successful test of exactly the saved plan and
 the entry revision, current source and action rights, and closed open
-runs. Saving pauses starts and running steps, invalidates the test and
-activates nothing. An explicit start of editing can atomically pause all running
+runs. Saving a changed definition or archiving pauses starts and running
+steps, invalidates the test and activates nothing; a run that waits for the
+person ends with it, as on Cancel, because a run of an earlier definition
+cannot go on. A save that changes only the name, the description or the
+project is a new revision of the same flow: the trigger, its test and the
+runs stay. A star alone is no new revision.
+An explicit start of editing can atomically pause all running
 or confirmation-pending runs with
 `PATCH /api/code-library/:id/block-trigger` and
 `{revision,trigger_revision,enabled:false,pause_runs:true}`. Model tasks are not
@@ -83,8 +108,9 @@ active/paused state; the status of the last pass stays separate. The run display
 returns the five newest results **and all open runs**, so that older work
 stays reachable and can be completed explicitly.
 
-Limits: 60 blocks, three nested control levels, 20 non-empty lines
-per repeat, 8,000 characters per line and 120,000 characters of collected output.
+Limits: 60 blocks, three nested control levels and 20 non-empty lines
+per repeat. What one step hands to the next has no length of its own; a model that
+cannot take it says so at its step.
 At most 1,000 actual block executions per run stay stored, including
 retries; there is no additional limit of 20 AI steps. Waiting is
 limited to 3,600 seconds per step and stores the deadline without sleeping in
@@ -123,7 +149,7 @@ is serialised for `manual.config` as a JSON string.
 
 Reading, saving a draft, starting test/live, pause/resume/cancel and
 activating/deactivating call the same API handlers. Creating a draft uses
-an account-bound stable request ID; editing requires CAS and pauses.
+an account-bound stable request ID; editing requires CAS, and a changed definition pauses.
 Conversation tools return immediately after a start and are meant to end their parent
 task, so that a waiting AI child can run afterwards. Earlier
 tool responses stay bound to current access. Only your own recorded

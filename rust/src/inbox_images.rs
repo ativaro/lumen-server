@@ -1,4 +1,5 @@
 //! Only public HTTPS raster images named by a currently readable message.
+use crate::held::Watched as _;
 use crate::{
     access::{Database, RequestTransaction, Scope},
     api::ApiError,
@@ -101,6 +102,7 @@ pub(crate) async fn resolve(url: &reqwest::Url) -> Result<SocketAddr, ApiError> 
         .host_str()
         .ok_or_else(unavailable)?
         .trim_matches(['[', ']']);
+    crate::held::network();
     let addresses =
         tokio::time::timeout(Duration::from_secs(5), tokio::net::lookup_host((host, 443)))
             .await
@@ -138,6 +140,7 @@ async fn request(url: reqwest::Url, address: SocketAddr) -> Result<Reply, ApiErr
             "image/avif,image/webp,image/png,image/jpeg,image/gif",
         )
         .header("accept-encoding", "identity")
+        .watched()
         .send()
         .await
         .map_err(|_| unavailable())?;

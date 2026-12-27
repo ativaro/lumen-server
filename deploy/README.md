@@ -43,11 +43,11 @@ publish a second, unprotected API entry point.
 
 1. Open the web address, use the setup key from `.env` and create the first account.
 2. Set up a second factor in Settings; keep the recovery codes separately.
-3. Set the AI provider and model. The model ID has the form `provider/model`. OpenCode is pinned during the image build and checked with SHA-256.
+3. Set the AI provider and model. The model ID has the form `provider/model`. OpenCode is pinned to one release and checked with SHA-256: an image you build yourself contains it, with the published images Lumen [downloads it itself](container/README.md#opencode).
 4. Invite further users. Personal content stays bound to the account; materials are shared in a targeted way through projects and their access rights.
 5. Pair devices and carry out a backup/restore trial with test data.
 
-For Ollama Cloud: provider ID `ollama-cloud`, a matching model ID `ollama-cloud/MODEL`, base URL `https://ollama.com/v1` and your own API key. The administration has to approve further compatible API origins explicitly: with `LUMEN_PROVIDER_ORIGINS` (comma-separated plain origins, `https://…`, for a local model in your own network also `http://10.0.0.5:11434`) or in the server administration under Settings → AI and models → Advanced. An `http://` address is approved there only after an explicit notice about the missing encryption; loopback, link-local and multicast addresses stay blocked. Do not approve local metadata or admin addresses.
+For Ollama Cloud: provider ID `ollama-cloud`, a matching model ID `ollama-cloud/MODEL`, base URL `https://ollama.com/v1` and your own API key. The administration has to approve further compatible API origins explicitly: with `LUMEN_PROVIDER_ORIGINS` (comma-separated plain origins, `https://…`, for a local model in your own network also `http://10.0.0.5:11434`) or in the server administration under Settings → AI and models, directly where an address is refused; under Advanced there it can be approved for others. An `http://` address is approved in the interface only after an explicit notice about the missing encryption; loopback, link-local and multicast addresses stay blocked. Do not approve local metadata or admin addresses.
 
 ## Update management
 
@@ -66,7 +66,7 @@ Compose volumes:
 - `caddy-data` / `caddy-config`: TLS data, including a private local CA where there is one.
 - `.env`: server keys. Without the original `LUMEN_SECRET_KEY`, saved provider configurations stay unreadable.
 
-All these parts belong in the **separately encrypted administrator backup**. For a consistent export, stop all writers (`web`, `worker`, `api`, `rest`) during the maintenance window; PostgreSQL stays available for `pg_dump -U lumen -d lumen -Fc`. Then back up the volumes and `.env` and start the previously running services again. Do not copy the active PostgreSQL data directory. Data in external storage targets additionally belongs in their own verified backup; an export of the local Compose volumes does not include it automatically. Test a restore on a separate test instance first; never upload `.env` or the private CA key to tickets or Git.
+All these parts belong in the **separately encrypted administrator backup** (`code-runtime/engine/` in the app volume holds only the downloaded OpenCode and can be left out). For a consistent export, stop all writers (`web`, `worker`, `api`, `rest`) during the maintenance window; PostgreSQL stays available for `pg_dump -U lumen -d lumen -Fc`. Then back up the volumes and `.env` and start the previously running services again. Do not copy the active PostgreSQL data directory. Data in external storage targets additionally belongs in their own verified backup; an export of the local Compose volumes does not include it automatically. Test a restore on a separate test instance first; never upload `.env` or the private CA key to tickets or Git.
 
 Normal device access may create and read append-only backups, but not remove existing blocks/snapshots. Retention requires a separate administrative maintenance path with a check; do not simply switch off append-only. The default limit per device repository is 100 GiB (`LUMEN_BACKUP_QUOTA_BYTES`). Check host storage and `docker compose ps` regularly.
 
@@ -85,7 +85,9 @@ container package, first use the installed starter with `status` or `logs`.
 ## Task limits
 
 `LUMEN_USER_PENDING_TASKS` limits open interactive tasks per executing
-account to 20 by default. Independently of that,
+account to 20 by default. A task that waits for the person (her permission or
+her computer) takes no place; one that is queued, running or about to pause
+does. Independently of that,
 `LUMEN_TASK_SCOPE_PENDING_TASKS` limits tasks in the existing internal data and
 rights scope (`tasks.data_owner`) across all executing accounts to 100 by default.
 Counting, assignments and access rights stay unchanged.

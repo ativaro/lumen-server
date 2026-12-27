@@ -23,7 +23,7 @@ async (page, screenshot, seen) => {
     changing: 0, access: "read_only", ssh: null, locked: false, level: "confirm", collection: "Infrastruktur", old: false, source: false, pin: null, product: "",
     standard: {}, states: {}, access_check: null, notes: [], approved: 0, notify: "important", without_asking: []};
   let shown = rows.waiting, last = {task_id: id, state: "running", started: at(-60e3), checked: at(-86400e3)};
-  const state = () => ({access: "read_only", systems: [system], findings: [], plans: [], log: [], proposals: [], stopped: false, objects: [], connections: [], services: [],
+  const state = () => ({access: "read_only", systems: [system], findings: [], log: [], proposals: [], stopped: false, objects: [], connections: [], services: [],
     intro: {title: "Kennenlernen", hash: "c".repeat(64), purpose: "", commands: []}, can_add_ssh: true, admin: false, ranges: [], inventory: [], deadlines: [],
     checked: last.checked, last_run: last, metrics: [], thresholds: [], incidents: [], events: [], desired: [], desired_results: [], advisories: [], wishes: [], standing: [], wake_groups: []});
   await page.unroute("**/api/**");
@@ -44,7 +44,7 @@ async (page, screenshot, seen) => {
   await page.goto(origin + "/?app=infrastructure");
   await page.locator(".provider-note").waitFor();
   let said = await text();
-  assert(said.includes("Wartet auf den Anbieter. Nächster Versuch:") && said.includes("Der Modellanbieter schreibt:"), "The wait is not shown: " + said);
+  assert(said.includes("Wartet auf das Modell. Nächster Versuch:") && said.includes("Der Modellanbieter schreibt:"), "The wait is not shown: " + said);
   assert(!said.includes("APIError") && !said.includes(limited), "A waiting run shows a failure");
   await shot("wartet");
 
@@ -69,7 +69,7 @@ async (page, screenshot, seen) => {
   await side.getByText(limited).waitFor({timeout: 5000});
   said = await text();
   assert(said.includes("„" + rows.refused.engine_trace.provider.quote + "“") && !said.includes("APIError") && !said.includes("HTTP 429"), "The refusal reads wrong: " + said);
-  assert(!said.includes("Wartet auf den Anbieter"), "A failed run still waits");
+  assert(!said.includes("Wartet auf das Modell"), "A failed run still waits");
   await shot("abgelehnt");
 
   // A wait past the run's time: from when on, by the provider.
@@ -84,7 +84,7 @@ async (page, screenshot, seen) => {
   shown.engine_trace = {fallback: {active: true, why: "limit", model: "fixture-spare", from: "fixture-main"}};
   await page.reload();
   await side.getByText("Dein Ersatzmodell fixture-spare ist eingesprungen, weil fixture-main keine Anfragen annahm.").waitFor();
-  assert(!(await text()).includes("Wartet auf den Anbieter"), "A run on the replacement still claims to wait");
+  assert(!(await text()).includes("Wartet auf das Modell"), "A run on the replacement still claims to wait");
   await shot("ersatz");
 
   // The task is finished and the main model did its end: that the replacement stood in stays said.
@@ -96,6 +96,22 @@ async (page, screenshot, seen) => {
   await side.getByText("Dein Ersatzmodell fixture-spare ist eingesprungen, weil fixture-main keine Anfragen annahm.").waitFor();
   await shot("ersatz-fertig");
 
+  // A model on her own computer: what stands in the way is Lumen's own sentence, not a provider's.
+  const away = "Dein Rechner ist gerade nicht erreichbar. Ist er an, sieh in Lumen Desktop unter „Befehle auf diesem Rechner“ nach dem Haken für das KI-Modell.";
+  shown = row("queued", {state: "waiting", until: at(120e3), quote: null, lumen: away});
+  await page.reload();
+  await side.getByText("Dein Rechner ist gerade nicht erreichbar.", {exact: false}).waitFor();
+  said = await text();
+  assert(/für das KI-Modell\. Nächster Versuch: \d/.test(said) && !/Anbieter|Tokenverbrauch/.test(said), "The wait for her computer reads wrong: " + said);
+  await shot("pc-weg");
+
+  // The next attempt runs and has not answered: it still waits, without a passed time and an old reason.
+  shown = row("running", {state: "waiting"});
+  await page.reload();
+  await side.getByText("Wartet auf das Modell").waitFor();
+  said = await text();
+  assert(!/Nächster Versuch|schreibt/.test(said), "A wait without a next attempt reads wrong: " + said);
+
   // Afterwards the page says the last check could not run.
   last = {...last, state: "failed", refused: true};
   await page.reload();
@@ -105,5 +121,23 @@ async (page, screenshot, seen) => {
   const view = await page.locator(".infra-view").innerText();
   assert(!view.includes("Modellanbieter"), "The refusal shows up as part of the systems: " + view);
   await shot("pruefung");
+
+  // A Code turn waits as every run does: the same sentence at its line, not the one for a turn behind another, and the
+  // person can stop it.
+  await page.goto(origin + "/tests/code-chat.html?waiting");
+  await page.getByLabel("Sprache / Language").selectOption("de");
+  const queued = page.locator(".cs-queued");
+  await queued.locator(".provider-note").waitFor();
+  said = await queued.innerText();
+  assert(said.includes("Wartet auf das Modell. Nächster Versuch:") && said.includes("Rate limit reached for requests."), "The waiting Code turn does not say so: " + said);
+  assert(await queued.getByText("Wartet auf den laufenden Schritt", {exact: true}).count() === 1 && await page.locator(".provider-note").count() === 1, "Only the turn behind it waits for a step");
+  await page.getByRole("button", {name: "Stoppen", exact: true}).waitFor();
+  for (const [width, height] of [[1440, 900], [390, 844]]) {
+    await page.setViewportSize({width, height});
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "Clipped at " + width);
+    await shot("code-wartet-" + width);
+  }
+  await page.getByRole("button", {name: "Stoppen", exact: true}).click();
+  await page.locator(".provider-note").waitFor({state: "detached"});
   return "ok";
 };

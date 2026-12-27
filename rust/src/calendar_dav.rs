@@ -1,5 +1,6 @@
 //! Bounded CalDAV discovery and expanded events over pinned, verified HTTPS.
 use crate::api::ApiError;
+use crate::held::Watched as _;
 use axum::http::StatusCode;
 use base64::Engine;
 use futures_util::StreamExt;
@@ -258,6 +259,7 @@ impl Client {
             .header("content-type", "application/xml; charset=utf-8")
             .header("accept", "application/xml, text/calendar")
             .body(body)
+            .watched()
             .send()
             .await
             .map_err(|_| invalid())?;

@@ -29,6 +29,11 @@ use std::{
 use tokio::io::AsyncWriteExt;
 use uuid::Uuid;
 
+mod script;
+mod service;
+pub(crate) use script::DIRECT;
+pub(crate) use service::Session;
+
 const STOPPED: &str = "Lumen stopped this tool connection. Check the task before retrying.";
 const INACTIVE: ApiError = ApiError(
     StatusCode::CONFLICT,
@@ -163,6 +168,10 @@ enum Fault {
     Told(ApiError, Option<String>),
     /// Anything unexpected: a write may have begun and is never repeated on its own.
     Unknown,
+    /// The time of the call ran out (`tool_host::CALL`): as unknown as that, and the model is told which it was.
+    Slow,
+    /// A refusal whose reason another side reported: the fixed text stays with the receipt, the model reads both.
+    Reported(ApiError, String),
 }
 impl From<crate::document_source::Error> for Fault {
     fn from(error: crate::document_source::Error) -> Self {
@@ -224,18 +233,68 @@ async fn output_schema(tx: &mut RequestTransaction, task: Uuid) -> Result<Value,
 
 fn resource(name: &str) -> Option<&'static str> {
     Some(match name {
-        "lumen_files_search"
-        | "lumen_drive_search"
-        | "lumen_files_versions"
-        | "lumen_media_list" => "file",
+        "lumen_files_search" | "lumen_files_versions" | "lumen_media_list" => "file",
         "lumen_files_read" | "lumen_files_describe" => "drive_file",
         "lumen_tasks_list" => "task",
         "lumen_routines_list" | "lumen_routine_history" => "routine",
         "lumen_household_list" => "household",
+        "lumen_reader_marks" => "file",
         "lumen_drive_folders" => "folder",
         "lumen_media_result" => "media_result",
         _ => return None,
     })
+}
+
+/// The answer to a call that equals one whose outcome is unclear.
+fn unclear(name: &str, arguments: &Value, receipt: &Value) -> Value {
+    let receipt = receipt.as_str().unwrap_or("");
+    let mut error = format!(
+        "Dieser Aufruf wurde nicht ausgeführt: ein Aufruf mit denselben Angaben läuft noch oder ist unklar geblieben (Beleg {receipt}), und so einer wird nicht wiederholt. Sieh zuerst mit einem lesenden Werkzeug nach, ob er gewirkt hat, oder sage es der Person."
+    );
+    if name == "lumen_computer_run" {
+        let job = crate::own_computer::job(arguments, &receipt.replace('-', ""));
+        error += &format!(
+            " Was aus dem Befehl wurde, zeigt lumen_computer_status mit der Kennung {job}."
+        );
+    }
+    json!({"error":error,"error_code":"outcome_unclear","call":receipt})
+}
+
+/// The short answer to the first call that equals one which ran in an earlier attempt and whose result never reached
+/// the model. Nothing old is handed out as a result: what a command showed then need not hold now. With it the marks of
+/// this call are gone, so the same call once more is made. `kept` is what Lumen kept of the one that ran.
+fn ran_already(name: &str, arguments: &Value, receipt: &str, kept: &Value) -> Value {
+    let at = kept["at"].as_str().unwrap_or("");
+    let mut error = format!(
+        "Dieser Aufruf wurde jetzt nicht ausgeführt: Er lief schon in einem früheren Versuch dieses Auftrags, am {at} UTC (Beleg {receipt})."
+    );
+    if name == "lumen_computer_run" {
+        let here = crate::own_computer::elsewhere(arguments).is_none();
+        // Lumen's computer and the project folder name a command after its call; another target says its own name.
+        let job = kept["job"].as_str().filter(|_| here);
+        let job = job.map_or_else(|| receipt.replace('-', ""), str::to_owned);
+        let job = crate::own_computer::job(arguments, &job);
+        // What her computer said needs her computer's yes, which an answer without a receipt cannot ask.
+        match kept["exit"].as_i64().filter(|_| here) {
+            Some(code) => {
+                error += &format!(" Exit-Code: {code}.");
+                error +=
+                    &format!(" Seine Ausgabe zeigt lumen_computer_status mit der Kennung {job}.");
+            }
+            // No end is known: what started may still run, a server say, and must not be started beside itself.
+            None => {
+                error += &format!(
+                    " Er kann noch laufen: Sieh zuerst mit lumen_computer_status mit der Kennung {job} nach."
+                )
+            }
+        }
+    } else {
+        error +=
+            " Sein Ergebnis liest du mit lumen_conversation_read (view=call) unter diesem Beleg.";
+    }
+    error +=
+        " Brauchst du ihn noch einmal, ruf ihn genau so wieder auf: Dann wird er neu ausgeführt.";
+    json!({"error":error,"error_code":"already_carried_out","call":receipt})
 }
 
 /// A tool that neither changes anything nor carries anything out: what it began need not run to its end once its
@@ -249,17 +308,22 @@ fn mode(name: &str) -> (&'static str, u64) {
     match name {
         "lumen_wait" | "lumen_tasks_list" | "lumen_conversation_read" => ("task-context", 40),
         "lumen_inbox_draft" => ("inbox-draft", 260),
+        // In the common mode, so that a change can wait for her yes (`acts::hold`); it may copy files like a new draft.
+        "lumen_inbox_draft_edit" => ("tool", 260),
         "lumen_notes_create" => ("note-create", 20),
         // A reading ends, its wait for a place of the reader included, before the tool host gives up on the run's
         // tools (`tool_host::CALL`). A file of Drive or a project, one a chat lets be read and one attached to a mail
         // go through the same reader, in this process: there its bookmark in a long file lasts from call to call.
+        // A mail that is read and a search for checked mails fetch originals to check their sender.
         "lumen_files_read"
         | "lumen_files_describe"
         | "lumen_project_source_read"
         | "lumen_project_source_describe"
         | "lumen_code_material_read"
         | "lumen_chat_read"
-        | "lumen_inbox_attachment_read" => ("tool", 170),
+        | "lumen_inbox_attachment_read"
+        | "lumen_inbox_read"
+        | "lumen_inbox_search" => ("tool", 170),
         "lumen_drive_pdf_export" => ("pdf-export", 420),
         "lumen_drive_copy" => ("tool", 260),
         "lumen_inbox_task_create" => ("tool", 100),
@@ -269,8 +333,13 @@ fn mode(name: &str) -> (&'static str, u64) {
         "lumen_service_read" => ("tool", 45),
         // These wait for a computer and end that wait themselves, below this time.
         _ if name.starts_with("lumen_computer_")
-            || name == "lumen_files_transfer"
-            || matches!(name, "lumen_code_ports" | "lumen_code_git") =>
+            || matches!(
+                name,
+                "lumen_files_transfer"
+                    | "lumen_drive_update"
+                    | "lumen_code_ports"
+                    | "lumen_code_git"
+            ) =>
         {
             ("tool", 200)
         }
@@ -295,8 +364,9 @@ pub(crate) async fn device_read(
     let invocation = json!({"device": device.to_string(), "name": name, "arguments": arguments});
     match isolated(mode, &invocation, seconds).await {
         Ok(value) => Ok(value),
-        Err(Fault::Told(error, _)) => Err(error),
-        Err(Fault::Unknown) => Err(ApiError(
+        Err(Fault::Told(error, _) | Fault::Reported(error, _)) => Err(error),
+        // A call has a time only under a listener (`tool_host::late`), so none runs out here.
+        Err(Fault::Unknown | Fault::Slow) => Err(ApiError(
             StatusCode::BAD_GATEWAY,
             "Werkzeug fehlgeschlagen.",
         )),
@@ -539,7 +609,7 @@ impl Tools {
             ));
         }
         if let Some(device) = self.device {
-            let (capability, areas): (&str, &[&str]) = match name {
+            let (capability, areas): (&'static str, &[&str]) = match name {
                 "lumen_wait" | "lumen_tasks_list" | "lumen_conversation_read" => {
                     ("tasks", &["tasks"])
                 }
@@ -550,7 +620,14 @@ impl Tools {
                 }
             };
             if !self.mobile {
-                standing.device(tx, device, &["tasks", capability]).await?;
+                let [first, other] = crate::tool_contract::grants(name, capability);
+                if standing
+                    .device(tx, device, &["tasks", first])
+                    .await
+                    .is_err()
+                {
+                    standing.device(tx, device, &["tasks", other]).await?;
+                }
             } else if areas.is_empty() {
                 return Err(ApiError(
                     StatusCode::FORBIDDEN,
@@ -766,10 +843,7 @@ impl Tools {
     }
 
     /// The test seam's view of the task's earlier calls with their readable results, as the model read
-    /// them (`tests/tool_dispatch.py`, `history`). An interrupted or uncertain call that may have
-    /// changed something ends the connection: its outcome has to be checked, not repeated; a reading
-    /// call (`tool_contract::read_only`) changes nothing, and one that was interrupted ends nothing.
-    /// A run asks the same of `earlier`, call by call.
+    /// them (`tests/tool_dispatch.py`, `history`).
     #[cfg(debug_assertions)]
     pub(crate) async fn history(&self) -> Result<Vec<Value>, ApiError> {
         let mut tx = self.actor().await?;
@@ -790,11 +864,6 @@ impl Tools {
             }
             let name = row["name"].as_str().unwrap_or_default().to_owned();
             row["result"] = Self::opened(&name, row["result"].take())?;
-            if !tool_contract::read_only(&name)
-                && (row["state"] == "started" || row["result"]["uncertain"] == true)
-            {
-                return Err(ENDED);
-            }
             let (id, result) = (uuid(&row["id"])?, row["result"].take());
             row["result"] = answer(id, &row["arguments"], &result);
             calls.push(row);
@@ -803,14 +872,13 @@ impl Tools {
     }
 
     /// What the checks of a new call need of the task's earlier calls: no results, and the
-    /// arguments only of a call by the same name or of this very request. An interrupted or
-    /// uncertain call of Lumen that may have changed something ends the connection (a reading call
-    /// never does). A service's call hands a new call nothing, so a connection changed since locks
-    /// only that service: its answers where they are read, and itself where it is called.
+    /// arguments only of a call by the same name or of this very request. A service's call hands a new
+    /// call nothing, so a connection changed since locks only that service: its answers where they are
+    /// read, and itself where it is called.
     async fn earlier(&self, name: &str, call: Uuid) -> Result<Vec<Value>, ApiError> {
         let mut tx = self.actor().await?;
         let rows: Vec<SqlJson<Value>> = sqlx::query_scalar(
-            "SELECT jsonb_build_object('id',id,'name',name,'state',state,'uncertain',result->'uncertain','remote',jsonb_exists(source_revisions,'_remote_mcp'),'arguments',CASE WHEN name=$2 OR id=$3 THEN arguments END) FROM assistant_tool_calls WHERE task_id=$1 ORDER BY created,id",
+            "SELECT jsonb_build_object('id',id,'name',name,'state',state,'uncertain',result->'uncertain','remote',jsonb_exists(source_revisions,'_remote_mcp'),'arguments',CASE WHEN name=$2 OR id=$3 THEN arguments END,'unsent',EXISTS(SELECT 1 FROM service_calls s WHERE s.id=assistant_tool_calls.id AND s.state='failed' AND jsonb_exists(s.result,'lumen_not_sent')) OR EXISTS(SELECT 1 FROM infrastructure_proposals p WHERE p.id=assistant_tool_calls.id AND (jsonb_exists(p.result,'lumen_not_sent') OR p.state='failed' AND p.started IS NULL) AND NOT EXISTS(SELECT 1 FROM infrastructure_proposals q WHERE assistant_tool_calls.arguments->'systems' IS NOT NULL AND q.series=p.series AND q.id<>p.id AND q.started IS NOT NULL AND NOT coalesce(jsonb_exists(q.result,'lumen_not_sent'),false)))) FROM assistant_tool_calls WHERE task_id=$1 ORDER BY created,id",
         )
         .bind(self.task)
         .bind(name)
@@ -818,30 +886,31 @@ impl Tools {
         .fetch_all(tx.connection())
         .await?;
         tx.commit().await?;
-        let mut calls = Vec::with_capacity(rows.len());
-        for SqlJson(row) in rows {
-            if row["remote"] != true
-                && !tool_contract::read_only(row["name"].as_str().unwrap_or_default())
-                && (row["state"] == "started" || row["uncertain"] == true)
-            {
-                return Err(ENDED);
-            }
-            calls.push(row);
-        }
-        Ok(calls)
+        Ok(rows.into_iter().map(|row| row.0).collect())
     }
 
     /// The answer a call gave, for a retried request.
-    async fn recorded(&self, name: &str, call: Uuid, arguments: &Value) -> Result<Value, ApiError> {
+    async fn recorded(
+        &self,
+        name: &str,
+        call: Uuid,
+        arguments: &Value,
+        whole: bool,
+    ) -> Result<Value, ApiError> {
         let mut tx = self.actor().await?;
-        let result: Option<SqlJson<Value>> =
-            sqlx::query_scalar("SELECT result FROM assistant_tool_calls WHERE id=$1")
-                .bind(call)
-                .fetch_optional(tx.connection())
-                .await?;
+        let result: Option<SqlJson<Value>> = sqlx::query_scalar(
+            "SELECT result FROM assistant_tool_calls WHERE id=$1 AND state<>'started'",
+        )
+        .bind(call)
+        .fetch_optional(tx.connection())
+        .await?;
         tx.commit().await?;
         let result = Self::opened(name, result.ok_or(ENDED)?.0)?;
-        Ok(answer(call, arguments, &result))
+        Ok(if whole {
+            result
+        } else {
+            answer(call, arguments, &result)
+        })
     }
 
     /// Run the tool itself under its committed receipt.
@@ -987,7 +1056,8 @@ impl Tools {
                 question,
                 &Live(&self.check),
             )
-            .await?;
+            .await?
+            .map_err(|said| Fault::Reported(crate::taskexec_engine::UNSEEN, said))?;
             let current = isolated(mode, &proof, seconds).await?;
             if current.get("evidence") != result.get("evidence") {
                 return Err(ApiError(
@@ -1034,6 +1104,13 @@ impl Tools {
                 revisions.insert(place, json!(true));
             }
         }
+        // A note the chat she asked in lets her write (`chat_note.rs`): its source is that place too.
+        let lent = matches!(name, "lumen_notes_read" | "lumen_notes_propose_edit")
+            .then(|| crate::chat_tool::lent_source(result))
+            .flatten();
+        if let Some(place) = &lent {
+            revisions.insert(place.clone(), json!(true));
+        }
         if name == "lumen_conversation_read" {
             let turns: Vec<Value> = result["evidence"]["turns"]
                 .as_array()
@@ -1074,6 +1151,7 @@ impl Tools {
                         .collect(),
                 )
             }
+            _ if lent.is_some() => (vec![], vec![]),
             "lumen_notes_read" | "lumen_memory_read" => (
                 text(&result["id"]).into_iter().collect(),
                 text(&result["id"])
@@ -1087,7 +1165,11 @@ impl Tools {
             | "lumen_memory_forget" => {
                 // A write returns its new revision. A forgotten entry is no longer a readable source.
                 let id = text(&arguments["id"]).filter(|_| result["status"] != "vergessen");
-                let revision = result.get("revision").unwrap_or(&arguments["revision"]);
+                // A proposal names the revision it was made on; a passage or an appendix may be on a later one.
+                let revision = result
+                    .get("revision")
+                    .or_else(|| result.get("document_revision"))
+                    .unwrap_or(&arguments["revision"]);
                 (
                     id.clone().into_iter().collect(),
                     id.map(|id| (id, revision.clone())).into_iter().collect(),
@@ -1127,18 +1209,25 @@ impl Tools {
                     | "lumen_files_versions"
                     | "lumen_routine_history"
                     | "lumen_media_result"
+                    | "lumen_reader_marks"
             );
             // Explicit version references and confirmed copies keep their own semantics.
             let selected: bool = matches!(name, "lumen_files_read" | "lumen_files_describe")
                 && sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM tasks t CROSS JOIN LATERAL jsonb_array_elements(t.attachments) ref WHERE t.id=$1 AND ref->>'kind'='file' AND lower(ref->>'id')=lower($2))")
                     .bind(self.task).bind(arguments["id"].as_str().unwrap_or("")).fetch_one(tx.connection()).await?;
             if !selected {
-                let ids: Vec<Uuid> = if single && arguments["id"].is_null() {
+                // The reader names its file `file_id`.
+                let one = if name == "lumen_reader_marks" {
+                    &arguments["file_id"]
+                } else {
+                    &arguments["id"]
+                };
+                let ids: Vec<Uuid> = if single && one.is_null() {
                     // The contract let the call leave out the id (it passed its schema): the call reads
                     // what belongs to this very run, which its guard holds; it names no other one.
                     vec![]
                 } else if single {
-                    vec![uuid(&arguments["id"])?]
+                    vec![uuid(one)?]
                 } else {
                     rows()
                         .map(|row| uuid(&row["id"]))
@@ -1232,10 +1321,18 @@ impl Tools {
                 }
             }
         }
+        // What a mail tool says of the senders of all it delivered (`mail_sender`) stays with its receipt.
+        if tool_contract::get(name)?["states_senders"] == true
+            && let Some(senders) = result.get("checked_senders")
+        {
+            revisions.insert(crate::mail_sender::MARK.into(), senders.clone());
+        }
         let refs: Vec<Value> = refs.into_iter().map(Value::String).collect();
         if tool_contract::get(name)?["own_if"] == "store" {
             let mut tx = self.actor().await?;
-            if crate::outflow::own_read(&mut tx, name, arguments, result, &refs, &revisions).await?
+            let run = Some(self.task);
+            if crate::outflow::own_read(&mut tx, name, arguments, result, &refs, &revisions, run)
+                .await?
             {
                 revisions.insert(crate::outflow::OWN_READ.into(), json!(true));
             }
@@ -1263,16 +1360,19 @@ impl Tools {
         Ok(ended)
     }
 
-    /// One call under its durable receipt; the receipt commits before the tool runs.
+    /// One call under its durable receipt; the receipt commits before the tool runs. `whole`: the answer as the
+    /// receipt keeps it, for a script, not cut for the model.
     pub(crate) async fn execute(
         &self,
         name: &str,
         arguments: &Value,
         call: Uuid,
+        whole: bool,
+        command: Option<&str>,
     ) -> Result<Value, ApiError> {
         self.validate().await?;
         let mut tx = self.actor().await?;
-        let stored = sqlx::query("INSERT INTO assistant_tool_calls(id,task_id,data_owner,actor_id,name,arguments,delivered_foreign) SELECT $1,t.id,t.data_owner,t.actor_id,$4,$5,false FROM tasks t WHERE t.id=$2 AND t.actor_id=lumen_uid() AND t.state='running' AND t.generation=$3 AND t.lease_until>clock_timestamp() FOR SHARE OF t")
+        let stored = sqlx::query("INSERT INTO assistant_tool_calls(id,task_id,data_owner,actor_id,name,arguments,delivered_foreign,result) SELECT $1,t.id,t.data_owner,t.actor_id,$4,$5,false,'{\"stands\":false}' FROM tasks t WHERE t.id=$2 AND t.actor_id=lumen_uid() AND t.state='running' AND t.generation=$3 AND t.lease_until>clock_timestamp() FOR SHARE OF t")
             .bind(call).bind(self.task).bind(self.generation).bind(name).bind(SqlJson(arguments)).execute(tx.connection()).await?;
         if stored.rows_affected() != 1 {
             return Err(INACTIVE);
@@ -1280,8 +1380,11 @@ impl Tools {
         let spec = tool_contract::get(name)?;
         let writes = spec["writes"] == true;
         let hold = if self.generation > 1 && writes && spec["external"] != true {
-            crate::tool_approval::repeat(&mut tx, self.task, self.generation, call, name, arguments)
-                .await?
+            let generation = self.generation;
+            crate::tool_approval::repeat(
+                &mut tx, self.task, generation, call, name, arguments, command,
+            )
+            .await?
         } else {
             None
         };
@@ -1293,14 +1396,13 @@ impl Tools {
             return Ok(held);
         }
         // What only reads is given up once its run is over, and lets go of what it holds, such as a place of the
-        // document reader.
-        let mut outcome = if only_reads(spec) {
-            tokio::select! {
-                outcome = self.run(name, arguments, call) => outcome,
-                () = self.over() => Err(Fault::Unknown),
-            }
-        } else {
-            self.run(name, arguments, call).await
+        // document reader. A call whose time is up is given up whatever it does; what it began and cannot be
+        // taken back goes on, and its receipt is closed here, so nothing of it is written after this.
+        let mut outcome = tokio::select! {
+            biased;
+            outcome = self.run(name, arguments, call) => outcome,
+            () = self.over(), if only_reads(spec) => Err(Fault::Unknown),
+            () = crate::tool_host::late() => Err(Fault::Slow),
         };
         let mut refs = vec![];
         let mut revisions = Map::new();
@@ -1322,8 +1424,9 @@ impl Tools {
                 *result == json!({"id":result["id"],"unclear":crate::own_computer::SILENT})
             }
             Err(Fault::Told(error, _)) => error.0 != StatusCode::CONFLICT,
-            Err(Fault::Unknown) => true,
+            Err(Fault::Unknown | Fault::Slow | Fault::Reported(..)) => true,
         };
+        let lost = matches!(outcome, Err(Fault::Unknown | Fault::Slow));
         let (mut result, mut error) = match outcome {
             Ok(result) => (result, None),
             Err(Fault::Told(error, code)) => {
@@ -1346,6 +1449,18 @@ impl Tools {
                 let text = "Werkzeug fehlgeschlagen. Ein möglicherweise begonnenes Ergebnis zuerst prüfen.";
                 (json!({"error":text,"uncertain":writes}), Some(text))
             }
+            Err(Fault::Slow) => {
+                let text = if writes {
+                    crate::tool_host::SLOW
+                } else {
+                    crate::tool_host::LATE
+                };
+                (json!({"error":text,"uncertain":writes}), Some(text))
+            }
+            Err(Fault::Reported(error, said)) => (
+                json!({"error":format!("{} Gemeldet: {said}", error.1)}),
+                Some(error.1),
+            ),
         };
         let mut tx = self.actor().await?;
         // The receipt is closed by the run that began it, and only while the task is still this
@@ -1381,8 +1496,22 @@ impl Tools {
         if tool_contract::get(name)?["needs"] == "output" {
             result["generation"] = json!(self.generation);
         }
+        // A change of Lumen's own is looked up, not guessed: its receipt says whether it is made.
+        if lost && writes && spec["external"] != true && owned.is_some() {
+            let noted: Option<SqlJson<Value>> = sqlx::query_scalar("SELECT result FROM assistant_tool_calls WHERE id=$1 AND state='started' FOR NO KEY UPDATE")
+                .bind(call)
+                .fetch_optional(tx.connection())
+                .await?;
+            if let Some(SqlJson(noted)) = noted {
+                if noted["stands"] == true {
+                    (result, error) = (json!({"note":crate::taskexec_resume::STANDS}), None);
+                } else if noted["left"] != true {
+                    result["uncertain"] = json!(false);
+                }
+            }
+        }
         // Debug builds: the test seam's `invoke` reads the tool body's whole answer.
-        let whole = cfg!(debug_assertions)
+        let seam = cfg!(debug_assertions)
             .then(|| std::env::var_os("LUMEN_TEST_WHOLE_RESULTS").map(|_| result.clone()))
             .flatten();
         if own_words {
@@ -1403,7 +1532,13 @@ impl Tools {
         }
         tx.commit().await?;
         self.validate().await?;
-        Ok(whole.unwrap_or_else(|| answer(call, arguments, &result)))
+        Ok(seam.unwrap_or_else(|| {
+            if whole {
+                result
+            } else {
+                answer(call, arguments, &result)
+            }
+        }))
     }
 
     async fn changed(&self, tx: &mut RequestTransaction) -> Result<(), ApiError> {
@@ -1414,8 +1549,14 @@ impl Tools {
     /// most one new execution. `loaded` says that the model named
     /// the tool inside `lumen_tool_call` (`tool_lazy`); from here on nothing differs, only that a name or a tool
     /// this run may not use is told to the model instead of ending the connection: the model had no list that
-    /// would have stopped it before.
-    async fn call(&self, data: &Value, loaded: bool) -> Result<(Value, Option<Uuid>), ApiError> {
+    /// would have stopped it before. `script` is the receipt of a call that a script made (`script`): it is told
+    /// like a loaded one, and its answer is not cut.
+    async fn call(
+        &self,
+        data: &Value,
+        loaded: bool,
+        script: Option<(Uuid, &str)>,
+    ) -> Result<(Value, Option<Uuid>), ApiError> {
         self.validate().await?;
         let name = data["name"].as_str().ok_or(ENDED)?;
         if self.waiting() && name != SUBTASK {
@@ -1450,31 +1591,51 @@ impl Tools {
             };
         }
         tx.commit().await?;
-        let call = Uuid::new_v5(&self.identity, python_json(&data["id"]).as_bytes());
+        // A script's call is named by its command and itself, so a later listener reads back the same receipt.
+        let call = script.map_or_else(
+            || Uuid::new_v5(&self.identity, python_json(&data["id"]).as_bytes()),
+            |(receipt, _)| receipt,
+        );
         let internal = spec["writes"] == true && spec["external"] != true;
         // A write outside Lumen (a command on its computer, say) that was carried out while the engine
-        // that asked never saw its result is not made again after a continuation.
+        // that asked never saw its result: the first call that equals it is told so (`ran_already`).
         let carried = if spec["writes"] == true && spec["external"] == true {
             self.carried().await?
         } else {
             vec![]
         };
         let mut writes = 0;
+        // The marked calls that equal this one, and the newest of them that did run.
+        let (mut marks, mut ran) = (Vec::new(), None);
         for row in &self.earlier(name, call).await? {
+            // What is unclear went out and cannot be looked up: this one call is never made again, all others go on.
+            if row["name"] == name
+                && crate::taskexec_resume::canonical(&row["arguments"])
+                    == crate::taskexec_resume::canonical(arguments)
+                && row["remote"] != true
+                && !tool_contract::repeatable(name)
+                && (row["state"] == "started" || row["uncertain"] == true)
+            {
+                return Ok((unclear(name, arguments, &row["id"]), None));
+            }
             if row["id"] == call.to_string() {
                 // A retried request returns its recorded answer; it may not change its meaning.
                 return if row["name"] == name && &row["arguments"] == arguments {
-                    let recorded = self.recorded(name, call, arguments).await?;
+                    let recorded = self
+                        .recorded(name, call, arguments, script.is_some())
+                        .await?;
                     Ok((recorded, Some(call)))
                 } else {
                     Err(ENDED)
                 };
             }
-            // Only a write that completed is written: a refused attempt never ran.
+            // Only a write that completed is written: a refused attempt never ran, and neither did a proposed change
+            // that certainly never reached its service.
             if internal
                 && row["name"] == name
                 && &row["arguments"] == arguments
                 && row["state"] == "completed"
+                && row["unsent"] != true
             {
                 return Ok((
                     json!({"error":format!("Das wurde schon geschrieben: dieselbe Änderung mit denselben Angaben steht unter dem Beleg {}. Sie wurde nicht noch einmal ausgeführt. Prüfe das Ergebnis dieses Belegs (lumen_conversation_read, view=call), oder ändere die Angaben, wenn etwas anderes gemeint ist.", row["id"].as_str().unwrap_or("")),"error_code":"already_written","call":row["id"]}),
@@ -1482,7 +1643,12 @@ impl Tools {
                 ));
             }
             if crate::taskexec_resume::repeats(&carried, row, name, arguments) {
-                return Err(ENDED);
+                let id = row["id"].as_str().unwrap_or_default().to_owned();
+                // A mark may also stand on an attempt that was refused or never started: nothing to tell of.
+                if row["state"] == "completed" {
+                    ran = Some(id.clone());
+                }
+                marks.push(id);
             }
             // The count of the one limit rule: writes that completed; a refused one wrote nothing.
             let earlier = row["name"]
@@ -1494,6 +1660,11 @@ impl Tools {
                 writes += 1;
             }
         }
+        if let Some(ran) = ran
+            && let Some(kept) = self.uncarry(&marks, &ran).await?
+        {
+            return Ok((ran_already(name, arguments, &ran, &kept), None));
+        }
         if internal && writes >= LIMITS.writes {
             let _ = self.limit.set(WRITES);
             return Err(ENDED);
@@ -1503,10 +1674,24 @@ impl Tools {
         if self.asking(name).await? {
             return Ok((json!({"error": WAITING}), None));
         }
-        let result = self.execute(name, arguments, call).await?;
-        // A reader says it of the receipt it shows, not of itself.
-        if result["uncertain"] == true && !tool_contract::read_only(name) {
-            return Err(ENDED);
+        // What a command on Lumen's computer answers is read whole first: the end of long output says whether it
+        // waits for a tool of the run.
+        let computer = name.starts_with("lumen_computer_")
+            && crate::own_computer::elsewhere(arguments).is_none();
+        let mut result = self
+            .execute(
+                name,
+                arguments,
+                call,
+                computer || script.is_some(),
+                script.map(|(_, command)| command),
+            )
+            .await?;
+        if computer {
+            if result["calls"] == true {
+                result = self.script(arguments, call, result).await?;
+            }
+            result = answer(call, arguments, &result);
         }
         // The call is answered as usual. If it left a request for the person's answer, the run
         // waits: the exchange ends once the engine's step is over.
@@ -1540,6 +1725,28 @@ impl Tools {
         Ok(carried
             .and_then(|carried| carried.0.as_array().cloned())
             .unwrap_or_default())
+    }
+
+    /// Uses up the marks of `marks`, the carried receipts of one call, in one step: `Some`, with what Lumen kept of
+    /// `ran`, while one of them still stood.
+    async fn uncarry(&self, marks: &[String], ran: &str) -> Result<Option<Value>, ApiError> {
+        let mut tx = self.actor().await?;
+        let kept: Option<SqlJson<Value>> = sqlx::query_scalar(
+            "UPDATE tasks SET engine_trace=jsonb_set(engine_trace,'{resume,carried}',(engine_trace#>'{resume,carried}')-$2::text[])
+             WHERE id=$1 AND actor_id=lumen_uid() AND generation=$3 AND state='running' AND lease_until>clock_timestamp()
+               AND (engine_trace#>'{resume,carried}')?|$2::text[]
+             RETURNING (SELECT jsonb_build_object('at',to_char(c.created AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI'),
+                    'job',c.result->>'id','exit',c.result->'exit_code')
+                FROM assistant_tool_calls c WHERE c.id=$4::uuid)",
+        )
+        .bind(self.task)
+        .bind(marks)
+        .bind(self.generation)
+        .bind(ran)
+        .fetch_optional(tx.connection())
+        .await?;
+        tx.commit().await?;
+        Ok(kept.map(|kept| kept.0))
     }
 
     /// The run waits: for the person's answer to a request, or for its subtasks.
@@ -1660,7 +1867,7 @@ impl Tools {
                 Err(error) => {
                     json!({"content":[{"type":"text","text":python_json(&json!({"error":error}))}],"isError":true})
                 }
-                Ok((data, loaded)) => match self.call(&data, loaded).await {
+                Ok((data, loaded)) => match self.call(&data, loaded, None).await {
                     Ok((result, receipt)) => {
                         let failed = result.get("error").is_some() || result["isError"] == true;
                         let name = data["name"].as_str().ok_or(ENDED)?;
@@ -1716,6 +1923,8 @@ pub(crate) async fn isolated_mode(
         .map_err(|fault| match fault {
             Fault::Told(error, _) => error,
             Fault::Unknown => ApiError(StatusCode::SERVICE_UNAVAILABLE, "Werkzeug fehlgeschlagen."),
+            Fault::Slow => ApiError(StatusCode::GATEWAY_TIMEOUT, crate::tool_host::SLOW),
+            Fault::Reported(error, _) => error,
         })
 }
 

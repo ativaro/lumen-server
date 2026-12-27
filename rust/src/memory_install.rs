@@ -7,7 +7,7 @@ use sha2::{Digest, Sha256};
 use std::{
     io::{Read, Write},
     path::Path,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 const MODEL: &str = "https://huggingface.co/sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2/resolve/e8f8c211226b894fcb81acc59f3b34ba3efd5f42/";
@@ -74,45 +74,91 @@ fn expected(target: &str) -> &'static str {
         .unwrap_or("")
 }
 
-/// Bounded download into `staging`; returns the temporary file only after size and hash match.
-async fn download(
+/// Why a download did not give the expected file.
+#[derive(Debug)]
+pub(crate) enum Broke {
+    /// Nobody answered, or the line broke off.
+    Line,
+    /// An answer without the file: a refusal, a redirect that is not followed, a page in its place.
+    Answer,
+    /// All its bytes, or more, and not the pinned ones.
+    Wrong,
+    /// It could not be written.
+    Disk(std::io::Error),
+}
+
+/// A client for one pinned file. No limit for the whole of it: a slow line gets there too, a stalled one is left.
+pub(crate) fn client(
+    redirect: reqwest::redirect::Policy,
+    https_only: bool,
+) -> Result<reqwest::Client, Broke> {
+    reqwest::Client::builder()
+        .https_only(https_only)
+        .redirect(redirect)
+        .connect_timeout(Duration::from_secs(30))
+        .read_timeout(Duration::from_secs(60))
+        .build()
+        .map_err(|_| Broke::Line)
+}
+
+/// Bounded download into `staging`; returns the temporary file only after size and hash match. `heard` is told how
+/// many bytes are there.
+pub(crate) async fn download(
+    client: &reqwest::Client,
+    url: &str,
+    size: u64,
+    digest: &str,
+    staging: &Path,
+    mut heard: impl FnMut(u64),
+) -> Result<tempfile::NamedTempFile, Broke> {
+    let mut response = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|error| match error.is_redirect() {
+            true => Broke::Answer,
+            false => Broke::Line,
+        })?
+        .error_for_status()
+        .map_err(|_| Broke::Answer)?;
+    let mut file = tempfile::Builder::new()
+        .prefix(".download-")
+        .tempfile_in(staging)
+        .map_err(Broke::Disk)?;
+    let (mut hash, mut count) = (Sha256::new(), 0u64);
+    while let Some(block) = response.chunk().await.map_err(|_| Broke::Line)? {
+        count += block.len() as u64;
+        if count > size {
+            return Err(Broke::Wrong);
+        }
+        hash.update(&block);
+        file.write_all(&block).map_err(Broke::Disk)?;
+        heard(count);
+    }
+    file.as_file().sync_all().map_err(Broke::Disk)?;
+    let actual: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    // A connection that breaks off is an error above; this answer was complete.
+    if count < size {
+        return Err(Broke::Answer);
+    }
+    if actual != digest {
+        return Err(Broke::Wrong);
+    }
+    Ok(file)
+}
+
+/// A pinned file of the memory search bundle.
+async fn fetch(
     url: &str,
     size: u64,
     digest: &str,
     staging: &Path,
 ) -> Result<tempfile::NamedTempFile, Failure> {
-    let client = reqwest::Client::builder()
-        .https_only(true)
-        .redirect(reqwest::redirect::Policy::limited(5))
-        .connect_timeout(Duration::from_secs(30))
-        .read_timeout(Duration::from_secs(60))
-        .build()
-        .map_err(|_| Failure::Failed)?;
-    let mut response = client
-        .get(url)
-        .send()
+    let failed = |_| Failure::Failed;
+    let client = client(reqwest::redirect::Policy::limited(5), true).map_err(failed)?;
+    download(&client, url, size, digest, staging, |_| {})
         .await
-        .and_then(|r| r.error_for_status())
-        .map_err(|_| Failure::Failed)?;
-    let mut file = tempfile::Builder::new()
-        .prefix(".download-")
-        .tempfile_in(staging)
-        .map_err(|_| Failure::Failed)?;
-    let (mut hash, mut count, started) = (Sha256::new(), 0u64, Instant::now());
-    while let Some(block) = response.chunk().await.map_err(|_| Failure::Failed)? {
-        count += block.len() as u64;
-        if count > size || started.elapsed() > Duration::from_secs(600) {
-            return Err(Failure::Failed);
-        }
-        hash.update(&block);
-        file.write_all(&block).map_err(|_| Failure::Failed)?;
-    }
-    file.as_file().sync_all().map_err(|_| Failure::Failed)?;
-    let actual: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
-    if count != size || actual != digest {
-        return Err(Failure::Failed);
-    }
-    Ok(file)
+        .map_err(failed)
 }
 
 /// One member of a zip archive (stored or deflated); the archive's hash was verified before.
@@ -206,7 +252,7 @@ pub(crate) async fn install(home: &Path, staging: &Path) -> Result<(), Failure> 
         return Err(Failure::Refused);
     }
     if !verified(&home.join(RUNTIME), expected(RUNTIME)) {
-        let wheel = download(WHEEL.0, WHEEL.2, WHEEL.1, staging).await?;
+        let wheel = fetch(WHEEL.0, WHEEL.2, WHEEL.1, staging).await?;
         let archive = std::fs::read(wheel.path()).map_err(|_| Failure::Failed)?;
         let library = member(&archive, MEMBERS[0].0).ok_or(Failure::Failed)?;
         let digest: String = Sha256::digest(&library)
@@ -229,8 +275,7 @@ pub(crate) async fn install(home: &Path, staging: &Path) -> Result<(), Failure> 
     for (target, remote, size) in MODEL_FILES {
         let path = home.join(target);
         if !verified(&path, expected(target)) {
-            let file =
-                download(&format!("{MODEL}{remote}"), size, expected(target), staging).await?;
+            let file = fetch(&format!("{MODEL}{remote}"), size, expected(target), staging).await?;
             std::fs::create_dir_all(path.parent().ok_or(Failure::Failed)?)
                 .map_err(|_| Failure::Failed)?;
             file.persist(&path).map_err(|_| Failure::Failed)?;

@@ -8,7 +8,8 @@ async page => {
  const plan={version:3,nodes:[{id:'1'.repeat(32),kind:'manual',title:'Text übernehmen',config:JSON.stringify({kind:'text',text:'Synthetische Eingabe'})},{id:'2'.repeat(32),kind:'delay',title:'Prüfung abwarten',config:'0'},{id:'3'.repeat(32),kind:'delay',title:'Ergebnis bereitstellen',config:'0'}]};
  const entry={id,kind:'automation',title:'Status eines gespeicherten Durchlaufs',description:'',definition:{flow:JSON.stringify(plan)},project_id:null,favorite:false,archived:false,revision:1,last_task:null};
  const steps=['completed','running','pending'].map((state,i)=>({state,input:'Eingabe '+i,output:i===0?'Gespeichertes Ergebnis':'',error:'',task_id:null}));
- let run={id:'status-run',revision:1,entry_revision:1,state:'running',cursor:1,testing:true,value:{plan,text:'',steps}};
+ // A step whose model takes nothing for now says why, from its task.
+ let run={id:'status-run',revision:1,entry_revision:1,state:'running',cursor:1,testing:true,value:{plan,text:'',steps},step_task:{state:'running',engine_trace:{provider:{state:'waiting',until:'2099-01-01T10:00:00Z',quote:'Overloaded'}}}};
  const receipt=JSON.stringify(steps);
  await page.route('**/api/**',route=>{
   const req=route.request(),path=new URL(req.url()).pathname;
@@ -17,6 +18,7 @@ async page => {
   if(path==='/api/code-library/capabilities')return route.fulfill({json:{kinds:{delay:{title:'Warten',group:'Steuern',description:'Warten'}},triggers:{manual:{}},legacy_version2:{kinds:[]}}});
   if(path.endsWith('/block-runs/'+run.id)){
    const body=req.postDataJSON();assert(body.revision===run.revision,'Run action keeps its revision');
+   delete run.step_task;
    run={...run,revision:run.revision+1,state:body.action==='pause'?'paused':'cancelled'};
    return route.fulfill({json:run});
   }
@@ -34,6 +36,8 @@ async page => {
  const labels=()=>rows.locator(':scope > p').allTextContents();
  await rows.nth(2).waitFor();
  assert(JSON.stringify(await labels())===JSON.stringify(['Abgeschlossen','Läuft','Wartet']),'Active run preserves completed, running and pending labels');
+ const why=await editor.locator('.lc-block-run .provider-note').textContent({timeout:5000}).catch(()=>'');
+ assert(why.includes('Wartet auf das Modell. Nächster Versuch:')&&why.includes('Overloaded'),'A waiting model step says why: '+why);
  await editor.getByRole('button',{name:'Pausieren',exact:true}).click();
  await status.getByText('Pausiert',{exact:true}).waitFor();
  assert(JSON.stringify(await labels())===JSON.stringify(['Abgeschlossen','Pausiert','Wartet']),'Paused run does not report an active step as running');

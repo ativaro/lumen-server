@@ -1,7 +1,10 @@
 //! Release management pushes an approved offer and collects a single decision via
 //! update-probe. There is deliberately no HTTP access to offer, claim or report.
 use super::*;
-use crate::{bridge_versions::Bridges, update_window::Window};
+use crate::{
+    bridge_versions::Bridges,
+    update_window::{Reason, Window},
+};
 use serde::Serialize;
 use std::{
     fs,
@@ -45,6 +48,9 @@ struct Record {
     phase: String,
     plan: Option<Window>,
     last_plan: Option<Window>,
+    /// Why the last booking did not happen. A version before this one skips it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reason: Option<Reason>,
 }
 
 // Only the operator can perform these operations, using the CLI inside the pod.
@@ -62,6 +68,8 @@ enum Control {
         id: String,
         offer: String,
         passed: bool,
+        /// Why it did not pass. A version before this one refuses the field; the tool then reports without it.
+        reason: Option<Reason>,
     },
 }
 
@@ -99,6 +107,9 @@ impl Offer {
 impl Record {
     fn expire(&mut self, now: i64) -> bool {
         if self.plan.as_ref().is_some_and(|p| now >= p.end) {
+            if self.phase == "waiting" {
+                self.reason.get_or_insert_with(Reason::busy);
+            }
             self.last_plan = self.plan.take();
             self.phase = "missed".into();
             return true;
@@ -139,7 +150,8 @@ impl Record {
                "downloaded":r.candidate.sequence,
                "offer":ready.then_some(&r.offer),"invalid":!done && !gone && !busy && r.expires<=now,
                "plan":self.plan.as_ref().filter(|_| !done && !gone),"last_plan":self.last_plan,"busy":busy,"reopened":busy && new,
-               "checked_at":self.checked_at,"returnable":r.returnable,"mode":"download"})
+               "checked_at":self.checked_at,"returnable":r.returnable,"mode":"download",
+               "reason":self.reason.as_ref().filter(|_| matches!(phase, "waiting" | "missed" | "failed"))})
     }
     fn request(&mut self, action: Action, now: i64, running: Option<&str>) -> Result<(), ApiError> {
         match action {
@@ -153,10 +165,12 @@ impl Record {
                 self.plan=Some(Window::new(Uuid::new_v4().to_string(),offer,start,now,self.release.expires)
                     .ok_or(ApiError(StatusCode::CONFLICT,"Das Zeitfenster muss in der Zukunft liegen und vor Ablauf der Version enden."))?);
                 self.phase = "scheduled".into();
+                self.reason = None;
             }
             Action::Cancel { id } if self.plan.as_ref().is_some_and(|p| p.id == id) => {
                 self.last_plan = self.plan.take();
                 self.phase = "cancelled".into();
+                self.reason = None;
             }
             _ => return Err(STALE),
         }
@@ -198,6 +212,7 @@ fn control(
                 phase: "downloaded".into(),
                 plan: None,
                 last_plan: None,
+                reason: None,
             });
             Ok(json!({"phase":"downloaded"}))
         }
@@ -214,7 +229,8 @@ fn control(
                 return Ok(json!({"phase":s.phase}));
             }
             if !idle {
-                s.phase = "waiting".into();
+                // Running work now: what was said before is over.
+                (s.phase, s.reason) = ("waiting".into(), None);
                 return Ok(json!({"phase":"waiting"}));
             }
             if !s.release.valid(now) {
@@ -222,18 +238,39 @@ fn control(
             }
             s.last_plan = s.plan.take();
             s.phase = "installing".into();
+            s.reason = None;
             Ok(json!({"phase":"claimed","window":s.last_plan}))
         }
-        Control::Report { id, offer, passed } => {
+        Control::Report {
+            id,
+            offer,
+            passed,
+            reason,
+        } => {
+            // A sentence that does not fit is left out, never the report with it.
+            let reason = reason.and_then(Reason::accept).filter(|_| !passed);
             let s = record
                 .as_mut()
-                .filter(|s| {
-                    s.release.offer == offer
-                        && s.phase == "installing"
-                        && s.last_plan.as_ref().is_some_and(|p| p.id == id)
-                })
+                .filter(|s| s.release.offer == offer)
                 .ok_or(STALE)?;
-            s.phase = if passed { "complete" } else { "failed" }.into();
+            if s.phase == "installing" && s.last_plan.as_ref().is_some_and(|p| p.id == id) {
+                s.phase = if passed { "complete" } else { "failed" }.into();
+                s.reason = reason;
+            } else if let Some(reason) =
+                reason.filter(|_| s.plan.as_ref().is_some_and(|p| p.id == id))
+            {
+                // Refused before the claim. What passes by itself keeps the booking; anything else ends it, and the
+                // same offer can be booked again.
+                if reason.wait {
+                    s.phase = "waiting".into();
+                } else {
+                    s.last_plan = s.plan.take();
+                    s.phase = "missed".into();
+                }
+                s.reason = Some(reason);
+            } else {
+                return Err(STALE);
+            }
             Ok(json!({"phase":s.phase}))
         }
     }
@@ -471,10 +508,108 @@ mod tests {
             offer: pin.clone(),
             id,
             passed: true,
+            reason: None,
         };
         assert!(control(&mut record, report("wrong".into()), 130, true, None).is_err());
         assert!(control(&mut record, report(id), 130, true, None).is_ok());
         assert_eq!(record.unwrap().status(140, None)["current"]["sequence"], 2);
+    }
+
+    #[test]
+    fn a_refused_switch_says_why_and_ends_or_holds_the_booking() {
+        let pin = offer().offer;
+        let mut record = None;
+        let offered = Control::Offer { release: offer() };
+        control(&mut record, offered, 100, true, None).ok().unwrap();
+        let book = |record: &mut Option<Record>| {
+            let r = record.as_mut().unwrap();
+            let schedule = Action::Schedule {
+                offer: pin.clone(),
+                start: None,
+                confirmed: true,
+            };
+            r.request(schedule, 100, None).ok().unwrap();
+            assert_eq!(r.status(100, None)["reason"], Value::Null);
+            r.plan.as_ref().unwrap().id.clone()
+        };
+        // As the release tool sends it.
+        let report = |id: &str, reason: Value| {
+            let mut body = json!({"action":"report","offer":pin,"id":id,"passed":false});
+            if !reason.is_null() {
+                body["reason"] = reason;
+            }
+            serde_json::from_value::<Control>(body).unwrap()
+        };
+        let why = json!({"de":"Zu wenig Platz.","en":"Not enough room."});
+        let busy = json!({"de":"Es wird noch gearbeitet.","en":"Still working.","wait":true});
+
+        // Before the claim only a whole sentence ends or holds a booking.
+        let id = book(&mut record);
+        for reason in [Value::Null, json!({"de":"Nur deutsch.","en":""})] {
+            assert!(control(&mut record, report(&id, reason), 110, true, None).is_err());
+        }
+        assert!(control(&mut record, report("other", why.clone()), 110, true, None).is_err());
+
+        // Running work: the booking stays, and the sentence outlives the window.
+        let held = control(&mut record, report(&id, busy), 110, true, None)
+            .ok()
+            .unwrap();
+        let r = record.as_mut().unwrap();
+        assert_eq!(held["phase"], "waiting");
+        assert!(r.plan.is_some());
+        assert!(r.expire(100 + 3600));
+        let shown = r.status(100 + 3600, None);
+        assert_eq!(
+            (&shown["phase"], &shown["reason"]["en"]),
+            (&json!("missed"), &json!("Still working."))
+        );
+
+        // No room: the booking ends at once, and the same offer can be booked again.
+        let id = book(&mut record);
+        control(&mut record, report(&id, why.clone()), 110, true, None)
+            .ok()
+            .unwrap();
+        let shown = record.as_ref().unwrap().status(110, None);
+        assert_eq!(shown["phase"], "missed");
+        assert_eq!(shown["reason"]["de"], "Zu wenig Platz.");
+        assert_eq!(
+            (&shown["plan"], &shown["offer"]),
+            (&Value::Null, &json!(pin))
+        );
+
+        // After the claim the report always counts; a sentence that does not fit is left out.
+        for (reason, kept) in [
+            (why.clone(), why),
+            (json!({"de":"a\nb","en":"a"}), Value::Null),
+        ] {
+            let id = book(&mut record);
+            let claim = Control::Claim {
+                offer: pin.clone(),
+                id: id.clone(),
+            };
+            control(&mut record, claim, 110, true, None).ok().unwrap();
+            control(&mut record, report(&id, reason), 120, true, None)
+                .ok()
+                .unwrap();
+            let shown = record.as_ref().unwrap().status(120, None);
+            assert_eq!(shown["phase"], "failed");
+            assert_eq!(shown["reason"], kept);
+            // Only the next offer books again after a failed switch.
+            record.as_mut().unwrap().phase = "downloaded".into();
+        }
+
+        // Nobody said anything, but work ran until the time was over.
+        let id = book(&mut record);
+        let claim = Control::Claim {
+            offer: pin.clone(),
+            id,
+        };
+        let r = record.as_mut().unwrap();
+        r.reason = Some(Reason::new("Von vorhin.", "Said before."));
+        control(&mut record, claim, 110, false, None).ok().unwrap();
+        let r = record.as_mut().unwrap();
+        assert!(r.expire(100 + 3600));
+        assert_eq!(r.reason, Some(Reason::busy()));
     }
 
     #[test]
@@ -524,6 +659,7 @@ mod tests {
             offer: pin.clone(),
             id,
             passed: true,
+            reason: None,
         };
         assert!(control(&mut record, report, 130, true, Some(&commit(2))).is_ok());
         let installed = record.as_ref().unwrap();
@@ -594,6 +730,7 @@ mod tests {
                 plan: Window::new("w".into(), offer().offer, Some(5_000), 100, 9999)
                     .filter(|_| phase == "scheduled"),
                 last_plan: None,
+                reason: None,
             })
         };
         // A failed check stays on record; what runs is shown all the same.

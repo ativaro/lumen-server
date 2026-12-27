@@ -37,6 +37,8 @@ async page => {
   await form.getByLabel('API-Schlüssel',{exact:true}).fill('synthetic-fixture-key');
   await form.getByRole('button',{name:'Modelle laden',exact:true}).click();
   await form.getByRole('option',{name:'Fixture model · zero cost',exact:true}).waitFor({state:'attached'});
+  assert((await form.getByRole('combobox',{name:'Modell',exact:true}).locator('optgroup[label="Neu bei deinem Anbieter"] option').allInnerTexts()).join()==='Fixture model of tomorrow','What only the provider names stands in a group of its own');
+  assert((await form.getByRole('combobox',{name:'Modell',exact:true}).locator(':scope > *').nth(1).evaluate(node=>node.tagName))==='OPTGROUP','The new models come first, right after the automatic choice');
   await form.getByRole('button',{name:'Auswahl übernehmen und testen',exact:true}).click();
   await setup.getByText('Bereit. Fixture model hat geantwortet.',{exact:true}).waitFor();
   let sent=(await state()).calls.find(call=>call.path==='/api/provider/setup').body;

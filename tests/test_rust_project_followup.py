@@ -77,7 +77,23 @@ def test_native_followup_new_file_needs_explicit_choice(rust_server, selected):
     assert rust_server.get(updates(project, accepted.json()), headers=auth(client)).json() == {"files": []}
 
 
-@pytest.mark.parametrize("change", ["copy", "outside", "revoked", "skip", "changed"])
+@pytest.mark.parametrize("attached", [False, True])
+def test_native_project_followup_takes_a_changed_note_as_it_stands(rust_server, attached):
+    client, user, project, note = setup()
+    chosen = {"id": note["id"], "kind": "note", "revision": 1}
+    parent = start(client, project, sources=[chosen]).json()["task"]
+    finish(parent)
+    with connection() as db:
+        db.execute("UPDATE documents SET revision=revision+1 WHERE id=%s", (note["id"],))
+    child = follow(rust_server, client, parent, attachments=[{**chosen, "mode": "reference"}] if attached else [])
+    assert child.status_code == 200, child.text
+    assert [row["revision"] for row in child.json()["attachments"]] == [2] * attached
+    with connection() as db:
+        scope = db.execute("SELECT * FROM project_chat_contexts WHERE task_id=%s", (child.json()["id"],)).fetchone()
+    assert scope["selected"] and [(s["id"], s["revision"]) for s in scope["sources"]] == [(note["id"], 2)]
+
+
+@pytest.mark.parametrize("change", ["copy", "outside", "revoked", "skip"])
 def test_native_project_followup_rejects_scope_expansion(rust_server, change):
     client, user, project, note = setup()
     parent = start(client, project, sources=[{"id": note["id"], "kind": "note", "revision": 1}]).json()[
@@ -98,12 +114,7 @@ def test_native_project_followup_rejects_scope_expansion(rust_server, change):
         refs = [{**added, "mode": "reference"}]
     else:
         with connection() as db:
-            db.execute(
-                "UPDATE documents SET "
-                + ("ai_allowed=false" if change == "revoked" else "revision=revision+1")
-                + " WHERE id=%s",
-                (note["id"],),
-            )
+            db.execute("UPDATE documents SET ai_allowed=false WHERE id=%s", (note["id"],))
     response = follow(rust_server, client, parent, attachments=refs)
     assert response.status_code in (403, 409), response.text
     with connection() as db:

@@ -14,12 +14,27 @@ const entry={id:'11111111-1111-4111-8111-111111111111',kind:'code',title:'Client
 const session={id:'ses_fixture',title:'Bestehendes Gespräch',time:{created:1,updated:1}};
 const original=window.fetch.bind(window);
 let sent=0,serverMode='build',target='';
+// `?engine`: a server that is still downloading OpenCode, and a project without a conversation yet (`=old`: with one).
+// It takes a conversation and its messages at once; a message waits in its queue until the program is there.
+const fresh=new URLSearchParams(location.search).has('engine'),old=new URLSearchParams(location.search).get('engine')==='old';let downloading=fresh,opened=0;const prompts:{prompt:string;session_id:string}[]=[];
+const made={id:'ses_new',title:'Neues Gespräch',time:{created:2,updated:2}};
+let turn:{id:string;session_id:string;mode:string;prompt:string;created:string;stopped?:boolean}|null=null;
+const turnRow=()=>turn&&{...turn,kind:'assistant',target:'server',revision:turn.stopped?3:downloading?1:2,state:turn.stopped?'cancelled':downloading?'queued':'completed'};
+// Each such page starts without the draft of the one before.
+if(fresh){const language=localStorage.getItem('lumen-language');localStorage.clear();sessionStorage.clear();if(language)localStorage.setItem('lumen-language',language);}
+Object.assign(window,{engineFixture:{arrive:()=>{downloading=false;},asked:()=>({opened,prompts,stopped:!!turn?.stopped})}});
 const streams=new Set<ReadableStreamDefaultController<Uint8Array>>();let streamed='Das bestehende Gespräch bleibt erhalten.';let fullReads=0,partReads=0;
 function streamText(){let index=0;const text='Direkt gestreamt: Text, Werkzeugstatus und Ergebnis bleiben im Gespräch.';streamed='';const timer=setInterval(()=>{streamed=text.slice(0,++index);const data='data: '+JSON.stringify({id:'evt_'+index,type:'message.part.delta',properties:{sessionID:session.id,messageID:'msg_fixture',partID:'part_fixture',field:'text',delta:text[index-1]}})+'\n\n';for(const stream of streams)stream.enqueue(new TextEncoder().encode(data));if(index>=text.length)clearInterval(timer);},30);}
 let gitReport:any={available:true,remote:'https://git.example.invalid/demo/app.git',push_remote:'https://git.example.invalid/demo/app.git',credentials_in_url:false,head:'a'.repeat(40),branch:'main',default_branch:'origin/main',branches:['main','origin/main'],dirty:true};
 window.fetch=async(input,init={})=>{
  const url=new URL(typeof input==='string'?input:input instanceof URL?input.href:input.url,location.origin),path=url.pathname;
  if(!path.startsWith('/api/'))return original(input,init);
+ if(fresh&&path==='/api/health')return Response.json({worker:true,...(downloading&&{engine:{percent:42}})});
+ if(fresh&&path.endsWith('/engine/session')){if(init.method!=='POST')return Response.json([...(opened?[made]:[]),...(old?[session]:[])]);opened++;return Response.json(made);}
+ if(fresh&&path.includes('/engine/session/ses_new/message'))return Response.json([]);
+ if(fresh&&path.endsWith('/runtime/turns')){if(init.method!=='POST')return Response.json({items:turn?[turnRow()]:[]});const body=JSON.parse(String(init.body));prompts.push({prompt:body.prompt,session_id:body.session_id});turn={id:'task_fixture',session_id:body.session_id,mode:body.mode,prompt:body.prompt,created:new Date().toISOString()};return Response.json(turnRow());}
+ if(fresh&&path.endsWith('/runtime/turns/stop')){if(turn)turn.stopped=true;return Response.json({cancelled:1});}
+ if(fresh&&path==='/api/tasks/task_fixture')return Response.json(turnRow());
  if(path==='/api/project-collections')return Response.json({items:[],next_offset:null});
  if(path==='/api/code-library/'+entry.id)return Response.json(entry);
  if(path==='/api/code-library')return Response.json({items:[entry],next:null});

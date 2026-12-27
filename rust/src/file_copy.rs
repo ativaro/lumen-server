@@ -38,6 +38,15 @@ fn kept_free(total: u64) -> u64 {
     (total / 100).max(256 * 1024 * 1024).min(total / 4)
 }
 
+/// How many bytes can still be written beside `file` while the volume keeps what it keeps free.
+pub(crate) fn room(file: &std::fs::File) -> Result<u64, ApiError> {
+    let stat = rustix::fs::fstatvfs(file).map_err(|_| STORAGE)?;
+    Ok(stat
+        .f_bavail
+        .saturating_mul(stat.f_frsize)
+        .saturating_sub(kept_free(stat.f_blocks.saturating_mul(stat.f_frsize))))
+}
+
 pub(crate) fn reserve(file: &std::fs::File, size: u64) -> Result<(), ApiError> {
     let stat = rustix::fs::fstatvfs(file).map_err(|_| STORAGE)?;
     if stat
@@ -71,7 +80,8 @@ pub(crate) async fn verified(
     let mut output = output.map(tokio::fs::File::from_std);
     let mut digest = Sha256::new();
     let mut offset = 0;
-    tokio::time::timeout(Duration::from_secs(120), async {
+    // The time follows the file: two minutes and a second for each MiB of it.
+    tokio::time::timeout(Duration::from_secs(120 + size / (1 << 20)), async {
         while offset < size {
             let chunk = original.read(offset, 128 * 1024).await?;
             if chunk.is_empty() || offset + chunk.len() as u64 > size {
@@ -131,83 +141,93 @@ pub(crate) async fn restore(
         .begin(&headers, &Method::POST, Scope::File { inbox_copy: false })
         .await?;
     file_read::authorize(&mut tx, identity, false).await?;
+    file_read::authorize(&mut tx, replaces, false).await?;
     crate::telemetry::owned_request(async move {
         let _slot = slot;
         tokio::time::timeout(Duration::from_secs(240), async {
-            sqlx::query("SET LOCAL idle_in_transaction_session_timeout='250s'")
-                .execute(tx.connection())
-                .await?;
-            let (owner, initial) = row(&mut tx, identity, false, false).await?;
-            if initial["purpose"] != "user" {
-                return Err(ApiError(
-                    StatusCode::CONFLICT,
-                    "Diese Datei gehört zu einer App. Zuerst in Drive speichern.",
-                ));
-            }
-            sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
-                .bind(owner.key())
-                .execute(tx.connection())
-                .await?;
-            file_upload::lock_project_owner(&mut tx, &owner).await?;
-            let binding = file_read::binding(&mut tx, identity).await?;
-            let (original, _) =
-                file_read::file(&mut tx, identity, binding, database.origin()).await?;
-            file_read::authorize(&mut tx, replaces, false).await?;
-            let target_binding = file_read::binding(&mut tx, replaces).await?;
-            let (current, _) =
-                file_read::file(&mut tx, replaces, target_binding, database.origin()).await?;
-            if current["purpose"] != "user" || original["family"] != current["family"] {
-                return Err(ApiError(StatusCode::CONFLICT, "Das ist eine andere Datei."));
-            }
-            if current["trashed"] == true {
-                return Err(ApiError(
-                    StatusCode::CONFLICT,
-                    "Bitte zuerst die Datei aus dem Papierkorb wiederherstellen.",
-                ));
-            }
-            let allowed: bool = sqlx::query_scalar(
-                "SELECT lumen_drive_file_write(data_owner,family) FROM files WHERE id=$1",
-            )
-            .bind(replaces)
-            .fetch_one(tx.connection())
-            .await?;
-            if !allowed {
-                return Err(ApiError(
-                    StatusCode::FORBIDDEN,
-                    "Dieser Inhalt ist nicht zum Bearbeiten freigegeben.",
-                ));
-            }
-            if current["current"] != true {
-                return Err(ApiError(
-                    StatusCode::NOT_FOUND,
-                    "Die zu ersetzende Datei ist nicht verfügbar.",
-                ));
-            }
-            tx.upload_quota(
-                &owner,
-                original["size"].as_u64().ok_or(CHANGED)?,
-                file_upload::quota()?,
-            )
-            .await?;
-            crate::drive_edit::mobile(&mut tx, &owner, id(&current, "folder_id")?).await?;
-            let stored = Object::open(tx.file_storage(identity).await?, false).await?;
-            let temporary = tokio::task::spawn_blocking(tempfile::tempfile)
-                .await
-                .map_err(|_| STORAGE)?
-                .map_err(|_| STORAGE)?;
-            let pinned = verified(stored, &original, Some(temporary), true)
-                .await?
-                .ok_or(STORAGE)?;
-            file_read::same_binding(&mut tx, identity, binding).await?;
-            file_read::same_binding(&mut tx, replaces, target_binding).await?;
-            file_upload::restore_version(&database, tx, pinned, &original, &current)
-                .await
-                .map(Json)
+            let restored = restore_in(&database, &mut tx, identity, replaces).await?;
+            tx.commit().await?;
+            Ok(Json(restored))
         })
         .await
         .map_err(|_| STORAGE)?
     })
     .await
+}
+
+/// The version `identity` as the file again, a new version after `replaces`, which must be its current one
+/// („Als neue Fassung“ in the app, and „Zurücknehmen“ of a new version Lumen saved). The caller says who may ask:
+/// the app's route which sessions, the way back the rights of its step. The caller commits.
+pub(crate) async fn restore_in(
+    database: &Database,
+    tx: &mut RequestTransaction,
+    identity: Uuid,
+    replaces: Uuid,
+) -> Result<Value, ApiError> {
+    sqlx::query("SET LOCAL idle_in_transaction_session_timeout='250s'")
+        .execute(tx.connection())
+        .await?;
+    let (owner, initial) = row(tx, identity, false, false).await?;
+    if initial["purpose"] != "user" {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Diese Datei gehört zu einer App. Zuerst in Drive speichern.",
+        ));
+    }
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+        .bind(owner.key())
+        .execute(tx.connection())
+        .await?;
+    file_upload::lock_project_owner(tx, &owner).await?;
+    let binding = file_read::binding(tx, identity).await?;
+    let (original, _) = file_read::file(tx, identity, binding, database.origin()).await?;
+    let target_binding = file_read::binding(tx, replaces).await?;
+    let (current, _) = file_read::file(tx, replaces, target_binding, database.origin()).await?;
+    if current["purpose"] != "user" || original["family"] != current["family"] {
+        return Err(ApiError(StatusCode::CONFLICT, "Das ist eine andere Datei."));
+    }
+    if current["trashed"] == true {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Bitte zuerst die Datei aus dem Papierkorb wiederherstellen.",
+        ));
+    }
+    let allowed: bool = sqlx::query_scalar(
+        "SELECT lumen_drive_file_write(data_owner,family) FROM files WHERE id=$1",
+    )
+    .bind(replaces)
+    .fetch_one(tx.connection())
+    .await?;
+    if !allowed {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "Dieser Inhalt ist nicht zum Bearbeiten freigegeben.",
+        ));
+    }
+    if current["current"] != true {
+        return Err(ApiError(
+            StatusCode::NOT_FOUND,
+            "Die zu ersetzende Datei ist nicht verfügbar.",
+        ));
+    }
+    tx.upload_quota(
+        &owner,
+        original["size"].as_u64().ok_or(CHANGED)?,
+        file_upload::quota()?,
+    )
+    .await?;
+    crate::drive_edit::mobile(tx, &owner, id(&current, "folder_id")?).await?;
+    let stored = Object::open(tx.file_storage(identity).await?).await?;
+    let temporary = tokio::task::spawn_blocking(tempfile::tempfile)
+        .await
+        .map_err(|_| STORAGE)?
+        .map_err(|_| STORAGE)?;
+    let pinned = verified(stored, &original, Some(temporary), true)
+        .await?
+        .ok_or(STORAGE)?;
+    file_read::same_binding(tx, identity, binding).await?;
+    file_read::same_binding(tx, replaces, target_binding).await?;
+    file_upload::next_version(database, tx, pinned, &original, &current, None).await
 }
 
 async fn copy_actor(
@@ -338,7 +358,7 @@ pub(crate) async fn copy_file(
         .await
         .map_err(|_| STORAGE)?
         .map_err(|_| STORAGE)?;
-    let stored = Object::open(tx.file_storage(identity).await?, false).await?;
+    let stored = Object::open(tx.file_storage(identity).await?).await?;
     let pinned = verified(stored, &original, Some(temporary), true)
         .await?
         .ok_or(STORAGE)?;
@@ -362,7 +382,6 @@ pub(crate) async fn publish_copy(
     let size = original["size"].as_i64().ok_or(CHANGED)?;
     let sha = original["sha256"].as_str().ok_or(CHANGED)?;
     let source = id(original, "id")?;
-    // File-derived exports retain dedicated storage; small generated text keeps its existing storage policy.
     let mime = original["mime"].as_str().ok_or(CHANGED)?;
     tx.upload_quota(&owner, 0, file_upload::quota()?).await?;
     if let Some(old) =
@@ -391,7 +410,7 @@ pub(crate) async fn publish_copy(
         if !tx.copy_reservation(identity, size, sha).await? {
             return Err(CHANGED);
         }
-        let stored = Object::open(tx.file_storage(identity).await?, source.is_some()).await?;
+        let stored = Object::open(tx.file_storage(identity).await?).await?;
         verified(stored, &old, None, false).await?;
         return Ok(file_upload::public(old));
     }
@@ -401,7 +420,7 @@ pub(crate) async fn publish_copy(
     database.register_upload(&target, identity).await?;
     tx.upload_publication_lock(&target, identity).await?;
     database
-        .write_upload(&target, identity, pinned.into_std().await, source.is_some())
+        .write_upload(&target, identity, pinned.into_std().await)
         .await?;
     // Into its folder at once: a name is taken per folder, so the file never passes through another one.
     let saved = insert(tx, identity, name, folder, original, &target)

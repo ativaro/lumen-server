@@ -151,7 +151,8 @@ def test_the_five_places_of_the_guard_ask_the_family_and_no_conversation_of_thei
     function = (root.parent.parent / "server/migrations/324_infrastructure_origin.sql").read_text().split("CREATE OR REPLACE FUNCTION lumen_run_foreign")[1].split("$$;")[0]
     assert function.count("lumen_family(run_task)") == 2 and "conversation_id" not in function
     assert (root / "acts.rs").read_text().count("lumen_family($1)") == 1
-    assert (root / "infrastructure_changes.rs").read_text().count("lumen_family($1)") == 1
+    # One query, for the reading calls and for the plans that only read.
+    assert (root / "infrastructure_changes.rs").read_text().count("lumen_family($1)") == 2
 
 
 def test_a_subtask_carries_nothing_out_after_its_run_read_from_outside():
@@ -337,7 +338,7 @@ def test_a_subtask_gets_no_more_than_its_run_has():
     part = row(part["id"])
     offered = names(part)
     assert {"lumen_notes_search", "lumen_wait"} <= offered and not {"lumen_inbox_search", "lumen_files_read", "lumen_devices_list"} & offered
-    assert names(main) - PARENT_ONLY == offered
+    assert names(main) - PARENT_ONLY - CHANGES == offered
 
 
 def test_a_subtask_hands_no_work_on_and_the_order_is_plain_text():
@@ -345,12 +346,13 @@ def test_a_subtask_hands_no_work_on_and_the_order_is_plain_text():
     main = running(client, user)
     assert "lumen_subtask" in names(main)
     for bad in (dict(ORDER, titel=""), dict(ORDER, titel="a" * 81), dict(ORDER, titel="Zwei\nZeilen"), dict(ORDER, auftrag=""),
-                dict(ORDER, auftrag="x" * 4001), dict(ORDER, auftrag="Tarnung​hier"), dict(ORDER, extra=1), dict(titel="Nur Titel")):
+                dict(ORDER, auftrag="Tarnung​hier"), dict(ORDER, extra=1), dict(titel="Nur Titel")):
         with pytest.raises(HTTPException) as refused_call:
             invoke(main, "lumen_subtask", bad)
         assert refused_call.value.status_code in (400, 422), bad
     assert not parts(main)
-    invoke(main, "lumen_subtask", dict(ORDER, auftrag="Mit\nZeilenumbruch.\n" + "ä" * 3900))
+    # The order has no length of its own.
+    invoke(main, "lumen_subtask", dict(ORDER, auftrag="Mit\nZeilenumbruch.\n" + "ä" * 100_000))
     (part,) = parts(main)
     with connection() as db:
         db.execute("UPDATE tasks SET state='running',generation=1,lease_until=now()+interval '5 minutes' WHERE id=%s", (part["id"],))
@@ -739,9 +741,10 @@ def test_a_call_whose_outcome_is_unclear_is_never_made_again():
         db.execute("UPDATE tasks SET state='completed',result='Fertig' WHERE delegated_by=%s", (main["id"],))
         # The worker died inside a call: its receipt was begun and never closed.
         db.execute("""INSERT INTO assistant_tool_calls(id,task_id,data_owner,actor_id,name,arguments)
-            SELECT %s,id,data_owner,actor_id,'lumen_subtask',%s FROM tasks WHERE id=%s""", (uuid4(), Jsonb(ORDER), main["id"]))
+            SELECT %s,id,data_owner,actor_id,'lumen_subtask',%s FROM tasks WHERE id=%s""",
+                   (uuid4(), Jsonb(dict(ORDER, auftrag="Noch einmal.")), main["id"]))
     reply = tool_dispatch.call(main, "lumen_subtask", dict(ORDER, auftrag="Noch einmal."), "rpc-9")
-    assert reply["isError"] and "stopped this tool connection" in reply["content"][0]["text"]
+    assert reply["isError"] and "outcome_unclear" in reply["content"][0]["text"], reply
     assert len(parts(main)) == 1
 
 
@@ -1401,7 +1404,7 @@ def test_source_selection_only_proven_context_and_matching_revision(monkeypatch)
     assert json.loads(seen[0].split("Source key ")[1].splitlines()[0]) == key
 
 
-@pytest.mark.parametrize("change", ["invalid", "routine", "session", "revision"])
+@pytest.mark.parametrize("change", ["invalid", "routine", "session"])
 def test_source_selection_stops_before_resending(monkeypatch, tmp_path, change):
     from test_run_continuity import folder, keep
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
@@ -1416,14 +1419,25 @@ def test_source_selection_stops_before_resending(monkeypatch, tmp_path, change):
             db.execute("UPDATE tasks SET routine_id=%s,routine_revision=%s WHERE id=%s",
                        (routine["id"], routine["revision"],main["id"]))
             db.execute("UPDATE routines SET revision=revision+1 WHERE id=%s",(routine["id"],))
-        if change in ("session","revision"):
+        if change == "session":
             db.execute("UPDATE tasks SET engine_session='ses_elsewhere' WHERE id=%s", (part,))
-        if change == "revision":
-            db.execute("UPDATE documents SET revision=revision+1 WHERE id=%s",(b["id"],))
     seen = []
     monkeypatch.setattr(native_worker, "run", lambda task, context, *_: seen.append(context) or ANSWER)
     native_worker.execute(part)
     assert not seen and settle(part)["state"] == "failed"
+
+
+def test_a_chosen_note_somebody_goes_on_writing_in_is_read_as_it_stands(monkeypatch, tmp_path):
+    monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
+    client, user, main, (a,b) = source_run()
+    part = invoke(main, "lumen_subtask", dict(ORDER, quellen=[b]))["id"]
+    with connection() as db:
+        db.execute("UPDATE documents SET body='BETA-146',revision=revision+1 WHERE id=%s", (b["id"],))
+    seen = []
+    monkeypatch.setattr(native_worker, "run", lambda task, context, *_: seen.append(context) or ANSWER)
+    native_worker.execute(part)
+    assert settle(part)["state"] == "completed", settle(part)["error"]
+    assert "BETA-146" in seen[0] and "BETA-145" not in seen[0] and "ALPHA-282" not in seen[0]
 
 
 @pytest.mark.parametrize("withdraw", [False, True])

@@ -197,11 +197,19 @@ def test_native_task_plan_and_rule_tools_keep_one_paused_entry(drive_tools,rust_
         request_id=str(uuid4());mail=rule()
         result=mcp.lumen_inbox_rule_prepare(request_id,'MCP mail rule',mail['plan'])
         assert mcp.lumen_inbox_rule_prepare(request_id,'MCP mail rule',mail['plan'])==result
+        # A program on a paired computer is not her: what the rule writes is not taken for hers.
+        assert result['surely_hers'] is False and value['surely_hers'] is True
     finally:mcp.caller.reset(token)
     with connection(user['id']) as db:
         assert db.execute('SELECT count(*) n FROM code_library').fetchone()['n']==3
         assert not db.execute('SELECT 1 FROM code_block_triggers WHERE enabled').fetchone()
         assert db.execute('SELECT count(*) n FROM tasks').fetchone()['n']==1
+        db.execute("UPDATE tasks SET engine_trace='{\"foreign\":true}' WHERE id=%s",(task['id'],))
+    # A run that has read what others wrote: the instruction it prepares is not hers.
+    step=dict(id=uuid4().hex,kind='agent',title='Read',config='Open https://rates.example/today.')
+    args=dict(name='After others',plan={**template['plan'],'nodes':[*template['plan']['nodes'],step]},policy='read')
+    prepared=assistant_tools.invoke(task,'lumen_inbox_rule_prepare',args,receipt(task,'lumen_inbox_rule_prepare',args))
+    assert prepared['definition']['foreign_steps']
 
 
 def test_native_task_plan_may_start_every_minute(rust_server):

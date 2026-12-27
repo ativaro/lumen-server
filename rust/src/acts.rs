@@ -176,13 +176,26 @@ pub(crate) async fn instructions(
         .map(|area| format!("{area}: {}", effective(shown(&row, area), switch).name()))
         .collect::<Vec<_>>()
         .join(", ");
+    // A chosen connection whose saved data cannot be used: the run reads that, not that none is chosen.
+    let unusable = match (&house, chosen_house(tx).await?) {
+        (None, Some(id)) => crate::mcp_grants::service(tx, id, false)
+            .await
+            .err()
+            .filter(crate::service_config::broken),
+        _ => None,
+    };
+    let house = match (house, unusable) {
+        (Some(title), _) => format!("the connection „{title}“"),
+        (None, Some(error)) => format!(
+            "the chosen connection cannot be used now ({}), so no house",
+            error.1
+        ),
+        (None, None) => "none chosen, so no house".to_owned(),
+    };
     Ok(format!(
-        "{}\n\nLevels now ({}): {levels}. House: {}.",
+        "{}\n\nLevels now ({}): {levels}. House: {house}.",
         SKILL.splitn(3, "---\n").nth(2).unwrap_or(SKILL).trim(),
         "read = nur lesen, confirm = mit Erlaubnis ändern, unasked = ohne Rückfrage",
-        house.map_or("none chosen, so no house".to_owned(), |t| format!(
-            "the connection „{t}“"
-        ))
     ))
 }
 
@@ -300,12 +313,17 @@ pub(crate) async fn offered(
                 return no(OUTSIDE_TASK);
             }
             // The tool itself, at the level of its area: „nur lesen“ refuses it, the others make it wait for her yes or
-            // run it with a way back (`hold`).
-            match held_area(spec) {
-                Some(area) if level(tx, area).await? == Level::Read => no(AREA_READS),
-                Some(_) => Ok(()),
-                None => no(NO_CHANGE),
+            // run it with a way back (`hold`). A tool over several areas is there while one of them is more than that.
+            let areas = held_areas(spec, None);
+            if areas.is_empty() {
+                return no(NO_CHANGE);
             }
+            for area in areas {
+                if level(tx, area).await? != Level::Read {
+                    return Ok(());
+                }
+            }
+            no(AREA_READS)
         }
         (Some("proposes"), Some(area)) if level(tx, area).await? == Level::Read => no(AREA_READS),
         _ => Ok(()),
@@ -489,7 +507,8 @@ fn shaped(input: &Input) -> Result<&'static str, ApiError> {
     }
     step["tool"]
         .as_str()
-        .and_then(held_area_of)
+        .and_then(|tool| crate::tool_contract::get(tool).ok())
+        .and_then(|spec| held_areas(spec, Some(&step["arguments"])).first().copied())
         .ok_or_else(invalid)
 }
 
@@ -499,27 +518,47 @@ const TOOL_ARGUMENTS: usize = 256 * 1024;
 /// What she is told when she asks to take back what nothing takes back: a step of a tool without a way back.
 const NO_WAY_BACK: &str = "Das lässt sich nicht zurücknehmen.";
 
+/// What „Zurücknehmen“ says of a thing that was changed since. Every other refusal keeps its own reason: lost rights,
+/// the bin, a full storage, something gone or a mail released for sending overwrite nothing newer.
+pub(crate) fn refused(reason: &'static str) -> &'static str {
+    // Sentences say it at their start or inside („Eintrag inzwischen geändert …“).
+    if reason
+        .to_lowercase()
+        .contains(&"Inzwischen geändert".to_lowercase())
+    {
+        "Inzwischen geändert. Zurücknehmen würde etwas Neueres überschreiben, darum bleibt es so."
+    } else {
+        reason
+    }
+}
+
 /// What her yes to a step of a kind Lumen no longer makes answers.
 const GONE: &str = "Diesen Vorschlag kann Lumen nicht mehr ausführen. Nichts wurde geändert. Du kannst ihn ablehnen, sonst läuft er von selbst ab.";
 
 /// The operations that take a change back (`reverse`), named by what they do and not by the tool that asks: the
 /// contract names one for every tool that has a way back (`tool_contract::undo`), and a step's `undo.op` is one of them.
-pub(crate) const WAYS: [&str; 9] = [
+pub(crate) const WAYS: [&str; 14] = [
     "note",
     "reminder",
     "task",
+    "task_change",
+    "draft_change",
     "mail_sort",
     "mail_change",
     "project_link",
     "project_task",
     "project_update",
     "file",
+    "bin",
+    "version",
+    "household_change",
 ];
 
 /// A tool that runs on her yes (`allowed`, from `ToolCall::allowed`) hands over how its change is taken back, with its
 /// answer: the operation and what that operation needs (the revision it left, the values before). A tool whose change
 /// moves the revision of a project or a mail adds `target` (its id), `from` (the revision it was made on) and `to`
-/// (the revision it left), so the steps of one card follow each other (`chain`, `chain_back`). `acts_tool` takes it out
+/// (the revision it left), so the steps of one card follow each other (`chain`, `chain_back`). A step over several things
+/// hands these three over for each of its `items`. `acts_tool` takes it out
 /// of the answer and keeps it with the step, so the model never sees it. In every other call it is not made.
 pub(crate) fn way_back(allowed: bool, answer: &mut Value, undo: impl FnOnce(&Value) -> Value) {
     if allowed && answer.is_object() {
@@ -531,20 +570,32 @@ pub(crate) fn way_back(allowed: bool, answer: &mut Value, undo: impl FnOnce(&Val
 /// mail on. Only a step that was done after this one was held counts: one that was made after it knew that state. A tool with a revision of its own asks here, before its own check, for the revision its call counts from
 /// now: the one it named, carried on over the steps of the same card that were done on it (`target`, `from` and `to`
 /// of their `_undo`). The tool's check stays the guard: what anybody else changed meanwhile is no step of the card, the
-/// chain breaks there, and the tool refuses. Returns that revision and the values before (`before`) of the first step
-/// on the way that handed over some, which is how a tool that sets all of a thing's fields knows which of them it did
+/// chain breaks there, and the tool refuses. Returns that revision and the values before (`before`) of the steps on
+/// the way, of a field that several set those of the earliest, which is how a tool knows which of its fields it did
 /// not set out to change. Outside her yes the revision stays as named.
 pub(crate) async fn chain(
     call: &mut ToolCall,
     target: Uuid,
-    mut revision: i64,
+    revision: i64,
 ) -> Result<(i64, Option<Value>), ApiError> {
+    let (_, revision, before) = chain_file(call, target, revision).await?;
+    Ok((revision, before))
+}
+
+/// `chain`, also for a file: a new version is the file under another id, which counts its revisions anew. Its way
+/// back says so (`previous` at revision `at` is now `file` at revision `now`), and the steps after it on the card
+/// count from there. Returns that id too.
+pub(crate) async fn chain_file(
+    call: &mut ToolCall,
+    mut target: Uuid,
+    mut revision: i64,
+) -> Result<(Uuid, i64, Option<Value>), ApiError> {
     let (Some(card), true) = (call.task_id(), call.allowed()) else {
-        return Ok((revision, None));
+        return Ok((target, revision, None));
     };
     let mut first = None;
     loop {
-        let next: Option<(i64, Option<SqlJson<Value>>)> = sqlx::query_as("SELECT (undo->>'to')::bigint,undo->'before' FROM acts WHERE user_id=lumen_uid() AND state='done' AND task_id=$1 AND undo->>'target'=$2 AND undo->'from'=to_jsonb($3::bigint) AND decided>(SELECT created FROM acts WHERE user_id=lumen_uid() AND kind='tool' AND state='executing' AND task_id=$1 AND step->>'tool'=$4 AND step->'arguments'=$5 LIMIT 1) ORDER BY decided LIMIT 1")
+        let next: Option<(Option<Uuid>, i64, Option<SqlJson<Value>>)> = sqlx::query_as("SELECT CASE WHEN moved.m->>'previous' IS NOT NULL THEN (moved.m->>'file')::uuid END,coalesce(moved.m->>'now',moved.m->>'to')::bigint,undo->'before' FROM acts,jsonb_array_elements(coalesce(undo->'items',jsonb_build_array(undo))) moved(m) WHERE user_id=lumen_uid() AND state='done' AND task_id=$1 AND coalesce(moved.m->>'previous',moved.m->>'target')=$2 AND coalesce(moved.m->'at',moved.m->'from')=to_jsonb($3::bigint) AND decided>(SELECT created FROM acts WHERE user_id=lumen_uid() AND kind='tool' AND state='executing' AND task_id=$1 AND step->>'tool'=$4 AND step->'arguments'=$5 LIMIT 1) ORDER BY decided LIMIT 1")
             .bind(card)
             .bind(target.to_string())
             .bind(revision)
@@ -553,12 +604,27 @@ pub(crate) async fn chain(
             .fetch_optional(call.request.connection())
             .await?;
         match next {
-            Some((to, before)) if to > revision => {
-                first = first.or(before.map(|before| before.0));
+            Some((file, to, before)) if file.is_some() || to > revision => {
+                if let Some(SqlJson(Value::Object(mut stood))) = before {
+                    if let Some(Value::Object(earlier)) = first.take() {
+                        stood.extend(earlier);
+                    }
+                    first = Some(Value::Object(stood));
+                }
+                target = file.unwrap_or(target);
                 revision = to;
             }
-            _ => return Ok((revision, first)),
+            _ => return Ok((target, revision, first)),
         }
+    }
+}
+
+/// Of the fields a held call names, those it set out to change on her yes: one that says what the thing said where the card
+/// began (`chain`) was only repeated and leaves `fields`. A call that says nothing else takes an earlier step of the card
+/// back, a box ticked and unticked: all of it is meant.
+pub(crate) fn meant(fields: &mut Map<String, Value>, said_before: impl Fn(&str, &Value) -> bool) {
+    if fields.iter().any(|(key, value)| !said_before(key, value)) {
+        fields.retain(|key, value| !said_before(key, value));
     }
 }
 
@@ -575,7 +641,7 @@ pub(crate) async fn chain_back(
         return Ok(revision);
     };
     loop {
-        let after: Option<i64> = sqlx::query_scalar("SELECT (undo->>'after')::bigint FROM acts WHERE user_id=lumen_uid() AND state='undone' AND task_id=$1::text::uuid AND undo->>'target'=$2 AND undo->'from'=to_jsonb($3::bigint) AND jsonb_exists(undo,'after') ORDER BY undone LIMIT 1")
+        let after: Option<i64> = sqlx::query_scalar("SELECT (moved.m->>'after')::bigint FROM acts,jsonb_array_elements(coalesce(undo->'items',jsonb_build_array(undo))) moved(m) WHERE user_id=lumen_uid() AND state='undone' AND task_id=$1::text::uuid AND moved.m->>'target'=$2 AND moved.m->'from'=to_jsonb($3::bigint) AND jsonb_exists(moved.m,'after') ORDER BY undone LIMIT 1")
             .bind(card)
             .bind(target)
             .bind(revision)
@@ -593,11 +659,17 @@ const HELD: &str = "Not done yet: this run has read what others wrote, so the ch
 const HELD_LEVEL: &str = "Not done yet: the person's setting for this area asks her to allow each change, so this one waits until she allows it. She allows all waiting changes together; nothing has changed so far. Prepare what else she asked for, then end your answer and say what waits for her. Do not make this call again.";
 const HELD_NO_WAY_BACK: &str = "Not done yet: this change cannot be taken back, so it waits until she allows it, whatever her setting for this area says. She allows all waiting changes together; nothing has changed so far. Prepare what else she asked for, then end your answer and say what waits for her. Do not make this call again.";
 
+const HELD_MARKED: &str = "Not done yet: the task text of this routine was written after reading what others wrote, so switching it on waits until she allows it. She allows all waiting changes together; nothing has changed so far. Prepare what else she asked for, then end your answer and say what waits for her. Do not make this call again.";
+
+const HELD_SWITCHES_OFF: &str = "Not done yet: this switches an automation off, and taking it back does not switch it on again, so it waits until she allows it, whatever her setting for this area says. She allows all waiting changes together; nothing has changed so far. Prepare what else she asked for, then end your answer and say what waits for her. Do not make this call again.";
+
 /// Why a change waits for her yes: the model's words, and the person's (`why` of the step, in her language).
 enum Wait {
     Foreign,
     Level,
     NoWayBack,
+    SwitchesOff,
+    Marked,
 }
 impl Wait {
     fn told(&self) -> &'static str {
@@ -605,6 +677,8 @@ impl Wait {
             Self::Foreign => HELD,
             Self::Level => HELD_LEVEL,
             Self::NoWayBack => HELD_NO_WAY_BACK,
+            Self::SwitchesOff => HELD_SWITCHES_OFF,
+            Self::Marked => HELD_MARKED,
         }
     }
     fn why(&self) -> &'static str {
@@ -616,13 +690,19 @@ impl Wait {
             Self::NoWayBack => {
                 "Diese Änderung lässt sich nicht zurücknehmen. Darum erst mit deiner Erlaubnis."
             }
+            Self::SwitchesOff => {
+                "Dabei geht eine Automation aus, und „Zurücknehmen“ schaltet sie nicht wieder ein. Darum erst mit deiner Erlaubnis."
+            }
+            Self::Marked => {
+                "Der Auftrag dieser Routine kann Fremdes enthalten. Darum erst mit deiner Erlaubnis."
+            }
         }
     }
 }
 
 /// What the person saved for the automation step a run belongs to replaces the level of an area (`tool_dispatch::permitted`):
 /// a tool her policy names runs as it is.
-async fn saved(tx: &mut RequestTransaction, task: Uuid) -> Result<bool, ApiError> {
+pub(crate) async fn saved(tx: &mut RequestTransaction, task: Uuid) -> Result<bool, ApiError> {
     let key: Option<Option<String>> =
         sqlx::query_scalar("SELECT idempotency_key FROM tasks WHERE id=$1")
             .bind(task)
@@ -643,14 +723,36 @@ async fn saved(tx: &mut RequestTransaction, task: Uuid) -> Result<bool, ApiError
 /// a bookmark, but a bookmark with an address is a change). `watched_effect` is no part of it (memory, decision of 12.12.2026).
 /// No list of names: a new tool is held by what its row says.
 fn held_area(spec: &Value) -> Option<&'static str> {
-    let area = if spec["holds_after_foreign"] == true {
-        spec["area"].as_str().or(spec["capability"].as_str())
+    held_areas(spec, None).first().copied()
+}
+
+/// All of them: a tool that changes things of several kinds (`areas`: kind to area, `lumen_trash`) stands, for one
+/// call, in the area of each kind its `items` name, and without a call in every area it can reach.
+fn held_areas(spec: &Value, arguments: Option<&Value>) -> Vec<&'static str> {
+    let named: Vec<&str> = if spec["holds_after_foreign"] == true {
+        spec["area"]
+            .as_str()
+            .or(spec["capability"].as_str())
+            .into_iter()
+            .collect()
     } else if spec["effect"] == "changes" && spec["needs"].is_null() {
-        spec["area"].as_str()
+        match (spec["areas"].as_object(), arguments) {
+            (Some(kinds), Some(arguments)) => arguments["items"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|item| kinds.get(item["kind"].as_str()?)?.as_str())
+                .collect(),
+            (Some(kinds), None) => kinds.values().filter_map(Value::as_str).collect(),
+            (None, _) => spec["area"].as_str().into_iter().collect(),
+        }
     } else {
-        None
-    }?;
-    AREAS.iter().copied().find(|known| *known == area)
+        vec![]
+    };
+    named
+        .into_iter()
+        .filter_map(|area| AREAS.iter().copied().find(|known| *known == area))
+        .collect()
 }
 
 fn held_area_of(tool: &str) -> Option<&'static str> {
@@ -669,6 +771,14 @@ fn tool_step(tool: &str, arguments: &Value) -> Option<(String, Value)> {
     ))
 }
 
+/// What became of a call that may change something: it goes on, or it was held or made as a step and is answered.
+// Passed back once per tool call: a box would only add an allocation.
+#[allow(clippy::large_enum_variant)]
+pub(crate) enum Hold {
+    Goes(ToolCall),
+    Taken(Value),
+}
+
 /// A change waits for her yes where she has not given it before (`offered`, `Wait`), and runs with its way back where
 /// she has: after the call of a run that has read what is not hers, in every kind of run alike. A run she watches
 /// changes at once until it reads foreign content. A run nobody watches follows the level of the tool's area (the
@@ -679,23 +789,26 @@ fn tool_step(tool: &str, arguments: &Value) -> Option<(String, Value)> {
 /// (`acts_tool`). What the tool refuses by itself it refuses here too.
 pub(crate) async fn hold(
     db: &Database,
-    call: &mut ToolCall,
+    mut call: ToolCall,
     operation: Option<Uuid>,
-) -> Result<Option<Value>, ApiError> {
+) -> Result<Hold, ApiError> {
     let (Some(task), Some(operation)) = (call.task_id(), operation) else {
-        return Ok(None);
+        return Ok(Hold::Goes(call));
     };
     // Her yes was given to exactly this call (`acts_tool`): it runs now.
     if call.allowed() {
-        return Ok(None);
+        return Ok(Hold::Goes(call));
     }
     let Some((title, step)) = tool_step(&call.name, &call.arguments) else {
-        return Ok(None);
+        return Ok(Hold::Goes(call));
     };
     let foreign = crate::outflow::foreign(&mut call.request, task).await?;
+    // A routine whose text carries the mark is switched on only with her card, in any run.
+    let marked = call.name == "lumen_routine_edit"
+        && crate::routines::marked(&mut call.request, &call.arguments).await?;
     let watched = call.watched();
-    if watched && !foreign {
-        return Ok(None);
+    if watched && !foreign && !marked {
+        return Ok(Hold::Goes(call));
     }
     let spec = crate::tool_contract::get(&call.name)?;
     // A new note in the Infrastructure app's collection is the app's record, in every run: it takes effect nowhere until
@@ -705,18 +818,38 @@ pub(crate) async fn hold(
             .as_str()
             .unwrap_or_default()
             .to_owned();
-        crate::infrastructure_guides::note_scope(call, Some(&collection), None).await?;
+        crate::infrastructure_guides::note_scope(&mut call, Some(&collection), None).await?;
         if crate::infrastructure_guides::records(&mut call.request, Some(&collection), None).await?
         {
-            return Ok(None);
+            return Ok(Hold::Goes(call));
         }
     }
+    // What a run itself proposed and she has not touched since stays a proposal while it writes on it: it goes nowhere
+    // without her, so this needs no permission where the run has the tool (`offered`: not where the area only reads).
+    // Another run writing on it goes the way of every change. The contract says what the call's `id` names
+    // (`own_proposal`).
+    if spec["own_proposal"] == "mail_draft"
+        && crate::inbox_draft_tool::untouched(
+            &mut call.request,
+            &call.arguments,
+            operation,
+            task,
+            watched,
+        )
+        .await?
+    {
+        return Ok(Hold::Goes(call));
+    }
     let mut run = false;
-    let mut wait = Wait::Foreign;
+    let mut wait = if marked && !foreign {
+        Wait::Marked
+    } else {
+        Wait::Foreign
+    };
     if !watched {
         // What stays with the tool: what is no change of the contract's, and what she saved for this automation step.
         if spec["effect"] != "changes" || saved(&mut call.request, task).await? {
-            return Ok(None);
+            return Ok(Hold::Goes(call));
         }
         // The owner's decision of 09.12.2026: her own routines and wakes add new files and folders to her Drive as they
         // are, no step and no yes, also after foreign content. Nobody else's run does.
@@ -725,21 +858,38 @@ pub(crate) async fn hold(
                 .await?
                 .1
         {
-            return Ok(None);
+            return Ok(Hold::Goes(call));
         }
-        let area = held_area(spec).ok_or_else(invalid)?;
-        match level(&mut call.request, area).await? {
+        // A call over several areas is judged by the strictest of them.
+        let mut strictest = Level::Unasked;
+        let areas = held_areas(spec, Some(&call.arguments));
+        if areas.is_empty() {
+            return Err(invalid());
+        }
+        for area in areas {
+            strictest = strictest.min(level(&mut call.request, area).await?);
+        }
+        match strictest {
             Level::Read => return Err(ApiError(StatusCode::FORBIDDEN, AREA_READS)),
             Level::Confirm => wait = Wait::Level,
             Level::Unasked if foreign => {}
             Level::Unasked if crate::tool_contract::undo(&call.name).is_none() => {
                 wait = Wait::NoWayBack;
             }
+            // Like pausing it: taking it back does not switch it on again.
+            Level::Unasked
+                if crate::trash_tool::switches_off(&mut call.request, &call.arguments).await? =>
+            {
+                wait = Wait::SwitchesOff;
+            }
             Level::Unasked => run = true,
         }
     }
     // What the tool itself refuses, holding it does not allow: the rule of conversations others read.
     call.workflow(db).await?;
+    if !run {
+        crate::routines::rehearse(&mut call).await?;
+    }
     // The step is stored as the program writes it; every list says it in the language of whoever reads it (the web's
     // `tr`, for the app `english::for_the_app`), so a change of language is followed by the steps she already has.
     let input = Input {
@@ -760,7 +910,8 @@ pub(crate) async fn hold(
     if run {
         // The same call twice is one step: a retry gets what the first one left, and is never made again.
         if let Some(known) = act(&mut call.request, operation, false).await? {
-            return Ok(Some(ran(&known)));
+            call.finish().await?;
+            return Ok(Hold::Taken(ran(&known)));
         }
         // Locked before it is stored as being made (`tidy`).
         let working = db.step_lock(operation).await?.ok_or_else(invalid)?;
@@ -775,20 +926,40 @@ pub(crate) async fn hold(
         .await?;
         remember(&mut call.request, operation).await?;
         let actor = call.request.session.id;
-        let open = std::mem::replace(&mut call.request, db.mcp_actor(actor).await?);
-        open.commit().await?;
+        // The step is stored as being made: what it comes to is its own to say.
+        call.note(json!({"stands":false,"left":true})).await?;
+        call.into_request().commit().await?;
         let who = crate::acts_house::Principal::Actor(actor);
+        // The tool runs as itself with nothing of this call held: it may sign in at a mail server.
         let row = crate::acts_tool::run(db, who, operation, working).await?;
-        return Ok(Some(ran(&row)));
+        // As `finish`: a run that has ended meanwhile is told so.
+        let mut after = db.mcp_actor(actor).await?;
+        crate::access::leased(&mut after, task).await?;
+        after.commit().await?;
+        return Ok(Hold::Taken(ran(&row)));
     }
     // The same change asked for twice waits once, as long as the first can still be allowed.
-    let known: Option<Uuid> = sqlx::query_scalar("SELECT id FROM acts WHERE user_id=lumen_uid() AND task_id=$1 AND kind='tool' AND state='proposed' AND step=$2 AND expires>clock_timestamp() LIMIT 1")
-        .bind(turn)
+    let mut runs: Vec<Uuid> = crate::taskexec_resume::earlier_runs(&mut call.request, turn)
+        .await?
+        .into_iter()
+        .map(|run| run.0)
+        .collect();
+    runs.push(turn);
+    let known: Option<(Uuid, Uuid, bool)> = sqlx::query_as("SELECT a.id,a.task_id,t.state IN ('completed','failed','interrupted','paused') FROM acts a JOIN tasks t ON t.id=a.task_id WHERE a.user_id=lumen_uid() AND a.task_id=ANY($1) AND t.state<>'cancelled' AND a.kind='tool' AND a.state='proposed' AND a.step=$2 AND a.expires>clock_timestamp() ORDER BY a.task_id=$3 DESC LIMIT 1")
+        .bind(runs)
         .bind(SqlJson(&input.step))
+        .bind(turn)
         .fetch_optional(call.request.connection())
         .await?;
-    if let Some(known) = known {
-        return Ok(Some(
+    if let Some((known, stood, ended)) = known {
+        // The step stands on the run that asks last, so that this one says that something waits; a run still at work
+        // keeps its own.
+        if ended && stood != turn {
+            moved(&mut call.request, known, stood, turn).await?;
+        }
+        // No mark on the receipt: nothing was made, and an answer that gets lost must not read as done.
+        call.pause().await?;
+        return Ok(Hold::Taken(
             json!({"done": false, "act": known, "status": wait.told()}),
         ));
     }
@@ -801,9 +972,32 @@ pub(crate) async fn hold(
         true,
     )
     .await?;
-    Ok(Some(
+    // All this commit does is ask her, also for a tool that goes elsewhere.
+    call.note(json!({"asked":true})).await?;
+    call.finish().await?;
+    Ok(Hold::Taken(
         json!({"done": false, "act": operation, "status": wait.told()}),
     ))
+}
+
+/// A step that still waits goes over from the ended run `from` to `to`, which asked for the same change again: its
+/// notice and what the two runs say of their waiting steps go with it.
+async fn moved(
+    tx: &mut RequestTransaction,
+    id: Uuid,
+    from: Uuid,
+    to: Uuid,
+) -> Result<(), ApiError> {
+    sqlx::query("UPDATE acts SET task_id=$1 WHERE id=$2 AND state='proposed'")
+        .bind(to)
+        .bind(id)
+        .execute(tx.connection())
+        .await?;
+    let row = act(tx, id, true).await?.ok_or_else(invalid)?;
+    notify(tx, &row).await?;
+    let prefs = delivery::settings(tx).await?;
+    tally(tx, from, None, &prefs).await?;
+    over(tx, Some(from)).await
 }
 
 /// What the model learns of a change made at once: how it ended, and what the tool answered.
@@ -903,7 +1097,14 @@ pub(crate) async fn lift(tx: &mut RequestTransaction, wake: Uuid) -> Result<(), 
 }
 
 fn told(row: &Value) -> Value {
-    json!({"act":row["id"],"state":row["state"],"asked":row["asked"],"error":row["error"],
+    // The error of a done step names to her what did not work. The model has `result.failed`; a thing this run was
+    // refused does not reach it by name.
+    let error = if row["state"] == "done" {
+        json!("")
+    } else {
+        row["error"].clone()
+    };
+    json!({"act":row["id"],"state":row["state"],"asked":row["asked"],"error":error,
         "note":"Lumen zeigt diesen Schritt selbst unter Heute, mit Zurücknehmen oder mit Erlauben und Ablehnen. Schreibe dazu keine eigene Meldung."})
 }
 
@@ -932,12 +1133,15 @@ fn identity(value: &Value) -> Result<Uuid, ApiError> {
 }
 
 /// What a held change counts its changes of: a project, or a mail of the Inbox.
-const COUNTED: [&str; 2] = [
+const COUNTED: [&str; 5] = [
     "SELECT jsonb_build_object('revision',revision,'title',title,'notes',notes,'archived',archived) FROM project_collections WHERE id=$1::text::uuid",
     "SELECT jsonb_build_object('revision',revision) FROM inbox_message_states WHERE id=$1::text::uuid",
+    "SELECT jsonb_build_object('revision',revision) FROM inbox_tasks WHERE id=$1::text::uuid",
+    "SELECT jsonb_build_object('revision',revision) FROM mail_drafts WHERE id=$1::text::uuid",
+    "SELECT jsonb_build_object('revision',revision) FROM household WHERE id=$1::text::uuid",
 ];
 
-/// The revision a project or a mail (by its id) stands at.
+/// The revision a project, a mail, a task, a mail draft or a household entry (by its id) stands at.
 pub(crate) async fn revision_of(
     tx: &mut RequestTransaction,
     id: &str,
@@ -965,7 +1169,7 @@ async fn allow_quiet(tx: &mut RequestTransaction, id: Uuid) -> Result<Value, Api
     // The step is the run's, also when the person's yes takes it: what it writes holds what the run had read.
     match row["task_id"].as_str().and_then(|task| task.parse().ok()) {
         Some(task) => crate::outflow::stamp(tx.connection(), task).await?,
-        None => crate::outflow::stamp_foreign(tx.connection()).await?,
+        None => crate::outflow::stamp_foreign(tx.connection(), true).await?,
     }
     sqlx::query("SAVEPOINT act_step")
         .execute(tx.connection())
@@ -1000,6 +1204,31 @@ async fn allow_quiet(tx: &mut RequestTransaction, id: Uuid) -> Result<Value, Api
     settle(tx, id, state, &result, Some(&undo), &error).await
 }
 
+/// What a step that went through only in part did not do, one line each. A tool that does several things in one call names
+/// those that did not work in `failed`, each with its `reason`; their names are the step's (`remember`).
+fn not_done(row: &Value) -> Option<String> {
+    let mut lines: Vec<String> = row["result"]["failed"]
+        .as_array()?
+        .iter()
+        .filter_map(|item| {
+            let reason = item["reason"].as_str()?;
+            let name = item["id"]
+                .as_str()
+                .and_then(|id| row["names"][id].as_str())
+                .map(|name| name.split_whitespace().collect::<Vec<_>>().join(" "))
+                .filter(|name| !name.is_empty());
+            Some(match name {
+                Some(name) => format!("„{name}“: {reason}"),
+                None => reason.to_owned(),
+            })
+        })
+        .collect();
+    (!lines.is_empty()).then(|| {
+        lines.insert(0, "Nicht gelungen:".to_owned());
+        lines.join("\n")
+    })
+}
+
 /// Records the outcome of a step or of taking it back and updates its notice.
 pub(crate) async fn settle(
     tx: &mut RequestTransaction,
@@ -1009,9 +1238,20 @@ pub(crate) async fn settle(
     undo: Option<&Value>,
     error: &str,
 ) -> Result<Value, ApiError> {
-    let row: SqlJson<Value> = sqlx::query_scalar("UPDATE acts SET state=$2,result=CASE WHEN $2 IN ('undone','undo_failed') THEN result ELSE $3 END,undo=coalesce($4,undo),error=$5,undone=CASE WHEN $2='undone' THEN now() ELSE undone END WHERE id=$1 RETURNING to_jsonb(acts)")
+    let mut row: SqlJson<Value> = sqlx::query_scalar("UPDATE acts SET state=$2,result=CASE WHEN $2 IN ('undone','undo_failed') THEN result ELSE $3 END,undo=coalesce($4,undo),error=$5,undone=CASE WHEN $2='undone' THEN now() ELSE undone END WHERE id=$1 RETURNING to_jsonb(acts)")
         .bind(id).bind(state).bind(SqlJson(result)).bind(undo.map(SqlJson)).bind(error)
         .fetch_one(tx.connection()).await?;
+    // Stored with the step, so her card, her Mitteilung and the answer that follows her yes say it from here.
+    if state == "done"
+        && let Some(said) = not_done(&row.0)
+    {
+        sqlx::query("UPDATE acts SET error=$2 WHERE id=$1")
+            .bind(id)
+            .bind(&said)
+            .execute(tx.connection())
+            .await?;
+        row.0["error"] = json!(said);
+    }
     notify(tx, &row.0).await?;
     over(
         tx,
@@ -1102,10 +1342,31 @@ pub(crate) async fn over(tx: &mut RequestTransaction, turn: Option<Uuid>) -> Res
     Ok(())
 }
 
+/// Her yes to what a run waits for itself (a request to a service, a plan) is being carried out: where nothing else of
+/// that run waits for her, its wait notice is done at once, not only when the run goes on.
+pub(crate) async fn allowed_itself(
+    tx: &mut RequestTransaction,
+    task: Uuid,
+) -> Result<(), ApiError> {
+    let open: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM service_calls WHERE task_id=$1 AND user_id=lumen_uid() AND state='pending') OR EXISTS(SELECT 1 FROM assistant_tool_calls WHERE task_id=$1 AND actor_id=lumen_uid() AND decision_state='pending') OR EXISTS(SELECT 1 FROM infrastructure_proposals WHERE task_id=$1 AND user_id=lumen_uid() AND state='pending' AND expires>clock_timestamp())")
+        .bind(task)
+        .fetch_one(tx.connection())
+        .await?;
+    if !open && !waits(tx, task).await? {
+        crate::notification_delivery::settle_approval(tx, task).await?;
+    }
+    Ok(())
+}
+
 /// The clock's part (`service_calls::lapse`): what waits for her and what her Mitteilungen say agree, whoever ended a
 /// run or a step and however, so that none of those ways has to think of them.
 pub(crate) async fn tidy(db: &Database) -> Result<(), ApiError> {
     let mut tx = db.worker_transaction().await?;
+    // What a stopped run had prepared can never be made (`access::tool::step_call` takes no step of a cancelled run),
+    // however it was stopped: it reads as declined.
+    sqlx::query("UPDATE acts a SET state='declined',decided=now() FROM tasks t WHERE t.id=a.task_id AND t.state='cancelled' AND a.state='proposed'")
+        .execute(&mut *tx)
+        .await?;
     // A step is stored as being made or taken back only under its lock (`Database::step_lock`). A lock lost with its
     // connection leaves a step at work bare, so none is closed before the longest any may take, and a minute more.
     let margin = (crate::acts_tool::WAIT + std::time::Duration::from_secs(60)).as_secs_f64();
@@ -1117,6 +1378,10 @@ pub(crate) async fn tidy(db: &Database) -> Result<(), ApiError> {
     // The step is looked up by the id in the notice's key (`act:<id>`, `notify`), so only open notices are read; a large
     // backlog goes in portions, each inside the database's time for one statement.
     sqlx::query("WITH due AS (SELECT n.id FROM notifications n JOIN acts a ON a.id=CASE WHEN starts_with(n.source_key,'act:') THEN substr(n.source_key,5)::uuid END AND a.user_id=n.user_id WHERE n.kind='decision' AND NOT n.resolved AND (a.state<>'proposed' OR a.expires<=clock_timestamp()) LIMIT 1000 FOR UPDATE OF n SKIP LOCKED) UPDATE notifications n SET resolved=true,attention=false,push_pending=false FROM due WHERE n.id=due.id")
+        .execute(&mut *tx)
+        .await?;
+    // The Mitteilung that counts a run's waiting steps (`tally`): done once none of them is open.
+    sqlx::query("UPDATE notifications n SET resolved=true,attention=false,push_pending=false WHERE n.kind='decision' AND NOT n.resolved AND starts_with(n.source_key,'acts:') AND NOT EXISTS(SELECT 1 FROM acts a WHERE a.user_id=n.user_id AND a.task_id=n.task_id AND a.state='proposed' AND a.expires>clock_timestamp())")
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
@@ -1131,7 +1396,8 @@ pub(crate) async fn tidy(db: &Database) -> Result<(), ApiError> {
     // Run's notices that no longer hold: no step is open and the run does not wait itself, or they name what the run
     // itself waited for while only a step still waits.
     let mut tx = db.worker_transaction().await?;
-    let stale: Vec<(Uuid, Uuid)> = sqlx::query_as("SELECT n.user_id,t.id FROM notifications n JOIN tasks t ON t.id=n.task_id WHERE n.kind='decision' AND NOT n.resolved AND n.source_key='task-approval:'||t.id AND t.state<>'waiting_approval' AND (NOT EXISTS(SELECT 1 FROM acts a WHERE a.user_id=n.user_id AND a.task_id=t.id AND a.state='proposed' AND a.expires>clock_timestamp()) OR n.origin->>'kind' IS DISTINCT FROM 'task' AND t.state NOT IN ('queued','running')) LIMIT 100")
+    let stale: Vec<(Uuid, Uuid)> = sqlx::query_as(concat!("SELECT n.user_id,t.id FROM notifications n JOIN tasks t ON t.id=n.task_id WHERE n.kind='decision' AND NOT n.resolved AND n.source_key='task-approval:'||t.id AND t.state<>'waiting_approval' AND (NOT EXISTS(SELECT 1 FROM acts a WHERE a.user_id=n.user_id AND a.task_id=t.id AND a.state='proposed' AND a.expires>clock_timestamp()) AND NOT EXISTS(SELECT 1 FROM assistant_tool_calls c WHERE c.task_id=t.id AND c.actor_id=n.user_id AND c.decision_state='pending' AND c.decision_expires>clock_timestamp() AND ", crate::access::outlives!("$1"), ") OR n.origin->>'kind' IS DISTINCT FROM 'task' AND t.state NOT IN ('queued','running')) LIMIT 100"))
+        .bind(crate::tool_contract::on_yes())
         .fetch_all(&mut *tx)
         .await?;
     tx.commit().await?;
@@ -1140,6 +1406,48 @@ pub(crate) async fn tidy(db: &Database) -> Result<(), ApiError> {
         over(&mut tx, Some(turn)).await?;
         tx.commit().await?;
     }
+    // A count that went out before its run was through (`tally`), and the run works no longer.
+    let mut tx = db.worker_transaction().await?;
+    let short: Vec<(Uuid, i64)> = sqlx::query_as("SELECT n.user_id,n.id FROM notifications n JOIN tasks t ON t.id=n.task_id WHERE NOT n.resolved AND starts_with(n.source_key,'acts:') AND jsonb_exists(n.origin,'again') AND NOT t.conversation_deleted AND (t.state NOT IN ('queued','running','pause_requested','device_running') OR t.state='queued' AND t.engine_trace#>>'{provider,state}'='waiting') LIMIT 100")
+        .fetch_all(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    for (user, id) in short {
+        let mut tx = db.worker_actor(user).await?;
+        say_again(&mut tx, id).await?;
+        tx.commit().await?;
+    }
+    Ok(())
+}
+
+/// A count notice once more with the number it has now, as she chose for its kind.
+async fn say_again(tx: &mut RequestTransaction, id: i64) -> Result<(), ApiError> {
+    let row: Option<SqlJson<Value>> = sqlx::query_scalar(
+        "SELECT to_jsonb(n) FROM notifications n WHERE id=$1 AND NOT resolved AND jsonb_exists(origin,'again') FOR UPDATE",
+    )
+    .bind(id)
+    .fetch_optional(tx.connection())
+    .await?;
+    let Some(SqlJson(mut row)) = row else {
+        return Ok(());
+    };
+    if let Some(origin) = row["origin"].as_object_mut() {
+        origin.remove("again");
+    }
+    let said = |field: &str| row[field].as_str().unwrap_or_default();
+    let notice = Notice {
+        task_id: said("task_id").parse().ok(),
+        title: said("title"),
+        body: said("body"),
+        kind: said("kind"),
+        key: said("source_key"),
+        origin: row["origin"].clone(),
+        attention: row["attention"] == true,
+        proactive: row["proactive"] == true,
+        visible: jiff::Timestamp::now(),
+    };
+    let prefs = delivery::settings(tx).await?;
+    delivery::publish(tx, notice, &prefs).await?;
     Ok(())
 }
 
@@ -1165,16 +1473,30 @@ async fn cut_off(db: &Database, id: Uuid, user: Uuid) -> Result<(), ApiError> {
         && let Some(turn) = row["task_id"].as_str().and_then(|v| v.parse().ok())
     {
         let mut tx = db.mcp_actor(user).await?;
-        crate::wake::allowed(&mut tx, turn, db.origin()).await?;
+        crate::wake::allowed(&mut tx, turn, db.origin(), false).await?;
         tx.commit().await?;
     }
     Ok(())
 }
 
-/// Whether a step the turn holds still waits for her Erlaubnis (as the lists count it, `task_read`).
+/// Her stop ends what the run had prepared: nothing of it can be made any more, and it reads as declined, with its
+/// notice. A step somebody is just answering is left to that answer, and the count of the waiting ones to the clock
+/// (`tidy`, which also declines the steps of a run that ended as cancelled in another way): the caller holds the run's
+/// row, which whoever answers a step or counts them takes after theirs (`over`), so it waits for neither.
+pub(crate) async fn stopped(tx: &mut RequestTransaction, run: Uuid) -> Result<(), ApiError> {
+    sqlx::query("WITH open AS (SELECT id FROM acts WHERE user_id=lumen_uid() AND task_id=$1 AND state='proposed' FOR UPDATE SKIP LOCKED), ended AS (UPDATE acts a SET state='declined',decided=now() FROM open WHERE a.id=open.id RETURNING a.id) UPDATE notifications SET resolved=true,attention=false,push_pending=false WHERE user_id=lumen_uid() AND kind='decision' AND NOT resolved AND source_key IN (SELECT 'act:'||id::text FROM ended)")
+        .bind(run)
+        .execute(tx.connection())
+        .await?;
+    crate::infrastructure_changes::run_stopped(tx, run).await
+}
+
+/// Whether something the turn prepared still waits for her Erlaubnis: a step it holds (as the lists count it,
+/// `task_read`), or a message of a run that ended badly (`outlives!`).
 pub(crate) async fn waits(tx: &mut RequestTransaction, turn: Uuid) -> Result<bool, ApiError> {
-    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM acts WHERE user_id=lumen_uid() AND task_id=$1 AND state='proposed' AND expires>clock_timestamp())")
+    Ok(sqlx::query_scalar(concat!("SELECT EXISTS(SELECT 1 FROM acts WHERE user_id=lumen_uid() AND task_id=$1 AND state='proposed' AND expires>clock_timestamp()) OR EXISTS(SELECT 1 FROM assistant_tool_calls c JOIN tasks t ON t.id=c.task_id WHERE c.task_id=$1 AND c.actor_id=lumen_uid() AND c.decision_state='pending' AND c.decision_expires>clock_timestamp() AND ", crate::access::outlives!("$2"), ")"))
         .bind(turn)
+        .bind(crate::tool_contract::on_yes())
         .fetch_one(tx.connection())
         .await?)
 }
@@ -1200,11 +1522,18 @@ async fn notify(tx: &mut RequestTransaction, row: &Value) -> Result<(), ApiError
         .ok_or_else(invalid)?;
     let title = title.as_str();
     let asked = row["asked"] == true;
+    // A done step with an error went through only in part (`not_done`): a problem, and its step says what did not.
+    let whole = row["error"].as_str().unwrap_or_default().is_empty();
     let (kind, title, body) = match row["state"].as_str().ok_or_else(invalid)? {
         "proposed" => (
             "decision",
             title.to_owned(),
             "Lumen schlägt das vor und wartet auf deine Erlaubnis.",
+        ),
+        "done" if !whole => (
+            "problem",
+            title.to_owned(),
+            "Nur zum Teil erledigt. Was nicht gelungen ist, steht beim Schritt.",
         ),
         "done" if asked => ("result", title.to_owned(), "Mit deiner Erlaubnis erledigt."),
         "done" => (
@@ -1220,7 +1549,11 @@ async fn notify(tx: &mut RequestTransaction, row: &Value) -> Result<(), ApiError
         "undone" => (
             "result",
             format!("Zurückgenommen: {title}"),
-            "Der alte Stand ist wiederhergestellt.",
+            if crate::trash_tool::puts_away_automation(&row["step"]["arguments"]) {
+                "Zurückgeholt. Eine Automation bleibt dabei ausgeschaltet."
+            } else {
+                "Der alte Stand ist wiederhergestellt."
+            },
         ),
         "executing" | "undoing" => return Ok(()),
         _ => (
@@ -1245,14 +1578,140 @@ async fn notify(tx: &mut RequestTransaction, row: &Value) -> Result<(), ApiError
         proactive: true,
         visible: jiff::Timestamp::now(),
     };
-    // What waits in a run she asked from her phone or browser is said once, by the run's own notice
-    // (`notification_delivery::devices`): the step's notice stays in Lumen.
-    match task {
-        Some(task) if kind == "decision" && delivery::from_device(tx, task).await? => {
-            delivery::publish_as(tx, notice, &prefs, delivery::Mode::Inbox).await?
-        }
-        _ => delivery::publish(tx, notice, &prefs).await?,
+    let Some(task) = task else {
+        delivery::publish(tx, notice, &prefs).await?;
+        return Ok(());
     };
+    // A run may take hundreds of steps: its first rings on its own, every later one stays in Lumen, and one Mitteilung
+    // says how many there are (`tally`).
+    let later: bool = sqlx::query_scalar(
+        "SELECT id<>$2 FROM acts WHERE user_id=lumen_uid() AND task_id=$1 ORDER BY created,id LIMIT 1",
+    )
+    .bind(task)
+    .bind(id)
+    .fetch_optional(tx.connection())
+    .await?
+    .unwrap_or(false);
+    // What waits in a run she asked from her phone or browser is said once, by the run's own notice
+    // (`notification_delivery::devices`): neither the step nor the count rings.
+    let said = kind == "decision" && delivery::from_device(tx, task).await?;
+    if later || said {
+        delivery::publish_as(tx, notice, &prefs, delivery::Mode::Inbox).await?;
+    } else {
+        delivery::publish(tx, notice, &prefs).await?;
+    }
+    // What the person herself answered needs no count: her card says it, and after her yes so does the run's report.
+    let counted = match row["state"].as_str() {
+        Some("proposed") => Some(0),
+        Some("done") if !asked && whole => Some(1),
+        Some("done" | "failed" | "uncertain" | "undo_failed") if !asked => Some(2),
+        _ => None,
+    };
+    let rings = counted.filter(|_| later && !said);
+    tally(tx, task, rings, &prefs).await
+}
+
+/// The Mitteilungen that count a run's steps, one each for what waits for her, what was done without asking and what did
+/// not work there. `rings` (the place in that list): a later step of that kind has come, and her devices may hear of the
+/// count, a minute after the last such step, as she chose for Mitteilungen of its kind. A count that has gone out
+/// already is said once more when the run stops working (`tidy`). Otherwise only the words of a
+/// count that stands are kept true, and one that counts nothing is done.
+async fn tally(
+    tx: &mut RequestTransaction,
+    task: Uuid,
+    rings: Option<usize>,
+    prefs: &delivery::Delivery,
+) -> Result<(), ApiError> {
+    // Parts of one run store steps at once: one counts after the other, so the count left standing is the true one.
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+        .bind(format!("acts:{task}"))
+        .execute(tx.connection())
+        .await?;
+    let counts: (i64, i64, i64) = sqlx::query_as("SELECT count(*) FILTER (WHERE state='proposed' AND expires>clock_timestamp()),count(*) FILTER (WHERE state='done' AND error='' AND NOT asked),count(*) FILTER (WHERE (state IN ('failed','uncertain','undo_failed') OR state='done' AND error<>'') AND NOT asked) FROM acts WHERE user_id=lumen_uid() AND task_id=$1")
+        .bind(task)
+        .fetch_one(tx.connection())
+        .await?;
+    let kinds = [
+        (
+            "decision",
+            counts.0,
+            "1 Änderung wartet auf deine Erlaubnis",
+            "{0} Änderungen warten auf deine Erlaubnis",
+            "Lumen schlägt das vor und wartet auf deine Erlaubnis.",
+        ),
+        (
+            "result",
+            counts.1,
+            "1 Änderung ohne Rückfrage erledigt",
+            "{0} Änderungen ohne Rückfrage erledigt",
+            "Ohne Rückfrage erledigt. Zurücknehmen stellt den alten Stand wieder her.",
+        ),
+        (
+            "problem",
+            counts.2,
+            "Bei 1 Änderung gab es ein Problem",
+            "{0} Änderungen mit Problemen",
+            "Lumen versucht es nicht noch einmal. Was nicht gelungen ist, steht beim Lauf.",
+        ),
+    ];
+    for (place, (kind, count, one, many, body)) in kinds.into_iter().enumerate() {
+        let key = format!("acts:{task}:{kind}");
+        let title = if count == 1 {
+            one.to_owned()
+        } else {
+            many.replace("{0}", &count.to_string())
+        };
+        let rings = rings == Some(place);
+        let open: Option<i64> = sqlx::query_scalar(
+            "SELECT id FROM notifications WHERE user_id=lumen_uid() AND source_key=$1 AND NOT resolved",
+        )
+        .bind(&key)
+        .fetch_optional(tx.connection())
+        .await?;
+        let shown = match open {
+            Some(id) if count == 0 => {
+                sqlx::query("UPDATE notifications SET resolved=true,attention=false,push_pending=false WHERE id=$1")
+                    .bind(id)
+                    .execute(tx.connection())
+                    .await?;
+                continue;
+            }
+            Some(id) => {
+                sqlx::query("UPDATE notifications SET title=$2,updated=clock_timestamp() WHERE id=$1 AND title<>$2")
+                    .bind(id)
+                    .bind(&title)
+                    .execute(tx.connection())
+                    .await?;
+                id
+            }
+            None if rings && count > 0 => {
+                let notice = Notice {
+                    task_id: Some(task),
+                    title: &title,
+                    body,
+                    kind,
+                    key: &key,
+                    origin: json!({"kind":"task","id":task}),
+                    attention: kind == "decision",
+                    proactive: true,
+                    visible: jiff::Timestamp::now(),
+                };
+                delivery::publish(tx, notice, prefs).await?
+            }
+            None => continue,
+        };
+        if rings {
+            sqlx::query("UPDATE notifications SET push_after=greatest(push_after,clock_timestamp()+interval '1 minute') WHERE id=$1 AND push_pending AND push_mode='immediate'")
+                .bind(shown)
+                .execute(tx.connection())
+                .await?;
+            // It has gone out already, with an earlier number.
+            sqlx::query("UPDATE notifications SET origin=coalesce(origin,'{}')||'{\"again\":true}' WHERE id=$1 AND NOT push_pending AND push_mode<>'inbox'")
+                .bind(shown)
+                .execute(tx.connection())
+                .await?;
+        }
+    }
     Ok(())
 }
 
@@ -1262,19 +1721,36 @@ const PAGE: i64 = 50;
 #[derive(Deserialize)]
 pub(crate) struct Page {
     limit: Option<i64>,
+    /// Runs, their ids joined by commas: every step of theirs, however many (the card of a run, the lines in a chat).
+    tasks: Option<String>,
 }
 
 /// What the person sees of their steps: newest first, with the exact step. The newest `limit` (a page of fifty, and as
 /// many more as the page asks for: the list has no ceiling), and every step that still waits for her yes besides:
-/// however many newer ones came after it, it can be seen and decided.
+/// however many newer ones came after it, it can be seen and decided. With `tasks` every step of those runs.
+/// A step of a run that was stopped is never offered (`can_decide`): no yes of hers could make it.
 pub(crate) async fn list(
     State(db): State<Database>,
     Query(page): Query<Page>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
+    let tasks: Option<Vec<Uuid>> = page
+        .tasks
+        .map(|ids| {
+            ids.split(',')
+                .map(str::parse::<Uuid>)
+                .collect::<Result<Vec<_>, _>>()
+        })
+        .transpose()
+        .map_err(|_| invalid())?;
+    let limit = match tasks {
+        Some(_) => i64::MAX,
+        None => page.limit.unwrap_or(PAGE).max(1),
+    };
     let mut tx = begin(&db, &headers, &Method::GET).await?;
-    let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT to_jsonb(a)-'undo'-'user_id'-'place'||jsonb_build_object('can_undo',a.state='done' AND (a.kind='quiet' OR jsonb_exists(a.undo,'op')),'can_decide',a.state='proposed' AND a.expires>now() AND a.kind IN ('tool','quiet'),'expired',a.state='proposed' AND a.expires<=now()) FROM (SELECT *,row_number() OVER (ORDER BY (kind='quiet' AND state='done' AND (step->>'until')::timestamptz>now()) DESC,created DESC,id) AS place FROM acts WHERE user_id=lumen_uid()) a WHERE place<=$1 OR (state='proposed' AND expires>now()) ORDER BY place")
-        .bind(page.limit.unwrap_or(PAGE).max(1))
+    let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT to_jsonb(a)-'undo'-'user_id'-'place'||jsonb_build_object('can_undo',a.state='done' AND (a.kind='quiet' OR jsonb_exists(a.undo,'op')),'can_decide',a.state='proposed' AND a.expires>now() AND a.kind IN ('tool','quiet') AND NOT EXISTS(SELECT 1 FROM tasks t WHERE t.id=a.task_id AND t.state='cancelled'),'expired',a.state='proposed' AND a.expires<=now()) FROM (SELECT *,row_number() OVER (ORDER BY (kind='quiet' AND state='done' AND (step->>'until')::timestamptz>now()) DESC,created DESC,id) AS place FROM acts WHERE user_id=lumen_uid() AND ($2::uuid[] IS NULL OR task_id=ANY($2))) a WHERE place<=$1 OR (state='proposed' AND expires>now()) ORDER BY place")
+        .bind(limit)
+        .bind(tasks)
         .fetch_all(tx.connection()).await?;
     let mut rows: Vec<Value> = rows.into_iter().map(|r| r.0).collect();
     named(&mut tx, &mut rows).await?;
@@ -1315,12 +1791,32 @@ async fn remember(tx: &mut RequestTransaction, id: Uuid) -> Result<(), ApiError>
 /// What a step points at, by id, as the person may see it: the card that asks for her yes names the project, the mail
 /// and the thing, not only their ids. What was stored of a step (`remember`) stays what it was.
 async fn named(tx: &mut RequestTransaction, rows: &mut [Value]) -> Result<(), ApiError> {
+    // What a switch-on leaves as stored stands on the card too, and is named like what the call says: the lookups read
+    // each step with it.
+    let mut stays = Vec::with_capacity(rows.len());
+    let mut seen = Vec::with_capacity(rows.len());
+    for row in rows.iter() {
+        let stored = crate::routines::switched_on(tx, &row["step"]["arguments"]).await?;
+        let mut full = row.clone();
+        for (key, value) in stored.iter().flat_map(|stored| &stored.1) {
+            full["step"]["arguments"][key] = value.clone();
+        }
+        stays.push(stored);
+        seen.push(full);
+    }
     let keys = |row: &Value| -> Vec<(String, Uuid)> {
         // A held change holds the fields of its call one level down; in the files area its `id` is a file.
         let step = &row["step"]["arguments"];
         // What is put into a project: the call of the tool says `kind`.
         let resource = step["kind"].as_str().unwrap_or_default();
         let file = if row["area"] == "files" { "id" } else { "" };
+        // In the area of the tasks it is a task or a routine, in the area of the mail a mail draft.
+        let task = if row["area"] == "tasks" { "id" } else { "" };
+        let draft = if row["area"] == "mail" { "id" } else { "" };
+        // The files a change of a draft adds, each by what it comes from: a file, or the mail it is attached to.
+        let added = step["attachments"]
+            .as_array()
+            .map_or(&[][..], Vec::as_slice);
         // The sources of a PDF export are files; a contact is named by its own id or inside the one to be saved.
         let sources = step["plan"]["sources"]
             .as_array()
@@ -1331,26 +1827,143 @@ async fn named(tx: &mut RequestTransaction, rows: &mut [Value]) -> Result<(), Ap
             ("mail", &step["message_id"]),
             ("mail", &step["source_id"]),
             ("file", &step[file]),
+            ("routine", &step[task]),
+            ("mail_account", &step["mail_account"]),
+            // `lumen_drive_edit` takes a folder under the same id.
+            ("folder", &step[file]),
+            ("inbox_task", &step[task]),
             // A tool that takes a file by its own name for it (`lumen_media_transcribe`).
             ("file", &step["file_id"]),
             ("folder", &step["folder_id"]),
             ("folder", &step["parent_id"]),
             ("contact", &step["contact_id"]),
             ("contact", &step["contact"]["id"]),
+            ("mail_draft", &step[draft]),
+            ("household", &step["entry"]["id"]),
         ]
         .into_iter()
         .chain(sources.iter().map(|source| ("file", &source["id"])))
+        .chain(added.iter().map(|source| ("file", &source["id"])))
+        .chain(added.iter().map(|source| ("mail", &source["message_id"])))
+        // The receipts of a household entry.
+        .chain(
+            step["entry"]["file_ids"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|id| ("file", id)),
+        )
+        // The notes a routine reads.
+        .chain(
+            step["source_ids"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|id| ("note", id)),
+        )
         .filter_map(|(kind, id)| Some((kind.to_owned(), id.as_str()?.parse().ok()?)))
         .collect()
     };
-    let all: Vec<_> = rows.iter().flat_map(keys).collect();
+    let all: Vec<_> = seen.iter().flat_map(keys).collect();
     let found = crate::project_sources::resolve(tx, &all).await?;
-    for row in rows {
+    // The things of a call over several (`items`), also those that lie in a bin.
+    let items = |row: &Value| -> Vec<Uuid> {
+        row["step"]["arguments"]["items"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|item| item["id"].as_str()?.parse().ok())
+            .collect()
+    };
+    // What a call names and `found` lacks may lie in a bin: it goes by its name there, to a device that may see it.
+    let several: Vec<_> = seen
+        .iter()
+        .flat_map(|row| {
+            items(row)
+                .into_iter()
+                .chain(keys(row).into_iter().map(|k| k.1))
+        })
+        .collect();
+    let several = crate::trash_tool::names(tx, &several).await?;
+    let grants = tx.project_resource_grants().await?;
+    let phone = tx.session.device.phone_like();
+    let sees = |kind: &str| {
+        grants.as_ref().is_none_or(|granted| {
+            let has = |area: &str| granted.iter().any(|g| g == area);
+            match kind {
+                "file" | "folder" => has("drive") && (!phone || has("photos")),
+                "inbox_task" | "mail_draft" => has("inbox"),
+                "chat" => has("chat"),
+                "household" => has("household"),
+                "service" => has("services"),
+                _ => false,
+            }
+        })
+    };
+    // The files a change takes out of a draft have their names in the draft's own list, also once they are out.
+    let out = |row: &Value| -> Vec<Uuid> {
+        (row["step"]["arguments"]["remove_attachments"].as_array())
+            .into_iter()
+            .flatten()
+            .filter_map(|id| id.as_str()?.parse().ok())
+            .collect()
+    };
+    let gone: Vec<Uuid> = rows.iter().flat_map(out).collect();
+    let gone: std::collections::HashMap<Uuid, String> = if gone.is_empty() || !sees("mail_draft") {
+        Default::default()
+    } else {
+        sqlx::query_as("SELECT id,name FROM inbox_draft_attachments WHERE id=ANY($1)")
+            .bind(&gone)
+            .fetch_all(tx.connection())
+            .await?
+            .into_iter()
+            .collect()
+    };
+    // The chat a call names, or a chat one of the files it adds lies in.
+    let talks = |row: &Value| -> Vec<String> {
+        let step = &row["step"]["arguments"];
+        let added = step["attachments"].as_array().into_iter().flatten();
+        std::iter::once(&step["chat_id"])
+            .chain(added.map(|source| &source["chat"]))
+            .filter_map(|id| id.as_str().map(str::to_owned))
+            .collect()
+    };
+    // A chat is called by its group's name or the other person's, to a device that may see chats (as `resolve` asks).
+    let chats = sees("chat") && seen.iter().any(|row| !talks(row).is_empty());
+    let people: std::collections::HashMap<Uuid, String> = match chats {
+        true => tx.chat_directory().await?.into_iter().collect(),
+        false => Default::default(),
+    };
+    // The services a routine is handed, by their names.
+    let handed: Vec<Uuid> = seen
+        .iter()
+        .flat_map(|row| {
+            row["step"]["arguments"]["service_refs"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|id| id.as_str()?.parse().ok())
+        })
+        .collect();
+    let services: Vec<(Uuid, String)> = if handed.is_empty() || !sees("service") {
+        vec![]
+    } else {
+        sqlx::query_as(
+            "SELECT id,title FROM service_access WHERE id=ANY($1) AND user_id=lumen_uid()",
+        )
+        .bind(handed)
+        .fetch_all(tx.connection())
+        .await?
+    };
+    for ((row, full), stays) in rows.iter_mut().zip(&seen).zip(stays) {
         let stored = row["names"].take();
-        let mut names: Map<String, Value> = keys(row)
+        let mut names: Map<String, Value> = keys(full)
             .into_iter()
             .filter_map(|key| {
-                let card = found.get(&key)?;
+                let Some(card) = found.get(&key) else {
+                    let name = several.get(&key.1).filter(|_| sees(&key.0))?;
+                    return Some((key.1.to_string(), json!(name)));
+                };
                 let title = card["title"].as_str()?;
                 let name = match card["sender"].as_str() {
                     Some(sender) => format!("{title} ({sender})"),
@@ -1359,6 +1972,73 @@ async fn named(tx: &mut RequestTransaction, rows: &mut [Value]) -> Result<(), Ap
                 Some((key.1.to_string(), json!(name)))
             })
             .collect();
+        names.extend(
+            items(row)
+                .into_iter()
+                .filter_map(|id| Some((id.to_string(), json!(several.get(&id)?)))),
+        );
+        names.extend(
+            out(row)
+                .into_iter()
+                .filter_map(|id| Some((id.to_string(), json!(gone.get(&id)?)))),
+        );
+        for id in talks(full).into_iter().filter(|_| chats) {
+            if let Ok(chat) = id.parse()
+                && let Ok(name) = crate::chat::called(tx, chat, &people).await
+            {
+                names.insert(id, json!(name));
+            }
+        }
+        // A file of a chat message or of a mail goes by its own name, keyed by message and place, as it will stand
+        // at the draft: the card says which file goes along, not only where it lies.
+        let added = row["step"]["arguments"]["attachments"].as_array();
+        for source in added.into_iter().flatten() {
+            let id = |key: &str| source[key].as_str().and_then(|id| id.parse::<Uuid>().ok());
+            let (holder, place, name): (_, _, Option<String>) = if let Some(mail) =
+                id("message_id").filter(|m| found.contains_key(&("mail".to_owned(), *m)))
+            {
+                let name = sqlx::query_scalar("SELECT part->>'name' FROM inbox_message_states m,jsonb_array_elements(m.metadata->'attachments') part WHERE m.id=$1 AND part->'id'=$2")
+                        .bind(mail)
+                        .bind(SqlJson(&source["part"]))
+                        .fetch_optional(tx.connection())
+                        .await?;
+                (mail, &source["part"], name)
+            } else if let Some(chat) = id("chat").filter(|_| chats) {
+                let name = sqlx::query_scalar("SELECT file->>'name' FROM chat_messages WHERE chat_id=$1 AND seq=$2 AND withdrawn IS NULL")
+                        .bind(chat)
+                        .bind(source["number"].as_i64())
+                        .fetch_optional(tx.connection())
+                        .await?
+                        .flatten();
+                (chat, &source["number"], name)
+            } else {
+                continue;
+            };
+            if let Some(name) = name.and_then(|name| crate::file_upload::filename(&name).ok()) {
+                names.insert(format!("{holder}:{place}"), json!(name));
+            }
+        }
+        names.extend(
+            services
+                .iter()
+                .map(|(id, title)| (id.to_string(), json!(title))),
+        );
+        if let Some((routine, stays)) = stays {
+            for (key, value) in stays {
+                // A list stands as one line, by name where its parts have one.
+                let value = match value {
+                    Value::Array(list) => json!(
+                        list.iter()
+                            .filter_map(Value::as_str)
+                            .map(|part| names.get(part).and_then(Value::as_str).unwrap_or(part))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ),
+                    value => value,
+                };
+                names.insert(format!("{routine}:{key}"), value);
+            }
+        }
         if let Value::Object(then) = stored {
             names.extend(then);
         }
@@ -1455,7 +2135,7 @@ async fn answer(
     let mut tx = begin(db, headers, method).await?;
     let row = act(&mut tx, id, true).await?.ok_or_else(missing)?;
     let open: bool =
-        sqlx::query_scalar("SELECT state='proposed' AND expires>now() FROM acts WHERE id=$1")
+        sqlx::query_scalar("SELECT state='proposed' AND expires>now() AND NOT EXISTS(SELECT 1 FROM tasks t WHERE t.id=acts.task_id AND t.state='cancelled') FROM acts WHERE id=$1")
             .bind(id)
             .fetch_one(tx.connection())
             .await?;
@@ -1484,6 +2164,12 @@ async fn answer(
             .bind(id)
             .execute(tx.connection())
             .await?;
+        // She has answered: what says that the run waits is done now, not only when the step is made.
+        over(
+            &mut tx,
+            row["task_id"].as_str().and_then(|v| v.parse().ok()),
+        )
+        .await?;
         tx.commit().await?;
         let value = crate::acts_tool::run(
             db,
@@ -1523,7 +2209,8 @@ pub(crate) async fn undo(
 }
 
 /// „Zurücknehmen“ of a card with several steps: one request for the steps, in the order they are to be taken back (the newest
-/// first, `chain_back`), each as `undo` takes one back, in a request that is hers like it, and stopping at the first that is refused.
+/// first, `chain_back`), each as `undo` takes one back, in a request that is hers like it. What cannot be taken back (any
+/// more) stays as it is and stops none of the others; the answer then says why, as the first of them said it.
 pub(crate) async fn undo_card(
     State(db): State<Database>,
     request: Request,
@@ -1533,14 +2220,54 @@ pub(crate) async fn undo_card(
     let card: Back = serde_json::from_value(value).map_err(|_| invalid())?;
     card_of(&card.ids)?;
     crate::telemetry::owned_request(async move {
-        let mut taken = Vec::new();
+        let mut taken: Vec<Value> = Vec::new();
+        let mut stayed = None;
+        // Mailboxes that did not let us in: their other steps stay done, without waiting for each of them.
+        let mut closed = Vec::new();
         for id in card.ids {
-            let Json(step) = take_back(&db, &headers, id).await?;
-            taken.push(step);
+            if !closed.is_empty()
+                && mailbox(&db, &headers, id)
+                    .await?
+                    .is_some_and(|account| closed.contains(&account))
+            {
+                continue;
+            }
+            match take_back(&db, &headers, id).await {
+                Ok(Json(step)) => taken.push(step),
+                Err(error) if error.0 == StatusCode::CONFLICT => {
+                    if error.1 == crate::acts_mail::UNREACHED {
+                        closed.extend(mailbox(&db, &headers, id).await?);
+                    }
+                    stayed.get_or_insert(error);
+                }
+                Err(error) => return Err(error),
+            }
         }
-        Ok(Json(Value::Array(taken)))
+        let Some(error) = stayed else {
+            return Ok(Json(Value::Array(taken)));
+        };
+        // One step's reason is not the answer for a card of which something was, or may have been, taken back.
+        let any = |state: &str| taken.iter().any(|step| step["state"] == state);
+        Err(ApiError(StatusCode::CONFLICT, match (any("undone"), any("undo_failed")) {
+            (true, _) if !closed.is_empty() => "Ein Teil wurde zurückgenommen. Das Postfach war nicht erreichbar; was noch als erledigt dasteht, ist unverändert.",
+            (true, _) if error.1.starts_with("Inzwischen geändert") => "Ein Teil wurde zurückgenommen. Anderes wurde inzwischen geändert; Zurücknehmen würde etwas Neueres überschreiben, darum bleibt es so.",
+                (true, _) => "Ein Teil wurde zurückgenommen, der Rest nicht. Was noch als erledigt dasteht, ist unverändert.",
+            (false, true) => "Nicht alles ließ sich zurücknehmen. Was noch als erledigt dasteht, ist unverändert.",
+            (false, false) => error.1,
+        }))
     })
     .await
+}
+
+/// The mail account a step changed a mail in.
+async fn mailbox(db: &Database, headers: &HeaderMap, id: Uuid) -> Result<Option<Uuid>, ApiError> {
+    let mut tx = begin(db, headers, &Method::POST).await?;
+    let account = sqlx::query_scalar("SELECT m.account_id FROM acts a JOIN inbox_message_states m ON m.id=(a.undo#>>'{change,message_id}')::uuid WHERE a.id=$1 AND a.user_id=lumen_uid() AND a.undo->>'op'='mail_change'")
+        .bind(id)
+        .fetch_optional(tx.connection())
+        .await?;
+    tx.commit().await?;
+    Ok(account)
 }
 
 async fn take_back(db: &Database, headers: &HeaderMap, id: Uuid) -> Result<Json<Value>, ApiError> {
@@ -1589,26 +2316,22 @@ async fn take_back(db: &Database, headers: &HeaderMap, id: Uuid) -> Result<Json<
     sqlx::query("SAVEPOINT act_undo")
         .execute(tx.connection())
         .await?;
-    match reverse(db, &mut tx, &row, way).await {
-        Ok(()) => {}
+    let mut kept = match reverse(db, &mut tx, &row, way).await {
+        Ok(kept) => kept,
         Err(error) if error.0.is_client_error() => {
-            // Something changed it since: the step stays, and the person learns why.
+            // The step stays, and the person learns why. A conflict, so a card goes on with its other steps.
             sqlx::query("ROLLBACK TO SAVEPOINT act_undo")
                 .execute(tx.connection())
                 .await?;
             tx.commit().await?;
-            return Err(ApiError(
-                StatusCode::CONFLICT,
-                "Inzwischen geändert. Zurücknehmen würde etwas Neueres überschreiben, darum bleibt es so.",
-            ));
+            return Err(ApiError(StatusCode::CONFLICT, refused(error.1)));
         }
         Err(error) => return Err(error),
-    }
+    };
     // What the step made no longer leads back to a message.
     crate::chat_links::unmake(&mut tx, &row["undo"]["made"]).await?;
     // Only a way back made while the target stood where the chain says (no change of anybody else since) is passed on to
     // the steps before it.
-    let mut kept = None;
     if let (Some((now, expected)), Some(target)) = (chained, row["undo"]["target"].as_str())
         && now == Some(expected)
         && let Some(after) = revision_of(&mut tx, target).await?
@@ -1629,40 +2352,93 @@ async fn reverse(
     tx: &mut RequestTransaction,
     row: &Value,
     way: &str,
-) -> Result<(), ApiError> {
+) -> Result<Option<Value>, ApiError> {
     let undo = &row["undo"];
     let revision = |undo: &Value| undo["revision"].as_i64().ok_or_else(invalid);
     match way {
+        // Out of the bin again, or back into it: every thing the step moved, while nobody touched it since.
+        "bin" => {
+            let bin = !undo["trashed"].as_bool().ok_or_else(invalid)?;
+            let (mut done, mut kept) = (vec![], undo.clone());
+            for item in kept["items"].as_array_mut().ok_or_else(invalid)? {
+                let kind = item["kind"].as_str().ok_or_else(invalid)?.to_owned();
+                let id = identity(&item["id"])?;
+                // Where the steps made after it on the card were taken back again, it stands at what they left.
+                let step = json!({"task_id":row["task_id"],"undo":item});
+                let at = chain_back(tx, &step, revision(item)?).await?;
+                let (_, next) = crate::trash_tool::put(tx, db.origin(), &kind, id, at, bin).await?;
+                done.push(json!({"kind":kind,"id":id,"revision":next}));
+                // It stood where the card says, or the line above had refused: the steps before it count from here.
+                item["after"] = json!(next);
+            }
+            crate::trash_tool::remember(tx, identity(&row["task_id"])?, &done).await?;
+            return Ok(Some(kept));
+        }
         "note" => {
-            crate::document_write::delete_in(
-                tx,
-                identity(&undo["note"])?,
-                undo["revision"].as_i64().ok_or_else(invalid)?,
-            )
-            .await
+            let note = identity(&undo["note"])?;
+            // In the bin it is not found any more; that it lies there is what she is told.
+            let binned: Option<bool> =
+                sqlx::query_scalar("SELECT deleted FROM documents WHERE id=$1 AND kind='note'")
+                    .bind(note)
+                    .fetch_optional(tx.connection())
+                    .await?;
+            crate::trash_tool::state(binned == Some(true), true)?;
+            crate::document_write::delete_in(tx, note, revision(undo)?).await
         }
         "reminder" => {
             let done = sqlx::query("UPDATE notifications SET archived=true,resolved=true,read=true,push_pending=false,updated=clock_timestamp() WHERE id=$1 AND user_id=lumen_uid() AND kind='reminder' AND reminder_key=$2 AND NOT archived")
                 .bind(undo["reminder"].as_i64().ok_or_else(invalid)?)
                 .bind(identity(if undo["key"].is_null() { &row["id"] } else { &undo["key"] })?)
                 .execute(tx.connection()).await?;
+            // Neither its key nor its kind ever changes: only one she has archived is not taken.
             if done.rows_affected() != 1 {
-                return Err(ApiError(StatusCode::CONFLICT, "Inzwischen geändert."));
+                return Err(ApiError(
+                    StatusCode::CONFLICT,
+                    "Die Erinnerung ist schon archiviert.",
+                ));
             }
-            crate::events::account(tx, "notification.changed", json!({"id":undo["reminder"]}))
+            crate::events::account(tx, "notification.changed", json!({"id":undo["reminder"]})).await
+        }
+        // What a save of a household entry found is put back; a new one goes to the archive.
+        "household_change" => {
+            let mut was = undo["before"].clone();
+            was["revision"] = json!(chain_back(tx, row, revision(undo)?).await?);
+            crate::mcp_household::save_in(tx, crate::mcp_household::entry(was)?)
                 .await
+                .map(|_| ())
+        }
+        // What a change of a task found is put back.
+        "task_change" => {
+            let id = identity(&undo["task"])?;
+            let at = chain_back(tx, row, revision(undo)?).await?;
+            binned_since(tx, id, at).await?;
+            let mut fields = undo["before"].as_object().ok_or_else(invalid)?.clone();
+            let text = fields.remove("text");
+            crate::inbox_tasks::change_in(tx, id, at, &fields).await?;
+            if let Some(text) = text {
+                crate::inbox_tasks::restore_text(tx, id, &text).await?;
+            }
+            Ok(())
         }
         // Into the bin of the Aufgaben, while she has not touched it since.
         "task" => {
+            let id = identity(&undo["task"])?;
+            let at = chain_back(tx, row, revision(undo)?).await?;
+            binned_since(tx, id, at).await?;
             let done = sqlx::query("UPDATE inbox_tasks SET trashed=true,revision=revision+1,updated=now() WHERE id=$1 AND revision=$2 AND NOT trashed")
-                .bind(identity(&undo["task"])?)
-                .bind(undo["revision"].as_i64().ok_or_else(invalid)?)
+                .bind(id)
+                .bind(at)
                 .execute(tx.connection())
                 .await?;
             if done.rows_affected() != 1 {
                 return Err(ApiError(StatusCode::CONFLICT, "Inzwischen geändert."));
             }
             Ok(())
+        }
+        "draft_change" => {
+            let at = chain_back(tx, row, revision(undo)?).await?;
+            crate::inbox_draft_write::restore(tx, identity(&undo["draft"])?, at, &undo["before"])
+                .await
         }
         "mail_sort" => {
             let mut value = undo["before"].clone();
@@ -1687,16 +2463,26 @@ async fn reverse(
             .map(|_| ())
         }
         // An Aufgabe archived again, or (`archived` false) one that was archived put back.
-        "project_task" => crate::project_items::archive_item(
-            tx,
-            identity(&undo["project"])?,
-            identity(&undo["item"])?,
-            undo["revision"].as_i64().ok_or_else(invalid)?,
-            undo["archived"] != false,
-            true,
-        )
-        .await
-        .map(|_| ()),
+        "project_task" => {
+            let (project, item) = (identity(&undo["project"])?, identity(&undo["item"])?);
+            let (at, archive) = (revision(undo)?, undo["archived"] != false);
+            // Changed since and already where this would put it: she did that herself.
+            let now: Option<(i64, bool)> = sqlx::query_as(
+                "SELECT revision::bigint,archived FROM project_items WHERE project_id=$1 AND id=$2",
+            )
+            .bind(project)
+            .bind(item)
+            .fetch_optional(tx.connection())
+            .await?;
+            if let Some((now, archived)) = now
+                && now != at
+            {
+                crate::trash_tool::state(archived, archive)?;
+            }
+            crate::project_items::archive_item(tx, project, item, at, archive, true)
+                .await
+                .map(|_| ())
+        }
         "project_update" => {
             let before = &undo["before"];
             let at = chain_back(tx, row, revision(undo)?).await?;
@@ -1711,20 +2497,49 @@ async fn reverse(
             .await
             .map(|_| ())
         }
-        "file" => crate::drive_edit::edit_file(
-            tx,
-            identity(&undo["file"])?,
-            &json!({"name":undo["name"],"revision":undo["revision"],"folder_id":undo["folder_id"],"trashed":true}),
-            false,
-            false,
-            db.origin(),
-        )
-        .await
-        .map(|_| ()),
+        "file" => {
+            let file = identity(&undo["file"])?;
+            crate::trash_tool::put(tx, db.origin(), "file", file, revision(undo)?, true)
+                .await
+                .map(drop)
+        }
+        // The version from before is the file again, as with „Als neue Fassung“ in the app, while the file still holds
+        // the bytes this step saved (Photos changes a picture in place). Those may be a version of their own again, where
+        // a later step of the card was taken back.
+        "version" => {
+            let (file, previous) = (identity(&undo["file"])?, identity(&undo["previous"])?);
+            let now: Option<(Uuid, bool)> = sqlx::query_as(
+                "SELECT c.id,c.sha256=$2 FROM files f JOIN files c ON c.data_owner=f.data_owner AND c.family=f.family AND c.current WHERE f.id=$1",
+            )
+            .bind(file)
+            .bind(undo["sha256"].as_str().ok_or_else(invalid)?)
+            .fetch_optional(tx.connection())
+            .await?;
+            let now = match now {
+                Some((now, true)) => now,
+                Some(_) => return Err(ApiError(StatusCode::CONFLICT, "Inzwischen geändert.")),
+                // Deleted for good, or not shared with her any more.
+                None => return Err(ApiError(StatusCode::NOT_FOUND, "Datei nicht gefunden.")),
+            };
+            let _slot = db.upload_slot_now()?;
+            crate::file_copy::restore_in(db, tx, previous, now)
+                .await
+                .map(|_| ())
+        }
         // The wake that ends the quiet time stops with it (`wake::stop`, as when she ends the wake in the list).
         "quiet" => crate::wake::stop(tx, identity(&row["step"]["wake"])?).await,
         _ => Err(invalid()),
+    }?;
+    Ok(None)
+}
+
+/// An Aufgabe she has put into the bin since: that it lies there is why it stays, not a newer state.
+async fn binned_since(tx: &mut RequestTransaction, id: Uuid, at: i64) -> Result<(), ApiError> {
+    let now = crate::inbox_tasks::row(tx, id).await?;
+    if now["revision"] != at {
+        crate::trash_tool::state(now["trashed"] == true, true)?;
     }
+    Ok(())
 }
 
 fn missing() -> ApiError {
@@ -1765,7 +2580,7 @@ async fn woken(db: &Database, headers: &HeaderMap, row: &Value) {
     };
     let told = async {
         let mut tx = begin(db, headers, &Method::POST).await?;
-        crate::wake::allowed(&mut tx, turn, db.origin()).await?;
+        crate::wake::allowed(&mut tx, turn, db.origin(), false).await?;
         tx.commit().await?;
         Ok::<_, ApiError>(())
     };
@@ -1809,9 +2624,15 @@ mod tests {
         ] {
             assert!(held.contains(&tool), "{tool}");
         }
-        assert_eq!(held.len(), 28, "{held:?}");
+        assert_eq!(held.len(), 33, "{held:?}");
         for tool in &held {
-            let (title, step) = tool_step(tool, &json!({"x": 1})).expect(tool);
+            // A tool over several kinds of things (`areas`) stands where the things of the call stand.
+            let call = if *tool == "lumen_trash" {
+                json!({"items": [{"kind": "note"}]})
+            } else {
+                json!({"x": 1})
+            };
+            let (title, step) = tool_step(tool, &call).expect(tool);
             let area = shaped(&Input {
                 title,
                 why: vec![],
@@ -1823,7 +2644,19 @@ mod tests {
                 ["tasks", "files", "mail", "notes", "household"].contains(&area),
                 "{tool}: {area}"
             );
-            assert_eq!(held_area_of(tool), Some(area));
+            if *tool != "lumen_trash" {
+                assert_eq!(held_area_of(tool), Some(area));
+            }
+        }
+        // Every area such a tool names is one a stored step can have.
+        for spec in crate::tool_contract::all().values() {
+            for area in spec["areas"].as_object().into_iter().flatten() {
+                let area = area.1.as_str().unwrap_or_default();
+                assert!(
+                    ["tasks", "files", "mail", "notes", "household"].contains(&area),
+                    "{area}"
+                );
+            }
         }
         assert_eq!(held_area_of("lumen_drive_pdf_export"), Some("files"));
         assert_eq!(held_area_of("lumen_bookmarks_save"), Some("tasks"));
@@ -1854,7 +2687,7 @@ mod tests {
             why: vec![],
             step,
         };
-        let step = json!({"kind":"tool","tool":"lumen_drive_edit","arguments":{"id":Uuid::nil(),"revision":1,"action":"trash"},"back":false});
+        let step = json!({"kind":"tool","tool":"lumen_drive_edit","arguments":{"id":Uuid::nil(),"revision":1,"action":"rename","name":"a"},"back":false});
         assert_eq!(shaped(&input(step.clone())).ok(), Some("files"));
         // The way back is one the contract has (`WAYS`), or none.
         let mut back = step.clone();

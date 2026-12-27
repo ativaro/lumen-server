@@ -23,7 +23,7 @@ async (page, screenshot) => {
   const steer = guide(3, "Steuern", "draft", "Startet und stoppt Dienste.", [["changes", "svc start <name>", "start"], ["reads", "svc status <name>", "read"]]);
   const a = system(1, "infra-test", [learn, check(1), steer]), b = system(2, "infra-zwei", [learn, check(2)]);
   const systems = [a, b];
-  const state = {access: "read_only", systems, findings: [], plans: [], log: [], proposals: [], stopped: false, objects: [], connections: [], services: [],
+  const state = {access: "read_only", systems, findings: [], log: [], proposals: [], stopped: false, objects: [], connections: [], services: [],
     intro: {title: "Kennenlernen", hash: "c".repeat(64), purpose: "", commands: []}, can_add_ssh: true, admin: false, ranges: [], checked: null, last_run: null, metrics: [], thresholds: [], incidents: [], events: [], desired: [], desired_results: [], advisories: [], wishes: [], standing: [], wake_groups: []};
   const task = {id: id("7", 1), title: "Infrastruktur", prompt: "", state: "running", result: null, error: null, revision: 1, created: now, kind: "assistant", can_write: true};
   const calls = [];

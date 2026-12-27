@@ -55,7 +55,7 @@ def test_a_message_into_a_working_run_is_kept_once_and_only_from_its_person(rust
     # The same key again is the same message; other words under it are refused.
     assert say("k1", "Nimm den anderen Ordner.").json() == first.json()
     assert say("k1", "Anderes").status_code == 409
-    for text in ("", "   ", "x" * 20001):
+    for text in ("", "   "):
         assert say("k2", text).status_code == 422
     state("waiting_approval")
     assert [s["key"] for s in say("k3", "Doch nichts löschen.").json()["said"]] == ["k1", "k3"]

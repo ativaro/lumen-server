@@ -79,7 +79,7 @@ async (page, screenshot) => {
   const unasked = {...plan, id: id("a", 3), state: "failed", finding_id: id("3", 4), action: "", reason: "mail antwortet nicht.", line: "vmctl start mail", guide: "Steuern", created: earlier,
     decided: earlier, unasked: true, allowance_id: id("e", 1), allowable: null, detail: "Schritt 2 von 2: beendet mit 3",
     steps: [{kind: "changes", line: "vmctl start mail", hash: "d".repeat(64), guide: "Steuern", state: "completed"}, {kind: "reads", line: "vmctl state mail", hash: "d".repeat(64), guide: "Steuern", state: "failed"}]};
-  const state = {access: "read_only", systems, findings, plans: [], log: [], proposals: [plan, unasked, done], stopped: false, objects, connections: [], services: [], intro: {title: "Kennenlernen", hash: "c".repeat(64), purpose: "", commands: []},
+  const state = {access: "read_only", systems, findings, log: [], proposals: [plan, unasked, done], stopped: false, objects, connections: [], services: [], intro: {title: "Kennenlernen", hash: "c".repeat(64), purpose: "", commands: []},
     can_add_ssh: true, admin: false, ranges: [], checked: earlier, last_run: {task_id: id("7", 0), state: "completed", started: earlier},
     metrics: [], thresholds: [], incidents: [], events: [], desired: [], desired_results: [], advisories: [], wishes: [], standing: [], wake_groups: []};
   const calls = [];

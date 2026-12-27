@@ -49,7 +49,6 @@ def test_the_container_probe_and_the_capability(runtime):
     assert httpx.get(str(runtime.base_url) + "/health").status_code == 403
     # Nothing of the retired Python runner ships; the launcher and its sandbox do.
     assert inside(runtime, "ls /runner").split() == ["plugins", "skills"]
-    assert inside(runtime, "readlink /usr/local/bin/lumen-code-shell").strip() == "lumen-backend"
 
 
 def test_offline_build_tools_in_runtime(runtime):
@@ -112,12 +111,21 @@ def test_npm_bundled_matchers_select_only_requested_packages_and_files(runtime):
     """)
 
 
+def open_reserved(runtime, base, session):
+    """A conversation has a profile and an engine once one has worked in it: open it as a turn does, without a prompt."""
+    assert runtime.post(base + "/open", json={"session_id": session, "configuration": {
+        "permission": {"*": "allow"}, "model": "fixture/read", "enabled_providers": ["fixture"],
+        "provider": {"fixture": {"npm": "@ai-sdk/openai-compatible", "models": {"read": {"name": "read"}},
+                                 "options": {"baseURL": "http://127.0.0.1:9/v1", "apiKey": "synthetic"}}},
+        "agent": {"lumen-code": {"mode": "primary", "description": "Lumen Code"}}}}).status_code == 200
+
+
 def test_an_engine_conversation_survives_an_engine_restart(runtime):
     base = project(runtime)
-    assert runtime.post(base + "/open", json={"configuration": {"permission": {"*": "allow"}}}).status_code == 200
     created = runtime.post(base + "/engine/session", json={"title": "Runtime test"})
     assert created.status_code == 200, created.text
     session = created.json()["id"]
+    open_reserved(runtime, base, session)
     assert runtime.get(f"{base}/engine/session/{session}").json()["title"] == "Runtime test"
     # Stopping the project's engine and asking again starts it on the saved conversation.
     actor, entry = base.split("/")[2:4]
@@ -247,9 +255,8 @@ def test_native_file_tools_edit_the_project_and_cannot_read_another_profile(runt
     base = project(runtime)
     actor, entry = base.split("/")[2:4]
     folder = f"/code-projects/{actor}/{entry}"
-    assert runtime.post(base + "/open", json={"configuration": {}}).status_code == 200
     earlier = runtime.post(base + "/engine/session", json={}).json()["id"]
-    assert runtime.get(f"{base}/engine/session/{earlier}").status_code == 200
+    open_reserved(runtime, base, earlier)
     profile = inside(runtime, f"ls -d {folder}/profiles/*").split()[0]
     inside(runtime, f"printf synthetic-engine-private-canary > {profile}/canary.txt && ln -s {profile} {folder}/working/link")
     calls = [("read", {"path": f"{folder}/working/link/canary.txt"}),

@@ -160,10 +160,10 @@ impl Source {
                     .bind(task).fetch_optional(call.request.connection()).await?.ok_or(DENIED)?;
                 let selection =
                     crate::conversation_context::load(&mut call.request, &context.0).await?;
-                let (reference, _) = selection
+                let reference = selection
                     .refs
                     .iter()
-                    .find(|(r, _)| r.kind == "file" && r.id == id)
+                    .find(|r| r.kind == "file" && r.id == id)
                     .ok_or(DENIED)?;
                 let row = crate::task_sources::file_row(
                     &mut call.request,
@@ -176,7 +176,7 @@ impl Source {
             }
         };
         let file = scratch_file().await?;
-        let object = Object::open(location, false).await?;
+        let object = Object::open(location).await?;
         let file = crate::file_copy::verified(object, &row, Some(file), true)
             .await?
             .ok_or_else(invalid)?

@@ -30,7 +30,7 @@ async page => {
   // The chat of a marked message need not be the one the question stands in.
   const beside = '60000000-0000-4000-8000-000000000009';
   // The server says what each tool is called with the step (`label`, `tool_contract.json`).
-  const toolSaid=rows=>rows.map(row=>row.step&&row.step.kind==='tool'?{...row,label:({lumen_bookmarks_save:'Lesezeichen speichern',lumen_drive_copy:'Drive-Datei kopieren',lumen_drive_create_folder:'Drive-Ordner anlegen',lumen_drive_edit:'Drive-Datei ändern',lumen_drive_pdf_export:'PDF aus Drive-Dateien erstellen',lumen_house_call:'Im Haus schalten',lumen_inbox_change:'Mail im Postfach ändern',lumen_inbox_contact_archive:'Kontakt-Papierkorb ändern',lumen_inbox_contact_save:'Kontakt speichern',lumen_inbox_organize:'Mail in der Inbox sortieren',lumen_inbox_task_create:'Aufgabe anlegen',lumen_notes_create:'Notiz anlegen',lumen_notification_remind:'Erinnerung anlegen',lumen_project_create:'Projekt anlegen',lumen_project_link:'In ein Projekt legen',lumen_project_task_archive:'Aufgabe im Projekt in den Papierkorb legen oder wiederherstellen',lumen_project_task_update:'Aufgabe im Projekt ändern',lumen_project_update:'Projekt ändern',lumen_project_task_create:'Aufgabe in einem Projekt',lumen_project_task_remind:'Erinnerung für eine Aufgabe im Projekt setzen',lumen_project_unlink:'Verknüpfung aus einem Projekt entfernen'})[row.step.tool]}:row);
+  const toolSaid=rows=>rows.map(row=>row.step&&row.step.kind==='tool'?{...row,label:({lumen_bookmarks_save:'Lesezeichen speichern',lumen_drive_copy:'Drive-Datei kopieren',lumen_drive_create_folder:'Drive-Ordner anlegen',lumen_drive_edit:'Datei oder Ordner ändern',lumen_drive_pdf_export:'PDF aus Drive-Dateien erstellen',lumen_house_call:'Im Haus schalten',lumen_inbox_change:'Mail im Postfach ändern',lumen_inbox_contact_archive:'Kontakt-Papierkorb ändern',lumen_inbox_contact_save:'Kontakt speichern',lumen_inbox_organize:'Mail in der Inbox sortieren',lumen_inbox_task_create:'Aufgabe speichern',lumen_notes_create:'Notiz anlegen',lumen_notification_remind:'Erinnerung anlegen',lumen_project_create:'Projekt anlegen',lumen_project_link:'In ein Projekt legen',lumen_project_task_archive:'Aufgabe im Projekt in den Papierkorb legen oder wiederherstellen',lumen_project_task_update:'Aufgabe im Projekt ändern',lumen_project_update:'Projekt ändern',lumen_project_task_create:'Aufgabe in einem Projekt',lumen_project_task_remind:'Erinnerung für eine Aufgabe im Projekt setzen',lumen_project_unlink:'Verknüpfung aus einem Projekt entfernen'})[row.step.tool]}:row);
   let runs = [], acts = [];
   const soon = new Date(now + 20 * 3600_000); soon.setHours(14, 0, 0, 0);
   if (soon.getTime() - now > 24 * 3600_000) soon.setTime(now + 3 * 3600_000);
@@ -177,6 +177,9 @@ async page => {
     asked.length = 0;
     await page.goto(origin + '/?app=chat');
     await card.click();
+    await page.waitForFunction(() => document.querySelector('#ch-side textarea')?.value.startsWith('Was muss ich vor meinem Termin am'));
+    assert(!asked.length, 'sent by the tap: ' + asked);
+    await page.getByRole('button', { name: 'An Lumen senden', exact: true }).click();
     await page.waitForTimeout(500);
     assert(asked.length === 1 && asked[0].startsWith('Was muss ich vor meinem Termin am') && !asked[0].includes('Gartenhaus'), 'next, without the chat: ' + asked);
     one.again = await page.getByRole('button', { name: 'Um 9:30 nochmal zeigen' }).count();

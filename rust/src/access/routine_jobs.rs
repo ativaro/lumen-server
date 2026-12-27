@@ -4,6 +4,31 @@ use serde_json::Value;
 use sqlx::types::Json;
 use uuid::Uuid;
 
+/// The sync filed new mail for `$user` since the look before `$next`: a rule or routine on new mail then looks at once
+/// (`woken`) instead of waiting out its 15 seconds. One that pauses longer (a provider said so) waits.
+macro_rules! mail_came {
+    ($user:literal, $next:literal) => {
+        concat!(
+            "EXISTS(SELECT 1 FROM mail_accounts a JOIN inbox_message_states m ON m.account_id=a.id AND m.folder='INBOX' WHERE a.user_id=", $user,
+            " AND m.updated>", $next, "-interval '15 seconds' AND m.created>", $next, "-interval '15 seconds')"
+        )
+    };
+}
+
+/// A run (`$b`) whose step waits for the person and can do nothing until she answers or her time is up: the clock neither
+/// reads its sources again for it nor lets it take a place among the due ones.
+macro_rules! waits_for_her {
+    ($b:literal) => {
+        concat!(
+            "EXISTS(SELECT 1 FROM tasks w WHERE w.id=(",
+            $b,
+            ".value->'steps'->",
+            $b,
+            ".cursor->>'waiting')::uuid AND (w.state='waiting_approval' OR EXISTS(SELECT 1 FROM acts a WHERE a.task_id=w.id AND a.state='proposed' AND a.expires>clock_timestamp()) OR EXISTS(SELECT 1 FROM proposals p WHERE p.task_id=w.id AND p.state='pending' AND p.expires>clock_timestamp())))"
+        )
+    };
+}
+
 impl Database {
     /// The Messwerte of the Infrastructure app whose time has come, claimed: their next time is set
     /// before they are read, so that a slow line is never read twice. At most 50 per tick.
@@ -27,7 +52,7 @@ impl Database {
     /// Open Störfälle older than 15 minutes that have not woken their owner yet, at a system or a
     /// group set to „Weckt dich“, across accounts.
     pub(crate) async fn infrastructure_wake_due(&self) -> Result<Vec<(Uuid, Uuid)>, Error> {
-        Ok(sqlx::query_as("SELECT i.id,i.user_id FROM infrastructure_incidents i JOIN users u ON u.id=i.user_id WHERE u.active AND i.state='open' AND i.woken IS NULL AND i.opened<=now()-interval '15 minutes' AND EXISTS(SELECT 1 FROM infrastructure_systems s WHERE s.id=ANY(i.systems) AND (s.wake OR EXISTS(SELECT 1 FROM infrastructure_wake_groups g WHERE g.user_id=i.user_id AND g.name=ANY(s.groups)))) ORDER BY i.opened,i.id LIMIT 50")
+        Ok(sqlx::query_as("SELECT i.id,i.user_id FROM infrastructure_incidents i JOIN users u ON u.id=i.user_id WHERE u.active AND i.state='open' AND i.woken IS NULL AND i.opened<=now()-interval '15 minutes' AND (EXISTS(SELECT 1 FROM infrastructure_systems s WHERE s.id=ANY(i.systems) AND (s.wake OR EXISTS(SELECT 1 FROM infrastructure_wake_groups g WHERE g.user_id=i.user_id AND g.name=ANY(s.groups)))) OR EXISTS(SELECT 1 FROM infrastructure_share_wakes w JOIN infrastructure_shares m ON m.owner_id=w.owner_id AND m.user_id=w.user_id WHERE w.owner_id=i.user_id AND m.notify AND m.role<>'read' AND i.opened>w.since-interval '15 minutes')) ORDER BY i.opened,i.id LIMIT 50")
             .fetch_all(&self.pool)
             .await?)
     }
@@ -66,7 +91,7 @@ impl Database {
         let Some(mut guard) = self.worker_lock(86249003).await? else {
             return Ok(None);
         };
-        let rows:Vec<Json<Value>> = sqlx::query_scalar("SELECT to_jsonb(r) FROM routines r JOIN users u ON u.id=r.user_id WHERE r.enabled AND u.active AND lumen_data_actor_role(r.data_owner,u.id) IN ('manager','editor') AND r.next_run<=$1::text::timestamptz ORDER BY r.next_run,r.id")
+        let rows:Vec<Json<Value>> = sqlx::query_scalar(concat!("SELECT to_jsonb(r)||jsonb_build_object('woken',r.next_run>$1::text::timestamptz) FROM routines r JOIN users u ON u.id=r.user_id WHERE r.enabled AND u.active AND lumen_data_actor_role(r.data_owner,u.id) IN ('manager','editor') AND (r.next_run<=$1::text::timestamptz OR r.next_run<=$1::text::timestamptz+interval '15 seconds' AND r.trigger='mail.received' AND ", mail_came!("r.user_id", "r.next_run"), ") ORDER BY r.next_run,r.id"))
             .bind(now).fetch_all(&mut *guard).await?;
         Ok(Some(RoutineSchedule {
             _guard: guard,
@@ -93,7 +118,7 @@ impl Database {
         if !acquired {
             return Ok(None);
         }
-        let rows:Vec<Json<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('trigger',true,'entry_id',t.entry_id,'owner_id',t.owner_id,'revision',t.revision,'entry_revision',t.entry_revision) FROM code_block_triggers t JOIN users u ON u.id=t.owner_id WHERE t.enabled AND u.active AND t.next_run<=$1::text::timestamptz ORDER BY t.updated LIMIT 20")
+        let rows:Vec<Json<Value>> = sqlx::query_scalar(concat!("SELECT jsonb_build_object('trigger',true,'entry_id',t.entry_id,'owner_id',t.owner_id,'revision',t.revision,'entry_revision',t.entry_revision,'woken',t.next_run>$1::text::timestamptz) FROM code_block_triggers t JOIN users u ON u.id=t.owner_id WHERE t.enabled AND u.active AND (t.next_run<=$1::text::timestamptz OR t.next_run<=$1::text::timestamptz+interval '15 seconds' AND t.observed ? 'high' AND ", mail_came!("t.owner_id", "t.next_run"), ") AND NOT EXISTS(SELECT 1 FROM code_block_runs b WHERE b.entry_id=t.entry_id AND (b.state='waiting_approval' OR b.state='running' AND ", waits_for_her!("b"), ")) ORDER BY t.updated LIMIT 20"))
             .bind(now).fetch_all(&mut *guard).await?;
         Ok(Some(RoutineSchedule {
             _guard: guard,
@@ -105,7 +130,7 @@ impl Database {
 impl RoutineSchedule {
     /// Running typed runs, read after this tick's trigger starts were committed.
     pub(crate) async fn block_runs(&mut self, now: &str) -> Result<Vec<Value>, Error> {
-        let rows: Vec<Json<Value>> = sqlx::query_scalar::<_,Json<Value>>("SELECT jsonb_build_object('trigger',false,'id',b.id,'entry_id',b.entry_id,'owner_id',b.owner_id,'revision',b.revision,'remote',b.value->'remote_proof'->>'kind') FROM code_block_runs b JOIN users u ON u.id=b.owner_id WHERE u.active AND b.state='running' AND b.value->'plan'->>'version'='3' AND (b.value->>'model_wait_until' IS NULL OR (b.value->>'model_wait_until')::timestamptz<=$1::text::timestamptz) ORDER BY b.updated LIMIT 20")
+        let rows: Vec<Json<Value>> = sqlx::query_scalar::<_,Json<Value>>(concat!("SELECT jsonb_build_object('trigger',false,'id',b.id,'entry_id',b.entry_id,'owner_id',b.owner_id,'revision',b.revision,'remote',b.value->'remote_proof'->>'kind') FROM code_block_runs b JOIN users u ON u.id=b.owner_id WHERE u.active AND b.state='running' AND b.value->'plan'->>'version'='3' AND (b.value->>'model_wait_until' IS NULL OR b.value->'steps'->b.cursor->>'task_id' IS NOT NULL OR (b.value->>'model_wait_until')::timestamptz<=$1::text::timestamptz) AND NOT ", waits_for_her!("b"), " ORDER BY b.updated LIMIT 20"))
             .bind(now).fetch_all(&mut *self._guard).await?;
         Ok(rows.into_iter().map(|v| v.0).collect())
     }

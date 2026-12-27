@@ -35,10 +35,9 @@ def test_empty_legacy_conversation_scope_does_not_hide_accessible_drive_files(dr
     assert {row["id"] for row in client.get("/api/files").json()} == expected
     for destination in (DataOwner(user['id']), old_conversation_storage):
         task = drive_task(client, user, destination=destination)
-        for name in ("lumen_drive_search", "lumen_files_search"):
-            rows = drive_invoke(task, name, {})
-            assert {row["id"] for row in rows} == expected
-            assert all("text" not in row and "workspace_id" not in row for row in rows)
+        rows = drive_invoke(task, "lumen_files_search", {})
+        assert {row["id"] for row in rows} == expected
+        assert all("text" not in row and "workspace_id" not in row for row in rows)
 
     # A conversation shared with another reader must not reveal the user's private files.
     with connection() as db:
@@ -51,5 +50,5 @@ def test_empty_legacy_conversation_scope_does_not_hide_accessible_drive_files(dr
     # Revocation affects the next lookup, even for the resumed historical conversation.
     with connection() as db:
         db.execute("DELETE FROM project_collection_members WHERE project_id=(%s::lumen_data_owner).project_id AND user_id=%s", (shared, user["id"]))
-    rows = drive_invoke(drive_task(client, user, destination=old_conversation_storage), "lumen_drive_search", {})
+    rows = drive_invoke(drive_task(client, user, destination=old_conversation_storage), "lumen_files_search", {})
     assert [row["id"] for row in rows] == [str(personal_id)]

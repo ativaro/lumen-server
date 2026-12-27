@@ -3,13 +3,29 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { stepText, stepTitle, type Step } from "./acts";
 import { api } from "./api";
-import { tr } from "./i18n";
+import { tr, trLines } from "./i18n";
 import { AskText, type Ask } from "./tool-approval";
 import "./conversations.css";
 
 type Act = Step & { task_id: string; can_decide: boolean; can_undo: boolean };
 
 export const DECIDED = "lumen:steps-decided";
+
+/** Every step of these runs; the list without them is only a page of the newest (`acts::list`). */
+export const stepsOf = <T,>(tasks: string[]) => api<T[]>(`/acts?tasks=${tasks.join()}`);
+
+/** The titles of many steps in one line, equal ones once with their number: „Notiz anlegen (500×)“. */
+function titles(rows: Act[]) {
+  const all = new Map<string, number>();
+  for (const step of rows) all.set(stepTitle(step), (all.get(stepTitle(step)) ?? 0) + 1);
+  return [...all].map(([title, many]) => many > 1 ? `${title} (${many}×)` : title).join(" · ");
+}
+/** Steps that did not work, by the reason: each reason is said once. */
+function byReason(rows: Act[], reason: (step: Act) => string) {
+  const all = new Map<string, Act[]>();
+  for (const step of rows) all.set(reason(step), [...all.get(reason(step)) ?? [], step]);
+  return [...all];
+}
 
 /** The steps of the quiet time she allowed and that still holds. */
 const holding = (all: Act[]) => all.filter(step => step.state === "done" && step.step.kind === "quiet" && Date.parse(String(step.step.until)) > Date.now());
@@ -51,8 +67,8 @@ export function TaskSteps({ task, from, state, waiting, children }: { task: stri
   useEffect(() => {
     let live = true;
     // A chat window of a device may not read the steps: none show there, and she is told that some wait.
-    const acts = api<Act[]>("/acts").then(all => { if (live) { setSteps(all.filter(step => step.task_id === task || step.task_id === from && step.state === "done").reverse()); setBarred(false); } }, (e: { status?: number }) => { if (live && (e.status === 401 || e.status === 403)) setBarred(true); });
-    const asked = state === "waiting_approval" ? api<Ask[]>(`/tasks/${task}/tool-approvals`).then(rows => { if (live) setMessage(rows.find(row => row.together)); }, () => undefined) : setMessage(undefined);
+    const acts = stepsOf<Act>(from ? [task, from] : [task]).then(all => { if (live) { setSteps(all.filter(step => step.task_id === task || step.task_id === from && step.state === "done").reverse()); setBarred(false); } }, (e: { status?: number }) => { if (live && (e.status === 401 || e.status === 403)) setBarred(true); });
+    const asked = ["waiting_approval", "failed", "interrupted"].includes(state) ? api<Ask[]>(`/tasks/${task}/tool-approvals`).then(rows => { if (live) setMessage(rows.find(row => row.together)); }, () => undefined) : setMessage(undefined);
     void Promise.all([acts, asked]).then(() => { if (live) setRead(state); });
     return () => { live = false; };
   }, [task, from, state, round]);
@@ -61,7 +77,7 @@ export function TaskSteps({ task, from, state, waiting, children }: { task: stri
   const collected = read === state && ["waiting_approval", "waiting_provider", "completed", "failed", "cancelled", "interrupted"].includes(state);
   const proposed = steps.filter(step => step.can_decide), done = steps.filter(step => step.state === "done"), undoable = done.filter(step => step.can_undo !== false);
   // What cannot be taken back has no button: it says so, and the one button names only what it takes back.
-  const final = done.filter(step => step.can_undo === false), titles = (rows: Act[]) => rows.map(stepTitle).join(" · ");
+  const final = done.filter(step => step.can_undo === false);
   // One request for all steps of the card, which the server answers one after the other in the order given (so the page may
   // go meanwhile), then her message. Without a clock of its own: the card takes as long as its steps do.
   async function each(calls: [string, object][]) {
@@ -80,19 +96,25 @@ export function TaskSteps({ task, from, state, waiting, children }: { task: stri
     {barred && !!waiting && <p role="status">{tr("Wartet auf deine Erlaubnis im Browser oder am Handy")}</p>}
     {proposed.length ? <article className="panel approval-card">
       <h3>{tr("Soll ich das tun?")}</h3>
-      <ul>
+      {proposed.length > 10 && <p className="muted">{tr("Änderungen")}: {proposed.length}</p>}
+      <ul className="approval-steps">
         {proposed.map(step => <li key={step.id}><strong>{stepTitle(step)}</strong>
           {/* Of a quiet time's reason only the chats that still come through say more than its step. */}
           <pre className="words" tabIndex={0} aria-label={stepTitle(step)}>{step.step.kind === "quiet" && !!(step.step.except as string[]).length && step.why.map(tr).join(" ") + "\n"}{stepText(step.step, step.names)}</pre></li>)}
-        {message && <li><strong>{message.title}</strong><AskText ask={message} />{message.note?.split("\n").map((part, index) => <small key={index} className="muted">{part}</small>)}</li>}
       </ul>
+      {/* Her message stays in view however long the list of steps is. */}
+      {message && <ul><li><strong>{message.title}</strong><AskText ask={message} />{message.note?.split("\n").map((part, index) => <small key={index} className="muted">{part}</small>)}</li></ul>}
       <div className="inline-actions">
         <button type="button" className="primary" disabled={busy || !collected} onClick={() => void decide(true)}>{tr("Erlauben")}</button>
         <button type="button" className="secondary" disabled={busy || !collected} onClick={() => void decide(false)}>{tr("Nicht jetzt")}</button>
       </div>
     </article> : children}
-    {steps.filter(step => step.state === "failed").map(step => <p key={step.id} role="alert" className="error">{tr("Nicht gelungen")}: {stepTitle(step)}. {tr(step.error)}</p>)}
-    {!proposed.length && !!done.length && <p className="task-done">{tr("Erledigt")}: {titles(done)}{" "}
+    {([["Nicht gelungen", ["failed"]], ["Unsicher, ob es geklappt hat", ["uncertain", "undo_failed"]]] as const).flatMap(([said, states]) =>
+      byReason(steps.filter(step => (states as readonly string[]).includes(step.state)), step => tr(step.error)).map(([why, rows]) =>
+        <p key={said + why} role="alert" className="error">{tr(said)}: {titles(rows)}. {why}</p>))}
+    {/* A step that went through only in part says what did not. */}
+    {done.filter(step => step.error).map(step => <p key={step.id} role="alert" className="error preserve-lines">{trLines(step.error)}</p>)}
+    {!proposed.length && !!done.length && <p className="task-done">{tr(done.some(step => step.error) ? "Teilweise erledigt" : "Erledigt")}: {titles(done)}{" "}
       {!!undoable.length && <button type="button" className="secondary" disabled={busy} onClick={() => void each([["/acts/undo", { ids: [...undoable].reverse().map(step => step.id) }]])}>{tr("Zurücknehmen")}{!!final.length && <>: {titles(undoable)}</>}</button>}</p>}
     {!proposed.length && !!final.length && <p className="muted">{final.length < done.length && <>{titles(final)}: </>}{tr("Das lässt sich nicht zurücknehmen.")}</p>}
   </>;

@@ -44,11 +44,18 @@ def test_followups_are_durable_ordered_idempotent_and_cancel_together(isolated_d
         db.execute("UPDATE tasks SET state='running' WHERE id=%s",(tasks[0],))
         assert db.execute(query).fetchall()==[]
     rows=client.get(base+'/turns').json()['items']
-    assert {row['prompt'] for row in rows}=={body['prompt'] for body in bodies}
+    # The words of a turn that waits are shown from this list; those of the one at work stand in its conversation.
+    assert [(row['state'],row['prompt']) for row in rows]==[('queued',bodies[2]['prompt']),('queued',bodies[1]['prompt']),('running','')]
     assert client.post(base+'/turns',json=bodies[0]|{'mode':'plan','idempotency_key':str(uuid4())}).status_code==409
     assert client.post(base+'/turns',json=bodies[0]|{'session_id':'ses_else','idempotency_key':str(uuid4())}).status_code==409
+    held=uuid4()
+    with connection() as db:  # A change one of them held for her.
+        db.execute("""INSERT INTO acts(id,user_id,task_id,kind,area,title,why,step,asked,state) VALUES(%s,%s,%s,'tool','files','Änderung von Lumen','[]',
+            '{"kind":"tool","tool":"lumen_drive_create_folder","arguments":{"name":"Ablage"}}',true,'proposed')""",(held,user['id'],tasks[0]))
     assert client.post(base+'/turns/stop',json={'session_id':'ses_test'}).json()['cancelled']==3
     assert {row['state'] for row in client.get(base+'/turns').json()['items']}=={'cancelled'}
+    with connection() as db:
+        assert db.execute('SELECT state FROM acts WHERE id=%s',(held,)).fetchone()['state']=='declined'
 
 
 def test_followup_limit_and_foreign_user(isolated_database,monkeypatch):

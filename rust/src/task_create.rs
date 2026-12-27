@@ -21,6 +21,13 @@ const CONFLICT: ApiError = ApiError(
     "Auftrags-ID wurde bereits anders verwendet.",
 );
 const MISSING: ApiError = ApiError(StatusCode::NOT_FOUND, "Gespräch nicht gefunden.");
+/// What a request with an order or a question to Lumen may weigh. Its text has no length of its own: how much a model
+/// takes in is the model's, and a run says so (`taskexec_engine::TOO_LONG`).
+pub(crate) const PROMPT_BODY: usize = 8 * 1024 * 1024;
+pub(crate) const TOO_HEAVY: ApiError = ApiError(
+    StatusCode::PAYLOAD_TOO_LARGE,
+    "Das ist zu groß für eine Anfrage an den Server (höchstens 8 MB). Teile den Text oder hänge ihn als Datei an.",
+);
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Intent {
@@ -84,7 +91,7 @@ impl Intent {
         )
     }
     fn validate(&mut self) -> Result<(), ApiError> {
-        if !(1..=20000).contains(&self.prompt.chars().count())
+        if self.prompt.is_empty()
             || !(1..=128).contains(&self.idempotency_key.chars().count())
             || !matches!(
                 self.kind.as_str(),
@@ -555,11 +562,10 @@ async fn submit_to(
         if !row.0["mime"]
             .as_str()
             .is_some_and(|mime| crate::audio_media::AUDIO_MIMES.contains(&mime))
-            || row.0["size"].as_u64().is_none_or(|n| n > 64 * 1024 * 1024)
         {
             return Err(ApiError(
                 StatusCode::BAD_REQUEST,
-                "Bitte eine Aufnahme mit höchstens 64 MB wählen.",
+                "Bitte eine Aufnahme wählen.",
             ));
         }
         if !crate::media_catalog::speech_ready() {
@@ -698,7 +704,9 @@ pub(crate) async fn part(
         wanted
     };
     let mut value = json!({"prompt":prompt,"kind":"assistant","idempotency_key":key});
-    if let Some(model) = row.0["model"].as_str() {
+    if let Some(model) = row.0["model"].as_str()
+        && row.0["engine_trace"]["code_left"]["follows"] != true
+    {
         value["model"] = json!(model);
     }
     let mut intent: Intent = serde_json::from_value(value).map_err(|_| invalid())?;
@@ -818,6 +826,10 @@ pub(crate) async fn repeat(
     );
     value.insert("idempotency_key".into(), json!(key));
     let mut intent: Intent = serde_json::from_value(value.into()).map_err(|_| invalid())?;
+    // An order of the Audio Studio stays one (`outflow::repeated` keeps the rest of what its maker said of the text).
+    intent.said = saved["engine_trace"]
+        .get("audio")
+        .map(|audio| json!({"audio": audio}));
     intent.validate()?;
     let owner = Owner(
         saved["data_owner"]["user_id"]
@@ -1004,12 +1016,22 @@ pub(crate) async fn routine(
     if row["kind"] != "assistant" {
         return Err(invalid());
     }
-    let services = row["service_refs"]
-        .as_array()
-        .ok_or_else(invalid)?
-        .iter()
-        .map(|v| v["id"].clone())
-        .collect::<Vec<_>>();
+    // Every handed service is checked here as for any task, except one whose saved data cannot be used: it stays
+    // handed, as in a scheduled run, and the run reads that of it.
+    let mut services = Vec::new();
+    for item in row["service_refs"].as_array().ok_or_else(invalid)? {
+        let id = item["id"]
+            .as_str()
+            .and_then(|v| v.parse::<Uuid>().ok())
+            .ok_or_else(invalid)?;
+        match crate::service_access::owned(tx, id).await {
+            Err(error) if crate::service_config::broken(&error) => {}
+            found => {
+                found?;
+                services.push(id);
+            }
+        }
+    }
     let prompt = if row["prompt"].as_str().is_some_and(|v| !v.is_empty()) {
         &row["prompt"]
     } else {
@@ -1029,10 +1051,12 @@ pub(crate) async fn routine(
         Start::Clock,
     )
     .await?;
-    sqlx::query("UPDATE tasks SET routine_id=$2,routine_revision=$3,manual_run=true,tools_enabled=false WHERE id=$1")
+    sqlx::query("UPDATE tasks SET routine_id=$2,routine_revision=$3,manual_run=true,tools_enabled=false,service_refs=$4 WHERE id=$1")
         .bind(id).bind(row["id"].as_str().and_then(|v|v.parse::<Uuid>().ok()).ok_or_else(invalid)?)
         .bind(row["revision"].as_i64().and_then(|v|i32::try_from(v).ok()).ok_or_else(invalid)?)
+        .bind(sqlx::types::Json(&row["service_refs"]))
         .execute(tx.connection()).await?;
+    crate::chat::job(tx, id).await?;
     Ok(id)
 }
 
@@ -1064,8 +1088,8 @@ pub(crate) async fn code(
     .await
 }
 
-/// One turn of a Code project's conversation, in the caller's personal account. Its prompt is
-/// not bounded like a chat message; `attachments` are the snapshots its owner prepared.
+/// One turn of a Code project's conversation, in the caller's personal account. `attachments` are the snapshots its
+/// owner prepared.
 pub(crate) async fn code_turn(
     tx: &mut RequestTransaction,
     value: Value,
@@ -1214,12 +1238,12 @@ pub(crate) async fn create(
     let seat = paired;
     let (headers, value, slot) = if seat {
         // The device token or the person's key of the desktop application's conversation.
-        crate::notes::seat_input(&db, request, 256 * 1024, "tasks").await?
+        crate::notes::seat_input(&db, request, PROMPT_BODY, "tasks").await?
     } else {
         crate::notes::input(
             &db,
             request,
-            256 * 1024,
+            PROMPT_BODY,
             (!paired).then_some(Scope::Profile),
             "tasks",
         )
@@ -1538,6 +1562,7 @@ pub(crate) async fn media_tool(
     proof: &[u8],
     value: Value,
     device: Option<Uuid>,
+    receipt: Option<Uuid>,
 ) -> Result<Value, ApiError> {
     let mut intent: Intent = serde_json::from_value(value).map_err(|_| invalid())?;
     intent.validate()?;
@@ -1638,6 +1663,15 @@ pub(crate) async fn media_tool(
             .bind(id)
             .fetch_one(tx.connection())
             .await?;
+    // As `ToolCall::finish`: the job stands, and a receipt that is closed already takes it back.
+    if let Some(receipt) = receipt
+        && !crate::access::mark(&mut tx, receipt, serde_json::json!({"stands":true})).await?
+    {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Der zugehörige Dienstauftrag ist nicht mehr aktiv.",
+        ));
+    }
     tx.commit().await?;
     Ok(row.0)
 }

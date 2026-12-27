@@ -3,8 +3,8 @@
 N21-1: a conversation held a step („Notiz anlegen“), she allowed it, the woken turn read the note and linked it in its answer,
 she took the step back (the note went to the bin), and her next question failed at once with „Verarbeitung fehlgeschlagen“:
 the check of the earlier turns' receipts (`proposal_sources::reads`) found a note it had read gone. What she took back herself
-is no source the conversation relies on any more; what she deleted or changed by hand still is (that guard is told by the
-tests of `test_task_control` and `test_memory_in_every_run`)."""
+is no source the conversation relies on any more; what she deleted or locked for Lumen by hand still is (that guard is told by
+the tests of `test_task_control` and `test_memory_in_every_run`)."""
 from uuid import uuid4
 
 import pytest
@@ -135,12 +135,13 @@ def withdrawn(client, source):
     client.patch(f"/api/documents/{source['id']}", json=dict(revision=source["revision"], title=source["title"], body=source["body"], ai_allowed=False)).raise_for_status()
 
 
-@pytest.mark.parametrize("reads,by_hand", [(True, deleted), (False, deleted), (True, edited), (True, withdrawn)],
+@pytest.mark.parametrize("reads,by_hand,goes_on", [(True, deleted, False), (False, deleted, True), (True, edited, True), (True, withdrawn, False)],
                          ids=["read, put in the bin", "only linked, put in the bin", "read, changed", "read, withdrawn from Lumen"])
-def test_a_note_she_changed_by_hand_stays_the_guard_of_a_source_read_today_and_the_turn_says_so(reads, by_hand, isolated_database, rust_server, monkeypatch):
-    """(c) No card, no wake: an answer links a note, she puts it in the bin, changes it or withdraws it from Lumen by hand. The guard of a
-    source a run read with a tool ends the conversation there (a note it only linked is none), as the owner kept it (BELEG N21-1, text22):
-    the turn fails, but with a text that says what happened and what she can do, in the words of the memory, naming neither note nor id."""
+def test_a_note_she_takes_away_by_hand_ends_the_conversation_and_one_she_changes_does_not(reads, by_hand, goes_on, isolated_database, rust_server, monkeypatch):
+    """(c) No card, no wake: an answer links a note, she puts it in the bin, changes it or withdraws it from Lumen by hand. A note a run read
+    with a tool and may no longer read ends the conversation there (a note it only linked is none): the turn fails, but with a text that says
+    what happened and what she can do, in the words of the memory, naming neither note nor id. A note that only changed ends nothing (the
+    owner's decision of 25.12.2026)."""
     client, _ = account()
     source = note(client, TITLE, "Testnotiz", ai_allowed=True)
     monkeypatch.setattr(native_worker, "respond", answering(f"Die [Notiz „{TITLE}“](https://example.test/?note=1) liegt vor.", (lambda: source["id"]) if reads else None))
@@ -153,12 +154,12 @@ def test_a_note_she_changed_by_hand_stays_the_guard_of_a_source_read_today_and_t
     second = submit(client, QUESTION, tools=True, parent_id=first)
     native_worker.execute(second)
     after = state(second)
-    assert (after["state"], bool(asked)) == (("failed", False) if reads else ("completed", True)), after
-    if reads:
+    assert (after["state"], bool(asked)) == (("completed", True) if goes_on else ("failed", False)), after
+    if goes_on:
+        assert not after["error"], after
+    else:
         assert after["error"] == GONE, after
         assert TITLE not in after["error"] and str(source["id"]) not in after["error"], after
-    else:
-        assert not after["error"], after
 
 
 def test_the_turn_her_yes_wakes_says_so_too(isolated_database, rust_server, monkeypatch):

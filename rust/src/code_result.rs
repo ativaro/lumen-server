@@ -1,17 +1,19 @@
 //! Read saved results against both current and originating source permissions.
 use crate::{
-    access::{Database, Device, RequestTransaction},
+    access::{Device, RequestTransaction},
     api::{ApiError, invalid},
     code_content::{self, Principal},
+    code_workflow::Lookup,
 };
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+/// What the database says about the run's sources. What a mailbox or calendar still has to be asked comes back:
+/// the caller asks with nothing held, then `holds` compares the answer.
 pub(crate) async fn check(
-    db: &Database,
     tx: &mut RequestTransaction,
     run: &Value,
-) -> Result<(), ApiError> {
+) -> Result<Option<Lookup>, ApiError> {
     crate::code_flow::original(tx, run).await?;
     let current = Principal {
         device: crate::task_read::device(tx),
@@ -31,19 +33,28 @@ pub(crate) async fn check(
             .transpose()?,
         bound: run["value"].get("desktop_code_revision").is_some(),
     };
-    sources(db, tx, run, current).await?;
+    let mut ask = sources(tx, run, current).await?;
     if original.device != current.device || original.bound != current.bound {
-        sources(db, tx, run, original).await?;
+        // Both ask the same mailbox or calendar the same question: once is enough.
+        ask = sources(tx, run, original).await?.or(ask);
+    }
+    Ok(ask)
+}
+
+/// The source still shows what the run was given.
+pub(crate) fn holds(run: &Value, snapshot: &Value) -> Result<(), ApiError> {
+    let proof = &run["value"]["remote_proof"];
+    if !proof.is_null() && snapshot["proof"] != *proof {
+        return Err(code_content::changed());
     }
     Ok(())
 }
 
 async fn sources(
-    db: &Database,
     tx: &mut RequestTransaction,
     run: &Value,
     principal: Principal,
-) -> Result<(), ApiError> {
+) -> Result<Option<Lookup>, ApiError> {
     let value = &run["value"];
     let plan = &value["plan"];
     if !matches!(plan["version"].as_i64(), Some(2 | 3)) {
@@ -66,7 +77,7 @@ async fn sources(
         }
     }
     if plan["version"] != 3 {
-        return Ok(());
+        return Ok(None);
     }
     let source = crate::code_plan::config(&nodes[0])?;
     if source["kind"] == "file" && !source["ref"].is_null() {
@@ -120,17 +131,11 @@ async fn sources(
             Some("message" | "calendar" | "service")
         )
     {
-        let snapshot = crate::code_workflow::event_snapshot(
-            db,
-            tx,
-            &source,
-            &value["remote_proof"],
-            principal,
-        )
-        .await?;
-        if !value["remote_proof"].is_null() && snapshot["proof"] != value["remote_proof"] {
-            return Err(code_content::changed());
+        let proof = &value["remote_proof"];
+        match crate::code_workflow::event_lookup(tx, &source, proof, principal).await? {
+            Lookup::Here(snapshot) => holds(run, &snapshot)?,
+            seen => return Ok(Some(seen)),
         }
     }
-    Ok(())
+    Ok(None)
 }

@@ -1,8 +1,8 @@
 //! „Weiterleiten“: a message of one chat becomes a new message of the caller in another (migration 310). No new right:
 //! reading the message is being in its chat, writing the new one is being in the other, exactly as for any message.
 //! The words are copied by the server, never taken from the page, so nobody can put words into another's mouth; the
-//! message says whose they are (`forwarded`) and cannot be reworded. A file is copied into the caller's own Drive and
-//! opens there with her rights, never with those of the person it came from. A selection is read and stored together
+//! message says whose they are (`forwarded`) and cannot be reworded. Another's file is copied into the caller's own Drive
+//! and opens there with her rights, never with those of the person it came from; her own goes on as it is. A selection is read and stored together
 //! in source order; nothing is told to anyone outside the chat it goes to.
 
 use crate::{
@@ -59,6 +59,8 @@ struct Source {
     text: String,
     file: bool,
     voice: Option<i32>,
+    /// Its words where they are written already (`chat_said`): they go along with the recording.
+    said: Option<String>,
     /// Already forwarded: its words keep the first origin.
     forwarded: Option<Value>,
     links: Vec<chat_links::Key>,
@@ -66,18 +68,22 @@ struct Source {
     since: HashMap<chat_links::Key, String>,
 }
 
+/// `seq, sender, lumen, body, has a file, voice, its words, forwarded` of a message.
+type Row = (
+    i64,
+    Uuid,
+    bool,
+    String,
+    bool,
+    Option<i32>,
+    Option<String>,
+    Option<SqlJson<Value>>,
+);
+
 async fn read(tx: &mut RequestTransaction, chat: Uuid, message: Uuid) -> Result<Source, ApiError> {
     chat::room(tx, chat).await?;
     // Row security answers only what the caller can read.
-    let (seq, sender, lumen, text, file, voice, forwarded): (
-        i64,
-        Uuid,
-        bool,
-        String,
-        bool,
-        Option<i32>,
-        Option<SqlJson<Value>>,
-    ) = sqlx::query_as("SELECT seq,sender_id,lumen,body,file IS NOT NULL,voice,forwarded FROM chat_messages WHERE id=$1 AND chat_id=$2 AND note IS NULL AND withdrawn IS NULL")
+    let (seq, sender, lumen, text, file, voice, said, forwarded): Row = sqlx::query_as("SELECT seq,sender_id,lumen,body,file IS NOT NULL,voice,lumen_chat_said(m)->>'text',forwarded FROM chat_messages m WHERE id=$1 AND chat_id=$2 AND note IS NULL AND withdrawn IS NULL")
         .bind(message)
         .bind(chat)
         .fetch_optional(tx.connection())
@@ -98,6 +104,7 @@ async fn read(tx: &mut RequestTransaction, chat: Uuid, message: Uuid) -> Result<
         text,
         file,
         voice,
+        said,
         forwarded: forwarded.map(|origin| origin.0),
         since: links
             .iter()
@@ -221,6 +228,8 @@ async fn send(
             let sources = read_selection(&mut tx, from, &messages).await?;
             let result = pass(&db, &mut tx, sources, target, lend).await?;
             tx.commit().await?;
+            // A voice message always carries a file, so it came this way.
+            crate::chat_said::wake();
             Ok(result)
         })
         .await
@@ -277,7 +286,10 @@ async fn pass(
                 key,
                 file,
                 voice: source.voice,
+                said: source.said,
                 lend: if lend { links.clone() } else { Vec::new() },
+                // Writing is never passed on: only its owner says so, on a message of their own.
+                write: Vec::new(),
                 links,
                 forwarded: Some(SqlJson(origin)),
                 since: source.since,
@@ -306,8 +318,9 @@ async fn pass(
     Ok((to, seqs))
 }
 
-/// The file of the message as a file of the caller's own Drive, which the new message carries. Read as the chat reads
-/// it (`chat::attachment`: whoever may read the message may read that file), written as an upload of the caller.
+/// The file the new message carries: her own goes on as it is, as if she sent it again; another's becomes a copy in
+/// her Drive. Read as the chat reads it (`chat::attachment`: whoever may read the message may read that file), written
+/// as an upload of the caller.
 // a fourth place that publishes bytes the way `file_save` does; one shared publication once they are more.
 async fn copy(
     db: &Database,
@@ -319,6 +332,11 @@ async fn copy(
     let me = tx.session.id;
     let (original, location) = chat::attachment(tx, chat, message, true).await?;
     act_as(tx, me).await?;
+    if original["data_owner"]["user_id"] == me.to_string() {
+        return Ok(SqlJson(json!({
+            "id": original["id"], "name": original["name"], "mime": original["mime"], "size": original["size"],
+        })));
+    }
     let location = location.ok_or(STORAGE)?;
     sqlx::query("SET LOCAL idle_in_transaction_session_timeout='250s'")
         .execute(tx.connection())
@@ -327,7 +345,7 @@ async fn copy(
         .await
         .map_err(|_| STORAGE)?
         .map_err(|_| STORAGE)?;
-    let stored = Object::open(location, false).await?;
+    let stored = Object::open(location).await?;
     let pinned = file_copy::verified(stored, &original, Some(temporary), true)
         .await?
         .ok_or(STORAGE)?;
@@ -339,12 +357,13 @@ async fn copy(
     let size = original["size"].as_u64().ok_or(STORAGE)?;
     // The owner's lock first: nobody else puts a file of that name there before this one stands.
     tx.upload_quota(&owner, 0, file_upload::quota()?).await?;
-    let name = free_name(tx, &owner, original["name"].as_str().unwrap_or("file"), id).await?;
+    let name = original["name"].as_str().unwrap_or("file");
+    let name = file_upload::free_name(tx, &owner, None, name).await?;
     tx.upload_quota(&owner, size, file_upload::quota()?).await?;
     let target = tx.upload_target(false).await?;
     db.register_upload(&target, id).await?;
     tx.upload_publication_lock(&target, id).await?;
-    db.write_upload(&target, id, pinned.into_std().await, false)
+    db.write_upload(&target, id, pinned.into_std().await)
         .await?;
     let row = file_copy::insert(tx, id, &name, None, &original, &target).await?;
     drive_edit::event(tx, &owner, "file.created", json!({"id": id})).await?;
@@ -352,35 +371,4 @@ async fn copy(
     Ok(SqlJson(json!({
         "id": id, "name": row["name"], "mime": row["mime"], "size": row["size"],
     })))
-}
-
-/// The name of the original, or with a piece of the new file's id if the Drive has one of that name at the top.
-async fn free_name(
-    tx: &mut RequestTransaction,
-    owner: &file_upload::Owner,
-    name: &str,
-    id: Uuid,
-) -> Result<String, ApiError> {
-    let taken: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM files WHERE data_owner=$1::text::lumen_data_owner AND folder_id IS NULL AND name=$2 AND purpose='user' AND current AND NOT trashed)")
-        .bind(owner.sql())
-        .bind(name)
-        .fetch_one(tx.connection())
-        .await?;
-    if !taken {
-        return Ok(name.to_owned());
-    }
-    let path = std::path::Path::new(name);
-    let stem: String = path
-        .file_stem()
-        .and_then(|v| v.to_str())
-        .unwrap_or(name)
-        .chars()
-        .take(145)
-        .collect();
-    let suffix: String = path
-        .extension()
-        .and_then(|v| v.to_str())
-        .map(|v| format!(".{v}").chars().take(15).collect())
-        .unwrap_or_default();
-    Ok(format!("{stem} · {}{suffix}", &id.to_string()[..8]))
 }

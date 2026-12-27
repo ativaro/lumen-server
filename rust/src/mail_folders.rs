@@ -143,6 +143,8 @@ pub(crate) enum Read {
     Recent(crate::mail_google::Recent),
     Messages(Vec<crate::mail_transport::MessagePage>),
     Attachment(crate::mail_transport::AttachmentPage),
+    /// Whether the sender of one mail is checked (`mail_sender`): needs the original.
+    Original(crate::mail_transport::MessagePage),
 }
 
 pub(crate) async fn request(
@@ -222,7 +224,7 @@ impl Principal<'_> {
             Self::Call(proof) => {
                 let (call, _) = crate::tool::authorize(db, proof).await?;
                 let actor = call.request.session.id;
-                call.finish().await?;
+                call.pause().await?;
                 Ok(db.mcp_actor(actor).await?)
             }
             Self::Actor(actor) | Self::Held(actor) | Self::Sync(actor) => {
@@ -255,11 +257,13 @@ pub(crate) async fn request_as(
     id: Uuid,
     operation: Read,
 ) -> Result<(RequestTransaction, Value, Value), ApiError> {
-    let channel = if matches!(&operation, Read::Attachment(_)) {
-        "mail-attachment"
-    } else {
-        "mail"
+    let channel = match &operation {
+        Read::Attachment(_) => "mail-attachment",
+        // Its own turn: a large original must not keep the person's next click waiting.
+        Read::Original(_) => "mail-check",
+        _ => "mail",
     };
+    crate::held::network();
     let turn = turn(db, principal, id, channel).await?;
     request_in(db, principal, id, operation, &turn).await
 }
@@ -277,7 +281,11 @@ pub(crate) async fn turn(
     // One request per mailbox at a time, and one download per person. A read waits its turn behind the background
     // sync or an earlier read, as long as one read may take: from the app, a device, a tool or a job alike. A second
     // download hears it at once. The sync holds the mailbox's place itself and reads within its own bound.
-    let place = if channel == "mail" { id } else { actor };
+    let place = if channel == "mail-attachment" {
+        actor
+    } else {
+        id
+    };
     let sync = matches!(principal, Principal::Sync(_));
     let seconds = match principal {
         Principal::Held(_) => 5,
@@ -288,6 +296,7 @@ pub(crate) async fn turn(
                 30
             }
         }
+        _ if channel == "mail-check" => 10,
         _ => 0,
     };
     let until = tokio::time::Instant::now() + Duration::from_secs(seconds);
@@ -398,13 +407,34 @@ pub(crate) async fn sign_in(
     id: Uuid,
     turn: &Turn,
 ) -> Result<crate::mail_transport::Mailbox, ApiError> {
-    let password = secret(db, principal, id, turn).await?;
-    let username = turn.cfg["username"].as_str().ok_or_else(invalid)?;
-    let oauth = !turn.cfg["auth_provider"].as_str().unwrap_or("").is_empty();
-    match crate::mail_transport::sign_in(&turn.target, username, &password, oauth).await {
+    match connect(db, principal, id, turn).await {
         Ok(session) => Ok(session),
         Err(error) => Err(refused(db, id, turn, error).await),
     }
+}
+
+/// The session of a watch (`worker::mail_watch`). A refusal is not judged here: a server may turn a further connection
+/// down. The sync reads the mailbox and judges.
+pub(crate) async fn watching(
+    db: &Database,
+    actor: Uuid,
+    id: Uuid,
+) -> Result<crate::mail_transport::Mailbox, ApiError> {
+    let principal = Principal::Sync(actor);
+    let turn = turn(db, principal, id, "mail").await?;
+    connect(db, principal, id, &turn).await
+}
+
+async fn connect(
+    db: &Database,
+    principal: Principal<'_>,
+    id: Uuid,
+    turn: &Turn,
+) -> Result<crate::mail_transport::Mailbox, ApiError> {
+    let password = secret(db, principal, id, turn).await?;
+    let username = turn.cfg["username"].as_str().ok_or_else(invalid)?;
+    let oauth = !turn.cfg["auth_provider"].as_str().unwrap_or("").is_empty();
+    crate::mail_transport::sign_in(&turn.target, username, &password, oauth).await
 }
 
 /// The change in that session. The account stays as it was signed in to until the caller commits.
@@ -416,6 +446,7 @@ pub(crate) async fn change_in(
     session: crate::mail_transport::Mailbox,
     change: crate::mail_transport::Change,
 ) -> Result<(RequestTransaction, Value), ApiError> {
+    crate::held::network();
     let mut tx = principal.begin(db).await?;
     let (current, _, current_target) = state(&mut tx, id).await?;
     if current["config_cipher"] != turn.row["config_cipher"] || current_target != turn.target {
@@ -451,6 +482,12 @@ async fn read_in(
 ) -> Result<(RequestTransaction, Value, Value), ApiError> {
     // A connection carries this mailbox: Gmail answers in the same shapes.
     if let Some(service) = crate::mail_google::connection(&turn.row) {
+        // It hands out ready text, never the original: nothing to check.
+        if matches!(operation, Read::Original(_)) {
+            let mut tx = principal.begin(db).await?;
+            let (row, _, _) = state(&mut tx, id).await?;
+            return Ok((tx, row, json!({"sender":null,"provider":true})));
+        }
         return crate::mail_google::read(
             db, principal, id, operation, &turn.row, turn.actor, service,
         )
@@ -511,6 +548,26 @@ async fn read_in(
         Read::Message(page) => {
             crate::mail_transport::message(target, username, &password, !provider.is_empty(), page)
                 .await?
+        }
+        Read::Original(page) => {
+            let own: Vec<String> = [row["address"].as_str(), Some(username)]
+                .into_iter()
+                .flatten()
+                .map(str::to_owned)
+                .collect();
+            match crate::mail_transport::original(
+                target,
+                username,
+                &password,
+                !provider.is_empty(),
+                page,
+            )
+            .await?
+            {
+                // Asked and answered before the transaction below: the DNS is the network too.
+                Some((raw, arrived)) => crate::mail_sender::check(&raw, arrived, &own).await,
+                None => json!({"sender":null}),
+            }
         }
         // Lumen links the conversation of an IMAP mail from its own records; its new mail the sync sees by number.
         Read::Thread(_) | Read::Recent(_) => return Err(invalid()),

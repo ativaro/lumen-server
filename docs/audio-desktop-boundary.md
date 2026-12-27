@@ -14,7 +14,7 @@ Source state 2026-10-21. No installation or production record yet.
   It releases no general Files/Tasks, administration or other app routes.
 - Recording/file selection use the same server media view. Native microphone permission
   and file selection belong to the separately checked host. No model is installed automatically.
-- The raw upload under `/api/media/recordings` stays at 64 MiB, uses the existing
+- The raw upload under `/api/media/recordings` is bounded by the account's quota, uses the existing
   global upload slot, the already configured separate processing volume (`LUMEN_COMPOSE_SCRATCH`)
   and the Files publication journal. No system disk fallback. The cookie/device share is
   checked before and after the actual write steps. IDs serve the limited replay.
@@ -137,7 +137,7 @@ Second round after the click mockup, web only. Source state, not installed yet.
   list and recording alternate (“Back to list”).
 - From sound to text: “Lumen is recording” → “Save and turn into text” / “Save only” /
   “Discard” → “Sound saved”, “Becoming text” (with the status of the task), “Done”. The finished
-  text is saved as the text of the recording. A text without time marks or over 18,000 characters is
+  text is saved as the text of the recording. A text without time marks or over 200,000 characters is
   not taken over on its own.
 - The list `GET /api/media/records` names only title, kind, revision and trash, not the recording of a text.
   The page therefore reads each saved text once per revision and shows recording and text as one row
@@ -149,9 +149,9 @@ Second round after the click mockup, web only. Source state, not installed yet.
 
 - “Turn into text” hands over the recording itself. The task copies it, checked, into its private
   working folder; recognition takes mono WAV with 16 kHz and 16 bit directly, FFmpeg converts everything
-  else (WAV, MP3, OGG, FLAC, WebM, MP4 up to 64 MB) behind `isolate` (offline, only this folder, cut off
-  after 901 seconds so that a recording that is too long stays recognizable). The folder disappears
-  with the run. Earlier the page stored a copy `… – Spracherkennung <id>.wav` in Drive; such
+  else (WAV, MP3, OGG, FLAC, WebM, MP4) behind `isolate` (offline, only this folder, at most as large
+  as the free space allows). The sound is recognized piece by piece (`docs/apps.md`). The folder
+  disappears with the run. Earlier the page stored a copy `… – Spracherkennung <id>.wav` in Drive; such
   existing copies stay there unchanged and now appear as their own recording.
 - “Create note” (`POST /api/media/records/{id}/note`, revision, `request_id`, optionally `summary`,
   `marks`, `collection`): a new note in Notes with the whole text or with Lumen's summary

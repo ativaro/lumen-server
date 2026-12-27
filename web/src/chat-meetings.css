@@ -41,7 +41,12 @@
   .ch-meeting > span { flex-basis: calc(100% - 28px); }
   .panorama .ch-page[data-meeting] { flex-direction: column; }
   .panorama .ch-page[data-meeting=talk] > .mt { order: 2; flex: none; }
-  .panorama .ch-page[data-meeting=talk] > .mt > :not(.mt-controls) { display: none; }
+  /* What runs for everyone and what went wrong stays in sight above the controls. */
+  .panorama .ch-page[data-meeting=talk] > .mt > :not(.mt-controls, .mt-head, .mt-banner),
+  .panorama .ch-page[data-meeting=talk] .mt-head > :not(.mt-live:not(.off)),
+  .panorama .ch-page[data-meeting=talk] .mt-head:not(:has(> .mt-live:not(.off))) { display: none; }
+  .panorama .ch-page[data-meeting=talk] .mt-head { justify-content: center; border: 0; border-top: 1px solid var(--line); }
+  .panorama .ch-page[data-meeting=talk] .mt-head > .mt-live { margin: 0; }
   .panorama .ch-page[data-meeting=talk] .ch-stage { flex: 1; border: 0; }
   .panorama .ch-page[data-meeting=talk] .ch-side { position: static; flex: 1; width: 100%; height: auto; border: 0; border-radius: 0; box-shadow: none; }
 }

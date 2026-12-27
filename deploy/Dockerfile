@@ -1,3 +1,6 @@
+# OpenCode in this image: `carried` (the default, an image you build yourself) or `fetched`: Lumen then loads it from
+# its makers at run time, as the public images do (deploy/container_release.py).
+ARG LUMEN_ENGINE=carried
 FROM rust:1.100.0-slim-bookworm@sha256:bb875b0f8ce726053e259034848c471840e96bfe591fd52556178ae9a05e6126 AS drive-tools
 WORKDIR /build
 # photo-ai: dlib 20.0.1 is compiled from its source archive (licenses/photos/dlib-provenance.json).
@@ -12,7 +15,7 @@ COPY server/skills ./server/skills
 COPY server/migrations ./server/migrations
 COPY web/src/en.json ./web/src/en.json
 # The model lists, compiled into the server too (rust/src/engine_process.rs).
-COPY deploy/engine/models.dev-api.json.gz deploy/engine/engine-catalog.json.gz ./deploy/engine/
+COPY deploy/engine/models.dev-api.json.gz deploy/engine/engine-catalog.json.gz deploy/engine/upstream.json ./deploy/engine/
 RUN cargo build --release --locked --manifest-path rust/Cargo.toml && \
     cargo build --release --locked --manifest-path rust/shared/document-core/Cargo.toml --bin lumen-document && \
     tar -xzf /tmp/dlib-20.0.1.tar.gz -C /tmp && \
@@ -29,6 +32,16 @@ FROM python:3.14.10-slim-bookworm@sha256:e60ad028afdcdd14772a3d46decf0eaf616720f
 COPY deploy/engine/build-engine.py deploy/engine/upstream.json /engine-inputs/
 COPY licenses/opencode/ /engine-notices/
 RUN python /engine-inputs/build-engine.py --work /engine-build --output /engine-output --notices /engine-notices
+
+# What the image gets of the engine; where it gets nothing, the engine is not downloaded either.
+FROM scratch AS engine-carried
+COPY --from=engine-build /engine-output/opencode /usr/local/bin/opencode
+COPY --from=engine-build /engine-output/*.txt /engine-output/*.json /app/licenses/opencode/build/
+FROM scratch AS engine-fetched
+# Never empty: BuildKit would take `COPY --from=engine` below for the same step in both variants and hand a build of
+# one the layer of the other.
+COPY deploy/engine/upstream.json /app/licenses/opencode/upstream.json
+FROM engine-${LUMEN_ENGINE} AS engine
 
 FROM drive-tools AS memory-build
 # encoder: the native installer bundles the hash-pinned search model and ONNX Runtime library.
@@ -106,8 +119,7 @@ COPY --from=drive-tools /build/rust/shared/document-core/target/release/lumen-do
 COPY --from=drive-tools /build/rust/photo-ai/target/release/lumen-photo-ai /usr/local/bin/lumen-photo-ai
 COPY --from=onnxruntime /opt/onnxruntime /opt/onnxruntime
 COPY --from=drive-tools /rust-notices /app/licenses/rust-standard-library
-COPY --from=engine-build /engine-output/opencode /usr/local/bin/opencode
-COPY --from=engine-build /engine-output/*.txt /engine-output/*.json /app/licenses/opencode/build/
+COPY --from=engine / /
 RUN useradd --uid 10001 --create-home lumen && mkdir /data /service-keys && chown lumen:lumen /data /service-keys && chmod 700 /service-keys
 COPY --from=memory-build --chown=10001:10001 /opt/lumen-memory /opt/lumen-memory
 COPY --from=photo-models /opt/photo-models /opt/photo-models

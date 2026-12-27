@@ -20,7 +20,7 @@ No secret field in the reading API/MCP schema and no request bodies in logs.
   TLS still checks the original host name.
 - Every operation has a fixed HTTP path and method; no free URL or
   auth headers set freely by the model. Generic Bearer/API key/ID+Secret
-  headers, no BookStack special case. Responses limited to 1 MiB and 15 seconds of read time; a changing
+  headers or a sign-in before the call ([below](#sign-in-with-an-application-id-and-secret)), no BookStack special case. Responses limited to 1 MiB and 15 seconds of read time; a changing
   call accepts only JSON. If a reading call does not answer with JSON (for example with a start or
   sign-in page) or with a redirect that it does not follow, it comes back as `{"page":{…}}`:
   media type, headers `Server`/`Location`, title, generator and the beginning of the visible text without
@@ -35,6 +35,9 @@ No secret field in the reading API/MCP schema and no request bodies in logs.
   preview; you permit each single one in the browser. At most one execution;
   unclear transport aborts are marked as unclear and never automatically
   sent again. No success message merely because a request was started.
+- A request that certainly never went out (the service took no connection, the access could not be used)
+  has not “unclear” but failed: it says why (`lumen_not_sent`), and the same change may be proposed again,
+  in the same task too.
 - Devices get their own capability “Service access”, switched off by default.
   Existing connections do not get it automatically.
 
@@ -44,13 +47,34 @@ DNS rebinding/metadata target, invalid certificate, secret echo, size limit and
 transport abort. Tests use only synthetic access values and local
 controlled HTTPS fixtures.
 
+## Sign in with an application ID and secret
+
+Some services (cloud directories, device management, many specialist services) take no fixed key: an application
+signs in first and gets a token that soon expires (OAuth 2.0 “client credentials”). For such a service choose
+“Application ID + secret” and enter the ID, the secret, the **sign-in address** (the token endpoint, as a full
+`https` address) and, if the service requires one, a scope. Before a call Lumen fetches a token there and sends it
+as a bearer token. There is no code per provider.
+
+- The sign-in address needs the same approval as the service target, and it is checked wherever that one is.
+  While it is missing, the form says so, and an administrator allows it there. No redirect is followed. A
+  certificate held fast for a system counts only for a sign-in on that system itself.
+- The secret goes in the form; a sign-in that answers `invalid_client` gets it once more as Basic.
+- A token is kept in memory only, until shortly before it expires; one without a stated end is used once. Calls
+  that arrive together share one sign-in. After a 401 of the service it is forgotten: a read is tried once more
+  with a new one, a change never. It is also forgotten where a call went out and no readable answer came back.
+- The token is blacked out of answers like the stored key; neither the model nor the page sees it. The application
+  ID is no secret and stays readable.
+- A sign-in that is refused, unreachable, unreadable or not allowed leaves the request **failed** with that reason:
+  nothing reached the service.
+
 ## Change an access
 
 Settings → Service access → expand the access → “Change access”. In the infrastructure, “Change in service
 access” on the system leads directly there. An empty token field keeps the stored token; it
 and the text before it are never shown, “As before” leaves the send mode as it is. For another
-address, the token and a stored text before it must be entered again, and as long as a system of the infrastructure uses the access,
-the address cannot be changed. A change without a new token does not unlock a locked access.
+address, the token, a stored text before it and an ID must be entered again, and as long as a system of the infrastructure uses the access,
+the address cannot be changed. The same holds for a sign-in: the stored secret and application ID go only to the
+sign-in address they were entered for, so another one asks for both. A change without a new token does not unlock a locked access.
 
 **Check before saving** (`check`). A changed key is tried with the first reading action and the
 retained certificate. If the service refuses it (401/403), does not answer or cannot be checked,
@@ -58,7 +82,7 @@ the previous one stays stored until the person chooses “Save anyway”. A
 sign-in page or another status is saved and reported as not confirmed. Under emergency stop and
 with a locked system, nothing is sent.
 
-**What was permitted stays** (`keep`). With the same address, the same actions and the same permanent use,
+**What was permitted stays** (`keep`). With the same address (and sign-in address), the same actions and the same permanent use,
 the access keeps its version: tasks and routines, waiting requests and the event input continue
 to apply. If one of these changes, a new version is created as before. Findings, tasks and permissions
 of the infrastructure are attached to the system and stay in any case.
@@ -66,7 +90,7 @@ of the infrastructure are attached to the system and stay in any case.
 ## Usage and limits
 
 Settings → Service access → Connect service. First the exact HTTPS target,
-then choose Bearer, a header of your own or token ID/secret and fixed operations. A header of your own
+then choose Bearer, a header of your own, token ID/secret or application ID + secret, and fixed operations. A header of your own
 has any name (except those that the request itself sets or that control the
 connection, for example `Host`, `Accept` or `Content-Length`) and, if you wish, a text that
 stands unchanged before the token, for example `Token ` or `…APIToken=USER!ID=`. It is
@@ -103,8 +127,8 @@ appear literally in a guide approved by the owner, instead of the fixed operatio
 service access; only with “Allow automatic use after server restart”.
 
 Web and approved desktop MCP can pass explicitly chosen services to
-server tasks. Routines use only reading actions of
-their selected service sources. IMAP/SMTP/CalDAV are their own protocols and are not
+server tasks. Routines read from
+their selected service sources; a change waits on a card for the person, as in any task. IMAP/SMTP/CalDAV are their own protocols and are not
 presented as arbitrary HTTP operations. The now existing personal [browser vault](vault-web.md) and
 [delegated Vault MCP access](vault-mcp-sessions.md) have their own approval and
 key contracts; they are not automatically taken over as stored service access.
@@ -116,8 +140,7 @@ access approved as always-on is usable in the server run. Such a task is an ordi
 run ([Tools](assistant-tools.md)): the model calls tools, among them `lumen_service_read`
 (list the services with their fixed operations, execute a reading operation) and
 `lumen_service_propose` (propose a change). It receives neither keys nor free network or
-file tools; every call goes to the fixed address of the access. At most six service requests per
-task. A revoked access or one in a new version is no longer used: the call is
+file tools; every call goes to the fixed address of the access, one request at a time. A revoked access or one in a new version is no longer used: the call is
 refused (what produces a new version is described under “Change an access”).
 
 A change is listed as a request under “Service requests” before anything is sent, and the run
@@ -125,13 +148,16 @@ waits for the person (“Waiting for permission”; the request stays open until
 refused after seven days without an answer). Only their permission in the browser sends it, exactly once; the permission
 additionally checks task, generation and abort, and the execution result and renewed queue delivery are
 committed together. After that the run continues in the same session and learns what the person
-decided and what the service answered. A refusal sends nothing, the same change is not
+decided and what the service answered. A Stop while the service is answering keeps that answer, for
+what was sent is done. If the access was changed or withdrawn meanwhile, the answer is not kept, and
+the request and the run say so. A refusal sends nothing, the same change is not
 proposed again in the same task, and unclear stays unclear: after a restart nothing triggers a
 repetition of the external change.
 
-A run without a viewer (routine, schedule, event; `tasks.watched`) only reads. The change is not
-offered to it and nothing is sent; it proposes it to the person in its report. If it has read private things
-of the person and foreign things, it also calls no service anymore (`acts::exposed`). Proactive services
+A run without a viewer (routine, schedule, event, wake-up; `tasks.watched`) does the same: its change waits for
+the person like any other, and nothing is sent before she allows it. A wake-up keeps the services of the run that
+set its task. If such a run has read private things of the person and foreign things, it reads from no service
+anymore (`acts::exposed`); a change still waits for her, who sees it first. Proactive services
 are not automatically approved for other tasks. Like every run without a viewer, it speaks
 proactively with `lumen_notification_send`: the person's setting and their quiet time apply.
 
@@ -142,9 +168,9 @@ the tool tests do not remove.
 
 ## Your own model providers
 
-Under Settings → AI and models → Advanced, administrators can permit or block an own
-HTTPS provider address. Only the
-origin is transmitted for this, no API key. Provider and service approvals are separate;
+Under Settings → AI and models, administrators permit an own HTTPS provider address
+directly where it is refused. Under Advanced there they can permit one for others and
+block it again. Only the origin is transmitted for this, no API key. Provider and service approvals are separate;
 permitting an API does not automatically make it a model provider. Blocking
 prevents new engine requests and aborts running requests at the next
 status query. Content already sent to the provider cannot be

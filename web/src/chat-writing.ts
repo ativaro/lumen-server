@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { csrf } from "./api";
+import { liveStream } from "./live-refresh";
 
 /** A signal counts this long; a person who goes on writing repeats it sooner than that. */
 const FOR = 6000, EVERY = 3000;
@@ -16,12 +17,13 @@ export function useWriting(chat: string, newest?: { sender: string; seq: number 
   useEffect(() => {
     setUntil({});
     if (!chat) return;
-    let source: EventSource | null = null;
+    let source: ReturnType<typeof liveStream> | null = null;
     const open = () => {
-      source = new EventSource(`/api/chats/${chat}/typing`);
-      source.onmessage = event => setUntil(old => ({ ...old, [event.data]: Date.now() + FOR }));
-      // The server says this person is no longer in the chat.
-      source.addEventListener("revoked", () => { source?.close(); source = null; });
+      source = liveStream(`/api/chats/${chat}/typing`, events => {
+        events.onmessage = event => setUntil(old => ({ ...old, [event.data]: Date.now() + FOR }));
+        // The server says this person is no longer in the chat.
+        events.addEventListener("revoked", () => { source?.close(); source = null; });
+      });
     };
     const visible = () => {
       if (document.hidden) { source?.close(); source = null; setUntil({}); } else if (!source) open();

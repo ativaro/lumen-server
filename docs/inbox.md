@@ -129,7 +129,10 @@ incomplete recipients. Incomplete addresses block sending.
 Closing keeps the draft. On save errors the input stays visible and
 switching source stays locked; a confirmed save overwrites no characters
 typed in the meantime. Repeats after lost answers use
-the same ID and revision. Competing changes are rejected.
+the same ID and revision. Competing changes are rejected: when Lumen, a routine
+or another device has written on an open draft, the window shows that version
+before anything is saved or sent and says so; what was typed since the last save
+stays.
 
 Direct sending gets a real window of eight seconds to take back; only
 then may the worker send. “Send later” stays optional. The draft in the
@@ -137,9 +140,11 @@ trash keeps text and attachments and can be restored. A sending already
 begun or unclear is not triggered again automatically.
 
 Lumen can be switched on. While writing, the normal Assistant task reads the
-currently saved draft version; input in progress is saved before that.
-Bcc addresses do not go into this conversation context. A result is copied into the editor only with
-“Use in message”. It sends no mail. When
+currently saved draft version, with the target behind each link; input in progress
+is saved before that. Bcc addresses do not go into this conversation context. A
+result is copied into the editor only with “Use in message”, which keeps the
+signature and is not offered after a turn in which Lumen changed the draft itself.
+It sends no mail. When
 reading, “Edit as reply” opens the same inline editor. Quick analyses remain
 on the right under “Earlier quick analyses”. Server confirmation means acceptance
 by the mail server, not a confirmed delivery to the recipient.
@@ -250,6 +255,14 @@ the displayed draft version, attachments, the account and the current device per
 Immediate and scheduled sending run through the existing background queue.
 A waiting sending can be cancelled until sending begins.
 
+A draft Lumen makes (in a conversation, from a paired program or as a reply step of
+an automation) carries the account's signature like one started in the app. A text
+that already has it keeps it once.
+
+Asked to pass a mail on, Lumen makes the same draft as Forward, with the original
+and all its files. A Gmail mail forwarded from its own mailbox takes its files
+along when it is sent; from another account they stay behind, and Lumen says so.
+
 If Lumen cannot get through to the provider (no new access token, no signed-in
 connection to the sending server), the provider has nothing of the message yet. It then stays
 released, and Lumen tries again with growing intervals, the last time 55
@@ -337,6 +350,19 @@ calendar reminders. The quiet time of Lumen Notification postpones the output, s
 prevent repeats. Existing delivery categories are not switched over.
 Automatic analysis is its own opt-in. Polling, time zone, start of week,
 default account and external images can be controlled under Settings.
+
+## When new mail appears
+
+The worker holds one IMAP `IDLE` connection on the inbox of every mailbox it reads over
+IMAP; there is nothing to set up. When the server says that mail arrived, the inbox is read
+at once, and the rules, routines and notices that wait for new mail start. The connection
+only says that there is something to read: reading, filing and telling stay with the same
+sync as before, with the same rights.
+
+The polling interval stays. It covers the other folders, whatever a lost connection missed
+and servers without `IDLE`. Mailboxes of a Google access have no such signal and keep the
+interval. A mailbox that is only fetched by hand has no connection. A lost connection is
+opened again with growing pauses, up to five minutes.
 
 ## Limits and connecting
 
@@ -457,3 +483,17 @@ The public fixed skill `lumen-inbox` is distributed over the same skill discover
 All tools keep current device, Inbox and conversation audience rights; private Inbox content does not get into shared project conversations. Mobile uses the same capabilities with its own explicit Inbox permission. For source and rule changes the same CAS protection applies as in the interface. Call serialisation keeps omitted optional fields, so that for example a label change does not delete an existing follow-up reminder.
 
 Mail notices can be limited under Notices to personal and important mails. The chosen AI connection checks new mail texts and creates a short summary; advertising and newsletters stay silent. The selection must be switched on explicitly. The all-mails mode reads no mail content for this. Invalid AI results produce no unchecked mail notices.
+
+## Checked sender (26.12.2026)
+
+An opened mail says whether its sender is checked (`mail_sender`). Lumen fetches the original and verifies a DKIM
+signature itself (RFC 6376 and 8463, keys over DNS): the signing domain is the From domain or a parent of it, From,
+Subject and Date are signed, and the signature covers the whole body. An `Authentication-Results` line is never read.
+Anything else is „nicht geprüft“: no fitting signature, a mail over 40 MiB, and every Google mailbox,
+which hands out no original. While the DNS is silent nothing is said, and it is asked again the next time. A checked sender says which domain sent the text, not which person wrote it, and an old
+genuine mail sent again stays checked. The result is kept with the mail (`inbox_message_states.sender_check`).
+
+For acting on a mail without asking, more is needed (`whole`): every header Lumen passes on is signed, a line about
+the body's parts (`Content-Type`, `Content-Transfer-Encoding`, `Content-Disposition`) stands once and names no file
+unless signed, the signed To or Cc names the mailbox, and the mail is neither an automatic answer nor mail of a list. `lumen_inbox_read` says
+`sender_checked`; `lumen_inbox_search` with `checked: true` and one sender returns only such mails.

@@ -82,7 +82,11 @@ pub(crate) async fn capacity(
         config: row.try_get("config_cipher")?,
         header: None,
     };
-    if !location.checked || !matches!(location.kind.as_str(), "filesystem" | "s3") {
+    let external = crate::storage_admin::external_only();
+    if !location.checked
+        || !matches!(location.kind.as_str(), "local" | "filesystem" | "s3")
+        || external && location.kind == "local"
+    {
         return Err(SPACE);
     }
     let needed = if replay {
@@ -94,8 +98,8 @@ pub(crate) async fn capacity(
         return Err(SPACE);
     }
     let cfg = crate::file_storage::config(location.config.as_deref())?;
-    if location.kind == "filesystem" {
-        let (dir, _) = crate::file_storage::local_target(&location, &cfg, true, true)?;
+    if location.kind != "s3" {
+        let (dir, _) = crate::file_storage::local_target(&location, &cfg, external, true)?;
         let stat = rustix::fs::fstatvfs(&dir).map_err(|_| SPACE)?;
         let reserve = (row.try_get::<i64, _>("reserve_bytes")? as u64).max(
             stat.f_blocks

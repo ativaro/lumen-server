@@ -203,7 +203,7 @@ async fn written(
         .await?;
     let (mut judged, mut text) = (BTreeMap::new(), String::new());
     for (call, turn, SqlJson(mut arguments)) in calls {
-        if !notice.contains(&format!("receipt {call},")) {
+        if !notice.contains(&call.to_string()) {
             continue;
         }
         let readable = match judged.get(&turn) {

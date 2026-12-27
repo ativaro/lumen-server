@@ -1,6 +1,7 @@
 //! The browser never contacts a pod, and the pod receives no Lumen cookie.
 //! Only the presentation routes are public. Service credentials stay internal.
 use super::*;
+use crate::held::Watched as _;
 use axum::{body::Body, http::header, response::Response};
 use std::time::Duration;
 
@@ -97,7 +98,7 @@ pub(crate) async fn serve(
                     .clone(),
             );
     }
-    let reply = upstream.send().await.map_err(|_| UNAVAILABLE)?;
+    let reply = upstream.watched().send().await.map_err(|_| UNAVAILABLE)?;
     let mut out = Response::builder()
         .status(reply.status())
         .header(header::CACHE_CONTROL, "private, no-store");

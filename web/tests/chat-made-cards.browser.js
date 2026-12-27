@@ -135,7 +135,7 @@ async page => {
     assert(shown[0].startsWith('Erinnerung: Angebot prüfen | Kontakt: Mara Beispiel | '), 'chips of message 2: ' + shown[0]);
     assert(shown[0].endsWith('Erledigt: Markieren · Angebot | Zurücknehmen | Erledigt: Markieren · Kartons | Zurücknehmen | Zurückgenommen: Markieren · Alt | Erledigt: Nachricht senden · Bis Samstag, Ben! | Zurücknehmen | Erledigt: Gast einladen · Lea | Wartet auf deine Erlaubnis: Als „Terrasse“ markieren'), 'lines of message 2: ' + shown[0]);
     // Of what she may not read there is only the lock: no kind, no name.
-    assert(shown[1] === 'Daraus wurde etwas angelegt', 'locked chip of message 3: ' + shown[1]);
+    assert(shown[1] === 'Daraus wurde etwas angelegt, das hier nicht zu sehen ist', 'locked chip of message 3: ' + shown[1]);
     assert(await page.locator('.lk-made .locked').count() === 1, 'one lock');
     assert(await wide() <= 0, 'overflow ' + await wide());
     if (proof) await page.screenshot({ path: `${proof}/rueck-${label}-de-glass.png` });
@@ -186,7 +186,7 @@ async page => {
     const shown = await lines(), name = theme + '-' + size.width;
     results.english[name] = shown;
     assert(shown[0].startsWith('Reminder: Angebot prüfen | Contact: Mara Beispiel | ') && shown[0].endsWith('Completed: Mark · Angebot | Take back | Completed: Mark · Kartons | Take back | Taken back: Mark · Alt | Completed: Send message · Bis Samstag, Ben! | Take back | Completed: Invite guest · Lea | Waiting for your permission: Als „Terrasse“ markieren'), 'English lines: ' + shown[0]);
-    assert(shown[1] === 'Something was made from this', 'English lock: ' + shown[1]);
+    assert(shown[1] === 'Something was made from this; it cannot be shown here', 'English lock: ' + shown[1]);
     assert(await wide() <= 0, name + ' overflow ' + await wide());
     if (proof) await page.screenshot({ path: `${proof}/rueck-${size.width}-en-${theme}.png` });
     Object.assign(results.english, await fingers(name, proof && `${proof}/rueck-${size.width}-en-${theme}-touch.png`));

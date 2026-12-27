@@ -1,5 +1,6 @@
 //! Validate the saved flat order of bounded branches and loops before execution.
 use crate::api::{ApiError, invalid};
+use axum::http::StatusCode;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
@@ -303,8 +304,12 @@ pub(crate) fn enter(run: &mut Value, node: &Value, previous: &Value) -> Result<V
         .into_iter()
         .filter(|v| !v.trim_matches(lumen_memory::unicode::whitespace).is_empty())
         .collect::<Vec<_>>();
-    if items.len() > 20 || items.iter().any(|v| v.chars().count() > 8000) {
-        return Err(invalid());
+    // A repetition is a number of steps; what a line holds is the model's business.
+    if items.len() > 20 {
+        return Err(ApiError(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "Eine Wiederholung nimmt höchstens 20 Textzeilen. Bitte vorher filtern oder zusammenfassen.",
+        ));
     }
     let config = crate::code_plan::config(node)?;
     let end = run["value"]["plan"]["nodes"]
@@ -364,9 +369,6 @@ pub(crate) fn leave(run: &mut Value, node: &Value, previous: &Value) -> Result<V
         .map(|v| v["text"].as_str().unwrap_or(""))
         .collect::<Vec<_>>()
         .join("\n");
-    if joined.chars().count() > 120000 {
-        return Err(invalid());
-    }
     state["index"] = json!(index);
     let result = if index < count {
         for i in start + 1..end {

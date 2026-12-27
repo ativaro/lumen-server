@@ -6,7 +6,7 @@ import { ProviderNote } from "./conversations";
 import { tr } from "./i18n";
 import type { Doc } from "./knowledge";
 import { LumenHalo } from "./lumen-halo";
-import { TaskChanges } from "./proposals";
+import { RunCards, useWoken } from "./run-cards";
 import { ToolActivity } from "./tool-activity";
 
 // Requests to the model, not behaviour of this page: Lumen answers through its own tools.
@@ -18,9 +18,10 @@ const requests = [
 const terminal = (task: Task) => ["completed", "failed", "cancelled", "interrupted"].includes(task.state);
 
 /** A sheet over the open note: Lumen proposes a change to its saved state, the user decides. */
-export function NoteDiscuss({doc, dirty, readOnly, canCreate, saving, save, allow, changed, close}: {
-  doc: Doc; dirty: boolean; readOnly: boolean; canCreate: boolean; saving: boolean;
-  save: () => void; allow: () => void; changed: () => void; close: () => void;
+export function NoteDiscuss({doc, readOnly, canCreate, flush, allow, changed, close}: {
+  doc: Doc; readOnly: boolean; canCreate: boolean;
+  /** Saves what is not saved yet and gives the saved note. */
+  flush: () => Promise<Doc>; allow: () => void; changed: () => void; close: () => void;
 }) {
   const [task, setTask] = useState<Task | null>(null), [prompt, setPrompt] = useState(""), [asked, setAsked] = useState(""),
     [busy, setBusy] = useState(false), [error, setError] = useState("");
@@ -33,6 +34,7 @@ export function NoteDiscuss({doc, dirty, readOnly, canCreate, saving, save, allo
     return () => document.removeEventListener("keydown", escape);
   }, [close]);
   const active = !!task && !terminal(task);
+  useWoken(task, setTask);
   useEffect(() => {
     if (!task || !active) return;
     const controller = new AbortController(); let fetching = false;
@@ -57,36 +59,35 @@ export function NoteDiscuss({doc, dirty, readOnly, canCreate, saving, save, allo
     finally { if (alive.current) setBusy(false); }
   }
   const ask = (text: string) => run(async () => {
+    // Lumen reads the saved state: what she just typed goes first.
+    const now = await flush();
     const next = await api<Task>("/tasks", {
       prompt: text.trim() + "\n\n" + tr(preview), kind: "assistant",
-      attachments: [{id: doc.id, kind: "note", revision: doc.revision, mode: "reference"}],
+      attachments: [{id: now.id, kind: "note", revision: now.revision, mode: "reference"}],
       ...(task ? {parent_id: task.id} : {}), idempotency_key: crypto.randomUUID(),
     });
     setAsked(text.trim());
     return next;
   });
   let body;
-  if (!doc.ai_allowed && !dirty) body = <>
+  if (!doc.ai_allowed) body = <>
     <p><LockKeyhole size={16}/> {tr("Diese Notiz ist für Lumen gesperrt. Lumen kann sie nicht lesen.")}</p>
     <button className="secondary" disabled={readOnly} onClick={allow}>{tr("Lesen für diese Notiz erlauben")}</button>
-  </>;
-  else if (dirty) body = <>
-    <p>{tr("Bitte zuerst speichern. Lumen liest nur den gespeicherten Stand.")}</p>
-    <button className="primary" disabled={readOnly || saving || !doc.title.trim()} onClick={save}>{tr("Speichern")}</button>
   </>;
   else if (!task) body = null;
   else body = <>
     <p className="note-discuss-request">{tr("Du")}: „{asked}“</p>
     <ToolActivity task={task}/>
-    {active && !waitsForProvider(task) && <p role="status" className="note-discuss-working"><LumenHalo active size={18}/>{tr("Lumen arbeitet")} …</p>}
+    {active && !waitsForProvider(task) && (task.state === "waiting_approval" ? <p role="status">{tr(stateLabel(task))}</p>
+      : <p role="status" className="note-discuss-working"><LumenHalo active size={18}/>{tr("Lumen arbeitet")} …</p>)}
     {task.result && <Answer text={task.result}/>}
     {task.error && <p className="error" role="alert">{tr(task.error)}</p>}
     <ProviderNote task={task}/>
     {!active && !task.result && !task.error && <p role="status">{tr(stateLabel(task))}</p>}
-    <TaskChanges key={task.id + task.state} taskId={task.id} writable={!readOnly} changed={changed}/>
+    <RunCards task={task} writable={!readOnly} navigation changed={changed}/>
     {active && <button className="secondary" disabled={busy} onClick={() => void run(() => api<Task>("/tasks/" + task.id + "/cancel", {}))}>{tr("Stoppen")}</button>}
   </>;
-  const canAsk = doc.ai_allowed && !dirty && !active;
+  const canAsk = doc.ai_allowed && !active;
   return <aside ref={sheet} tabIndex={-1} className="note-discuss" aria-label={tr("Mit Lumen besprechen")}>
     <header><h2>{tr("Mit Lumen besprechen")}</h2>
       <button className="knowledge-icon" aria-label={tr("Schließen")} title={tr("Schließen")} onClick={close}><X size={16}/></button></header>
@@ -96,7 +97,7 @@ export function NoteDiscuss({doc, dirty, readOnly, canCreate, saving, save, allo
       {!task && <p className="muted">{tr("Lumen ändert nichts ohne deine Erlaubnis. Du siehst zuerst einen Vorschlag.")}</p>}
       {!task && requests.map(([label, text]) => <button type="button" key={label} className="secondary" disabled={busy || !canCreate}
         onClick={() => void ask(tr(text))}>{tr(label)}</button>)}
-      <textarea aria-label={tr("Frage an Lumen")} maxLength={6000} rows={3} value={prompt} disabled={busy || !canCreate}
+      <textarea aria-label={tr("Frage an Lumen")} rows={3} value={prompt} disabled={busy || !canCreate}
         placeholder={tr(task ? "Noch etwas fragen …" : "Oder sag Lumen, was mit dieser Notiz passieren soll …")}
         onChange={e => setPrompt(e.target.value)}
         onKeyDown={e => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); if (prompt.trim()) void ask(prompt); } }}/>

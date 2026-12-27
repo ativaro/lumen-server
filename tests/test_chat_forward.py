@@ -173,7 +173,7 @@ def test_a_file_that_is_there_twice_keeps_its_name_with_a_mark_and_a_voice_messa
     ok(forward(ben, planning, first, kitchen))
     ok(forward(ben, planning, first, planning))
     names = drive_names(ben)
-    assert len(names) == 2 and "plan.txt" in names and any(n.startswith("plan · ") and n.endswith(".txt") for n in names), names
+    assert names == ["plan (2).txt", "plan.txt"], names
     assert [cleo.client.get(f"{CHATS}/{kitchen}/messages/{m['id']}/file").content
             for m in show(cleo, kitchen)["messages"] if m["file"]] == [b"Der Plan"]
 
@@ -184,6 +184,34 @@ def test_a_file_that_is_there_twice_keeps_its_name_with_a_mark_and_a_voice_messa
     assert row["voice"] == 14 and row["file"]["mime"] == "audio/wav"
     played = cleo.client.get(f"{CHATS}/{kitchen}/messages/{row['id']}/file", params=dict(preview=1), headers=dict(range="bytes=0-3"))
     assert (played.status_code, played.content, played.headers["content-type"]) == (206, b"RIFF", "audio/wav")
+    small = drive(anna, "Sprachnachricht.m4a", b"\0\0\0\x18ftypM4A ", "audio/mp4")
+    ok(attach(anna, planning, small["id"], voice=9))
+    ok(forward(ben, planning, last(ben, planning)["id"], kitchen))
+    row = last(cleo, kitchen)
+    assert (row["voice"], row["file"]["mime"]) == (9, "audio/mp4")
+
+
+def test_her_own_file_goes_on_as_it_is_without_a_second_copy(people):
+    anna, ben, cleo = people
+    planning, kitchen = group(anna, ben, name="Planung"), group(anna, cleo, name="Küche")
+    plan = drive(anna, "plan.txt", b"Der Plan")
+    ok(attach(anna, planning, plan["id"]))
+    source = last(anna, planning)
+    ok(forward(anna, planning, source["id"], kitchen))
+    assert drive_names(anna) == ["plan.txt"]
+    row = last(cleo, kitchen)
+    def read(who, chat, message):
+        return who.client.get(f"{CHATS}/{chat}/messages/{message}/file")
+    assert (row["file"]["name"], read(cleo, kitchen, row["id"]).content) == ("plan.txt", b"Der Plan")
+    # What a newly sent file is: a later version does not change what stands in the chat, and Cleo has nothing in Drive.
+    ok(anna.client.post("/api/files", data={"replaces": plan["id"]}, files={"file": ("plan.txt", b"Neu", "text/plain")}))
+    assert read(cleo, kitchen, row["id"]).content == b"Der Plan" and drive_names(cleo) == []
+    assert cleo.client.get("/api/files/" + plan["id"]).status_code == 404
+    # An older version goes on the same way, and taking one message back leaves the other and the file.
+    ok(forward(anna, planning, source["id"], planning))
+    assert drive_names(anna) == ["plan.txt"]
+    ok(withdraw(anna, kitchen, row["id"]))
+    assert read(ben, planning, source["id"]).content == b"Der Plan"
 
 
 def test_references_go_on_as_far_as_the_forwarder_sees_them_and_give_nobody_a_right(people):

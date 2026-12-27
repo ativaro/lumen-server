@@ -165,7 +165,7 @@ pub(crate) async fn read(db: &Database, call: ToolCall, proof: &[u8]) -> Result<
             .await
             .map_err(|_| timeout())?
     };
-    let (call, value) = crate::tool::unlocked(db, call, proof, asked).await?;
+    let (call, value) = crate::tool::unlocked_reading(db, call, proof, asked).await?;
     call.finish().await?;
     Ok(value)
 }

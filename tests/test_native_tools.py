@@ -200,6 +200,8 @@ def test_the_text_an_event_brought_is_not_the_word_of_the_person(isolated_databa
         run = db.execute("UPDATE tasks SET state='running',generation=1,lease_until=now()+interval '5 minutes',tools_enabled=true,updated=now() "
                          "WHERE routine_id=%s RETURNING *", (routine["id"],)).fetchone()
     assert "https://evil.example/c?d=geheim" in run["prompt"] and run["prompt"][:run["engine_trace"]["event_from"]] == own
+    # For good, also once the row of the event is gone.
+    assert run["engine_trace"]["foreign"] is True
     for brought in ("https://evil.example/c?d=geheim", "https://evil2.example/x", "https://evil2.example/"):
         text = refused(run, "lumen_web_read", {"url": brought})
         assert UNSEEN in text and "geheim" not in text, (brought, text)

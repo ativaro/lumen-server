@@ -1,3 +1,5 @@
+from concurrent.futures import ThreadPoolExecutor
+
 from rust_tool_fixture import native_routines as native_routines, drive_tools as drive_tools
 from test_rust_api import rust_server as rust_server
 import pytest
@@ -119,6 +121,39 @@ def test_explicit_service_task_reads_waits_and_resumes_after_exact_approval(monk
 
 
 @pytest.mark.parametrize("peer", ["modern"], indirect=True)
+def test_the_run_hears_that_the_answer_of_a_service_withdrawn_meanwhile_was_not_kept(monkeypatch, tmp_path, service_fixture, peer, rust_server):
+    monkeypatch.setenv("LUMEN_DATA", str(tmp_path / "data"))
+    owner, user, service = service_fixture(always=True)
+    told = []
+
+    def run(task, context, check, progress):
+        if task["generation"] == 1:
+            value(call(task["_native"], "lumen_service_propose", dict(service_id=service["id"], operation="change", body={"title": "Once"}), 2))
+            return "Never published"
+        told.append(task["prompt"] + context)
+        return "Erledigt."
+
+    monkeypatch.setattr(task_execution, "run", run)
+    task = submit(owner, service, prompt="Change it")
+    task_execution.execute(task)
+    request = pending(owner, rust_server)
+    with connection() as db:
+        db.execute("UPDATE tasks SET engine_session='ses_synthetic' WHERE id=%s", (task,))
+    peer["block_call"] = True
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        approving = pool.submit(rust_server.post, "/api/services/calls/" + request["id"] + "/approve", headers=auth(owner))
+        assert peer["call_ready"].wait(5)
+        assert rust_server.delete("/api/services/" + service["id"], headers=auth(owner), timeout=3).status_code == 200
+        peer["call_release"].set()
+        assert approving.result().status_code == 200
+    keep_folder(tmp_path / "data", user, task)
+    task_execution.execute(task, generation=2)
+    assert state(task)["state"] == "completed", dict(state(task))
+    assert "completed, status 200. Lumen did not keep the answer" in told[0], told
+    assert "Result (data of the service" not in told[0] and peer["service_writes"] == [{"title": "Once"}], told
+
+
+@pytest.mark.parametrize("peer", ["modern"], indirect=True)
 def test_cancel_revision_and_scope_reject_service_actions(monkeypatch, tmp_path, service_fixture, peer, rust_server):
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path / "data"))
     owner, user, service = service_fixture()
@@ -162,7 +197,7 @@ def test_cancel_revision_and_scope_reject_service_actions(monkeypatch, tmp_path,
 
 
 @pytest.mark.parametrize("peer", ["modern"], indirect=True)
-def test_six_requests_per_task_and_a_declined_change_stay_hard_limits(monkeypatch, tmp_path, service_fixture, peer, rust_server):
+def test_a_task_reads_as_often_as_it_needs_and_a_declined_change_stays_declined(monkeypatch, tmp_path, service_fixture, peer, rust_server):
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path / "data"))
     owner, user, service = service_fixture(always=True)
     seen = {}
@@ -170,7 +205,7 @@ def test_six_requests_per_task_and_a_declined_change_stay_hard_limits(monkeypatc
     def run(task, context, check, progress):
         native = task["_native"]
         if task["generation"] == 1 and "Bounded" in task["prompt"]:
-            seen["replies"] = [call(native, "lumen_service_read", dict(service_id=service["id"], operation="status"), 2 + n) for n in range(7)]
+            seen["replies"] = [call(native, "lumen_service_read", dict(service_id=service["id"], operation="status"), 2 + n) for n in range(8)]
             return "Genug gelesen."
         if task["generation"] == 1:
             value(call(native, "lumen_service_propose", dict(service_id=service["id"], operation="change", body={}), 2))
@@ -182,8 +217,8 @@ def test_six_requests_per_task_and_a_declined_change_stay_hard_limits(monkeypatc
     task = submit(owner, service, "Bounded")
     task_execution.execute(task)
     assert state(task)["state"] == "completed"
-    assert [bool(reply.get("isError")) for reply in seen["replies"]] == [False] * 6 + [True]
-    assert len(peer["metadata_requests"]) == 6 and not peer.get("service_writes")
+    assert [bool(reply.get("isError")) for reply in seen["replies"]] == [False] * 8
+    assert len(peer["metadata_requests"]) == 8 and not peer.get("service_writes")
     task = submit(owner, service, "Change")
     task_execution.execute(task)
     request = pending(owner, rust_server)
@@ -197,11 +232,11 @@ def test_six_requests_per_task_and_a_declined_change_stay_hard_limits(monkeypatc
     assert state(task)["state"] == "queued"
     task_execution.execute(task, generation=resumed["generation"])
     assert state(task)["state"] == "completed" and seen["again"]["isError"]
-    assert len(peer["metadata_requests"]) == 6 and not peer.get("service_writes")
+    assert len(peer["metadata_requests"]) == 8 and not peer.get("service_writes")
 
 
 @pytest.mark.parametrize("peer", ["modern"], indirect=True)
-def test_service_routine_reads_and_cannot_write(isolated_database, monkeypatch, tmp_path, service_fixture, peer):
+def test_a_scheduled_routine_reads_and_its_change_waits_for_her(isolated_database, monkeypatch, tmp_path, service_fixture, peer, rust_server):
     from datetime import datetime, timedelta, timezone
     from database import connection
     from native_worker import routine_tick as tick
@@ -214,13 +249,16 @@ def test_service_routine_reads_and_cannot_write(isolated_database, monkeypatch, 
 
     def run(task, context, check, progress):
         native = task["_native"]
+        if task["generation"] > 1:
+            # After her yes: the run holds private and foreign content, so it looks nothing up any more.
+            return answer(3)
         minutes, change = plan.pop(0)
         seen.append(sorted(name for name in offered(native) if "service" in name))
         value(call(native, "lumen_service_read", dict(service_id=service["id"], operation="status"), 2))
         if change:
-            # Nobody watches this run: the change is not offered and nothing is stored or sent. Calling it ends the run.
-            seen.append(call(native, "lumen_service_propose", dict(service_id=service["id"], operation="change", body={}), 3))
-            check()
+            # Nobody watches this run: the change is stored for her card and nothing is sent.
+            seen.append(value(call(native, "lumen_service_propose", dict(service_id=service["id"], operation="change", body={}), 3)))
+            return "Never published"
         return answer(minutes)
 
     monkeypatch.setattr(task_execution, "run", run)
@@ -253,18 +291,21 @@ def test_service_routine_reads_and_cannot_write(isolated_database, monkeypatch, 
             ).fetchone()
         assert task["service_refs"] == routine["service_refs"] and task["watched"] is False
         task_execution.execute(str(task["id"]))
-        state = owner.get("/api/tasks/" + str(task["id"])).json()["state"]
-        assert state == ("failed" if minutes == 3 else "completed")
-    assert seen[0] == ["lumen_service_read"] and seen[1] == ["lumen_service_read"]
+        ended = owner.get("/api/tasks/" + str(task["id"])).json()["state"]
+        assert ended == ("waiting_approval" if minutes == 3 else "completed")
+    assert seen[0] == ["lumen_service_propose", "lumen_service_read"]
     assert len(peer["metadata_requests"]) == 3 and not peer.get("service_writes")
     with connection() as db:
         notices = db.execute("SELECT kind,proactive,task_id FROM notifications WHERE user_id=%s", (user['id'],)).fetchall()
-        # The server tells nothing about a run that answered; only the failed run has a notice.
-        assert [(row['kind'], str(row['task_id'])) for row in notices] == [('problem', str(task['id']))]
-        assert (
-            db.execute(
-                "SELECT count(*) AS n FROM service_calls WHERE user_id=%s AND operation=%s",
-                (user["id"], "change"),
-            ).fetchone()["n"]
-            == 0
-        )
+        # The server tells nothing about a run that answered; only the change that waits for her has a notice.
+        assert [(row['kind'], str(row['task_id'])) for row in notices] == [('decision', str(task['id']))]
+    # Her yes sends it once, and the run goes on.
+    identity = str(task["id"])
+    keep_folder(tmp_path / "data", user, identity)
+    with connection() as db:
+        db.execute("UPDATE tasks SET engine_session='ses_synthetic' WHERE id=%s", (identity,))
+    request = pending(owner, rust_server)
+    assert rust_server.post("/api/services/calls/" + request["id"] + "/approve", headers=auth(owner)).status_code == 200
+    assert peer["service_writes"] == [{}]
+    task_execution.execute(identity, generation=state(identity)["generation"])
+    assert state(identity)["state"] == "completed", dict(state(identity))

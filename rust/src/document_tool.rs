@@ -129,9 +129,10 @@ async fn project_text(
     .await?;
     let offset = args.offset.min(i64::from(i32::MAX) as u64) as i64;
     let mut result = if kind == "note" {
-        let (title,text,length):(String,String,i32)=sqlx::query_as("SELECT title,substring(body FROM $2::integer FOR 60000),length(body) FROM documents WHERE id=$1 AND kind='note' AND ai_allowed AND NOT deleted AND revision=$3")
-            .bind(args.id).bind((offset+1).min(i64::from(i32::MAX)) as i32).bind(revision as i32).fetch_one(call.request.connection()).await?;
-        json!({"title":title,"text":text,"truncated":u64::from(length as u32)>args.offset.saturating_add(60000),"next_offset":(u64::from(length as u32)>args.offset.saturating_add(60000)).then_some(args.offset+60000)})
+        // As it stands: `source_ref` holds the row, and `provenance` says which version this was.
+        let (title,text,length,now):(String,String,i32,i32)=sqlx::query_as("SELECT title,substring(body FROM $2::integer FOR 60000),length(body),revision FROM documents WHERE id=$1 AND kind='note' AND ai_allowed AND NOT deleted")
+            .bind(args.id).bind((offset+1).min(i64::from(i32::MAX)) as i32).fetch_one(call.request.connection()).await?;
+        json!({"title":title,"text":text,"evidence":{"revision":now,"sha256":crate::access::digest(&text)},"truncated":u64::from(length as u32)>args.offset.saturating_add(60000),"next_offset":(u64::from(length as u32)>args.offset.saturating_add(60000)).then_some(args.offset+60000)})
     } else {
         let value:SqlJson<Value>=sqlx::query_scalar("SELECT jsonb_build_object('title',title,'text',substring(value FROM $2::integer FOR 60000),'truncated',length(value)::bigint>$3,'next_offset',CASE WHEN length(value)::bigint>$3 THEN $3 ELSE NULL END,'evidence',jsonb_build_object('task_id',id,'conversation_id',conversation_id,'roles',jsonb_build_array('user','assistant'),'revision',context_revision,'sha256',encode(sha256(convert_to(value,'UTF8')),'hex'),'previous_ai_analysis',true)) FROM (SELECT id,conversation_id,title,context_revision,'User question:'||chr(10)||prompt||chr(10)||chr(10)||'Earlier AI analysis (not independent original evidence):'||chr(10)||coalesce(result,'') AS value FROM tasks WHERE id=$1 AND kind='assistant' AND state='completed' AND NOT dismissed AND context_revision=$4) source")
             .bind(args.id).bind((offset+1).min(i64::from(i32::MAX)) as i32).bind(args.offset.saturating_add(60000).min(i64::MAX as u64) as i64).bind(revision as i32).fetch_one(call.request.connection()).await?;
@@ -156,8 +157,8 @@ enum Material {
     Text(Value),
 }
 
-/// `lumen_code_material_read`: one material the user selected for this Code task, at its exact
-/// revision. Copies are read from the task; notes and conversation turns from their source.
+/// `lumen_code_material_read`: one material the user selected for this Code task. Copies are read from the task,
+/// files and conversation turns at the revision that was selected, a note as it stands.
 async fn selected(call: &mut ToolCall, args: &Arguments) -> Result<Material, ApiError> {
     use sqlx::types::Json as SqlJson;
     let task = call.task_id().ok_or_else(invalid)?;
@@ -198,17 +199,15 @@ async fn selected(call: &mut ToolCall, args: &Arguments) -> Result<Material, Api
         ));
     }
     let note = kind == "note";
-    let (query, missing, changed) = if note {
+    let (query, missing) = if note {
         (
             "SELECT jsonb_build_object('owner',data_owner::text,'title',title,'allowed',ai_allowed,'revision',revision,'text',substring(body FROM $2::integer FOR 60000),'length',length(body)) FROM documents WHERE id=$1 AND kind='note' AND NOT deleted",
             "Die Kontextnotiz ist nicht mehr freigegeben.",
-            "Die Kontextnotiz wurde geändert. Bitte die neue Fassung prüfen.",
         )
     } else if kind == "conversation" {
         (
             "SELECT jsonb_build_object('owner',data_owner::text,'title',title,'allowed',true,'revision',context_revision,'text',substring(value FROM $2::integer FOR 60000),'length',length(value),'evidence',jsonb_build_object('task_id',id,'conversation_id',conversation_id,'roles',jsonb_build_array('user','assistant'),'revision',context_revision,'sha256',encode(sha256(convert_to(value,'UTF8')),'hex'),'previous_ai_analysis',true)) FROM tasks CROSS JOIN LATERAL (SELECT 'User question:\n'||prompt||'\n\nEarlier AI analysis (not independent original evidence):\n'||coalesce(result,'') AS value) v WHERE id=$1 AND kind='assistant' AND NOT dismissed AND state='completed'",
             "Der ausgewählte abgeschlossene Gesprächsbeitrag ist nicht mehr freigegeben.",
-            "Der Gesprächsbeitrag wurde geändert. Bitte erneut auswählen.",
         )
     } else {
         return Err(invalid());
@@ -228,8 +227,11 @@ async fn selected(call: &mut ToolCall, args: &Arguments) -> Result<Material, Api
     call.request.lock_project_material(kind, args.id).await?;
     let owner = row["owner"].as_str().ok_or_else(invalid)?.to_owned();
     crate::task_read::audience(&mut call.request, &owner, &call.destination.clone()).await?;
-    if row["revision"] != revision {
-        return Err(ApiError(StatusCode::CONFLICT, changed));
+    if !note && row["revision"] != revision {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Der Gesprächsbeitrag wurde geändert. Bitte erneut auswählen.",
+        ));
     }
     let end = args.offset.saturating_add(60000);
     let more = row["length"].as_u64().unwrap_or(0) > end;
@@ -361,10 +363,6 @@ pub(crate) async fn execute(
     if project && args.revision.is_none()
         || call.name == "lumen_project_source_describe" && args.kind.is_some()
         || !project && (args.kind.is_some() || args.user_request.is_some())
-        || args
-            .user_request
-            .as_ref()
-            .is_some_and(|s| s.chars().count() > 20000)
         || args.revision.is_some_and(|v| v < 1)
         || args.page == Some(0)
         || (matches!(
@@ -374,11 +372,7 @@ pub(crate) async fn execute(
         || (matches!(
             call.name.as_str(),
             "lumen_files_describe" | "lumen_project_source_describe"
-        ) && (args.revision.is_none()
-            || args
-                .question
-                .as_ref()
-                .is_none_or(|v| v.is_empty() || v.chars().count() > 4000)))
+        ) && (args.revision.is_none() || args.question.as_ref().is_none_or(|v| v.is_empty())))
     {
         return Err(invalid().into());
     }

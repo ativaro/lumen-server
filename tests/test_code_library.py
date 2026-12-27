@@ -19,8 +19,10 @@ def test_private_catalog_revisions_filters_templates():
     url = '/api/code-library/'+entry['id']
     assert b.get(url).status_code == 404
     assert b.get('/api/code-library').json()['items'] == []
-    edited = a.put(url, json={**{k:entry[k] for k in ('kind','title','description','definition','project_id','revision')}, 'favorite':True})
-    assert edited.status_code == 200, edited.text
+    starred = a.put(url, json={**{k:entry[k] for k in ('kind','title','description','definition','project_id','revision')}, 'favorite':True})
+    assert starred.status_code == 200 and starred.json()['revision'] == entry['revision'], starred.text  # a star is no new version
+    edited = a.put(url, json={**{k:entry[k] for k in ('kind','title','definition','project_id','revision')}, 'description':'Monatlich', 'favorite':True})
+    assert edited.status_code == 200 and edited.json()['revision'] == entry['revision'] + 1, edited.text
     assert a.put(url, json={k:entry[k] for k in ('kind','title','description','definition','project_id','revision')}).status_code == 409
     assert len(a.get('/api/code-library?favorite=true&query=MONAT&kind=tool').json()['items']) == 1
     assert a.get('/api/code-library?query=%25').json()['items'] == []

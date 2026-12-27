@@ -1,5 +1,6 @@
 //! Local speech setup and dictation: pinned model files are installed with their exact size and
 //! digest, and a dictation is recognized from a short-lived private recording.
+use crate::held::Watched as _;
 use crate::{
     access::{Database, Scope},
     api::ApiError,
@@ -75,7 +76,12 @@ async fn download(db: &Database, user: Uuid, item: &Download) -> Result<(), ApiE
             .read_timeout(Duration::from_secs(30))
             .build()
             .map_err(|_| UNSAFE)?;
-        let response = client.get(&item.url).send().await.map_err(|_| UNSAFE)?;
+        let response = client
+            .get(&item.url)
+            .watched()
+            .send()
+            .await
+            .map_err(|_| UNSAFE)?;
         if !response.status().is_success() {
             return Err(UNSAFE);
         }

@@ -3,6 +3,9 @@
 use super::{Database, Error};
 use uuid::Uuid;
 
+/// The note that something is missing, of one speaker at one time, taken away.
+const UNGAP: &str = "DELETE FROM meeting_lines WHERE meeting_id=$1 AND speaker=$2 AND said=$3::text::timestamptz AND words='[Hier fehlt etwas]'";
+
 /// All a guest learns about a meeting before joining.
 pub(crate) struct Invitation {
     pub(crate) link: i32,
@@ -45,20 +48,114 @@ impl Database {
     /// The chat of a meeting that takes speech now, and whether it is still on. Speech is taken while the transcript
     /// is on and for a minute after it went off or the meeting ended: what was said just before is still on its way.
     /// A meeting that ended takes it from members alone: a guest's ticket has no end of its own.
-    /// A member who has left the chat speaks no more.
+    /// A member who has left the chat speaks no more. `minutes`: how long that minute is. `taken`: this server took
+    /// the sentence before, so neither the switch nor the end stands against it, however late it comes again.
     pub(crate) async fn meeting_hearing(
         &self,
         meeting: Uuid,
         member: Option<Uuid>,
+        minutes: i32,
+        taken: bool,
     ) -> Result<Option<(Uuid, bool)>, Error> {
-        Ok(sqlx::query_as("SELECT chat_id,ended IS NULL FROM chat_meetings m WHERE id=$1 AND (ended IS NULL OR $2::uuid IS NOT NULL AND ended>clock_timestamp()-interval '1 minute') AND (script OR script_switched>clock_timestamp()-interval '1 minute') AND ($2::uuid IS NULL OR EXISTS(SELECT 1 FROM chat_members c JOIN users u ON u.id=c.user_id AND u.active WHERE c.chat_id=m.chat_id AND c.user_id=$2))")
+        Ok(sqlx::query_as("SELECT chat_id,ended IS NULL FROM chat_meetings m WHERE id=$1 AND ($4 OR (ended IS NULL OR $2::uuid IS NOT NULL AND ended>clock_timestamp()-make_interval(mins=>$3)) AND (script OR script_switched>clock_timestamp()-make_interval(mins=>$3))) AND ($2::uuid IS NULL OR EXISTS(SELECT 1 FROM chat_members c JOIN users u ON u.id=c.user_id AND u.active WHERE c.chat_id=m.chat_id AND c.user_id=$2))")
+            .bind(meeting)
+            .bind(member)
+            .bind(minutes)
+            .bind(taken)
+            .fetch_optional(&self.pool)
+            .await?)
+    }
+
+    /// For a sentence that was taken and is written later: whether the meeting is still on; nothing for a member who
+    /// has left the chat since.
+    pub(crate) async fn meeting_speaker(
+        &self,
+        meeting: Uuid,
+        member: Option<Uuid>,
+    ) -> Result<Option<bool>, Error> {
+        Ok(sqlx::query_scalar("SELECT ended IS NULL FROM chat_meetings m WHERE id=$1 AND ($2::uuid IS NULL OR EXISTS(SELECT 1 FROM chat_members c JOIN users u ON u.id=c.user_id AND u.active WHERE c.chat_id=m.chat_id AND c.user_id=$2))")
             .bind(meeting)
             .bind(member)
             .fetch_optional(&self.pool)
             .await?)
     }
 
-    /// Keeps one thing said as a line of the chat, numbered like a message, and wakes who waits for its words.
+    /// The number of the speaker's last line in a meeting, if it says `[Hier fehlt etwas]`.
+    pub(crate) async fn meeting_gap(
+        &self,
+        meeting: Uuid,
+        speaker: &str,
+    ) -> Result<Option<i64>, Error> {
+        Ok(sqlx::query_scalar("SELECT seq FROM (SELECT seq,words FROM meeting_lines WHERE meeting_id=$1 AND speaker=$2 ORDER BY seq DESC LIMIT 1) l WHERE words='[Hier fehlt etwas]'")
+            .bind(meeting)
+            .bind(speaker)
+            .fetch_optional(&self.pool)
+            .await?)
+    }
+
+    /// Whether the words of a sentence stand in the transcript: the line of this speaker at that very time.
+    pub(crate) async fn meeting_written(
+        &self,
+        meeting: Uuid,
+        speaker: &str,
+        member: Option<Uuid>,
+        said: &str,
+    ) -> Result<bool, Error> {
+        Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM meeting_lines WHERE meeting_id=$1 AND said=$2::text::timestamptz AND speaker=$3 AND user_id IS NOT DISTINCT FROM $4 AND words<>'[Hier fehlt etwas]')")
+            .bind(meeting)
+            .bind(said)
+            .bind(speaker)
+            .bind(member)
+            .fetch_one(&self.pool)
+            .await?)
+    }
+
+    /// Takes away the note of a gap where a sentence without words was said after all.
+    pub(crate) async fn meeting_ungap(
+        &self,
+        meeting: Uuid,
+        speaker: &str,
+        said: &str,
+    ) -> Result<(), Error> {
+        sqlx::query(UNGAP)
+            .bind(meeting)
+            .bind(speaker)
+            .bind(said)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// The members' lists of meetings are out of date (a recording began or ended).
+    pub(crate) async fn meeting_changed(&self, meeting: Uuid) -> Result<(), Error> {
+        sqlx::query("INSERT INTO events(data_owner,kind,payload) SELECT ROW(c.user_id,NULL)::lumen_data_owner,'chat.changed',jsonb_build_object('id',m.chat_id) FROM chat_meetings m JOIN chat_members c ON c.chat_id=m.chat_id WHERE m.id=$1")
+            .bind(meeting)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// At the start of the server: the pages of a meeting with a gap may still hand in what the last one left
+    /// waiting, so its minutes wait their minute from now (`meeting_unwritten`).
+    pub(crate) async fn meetings_resumed(&self) -> Result<(), Error> {
+        sqlx::query("UPDATE events e SET created=clock_timestamp() WHERE e.kind='meeting.ended' AND e.created>clock_timestamp()-interval '1 day' AND EXISTS(SELECT 1 FROM meeting_lines l WHERE l.meeting_id=(e.payload->>'meeting')::uuid AND l.words='[Hier fehlt etwas]')")
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Words of an ended meeting still wait to be written: its minutes start a minute after the last of them, not a
+    /// minute after the end (`routine_jobs`, `written!`).
+    pub(crate) async fn meeting_unwritten(&self, meeting: Uuid) -> Result<(), Error> {
+        sqlx::query("UPDATE events e SET created=clock_timestamp() FROM chat_meetings m WHERE m.id=$1 AND m.ended IS NOT NULL AND e.subject=m.chat_id::text AND e.kind='meeting.ended' AND e.payload->>'meeting'=m.id::text")
+            .bind(meeting)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Keeps one thing said as a line of the chat, numbered like a message, and wakes who waits for its words. A note
+    /// of a gap at that very time gives way to it.
     pub(crate) async fn meeting_line(
         &self,
         meeting: Uuid,
@@ -69,6 +166,12 @@ impl Database {
         words: &str,
     ) -> Result<i64, Error> {
         let mut tx = self.pool.begin().await?;
+        sqlx::query(UNGAP)
+            .bind(meeting)
+            .bind(speaker)
+            .bind(said)
+            .execute(&mut *tx)
+            .await?;
         let number: i64 = sqlx::query_scalar("INSERT INTO meeting_lines(chat_id,meeting_id,user_id,speaker,said,words) VALUES($1,$2,$3,$4,$5::text::timestamptz,$6) RETURNING seq")
             .bind(chat)
             .bind(meeting)

@@ -63,6 +63,10 @@ pub(crate) fn told(kind: &str) -> &str {
 }
 
 const NOT_THEIRS: ApiError = ApiError(StatusCode::FORBIDDEN, "Freigeben kann nur, wem das gehört.");
+const NOT_WRITABLE: ApiError = ApiError(
+    StatusCode::FORBIDDEN,
+    "Mitschreiben geht nur bei deinen eigenen Notizen.",
+);
 const NOT_NOW: ApiError = ApiError(
     StatusCode::SERVICE_UNAVAILABLE,
     "Das lässt sich gerade nicht lesen. Bitte gleich noch einmal versuchen.",
@@ -77,7 +81,8 @@ const NOT_VISIBLE: ApiError = ApiError(
 );
 
 /// A thing a page names. `read` counts only where one is sent with a message or forwarded: the page showed that
-/// everyone in the chat and their Lumen can read it, and the sender sent it so.
+/// everyone in the chat and their Lumen can read it, and the sender sent it so. `write`: they also change its text
+/// (`writable`, a note of the sender's own); with `open_up` and `close` it says which of the two is meant.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Thing {
@@ -85,6 +90,8 @@ pub(crate) struct Thing {
     id: Uuid,
     #[serde(default)]
     read: bool,
+    #[serde(default)]
+    write: bool,
 }
 
 impl Thing {
@@ -92,10 +99,64 @@ impl Thing {
     pub(crate) fn lent(things: &[Thing]) -> Vec<Key> {
         things
             .iter()
-            .filter(|thing| thing.read)
+            .filter(|thing| thing.read || thing.write)
             .map(|thing| (thing.kind.clone(), thing.id))
             .collect()
     }
+    /// And those they let be written there.
+    pub(crate) fn written(things: &[Thing]) -> Vec<Key> {
+        things
+            .iter()
+            .filter(|thing| thing.write)
+            .map(|thing| (thing.kind.clone(), thing.id))
+            .collect()
+    }
+}
+
+/// Of these things the notes that are the caller's own, not a project's: only those can be written in a chat.
+async fn personal(tx: &mut RequestTransaction, keys: &[Key]) -> Result<BTreeSet<Uuid>, ApiError> {
+    let ids: Vec<Uuid> = keys
+        .iter()
+        .filter(|key| key.0 == "note")
+        .map(|key| key.1)
+        .collect();
+    if ids.is_empty() {
+        return Ok(BTreeSet::new());
+    }
+    let own: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT id FROM documents WHERE id=ANY($1) AND kind='note' AND NOT deleted AND data_owner=ROW(lumen_uid(),NULL)::lumen_data_owner AND {ACTIVE}"
+    )))
+    .bind(ids)
+    .fetch_all(tx.connection())
+    .await?;
+    Ok(own.into_iter().collect())
+}
+
+/// Whose note a message of this chat lets the caller write (the caller is in the chat: `room`): the message is one
+/// they see, it still stands, its sender is in the chat since before it and lets it be written (`writable`), and the
+/// note is still the sender's own. Asked anew at every read and save. `None` for everything else.
+pub(crate) async fn writing(
+    tx: &mut RequestTransaction,
+    chat: Uuid,
+    message: Uuid,
+    note: Uuid,
+) -> Result<Option<Uuid>, ApiError> {
+    let sender: Option<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT m.sender_id FROM chat_links l JOIN chat_messages m ON m.id=l.message_id WHERE m.chat_id=$1 AND m.id=$2 AND l.kind='note' AND l.resource_id=$3 AND l.writable AND {LENT}"
+    )))
+    .bind(chat)
+    .bind(message)
+    .bind(note)
+    .fetch_optional(tx.connection())
+    .await?;
+    let Some(sender) = sender else {
+        return Ok(None);
+    };
+    let me = tx.session.id;
+    act_as(tx, sender).await?;
+    let theirs = personal(tx, &[("note".to_owned(), note)]).await?;
+    act_as(tx, me).await?;
+    Ok(theirs.contains(&note).then_some(sender))
 }
 
 pub(crate) type Key = (String, Uuid);
@@ -660,7 +721,7 @@ pub(crate) async fn found(
                 kind => {
                     let select = reading(kind).ok_or(NO_MESSAGE)?;
                     sqlx::query_as(sqlx::AssertSqlSafe(format!(
-                        "{BOUND} SELECT id,NULL::uuid,title,locked,{passage} FROM ({select}) t WHERE id=ANY($1) AND {ACTIVE} AND concat_ws(E'\n',title,text) ILIKE ALL($3)"
+                        "{BOUND} SELECT id,NULL::uuid,title,locked,{passage} FROM ({select}) t WHERE id=ANY($1) AND {ACTIVE} AND concat_ws(E'\n',title,text) ILIKE ALL($3::text[] COLLATE \"pg_c_utf8\")"
                     )))
                     .bind(&ids)
                     .bind(&of.2)
@@ -720,6 +781,7 @@ pub(crate) async fn found(
 /// could let it be read in a chat.
 async fn cards(tx: &mut RequestTransaction, keys: &[Key]) -> Result<HashMap<Key, Value>, ApiError> {
     let own = owned(tx, keys, None).await?;
+    let mine = personal(tx, keys).await?;
     Ok(project_sources::resolve(tx, keys)
         .await?
         .into_iter()
@@ -753,6 +815,10 @@ async fn cards(tx: &mut RequestTransaction, keys: &[Key]) -> Result<HashMap<Key,
             }
             if own.contains_key(&key) {
                 card.insert("own".to_owned(), json!(true));
+                // Only such a note can also be written in a chat.
+                if key.0 == "note" && mine.contains(&key.1) {
+                    card.insert("mine".to_owned(), json!(true));
+                }
             }
             (key, Value::Object(card))
         })
@@ -805,7 +871,8 @@ pub(crate) async fn visible(
         .collect())
 }
 
-/// Stores the references a new message carries. Those of `lend` that the sender could let be read are readable. Words
+/// Stores the references a new message carries. Those of `lend` that the sender could let be read are readable, and
+/// of those the notes of their own in `write` can also be written there. Words
 /// passed on keep `since` when each was first sent: a conversation is read no further than there (`UNTIL`), so that
 /// what she asked for herself since stays hers.
 pub(crate) async fn attach(
@@ -813,12 +880,13 @@ pub(crate) async fn attach(
     chat: Uuid,
     message: Uuid,
     keys: &[Key],
-    lend: &[Key],
+    (lend, write): (&[Key], &[Key]),
     since: &HashMap<Key, String>,
 ) -> Result<(), ApiError> {
     let own = owned(tx, lend, None).await?;
+    let mine = personal(tx, write).await?;
     for (position, key) in keys.iter().enumerate() {
-        sqlx::query("INSERT INTO chat_links(chat_id,message_id,how,kind,resource_id,position,added_by,readable,created) VALUES($1,$2,'shared',$3,$4,$5,lumen_uid(),$6,coalesce($7::timestamptz,clock_timestamp()))")
+        sqlx::query("INSERT INTO chat_links(chat_id,message_id,how,kind,resource_id,position,added_by,readable,created,writable) VALUES($1,$2,'shared',$3,$4,$5,lumen_uid(),$6,coalesce($7::timestamptz,clock_timestamp()),$8)")
             .bind(chat)
             .bind(message)
             .bind(&key.0)
@@ -826,6 +894,7 @@ pub(crate) async fn attach(
             .bind(position as i16)
             .bind(own.contains_key(key))
             .bind(since.get(key))
+            .bind(key.0 == "note" && own.contains_key(key) && write.contains(key) && mine.contains(&key.1))
             .execute(tx.connection())
             .await?;
     }
@@ -885,8 +954,9 @@ pub(crate) async fn shown(
         bool,
         Option<String>,
         bool,
+        bool,
     );
-    let rows: Vec<Row> = sqlx::query_as(sqlx::AssertSqlSafe(format!("SELECT l.message_id,l.how,l.kind,l.resource_id,m.seq,m.sender_id=lumen_uid(),l.added_by=lumen_uid(),m.sender_id,coalesce({LENT},false),{UNTIL},l.ended FROM chat_links l JOIN chat_messages m ON m.id=l.message_id WHERE m.chat_id=$1 AND m.seq>=$2 AND m.seq<=$3 AND (l.how<>'shared' OR m.withdrawn IS NULL) ORDER BY m.seq,l.created,l.position")))
+    let rows: Vec<Row> = sqlx::query_as(sqlx::AssertSqlSafe(format!("SELECT l.message_id,l.how,l.kind,l.resource_id,m.seq,m.sender_id=lumen_uid(),l.added_by=lumen_uid(),m.sender_id,coalesce({LENT},false),{UNTIL},l.ended,l.writable FROM chat_links l JOIN chat_messages m ON m.id=l.message_id WHERE m.chat_id=$1 AND m.seq>=$2 AND m.seq<=$3 AND (l.how<>'shared' OR m.withdrawn IS NULL) ORDER BY m.seq,l.created,l.position")))
         .bind(chat)
         .bind(from)
         .bind(upto)
@@ -933,6 +1003,10 @@ pub(crate) async fn shown(
     // Chat alone.
     for at in (0..rows.len()).filter(|&at| rows[at].5 && readable(at).is_some()) {
         links[at]["readable"] = json!(true);
+    }
+    // Who reads the message writes this note there (`write`), its owner included: it opens in the chat for all.
+    for at in (0..rows.len()).filter(|&at| rows[at].11 && readable(at).is_some()) {
+        links[at]["write"] = json!(true);
     }
     // And that they ended it, which also where everyone sees the thing another way (no `blind`).
     for at in (0..rows.len()).filter(|&at| rows[at].5 && rows[at].10) {
@@ -1130,14 +1204,15 @@ pub(crate) async fn linked(
         return Err(invalid());
     }
     let key = (thing.kind, thing.id);
-    let (visible, own) = if key.0 == "vault_entry" {
+    let (visible, own, mine) = if key.0 == "vault_entry" {
         let there = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM chat_links WHERE kind='vault_entry' AND resource_id=$1 AND added_by=lumen_uid())")
             .bind(key.1).fetch_one(tx.connection()).await?;
-        (there, false)
+        (there, false, false)
     } else {
         let seen = cards(&mut tx, std::slice::from_ref(&key)).await?;
-        let own = seen.get(&key).is_some_and(|card| card["own"] == true);
-        (seen.contains_key(&key), own)
+        let card = seen.get(&key);
+        let is = |field: &str| card.is_some_and(|card| card[field] == true);
+        (card.is_some(), is("own"), is("mine"))
     };
     if !visible {
         return Err(NOT_VISIBLE);
@@ -1152,7 +1227,7 @@ pub(crate) async fn linked(
     // @Lumen from in this conversation. Row security keeps the first two to the caller's chats and to what was
     // written since they joined; her runs stay hers after she left a chat, so the third asks whether she is in it.
     // the second part reads every message the caller may see; keep a column to index once chats grow large.
-    let places: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('chat',p.chat_id,'how',p.how,'message',p.message_id,'sender',m.sender_id,'text',left(m.body,80),'created',coalesce(m.created,p.created)) || CASE WHEN p.readable AND $4 THEN jsonb_build_object('readable',true) ELSE '{}'::jsonb END FROM (SELECT chat_id,message_id,how,created,readable AND added_by=lumen_uid() AS readable FROM chat_links WHERE kind=$1 AND resource_id=ANY($2) AND ($1<>'vault_entry' OR added_by=lumen_uid()) UNION ALL SELECT chat_id,id,'shared',created,false FROM chat_messages WHERE $1='file' AND file->>'id'=ANY($3) UNION ALL SELECT r.chat_id,r.message_id,'asked',r.created,false FROM chat_runs r JOIN tasks t ON t.id=r.task_id WHERE $1='conversation' AND t.conversation_id=ANY($2) AND lumen_chat_since(r.chat_id) IS NOT NULL) p LEFT JOIN chat_messages m ON m.id=p.message_id WHERE p.how<>'shared' OR m.withdrawn IS NULL ORDER BY coalesce(m.created,p.created) DESC LIMIT 50")
+    let places: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('chat',p.chat_id,'how',p.how,'message',p.message_id,'sender',m.sender_id,'text',left(lumen_chat_words(m),80),'created',coalesce(m.created,p.created)) || CASE WHEN p.readable AND $4 THEN jsonb_build_object('readable',true) ELSE '{}'::jsonb END FROM (SELECT chat_id,message_id,how,created,readable AND added_by=lumen_uid() AS readable FROM chat_links WHERE kind=$1 AND resource_id=ANY($2) AND ($1<>'vault_entry' OR added_by=lumen_uid()) UNION ALL SELECT chat_id,id,'shared',created,false FROM chat_messages WHERE $1='file' AND file->>'id'=ANY($3) UNION ALL SELECT r.chat_id,r.message_id,'asked',r.created,false FROM chat_runs r JOIN tasks t ON t.id=r.task_id WHERE $1='conversation' AND t.conversation_id=ANY($2) AND lumen_chat_since(r.chat_id) IS NOT NULL) p LEFT JOIN chat_messages m ON m.id=p.message_id WHERE p.how<>'shared' OR m.withdrawn IS NULL ORDER BY coalesce(m.created,p.created) DESC LIMIT 50")
         .bind(&key.0)
         .bind(&ids)
         .bind(ids.iter().map(Uuid::to_string).collect::<Vec<_>>())
@@ -1177,6 +1252,9 @@ pub(crate) async fn linked(
     // Only when it is so, like `read` and `readable`.
     if own {
         found["own"] = json!(true);
+    }
+    if mine {
+        found["mine"] = json!(true);
     }
     Ok(Json(found))
 }
@@ -1221,18 +1299,22 @@ pub(crate) async fn open_up(
         match seen.get(&key) {
             None => return Err(NOT_VISIBLE),
             Some(card) if card["own"] != true => return Err(NOT_THEIRS),
+            Some(card) if thing.write && card["mine"] != true => return Err(NOT_WRITABLE),
             Some(_) => {}
         }
+    } else if thing.write {
+        return Err(invalid());
     }
     let known = names(&mut tx).await?;
     let mut people = blind(&mut tx, chat, &[(seq, key.clone())], &known)
         .await?
         .remove(0);
     if here {
-        let done = sqlx::query("UPDATE chat_links SET readable=true,ended=false WHERE message_id=$1 AND how='shared' AND kind=$2 AND resource_id=ANY($3) AND NOT readable")
+        let done = sqlx::query("UPDATE chat_links SET readable=true,ended=false,writable=writable OR $4 WHERE message_id=$1 AND how='shared' AND kind=$2 AND resource_id=ANY($3) AND (NOT readable OR $4 AND NOT writable)")
             .bind(message)
             .bind(&key.0)
             .bind(&ids)
+            .bind(thing.write)
             .execute(tx.connection())
             .await?;
         if done.rows_affected() == 0 {
@@ -1272,7 +1354,17 @@ pub(crate) async fn close(
     if !mine {
         return Err(NOT_VISIBLE);
     }
-    let done = sqlx::query("UPDATE chat_links SET readable=false,ended=true WHERE chat_id=$1 AND how='shared' AND kind=$2 AND resource_id=ANY($3) AND added_by=lumen_uid() AND readable")
+    if thing.kind == "note" {
+        // A save under way is finished first; the next one asks again and finds it ended.
+        let me = tx.session.id;
+        crate::document_write::lock(&mut tx, &crate::file_upload::Owner(me, None)).await?;
+    }
+    // With `write` only writing ends and reading stays; without it both end.
+    let done = sqlx::query(if thing.write {
+        "UPDATE chat_links SET writable=false WHERE chat_id=$1 AND how='shared' AND kind=$2 AND resource_id=ANY($3) AND added_by=lumen_uid() AND writable"
+    } else {
+        "UPDATE chat_links SET readable=false,writable=false,ended=true WHERE chat_id=$1 AND how='shared' AND kind=$2 AND resource_id=ANY($3) AND added_by=lumen_uid() AND readable"
+    })
         .bind(chat)
         .bind(&thing.kind)
         .bind(&ids)
@@ -1414,6 +1506,7 @@ pub(crate) async fn bind(
                 kind,
                 id,
                 read: false,
+                write: false,
             }],
         )
         .await?;

@@ -1,4 +1,5 @@
 """The existing server runner, real saved tests and later owner decisions."""
+import json
 from uuid import uuid4
 
 import pytest
@@ -98,10 +99,16 @@ def test_pause_and_edit_close_their_pending_decision_cards():
     client,user=account();item=entry(client,plan(dict(kind='text',text='Approval text'),node('approval'),node('notify')))
     url,run,_=start(client,item);run=advance(client,url,run);run=advance(client,url,run)
     assert run['state']=='waiting_approval'
-    changed=client.put('/api/code-library/'+item['id'],json=payload(item,title='Changed while waiting'))
+    def settled():
+        with connection(user['id']) as db:
+            return db.execute('SELECT resolved FROM notifications WHERE id=%s',(run['value']['approval_notice_id'],)).fetchone()['resolved']
+    # A new name is not the flow: the card stays. A changed flow ends the run and its card.
+    renamed=client.put('/api/code-library/'+item['id'],json=payload(item,title='Changed while waiting')).json()
+    assert not settled()
+    flow=json.loads(renamed['definition']['flow']);flow['nodes'][-1]['title']='Changed while waiting'
+    changed=client.put('/api/code-library/'+item['id'],json=payload(renamed,definition={**renamed['definition'],'flow':json.dumps(flow)}))
     assert changed.status_code==200,changed.text
-    with connection(user['id']) as db:
-        assert db.execute('SELECT resolved FROM notifications WHERE id=%s',(run['value']['approval_notice_id'],)).fetchone()['resolved']
+    assert settled()
     # Explicit trigger pause must follow the same durable card lifecycle even
     # though it pauses runs through SQL rather than the individual run endpoint.
     from test_code_triggers_v3 import clock_source

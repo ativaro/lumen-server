@@ -298,7 +298,10 @@ pub(crate) async fn perform(
             json!({"id":project,"mode":"link","url":format!("{}/?app=projects&project={project}",db.origin().trim_end_matches('/'))})
         }
         "reply" => {
-            let body = previous["text"].as_str().unwrap_or("");
+            let body = crate::inbox_draft_write::signed(
+                previous["text"].as_str().unwrap_or(""),
+                account["preferences"]["signature"].as_str().unwrap_or(""),
+            );
             if body.chars().count() > 60000 || body.contains('\0') {
                 return Err(invalid());
             }

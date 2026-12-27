@@ -156,7 +156,8 @@ def test_v3_rls_csrf_stale_cas_and_revision_fence():
     csrf=client.headers.pop('X-Lumen-CSRF');assert client.post(url+'/'+run['id'],json={'revision':1,'action':'next'}).status_code==403;client.headers['X-Lumen-CSRF']=csrf
     old=run;run=advance(client,url,run)
     assert client.post(url+'/'+run['id'],json={'revision':old['revision'],'action':'next'}).status_code==409
-    assert client.put('/api/code-library/'+item['id'],json=payload(item,title='Edited')).status_code==200
+    flow=json.loads(item['definition']['flow']);flow['nodes'][-1]['title']='Edited'
+    assert client.put('/api/code-library/'+item['id'],json=payload(item,definition={**item['definition'],'flow':json.dumps(flow)})).status_code==200
     assert client.post(url+'/'+run['id'],json={'revision':run['revision'],'action':'next'}).status_code==409
     run=client.get(url).json()[0];assert run['state']=='paused'
     assert advance(client,url,run,'cancel')['state']=='cancelled'
@@ -193,3 +194,14 @@ def test_rerun_child_lineage_rechecks_source_and_cancel_fence_before_model(monke
     # The native owner refuses the rerun at the request: no task is queued, so no old block input can reach the model.
     assert response.status_code==(403 if revoked else 409),response.text
     with connection(user['id']) as db:assert db.execute('SELECT count(*) AS n FROM tasks WHERE rerun_of=%s',(child,)).fetchone()['n']==0
+
+
+def test_a_model_step_of_a_typed_run_that_waits_says_why():
+    client,user=account();item=entry(client,plan({'kind':'text','text':'Text'},node('ai','Fasse zusammen')))
+    url,run,_=start(client,item)
+    run=advance(client,url,advance(client,url,run))
+    child=run['value']['steps'][1]['task_id'];note=dict(state='waiting',until='2026-12-26T12:00:00Z',quote='Overloaded')
+    with connection() as db:db.execute("UPDATE tasks SET state='running',engine_trace=%s WHERE id=%s",(json.dumps(dict(provider=note)),child))
+    expected=dict(state='running',engine_trace=dict(provider=note))
+    assert client.get(url).json()[0]['step_task']==expected
+    assert advance(client,url,run)['step_task']==expected

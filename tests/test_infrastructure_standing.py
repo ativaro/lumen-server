@@ -241,6 +241,8 @@ def test_a_dauerfreigabe_runs_alone_within_its_window_and_limits(monkeypatch, ta
     eins, zwei = systems(owner, target, "eins", "zwei")
     work = maintenance(tmp_path)
     task_for(owner, "Wartung", work["text"], [eins, zwei])
+    # Another task, first by its name, has some of the same lines: the plan is still one of „Wartung“ alone.
+    task_for(owner, "Aufsicht", f"Zweck: Sieht nach.\n\n- liest: `cat {work['state']}`\n- ändert: `{work['tool']} apply`\n", [eins, zwei])
     assert grant(owner, "Wartung", [eins, zwei], most=1).status_code == 200
     row = standing(owner, "Wartung")
     seen = {}
@@ -770,6 +772,10 @@ def test_a_call_for_several_systems_gets_no_verdict_and_at_the_highest_number_of
     proposing(monkeypatch, lambda task: [(eins["id"], work["plan"]), (zwei["id"], work["plan"])], seen)
     run_task(begin(row["id"]))
     first, second = map(value, seen["results"])
+    # The plan says why it waits although she gave a Dauerfreigabe, in the answer and on her page.
+    said = "Dauerfreigabe „Wartung“: "
+    assert second["detail"].startswith(said) and second["detail"].endswith("In diesem Fenster ist die Höchstzahl erreicht."), second
+    assert proposal(owner, second["id"])["detail"] == second["detail"]
     waits(owner, second, "zweiter Aufruf bei Höchstzahl 1")
     runs_under(owner, work, first)
 
@@ -886,4 +892,218 @@ def test_a_run_keeps_the_origin_of_its_note_on_a_button_and_under_a_dauerfreigab
     grant(owner, "Wartung", [system]).raise_for_status()
     native_worker.routine_tick()
     (identity,) = runs_of(standing(owner, "Wartung")["id"])
-    assert trace({"id": identity})["foreign"] is True
+    # Said for the window's run so that the account check may leave the approved note out (`470_konten.sql`).
+    assert trace({"id": identity})["foreign"] == "guide"
+
+
+def crowd(owner, collection, many):
+    """This many further notes of the collection, without a section, their titles between „Aufsicht“ and „Steuern“."""
+    made = owner.post("/api/documents", json=dict(kind="note", title="M 0", collection=collection, ai_allowed=True, body="x"))
+    made.raise_for_status()
+    with connection() as db:
+        columns = db.execute("SELECT string_agg(quote_ident(column_name),',') AS names FROM information_schema.columns "
+                             "WHERE table_name='documents' AND is_generated='NEVER'").fetchone()["names"]
+        db.execute(f"INSERT INTO documents({columns}) SELECT {columns} FROM (SELECT (jsonb_populate_record(d,"
+                   "jsonb_build_object('id',gen_random_uuid(),'title','M '||n))).* FROM documents d,generate_series(1,%s) n WHERE d.id=%s) x",
+                   (many - 1, made.json()["id"]))
+
+
+@pytest.mark.parametrize("how", ("approved", "changed", "renamed", "crowded"))
+def test_a_mark_like_deleting_from_any_task_of_the_system_makes_a_change_wait(monkeypatch, target, rust_server, tmp_path, how):
+    """Decision 106: the granted task has the lines unmarked; what another task of this system marks still counts, also one
+    changed or renamed since its approval, what a task of another system marks does not. As the way back only returning to
+    the restore point runs."""
+    monkeypatch.setenv("LUMEN_VAULT_CONNECTOR_URL", str(rust_server.base_url).rstrip("/"))
+    owner, _ = administrator()
+    eins, zwei = systems(owner, target, "eins", "zwei")
+    work = maintenance(tmp_path)
+    tool = work["tool"]
+    task_for(owner, "Steuern", f"Zweck: Steuert.\n\n- ändert: `{tool} rollback <name> <punkt>` · Aktion: Auf Sicherungspunkt zurücksetzen · Art: VM\n"
+                               f"- ändert: `{tool} snapshot <name> <punkt>` · Aktion: Sicherungspunkt anlegen · Art: VM\n"
+                               f"- ändert: `{tool} weg <name>` · Aktion: Löschen · Art: VM\n", [eins])
+    task_for(owner, "Aufräumen", f"Zweck: Räumt auf.\n\n- ändert: `{tool} create <name>` · Aktion: Löschen · Art: VM\n", [zwei])
+    task_for(owner, "Aufsicht", f"Zweck: Wartet.\n\n- liest: `cat {work['state']}`\n- ändert: `{tool} snapshot <name> <punkt>`\n"
+                                f"- ändert: `{tool} create <name>`\n- ändert: `{tool} rollback <name> <punkt>`\n"
+                                f"- ändert: `{tool} weg <name>`\n- liest: `{tool} check`\n", [eins])
+    assert grant(owner, "Aufsicht", [eins], most=20).status_code == 200
+    row = standing(owner, "Aufsicht")
+    steer = "Steuern"
+    if how in ("changed", "renamed"):
+        note = guide(page(owner), steer)
+        current = owner.get("/api/documents/" + note["id"]).json()
+        if how == "renamed":
+            steer = "Bedienung"
+        owner.patch("/api/documents/" + note["id"], json=dict(title=steer, revision=current["revision"],
+                    body=current["body"].replace("Zweck: Steuert.", "Zweck: Steuert die VM."))).raise_for_status()
+        assert guide(page(owner), steer)["state"] == "changed"
+    if how == "crowded":
+        crowd(owner, eins["collection"], 2600)
+    at = lambda line, punkt, **role: dict(command=f"{tool} {line} <name> <punkt>", values=dict(name="web", punkt=punkt), **role)
+    one = lambda line, **role: dict(command=f"{tool} {line} <name>", values=dict(name="web"), **role)
+    read, check = dict(command=f"cat {work['state']}"), dict(command=f"{tool} check")
+    create, back = one("create"), at("rollback", "davor", role="back")
+    said = f"Die Aufgabe „{steer}“ kennzeichnet eine Zeile dieses Plans als Löschen, Zurücksetzen oder Bereitstellen."
+    seen = {}
+    for why, steps in (("deleting as the way back", [read, at("snapshot", "davor", role="before"), create, check, one("weg", role="back")]),
+                       ("as the change", [read, at("snapshot", "davor", role="before"), at("rollback", "alt"), check, back]),
+                       ("as the restore point", [read, at("rollback", "davor", role="before"), create, check, back])):
+        proposing(monkeypatch, lambda task, steps=steps: (eins["id"], steps), seen)
+        shown = window(row["id"], seen)
+        assert said in shown.get("detail", ""), (why, shown)
+        waits(owner, shown, why)
+    # Returning only as the way back of an unmarked change, and a mark of another system: it runs.
+    proposing(monkeypatch, lambda task: (eins["id"], [read, at("snapshot", "davor", role="before"), create, check, back]), seen)
+    runs_under(owner, work, window(row["id"], seen))
+
+
+def test_a_plan_under_a_dauerfreigabe_belongs_to_its_task(monkeypatch, target, rust_server, tmp_path):
+    """A second task with the same lines, first by its title, does not take the plan over: a change of the granted task
+    stops it, and card and notice name that task."""
+    monkeypatch.setenv("LUMEN_VAULT_CONNECTOR_URL", str(rust_server.base_url).rstrip("/"))
+    owner, user = administrator()
+    (eins,) = systems(owner, target, "eins")
+    work = maintenance(tmp_path)
+    task_for(owner, "Aufsicht", work["text"], [eins])
+    task_for(owner, "Wartung", work["text"], [eins])
+    assert grant(owner, "Wartung", [eins], most=20).status_code == 200
+    row = standing(owner, "Wartung")
+    seen = {}
+    proposing(monkeypatch, lambda task: (eins["id"], work["plan"]), seen)
+    first = window(row["id"], seen)
+    assert first["status"] == "running_under_standing" and first["guide"] == "Wartung", first
+    card = proposal(owner, first["id"])
+    assert {card["guide"], *(step["guide"] for step in card["steps"])} == {"Wartung"}, card
+    runs_under(owner, work, first)
+    # Taken, and then she takes the change line out of this task: nothing is sent.
+    second = window(row["id"], seen)
+    assert second["status"] == "running_under_standing", second
+    note = guide(page(owner), "Wartung")
+    current = owner.get("/api/documents/" + note["id"]).json()
+    owner.patch("/api/documents/" + note["id"], json=dict(title=current["title"], revision=current["revision"],
+                                                          body=current["body"].replace(f"- ändert: `{work['tool']} apply`\n", ""))).raise_for_status()
+    native_worker.routine_tick()
+    done = settled(owner, second["id"], seconds=30)
+    assert done["state"] == "failed" and done["detail"].startswith("Nicht ausgeführt") and work["state"].read_text() == "alt\n", done
+    told = [notice["body"] for notice in notices(user) if notice["source_key"] == f"infrastructure-standing:{second['id']}"]
+    assert done["guide"] == "Wartung" and "„Wartung“" in told[0], (done["guide"], told)
+    assert standing(owner, "Wartung")["resting"]
+
+
+def incident_twins(monkeypatch, target, rust_server, tmp_path):
+    """Two tasks with the same change, each with a Dauerfreigabe for a Störfall, and the run of an open Störfall. Each
+    task has a reading line of its own, so a plan can lie in one of them alone; the second also a change of its own."""
+    from fastapi.testclient import TestClient
+    from gateway_app import app
+    monkeypatch.setenv("LUMEN_VAULT_CONNECTOR_URL", str(rust_server.base_url).rstrip("/"))
+    owner, user = administrator()
+    (mail,) = systems(owner, target, "mail-01")
+    work = maintenance(tmp_path)
+    task_for(owner, "Dienst neu starten", work["text"] + "- liest: `uname -s`\n", [mail])
+    task_for(owner, "Web reparieren", work["text"] + f"- liest: `uname -r`\n- ändert: `{work['tool']} reload`\n", [mail])
+    for name in ("Dienst neu starten", "Web reparieren"):
+        assert grant(owner, name, [mail], incident=True, days=[], **{"from": 0, "to": 0}, most=0, timezone="").status_code == 200
+    made = owner.post(f"/api/infrastructure/systems/{mail['id']}/event-key", json={}).json()
+    remote, headers = TestClient(app), {"Authorization": "Bearer " + made["token"]}
+    assert remote.post(urlsplit(made["url"]).path, headers=headers, json={"id": "q-1", "event": "Warteschlange voll"}).status_code == 202
+    with connection() as db:
+        incident = db.execute("SELECT id,tasks FROM infrastructure_incidents WHERE user_id=%s", (user["id"],)).fetchone()
+    return owner, mail, work, str(incident["tasks"][0])
+
+
+def twin_plans(monkeypatch, owner, system, first_run):
+    """Proposes these steps in the run of the Störfall, then each time in a follow-up of it."""
+    seen, runs = {}, []
+
+    def propose(*steps):
+        if runs:
+            with connection() as db:  # A run whose plan waited for her yes stands there; she declined it here.
+                db.execute("UPDATE tasks SET state='completed' WHERE id=%s AND state='waiting_approval'", (runs[-1],))
+            runs.append(follow_up(owner, "Noch einmal?", runs[-1]).json()["id"])
+        else:
+            runs.append(first_run)
+        proposing(monkeypatch, lambda task: (system["id"], list(steps)), seen)
+        run_task(runs[-1])
+        return value(seen["result"])
+    return propose
+
+
+def test_in_a_stoerfall_the_same_change_runs_once_in_24_hours_under_whichever_dauerfreigabe(monkeypatch, target, rust_server, tmp_path):
+    owner, mail, work, first_run = incident_twins(monkeypatch, target, rust_server, tmp_path)
+    read, save, apply, check, back = work["plan"]
+    propose = twin_plans(monkeypatch, owner, mail, first_run)
+    reload = dict(command=f"{work['tool']} reload")
+    first = propose(read, dict(command="uname -s"), save, apply, check, back)
+    assert first["guide"] == "Dienst neu starten", first
+    runs_under(owner, work, first)
+    # The same change line, now in the other task's Dauerfreigabe, as the change or given as its restore point.
+    for why, steps in (("the same change", [read, dict(command="uname -r"), save, apply, check, back]),
+                       ("as the restore point", [read, dict(command="uname -r"), dict(apply, role="before"), reload, check, back])):
+        second = propose(*steps)
+        assert "schon einmal eine Dauerfreigabe" in second.get("detail", ""), (why, second)
+        waits(owner, second, why)
+    # Another change, with the same restore point: no new limit.
+    third = propose(read, save, reload, check, back)
+    assert third["guide"] == "Web reparieren", third
+    runs_under(owner, work, third)
+
+
+def test_a_run_of_a_window_does_not_count_for_a_dauerfreigabe_of_a_stoerfall(monkeypatch, target, rust_server, tmp_path):
+    """„Once per service in 24 hours“ is the limit of a Störfall: a maintenance window of another task does not use it up."""
+    owner, mail, work, first_run = incident_twins(monkeypatch, target, rust_server, tmp_path)
+    read, save, apply, check, back = work["plan"]
+    propose = twin_plans(monkeypatch, owner, mail, first_run)
+    first = propose(read, dict(command="uname -s"), save, apply, check, back)
+    runs_under(owner, work, first)
+    change(standing(owner, "Dienst neu starten")["id"], incident="false", days="'{0,1,2,3,4,5,6}'", to_hour="24")
+    second = propose(read, dict(command="uname -r"), save, apply, check, back)
+    assert second["status"] == "running_under_standing" and second["guide"] == "Web reparieren", second
+
+
+def test_a_plan_that_was_never_sent_does_not_count_for_another_dauerfreigabe(monkeypatch, target, rust_server, tmp_path):
+    owner, mail, work, first_run = incident_twins(monkeypatch, target, rust_server, tmp_path)
+    read, save, apply, check, back = work["plan"]
+    propose = twin_plans(monkeypatch, owner, mail, first_run)
+    first = propose(read, dict(command="uname -s"), save, apply, check, back)
+    assert first["status"] == "running_under_standing", first
+    note = guide(page(owner), "Dienst neu starten")
+    current = owner.get("/api/documents/" + note["id"]).json()
+    owner.patch("/api/documents/" + note["id"], json=dict(title=current["title"], revision=current["revision"],
+                body=current["body"].replace("Zweck: Spielt die Wartung ein.", "Zweck: Anders."))).raise_for_status()
+    native_worker.routine_tick()
+    done = settled(owner, first["id"], seconds=30)
+    assert done["state"] == "failed" and done["detail"].startswith("Nicht ausgeführt") and work["state"].read_text() == "alt\n", done
+    second = propose(read, dict(command="uname -r"), save, apply, check, back)
+    assert second["status"] == "running_under_standing" and second["guide"] == "Web reparieren", second
+
+
+@pytest.mark.parametrize("how", ("expired", "lapsed", "resting"))
+def test_a_dauerfreigabe_that_ran_out_does_not_hide_one_that_holds(monkeypatch, target, rust_server, tmp_path, how):
+    """One that rests is not put behind: it would run again right after a failure under the other."""
+    owner, mail, work, run = incident_twins(monkeypatch, target, rust_server, tmp_path)
+    # Make it the first by its id.
+    change(standing(owner, "Web reparieren")["id"], id="'00000000-0000-0000-0000-000000000001'",
+           **dict(expired=dict(until="now()-interval '1 minute'"), lapsed=dict(content="'{}'"), resting=dict(resting="now()"))[how])
+    seen = {}
+    proposing(monkeypatch, lambda task: (mail["id"], work["plan"]), seen)
+    run_task(run)
+    shown = value(seen["result"])
+    if how == "resting":
+        assert "Web reparieren" in shown["detail"] and "ruht" in shown["detail"], shown
+    else:
+        assert shown["status"] == "running_under_standing" and shown["guide"] == "Dienst neu starten", shown
+
+
+def test_the_run_a_window_began_hears_why_its_own_dauerfreigabe_waits(monkeypatch, target, rust_server, tmp_path):
+    """Another one with the same lines takes only its own run: its reason would not be the one."""
+    monkeypatch.setenv("LUMEN_VAULT_CONNECTOR_URL", str(rust_server.base_url).rstrip("/"))
+    owner, _ = administrator()
+    (eins,) = systems(owner, target, "eins")
+    work = maintenance(tmp_path)
+    task_for(owner, "Aufsicht", work["text"], [eins])
+    task_for(owner, "Wartung", work["text"], [eins])
+    for name in ("Aufsicht", "Wartung"):
+        assert grant(owner, name, [eins]).status_code == 200
+    seen = {}
+    proposing(monkeypatch, lambda task: (eins["id"], work["plan"]), seen)
+    shown = window(standing(owner, "Wartung")["id"], seen, content="'{}'")
+    assert "„Wartung“" in shown["detail"] and "erloschen" in shown["detail"], shown

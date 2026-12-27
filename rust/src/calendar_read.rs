@@ -220,7 +220,7 @@ pub(crate) async fn calendars(
         .execute(tx.connection())
         .await
         .map_err(|e| crate::task_read::policy(e, crate::task_read::DENIED))?;
-    let rows:Vec<SqlJson<Value>>=sqlx::query_scalar("SELECT jsonb_build_object('id',c.id,'owner_id',c.owner_id,'title',c.title,'revision',c.revision,'archived',c.archived,'created',c.created,'updated',c.updated,'role',CASE WHEN c.owner_id=lumen_uid() THEN 'owner' ELSE lumen_calendar_role(c.id) END,'grant_id',m.id,'invited_role',m.role) FROM inbox_calendars c LEFT JOIN inbox_calendar_members m ON m.calendar_id=c.id AND m.recipient_id=lumen_uid() WHERE NOT c.archived OR ($1 AND c.owner_id=lumen_uid()) ORDER BY c.created,c.id").bind(include_archived).fetch_all(tx.connection()).await?;
+    let rows:Vec<SqlJson<Value>>=sqlx::query_scalar("SELECT jsonb_build_object('id',c.id,'owner_id',c.owner_id,'title',c.title,'revision',c.revision,'archived',c.archived,'created',c.created,'updated',c.updated,'role',CASE WHEN c.owner_id=lumen_uid() THEN 'owner' ELSE lumen_calendar_role(c.id) END,'grant_id',m.id,'invited_role',m.role,'shared',c.owner_id<>lumen_uid() OR EXISTS(SELECT 1 FROM inbox_calendar_members o WHERE o.calendar_id=c.id AND o.state='accepted')) FROM inbox_calendars c LEFT JOIN inbox_calendar_members m ON m.calendar_id=c.id AND m.recipient_id=lumen_uid() WHERE NOT c.archived OR ($1 AND c.owner_id=lumen_uid()) ORDER BY c.created,c.id").bind(include_archived).fetch_all(tx.connection()).await?;
     let ids = rows
         .iter()
         .map(|row| {

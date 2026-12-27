@@ -1,6 +1,9 @@
 # The Code project runtime: the native service, the engine launcher and its sandbox. The launcher stays
 # Python because its kernel sandbox (Landlock, seccomp) is the one the engine has always run under.
 # Self-contained: external builds need no internal registry.
+# OpenCode in this image: `carried` (the default, an image you build yourself) or `fetched`: Lumen then loads it from
+# its makers at run time, as the public images do (deploy/container_release.py).
+ARG LUMEN_ENGINE=carried
 FROM rust:1.100.0-slim-bookworm@sha256:bb875b0f8ce726053e259034848c471840e96bfe591fd52556178ae9a05e6126 AS runtime-build
 WORKDIR /build
 # code-agent: the program the runtime uploads to SSH build machines, static for both their architectures
@@ -18,7 +21,7 @@ COPY server/skills ./server/skills
 COPY server/migrations ./server/migrations
 COPY web/src/en.json ./web/src/en.json
 # The model lists, compiled into the server too (rust/src/engine_process.rs).
-COPY deploy/engine/models.dev-api.json.gz deploy/engine/engine-catalog.json.gz ./deploy/engine/
+COPY deploy/engine/models.dev-api.json.gz deploy/engine/engine-catalog.json.gz deploy/engine/upstream.json ./deploy/engine/
 RUN cargo build --release --locked --manifest-path rust/Cargo.toml && \
     cargo build --release --locked --manifest-path rust/code-agent/Cargo.toml \
         --target x86_64-unknown-linux-musl --target aarch64-unknown-linux-musl && \
@@ -57,6 +60,16 @@ COPY deploy/engine/build-engine.py deploy/engine/upstream.json /engine-inputs/
 COPY licenses/opencode/ /engine-notices/
 RUN python /engine-inputs/build-engine.py --work /engine-build --output /engine-output --notices /engine-notices
 
+# What the image gets of the engine; where it gets nothing, the engine is not downloaded either.
+FROM scratch AS engine-carried
+COPY --from=engine-build /engine-output/opencode /usr/local/bin/opencode
+COPY --from=engine-build /engine-output/*.txt /engine-output/*.json /app/licenses/opencode/build/
+FROM scratch AS engine-fetched
+# Never empty: BuildKit would take `COPY --from=engine` below for the same step in both variants and hand a build of
+# one the layer of the other.
+COPY deploy/engine/upstream.json /app/licenses/opencode/upstream.json
+FROM engine-${LUMEN_ENGINE} AS engine
+
 FROM python:3.14.10-slim-bookworm@sha256:e60ad028afdcdd14772a3d46decf0eaf616720f9102aeb4397a2045ff6718c3d AS runtime-base
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 LUMEN_DATA=/data LUMEN_OPENCODE_BIN=/usr/local/bin/opencode
 RUN apt-get -o APT::Update::Error-Mode=any update && apt-get upgrade -y && \
@@ -94,8 +107,7 @@ RUN --mount=from=pip-build,source=/wheels,target=/wheels \
     cp /wheels/pip-26.3.1-py3-none-any.whl _bundled/ && \
     sed -i 's/^_PIP_VERSION = "26\.2\.2"$/_PIP_VERSION = "26.3.1"/' __init__.py && \
     python -m ensurepip --version | grep -Fx 'pip 26.3.1'
-COPY --from=engine-build /engine-output/opencode /usr/local/bin/opencode
-COPY --from=engine-build /engine-output/*.txt /engine-output/*.json /app/licenses/opencode/build/
+COPY --from=engine / /
 COPY --from=node /usr/local/bin/node /usr/local/bin/node
 COPY --from=node /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
 # Node.js's license with those of everything it links; npm's own lies in its folder.
@@ -113,9 +125,9 @@ COPY --from=runtime-build /build/rust/code-agent/target/aarch64-unknown-linux-mu
 COPY --from=runtime-build /build/rust/outpost/target/x86_64-unknown-linux-musl/release/lumen-outpost /usr/local/lib/lumen/outpost/x86_64/
 COPY --from=runtime-build /build/rust/outpost/target/aarch64-unknown-linux-musl/release/lumen-outpost /usr/local/lib/lumen/outpost/aarch64/
 COPY rust/outpost/README.md /usr/local/lib/lumen/outpost/
-# The engine's shell and the browser of Lumen's computer (Debian's headless shell, started with what that
-# computer needs) are the same program under another name.
-RUN ln -sf lumen-backend /usr/local/bin/lumen-code-shell && ln -sf lumen-backend /usr/local/bin/chromium
+# The browser of Lumen's computer (Debian's headless shell, started with what that computer needs) is the same
+# program under another name.
+RUN ln -sf lumen-backend /usr/local/bin/chromium
 COPY server/skills/lumen-code /runner/skills/lumen-code
 COPY server/skills/lumen-service-access /runner/skills/lumen-service-access
 COPY rust/shared/engine/src/lumen-continuity.mjs /runner/plugins/lumen-continuity.mjs

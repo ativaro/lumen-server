@@ -35,7 +35,7 @@ export function sourceWithTrigger(value:Record<string,any>,trigger:Record<string
 }
 export function toolNode(value:{id:string;kind:string;archived:boolean;title:string;revision:number;definition:Record<string,string>}):TreeNode{
  const prompt=value.definition.prompt;
- if(value.kind!=='tool'||value.archived||!Number.isInteger(value.revision)||value.revision<1||!prompt?.trim()||prompt.length>20000)throw Error('Diese Werkzeuganleitung kann nicht als KI-Schritt übernommen werden.');
+ if(value.kind!=='tool'||value.archived||!Number.isInteger(value.revision)||value.revision<1||!prompt?.trim())throw Error('Diese Werkzeuganleitung kann nicht als KI-Schritt übernommen werden.');
  return {...makeNode('tool'),title:value.title+' · Version '+value.revision,config:JSON.stringify({id:value.id,revision:value.revision})};
 }
 export function newRoutine():SentencePlan{
@@ -60,7 +60,7 @@ function source(v:any){
  const allowed:Record<string,string[]>={text:['text'],file:['ref'],message:['text','sender','recipient','subject','attachment_names','has_attachment'],calendar:['text','subject'],project:['project_id','revision']};
  if(!objectValue(v)||!allowed[v.kind]||Object.keys(v).some(k=>!['kind','trigger','blocks',...allowed[v.kind]].includes(k)))throw Error('Eine verfügbare Eingabequelle wählen.');
  if('blocks' in v)validateContents(v.blocks);
- for(const k of allowed[v.kind])if(k in v){if(k==='ref'){if(v.ref!==null)reference(v.ref);}else if(k==='has_attachment'){if(typeof v[k]!=='boolean')throw Error('Ungültige Eingabe.');}else if(!['project_id','revision'].includes(k)&&(typeof v[k]!=='string'||[...v[k]].length>8000||v[k].includes('\0')))throw Error('Ungültige Eingabe.');}
+ for(const k of allowed[v.kind])if(k in v){if(k==='ref'){if(v.ref!==null)reference(v.ref);}else if(k==='has_attachment'){if(typeof v[k]!=='boolean')throw Error('Ungültige Eingabe.');}else if(!['project_id','revision'].includes(k)&&(typeof v[k]!=='string'||k!=='text'&&[...v[k]].length>8000||v[k].includes('\0')))throw Error('Ungültige Eingabe.');}
  if(v.kind==='project')projectReference(Object.fromEntries(['project_id','revision'].filter(k=>k in v).map(k=>[k,v[k]])));
  if('trigger' in v){const t=v.trigger;if(!objectValue(t))throw Error('Ungültige Auslöserfelder.');
   if(t.kind==='clock'){
@@ -84,13 +84,6 @@ function source(v:any){
  }
 }
 const jsonBytes=(v:unknown)=>new TextEncoder().encode(JSON.stringify(v)).length;
-// v2 retains the existing server's ASCII escapes and separator spaces.
-function legacyJSON(v:unknown):string{
- if(typeof v==='string')return JSON.stringify(v).replace(/[\x7f-\uffff]/g,c=>'\\u'+c.charCodeAt(0).toString(16).padStart(4,'0'));
- if(Array.isArray(v))return '['+v.map(legacyJSON).join(', ')+']';
- if(v&&typeof v==='object')return '{'+Object.entries(v).map(([k,value])=>legacyJSON(k)+': '+legacyJSON(value)).join(', ')+'}';
- return JSON.stringify(v)!;
-}
 function same(a:any,b:any):boolean{if(a===b)return true;if(!a||!b||typeof a!=='object'||typeof b!=='object'||Array.isArray(a)!==Array.isArray(b))return false;return Object.keys(a).length===Object.keys(b).length&&Object.keys(a).every(k=>Object.hasOwn(b,k)&&same(a[k],b[k]));}
 function controlConfig(previous:string,next:Record<string,any>){try{if(same(JSON.parse(previous),next))return previous;}catch{}return JSON.stringify(next);}
 
@@ -155,10 +148,10 @@ function conditionError(c:Condition,keys:string[],depth=0):boolean{
 }
 export function sentenceError(plan:SentencePlan):string{
  if(!plan.nodes.length)return 'Bitte eine Aktion ergänzen.';
- if(plan.nodes.length>(plan.version===2?14:60)||(plan.version===2?legacyJSON(plan).length:jsonBytes(plan))>30000)return 'Ablauf ist zu groß.';
+ if(plan.nodes.length>(plan.version===2?14:60))return 'Ablauf ist zu groß.';
  const ids=new Set<string>();
  for(const [i,n] of plan.nodes.entries()){
-  if(!/^[0-9a-f]{32}$/.test(n.id)||ids.has(n.id)||!n.title.trim()||[...n.title].length>160||!names[n.kind]||[...n.config].length>(plan.version===2?4096:12000)||n.title.includes('\0')||n.config.includes('\0')||plan.version===2&&!['manual','read_file','if_pdf','ai','approval','save_file','save_note','create_task','notify'].includes(n.kind))return 'Ungültiger Baustein.';ids.add(n.id);
+  if(!/^[0-9a-f]{32}$/.test(n.id)||ids.has(n.id)||!n.title.trim()||[...n.title].length>160||!names[n.kind]||n.title.includes('\0')||n.config.includes('\0')||plan.version===2&&!['manual','read_file','if_pdf','ai','approval','save_file','save_note','create_task','notify'].includes(n.kind))return 'Ungültiger Baustein.';ids.add(n.id);
   if((i===0)!==(n.kind==='manual'))return 'Der erste und einzige Start ist manuell.';
   try{
    if(plan.version===3&&n.kind==='manual')source(config(n));

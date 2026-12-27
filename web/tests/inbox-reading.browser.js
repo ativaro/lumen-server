@@ -21,6 +21,8 @@ async page => {
   assert(!first.unsafe && !first.sandbox.includes('allow-scripts'), 'Mail can contain no active content');
   assert(first.columns && first.originalFont === 'Georgia' && first.hidden === 'none', 'Original layout, font and hidden preheader must survive');
   assert(first.loaded === 1 && first.links.join() === 'https:' && first.width === first.scroll, 'Images and links must remain safe and the layout must fit');
+  // One quiet line says whether the sender is checked, without an alarm on a mail where it is not.
+  await page.locator('.li-sender-check', { hasText: 'Absender geprüft: news@example.test' }).waitFor();
   // The first five mails come with the list, the next ones are read ahead in one request; opening any of them
   // asks the mailbox for nothing, and reading ahead marks nothing as read.
   await page.waitForFunction(() => Number(document.documentElement.dataset.aheadReads) >= 1);
@@ -37,6 +39,9 @@ async page => {
   const returned = await read();
   assert(returned.imageReads === 3 && returned.mailReads === 0, 'A mail read ahead opens without a mailbox read, and returning to a mail reuses body and image bytes');
   assert(Number(await page.evaluate(() => document.documentElement.dataset.aheadReads)) === 1, 'Eight listed mails need the list and one more read');
+  await page.locator('.li-message-open').nth(4).click();
+  await page.locator('.li-sender-check', { hasText: /^Absender nicht geprüft$/ }).waitFor();
+  await page.locator('.li-message-open').nth(0).click();
   // A mail that arrives while the Inbox is open is read ahead before it is clicked, still unread.
   await page.evaluate(() => { window.arriving = true; document.dispatchEvent(new Event('visibilitychange')); });
   await page.waitForFunction(() => document.documentElement.dataset.aheadIds.endsWith('message-new'));

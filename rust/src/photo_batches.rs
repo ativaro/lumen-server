@@ -48,7 +48,7 @@ async fn bytes(
         ));
     }
     let _slot = READS.acquire().await.map_err(|_| DAMAGED)?;
-    let mut object = Object::open(location, false).await?;
+    let mut object = Object::open(location).await?;
     if object.size != size {
         return Err(CHANGED);
     }

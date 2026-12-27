@@ -40,7 +40,7 @@ async (page, screenshot) => {
     systems: [{id: mail.id, name: "mail-01"}], threshold: {metric: "Warteschlange", above: true, value: 500, unit: "Mails", group: null}, entries, proposals: [{id: pending.id, system_id: mail.id, line: pending.line, state: "pending", detail: ""}]};
   const short = () => ({id: incident, title, state: full.state, urgency: "urgent", opened: full.opened, closed: full.closed, systems: [mail.id], note_id: full.note_id, report_state: full.report_state,
     settled: full.entries.some(entry => entry.mark === "ok"), last: full.entries.at(-1)});
-  const state = {access: "confirm", systems: [mail], findings: [], plans: [], log: [], proposals: [pending], stopped: false, objects: [], connections: [], services: [],
+  const state = {access: "confirm", systems: [mail], findings: [], log: [], proposals: [pending], stopped: false, objects: [], connections: [], services: [],
     intro: {title: "Kennenlernen", hash: "c".repeat(64), purpose: "", commands: []}, can_add_ssh: true, admin: false, ranges: [], checked: null, last_run: null, 
     metrics, thresholds: [{...limit, system_id: mail.id, metric: "Warteschlange", state: "set", reason: ""}], incidents: [], events: [], desired: [], desired_results: [], advisories: [], wishes: [], standing: [], wake_groups: []};
   const calls = [];

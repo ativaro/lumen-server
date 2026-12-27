@@ -168,8 +168,7 @@ async fn publish(
     let target = tx.app_data_target().await?;
     db.register_upload(&target, id).await?;
     tx.upload_publication_lock(&target, id).await?;
-    db.write_upload(&target, id, file.into_std().await, true)
-        .await?;
+    db.write_upload(&target, id, file.into_std().await).await?;
     sqlx::query("INSERT INTO files(id,data_owner,author_id,name,mime,size,sha256,family,storage_target,purpose,saved_from) VALUES($1,$2::text::lumen_data_owner,$3,$4,'application/pdf',$5,$6,$1,$7,$8,$9)").bind(id).bind(owner.sql()).bind(tx.session.id).bind(name).bind(size as i64).bind(sha).bind(&target).bind(purpose).bind(source).execute(tx.connection()).await?;
     crate::drive_edit::event(tx, &owner, "file.created", json!({"id":id})).await?;
     tx.complete_upload(&target, id).await?;
@@ -452,7 +451,7 @@ async fn process(db: &Database, job: Job) -> Result<Value, ApiError> {
         .read(true)
         .open(path.join("source.pdf"))
         .map_err(|_| STORAGE)?;
-    let stored = crate::file_storage::Object::open(location, true).await?;
+    let stored = crate::file_storage::Object::open(location).await?;
     crate::file_copy::verified(stored, source, Some(output), true).await?;
     let request = match &job.operation {
         Operation::Inspect => json!({"action":"inspect"}),

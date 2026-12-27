@@ -22,9 +22,8 @@ Zweige. Es ist die Sandbox von Lumens Rechner (unten), schreibbar nur die Arbeit
 Netz nur HTTPS, DNS und die Ports des Projekts (zusätzliche Verbindungsports wirken hier
 nicht). Ein Befehl gehört dem Projekt und läuft, bis er endet, jemand ihn beendet, die
 Person den Auftrag abbricht oder der Dienst neu startet. Wählt ein Projekt unter
-**Build & Test** ein SSH-Ziel, laufen die Befehle dort. OpenCodes eigene Shell (`bash`)
-gibt es im beaufsichtigten Lauf mit SSH-Ziel. Ohne Zuschauer laufen Befehle über
-`lumen_computer_run`. Der Projektordner gehört zum privaten Kontext. Sobald der Lauf
+**Build & Test** ein SSH-Ziel, laufen die Befehle dort, ebenfalls über `lumen_computer_run`; eine eigene Shell
+hat die Engine nicht. Der Projektordner gehört zum privaten Kontext. Sobald der Lauf
 Fremdes gelesen hat, startet jeder weitere Befehl auf Lumens Rechner ohne Netz.
 Auf einem SSH-Ziel werden dann auch Aufrufe der dort freigegebenen MCP-Programme abgelehnt.
 Gespeicherte Einstellungen bleiben: „kein Ziel“ heißt Lumens Rechner. Keine Datenmigration.
@@ -164,6 +163,13 @@ Ausgaben ihres Rechners), was aus einem Mail-Anhang oder von Lumens Rechner komm
 schreibt das Werkzeug in einem Gespräch, dem die Person zuschaut, und in ihren eigenen Routinen und Wecken
 ohne Rückfrage ([Neues in Drive](../docs/acts.md#new-items-in-drive)).
 
+`lumen_drive_update` (dieselbe Datei) speichert eine Datei von Lumens Rechner als neue Fassung der Drive-Datei,
+die der Lauf gelesen hat: gleicher Name und Ordner, die Fassung davor bleibt. Es nimmt Id und Stand
+(`revision`) der Datei, den Pfad auf Lumens Rechner, deren SHA-256-Summe und einen Satz dazu, was anders ist.
+Es ist eine Änderung (`effect: changes`) und wartet wie jede Änderung; eine inzwischen geänderte Datei oder
+andere Bytes als die genannte Summe werden abgelehnt, bevor die Person gefragt wird, und noch einmal bei ihrem
+Erlauben. Eine Datei vom eigenen Rechner kommt zuerst mit `lumen_files_transfer` herüber.
+
 ### Am Rechner der Person
 
 Mit `computer` (Kennung eines Desktops aus `lumen_devices_list`) erreichen dieselben drei Werkzeuge
@@ -202,7 +208,8 @@ Web und Änderungen in Lumen behalten `outflow::foreign`. Je Werkzeug steht es i
   am Beleg (`own:read`): eigene Ablage ohne weitere Mitglieder, von ihr geschrieben; nichts aus der
   Inbox Übernommenes (Notiz, Projektaufgabe, Verknüpfung, gespeicherter Anhang: am Übergabebeleg
   oder am Link zurück in die Inbox erkannt); keine kopierten oder übertragenen Dateien; andere Läufe nur, wenn sie
-  selbst nichts Fremdes gelesen haben. Ohne Vermerk ist der Aufruf fremd, auch bei Werkzeugen ohne
+  selbst nichts Fremdes gelesen haben; den Auftragstext einer Routine nur, wenn sie ihr allein gehört, sie sie laufen
+  hatte (eingeschaltet oder mit einem Lauf) und er nicht von einem Wecken stammt, das nach fremdem Inhalt gesetzt wurde. Ohne Vermerk ist der Aufruf fremd, auch bei Werkzeugen ohne
   `reads_foreign`, die Texte anderer zeigen können (Projekt, Gedächtnis, Haushalt, die Antwort des Hauses).
 
 Ohne Werkzeug zählen fremde oder ungeklärte Inhalte eines Infrastruktur-Auftrags, Anhänge, eine übergebene Mail oder Mitteilung, der
@@ -224,7 +231,8 @@ docker build -f deploy/Dockerfile.code-runtime -t lumen-code-runtime:local .
 ```
 
 Der Build verwendet öffentliche, per Digest gepinnte Node-/Python-Images und
-denselben geprüften OpenCode-Build wie das API-Image. Die Plugin-Abhängigkeiten
+denselben geprüften OpenCode-Build wie das API-Image (die veröffentlichten Images beider kommen ohne ihn; der
+laufende Server lädt ihn von seinen Herstellern herunter). Die Plugin-Abhängigkeiten
 werden aus der vorhandenen Sperrdatei installiert. Eine interne Lumen-Registry,
 ein vorgebautes API-Image und Registry-Zugangsdaten sind dafür nicht erforderlich.
 Die Linux-Isolation wird erst beim Start der Engine benötigt; ein erfolgreicher
@@ -233,7 +241,7 @@ Image-Build allein bestätigt sie noch nicht.
 ## Externe Builds und Tests über SSH
 
 Ein Code-Projekt kann unter **Build & Test** ein freigegebenes SSH-Ziel auswählen.
-Normale OpenCode-Shellbefehle und die Prozessansicht verwenden dasselbe Ziel.
+Die Befehle des Modells (`lumen_computer_run`) und die Prozessansicht verwenden dasselbe Ziel.
 Die Einrichtungsansicht prüft ein bereits freigegebenes Ziel über echtes SSH: System,
 Shell, Eigentümer/Rechte des Buildordners, freien Speicher und vorhandene Werkzeuge.
 Die Prüfung schreibt keine Projektdateien und ändert das gewählte Ziel erst nach

@@ -228,6 +228,15 @@ async page => {
   await page.locator('.ch-selection').getByRole('button',{name:'Weiterleiten',exact:true}).click();
   assert((await dialog.innerText()).includes(stays),'It is said for a selection too');
   await dialog.getByRole('button',{name:'Abbrechen'}).click();
+  // One that is nothing but a card only read here cannot go: the count is of those that do.
+  const bare=say(10,cleo,'');messages[kitchen].push(bare);
+  links.push({...lent(3,'note','Nur Karte'),message:bare.id});
+  await open(/Küche/,{width:1280,height:900});
+  await (await menuOf('Der Plan steht')).getByRole('button',{name:'Nachrichten auswählen',exact:true}).click();
+  await page.getByRole('checkbox',{name:/Nur Karte/}).check();
+  await page.locator('.ch-selection').getByRole('button',{name:'Weiterleiten',exact:true}).click();
+  assert(await dialog.locator('.ch-forwarding').first().innerText()==='Der Plan steht.','Counts what cannot go: '+await dialog.locator('.ch-forwarding').first().innerText());
+  await dialog.getByRole('button',{name:'Abbrechen'}).click();
   // English.
   await page.addInitScript(()=>localStorage.setItem('lumen-language','en'));
   await page.evaluate(()=>localStorage.setItem('lumen-language','en'));

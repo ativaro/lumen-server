@@ -112,8 +112,12 @@ pub(crate) async fn disable(
         .execute(tx.connection())
         .await?;
     let event = tx.event_payload(json!({"state":"cancelled"}));
-    sqlx::query("WITH stopped AS (UPDATE tasks SET state='cancelled',revision=revision+1,updated=now() WHERE routine_id=$1 AND state NOT IN ('completed','failed','cancelled','interrupted') RETURNING id) INSERT INTO events(data_owner,kind,payload) SELECT $2::text::lumen_data_owner,'task.changed',$3::jsonb||jsonb_build_object('id',id) FROM stopped")
-        .bind(routine).bind(owner.sql()).bind(SqlJson(event)).execute(tx.connection()).await?;
+    let stopped: Vec<Uuid> = sqlx::query_scalar("WITH stopped AS (UPDATE tasks SET state='cancelled',revision=revision+1,updated=now() WHERE routine_id=$1 AND state NOT IN ('completed','failed','cancelled','interrupted') RETURNING id), said AS (INSERT INTO events(data_owner,kind,payload) SELECT $2::text::lumen_data_owner,'task.changed',$3::jsonb||jsonb_build_object('id',id) FROM stopped) SELECT id FROM stopped")
+        .bind(routine).bind(owner.sql()).bind(SqlJson(event)).fetch_all(tx.connection()).await?;
+    for run in stopped {
+        crate::notification_delivery::settle_approval(&mut tx, run).await?;
+        crate::acts::stopped(&mut tx, run).await?;
+    }
     crate::drive_edit::event(&mut tx, &owner, "routine.changed", json!({"id":routine})).await?;
     let result =
         crate::task_api::result(&mut tx, id, db.origin(), task_read::Columns::Full).await?;
@@ -163,7 +167,7 @@ pub(crate) async fn rerun(
     // Paired project clients reach this through their project task route.
     let bridge = request.uri().path().starts_with("/bridge/");
     let id = id.parse::<Uuid>().map_err(|_| invalid())?;
-    let (headers, value, _slot) = crate::notes::input(
+    let (headers, value, _) = crate::notes::input(
         &db,
         request,
         16 * 1024,

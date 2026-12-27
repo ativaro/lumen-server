@@ -27,7 +27,7 @@ COPY server/migrations ./server/migrations
 # The web interface's dictionary, for the texts the iPhone app shows as sent (rust/src/english.rs).
 COPY web/src/en.json ./web/src/en.json
 # The model lists, compiled into the server too (rust/src/engine_process.rs).
-COPY deploy/engine/models.dev-api.json.gz deploy/engine/engine-catalog.json.gz ./deploy/engine/
+COPY deploy/engine/models.dev-api.json.gz deploy/engine/engine-catalog.json.gz deploy/engine/upstream.json ./deploy/engine/
 # The program knows its own commit: what Lumen shows as installed follows it (rust/src/server_updates/managed.rs).
 ARG LUMEN_SOURCE_REVISION
 RUN cargo build --release --locked --manifest-path rust/Cargo.toml && \

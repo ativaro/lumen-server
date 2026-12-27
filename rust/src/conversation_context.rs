@@ -13,34 +13,39 @@ use uuid::Uuid;
 pub(crate) struct Selection {
     pub rows: Vec<Value>,
     pub boundary: Option<Uuid>,
-    pub refs: Vec<(Source, Uuid)>,
+    pub refs: Vec<Source>,
     /// The selected sources exactly as their turns stored them (a confirmed copy keeps its
     /// text), in the order they were first selected.
     pub attachments: Vec<Value>,
     pub ids: Vec<Uuid>,
 }
 type Key = (String, Uuid);
-type Versions = BTreeMap<Key, BTreeSet<(Option<i64>, String)>>;
+type Version = (Option<i64>, String);
+type Versions = BTreeMap<Key, BTreeSet<Version>>;
 fn uuid(value: &Value) -> Result<Uuid, ApiError> {
     value
         .as_str()
         .and_then(|v| v.parse().ok())
         .ok_or_else(invalid)
 }
-fn reset(refs: &BTreeMap<Key, (Source, Uuid)>) -> Versions {
+/// What a selection holds on to: the version that was chosen, of a named note none (`Source::named`).
+fn chosen(source: &Source) -> Version {
+    let revision = source.revision.as_i64().filter(|_| !source.named());
+    (revision, source.mode.clone())
+}
+/// A note or a memory the turn was given along or read itself.
+fn named() -> Version {
+    (None, "reference".into())
+}
+fn reset(refs: &BTreeMap<Key, Source>) -> Versions {
     refs.iter()
-        .map(|(key, (source, _))| {
-            (
-                key.clone(),
-                BTreeSet::from([(source.revision.as_i64(), source.mode.clone())]),
-            )
-        })
+        .map(|(key, source)| (key.clone(), BTreeSet::from([chosen(source)])))
         .collect()
 }
 
 fn select(rows: Vec<Value>, calls: BTreeMap<Uuid, Vec<(Key, i64)>>) -> Result<Selection, ApiError> {
     let mut known = Versions::new();
-    let mut refs = BTreeMap::<Key, (Source, Uuid)>::new();
+    let mut refs = BTreeMap::<Key, Source>::new();
     let mut stored = Vec::<(Key, Value)>::new();
     let mut ids = BTreeSet::new();
     let mut start = 0;
@@ -65,14 +70,12 @@ fn select(rows: Vec<Value>, calls: BTreeMap<Uuid, Vec<(Key, i64)>>) -> Result<Se
                 Some(entry) => entry.1 = raw.clone(),
                 None => stored.push((key.clone(), raw.clone())),
             }
-            let version = (source.revision.as_i64(), source.mode.clone());
-            let changed = refs
-                .get(&key)
-                .is_some_and(|(old, _)| (old.revision.as_i64(), old.mode.clone()) != version)
+            let version = chosen(&source);
+            let changed = refs.get(&key).is_some_and(|old| chosen(old) != version)
                 || known
                     .get(&key)
                     .is_some_and(|values| values.iter().any(|old| old != &version));
-            refs.insert(key.clone(), (source, origin));
+            refs.insert(key.clone(), source);
             if changed {
                 start = index;
                 known = reset(&refs);
@@ -83,35 +86,34 @@ fn select(rows: Vec<Value>, calls: BTreeMap<Uuid, Vec<(Key, i64)>>) -> Result<Se
             .as_array()
             .ok_or_else(invalid)?
             .iter()
-            .map(|r| Ok((uuid(&r["id"])?, r["revision"].as_i64().ok_or_else(invalid)?)))
-            .collect::<Result<BTreeMap<_, _>, ApiError>>()?;
+            .map(|r| uuid(&r["id"]))
+            .collect::<Result<Vec<_>, _>>()?;
         for value in row["context_ids"].as_array().ok_or_else(invalid)? {
             let id = uuid(value)?;
             let key = ("note".to_owned(), id);
-            let reselected = known.contains_key(&key);
+            let reselected = known
+                .get(&key)
+                .is_some_and(|values| values.iter().any(|old| *old != named()));
             refs.remove(&key);
             stored.retain(|(known, _)| *known != key);
             if reselected {
                 start = index;
                 known = reset(&refs);
             }
-            known
-                .entry(key)
-                .or_default()
-                .insert((recorded.get(&id).copied(), "reference".into()));
+            known.entry(key).or_default().insert(named());
             ids.insert(id);
         }
-        for (id, revision) in recorded {
+        for id in recorded {
             known
                 .entry(("note".into(), id))
                 .or_default()
-                .insert((Some(revision), "reference".into()));
+                .insert(named());
         }
         for (key, revision) in calls.get(&origin).into_iter().flatten() {
             known
                 .entry(key.clone())
                 .or_default()
-                .insert((Some(*revision), "reference".into()));
+                .insert(((key.0 != "note").then_some(*revision), "reference".into()));
         }
     }
     Ok(Selection {
@@ -135,7 +137,26 @@ pub(crate) async fn load(tx: &mut RequestTransaction, task: &Value) -> Result<Se
             "Der Gesprächskontext ist zu groß. Bitte ein neues Gespräch beginnen.",
         ));
     }
-    let rows = rows.into_iter().map(|v| v.0).collect::<Vec<_>>();
+    let mut rows = rows.into_iter().map(|v| v.0).collect::<Vec<_>>();
+    // What the conversation put away itself is handed to no turn any more (`proposal_sources::still_there`).
+    let mut attached: Vec<Value> = rows
+        .iter()
+        .flat_map(|row| row["attachments"].as_array().into_iter().flatten().cloned())
+        .collect();
+    let mut handed: Vec<Value> = rows
+        .iter()
+        .flat_map(|row| row["context_ids"].as_array().into_iter().flatten().cloned())
+        .collect();
+    crate::proposal_sources::still_there(tx, uuid(&task["id"])?, &mut attached, &mut handed)
+        .await?;
+    for row in &mut rows {
+        if let Some(refs) = row["attachments"].as_array_mut() {
+            refs.retain(|reference| attached.contains(reference));
+        }
+        if let Some(ids) = row["context_ids"].as_array_mut() {
+            ids.retain(|id| handed.contains(id));
+        }
+    }
     let mut keys = BTreeSet::new();
     let mut files = BTreeSet::new();
     let mut tasks = Vec::new();
@@ -157,7 +178,12 @@ pub(crate) async fn load(tx: &mut RequestTransaction, task: &Value) -> Result<Se
         }
     }
     let mut calls = BTreeMap::<Uuid, Vec<(Key, i64)>>::new();
-    let stored:Vec<(Uuid,String,Json<Value>)>=sqlx::query_as("SELECT DISTINCT ON(c.task_id,r.key) c.task_id,r.key,r.value FROM assistant_tool_calls c CROSS JOIN LATERAL jsonb_each(c.source_revisions) r WHERE c.task_id=ANY($1) AND r.key=ANY($2) AND jsonb_typeof(r.value)='number' ORDER BY c.task_id,r.key,c.created DESC,c.id DESC").bind(&tasks).bind(keys.into_iter().collect::<Vec<_>>()).fetch_all(tx.connection()).await?;
+    // With nothing given or attached there is no id to look for, and the question would still walk every receipt.
+    let stored: Vec<(Uuid, String, Json<Value>)> = if keys.is_empty() {
+        Vec::new()
+    } else {
+        sqlx::query_as("SELECT DISTINCT ON(c.task_id,r.key) c.task_id,r.key,r.value FROM assistant_tool_calls c CROSS JOIN LATERAL jsonb_each(c.source_revisions) r WHERE c.task_id=ANY($1) AND r.key=ANY($2) AND jsonb_typeof(r.value)='number' ORDER BY c.task_id,r.key,c.created DESC,c.id DESC").bind(&tasks).bind(keys.into_iter().collect::<Vec<_>>()).fetch_all(tx.connection()).await?
+    };
     for (task, key, Json(revision)) in stored {
         let (kind, id) = if let Some(rest) = key.strip_prefix("project-source:") {
             rest.split_once(':').ok_or_else(invalid)?
@@ -185,25 +211,33 @@ mod tests {
     use super::*;
     use serde_json::json;
     #[test]
-    fn reselection_drops_old_receipts_but_keeps_unrelated_explicit_sources() {
-        let first = Uuid::new_v4();
-        let second = Uuid::new_v4();
-        let note = Uuid::new_v4();
-        let file = Uuid::new_v4();
-        let row = |id, revision| json!({"id":id,"context_ids":[],"context_sources":[],"attachments":[{"id":note,"kind":"note","mode":"reference","revision":revision},{"id":file,"kind":"file","mode":"reference","revision":1}]});
-        let value = select(vec![row(first, 1), row(second, 2)], BTreeMap::new())
+    fn another_version_starts_anew_except_of_a_named_note() {
+        let (first, second) = (Uuid::new_v4(), Uuid::new_v4());
+        let (note, file) = (Uuid::new_v4(), Uuid::new_v4());
+        let row = |id, mode, written, version| json!({"id":id,"context_ids":[],"context_sources":[],"attachments":[{"id":note,"kind":"note","mode":mode,"revision":written},{"id":file,"kind":"file","mode":"reference","revision":version}]});
+        let kept = |rows| {
+            let read = BTreeMap::from([(first, vec![(("note".to_owned(), note), 1)])]);
+            let value = select(rows, read).unwrap_or_else(|e| panic!("{}", e.1));
+            assert_eq!(value.refs.len(), 2);
+            value.rows
+        };
+        // The note given again in another version, read or not: the conversation stays as it is.
+        let rows = vec![
+            row(first, "reference", 1, 1),
+            row(second, "reference", 2, 1),
+        ];
+        assert_eq!(kept(rows).len(), 2);
+        // Another version of the file, or a text confirmed as a copy: what was said before is no evidence for it.
+        for (mode, version) in [("reference", 2), ("copy", 1)] {
+            let rows = vec![row(first, "reference", 1, 1), row(second, mode, 1, version)];
+            let rows = kept(rows);
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0]["id"], json!(second));
+        }
+        let given = |id| json!({"id":id,"context_ids":[note],"context_sources":[{"id":note,"revision":1}],"attachments":[]});
+        let value = select(vec![given(first), given(second)], BTreeMap::new())
             .unwrap_or_else(|e| panic!("{}", e.1));
-        assert_eq!(value.rows.len(), 1);
-        assert_eq!(value.rows[0]["id"], json!(second));
-        assert_eq!(value.refs.len(), 2);
-        let mut old = row(first, 1);
-        old["attachments"] = json!([]);
-        old["context_ids"] = json!([note]);
-        let mut new = row(second, 1);
-        new["attachments"] = json!([]);
-        new["context_ids"] = json!([note]);
-        let value = select(vec![old, new], BTreeMap::new()).unwrap_or_else(|e| panic!("{}", e.1));
-        assert_eq!(value.rows.len(), 1);
+        assert_eq!(value.rows.len(), 2);
         assert_eq!(value.ids, vec![note]);
     }
 }

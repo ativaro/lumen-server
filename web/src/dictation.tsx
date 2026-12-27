@@ -1,9 +1,11 @@
 import { Answer } from "./conversations";
+import { useEngine } from "./engine-program";
 import type { Attachment } from "./context-picker";
 import { useEffect, useRef, useState } from "react";
 import { Mic, Square, X, LoaderCircle } from "lucide-react";
 import { LumenHalo } from "./lumen-halo";
 import { api, csrf, type Task } from "./api";
+import { gone } from "./read-requests";
 import { recordAudio, pcmWav } from "./audio";
 import { locale, tr } from "./i18n";
 
@@ -69,12 +71,16 @@ export function Dictation({
         }
       }
   }
-  function stop() {
-    cancelled.current = true;
+  /** Ends listening, speaking and asking. A task under way is not touched: only `stop` takes it back. */
+  function quiet() {
     controller.current?.abort();
     player.current?.pause();
     playing.current?.();
     playing.current = null;
+  }
+  function stop() {
+    cancelled.current = true;
+    quiet();
     void cancelJob();
   }
   useEffect(() => {
@@ -84,23 +90,25 @@ export function Dictation({
     mounted.current = true;
     return () => {
       mounted.current = false;
-      stop();
+      quiet();
       if (spokenUrl.current) URL.revokeObjectURL(spokenUrl.current);
       onBusy(false);
     };
   }, [onBusy]);
+  // A hidden page stops listening and speech that plays. A task under way goes on, as a typed one does.
   useEffect(() => {
     const hidden = () => {
-      if (document.hidden) stop();
+      if (document.hidden && phase !== "thinking" && phase !== "synthesizing") stop();
     };
     document.addEventListener("visibilitychange", hidden);
     return () => document.removeEventListener("visibilitychange", hidden);
-  }, []);
+  }, [phase]);
   function close() {
     stop();
     setOpen(false);
     button.current?.focus();
   }
+  const engine = useEngine(phase === "thinking");
   async function task(
     path: string,
     payload: Record<string, unknown>,
@@ -134,10 +142,10 @@ export function Dictation({
       throw error;
     }
     job.current = value.id;
-    const start = Date.now();
     while (true) {
       if (cancelled.current || !mounted.current) {
-        await cancelJob();
+        // The voice has no use without its page; an answer does.
+        if (cancelled.current || path !== "/tasks") await cancelJob();
         throw new DOMException("Stopped", "AbortError");
       }
       if (path === "/tasks" && value.result) setAnswer(value.result);
@@ -154,22 +162,25 @@ export function Dictation({
           ),
         );
       }
-      if (Date.now() - start > 15 * 60 * 1000) {
-        await cancelJob();
-        throw Error(
-          tr("Die Antwort hat zu lange gedauert. Bitte unter Aufträge prüfen."),
-        );
-      }
       await new Promise((resolve) => setTimeout(resolve, 700));
       if (cancelled.current || !mounted.current) continue;
       const polling = new AbortController();
       controller.current = polling;
-      value = await api<Task>(
-        "/tasks/" + value.id,
-        undefined,
-        undefined,
-        AbortSignal.any([polling.signal, AbortSignal.timeout(15000)]),
-      );
+      try {
+        value = await api<Task>(
+          "/tasks/" + value.id,
+          undefined,
+          undefined,
+          AbortSignal.any([polling.signal, AbortSignal.timeout(15000)]),
+        );
+      } catch (error) {
+        // A question that fails says nothing about the task: it is asked again. Only a task that is gone, or no
+        // longer hers, ends the wait.
+        if (gone(error)) {
+          job.current = null;
+          throw error;
+        }
+      }
     }
   }
   async function play(): Promise<void> {
@@ -311,7 +322,7 @@ export function Dictation({
         player.current!.src = spokenUrl.current;
         setPhase("speaking");
         await play();
-      } while (!cancelled.current && mounted.current);
+      } while (!cancelled.current && mounted.current && !document.hidden);
     } catch (e) {
       if (
         mounted.current &&
@@ -328,7 +339,6 @@ export function Dictation({
       }
     } finally {
       alive.current = false;
-      void cancelJob();
       controller.current = null;
       setPlayNeeded(false);
       if (mounted.current) {
@@ -514,6 +524,7 @@ export function Dictation({
                       )}{" "}
                 {phase === "listening" && ` · ${Math.floor(seconds)} s`}
               </p>
+              {engine && <p role="status">{engine}</p>}
               {phase === "listening" ? (
                 <>
                   <meter

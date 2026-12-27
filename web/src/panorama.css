@@ -23,7 +23,7 @@
 .panorama-recent .recent-conversations { margin: 0; }
 .panorama-recent h3 { font-size: 11px; text-transform: uppercase; letter-spacing: 1px; color: var(--muted); padding: 0 10px 10px; }
 .panorama-recent .list-row { border: 0; margin: 3px 0; }
-.panorama-recent .list-row strong { font-size: 12px; font-weight: 400; line-height: 1.5; }
+.panorama-recent .list-row strong { font-size: 12px; font-weight: 400; line-height: 1.5; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 .panorama-recent .list-row small { font-size: 11px; }
 .panorama-rail-footer { margin-top: auto; padding-top: 12px; border-top: 1px solid var(--line); }
 .panorama-rail-footer button { font-size: 12px; color: var(--muted); }

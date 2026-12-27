@@ -1,6 +1,7 @@
 //! The one native clock: outbox dispatch, lease recovery, housekeeping enqueues and periodic
 //! ticks. Each step uses its own short transaction; a failing step never blocks the others.
-use super::{CLOCK_LOCK, Shared, jobs, log};
+use super::{CLOCK_LOCK, Shared, jobs, log, mail_watch};
+use crate::held::Watched as _;
 use crate::{access::Database, api::ApiError};
 use serde_json::{Value, json};
 use sqlx::{Connection, PgConnection, Postgres, Row, Transaction, types::Json};
@@ -14,12 +15,15 @@ use uuid::Uuid;
 
 type Tx = Transaction<'static, Postgres>;
 
-/// Keep resource lanes and Code entries ordered; interactive conversations are independent.
+/// Keep resource lanes and Code entries ordered; interactive conversations are independent. While the engine's program
+/// is still being fetched (`$1` false), runs of the engine's kinds (`$2`) stay here, counted as no start, and stand in
+/// nobody's way.
 const PENDING_TASKS: &str =
     "SELECT o.task_id,t.generation FROM outbox o JOIN tasks t ON t.id=o.task_id
     LEFT JOIN code_native_turns code ON code.task_id=t.id
     WHERE NOT o.queued AND t.state='queued'
     AND coalesce((t.engine_trace#>>'{waited,until}')::timestamptz<=clock_timestamp(),true)
+    AND ($1 OR t.kind<>ALL($2) OR t.target<>'server')
     AND NOT EXISTS(SELECT 1 FROM tasks active JOIN outbox sent ON sent.task_id=active.id
       LEFT JOIN code_native_turns active_code ON active_code.task_id=active.id
       WHERE active.actor_id=t.actor_id AND active.photo_background=t.photo_background
@@ -31,6 +35,7 @@ const PENDING_TASKS: &str =
       LEFT JOIN code_native_turns earlier_code ON earlier_code.task_id=earlier.id
       WHERE earlier.actor_id=t.actor_id AND earlier.photo_background=t.photo_background
       AND NOT waiting.queued AND earlier.state='queued'
+      AND ($1 OR earlier.kind<>ALL($2) OR earlier.target<>'server')
       AND CASE WHEN code.entry_id IS NULL THEN earlier_code.entry_id IS NULL
         AND (t.photo_background OR earlier.conversation_id IS NOT DISTINCT FROM t.conversation_id)
         ELSE earlier_code.entry_id=code.entry_id END
@@ -238,7 +243,11 @@ async fn enqueue(tx: &mut Tx, task: Uuid, generation: i32) -> Result<(), sqlx::E
 
 pub(crate) async fn dispatch_outbox(db: &Database) -> Result<usize, ApiError> {
     let mut tx = db.worker_transaction().await?;
-    let rows: Vec<(Uuid, i32)> = sqlx::query_as(PENDING_TASKS).fetch_all(&mut *tx).await?;
+    let rows: Vec<(Uuid, i32)> = sqlx::query_as(PENDING_TASKS)
+        .bind(crate::engine_program::binary().is_some())
+        .bind(crate::engine_program::KINDS.as_slice())
+        .fetch_all(&mut *tx)
+        .await?;
     let mut count = 0;
     for (task, generation) in rows {
         sqlx::query("SAVEPOINT worker_enqueue")
@@ -299,6 +308,27 @@ macro_rules! handed_again {
     };
 }
 
+/// A Code turn whose worker or runtime is gone goes on like any run, in the same generation and up to
+/// `taskexec_resume::RESTARTS` ($1) times in a row: it has no engine folder, its claim begins it again.
+macro_rules! turn_goes_on {
+    () => {
+        "t.state='running' AND t.lease_until<now() AND coalesce((t.engine_trace#>>'{resume,count}')::int,0)<$1
+           AND EXISTS(SELECT 1 FROM code_native_turns n WHERE n.task_id=t.id)"
+    };
+}
+
+/// A turn whose worker lives and no longer renews it: a call to the runtime that never answers holds it, and no time
+/// limit ends such a call. The job was taken before the lease ran out (one handed out again after it does nothing),
+/// and a worker that is gone has stopped its heartbeat by the time the lease is half a minute over.
+macro_rules! hangs {
+    () => {
+        "t.lease_until<now()-interval '30 seconds' AND EXISTS(
+           SELECT 1 FROM procrastinate_jobs j JOIN procrastinate_workers w ON w.id=j.worker_id
+           WHERE j.status='doing' AND j.args->>'task_id'=t.id::text AND w.last_heartbeat>now()-interval '30 seconds'
+             AND (SELECT max(e.at) FROM procrastinate_events e WHERE e.job_id=j.id AND e.type='started')<t.lease_until)"
+    };
+}
+
 /// Either the worker released the current run's lock or the lease expired.
 /// Both use the same generation fence, receipts and transactional outbox.
 pub(crate) async fn recover(db: &Database) -> Result<Vec<(Uuid, String)>, ApiError> {
@@ -350,10 +380,54 @@ pub(crate) async fn recover(db: &Database) -> Result<Vec<(Uuid, String)>, ApiErr
             .await?;
         task_changed(&mut tx, &owner, id).await?;
     }
-    let rows: Vec<(Uuid, String, String)> = sqlx::query_as("UPDATE tasks SET state='interrupted',
+    // Only once the job of the lost worker is gone (`stalled` takes it away): until then it stands beside the new one.
+    let turns: Vec<(Uuid, String)> = sqlx::query_as(concat!(
+        "UPDATE tasks t SET state='queued',lease_until=NULL,result='',revision=revision+1,updated=now(),
+           engine_trace=coalesce(t.engine_trace,'{}'::jsonb)||jsonb_build_object('resume',coalesce(t.engine_trace->'resume','{}'::jsonb)
+             ||jsonb_build_object('count',coalesce((t.engine_trace#>>'{resume,count}')::int,0)+1))
+         WHERE ",
+        turn_goes_on!(),
+        " AND NOT EXISTS(SELECT 1 FROM procrastinate_jobs j WHERE j.status IN ('todo','doing') AND j.args->>'task_id'=t.id::text)
+         RETURNING t.id,t.data_owner::text"
+    ))
+    .bind(crate::taskexec_resume::RESTARTS)
+    .fetch_all(&mut *tx)
+    .await?;
+    for (id, owner) in turns {
+        sqlx::query("UPDATE outbox SET queued=false WHERE task_id=$1")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        task_changed(&mut tx, &owner, id).await?;
+    }
+    // A transcription keeps what it has heard (`engine_trace.heard`): it is queued again and goes on behind that. Only
+    // restarts in a row that brought it no further count; after `RESTARTS` of them it is held like any run.
+    let heard: Vec<(Uuid, String)> = sqlx::query_as(
+        "UPDATE tasks SET state='queued',generation=generation+1,lease_until=NULL,revision=revision+1,updated=now(),
+          engine_trace=coalesce(engine_trace,'{}'::jsonb)||jsonb_build_object('resume',jsonb_build_object(
+            'count',CASE WHEN (engine_trace#>>'{heard,at}')::bigint>coalesce((engine_trace#>>'{resume,heard}')::bigint,0)
+              THEN 1 ELSE coalesce((engine_trace#>>'{resume,count}')::int,0)+1 END,
+            'heard',coalesce((engine_trace#>>'{heard,at}')::bigint,0)))
+         WHERE kind='transcription' AND state='running' AND lease_until<now()
+          AND (coalesce((engine_trace#>>'{resume,count}')::int,0)<$1
+            OR (engine_trace#>>'{heard,at}')::bigint>coalesce((engine_trace#>>'{resume,heard}')::bigint,0))
+         RETURNING id,data_owner::text",
+    )
+    .bind(crate::taskexec_resume::RESTARTS)
+    .fetch_all(&mut *tx)
+    .await?;
+    for (id, owner) in &heard {
+        sqlx::query("UPDATE outbox SET queued=false WHERE task_id=$1")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        task_changed(&mut tx, owner, *id).await?;
+    }
+    let rows: Vec<(Uuid, String, String)> = sqlx::query_as(concat!("UPDATE tasks t SET state='interrupted',
       error=CASE WHEN (engine_trace->'resume'->>'count')::int>=$1 THEN $2
         ELSE 'Ausführung unterbrochen. Ergebnis prüfen und bei Bedarf neu starten.' END,revision=revision+1
-      WHERE state IN ('running','device_running','pause_requested') AND lease_until<now() RETURNING id,data_owner::text,kind")
+      WHERE state IN ('running','device_running','pause_requested') AND lease_until<now() AND NOT (",
+        turn_goes_on!(), " AND NOT (", hangs!(), ")) RETURNING id,data_owner::text,kind"))
         .bind(crate::taskexec_resume::RESTARTS).bind(crate::taskexec_resume::HELD)
         .fetch_all(&mut *tx).await?;
     if !rows.is_empty() {
@@ -374,6 +448,11 @@ pub(crate) async fn recover(db: &Database) -> Result<Vec<(Uuid, String)>, ApiErr
         }
     }
     tx.commit().await?;
+    for (id, _, _) in &rows {
+        if crate::taskexec::interrupted(db, *id).await.is_err() {
+            log("task.interrupted_notice_failed", &id.to_string());
+        }
+    }
     // No further start: it ends and says so. Each on its own, so that one that cannot be settled holds up nothing else.
     let mut tx = db.worker_transaction().await?;
     let never: Vec<Uuid> = sqlx::query_scalar(concat!(
@@ -392,10 +471,16 @@ pub(crate) async fn recover(db: &Database) -> Result<Vec<(Uuid, String)>, ApiErr
             log("task.never_started_failed", &id.to_string());
         }
     }
+    // The scratch of the lost worker goes too where the task goes on: it makes its own again.
     Ok(rows
         .into_iter()
         .filter(|r| SCRATCH.contains(&r.2.as_str()))
         .map(|r| (r.0, r.2))
+        .chain(
+            heard
+                .into_iter()
+                .map(|(id, _)| (id, "transcription".to_owned())),
+        )
         .collect())
 }
 
@@ -473,12 +558,21 @@ async fn singleton(db: &Database, queue: &str, task: &str, lock: &str) -> Result
     Ok(())
 }
 
+/// The mail sync, queued where a mailbox is due: by the clock's tick, and at once by a watch.
+pub(super) async fn mail_due(db: &Database) -> Result<(), ApiError> {
+    if db.inbox_sync_enqueue().await? {
+        singleton(db, "inbox-sync", "lumen.inbox.sync", "lumen-inbox-sync").await?;
+    }
+    Ok(())
+}
+
 /// Scheduled sends, Inbox notices, mail and calendar refresh, document portions.
 async fn housekeeping(db: &Database) -> Result<(), ApiError> {
     crate::account_sign_in::tell_moved(db).await?;
     let mut tx = db.worker_transaction().await?;
     let due: bool = sqlx::query_scalar(concat!("SELECT EXISTS(SELECT 1 FROM mail_drafts d WHERE ", crate::inbox_send::due!(), ")
-        OR EXISTS(SELECT 1 FROM inbox_preferences WHERE (processed_at IS NULL OR processed_at<now()-interval '1 minute')
+        OR EXISTS(SELECT 1 FROM inbox_preferences p WHERE (processed_at IS NULL OR processed_at<now()-interval '1 minute'
+          OR ", crate::taskexec_inbox::new_mail!(), ")
           AND (coalesce((payload->>'notify_mail')::boolean,false) OR coalesce((payload->>'notify_calendar')::boolean,false)
           OR coalesce((payload->>'notify_followup')::boolean,false) OR coalesce((payload->>'auto_analyze')::boolean,false)))"))
         .fetch_one(&mut *tx).await?;
@@ -486,9 +580,7 @@ async fn housekeeping(db: &Database) -> Result<(), ApiError> {
     if due {
         singleton(db, "inbox", "lumen.inbox.process", "lumen-inbox-process").await?;
     }
-    if db.inbox_sync_enqueue().await? {
-        singleton(db, "inbox-sync", "lumen.inbox.sync", "lumen-inbox-sync").await?;
-    }
+    mail_due(db).await?;
     if crate::calendar_sync::enqueue(db).await? {
         singleton(
             db,
@@ -614,6 +706,7 @@ pub(crate) async fn routine_job(mut operation: Value, seconds: u64) -> Result<Va
         .post(base + "/api/internal/routine-job")
         .bearer_auth(ticket)
         .timeout(Duration::from_secs(seconds))
+        .watched()
         .send()
         .await
         .map_err(|_| 0u16)?;
@@ -646,6 +739,7 @@ pub(crate) async fn internal(
         .post(connector_base().ok_or_else(gone)? + "/api/internal/source-proposal")
         .bearer_auth(ticket)
         .timeout(Duration::from_secs(seconds + 2))
+        .watched()
         .send()
         .await
         .map_err(|_| gone())?;
@@ -699,6 +793,7 @@ pub(crate) async fn reconcile(db: &Database) -> Result<usize, ApiError> {
                 .timeout(Duration::from_secs(10))
                 .header("content-type", "application/json")
                 .body(json!({ "stop": stop }).to_string())
+                .watched()
                 .send()
                 .await
                 .ok()
@@ -810,6 +905,9 @@ async fn tick(
     {
         *forgotten = next;
     }
+    if count % 1800 == 1 {
+        report("versions", crate::notes::thin_versions(&shared.db).await);
+    }
     if count.is_multiple_of(5) {
         report("requests", crate::service_calls::lapse(&shared.db).await);
         report("stalled", stalled(&shared.db).await);
@@ -847,6 +945,8 @@ pub(crate) async fn run(shared: Arc<Shared>, mut stopped: watch::Receiver<bool>)
     let mut routine = None;
     let mut forgotten = 0;
     let mut lock: Option<PgConnection> = None;
+    // The watches of the mailboxes go with the clock: one worker holds them, and they end when it stops.
+    let mut watches = mail_watch::Watches::default();
     while !*stopped.borrow() {
         if let Some(connection) = lock.as_mut()
             && sqlx::query("SELECT 1")
@@ -863,12 +963,16 @@ pub(crate) async fn run(shared: Arc<Shared>, mut stopped: watch::Receiver<bool>)
             count += 1;
             let work = tick(&shared, count, &mut runtime, &mut routine, &mut forgotten);
             saying_it_lives(connection, work).await;
+            report("mail_watch", watches.keep(&shared.db).await);
+        } else {
+            watches.stop();
         }
         tokio::select! {
             _ = tokio::time::sleep(Duration::from_secs(2)) => {}
             _ = stopped.wait_for(|stop| *stop) => break,
         }
     }
+    drop(watches);
     for running in [runtime, routine].into_iter().flatten() {
         let _ = running.await;
     }
@@ -980,6 +1084,7 @@ pub(crate) async fn once(shared: &Shared, step: &str) -> Result<Value, Box<dyn s
             let (next, deleted) = forget_events(db, after).await.map_err(failed)?;
             json!({"next": next, "deleted": deleted})
         }
+        "versions" => json!({"deleted": crate::notes::thin_versions(db).await.map_err(failed)?}),
         "storage" => json!({"collected": super::storage::collect(db).await.map_err(failed)?}),
         "engines" => json!({"removed": crate::engine_process::sweep(db).await.map_err(failed)?}),
         "requests" => {

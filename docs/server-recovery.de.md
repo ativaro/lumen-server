@@ -2,7 +2,8 @@
 
 Die verschlüsselten Desktop-Sicherungen sind ein Teil der Serverdaten. Für einen
 Totalverlust werden zusätzlich PostgreSQL, Ergebnisdateien, Anwendungsschlüssel,
-Gerätezugänge, den separaten `service-keys`-Bestand und die TLS-Identität benötigt.
+Gerätezugänge, den separaten `service-keys`-Bestand und die TLS-Identität benötigt. Das von Lumen nach
+`code-runtime/engine/` heruntergeladene Programm OpenCode fehlt im Paket: Nach dem Wiederherstellen lädt Lumen es erneut herunter.
 Für Quellcode-/Compose-Installationen erstellt `deploy/recovery.py` ein
 konsistentes Paket und sichert es mit Restic. Der Restic-Schlüssel muss unabhängig
 vom Server aufbewahrt werden; die Anwendungsschlüssel stehen ausschließlich im

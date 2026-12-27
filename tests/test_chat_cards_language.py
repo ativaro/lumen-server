@@ -1,4 +1,4 @@
-"""What Lumen asks her yes for in a chat (a message, marked messages, a guest) is written whole in her language when it is
+"""What Lumen asks her yes for in a chat (a message, marked messages, a guest, a new group) is written whole in her language when it is
 asked (`rust/src/chat_tool.rs`, `chat_marks.rs`): the question, the words of the card, what it adds and what her yes means.
 Only the words of the people stay as they were written. The Mitteilung that goes with it is stored in German and read in
 her language (`rust/src/english.rs` for the iPhone app, `web/src/notifications.tsx`): with the time the request lapses, the
@@ -39,8 +39,8 @@ def english_day(day):
 
 def card(who, chat, **arguments):
     task = running_task(who.account, tools_enabled=True)
-    asked = tool_dispatch.invoke(task, "lumen_chat_write", dict(chat=chat, **arguments))
-    assert asked.get("sent") is False or asked.get("invited") is False, asked
+    asked = tool_dispatch.invoke(task, "lumen_chat_write", dict(chat=chat, **arguments) if chat else arguments)
+    assert False in (asked.get("sent"), asked.get("invited"), asked.get("created")), asked
     parked(task)
     step, = waiting(who, task)
     return step
@@ -56,6 +56,7 @@ def test_every_card_of_a_chat_is_written_in_her_language(people, name):
     own = card(anna, chat, text="Ich bringe Brot mit.")
     mark = marking(anna, chat, "Terrasse", [number])[1]
     guest = card(anna, chat, guest=dict(name="Frau Keller"))
+    new = card(anna, None, group=dict(name="Terrasse", people=["Ben"], text="Bis Samstag."))
     shown = lambda step: {key: step[key] for key in ("title", "body", "note", "lines")}  # noqa: E731
     if name == "de":
         assert shown(own) == dict(
@@ -69,6 +70,10 @@ def test_every_card_of_a_chat_is_written_in_her_language(people, name):
             note="Der Link gilt ohne Konto. Er steht danach im Chat unter Info.",
             body=f"Frau Keller liest ab heute ({today}) mit und kann schreiben, ohne Konto.\n\n1 Nachricht von heute:\n"
                  "Ben: Termin ist Freitag\n\nNicht zu sehen: Früheres, andere Chats, Aufgaben, Kalender, Drive.")
+        assert shown(new) == dict(
+            title="Gruppe „Terrasse“ anlegen?", lines=[],
+            body="Mit dir in der Gruppe:\nBen\n\nErste Nachricht:\nBis Samstag.",
+            note="Mit deiner Erlaubnis entsteht die Gruppe mit genau diesen Personen, und du verwaltest sie. Die erste Nachricht steht dort in deinem Namen, als von Lumen geschrieben.")
     else:
         assert shown(own) == dict(
             title="Send this message to “Gartenhaus”?", body="Ich bringe Brot mit.", lines=[],
@@ -82,6 +87,10 @@ def test_every_card_of_a_chat_is_written_in_her_language(people, name):
             body=f"Frau Keller reads along from today ({english_day(today)}) and can write, without an account.\n\n"
                  "1 message from today:\nBen: Termin ist Freitag\n\n"
                  "Not visible: anything earlier, other chats, tasks, calendar, Drive.")
+        assert shown(new) == dict(
+            title="Create the group “Terrasse”?", lines=[],
+            body="In the group with you:\nBen\n\nFirst message:\nBis Samstag.",
+            note="With your permission the group is created with exactly these people, and you manage it. The first message appears there in your name, marked as written by Lumen.")
 
 
 @pytest.mark.parametrize("name", ["de", "en"])

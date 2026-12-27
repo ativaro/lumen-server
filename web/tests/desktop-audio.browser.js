@@ -9,6 +9,7 @@ async page => {
   const wav=Buffer.alloc(44+96000);wav.write('RIFF');wav.writeUInt32LE(wav.length-8,4);wav.write('WAVEfmt ',8);
   wav.writeUInt32LE(16,16);wav.writeUInt16LE(1,20);wav.writeUInt16LE(1,22);wav.writeUInt32LE(16000,24);
   wav.writeUInt32LE(32000,28);wav.writeUInt16LE(2,32);wav.writeUInt16LE(16,34);wav.write('data',36);wav.writeUInt32LE(96000,40);
+  const progress='Sprache wird auf deinem Server erkannt · 10 von 60 Minuten';
   let scriptPayload=null,processingLoads=0,taskFetchFailure=true,holdTask=true,nextResult=spoken;
   for(let i=0;i<48000;i++)wav.writeInt16LE(Math.round(Math.sin(i/17)*12000),44+i*2);
   let records=[],saves=0,archives=0,recordings=[],jobs=[],uploads=0,transcriptions=0,scripts=0,details=0,heldContent=null,holdContent=false;
@@ -54,7 +55,7 @@ async page => {
     }
     if(path==='/api/media/transcribe'){transcriptions++;assert(request.postDataJSON().file_id===fileId,'Recognition did not get the recording itself');task={...task,media_file:fileId};jobs=[task];return send(task);}
     if(path==='/api/media/script'){scripts++;scriptPayload=request.postDataJSON();return send(ordered());}
-    if(path==='/api/tasks/'+taskId){details++;if(taskFetchFailure){taskFetchFailure=false;return route.fulfill({status:503,json:{detail:'Lumen Test · vorübergehend nicht erreichbar'}});}if(holdTask)return send(task);task={...task,state:'completed',revision:2,result:nextResult};jobs=[task];return send(scripts?ordered():task);}
+    if(path==='/api/tasks/'+taskId){details++;if(taskFetchFailure){taskFetchFailure=false;return route.fulfill({status:503,json:{detail:'Lumen Test · vorübergehend nicht erreichbar'}});}if(holdTask)return send(task.kind==='transcription'?{...task,state:'running',result:progress}:task);task={...task,state:'completed',revision:2,result:nextResult};jobs=[task];return send(scripts?ordered():task);}
     if(path==='/api/tasks/'+taskId+'/events')return send([{id:1,kind:'task.created',created:task.created,payload:{}}]);
     if(path==='/api/tasks/'+taskId+'/tools')return send([]);
     if(path==='/api/tasks/'+taskId+'/sources')return send({items:[],unavailable:0});
@@ -86,6 +87,10 @@ async page => {
   await page.getByRole('button',{name:'Zu Text machen',exact:true}).click();
   const steps=page.getByRole('list',{name:'Von der Aufnahme zum Text',exact:true});
   await steps.getByText('Ton gespeichert',{exact:true}).waitFor();
+  await steps.getByText(progress,{exact:true}).waitFor();
+  for(const width of [390,1440]){await page.setViewportSize({width,height:1000});
+    assert(await page.locator('main').evaluate(node=>node.scrollWidth<=node.clientWidth),'The running step clips at '+width);
+    await page.screenshot({path:'output/playwright/audio-studio/long-running-'+width+'.png',fullPage:true,animations:'disabled'});}
   assert(await steps.locator('[aria-current=step]').innerText().then(value=>value.includes('Wird zu Text')),'Running step is not marked');
   assert(!/Stimmen/.test(await page.locator('main').innerText()),'A step for voices is promised');
   holdTask=false;
@@ -137,6 +142,20 @@ async page => {
   assert(await page.getByRole('textbox',{name:'Quelltext',exact:true}).inputValue()===savedText,'Reopen lost blank lines or content');
   assert(await page.getByRole('textbox',{name:'Audio-Titel',exact:true}).inputValue()==='Lumen Hörstück','Reopen lost the title');
   assert(scripts===0,'Saving/reopening submitted AI work');
+  // The voice reads at most 18,000 characters: above that the button stays off and says why.
+  await page.locator('.audio-voice summary').click();
+  const speak=page.getByRole('button',{name:'Text vertonen',exact:true}),limit=page.getByText('Vertonen geht bis 18.000 Zeichen.',{exact:true});
+  const source=await editText('Quelltext');
+  await source.fill('a'.repeat(18000));
+  assert(await speak.isEnabled()&&!await limit.count(),'18,000 characters can be spoken');
+  await source.fill('a'.repeat(18001));
+  assert(await speak.isDisabled()&&await limit.count()===1,'A text too long for the voice is not said to be');
+  for(const width of [390,1440]){
+    await page.setViewportSize({width,height:1000});await limit.scrollIntoViewIfNeeded();
+    assert(await page.locator('main').evaluate(node=>node.scrollWidth<=node.clientWidth),'The limit clips at '+width);
+    await page.screenshot({path:'output/playwright/audio-studio/voice-limit-'+width+'.png',animations:'disabled'});
+  }
+  await source.fill(savedText);
   const long={id:'60000000-0000-4000-8000-000000000001',title:'Lumen '+ 'a'.repeat(190),mode:'radio',revision:1,archived:false};records.push(long);
   await page.getByRole('button',{name:'Aktualisieren',exact:true}).first().click();
   await page.getByRole('button',{name:long.title+' Hörstück',exact:true}).waitFor();
@@ -150,6 +169,17 @@ async page => {
   const late={id:'70000000-0000-4000-8000-000000000001',title:'Lumen Neu übernommen',mode:'radio',revision:1,archived:false,text:'Eigener neuer Inhalt',attachments:[],recording:null};
   records.push(late);
   await page.route('**/api/media/records?archived=false',route=>route.fulfill({json:[]}));
+  await page.goto(origin+'/?app=media&record='+late.id+'&presentation=desktop');
+  await page.waitForFunction(title=>document.querySelector('[aria-label="Audio-Titel"]')?.value===title,late.title);
+  const lecture={id:'80000000-0000-4000-8000-000000000001',title:'Lumen Vorlesung',mode:'meeting',revision:1,archived:false,text:'[00:00] Begrüssung.\n\n[105:07] '+'Wort '.repeat(5000),attachments:[],recording:null};
+  records.push(lecture);
+  await page.goto(origin+'/?app=media&record='+lecture.id+'&presentation=desktop');
+  await page.getByRole('button',{name:'Abspielen ab 105:07',exact:true}).waitFor({state:'attached'});
+  await page.getByRole('button',{name:'Korrigieren',exact:true}).click();
+  const last=page.getByRole('textbox',{name:'Stelle 105:07',exact:true});
+  await last.press('Control+End');await last.pressSequentially('Ende');
+  assert((await last.inputValue()).endsWith('Ende'),'A long text cannot be corrected');
+  records.pop();
   await page.goto(origin+'/?app=media&record='+late.id+'&presentation=desktop');
   await page.waitForFunction(title=>document.querySelector('[aria-label="Audio-Titel"]')?.value===title,late.title);
   assert(await page.getByRole('button',{name:'In Papierkorb verschieben: '+late.title,exact:true}).count()===1,'Native record missing from contents after direct capture');

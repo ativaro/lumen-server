@@ -3,8 +3,9 @@
 import { useEffect, useRef, useState } from "react";
 import { shareTargets, upload } from "./chat";
 import { Face } from "./chat-face";
+import { MESSAGE } from "./chat-files";
 import type { Target } from "./chat-forward";
-import { bytes, offered } from "./chat-links";
+import { bytes, NoChat, offered } from "./chat-links";
 import { Modal } from "./chat-make";
 import { dropShared, type Shared } from "./chat-outbox";
 import type { Attachment } from "./context-picker";
@@ -12,8 +13,10 @@ import { tr } from "./i18n";
 import { LumenHalo } from "./lumen-halo";
 import "./chat.css";
 
-export function ShareIn({ me, share, offline, close, toChat, toLumen }: {
+export function ShareIn({ me, share, offline, close, toChat, toLumen, kept = true }: {
   me: string; share: Shared; offline: boolean;
+  /** Off in Lumen Desktop, where nothing of it is stored: there is no "later", only "Abbrechen". */
+  kept?: boolean;
   /** Gone from the screen; what was not handed over or discarded stays on the device. */
   close: () => void;
   /** Opens that chat; `false` where she stayed where she was. */
@@ -36,12 +39,12 @@ export function ShareIn({ me, share, offline, close, toChat, toLumen }: {
   async function lumen() {
     setError("");
     try {
-      const attachments: Attachment[] = [], now = Date.now();
-      for (const [at, file] of share.files.entries()) {
+      const attachments: Attachment[] = [];
+      for (const file of share.files) {
         let done = uploaded.current.get(file);
         if (!done) {
           setBusy(file.name);
-          const saved = await upload(file, me, new Date(now + at).toISOString(), step => setBusy(`${file.name} · ${step}`), new AbortController().signal);
+          const saved = await upload(file, me, step => setBusy(`${file.name} · ${step}`), new AbortController().signal);
           uploaded.current.set(file, done = { id: saved.id, kind: "file", revision: saved.version, title: saved.name, mode: "reference" });
         }
         attachments.push(done);
@@ -52,12 +55,14 @@ export function ShareIn({ me, share, offline, close, toChat, toLumen }: {
   }
   const wanted = filter.trim().toLocaleLowerCase();
   const shown = (chats ?? []).filter(row => row.title.toLocaleLowerCase().includes(wanted));
-  return <Modal title={tr("In Lumen teilen")} close={close} dismissible={!busy} done={tr("Später")}
-    action={<button type="button" className="secondary ch-leave" disabled={!!busy} onClick={() => void dropShared(me).then(close)}>{tr("Verwerfen")}</button>}>
+  return <Modal title={tr(kept ? "In Lumen teilen" : "In Chat teilen")} close={close} dismissible={!busy} done={kept ? tr("Später") : undefined}
+    action={kept && <button type="button" className="secondary ch-leave" disabled={!!busy} onClick={() => void dropShared(me).then(close)}>{tr("Verwerfen")}</button>}>
     <div className="ch-shared">
       {share.text && <p>{share.text}</p>}
       {share.files.length > 0 && <ul>{share.files.map((file, at) => <li key={at}>{file.name} <small>{bytes(file.size)}</small></li>)}</ul>}
     </div>
+    {/* Below the box that scrolls: at the end of the words nobody would see it. */}
+    {share.text.length > MESSAGE && <p className="muted">{tr("Der Text ist zu lang für eine Nachricht. Im Chat hängt er als Textdatei an.")}</p>}
     {toLumen && <ul className="ch-people"><li><button type="button" disabled={!!busy || offline} onClick={() => void lumen()}>
       <span className="ch-face" aria-hidden="true"><LumenHalo size={22} /></span><span>{tr("Lumen fragen")}{offline && <small>{tr("Geht erst wieder mit Verbindung.")}</small>}</span>
     </button></li></ul>}
@@ -66,7 +71,8 @@ export function ShareIn({ me, share, offline, close, toChat, toLumen }: {
       <Face group={row.group} icon={row.icon} person={row.person} name={row.title} /><span>{row.title}</span>
     </button></li>)}</ul>
     {!chats && <p className="muted" role="status">{tr("Chats werden geladen …")}</p>}
-    {chats && !shown.length && !error && <p className="muted" role="status">{tr("Kein Chat gefunden.")}</p>}
+    {chats && !chats.length && !error && <NoChat disabled={!!busy} start={() => chat("")} />}
+    {!!chats?.length && !shown.length && <p className="muted" role="status">{tr("Kein Chat gefunden.")}</p>}
     {busy && <p className="muted" role="status">{busy}</p>}
     {error && <p className="error" role="alert">{error}</p>}
   </Modal>;

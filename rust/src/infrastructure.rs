@@ -19,7 +19,7 @@ use axum::{
     extract::{Path, Request, State},
     http::{HeaderMap, Method, StatusCode, Uri},
 };
-use jiff::Timestamp;
+use jiff::{Timestamp, tz::TimeZone};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use sqlx::types::Json as SqlJson;
@@ -241,33 +241,6 @@ fn grade(value: &str) -> bool {
     matches!(value, "ok" | "notice" | "important" | "unknown")
 }
 
-#[derive(Deserialize, serde::Serialize)]
-#[serde(deny_unknown_fields)]
-struct Step {
-    kind: String,
-    title: String,
-    #[serde(default)]
-    text: String,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Plan {
-    area: String,
-    title: String,
-    summary: String,
-    duration: String,
-    risk: String,
-    rollback: String,
-    steps: Vec<Step>,
-    #[serde(default)]
-    system_id: Option<Uuid>,
-    #[serde(default)]
-    sources: Vec<Source>,
-    #[serde(default)]
-    replaces: Option<Uuid>,
-}
-
 /// Plain text of bounded length: no control characters besides line breaks and tabs.
 pub(crate) fn plain(value: &str, max: usize, required: bool) -> bool {
     value.chars().count() <= max
@@ -299,13 +272,15 @@ struct Part {
     /// What kind of thing it is, in the vendor's own word.
     kind: String,
     area: String,
-    /// A component (`system`) or what a system provides to others (`service`).
-    #[serde(default = "component")]
-    role: String,
+    /// A component (`system`, what a new part is without it) or what a system provides to others (`service`).
+    /// As `detail`, `site`, `due`, `depends_on` and `operation`: left out, what the inventory holds for the part
+    /// stays; an empty value takes it away.
     #[serde(default)]
-    detail: String,
+    role: Option<String>,
     #[serde(default)]
-    site: String,
+    detail: Option<String>,
+    #[serde(default)]
+    site: Option<String>,
     /// Two of the three states by the standard of the system that carries it; its security is
     /// not judged through that system.
     #[serde(default)]
@@ -317,9 +292,8 @@ struct Part {
     due: Option<String>,
     /// What the part needs to work: names of other parts or systems, as the inventory names them.
     #[serde(default)]
-    depends_on: Vec<String>,
-    /// Whether the part runs (`running`, `stopped`, `unknown`), if the system said so. Left out,
-    /// what the inventory holds for the part stays.
+    depends_on: Option<Vec<String>>,
+    /// Whether the part runs (`running`, `stopped`, `unknown`), if the system said so.
     #[serde(default)]
     operation: Option<String>,
 }
@@ -329,9 +303,6 @@ fn day(value: &Option<String>) -> bool {
     value
         .as_deref()
         .is_none_or(|day| day.len() == 10 && day.parse::<jiff::civil::Date>().is_ok())
-}
-fn component() -> String {
-    "system".into()
 }
 
 #[derive(Deserialize)]
@@ -596,13 +567,16 @@ fn mark_allowable(proposals: &mut [Value], systems: &[Value]) {
     }
 }
 
-/// Systems, what currently holds and the plans. Current is what the latest completed assessment of a system and anything
+/// Systems and what currently holds. Current is what the latest completed assessment of a system and anything
 /// after it recorded; a run that reported one shows nothing of its own until it completes.
-async fn state(tx: &mut RequestTransaction, desired_limit: Option<i64>) -> Result<Value, ApiError> {
+async fn state(
+    tx: &mut RequestTransaction,
+    desired_limit: Option<i64>,
+    zone: &TimeZone,
+) -> Result<Value, ApiError> {
     let systems = systems(tx).await?;
     // A finding holds until a run completes that assessed its system (or the whole stock).
     let findings = rows(tx, concat!("SELECT jsonb_build_object('id',f.id,'kind',f.kind,'area',f.area,'aspect',f.aspect,'severity',f.severity,'title',f.title,'text',f.body,'due',f.due,'system_id',f.system_id,'object_id',f.object_id,'part',(SELECT o.name FROM infrastructure_objects o WHERE o.id=f.object_id),'sources',f.sources,'created',f.created,'desired',(SELECT jsonb_build_object('name',r.desired,'point',r.point,'holds',r.holds,'reading',r.reading,'before',r.before,'before_at',r.before_at,'changed_by',r.changed_by) FROM infrastructure_desired_results r WHERE r.finding_id=f.id LIMIT 1)) FROM infrastructure_findings f WHERE f.user_id=lumen_uid() AND ", holding!(), " ORDER BY f.created,f.id LIMIT 1000")).await?;
-    let plans = rows(tx, "SELECT jsonb_build_object('id',id,'area',area,'title',title,'summary',summary,'duration',duration,'risk',risk,'rollback',rollback,'steps',steps,'system_id',system_id,'sources',sources,'created',created) FROM infrastructure_plans WHERE user_id=lumen_uid() ORDER BY created DESC,id LIMIT 50").await?;
     // When a system was last assessed completely, by whatever run; and the newest run the person started in the app.
     let checked = rows(tx, "SELECT coalesce(to_jsonb(max(t.updated)),'null'::jsonb) FROM infrastructure_assessed a JOIN tasks t ON t.id=a.task_id WHERE a.user_id=lumen_uid() AND t.state='completed' AND lumen_infrastructure_run_visible(t.id)").await?;
     let last = rows(tx, "SELECT jsonb_build_object('task_id',t.id,'state',t.state,'started',t.created,'refused',t.engine_trace->'provider'->>'state'='refused') FROM infrastructure_tasks i JOIN tasks t ON t.id=i.task_id WHERE i.user_id=lumen_uid() AND (t.idempotency_key LIKE 'infrastructure:%' OR t.rerun_of IS NOT NULL) AND lumen_infrastructure_run_visible(t.id) ORDER BY t.created DESC LIMIT 1").await?;
@@ -629,7 +603,7 @@ async fn state(tx: &mut RequestTransaction, desired_limit: Option<i64>) -> Resul
     // them are not in order. The parts themselves are the page's (`page`).
     let inventory = rows(tx, "SELECT jsonb_build_object('system_id',o.system_id,'area',o.area,'role',o.role,'kind',o.kind,'count',count(*),'not_ok',count(*) FILTER (WHERE EXISTS(SELECT 1 FROM infrastructure_states s WHERE s.object_id=o.id AND s.grade IN ('notice','important')))) FROM infrastructure_objects o WHERE o.user_id=lumen_uid() GROUP BY o.system_id,o.area,o.role,o.kind ORDER BY o.area,o.kind,o.system_id").await?;
     // What ends when, the nearest first: parts and records that carry a day.
-    let mut deadlines = rows(tx, "SELECT jsonb_build_object('due',due,'what',kind,'name',name,'system_id',system_id,'note',detail) FROM infrastructure_objects WHERE user_id=lumen_uid() AND due IS NOT NULL ORDER BY due,name LIMIT 40").await?;
+    let mut deadlines = rows(tx, "SELECT jsonb_build_object('due',due,'what',kind,'name',name,'system_id',system_id,'note',detail) FROM infrastructure_objects WHERE user_id=lumen_uid() AND due IS NOT NULL ORDER BY due,name").await?;
     deadlines.extend(findings.iter().filter(|row| !row["due"].is_null()).map(|row| {
         json!({"due":row["due"],"what":row["kind"],"name":row["title"],"system_id":row["system_id"],"note":""})
     }));
@@ -638,13 +612,12 @@ async fn state(tx: &mut RequestTransaction, desired_limit: Option<i64>) -> Resul
         let left = row["last"]["value"].as_f64().filter(|_| row["pick"]["read"] == "until")?;
         let read: Timestamp = row["last"]["at"].as_str()?.parse().ok()?;
         let left = jiff::SignedDuration::try_from_secs_f64(left * 86_400.0).ok()?;
-        let due = read.checked_add(left).ok()?.strftime("%Y-%m-%d").to_string();
+        let due = zone.to_datetime(read.checked_add(left).ok()?).date().to_string();
         Some(json!({"due":due,"what":"Messwert","name":row["name"],"system_id":row["system_id"],"note":""}))
     }));
     deadlines.sort_by(|a, b| a["due"].as_str().cmp(&b["due"].as_str()));
-    deadlines.truncate(40);
     Ok(
-        json!({"access":"read_only","systems":systems,"findings":findings,"plans":plans,"checked":checked.into_iter().next(),"last_run":last.into_iter().next(),
+        json!({"access":"read_only","systems":systems,"findings":findings,"checked":checked.into_iter().next(),"last_run":last.into_iter().next(),
             "proposals":proposals,"stopped":stopped,"inventory":inventory,"deadlines":deadlines,
             "metrics":measured["metrics"],"thresholds":measured["thresholds"],
             "incidents":incidents["incidents"],"events":incidents["events"],
@@ -663,10 +636,11 @@ pub(crate) async fn page(
     let mut tx = db
         .begin(&headers, &Method::GET, Scope::Area("services"))
         .await?;
+    let zone = zone(&mut tx).await?;
     let person = crate::infrastructure_shares::enter(&mut tx, &uri, Need::Read).await?;
     // What time settled since the last look is written down before it is shown.
     changes::expire(&mut tx).await?;
-    let mut value = state(&mut tx, Some(200)).await?;
+    let mut value = state(&mut tx, Some(200), &zone).await?;
     // A Wunsch quotes a mail of the owner and names its sender: shown to who decides it, not to „lesen“.
     if person.role == "read" {
         value["wishes"] = json!([]);
@@ -1040,6 +1014,20 @@ pub(crate) async fn access_remove(
     Ok(Json(json!({"ok":true})))
 }
 
+/// What `add` has been told by the systems so far.
+#[derive(Default)]
+struct Heard {
+    /// The stored SSH access, read again from the system.
+    access: Option<Value>,
+    /// What the account of that access may do.
+    account: Option<Checked>,
+    /// The same for an account at an Außenposten, with the way it was asked.
+    outpost: Option<(Value, Checked)>,
+    /// The certificate shown at an origin.
+    shown: Option<(String, Option<String>)>,
+}
+type Checked = Result<Result<crate::infrastructure_settings::Account, String>, String>;
+
 /// `POST /api/infrastructure/systems`: enter a system, reached over one of the caller's remote
 /// MCP connections or over an SSH access. No credential is entered or read here; the system
 /// starts and stays read only. It gets its Notes collection with a profile; an SSH system also
@@ -1093,255 +1081,283 @@ pub(crate) async fn add(
     {
         return Err(invalid());
     }
-    let mut tx = db
-        .begin(&headers, &Method::POST, Scope::Area("services"))
-        .await?;
-    if crate::infrastructure_shares::enter(&mut tx, &uri, Need::Manage)
-        .await?
-        .owner
-        .is_some()
-    {
-        return Err(crate::infrastructure_shares::OWNER_ONLY);
-    }
-    let taken: (i64, bool, bool, bool) = sqlx::query_as("SELECT count(*),coalesce(bool_or(connection_id=$1 OR service_id=$1 OR reader->>'service_id'=$1::text),false),coalesce(bool_or(name=$2),false),coalesce(bool_or($3 IN (ssh->>'access',reader->>'access')),false) FROM infrastructure_systems WHERE user_id=lumen_uid()")
+    // What a system has to say is asked with no transaction open: the pass that lacks an answer ends and asks, and
+    // the next one checks everything again before it uses the answer and writes.
+    let mut heard = Heard::default();
+    loop {
+        let mut tx = db
+            .begin(&headers, &Method::POST, Scope::Area("services"))
+            .await?;
+        if crate::infrastructure_shares::enter(&mut tx, &uri, Need::Manage)
+            .await?
+            .owner
+            .is_some()
+        {
+            return Err(crate::infrastructure_shares::OWNER_ONLY);
+        }
+        let taken: (i64, bool, bool, bool) = sqlx::query_as("SELECT count(*),coalesce(bool_or(connection_id=$1 OR service_id=$1 OR reader->>'service_id'=$1::text),false),coalesce(bool_or(name=$2),false),coalesce(bool_or($3 IN (ssh->>'access',reader->>'access')),false) FROM infrastructure_systems WHERE user_id=lumen_uid()")
         .bind(body.connection_id.or(body.service_id))
         .bind(name)
         .bind(body.ssh.as_ref().map(|ssh| ssh.access.as_str()))
         .fetch_one(tx.connection())
         .await?;
-    if taken.1 || taken.2 || taken.3 || taken.0 >= 50 {
-        return Err(ApiError(
-            StatusCode::CONFLICT,
-            if taken.1 {
-                "Diese Verbindung oder dieser Dienstzugang ist schon als System eingetragen."
-            } else if taken.2 {
-                "Ein System mit diesem Namen gibt es schon."
-            } else if taken.3 {
-                "Dieser SSH-Zugang gehört schon zu einem System."
-            } else {
-                "Zu viele Systeme."
-            },
-        ));
-    }
-    const INTRO_CHANGED: ApiError = ApiError(
-        StatusCode::CONFLICT,
-        "Die erste Aufgabe hat sich geändert. Bitte den Dialog neu öffnen.",
-    );
-    // The first guide the dialog showed, if there is one for this way: (text, how it is read).
-    let mut intro = None;
-    // The Lesezugang, if the access is one.
-    let mut reader = None;
-    // At an Außenposten: how it reaches the system, kept as the system's SSH way.
-    let mut outposted: Option<Value> = None;
-    let ssh = if let Some(ssh) = &body.ssh {
-        guides::person(&tx)?;
-        // A Lesezugang reads without tasks; any other SSH system starts with the first task.
-        if !body.reader {
-            let text = guides::joined(guides::INTRO_HEAD, guides::INTRO_LINES);
-            if body.intro != guides::hash(guides::INTRO_TITLE, &text) {
-                return Err(INTRO_CHANGED);
-            }
-            intro = Some((text, guides::Way::Ssh));
-        }
-        let owner = tx.session.id;
-        let access = guides::access(
-            Method::POST,
-            &format!("/{}/read", ssh.access),
-            json!({}),
-            owner,
-            40,
-        )
-        .await?;
-        if access["fingerprint"] != ssh.fingerprint.as_str() {
+        if taken.1 || taken.2 || taken.3 || taken.0 >= 50 {
             return Err(ApiError(
                 StatusCode::CONFLICT,
-                "Der Fingerabdruck stimmt nicht mit dem angezeigten überein. Bitte den Zugang neu anlegen.",
+                if taken.1 {
+                    "Diese Verbindung oder dieser Dienstzugang ist schon als System eingetragen."
+                } else if taken.2 {
+                    "Ein System mit diesem Namen gibt es schon."
+                } else if taken.3 {
+                    "Dieser SSH-Zugang gehört schon zu einem System."
+                } else {
+                    "Zu viele Systeme."
+                },
             ));
         }
-        let port = access["port"]
-            .as_u64()
-            .and_then(|port| u16::try_from(port).ok());
-        let host = access["hostname"].as_str().zip(port).ok_or_else(invalid)?;
-        if !ssh_permitted(&mut tx, host.0, host.1).await? {
-            return Err(ApiError(
-                StatusCode::FORBIDDEN,
-                "Dieses SSH-Ziel ist nicht mehr freigegeben.",
-            ));
-        }
-        // A group key is the one key of the owner's systems at this location, and no other
-        // system has it: what the entry says about the key is what the registry holds.
-        let key = access["public_key"].as_str().ok_or_else(invalid)?;
-        let group = if ssh.group {
-            if location.is_empty() {
-                return Err(invalid());
+        const INTRO_CHANGED: ApiError = ApiError(
+            StatusCode::CONFLICT,
+            "Die erste Aufgabe hat sich geändert. Bitte den Dialog neu öffnen.",
+        );
+        // The first guide the dialog showed, if there is one for this way: (text, how it is read).
+        let mut intro = None;
+        // The Lesezugang, if the access is one.
+        let mut reader = None;
+        // At an Außenposten: how it reaches the system, kept as the system's SSH way.
+        let mut outposted: Option<Value> = None;
+        let ssh = if let Some(ssh) = &body.ssh {
+            guides::person(&tx)?;
+            // A Lesezugang reads without tasks; any other SSH system starts with the first task.
+            if !body.reader {
+                let text = guides::joined(guides::INTRO_HEAD, guides::INTRO_LINES);
+                if body.intro != guides::hash(guides::INTRO_TITLE, &text) {
+                    return Err(INTRO_CHANGED);
+                }
+                intro = Some((text, guides::Way::Ssh));
             }
-            group_access(&mut tx, location).await?
-        } else {
-            None
-        };
-        let fits = match group {
+            let owner = tx.session.id;
+            let Some(access) = heard.access.clone() else {
+                tx.commit().await?;
+                let path = format!("/{}/read", ssh.access);
+                heard.access =
+                    Some(guides::access(Method::POST, &path, json!({}), owner, 40).await?);
+                continue;
+            };
+            if access["fingerprint"] != ssh.fingerprint.as_str() {
+                return Err(ApiError(
+                    StatusCode::CONFLICT,
+                    "Der Fingerabdruck stimmt nicht mit dem angezeigten überein. Bitte den Zugang neu anlegen.",
+                ));
+            }
+            let port = access["port"]
+                .as_u64()
+                .and_then(|port| u16::try_from(port).ok());
+            let host = access["hostname"].as_str().zip(port).ok_or_else(invalid)?;
+            if !ssh_permitted(&mut tx, host.0, host.1).await? {
+                return Err(ApiError(
+                    StatusCode::FORBIDDEN,
+                    "Dieses SSH-Ziel ist nicht mehr freigegeben.",
+                ));
+            }
+            // A group key is the one key of the owner's systems at this location, and no other
+            // system has it: what the entry says about the key is what the registry holds.
+            let key = access["public_key"].as_str().ok_or_else(invalid)?;
+            let group = if ssh.group {
+                if location.is_empty() {
+                    return Err(invalid());
+                }
+                group_access(&mut tx, location).await?
+            } else {
+                None
+            };
+            let fits = match group {
             Some(found) => found.1 == key,
             None => !sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM infrastructure_systems WHERE user_id=lumen_uid() AND ssh->>'public_key'=$1)")
                 .bind(key)
                 .fetch_one(tx.connection())
                 .await?,
         };
-        if !fits {
-            return Err(ApiError(
-                StatusCode::CONFLICT,
-                "Der Schlüssel passt nicht zum gewählten Standort. Bitte den Zugang neu anlegen.",
-            ));
-        }
-        // A Lesezugang over SSH only if the account is not root and has no sudo without a
-        // password, as the server sees it on the system itself.
-        if body.reader {
-            let owner = tx.session.id;
-            let account = match crate::infrastructure_settings::read_only(
-                owner,
-                &ssh.access,
-                host.0,
-                host.1,
-            )
-            .await
-            {
-                Ok(Ok(account)) => account,
-                Ok(Err(text)) => {
-                    return Err(crate::api::carried(
-                        StatusCode::CONFLICT,
-                        &format!(
-                            "{text} Wähle ein Konto, das nur lesen kann, oder trage das System ohne Lesezugang ein."
-                        ),
-                        "Das Konto ist kein Lesezugang.",
-                    ));
-                }
-                Err(text) => {
-                    return Err(crate::api::carried(
-                        StatusCode::BAD_GATEWAY,
-                        &format!("{text} Lumen konnte nicht prüfen, ob das Konto nur lesen kann."),
-                        "Das System ist nicht erreichbar.",
-                    ));
-                }
-            };
-            reader = Some(crate::infrastructure_settings::ssh_reader(
-                &access, &account,
-            ));
-        }
-        Some(access)
-    } else if let Some(service) = body.service_id {
-        guides::person(&tx)?;
-        // A stored service access of the caller (never a remote MCP connection): its fixed
-        // HTTPS target is approved by the administration, its credential stays where it is.
-        let (_, cfg) = crate::service_access::owned(&mut tx, service).await?;
-        let origin = cfg["origin"].as_str().ok_or_else(invalid)?;
-        crate::service_config::approved(&mut tx, origin).await?;
-        // A certificate is held fast only if it is the one the system shows right now.
-        if let Some(pin) = &body.pin {
-            let (url, addresses) =
-                crate::service_config::target(&format!("{origin}/"), origin, false).await?;
-            let host = url.host_str().unwrap_or_default().trim_matches(['[', ']']);
-            let shown = tokio::time::timeout(
-                std::time::Duration::from_secs(10),
-                crate::tls_pin::shown(host, addresses[0]),
-            )
-            .await
-            .ok()
-            .flatten();
-            if shown.as_ref() != Some(pin) {
+            if !fits {
                 return Err(ApiError(
                     StatusCode::CONFLICT,
-                    "Das Zertifikat stimmt nicht mit dem angezeigten überein. Bitte neu nachsehen.",
+                    "Der Schlüssel passt nicht zum gewählten Standort. Bitte den Zugang neu anlegen.",
                 ));
             }
-        }
-        if body.reader {
-            reader = Some(json!({"service_id":service,"at":Timestamp::now().to_string()}));
-        }
-        // What the owner fixed as reading operations there can be the first guide, if the
-        // dialog showed it and the owner confirmed it by adding the system.
-        if !body.intro.is_empty() {
-            let text = guides::api_intro(&cfg).ok_or(INTRO_CHANGED)?;
-            if body.intro != guides::hash(guides::INTRO_TITLE, &text) {
-                return Err(INTRO_CHANGED);
+            // A Lesezugang over SSH only if the account is not root and has no sudo without a
+            // password, as the server sees it on the system itself.
+            if body.reader {
+                let Some(asked) = heard.account.take() else {
+                    let owner = tx.session.id;
+                    tx.commit().await?;
+                    heard.account = Some(
+                        crate::infrastructure_settings::read_only(
+                            owner,
+                            &ssh.access,
+                            host.0,
+                            host.1,
+                        )
+                        .await,
+                    );
+                    continue;
+                };
+                let account = match asked {
+                    Ok(Ok(account)) => account,
+                    Ok(Err(text)) => {
+                        return Err(crate::api::carried(
+                            StatusCode::CONFLICT,
+                            &format!(
+                                "{text} Wähle ein Konto, das nur lesen kann, oder trage das System ohne Lesezugang ein."
+                            ),
+                            "Das Konto ist kein Lesezugang.",
+                        ));
+                    }
+                    Err(text) => {
+                        return Err(crate::api::carried(
+                            StatusCode::BAD_GATEWAY,
+                            &format!(
+                                "{text} Lumen konnte nicht prüfen, ob das Konto nur lesen kann."
+                            ),
+                            "Das System ist nicht erreichbar.",
+                        ));
+                    }
+                };
+                reader = Some(crate::infrastructure_settings::ssh_reader(
+                    &access, &account,
+                ));
             }
-            intro = Some((text, guides::Way::Api));
-        }
-        None
-    } else if let Some(at) = &body.outpost {
-        guides::person(&tx)?;
-        // A Lesezugang reads without tasks; any other system starts with the first task.
-        if !body.reader {
-            let text = guides::joined(guides::INTRO_HEAD, guides::INTRO_LINES);
-            if body.intro != guides::hash(guides::INTRO_TITLE, &text) {
-                return Err(INTRO_CHANGED);
-            }
-            intro = Some((text, guides::Way::Ssh));
-        }
-        let key = crate::infrastructure_outposts::usable(&mut tx, at.id).await?;
-        crate::coderun::targets::address(
-            &json!({"hostname":at.hostname,"port":at.port,"user":at.user}),
-        )
-        .map_err(|_| invalid())?;
-        let host_key = crate::coderun::targets::host_key(&at.host_key).ok_or_else(invalid)?;
-        let reach = json!({"outpost":at.id,"hostname":at.hostname,"port":at.port,"user":at.user,
-            "host_key":host_key,"fingerprint":crate::coderun::targets::fingerprint(&host_key),"public_key":key});
-        // A Lesezugang at the outpost, checked through it as over SSH directly.
-        if body.reader {
-            let owner = tx.session.id;
-            let account = match crate::infrastructure_settings::read_only_at(owner, &reach).await {
-                Ok(Ok(account)) => account,
-                Ok(Err(text)) => {
-                    return Err(crate::api::carried(
+            Some(access)
+        } else if let Some(service) = body.service_id {
+            guides::person(&tx)?;
+            // A stored service access of the caller (never a remote MCP connection): its fixed
+            // HTTPS target is approved by the administration, its credential stays where it is.
+            let (_, cfg) = crate::service_access::owned(&mut tx, service).await?;
+            let origin = cfg["origin"].as_str().ok_or_else(invalid)?;
+            crate::service_config::approved_access(&mut tx, &cfg).await?;
+            // A certificate is held fast only if it is the one the system shows right now.
+            if let Some(pin) = &body.pin {
+                let Some((_, shown)) = heard.shown.as_ref().filter(|(asked, _)| asked == origin)
+                else {
+                    let origin = origin.to_owned();
+                    tx.commit().await?;
+                    let (url, addresses) =
+                        crate::service_config::target(&format!("{origin}/"), &origin, false)
+                            .await?;
+                    let host = url.host_str().unwrap_or_default().trim_matches(['[', ']']);
+                    let shown = tokio::time::timeout(
+                        std::time::Duration::from_secs(10),
+                        crate::tls_pin::shown(host, addresses[0]),
+                    )
+                    .await
+                    .ok()
+                    .flatten();
+                    heard.shown = Some((origin, shown));
+                    continue;
+                };
+                if shown.as_ref() != Some(pin) {
+                    return Err(ApiError(
                         StatusCode::CONFLICT,
-                        &format!(
-                            "{text} Wähle ein Konto, das nur lesen kann, oder trage das System ohne Lesezugang ein."
-                        ),
-                        "Das Konto ist kein Lesezugang.",
+                        "Das Zertifikat stimmt nicht mit dem angezeigten überein. Bitte neu nachsehen.",
                     ));
                 }
-                Err(text) => {
-                    return Err(crate::api::carried(
-                        StatusCode::BAD_GATEWAY,
-                        &format!("{text} Lumen konnte nicht prüfen, ob das Konto nur lesen kann."),
-                        "Das System ist nicht erreichbar.",
-                    ));
+            }
+            if body.reader {
+                reader = Some(json!({"service_id":service,"at":Timestamp::now().to_string()}));
+            }
+            // What the owner fixed as reading operations there can be the first guide, if the
+            // dialog showed it and the owner confirmed it by adding the system.
+            if !body.intro.is_empty() {
+                let text = guides::api_intro(&cfg).ok_or(INTRO_CHANGED)?;
+                if body.intro != guides::hash(guides::INTRO_TITLE, &text) {
+                    return Err(INTRO_CHANGED);
                 }
-            };
-            let mut held = reach.clone();
-            held["uid"] = json!(account.uid);
-            held["groups"] = json!(account.groups);
-            held["at"] = json!(Timestamp::now().to_string());
-            reader = Some(held);
-        }
-        outposted = Some(reach);
-        None
-    } else {
-        let known = crate::mcp_connections::metadata(&mut tx).await?;
-        if !known
-            .iter()
-            .any(|row| row["id"] == json!(body.connection_id))
-        {
-            return Err(ApiError(
-                StatusCode::NOT_FOUND,
-                "Remote-MCP-Verbindung nicht gefunden.",
-            ));
-        }
-        None
-    };
-    let id = Uuid::new_v4();
-    let access = match (
-        ssh.is_some() || outposted.is_some(),
-        body.service_id.is_some(),
-        body.reader,
-    ) {
-        _ if outposted.is_some() => "SSH über Außenposten",
-        (true, _, true) => "SSH, Lesezugang",
-        (true, _, false) => "SSH",
-        (_, true, true) => "Web-Schnittstelle, Lesezugang",
-        (_, true, false) => "Web-Schnittstelle",
-        _ => "Remote-MCP-Verbindung",
-    };
-    let own = profile_note(&mut tx, name, kind, location, access).await?;
-    sqlx::query("INSERT INTO infrastructure_systems(id,user_id,connection_id,service_id,ssh,collection,name,kind,location,source,pin,note_id,reader,outpost_id) VALUES($1,lumen_uid(),$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)")
+                intro = Some((text, guides::Way::Api));
+            }
+            None
+        } else if let Some(at) = &body.outpost {
+            guides::person(&tx)?;
+            // A Lesezugang reads without tasks; any other system starts with the first task.
+            if !body.reader {
+                let text = guides::joined(guides::INTRO_HEAD, guides::INTRO_LINES);
+                if body.intro != guides::hash(guides::INTRO_TITLE, &text) {
+                    return Err(INTRO_CHANGED);
+                }
+                intro = Some((text, guides::Way::Ssh));
+            }
+            let key = crate::infrastructure_outposts::usable(&mut tx, at.id).await?;
+            crate::coderun::targets::address(
+                &json!({"hostname":at.hostname,"port":at.port,"user":at.user}),
+            )
+            .map_err(|_| invalid())?;
+            let host_key = crate::coderun::targets::host_key(&at.host_key).ok_or_else(invalid)?;
+            let reach = json!({"outpost":at.id,"hostname":at.hostname,"port":at.port,"user":at.user,
+            "host_key":host_key,"fingerprint":crate::coderun::targets::fingerprint(&host_key),"public_key":key});
+            // A Lesezugang at the outpost, checked through it as over SSH directly.
+            if body.reader {
+                let Some((_, asked)) = heard.outpost.take().filter(|(asked, _)| *asked == reach)
+                else {
+                    let owner = tx.session.id;
+                    tx.commit().await?;
+                    let answer = crate::infrastructure_settings::read_only_at(owner, &reach).await;
+                    heard.outpost = Some((reach, answer));
+                    continue;
+                };
+                let account = match asked {
+                    Ok(Ok(account)) => account,
+                    Ok(Err(text)) => {
+                        return Err(crate::api::carried(
+                            StatusCode::CONFLICT,
+                            &format!(
+                                "{text} Wähle ein Konto, das nur lesen kann, oder trage das System ohne Lesezugang ein."
+                            ),
+                            "Das Konto ist kein Lesezugang.",
+                        ));
+                    }
+                    Err(text) => {
+                        return Err(crate::api::carried(
+                            StatusCode::BAD_GATEWAY,
+                            &format!(
+                                "{text} Lumen konnte nicht prüfen, ob das Konto nur lesen kann."
+                            ),
+                            "Das System ist nicht erreichbar.",
+                        ));
+                    }
+                };
+                let mut held = reach.clone();
+                held["uid"] = json!(account.uid);
+                held["groups"] = json!(account.groups);
+                held["at"] = json!(Timestamp::now().to_string());
+                reader = Some(held);
+            }
+            outposted = Some(reach);
+            None
+        } else {
+            let known = crate::mcp_connections::metadata(&mut tx).await?;
+            if !known
+                .iter()
+                .any(|row| row["id"] == json!(body.connection_id) && row["broken"].is_null())
+            {
+                return Err(ApiError(
+                    StatusCode::NOT_FOUND,
+                    "Remote-MCP-Verbindung nicht gefunden.",
+                ));
+            }
+            None
+        };
+        let id = Uuid::new_v4();
+        let access = match (
+            ssh.is_some() || outposted.is_some(),
+            body.service_id.is_some(),
+            body.reader,
+        ) {
+            _ if outposted.is_some() => "SSH über Außenposten",
+            (true, _, true) => "SSH, Lesezugang",
+            (true, _, false) => "SSH",
+            (_, true, true) => "Web-Schnittstelle, Lesezugang",
+            (_, true, false) => "Web-Schnittstelle",
+            _ => "Remote-MCP-Verbindung",
+        };
+        let own = profile_note(&mut tx, name, kind, location, access).await?;
+        sqlx::query("INSERT INTO infrastructure_systems(id,user_id,connection_id,service_id,ssh,collection,name,kind,location,source,pin,note_id,reader,outpost_id) VALUES($1,lumen_uid(),$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)")
         .bind(id)
         .bind(body.connection_id)
         .bind(body.service_id)
@@ -1364,17 +1380,17 @@ pub(crate) async fn add(
         .bind(body.outpost.as_ref().map(|at| at.id))
         .execute(tx.connection())
         .await?;
-    if let Some((text, way)) = intro {
-        let (first, revision, now) = first_task(&mut tx, name, &text).await?;
-        // The lines that now hold for the system are the ones the dialog showed.
-        let shown = guides::parse(&text, way).map_err(|_| invalid())?.commands;
-        if guides::parse(&now, way).map(|guide| guide.commands).ok() != Some(shown.clone()) {
-            return Err(ApiError(
-                StatusCode::CONFLICT,
-                "In der Notiz „Kennenlernen“ steht für diesen Namen schon ein anderer Abschnitt. Wähle einen anderen Namen oder passe die Notiz an.",
-            ));
-        }
-        sqlx::query("INSERT INTO infrastructure_guides(id,user_id,system_id,note_id,revision,hash,commands) VALUES($1,lumen_uid(),$2,$3,$4,$5,$6)")
+        if let Some((text, way)) = intro {
+            let (first, revision, now) = first_task(&mut tx, name, &text).await?;
+            // The lines that now hold for the system are the ones the dialog showed.
+            let shown = guides::parse(&text, way).map_err(|_| invalid())?.commands;
+            if guides::parse(&now, way).map(|guide| guide.commands).ok() != Some(shown.clone()) {
+                return Err(ApiError(
+                    StatusCode::CONFLICT,
+                    "In der Notiz „Kennenlernen“ steht für diesen Namen schon ein anderer Abschnitt. Wähle einen anderen Namen oder passe die Notiz an.",
+                ));
+            }
+            sqlx::query("INSERT INTO infrastructure_guides(id,user_id,system_id,note_id,revision,hash,commands) VALUES($1,lumen_uid(),$2,$3,$4,$5,$6)")
             .bind(Uuid::new_v4())
             .bind(id)
             .bind(first)
@@ -1383,9 +1399,10 @@ pub(crate) async fn add(
             .bind(SqlJson(shown))
             .execute(tx.connection())
             .await?;
+        }
+        tx.commit().await?;
+        return Ok(Json(json!({"id":id})));
     }
-    tx.commit().await?;
-    Ok(Json(json!({"id":id})))
 }
 
 /// `POST /api/infrastructure/systems/{id}/renew`: a system entered before the app's one
@@ -1487,29 +1504,6 @@ pub(crate) async fn lock(
     Ok(Json(json!({"locked":body.locked})))
 }
 
-async fn remove(
-    db: &Database,
-    (headers, uri, need): (&HeaderMap, &Uri, Need),
-    query: &'static str,
-    id: Uuid,
-    missing: ApiError,
-) -> Result<Json<Value>, ApiError> {
-    let mut tx = db
-        .begin(headers, &Method::DELETE, Scope::Area("services"))
-        .await?;
-    crate::infrastructure_shares::enter(&mut tx, uri, need).await?;
-    let removed = sqlx::query(query)
-        .bind(id)
-        .execute(tx.connection())
-        .await?
-        .rows_affected();
-    if removed != 1 {
-        return Err(missing);
-    }
-    tx.commit().await?;
-    Ok(Json(json!({"ok":true})))
-}
-
 /// `DELETE /api/infrastructure/systems/{id}`: the entry with what was recorded and approved for
 /// it, and the SSH access with its key. The connection and the notes stay as they are.
 pub(crate) async fn remove_system(
@@ -1559,25 +1553,8 @@ pub(crate) async fn remove_system(
     Ok(Json(json!({"ok":true})))
 }
 
-/// `DELETE /api/infrastructure/plans/{id}`.
-pub(crate) async fn remove_plan(
-    State(db): State<Database>,
-    Path(id): Path<Uuid>,
-    uri: Uri,
-    headers: HeaderMap,
-) -> Result<Json<Value>, ApiError> {
-    remove(
-        &db,
-        (&headers, &uri, Need::Change),
-        "DELETE FROM infrastructure_plans WHERE id=$1 AND user_id=lumen_uid()",
-        id,
-        ApiError(StatusCode::NOT_FOUND, "Plan nicht gefunden."),
-    )
-    .await
-}
-
 pub(crate) struct Guided {
-    id: Uuid,
+    pub(crate) id: Uuid,
     pub(crate) name: String,
     task: String,
     pub(crate) foreign: bool,
@@ -1654,8 +1631,10 @@ pub(crate) async fn timed(
         text,
         format!("infrastructure-schedule:{occurrence}"),
         origin,
+        // Only the task's note is foreign here, which the person read before giving the Dauerfreigabe: what the
+        // account check of `infrastructure_standing` may leave out. Words said later overwrite it.
         if foreign {
-            json!({"foreign":true})
+            json!({"foreign":"guide"})
         } else {
             json!({})
         },
@@ -1796,18 +1775,11 @@ pub(crate) async fn start(
         foreign |= on.iter().any(|row| row.foreign);
         text = format!("{text} Die Aufgabe: „{}“ (Notiz {note}).", on[0].task);
     }
-    // one request names all its systems; past the length of its text, a group or fewer systems.
-    if text.chars().count() > 20_000 {
-        return Err(ApiError(
-            StatusCode::CONFLICT,
-            "Das sind zu viele Systeme für einen Auftrag. Wähle eine Gruppe oder weniger Systeme.",
-        ));
-    }
     // Pages the text of a button names that an earlier run had read on the web (`outflow::stated`).
     let mut read_before: Vec<String> = vec![];
     // A plan that ran with the owner's yes and passed its check: its lines, as they ran.
     if let Some(proposal) = body.proposal {
-        let ran: Option<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('steps',steps,'sources',sources) FROM infrastructure_proposals WHERE id=$1 AND user_id=lumen_uid() AND system_id=$2 AND state='completed' AND NOT unasked AND action='' AND steps @> '[{\"free\":true}]'")
+        let ran: Option<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('steps',steps,'sources',sources) FROM infrastructure_proposals WHERE id=$1 AND user_id=lumen_uid() AND system_id=$2 AND state='completed' AND NOT unasked AND action='' AND steps @> '[{\"free\":true}]' AND NOT jsonb_path_exists(steps,'$[*].input')")
             .bind(proposal)
             .bind(systems[0])
             .fetch_optional(tx.connection())
@@ -2194,13 +2166,12 @@ async fn owned(tx: &mut RequestTransaction, system: Option<Uuid>) -> Result<(), 
 }
 
 /// What `list` hands out whole, across all systems and also what belongs to none; the overview counts each of them.
-const SECTIONS: [&str; 15] = [
+const SECTIONS: [&str; 14] = [
     "systems",
     "proposals",
     "incidents",
     "events",
     "findings",
-    "plans",
     "metrics",
     "thresholds",
     "desired",
@@ -2333,7 +2304,6 @@ fn of_system(value: &Value, system: Uuid, answer: &mut Value) {
     answer["systems"] = held;
     for key in [
         "findings",
-        "plans",
         "metrics",
         "inventory",
         "deadlines",
@@ -2352,11 +2322,140 @@ fn of_system(value: &Value, system: Uuid, answer: &mut Value) {
                 .as_str()
                 .is_some_and(|group| groups.contains(&group.to_lowercase()))
     });
+    answer["wake_groups"] = rows("wake_groups", &|name| {
+        name.as_str()
+            .is_some_and(|name| groups.contains(&name.to_lowercase()))
+    });
+}
+
+/// Leaves out the fields that say nothing.
+fn lean(value: &mut Value) {
+    match value {
+        Value::Object(fields) => fields.retain(|_, held| {
+            lean(held);
+            match held {
+                Value::Null => false,
+                Value::String(text) => !text.is_empty(),
+                Value::Array(rows) => !rows.is_empty(),
+                Value::Object(fields) => !fields.is_empty(),
+                _ => true,
+            }
+        }),
+        Value::Array(rows) => rows.iter_mut().for_each(lean),
+        _ => {}
+    }
+}
+
+/// What a row of a system says in one line.
+const LINE: [&str; 25] = [
+    "id",
+    "title",
+    "name",
+    "metric",
+    "what",
+    "point",
+    "kind",
+    "role",
+    "area",
+    "state",
+    "severity",
+    "urgency",
+    "aspect",
+    "due",
+    "at",
+    "opened",
+    "value",
+    "unit",
+    "above",
+    "breach",
+    "holds",
+    "error",
+    "dismissed",
+    "count",
+    "not_ok",
+];
+
+/// The notes of the one system of an answer.
+fn notes(
+    answer: &mut Value,
+) -> impl DoubleEndedIterator<Item = &mut serde_json::Map<String, Value>> {
+    let notes = answer.pointer_mut("/systems/0/notes");
+    let notes = notes.and_then(Value::as_array_mut).into_iter().flatten();
+    notes.filter_map(Value::as_object_mut)
+}
+
+/// One system as a run reads it: whole where that is seen at once, else its lists in one line each, the most pressing
+/// first. `list` beside `system` gives one of them whole.
+fn one_system(answer: &mut Value) {
+    for note in notes(answer) {
+        // Only the page needs these.
+        note.remove("hash");
+        note.remove("updated");
+        if note.get("name") == note.get("title") {
+            note.remove("title");
+        }
+    }
+    let mut size = answer.to_string().chars().count();
+    if size <= OVERVIEW {
+        return;
+    }
+    // In the order they are cut: what waits for someone last.
+    let lists = || {
+        let sections = SECTIONS.into_iter().skip(1).rev();
+        ["desired_results"].into_iter().chain(sections)
+    };
+    let rank = |row: &Value| match row["severity"].as_str().or(row["state"].as_str()) {
+        _ if !row["dismissed"].is_null() => 3,
+        _ if row["breach"] == true || row["holds"] == "no" || !row["error"].is_null() => 0,
+        Some("urgent" | "important" | "pending" | "executing" | "open") => 0,
+        Some("notice" | "proposed" | "uncertain") => 1,
+        _ => 2,
+    };
+    let (mut total, mut pressing) = (json!({}), json!({}));
+    for key in lists() {
+        let Some(rows) = answer.get_mut(key).and_then(Value::as_array_mut) else {
+            continue;
+        };
+        for fields in rows.iter_mut().filter_map(Value::as_object_mut) {
+            fields.retain(|field, _| LINE.contains(&field.as_str()));
+        }
+        rows.sort_by_key(rank);
+        total[key] = json!(rows.len());
+        pressing[key] = json!(rows.iter().filter(|row| rank(row) == 0).count());
+    }
+    answer["total"] = total;
+    answer["pressing"] = pressing;
+    answer["more"] = json!(
+        "The lists of this system stand here in one line each, the most pressing first, and may be cut short; total says how many there are, pressing how many of them press. list beside system gives one of them whole (desired with desired_results), systems the system with all its notes. A guide that stands here without its lines shows them with lumen_notes_read."
+    );
+    for note in notes(answer) {
+        note.remove("sources");
+        if note.get("state").is_some_and(|state| state != "approved") {
+            note.remove("commands");
+        }
+    }
+    size = answer.to_string().chars().count();
+    for keep in [10, 5] {
+        for key in lists() {
+            trim(answer, &mut size, key, keep);
+        }
+    }
+    // Then the lines of approved guides, from the last on: they stand in their notes.
+    for note in notes(answer).rev() {
+        if size <= OVERVIEW {
+            break;
+        }
+        let lines = note.remove("commands");
+        size -= lines.map_or(0, |lines| lines.to_string().chars().count() + 12);
+    }
+    for key in lists() {
+        trim(answer, &mut size, key, 0);
+    }
 }
 
 /// Takes the last lines of one list of the overview away until it is seen whole or `keep` of them are left.
 fn trim(answer: &mut Value, size: &mut usize, key: &str, keep: usize) {
-    let Some(rows) = answer[key].as_array_mut() else {
+    let Some(rows) = answer.get_mut(key).and_then(Value::as_array_mut) else {
         return;
     };
     while *size > OVERVIEW && rows.len() > keep {
@@ -2368,8 +2467,24 @@ fn trim(answer: &mut Value, size: &mut usize, key: &str, keep: usize) {
 
 /// The reading without a question: what waits first, one line each, and how many there are of everything. Where it
 /// would not be seen whole, the least pressing lines go; the counts say how many there are.
+/// The person's time zone, as her notices name times: the days of what ends are hers.
+async fn zone(tx: &mut RequestTransaction) -> Result<TimeZone, ApiError> {
+    let delivery = crate::notification_delivery::settings(tx).await?;
+    Ok(TimeZone::get(delivery.zone()).unwrap_or(TimeZone::UTC))
+}
+
+/// How many Störfälle there are: their list ends (the open ones are always listed).
+async fn counted(tx: &mut RequestTransaction) -> Result<i64, ApiError> {
+    Ok(sqlx::query_scalar(
+        "SELECT count(*) FROM infrastructure_incidents WHERE user_id=lumen_uid()",
+    )
+    .fetch_one(tx.connection())
+    .await?)
+}
+
 async fn overview(
     tx: &mut RequestTransaction,
+    zone: &TimeZone,
     value: &Value,
     answer: &mut Value,
 ) -> Result<(), ApiError> {
@@ -2405,12 +2520,29 @@ async fn overview(
     .fetch_one(tx.connection())
     .await?;
     total["proposals"] = json!(proposed);
+    total["incidents"] = json!(counted(tx).await?);
+    // As the page names them: one plan for several systems of its series once, and a breach that
+    // belongs to a Störfall with its Störfall.
+    let once = entries(value, "proposals")
+        .iter()
+        .filter(|row| row["state"] == "pending")
+        .map(|row| match row["series"].as_str() {
+            Some(series) if !series.is_empty() => {
+                let steps = entries(row, "steps").iter();
+                let shape: Vec<_> = steps
+                    .map(|step| [&step["kind"], &step["line"], &step["role"], &step["input"]])
+                    .collect();
+                json!([series, shape]).to_string()
+            }
+            _ => row["id"].to_string(),
+        })
+        .collect::<std::collections::HashSet<_>>()
+        .len();
     let count = |key: &str, keep: &dyn Fn(&Value) -> bool| {
         entries(value, key).iter().filter(|row| keep(row)).count()
     };
-    let soon = (Timestamp::now() + jiff::SignedDuration::from_hours(60 * 24))
-        .strftime("%Y-%m-%d")
-        .to_string();
+    let today = zone.to_datetime(Timestamp::now()).date();
+    let soon = today.saturating_add(jiff::Span::new().days(60)).to_string();
     // A task is one note, however many systems it runs on.
     let tasks: std::collections::HashSet<_> = entries(value, "systems")
         .iter()
@@ -2418,8 +2550,8 @@ async fn overview(
         .map(|note| note["id"].as_str())
         .collect();
     // What the page lists under „Braucht dich“ and, of what ends within 60 days, under „Steht an“.
-    answer["open"] = json!({"proposals":waiting,"incidents":running,"wishes":count("wishes", &|row| row["state"] == "open"),
-        "breaches":count("metrics", &|row| row["breach"] == true),"findings":count("findings", &pressing),
+    answer["open"] = json!({"proposals":once,"incidents":running,"wishes":count("wishes", &|row| row["state"] == "open"),
+        "breaches":count("metrics", &|row| row["breach"] == true && row["incident"].is_null()),"findings":count("findings", &pressing),
         "advisories":count("advisories", &|row| row["dismissed"].is_null()),
         "desired":count("desired", &|row| row["state"] == "proposed"),
         "thresholds":count("thresholds", &|row| row["state"] == "proposed"),
@@ -2467,11 +2599,15 @@ async fn overview(
 }
 
 /// What `lumen_infrastructure_read` answers: the records of the Bestand the transaction works in. Without a question
-/// an overview the run sees whole; one system, one proposal, a section, a Störfall, the Messwerte of a system or the
-/// parts only where asked for, and then only that.
-async fn read(tx: &mut RequestTransaction, arguments: &Value) -> Result<Value, ApiError> {
+/// an overview the run sees whole; one system, one proposal, a section (of all systems, or beside `system` of that one),
+/// a Störfall, the Messwerte of a system or the parts only where asked for, and then only that.
+async fn read(
+    tx: &mut RequestTransaction,
+    arguments: &Value,
+    zone: &TimeZone,
+) -> Result<Value, ApiError> {
     // As in the former handoff, include every applicable Soll and the prefix the relay uses.
-    let mut value = state(tx, None).await?;
+    let mut value = state(tx, None, zone).await?;
     for system in value["systems"].as_array_mut().into_iter().flatten() {
         if let Some(connection) = system["connection_id"].as_str() {
             system["tools"] = json!(crate::tool_remote::alias(connection));
@@ -2485,12 +2621,56 @@ async fn read(tx: &mut RequestTransaction, arguments: &Value) -> Result<Value, A
             .transpose()
     };
     let mut answer = json!({"access":value["access"],"stopped":value["stopped"]});
-    if let Some(system) = asked("system")? {
+    let section = arguments
+        .get("list")
+        .map(|name| {
+            let known = SECTIONS.into_iter().find(|section| name == section);
+            known.ok_or_else(invalid)
+        })
+        .transpose()?;
+    let system = asked("system")?;
+    if let Some(system) = system {
         owned(tx, Some(system)).await?;
-        of_system(&value, system, &mut answer);
+        let mut own = answer.clone();
+        of_system(&value, system, &mut own);
         // Every one of it, also those the page no longer shows.
         let proposals = changes::list(tx, Some(system), None, None).await?;
-        answer["proposals"] = json!(proposals.iter().map(brief).collect::<Vec<_>>());
+        own["proposals"] = json!(proposals.iter().map(brief).collect::<Vec<_>>());
+        lean(&mut own);
+        // Every row here is of the system asked for.
+        let lists = own
+            .as_object_mut()
+            .into_iter()
+            .flat_map(|own| own.values_mut());
+        for row in lists.filter_map(Value::as_array_mut).flatten() {
+            if let Some(row) = row
+                .as_object_mut()
+                .filter(|row| row.get("system_id") == Some(&json!(system)))
+            {
+                row.remove("system_id");
+            }
+        }
+        if let Some(section) = section {
+            let with = (section == "desired").then_some("desired_results");
+            for key in [section].into_iter().chain(with) {
+                answer[key] = own.get(key).cloned().unwrap_or_else(|| json!([]));
+            }
+        } else {
+            // A Wunsch quotes a mail, so here only that it is there and how its sender was checked: its words come
+            // with list "wishes", which counts as reading mail (`reads_mail`).
+            let wishes = own.get_mut("wishes").and_then(Value::as_array_mut);
+            for wish in wishes.into_iter().flatten() {
+                let sender = wish["checked"]["sender"].take();
+                if let Some(wish) = wish.as_object_mut() {
+                    wish.retain(|key, _| {
+                        matches!(key.as_str(), "id" | "state" | "via" | "message_id")
+                    });
+                    wish.insert("sender".into(), sender);
+                }
+            }
+            one_system(&mut own);
+            answer = own;
+        }
     }
     if let Some(proposal) = asked("proposal")? {
         let mut rows = changes::list(tx, None, Some(proposal), None).await?;
@@ -2531,11 +2711,7 @@ async fn read(tx: &mut RequestTransaction, arguments: &Value) -> Result<Value, A
                 .collect::<Vec<_>>()
         );
     }
-    if let Some(section) = arguments.get("list") {
-        let section = section
-            .as_str()
-            .filter(|name| SECTIONS.contains(name))
-            .ok_or_else(invalid)?;
+    if let (Some(section), None) = (section, system) {
         match section {
             "systems" => answer[section] = json!(lines(&value)),
             "proposals" => {
@@ -2543,6 +2719,12 @@ async fn read(tx: &mut RequestTransaction, arguments: &Value) -> Result<Value, A
                 answer[section] = json!(every.iter().map(brief).collect::<Vec<_>>());
             }
             _ => {
+                if section == "incidents" {
+                    let count = counted(tx).await?;
+                    if count > entries(&value, section).len() as i64 {
+                        answer["total"] = json!({section: count});
+                    }
+                }
                 answer[section] = value[section].take();
                 if section == "desired" {
                     answer["desired_results"] = value["desired_results"].take();
@@ -2555,7 +2737,7 @@ async fn read(tx: &mut RequestTransaction, arguments: &Value) -> Result<Value, A
         .as_object()
         .is_some_and(|given| given.keys().all(|key| key == "bestand"))
     {
-        overview(tx, &value, &mut answer).await?;
+        overview(tx, zone, &value, &mut answer).await?;
     }
     Ok(answer)
 }
@@ -2584,8 +2766,9 @@ pub(crate) async fn tool(
                 "system", "proposal", "list", "search", "metrics", "incident", "bestand",
             ],
         )?;
+        let zone = zone(&mut call.request).await?;
         let Some(owner) = call.arguments.get("bestand") else {
-            return read(&mut call.request, &call.arguments).await;
+            return read(&mut call.request, &call.arguments, &zone).await;
         };
         let owner: Uuid = serde_json::from_value(owner.clone()).map_err(|_| invalid())?;
         // Only a question its person watches: what another Bestand holds goes into no run nobody sees.
@@ -2593,7 +2776,7 @@ pub(crate) async fn tool(
         let task = task.ok_or(crate::infrastructure_shares::NO_VISIT)?;
         let (back, role) =
             crate::infrastructure_shares::visit(&mut call.request, owner, task).await?;
-        let value = read(&mut call.request, &call.arguments).await;
+        let value = read(&mut call.request, &call.arguments, &zone).await;
         // Also after a reading that failed: every later call of the run is its person's own again.
         crate::infrastructure_shares::leave(&mut call.request, back).await?;
         let mut value = value?;
@@ -2607,10 +2790,7 @@ pub(crate) async fn tool(
     let task = call.task_id().ok_or(crate::access::Error::Scope)?;
     let id = operation.ok_or_else(invalid)?;
     let tx = &mut call.request;
-    const FULL: ApiError = ApiError(
-        StatusCode::CONFLICT,
-        "Zu viele Einträge. Fasse zusammen oder ersetze einen vorhandenen Plan über replaces.",
-    );
+    const FULL: ApiError = ApiError(StatusCode::CONFLICT, "Zu viele Einträge. Fasse zusammen.");
     if call.name == "lumen_infrastructure_inventory" {
         let body: Inventory =
             serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
@@ -2625,16 +2805,17 @@ pub(crate) async fn tool(
                 !line(&part.name, 200, true)
                     || !line(&part.kind, 40, true)
                     || !area(&part.area)
-                    || !line(&part.detail, 200, false)
-                    || !line(&part.site, 80, false)
-                    || !matches!(part.role.as_str(), "system" | "service")
+                    || !line(part.detail.as_deref().unwrap_or_default(), 200, false)
+                    || !line(part.site.as_deref().unwrap_or_default(), 80, false)
+                    || !matches!(part.role.as_deref(), None | Some("system" | "service"))
                     || [&part.stability, &part.performance]
                         .into_iter()
                         .flatten()
                         .any(|judged| !grade(&judged.grade) || !line(&judged.note, 200, false))
-                    || !day(&part.due)
-                    || part.depends_on.len() > 10
-                    || part.depends_on.iter().any(|name| !line(name, 200, true))
+                    || part.due.as_deref() != Some("") && !day(&part.due)
+                    || part.depends_on.as_ref().is_some_and(|names| {
+                        names.len() > 10 || names.iter().any(|name| !line(name, 200, true))
+                    })
                     || !matches!(
                         part.operation.as_deref(),
                         None | Some("running" | "stopped" | "unknown")
@@ -2655,10 +2836,10 @@ pub(crate) async fn tool(
             return Err(FULL);
         }
         for part in &body.items {
-            let object: Uuid = sqlx::query_scalar("INSERT INTO infrastructure_objects(id,user_id,system_id,task_id,area,kind,name,site,detail,due,depends_on,role,operation) VALUES($1,lumen_uid(),$2,$3,$4,$5,$6,$7,$8,$9::date,$10,$11,coalesce($12,'unknown')) ON CONFLICT(user_id,system_id,kind,name) DO UPDATE SET task_id=excluded.task_id,area=excluded.area,role=excluded.role,site=excluded.site,detail=excluded.detail,due=excluded.due,depends_on=excluded.depends_on,operation=coalesce($12,infrastructure_objects.operation),seen=now() RETURNING id")
+            let object: Uuid = sqlx::query_scalar("INSERT INTO infrastructure_objects(id,user_id,system_id,task_id,area,kind,name,site,detail,due,depends_on,role,operation) VALUES($1,lumen_uid(),$2,$3,$4,$5,$6,coalesce($7,''),coalesce($8,''),nullif($9,'')::date,coalesce($10,'[]'::jsonb),coalesce($11,'system'),coalesce($12,'unknown')) ON CONFLICT(user_id,system_id,kind,name) DO UPDATE SET task_id=excluded.task_id,area=excluded.area,role=coalesce($11,infrastructure_objects.role),site=coalesce($7,infrastructure_objects.site),detail=coalesce($8,infrastructure_objects.detail),due=CASE WHEN $9 IS NULL THEN infrastructure_objects.due ELSE excluded.due END,depends_on=coalesce($10,infrastructure_objects.depends_on),operation=coalesce($12,infrastructure_objects.operation),seen=now() RETURNING id")
                 .bind(Uuid::new_v4()).bind(body.system_id).bind(task).bind(&part.area).bind(part.kind.trim()).bind(part.name.trim())
-                .bind(part.site.trim()).bind(part.detail.trim()).bind(&part.due)
-                .bind(SqlJson(part.depends_on.iter().map(|name| name.trim()).collect::<Vec<_>>()))
+                .bind(part.site.as_deref().map(str::trim)).bind(part.detail.as_deref().map(str::trim)).bind(&part.due)
+                .bind(part.depends_on.as_ref().map(|names| SqlJson(names.iter().map(|name| name.trim()).collect::<Vec<_>>())))
                 .bind(&part.role)
                 .bind(&part.operation)
                 .fetch_one(tx.connection()).await?;
@@ -2726,44 +2907,7 @@ pub(crate) async fn tool(
         }
         return Ok(answer);
     }
-    let body: Plan = serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
-    if !area(&body.area)
-        || !plain(&body.title, 200, true)
-        || !plain(&body.summary, 4000, false)
-        || !plain(&body.duration, 100, true)
-        || !matches!(body.risk.as_str(), "low" | "medium" | "high")
-        || !plain(&body.rollback, 2000, true)
-        || !(1..=30).contains(&body.steps.len())
-        || body.steps.iter().any(|step| {
-            !matches!(step.kind.as_str(), "reads" | "changes")
-                || !plain(&step.title, 200, true)
-                || !plain(&step.text, 1000, false)
-        })
-    {
-        return Err(invalid());
-    }
-    owned(tx, body.system_id).await?;
-    let sources = sources(tx, task, body.sources).await?;
-    if let Some(replaced) = body.replaces {
-        sqlx::query("DELETE FROM infrastructure_plans WHERE id=$1 AND user_id=lumen_uid()")
-            .bind(replaced)
-            .execute(tx.connection())
-            .await?;
-    }
-    let count: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM infrastructure_plans WHERE user_id=lumen_uid() AND id<>$1",
-    )
-    .bind(id)
-    .fetch_one(tx.connection())
-    .await?;
-    if count >= 50 {
-        return Err(FULL);
-    }
-    sqlx::query("INSERT INTO infrastructure_plans(id,user_id,system_id,task_id,area,title,summary,duration,risk,rollback,steps,sources) VALUES($1,lumen_uid(),$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ON CONFLICT(id) DO NOTHING")
-        .bind(id).bind(body.system_id).bind(task).bind(&body.area).bind(body.title.trim()).bind(&body.summary)
-        .bind(body.duration.trim()).bind(&body.risk).bind(&body.rollback).bind(SqlJson(&body.steps)).bind(SqlJson(sources))
-        .execute(tx.connection()).await?;
-    Ok(json!({"id":id,"presented":true,"executed":false}))
+    Err(invalid())
 }
 
 #[cfg(test)]
@@ -2840,7 +2984,7 @@ mod tests {
             assert!(spec["needs"].is_null(), "{name}");
             assert_eq!(spec["capability"], "services", "{name}");
             assert_eq!(spec["private"], true, "{name}");
-            // Its records and plans, and what only reads a system. A proposal is a record too: it
+            // Its records, and what only reads a system. A proposal is a record too: it
             // changes nothing until the owner says yes in the app.
             let writes = name != "lumen_infrastructure_run";
             assert_eq!(spec["parent_only"], writes, "{name}");
@@ -2855,6 +2999,6 @@ mod tests {
                 );
             }
         }
-        assert_eq!(found, 8);
+        assert_eq!(found, 7);
     }
 }

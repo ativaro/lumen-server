@@ -1,5 +1,5 @@
 import { createSHA256 } from "hash-wasm";
-import { api, csrf } from "./api";
+import { api, csrf, refusal } from "./api";
 import { tr } from "./i18n";
 
 type State = {id: string; offset: number; size: number};
@@ -20,11 +20,34 @@ async function letGo(session: string) {
   return false;
 }
 
+/** One part of a file. Not with `fetch`: only XMLHttpRequest says how much of it has left the device. */
+function putPart(url: string, part: Blob, sent: (bytes: number) => void, signal?: AbortSignal) {
+  return new Promise<State>((done, fail) => {
+    const request = new XMLHttpRequest(), stop = () => request.abort();
+    request.open("PUT", url);
+    request.setRequestHeader("Content-Type", "application/octet-stream");
+    request.setRequestHeader("X-Lumen-CSRF", csrf);
+    request.upload.onprogress = event => sent(event.loaded);
+    request.onload = () => {
+      let answer: State & {detail?: string} | undefined;
+      try { answer = JSON.parse(request.responseText); } catch { /* a gateway in the server's place */ }
+      if (answer && request.status >= 200 && request.status < 300) done(answer);
+      else fail(refusal(request.status, answer?.detail ? answer : {detail: "Übertragung unterbrochen. Dieselbe Datei erneut auswählen, um fortzusetzen."}, !!answer?.detail));
+    };
+    // A TypeError, as `api` throws it: no answer, the part may have arrived.
+    request.onerror = request.onabort = () => fail(signal?.aborted ? signal.reason : new TypeError(tr("Keine Verbindung zum Server. Bitte prüfe deine Netzwerkverbindung.")));
+    signal?.addEventListener("abort", stop, {once: true});
+    request.onloadend = () => signal?.removeEventListener("abort", stop);
+    request.send(part);
+  });
+}
+
 /** `signal` calls the upload off: what the server holds of it is let go (it is not left to be gone on with), and
- *  nothing is finished. Once the last part is there and the file is being finished, it is no more called off. */
+ *  nothing is finished. Once the last part is there and the file is being finished, it is no more called off.
+ *  `numbered`: where the name is taken the file goes in with a number to it, "plan (2).txt", instead of being refused. */
 export async function uploadDrive<T>(file: File, account: string, folder: string | null,
   previous: {id: string; revision: number} | undefined, progress: (done: number, total: number) => void,
-  signal?: AbortSignal): Promise<T> {
+  signal?: AbortSignal, numbered?: true): Promise<T> {
   const hash = await createSHA256(); hash.init();
   for (let offset = 0; offset < file.size; offset += chunkSize) {
     signal?.throwIfAborted();
@@ -34,7 +57,7 @@ export async function uploadDrive<T>(file: File, account: string, folder: string
   const sha256 = hash.digest("hex");
   // Stable per intended destination/version: reselecting the same file resumes it.
   const keyHash = await createSHA256();
-  keyHash.init(); keyHash.update(JSON.stringify([account, folder, file.name, file.size, sha256, previous?.id, previous?.revision, file.type]));
+  keyHash.init(); keyHash.update(JSON.stringify([account, folder, file.name, file.size, sha256, previous?.id, previous?.revision, file.type, ...numbered ? ["numbered"] : []]));
   const hex = keyHash.digest("hex").slice(0, 32);
   const pendingKey = "lumen-drive-upload:" + hex;
   let requestId = localStorage.getItem(pendingKey);
@@ -45,20 +68,18 @@ export async function uploadDrive<T>(file: File, account: string, folder: string
     state = await api<State>("/drive/uploads/" + requestId, {
       folder, name: file.name, size: file.size, sha256,
       mime: /^[\w.+-]+\/[\w.+-]+$/.test(file.type) ? file.type : "application/octet-stream",
-      replaces: previous?.id ?? null, revision: previous?.revision ?? null,
+      replaces: previous?.id ?? null, revision: previous?.revision ?? null, numbered,
     }, undefined, signal);
     session = state.id;
+    // All of it only once the server has said so: until then it can still be called off.
+    const told = (bytes: number) => progress(Math.min(bytes, Math.floor(file.size * .99)), file.size);
     while (state.offset < file.size) {
-      progress(state.offset, file.size);
-      const end = Math.min(state.offset + chunkSize, file.size);
-      const response = await fetch(`/api/drive/uploads/${state.id}?offset=${state.offset}`, {
-        method: "PUT", headers: {"Content-Type": "application/octet-stream", "X-Lumen-CSRF": csrf},
-        body: file.slice(state.offset, end), signal,
-      });
-      const result = await response.json();
-      if (!response.ok) throw new Error(tr(result.detail || "Übertragung unterbrochen. Dieselbe Datei erneut auswählen, um fortzusetzen."));
-      if (result.offset !== end) throw new Error(tr("Ungültiger Übertragungsstand."));
-      state = result;
+      const from = state.offset, end = Math.min(from + chunkSize, file.size);
+      told(from);
+      signal?.throwIfAborted();
+      state = await putPart(`/api/drive/uploads/${state.id}?offset=${from}`,
+        file.slice(from, end), sent => told(from + sent), signal);
+      if (state.offset !== end) throw new Error(tr("Ungültiger Übertragungsstand."));
     }
     signal?.throwIfAborted();
   } catch (error) {

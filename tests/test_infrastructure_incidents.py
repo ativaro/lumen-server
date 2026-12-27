@@ -15,6 +15,7 @@ from test_auth import account
 from test_infrastructure import (administrator, account_as, approve, call, enter_ssh, guide, refusal, run, sectioned, settled,
                                  target as target, value)  # noqa: F401  (fixture)
 from test_infrastructure_metrics import due_now, in_run, measured, notices, reader_system
+from test_task_creation_responses import mobile_login
 from test_rust_api import rust_server as rust_server  # noqa: F401
 
 pytestmark = pytest.mark.usefixtures("isolated_database")
@@ -103,13 +104,16 @@ def test_a_breach_opens_one_stoerfall_whose_zeitleiste_ends_in_a_report(monkeypa
 
     # Changing stays with the yes; the server writes the yes, each step and the check after it.
     proposal = seen["proposed"]["id"]
-    assert approve(owner, proposal).status_code == 200
+    # Allowed on her phone: the same yes, and the Zeitleiste says where.
+    mobile, _ = mobile_login(owner, ["services"])
+    assert approve(mobile, proposal).status_code == 200
     assert settled(owner, proposal)["state"] == "completed" and marker.exists()
     shown = owner.get(f"/api/infrastructure/incidents/{incident['id']}").json()
     assert [entry["kind"] for entry in shown["entries"]] == [
         "metric", "incident", "notice", "reads", "memory", "limits", "limits", "yes", "changes", "changes", "check"]
     assert [entry["at"] for entry in shown["entries"]] == sorted(entry["at"] for entry in shown["entries"])
     assert shown["entries"][6]["text"].startswith("Plan „Wartung“ für mail-01 wartet auf deine Erlaubnis")
+    assert shown["entries"][7]["text"] == "Test erlaubt am Handy den Plan „Wartung“ an mail-01."
     assert shown["entries"][8]["text"].startswith("Vorprüfung: cat") and shown["entries"][9]["text"].startswith(f"touch {marker}")
     assert shown["entries"][10]["mark"] == "ok" and [row["id"] for row in shown["proposals"]] == [proposal]
 

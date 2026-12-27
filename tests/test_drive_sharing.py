@@ -121,8 +121,7 @@ def test_shared_files_feed_only_private_answers_and_recheck_device_rights(monkey
     file = create(who); create(who, "Hidden.txt")
     share = grant(owner,file,recipient)
     personal_task = task = drive_task(reader, recipient, device["id"])
-    for name in ("lumen_drive_search","lumen_files_search"):
-        assert [row["id"] for row in drive_invoke(task,name,{})] == [str(file["id"])]
+    assert [row["id"] for row in drive_invoke(task,"lumen_files_search",{})] == [str(file["id"])]
     result = document_invoke(task,"lumen_files_read",{"id":str(file["id"])},uuid4())
     assert "Shared content" in result["text"] and result["evidence"]["file_id"] == str(file["id"])
     assert len(drive_invoke(task,"lumen_files_versions",{"id":str(file["id"])})) == 1
@@ -146,9 +145,9 @@ def test_shared_files_feed_only_private_answers_and_recheck_device_rights(monkey
     assert owner.delete(endpoint("file",file["id"])+"/"+share["id"],params={"revision":1}).status_code == 200
     # The run that read the shared file is refused; a new run no longer finds it.
     with pytest.raises(HTTPException):
-        drive_invoke(task,"lumen_drive_search",{})
+        drive_invoke(task,"lumen_files_search",{})
     task = drive_task(reader, recipient, device["id"])
-    assert drive_invoke(task,"lumen_drive_search",{}) == []
+    assert drive_invoke(task,"lumen_files_search",{}) == []
     with pytest.raises(HTTPException):
         document_invoke(task,"lumen_files_read",{"id":str(file["id"])},uuid4())
 

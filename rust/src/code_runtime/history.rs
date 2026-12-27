@@ -253,9 +253,7 @@ impl History {
             "SELECT n.task_id,n.entry_project_id,n.contract_hash,t.state,t.generation,
             CASE WHEN $3::uuid IS NULL AND jsonb_array_length(t.attachments)>0
                  THEN t.prompt END AS material_prompt,
-            t.engine_trace->>'code_snapshot' AS reference,t.engine_trace->'code_wait' IS NOT NULL AS paused,t.lease_until>clock_timestamp() AS live,
-            t.revision=2 AND t.lease_until IS NULL AND t.engine_session IS NULL
-              AND EXISTS(SELECT 1 FROM outbox o WHERE o.task_id=t.id AND NOT o.queued) AS never_sent,
+            t.engine_trace->>'code_snapshot' AS reference,t.engine_trace->'code_wait' IS NOT NULL OR t.engine_trace->'waited' IS NOT NULL AS paused,t.lease_until>clock_timestamp() AS live,
             EXISTS(SELECT 1 FROM outbox o JOIN tasks current_task ON current_task.id=$3
                    WHERE o.task_id=t.id AND NOT o.queued AND t.state='queued'
                    AND t.generation=1 AND t.lease_until IS NULL
@@ -294,12 +292,9 @@ impl History {
                 }
                 result.current = Some(turn);
             } else {
-                // An abandoned sealed wait was never published. Only an explicit
-                // new turn can follow it, using the last confirmed snapshot.
-                if key.is_none()
-                    && row.try_get::<bool, _>("paused")?
-                    && matches!(state, Some("failed" | "cancelled"))
-                {
+                // A turn that ended without publishing left no state: the conversation goes on from the
+                // turn before it. What it did stays done, and the next turn is told (`taskexec/code.rs`).
+                if key.is_none() && matches!(state, Some("failed" | "cancelled" | "interrupted")) {
                     continue;
                 }
                 // Match worker/clock.rs ordering only for still-undispatched follow-ups.
@@ -308,10 +303,8 @@ impl History {
                     && key.is_none()
                     && (generation == 1 || row.try_get::<bool, _>("paused")?)
                     && (state == Some("queued")
-                        || (state == Some("waiting_approval") && row.try_get::<bool,_>("paused")?)
-                        // Cancellation was the first transition and dispatch never committed.
-                        // Only a reader may omit this turn. Never resume a cancelled predecessor.
-                        || (state == Some("cancelled") && row.try_get::<bool, _>("never_sent")?)
+                        || (state == Some("waiting_approval")
+                            && row.try_get::<bool, _>("paused")?)
                         || (state == Some("running")
                             && row.try_get::<Option<bool>, _>("live")? == Some(true)))
                 {

@@ -1,13 +1,15 @@
 import { useEffect, useState, useRef } from "react";
 import { Headphones, Upload, RefreshCw, Plus, Save, Trash2, RotateCcw, Mic, SlidersHorizontal, FileText, ArrowRight, ArrowLeft, Check } from "lucide-react";
 import { api, csrf, states, type Task } from "./api";
+import { ProviderNote } from "./conversations";
 import { ContextPicker, type Attachment } from "./context-picker";
 import { Recorder } from "./recorder";
 import { locale, tr } from "./i18n";
 import { Empty, PageTitle } from "./ui";
 import { CodeTaskDetails } from "./code-task-details";
 import { audioImport } from "./media-import";
-import { AudioTranscript, audioSegments, type AudioClock } from "./audio-transcript";
+import { AudioTranscript, audioSegments, RECORD_TEXT, type AudioClock } from "./audio-transcript";
+import { uploadDrive } from "./drive-upload";
 import { AudioPlayer } from "./audio-player";
 import { AudioProcessing, type Processing } from "./media-processing";
 import { Answer } from "./answer";
@@ -21,15 +23,20 @@ type AudioRecord = {id:string;title:string;mode:"meeting"|"radio";revision:numbe
 const ended=(task:Task)=>["completed","failed","cancelled","interrupted"].includes(task.state);
 const stem=(name:string)=>name.replace(/\.[^.]+$/,"").slice(0,200);
 const day=(value?:string)=>value&&<time>{new Date(value).toLocaleDateString(locale(),{day:"2-digit",month:"2-digit"})}</time>;
+/** The longest text the voice reads in one go, as the server takes it (`audio.rs`). */
+const SPOKEN = 18000;
+
 export function Media({
   canCreate,
   admin,
   onDirty,
   openTask,
   embedded = false,
+  account,
   initialRecord,
   initialSeek,
 }: {
+  account: string;
   canCreate: boolean;
   admin: boolean;
   onDirty: (dirty: boolean) => void;
@@ -57,6 +64,7 @@ export function Media({
       locale().startsWith("de") ? "de" : "en",
     ),
     [busy, setBusy] = useState(false),
+    [sent, setSent] = useState<number | null>(null),
     [error, setError] = useState("");
   const [records, setRecords] = useState<AudioRecord[]>([]), [record, setRecord] = useState<AudioRecord | null>(null);
   const [recordTitle, setRecordTitle] = useState(""), [trash, setTrash] = useState(false), [heard, setHeard] = useState("");
@@ -76,8 +84,14 @@ export function Media({
   const recordingDialog=useRef<HTMLDialogElement>(null),[recordSaving,setRecordSaving]=useState(false);
   useEffect(()=>{if(!recordingOpen)return;const opener=document.activeElement;const dialog=recordingDialog.current;dialog?.showModal();return()=>{dialog?.close();if(opener instanceof HTMLElement&&opener.isConnected)opener.focus();};},[recordingOpen]);
   async function uploadRecording(blob: Blob, name: string) {
-    if (!embedded) { const form = new FormData(); form.set("file", blob, name); return api("/files", form); }
-    if (blob.size > 64 * 1024 ** 2) throw Error(tr("Maximal 64 MB pro Datei."));
+    if (!embedded) {
+      // A large recording goes up in parts, as a file of Drive does: one request could not carry it.
+      if (blob.size > 64 * 1024 ** 2) return uploadDrive<Recording>(new File([blob], name, {type: blob.type}), account, null, undefined,
+        (done, total) => setSent(done / total)).finally(() => setSent(null));
+      const form = new FormData(); form.set("file", blob, name); return api("/files", form);
+    }
+    // Through the apps a recording is one request, and the server's web entrance takes 130 MB.
+    if (blob.size > 128e6) throw Error(tr("Über diese App gehen höchstens 128 MB. Lade eine größere Aufnahme im Browser hoch."));
     if (uploadAttempt.current?.blob !== blob || uploadAttempt.current.name !== name)
       uploadAttempt.current = {blob, name, key: crypto.randomUUID()};
     const response = await fetch("/api/media/recordings?" + new URLSearchParams({name, request_id: uploadAttempt.current.key}), {
@@ -292,7 +306,7 @@ export function Media({
   useEffect(()=>{
     if(busy||!selectedTask||selectedTask.id!==adopt||selectedTask.state!=="completed")return;
     setAdopt("");
-    if(selectedTask.result&&selectedTask.result.length<=18000&&audioSegments(selectedTask.result))takeText(selectedTask);
+    if(selectedTask.result&&selectedTask.result.length<=RECORD_TEXT&&audioSegments(selectedTask.result))takeText(selectedTask);
   },[selectedTask,busy,adopt]);
   function canLeave() {return !recordingDirty&&(!dirty||confirm(tr("Ungespeicherte Änderungen verwerfen?")));}
   function fresh() {if(canLeave()){clearRecord();setSelectedTask(null);setDetail("transcript");}}
@@ -322,10 +336,11 @@ export function Media({
     {file&&<p><Mic size={16}/> {file.name}</p>}</div>;
   const result=selectedTask&&<><div className="audio-result-heading"><div><span className="eyebrow">{tr(states[selectedTask.state]||selectedTask.state)}</span><h3>{selectedTask.title}</h3></div><button onClick={()=>setTaskDetails(true)}>{tr("Details")}</button></div>
     {!ended(selectedTask)&&<p role="status" className="audio-job-progress"><RefreshCw size={16}/>{tr("Dein Auftrag läuft auf dem Server weiter.")}</p>}
+    {!ended(selectedTask)&&<ProviderNote task={selectedTask}/>}
     {selectedTask.error&&<p role="alert" className="error">{tr(selectedTask.error)}</p>}
     {selectedTask.kind==="speech"&&selectedTask.state==="completed"&&selectedTask.artifact_id&&<SpokenAudio file={selectedTask.artifact_id} embedded={embedded}/>}
     {selectedTask.result&&<Answer text={selectedTask.result}/>}
-    {selectedTask.result&&selectedTask.state==="completed"&&selectedTask.kind!=="speech"&&<button disabled={immutable||selectedTask.result.length>18000} onClick={()=>{if(text&&text!==selectedTask.result&&!confirm(tr("Vorhandenen Text durch dieses Ergebnis ersetzen?")))return;setText(selectedTask.result||"");setDetail("transcript");}}><FileText size={16}/>{tr("Text übernehmen")}</button>}
+    {selectedTask.result&&selectedTask.state==="completed"&&selectedTask.kind!=="speech"&&<button disabled={immutable||selectedTask.result.length>RECORD_TEXT} onClick={()=>{if(text&&text!==selectedTask.result&&!confirm(tr("Vorhandenen Text durch dieses Ergebnis ersetzen?")))return;setText(selectedTask.result||"");setDetail("transcript");}}><FileText size={16}/>{tr("Text übernehmen")}</button>}
     {!embedded&&<button className="audio-all-tasks" onClick={()=>{if(canLeave())openTask(selectedTask);}}>{tr("In Aufträgen öffnen")}</button>}
   </>;
   return <div className="audio-studio">
@@ -338,7 +353,7 @@ export function Media({
       <button className="audio-refresh" disabled={busy} onClick={()=>void run(refresh)} aria-label={tr("Aktualisieren")}><RefreshCw size={16}/></button>
     </div>
     {error&&<p role="alert" className="error">{error}</p>}
-    {busy&&<p role="status" className="audio-status">{tr("Wird verarbeitet …")}</p>}
+    {busy&&<p role="status" className="audio-status">{sent===null?tr("Wird verarbeitet …"):tr("Wird übertragen …")+" "+Math.floor(sent*100)+" %"}</p>}
     <div className="audio-workbench" data-pane={!meeting?undefined:opened||selectedTask?"detail":"list"}>
       <aside className="audio-library" aria-label={tr("Audio-Bibliothek")}>
         {meeting&&!trash?<div className="audio-new">
@@ -346,7 +361,6 @@ export function Media({
           <label className="media-upload"><Upload size={16}/>{tr("Hochladen")}
             <input className="sr-only" aria-label={tr("Aufnahme hochladen")} type="file" accept="audio/*" disabled={busy||!canCreate||recordingDirty}
               onChange={event=>{const value=event.target.files?.[0];event.target.value="";if(!value||!canLeave())return;void run(async()=>{
-                if(value.size>64*1024**2)throw Error(tr("Maximal 64 MB pro Datei."));
                 const saved=await uploadRecording(value,value.name);showFile(saved,await openFile(saved));await refresh();
               });}}/>
           </label>
@@ -389,7 +403,7 @@ export function Media({
           {file&&textTask?<div className="audio-steps-panel">
             <ol className="audio-steps" aria-label={tr("Von der Aufnahme zum Text")}>
               <li data-step="done"><i><Check size={13}/></i>{tr("Ton gespeichert")}</li>
-              <li data-step={textDone?"done":textFailed?"failed":"on"} aria-current={textDone||textFailed?undefined:"step"}><i>{textDone?<Check size={13}/>:2}</i>{tr("Wird zu Text")}{!textDone&&<small>{tr(states[textTask.state]||textTask.state)}</small>}</li>
+              <li data-step={textDone?"done":textFailed?"failed":"on"} aria-current={textDone||textFailed?undefined:"step"}><i>{textDone?<Check size={13}/>:2}</i>{tr("Wird zu Text")}{!textDone&&<small>{tr(textTask.state==="running"&&textTask.result||states[textTask.state]||textTask.state)}</small>}</li>
               <li data-step={textDone?"done":undefined}><i>{textDone?<Check size={13}/>:3}</i>{tr("Fertig")}</li>
             </ol>
             {!textDone&&!textFailed&&<p role="status" className="muted">{tr("Das läuft auf deinem Server. Du kannst weiterarbeiten oder die Seite schließen.")}</p>}
@@ -397,7 +411,7 @@ export function Media({
             {textTask&&textDone&&adopt!==textTask.id&&!busy&&textTask.result&&<Answer text={textTask.result}/>}
             {textTask&&<div className="inline-actions">
               {textFailed&&<button className="primary" disabled={busy||!ready||!canCreate} onClick={()=>void run(()=>transcribe(file,true))}>{tr("Noch einmal versuchen")}</button>}
-              {textDone&&adopt!==textTask.id&&!busy&&!!textTask.result&&!!audioSegments(textTask.result)&&<button className="primary" disabled={immutable||textTask.result.length>18000} onClick={()=>takeText(textTask)}>{tr("Text übernehmen")}</button>}
+              {textDone&&adopt!==textTask.id&&!busy&&!!textTask.result&&!!audioSegments(textTask.result)&&<button className="primary" disabled={immutable||textTask.result.length>RECORD_TEXT} onClick={()=>takeText(textTask)}>{tr("Text übernehmen")}</button>}
               <button onClick={()=>setTaskDetails(true)}>{tr("Details")}</button>
             </div>}
           </div>:file&&!text?<div className="audio-steps-panel">
@@ -422,10 +436,11 @@ export function Media({
           {detail==="result"&&<div className="audio-result">{result||<Empty title={tr("Hier entsteht dein Ergebnis.")} text={tr("Lass aus deinem Text ein Hörskript machen oder ihn vertonen.")} icon={FileText}/>}</div>}
         </div></>}
         {(text.trim()||attachments.length>0)&&<form className="audio-refine" onSubmit={event=>{event.preventDefault();void run(async()=>{showTask(await submit("/media/script",{mode:tab,text,attachments,language,minutes,model:model||null,instruction}));setInstruction("");await refresh();});}}>
-          <label htmlFor="audio-instruction">{tr("Mit Lumen nacharbeiten")}</label><div><input id="audio-instruction" value={instruction} maxLength={2000} placeholder={tr("Was soll Lumen aus diesem Inhalt machen?")} disabled={immutable} onChange={event=>setInstruction(event.target.value)}/><button className="primary" disabled={immutable||!instruction.trim()} aria-label={tr("Auftrag an Lumen senden")}><ArrowRight size={18}/></button></div>
+          <label htmlFor="audio-instruction">{tr("Mit Lumen nacharbeiten")}</label><div><input id="audio-instruction" value={instruction} placeholder={tr("Was soll Lumen aus diesem Inhalt machen?")} disabled={immutable} onChange={event=>setInstruction(event.target.value)}/><button className="primary" disabled={immutable||!instruction.trim()} aria-label={tr("Auftrag an Lumen senden")}><ArrowRight size={18}/></button></div>
         </form>}
         {!meeting&&<details className="audio-voice"><summary><Headphones size={17}/>{tr("Text vertonen")}</summary><p className="muted">{tr("Die Vertonung läuft lokal auf deinem Server weiter.")}</p>
-          {!voice.ready?<><p>{tr(!voice.resources?"Die lokale Sprachausgabe benötigt mindestens 8 GB Server-RAM.":"Einmalig rund 1,5 GB herunterladen. Keine Cloud-Stimme nötig.")}</p>{admin&&<button disabled={busy||!voice.resources} onClick={()=>void run(async()=>{await api("/voice/setup",{});await refresh();})}>{tr("Stimme installieren")}</button>}</>:<div className="inline-actions"><label>{tr("Gesprochene Sprache")}<select aria-label={tr("Gesprochene Sprache")} value={voiceLanguage} disabled={busy} onChange={event=>setVoiceLanguage(event.target.value)}>{[["de","Deutsch"],["en","English"],["fr","Français"],["it","Italiano"],["es","Español"],["pt","Português"],["ru","Русский"],["zh","中文"],["ja","日本語"],["ko","한국어"]].map(([id,name])=><option key={id} value={id}>{name}</option>)}</select></label><button disabled={immutable||!text.trim()||!voice.resources} onClick={()=>void run(async()=>{showTask(await submit("/media/speak",{text,language:voiceLanguage}));await refresh();})}>{tr("Text vertonen")}</button></div>}
+          {!voice.ready?<><p>{tr(!voice.resources?"Die lokale Sprachausgabe benötigt mindestens 8 GB Server-RAM.":"Einmalig rund 1,5 GB herunterladen. Keine Cloud-Stimme nötig.")}</p>{admin&&<button disabled={busy||!voice.resources} onClick={()=>void run(async()=>{await api("/voice/setup",{});await refresh();})}>{tr("Stimme installieren")}</button>}</>:<div className="inline-actions"><label>{tr("Gesprochene Sprache")}<select aria-label={tr("Gesprochene Sprache")} value={voiceLanguage} disabled={busy} onChange={event=>setVoiceLanguage(event.target.value)}>{[["de","Deutsch"],["en","English"],["fr","Français"],["it","Italiano"],["es","Español"],["pt","Português"],["ru","Русский"],["zh","中文"],["ja","日本語"],["ko","한국어"]].map(([id,name])=><option key={id} value={id}>{name}</option>)}</select></label><button disabled={immutable||!text.trim()||text.length>SPOKEN||!voice.resources} onClick={()=>void run(async()=>{showTask(await submit("/media/speak",{text,language:voiceLanguage}));await refresh();})}>{tr("Text vertonen")}</button></div>}
+          {voice.ready&&text.length>SPOKEN&&<p className="muted" role="status">{tr("Vertonen geht bis 18.000 Zeichen.")}</p>}
         </details>}
         <footer className="audio-editor-footer"><span>{tr(record?"Gespeicherter Inhalt":file&&!dirty?"Ton gespeichert":"Entwurf")}{dirty?" · "+tr("Ungespeicherte Änderungen"):""}</span><span>{tr("Persönlicher Lumen Drive")}</span></footer>
         </>}
@@ -434,7 +449,7 @@ export function Media({
     {settingsOpen&&<AudioProcessing admin={admin} model={model} change={setModel} ready={ready} asrChanged={setReady} loaded={value=>{setProcessing(value);setReady(value.transcription.ready);}} close={()=>setSettingsOpen(false)}/>}
     {recordingOpen&&<dialog ref={recordingDialog} className="audio-record-dialog" aria-labelledby="audio-record-title" onCancel={event=>{event.preventDefault();closeRecording();}}>
       <Recorder disabled={busy||!canCreate} canText={ready} onDirty={setRecordingDirty} close={closeRecording} save={async(blob,title,toText)=>{setRecordSaving(true);try{
-        const saved=await uploadRecording(blob,title+".wav");setRecordingOpen(false);
+        const saved=await uploadRecording(blob,title+(blob.type==="audio/mp4"?".m4a":".wav"));setRecordingOpen(false);
         void run(async()=>{showFile(saved,await openFile(saved));if(toText)await transcribe(saved);else await refresh();});
       }finally{setRecordSaving(false);}}}/></dialog>}
     {taskDetails&&selectedTask&&<CodeTaskDetails task={selectedTask} changes={!embedded} close={()=>setTaskDetails(false)} changed={value=>setSelectedTask(current=>current?.id===value.id&&value.revision>=current.revision?value:current)}>

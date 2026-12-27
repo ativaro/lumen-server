@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { CalendarDays } from "lucide-react";
 import { api } from "./api";
+import { liveRefresh } from "./live-refresh";
 import type { CalendarInfo } from "./calendar-sharing";
 import { locale, tr } from "./i18n";
 
@@ -27,7 +28,7 @@ export function NextAppointment({ ask }: { ask: (next: Appointment) => void }) {
   const [next, setNext] = useState<Appointment>();
   useEffect(() => {
     let live = true;
-    void (async () => {
+    const load = () => void (async () => {
       const calendars = (await api<CalendarInfo[]>("/calendar/overview")).filter(row => row.role !== "invited" && !row.archived).slice(0, 50);
       if (!calendars.length) return;
       const found = await api<{ items: Appointment[] }>("/calendar/search", { calendars: calendars.map(row => row.id),
@@ -36,7 +37,10 @@ export function NextAppointment({ ask }: { ask: (next: Appointment) => void }) {
       const soon = found.items.find(item => item.start.length > 10 && Date.parse(item.start) > Date.now() && Date.parse(item.start) < Date.now() + DAY);
       if (live) setNext(soon);
     })().catch(() => undefined);
-    return () => { live = false; };
+    load();
+    // Again once the connection is back: it may have failed without one.
+    const stop = liveRefresh(load, 60000, () => false);
+    return () => { live = false; stop(); };
   }, []);
   if (!next || Date.parse(next.start) <= Date.now()) return null;
   return <section className="ch-next" aria-label={tr("Nächster Termin")}>

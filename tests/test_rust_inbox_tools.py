@@ -1,4 +1,9 @@
 """Real native draft calls retain identity, source fences and current Inbox authority."""
+import contextlib
+import os
+from pathlib import Path
+import signal
+import threading
 from uuid import uuid4
 
 import pytest
@@ -18,6 +23,7 @@ from test_project_sync import paired
 from test_rust_api import rust_server as rust_server
 from rust_tool_fixture import native_routines as native_routines
 from rust_tool_fixture import drive_tools as drive_tools, running, receipt
+from test_run_continuity import session, step
 
 
 @pytest.fixture(autouse=True)
@@ -44,6 +50,47 @@ def test_native_draft_replays_and_keeps_edits_private(drive_tools, monkeypatch, 
         rust_tools.execute(task, 'lumen_inbox_draft', args, call)
     assert changed.value.status_code == 409
     assert client.get('/api/inbox/drafts/' + first['id']).json()['body'] == 'User edit'
+
+
+def sign(user, cfg, signature):
+    with connection(user["id"]) as db:
+        db.execute("UPDATE mail_accounts SET preferences=jsonb_set(preferences,'{signature}',to_jsonb(%s::text)) WHERE id=%s",
+                   (signature, cfg["id"]))
+
+
+def test_a_new_draft_carries_the_accounts_signature_once(drive_tools, monkeypatch, tmp_path):
+    client, user, cfg = setup(monkeypatch, tmp_path)
+    task = running(client, user)
+
+    def made(body):
+        return assistant_tools.invoke(task, "lumen_inbox_draft", draft_args(cfg) | dict(body=body))["body"]
+
+    # A short signature: the name in the text is not the signature.
+    sign(user, cfg, "Tom")
+    assert made("Hallo Tom,\nbis bald.") == "Hallo Tom,\nbis bald.\n\nTom"
+    assert made("Bis bald.\n\nTom") == "Bis bald.\n\nTom"
+    assert made("") == "\n\nTom"
+    sign(user, cfg, "Viele Grüsse\nTom")
+    typed = "Bis bald.\r\n\r\nViele Grüsse \r\nTom\r\n"
+    assert made(typed) == typed
+    # What she writes in the app keeps what she wrote.
+    own = draft_args(cfg) | dict(id=str(uuid4()), body="Nur so.")
+    assert client.post("/api/inbox/drafts", json=own).json()["body"] == "Nur so."
+    # The same call again is the same draft, for a run and for a paired program; a full text stays as it is.
+    args = draft_args(cfg)
+    key = receipt(task, "lumen_inbox_draft", args)
+    first = rust_tools.execute(task, "lumen_inbox_draft", args, key)
+    assert first["body"] == "Anbei.\n\nViele Grüsse\nTom"
+    assert not rust_tools.execute(task, "lumen_inbox_draft", args, key)["created"]
+    _, device = paired(client, ["inbox"])
+    context = mcp.caller.set(token_user(device["token"]))
+    try:
+        identity, full = str(uuid4()), "x" * 60000
+        assert mcp.lumen_inbox_draft(cfg["id"], identity, ["lea@example.test"], "Voll", full)["body"] == full
+        short = mcp.lumen_inbox_draft(cfg["id"], str(uuid4()), ["lea@example.test"], "Kurz", "Gern.")
+        assert short["body"] == "Gern.\n\nViele Grüsse\nTom"
+    finally:
+        mcp.caller.reset(context)
 
 
 def test_paired_mcp_inbox_only_unicode_and_revoke(drive_tools, monkeypatch, tmp_path):
@@ -107,7 +154,29 @@ def test_project_file_and_selected_conversation_file_reach_review(inbox_target, 
     assert stale.value.status_code == 409
 
 
-def test_append_checks_revision_device_foreign_file_and_atomicity(inbox_target, monkeypatch, tmp_path):
+def test_a_paired_computer_attaches_a_drive_file_only_with_the_drive_right(inbox_target, monkeypatch, tmp_path):
+    from test_inbox_inputs import drive_file
+
+    owner, user, cfg = setup(monkeypatch, tmp_path)
+    other, foreign = account()
+    hidden = drive_file(other, foreign, inbox_target[0], data=b"Hidden")
+    source = drive_file(owner, user, inbox_target[0], data=b"Visible")
+
+    def create(rights, *files):
+        _, device = paired(owner, rights)
+        return mcp.call("lumen_inbox_draft", dict(request_id=str(uuid4()), attachments=[
+            dict(kind="file", id=file["id"]) for file in files], **draft_args(cfg)), device["token"])
+
+    for rights, files, status in ((["inbox"], (source,), 403), (["inbox", "drive"], (source, hidden), 404)):
+        with pytest.raises(HTTPException) as denied:
+            create(rights, *files)
+        assert denied.value.status_code == status
+        assert owner.get("/api/inbox/drafts").json() == []
+    [item] = create(["inbox", "drive"], source)["attachments"]
+    assert item["size"] == len(b"Visible")
+
+
+def test_append_checks_revision_foreign_file_and_atomicity(inbox_target, monkeypatch, tmp_path):
     from test_inbox_inputs import drive_file
 
     owner, user, cfg = setup(monkeypatch, tmp_path)
@@ -116,21 +185,24 @@ def test_append_checks_revision_device_foreign_file_and_atomicity(inbox_target, 
     source = drive_file(owner, user, inbox_target[0], data=b"Visible")
     draft = owner.post("/api/inbox/drafts", json=dict(id=str(uuid4()), **draft_args(cfg))).json()
     path = "/api/inbox/drafts/" + draft["id"]
-    target = dict(id=draft["id"], revision=draft["revision"])
     selected = dict(kind="file", id=source["id"])
-    for caps, sources, status in [(["inbox"], [selected], 403), (["inbox", "drive"], [selected, dict(kind="file", id=hidden["id"])], 404)]:
-        _, device = paired(owner, caps)
-        with pytest.raises(HTTPException) as denied:
-            mcp.call("lumen_inbox_draft", dict(request_id=str(uuid4()), draft=target, attachments=sources), device["token"])
-        assert denied.value.status_code == status
-        assert owner.get(path).json() == draft
-    args = dict(request_id=str(uuid4()), draft=target, attachments=[selected])
-    result = mcp.call("lumen_inbox_draft", args, device["token"])
+    args = dict(id=draft["id"], revision=draft["revision"], attachments=[selected])
+    task = running(owner, user)
+    with pytest.raises(HTTPException) as denied:
+        assistant_tools.invoke(task, "lumen_inbox_draft_edit", args | dict(attachments=[selected, dict(kind="file", id=hidden["id"])]))
+    assert denied.value.status_code == 404 and owner.get(path).json() == draft
+    # A paired computer changes nothing that exists: nobody watches its call.
+    _, device = paired(owner, ["inbox", "drive"])
+    with pytest.raises(HTTPException):
+        mcp.call("lumen_inbox_draft_edit", dict(request_id=str(uuid4()), **args), device["token"])
+    assert owner.get(path).json() == draft
+    key = receipt(task, "lumen_inbox_draft_edit", args)
+    result = rust_tools.execute(task, "lumen_inbox_draft_edit", args, key)
     assert result["revision"] == draft["revision"] + 1 and result["state"] == "pending"
     assert all(result[key] == draft[key] for key in ("id", "account_id", "recipients", "subject", "body"))
-    assert mcp.call("lumen_inbox_draft", args, device["token"]) == result
+    assert rust_tools.execute(task, "lumen_inbox_draft_edit", args, key)["revision"] == result["revision"]
     with pytest.raises(HTTPException) as stale:
-        mcp.call("lumen_inbox_draft", {**args, "request_id": str(uuid4())}, device["token"])
+        assistant_tools.invoke(task, "lumen_inbox_draft_edit", args)
     assert stale.value.status_code == 409
 
 
@@ -175,6 +247,76 @@ def test_received_part_in_reply_is_copied_once(inbox_target, imap_server, reques
     assert not rust_tools.execute(task, "lumen_inbox_draft", args, key)["created"]
     assert len(imap_server["parts_read"]) == reads
     assert not set(imap_server["verbs"]) & {b"STORE", b"APPEND", b"EXPUNGE"}
+
+
+def helpers(mode):
+    """The isolated helpers of `mode` that a dispatcher of this test started: children of its own children."""
+    def parent(pid):
+        return int(Path(f"/proc/{pid}/stat").read_text().rsplit(") ", 1)[1].split()[1])
+
+    found = []
+    for proc in Path("/proc").iterdir():
+        if proc.name.isdigit():
+            with contextlib.suppress(OSError):
+                if mode.encode() in (proc / "cmdline").read_bytes().split(b"\0") and parent(parent(int(proc.name))) == os.getpid():
+                    found.append(int(proc.name))
+    return found
+
+
+# A transfer fetches in the worker's own process: only a restart can cut it off there.
+@pytest.mark.parametrize("name,way", [("lumen_inbox_draft", "restart"), ("lumen_inbox_draft", "helper"),
+                                      ("lumen_files_transfer", "restart")])
+def test_a_call_cut_off_while_a_mail_attachment_is_fetched_placed_nothing_and_can_be_made_again(
+        name, way, inbox_target, imap_server, request, monkeypatch, tmp_path):
+    from test_rust_inbox_incoming import prepared
+
+    owner, user, cfg, message, _, _, raw = prepared(request, imap_server, monkeypatch, tmp_path)
+    task = running(owner, user)
+    ref = message["reference_id"]
+    if name == "lumen_inbox_draft":
+        args = draft_args(cfg, source_id=ref, attachments=[dict(kind="mail", message_id=ref, part=0)])
+        placed = "SELECT count(*) AS n FROM mail_drafts"
+    else:
+        args = {"from": {"place": "mail", "id": ref, "part": 0}, "to": {"place": "drive"}}
+        placed = "SELECT count(*) AS n FROM files"
+
+    def count():
+        with connection() as db:
+            return db.execute(placed).fetchone()["n"]
+
+    before, reached, release, answers = count(), threading.Event(), threading.Event(), []
+
+    def stall(_):
+        if not reached.is_set():
+            reached.set()
+            release.wait(60)
+
+    def ask():
+        with contextlib.suppress(HTTPException):
+            answers.append(assistant_tools.call(task, name, args, "rpc-1"))
+
+    imap_server["on_part"] = stall
+    asking = threading.Thread(target=ask)
+    asking.start()
+    try:
+        assert reached.wait(60), answers
+        if way == "restart":
+            (part,) = assistant_tools._dispatch(task, "resume", messages=session(step("lumen_" + name, "running", **args)))
+            told = part["state"].get("output") or part["state"]["error"]
+            assert "Not carried out" in told, told
+        else:
+            found = helpers("inbox-draft")
+            assert len(found) == 1, found
+            os.kill(found[0], signal.SIGKILL)
+            asking.join(60)
+            assert answers[0]["isError"] and "Ausgeführt" not in answers[0]["content"][0]["text"], answers
+    finally:
+        release.set()
+        asking.join(90)
+    assert count() == before
+    again = assistant_tools.call(task, name, args, "rpc-2")
+    assert not again.get("isError"), again
+    assert count() == before + 1
 
 
 def test_dispatcher_copies_shared_file_only_with_current_access(inbox_target, monkeypatch, tmp_path):

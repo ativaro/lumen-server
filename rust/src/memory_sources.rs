@@ -115,7 +115,12 @@ pub(crate) async fn recall(
         .await?;
         rows.extend(matches.rows.into_iter().map(|mut row| {
             if let Some(excerpt) = row["excerpt"].as_str() {
-                row["excerpt"] = json!(excerpt.chars().take(1900).collect::<String>());
+                let excerpt: String = excerpt.chars().take(1900).collect();
+                // The search's own excerpt of a text is a part of it too.
+                if excerpt.chars().count() < row["body"].as_str().unwrap_or("").chars().count() {
+                    row["cut"] = json!(true);
+                }
+                row["excerpt"] = json!(excerpt);
             }
             row
         }));
@@ -174,7 +179,6 @@ pub(crate) async fn record(
     check(
         tx,
         &crate::photo_publish::owner(task)?,
-        task_id,
         None,
         &references,
         device.as_ref(),
@@ -212,7 +216,6 @@ fn references_map(references: &Value) -> Result<BTreeMap<Uuid, i64>, ApiError> {
 async fn check(
     tx: &mut RequestTransaction,
     destination: &crate::file_upload::Owner,
-    task: Uuid,
     run: Option<Uuid>,
     references: &Value,
     device: Option<&Value>,
@@ -234,7 +237,7 @@ async fn check(
             .ok_or_else(invalid)?
             .parse()
             .map_err(|_| invalid())?;
-        crate::proposal_sources::given(tx, task, &row, refs[&id]).await?;
+        crate::proposal_sources::given(&row, refs[&id])?;
     }
     Ok(())
 }
@@ -248,6 +251,17 @@ pub(crate) async fn validate(
     if ids.len() > 20 {
         return Err(invalid());
     }
+    released(tx, task, &ids).await?;
+    Ok(json!({"ok":true}))
+}
+
+/// What these turns were given has to be released to the run of `task` still. Each entry is judged once, so the cost
+/// grows with what was given and not with the number of turns.
+pub(crate) async fn released(
+    tx: &mut RequestTransaction,
+    task: &Value,
+    ids: &[Uuid],
+) -> Result<(), ApiError> {
     let destination = crate::photo_publish::owner(task)?;
     let run = task["id"]
         .as_str()
@@ -255,29 +269,36 @@ pub(crate) async fn validate(
         .parse()
         .map_err(|_| invalid())?;
     let device = tx.task_device(run).await?;
-    let rows: Vec<(Uuid, SqlJson<Value>, SqlJson<Value>)> = sqlx::query_as(
-        "SELECT id,to_jsonb(data_owner),context_sources FROM tasks WHERE id=ANY($1) FOR SHARE",
+    let rows: Vec<(SqlJson<Value>, SqlJson<Vec<Value>>)> = sqlx::query_as(
+        "SELECT to_jsonb(data_owner),context_sources FROM tasks WHERE id=ANY($1) FOR SHARE",
     )
-    .bind(&ids)
+    .bind(ids)
     .fetch_all(tx.connection())
     .await?;
     if rows.len() != ids.iter().collect::<BTreeSet<_>>().len() {
         return Err(crate::access::Error::Scope.into());
     }
-    for (id, owner, references) in rows {
-        let owner = crate::photo_publish::owner(&json!({"data_owner":owner.0}))?;
-        crate::task_read::audience(tx, &owner.sql(), &destination.sql()).await?;
-        check(
-            tx,
-            &destination,
-            id,
-            Some(run),
-            &references.0,
-            device.as_ref(),
-        )
-        .await?;
+    let mut owners = BTreeSet::new();
+    let mut given = BTreeMap::<String, Value>::new();
+    for (owner, references) in rows {
+        owners.insert(crate::photo_publish::owner(&json!({"data_owner":owner.0}))?.sql());
+        for reference in references.0 {
+            // The oldest revision given: a source that must not have changed is judged by it, any other passes either way.
+            let id = reference["id"].as_str().unwrap_or("").to_ascii_lowercase();
+            let kept = given.entry(id).or_insert_with(|| reference.clone());
+            if reference["revision"].as_i64() < kept["revision"].as_i64() {
+                *kept = reference;
+            }
+        }
     }
-    Ok(json!({"ok":true}))
+    for owner in owners {
+        crate::task_read::audience(tx, &owner, &destination.sql()).await?;
+    }
+    // A hundred is what one check takes.
+    for some in given.into_values().collect::<Vec<_>>().chunks(100) {
+        check(tx, &destination, Some(run), &json!(some), device.as_ref()).await?;
+    }
+    Ok(())
 }
 
 pub(crate) async fn listing(

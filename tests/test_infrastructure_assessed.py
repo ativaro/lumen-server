@@ -248,5 +248,5 @@ def test_a_check_of_more_than_200_systems_is_one_run(monkeypatch):
     # A report per system and, the whole stock covered, the one for the findings of no system.
     assert len(marks()) == 202 and marks().count("None") == 1 and page(client)["checked"]
     long_names = [a_system(user, f"{number:03}" + "n" * 77) for number in range(260)]
-    refused = order(client, "system-pruefen", long_names)
-    assert refused.status_code == 409 and "zu viele Systeme" in refused.json()["detail"], refused.text
+    # Their names alone are longer than 20,000 characters: one order, like every other one of that length.
+    assert order(client, "system-pruefen", long_names).status_code == 200

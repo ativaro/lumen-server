@@ -20,7 +20,7 @@ def test_the_panels_beside_a_waiting_request_have_their_own_react_keys():
     """Two siblings under one React key repeat their blocks: a waiting task showed its receipts twice and more."""
     source = (Path(__file__).resolve().parents[1] / "web/src/task-center.tsx").read_text()
     keys = re.findall(r"<(?:ToolActivity|MemorySources|ToolApprovals) key=\{([^}]*)\}", source)
-    assert len(keys) == 3 and len(set(keys)) == 3, keys
+    assert len(keys) == 4 and len(set(keys)) == 4, keys
 
 
 def device(owner, permissions):
@@ -53,9 +53,13 @@ def test_native_decision_applies_only_the_previewed_note_revision(rust_server):
     assert answer.status_code == 200, answer.text
     assert answer.json()["body"] == change["body"] and answer.json()["revision"] == 2
     assert decision(rust_server, headers, change).status_code == 409
-    next_change = proposal(owner, user, owner.get("/api/documents/" + note["id"]).json())
     owner.patch(
-        "/api/documents/" + note["id"], json={"revision": 2, "title": "Manual", "body": "Must remain"}
+        "/api/documents/" + note["id"], json={"revision": 2, "title": "Before", "body": "Before the proposal"}
+    ).raise_for_status()
+    next_change = proposal(owner, user, owner.get("/api/documents/" + note["id"]).json())
+    # What the proposal would replace is no longer there: refused, not merged (`proposal_decision::rebase`).
+    owner.patch(
+        "/api/documents/" + note["id"], json={"revision": 3, "title": "Manual", "body": "Must remain"}
     ).raise_for_status()
     assert decision(rust_server, headers, next_change).status_code == 409
     assert owner.get("/api/documents/" + note["id"]).json()["body"] == "Must remain"

@@ -2,6 +2,7 @@
 //! resolved once to validated public addresses, no credentials, cookies, proxies or redirects the
 //! reader did not validate itself. Nothing here reads or writes user data.
 use crate::api::ApiError;
+use crate::held::Watched as _;
 use axum::http::StatusCode;
 use html5ever::{
     tendril::StrTendril,
@@ -75,6 +76,7 @@ impl Net for Public {
             return Some(stand_in(url));
         }
         let host = url.host_str()?;
+        crate::held::network();
         let addresses = tokio::time::timeout(
             Duration::from_secs(5),
             tokio::net::lookup_host((host.trim_matches(['[', ']']), 443)),
@@ -148,7 +150,7 @@ async fn request(
     for (name, value) in headers {
         call = call.header(*name, *value);
     }
-    let mut reply = call.send().await.ok()?;
+    let mut reply = call.watched().send().await.ok()?;
     let header = |name: &str| {
         reply
             .headers()

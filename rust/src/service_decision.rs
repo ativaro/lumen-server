@@ -1,7 +1,9 @@
 //! Execute one confirmed task-bound service action; reserve before I/O and never retry writes.
+use crate::held::Watched as _;
 use crate::{
     access::{Database, RequestTransaction},
     api::{ApiError, invalid},
+    service_login,
 };
 use axum::{
     Json,
@@ -122,8 +124,64 @@ pub(crate) async fn delegated(
     );
     crate::task_read::audience(tx, &source.sql(), &crate::photo_publish::owner(task)?.sql())
         .await?;
-    crate::service_config::approved(tx, cfg["origin"].as_str().ok_or_else(invalid)?).await?;
+    crate::service_config::approved_access(tx, &cfg).await?;
     Ok((record, cfg))
+}
+
+/// Stands for the answer of a sent request that Lumen did not keep, under a key of its own that no service is expected
+/// to use: she and the run read that, never that the service answered nothing.
+const NOT_KEPT: &str = "lumen_answer_not_kept";
+
+/// The answer of a request that has been sent, as far as it may be kept. No connection is held while the service
+/// answers, so her access is asked again afterwards, as the request was sent and not as its run stands by now: a Stop
+/// meanwhile changes nothing about what was carried out. A busy database is asked again, as for the settlement.
+pub(crate) async fn kept(db: &Database, actor: Uuid, call: &Value, answer: Value) -> Value {
+    let mut attempt = 0;
+    loop {
+        match may_keep(db, actor, call).await {
+            Ok(()) => return answer,
+            Err(error) if error.0 == StatusCode::SERVICE_UNAVAILABLE && attempt < 4 => {
+                attempt += 1;
+                tokio::time::sleep(Duration::from_millis(100 * attempt)).await;
+            }
+            Err(_) => {
+                return json!({NOT_KEPT: "Die Antwort wurde nicht gespeichert: Beim Eintreffen ließ sich nicht bestätigen, dass Lumen sie behalten darf."});
+            }
+        }
+    }
+}
+
+async fn may_keep(db: &Database, actor: Uuid, call: &Value) -> Result<(), ApiError> {
+    let mut tx = db.mcp_actor(actor).await?;
+    let service = identity(&call["service_id"])?;
+    let revision = call["service_revision"]
+        .as_i64()
+        .and_then(|v| i32::try_from(v).ok())
+        .ok_or_else(changed)?;
+    if call["task_id"].is_null() {
+        let (row, cfg) = crate::service_access::owned(&mut tx, service).await?;
+        if row["revision"] != revision || !crate::service_access::unlocked(&row, &cfg)? {
+            return Err(changed());
+        }
+        crate::service_config::approved_access(&mut tx, &cfg).await?;
+    } else {
+        let task: SqlJson<Value> = sqlx::query_scalar(
+            "SELECT to_jsonb(t) FROM tasks t WHERE id=$1 AND actor_id=lumen_uid() FOR SHARE",
+        )
+        .bind(identity(&call["task_id"])?)
+        .fetch_optional(tx.connection())
+        .await?
+        .ok_or_else(changed)?;
+        delegated(&mut tx, &task.0, service, revision).await?;
+        crate::task_read::audience(
+            &mut tx,
+            &crate::photo_publish::owner(call)?.sql(),
+            &crate::photo_publish::owner(&task.0)?.sql(),
+        )
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(())
 }
 
 pub(crate) fn public(mut call: Value) -> Value {
@@ -161,21 +219,17 @@ pub(crate) async fn reply(
         let config=authorize(&db,&mut tx,task,&initial,"pending").await?;
         let read=config["operations"].as_array().and_then(|ops|ops.iter().find(|op|op["id"]==initial["operation"])).ok_or_else(denied)?["method"]=="GET";
         sqlx::query("UPDATE service_calls SET state='executing',started=now() WHERE id=$1").bind(id).execute(tx.connection()).await?;
+        crate::acts::allowed_itself(&mut tx,task).await?;
         tx.commit().await?;
-        let result=async{
+        let allowed=async{
             let mut tx=receiver(&db,&headers).await?;
             let current=call(&mut tx,task,id).await?;
             let cfg=authorize(&db,&mut tx,task,&current,"executing").await?;
-            sqlx::query("SET LOCAL idle_in_transaction_session_timeout='30s'").execute(tx.connection()).await?;
-            let result=send(&cfg,&current).await;
-            // Keep source/device grants held through the external operation.
+            // No connection is held while the service answers (`kept`).
             tx.commit().await?;
-            result
+            Ok::<_, ApiError>((cfg, current))
         }.await;
-        let (state,status,value)=match result{
-            Ok((status,value))=>(if (200..300).contains(&status){"completed"}else if read {"failed"}else{"uncertain"},Some(i32::from(status)),value),
-            Err(_)=>(if read {"failed"}else{"uncertain"},None,Value::Null),
-        };
+        let (state,status,value)=carry_out(&db,actor,read,allowed).await;
         let result=db.settle_service_call(actor,id,Some(task),state,status,value).await?;
         receiver(&db,&headers).await?.commit().await?;
         Ok(Json(public(result)))
@@ -219,19 +273,30 @@ pub(crate) async fn resume(tx: &mut RequestTransaction, call: &Value) -> Result<
 }
 
 pub(crate) fn secrets(cfg: &Value) -> Result<Vec<String>, ApiError> {
+    secrets_and(cfg, &[])
+}
+/// `secrets` with the tokens a sign-in gave for a call: they are blacked out like the stored one.
+fn secrets_and(cfg: &Value, fetched: &[&str]) -> Result<Vec<String>, ApiError> {
     let token = cfg["token_secret"].as_str().ok_or_else(invalid)?;
     let id = cfg["token_id"].as_str().ok_or_else(invalid)?;
     let combined = format!("{id}:{token}");
     let prefix = cfg["prefix"].as_str().unwrap_or("Token");
     let mut result = Vec::new();
-    for secret in [
+    let mut values = vec![
         token.to_owned(),
-        id.to_owned(),
         combined.clone(),
         format!("Bearer {token}"),
         format!("{prefix} {combined}"),
         format!("{}{token}", cfg["lead"].as_str().unwrap_or_default()),
-    ] {
+    ];
+    // The application ID of a sign-in is no secret and often a plain word: blacked out alone it would eat the answer.
+    if cfg["auth"] != service_login::KIND {
+        values.push(id.to_owned());
+    }
+    for token in fetched {
+        values.extend([(*token).to_owned(), format!("Bearer {token}")]);
+    }
+    for secret in values {
         if secret.is_empty() {
             continue;
         }
@@ -279,7 +344,57 @@ pub(crate) fn clean(value: Value, secrets: &[String]) -> Value {
         other => other,
     }
 }
-pub(crate) async fn send(cfg: &Value, call: &Value) -> Result<(u16, Value), ApiError> {
+/// Why a call brought no answer. `sent` is false where it is certain that nothing reached the service: the reason is
+/// then what the person and the model read.
+pub(crate) struct Failed {
+    pub sent: bool,
+    pub error: ApiError,
+}
+fn unsent(error: ApiError) -> Failed {
+    Failed { sent: false, error }
+}
+fn unclear(error: ApiError) -> Failed {
+    Failed { sent: true, error }
+}
+
+/// The service took no connection, or its address is not one a call may go to. Nothing went out.
+pub(crate) const UNREACHED: ApiError = ApiError(
+    StatusCode::BAD_GATEWAY,
+    "Der Dienst ist nicht erreichbar oder seine Adresse nicht erlaubt.",
+);
+
+/// The key under which the result of a failed request says why it certainly never went out. A result also holds what a
+/// service answered: the key counts only beside the state `failed`, which a change that was answered never has.
+pub(crate) const NOT_SENT: &str = "lumen_not_sent";
+
+/// Send what `allowed` permits, with no transaction open, and say what became of the request: a change that went out
+/// and was not confirmed is unclear; one that certainly never went out has failed, says why and may be asked again.
+pub(crate) async fn carry_out(
+    db: &Database,
+    actor: Uuid,
+    read: bool,
+    allowed: Result<(Value, Value), ApiError>,
+) -> (&'static str, Option<i32>, Value) {
+    let answer = match allowed {
+        Ok((cfg, call)) => match send(&cfg, &call).await {
+            Ok((status, answer)) => Ok((status, kept(db, actor, &call, answer).await)),
+            Err(failed) => Err(failed),
+        },
+        Err(error) => Err(unsent(error)),
+    };
+    let unsure = if read { "failed" } else { "uncertain" };
+    match answer {
+        Ok((status, value)) => {
+            let done = (200..300).contains(&status);
+            let state = if done { "completed" } else { unsure };
+            (state, Some(i32::from(status)), value)
+        }
+        Err(failed) if !failed.sent => ("failed", None, json!({NOT_SENT: failed.error.1})),
+        Err(_) => (unsure, None, Value::Null),
+    }
+}
+
+pub(crate) async fn send(cfg: &Value, call: &Value) -> Result<(u16, Value), Failed> {
     send_held(cfg, call, None).await
 }
 
@@ -313,73 +428,157 @@ pub(crate) async fn send_held(
     cfg: &Value,
     call: &Value,
     pin: Option<&str>,
-) -> Result<(u16, Value), ApiError> {
-    let op = cfg["operations"]
-        .as_array()
-        .and_then(|ops| ops.iter().find(|op| op["id"] == call["operation"]))
-        .ok_or_else(denied)?;
-    let method = op["method"]
-        .as_str()
-        .filter(|v| matches!(*v, "GET" | "HEAD" | "POST" | "PATCH" | "PUT" | "DELETE"))
-        .ok_or_else(invalid)?;
-    let path = op["path"].as_str().ok_or_else(invalid)?;
-    if path.len() > 500 || !crate::service_access::valid_path(path) {
-        return Err(invalid());
+) -> Result<(u16, Value), Failed> {
+    let request = Outgoing::prepared(cfg, call, pin).await.map_err(unsent)?;
+    if cfg["auth"] != service_login::KIND {
+        return request.send(&request.credential, &request.known).await;
     }
-    // A read carries no body. HEAD comes only from an approved guide of the Infrastructure app;
-    // a saved operation cannot name it.
-    let read = matches!(method, "GET" | "HEAD");
-    if read && call["body"] != json!({}) {
-        return Err(invalid());
+    // A token from a sign-in. A read the service refuses is tried once more with a new one, a change never.
+    let first = service_login::token(cfg, pin).await.map_err(unsent)?;
+    let known = secrets_and(cfg, &[&first]).map_err(unsent)?;
+    let answer = bearer(&request, cfg, &first, &known).await?;
+    if answer.0 != 401 || !request.read {
+        return Ok(answer);
     }
-    let origin = cfg["origin"].as_str().ok_or_else(invalid)?;
-    let (url, addresses) =
-        crate::service_config::target(&format!("{origin}{path}"), origin, false).await?;
-    let token = cfg["token_secret"].as_str().ok_or_else(invalid)?;
-    let auth = match cfg["auth"].as_str() {
-        Some("bearer") => format!("Bearer {token}"),
-        Some("api_key") => format!("{}{token}", cfg["lead"].as_str().unwrap_or_default()),
-        Some("token_pair") => format!(
-            "{} {}:{token}",
-            cfg["prefix"].as_str().ok_or_else(invalid)?,
-            cfg["token_id"].as_str().ok_or_else(invalid)?
-        ),
-        _ => return Err(invalid()),
+    let Ok(second) = service_login::token(cfg, pin).await else {
+        return Ok(answer);
     };
-    let header = cfg["header"].as_str().ok_or_else(invalid)?;
-    let mut client = reqwest::Client::builder()
-        .no_proxy()
-        .redirect(if read {
-            within(url.clone())
-        } else {
-            reqwest::redirect::Policy::none()
-        })
-        // The token may travel in `Referer`: the client would otherwise set its own over it on a redirect.
-        .referer(false)
-        .retry(reqwest::retry::never())
-        .http1_only()
-        .connect_timeout(Duration::from_secs(10))
-        .timeout(Duration::from_secs(15))
-        .resolve_to_addrs(url.host_str().ok_or_else(invalid)?, &addresses);
-    if let Some(pin) = pin {
-        client = client.tls_backend_preconfigured(crate::tls_pin::pinned(pin).ok_or_else(invalid)?);
+    let known = secrets_and(cfg, &[&first, &second]).map_err(unclear)?;
+    bearer(&request, cfg, &second, &known).await
+}
+
+/// Send with a token from a sign-in. It is forgotten where the service refused it, and where the call went out but no
+/// answer could be read (a 401 that is no JSON is one): the next call signs in anew.
+async fn bearer(
+    request: &Outgoing,
+    cfg: &Value,
+    token: &str,
+    known: &[String],
+) -> Result<(u16, Value), Failed> {
+    let answer = request.send(&format!("Bearer {token}"), known).await;
+    if answer
+        .as_ref()
+        .map_or_else(|failed| failed.sent, |(status, _)| *status == 401)
+    {
+        service_login::forget(cfg, token);
     }
-    let client = client.build().map_err(|_| denied())?;
-    let sent = url.clone();
-    tokio::time::timeout(Duration::from_secs(15), async {
-        let mut request = client
-            .request(
-                method.parse::<reqwest::Method>().map_err(|_| invalid())?,
-                url,
-            )
-            .header(header, auth)
-            .header("Accept", "application/json");
-        if !read {
-            request = request
-                .header("Content-Type", "application/json")
-                .body(call["body"].to_string());
+    answer
+}
+
+/// One checked request: everything that can be refused before anything goes out has been.
+struct Outgoing {
+    client: reqwest::Client,
+    method: reqwest::Method,
+    url: reqwest::Url,
+    read: bool,
+    /// The header the credential travels in, and its value.
+    header: String,
+    credential: String,
+    body: Option<String>,
+    /// What is blacked out of the answer.
+    known: Vec<String>,
+}
+
+impl Outgoing {
+    async fn prepared(cfg: &Value, call: &Value, pin: Option<&str>) -> Result<Self, ApiError> {
+        let op = cfg["operations"]
+            .as_array()
+            .and_then(|ops| ops.iter().find(|op| op["id"] == call["operation"]))
+            .ok_or_else(denied)?;
+        let method = op["method"]
+            .as_str()
+            .filter(|v| matches!(*v, "GET" | "HEAD" | "POST" | "PATCH" | "PUT" | "DELETE"))
+            .ok_or_else(invalid)?;
+        let path = op["path"].as_str().ok_or_else(invalid)?;
+        if path.len() > 500 || !crate::service_access::valid_path(path) {
+            return Err(invalid());
         }
-        let response = request.send().await.map_err(|_| denied())?;
+        // A read carries no body. HEAD comes only from an approved guide of the Infrastructure app;
+        // a saved operation cannot name it.
+        let read = matches!(method, "GET" | "HEAD");
+        if read && call["body"] != json!({}) {
+            return Err(invalid());
+        }
+        let origin = cfg["origin"].as_str().ok_or_else(invalid)?;
+        let (url, addresses) =
+            crate::service_config::target(&format!("{origin}{path}"), origin, false)
+                .await
+                .map_err(|_| UNREACHED)?;
+        let token = cfg["token_secret"].as_str().ok_or_else(invalid)?;
+        let credential = match cfg["auth"].as_str() {
+            Some("bearer") => format!("Bearer {token}"),
+            Some("api_key") => format!("{}{token}", cfg["lead"].as_str().unwrap_or_default()),
+            Some("token_pair") => format!(
+                "{} {}:{token}",
+                cfg["prefix"].as_str().ok_or_else(invalid)?,
+                cfg["token_id"].as_str().ok_or_else(invalid)?
+            ),
+            // Fetched when the request goes out (`send_held`).
+            Some(service_login::KIND) => String::new(),
+            _ => return Err(invalid()),
+        };
+        let mut client = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(if read {
+                within(url.clone())
+            } else {
+                reqwest::redirect::Policy::none()
+            })
+            // The token may travel in `Referer`: the client would otherwise set its own over it on a redirect.
+            .referer(false)
+            .retry(reqwest::retry::never())
+            .http1_only()
+            .connect_timeout(Duration::from_secs(10))
+            .timeout(Duration::from_secs(15))
+            .resolve_to_addrs(url.host_str().ok_or_else(invalid)?, &addresses);
+        if let Some(pin) = pin {
+            client =
+                client.tls_backend_preconfigured(crate::tls_pin::pinned(pin).ok_or_else(invalid)?);
+        }
+        Ok(Outgoing {
+            client: client.build().map_err(|_| denied())?,
+            method: method.parse().map_err(|_| invalid())?,
+            url,
+            read,
+            header: cfg["header"].as_str().ok_or_else(invalid)?.to_owned(),
+            credential,
+            body: (!read).then(|| call["body"].to_string()),
+            known: secrets(cfg)?,
+        })
+    }
+
+    async fn send(&self, credential: &str, known: &[String]) -> Result<(u16, Value), Failed> {
+        tokio::time::timeout(Duration::from_secs(15), async {
+            let mut request = self
+                .client
+                .request(self.method.clone(), self.url.clone())
+                .header(self.header.as_str(), credential)
+                .header("Accept", "application/json");
+            if let Some(body) = &self.body {
+                request = request
+                    .header("Content-Type", "application/json")
+                    .body(body.clone());
+            }
+            // Without a connection nothing went out; after that nobody can know what arrived.
+            let response = request.watched().send().await.map_err(|error| {
+                if error.is_connect() || error.is_builder() {
+                    unsent(UNREACHED)
+                } else {
+                    unclear(denied())
+                }
+            })?;
+            self.answered(response, known).await.map_err(unclear)
+        })
+        .await
+        .map_err(|_| unclear(denied()))?
+    }
+
+    async fn answered(
+        &self,
+        response: reqwest::Response,
+        known: &[String],
+    ) -> Result<(u16, Value), ApiError> {
+        let read = self.read;
         let status = response.status().as_u16();
         let moved = (300..400).contains(&status);
         if moved && !read {
@@ -416,7 +615,7 @@ pub(crate) async fn send_held(
                     page[name] = json!(value);
                 }
             }
-            if ended != sent {
+            if ended != self.url {
                 let path = ended.path();
                 page["redirected_to"] = json!(match ended.query() {
                     Some(query) => format!("{path}?{query}"),
@@ -434,10 +633,8 @@ pub(crate) async fn send_held(
         } else {
             crate::mcp_frames::json(&body)?
         };
-        Ok((status, clean(value, &secrets(cfg)?)))
-    })
-    .await
-    .map_err(|_| denied())?
+        Ok((status, clean(value, known)))
+    }
 }
 
 #[cfg(test)]

@@ -73,6 +73,12 @@ fn discard(path: &Path) {
     }
 }
 
+/// Clears a finished job away and keeps that it ran, or its name would read as one that never started.
+fn retire(path: &Path) {
+    discard(path);
+    let _ = std::fs::File::create(path.with_extension("gone"));
+}
+
 struct State {
     items: BTreeMap<String, Job>,
     /// The next job's start order.
@@ -127,7 +133,7 @@ impl State {
             if Some(identity.as_str()) != current && item.finished() {
                 self.used = self.used.saturating_sub(item.stored);
                 self.metadata = self.metadata.saturating_sub(item.metadata);
-                discard(&item.path);
+                retire(&item.path);
                 self.items.remove(&identity);
             }
         }
@@ -288,23 +294,28 @@ impl Jobs {
         directory: &Path,
         title: Option<&str>,
     ) -> Outcome<String> {
-        self.start_in(command, directory, title, false)
+        self.start_in(command, directory, title, false, None)
     }
 
-    /// `start`, and with `offline` the launcher gives the command no network.
+    /// `start`, and with `offline` the launcher gives the command no network; `name` (32 hex digits) is the job's
+    /// identity where the caller gives it one.
     pub(crate) fn start_in(
         &self,
         command: &str,
         directory: &Path,
         title: Option<&str>,
         offline: bool,
+        name: Option<&str>,
     ) -> Outcome<String> {
         let root = std::fs::canonicalize(&self.directory)?;
         let cwd = std::fs::canonicalize(directory)?;
         if !cwd.starts_with(&root) {
             return Err(Failure::value("Foreign command directory"));
         }
-        let identity = hex(16)?;
+        let identity = match name {
+            Some(name) => name.to_owned(),
+            None => hex(16)?,
+        };
         let path = self.logs.join(format!("{identity}.log"));
         let record = json!({"command":command,"exposed":title.is_some(),"title":title});
         let metadata = super::python(&record).len() as u64 + 1024;
@@ -445,6 +456,11 @@ impl Jobs {
         self.state().items.contains_key(identity)
     }
 
+    /// Whether the job of this name ran and was cleared away since.
+    pub(crate) fn gone(&self, identity: &str) -> bool {
+        self.logs.join(format!("{identity}.gone")).exists()
+    }
+
     /// Whether any job of this workload is still running.
     pub(crate) fn active(&self) -> bool {
         self.state()
@@ -514,7 +530,7 @@ impl Jobs {
                 let (stored, metadata, path) = (item.stored, item.metadata, item.path.clone());
                 state.used = state.used.saturating_sub(stored);
                 state.metadata = state.metadata.saturating_sub(metadata);
-                discard(&path);
+                retire(&path);
                 state.items.remove(&identity);
             }
         }
@@ -526,6 +542,16 @@ impl Jobs {
             if !known && old(&path) {
                 state.used = state.used.saturating_sub(size);
                 discard(&path);
+            }
+        }
+        for path in std::fs::read_dir(&self.logs)
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            let path = path.path();
+            if path.extension().is_some_and(|kind| kind == "gone") && old(&path) {
+                let _ = std::fs::remove_file(path);
             }
         }
     }

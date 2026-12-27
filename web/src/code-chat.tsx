@@ -7,8 +7,32 @@ import {locale,tr} from './i18n';
 import {states} from './api';
 
 type Part={id:string;type:string;synthetic?:boolean;text?:string;filename?:string;tool?:string;label?:string;state?:{status:string;title?:string;input:unknown;output?:string;error?:unknown;metadata?:Record<string,unknown>}};
-export type CodeMessage={info:{id:string;role:string;woken?:boolean;parentID?:string;time:{created:number;completed?:number};error?:{name:string;data?:{message:string}}};parts:Part[]};
+export type CodeMessage={info:{id:string;role:string;woken?:boolean;lost?:boolean;parentID?:string;time:{created:number;completed?:number};error?:{name:string;data?:{message:string}}};parts:Part[]};
 export type SentMessage={text:string;after:string;created:number};
+export type AskedTurn={id:string;state:string;prompt:string;created:string;woken?:boolean;error?:string|null};
+
+/** A run that ended without an answer the engine kept (a refused key, an interruption) has no messages: its question
+ *  is shown from the list of turns (newest first), where it was asked, with the reason. „cancelled“ stays out, a
+ *  contribution she took back has the same state. `older`: earlier messages are not loaded yet. */
+export function withLost(messages:CodeMessage[],turns:AskedTurn[],older:boolean):CodeMessage[]{
+ const list=[...messages];
+ // Where the next newer question stands: an older one goes before it.
+ let before=list.length;
+ for(const turn of turns){
+  const id='msg_'+turn.id.replaceAll('-',''),found=list.findIndex(m=>m.info.id===id);
+  // A loaded page can begin in the middle of a turn: its answer then tells where it stands.
+  const at=found>=0?found:list.findIndex(m=>m.info.parentID===id);
+  if(at>=0)before=at;
+  if(turn.state!=='failed'&&turn.state!=='interrupted'||list.some(m=>m.info.parentID===id&&m.info.error))continue;
+  // Before everything loaded: it comes with „Frühere Nachrichten laden“.
+  if(found<0&&older&&!before)continue;
+  const time={created:Date.parse(turn.created)};
+  const reason:CodeMessage={info:{id:id+'-lost',role:'assistant',parentID:id,lost:true,time,error:{name:'',data:{message:turn.error||states[turn.state]}}},parts:[]};
+  if(found<0)list.splice(before,0,{info:{id,role:'user',woken:turn.woken,time},parts:[{id:id+'-asked',type:'text',text:turn.prompt}]},reason);
+  else list.splice(list.reduce((last,m,i)=>m.info.parentID===id?i:last,found)+1,0,reason);
+ }
+ return list;
+}
 
 function Time({created}:{created:number}){
  const date=new Date(created);
@@ -72,7 +96,7 @@ export function CodeChat({messages,sent,working,waiting,children,state,connectio
     {groups.map((group,index)=>{
      const first=group[0],user=first.info.role==='user',parts=group.flatMap(m=>m.parts.filter(p=>!p.synthetic)),text=parts.filter(p=>p.type==='text').map(p=>p.text||'').join('\n\n');
      if(user&&first.info.woken)return <article key={first.info.id} data-message={first.info.id} className="cs-turn"><WakeStatus created={first.info.time.created}/></article>;
-     const active=working&&!pending&&index===groups.length-1,blocks:Part[][]=[];
+     const current=!first.info.lost&&!pending&&index===groups.length-1,active=working&&current,blocks:Part[][]=[];
      for(const part of parts){
       // Reasoning is not public commentary. Keep text and tools in their original order.
       if(part.type!=='tool'&&(part.type!=='text'||!part.text?.trim()))continue;
@@ -81,11 +105,11 @@ export function CodeChat({messages,sent,working,waiting,children,state,connectio
      }
      return <article key={first.info.id} data-message={first.info.id} onMouseUp={e=>{if(!(e.target as HTMLElement).closest('button'))rememberSelection(e.currentTarget);}} onKeyUp={e=>rememberSelection(e.currentTarget)} className={user?'cs-turn cs-turn-user':'cs-turn cs-turn-assistant'}>
       {user?<><div className="cs-question">{text}{parts.filter(p=>p.type==='file').map(p=><small key={p.id}>{p.filename||tr('Datei')}</small>)}</div><Time created={first.info.time.created}/></>:<>
-       <div className="cs-speaker"><LumenHalo size={20} active={working&&!waiting&&!connection&&state!=='queued'&&!pending&&index===groups.length-1}/><strong>OpenCode</strong><Time created={first.info.time.created}/></div>
+       <div className="cs-speaker"><LumenHalo size={20} active={working&&!waiting&&!connection&&state!=='queued'&&current}/><strong>OpenCode</strong><Time created={first.info.time.created}/></div>
        {blocks.map((block,i)=>block[0].type==='tool'?<WorkSteps key={block[0].id} parts={block} active={active&&i===blocks.length-1} status={runStatus}/>:<Answer key={block[0].id} text={block.map(part=>part.text).join('\n\n')}/>)}
        {active&&!blocks.length&&<p className="cs-note" role="status">{runStatus}</p>}
        {!active&&blocks.at(-1)?.[0].type!=='text'&&parts.some(part=>part.type==='tool'||part.type==='reasoning')&&!group.some(message=>message.info.error)&&<p className="cs-no-answer">{tr('Keine abschließende Antwort vorhanden. Bisherige Dateiänderungen bleiben im Projekt sichtbar.')}</p>}
-       {group.map(m=>m.info.error&&<p key={m.info.id} role="alert" className="error">{m.info.error.data?.message||m.info.error.name}</p>)}
+       {group.map(m=>m.info.error&&<p key={m.info.id} role="alert" className="error">{tr(m.info.error.data?.message||m.info.error.name)}</p>)}
       </>}
       {text&&<div className="cs-message-actions"><button type="button" aria-label={tr(copied===first.info.id?'Kopiert':'Nachricht kopieren')} onClick={async()=>{try{await navigator.clipboard.writeText(text);setCopied(first.info.id);setCopyError('');}catch{setCopyError(tr('Kopieren nicht verfügbar. Bitte den Text markieren und kopieren.'));}}}>{copied===first.info.id?<Check size={14}/>:<Copy size={14}/>}</button>{followup&&selection?.id===first.info.id&&<button type="button" onClick={()=>{followup(selection.text);setSelection(null);}}><MessageCircle size={14}/>{tr('Auswahl im Gespräch verwenden')}</button>}</div>}
      </article>;
@@ -95,7 +119,7 @@ export function CodeChat({messages,sent,working,waiting,children,state,connectio
     {children}
    </div>
   </div>
-  <div className="cs-run-status" role="status">{copyError&&<span>{copyError}</span>}<span>{runStatus}{queued?' · '+queued+' '+tr('vorgemerkt'):''}</span>{error&&<span>{tr(error)}</span>}</div>
+  <div className="cs-run-status" role="status">{copyError&&<span>{copyError}</span>}<span>{runStatus}{queued?' · '+queued+' '+tr('vorgemerkt'):''}</span>{error&&error!==messages.at(-1)?.info.error?.data?.message&&<span>{tr(error)}</span>}</div>
   {below&&<button className="cs-latest" onClick={latest}><ArrowDown size={16}/>{tr('Zur neuesten Nachricht')}</button>}
  </div>;
 }

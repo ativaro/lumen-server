@@ -119,7 +119,7 @@ pub(crate) async fn sync_snapshot(
     }
     let memories: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',id,'title',title,'body',body,'revision',revision,'updated',updated) FROM documents WHERE data_owner=$1::text::lumen_data_owner AND kind='memory' AND confirmed AND NOT deleted AND id>$2 ORDER BY id LIMIT 100")
         .bind(owner.sql()).bind(after).fetch_all(tx.connection()).await?;
-    let tasks: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',id,'title',title,'prompt',prompt,'kind',kind,'state',state,'revision',revision,'generation',generation,'checkpoint',checkpoint,'created',created) FROM tasks WHERE actor_id=$1 AND target=$2 AND state='waiting_device' AND expires>now() ORDER BY created LIMIT 100")
+    let tasks: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',id,'title',title,'prompt',left(prompt,2000),'kind',kind,'state',state,'revision',revision,'generation',generation,'checkpoint',left(checkpoint,2000),'created',created) FROM tasks WHERE actor_id=$1 AND target=$2 AND state='waiting_device' AND expires>now() ORDER BY created LIMIT 100")
         .bind(id).bind(device.to_string()).fetch_all(tx.connection()).await?;
     let cursor = user["notification_cursor"].as_i64().unwrap_or(0);
     let notifications: Vec<SqlJson<Value>> = sqlx::query_scalar(
@@ -292,7 +292,7 @@ pub(crate) async fn connection(
         .0;
     let rights = &row["capabilities"];
     let tasks: Vec<SqlJson<Value>> = if has(rights, "tasks") {
-        sqlx::query_scalar("SELECT jsonb_build_object('id',id,'title',title,'state',state,'target',target,'generation',generation) FROM tasks WHERE data_owner=$1::text::lumen_data_owner AND actor_id=$2 ORDER BY created DESC LIMIT 20")
+        sqlx::query_scalar(concat!("SELECT jsonb_build_object('id',t.id,'title',t.title,'state',t.state,'target',t.target,'generation',t.generation,'waits_for_part',",crate::task_read::waits_for_part!("t"),")||",crate::task_read::provider_note!("t")," FROM tasks t WHERE t.data_owner=$1::text::lumen_data_owner AND t.actor_id=$2 ORDER BY t.created DESC LIMIT 20"))
             .bind(owner.sql()).bind(user).fetch_all(&mut *conn).await?
     } else {
         vec![]

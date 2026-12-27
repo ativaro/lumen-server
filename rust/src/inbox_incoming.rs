@@ -1,6 +1,6 @@
 //! Explicit source-part copies preserve the current mailbox and draft bindings.
 use crate::{
-    access::Database,
+    access::{Database, RequestTransaction},
     api::{ApiError, invalid},
     inbox_attachment_upload::{self as uploads, Upload},
     inbox_drafts,
@@ -38,12 +38,25 @@ pub(crate) async fn compose(
     }
     let Json(source) =
         crate::inbox_messages::read(State(db.clone()), Path(id), headers.clone()).await?;
-    let account = crate::drive_edit::id(&source, "account_id")?.ok_or_else(invalid)?;
     let mut tx = inbox_drafts::begin(&db, &headers, &Method::GET).await?;
-    let (account, _) = crate::mail_folders::account(&mut tx, account, false).await?;
+    let result = start(&mut tx, &source, id, &query.mode).await?;
+    tx.commit().await?;
+    Ok(Json(result))
+}
+
+/// What „Antworten“, „Allen antworten“ and „Weiterleiten“ start a draft with, from the read mail `source` with the
+/// reference `id`: for the app (`compose`) and for a forward Lumen makes (`inbox_draft_tool`).
+pub(crate) async fn start(
+    tx: &mut RequestTransaction,
+    source: &Value,
+    id: Uuid,
+    mode: &str,
+) -> Result<Value, ApiError> {
+    let account = crate::drive_edit::id(source, "account_id")?.ok_or_else(invalid)?;
+    let (account, _) = crate::mail_folders::account(tx, account, false).await?;
     let own = account["address"].as_str().ok_or_else(invalid)?;
     let text = |key| source.get(key).and_then(Value::as_str).unwrap_or("");
-    let forward = query.mode == "forward";
+    let forward = mode == "forward";
     // Google does not hand the files of its mails out; forwarding from that mailbox takes them along itself.
     let files = forward && crate::mail_google::connection(&account).is_none();
     let mut recipients = if forward {
@@ -58,7 +71,7 @@ pub(crate) async fn compose(
             own,
         )?
     };
-    let mut cc = if query.mode == "reply_all" {
+    let mut cc = if mode == "reply_all" {
         crate::code_mail::recipients(&format!("{},{}", text("to"), text("cc")), own)?
     } else {
         vec![]
@@ -75,15 +88,14 @@ pub(crate) async fn compose(
     let signature = account["preferences"]["signature"].as_str().unwrap_or("");
     let mut result = json!({"id":Uuid::new_v4(),"revision":0,"account_id":account["id"],"recipients":recipients,"cc":cc,"bcc":[],"source_id":id,
         "source_attachments":if files{source.get("attachments").cloned().unwrap_or_else(||json!([]))}else{json!([])},
-        "subject":format!("{}{}",if forward{"Fwd: "}else{"Re: "},text("subject")),"body":if signature.is_empty(){String::new()}else{format!("\n\n{signature}")},"forward":forward});
+        "subject":format!("{}{}",if forward{"Fwd: "}else{"Re: "},text("subject")).chars().take(200).collect::<String>(),"body":crate::inbox_draft_write::signed("",signature),"forward":forward});
     if let Some(from) = from {
         result["from_address"] = json!(from);
     }
     if forward {
-        result["forwarded"] = crate::mail_forward::snapshot(&source);
+        result["forwarded"] = crate::mail_forward::snapshot(source);
     }
-    tx.commit().await?;
-    Ok(Json(result))
+    Ok(result)
 }
 
 pub(crate) async fn forward_part(

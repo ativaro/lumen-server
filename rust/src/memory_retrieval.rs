@@ -219,7 +219,7 @@ async fn selected(
             "jsonb_build_object('id',id,'title',title,'body',body,'kind',kind,'revision',revision,'collection',collection,'updated',updated,'holds_foreign',lumen_document_foreign(documents))"
         }
         Shape::Prompt => {
-            "jsonb_build_object('id',id,'title',title,'body',left(body,1900),'kind',kind,'revision',revision,'collection',collection,'updated',updated)"
+            "jsonb_build_object('id',id,'title',title,'body',left(body,1900),'cut',char_length(body)>1900,'kind',kind,'revision',revision,'collection',collection,'updated',updated)"
         }
         Shape::Human => {
             "to_jsonb(documents)||jsonb_build_object('can_write',lumen_data_role(data_owner) IN ('manager','editor'))"

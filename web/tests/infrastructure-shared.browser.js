@@ -1,6 +1,6 @@
 // Lumen Infrastructure, block 2g, against synthetic responses: Außenposten under Regeln (connected, its key, a new one shown once,
 // a system entered at it, revoked), and who looks after a Bestand under Regeln (roles, „bekommt Mitteilungen“,
-// sharing by address), what is shared with one, and a shared Bestand opened with „lesen“ (no yes offered, the Not-Aus only on) and with
+// sharing by address), what is shared with one and one's own switch to be woken for it, and a shared Bestand opened with „lesen“ (no yes offered, the Not-Aus only on) and with
 // „mit Erlaubnis ändern“ (the yes goes to the owner's Bestand and the Verlauf names the person). All four themes, 1440 and 390 px.
 // Playwright callback like the other *.browser.js files; `screenshot(name)` is optional.
 async (page, screenshot) => {
@@ -21,18 +21,18 @@ async (page, screenshot) => {
     expires: new Date(Date.now() + 11 * 60e3).toISOString(), plan: "b".repeat(64), risk: "low", rollback: "Keiner nötig.", sources: [], state: "pending", decided: null, finished: null,
     result: null, action: "", object_id: null, part: null, series: "", queued: false, finding_id: null, unasked: false, allowance_id: null,
     steps: [{kind: "changes", line: "systemctl restart postfix", hash: "", guide: "Wartung", state: "waiting", free: false}]};
-  const base = {access: "confirm", findings: [], plans: [], log: [], stopped: false, stopped_name: "", objects: [], connections: [], services: [],
+  const base = {access: "confirm", findings: [], log: [], stopped: false, stopped_name: "", objects: [], connections: [], services: [],
     intro: {title: "Kennenlernen", hash: "c".repeat(64), purpose: "", commands: []}, can_add_ssh: true, admin: false, ranges: [], checked: null, last_run: null, 
     metrics: [], thresholds: [], incidents: [], events: [], desired: [], desired_results: [], advisories: [], wishes: [], standing: [], wake_groups: []};
   let people = [{id: ali, name: "Ali Demir", email: "ali@example.test", role: "read", notify: true, added_name: "Infra QA", added: at(600)}];
-  let role = "read", decided = false;
+  let role = "read", decided = false, woken = false;
   const soll = {id: id("2", 1), kind: "server", group: null, name: "Linux-Server", points: ["Anmeldung nur mit Schlüssel"], state: "proposed", reason: "", created: at(30), confirmed: null, systems: [hers.id]};
   const station = {id: id("6", 1), name: "Werk Nord", public_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOv6dq1F0Cd0rVb2b8Gm9fQe1u2Z9mBDpWdQe3xJx3sZ lumen-outpost",
     version: "0.1.0", created: at(300), created_name: "Infra QA", seen: at(0.2), connected: true, revoked: null, revoked_name: "", systems: [mine.id]};
   let outposts = [station];
   mine.outpost_id = station.id;
   const own = () => ({...base, outposts, systems: [mine], proposals: [], bestand: {owner: {id: me, name: "Infra QA"}, me, own: true, role: "owner", people,
-    shared: [{owner_id: ada, name: "Ada Owner", role}]}});
+    shared: [{owner_id: ada, name: "Ada Owner", role, notify: true, wake: woken}]}});
   const shared = () => ({...base, desired: [soll], systems: [hers], proposals: [decided ? {...pending, state: "completed", decided_name: "Infra QA", decided: at(0), finished: at(0)} : pending],
     bestand: {owner: {id: ada, name: "Ada Owner"}, me, own: false, role, people: [{id: me, name: "Infra QA", email: "qa@example.test", role, notify: true, added_name: "Ada Owner", added: at(900)},
       {id: ali, name: "Ali Demir", email: "ali@example.test", role: "manage", notify: false, added_name: "Ada Owner", added: at(800)}], shared: []}});
@@ -49,6 +49,7 @@ async (page, screenshot) => {
       people = [...people.filter(row => row.email !== input.email), {id: id("3", 9), name: "Bo Bauer", email: input.email, role: input.role, notify: input.notify, added_name: "Infra QA", added: at(0)}];
       return send({id: id("3", 9), name: "Bo Bauer", role: input.role, notify: input.notify});
     }
+    if (path === "/infrastructure/shares/wake" && method === "POST" && !owner) { woken = input.wake; return send({wake: woken}); }
     if (path === `/infrastructure/systems/${hers.id}/secret` && owner === ada && role === "manage")
       return input.check ? send({detail: "Der Dienst hat den Schlüssel nicht angenommen. Der bisherige bleibt gespeichert."}, 424) : send({ok: true});
     if (path === `/infrastructure/proposals/${pending.id}/approve` && owner === ada && role !== "read") { decided = true; return send({id: pending.id, state: "executing"}); }
@@ -102,6 +103,7 @@ async (page, screenshot) => {
   await section.getByText("Ali Demir").waitFor();
   assert(await section.getByRole("combobox", {name: "Rolle von Ali Demir"}).inputValue() === "read", "Ali reads");
   assert(await section.getByRole("checkbox", {name: "bekommt Mitteilungen"}).first().isChecked(), "Ali gets the Mitteilungen");
+  assert(await section.getByRole("checkbox", {name: "Weckt dich"}).count() === 0, "Nothing to be woken for with „lesen“");
   await section.getByRole("textbox", {name: "E-Mail-Adresse eines Lumen-Kontos"}).fill("bo@example.test");
   await section.getByRole("combobox", {name: "Rolle", exact: true}).selectOption("change");
   await section.getByRole("button", {name: "Teilen"}).click();
@@ -210,6 +212,15 @@ async (page, screenshot) => {
   await banner.getByRole("button", {name: "Zu deinem Bestand"}).click();
   await page.locator(".infra-shared").getByText("Mit dir geteilt").waitFor();
   assert(!new URL(page.url()).searchParams.get("owner"), "The address names no other Bestand any more");
+  // Being woken for her Bestand is one's own switch, off at first, offered with a role that may change.
+  role = "change";
+  await page.goto(origin + "/?app=infrastructure");
+  await page.locator(".infra-tabs").getByRole("button", {name: "Regeln"}).click();
+  await section.getByRole("checkbox", {name: "Weckt dich", checked: false}).click();
+  await section.getByRole("checkbox", {name: "Weckt dich", checked: true}).waitFor();
+  const switched = calls.filter(row => row.path === "/infrastructure/shares/wake").map(row => [row.owner, row.input]);
+  assert(JSON.stringify(switched) === JSON.stringify([["", {owner: ada, wake: true}]]), "One's own switch for her Bestand: " + JSON.stringify(switched));
+  await everyTheme("weckt-dich", section.getByRole("checkbox", {name: "Weckt dich"}));
   // Who manages a shared Bestand replaces a web system's key at the system: the owner's access is not in their settings.
   role = "manage";
   Object.assign(hers, {via: "api", ssh: null, service_id: id("6", 9), service: {id: id("6", 9), title: "Lesekonto mail-01", origin: "https://mail.example.test", usable: true}});

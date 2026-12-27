@@ -105,6 +105,9 @@ async fn readable(
 ) -> Result<Vec<Value>, ApiError> {
     let mut result = Vec::new();
     for row in rows {
+        if !crate::chat_note::card_open(tx, &row.0["before"]).await? {
+            continue;
+        }
         sqlx::query("SAVEPOINT proposal_visibility")
             .execute(tx.connection())
             .await?;
@@ -277,6 +280,13 @@ pub(crate) async fn undo(
     let visible = proposal(&mut tx, id).await?;
     let task = identity(&visible["task_id"])?;
     crate::proposal_decision::authorize(&db, &mut tx, task, &visible, true, true).await?;
+    // Written in a chat into somebody's note: its earlier versions are the owner's.
+    if visible["before"]["chat"].is_object() {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Diese Änderung lässt sich nicht mehr zurücknehmen.",
+        ));
+    }
     let document = identity(&visible["document_id"])?;
     let row=sqlx::query("SELECT (data_owner).user_id AS owner,(data_owner).project_id AS project FROM documents WHERE id=$1 AND NOT deleted")
         .bind(document).fetch_optional(tx.connection()).await?.ok_or(ApiError(StatusCode::CONFLICT,"Notiz inzwischen geändert."))?;

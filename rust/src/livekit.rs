@@ -10,6 +10,7 @@
 //! (`LUMEN_MEET_KEY_FILE`), browsers reach it under Lumen's own address, and there are meetings once the update
 //! service has started it and noted its two ports (`LUMEN_MEET_NOTE`, updater/src/meetings.rs).
 
+use crate::held::Watched as _;
 use base64::{
     Engine,
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
@@ -201,6 +202,35 @@ impl LiveKit {
         serde_json::from_slice(&URL_SAFE_NO_PAD.decode(who).ok()?).ok()
     }
 
+    // A first line of its own again: neither a link nor a ticket passes for a receipt.
+    fn taken_text(meeting: Uuid, identity: &str, what: &str) -> String {
+        format!("lumen-taken\n{meeting}\n{identity}\n{what}")
+    }
+
+    /// The server's word that it took a sentence: when it was said and which sound it was (`mark`). The page keeps it
+    /// with the sound until the line stands, so that a server that has started anew still knows the sentence.
+    pub(crate) fn receipt(&self, meeting: Uuid, identity: &str, said: i64, sound: &str) -> String {
+        let what = format!("{said}.{sound}");
+        let text = Self::taken_text(meeting, identity, &what);
+        let tag = hmac::sign(&self.mac(), text.as_bytes());
+        format!("{what}.{}", URL_SAFE_NO_PAD.encode(tag))
+    }
+
+    /// When the sentence of a receipt was said, and the mark of its sound.
+    pub(crate) fn receipted(
+        &self,
+        receipt: &str,
+        meeting: Uuid,
+        identity: &str,
+    ) -> Option<(i64, String)> {
+        let (what, tag) = receipt.rsplit_once('.')?;
+        let tag = URL_SAFE_NO_PAD.decode(tag).ok()?;
+        let text = Self::taken_text(meeting, identity, what);
+        hmac::verify(&self.mac(), text.as_bytes(), &tag).ok()?;
+        let (said, sound) = what.split_once('.')?;
+        Some((said.parse().ok()?, sound.to_owned()))
+    }
+
     /// A call of LiveKit's room service for the room of one meeting.
     pub(crate) async fn call(
         &self,
@@ -226,6 +256,7 @@ impl LiveKit {
             .bearer_auth(token)
             .header("content-type", "application/json")
             .body(body.to_string())
+            .watched()
             .send()
             .await
             .map_err(|_| Missed::Unreachable)?;
@@ -296,6 +327,11 @@ impl LiveKit {
                 .is_ok()
             })
     }
+}
+
+/// What tells one recording of speech from another, for its receipt.
+pub(crate) fn mark(sound: &[u8]) -> String {
+    URL_SAFE_NO_PAD.encode(Sha256::digest(sound))
 }
 
 /// Which meeting a guest link claims to open; only `guest_key_fits` says whether it does.
@@ -382,6 +418,26 @@ mod tests {
         );
         assert_eq!(live.speaker(&forged, one), None);
         assert_eq!(live.speaker(&live.guest_key(one, 1), one), None);
+    }
+
+    #[test]
+    fn a_receipt_holds_for_its_speaker_its_meeting_and_its_time() {
+        let live = livekit();
+        let [one, two] = [1, 2].map(Uuid::from_u128);
+        let receipt = live.receipt(one, "guest:1", 1234, &mark(b"sound"));
+        assert_eq!(
+            live.receipted(&receipt, one, "guest:1"),
+            Some((1234, mark(b"sound")))
+        );
+        assert_eq!(live.receipted(&receipt, two, "guest:1"), None);
+        assert_eq!(live.receipted(&receipt, one, "guest:2"), None);
+        assert_eq!(
+            live.receipted(&receipt.replacen("1234", "1235", 1), one, "guest:1"),
+            None
+        );
+        // A ticket is no receipt.
+        let ticket = live.speak_ticket(one, "guest:1", "Jonas");
+        assert_eq!(live.receipted(&ticket, one, "guest:1"), None);
     }
 
     #[test]

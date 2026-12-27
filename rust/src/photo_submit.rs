@@ -248,17 +248,7 @@ async fn submit(tx: &mut RequestTransaction, request: Submission<'_>) -> Result<
     }
     let actor = tx.session.id;
     if !background {
-        let counts=sqlx::query("SELECT (SELECT count(*) FROM tasks WHERE actor_id=$1 AND NOT photo_background AND state IN ('queued','running','waiting_device','device_running','pause_requested','waiting_approval')) AS actor,(SELECT count(*) FROM tasks WHERE data_owner=$2::text::lumen_data_owner AND NOT photo_background AND state IN ('queued','running','waiting_device','device_running','pause_requested','waiting_approval')) AS owner,(SELECT count(*) FROM tasks WHERE actor_id=$1 AND NOT photo_background AND created>now()-interval '1 hour') AS recent")
-        .bind(actor).bind(owner.sql()).fetch_one(tx.connection()).await?;
-        if counts.try_get::<i64, _>("actor")? >= limit("LUMEN_USER_PENDING_TASKS", 20)?
-            || counts.try_get::<i64, _>("owner")? >= limit("LUMEN_TASK_SCOPE_PENDING_TASKS", 100)?
-            || counts.try_get::<i64, _>("recent")? >= limit("LUMEN_USER_TASKS_PER_HOUR", 100)?
-        {
-            return Err(ApiError(
-                StatusCode::TOO_MANY_REQUESTS,
-                "Auftragslimit erreicht. Warte auf laufende Aufgaben oder brich nicht mehr benötigte ab.",
-            ));
-        }
+        crate::translate::limits(tx, owner).await?;
     }
     let id = Uuid::new_v4();
     let title = if request.prompt.is_none() {

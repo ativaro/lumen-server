@@ -102,10 +102,88 @@ fn in_model_list(provider: &str, model: &str) -> bool {
         .is_some_and(|entry| entry["models"].get(model).is_some())
 }
 
-/// How a model of a listed provider is reached: the SDK package and the address the list names for it (empty: the
-/// package's own). A model newer than the list is reached like the others of its provider.
+/// Whether the engine has this model of the provider by itself: by the lists it carries, or, for a provider they
+/// lack, by the model list of the images.
+pub(crate) fn engine_has(provider: &str, model: &str) -> bool {
+    match ENGINE_LISTS
+        .as_ref()
+        .and_then(|lists| lists.providers.get(provider))
+    {
+        Some(provided) => provided.ids.contains(model),
+        None => in_model_list(provider, model),
+    }
+}
+
+/// The models of the provider that a list of Lumen's already names, and the day the newest one the engine shows came
+/// out; `None` for a provider the engine has no data of.
+pub(crate) fn known_models(provider: &str) -> Option<(HashSet<String>, String)> {
+    let provided = ENGINE_LISTS.as_ref()?.providers.get(provider)?;
+    let data: Value = serde_json::from_str(provided.list.get()).ok()?;
+    let models = &data[provider]["models"];
+    let newest = provided
+        .ids
+        .iter()
+        .filter_map(|id| models[id.as_str()]["release_date"].as_str()?.get(..10))
+        .max()?
+        .to_owned();
+    let images: Value = listed(provider)
+        .flatten()
+        .and_then(|entry| serde_json::from_str(entry.get()).ok())
+        .unwrap_or_default();
+    let mut known = provided.ids.clone();
+    for list in [models, &images["models"]] {
+        known.extend(
+            list.as_object()
+                .into_iter()
+                .flat_map(|list| list.keys().cloned()),
+        );
+    }
+    Some((known, newest))
+}
+
+/// What her provider said about a model Lumen's lists lack when she chose it (`provider_models`): its name, its limits
+/// and how it is reached. It is kept with the connection and speaks for that model only.
+pub(crate) fn model_info<'a>(cfg: &'a Value, model: &str) -> Option<&'a Value> {
+    Some(&cfg["model_info"]).filter(|info| info["id"] == model)
+}
+
+/// What an engine is told about the window of a model it lacks and nobody names one for: 0 is its word for unknown.
+/// Without it the engine takes a window of its own and shortens before the provider was asked; so the provider says what
+/// does not fit.
+pub(crate) fn unnamed_window() -> Value {
+    json!({"context":0})
+}
+
+/// How the engine's own list reaches a model: the SDK package by the engine's name for it, and the address. `None` for
+/// a model it lacks and for a package that needs more than an address.
+fn engine_api(provider: &str, model: &str) -> Option<(String, String)> {
+    let list = ENGINE_LISTS.as_ref()?.providers.get(provider)?.list.get();
+    let data: Value = serde_json::from_str(list).ok()?;
+    let ways = data[provider]["models"][model]["api"].as_object()?;
+    let way = ways.values().next()?;
+    let package = way["sdk"]["opencodeai"]
+        .as_str()?
+        .strip_prefix("@opencode/ai/providers/")?;
+    let package = match (package, package.split('/').next()?) {
+        ("openai-compatible/responses", _) | (_, "openai") => "@ai-sdk/openai",
+        (_, "openai-compatible") => "@ai-sdk/openai-compatible",
+        (_, "anthropic" | "anthropic-compatible") => "@ai-sdk/anthropic",
+        (_, "google") => "@ai-sdk/google",
+        _ => return None,
+    };
+    Some((package.to_owned(), way["base_url"].as_str()?.to_owned()))
+}
+
+/// How a model of a listed provider is reached: the SDK package and the address the list of the images names for it
+/// (empty: the package's own). A model newer than that list is reached as the engine's list says, and one newer than
+/// both like the others of its provider.
 pub(crate) fn model_api(provider: &str, model: &str) -> Option<(String, String)> {
     let entry: Value = serde_json::from_str(listed(provider)??.get()).ok()?;
+    if entry["models"][model].is_null()
+        && let Some(way) = engine_api(provider, model)
+    {
+        return Some(way);
+    }
     let own = &entry["models"][model]["provider"];
     let named = |key: &str| own[key].as_str().or_else(|| entry[key].as_str());
     Some((
@@ -479,7 +557,7 @@ fn config(cfg: &Value, root: &Path, runtime: Option<&Runtime>) -> Result<Value, 
     std::fs::write(entry.join("index.mjs"), lumen_engine::PLUGIN_V2).map_err(|_| FAILED)?;
     let url = reqwest::Url::from_directory_path(entry).map_err(|_| FAILED)?;
     // These bundled discovery plugins probe local sockets even for an unrelated connection.
-    let mut out = json!({"permission":{"*":"deny"}, "plugins":["-opencode.provider.ollama","-opencode.provider.lmstudio","-opencode.provider.vllm",url.as_str()]});
+    let mut out = json!({"permission":{"*":"deny"}, "plugins":["-opencode.provider.ollama","-opencode.provider.lmstudio","-opencode.provider.vllm","-opencode.mcp.skill","-opencode.tool.cross-session","-opencode.provider.claude-context-caps","-opencode.provider.openai-context-caps",url.as_str()]});
     out["enabled_providers"] = if provider.is_empty() {
         json!([])
     } else {
@@ -489,20 +567,35 @@ fn config(cfg: &Value, root: &Path, runtime: Option<&Runtime>) -> Result<Value, 
         out["provider"] = json!({provider:{"options":{"apiKey":key}}});
     }
     let id = model.strip_prefix(&format!("{provider}/")).unwrap_or(model);
-    // A model newer than the engine's list is named to it, so that it knows it from its first question on. Otherwise
-    // it only does once it has fetched today's list, which it does beside its work: a conversation connects its tools
-    // first and the list is there, a run without tools asks at once and gets "model not found". What the fetched list
-    // says about the model still counts.
-    if address.is_empty() && !provider.is_empty() && !id.is_empty() && !in_model_list(provider, id)
-    {
-        out["provider"][provider]["models"][id] = json!({});
+    // A model the engine does not have is named to it, so that it knows it from its first question on, with what her
+    // provider said about it. What the engine has stays as the engine says.
+    if address.is_empty() && !provider.is_empty() && !id.is_empty() && !engine_has(provider, id) {
+        let mut named = json!({"limit":unnamed_window()});
+        if let Some(info) = model_info(cfg, model) {
+            named["name"] = info["name"].clone();
+            if info["limit"].is_object() {
+                named["limit"] = info["limit"].clone();
+            }
+            if info["npm"].is_string() {
+                named["provider"] = json!({"npm":info["npm"],"api":info["api"]});
+            }
+        }
+        out["provider"][provider]["models"][id] = named;
     }
     if !address.is_empty() && !provider.is_empty() {
-        let models = if id.is_empty() {
-            json!({})
-        } else {
-            json!({id:{"name":id}})
-        };
+        let mut models = json!({});
+        if !id.is_empty() {
+            models[id] = json!({"name":id});
+            if !engine_has(provider, id) {
+                models[id]["limit"] = unnamed_window();
+            }
+            // The window her model server serves (`own_model`).
+            if let Some(info) = model_info(cfg, model)
+                && info["limit"].is_object()
+            {
+                models[id]["limit"] = info["limit"].clone();
+            }
+        }
         out["provider"] = json!({provider:{"npm":"@ai-sdk/openai-compatible","name":provider,"options":{"baseURL":address,"apiKey":key},"models":models}});
     }
     if let Some(native) = runtime.and_then(|r| r.native.as_ref())
@@ -511,6 +604,17 @@ fn config(cfg: &Value, root: &Path, runtime: Option<&Runtime>) -> Result<Value, 
         let entry = &mut out["provider"][provider];
         entry["npm"] = json!(package);
         entry["options"] = json!({"baseURL":format!("http://127.0.0.1:{}/model", native.port),"apiKey":native.token});
+        // The relay is the only way: a model names none of its own.
+        if let Some(named) = entry
+            .get_mut("models")
+            .and_then(|models| models.get_mut(id))
+            .and_then(Value::as_object_mut)
+        {
+            named.remove("provider");
+        }
+    }
+    if !provider.is_empty() {
+        crate::own_model::configure(cfg, model, &mut out);
     }
     if !model.is_empty() {
         out["model"] = json!(model);
@@ -669,6 +773,8 @@ impl Engine {
             )
         })?;
         let data = PathBuf::from(std::env::var_os("LUMEN_DATA").ok_or(FAILED)?);
+        // A model on her own computer is asked over the server's inner way (`own_model`).
+        let cfg = &crate::own_model::reach(user, cfg)?;
         let user = user.to_string();
         let mut base = data;
         private_dir(&base)?;
@@ -715,17 +821,8 @@ impl Engine {
             }
             None => None,
         };
-        let binary = std::env::var_os("LUMEN_OPENCODE_BIN")
-            .map(PathBuf::from)
-            .or_else(|| {
-                std::env::var_os("PATH").and_then(|p| {
-                    std::env::split_paths(&p)
-                        .map(|dir| dir.join("opencode"))
-                        .find(|p| p.is_file())
-                })
-            })
-            .ok_or(FAILED)?;
-        if !binary.is_absolute() || !binary.is_file() {
+        let binary = crate::engine_program::binary().ok_or(crate::engine_program::WAITING)?;
+        if !binary.is_absolute() {
             return Err(FAILED);
         }
         let held = hold_port().map_err(|_| FAILED)?;
@@ -1146,6 +1243,36 @@ mod tests {
     }
 
     #[test]
+    fn a_model_only_the_engine_names_is_reached_as_the_engine_says() {
+        let whole = whole_list();
+        let mut compared = 0;
+        for provider in ["anthropic", "openai", "google", "opencode"] {
+            let list = ENGINE_LISTS.as_ref().unwrap().providers[provider]
+                .list
+                .get();
+            let data: Value = serde_json::from_str(list).unwrap();
+            for model in data[provider]["models"].as_object().unwrap().keys() {
+                let Some((package, address)) = engine_api(provider, model) else {
+                    continue;
+                };
+                let (reached, at) = model_api(provider, model).unwrap();
+                let at = match at.as_str() {
+                    "" => crate::taskexec_engine::sdk_address(&reached).unwrap(),
+                    at => at,
+                };
+                assert_eq!(
+                    (reached.as_str(), at),
+                    (package.as_str(), address.as_str()),
+                    "{provider}/{model}"
+                );
+                compared += usize::from(whole[provider]["models"][model].is_object());
+            }
+        }
+        // Where both lists name a model they agree, so the engine's names of the packages are read rightly.
+        assert!(compared > 0);
+    }
+
+    #[test]
     fn a_run_gets_its_providers_data_or_the_whole_list() {
         for (cfg, expected) in forms() {
             let expected = expected.map(|provider| match provider {
@@ -1168,25 +1295,110 @@ mod tests {
     #[test]
     fn a_model_newer_than_the_list_is_named_to_the_engine() {
         let root = tempfile::tempdir().unwrap();
-        let provided = |model: &str, key: &str| {
+        let given = |model: &str, key: &str| {
             let cfg = json!({"provider":"openai","model":model,"api_key":key});
             config(&cfg, root.path(), None)
                 .unwrap_or_else(|e| panic!("{}", e.1))["provider"]["openai"]
                 .clone()
         };
         assert_eq!(
-            provided("openai/gpt-from-tomorrow", "k"),
-            json!({"options":{"apiKey":"k"},"models":{"gpt-from-tomorrow":{}}})
+            given("openai/gpt-from-tomorrow", "k"),
+            json!({"options":{"apiKey":"k"},"models":{"gpt-from-tomorrow":{"limit":{"context":0}}}})
         );
         assert_eq!(
-            provided("openai/gpt-from-tomorrow", ""),
-            json!({"models":{"gpt-from-tomorrow":{}}})
+            given("openai/gpt-from-tomorrow", ""),
+            json!({"models":{"gpt-from-tomorrow":{"limit":{"context":0}}}})
         );
-        // A model the list has stays as the list says.
+        // A model the engine has stays as the engine says.
+        assert_eq!(
+            given(&known("openai"), "k"),
+            json!({"options":{"apiKey":"k"}})
+        );
+        // What counts is the engine: a model only the list of the images still names is named to it.
         let whole = whole_list();
-        let known = whole["openai"]["models"].as_object().unwrap().keys();
-        let known = format!("openai/{}", known.into_iter().next().unwrap());
-        assert_eq!(provided(&known, "k"), json!({"options":{"apiKey":"k"}}));
+        let engines = &ENGINE_LISTS.as_ref().unwrap().providers;
+        let only_the_images = whole
+            .as_object()
+            .unwrap()
+            .iter()
+            .find_map(|(provider, entry)| {
+                let ids = &engines.get(provider)?.ids;
+                let mut listed = entry["models"].as_object()?.keys();
+                Some((provider, listed.find(|id| !ids.contains(*id))?))
+            });
+        if let Some((provider, gone)) = only_the_images {
+            let cfg =
+                json!({"provider":provider,"model":format!("{provider}/{gone}"),"api_key":"k"});
+            let out = config(&cfg, root.path(), None).unwrap_or_else(|e| panic!("{}", e.1));
+            assert_eq!(
+                out["provider"][provider]["models"][gone],
+                json!({"limit":{"context":0}})
+            );
+        }
+    }
+
+    #[test]
+    fn what_her_provider_said_goes_to_the_engine_for_that_model_only() {
+        let root = tempfile::tempdir().unwrap();
+        let limit = json!({"context":1_000_000,"output":128_000});
+        let api = "https://opencode.ai/inference/anthropic/v1";
+        let cfg = |model: &str| {
+            json!({"provider":"opencode","model":model,"api_key":"k","model_info":{
+                "id":"opencode/claude-from-tomorrow","name":"Claude from tomorrow","limit":limit,
+                "npm":"@ai-sdk/anthropic","api":api}})
+        };
+        let named = |model: &str| {
+            config(&cfg(model), root.path(), None).unwrap_or_else(|e| panic!("{}", e.1))["provider"]
+                ["opencode"]["models"]
+                .clone()
+        };
+        assert_eq!(
+            named("opencode/claude-from-tomorrow"),
+            json!({"claude-from-tomorrow":{"name":"Claude from tomorrow","limit":limit,
+                "provider":{"npm":"@ai-sdk/anthropic","api":api}}})
+        );
+        // A run that asks for another model takes nothing of it: nobody has named a window for that one.
+        assert_eq!(
+            named("opencode/another-from-tomorrow"),
+            json!({"another-from-tomorrow":{"limit":{"context":0}}})
+        );
+    }
+
+    #[tokio::test]
+    async fn a_relayed_run_names_no_way_of_its_own() {
+        let Some(root) = child(
+            "engine_process::tests::a_relayed_run_names_no_way_of_its_own",
+            RECORDING,
+        ) else {
+            return;
+        };
+        let cfg = json!({"provider":"opencode","model":"opencode/claude-from-tomorrow","api_key":"k","model_info":{
+            "id":"opencode/claude-from-tomorrow","name":"Claude from tomorrow",
+            "npm":"@ai-sdk/anthropic","api":"https://opencode.ai/inference/anthropic/v1"}});
+        let runtime = Runtime {
+            native: Some(Native {
+                url: "http://127.0.0.1:39127/mcp".into(),
+                token: "private-tool-test".into(),
+                port: 39127,
+                remote_mcp: serde_json::Map::new(),
+                remote_ports: vec![],
+                relay_package: Some("@ai-sdk/anthropic".into()),
+                task: None,
+            }),
+            vision: false,
+        };
+        let engine = Engine::spawn_runtime(uuid::Uuid::new_v4(), &cfg, &runtime)
+            .unwrap_or_else(|e| panic!("{}", e.1));
+        let (_, environment, _) = recorded(&root).await;
+        let cfg: Value = serde_json::from_str(&environment["OPENCODE_CONFIG_CONTENT"]).unwrap();
+        let entry = &cfg["provider"]["opencode"];
+        // The relay is the only way to the provider: the model's own address would pass it by.
+        assert_eq!(
+            entry["models"]["claude-from-tomorrow"],
+            json!({"name":"Claude from tomorrow","limit":{"context":0}})
+        );
+        assert_eq!(entry["options"]["baseURL"], "http://127.0.0.1:39127/model");
+        engine.close().await;
     }
 
     /// A provider of the engine's answer, which lists every login method it knows.
@@ -1220,8 +1432,67 @@ mod tests {
                 engine.close().await;
                 let model = &answered(&answer, provider)["models"]["lumen-from-tomorrow"];
                 assert!(model.is_object(), "{provider}, run {run}: unknown model");
-                println!("{provider}, run {run}: {}", model["api"]);
+                println!("{provider}, run {run}: {}", model["name"]);
             }
+        }
+        // The engine's models keep their whole window: the caps it brings since 2.6 are off.
+        for (provider, id, window) in [
+            ("openai", "gpt-5.4", 1_050_000),
+            ("anthropic", "claude-opus-4-6", 1_000_000),
+        ] {
+            let cfg = json!({"provider":provider,"model":format!("{provider}/{id}"),"api_key":"synthetic-only-key"});
+            let mut engine = Engine::spawn_runtime(uuid::Uuid::new_v4(), &cfg, &runtime)
+                .unwrap_or_else(|e| panic!("{}", e.1));
+            engine.ready().await.unwrap_or_else(|e| panic!("{}", e.1));
+            let answer = engine.config_providers().await.unwrap().json().unwrap();
+            engine.close().await;
+            let model = &answered(&answer, provider)["models"][id];
+            assert_eq!(model["limit"]["context"], window, "{provider}: {model}");
+        }
+        // With what her provider said: name and limits, and for OpenCode Zen the way to the model.
+        for (provider, package, way) in [
+            ("anthropic", "anthropic", None),
+            (
+                "opencode",
+                "anthropic",
+                Some((
+                    "@ai-sdk/anthropic",
+                    "https://opencode.ai/inference/anthropic/v1",
+                )),
+            ),
+        ] {
+            let model = format!("{provider}/lumen-from-tomorrow");
+            let mut info = json!({"id":model,"name":"Lumen from tomorrow","limit":{"context":1_000_000,"output":128_000}});
+            if let Some((npm, api)) = way {
+                info["npm"] = json!(npm);
+                info["api"] = json!(api);
+            }
+            let cfg = json!({"provider":provider,"model":model,"api_key":"synthetic-only-key","model_info":info});
+            let mut engine = Engine::spawn_runtime(uuid::Uuid::new_v4(), &cfg, &runtime)
+                .unwrap_or_else(|e| panic!("{}", e.1));
+            engine.ready().await.unwrap_or_else(|e| panic!("{}", e.1));
+            let answer = untranslated(&engine)
+                .unwrap()
+                .setup_call(reqwest::Method::GET, "/api/model", None)
+                .await;
+            engine.close().await;
+            let answer = answer.unwrap().json().unwrap();
+            let rows = answer["data"].as_array().unwrap();
+            let row = rows
+                .iter()
+                .find(|row| row["id"] == "lumen-from-tomorrow")
+                .unwrap();
+            assert_eq!(row["name"], "Lumen from tomorrow", "{row}");
+            assert_eq!(row["limit"]["context"], 1_000_000, "{row}");
+            assert_eq!(row["limit"]["output"], 128_000, "{row}");
+            assert!(row["package"].as_str().unwrap().ends_with(package), "{row}");
+            if let Some((_, api)) = way {
+                assert_eq!(row["settings"]["baseURL"], api, "{row}");
+            }
+            println!(
+                "{provider}: {} {}",
+                row["package"], row["settings"]["baseURL"]
+            );
         }
     }
 
@@ -1547,8 +1818,14 @@ mod tests {
                 lumen_engine::PLUGIN_V2
             );
             assert_eq!(
-                cfg["plugins"][3],
-                reqwest::Url::from_directory_path(entry).unwrap().as_str()
+                cfg["plugins"].as_array().unwrap()[3..],
+                [
+                    json!("-opencode.mcp.skill"),
+                    json!("-opencode.tool.cross-session"),
+                    json!("-opencode.provider.claude-context-caps"),
+                    json!("-opencode.provider.openai-context-caps"),
+                    json!(reqwest::Url::from_directory_path(entry).unwrap().as_str()),
+                ]
             );
             match kind {
                 "native" => {

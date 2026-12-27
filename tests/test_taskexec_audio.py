@@ -70,6 +70,19 @@ def test_recording_becomes_a_timestamped_transcript(isolated_database, rust_serv
     assert not list((media / "speech-jobs").iterdir())
 
 
+def test_a_small_voice_message_is_transcribed_like_any_recording(isolated_database, rust_server, media, tmp_path):
+    """AAC in an MP4 written in fragments, as a browser's MediaRecorder writes it."""
+    made = tmp_path / "take.m4a"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=2", "-c:a", "aac", "-b:a", "32k",
+                    "-movflags", "frag_keyframe+empty_moov+default_base_moof", str(made)], check=True)
+    client, user = account()
+    uploaded = client.post("/api/files", data={}, files={"file": ("Sprachnachricht.m4a", made.read_bytes(), "audio/mp4")})
+    assert uploaded.status_code == 200, uploaded.text
+    task = finished(queued(user, kind="transcription", media_file=uploaded.json()["id"], speech_language="de"))
+    assert task["state"] == "completed", task["error"]
+    assert task["result"] == "[00:00] Hallo Welt\n\n[01:01] Zweiter Satz"
+
+
 def test_silence_never_reaches_the_engine_and_a_damaged_model_is_named(isolated_database, rust_server, media, monkeypatch):
     client, user = account()
     monkeypatch.setenv("LUMEN_WHISPER_BIN", script(media / "loud", "touch started"))
@@ -116,8 +129,211 @@ def test_the_server_converts_any_recording_itself_and_stores_no_copy(isolated_da
     assert task["result"].split() == ["[00:00]", "1", "16000", "audio.wav"]
     assert drive() == before and not any("Spracherkennung" in row["name"] for row in before)
     assert not list((media / "speech-jobs").iterdir())
-    longer = finished(queued(user, kind="transcription", media_file=recording(client, pcm(1, 1, 8000, 905, b"\x80")), speech_language="de"))
-    assert (longer["state"], longer["error"]) == ("failed", "Aufnahmen dürfen höchstens 15 Minuten lang sein.")
+
+
+def stretches(*parts):
+    """16 kHz mono 16 bit, as the recognizer takes it: each part is (seconds, sample value)."""
+    data = io.BytesIO()
+    with wave.open(data, "wb") as stream:
+        stream.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
+        for seconds, value in parts:
+            stream.writeframes(value.to_bytes(2, "little") * (16000 * seconds))
+    return data.getvalue()
+
+
+# What a stand-in recognizer can tell about the piece it got: its first sample, and its size in bytes.
+FIRST = '"$(od -An -td2 -j44 -N2 audio.wav | tr -d " ")"'
+
+
+def heard(word, more=FIRST):
+    return ('printf \'{"transcription":[{"offsets":{"from":0,"to":900},"text":"%s %%s"}]}\' %s > transcript.json' % (word, more))
+
+
+def asked(client, content):
+    """The studio's „Zu Text machen“ for an uploaded recording."""
+    answer = client.post("/api/media/transcribe", json={"file_id": recording(client, content), "language": "de",
+                                                         "idempotency_key": str(uuid4())})
+    assert answer.status_code == 200, answer.text
+    return answer.json()["id"]
+
+
+def stored(identity):
+    with connection() as db:
+        return db.execute("SELECT state,error,result,generation,engine_trace,updated FROM tasks WHERE id=%s", (identity,)).fetchone()
+
+
+def test_a_long_recording_is_written_down_piece_after_piece(isolated_database, rust_server, media, monkeypatch):
+    """35 minutes, longer than one recognition takes and larger than the studio once took: cut where it is quiet, silence
+    passed over, the marks counting on."""
+    monkeypatch.setenv("LUMEN_WHISPER_BIN", script(media / "measure", heard("Teil", '"$(wc -c < audio.wav)"')))
+    client, _ = account()
+    content = stretches((290, 100), (320, 0), (1490, 200))
+    assert len(content) > 64 * 1024 ** 2
+    identity = asked(client, content)
+    native_worker.execute(identity)
+    task = stored(identity)
+    assert task["state"] == "completed", task["error"]
+    lines = task["result"].split("\n\n")
+    assert [line.split()[0] for line in lines] == ["[00:00]", "[09:50]", "[14:45]", "[19:40]", "[24:35]", "[29:30]", "[34:25]"]
+    assert all(int(line.split()[-1]) <= 300 * 32000 + 44 for line in lines), "a piece is at most five minutes"
+    assert "heard" not in (task["engine_trace"] or {}), "what was kept for a restart goes with the result"
+    assert not list((media / "speech-jobs").iterdir())
+
+
+def test_a_transcription_goes_on_where_a_restarted_server_left_it(isolated_database, rust_server, media, monkeypatch):
+    """The whole worker is stopped as a deploy stops it, a second one is started, and nothing else is done by hand."""
+    monkeypatch.setenv("LUMEN_WHISPER_BIN", script(media / "first", (
+        'if [ %s = 2 ]; then echo $$ > child.pid; exec /bin/sleep 60; fi\n' % FIRST) + heard("eins")))
+    client, _ = account()
+    identity = asked(client, stretches((200, 1), (300, 2)))
+    quiet = dict(stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    worker = native_worker.spawn(**quiet)
+    try:
+        deadline = time.monotonic() + 40
+        while time.monotonic() < deadline and not list((media / "speech-jobs").glob("*/*/child.pid")):
+            time.sleep(0.05)
+        assert list((media / "speech-jobs").glob("*/*/child.pid")), "The second piece was not reached"
+        shown = client.get(f"/api/tasks/{identity}").json()
+        assert (shown["state"], shown["result"]) == ("running", "Sprache wird auf deinem Server erkannt · 4 von 9 Minuten")
+        assert "heard" not in (shown.get("engine_trace") or {}), "the words kept for a restart are no part of the answer"
+        worker.terminate()
+        worker.wait(timeout=45)
+        monkeypatch.setenv("LUMEN_WHISPER_BIN", script(media / "second", heard("zwei")))
+        # The minute of the lease and the half minute of the gone worker's heartbeat pass at once.
+        with connection() as db:
+            db.execute("UPDATE tasks SET lease_until=now()-interval '1 second' WHERE id=%s AND state='running'", (identity,))
+            db.execute("UPDATE procrastinate_workers SET last_heartbeat=now()-interval '1 minute'")
+        worker = native_worker.spawn(**quiet)
+        deadline = time.monotonic() + 40
+        while time.monotonic() < deadline and stored(identity)["state"] in ("queued", "running"):
+            time.sleep(0.2)
+    finally:
+        worker.kill()
+        worker.wait(timeout=5)
+    task = stored(identity)
+    assert (task["state"], task["generation"]) == ("completed", 2), task["error"]
+    assert task["result"] == "[00:00] eins 1\n\n[04:55] zwei 2", "the first piece was not recognized again"
+
+
+def test_a_large_recording_of_a_phone_goes_up_in_parts_and_is_written_down(isolated_database, rust_server, media):
+    """The way the studio takes in the browser for a large file, under the name it gives an .m4a."""
+    client, _ = account()
+    content = wav()
+    upload = client.post(f"/api/drive/uploads/{uuid4()}", json=dict(
+        folder=None, name="Vorlesung.m4a", size=len(content), sha256=hashlib.sha256(content).hexdigest(),
+        mime="audio/x-m4a", replaces=None, revision=None))
+    assert upload.status_code == 200, upload.text
+    key = upload.json()["id"]
+    half = len(content) // 2
+    for offset, part in ((0, content[:half]), (half, content[half:])):
+        sent = client.put(f"/api/drive/uploads/{key}", params={"offset": offset}, content=part)
+        assert sent.status_code == 200, sent.text
+    saved = client.post(f"/api/drive/uploads/{key}/finish", json={})
+    assert saved.status_code == 200, saved.text
+    file = saved.json()
+    assert (file["name"], file["mime"], file["size"]) == ("Vorlesung.m4a", "audio/x-m4a", len(content))
+    order = client.post("/api/media/transcribe", json={"file_id": file["id"], "language": "de",
+                                                        "idempotency_key": str(uuid4())})
+    assert order.status_code == 200, order.text
+    native_worker.execute(order.json()["id"])
+    task = stored(order.json()["id"])
+    assert task["state"] == "completed", task["error"]
+
+
+def test_the_summary_of_a_long_text_gets_all_of_it(isolated_database, rust_server, media, monkeypatch):
+    client, _ = account()
+    given = []
+
+    def read(task, context, check, progress):
+        given.append(task["prompt"])
+        return "Kurz."
+
+    monkeypatch.setattr(native_worker, "respond", read)
+    text = "Wort " * 30000 + "Ende der Vorlesung."
+    order = client.post("/api/media/script", json={"mode": "meeting", "text": text, "idempotency_key": str(uuid4())})
+    assert order.status_code == 200, order.text
+    native_worker.execute(order.json()["id"])
+    task = stored(order.json()["id"])
+    assert task["state"] == "completed", task["error"]
+    assert given and text in given[0]
+
+
+def try_again(client, identity):
+    """„Erneut versuchen“ of the task centre."""
+    task = client.get(f"/api/tasks/{identity}").json()
+    return client.post(f"/api/tasks/{identity}/rerun", json={"revision": task["revision"], "request_id": str(uuid4())})
+
+
+def test_a_summary_that_failed_can_be_tried_again_however_long(isolated_database, rust_server, media, monkeypatch):
+    client, _ = account()
+
+    def breaks(task, context, check, progress):
+        raise OSError("the provider does not answer")
+
+    monkeypatch.setattr(native_worker, "respond", breaks)
+    for words in (100, 30000):
+        order = client.post("/api/media/script", json={"mode": "meeting", "text": "Wort " * words, "idempotency_key": str(uuid4())})
+        assert order.status_code == 200, order.text
+        native_worker.execute(order.json()["id"])
+        assert stored(order.json()["id"])["state"] == "failed"
+        again = try_again(client, order.json()["id"])
+        assert again.status_code == 200, again.text
+        # The same order: listed by the studio, and the handed-in text is still not hers.
+        trace = stored(again.json()["id"])["engine_trace"]
+        assert (trace["audio"], trace["foreign"]) == ("meeting", True), trace
+
+
+def test_trying_again_goes_on_behind_what_a_failed_try_had_heard(isolated_database, rust_server, media, monkeypatch):
+    client, _ = account()
+    file = recording(client, stretches((200, 1), (300, 2)))
+
+    def order(word, breaks=False, language="de"):
+        """The studio's „Zu Text machen“ and „Noch einmal versuchen“, the recognizer then saying `word`."""
+        fails = '[ %s != 2 ] || exit 1\n' % FIRST if breaks else ""
+        monkeypatch.setenv("LUMEN_WHISPER_BIN", script(media / word, fails + heard(word)))
+        answer = client.post("/api/media/transcribe", json={"file_id": file, "language": language, "idempotency_key": str(uuid4())})
+        assert answer.status_code == 200, answer.text
+        native_worker.execute(answer.json()["id"])
+        return stored(answer.json()["id"]) | {"id": answer.json()["id"]}
+
+    assert order("eins", breaks=True)["state"] == "failed"
+    assert order("english", language="en")["result"] == "[00:00] english 1\n\n[04:55] english 2", "another language"
+    # A try that fails at the same piece again loses nothing.
+    assert order("zwei", breaks=True)["state"] == "failed"
+    done = order("drei")
+    assert done["result"] == "[00:00] eins 1\n\n[04:55] drei 2", "the first piece was not recognized again"
+    # Once it is written, asking anew is a new transcription.
+    assert order("vier")["result"] == "[00:00] vier 1\n\n[04:55] vier 2"
+    # „Erneut versuchen“ makes the new task itself, and that one goes on behind the failed one too.
+    failed = order("fuenf", breaks=True)
+    monkeypatch.setenv("LUMEN_WHISPER_BIN", script(media / "sechs", heard("sechs")))
+    again = try_again(client, failed["id"])
+    assert again.status_code == 200, again.text
+    native_worker.execute(again.json()["id"])
+    assert stored(again.json()["id"])["result"] == "[00:00] fuenf 1\n\n[04:55] sechs 2"
+
+
+def test_a_long_transcription_lets_another_recording_in_between(isolated_database, rust_server, media, monkeypatch):
+    monkeypatch.setenv("LUMEN_WHISPER_BIN", script(media / "slow", ('[ %s != 1 ] || /bin/sleep 8\n' % FIRST) + heard("Teil")))
+    client, _ = account()
+    other, _ = account()
+    long = asked(client, stretches((200, 1), (300, 2)))
+    worker = native_worker.spawn(stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        def until(identity, state):
+            deadline = time.monotonic() + 90
+            while stored(identity)["state"] != state:
+                assert time.monotonic() < deadline, stored(identity)
+                time.sleep(0.2)
+        until(long, "running")
+        short = asked(other, stretches((1, 3)))
+        until(long, "completed")
+        assert stored(short)["state"] == "completed", "the short recording waited for the whole long one"
+        assert stored(short)["updated"] < stored(long)["updated"]
+        assert stored(long)["result"] == "[00:00] Teil 1\n\n[04:55] Teil 2"
+    finally:
+        worker.kill()
+        worker.wait(timeout=5)
 
 
 def test_text_is_rendered_in_parts_into_one_audio_file(isolated_database, rust_server, media, monkeypatch):
@@ -209,7 +425,7 @@ def test_parts_are_heard_in_order_while_the_voice_works_and_cancel_stops_the_res
             worker.wait(timeout=5)
 
 
-def test_recognizer_dies_with_the_worker_and_its_scratch_is_removed(isolated_database, rust_server, media, monkeypatch):
+def test_recognizer_dies_with_the_worker_its_scratch_goes_and_the_task_goes_on(isolated_database, rust_server, media, monkeypatch):
     monkeypatch.setenv("LUMEN_WHISPER_BIN", script(media / "slow", "echo $$ > child.pid\nexec /bin/sleep 60"))
     client, user = account()
     task = queued(user, kind="transcription", media_file=recording(client, wav()), speech_language="auto")
@@ -220,7 +436,7 @@ def test_recognizer_dies_with_the_worker_and_its_scratch_is_removed(isolated_dat
         child = None
         deadline = time.monotonic() + 20
         while time.monotonic() < deadline and not child:
-            markers = list((media / "speech-jobs").glob("*/child.pid"))
+            markers = list((media / "speech-jobs").glob("*/piece/child.pid"))
             child = int(markers[0].read_text() or 0) if markers else None
             time.sleep(0.05)
         assert child, "The recognizer did not start"
@@ -236,11 +452,15 @@ def test_recognizer_dies_with_the_worker_and_its_scratch_is_removed(isolated_dat
             time.sleep(0.05)
         else:
             raise AssertionError("An orphaned recognizer survived its worker")
-        with connection() as db:
-            db.execute("UPDATE tasks SET lease_until=now()-interval '1 second' WHERE id=%s", (task["id"],))
-            native_worker.recover_expired(db)
-            state = db.execute("SELECT state FROM tasks WHERE id=%s", (task["id"],)).fetchone()["state"]
-        assert state == "interrupted" and not list((media / "speech-jobs").iterdir())
+        def lost():
+            with connection() as db:
+                db.execute("UPDATE tasks SET state='running',lease_until=now()-interval '1 second' WHERE id=%s", (task["id"],))
+                native_worker.recover_expired(db)
+                return db.execute("SELECT state FROM tasks WHERE id=%s", (task["id"],)).fetchone()["state"]
+
+        assert lost() == "queued" and not list((media / "speech-jobs").iterdir())
+        # Restarts that bring it no further: held after three in a row, like any run.
+        assert [lost() for _ in range(3)] == ["queued", "queued", "interrupted"]
     finally:
         if worker.poll() is None:
             worker.kill()
@@ -349,7 +569,7 @@ def test_a_dictation_waits_for_other_dictations_and_not_for_a_recording(
                               stdout=subprocess.DEVNULL)
     try:
         deadline = time.monotonic() + 60
-        while not list(media.glob("speech-jobs/*/started")):
+        while not list(media.glob("speech-jobs/*/piece/started")):
             assert worker.poll() is None and time.monotonic() < deadline
             time.sleep(0.1)
         alone = dictate(client)

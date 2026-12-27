@@ -47,7 +47,20 @@ pub(crate) async fn metadata(tx: &mut RequestTransaction) -> Result<Vec<Value>, 
     let computers = crate::mcp_desktop::desktops_of(tx, &rows).await?;
     let mut values = Vec::new();
     for row in rows {
-        let cfg = service_config::config(&row)?;
+        let cfg = match service_config::config(&row) {
+            Ok(cfg) => cfg,
+            // What it is stands inside what cannot be read: every such access is listed here, where the person
+            // connects it again or removes it, and nothing of it is switched on.
+            Err(error) if service_config::broken(&error) => {
+                values.push(json!({"id":row["id"],"title":row["title"],"origin":row["origin"],
+                    "revision":row["revision"],"broken":error.1,"enabled":false,"allow_tools":false,
+                    "has_headers":false,"allow_plaintext":false,"target_approval_required":false,
+                    "credential_source":"stored","grant_expires":null,"oauth":false,"oauth_ready":false,
+                    "scopes":null,"project_ids":[],"code_ids":[],"routine_ids":[]}));
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
         if !service_config::mcp(&cfg) {
             continue;
         }

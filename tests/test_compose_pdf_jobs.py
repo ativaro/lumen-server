@@ -132,6 +132,15 @@ def test_real_http_upload_read_range_cancel_and_no_unrelated_scope(ready):
 
 
 
+def test_a_pdf_job_needs_no_extra_storage(ready):
+    with connection() as db:
+        db.execute("UPDATE storage_targets SET reserve_bytes=0,reserve_percent=0 WHERE id='local-data'")
+        db.execute("UPDATE storage_classes SET target_id='local-data' WHERE name='app_data'")
+    task = create(ready)
+    assert ready['client'].get('/api/translate/pdf/' + task['id'] + '/original').content == ready['raw']
+
+
+
 def test_new_cookie_reads_pdf_without_replaying_or_borrowing_producer_authority(ready):
     task = create(ready)
     from test_desktop_app_scopes import app_client

@@ -189,7 +189,8 @@ async fn draft_action(
             payload["description"].as_str().unwrap_or("")
         );
         let args = json!({"account_id":body.account_id,"recipients":recipients,"subject":format!("{prefix}{}",payload["title"].as_str().ok_or(INVALID)?).chars().take(200).collect::<String>(),"body":text});
-        let (draft, _) = crate::inbox_draft_write::create_in(&mut tx, body.id, args).await?;
+        let (draft, _) =
+            crate::inbox_draft_write::create_in(&mut tx, body.id, args, &Value::Null).await?;
         sqlx::query(
             "UPDATE mail_drafts SET details=jsonb_set(details,'{calendar}',$2) WHERE id=$1",
         )

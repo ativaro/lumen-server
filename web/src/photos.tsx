@@ -148,14 +148,15 @@ function PhotosLibrary({ canCreate, user, initialId, navigation, serverRevision 
   const writable = selected?.can_write === true;
   const loadedPhotos = feed?.items.map(photo => `${photo.id}:${photo.revision}`).join(",") ?? "";
   const heading = scope === "discovery" ? discovery?.label : scope === "album" ? album?.title : scope === "places" && place ? placeTitle(place) : tr({timeline: "Rückblicke", duplicates: "Duplikate", import: "Importieren", discover: "Entdecken", people: "Personen", motifs: "Motive", discovery: "Entdecken", library: "Alle Fotos", collections: "Sammlungen", favorites: "Favoriten", trash: "Papierkorb", places: "Orte", album: "Album", locked: "Gesperrter Ordner"}[scope]);
-  function clearProtectedPhotos(denied = true) {
+  function clearProtectedPhotos() {
     thumbnails.clear();
-    if (denied) deniedAuthorization.current = authorization;
+    deniedAuthorization.current = authorization;
     feedGeneration.current++;
     metadataGeneration.current++;
     feedRequest.current?.abort(); pagination.current?.abort(); pagination.current = null;
     setFeed(null); setSelected(null); setChosen([]); setPreparedFeed(""); setLoading(false);
     setAlbums(null); setPlaces(null); setCounts(null); setAlbum(null); setPlace(null); setToLock([]);
+    setScope(old => old === "album" ? "library" : old);
   }
   const accessDenied = (error: { status?: number }) => error.status === 401 || error.status === 403;
 
@@ -205,14 +206,20 @@ function PhotosLibrary({ canCreate, user, initialId, navigation, serverRevision 
     const valid = () => authorized() && !c.signal.aborted && generation === metadataGeneration.current && currentAuthorization.current === authorization;
     api<Album>(`/photos/albums/${album.id}`, undefined, undefined, c.signal)
       .then(fresh => { if (valid()) setAlbum(fresh); })
-      .catch(e => { if (valid()) { if (accessDenied(e)) clearProtectedPhotos(); if (e.status === 404) navigate("collections"); setError(e.message); } });
+      .catch(e => { if (valid()) {
+        if (accessDenied(e)) clearProtectedPhotos();
+        // The album is gone, and with it this view: its reason goes along to the others.
+        if (e.status === 404) { navigate("collections"); setNotice(e.message); } else setError(e.message);
+      } });
     return () => c.abort();
   }, [album?.id, user, revision]);
   useEffect(() => { if (modal) dialog.current?.showModal(); else dialog.current?.close(); }, [modal]);
   function navigate(next: Scope, target?: Album) {
     restoring.current = false;
     setToLock([]); setChoosingOff(); setDiscovery(null); setScope(next); setAlbum(target ?? null); setSelected(null); setPlace(null); setRestoreFocus(undefined);
-    setQ(""); setQuery(""); setError(""); setNotice("");
+    // Why nothing is shown any more holds for every section, until she loads again. After any other failure
+    // choosing a section reads it anew, the one she is in included.
+    setQ(""); setQuery(""); if (authorized() && error) { setError(""); reload(); } setNotice("");
   }
   function moveToLocked(photos: Photo[]) { navigate("locked"); setToLock(photos); }
   function setChoosingOff(){setSelecting(false);setChosen([]);}
@@ -221,7 +228,7 @@ function PhotosLibrary({ canCreate, user, initialId, navigation, serverRevision 
   }
   async function mutate(action: () => Promise<unknown>, done?: () => void) {
     if (busy) return;
-    setBusy(true); setError(""); setModalError("");
+    setBusy(true); if (authorized()) setError(""); setModalError("");
     try { await action(); setRevision(n => n + 1); done?.(); }
     catch (e) { (modal ? setModalError : setError)((e as Error).message); }
     finally { setBusy(false); }
@@ -292,7 +299,9 @@ function PhotosLibrary({ canCreate, user, initialId, navigation, serverRevision 
         }));
       }, valid)
       .catch(e => { if (valid()) {
-        clearProtectedPhotos(accessDenied(e)); setChoosingOff(); setError(e.message);
+        // One failed read takes neither the album nor the place from her: starting anew would drop the reason.
+        if (accessDenied(e)) clearProtectedPhotos(); else { setFeed(null); setSelected(null); }
+        setChoosingOff(); setError(e.message);
       } })
       .finally(() => { if (valid()) setLoading(false); });
     return () => { c.abort(); if (feedRequest.current === c) feedRequest.current = null; pagination.current?.abort(); };
@@ -339,9 +348,11 @@ function PhotosLibrary({ canCreate, user, initialId, navigation, serverRevision 
         if (!data.items.some(waiting)) { setPreviewStatus(""); return; }
       }
     })().catch(e => { if (valid()) {
-      setPreviewStatus(""); setPreviewError((e as Error).message);
-      if (accessDenied(e)) clearProtectedPhotos();
-      else if (e.status === 404) { setFeed(null); setSelected(null); setChosen([]); setPreparedFeed(""); }
+      const denied = accessDenied(e), gone = e.status === 404;
+      if (denied) clearProtectedPhotos();
+      else if (gone) { setFeed(null); setSelected(null); setChosen([]); setPreparedFeed(""); }
+      // Without its photos this effect starts anew and drops its own words: that reason stands with the page's.
+      setPreviewStatus(""); (denied || gone ? setError : setPreviewError)((e as Error).message);
     } });
     return () => { current = false; c.abort(); };
   }, [user, base, revision, showFeed, preparedFeed, feedIdentity, loadedPhotos]);

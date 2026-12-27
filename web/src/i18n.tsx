@@ -41,15 +41,38 @@ export function tr(text: string | undefined): string {
   // A function, so that "$" in a name or an amount stays what it is.
   return translated ? text.replace(key, () => translated) : text;
 }
-/** The text of a task. Behind a button Lumen writes it itself, always a long one; anything shorter is the person's. */
-export const order = (text: string) => (text?.length > 60 ? tr(text) : text);
+/** A text of several lines, each one the program writes (a step done in part names each thing on a line): translated line
+ *  by line, as one text of many lines would take for ever. */
+export const trLines = (text: string | undefined) => text?.split("\n").map(tr).join("\n") ?? "";
+/** The text of a task. Behind a button Lumen writes it itself, always a long one; anything shorter is the person's. A
+ *  question asked from a chat carries the chat's id for Lumen (`lumenPrompt`): she is not shown it. */
+export const order = (text: string) => (text?.length > 60 ? tr(text) : text)?.replace(/ \((?:Chat-Kennung|chat ID) [0-9a-f-]{36}\)/, "");
 /** The two storage places Lumen brings along have names of its own; every other name is the person's. */
 export const storageName = (name: string) => (name === "Lokaler Dateispeicher" || name === "Lokaler Sicherungsspeicher" ? tr(name) : name);
 // A text with changing parts, as the server writes it: the key „Ordner „{0}“ fehlt.“ matches any name. In the English
 // text {0} is what stood there, {t0} the same translated (for a part that is itself a text of the program), {l0} a
-// list of such texts, {o0} the person's own words joined by „oder“ and {d0} a date as the program writes it
-// (TT.MM.JJJJ, with „um HH:MM“ after it or not) in the way of this language. The server reads them the same way (english.rs).
-let patterns: { match: RegExp; parts: string[]; value: string; weak: boolean; weight: number }[] | undefined;
+// list of such texts, {o0} the person's own words joined by „oder“, {u0} names the program joined with „und“ (also cut
+// short, „a, b und 22 weitere“) and {d0} a date as the program writes it (TT.MM.JJJJ, with „um HH:MM“ after it or not)
+// in the way of this language. The server reads them the same way (english.rs).
+let patterns: { fixed: string[]; parts: string[]; value: string; weak: boolean; weight: number }[] | undefined;
+/** What stands in the gaps, if the key has the pattern's fixed parts in their order (`gaps` in english.rs). Each part is
+ *  looked for once: a regular expression would go back through a long text again and again for a part it does not have,
+ *  and hold the page for as long. */
+function gaps(fixed: string[], key: string) {
+  const end = key.length - fixed[fixed.length - 1].length;
+  if (!key.startsWith(fixed[0]) || !key.endsWith(fixed[fixed.length - 1])) return;
+  let from = fixed[0].length;
+  const found: string[] = [];
+  for (const part of fixed.slice(1, -1)) {
+    const at = key.indexOf(part, from);
+    if (at < 0) return;
+    found.push(key.slice(from, at));
+    from = at + part.length;
+  }
+  if (from > end) return;
+  found.push(key.slice(from, end));
+  return found;
+}
 function filled(key: string) {
   if (!english) return;
   patterns ??= Object.entries(english)
@@ -58,7 +81,7 @@ function filled(key: string) {
       const pieces = german.split(/\{(\d+)\}/);
       const fixed = pieces.filter((_, i) => i % 2 === 0);
       return {
-        match: new RegExp("^" + fixed.map(part => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("([\\s\\S]*?)") + "$"),
+        fixed,
         parts: pieces.filter((_, i) => i % 2 === 1),
         value,
         weak: fixed.join("").replace(/[^\p{L}]/gu, "").length < 8,
@@ -66,19 +89,20 @@ function filled(key: string) {
       };
     })
     .sort((a, b) => b.weight - a.weight);
-  for (const { match, parts, value, weak } of patterns) {
-    const found = match.exec(key);
+  for (const { fixed, parts, value, weak } of patterns) {
+    const found = gaps(fixed, key);
     if (!found) continue;
-    const part = (number: string) => found[parts.indexOf(number) + 1];
+    const part = (number: string) => found[parts.indexOf(number)];
     // With hardly any fixed words, a person's own text could look the same. Then a gap takes only a number, or, where
     // the English text asks for {t…}, a text the program is known to write.
     const program = [...value.matchAll(/\{t(\d+)\}/g)].map(m => m[1]);
     if (weak && !parts.every(number => /^\d[\d.,’' ]*$/.test(part(number)) || (program.length > 0 && (!program.includes(number) || tr(part(number)) !== part(number))))) continue;
-    return value.replace(/\{([tlod]?)(\d+)\}/g, (all, how, number) =>
+    return value.replace(/\{([tloud]?)(\d+)\}/g, (all, how, number) =>
       !parts.includes(number) ? all
       : how === "t" ? tr(part(number))
       : how === "l" ? part(number).split(", ").map(tr).join(", ")
       : how === "o" ? part(number).replaceAll(" oder ", " or ")
+      : how === "u" ? part(number).replace(/ und (?:(\d+) weitere$|(?![\s\S]* und ))/, (_, more) => (more ? ` and ${more} more` : " and "))
       : how === "d" ? dated(part(number))
       : part(number));
   }

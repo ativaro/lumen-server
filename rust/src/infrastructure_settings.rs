@@ -479,15 +479,17 @@ pub(crate) async fn check_access(
     uri: Uri,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = reopen(&db, &headers, &uri, &Method::POST).await?;
+    let tx = reopen(&db, &headers, &uri, &Method::POST).await?;
     if !crate::infrastructure::access_name(&id) {
         return Err(invalid());
     }
     let owner = tx.session.id;
+    tx.commit().await?;
     // The runtime answers only for the caller's own accesses.
     let made = guides::access(Method::POST, &format!("/{id}/read"), json!({}), owner, 40).await?;
     let host = made["hostname"].as_str().ok_or_else(invalid)?.to_owned();
     let at = port(&made)?;
+    let mut tx = reopen(&db, &headers, &uri, &Method::POST).await?;
     if !crate::infrastructure::ssh_permitted(&mut tx, &host, at).await? {
         return Err(ApiError(
             StatusCode::FORBIDDEN,
@@ -511,7 +513,7 @@ fn port(ssh: &Value) -> Result<u16, ApiError> {
 /// A pending access in the code runtime: the address given or the system's own, with the system's
 /// key (`like`) or a new one. Nothing of the system changes here.
 async fn pending(
-    tx: &mut RequestTransaction,
+    mut tx: RequestTransaction,
     ssh: &Value,
     address: (&str, u16, &str),
     like: bool,
@@ -527,7 +529,7 @@ async fn pending(
     {
         return Err(invalid());
     }
-    if !crate::infrastructure::ssh_permitted(tx, host, port).await? {
+    if !crate::infrastructure::ssh_permitted(&mut tx, host, port).await? {
         return Err(crate::api::carried(
             StatusCode::FORBIDDEN,
             &format!(
@@ -536,14 +538,17 @@ async fn pending(
             "Dieses SSH-Ziel ist nicht freigegeben.",
         ));
     }
-    let keep = crate::infrastructure::kept(tx).await?;
+    let keep = crate::infrastructure::kept(&mut tx).await?;
+    // No transaction waits on the name or the code runtime; the caller asks its rights again.
+    let owner = tx.session.id;
+    tx.commit().await?;
     let address = crate::service_config::addresses(host, port).await?[0].ip();
     guides::access(
         Method::POST,
         "",
         json!({"hostname":host,"port":port,"user":user,"keep":keep,"address":address,
             "like":if like { ssh["access"].clone() } else { Value::Null }}),
-        tx.session.id,
+        owner,
         40,
     )
     .await
@@ -676,13 +681,16 @@ pub(crate) async fn access(
                 here.clone()
             };
             let fresh = matches!(body.step.as_str(), "key" | "reader");
-            let made = pending(&mut tx, &ssh, (&host, port, &user), !fresh).await?;
+            let made = pending(tx, &ssh, (&host, port, &user), !fresh).await?;
+            reopen(&db, &headers, &uri, &Method::POST)
+                .await?
+                .commit()
+                .await?;
             let shown = made["fingerprint"].as_str().unwrap_or_default();
             // A new key goes to the system the owner knows: its held host key must show.
             if fresh && shown != held {
                 return Err(OTHER_HOST);
             }
-            tx.commit().await?;
             Ok(Json(
                 json!({"pending":made["id"],"fingerprint":shown,"changed":shown != held,
                 "public_key":made["public_key"],"hostname":host,"port":port,"user":user}),
@@ -702,6 +710,7 @@ pub(crate) async fn access(
             if used {
                 return Err(invalid());
             }
+            tx.commit().await?;
             let made = guides::access(
                 Method::POST,
                 &format!("/{pending}/read"),
@@ -717,6 +726,7 @@ pub(crate) async fn access(
             }
             let host = made["hostname"].as_str().ok_or_else(invalid)?.to_owned();
             let port = port(&made)?;
+            let mut tx = reopen(&db, &headers, &uri, &Method::POST).await?;
             if !crate::infrastructure::ssh_permitted(&mut tx, &host, port).await? {
                 return Err(ApiError(
                     StatusCode::FORBIDDEN,
@@ -832,6 +842,11 @@ pub(crate) async fn access(
     }
 }
 
+const WITHDRAWN: ApiError = ApiError(
+    StatusCode::CONFLICT,
+    "Der Dienstzugang wurde widerrufen oder entfernt.",
+);
+
 /// The access of a system over its web interface: its stored service access and, if one is held,
 /// the certificate. `test` looks at the start page without a credential, accepting only the held
 /// certificate; `pin` shows the certificate the system shows now and holds it once the person
@@ -857,14 +872,9 @@ async fn web(
     }
     let (_, cfg) = crate::service_access::owned(&mut tx, service)
         .await
-        .map_err(|_| {
-            ApiError(
-                StatusCode::CONFLICT,
-                "Der Dienstzugang wurde widerrufen oder entfernt.",
-            )
-        })?;
+        .map_err(|_| WITHDRAWN)?;
     let origin = cfg["origin"].as_str().ok_or_else(invalid)?.to_owned();
-    crate::service_config::approved(&mut tx, &origin).await?;
+    crate::service_config::approved_access(&mut tx, &cfg).await?;
     match body.step.as_str() {
         "test" => {
             tx.commit().await?;
@@ -893,6 +903,8 @@ async fn web(
                     "Für dieses System ist kein Zertifikat festgehalten.",
                 ));
             }
+            // No transaction waits on the system; what may be written is asked again afterwards.
+            tx.commit().await?;
             let (url, addresses) =
                 crate::service_config::target(&format!("{origin}/"), &origin, false).await?;
             let host = url
@@ -911,6 +923,24 @@ async fn web(
                 StatusCode::BAD_GATEWAY,
                 "Das System hat kein Zertifikat gezeigt.",
             ))?;
+            let mut tx = reopen(db, headers, uri, &Method::POST).await?;
+            let now = found(&mut tx, id).await?;
+            if now.locked {
+                return Err(LOCKED);
+            }
+            let (_, cfg) = crate::service_access::owned(&mut tx, service)
+                .await
+                .map_err(|_| WITHDRAWN)?;
+            if now.pin != system.pin
+                || now.service != system.service
+                || cfg["origin"] != origin.as_str()
+            {
+                return Err(ApiError(
+                    StatusCode::CONFLICT,
+                    "Der Zugang wurde inzwischen geändert. Nichts wurde übernommen.",
+                ));
+            }
+            crate::service_config::approved_access(&mut tx, &cfg).await?;
             let Some(compared) = body.fingerprint.as_deref() else {
                 return Ok(Json(
                     json!({"fingerprint":shown,"changed":system.pin.as_deref() != Some(shown.as_str())}),
@@ -1028,6 +1058,7 @@ pub(crate) async fn reader(
             if taken(&mut tx, Some(pending), None).await? {
                 return Err(invalid());
             }
+            tx.commit().await?;
             let mut made = guides::access(
                 Method::POST,
                 &format!("/{pending}/read"),
@@ -1044,6 +1075,7 @@ pub(crate) async fn reader(
                 return Err(OTHER_HOST);
             }
             made["access"] = json!(pending);
+            tx = reopen(&db, &headers, &uri, &Method::POST).await?;
             made
         };
         let name = access["access"].as_str().ok_or_else(invalid)?.to_owned();
@@ -1296,8 +1328,7 @@ pub(crate) async fn secret(
         if crate::infrastructure_changes::stopped(&mut tx).await? {
             return Err(crate::service_access::HELD);
         }
-        let origin = cfg["origin"].as_str().ok_or_else(invalid)?.to_owned();
-        crate::service_config::approved(&mut tx, &origin).await?;
+        crate::service_config::approved_access(&mut tx, &cfg).await?;
         cfg["token_secret"] = json!(body.token_secret);
         if let Some(token) = &body.token_id {
             cfg["token_id"] = json!(token);
@@ -1474,6 +1505,7 @@ pub(crate) async fn checked(tx: &mut RequestTransaction, task: Uuid) -> Result<(
                 },
                 &prefs,
                 Some(mode),
+                None,
             )
             .await?;
         } else if (important, notice) != before {

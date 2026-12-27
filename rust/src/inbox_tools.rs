@@ -38,6 +38,8 @@ struct Search {
     account_id: Uuid,
     #[serde(default)]
     filters: Option<crate::inbox_search::Search>,
+    #[serde(default)]
+    checked: bool,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -99,15 +101,26 @@ async fn view(db: &Database, call: ToolCall, proof: &[u8]) -> Result<Value, ApiE
             .map(|calendar| format!("/?app=inbox&calendar={calendar}&event={id}")),
         _ => None,
     });
+    let occurrence = args.occurrence.clone();
     let scope = ChatScope::of(args.area, args.resource, args.calendar, args.occurrence)?;
     call.finish().await?;
-    let (title, value) = crate::inbox_chat::source(db, Who::Tool(proof), &scope, false).await?;
+    let (title, mut value) = crate::inbox_chat::source(db, Who::Tool(proof), &scope, false).await?;
+    // Said beside the text, where the receipt reads it (`tool_dispatch`).
+    let checked = value
+        .as_object_mut()
+        .and_then(|value| value.remove("checked_senders"));
+    let link =
+        link.map(|link| crate::calendar_tool::one_time_link(link, &value, occurrence.as_deref()));
     let text = python_json(&value);
     let length = text.chars().count();
     let end = args.offset + 24000;
-    Ok(json!({"title":title,"link":link,
+    let mut result = json!({"title":title,"link":link,
         "text":text.chars().skip(args.offset).take(24000).collect::<String>(),
-        "next_offset":if length > end { Some(end) } else { None }}))
+        "next_offset":if length > end { Some(end) } else { None }});
+    if let Some(checked) = checked {
+        result["checked_senders"] = checked;
+    }
+    Ok(result)
 }
 
 /// Attachment text through the shared isolated document reader, without a Drive copy.
@@ -123,7 +136,7 @@ pub(crate) async fn fetch(
     limit: u64,
 ) -> Result<(Value, Value), ApiError> {
     let source = crate::inbox_messages::reference(&mut call.request, message, false).await?;
-    call.finish().await?;
+    call.pause().await?;
     let number = |key: &str| {
         source[key]
             .as_u64()
@@ -216,6 +229,73 @@ async fn attachment(db: &Database, call: ToolCall, proof: &[u8]) -> Result<Value
     Ok(text)
 }
 
+/// Of a page of found mails only those whose whole content is checked as this sender's (`mail_sender`), with
+/// nothing beside what that covers. Those that could not be looked at are named by their reference alone, the
+/// others are counted.
+async fn only_checked(
+    db: &Database,
+    proof: &[u8],
+    wanted: &str,
+    result: &mut Value,
+) -> Result<(), ApiError> {
+    let rows = std::mem::take(result["messages"].as_array_mut().ok_or_else(invalid)?);
+    // Its own stop: a search takes up to 40 s and one check up to 55 s (turn, original, name server), and past the
+    // 170 s of a tool call (`tool_dispatch::mode`) the whole answer is lost.
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    let mut kept = Vec::new();
+    let mut unchecked = Vec::new();
+    let total = rows.len();
+    for row in rows {
+        // A mail that shows another address can never be checked as this one (IMAP finds parts of an address): its
+        // original is not fetched and no name server of its asked.
+        let shown =
+            crate::infrastructure_wishes::sender(row["sender"].as_str().unwrap_or_default()).1;
+        let Some(reference) = row["reference_id"]
+            .as_str()
+            .filter(|_| shown == wanted.to_lowercase())
+            .and_then(|id| id.parse().ok())
+        else {
+            continue;
+        };
+        let found = if std::time::Instant::now() < until {
+            crate::mail_sender::of(db, Principal::Tool(proof), reference)
+                .await
+                .ok()
+                .flatten()
+        } else {
+            None
+        };
+        let Some(found) = found else {
+            unchecked.push(json!({"reference_id": reference}));
+            continue;
+        };
+        if found["whole"] == true && found["sender"] == wanted {
+            kept.push(Value::Object(
+                [
+                    "reference_id",
+                    "reference_revision",
+                    "account_id",
+                    "folder",
+                    "subject",
+                    "sender",
+                    "to",
+                    "cc",
+                    "sent",
+                    "unread",
+                ]
+                .into_iter()
+                .filter_map(|key| row.get(key).map(|value| (key.to_owned(), value.clone())))
+                .collect(),
+            ));
+        }
+    }
+    result["left_out"] = json!(total - kept.len() - unchecked.len());
+    result["unchecked"] = json!(unchecked);
+    result["messages"] = json!(kept);
+    result["checked_senders"] = json!([wanted]);
+    Ok(())
+}
+
 pub(crate) async fn execute(
     db: &Database,
     mut call: ToolCall,
@@ -238,6 +318,13 @@ pub(crate) async fn execute(
             let options = args.filters.unwrap_or_default();
             options.criteria()?;
             options.resume()?;
+            let wanted = options.sender.trim().to_ascii_lowercase();
+            if args.checked && crate::inbox_identity::address(&wanted).is_err() {
+                return Err(ApiError(
+                    axum::http::StatusCode::UNPROCESSABLE_ENTITY,
+                    "Geprüfte Mails suchst du je Absender: filters.sender mit genau einer Mailadresse.",
+                ));
+            }
             call.finish().await?;
             let (mut tx, _, mut result) = request_as(
                 db,
@@ -253,6 +340,9 @@ pub(crate) async fn execute(
             )
             .await?;
             tx.commit().await?;
+            if args.checked {
+                only_checked(db, proof, &wanted, &mut result).await?;
+            }
             linked(&mut result["messages"], "reference_id", "mail");
             return Ok(result);
         }

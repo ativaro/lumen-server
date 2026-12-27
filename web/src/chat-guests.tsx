@@ -3,7 +3,8 @@
 import { Fragment, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { Download, FileText, SendHorizontal, Video } from "lucide-react";
 import { api } from "./api";
-import { ago, clock, tint } from "./chat-face";
+import { ago, clock, SaidText, tint } from "./chat-face";
+import { MESSAGE, overflow } from "./chat-files";
 import { bytes } from "./chat-links";
 import { Modal } from "./chat-make";
 import { Words } from "./chat-words-view";
@@ -17,9 +18,11 @@ const MeetingRoom = later(() => import("./meeting").then(module => ({ default: m
 type Shown = {
   id: string; seq: number; from: string; guest?: boolean; own?: boolean; lumen?: boolean; text: string; created: string;
   edited?: boolean; forwarded?: boolean; file?: { name: string; size: number }; quote?: { from: string; text: string; file?: string };
+  /** The words of a voice message. */
+  said?: string;
 };
 /** What a guest sees, and no more: the answer of the one server function behind their page and behind "So sieht … es". */
-type View = { name: string; by: string; you: string; meeting: boolean; script: boolean; messages: Shown[] };
+type View = { name: string; by: string; you: string; meeting: boolean; script: boolean; recording?: boolean; messages: Shown[] };
 export type ChatGuest = { id: string; name: string; key?: string };
 
 const say = (text: string, ...values: string[]) => tr(text).replace(/\{(\d)\}/g, (_, at) => values[Number(at)] ?? "");
@@ -51,6 +54,7 @@ function Lines({ view, take }: { view: View; take?: (message: Shown) => void }) 
             {message.quote && <span className={"ch-quote p" + tint(message.quote.from)}><b>{message.quote.from}</b><span>{message.quote.text || message.quote.file}</span></span>}
             {message.text && <Words text={message.text} />}
             {file && (take ? <button type="button" className="ch-file" onClick={() => take(message)}>{file}</button> : <span className="ch-file">{file}</span>)}
+            {message.said !== undefined && <SaidText text={message.said} />}
             <span className="ch-meta">{message.edited && <span>{tr("bearbeitet")}</span>}<time dateTime={message.created}>{clock(message.created)}</time></span>
           </div></div>
         </article>
@@ -73,9 +77,11 @@ export function GuestChat({ guestKey }: { guestKey: string }) {
   const pending = useRef<{ text: string; id: string }>(undefined);
   const stream = useRef<HTMLDivElement>(null);
   const atEnd = useRef(true);
-  const load = useCallback(() => api<View>("/guest/chat", { key: guestKey }).then(next => { setView(next); setDead(false); }, e => {
+  // A read that works again takes back only what a failed read said, never why sending did not work.
+  const unread = useRef("");
+  const load = useCallback(() => api<View>("/guest/chat", { key: guestKey }).then(next => { setView(next); setDead(false); setError(old => old === unread.current ? "" : old); }, e => {
     const status = (e as { status?: number }).status;
-    if (status === 404) setDead(true); else if (status !== 429) setError((e as Error).message);
+    if (status === 404) setDead(true); else if (status !== 429) setError(unread.current = (e as Error).message);
   }), [guestKey]);
   useEffect(() => {
     void load();
@@ -84,6 +90,14 @@ export function GuestChat({ guestKey }: { guestKey: string }) {
   }, [load]);
   const newest = view?.messages.at(-1)?.seq;
   useLayoutEffect(() => { const list = stream.current; if (list && atEnd.current) list.scrollTop = list.scrollHeight; }, [newest, meeting]);
+  // The input grows under the messages: whoever is at their end stays there.
+  useEffect(() => {
+    const list = stream.current;
+    if (!list) return;
+    const watch = new ResizeObserver(() => { if (atEnd.current) list.scrollTop = list.scrollHeight; });
+    watch.observe(list);
+    return () => watch.disconnect();
+  }, [!!view, dead, meeting]);
 
   async function send(event?: FormEvent) {
     event?.preventDefault();
@@ -123,7 +137,7 @@ export function GuestChat({ guestKey }: { guestKey: string }) {
     </div>}
   </div></main>;
   if (meeting) return <main className="mt-page"><Suspense fallback={<Loading />}>
-    <MeetingRoom title={view.name} scripted={view.script} invite={{ heading: say("Besprechung in „{0}“", view.name), detail: "", name: view.you }}
+    <MeetingRoom title={view.name} scripted={view.script} recorded={view.recording} invite={{ heading: say("Besprechung in „{0}“", view.name), detail: "", name: view.you }}
       enter={() => api("/guest/chat/meeting", { key: guestKey })} back={() => setMeeting(false)} />
   </Suspense></main>;
   return <main className="panorama ch-page ch-guest">
@@ -138,7 +152,8 @@ export function GuestChat({ guestKey }: { guestKey: string }) {
     <form className="ch-composer" onSubmit={send}>
       {error && <p className="error" role="alert">{error}</p>}
       <div className="ch-input">
-        <textarea rows={1} maxLength={8000} aria-label={tr("Nachricht")} placeholder={tr("Nachricht")} value={text} onChange={event => setText(event.target.value)} onKeyDown={enterKey} />
+        <textarea rows={1} maxLength={MESSAGE} aria-label={tr("Nachricht")} placeholder={tr("Nachricht")} value={text} onChange={event => setText(event.target.value)} onKeyDown={enterKey}
+          onPaste={event => { if (overflow(event.currentTarget, event.clipboardData)) { event.preventDefault(); setError(tr("Der Text ist zu lang für eine Nachricht. Er wurde nicht eingefügt.")); } }} />
         <button className="primary ch-send" aria-label={tr("Senden")} title={tr("Senden")} disabled={busy || !text.trim()}><SendHorizontal size={20} aria-hidden="true" /></button>
       </div>
     </form>

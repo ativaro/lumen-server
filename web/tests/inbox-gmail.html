@@ -43,6 +43,7 @@ window.fetch=async(input,init={})=>{const url=new URL(input,location.origin),p=u
  if(p.endsWith('/links'))return Response.json({items:[]});
  if(p.endsWith('/analyses'))return Response.json([]);
  if(p.endsWith('/thread'))return Response.json({items:p.includes('mail-0/')?[rows[0],{...rows[1],reference_id:'sent-1',folder:'U0VOVA',sender:'post@example.test',sent:'2026-12-23T11:00:00Z'}]:[],truncated:false,coverage:'complete',hidden:0});
+ if(p.endsWith('/sender'))return Response.json({sender:null,provider:true});
  if(p.startsWith('/api/inbox/messages/'))return Response.json(full(rows.find(r=>p.endsWith(r.reference_id))||rows[0]));
  if(p==='/api/inbox/labels')return Response.json({items:[]});
  if(p==='/api/inbox/chat')return Response.json(null);

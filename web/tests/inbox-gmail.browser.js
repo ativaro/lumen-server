@@ -43,6 +43,7 @@ async (page, screenshot) => {
     await shot(theme + '-list-' + width);
     await page.locator('.li-message-open').first().click();
     await page.getByText('probenplan.pdf', {exact: true}).waitFor();
+    await page.getByText('Absender nicht geprüft. Dieses Postfach gibt Lumen das Original nicht.', {exact: true}).waitFor();
     for (const name of ['Antworten', 'Archivieren', 'In den Papierkorb']) assert(await button(name).isVisible(), name + ' is offered');
     assert(await button('Mit Lumen besprechen').isVisible(), 'Talking about the mail stays');
     const outside = page.getByRole('link', {name: 'In Gmail öffnen', exact: true});

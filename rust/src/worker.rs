@@ -20,6 +20,7 @@ pub(crate) use jobs::queue_connections;
 mod devices;
 mod encoder;
 mod jobs;
+mod mail_watch;
 mod storage;
 #[cfg(test)]
 mod tests;
@@ -47,6 +48,14 @@ pub(crate) fn log(event: &str, detail: &str) {
     eprintln!(
         "{}",
         serde_json::json!({"event":event,"detail":detail,"owner":"lumen-backend worker"})
+    );
+}
+
+/// `log` with the step a failure happened at: a fixed name of the program, never content, names or addresses.
+pub(crate) fn log_step(event: &str, detail: &str, step: &'static str) {
+    eprintln!(
+        "{}",
+        serde_json::json!({"event":event,"detail":detail,"step":step,"owner":"lumen-backend worker"})
     );
 }
 

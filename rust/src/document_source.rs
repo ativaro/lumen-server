@@ -296,7 +296,7 @@ pub(crate) async fn extract(
     let (root, output) = tokio::task::spawn_blocking(crate::file_content::scratch)
         .await
         .map_err(|_| ApiError::from(crate::access::Error::Database))??;
-    let original = Object::open(location, false).await?;
+    let original = Object::open(location).await?;
     let pinned = crate::file_copy::verified(original, row, Some(output), true)
         .await?
         .ok_or(crate::file_storage::DAMAGED)?;

@@ -2,6 +2,7 @@
 THIRD_PARTY_NOTICES.md, and served by the web image under /notices/ next to the license texts.
 
 Plain asserts and the standard library only, so that it runs without the server's test dependencies."""
+import collections
 import hashlib
 import json
 import re
@@ -87,8 +88,18 @@ def test_the_notices_name_natural_earth_and_the_packages_without_a_license_text(
     assert "Natural Earth" in svg[:400] and not INTERNAL.search(svg[:400]) and "world-110m" not in svg[:400]
     manifest = json.loads((ROOT / "licenses/opencode/manifest.json").read_text())
     packages = [p for p in manifest["packages"] if "package_source" in p]
-    assert len(manifest["packages"]) == 655
-    assert len(packages) == 11
+    ecosystems = collections.Counter(p.get("ecosystem", "npm") for p in manifest["packages"])
+    assert ecosystems == {"npm": 600, "crates.io": 277, "git": 7}
+    assert {p["name"] for p in manifest["packages"] if p.get("carried_by") == "@opentui/core"} == {
+        "tree-sitter-javascript", "tree-sitter-typescript", "tree-sitter-markdown", "tree-sitter-zig",
+        "nvim-treesitter",
+    }
+    assert manifest["missing"] == [] and manifest["status"] == "internal-qualification"
+    assert len(manifest["no_own_statement"]) == 2 and "45 sounds" in notices
+    assert {p["name"] for p in manifest["packages"] if p.get("free") is False} == {
+        "@anthropic-ai/claude-agent-sdk", "@anthropic-ai/claude-agent-sdk-linux-x64",
+    }
+    assert len(packages) == 10
     assert all(p["license"] and p["notices"] for p in manifest["packages"])
     assert {p["name"] for p in packages if p["evidence"] == "sdk-reference"} == {
         "@anthropic-ai/claude-agent-sdk", "@anthropic-ai/claude-agent-sdk-linux-x64",
@@ -104,6 +115,40 @@ def test_the_notices_name_natural_earth_and_the_packages_without_a_license_text(
         row = f"| {package['name']} | {package['version']} | {package['license'] or 'none declared'} |"
         assert row in notices and package["package_source"] in notices
 
+
+def test_the_engine_inventory_carries_only_used_texts_and_says_what_is_missing():
+    folder = ROOT / "licenses/opencode"
+    manifest = json.loads((folder / "manifest.json").read_text())
+    notices = NOTICES.read_text()
+    assert {"Rune-LICENSE", "Rune-THIRD_PARTY_NOTICES.md"} <= set(manifest["runtime"])
+    used = {r["file"] for r in manifest["runtime"].values()}
+    used |= {n["file"] for p in manifest["packages"] for n in p["notices"]}
+    orphans = [p.name for p in folder.glob("*.txt")
+               if len(p.stem) == 64 and p.name not in used and p.name not in notices]
+    assert not orphans, orphans
+    for item in manifest["runtime"].values():
+        assert hashlib.sha256((folder / item["file"]).read_bytes()).hexdigest() == item["sha256"]
+    listed = [(p.get("ecosystem", "npm"), p["name"], p["version"]) for p in manifest["packages"] + manifest["missing"]]
+    assert len(listed) == len(set(listed)), "listed twice, or both with and without a text"
+    assert (manifest["status"] == "internal-qualification") == (not manifest["missing"])
+    offer = (ROOT / "licenses/SOURCE-OFFER.txt").read_text()
+    assert f"OpenCode {manifest['version']} " in offer and manifest["source_commit"] in offer
+    assert f"## OpenCode {manifest['version']} for Linux x64" in notices
+    assert set(re.findall(r"OpenCode (\d+\.\d+\.\d+)", notices)) == {manifest["version"]}
+    assert offer.isascii() and "@" not in offer and "/home/" not in offer
+    if any("IJG" in p["license"] for p in manifest["packages"]):
+        assert "based in part on the work" in notices and "Independent JPEG Group" in notices
+    native = next(p for p in manifest["packages"] if p["name"] == "@opentui/core-linux-x64")
+    stated = next(n for n in native["notices"] if n["source"].endswith("FFMPEG-SOURCE.md"))
+    ffmpeg = re.search(r"FFmpeg (\d+\.\d+\.\d+)", (folder / stated["file"]).read_text()).group(1)
+    assert f"FFmpeg {ffmpeg} " in offer and f"FFmpeg {ffmpeg} " in notices
+    texts = lambda entry: "".join((folder / n["file"]).read_text() for n in entry["notices"])
+    assert "David Reid" in texts(native), "miniaudio, vendored in the native library, carries its own statement"
+    assert re.search(r"miniaudio \d+\.\d+\.\d+", native["note"])
+    rune = next(p for p in manifest["packages"] if p["name"] == "rune")
+    assert "Xiph.Org" in texts(rune) and "libopus" in rune["note"]
+    dependencies = (ROOT / "docs/dependencies.md").read_text()
+    assert f"OpenCode {manifest['version']}" in dependencies and manifest["source_commit"] in dependencies
 
 
 if __name__ == "__main__":

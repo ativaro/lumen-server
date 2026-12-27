@@ -111,7 +111,12 @@ impl Git {
             .envs(env.iter().map(|(name, value)| (*name, value.as_str())))
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            // A test says why Git failed.
+            .stderr(if cfg!(test) {
+                Stdio::inherit()
+            } else {
+                Stdio::null()
+            })
             .process_group(0)
             .spawn()?;
         self.active

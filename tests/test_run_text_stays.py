@@ -91,6 +91,17 @@ def test_no_last_words_after_earlier_text_is_an_answer(chat):
     assert (task["state"], task["result"]) == ("completed", said(FIRST, STORY)), (task["error"], stand_in.seen)
 
 
+def test_no_words_at_all_after_writing_is_done(chat):
+    # "Sonst nichts": OpenCode 2.6 asks twice more for words; a model that still says none has done its work.
+    client, _, stand_in = chat
+    stand_in.final = ""
+    identity = begin(client, stand_in)
+    work()
+    task = row(identity)
+    assert (task["state"], task["result"]) == ("completed", ""), (task["error"], stand_in.seen)
+    assert notes() == sorted(NOTES)
+
+
 def test_after_a_wait_for_the_provider_each_text_stands_once(chat):
     client, _, stand_in = chat
     writes(stand_in)

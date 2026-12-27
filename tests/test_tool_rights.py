@@ -21,7 +21,7 @@ from test_rust_mcp_watch import peer as peer  # noqa: F401  (fixture: a syntheti
 from test_taskexec_routine import due
 
 CHANGING = sorted(name for name, spec in tool_dispatch.TOOLS.items() if spec.get("effect") == "changes")
-CHANGES = {"lumen_notes_create", "lumen_notification_remind", "lumen_inbox_organize", "lumen_inbox_change", "lumen_drive_copy", "lumen_drive_edit",
+CHANGES = {"lumen_notes_create", "lumen_notification_remind", "lumen_inbox_organize", "lumen_inbox_change", "lumen_drive_copy", "lumen_drive_edit", "lumen_trash",
            "lumen_inbox_task_create", "lumen_project_task_update"}
 STEP = dict(title="Notiz anlegen", why=["Mail von 11:31"], step=dict(kind="note", title="Zählertausch", body="Donnerstag 10 Uhr"))
 
@@ -244,7 +244,7 @@ def test_her_yes_to_a_change_of_a_finished_run_goes_through_while_its_routine_st
     with connection() as db:
         db.execute("UPDATE tasks SET state='completed',lease_until=NULL WHERE id=%s", (run["id"],))
     assert client.post(f"/api/acts/{held['act']}/decision", json=dict(allow=True)).json()["state"] == "done" and notes(user, "Nach dem Lauf") == 1
-    # The routine was changed or switched off since, or the run failed: the yes reaches nothing and says so.
+    # The routine was changed or switched off since: the yes reaches nothing and says so.
     for n, spoil in enumerate(("UPDATE routines SET revision=revision+1 WHERE id=%s", "UPDATE routines SET enabled=false WHERE id=%s")):
         later = routine_task(client, user)
         waiting = make(later, f"Zu spät {n}")
@@ -257,8 +257,9 @@ def test_her_yes_to_a_change_of_a_finished_run_goes_through_while_its_routine_st
     waiting = make(over, "Fehlgeschlagen")
     with connection() as db:
         db.execute("UPDATE tasks SET state='failed',lease_until=NULL WHERE id=%s", (over["id"],))
-    failed = client.post(f"/api/acts/{waiting['act']}/decision", json=dict(allow=True)).json()
-    assert failed["state"] == "failed" and notes(user, "Fehlgeschlagen") == 0
+    # A run that failed is not her stop: what it had prepared she can still allow.
+    assert client.post(f"/api/acts/{waiting['act']}/decision", json=dict(allow=True)).json()["state"] == "done"
+    assert notes(user, "Fehlgeschlagen") == 1
 
 
 def infrastructure_task(user, **fields):
@@ -269,7 +270,7 @@ def infrastructure_task(user, **fields):
 
 
 SYSTEM_TOOLS = {f"lumen_infrastructure_{name}" for name in
-                ("plan", "propose", "inventory", "measure", "incident", "desired", "record", "run")}
+                ("propose", "inventory", "measure", "incident", "desired", "record", "run")}
 
 
 def test_system_tools_follow_the_person_in_the_app_a_chat_and_a_routine(isolated_database):
@@ -350,7 +351,7 @@ def test_what_the_rights_of_the_person_exclude_is_neither_offered_nor_run_in_any
 
 
 @pytest.mark.parametrize("reads", READS, ids=lambda reads: "+".join(reads))
-def test_a_remote_service_changes_nothing_in_a_run_without_spectator(monkeypatch, peer, isolated_database, rust_server, reads):
+def test_a_remote_service_changes_nothing_in_a_run_without_spectator_before_her_yes(monkeypatch, peer, isolated_database, rust_server, reads):
     import httpx
     from test_taskexec_routine import run as routine_run
 
@@ -375,22 +376,23 @@ def test_a_remote_service_changes_nothing_in_a_run_without_spectator(monkeypatch
             post(dict(method="notifications/initialized"))
         post(dict(id=2, method="tools/list"))
         seen["read"] = post(dict(id=3, method="tools/call", params=dict(name="read_state", arguments=dict(limit=2))))
-        seen["write"] = post(dict(id=4, method="tools/call", params=dict(name="write_state", arguments={})))
-        seen["unlisted"] = post(dict(id=5, method="tools/call", params=dict(name="never_listed", arguments={})))
-        # What it read is a mail, and the mail's text is what a call could carry out: from here no call to a service goes, reading ones too.
+        # What it read is a mail, and the mail's text is what a call could carry out: from here no lookup at a service goes.
         read_all(task, reads)
-        seen["after_mail"] = post(dict(id=6, method="tools/call", params=dict(name="read_state", arguments=dict(limit=2))))
+        seen["after_mail"] = post(dict(id=4, method="tools/call", params=dict(name="read_state", arguments=dict(limit=2))))
+        # A change waits for her, who sees every word of it first; nothing goes before that, and nothing else beside it.
+        seen["write"] = post(dict(id=5, method="tools/call", params=dict(name="write_state", arguments={})))
+        seen["unlisted"] = post(dict(id=6, method="tools/call", params=dict(name="never_listed", arguments={})))
         check()
         return "Gelesen."
 
     monkeypatch.setattr(native_worker, "respond", respond)
     task = routine_run(routine)
-    assert task["state"] == "completed", task["error"]
+    assert task["state"] == "waiting_approval", task["error"]
     assert seen["read"].status_code == 200 and "Read synthetic state" in seen["read"].text
-    for call in ("write", "unlisted"):
-        assert seen[call].status_code == 403 and "Leitplanke" in seen[call].text, (call, seen[call].text)
     assert seen["after_mail"].status_code == 403 and "Privates" in seen["after_mail"].text and "fremden Inhalt" in seen["after_mail"].text
-    assert "tools/call" in peer["methods"] and peer["methods"].count("tools/call") == 1
+    assert seen["write"].status_code == 403 and "Karte" in seen["write"].text, seen["write"].text
+    assert seen["unlisted"].status_code == 409, seen["unlisted"].text
+    assert "tools/call" in peer["methods"] and peer["methods"].count("tools/call") == 1 and not peer.get("writes")
 
 
 def test_every_tool_that_writes_says_what_it_does_and_in_which_area():
@@ -423,7 +425,9 @@ def test_nothing_changes_without_the_yes_or_her_level_in_any_run_nobody_watches(
     adds = {name for name, spec in tool_dispatch.TOOLS.items() if spec.get("only_adds")}
     assert adds == {"lumen_drive_copy", "lumen_drive_create_folder", "lumen_drive_pdf_export"}
     areas = {"mail", "calendar", "tasks", "notes", "files", "household"}  # AREAS in rust/src/acts.rs
-    held = {name for name in CHANGING if tool_dispatch.TOOLS[name].get("area") in areas and not tool_dispatch.TOOLS[name].get("needs")}
+    # A tool over things of several kinds names the area of each (`areas`, `lumen_trash`): it stands in all of them.
+    held = {name for name in CHANGING if (tool_dispatch.TOOLS[name].get("area") in areas
+            or set(tool_dispatch.TOOLS[name].get("areas", {}).values()) & areas) and not tool_dispatch.TOOLS[name].get("needs")}
     # The house is the area of one tool, offered only where a connection is chosen as the house (tests/test_house_call.py).
     held.remove("lumen_house_call")
     assert len(CHANGING) >= 30 and held <= names(run) and "lumen_house_call" not in names(run)
@@ -465,7 +469,7 @@ def test_every_tool_says_whether_it_shows_anything_of_the_person():
                       # The Infrastructure app's own tools show its Bestand and what the systems answer, the subject of every run of the app;
                       # and what a note creation answers is the note Lumen wrote itself.
                       "lumen_infrastructure_read", "lumen_infrastructure_run", "lumen_infrastructure_record", "lumen_infrastructure_measure",
-                      "lumen_infrastructure_desired", "lumen_infrastructure_incident", "lumen_infrastructure_plan", "lumen_infrastructure_propose",
+                      "lumen_infrastructure_desired", "lumen_infrastructure_incident", "lumen_infrastructure_propose",
                       "lumen_infrastructure_inventory", "lumen_notes_create",
                       # It only starts a task of the same person; what that task reads counts for its run (`lumen_family`).
                       "lumen_subtask",

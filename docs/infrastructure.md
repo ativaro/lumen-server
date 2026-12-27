@@ -9,7 +9,7 @@ has unlocked for this. Build step 1 brought systems over remote MCP connections,
 Notes collection per system and tasks that the owner approves. Step 3 opens SSH for all
 accounts to targets that the server administration has approved, and brings the web interface
 (HTTP API) as a third way of access. Step 4 brought changing commands and calls: Lumen
-proposes, the owner allows it in the browser.
+proposes, the owner allows it in the browser or on the phone.
 
 The app serves to keep an eye on other IT systems: virtualisation, storage,
 firewall, switches, servers, cloud. It is not meant for Lumen’s own environment; “Lumen
@@ -31,11 +31,9 @@ unfold on request.
   task that waits for your approval and whose approval has an effect, it leads to
   “Tasks”; not named are reading tasks of a system with read-only access and no task
   of a system whose only access is a read-only access), “Coming up” (deadlines that have
-  passed or end within 60 days, and the plans put forward; “All deadlines” unfolds the
+  passed or end within 60 days; “All deadlines” unfolds the
   whole list by date) and “Areas”: one row with the nine areas, each with its sign
-  and number. The tab carries the number of things that need you. A plan opens in
-  place: duration, risk, way back, steps (each “reads only” or “changes”) and sources; it
-  is only shown and can be removed.
+  and number. The tab carries the number of things that need you.
 - **Inventory:** on the left the areas (Everything, Compute, Storage, Network, Security, Services,
   Backup, Workplaces, Environment, Cloud) with the number of their parts, next to them the list with
   name (kind and location below it), operation, stability, performance and security, 50 at a time, with
@@ -49,7 +47,8 @@ unfold on request.
   over its web interface; an existing personal
   [remote MCP connection](remote-mcp.md) is the second way in. Name (suggested from the
   address), kind and location can be adjusted. A password is entered nowhere; for a
-  web interface you paste the token of a read-only account or choose an existing
+  web interface you paste the token of a read-only account (or enter the application ID and secret of a
+  [sign-in](service-access.md#sign-in-with-an-application-id-and-secret)) or choose an existing
   [service connection](service-access.md) to this target. “Add as read-only access” makes the access a
   read-only access: then there is no first task to approve, and Lumen checks the system right
   after connecting for the first time (see “Read-only access”). At most 50 systems, each name once. Removing
@@ -190,7 +189,7 @@ single, exactly known changing step on a system may from then on run without a n
   restore points before this line can be the starting point; the restore points are not part of the
   permission.
 - *Never without asking:* deleting, deploying, reverting to a restore point – as an action and
-  as a line that its task marks that way –, series, plans with more than one change or without a
+  as a line that a task of the system, approved or changed since, marks that way –, series, plans with more than one change or without a
   check afterwards, plans with a line from no approved task (such a line is first
   kept as a task and approved). The server refuses this, not only the interface.
 - *When it takes effect:* in every run of the person, whether app, conversation, routine or task of a program.
@@ -201,7 +200,9 @@ single, exactly known changing step on a system may from then on run without a n
   of the system), the system is set to “change with permission” and is not locked, the emergency stop is off,
   the permission is not paused, its last run was at least one hour ago and no
   change is running on the system. Otherwise the normal proposal is made. Whether the situation calls for the change
-  is decided by the model (the rule and the check task name `without_asking`).
+  is decided by the model (the rule and the check task name `without_asking`). By the same rule the finding it names
+  rests on what that run read at the system: what someone writes (a mail, a request, an event a system sends) is never
+  enough. That is a rule for the model, in every run alike; the server does not check what the finding rests on.
 - *Execution:* The proposal is taken as `unasked`; the tick of the clock (`routine_jobs` →
   `infrastructure_changes::unasked`, every two seconds in the API) checks it again as when allowing, plus
   whether the permission still exists and is not paused, and sends it the same way (`execute`). If it
@@ -273,13 +274,37 @@ Going back to “read only” closes the open proposals of the system. MCP syste
 
 **Proposing.** In every entitled run Lumen proposes a **plan** with `lumen_infrastructure_propose`
 (`steps`): up to twelve lines in the order in which they are to run,
-reading ones for the checks before and afterwards, the way back where there is one, at least one changing one. A
+reading ones for the checks before and afterwards, the way back where there is one, at least one changing one – or
+reading ones only (see “Only looking” below). A
 single changing line (`command`) is a plan with one step; it must stand in an approved
 task. For a change Lumen drafts no task and does not ask for its approval:
 the one permission applies to the plan that is shown. Each line is checked as when reading (system, lock, values,
 target approval, service connection), and in addition: level “change with permission”, no system whose only access is a
 read-only access, emergency stop off, at most five open proposals per system. Nothing is run
 in the process. `lumen_infrastructure_run` still refuses changing lines and points to proposing.
+
+**Only looking.** A plan may consist of reading lines only, for what the read-only access does not reach (for example
+a log only root may read). It changes nothing, so it needs no risk, no way back, no check afterwards and no earlier
+reading; level, lock, emergency stop and the one permission bound to the plan are the same. The card says that the
+plan only reads (that of a line of its own is Lumen's statement, not a checked fact), before the permission for a run
+over several systems only when every plan of it does. Lines run under the reading
+limits (30 seconds, 12 KiB); longer output is cut and the step carries `truncated`. Whatever becomes of such a
+line, nothing is “unclear” about a change; also an execution that never reported back counts as failed. The step keeps
+everything that came, `lumen_infrastructure_read` with the proposal's id returns it whole, the lists and the page 600
+characters (`more`, and the card says so), the change log 2000. Such a plan is no change: it does not count for “changed by Lumen” in the target state comparison or
+in the news, and not under “Recent changes” of a system. What the read-only access may read still runs without asking.
+
+**Text for a command.** A changing SSH step of `steps` may carry `input`, the text the command reads on its
+input: a configuration file (`tee /etc/app.conf`), a page, the commands of a device. It goes out byte for byte (no
+placeholder is filled, nothing is added), over the same SSH connection, directly or through an outpost. The card shows
+it word for word (folded above twelve lines or 600 characters, never cut), it is part of the plan's hash, and the step
+and `lumen_infrastructure_read` keep it exactly; the change log shows it too, with ``` written as ''' and without
+trailing blank lines. At most 4 KiB per step, the same bound as the body of a
+call; more goes in several steps that append. Line breaks and tabs are allowed, no other control character and no
+invisible character. It is stored in plain text: no way for passwords or keys. A reading line and a call of a web
+interface take none. A step with `input` is always a line of the plan's own, also where a task lists its command
+(`infrastructure_guides::fed`): the plan needs risk, way back and check afterwards, it never runs without asking or
+under a standing approval, and it cannot become a task.
 
 **How long a proposal waits.** Seven days, as long as every run that waits for the person
 (`service_calls::RUN_WAITS_DAYS`; default of the column since migration
@@ -313,7 +338,9 @@ lines the server additionally requires:
   SSH not beginning with “-” and, when reading, a single simple command without chaining, redirection
   or substitution (changing SSH lines may be chained, as in a task); over the
   web interface `METHOD /pfad` below the origin, reading `GET`/`HEAD`, changing
-  `POST`/`PUT`/`PATCH`/`DELETE`; placeholder values as in a task;
+  `POST`/`PUT`/`PATCH`/`DELETE`; placeholder values as in a task, but `<name>` is a placeholder only when `values`
+  gives it: any other `<…>` of a changing SSH line or of a body is text and is sent as written (a reading line stays
+  one plain command, a path takes no `<…>`, and a line that a task of the system lists keeps the task's rule);
 - a changing call may carry a **body** that Lumen writes
   (approval of the user of 29.11.2026): after the path and exactly one space on the same line,
   checked like the body of a task (a JSON object or a JSON list, placeholders only in
@@ -327,8 +354,8 @@ lines the server additionally requires:
   “A source was not read … in this conversation”), and the `source` of a line counts only if
   it is one of these pages; every other line stands there with “no source”;
 - at least one reading line after the last changing one (the check afterwards);
-- that this conversation has already read the system with `lumen_infrastructure_run`: the plan rests on
-  the state that was read.
+- that this conversation has already read the system, with `lumen_infrastructure_run` or with a plan
+  that only reads and ran to its end: the plan rests on the state that was read.
 Otherwise nothing is proposed, with the reason. The proposal (`infrastructure_proposals`) keeps per
 step the kind, line, values and the exact line that would be sent, for lines from no task
 `free` and `source` (note `nil`, hash empty), plus `risk`, `rollback` and `sources` (migration 223).
@@ -396,8 +423,9 @@ Per system one proposal is stored with the same `series` (`<Auftrag>:plan-<8 Zei
 first with the ID of the call, the others with IDs derived from it (a repetition
 creates nothing twice). This way Lumen can address 50 systems in one call. There is no separate maximum of writing calls
 for this app; what applies is the fourth value of the run’s limit rule (`LIMITS.writes`,
-40 completed writing calls per run, the same for every run, with its own message);
-the same writing call a second time is refused (`already_written`), an unclear outcome ends the run. The preview shows
+500 completed writing calls per run, the same for every run, with its own message);
+the same writing call a second time is refused (`already_written`; a plan of which no changing line was
+sent does not count as written and may be proposed again), an unclear outcome ends the run. The preview shows
 “One plan for n systems, one after the other”, the systems in their order and the lines
 once; “Allow the plan at n systems” is the one permission (`approve-series` with the hash of every
 system, exactly for the open proposals shown, otherwise 409), “Only this system” does not exist
@@ -406,7 +434,7 @@ systems. Lumen can give each step a role: `before` for the line that creates a
 restore point before the change (it stands before the first change), `back` for the lines of the way back at
 the end, after the check afterwards. Both must be changing lines (otherwise “Infrastructure guard rail: in
 a plan, a restore point …”). The way back runs only if, from the first change on, a
-step does not end well; then all of its lines run, and the plan ends “failed …
+step does not end well (a step of which nothing was sent is no change); then all of its lines run, and the plan ends “failed …
 Way back: reverted.” If everything goes well, they stand skipped as “Not needed”. The role goes
 into the hash: the same line as a way back is a different plan. The systems run one after another;
 if one does not end well, the plan stops there, the following ones stand as “not started” (“Not
@@ -417,8 +445,8 @@ lines per system the run below remains.
 **Run over several systems.** Plans for several systems that are to run one after another carry
 the same `series` (a short key of the task that proposes them; per run one plan per
 system). The preview of such a plan shows the systems of the run in their order;
-“Allow all n one after the other” (`POST /api/infrastructure/proposals/{id}/approve-series`, only in the
-browser) applies once to all open plans of the run, “Only this system” to one, as before.
+“Allow all n one after the other” (`POST /api/infrastructure/proposals/{id}/approve-series`, in the browser
+or on the phone) applies once to all open plans of the run, “Only this system” to one, as before.
 On allowing, every plan is checked like a single one; if the guard rail refuses one, none runs.
 Then the plans run in the order of their proposal, always only one; before the first step
 of every later one the server asks the guard rail again. If a plan does not end with success, the
@@ -446,8 +474,8 @@ reasoning stands in the notification. With the decision or the expiry it is done
 
 **Permission per execution.** “Allow plan” or “Run”
 (`POST /api/infrastructure/proposals/{id}/approve` with `{"plan":"<hash>"}`) and “Deny”
-(`…/decline`, changes nothing) work only in a browser session of the owner; a device, a
-Lumen task or the model has no way to do it. The permission is not kept: it **is** the
+(`…/decline`, changes nothing) work only in the owner’s own session in the browser or in the phone app; a
+desktop window (the chat window too), a paired computer, a Lumen task or the model has no way to do it. The permission is not kept: it **is** the
 execution of this one proposal. Before that the server checks everything once more, in the same
 transaction that takes over the proposal: not expired and not replaced (seven days after the
 proposal), emergency stop off, level “change with permission”, not locked, the plan is the one shown
@@ -456,7 +484,9 @@ hash are those of the proposal**, a line from no task still has the form of a li
 task, the line newly formed from line and values is **word for word the proposed one**, the target is approved, the
 service connection usable. If anything does not hold, the proposal is closed with the reason and
 nothing is run; a closed proposal can no longer be allowed. A
-changed and re-approved task is also a different content.
+changed and re-approved task is also a different content. Stopping the run that
+waits with an open proposal declines it too, from wherever she may stop a run;
+pausing an automation keeps it.
 
 **Execution.** Over the same ways as reading (`infrastructure_guides::send`): code runtime for
 SSH, sender of the service broker for calls. The proposal goes to `executing` once; per system
@@ -476,7 +506,8 @@ the system; the page shows the outcome as soon as it is there.
   permission”); it is sent exactly as it stands in the line shown. Without a body the broker sends
   `{}`.
 - Outcome: `completed` (exit 0 or HTTP 2xx), `failed` (command ran and ended with an error, or
-  it is certain that nothing was sent: host key, key refused, address), `uncertain`
+  it is certain that nothing was sent: host key, key refused, address, a call that never went
+  out), `uncertain`
   (time limit, broken connection, runtime or API restarted, HTTP answer without success – as
   with the broker, a write request without success counts as unclear). Nothing is repeated.
 
@@ -485,14 +516,11 @@ entry into the section „Änderungsprotokoll“ (the change log) of the system�
 task, exact line, outcome and an excerpt of the output (at most 4,000 characters, as
 a code block, marked as unchecked data). Refused, expired and closed
 proposals stand in the log of the app (History → “Proposals and changes”), not in the
-note. If the conversation in which the plan was proposed had read this note before (the run
-itself or an earlier turn), that reading stays valid despite the entry: the server notes
-on the task that proposed the plan from which version to which it wrote
-(`proposal_sources::written`), and the run continues after the allowing. Every other change of the note
-still ends it as before.
+note. A conversation that has read this note goes on after the entry, as after any other change of a note
+([agent continuity](agent-continuity.md)); deleting the note or locking it for Lumen ends it.
 
-**Emergency stop.** One switch per account in the header (`POST /api/infrastructure/stop`, only in the
-browser). While it is on: no proposal is accepted, nothing allowed is run, all open
+**Emergency stop.** One switch per account in the header (`POST /api/infrastructure/stop`; switched on in the
+browser or on the phone, off again only in the browser). While it is on: no proposal is accepted, nothing allowed is run, all open
 proposals are closed (“Emergency stop.”), and the header and the rules say so. Reading stays
 possible. The emergency stop does not call back an execution already sent: it runs to its
 end or time limit.
@@ -599,7 +627,9 @@ the operation from its output, solely with the texts of the task
 unknown). The output is what counts, not the exit code. Expected is: running (start,
 restart), stopped (stop), present – running or stopped – (restore point, reverting,
 deploying) or no longer there (deleting). The server reads up to twelve times at intervals of
-five seconds until what is expected is there. After that the operation read stands on the part; if an
+five seconds until what is expected is there. A read that could not go out because the sign-in of the
+access is busy or away is one of these: it is tried again, and if it stays so to the end, the step
+fails with that reason. After that the operation read stands on the part; if an
 action ran but not the check afterwards, it is unknown. The entry in the change log names the
 click (“Run”, “Delete for good”, “Create”), the action, the parts and every line.
 
@@ -729,7 +759,8 @@ access of its own, it is read and changed through this system, with that system�
   `important`, `unknown`) and a short reason (`{grade, note}`; omitted means unknown), operation
   (`operation`: `running`, `stopped`, `unknown`; only if the system has said so).
 - **Reading in** happens with `lumen_infrastructure_inventory`, up to 100 items per call. An item
-  is determined by system, kind and name; recorded again, it is updated. `complete:
+  is determined by system, kind and name; recorded again, it is updated: role, short detail, location, `due`,
+  `depends_on` and `operation` that the call leaves out stay, and an empty value takes one away. `complete:
   true` on the last batch of a complete list removes the items of the system that this
   Lumen task has not named. At most 5,000 items per account; the page gets all at once and
   searches itself (no paging on the server).
@@ -739,12 +770,14 @@ access of its own, it is read and changed through this system, with that system�
   how many there are of everything. If it gets too large, the settled lines are missing first; `total` names the whole
   number, and `open` how many wait for the person or end within 60 days, as the page lists them under “Needs you” and
   “Coming up”; the line of a system counts its tasks that wait for approval. The rest a run fetches specifically: `system` (one system with notes, commands, standard, states and
-  everything that concerns it, proposals in short), `proposal` (one proposal whole), `list` (one section across all
-  systems, also what belongs to none), plus `incident`, `metrics` and `search`. An answer to one of these
+  everything that concerns it, proposals in short; empty fields are left out, and if a run would not see it at once, its
+  lists come in one line each, the most pressing first, with `total` and `more`), `proposal` (one proposal whole), `list`
+  (one section across all systems, also what belongs to none; beside `system` that of this system, whole), plus
+  `incident`, `metrics` and `search`. An answer to one of these
   arguments contains only what was asked; if it is longer than 16 000 characters, it is read in parts like any
   other with `lumen_conversation_read`.
 - The inventory is named by one system, or by `list` `inventory`, as numbers per system, area and kind, not every item.
-  Findings, facts and plans exist in the same nine areas.
+  Findings and facts exist in the same nine areas.
 - Removing a system removes its items.
 - **Relations.** An item can name what it needs to work (`depends_on`, up to ten
   names of other items or systems as the inventory calls them): the host of a virtual
@@ -862,8 +895,9 @@ token. From the token the browser creates a service connection over the existing
 the title is the name of the system, bearer token, “Allow automatic use after server restart”
 set, one reading operation `GET /` (the page that the check of the address
 has already read). This operation is the first task of the system. Instead of bearer, the
-dialog also offers a custom header (name and, if needed, the text before the token) and an identifier with a secret;
-no detour through the settings is needed for this.
+dialog also offers a custom header (name and, if needed, the text before the token), an identifier with a secret
+and a sign-in with application ID and secret ([how it works](service-access.md#sign-in-with-an-application-id-and-secret));
+a sign-in address that is not approved yet is allowed in the same dialog. No detour through the settings is needed for this.
 
 Calls go through the existing sender of the service broker (`service_decision::send`), there is
 no second HTTP way: origin and credential from the service connection, address resolved and checked per
@@ -1145,7 +1179,8 @@ note). For these tasks the server enforces:
 
 1. **Connections.** A run of the person has its connections like every run of theirs: the entered
    systems only reading (2), all others by the rules of all runs (without a watcher only what the service
-   declares as reading; after private and foreign content no call). A run that gets nothing personal
+   declares as reading goes out by itself, anything else waits on her card; after private and foreign content nothing
+   is looked up). A run that gets nothing personal
    of the person (`tool_dispatch::bestand_only`: a member has started it in the shared inventory,
    or the app has begun it by itself and someone looks after the inventory too), is instead
    offered exclusively the connections that are entered as a system
@@ -1194,11 +1229,11 @@ note). For these tasks the server enforces:
    conversations, to co-caretakers from the conversations with a task of the app; a reading with `bestand` does not stand there.
 5. **The same tools as every run.** The run gets what the rights of the person allow
    (`tool_dispatch::permitted`, [tools](assistant-tools.md)). That also applies to reading
-   a system, recording findings and putting forward plans. A run that
+   a system, recording findings and proposing changes. A run that
    the person follows in the conversation changes like any conversation; a run without a watcher (such as in the
    window of a standing approval) changes nothing at a stroke, but creates steps and proposals
    ([Lumen acts](acts.md)). Without asking back, also after reading foreign content, go the entries
-   of the app itself (findings, plans, Soll, incidents), new drafts in its collection (`records_in`
+   of the app itself (findings, Soll, incidents), new drafts in its collection (`records_in`
    in the contract), the tools that do not wait in any other conversation either, and a line that
    the person has allowed “without asking”. A new draft in the collection „Infrastruktur“ waits in **no**
    run, also not in an ordinary conversation or a routine (`acts::hold` decides by the
@@ -1303,7 +1338,8 @@ reading line of a system that the server then sends itself, every 5 to 1440 minu
 the value stands in the output (`after`: the search begins behind this text; `number`: the n-th
 number; `read`: `number`, `present` for 1/0, `until` for days until a date such as the end of a
 certificate, `since` for hours since a date such as the last backup). At most 20 per system
-and 1000 per account; a reading of the same name is replaced.
+and 1000 per account; a reading of the same name is replaced, its unit, `pick` and `every` stay if the call leaves them
+out.
 
 What is sent is exactly what a run would be allowed to read (`guides::reading`): over a
 read-only access every reading line, otherwise only a line that stands word for word as reading in an approved
@@ -1331,12 +1367,12 @@ and remove them in the browser (`POST /api/infrastructure/thresholds`,
 in a row), an exceedance begins. Then exactly one notification per reading
 (`infrastructure-metric:<id>`, kind “problem”) with value, threshold, history of the last 24 hours
 and 7 days and urgency, and a run of Lumen if the budget for automatic runs
-allows it: Lumen reads only this system, records a finding and proposes a plan that, like
-every plan, needs a permission. The notification names the plan instead of a second notification; if it expires
+allows it: Lumen starts at this system, may read others if the cause lies there, records the
+finding where the cause lies and proposes a plan that, like every plan, needs a permission. The notification names the plan instead of a second notification; if it expires
 after seven days, “Fix” at the finding fetches a new one. As long as the exceedance lasts, nothing
 follows. If the value is within bounds again for 15 minutes, the notification is done. If within
-six hours a new exceedance of the same reading begins, it stands only in Lumen and starts
-no run. Whether a value without a threshold deviates from its history is judged by Lumen in every
+six hours a new exceedance of the same reading begins, it stands only in Lumen; it starts
+no run unless it opens an incident of its own. Whether a value without a threshold deviates from its history is judged by Lumen in every
 check with `lumen_infrastructure_read` (`metrics` with the ID of a system gives the hours of the
 last week and the days of the last 90 days).
 
@@ -1360,8 +1396,8 @@ a system sends an **event**. If an incident is already open for the system or th
 the exceedance or the event joins it: one more line in the timeline,
 no second notification. A further system of the same group threshold is added and gets a
 run of its own; a repeated event (same event ID) adds nothing. At most 300
-entries per timeline. If a new incident begins on a system within six hours, it stands only
-in Lumen and starts no run.
+entries per timeline. If a new incident begins on a system within six hours, it gets its run
+like every other (within the budget), but its notification stands only in Lumen.
 
 The **timeline** (`infrastructure_incident_entries`) keeps every entry with time and kind:
 Event, Reading, Incident, reads, Memory, Limits, changes, your permission, Check afterwards, Notification.
@@ -1374,7 +1410,7 @@ kinds `reads`, `memory`, `limits`) what it has read, what it knows from before a
 apply. Only runs of the incident (and later rounds of their conversations) may do that, only as long as it
 is open.
 
-Changes are made as before only through a plan that you allow in the browser; an incident allows nothing. A
+Changes are made as before only through a plan that you allow in the browser or on your phone; an incident allows nothing. A
 line “without asking” of a system applies as in every run and then stands as “Without asking” in
 the timeline. The **notification** comes once per incident (`infrastructure-incident:<id>`) by
 the way of the system with the urgency of the threshold (an event: “Important”); the quiet time applies.
@@ -1401,9 +1437,10 @@ Lumen then looks counts in the daily budget for automatic runs like the one afte
 View: “Today” → “Needs you” names open incidents; their page shows timeline, waiting
 plans, “Close incident” and afterwards “Open final report”
 (`GET /api/infrastructure/incidents/{id}`). On the system stand its incidents and the
-event key, in the history all incidents. Residual limits: no stand-in; beyond the quiet time
-only “Wakes you” wakes (section “Standing approval and Wakes you”), otherwise “Urgent”
-does not break the quiet time either.
+event key, in the history all incidents. Residual limits: beyond the quiet time
+only “Wakes you” wakes (section “Standing approval and Wakes you”, for those who look after the
+inventory too: “Several admins in one inventory”), otherwise “Urgent” does not break the quiet
+time either.
 
 ## Standing approval and Wakes you
 
@@ -1429,15 +1466,57 @@ this proposal”; its limits are fixed:
 - **Never by standing approval** (`infrastructure_standing::barred`, checked when giving and at every proposal
   in the server, at the proposal also at the lines as they would be sent with the values filled in;
   not only in the interface): the tasks „Steuern“ and „Bereitstellen“ and every
-  line with an action (actions in the inventory, deploying); deleting (a changing line with `DELETE`
+  line with an action (actions in the inventory, deploying), and at a proposal also every changing line
+  that any task of this system, approved or changed since, marks as deleting, returning to a restore
+  point or deploying (decision 106; on the way back returning to a restore point goes); deleting (a changing line with `DELETE`
   or a word such as `rm`, `rmi`, `delete`, `destroy`, `drop`, `purge`, `remove`, `prune`, `down`, `dd`,
-  `mkfs…`); tasks on
-  accounts, passwords, access and keys (fixed words in name, purpose or lines such as
-  `passwd`, `usermod`, `chmod`, `access`, `key`, `genkey`, `token`, `Konto`, `Benutzer`, `Zugriff`,
-  `Schlüssel`). The list is deliberately strict: a word such as `access` in `access.log` excludes a
-  task too; it then runs with permission. Residual limit: the
-  server recognises this by fixed words, not by the effect of a line; the person reads the content
-  before giving it.
+  `userdel`, `mkfs…`); passwords, access, rights and keys (fixed words in name, purpose or lines such as
+  `passwd`, `chmod`, `access`, `key`, `genkey`, `token`, `Zugriff`, `Schlüssel`). The list is deliberately
+  strict: a word such as `access` in `access.log` or in a path excludes a task too; it then runs with
+  permission. Residual limit: the server recognises this by fixed words and marks, not by the effect of a
+  line, so a command that deletes or switches a second factor under another name is not recognised; the
+  person reads the content before giving it.
+- **Accounts** (decision of 09.12.2026, `infrastructure_accounts`): only a changing line that is exactly one of
+  these forms goes: create (`useradd [-m] [-c X] [-G g] NAME`, `adduser --disabled-password NAME`,
+  `POST …/users` or `…/accounts`), lock (`usermod -L`, `usermod -e 1`, `chage -E 0`, a web call that disables;
+  `usermod -L` alone locks only the password, so a login with an SSH key stays open: write `usermod -L -e 1 NAME`,
+  taken back with `usermod -U NAME` and `chage -E -1 NAME`), unlock only as a line of the way back,
+  and a group (`usermod -aG`, `gpasswd -a|-d`, `…/groups/G/members`, in a body only the one field that names the member). The body of a
+  new account over a web interface holds, as text, one login name (`username`, `login`, `loginname`, `userid`,
+  `uid`), its name and its mail address (`name`, `displayName`, `fullName`, `firstName`, `givenName`, `lastName`,
+  `surname`, `familyName`, `email`, `mail`) and nothing else; with any other field the line waits. The group
+  stands written in the approved line, never as a placeholder, never one that gives root's rights; in the path of
+  a call only the account itself is a placeholder, and only the group form speaks of groups or teams there. Any other
+  changing line that speaks of a group or a member stays excluded: a word that is or ends in `group`, `member`,
+  `membership`, `Gruppe` or `Mitglied`, or any of these in the body of a call (a service called `groupoffice` or
+  `member-portal` is none). No changing line that names a second factor goes (`mfa`, `totp`, `otp`, `2fa`, `fido`,
+  `webauthn`, `authenticator`, `two-factor` and the like, in the path too). A task with such a line may say „Konto“ or
+  „Benutzer“ in name, purpose and reading lines; any other changing line that says so stays excluded. In a
+  Störfall no account line goes. In a plan all account lines name one account (a new one by its login name),
+  never `root`, each line once. An account line runs without asking only if everything the run's family read is
+  the approved task itself (`lumen_run_foreign_besides`: its reading lines at these systems; a foreign note of
+  the task the person has read); what those lines print counts with them, also when a log repeats somebody
+  else's words. The window's request writes systems and lines out so that nothing else needs reading. Under a
+  standing approval the way back leaves accounts as they are: whether an account was there, locked or in the group
+  before is not known, so it could open one that was to stay shut. The rest of the way back runs, and a plan the
+  person allows runs its whole way back. Whatever ends such a run badly (a failed step, the
+  emergency stop, a revocation, a restart), the result and the notice name the account, what surely happened to it
+  and what is unclear.
+- **After a mail** (decision of 09.12.2026): a run that read mail acts alone only if every such call showed
+  checked mail of a sender the task names on an `Absender: name@domain` line, and nothing else outside was read
+  (same check as for accounts). Mail is what a tool says in the contract (`reads_mail`: the mail tools, the
+  notices, a news page or another conversation with outside content, and what Lumen keeps of a mail: the list of
+  Wünsche, a routine's history, the task list, the list of a person's web links, a search of the notes that finds something that is not the
+  person's (it also finds mails) and a project that holds something
+  that is not the person's, such as a filed mail) and whatever a connected service that carries a
+  mailbox answered. The look at one system names a Wunsch only by its state and how its sender was checked. Checked: Lumen verified the DKIM signature of the original itself (`mail_sender`),
+  the mail is addressed to the mailbox and no list or automatic mail; a Google mailbox hands out no original and
+  is never checked. In a Störfall any other mail makes the plan wait. The window's request of a task with senders
+  writes systems, lines and senders out. A mail that stays in the inbox counts again in every window (the app
+  says so).
+- **Cloud services** (kind „Cloud-Konto“, over a web interface) know no restore point: the step with role
+  before is not asked of them; which of the chosen systems these are is shown when the approval is given and
+  fixed with it (`infrastructure_standing.no_restore`). The way back stays.
 
 **What is fixed and what the run determines.** Fixed are the content (hash per system), the systems,
 the window and the maximum number; the server checks them at every plan and before every step. A run
@@ -1454,14 +1533,18 @@ standing approval and its systems (`infrastructure_tasks.standing_id` and `syste
 and proposes per system a plan made of lines of exactly this task. `lumen_infrastructure_propose` accepts it instead of waiting for permission
 (`infrastructure_standing::verdict`) if all of this holds: only this system (no series), the
 standing approval is not paused, has not expired and is not void, the task is not excluded,
-every line stands in exactly this task with exactly the content that was read, the plan has all five parts
-(check before, restore point `before`, change, check afterwards, way back `back`), and in the window it comes
+every line stands in exactly this task with exactly the content that was read (another task may have the same line), the plan has all five parts
+(check before, restore point `before` — not at a cloud service —, change, check afterwards, way back `back`), and in the window it comes
 from exactly the run that this window began (no follow-up turn, no repetition, no run
 from before the last resumption), the call aims at a system for which this run was
 begun, the window is still running and the maximum number is not reached; in an incident, from a run of an open incident with this system, with exactly
 one change, and none of its changing lines before the way back (change and restore point) has run
-under it on this system in the last 24 hours (“per service”). Then the proposal is taken over like a line “without
-asking” (`unasked`, `standing_id`), and the tick sends it the way of a permission:
+under it on this system in the last 24 hours, nor has any of them run as the change under another standing
+approval for incidents of this system in that time (“per service”; a plan that was never sent does not count). Where several approvals have these lines, the run's own counts first, then
+those for an incident; among equals, one that has expired or is void comes after those that hold. Then the proposal
+is taken over like a line “without asking” (`unasked`, `standing_id`) as a plan of the granted task, also where
+another task has the same lines: a change of that task before the first step ends it as not run and pauses the
+approval. The tick sends it the way of a permission:
 only when no other run of the same standing approval is running, and only as long as it still applies and the
 window is running (in an incident: as long as it is open). Otherwise the plan waits for permission like every
 other one. Before **every** step, also the
@@ -1601,7 +1684,7 @@ fixed version, matching a system): Lumen reads it with `lumen_infrastructure_rea
 `advisories`, with the version read per system. Per system Lumen reads the version anew and only if
 it is affected proposes a plan to a fixed version, which like every plan needs its own
 permission. The run may read the page of the notice again (`engine_trace.web`, set from the ID). Without a version read there is
-no plan (rule “A plan rests on the installed version you read”). Residual limits: whether a page comes from the
+no plan (rule “A plan for an update rests on the installed version you read”). Residual limits: whether a page comes from the
 vendor is judged by Lumen under the rule; the server only checks that it was read, and the
 interface names its address. Whether a version read lies among the affected ones is judged by Lumen.
 
@@ -1614,18 +1697,31 @@ by the model, without keyword rules, in an ordinary conversation. It records it 
 `mail` (the ID of the mail as the Inbox tools name it) or, in conversation, `from` (who
 asked, as the person says it; without `from` the person themselves asks), `quote` (the wording,
 short), `what` (the task in the words of the person) and, only where it clearly fits, `system` and `guide`.
-There is one request per mail; at most 200 open ones per account.
+There is one request per mail; at most 200 open ones per account. Recording the same mail again while it is open
+replaces `quote` and `what`; `system` and `guide` that the call leaves out stay, and an empty value clears.
 
 **Who asks:** the server takes the sender of a mail from the mail itself, never from what the
 model says. Every time a request is shown, the server checks it against the owner’s
-contacts, the address book of a paired Proton account and his own addresses:
-“Sender checked” (the address stands there), “From you”, “Look-alike sender” (the same display name or
+contacts, the address book of a paired Proton account, the other accounts of this server (the people of the
+house) and his own addresses:
+“Sender known” (the address stands there), “From you”, “Look-alike sender” (the same display name or
 the same name before the @ as a contact, but a different address, or a domain that resembles
 a known one confusably: one character different or characters such as 0/o, 1/l, rn/m, vv/w and
 Cyrillic letters) or “Unknown sender”. A sender named only by name in a conversation
-is known if a contact has exactly that name.
+is known if a contact or account has exactly that name. An account only makes a sender known, by its exact address
+or, without one, by its exact name; its address is shown only where the request already carries it, and no
+“Look-alike sender” is derived from accounts.
 
-**Never a permission:** a request allows nothing, and its wording is data; it triggers no run.
+**Never a permission:** a request allows nothing, and its wording is data; recording it starts no run.
+
+**Working on it** (since 26.12.2026): for the person themselves and for a known sender, the run that records a
+request may carry on at once: it reads what the request needs, proposes a plan where the system is set to
+“change with permission” and, where someone else asked, prepares the answer to them as a draft that the person sends.
+The plan waits for the permission like every plan; only a line the owner already allowed “Without asking” runs at once,
+by the rule there. For an unknown or look-alike sender it prepares nothing and says so. A plan proposed with the request
+named (`wish`) notes it as prepared, as “Next” does, if the sender is known; a request that got no plan (a system that is
+only read, an answer alone) stays open under “Requests” until “Next” or “Deny”.
+
 “Today” shows under “Requests” every open one with sender, origin (Inbox or conversation), time and
 wording; an unknown or look-alike sender is marked. The dialog shows the check of the
 sender and, only for a known one, what Lumen made of it. “Next”
@@ -1635,10 +1731,10 @@ of the app. The text names the systems and the ID of the request, nothing else o
 (`infrastructure_orders.json`; `infrastructure_wishes::holds` checks that it is still open and the sender known;
 the system that Lumen suspected for it does not limit the page, and `begun` notes it as prepared with the run): Lumen reads the request with
 `lumen_infrastructure_read` and `list` `wishes` (wording, what was made of it, check of the sender; all data),
-then the system, and proposes a plan that like every plan must be allowed in the browser. If the request names
+then the system, and proposes a plan that like every plan must be allowed by a person. If the request names
 no system, the page sends all systems of the inventory (without MCP), otherwise the one. “Deny”
 (`POST /api/infrastructure/wishes/{id}/decline`) puts it aside; nobody is answered.
-Residual limits: Lumen does not answer the sender and does not ask back on its own; a sender who
+Residual limits: Lumen sends nothing to the sender and does not ask back on its own; a sender who
 also stands in the contacts and whose mailbox has been taken over counts as known; an ask passed on in
 conversation the server checks only by the name.
 
@@ -1688,8 +1784,8 @@ the next request.
 (`approved_by`, `approved_name`), every “Without asking” and every standing approval (`granted_by`, `granted_name`; resumed and
 revoked: `resumed_name`, `revoked_name`) and the emergency stop (`stopped_name`) carry the person who
 gave it. The notification about a run that ran alone names „die Dauerfreigabe von <Name>“ (“the standing approval of <name>”). The change log in Notes writes
-„Erlaubt: <Name>“ (“Allowed by <name>”), the history shows the name, also for a click on an action, the timeline
-of an incident „<Name> erlaubt im Browser den Plan …“ (“<name> allows the plan … in the browser”). Permitting with “read” is refused by the server before it looks at the proposal.
+„Erlaubt: <Name>“ (“Allowed by <name>”) and where (in the browser or on the phone), the history shows the name, also for a click on an action, the timeline
+of an incident „<Name> erlaubt im Browser den Plan …“ (“<name> allows the plan … in the browser”; from the phone „am Handy“, “on the phone”). Permitting with “read” is refused by the server before it looks at the proposal.
 
 **Targets.** An SSH target needs the approval of the server administration or one’s own right as
 administrator. When creating or changing an access, what counts is the own right of the person in the browser,
@@ -1698,8 +1794,8 @@ allowed line with the right of the person of the inventory (`ssh_reachable`), li
 
 **Credentials.** SSH keys stay in the code runtime of the person, service connections encrypted;
 no answer of the app contains them. Whoever manages a shared inventory replaces the key of a
-system over the web interface on the system under Access → “Replace token”
-(`POST /api/infrastructure/systems/{id}/secret`, check as under Settings → Service access, not
+system over the web interface on the system under Access → “Replace token” (for a sign-in: the new secret, and
+the application ID if it changed) (`POST /api/infrastructure/systems/{id}/secret`, check as under Settings → Service access, not
 returned; what was allowed for the access stays) or sets up a new access for a system over SSH;
 nobody can read. If someone other than the person of the inventory replaces the token or the SSH access, only that person gets
 per replacement a notification with name and system (`result`, key `infrastructure-key:<System>:<Zufall>`,
@@ -1710,7 +1806,27 @@ to all with “gets notices”, each with their way and their quiet time (key
 `infrastructure-shared:<Person>:<Schlüssel>`); a plan that waits for a permission does not go to
 “read”. If it reaches more than one person, it ends with “Informed: …”, and the timeline of an
 incident writes „An dich, Ali Demir …“ (“To you, Ali Demir …”). If the notification of the person is resolved or reworded,
-the copies follow (`lumen_infrastructure_mirror`). A click on the copy opens the shared inventory.
+the copies follow (`lumen_infrastructure_mirror`). A click on the copy opens the shared inventory. Switching “gets
+notices” off also drops what still waits for the end of that person's quiet time; what is already there stays to be read.
+
+**Incidents and waiting plans for those who look after it.** The notification of an incident (also of an exceeded
+threshold without one) and of a waiting plan goes to everyone with “change with permission” or “manage” who gets
+notices, whoever started the run. Their copy does not repeat the words of the person of the inventory, which can
+quote an event or a chat message: it consists of fixed sentences with the names of that person and the systems
+(`infrastructure_shares.rs`, mark `deputy`), also after a plan was proposed (`lumen_infrastructure_reword`), and
+a click opens the inventory with their own rights. A long list of systems is cut after the first names („a, b und 22
+weitere“, “a, b and 22 more”). Each new exceedance or incident makes the copy unread again, although its words are the
+same, and settling the notification of the person settles it whatever that role is by then. It is no new right: “change with permission” still sees and
+allows only the plans of the runs they started; a plan from another run waits for the person of the inventory or
+someone who manages it. “Read” gets nothing new.
+
+**Being woken for someone else’s inventory.** Under “Shared with you” (Regeln of one's own inventory) each person
+switches “Wakes you” for that inventory themselves (`POST /api/infrastructure/shares/wake`, only in the browser,
+`infrastructure_share_wakes`, default off); nobody can switch it on for them. With it, an incident that is not fixed
+15 minutes after it opened, and whose copy they have not read, reaches them at once also in their quiet time, under
+“Wakes you” and the name of the system. It needs “gets notices” and a role that may change; reducing the role to
+“read” or ending the share switches it off and takes the copies away at once. Without it their quiet time applies as
+always. An incident that was due before they switched it on does not wake them.
 
 What a person with a role starts with a button runs as a run of the person of the
 inventory (a question, by contrast, is their own task), with the tools of the infrastructure, the web and waiting, but with nothing personal
@@ -1742,9 +1858,8 @@ unwatched run moreover names their action levels to the model; every role, also 
 every run of the inventory whose ID it knows; such a run can set up readings
 that only “manage” removes again; one’s own conversation with Lumen reaches only reading (`bestand`) into a
 shared inventory, one’s own routines not at all. Notes in Notes (tasks, final report) are opened only by the person of the inventory;
-the app shows their content. “Wakes you” (block 2e) wakes only the person of the inventory; whoever
-looks after it too gets the notification of the incident with their own quiet time. A stand-in with a
-wake-up call is not yet a role. If the account of a person who looks after the inventory with “manage” is blocked,
+the app shows their content. A waiting plan wakes nobody. Lumen's own messages from a run
+(`lumen_notification_send`) reach only the person of the inventory. If the account of a person who looks after the inventory with “manage” is blocked,
 their standing approvals and their “Without asking” continue to apply until someone removes them from the inventory.
 Who confirms a Soll, puts a vendor notice aside, decides a request or
 switches “Wakes you” is not recorded. “Change with permission” switches the emergency stop off again; after that
@@ -1778,7 +1893,10 @@ and standing approval apply as directly, too). Only then does the outpost get th
 host key and, for a changing line, the plan with its hash. The outpost itself checks
 (`lumen_outpost::admissible`, the same function `plan_hash` as the server): a changing line only
 together with the plan whose hash matches exactly these steps on exactly this system, and only if
-the line stands there as changing; otherwise it sends nothing (“refused”). That catches errors of the server;
+the line stands there as changing; otherwise it sends nothing (“refused”). The text for a command travels inside that
+plan, at the step marked `now`, and the outpost takes it from there, so nothing but the permitted text is ever fed
+(`lumen_outpost::input`). An older outpost program computes another hash for a plan with such a text and refuses its
+changing lines; replace the program at the site. That catches errors of the server;
 it does not protect against a compromised server, for plan and line both come from the server. It
 reaches the system with its own SSH key; no access of the server leaves the server.
 
@@ -1845,8 +1963,7 @@ several of them and which plans are waiting for permission. The server splits no
 up: there are no rounds, no tick for them and no separate run at the end (removed with
 `runden-weg-20261201`, migration 258; the deadlines in seconds because of which they existed have been, since
 `lange-laeufe-20261130`, replaced by the limit rule `LIMITS` in `taskexec_engine`). Each plan needs its
-own permission. A number of systems does not limit a task; if its text does not fit into one task
-(20 000 characters), the server refuses with 409 (“too many systems for one task”).
+own permission. A number of systems does not limit a task.
 
 `proposal` applies with exactly one system
 and attaches the lines of this plan that ran to the task text.
@@ -1865,8 +1982,8 @@ system belongs to the inventory, also one over MCP (otherwise 404). `note` is th
 note with foreign content makes the run foreign from the start. `finding` must be given exactly when
 the text has a place for it (otherwise 422), and it is a finding that still applies, a vendor notice that still applies
 (not put aside, with a fixed version) of one of the named systems, or a request still open
-(for a sender Lumen does not know, 409; otherwise 404). Right (“change” in the shared inventory) and the limit of the
-text (20 000 characters) apply to every button; it is watched when the person presses it themselves. Which systems “Patch all
+(for a sender Lumen does not know, 409; otherwise 404). The right (“change” in the shared inventory) applies to every
+button; it is watched when the person presses it themselves. Which systems “Patch all
 systems” names is chosen by the page: those set to “change with permission”. What the run may do is decided as usual by the
 system itself (on “read only” `lumen_infrastructure_propose` accepts no proposal).
 
@@ -1876,7 +1993,7 @@ login. When read, it comes back as a page (see above): from it Lumen recognises 
 product, records them, drafts “Check state” with the reading JSON calls from the vendor’s
 documentation and says what is still missing. If the interface asks for a key of its own, Lumen names,
 following the documentation, where it is created on the system and how it is sent (as a bearer token, in a
-custom header, if needed with text before it, or as an identifier with a secret). If the system refuses it,
+custom header, if needed with text before it, as an identifier with a secret, or with a sign-in). If the system refuses it,
 it is corrected in the still open “Add system” dialog, later on the system under Access → “Change
 in service access”; nothing has to be removed for that.
 If the product is recognised but no approved task reads the state yet, the view
@@ -1894,16 +2011,17 @@ certificate are not read.
 
 **How a new token is sent.** If the dialog creates a service connection from a pasted token,
 the person chooses in the “Access” step how it is sent: as a bearer token
-(default), in a custom header (`auth:"api_key"`, name begins with `X-`) or as an identifier
-with a secret (`auth:"token_pair"`), plus the first reading call (path, default `/`). These are the
+(default), in a custom header (`auth:"api_key"`, name begins with `X-`), as an identifier
+with a secret (`auth:"token_pair"`) or with a sign-in (`auth:"client_credentials"`: application ID, secret,
+sign-in address, scope), plus the first reading call (path, default `/`). These are the
 fields that the service connection already knows; the dialog passes them through. Under “How does this
 system take a token?”, “Ask Lumen” puts an ordinary question (`POST /api/tasks`, with the kind of the
 system and the named product): Lumen reads the vendor’s documentation and names kind, header
 and a reading JSON call; the person enters it. What the start page showed is foreign and
 does not go along; the dialog shows it only at the product field. This conversation too stands under
 “Conversations”. There is no knowledge per vendor in the code. If the system does not accept the key (the latest call on it ended with HTTP 401 or
-403; the log of the page carries `http` for this), the last step of the dialog and the
-view of the system say exactly that and lead to the service connection; after the correction there,
+403; the log of the page carries `http` for this) or the sign-in before the call failed (its `error`), the last step
+of the dialog and the view of the system say exactly that and lead to the fields or the service connection; after the correction there,
 “Corrected – connect again” is enough, the system is not created anew.
 
 The rule text tells the model: fetch the state – over MCP with the reading tools of the
@@ -1918,12 +2036,11 @@ the following tools in the contract (`server/tool_contract.json`).
 | `lumen_infrastructure_incident` | Adds to the timeline or writes the report in the conversation belonging to the incident. |
 | `lumen_infrastructure_inventory` | Records parts of the inventory that a system lists: `system_id`, `items` (name, kind, area, state, location, stability and performance each with level and reason), `complete`. |
 | `lumen_infrastructure_record` | Records a state (`state`: system, optionally `part`, `aspect`, `grade`, `summary`, up to eight `readings`), a finding (`finding`: `aspect`, level `ok`/`notice`/`important`/`unknown`, area, title, text, system, optionally `part`, sources) or a fact that was read in (`fact`, level `info`), reports a system as completely judged (`assessed`, only with `system_id`), with `system_kind` and `system_product` once also the kind and product of the system. A finding about a point of a confirmed Soll carries `desired` (name, number, actual state read); `advisory` records a vendor notice about the version read on a system. |
-| `lumen_infrastructure_wish` | Records a request from a mail (`mail`) or the conversation (`from`): wording, task, optionally system and task of the app. The server takes the sender of a mail from the mail. Allows nothing. In conversation, not in a run of the app. |
+| `lumen_infrastructure_wish` | Records a request from a mail (`mail`) or the conversation (`from`): wording, task, optionally system and task of the app. The server takes the sender of a mail from the mail. Returns the ID, which a plan for it names as `wish`. Allows nothing. Called by the run that recognises the request, not by subtasks. |
 | `lumen_infrastructure_desired` | Proposes a Soll for a kind of system (`kind`) or a group (`group`): name, 1 to 20 points, reason. Applies only once the owner confirms it. |
-| `lumen_infrastructure_plan` | Puts forward an upgrade plan: steps with kind `reads`/`changes`, duration, risk, way back, sources; `replaces` replaces an older plan. Nothing is run. |
 | `lumen_infrastructure_run` | Runs a reading command (SSH) or call (web interface, `GET`/`HEAD`) of an approved task on a system: `system_id`, `command` (word for word as in the task), `values` for placeholders. For a system with read-only access every reading line without a task, over the read-only access. With `start_page:true` instead of `command` it shows the start page of a web system without a credential. |
-| `lumen_infrastructure_propose` | Proposes a plan to the owner (`steps`, up to twelve lines in order, each `command`, `values`, for lines from no approved task `kind` and `source`) or a changing line of an approved task (`command`, `values`): `system_id`, `reason`, for plans from no task `risk`, `rollback`, `sources`; `replaces` closes open proposals that the new one replaces. The proposal waits seven days. Runs nothing. |
-| `lumen_infrastructure_read` | Without arguments the overview (emergency stop, last check, one line per proposal, incident and system, numbers). With `system` one system whole (way of access, MCP prefix `tools`, level, lock, standard, the three states, the notes of its collection: profile, tasks with approval status and commands, without note text; findings, plans, readings and everything else that concerns it), with `proposal` a change proposal with its outcome, with `list` one section, with `incident`, `metrics`, `search` the respective thing. Also in ordinary conversations and for other agents. |
+| `lumen_infrastructure_propose` | Proposes a plan to the owner (`steps`, up to twelve lines in order, each `command`, `values`, for lines from no approved task `kind` and `source`) or a changing line of an approved task (`command`, `values`): `system_id`, `reason`, for plans from no task `risk`, `rollback`, `sources`; `replaces` closes open proposals that the new one replaces; `wish` names the request the plan is for and notes it as prepared. The proposal waits seven days. Runs nothing. |
+| `lumen_infrastructure_read` | Without arguments the overview (emergency stop, last check, one line per proposal, incident and system, numbers). With `system` one system whole (way of access, MCP prefix `tools`, level, lock, standard, the three states, the notes of its collection: profile, tasks with approval status and commands, without note text; findings, plans, readings and everything else that concerns it), with `proposal` a change proposal with its outcome, with `list` one section (beside `system` of that one), with `incident`, `metrics`, `search` the respective thing. Also in ordinary conversations and for other agents. |
 
 **Sources** are addresses (`https://…`) that the conversation has actually read with `lumen_web_read`.
 The server checks this against the receipt of the reading and enters its time as the reading date; a page
@@ -1933,22 +2050,22 @@ not read is refused.
 recorded after it (section “State check and questions”, “Judged completely”). The three states apply
 until Lumen records them anew. If a run has reported, its entries are visible only after it has finished; until then
 the previous state stays visible. If a run finishes with a report, the entries that it has superseded
-or that an aborted reported run left behind are removed. Plans stay until they are
-replaced or removed (at most 50, at most 200 entries per task).
+or that an aborted reported run left behind are removed. A task records at most 400 entries.
 
 **Other agents:** `lumen_infrastructure_read` stands in the account catalogue. A paired device with the
 capability `services` reads it through Lumen’s MCP endpoint with
 `lumen_server_read("lumen_infrastructure_read")`. Through this access the device can neither record findings
-nor put forward plans or run commands.
+nor propose changes or run commands.
 
 **Regular check.** A routine can, according to the rights of the person, read systems, record findings
-and put forward plans. If it reports a system as completely judged, that counts like any other check.
+and propose changes. If it reports a system as completely judged, that counts like any other check.
 As in every run, the outflow guard rail applies. A connection entered as a system only reads.
 
 ## Data and interfaces
 
 Migration `204_infrastructure.sql`, purely additive: `infrastructure_systems`,
-`infrastructure_tasks`, `infrastructure_findings`, `infrastructure_plans`. Migration
+`infrastructure_tasks`, `infrastructure_findings`, `infrastructure_plans` (no longer read or written:
+it held plans that were only shown, and stays for the way back to the version before). Migration
 `205_infrastructure_ssh.sql`, likewise additive: `infrastructure_systems` gets `ssh` (reference
 to the access, not a secret), `collection` and `locked`, `connection_id` may be empty (exactly
 one of the ways of access); new is `infrastructure_guides` (approvals). Migration
@@ -2034,18 +2151,17 @@ stays untouched.
 | `POST /api/infrastructure/allowances` | `{proposal_id,line,hash}`: allow a step that ran with permission and was checked afterwards to run without asking from then on (only the person in the browser) |
 | `POST /api/infrastructure/allowances/{id}/renew` | allow a paused permission again, as long as its task has the allowed content |
 | `DELETE /api/infrastructure/allowances/{id}` | take back a permission at once |
-| `POST /api/infrastructure/proposals/{id}/approve` | `{plan}`: the owner’s permission for exactly this plan, as shown (browser; `plan` is the hash from `GET /api/infrastructure`); answer `executing`, the outcome follows in `GET /api/infrastructure` |
-| `POST /api/infrastructure/proposals/{id}/approve-series` | `{plans:{id:plan}}`: one permission for exactly the open plans shown of the same run (browser); they run one after another |
-| `POST /api/infrastructure/proposals/{id}/decline` | refuse (browser) |
+| `POST /api/infrastructure/proposals/{id}/approve` | `{plan}`: the owner’s permission for exactly this plan, as shown (browser or phone; `plan` is the hash from `GET /api/infrastructure`); answer `executing`, the outcome follows in `GET /api/infrastructure` |
+| `POST /api/infrastructure/proposals/{id}/approve-series` | `{plans:{id:plan}}`: one permission for exactly the open plans shown of the same run (browser or phone); they run one after another |
+| `POST /api/infrastructure/proposals/{id}/decline` | refuse (browser or phone) |
 | `POST /api/infrastructure/actions` | `{object_id, action}`: shows the line of an action (`start`, `stop`, `restart`) on a part; with `line` and `hash` from this preview the permission (browser): answer `executing`, then the check afterwards |
-| `POST /api/infrastructure/stop` | `{stopped}`: emergency stop of the account (browser) |
+| `POST /api/infrastructure/stop` | `{stopped}`: emergency stop of the account (on: browser or phone; off: browser) |
 | `POST /api/infrastructure/desired/{id}` | `{name, points}`: confirm or change a Soll (only the person in the browser); replaces the confirmed one of the same kind or group |
 | `DELETE /api/infrastructure/desired/{id}` | discard a proposal or remove a Soll (browser) |
 | `POST /api/infrastructure/advisories/{id}/dismiss` | “Does not concern me”: put a vendor notice aside (browser) |
 | `POST /api/infrastructure/wishes/{id}/decline` | “Deny”: put an open request aside (browser) |
 | `POST /api/infrastructure/guides` | `{system_id, note_id, hash}`: approve a task |
 | `DELETE /api/infrastructure/guides/{id}` | take back an approval |
-| `DELETE /api/infrastructure/plans/{id}` | remove a plan |
 | `POST /api/infrastructure/tasks` | A button of the app: a fixed task text (`order` with `systems`, optionally `finding`, `note`, `proposal` and `prompt`: check state, get to know, draft or run a task, read in the inventory, patch all systems, fix a finding, prepare the update, prepare a request) |
 
 All routes require the area `services`, creating a task additionally the
@@ -2070,6 +2186,10 @@ shown without HTML, Markdown or images. Only the checked source addresses are li
   `wish` and its field 422, wrong system and foreign ID 404; “Deny”; passed on in conversation
   (known by the name), from the person themselves (without a system: one task over several systems), unknown. Rust: `infrastructure_wishes::tests` (sender line, check). Browser:
   `web/tests/infrastructure-wish.browser.js`.
+- Working on a request, `tests/test_infrastructure_wishes.py::test_the_run_that_records_a_wunsch_from_a_mail_proposes_the_plan_and_it_waits`:
+  an ordinary conversation reads a mail of a person of the house (an account on this server, no contact), records the
+  request, reads the system, proposes a plan that waits for the permission and saves the answer as a draft; the
+  request the plan names is prepared by that run (“Next” then 404), one of an unknown sender stays open.
 - Block 2f, `tests/test_infrastructure_desired.py::test_a_soll_is_confirmed_by_the_owner_and_every_check_tells_a_deviation_and_a_change_not_by_lumen`:
   Lumen proposes a Soll (unknown group 404, duplicate point 422), a finding for a Soll not yet
   confirmed is refused; another account does not see or confirm it; after the
@@ -2215,7 +2335,7 @@ shown without HTML, Markdown or images. Only the checked source addresses are li
   account; loopback, link-local and unspecified addresses as well as inputs that are no address
   refused; throttle; a service connection with the one operation `GET /` yields the first task.
   Changing: a proposal runs nothing; level “read only” accepts no proposal; execution only
-  after permission in the browser, once; allowing by another account and a paired device refused, no
+  after permission in the browser or on the phone, once; allowing by another account and a paired device refused, no
   tool for allowing; expired, refused; changed task, withdrawn target, lock, level
   back, emergency stop between proposal and allowing; a different line or different values than proposed;
   second change at the same time; failed command; changing call with the body of the task,

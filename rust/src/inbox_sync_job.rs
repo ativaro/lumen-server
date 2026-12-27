@@ -1,7 +1,7 @@
 //! One bounded header-sync portion; account and request revisions fence publication. Of a mailbox a connection carries
 //! only the inbox is looked at (`look`): what arrived is kept and told as for any other, nothing is filled in.
 use crate::{
-    access::Database,
+    access::{Database, RequestTransaction},
     account_sign_in,
     api::{ApiError, invalid},
     mail_folders::{Principal, Read as MailRead},
@@ -157,14 +157,15 @@ async fn publish(
     if current["revision"] != account["revision"] {
         return Ok(false);
     }
-    let revision: Option<i64> =
-        sqlx::query_scalar("SELECT revision FROM inbox_sync_state WHERE account_id=$1 FOR UPDATE")
-            .bind(id)
-            .fetch_optional(tx.connection())
-            .await?;
-    if revision != state["revision"].as_i64() {
+    // `marked`: a watch marked the inbox due (`due`) while this was read.
+    let now: Option<(i64, bool)> = sqlx::query_as("SELECT revision,next_due IS DISTINCT FROM $2::text::timestamptz FROM inbox_sync_state WHERE account_id=$1 FOR UPDATE")
+        .bind(id)
+        .bind(state["next_due"].as_str())
+        .fetch_optional(tx.connection())
+        .await?;
+    let Some((_, marked)) = now.filter(|now| Some(now.0) == state["revision"].as_i64()) else {
         return Ok(false);
-    }
+    };
     let active = if discovering {
         let mut listed = result["folders"].as_array().ok_or_else(invalid)?.clone();
         // The inbox comes first in every round.
@@ -248,10 +249,38 @@ async fn publish(
     }
     let unfinished:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM inbox_sync_folders WHERE account_id=$1 AND folder=ANY($2) AND NOT complete)").bind(id).bind(&names).fetch_one(tx.connection()).await?;
     let minutes = state["minutes"].as_i64().unwrap_or(5).max(1);
-    sqlx::query("UPDATE inbox_sync_state SET next_due=now()+make_interval(secs=>$2),requested=$3,last_error='',revision=revision+1 WHERE account_id=$1").bind(id).bind(if unfinished {0.0}else{minutes as f64*60.0}).bind(state["requested"]==true&&unfinished).execute(tx.connection()).await?;
+    // A finished round: the next begins one interval after this one began, also where only the inbox was looked at
+    // since (a watch), so that new mail does not push the other folders back.
+    sqlx::query("UPDATE inbox_sync_state SET next_due=CASE WHEN discovered+make_interval(secs=>$2)>now() THEN discovered+make_interval(secs=>$2) ELSE now()+make_interval(secs=>$2) END,requested=$3,last_error='',revision=revision+1 WHERE account_id=$1").bind(id).bind(if unfinished {0.0}else{minutes as f64*60.0}).bind(state["requested"]==true&&unfinished).execute(tx.connection()).await?;
+    if marked {
+        due(&mut tx, id, false).await?;
+    }
     account_sign_in::clear(&mut tx, Store::Mail, id).await?;
     crate::events::account(&mut tx, "inbox.changed", json!({"id":id})).await?;
     tx.commit().await?;
+    Ok(true)
+}
+/// New mail may be there: the inbox is read next. `false`: not now, because she fetches by hand only, or a failed
+/// read waits out its pause (`failure`). `anyway` ends that pause: a watch has just reached the server again.
+pub(crate) async fn due(
+    tx: &mut RequestTransaction,
+    id: Uuid,
+    anyway: bool,
+) -> Result<bool, ApiError> {
+    let minutes: Option<i32> = sqlx::query_scalar("UPDATE inbox_sync_state s SET next_due=now(),cursor=0 FROM (SELECT coalesce((SELECT (payload->>'poll_minutes')::int FROM inbox_preferences WHERE owner_id=lumen_uid()),5) AS minutes) p WHERE s.account_id=$1 AND (s.last_error='' OR $2) AND p.minutes>0 RETURNING p.minutes")
+        .bind(id)
+        .bind(anyway)
+        .fetch_optional(tx.connection())
+        .await?;
+    let Some(minutes) = minutes else {
+        return Ok(false);
+    };
+    // Where the round is old anyway, a new one begins and reads the inbox first by itself.
+    sqlx::query("UPDATE inbox_sync_folders f SET before_uid=NULL,complete=false,lowest_missing=NULL FROM inbox_sync_state s WHERE s.account_id=f.account_id AND f.account_id=$1 AND f.folder='INBOX' AND (s.discovered>now()-make_interval(mins=>$2) OR EXISTS(SELECT 1 FROM inbox_sync_folders o WHERE o.account_id=f.account_id AND NOT o.complete AND o.before_uid IS NULL))")
+        .bind(id)
+        .bind(minutes)
+        .execute(tx.connection())
+        .await?;
     Ok(true)
 }
 /// Days a look reaches back at most. After a longer pause the person is told.

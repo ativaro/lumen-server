@@ -176,7 +176,8 @@ pub(crate) async fn check(
         || saved["purpose"] != "user"
         || saved["current"] != true
         || saved["trashed"] != false
-        || saved["name"] != name
+        // A numbered one may stand under another name; the fingerprint below holds the one asked for.
+        || (meta["numbered"] != true && saved["name"] != name)
         || saved["size"] != meta["size"]
         || saved["size"] != transfer.size
         || saved["sha256"] != meta["sha256"]

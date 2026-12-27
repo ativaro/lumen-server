@@ -62,6 +62,14 @@ async page => {
  await page.clock.fastForward(4100);
  await page.getByRole('alert').filter({hasText:'Access revoked'}).waitFor();
  check(await page.locator('.photos-card').count()===0,'Revoked status reads remove protected gallery content');
+ // The view starts anew without its photos: the reason stays all the same, with the way to load them again.
+ await page.clock.runFor(1000);
+ check(await page.getByRole('alert').filter({hasText:'Access revoked'}).count()===1&&await page.getByRole('button',{name:'Neu laden',exact:true}).filter({hasText:'Neu laden'}).count()===1,'Why the photos are gone stays, with the way back');
+ await open('gone');
+ await page.clock.fastForward(4100);
+ await page.waitForFunction(()=>window.__photos.reads.filter(r=>r.path==='/api/photos').length>1);
+ await page.clock.runFor(1000);
+ check(await page.getByRole('alert').filter({hasText:'No longer there'}).count()===1&&await page.locator('.photos-card').count()===0,'Photos that are no longer there leave their reason');
  await open('revoked-empty');
  await page.evaluate(()=>window.__photos.complete());
  await page.locator('.photos-detail-toggle').click();

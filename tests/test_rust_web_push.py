@@ -504,6 +504,28 @@ def test_what_waits_for_her_is_asked_as_a_question_where_she_asked(push_service,
     assert arrived(push_service, browser) == ([] if asked_on == "phone" else [ASKS])
 
 
+def test_a_run_a_restart_interrupted_says_that_what_it_prepared_still_waits(push_service, push_api, monkeypatch, tmp_path):
+    monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
+    api, _ = push_api
+    anna, chat = others_chat()
+    owner, user = anna.client, anna.account
+    phone, browser = with_both(api, owner, user)
+    monkeypatch.setattr(native_worker, "respond", holds(chat, 2))
+    identity = submit(phone, "Leg alles ab.", tools=True)
+    native_worker.execute(identity)
+    assert settle(identity)["state"] == "completed", settle(identity)["error"]
+    with connection() as db:
+        # As a restart finds it: still running, with no further start left, and nothing said yet.
+        db.execute("DELETE FROM notifications WHERE user_id=%s", (user["id"],))
+        db.execute("""UPDATE tasks SET state='running',lease_until=now()-interval '1 second',
+                      engine_trace=jsonb_set(coalesce(engine_trace,'{}'),'{resume}','{"count":3}') WHERE id=%s""", (identity,))
+    native_worker.recover_expired()
+    with connection() as db:
+        assert db.execute("SELECT state FROM tasks WHERE id=%s", (identity,)).fetchone()["state"] == "interrupted"
+    (notice,) = going_out(user)
+    assert (notice["source_key"], notice["title"]) == ("task-approval:" + identity, WAITS), notice
+
+
 @pytest.mark.parametrize("seen", ["conversation", "page of the run", "chat"])
 def test_a_visible_window_has_seen_the_answer_to_a_question_from_the_browser(push_service, push_api, monkeypatch, seen):
     from test_answer_notice import joined

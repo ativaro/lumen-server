@@ -121,6 +121,29 @@ def backup_size():
     return total + 16 * 1024**2  # Tar headers and small recovery metadata.
 
 
+def leave_out(path, folder):
+    """Cuts `folder` out of the tar file at `path`, in place; every other member stays byte for byte.
+
+    GNU tar's own --delete leaves a broken file on what `docker cp` writes."""
+    with tarfile.open(path) as archive:
+        members = archive.getmembers()
+        ends = [member.offset for member in members[1:]] + [archive.offset]
+    with path.open("r+b") as stream:
+        written = 0
+        for member, end in zip(members, ends):
+            if (member.name.removeprefix("./") + "/").startswith(folder + "/"):
+                continue
+            for start in range(member.offset, end, 1024**2):
+                stream.seek(start)
+                block = stream.read(min(1024**2, end - start))
+                stream.seek(written)
+                stream.write(block)
+                written += len(block)
+        stream.truncate(written)
+        stream.seek(written)
+        stream.write(bytes(1024))  # The end of a tar file.
+
+
 def private(path):
     path = Path(path).resolve(strict=True)
     if not path.is_file() or path.stat().st_mode & 0o077:
@@ -194,6 +217,8 @@ def backup(args, *, keep_stopped=False):
                         raise ValueError("Expected exactly one container for " + service)
                     with (bundle / (name + ".tar")).open("wb") as output:
                         run(["docker", "cp", container + ":" + path + "/.", "-"], output=output, reserve_bytes=reserve)
+                # Lumen loads the engine again from its makers: it is no part of a recovery copy.
+                leave_out(bundle / "app.tar", "code-runtime/engine")
                 shutil.copyfile(ROOT / ".env", bundle / "server.env")
                 (bundle / "server.env").chmod(0o600)
                 with (bundle / "source.tar").open("wb") as output:

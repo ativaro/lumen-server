@@ -3,12 +3,14 @@
 Nobody finds what they could not read: membership, the time of joining, words changed or taken back, foreign accounts.
 """
 import uuid
+from datetime import datetime, timedelta, timezone
 
 from database import connection
 from test_chat import CHATS, attach, drive, edit, group, ok, people as people, person, react, send, show, withdraw
-from test_chat_links import note, post, ref
+from test_chat_links import lend, note, post, ref
 
 FIND = "lumen_chat_find(text[],uuid,timestamptz,timestamptz,boolean,uuid,bigint,integer)"
+SPOKEN = "lumen_meeting_find(text[],uuid,timestamptz,timestamptz,uuid,bigint,integer)"
 
 
 def search(who, **asked):
@@ -144,6 +146,16 @@ def test_a_reference_stays_locked_and_signs_mean_themselves(people):
     assert said(ben, q="c\\d") == ["c\\d"]
 
 
+def test_one_sign_is_searched_for_one_letter_is_not(people):
+    anna, ben, _ = people
+    chat = group(anna, ben)
+    for text in ("Kommst du?", "Ja 👍", "Bis dann"):
+        written(anna, chat, text)
+    assert said(ben, q="?") == ["Kommst du?"] and said(ben, q="👍") == ["Ja 👍"]
+    for letter in ("B", "ü", "7"):
+        assert ben.client.get("/api/search", params=dict(q=letter)).status_code == 422
+
+
 def test_a_group_shows_a_few_hits_and_then_pages_of_one_app(people):
     anna, ben, _ = people
     chat = group(anna, ben)
@@ -208,3 +220,124 @@ def test_a_hit_opens_the_stretch_around_it_and_leads_to_the_newest(people):
         response = who.client.get(f"{CHATS}/{where}", params=dict(around=message))
         assert response.status_code == 404, response.text
 
+
+
+def meeting(chat, who, title=""):
+    """A meeting of the chat that is over."""
+    with connection() as db:
+        return str(db.execute("INSERT INTO chat_meetings(id,chat_id,created_by,title,ended) "
+                              "VALUES(gen_random_uuid(),%s,%s,%s,now()) RETURNING id", (chat, who.id, title)).fetchone()["id"])
+
+
+def line(talk, chat, who, words, speaker=None, age="0 seconds"):
+    """A line of its transcript, as the server writes it (migration 350): its number."""
+    with connection() as db:
+        return db.execute("INSERT INTO meeting_lines(chat_id,meeting_id,user_id,speaker,said,words) "
+                          "VALUES(%s,%s,%s,%s,now()-%s::interval,%s) RETURNING seq",
+                          (chat, talk, who.id if who else None, speaker or who.name, age, words)).fetchone()["seq"]
+
+
+def test_what_was_said_in_a_meeting_is_found_with_who_when_and_where(people):
+    anna, ben, _ = people
+    chat = group(anna, ben, name="Garten")
+    talk = meeting(chat, anna, "Angebot")
+    written(anna, chat, "Der Preis steht noch aus")
+    first = line(talk, chat, ben, "Zum Preis sage ich vierzig Euro")
+    written(ben, chat, "Preis folgt")
+    line(talk, chat, None, "Der Preis ist zu hoch", speaker="Udo (Gast)")
+
+    found = hits(anna, q="preis")
+    assert [row["text"] for row in found] == ["Der Preis ist zu hoch", "Preis folgt", "Zum Preis sage ich vierzig Euro",
+                                              "Der Preis steht noch aus"], "said and written in one order, the newest first"
+    hit = found[2]
+    assert (hit["id"], hit["seq"], hit["chat"], hit["name"], hit["group"], hit["sender"], hit["said"]) == (
+        str(first), first, chat, "Garten", True, ben.id, {"from": "Ben", "meeting": "Angebot"})
+    assert hit["created"] and found[0]["sender"] is None and found[0]["said"]["from"] == "Udo (Gast)"
+    assert "said" not in found[1]
+    assert said(anna, q="euro preis") == ["Zum Preis sage ich vierzig Euro"], "every word has to be there"
+    written(anna, chat, "Über die Maße")
+    line(talk, chat, ben, "Über den Ärger reden wir noch")
+    assert said(anna, q="ÜBER") == ["Über den Ärger reden wir noch", "Über die Maße"], "capitals of every letter"
+    assert search(anna, q="vierzig")["names"][ben.id] == "Ben"
+
+    # The number of the line is a place of the chat: asked there, the chat names the meeting to open.
+    assert show(anna, chat, at=first)["spoken"] == {"meeting": talk, "line": first}
+    assert "spoken" not in show(anna, chat, at=found[1]["seq"]) and "spoken" not in show(anna, chat)
+    assert "spoken" not in show(anna, group(anna, ben, name="Anderswo"), at=first), "a line of another chat"
+
+
+def test_what_was_said_before_one_joined_or_after_one_left_is_not_found(people):
+    anna, ben, cleo = people
+    chat = group(anna, ben)
+    talk = meeting(chat, anna)
+    before = line(talk, chat, anna, "Geheimwort vorher")
+    ok(anna.client.post(f"{CHATS}/{chat}/members", json=dict(people=[cleo.id])))
+    line(talk, chat, anna, "Geheimwort nachher")
+    assert said(cleo, q="geheimwort") == said(cleo, q="geheimwort", chat=chat) == ["Geheimwort nachher"]
+    assert said(ben, q="geheimwort") == ["Geheimwort nachher", "Geheimwort vorher"]
+    assert "spoken" not in show(cleo, chat, at=before) and show(ben, chat, at=before)["spoken"]["line"] == before
+    asked = "SELECT lumen_meeting_find(ARRAY['%%geheimwort%%'],NULL,NULL,NULL,%s,NULL,20) AS seq"
+    stranger = person("Dora")
+    assert said(stranger, q="geheimwort") == said(stranger, q="geheimwort", chat=chat) == []
+
+    ok(anna.client.delete(f"{CHATS}/{chat}/members/{cleo.id}"))
+    assert said(cleo, q="geheimwort") == said(cleo, q="geheimwort", chat=chat) == []
+
+    # The database function asks for membership itself, and nobody but the application may call it.
+    for who, count in ((ben, 2), (cleo, 0), (stranger, 0)):
+        with connection(who.id) as db:
+            assert len(db.execute(asked, (chat,)).fetchall()) == count, who.name
+    with connection() as db:
+        for role, may in (("public", False), ("lumen_guest", False), ("lumen_app", True)):
+            assert db.execute("SELECT has_function_privilege(%s,%s,'execute') AS may", (role, SPOKEN)).fetchone()["may"] is may, role
+
+
+def test_who_chat_and_time_narrow_what_was_said_too(people):
+    anna, ben, _ = people
+    chat, other = group(anna, ben), group(anna, ben, name="Anderswo")
+    here, there = meeting(chat, anna), meeting(other, anna)
+    line(here, chat, ben, "Zaun alt", age="10 days")
+    line(here, chat, anna, "Zaun von Anna")
+    line(there, other, ben, "Zaun anderswo")
+    line(here, chat, ben, "[Hier fehlt etwas]")
+    week = (datetime.now(timezone.utc) - timedelta(days=7)).isoformat()
+    assert said(anna, q="zaun", person=ben.id) == ["Zaun anderswo", "Zaun alt"]
+    assert said(anna, q="zaun", chat=chat) == ["Zaun von Anna", "Zaun alt"]
+    assert said(anna, q="zaun", **{"from": week}) == ["Zaun anderswo", "Zaun von Anna"]
+    assert said(anna, q="zaun", to=week) == ["Zaun alt"]
+    assert said(anna, q="zaun", attachment="true") == [], "a line carries no file"
+    assert said(anna, q="fehlt") == [], "the note of a gap is not something anybody said"
+    assert said(anna, chat=chat) == [], "only words find a line: a filter alone lists the messages"
+
+
+def test_pages_go_on_through_what_was_said_and_written(people):
+    anna, ben, _ = people
+    chat = group(anna, ben)
+    talk = meeting(chat, anna)
+    for number in range(23):
+        if number % 2:
+            line(talk, chat, anna, f"Zahl {number:02}")
+        else:
+            ok(send(anna, chat, f"Zahl {number:02}"))
+    every = [f"Zahl {number:02}" for number in reversed(range(23))]
+    assert said(ben, q="zahl") == every[:5]
+    shown = search(ben, q="zahl", app="chat")["groups"][0]
+    seen = [row["text"] for row in shown["hits"]]
+    while shown["next"] is not None:
+        shown = search(ben, q="zahl", app="chat", before=shown["next"])["groups"][0]
+        assert len(shown["hits"]) <= 20
+        seen += [row["text"] for row in shown["hits"]]
+    assert seen == every
+
+
+def test_a_hit_inside_a_thing_older_than_a_full_page_comes_on_the_next(people):
+    anna, ben, _ = people
+    chat = group(anna, ben)
+    ok(post(anna, chat, lend("note", note(anna, "Wacholder im Garten"))))
+    for number in range(25):
+        ok(send(anna, chat, f"Wacholder {number:02}"))
+    first = search(ben, q="wacholder", app="chat")["groups"][0]
+    assert [row["text"] for row in first["hits"]] == [f"Wacholder {number:02}" for number in reversed(range(5, 25))]
+    second = search(ben, q="wacholder", app="chat", before=first["next"])["groups"][0]
+    assert [row["text"] for row in second["hits"]] == [f"Wacholder {number:02}" for number in reversed(range(5))] + [""]
+    assert second["hits"][-1]["found"]["title"] == "Wacholder im Garten" and second["next"] is None

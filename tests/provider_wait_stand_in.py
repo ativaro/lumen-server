@@ -10,12 +10,18 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 TEXT = "Fertig: beide Notizen sind angelegt."
 NOTES = ("Wartenotiz eins", "Wartenotiz zwei")
 PART = "Teilergebnis: 42"
+# A summary as the engine's template wants it; anything else fails its compaction.
+SUMMARY = ("## Objective\n- Go on.\n## Requirements\n- (none)\n## Decisions\n- (none)\n## Work State\n### Completed\n"
+           "- (none)\n### Active\n- (none)\n### Blocked\n- (none)\n## Next Move\n1. (none)\n## Relevant Files\n(none)\n"
+           "## Important Context\n- (none)\n")
 
 
 class Provider:
     def __init__(self):
         #: (status, headers, body) while the provider does not take requests, else None; status 0: the connection ends
-        #: without an answer, as where nobody is reached
+        #: without an answer, as where nobody is reached; -1: it says nothing, -2: it stops after the first piece of an
+        #: answer, both with the connection left open; 200: it takes the request and says in the stream of its answer
+        #: that it cannot (`body`)
         self.refuse = None
         #: (status, headers, body) for every request, also one without tools (a connection check), else None
         self.deny = None
@@ -39,6 +45,9 @@ class Provider:
         self.torn_usage = None
         #: a broken answer ends the connection as if it were whole: no length promised beforehand
         self.clean = False
+        #: how long a broken answer's connection stays open after what arrives of it, so that the engine has acted on
+        #: that before it sees the break
+        self.linger = 0
         #: path and body of every request in Anthropic's or OpenAI's Responses form
         self.typed = []
         #: tool calls sent in Anthropic's or the Responses form, for their ids
@@ -53,6 +62,14 @@ class Provider:
         #: called with the request body just before a refusal is sent
         self.on_refuse = None
         self.requests = []
+        #: (tokens, status, body): the model takes no request above so many tokens (four characters each) and answers it
+        #: like this, else None; it then reports what it read and writes the engine's summaries
+        self.window = None
+        #: the window holds the asked answer length too, as vLLM counts it
+        self.whole = False
+        self.used = 9
+        #: (refused, a summary) of every request while there is a window
+        self.weighed = []
         #: path, body and headers of every request in Google's Interactions form (Gemini through OpenCode Zen)
         self.interactions = []
         #: status of every request of a run (one with tools), in order
@@ -97,13 +114,17 @@ def provider():
                 raw = b"".join(part + b"\n\n" for part in raw.split(b"\n\n")[:-1][:cut])
                 self.close_connection = True
             self.wfile.write(raw)
+            if cut and state.linger:
+                self.wfile.flush()
+                time.sleep(state.linger)
 
         def usage(self, cut, whole):
             return state.torn_usage if cut and state.torn_usage else whole
 
         def stream(self, delta, finish, cut=0):
             chunk = {"id": "wait", "object": "chat.completion.chunk", "created": int(time.time()), "model": "warte"}
-            usage = self.usage(cut, {"prompt_tokens": 9, "completion_tokens": 5, "total_tokens": 14})
+            usage = self.usage(cut, {"prompt_tokens": state.used, "completion_tokens": 5,
+                                     "total_tokens": state.used + 5})
             deltas = delta if isinstance(delta, list) else [delta]
             raw = "".join("data: " + json.dumps({**chunk, **part}) + "\n\n" for part in (
                 *({"choices": [{"index": 0, "delta": one, "finish_reason": None}]} for one in deltas),
@@ -132,7 +153,15 @@ def provider():
             closes a tool call with the call's block, before the answer ends."""
             done = sum(part.get("type") == "tool_result" for message in value["messages"]
                        for part in message["content"] if isinstance(part, dict))
-            names, step = self.step(value, done)
+            names = [tool["name"] for tool in value.get("tools") or []]
+            # A test's own model decides instead, for every request of a run.
+            if state.script and names:
+                step = state.script(value)
+                if step:
+                    state.replies += 1
+                    step = step[0], json.dumps(step[1])
+            else:
+                names, step = self.step(value, done)
             if step:
                 block, delta, reason = ({"type": "tool_use", "id": f"toolu_{state.replies}", "name": step[0], "input": {}},
                                         {"type": "input_json_delta", "partial_json": step[1]}, "tool_use")
@@ -208,6 +237,20 @@ def provider():
             if state.deny:
                 status, headers, body = state.deny
                 return self.send(status, body, headers)
+            if state.window:
+                tokens, status, body = state.window
+                state.used = len(json.dumps([value.get("messages"), value.get("tools")], ensure_ascii=False)) // 4
+                # The request for a summary names the tools too: only its last words tell.
+                said = json.dumps(value.get("messages", [])[-1:])
+                # The first summary of a session, and every later one.
+                summary = "summarize the conversation above" in said or "Update the existing checkpoint" in said
+                asked = value.get("max_completion_tokens") or value.get("max_tokens") or 0
+                over = state.used + (asked if state.whole else 0) > tokens
+                state.weighed.append((over, summary))
+                if over:
+                    return self.send(status, body)
+                if summary:
+                    return self.stream({"content": SUMMARY}, "stop")
             if "/interactions" in self.path:
                 state.interactions.append((self.path, value, {name.lower(): text for name, text in self.headers.items()}))
                 return self.interaction(state.cut_answer.pop(0) if state.cut_answer and value.get("tools") else 0)
@@ -233,9 +276,26 @@ def provider():
                 state.seen.append(status)
                 if state.on_refuse:
                     state.on_refuse(value)
-                if not status:
+                if status <= 0:
                     self.close_connection = True
+                    if status == -2:
+                        self.send_response(200)
+                        self.send_header("Content-Type", "text/event-stream")
+                        self.end_headers()
+                        piece = {"id": "wait", "object": "chat.completion.chunk", "created": 0, "model": "warte",
+                                 "choices": [{"index": 0, "delta": {"content": "Ich "}, "finish_reason": None}]}
+                        self.wfile.write(f"data: {json.dumps(piece)}\n\n".encode())
+                        self.wfile.flush()
+                    if status:
+                        # Until the caller goes away.
+                        self.connection.settimeout(900)
+                        try:
+                            self.connection.recv(1)
+                        except OSError:
+                            pass
                     return None
+                if status == 200:
+                    return self.events(f"data: {json.dumps(body)}\n\ndata: [DONE]\n\n".encode())
                 return self.send(status, body, headers)
             if state.times == 0:
                 time.sleep(state.slow)
@@ -244,10 +304,11 @@ def provider():
             if state.script:
                 step = state.script(value)
                 if not step:
-                    return self.stream({"content": TEXT}, "stop")
-                return self.stream({"tool_calls": [{"index": 0, "id": f"call_{done}", "type": "function",
+                    return self.stream({"content": TEXT}, "stop", self.cut(tools, False))
+                state.replies += 1  # its own id, also where a shortening took the earlier results away
+                return self.stream({"tool_calls": [{"index": 0, "id": f"call_{state.replies}", "type": "function",
                                                     "function": {"name": step[0], "arguments": json.dumps(step[1])}}]},
-                                   "tool_calls")
+                                   "tool_calls", self.cut(tools, True))
             # A subtask answers with its result; a woken run just answers.
             if "Rechne nach" in said or "Lumen hat sich selbst geweckt" in said:
                 # Where the test lets a run write before a step, these read something first.

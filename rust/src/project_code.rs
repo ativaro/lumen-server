@@ -1,6 +1,6 @@
 //! Explicit Code actions keep the to-do, Code revision and private run separate.
 use crate::{
-    access::{Database, Device, RequestTransaction},
+    access::{Database, Device, RequestTransaction, ToolCall},
     api::{ApiError, invalid},
     project_collections,
 };
@@ -9,6 +9,7 @@ use axum::{
     extract::{Path, Request, State},
     http::{HeaderMap, Method, StatusCode, Uri},
 };
+use futures_util::FutureExt;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::types::Json as SqlJson;
@@ -309,6 +310,7 @@ pub(crate) async fn start(
         return Err(changed());
     }
     let mut remote = None;
+    let mut replayed = false;
     if code["kind"] == "automation"
         && code["definition"]["flow"]
             .as_str()
@@ -328,6 +330,7 @@ pub(crate) async fn start(
         .bind(format!("pt:{id}:{}", body.request_id))
         .fetch_one(tx.connection())
         .await?;
+        replayed = existing;
         if !existing
             && matches!(
                 source["trigger"]["kind"].as_str(),
@@ -345,18 +348,17 @@ pub(crate) async fn start(
                 crate::code_workflow::event_binding(&mut read, &source, principal).await?;
             read.commit().await?;
             let mut read = project_collections::begin(&db, &headers, &method, &uri).await?;
-            let mut value = crate::code_workflow::event_snapshot(
-                &db,
-                &mut read,
-                &source,
-                &Value::Null,
-                principal,
-            )
-            .await?;
-            value["binding"] = binding;
+            let seen =
+                crate::code_workflow::event_lookup(&mut read, &source, &Value::Null, principal)
+                    .await?;
+            // No connection is held while the mailbox or calendar answers.
             read.commit().await?;
+            let mut value = seen.read(&db).await?;
+            value["binding"] = binding;
             remote = Some(value);
             tx = project_collections::begin(&db, &headers, &method, &uri).await?;
+            // What may be read is asked again before anything is written.
+            crate::code_workflow::event_lookup(&mut tx, &source, &Value::Null, principal).await?;
             (project_row, todo, code, proof) = entry(&mut tx, project, id, true).await?;
             if original != (proof.entry, proof.revision, proof.device)
                 || todo["revision"] != body.revision
@@ -366,7 +368,7 @@ pub(crate) async fn start(
             }
         }
     }
-    let result = publish(
+    let mut result = publish(
         &db,
         &mut tx,
         &body,
@@ -374,6 +376,12 @@ pub(crate) async fn start(
         remote.as_ref(),
     )
     .await?;
+    if replayed && result["kind"] == "flow" {
+        let again = || viewer(&db, &headers, &method, &uri, project, id).boxed();
+        let (next, run) = crate::code_flow::public(&db, tx, &again, result["run"].take()).await?;
+        tx = next;
+        result["run"] = run;
+    }
     tx.commit().await?;
     Ok(Json(result))
 }
@@ -410,7 +418,6 @@ async fn publish(
                 .map_err(|_| invalid())?["version"]
                 == 3;
         let run = crate::code_flow::start(
-            db,
             tx,
             &code,
             &proof,
@@ -446,7 +453,7 @@ async fn publish(
         todo["title"].as_str().ok_or_else(invalid)?,
         todo["notes"].as_str().ok_or_else(invalid)?
     );
-    if prompt.chars().count() > 20000 || prompt.contains('\0') {
+    if prompt.contains('\0') {
         return Err(invalid());
     }
     let key = format!(
@@ -466,8 +473,25 @@ async fn publish(
         crate::task_create::Start::Person,
     )
     .await?;
-    // The server put the text together from the tool and the to-do: none of it counts as her words.
-    crate::outflow::stated(tx, task, json!({"words":""})).await?;
+    // The server put the text together from the tool and the to-do: her words are what the tool she keeps says, as the
+    // text of a routine is. Who else may write the project or the to-do writes into this order too: the run has read
+    // it, by the rule for what a run reads.
+    let read = json!({"project_id":project,"item_id":id});
+    let hers = crate::outflow::own_read(
+        tx,
+        "lumen_project_task_read",
+        &read,
+        &Value::Null,
+        &[],
+        &Default::default(),
+        None,
+    )
+    .await?;
+    let mut said = json!({"words":goal});
+    if !hers {
+        said["foreign"] = json!(true);
+    }
+    crate::outflow::stated(tx, task, said).await?;
     sqlx::query("UPDATE code_library SET last_used=now(),last_task=$1 WHERE id=$2")
         .bind(task)
         .bind(proof.entry)
@@ -488,11 +512,32 @@ pub(crate) async fn result(
     headers: HeaderMap,
     uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = project_collections::begin(&db, &headers, &Method::GET, &uri).await?;
-    let result = result_value(&db, &mut tx, project, id).await?;
+    let again = || viewer(&db, &headers, &Method::GET, &uri, project, id).boxed();
+    let mut tx = again().await?;
+    let mut result = result_value(&db, &mut tx, project, id).await?;
+    if result["kind"] == "flow" {
+        let (next, run) = crate::code_flow::public(&db, tx, &again, result["run"].take()).await?;
+        tx = next;
+        result["run"] = run;
+    }
     tx.commit().await?;
     Ok(Json(result))
 }
+
+/// Who may see the action of this to-do, proven on a new transaction.
+async fn viewer(
+    db: &Database,
+    headers: &HeaderMap,
+    method: &Method,
+    uri: &Uri,
+    project: Uuid,
+    id: Uuid,
+) -> Result<RequestTransaction, ApiError> {
+    let mut tx = project_collections::begin(db, headers, method, uri).await?;
+    entry(&mut tx, project, id, false).await?;
+    Ok(tx)
+}
+/// The saved result of the own run. A flow run comes as saved: the caller shows it through `code_flow`.
 pub(crate) async fn result_value(
     db: &Database,
     tx: &mut RequestTransaction,
@@ -514,8 +559,7 @@ pub(crate) async fn result_value(
         .fetch_optional(tx.connection())
         .await?
         .ok_or(ApiError(StatusCode::NOT_FOUND, "Durchlauf nicht gefunden."))?;
-        let run = crate::code_flow::public(db, tx, run.0).await?;
-        return Ok(json!({"kind":"flow","run":run}));
+        return Ok(json!({"kind":"flow","run":run.0}));
     }
     proof.check(tx, task).await?;
     let bound = if matches!(tx.session.device, Device::Desktop { .. }) {
@@ -527,17 +571,20 @@ pub(crate) async fn result_value(
     Ok(json!({"kind":"task","run":run}))
 }
 
-pub(crate) async fn start_value(
-    db: &Database,
+/// The Code action behind a to-do as the tool found it, with what a mail or calendar start still has to ask.
+struct Linked {
+    code: Value,
+    replayed: bool,
+    /// The source's binding and the question to the mailbox or calendar.
+    ask: Option<(Value, crate::code_workflow::Lookup)>,
+}
+
+async fn linked(
     tx: &mut RequestTransaction,
     project: Uuid,
     id: Uuid,
-    revision: i64,
     operation: Uuid,
-) -> Result<Value, ApiError> {
-    if !(1..=i64::from(i32::MAX)).contains(&revision) {
-        return Err(invalid());
-    }
+) -> Result<Linked, ApiError> {
     if !tx.project_code_access().await? {
         return Err(ApiError(
             StatusCode::FORBIDDEN,
@@ -546,11 +593,12 @@ pub(crate) async fn start_value(
     }
     project_collections::current(tx, project).await?;
     let code:SqlJson<Value>=sqlx::query_scalar("SELECT to_jsonb(c) FROM code_library c JOIN project_items i ON i.code_entry_id=c.id AND i.code_revision=c.revision WHERE i.project_id=$1 AND i.id=$2 AND i.kind='manual' AND NOT i.archived AND NOT c.archived").bind(project).bind(id).fetch_optional(tx.connection()).await?.ok_or_else(changed)?;
-    let old: bool = sqlx::query_scalar(
+    let code = code.0;
+    let replayed: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM code_block_runs WHERE entry_id=$1 AND idempotency_key=$2)",
     )
     .bind(
-        code.0["id"]
+        code["id"]
             .as_str()
             .and_then(|v| v.parse::<Uuid>().ok())
             .ok_or_else(invalid)?,
@@ -558,15 +606,15 @@ pub(crate) async fn start_value(
     .bind(format!("pt:{id}:{operation}"))
     .fetch_one(tx.connection())
     .await?;
-    let mut remote = None;
-    if !old
-        && code.0["kind"] == "automation"
-        && code.0["definition"]["flow"]
+    let mut ask = None;
+    if !replayed
+        && code["kind"] == "automation"
+        && code["definition"]["flow"]
             .as_str()
             .is_some_and(|v| !v.is_empty())
     {
         let plan =
-            crate::code_plan::parse(code.0["definition"]["flow"].as_str().ok_or_else(invalid)?)?;
+            crate::code_plan::parse(code["definition"]["flow"].as_str().ok_or_else(invalid)?)?;
         if plan["version"] == 3 {
             let source = crate::code_plan::config(&plan["nodes"][0])?;
             if matches!(
@@ -581,23 +629,82 @@ pub(crate) async fn start_value(
                     ),
                 };
                 let binding = crate::code_workflow::event_binding(tx, &source, principal).await?;
-                let mut value =
-                    crate::code_workflow::event_snapshot(db, tx, &source, &Value::Null, principal)
-                        .await?;
-                value["binding"] = binding;
-                remote = Some(value);
+                let seen = crate::code_workflow::event_lookup(tx, &source, &Value::Null, principal)
+                    .await?;
+                ask = Some((binding, seen));
             }
         }
     }
+    Ok(Linked {
+        code,
+        replayed,
+        ask,
+    })
+}
+
+/// A flow run as the caller of a tool may see it (`code_flow::public` for a call).
+pub(crate) async fn shown_to_tool(
+    db: &Database,
+    mut call: ToolCall,
+    proof: &[u8],
+    project: Uuid,
+    id: Uuid,
+    run: Value,
+) -> Result<(ToolCall, Value), ApiError> {
+    let checked = match crate::code_flow::sources(&mut call.request, &run).await {
+        Ok(Some(seen)) => {
+            let ask = async { Ok(seen.read(db).await) };
+            let (next, now) = crate::tool::unlocked(db, call, proof, ask).await?;
+            call = next;
+            crate::project_tool::scope(&mut call, Some(project), true, db.origin()).await?;
+            entry(&mut call.request, project, id, false).await?;
+            let answer = now.and_then(|now| crate::code_result::holds(&run, &now));
+            crate::code_flow::sources(&mut call.request, &run)
+                .await
+                .and(answer)
+        }
+        other => other.map(|_| ()),
+    };
+    Ok((call, crate::code_flow::shown(run, checked)?))
+}
+
+pub(crate) async fn start_value(
+    db: &Database,
+    mut call: ToolCall,
+    proof: &[u8],
+    project: Uuid,
+    id: Uuid,
+    revision: i64,
+    operation: Uuid,
+) -> Result<(ToolCall, Value), ApiError> {
+    if !(1..=i64::from(i32::MAX)).contains(&revision) {
+        return Err(invalid());
+    }
+    let mut found = linked(&mut call.request, project, id, operation).await?;
+    let mut remote = None;
+    if let Some((binding, seen)) = found.ask.take() {
+        let (next, mut value) =
+            crate::tool::unlocked_reading(db, call, proof, seen.read(db)).await?;
+        call = next;
+        // Nothing was held while the mailbox or calendar answered: scope, action and source are asked again.
+        crate::project_tool::scope(&mut call, Some(project), true, db.origin()).await?;
+        found = linked(&mut call.request, project, id, operation).await?;
+        if !found.replayed && found.ask.as_ref().is_none_or(|(now, _)| *now != binding) {
+            return Err(changed());
+        }
+        value["binding"] = binding;
+        remote = Some(value);
+    }
+    let tx = &mut call.request;
     let loaded = entry(tx, project, id, true).await?;
     if loaded.1["revision"] != revision
         || loaded.1["archived"] == true
-        || loaded.2["id"] != code.0["id"]
-        || loaded.2["revision"] != code.0["revision"]
+        || loaded.2["id"] != found.code["id"]
+        || loaded.2["revision"] != found.code["revision"]
     {
         return Err(changed());
     }
-    publish(
+    let mut result = publish(
         db,
         tx,
         &Start {
@@ -607,7 +714,14 @@ pub(crate) async fn start_value(
         loaded,
         remote.as_ref(),
     )
-    .await
+    .await?;
+    if found.replayed && result["kind"] == "flow" {
+        let run = result["run"].take();
+        let (next, run) = shown_to_tool(db, call, proof, project, id, run).await?;
+        call = next;
+        result["run"] = run;
+    }
+    Ok((call, result))
 }
 
 #[derive(Deserialize)]
@@ -679,26 +793,24 @@ pub(crate) async fn advance(
                 proof.device,
             );
             let source = crate::code_plan::config(&run["value"]["plan"]["nodes"][0])?;
-            let remote_proof = run["value"]["remote_proof"].clone();
+            let mut remote_proof = run["value"]["remote_proof"].clone();
+            let own = crate::code_v3::own_mail(&mut tx, &run, &mut remote_proof).await?;
             tx.commit().await?;
             let mut read = project_collections::begin(&db, &headers, &method, &uri).await?;
             let principal = crate::code_content::Principal {
                 device: crate::task_read::device(&read),
                 bound: proof.device.is_some(),
             };
-            let current = crate::code_workflow::event_snapshot(
-                &db,
-                &mut read,
-                &source,
-                &remote_proof,
-                principal,
-            )
-            .await?;
+            let seen =
+                crate::code_workflow::event_lookup(&mut read, &source, &remote_proof, principal)
+                    .await?;
             read.commit().await?;
-            if current["proof"] != remote_proof {
+            let mail = seen.read(&db).await?;
+            if !own && mail["proof"] != remote_proof {
                 return Err(changed());
             }
             tx = project_collections::begin(&db, &headers, &method, &uri).await?;
+            crate::code_workflow::event_lookup(&mut tx, &source, &remote_proof, principal).await?;
             let (_, _, _, current) = entry(&mut tx, project, id, body.action != "cancel").await?;
             proof = current;
             run = flow(&mut tx, id, proof.entry).await?;
@@ -712,6 +824,9 @@ pub(crate) async fn advance(
                 )
             {
                 return Err(changed());
+            }
+            if own {
+                crate::code_v3::adopt_mail(&mut tx, &mut run, &mail).await?;
             }
         }
         let mut prepared = None;
@@ -746,7 +861,8 @@ pub(crate) async fn advance(
                 proof = current;
                 run = flow(&mut tx, id, proof.entry).await?;
                 if result.as_ref().is_ok_and(|v| v["state"] == "sending") {
-                    let public = crate::code_flow::public(&db, &mut tx, run).await?;
+                    let again = || viewer(&db, &headers, &method, &uri, project, id).boxed();
+                    let (tx, public) = crate::code_flow::public(&db, tx, &again, run).await?;
                     tx.commit().await?;
                     return Ok(Json(json!({"kind":"flow","run":public})));
                 }

@@ -15,6 +15,7 @@ use crate::{
     chat, chat_meeting_dates as dates,
     infrastructure_shares::act_as,
     livekit::{self, LiveKit, Missed},
+    media_catalog, meeting_recording,
     notification_delivery::{self as delivery, Notice},
 };
 use axum::{
@@ -114,7 +115,7 @@ async fn hosted(
 }
 
 /// The meetings of the caller's chats that are on or set. `on` is false where meetings are not set up, and then
-/// there is nothing to show.
+/// there is nothing to show. `hears`: what is said can be written, so the page offers the transcript.
 pub(crate) async fn list(
     State(db): State<Database>,
     headers: HeaderMap,
@@ -127,11 +128,13 @@ pub(crate) async fn list(
     let rows: Vec<(Uuid, i32, SqlJson<Value>)> = sqlx::query_as(sqlx::AssertSqlSafe(format!("SELECT m.id,m.link,jsonb_build_object('id',m.id,'chat',m.chat_id,'title',m.title,'starts',m.starts,'created',m.created,'by',m.created_by,'host',{HOST},'script',m.script,'ring',(SELECT jsonb_build_object('seconds',ceil(extract(epoch FROM (n.origin->>'ring')::timestamptz-clock_timestamp()))::int,'group',CASE WHEN c.kind='group' THEN c.name END) FROM notifications n WHERE n.user_id=lumen_uid() AND n.source_key='meeting:'||m.id AND NOT n.read AND NOT n.resolved AND NOT n.archived AND n.snoozed_until IS NULL AND (n.origin->>'ring')::timestamptz>clock_timestamp())) FROM chat_meetings m JOIN chats c ON c.id=m.chat_id WHERE {OPEN} ORDER BY coalesce(m.starts,m.created),m.id")))
         .fetch_all(tx.connection())
         .await?;
+    let taped = meeting_recording::taping();
     let mut meetings: Vec<Value> = rows
         .into_iter()
         .map(|(id, link, row)| {
             let mut meeting = row.0;
             meeting["key"] = json!(live.guest_key(id, link));
+            meeting["recording"] = json!(taped.contains(&id));
             meeting
         })
         .collect();
@@ -144,7 +147,9 @@ pub(crate) async fn list(
         }
     }
     tx.commit().await?;
-    Ok(Json(json!({"on": true, "meetings": meetings})))
+    Ok(Json(
+        json!({"on": true, "hears": media_catalog::speech_ready(), "meetings": meetings}),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -531,7 +536,7 @@ pub(crate) async fn gate(
     );
     let guests = live.guests_in(&asked);
     if !guests.is_empty() {
-        let _slot = crate::chat_guests::slot()?;
+        let _slot = crate::chat_guests::turn().await?;
         for guest in guests {
             if db.guest_barred(guest).await? {
                 return Err(ApiError(
@@ -580,9 +585,10 @@ pub(crate) async fn invitation(
 ) -> Result<Json<Value>, ApiError> {
     let Json(body) = body.map_err(|_| invalid())?;
     let live = livekit::load().ok_or(OFF)?;
-    let (_, found) = guest(&db, &live, &body.key).await?;
+    let (meeting, found) = guest(&db, &live, &body.key).await?;
+    let recording = meeting_recording::taping().contains(&meeting);
     Ok(Json(
-        json!({"title": found.title, "by": found.by, "starts": found.starts, "script": found.script}),
+        json!({"title": found.title, "by": found.by, "starts": found.starts, "script": found.script, "recording": recording}),
     ))
 }
 

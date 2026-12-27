@@ -10,7 +10,7 @@ async tab=>{
  let calls=await page.evaluate(()=>JSON.parse(document.querySelector('#fixture-log').textContent));
  assert(!calls.some(c=>c.path==='/api/inbox/preferences/calendar'&&c.body?.event_styles),'New colour stays with the unsaved form');
  await page.getByRole('button',{name:'Speichern und einladen',exact:true}).click();
- await page.getByRole('alert').waitFor({state:'visible'});
+ await page.getByRole('alert').filter({hasText:'Kennzeichnung vorübergehend nicht erreichbar'}).waitFor({state:'visible'});
  assert(await page.getByRole('button',{name:'Label entfernen: Arbeit',exact:true}).isVisible() && await page.evaluate(()=>document.querySelector('.li-event-title input').value==='Gemeinsam planen'),'Saved event and label remain available after preference failure');
  await page.getByRole('button',{name:'Speichern und einladen',exact:true}).click();
  await page.getByRole('button',{name:'Im Schreibplatz prüfen',exact:true}).waitFor({state:'visible'});

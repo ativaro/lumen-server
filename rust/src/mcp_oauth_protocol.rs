@@ -325,13 +325,15 @@ pub(crate) fn registration(
 }
 
 /// A client the person created at the service themselves, for a service that signs up no program.
-/// The secret is optional: some services hand out an identifier only.
+/// The secret is optional: some services hand out an identifier only. `preferred` counts where the service lists
+/// no way at all of signing in.
 pub(crate) fn own_client(
     id: &str,
     secret: &str,
     metadata: &Value,
     issuer: &str,
     redirect: &str,
+    preferred: Option<&str>,
 ) -> Result<Value, ApiError> {
     let offers = |method: &str| {
         metadata["token_endpoint_auth_methods_supported"]
@@ -339,9 +341,12 @@ pub(crate) fn own_client(
             .is_some_and(|v| v.iter().any(|m| m == method))
     };
     // RFC 8414: basic unless the service says otherwise.
+    let silent = metadata["token_endpoint_auth_methods_supported"].is_null();
     let method = if secret.is_empty() {
         "none"
-    } else if offers("client_secret_post") && !offers("client_secret_basic") {
+    } else if silent && preferred == Some("client_secret_post")
+        || offers("client_secret_post") && !offers("client_secret_basic")
+    {
         "client_secret_post"
     } else {
         "client_secret_basic"
@@ -457,7 +462,7 @@ mod tests {
     }
     #[test]
     fn an_own_client_authenticates_the_way_the_service_takes_it() {
-        let method = |secret: &str, offered: Value| {
+        let asked = |secret: &str, offered: Value, preferred: Option<&str>| {
             let metadata = json!({"token_endpoint_auth_methods_supported":offered});
             own_client(
                 "id",
@@ -465,10 +470,12 @@ mod tests {
                 &metadata,
                 "https://auth.test",
                 "https://lumen.test/x",
+                preferred,
             )
             .unwrap_or_else(|_| panic!("own client"))["token_endpoint_auth_method"]
                 .clone()
         };
+        let method = |secret, offered| asked(secret, offered, None);
         assert_eq!(
             method(
                 "secret",
@@ -482,6 +489,13 @@ mod tests {
             "client_secret_post"
         );
         assert_eq!(method("", Value::Null), "none");
+        // What the guide names counts only where the service is silent.
+        let post = Some("client_secret_post");
+        assert_eq!(asked("secret", Value::Null, post), "client_secret_post");
+        assert_eq!(
+            asked("secret", json!(["client_secret_basic"]), post),
+            "client_secret_basic"
+        );
     }
     #[test]
     fn a_registration_cannot_change_callback_or_token_authentication() {

@@ -10,9 +10,6 @@ use std::collections::HashSet;
 use uuid::Uuid;
 
 pub(crate) fn parse(raw: &str) -> Result<Value, ApiError> {
-    if raw.chars().count() > 30000 {
-        return Err(invalid());
-    }
     let plan: Value = serde_json::from_str(raw).map_err(|_| invalid())?;
     let object = plan.as_object().ok_or_else(invalid)?;
     let typed = plan["version"] == 3;
@@ -60,20 +57,18 @@ pub(crate) fn parse(raw: &str) -> Result<Value, ApiError> {
         {
             return Err(invalid());
         }
-        for (key, limit) in [
-            ("id", 32),
-            ("title", 160),
-            ("config", if typed { 12000 } else { 4096 }),
-        ] {
-            let value = node[key].as_str().ok_or_else(invalid)?;
-            if value.chars().count() > limit
-                || value.contains('\0')
-                || key == "title" && value.trim().is_empty()
-            {
-                return Err(invalid());
-            }
+        let text = |key: &str| {
+            node[key]
+                .as_str()
+                .filter(|v| !v.contains('\0'))
+                .ok_or_else(invalid)
+        };
+        let (id, title) = (text("id")?, text("title")?);
+        if id.chars().count() > 32 || title.chars().count() > 160 || title.trim().is_empty() {
+            return Err(invalid());
         }
-        let id = node["id"].as_str().ok_or_else(invalid)?;
+        // The config holds what Lumen is to do in this step and has no length of its own.
+        text("config")?;
         if id.len() != 32
             || !id
                 .bytes()
@@ -92,17 +87,6 @@ pub(crate) fn parse(raw: &str) -> Result<Value, ApiError> {
     }
     if typed {
         crate::code_tree::validate(nodes)?;
-        if serde_json::to_vec(&plan).map_err(|_| invalid())?.len() > 30000 {
-            return Err(invalid());
-        }
-    }
-    if !typed
-        && crate::file_upload::python_ascii(&crate::file_upload::python_json(&plan))
-            .chars()
-            .count()
-            > 30000
-    {
-        return Err(invalid());
     }
     Ok(plan)
 }

@@ -119,7 +119,7 @@ def test_a_recurring_run_sees_what_the_run_before_answered_and_the_model_decides
         native = task["_native"]
         # The rules every run nobody watches is given say it once, for all of them: no text of a kind of run.
         assert "lumen_routine_history" in context and "do not tell the person again" in context
-        earlier = value(call(native, "lumen_routine_history", {}, 5))
+        earlier = value(call(native, "lumen_routine_history", {}, 5))["runs"]
         history.append([(row["state"], row["result"]) for row in earlier])
         if any("Vertrag kündigen" in row["result"] for row in earlier):
             return "Nichts Neues: Vertrag kündigen ist schon gemeldet."
@@ -153,7 +153,7 @@ def test_a_repeating_job_about_a_project_is_a_routine_with_a_text_that_tells_onl
         native = task["_native"]
         found = value(call(native, "lumen_project_tasks", {"project_id": space}, 4))["items"]
         now = "Offen: " + ", ".join(sorted(row["title"] for row in found if not row["done"]))
-        earlier = [row["result"] for row in value(call(native, "lumen_routine_history", {}, 5)) if row["state"] == "completed"]
+        earlier = [row["result"] for row in value(call(native, "lumen_routine_history", {}, 5))["runs"] if row["state"] == "completed"]
         if not earlier or earlier[0] != now:
             tell(native, now)
         return now

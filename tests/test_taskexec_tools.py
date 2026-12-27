@@ -394,8 +394,8 @@ def test_a_tool_waiting_for_a_calendar_server_holds_no_lock_on_its_task(monkeypa
 
 def test_a_large_result_reaches_the_model_as_its_beginning_and_it_reads_on_to_the_last_byte(monkeypatch, isolated_database, rust_server):
     client, user = account()
-    # What the note tool answers is at most 16 000 characters of text; every quote and line break doubles in its JSON.
-    body = '"\n' * 8000
+    # A page of the note tool is at most 12 000 characters of text; every quote and line break doubles in its JSON.
+    body = '"\n' * 6000
     source = note(client, "Gross", body, ai_allowed=True)
     seen = {"parts": []}
 
@@ -422,10 +422,10 @@ def test_a_large_result_reaches_the_model_as_its_beginning_and_it_reads_on_to_th
     step, task = run(identity)
     assert step == {"ran": "native"} and task["state"] == "completed", task["error"]
     first = seen["first"]
-    assert seen["retried"] == first and first["truncated"] is True and first["size"] > 2 * LIMIT
+    assert seen["retried"] == first and first["truncated"] is True and first["size"] > LIMIT
     assert len(json.dumps(first, ensure_ascii=False)) <= LIMIT and first["hint"].count(first["call"]) == 1
     # Every part of the reading tool is itself within the limit; the beginning and the parts are the receipt's text.
-    assert len(seen["parts"]) >= 4
+    assert len(seen["parts"]) >= 3
     assert all(len(json.dumps(part, ensure_ascii=False)) <= LIMIT and "truncated" not in part for part in seen["parts"])
     text = first["text"] + "".join(part["text"] for part in seen["parts"])
     assert json.loads(text.removesuffix("}"))["body"] == body
@@ -463,37 +463,43 @@ def test_a_repeated_write_is_refused_and_the_run_goes_on(monkeypatch, isolated_d
         assert db.execute("SELECT count(*) AS n FROM documents WHERE title='Synthetic note'").fetchone()["n"] == 1
 
 
-def test_only_a_completed_write_counts_as_written_and_an_unclear_one_still_ends_the_connection(monkeypatch, isolated_database, rust_server):
+def test_only_a_completed_write_counts_as_written_and_an_unclear_one_is_not_repeated(monkeypatch, isolated_database, rust_server):
     client, user = account()
     seen = {}
+    doubtful = dict(ARGUMENTS, title="Synthetic doubt")
 
-    def receipt(identity, state, result, error=None):
+    def receipt(identity, arguments, result, error):
         with connection() as db:
             db.execute("""INSERT INTO assistant_tool_calls(id,task_id,data_owner,actor_id,name,arguments,state,result,error,finished)
-                SELECT %s,id,data_owner,actor_id,'lumen_notes_create',%s,%s,%s,%s,now() FROM tasks WHERE id=%s""",
-                       (uuid4(), Jsonb(ARGUMENTS), state, Jsonb(result), error, identity))
+                SELECT %s,id,data_owner,actor_id,'lumen_notes_create',%s,'failed',%s,%s,now() FROM tasks WHERE id=%s""",
+                       (uuid4(), Jsonb(arguments), Jsonb(result), error, identity))
 
     def respond(task, context, check, progress):
         native, identity = task["_native"], task["id"]
         # An earlier attempt the server refused never ran: the same write is still to be done.
-        receipt(identity, "failed", {"error": "Dieser Bereich ist nicht freigegeben."}, "Dieser Bereich ist nicht freigegeben.")
+        receipt(identity, ARGUMENTS, {"error": "Dieser Bereich ist nicht freigegeben."}, "Dieser Bereich ist nicht freigegeben.")
         seen["written"] = value(call(native, "lumen_notes_create", ARGUMENTS, 2))
-        # One whose outcome is unclear is checked, never repeated: it ends the connection.
-        receipt(identity, "failed", {"error": "Werkzeug fehlgeschlagen.", "uncertain": True}, "Werkzeug fehlgeschlagen.")
-        seen["unclear"] = call(native, "lumen_notes_search", {}, 3)
+        # One whose outcome is unclear is checked, never repeated: that one call is refused, everything else goes on.
+        receipt(identity, doubtful, {"error": "Werkzeug fehlgeschlagen.", "uncertain": True}, "Werkzeug fehlgeschlagen.")
+        seen["unclear"] = call(native, "lumen_notes_create", doubtful, 3)
+        seen["search"] = call(native, "lumen_notes_search", {}, 4)
+        seen["other"] = call(native, "lumen_notes_create", dict(ARGUMENTS, title="Synthetic other"), 5)
         check()
-        return "Never published"
+        return "Published"
 
     monkeypatch.setattr(native_worker, "respond", respond)
     identity = submit(client, tools=True)
     step, task = run(identity)
-    assert seen["written"]["id"]
-    assert seen["unclear"]["isError"] and seen["unclear"]["content"][0]["text"] == STOPPED and task["state"] == "failed"
+    assert seen["written"]["id"] and value(seen["other"])["id"]
+    assert seen["unclear"]["isError"] and json.loads(seen["unclear"]["content"][0]["text"])["error_code"] == "outcome_unclear", seen["unclear"]
+    assert not seen["search"].get("isError")
+    assert task["state"] == "completed", task["error"]
     with connection(user["id"]) as db:
-        assert db.execute("SELECT count(*) AS n FROM documents WHERE title='Synthetic note'").fetchone()["n"] == 1
+        titles = [row["title"] for row in db.execute("SELECT title FROM documents WHERE title LIKE 'Synthetic %' ORDER BY title").fetchall()]
+    assert titles == ["Synthetic note", "Synthetic other"]
 
 
-WRITES = "Lumen hat den Lauf nach 40 Schreibaufrufen beendet, der Grenze für einen Lauf. Was der Lauf bis dahin gespeichert hat, bleibt erhalten. Für den Rest bitte einen neuen, kleineren Auftrag geben."  # `WRITES` in taskexec_engine.rs
+WRITES = "Lumen hat den Lauf nach 500 Schreibaufrufen beendet, der Grenze für einen Lauf. Was der Lauf bis dahin gespeichert hat, bleibt erhalten. Für den Rest bitte einen neuen, kleineren Auftrag geben."  # `WRITES` in taskexec_engine.rs
 
 
 def write(native, number):
@@ -501,7 +507,7 @@ def write(native, number):
     return call(native, "lumen_notes_create", {"title": f"Synthetic note {number}", "body": "x"}, number + 2)
 
 
-@pytest.mark.parametrize("count", [13, 40])
+@pytest.mark.parametrize("count", [13, 41])
 def test_a_run_may_write_up_to_the_limit_and_refused_calls_do_not_count(monkeypatch, isolated_database, rust_server, count):
     client, user = account()
     seen = {}
@@ -523,15 +529,25 @@ def test_a_run_may_write_up_to_the_limit_and_refused_calls_do_not_count(monkeypa
         assert db.execute("SELECT count(*) AS n FROM documents WHERE title LIKE 'Synthetic note %'").fetchone()["n"] == count
 
 
+def earlier_writes(identity, count):
+    """Completed writes of an earlier part of the run, each with its own arguments."""
+    with connection() as db:
+        db.execute("""INSERT INTO assistant_tool_calls(id,task_id,data_owner,actor_id,name,arguments,state,result,finished,delivered_foreign)
+            SELECT gen_random_uuid(),t.id,t.data_owner,t.actor_id,'lumen_notes_create',
+                   jsonb_build_object('title','Earlier '||n,'body','x'),'completed','{}',now(),false
+            FROM tasks t,generate_series(1,%s) n WHERE t.id=%s""", (count, identity))
+
+
 def test_the_write_after_the_limit_ends_the_run_with_its_message_and_keeps_what_was_written(monkeypatch, isolated_database, rust_server):
     client, user = account()
     seen = {}
 
     def respond(task, context, check, progress):
         native = task["_native"]
-        seen["written"] = [value(write(native, n))["id"] for n in range(40)]
+        earlier_writes(task["id"], 499)
+        seen["last"] = value(write(native, 0))["id"]
         check()
-        seen["forty_first"] = write(native, 40)
+        seen["over"] = write(native, 1)
         seen["later"] = call(native, "lumen_notes_search", {}, 500)
         check()
         return "Never published"
@@ -539,14 +555,14 @@ def test_the_write_after_the_limit_ends_the_run_with_its_message_and_keeps_what_
     monkeypatch.setattr(native_worker, "respond", respond)
     identity = submit(client, tools=True)
     step, task = run(identity)
-    assert len(seen["written"]) == 40
-    assert seen["forty_first"]["isError"] and seen["forty_first"]["content"][0]["text"] == STOPPED
+    assert seen["last"]
+    assert seen["over"]["isError"] and seen["over"]["content"][0]["text"] == STOPPED
     assert seen["later"]["isError"] and seen["later"]["content"][0]["text"] == STOPPED
     assert task["state"] == "failed" and task["error"] == WRITES
-    # The 41st ran nothing and left no receipt; the 40 notes stay.
-    assert [row["name"] for row in receipts(identity)] == ["lumen_notes_create"] * 40
+    # The 501st ran nothing and left no receipt; the 500th note stays.
+    assert len(receipts(identity)) == 500
     with connection(user["id"]) as db:
-        assert db.execute("SELECT count(*) AS n FROM documents WHERE title LIKE 'Synthetic note %'").fetchone()["n"] == 40
+        assert db.execute("SELECT count(*) AS n FROM documents WHERE title LIKE 'Synthetic note %'").fetchone()["n"] == 1
 
 
 def test_task_context_tools_resources_and_interrupted_receipts(monkeypatch, isolated_database, rust_server):
@@ -558,13 +574,13 @@ def test_task_context_tools_resources_and_interrupted_receipts(monkeypatch, isol
         seen["wait"] = value(call(native, "lumen_wait", {"seconds": 0}, 2))
         seen["tasks"] = value(call(native, "lumen_tasks_list", {}, 3))
         seen["turns"] = value(call(native, "lumen_conversation_read", {}, 4))
-        # An earlier call whose outcome is unknown ends the connection; nothing is repeated.
+        # An earlier call whose outcome is unknown ends nothing but its own repeat.
         with connection() as db:
             db.execute("""INSERT INTO assistant_tool_calls(id,task_id,data_owner,actor_id,name,arguments)
                 SELECT %s,id,data_owner,actor_id,'lumen_notes_create','{}' FROM tasks WHERE id=%s""", (uuid4(), task["id"]))
         seen["after"] = call(native, "lumen_wait", {"seconds": 0}, 5)
         check()  # as every engine does before it returns an answer
-        return "Never published"
+        return "Published"
 
     monkeypatch.setattr(native_worker, "respond", respond)
     identity = submit(client, tools=True)
@@ -572,7 +588,7 @@ def test_task_context_tools_resources_and_interrupted_receipts(monkeypatch, isol
     assert seen["wait"]["requested_seconds"] == 0
     assert identity in {row["id"] for row in seen["tasks"]}
     assert "turns" in seen["turns"] or "evidence" in seen["turns"]
-    assert seen["after"]["isError"] and task["state"] == "failed"
+    assert not seen["after"].get("isError") and task["state"] == "completed", (seen["after"], task["error"])
     rows = {row["name"]: row for row in receipts(identity) if row["state"] == "completed"}
     assert set(rows) == {"lumen_wait", "lumen_tasks_list", "lumen_conversation_read"}
     # What the task list showed is recorded as a source of this answer; the conversation text is sealed.
@@ -820,9 +836,9 @@ def test_project_conversation_keeps_its_boundary_and_records_what_it_read(monkey
     assert "lumen_notes_search" not in rows
 
 
-@pytest.mark.parametrize("change", ["withdrawn", "deleted", "edited"])
-def test_a_read_source_that_changes_before_the_answer_is_not_published(monkeypatch, isolated_database, rust_server, change):
-    # The answer quotes what the tools read; it may only be published while those sources still hold.
+@pytest.mark.parametrize("change", ["withdrawn", "deleted"])
+def test_a_read_source_that_is_taken_away_before_the_answer_is_not_published(monkeypatch, isolated_database, rust_server, change):
+    # The answer quotes what the tools read; it may only be published while Lumen may still read those sources.
     client, user = account()
     source = note(client, "Plan", "Synthetic source body", ai_allowed=True)
 
@@ -831,10 +847,8 @@ def test_a_read_source_that_changes_before_the_answer_is_not_published(monkeypat
         with connection() as db:
             if change == "withdrawn":
                 db.execute("UPDATE documents SET ai_allowed=false WHERE id=%s", (source["id"],))
-            elif change == "deleted":
-                db.execute("UPDATE documents SET deleted=true WHERE id=%s", (source["id"],))
             else:
-                db.execute("UPDATE documents SET revision=revision+1 WHERE id=%s", (source["id"],))
+                db.execute("UPDATE documents SET deleted=true WHERE id=%s", (source["id"],))
         return "Synthetic answer quoting the plan"
 
     monkeypatch.setattr(native_worker, "respond", respond)
@@ -844,6 +858,56 @@ def test_a_read_source_that_changes_before_the_answer_is_not_published(monkeypat
     # A source a tool receipt names counts as a failed check, not as a reselectable context: the text says it is gone and
     # that a new conversation is the way on, and does not ask to select it again (the owner's choice, text22).
     assert task["error"] == "Eine Quelle, die Lumen in diesem Gespräch gelesen hat, wurde gelöscht, geändert oder Lumen entzogen. Deshalb geht das Gespräch nicht weiter. Beginne ein neues Gespräch."
+
+
+def test_a_note_somebody_keeps_writing_in_ends_neither_the_run_nor_the_next_question(monkeypatch, isolated_database, rust_server):
+    """A note saves itself while somebody types (every few seconds, several people in a chat). Attached and read, it stays a source of the
+    conversation in whichever version it has by now: the check before every step, the taking in of the next question and its start hold."""
+    from itertools import count
+    from threading import Event, Thread
+    client, _ = account()
+    source = note(client, "Plan", "Fassung 0", ai_allowed=True)
+    attached = [dict(id=source["id"], kind="note", revision=source["revision"], mode="reference")]
+    stop, saved, contexts, texts, numbers = Event(), [], [], [], count(2)
+
+    def types():
+        while not stop.is_set():
+            with connection() as db:
+                db.execute("UPDATE documents SET body=%s,revision=revision+1 WHERE id=%s", (f"Fassung {len(saved) + 1}", source["id"]))
+            saved.append(True)
+            stop.wait(0.02)
+
+    typing = Thread(target=types)
+
+    def read(native):
+        # A reading that meets a save says so, and the model reads again.
+        while (answer := call(native, "lumen_notes_read", {"id": source["id"]}, next(numbers))).get("isError"):
+            assert "Erneut lesen" in answer["content"][0]["text"]
+        return value(answer)["body"]
+
+    def respond(task, context, check, progress):
+        contexts.append(context)
+        texts.append(read(task["_native"]))
+        if len(contexts) == 1:
+            typing.start()
+        for _ in range(10):
+            check()
+        return f"Antwort {len(contexts)}"
+
+    monkeypatch.setattr(native_worker, "respond", respond)
+    parent = None
+    try:
+        for turn in range(1, 5):
+            parent = submit(client, tools=True, attachments=attached, **(dict(parent_id=parent) if parent else {}))
+            _, task = run(parent)
+            assert (task["state"], task["result"]) == ("completed", f"Antwort {turn}"), task["error"]
+    finally:
+        stop.set()
+        if typing.ident:
+            typing.join()
+    # Each question reads the note as it stands then and holds what was said before.
+    assert len(saved) > 20 and texts[0] == "Fassung 0" and len(set(texts)) == 4
+    assert "Antwort 1" in contexts[-1] and "Antwort 3" in contexts[-1]
 
 
 def test_a_followup_after_reading_an_attached_file_without_a_revision_runs(monkeypatch, isolated_database, rust_server):

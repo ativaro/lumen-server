@@ -277,7 +277,8 @@ def test_the_run_waits_for_her_yes_and_hears_how_it_went(people, monkeypatch, tm
     with connection() as db:
         notice = db.execute("SELECT title,body FROM notifications WHERE task_id=%s", (identity,)).fetchone()
     assert notice["title"] == "Eine Nachricht wartet auf deine Erlaubnis"
-    assert "in „Gartenhaus“" in notice["body"] and "Um acht" not in notice["body"]  # where, not what
+    # Where, and the words she is asked about: her own list shows them, the phone's hint says only that there is a question.
+    assert "in „Gartenhaus“" in notice["body"] and "„Um acht geht es los.“" in notice["body"]
     task = turns(anna)[-1]
     ok(decide(anna, task, waiting(anna, task)[0]["id"], True))
     assert texts(ben, chat)[-1] == "Um acht geht es los."

@@ -250,20 +250,20 @@ def test_what_she_asks_in_the_app_is_hers_as_before(web):  # noqa: F811
 
 # ---- text the server puts together for a project
 
-def test_a_code_tool_on_a_todo_names_nothing(web):  # noqa: F811
+def test_a_code_tool_on_a_todo_names_only_what_its_saved_text_names(web):  # noqa: F811
     from test_project_checklist import edit, task as todo
 
     owner, _ = account()
     project = collection(owner)["id"]
     item = todo(owner, project)
-    tool = owner.post("/api/code-library", json={"kind": "tool", "title": "Vergleich", "definition": {"prompt": "Vergleiche."}}).json()
+    tool = owner.post("/api/code-library", json={"kind": "tool", "title": "Vergleich", "definition": {"prompt": f"Vergleiche mit {HERS}"}}).json()
     item = edit(owner, project, item, notes=f"Aus einer Mail: {EVIL}", code_entry_id=tool["id"], code_revision=tool["revision"]).json()
     first = owner.post(f"/api/project-collections/{project}/tasks/{item['id']}/action",
                        json={"revision": item["revision"], "request_id": str(uuid4())})
     assert first.status_code == 200 and EVIL in first.json()["run"]["prompt"], first.text
     task = running(first.json()["run"]["id"])
     has_read_something(task)
-    assert held(task) and research(task)
+    assert held(task) and goes(task, HERS) and research(task)
 
 
 def test_a_research_question_in_a_project_is_hers_as_before(web, rust_server):  # noqa: F811

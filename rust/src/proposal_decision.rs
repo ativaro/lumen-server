@@ -228,6 +228,13 @@ pub(crate) async fn apply(
             .await?
             .ok_or_else(missing)?;
     let visible = visible.0;
+    // Her yes does not make hers what the run read: whatever this writes is said as the run reads.
+    crate::outflow::stamp(tx.connection(), task).await?;
+    // A change of a note that a chat lets her write goes the chat's way, with her right there.
+    if visible["before"]["chat"].is_object() {
+        let automatic = automatic_note_generation.is_some();
+        return crate::chat_note::decide(db, tx, task, id, allow, automatic, &visible).await;
+    }
     let source_owner = crate::photo_publish::owner(&visible)?;
     let document = visible["document_id"]
         .as_str()
@@ -288,7 +295,7 @@ pub(crate) async fn apply(
         crate::proposal_sources::conversation(db, tx, &task_row, &[]).await?;
     }
     let saved:SqlJson<Value>=sqlx::query_scalar("SELECT to_jsonb(p)||jsonb_build_object('valid',expires>clock_timestamp()) FROM proposals p WHERE id=$1 AND task_id=$2 FOR UPDATE").bind(id).bind(task).fetch_optional(tx.connection()).await?.ok_or_else(missing)?;
-    let saved = saved.0;
+    let mut saved = saved.0;
     if saved["data_owner"] != visible["data_owner"]
         || saved["document_id"] != visible["document_id"]
     {
@@ -355,6 +362,9 @@ pub(crate) async fn apply(
             ));
         }
     }
+    if let Some(note) = document.filter(|_| saved["before"]["kind"] == "note") {
+        rebase(tx, id, note, &target, &mut saved).await?;
+    }
     let row = write(tx, task, &target, document, &saved).await?;
     let result_id = row["id"]
         .as_str()
@@ -364,7 +374,54 @@ pub(crate) async fn apply(
     Ok(row)
 }
 
-/// One document write for a checked tool call or an accepted proposal, under the same owner locks.
+/// A note saved since the proposal was made takes it where the places it changes are still as they were; else it stays
+/// for `write` to refuse. The proposal then records what it really replaces and writes: the card, taking it back and
+/// later reads go by that.
+async fn rebase(
+    tx: &mut RequestTransaction,
+    id: Uuid,
+    note: Uuid,
+    target: &Owner,
+    saved: &mut Value,
+) -> Result<(), ApiError> {
+    let now: Option<(String, String, i32)> = sqlx::query_as("SELECT title,body,revision FROM documents WHERE id=$1 AND data_owner=$2::text::lumen_data_owner AND kind='note' AND ai_allowed AND NOT deleted FOR UPDATE")
+        .bind(note).bind(target.sql()).fetch_optional(tx.connection()).await?;
+    let Some((title, body, revision)) = now else {
+        return Ok(());
+    };
+    if saved["document_revision"] == revision {
+        return Ok(());
+    }
+    let part = |value: &Value| value.as_str().unwrap_or("").to_owned();
+    let [new_title, new_body] = crate::document_write::merge(
+        [
+            &part(&saved["before"]["title"]),
+            &part(&saved["before"]["body"]),
+        ],
+        [&title, &body],
+        [&part(&saved["title"]), &part(&saved["body"])],
+        true,
+    )
+    .ok_or_else(|| outdated(saved))?;
+    let replaced = json!({"title":title,"body":body,"revision":revision});
+    sqlx::query(
+        "UPDATE proposals SET document_revision=$2,title=$3,body=$4,before=before||$5 WHERE id=$1",
+    )
+    .bind(id)
+    .bind(revision)
+    .bind(&new_title)
+    .bind(&new_body)
+    .bind(SqlJson(&replaced))
+    .execute(tx.connection())
+    .await?;
+    saved["document_revision"] = json!(revision);
+    saved["title"] = json!(new_title);
+    saved["body"] = json!(new_body);
+    Ok(())
+}
+
+/// One document write for a checked tool call or an accepted proposal, under the same owner locks. Whose words they
+/// are is said before: by the call (`access::tool`), or by `apply` for her yes.
 pub(crate) async fn write(
     tx: &mut RequestTransaction,
     task: Uuid,
@@ -373,7 +430,6 @@ pub(crate) async fn write(
     saved: &Value,
 ) -> Result<Value, ApiError> {
     let revision = saved["document_revision"].as_i64().ok_or_else(invalid)?;
-    crate::outflow::stamp(tx.connection(), task).await?;
     let row = if saved["operation"] == "forget" {
         let old:SqlJson<Value>=sqlx::query_scalar("SELECT to_jsonb(d) FROM documents d WHERE id=$1 AND data_owner=$2::text::lumen_data_owner AND revision=$3 AND kind='memory' AND confirmed AND NOT deleted FOR UPDATE").bind(document).bind(target.sql()).bind(revision as i32).fetch_optional(tx.connection()).await?.ok_or_else(|| outdated(saved))?;
         let row:SqlJson<Value>=sqlx::query_scalar("UPDATE documents SET deleted=true,body='',title='',memory_meta='{}',revision=revision+1,updated=now() WHERE id=$1 RETURNING to_jsonb(documents)").bind(document).fetch_one(tx.connection()).await?;

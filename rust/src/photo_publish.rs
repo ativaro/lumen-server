@@ -150,7 +150,7 @@ pub(crate) async fn store(
     }
     crate::telemetry::photo_phase("object.reserve", &mut phase);
     let result = db
-        .write_upload(target, key, file.try_clone().map_err(|_| DAMAGED)?, false)
+        .write_upload(target, key, file.try_clone().map_err(|_| DAMAGED)?)
         .await;
     crate::telemetry::photo_phase("object.write", &mut phase);
     result

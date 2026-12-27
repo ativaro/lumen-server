@@ -3,18 +3,31 @@ place, waits and continues in the same engine session with everything it already
 (`LUMEN_OPENCODE_BIN`, or the image's `/usr/local/bin/opencode`) against tests/provider_wait_stand_in.py."""
 import json
 import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import threading
 import time
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 from uuid import uuid4
 
+import httpx
 import pytest
+from psycopg.types.json import Jsonb
 
 import native_worker
+import provider_wait_stand_in
 import service_keys
 from accounts import no_quiet
 from database import connection
 from provider_wait_stand_in import NOTES, PART, TEXT, provider
+from test_rust_vault_use import BLOB, approve, peers as peers, token  # noqa: F401  (peers: fixture)
 from test_auth import account
 from test_rust_api import rust_server as rust_server  # noqa: F401
 from test_rust_web_push import PATH as WEB_PUSH, Browser, push_service as push_service  # noqa: F401
@@ -35,6 +48,8 @@ BUSY = {"error": {"message": "Rate limit reached for requests.", "type": "rate_l
 NAMED = (429, [("Retry-After", "3600")], BUSY)
 UNNAMED = (429, [], BUSY)
 DOWN = (503, [], {"error": {"message": "The server is overloaded.", "type": "server_error"}})
+# The same overload, said inside an answer the provider had already begun with HTTP 200.
+DOWN_IN_STREAM = (200, *DOWN[1:])
 EMPTY = (402, [], {"error": {"message": "Insufficient balance.", "type": "insufficient_quota"}})
 
 
@@ -126,7 +141,8 @@ def begin(client, stand_in, refusal):
     return identity
 
 
-@pytest.mark.parametrize("refusal", [NAMED, UNNAMED, DOWN], ids=["429-named", "429-unnamed", "503"])
+@pytest.mark.parametrize("refusal", [NAMED, UNNAMED, DOWN, DOWN_IN_STREAM],
+                         ids=["429-named", "429-unnamed", "503", "200-overloaded-in-stream"])
 def test_a_run_waits_for_the_provider_and_finishes_with_what_it_has(chat, refusal):
     client, user, stand_in = chat
     identity = begin(client, stand_in, refusal)
@@ -274,6 +290,29 @@ def test_a_subtask_waits_like_any_run_and_its_run_gets_the_answer(chat):
     work()
     assert row(parent)["state"] == "completed", row(parent)["error"]
     assert PART in str(stand_in.runs()[-1]["messages"])
+
+
+def test_the_part_of_a_code_turn_follows_a_changed_provider(coding, monkeypatch):
+    """Decision 88: the conversation goes on after she changes the provider, with what it gave away."""
+    coding.stand_in.script = None
+    identity = coding.turn("Gib das weiter")
+    work()
+    # The stand-in writes two notes in this provider's form, which a part may not: it only answers here.
+    monkeypatch.setattr(provider_wait_stand_in, "NOTES", ())
+    service_keys.store_provider(coding.user["id"], dict(provider="anthropic", api_key="synthetic-other-key",
+                                                        base_url="", model="anthropic/claude-sonnet-5"))
+    for _ in range(4):
+        work()
+        native_worker.step("subtasks")
+        if row(identity)["state"] in ("completed", "failed"):
+            break
+        with connection() as db:
+            part = db.execute("SELECT id,engine_trace FROM tasks WHERE delegated_by=%s", (identity,)).fetchone()
+        if "waited" in (part["engine_trace"] or {}):
+            due(part["id"])
+        elif "waited" in row(identity)["engine_trace"]:
+            due(identity)
+    assert row(identity)["state"] == "completed", (row(identity)["state"], row(identity)["error"])
 
 
 def test_a_woken_run_waits_like_any_run(chat):
@@ -756,6 +795,54 @@ def test_a_step_held_after_the_wait_is_told_with_the_one_before(chat):
     assert report() == 0 and notes() == sorted(NOTES)
 
 
+def test_her_yes_after_she_paused_the_waiting_run_makes_the_step(chat):
+    client, _, stand_in = chat
+    identity = holding(client, stand_in)
+    (act,) = steps(identity)
+    client.post(f"/api/tasks/{identity}/pause", json={}).raise_for_status()
+    assert row(identity)["state"] == "paused"
+    assert decide(client, act) == "done" and notes() == [NOTES[0]]
+
+
+def test_a_vault_consent_she_gives_while_the_run_waits_still_holds(request, monkeypatch, isolated_database, vault_storage, peers):
+    peer = peers()
+    peer.handler = lambda request: (200, [], {"saved": True})
+    monkeypatch.setenv("LUMEN_SERVICE_ORIGINS", peer.origin)
+    client, _, stand_in = request.getfixturevalue("chat")
+    version, entry = str(uuid4()), dict(id=str(uuid4()), title="Synthetic API", kind="token", origin=peer.origin)
+    client.post("/api/vault/personal/versions/" + version, content=BLOB).raise_for_status()
+    client.put("/api/vault/assistant/catalogue",
+               json=dict(scope="personal", version_id=version, entries=[entry])).raise_for_status()
+    ask = dict(scope="personal", entry_id=entry["id"], method="POST", path="/api/items", reason="Create one item",
+               body={"name": "sample"})
+    stand_in.script = lambda value: (None if any(m["role"] == "tool" for m in value["messages"])
+                                     else lumen_call(value, "lumen_vault_request", ask))
+    stand_in.refuse, stand_in.after = NAMED, 1
+    identity = submit(client, "Ruf die Schnittstelle auf", tools=True)
+    work()
+    waiting(identity, stand_in)
+    with connection() as db:
+        (proposal,) = db.execute("SELECT id FROM vault_use_requests WHERE task_id=%s", (identity,)).fetchall()
+    result = approve(client, proposal["id"], token(peer.origin))
+    assert result.status_code == 200, result.text
+    assert result.json()["state"] == "completed" and len(peer.requests) == 1
+    goes_on(identity, stand_in)
+
+
+@pytest.mark.parametrize("state", ["failed", "interrupted"])
+def test_what_a_run_prepared_that_ended_badly_is_made_on_her_yes_and_told(chat, state):
+    client, _, stand_in = chat
+    identity = holding(client, stand_in)
+    (act,) = steps(identity)
+    with connection() as db:
+        db.execute("UPDATE tasks SET state=%s,error='Ende',lease_until=NULL WHERE id=%s", (state, identity))
+    stand_in.refuse = None
+    assert decide(client, act) == "done"
+    report()
+    assert "done, it answered" in told(identity)
+    assert row(identity)["state"] == state
+
+
 @pytest.mark.parametrize("first", ["yes", "stop"])
 def test_stopping_a_waiting_run_makes_a_step_at_most_once(chat, first):
     client, _, stand_in = chat
@@ -770,7 +857,8 @@ def test_stopping_a_waiting_run_makes_a_step_at_most_once(chat, first):
         stop()
     else:
         stop()
-        assert decide(client, act) == "failed"
+        assert client.post(f"/api/acts/{act}/decision", json=dict(allow=True)).status_code == 409
+        assert steps(identity, "declined") == [act]
     stand_in.refuse = None
     # „Antwort stoppen“ means stop: Lumen writes nothing on by itself, whenever she answered the card.
     assert report() == 0
@@ -864,6 +952,8 @@ def test_a_broken_answer_counts_like_a_whole_one(torn, form, parts, clean, numbe
     measured = numbers is not None and numbers[1] is not None
     assert broken["measured"] is measured, broken
     sent = stand_in.runs() or [value for _, value in stand_in.typed if value.get("tools")]
+    # One step for each answer asked for, also where the broken one stays in the history for the call it ran.
+    assert spent["steps"] == len(sent), (spent, len(sent))
     length = len(json.dumps(sent[-1], ensure_ascii=False))
     if numbers is None:
         assert length / 8 < broken["input"] < length / 3.5, (broken, length)
@@ -996,3 +1086,722 @@ def test_a_restart_counts_no_broken_answer_twice(chat, rust_server):
     own, after, spent = ledger(identity)
     assert after == lost and spent["tokens"] == total(own) + total(lost) and total(own) == 42, (own, after, spent)
     assert spent["steps"] == 3 + len(lost), spent
+
+
+# A Code turn: the engine runs in the project's runtime, here the real one with the real engine, without the kernel
+# boundary (it has its own tests). Everything else is as above: the same waiting, the same words.
+ASKED = "Lege die Datei notiz.txt an"
+FILE, WRITTEN = "notiz.txt", "Hallo aus dem Projekt\n" * 20
+REFUSED_LOGIN = ("Der Anbieter hat die Anmeldung abgelehnt. Bitte prüfe den Zugang unter Einstellungen → KI und "
+                 "Modelle.")
+
+
+@pytest.fixture
+def project_runtime(monkeypatch, tmp_path):
+    """The project runtime, which serves Lumen's computer too, as on the server."""
+    from code_runtime_native import runtime
+    from test_code_external_execution import AGENTS
+    from test_own_computer import free_port
+    runner = tmp_path / "runner"
+    (runner / "plugins/continuity").mkdir(parents=True)
+    shutil.copy(ROOT / "rust/shared/engine/src/lumen-continuity-v2.mjs", runner / "plugins/continuity/index.mjs")
+    shutil.copy(ROOT / "rust/shared/engine/src/lumen-continuity.mjs", runner / "plugins")
+    (runner / "skills").symlink_to(ROOT / "server/skills")
+    launcher = tmp_path / "launcher"
+    launcher.write_text(f"#!{sys.executable}\nimport json, os, sys\n"
+                        f"os.execv({str(Path(ENGINE).resolve())!r}, json.loads(sys.argv[2])['argv'])\n")
+    launcher.chmod(0o755)
+    monkeypatch.setenv("LUMEN_CODE_RUNTIME_TOKEN", "synthetic-runtime-token-" * 2)
+    computer = free_port()
+    monkeypatch.setenv("LUMEN_COMPUTER_URL", f"http://127.0.0.1:{computer}")
+    env = {"LUMEN_CODE_ENGINE": str(launcher), "LUMEN_CODE_RUNNER": str(runner),
+           "LUMEN_COMPUTER_PORT": str(computer), "LUMEN_CODE_AGENT_DIR": str(AGENTS)}
+    with runtime(tmp_path / "projects", env=env) as value:
+        monkeypatch.setenv("LUMEN_CODE_RUNTIME_URL", str(value.client.base_url).rstrip("/"))
+        # For a test that takes the runtime away and starts it again where it was.
+        value.again = lambda: runtime(value.root, port=value.client.base_url.port, env=env)
+        yield value
+
+
+def server_words(value):
+    """What the server tells this request of the model, beside what the person wrote."""
+    return "".join(str(m["content"]) for m in value["messages"] if m["role"] == "system")
+
+
+def writes(value):
+    """The engine writes the file once: not again where the server's note names that call."""
+    if any(m["role"] == "tool" for m in value["messages"]) or "- write {" in server_words(value):
+        return None
+    tool = next(t["function"] for t in value["tools"] if t["function"]["name"] == "write")
+    path = "filePath" if "filePath" in tool["parameters"]["properties"] else "path"
+    return "write", {path: FILE, "content": WRITTEN}
+
+
+def code_project(project_runtime, client, user, stand_in):
+    entry = client.post("/api/code-library", json={"kind": "code", "title": "Warten"}).json()
+    base = f"/api/code-library/{entry['id']}/runtime"
+    assert client.post(base + "/create", json={"entry_revision": 1}).status_code == 200
+    made = client.post(base + "/engine/session", json={"title": "Warten"})
+    assert made.status_code == 200, made.text
+    session = made.json()["id"]
+    stand_in.script = writes
+
+    def turn(prompt=ASKED, **more):
+        answer = client.post(base + "/turns", json=dict(entry_revision=1, prompt=prompt, mode="build",
+                                                        session_id=session, idempotency_key=str(uuid4()), **more))
+        assert answer.status_code == 200, answer.text
+        return answer.json()["id"]
+
+    def said():
+        """Her conversation as she reads it: (role, the words that are not internal)."""
+        answer = client.get(f"{base}/engine/session/{session}/message")
+        assert answer.status_code == 200, answer.text
+        return [(m["info"]["role"], "".join(p["text"] for p in m["parts"]
+                                            if p["type"] == "text" and not p.get("synthetic"))) for m in answer.json()]
+
+    working = project_runtime.project(user["id"], entry["id"]).working
+    return SimpleNamespace(client=client, user=user, stand_in=stand_in, base=base, session=session, turn=turn,
+                           said=said, file=lambda: (working / FILE).read_text(), folder=working)
+
+
+@pytest.fixture
+def coding(project_runtime, chat):
+    return code_project(project_runtime, *chat)
+
+
+#: How the server names to the model the tool calls of an attempt whose words it does not have.
+TOLD = "Tool calls of the earlier attempt"
+
+
+def two_files(value):
+    """The engine writes two files, one step each, then answers."""
+    done = sum(m["role"] == "tool" for m in value["messages"])
+    if done >= 2:
+        return None
+    tool = next(t["function"] for t in value["tools"] if t["function"]["name"] == "write")
+    path = "filePath" if "filePath" in tool["parameters"]["properties"] else "path"
+    return "write", {path: f"{done}-{FILE}", "content": WRITTEN}
+
+
+def results(messages):
+    """What the model reads of its tool calls: a turn that goes on in its history has them as they happened."""
+    return [m for m in messages if m["role"] == "tool"]
+
+
+def asked_once(messages):
+    return sum(ASKED in str(m["content"]) for m in messages if m["role"] == "user") == 1
+
+
+@contextmanager
+def without_history(runtime, monkeypatch):
+    """The project runtime behind a relay that cannot give a session's history, as where its engine is gone."""
+    target = str(runtime.client.base_url).rstrip("/")
+
+    class Relay(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def relay(self):
+            body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            if self.path.split("?")[0].endswith("/export"):
+                answer = httpx.Response(409)
+            else:
+                headers = {k: v for k, v in self.headers.items() if k.lower() not in ("host", "connection")}
+                with httpx.Client(timeout=120) as client:
+                    answer = client.request(self.command, target + self.path, content=body, headers=headers)
+            self.send_response(answer.status_code)
+            for name, value in answer.headers.items():
+                if name.lower() not in ("content-length", "transfer-encoding", "connection", "date", "server"):
+                    self.send_header(name, value)
+            self.send_header("Content-Length", str(len(answer.content)))
+            self.end_headers()
+            self.wfile.write(answer.content)
+
+        do_GET = do_POST = do_DELETE = relay
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Relay)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    with monkeypatch.context() as patched:
+        patched.setenv("LUMEN_CODE_RUNTIME_URL", f"http://127.0.0.1:{server.server_port}")
+        try:
+            yield
+        finally:
+            server.shutdown()
+
+
+def code_waiting(identity, coding):
+    """The turn gave up its place and waits, like every run: what it wrote is there."""
+    task = row(identity)
+    assert task["state"] == "queued", (task["state"], task["error"], task["engine_trace"], coding.stand_in.seen)
+    note, waited = task["engine_trace"]["provider"], task["engine_trace"]["waited"]
+    assert note["state"] == "waiting" and note["until"] == waited["until"] and waited["attempt"] == 1, (note, waited)
+    assert task["lease_until"] is None and task["error"] in (None, "")
+    assert native_worker.step("outbox")["dispatched"] == 0
+    return task
+
+
+@pytest.mark.parametrize("refusal", [NAMED, UNNAMED, DOWN, DOWN_IN_STREAM],
+                         ids=["429-named", "429-unnamed", "503", "200-overloaded-in-stream"])
+def test_a_code_turn_waits_for_the_provider_and_goes_on_with_what_it_did(coding, refusal):
+    stand_in = coding.stand_in
+    stand_in.refuse, stand_in.after = refusal, 1
+    identity = coding.turn()
+    work()
+    code_waiting(identity, coding)
+    left = seconds_left(identity)
+    assert (3500 < left <= 3600) if refusal is NAMED else (30 < left <= 60), left
+    assert coding.file() == WRITTEN
+    # The conversation reads while the turn waits.
+    coding.said()
+    stand_in.refuse = None
+    due(identity)
+    work()
+    task = row(identity)
+    assert task["state"] == "completed" and task["result"] == TEXT, (task["error"], stand_in.seen, task["engine_trace"])
+    assert coding.file() == WRITTEN and "provider" not in task["engine_trace"]
+    assert task["generation"] == 2 and "code_wait" not in task["engine_trace"], task["engine_trace"]
+    # The turn goes on in its own history: the call with its result, her request once, no empty or broken message,
+    # and nothing that says it has to look what was done.
+    last = stand_in.runs()[-1]
+    messages = last["messages"]
+    assert len(results(messages)) == 1 and asked_once(messages), messages
+    assert all(m.get("content") or m.get("tool_calls") for m in messages if m["role"] == "assistant"), messages
+    assert messages[-1]["role"] == "user" and "took no requests" in str(messages[-1]["content"]), messages
+    assert "is now started again" not in server_words(last), server_words(last)
+    assert TOLD not in server_words(last), server_words(last)
+    # She reads her question once and one answer, with the step taken before the wait.
+    assert [words for role, words in coding.said() if role == "user"] == [ASKED]
+    assert [words for role, words in coding.said() if role == "assistant" and words] == [TEXT]
+    page = coding.client.get(f"{coding.base}/engine/session/{coding.session}/message").json()
+    assert all(m["parts"] for m in page), page
+    assert [p["tool"] for m in page for p in m["parts"] if p["type"] == "tool"] == ["write"], page
+    # The conversation goes on.
+    following = coding.turn("Und du?")
+    work()
+    assert row(following)["state"] == "completed", row(following)["error"]
+
+
+def test_stopping_a_waiting_code_turn_ends_it_at_once_and_the_conversation_goes_on(coding):
+    stand_in = coding.stand_in
+    stand_in.refuse, stand_in.after = NAMED, 1
+    identity = coding.turn()
+    work()
+    code_waiting(identity, coding)
+    asked = len(stand_in.requests)
+    assert coding.client.post(coding.base + "/turns/stop", json={"session_id": coding.session}).status_code == 200
+    assert row(identity)["state"] == "cancelled"
+    due(identity)
+    work()
+    assert len(stand_in.requests) == asked and row(identity)["state"] == "cancelled"
+    stand_in.refuse = None
+    following = coding.turn("Und du?")
+    work()
+    assert row(following)["state"] == "completed", row(following)["error"]
+    coding.said()
+    # The history it waited with is not published: the next turn is told what was done, as after any turn that
+    # did not complete.
+    last = stand_in.runs()[-1]
+    assert "did not complete" in server_words(last) and "- write {" in server_words(last), server_words(last)
+    assert not results(last["messages"]), last["messages"]
+
+
+def test_a_code_turn_that_waits_again_goes_on_in_the_same_history(coding):
+    stand_in = coding.stand_in
+    stand_in.script = two_files
+    stand_in.refuse, stand_in.after = NAMED, 1
+    identity = coding.turn()
+    work()
+    code_waiting(identity, coding)
+    # Refused once more before it answered anything: nothing is new, and nothing is called lost.
+    due(identity)
+    work()
+    assert (row(identity)["state"], row(identity)["generation"]) == ("queued", 2), row(identity)["error"]
+    # Refused after one more step: that step joins the history.
+    stand_in.after = 2
+    due(identity)
+    work()
+    assert (row(identity)["state"], row(identity)["generation"]) == ("queued", 3), row(identity)["error"]
+    stand_in.refuse = None
+    due(identity)
+    work()
+    completed(identity, coding)
+    messages = stand_in.runs()[-1]["messages"]
+    assert len(results(messages)) == 2 and asked_once(messages), messages
+    assert not any("is now started again" in server_words(value) for value in stand_in.runs())
+    assert not any(TOLD in server_words(value) for value in stand_in.runs())
+    assert [words for role, words in coding.said() if words] == [ASKED, TEXT]
+
+
+def test_a_code_turn_whose_history_cannot_be_read_is_told_what_it_did(coding, project_runtime, monkeypatch):
+    stand_in = coding.stand_in
+    stand_in.refuse, stand_in.after = NAMED, 1
+    with without_history(project_runtime, monkeypatch):
+        identity = coding.turn()
+        work()
+        code_waiting(identity, coding)
+        assert row(identity)["generation"] == 1 and "code_wait" not in trace(identity), trace(identity)
+        stand_in.refuse = None
+        due(identity)
+        work()
+    completed(identity, coding)
+    last = stand_in.runs()[-1]
+    assert "- write {" in server_words(last) and not results(last["messages"]), last["messages"]
+    assert [words for role, words in coding.said() if words] == [ASKED, TEXT]
+
+
+@pytest.mark.parametrize("then", ["provider", "subtask"])
+def test_a_code_turn_still_hears_of_a_step_its_kept_history_lacks(coding, project_runtime, monkeypatch, then):
+    """The history of the first attempt is not kept, that of the next one is: what only the first one did is told
+    with it, whatever the turn waited for."""
+    stand_in, made = coding.stand_in, []
+
+    def script(value):
+        first = next(str(m["content"]) for m in value["messages"] if m["role"] == "user")
+        if ASKED not in first or results(value["messages"]):
+            return None  # the subtask answers at once; the turn does once it has read a result
+        made.append(value)
+        if then == "subtask" and len(made) == 2:
+            return lumen_call(value, "lumen_subtask", {"titel": "Prüfung", "auftrag": "Prüfe den Titel.", "quellen": []})
+        tool = next(t["function"] for t in value["tools"] if t["function"]["name"] == "write")
+        path = "filePath" if "filePath" in tool["parameters"]["properties"] else "path"
+        return "write", {path: f"{len(made)}-{FILE}", "content": WRITTEN}
+
+    stand_in.script, stand_in.refuse, stand_in.after = script, NAMED, 1
+    with without_history(project_runtime, monkeypatch):
+        identity = coding.turn()
+        work()
+        code_waiting(identity, coding)
+    if then == "provider":
+        # Refused again after a step of its own: from here the history is kept.
+        due(identity)
+        work()
+        assert (row(identity)["state"], row(identity)["generation"]) == ("queued", 2), row(identity)["error"]
+        stand_in.refuse = None
+        due(identity)
+        work()
+    else:
+        stand_in.refuse = None
+        due(identity)
+        work()
+        assert trace(identity)["code_wait"]["parts"], (row(identity)["state"], row(identity)["error"])
+        for _ in range(3):
+            native_worker.step("subtasks")
+            work()
+    completed(identity, coding)
+    last = stand_in.runs()[-1]
+    told = [line for line in server_words(last).splitlines() if line.startswith("- ") and "-" + FILE in line]
+    assert len(told) == 1 and f"1-{FILE}" in told[0], server_words(last)
+    assert len(results(last["messages"])) == 1, last["messages"]
+
+
+def anthropic_results(value):
+    """What a request in Anthropic's form holds of the model's tool calls."""
+    return [part for m in value["messages"] for part in m["content"]
+            if isinstance(part, dict) and part.get("type") == "tool_result"]
+
+
+def anthropic_command(value):
+    """One command that shows how often it ran, called as a request in Anthropic's form offers it."""
+    offered = {"tools": [{"function": tool} for tool in value["tools"]]}
+    return lumen_call(offered, "lumen_computer_run", {"command": "echo eins >> zaehler.txt"})
+
+
+@pytest.mark.parametrize("call", ["write", "command"])
+@pytest.mark.parametrize("then", ["goes-on", "starts-again"])
+def test_a_code_turn_keeps_the_step_of_an_answer_that_broke_off(coding, project_runtime, monkeypatch, then, call):
+    """The answer breaks after its whole tool call: the engine runs the call. Her conversation shows the step, and an
+    attempt that starts again without the history is told of it. A command it then makes again is answered with the
+    receipt; one whose result a kept history holds may be made again."""
+    stand_in, made = coding.stand_in, []
+
+    def script(value):
+        results = len(anthropic_results(value))
+        # Told of the step, the model leaves a written file as it is, and makes a command once more, blindly.
+        if results >= 2 or TOLD in json.dumps(value["system"]) and (call == "write" or results):
+            return None
+        # The engine has the call before the break; a command takes it longer than a file.
+        stand_in.linger = 3 if call == "command" and not made else 0.5
+        made.append(value)
+        if call == "command":
+            if then == "goes-on" and len(made) == 1:
+                stand_in.deny = NAMED
+            return anthropic_command(value)
+        tool = next(t for t in value["tools"] if t["name"] == "write")
+        path = "filePath" if "filePath" in tool["input_schema"]["properties"] else "path"
+        return "write", {path: f"{len(made)}-{FILE}", "content": WRITTEN}
+
+    service_keys.store_provider(coding.user["id"], dict(provider="anthropic", api_key="synthetic-only-key",
+                                                        base_url="", model="anthropic/claude-sonnet-5"))
+    # The call's block is closed, why the answer stopped never arrives.
+    stand_in.script = script
+    if then == "goes-on":
+        stand_in.cut = [4]
+        identity = coding.turn()
+        work()
+        # A command: every further request is refused, so the turn waits and keeps its history. A file: the engine's
+        # own retry may take longer than the patience of this test, then the turn waits too.
+        if call == "command":
+            code_waiting(identity, coding)
+        if row(identity)["state"] == "queued":
+            stand_in.deny = None
+            due(identity)
+            work()
+    else:
+        # Every further answer breaks before its call is whole, until the run waits.
+        stand_in.cut = [4] + [1] * 100
+        with without_history(project_runtime, monkeypatch):
+            identity = coding.turn()
+            work()
+            assert row(identity)["state"] == "queued", (row(identity)["state"], row(identity)["error"])
+            stand_in.cut = []
+            due(identity)
+            work()
+    completed(identity, coding)
+    last = [value for _, value in stand_in.typed if value.get("tools")][-1]
+    system = json.dumps(last["system"])
+    if call == "command":
+        ran = (coding.folder / "zaehler.txt").read_text()
+        if then == "goes-on":
+            assert ran == "eins\neins\n" and not trace(identity).get("resume", {}).get("carried"), (ran, trace(identity))
+            return
+        answered = json.dumps(anthropic_results(last))
+        assert ran == "eins\n" and "zaehler.txt" in system and "already_carried_out" in answered, (ran, answered, system)
+        return
+    written = sorted(path.name for path in coding.folder.glob(f"*-{FILE}"))
+    if then == "starts-again":
+        assert written == [f"1-{FILE}"] and "- write {" in system and f"1-{FILE}" in system, (written, system)
+        return
+    page = coding.client.get(f"{coding.base}/engine/session/{coding.session}/message").json()
+    steps = [part for message in page for part in message["parts"] if part["type"] == "tool"]
+    assert [next(v for v in part["state"]["input"].values() if v.endswith(FILE)) for part in steps] == written
+    assert written == [f"1-{FILE}", f"2-{FILE}"] and len({part["id"] for part in steps}) == 2, (written, steps)
+
+
+def test_a_code_turn_that_loses_its_worker_after_a_wait_starts_again_from_the_same_history(coding):
+    stand_in = coding.stand_in
+    reached, release = threading.Event(), threading.Event()
+    stand_in.refuse, stand_in.after = NAMED, 1
+    identity = coding.turn()
+    work()
+    code_waiting(identity, coding)
+    stand_in.refuse = None
+
+    def hold(value):
+        if results(value["messages"]) and not reached.is_set():
+            reached.set()
+            release.wait(60)
+
+    stand_in.on_request = hold
+    due(identity)
+    native_worker.step("outbox")
+    with native_worker.scripted() as engine:
+        old = subprocess.Popen([str(native_worker.binary()), "worker", "--once", "drain:default"], cwd=ROOT,
+                               env=native_worker.environment(engine), stdout=subprocess.DEVNULL)
+        try:
+            assert reached.wait(60), row(identity)["error"]
+            old.kill()
+            old.wait(timeout=60)
+            release.set()
+            # What the worker leaves behind once its job is gone: a claimed turn whose lease has run out.
+            with connection() as db:
+                db.execute("UPDATE procrastinate_jobs SET status='failed' WHERE args->>'task_id'=%s AND status='doing'",
+                           (identity,))
+                db.execute("UPDATE tasks SET lease_until=now()-interval '1 minute' WHERE id=%s", (identity,))
+            native_worker.recover_expired()
+            work()
+        finally:
+            old.kill()
+    completed(identity, coding)
+    last = stand_in.runs()[-1]
+    assert "the server restarted" in server_words(last), server_words(last)
+    assert len(results(last["messages"])) == 1 and asked_once(last["messages"]), last["messages"]
+    assert [words for role, words in coding.said() if words] == [ASKED, TEXT]
+
+
+def test_a_code_turn_refused_after_it_handed_work_over_waits_for_its_subtask(coding):
+    stand_in = coding.stand_in
+
+    def script(value):
+        first = next(str(m["content"]) for m in value["messages"] if m["role"] == "user")
+        if ASKED not in first or results(value["messages"]):
+            return None  # the subtask answers at once, and so does the turn once it has handed the work over
+        return lumen_call(value, "lumen_subtask", {"titel": "Prüfung", "auftrag": "Prüfe den Titel.", "quellen": []})
+
+    stand_in.script, stand_in.refuse, stand_in.after = script, NAMED, 1
+    identity = coding.turn()
+    work()
+    task = row(identity)
+    assert task["state"] == "waiting_approval" and trace(identity)["code_wait"]["parts"], (task["state"], task["error"])
+    stand_in.refuse = None
+    for _ in range(3):
+        native_worker.step("subtasks")
+        work()
+    completed(identity, coding)
+    messages = stand_in.runs()[-1]["messages"]
+    assert len(results(messages)) == 1 and asked_once(messages), messages
+    assert TOLD not in server_words(stand_in.runs()[-1]), server_words(stand_in.runs()[-1])
+
+
+REFUSED_KEY = (401, [], {"error": {"message": "Incorrect API key provided.", "type": "invalid_request_error"}})
+
+
+def completed(identity, coding):
+    task = row(identity)
+    assert task["state"] == "completed", (task["error"], coding.stand_in.seen, task["engine_trace"])
+    return task
+
+
+@pytest.mark.parametrize("after", [0, 1], ids=["nothing-done", "after-a-write"])
+def test_a_code_turn_with_a_refused_key_ends_at_once_and_the_conversation_goes_on(coding, after):
+    stand_in = coding.stand_in
+    stand_in.script = lambda value: None
+    first = coding.turn("Hallo")
+    work()
+    completed(first, coding)
+    before = [("user", "Hallo"), ("assistant", TEXT)]
+    stand_in.script, stand_in.refuse, stand_in.after = writes, REFUSED_KEY, after
+    identity = coding.turn()
+    work()
+    task = row(identity)
+    assert task["state"] == "failed" and task["error"] == REFUSED_LOGIN, (task["error"], task["engine_trace"])
+    assert "waited" not in (task["engine_trace"] or {})
+    # She reads the conversation as it stood; the failed request is listed with her tasks.
+    assert coding.said() == before
+    listed = coding.client.get(coding.base + "/turns").json()["items"]
+    # With its reason: the conversation shows both where she asked.
+    assert (identity, "failed", ASKED, REFUSED_LOGIN) in [(t["id"], t["state"], t["prompt"], t.get("error")) for t in listed], listed
+
+    stand_in.refuse = None
+    following = coding.turn()
+    work()
+    completed(following, coding)
+    note = server_words(stand_in.runs()[-1])
+    assert "did not complete" in note and ASKED in note, note
+    # What the failed turn did is named, and not done again. The list never claims to be all there was.
+    assert ("- write {" in note) is bool(after), note
+    assert ("may be missing" in note) is bool(after), note
+    assert any(m["role"] == "tool" for m in stand_in.runs()[-1]["messages"]) is not bool(after)
+    assert coding.file() == WRITTEN
+    assert [(role, words) for role, words in coding.said() if words] == before + [("user", ASKED), ("assistant", TEXT)]
+    # A completed turn is history: the next one is told nothing of the failed one.
+    third = coding.turn("Und du?")
+    work()
+    completed(third, coding)
+    assert "did not complete" not in server_words(stand_in.runs()[-1])
+    # A confirmed state that is damaged still ends the conversation.
+    kept = coding.said()
+    path = (Path(os.environ["LUMEN_DATA"]) / "engines" / str(coding.user["id"]) / "account/runtime"
+            / f"history-{first}" / trace(first)["code_snapshot"])
+    saved = path.read_bytes()
+    path.write_bytes(saved[:-4])
+    assert coding.client.get(f"{coding.base}/engine/session/{coding.session}/message").status_code == 409
+    path.write_bytes(saved)
+    assert coding.said() == kept
+
+
+def test_the_turn_after_a_failed_one_finds_its_command_and_reads_its_receipt(coding):
+    stand_in = coding.stand_in
+
+    def calls_of(*steps):
+        """One tool step after the other, then the answer."""
+        def script(value):
+            done = sum(m["role"] == "tool" for m in value["messages"])
+            return lumen_call(value, steps[done][0], steps[done][1](value)) if done < len(steps) else None
+        return script
+
+    stand_in.script = calls_of(("lumen_computer_run", lambda value: {"command": "echo eins >> zaehler.txt"}))
+    stand_in.refuse, stand_in.after = REFUSED_KEY, 1
+    identity = coding.turn()
+    work()
+    assert row(identity)["state"] == "failed", row(identity)["error"]
+
+    def receipt(value):
+        found = re.search(r"- lumen_computer_run, receipt (\S+), conversation (\S+):", server_words(value))
+        assert found, server_words(value)
+        return {"view": "call", "id": found[1], "conversation": found[2]}
+
+    stand_in.script = calls_of(("lumen_computer_status", lambda value: {}), ("lumen_conversation_read", receipt))
+    stand_in.refuse = None
+    following = coding.turn("Mach weiter")
+    work()
+    completed(following, coding)
+    read = [str(m["content"]) for m in stand_in.runs()[-1]["messages"] if m["role"] == "tool"]
+    assert len(read) == 2 and all("zaehler.txt" in result for result in read), read
+    assert (coding.folder / "zaehler.txt").read_text() == "eins\n"
+
+
+@pytest.mark.parametrize("ends", ["before", "after", "killed"], ids=["worker-gone", "worker-still-ending", "interrupted"])
+def test_a_stopped_or_interrupted_code_turn_is_left_behind_and_the_conversation_goes_on(coding, ends):
+    stand_in = coding.stand_in
+    reached, release = [threading.Event(), threading.Event()], [threading.Event(), threading.Event()]
+
+    def hold(value):
+        mine = 1 if "Und du?" in str(value["messages"][-1]["content"]) else 0
+        if mine or any(m["role"] == "tool" for m in value["messages"]):
+            reached[mine].set()
+            release[mine].wait(60)
+
+    stand_in.on_request = hold
+    identity = coding.turn()
+    native_worker.step("outbox")
+    with native_worker.scripted() as engine:
+        old = subprocess.Popen([str(native_worker.binary()), "worker", "--once", "drain:default"], cwd=ROOT,
+                               env=native_worker.environment(engine), stdout=subprocess.DEVNULL)
+        try:
+            assert reached[0].wait(60), row(identity)["error"]
+            if ends == "after":
+                old.send_signal(signal.SIGSTOP)  # it notices the stop only when the next turn is at work
+            if ends == "killed":  # nobody stopped it: its worker is gone for the fourth time in a row
+                old.kill()
+                old.wait(timeout=60)
+                with connection() as db:
+                    db.execute("UPDATE tasks SET lease_until=now()-interval '1 minute',engine_trace=coalesce(engine_trace,'{}')"
+                               "||'{\"resume\":{\"count\":3}}' WHERE id=%s", (identity,))
+                native_worker.step("recover")
+            else:
+                assert coding.client.post(coding.base + "/turns/stop",
+                                          json={"session_id": coding.session}).status_code == 200
+            left = "interrupted" if ends == "killed" else "cancelled"
+            assert row(identity)["state"] == left, (row(identity)["state"], row(identity)["error"])
+            if ends != "after":
+                release[0].set()
+                old.wait(timeout=60)
+            following = coding.turn("Und du?")
+            new = threading.Thread(target=work)
+            new.start()
+            assert reached[1].wait(60), row(following)["error"]
+            if ends == "after":
+                old.send_signal(signal.SIGCONT)
+                old.wait(timeout=60)
+            release[0].set()
+            release[1].set()
+            new.join(timeout=120)
+        finally:
+            old.kill()
+    completed(following, coding)
+    assert coding.file() == WRITTEN and row(identity)["state"] == left
+    note = server_words(stand_in.runs()[-1])
+    assert "did not complete" in note and ASKED in note, note
+    # A worker that is gone, or still ends once the next turn is at work, leaves only what the server can still tell.
+    assert ends != "before" or "- write {" in note, note
+    assert coding.said() == [("user", "Und du?"), ("assistant", TEXT)]
+
+
+def test_a_code_turn_whose_answers_keep_breaking_waits_like_every_run(coding):
+    stand_in = coding.stand_in
+    stand_in.cut_answer = [1] * 100  # the file is written, then every answer breaks off
+    identity = coding.turn()
+    work()
+    code_waiting(identity, coding)
+    assert coding.file() == WRITTEN
+    stand_in.cut_answer = []
+    due(identity)
+    work()
+    assert row(identity)["state"] == "completed", (row(identity)["error"], stand_in.seen, trace(identity))
+
+
+@pytest.mark.parametrize("provider_id", ["warte", "andere"], ids=["model", "provider"])
+def test_a_waiting_code_turn_goes_on_at_once_with_the_model_the_person_chooses(coding, provider_id):
+    stand_in = coding.stand_in
+    stand_in.script = lambda value: None
+    first = coding.turn("Hallo")
+    work()
+    assert row(first)["state"] == "completed", row(first)["error"]
+    stand_in.script = writes
+    stand_in.refuse, stand_in.after, stand_in.refusing = NAMED, 1, "warte"
+    identity = coding.turn()
+    work()
+    code_waiting(identity, coding)
+    # The conversation's history was written with the model she leaves now.
+    choose(coding.client, stand_in, provider_id, f"{provider_id}/zwei")
+    work()
+    task = row(identity)
+    assert task["state"] == "completed" and task["result"] == TEXT, (task["error"], stand_in.seen, task["engine_trace"])
+    assert stand_in.runs()[-1]["model"] == "zwei" and coding.file() == WRITTEN
+    messages = stand_in.runs()[-1]["messages"]
+    assert len(results(messages)) == 1 and asked_once(messages), messages
+    assert [words for role, words in coding.said() if role == "user"] == ["Hallo", ASKED]
+
+
+def lumen_call(value, tool_name, arguments):
+    """The model's call of one of Lumen's tools, as this run offers it."""
+    names = [tool["function"]["name"] for tool in value["tools"]]
+    direct = next((name for name in names if name.endswith(f"_{tool_name}")), None)
+    if direct:
+        return direct, arguments
+    return (next(name for name in names if name.endswith("lumen_tool_call")),
+            {"name": tool_name, "arguments": arguments})
+
+
+def test_after_a_wait_a_code_turn_may_make_a_command_again_whose_result_it_saw(coding):
+    stand_in, user = coding.stand_in, coding.user
+    command = {"command": "echo eins >> zaehler.txt"}
+    stand_in.script = lambda value: (None if len(results(value["messages"])) >= 3
+                                     else lumen_call(value, "lumen_computer_run", command))
+    unseen = uuid4()
+    identity = None
+
+    def record(_):
+        # A change Lumen recorded whose result never reached the engine.
+        task = row(identity)
+        with connection(user["id"]) as db:
+            db.execute("INSERT INTO assistant_tool_calls(id,task_id,data_owner,actor_id,name,arguments,result,state,"
+                       "finished) VALUES(%s,%s,%s,%s,'lumen_computer_run',%s,'{}','completed',now()) "
+                       "ON CONFLICT (id) DO NOTHING",
+                       (unseen, identity, task["data_owner"], user["id"], Jsonb({"command": "true"})))
+
+    stand_in.on_refuse = record
+    stand_in.refuse, stand_in.after = NAMED, 1
+    identity = coding.turn()
+    work()
+    code_waiting(identity, coding)
+    # A second wait after the command ran again: what the first attempt saw stays seen.
+    stand_in.after = 2
+    due(identity)
+    work()
+    task = row(identity)
+    assert task["state"] == "queued", (task["state"], task["error"], trace(identity), stand_in.seen)
+    assert trace(identity)["resume"]["carried"] == [str(unseen)], trace(identity)
+    stand_in.refuse = None
+    due(identity)
+    work()
+    task = row(identity)
+    assert task["state"] == "completed", (task["error"], stand_in.seen, trace(identity))
+    assert calls(identity) == [("lumen_computer_run", "completed")] * 4, calls(identity)
+    told = [str(m["content"]) for m in stand_in.runs()[-1]["messages"] if m["role"] == "system"]
+    assert any(str(unseen) in words for words in told), told
+
+
+def test_a_code_turn_that_waited_is_told_of_a_change_older_than_the_steps_it_hears(coding, project_runtime,
+                                                                                    monkeypatch):
+    """Without its history it hears only the newest steps, and nothing else of its earlier words: the receipts name
+    every change."""
+    stand_in, create = coding.stand_in, {"title": "Einmal", "body": "x"}
+
+    def script(value):
+        results = sum(m["role"] == "tool" for m in value["messages"])
+        words = server_words(value)
+        if "is now started again" in words:
+            # It never saw its earlier words: asked again, it would not write them byte for byte.
+            again = not results and "lumen_notes_create" not in words
+            return lumen_call(value, "lumen_notes_create", {**create, "body": "x, neu"}) if again else None
+        if not results:
+            return lumen_call(value, "lumen_notes_create", create)
+        return ("glob", {"pattern": f"*{results}*"}) if results <= 41 else None
+
+    stand_in.script, stand_in.refuse, stand_in.after = script, NAMED, 42
+    with without_history(project_runtime, monkeypatch):
+        identity = coding.turn("Lege eine Notiz an und sieh dich um")
+        work()
+        code_waiting(identity, coding)
+        stand_in.refuse = None
+        due(identity)
+        work()
+    completed(identity, coding)
+    words = server_words(stand_in.runs()[-1])
+    with connection() as db:
+        made = db.execute("SELECT count(*) AS n FROM documents WHERE title=%s", (create["title"],)).fetchone()["n"]
+        receipt = db.execute("SELECT id FROM assistant_tool_calls WHERE task_id=%s ORDER BY created,id",
+                             (identity,)).fetchone()["id"]
+    assert made == 1, f"her one request made the note {made} times: {words}"
+    assert f"lumen_notes_create, receipt {receipt}" in words and "may be missing" in words, words

@@ -1,4 +1,5 @@
 //! Only configured task capabilities are reachable through the loopback listener.
+use crate::held::Watched as _;
 use crate::{
     api::ApiError,
     tool_host::{Host, Provider, Relay},
@@ -11,6 +12,7 @@ use axum::{
     response::Response,
 };
 use futures_util::{StreamExt, stream};
+use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{Arc, OnceLock},
@@ -47,6 +49,7 @@ async fn model_request(
             yes.map_err(|_| std::io::Error::other("Task access ended"))?;
             Ok::<Bytes, std::io::Error>(raw)
         })))
+        .watched()
         .send()
         .await;
     Ok((sent, said))
@@ -148,10 +151,38 @@ fn copied(input: &HeaderMap, names: &[&str]) -> HeaderMap {
         })
         .collect()
 }
+/// As far as `forward` reads a model request.
+#[derive(serde::Deserialize)]
+struct Asks {
+    #[serde(default)]
+    tools: Vec<serde::de::IgnoredAny>,
+}
+/// Where nobody names the model's window, the engine shortens its conversation only after a refusal whose words say that
+/// it is too long, and it does not know all words. So there a refused request that holds an earlier answer of the model
+/// goes to the engine as too long: it shortens what came before and asks again, else every later message of the
+/// conversation fails the same way. A first text, however long, is refused as the provider said it.
+fn too_long(request: &[u8], refusal: String) -> String {
+    let answered = serde_json::from_slice::<Value>(request).is_ok_and(|request| {
+        ["messages", "input", "contents"]
+            .iter()
+            .filter_map(|key| request[key].as_array())
+            .flatten()
+            .any(|turn| {
+                turn["role"] == "assistant"
+                    || turn["role"] == "model"
+                    || turn["type"] == "function_call"
+                    || turn["type"] == "model_output"
+            })
+    });
+    if !answered {
+        return refusal;
+    }
+    json!({"error":{"code":"context_length_exceeded","type":"invalid_request_error","message":refusal}}).to_string()
+}
 pub(crate) async fn forward(
     host: Arc<Host>,
     request: Request,
-    permit: OwnedSemaphorePermit,
+    permit: Option<OwnedSemaphorePermit>,
 ) -> Result<Response, ApiError> {
     let path = request.uri().path();
     let model = path.starts_with("/model/");
@@ -248,8 +279,7 @@ pub(crate) async fn forward(
     .map_err(|_| ApiError(StatusCode::PAYLOAD_TOO_LARGE, "Anfrage zu groß."))?;
     if model
         || (method == "POST"
-            && serde_json::from_slice::<serde_json::Value>(&raw)
-                .is_ok_and(|msg| msg["method"] == "tools/call"))
+            && serde_json::from_slice::<Value>(&raw).is_ok_and(|msg| msg["method"] == "tools/call"))
     {
         // Debug builds only: the engine's model request reaches Lumen late (tests/test_provider_wait.py).
         #[cfg(debug_assertions)]
@@ -278,7 +308,17 @@ pub(crate) async fn forward(
             }
         }
     }
+    // Only a request that offers tools is the run's own: a title is asked for beside it, often of another model.
+    let asks = model
+        && serde_json::from_slice::<Asks>(&raw).is_ok_and(|request| !request.tools.is_empty());
     let outgoing = host.client.request(method, url).headers(headers);
+    // A connected service gets a clock for the whole request. A model request gets none for the whole: only its silence
+    // is bounded, before the first word and between two, the same for every address (`tool_host::silence`).
+    let outgoing = if model {
+        outgoing
+    } else {
+        outgoing.timeout(crate::tool_host::RELAY)
+    };
     let request = model.then(|| raw.clone());
     let (sent, said) = if model {
         let attempt = outgoing.try_clone().ok_or_else(invalid)?;
@@ -289,8 +329,12 @@ pub(crate) async fn forward(
         }
         (sent, said)
     } else {
-        (outgoing.body(raw).send().await, Said::default())
+        (outgoing.body(raw).watched().send().await, Said::default())
     };
+    // Kept back for her computers is no word of the provider.
+    if asks && sent.is_err() && !said.get().is_some_and(Option::is_none) {
+        host.answered(502, None, b"");
+    }
     let response = sent.map_err(|_| FAILED)?;
     let status = response.status();
     let headers = copied(
@@ -312,12 +356,25 @@ pub(crate) async fn forward(
             content.extend_from_slice(&chunk);
         }
         host.check().await?;
-        let key = &host.provider.get().ok_or_else(invalid)?.api_key;
+        let provider = host.provider.get().ok_or_else(invalid)?;
+        let key = &provider.api_key;
         let text = String::from_utf8_lossy(&content);
         let safe = if key.is_empty() {
             text.into_owned()
         } else {
             text.replace(key, "[redacted]")
+        };
+        if asks {
+            let retry = headers
+                .get("retry-after")
+                .and_then(|value| value.to_str().ok());
+            host.answered(status.as_u16(), retry, safe.as_bytes());
+        }
+        let safe = match &request {
+            Some(request) if asks && provider.unnamed && matches!(status.as_u16(), 400 | 422) => {
+                too_long(request, safe)
+            }
+            _ => safe,
         };
         let mut result = Response::new(Body::from(safe));
         *result.status_mut() = status;
@@ -329,6 +386,9 @@ pub(crate) async fn forward(
         host.delivered(carried).await;
     }
     host.check().await?;
+    if asks {
+        host.answered(status.as_u16(), None, b"");
+    }
     let event_stream = headers
         .get("content-type")
         .and_then(|value| value.to_str().ok())
@@ -350,7 +410,17 @@ pub(crate) async fn forward(
                 // engine learns of the break.
                 ended => {
                     let broke = ended.is_some() && !answer.as_ref().is_some_and(Answer::over);
-                    if let Some(lost) = answer.and_then(|answer| answer.torn(broke))
+                    let refused = answer.as_ref().is_some_and(Answer::refused);
+                    let lost = answer.and_then(|answer| answer.torn(broke));
+                    // One that broke off, or ended without its closing event, is asked for again like a refusal.
+                    if asks && !refused {
+                        if !broke && lost.is_none() {
+                            host.whole();
+                        } else {
+                            host.answered(502, None, b"");
+                        }
+                    }
+                    if let Some(lost) = lost
                         && let Some(journal) = host.checkpoint.get()
                     {
                         journal.torn(&lost).await;
@@ -363,6 +433,10 @@ pub(crate) async fn forward(
             };
             if let Some(answer) = &mut answer {
                 answer.read(&bytes);
+                // The engine may stop reading here, so the end of the stream may never be seen.
+                if asks && answer.over() && !answer.refused() {
+                    host.whole();
+                }
             }
             if !host.is_active() || checked.elapsed() >= Duration::from_secs(1) {
                 host.check()

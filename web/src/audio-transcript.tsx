@@ -3,6 +3,8 @@ import {Check,Pencil} from 'lucide-react';
 import {tr} from './i18n';
 
 export type AudioClock={position:number;duration:number;playing:boolean};
+/** The longest text of a record, as the server takes it: room for a long meeting or lecture. */
+export const RECORD_TEXT=200000;
 type Segment={seconds:number;mark:string;speaker:string|null;body:string;tail:string};
 
 // A line starting with "[mm:ss] " opens a Stelle; it runs to the next mark. `tail` keeps the blank lines
@@ -10,7 +12,7 @@ type Segment={seconds:number;mark:string;speaker:string|null;body:string;tail:st
 // the speakers apart, "**Name:** " follows the mark (`speaker`; in Notes the name is bold).
 const SPEAKER=/^\*\*([^*\n:[\]]{1,60}):\*\* /;
 export function audioSegments(text:string):Segment[]|null {
-  const marks=Array.from(text.matchAll(/^\[(\d{2}):([0-5]\d)\][ \t]/gm));
+  const marks=Array.from(text.matchAll(/^\[(\d{2,}):([0-5]\d)\][ \t]/gm));
   if(!marks.length||marks[0].index!==0) return null;
   return marks.map((mark,index)=>{
     let rest=text.slice((mark.index??0)+mark[0].length,marks[index+1]?.index??text.length);
@@ -36,7 +38,7 @@ function SegmentField({label,value,change,disabled}:{label:string;value:string;c
   useLayoutEffect(()=>{const node=field.current;if(!node)return;
     const fit=()=>{node.style.height='auto';node.style.height=node.scrollHeight+2+'px';},watch=new ResizeObserver(fit);
     fit();watch.observe(node);return()=>watch.disconnect();},[shown]);
-  return <textarea ref={field} aria-label={label} rows={1} value={shown} maxLength={18000} disabled={disabled}
+  return <textarea ref={field} aria-label={label} rows={1} value={shown} maxLength={RECORD_TEXT} disabled={disabled}
     onChange={event=>{setDraft(event.target.value);change(event.target.value);}} onBlur={()=>setDraft(null)}/>;
 }
 
@@ -48,18 +50,18 @@ export function AudioTranscript({text,change,disabled,label,editLabel,hasAudio,s
   useEffect(()=>{if(clock.playing&&current>=0)reading.current?.children[current]?.scrollIntoView({block:'nearest'});},[current,clock.playing]);
   function correct(index:number,body:string) {
     // The marks stay as they are; a mark typed into a Stelle would silently split it.
-    const clean=body.replace(/^\[(\d{2}):([0-5]\d)\][ \t]/gm,'').replace(/\s+$/,'');
+    const clean=body.replace(/^\[(\d{2,}):([0-5]\d)\][ \t]/gm,'').replace(/\s+$/,'');
     change(joinSegments(segments!.map((segment,i)=>i===index?{...segment,body:clean}:segment)));
   }
   const speakers=audioSpeakers(segments).map(speaker=>speaker.name);
   return <div className="audio-transcript-block">
     <div className="audio-transcript-tools"><span>{tr(label)}{segments&&hasAudio&&!editing&&<small>{tr('Klick auf eine Stelle spielt sie ab.')}</small>}</span>
       {text&&<button type="button" disabled={disabled} aria-pressed={editing} onClick={()=>setEditing(!editing)}>{editing?<Check size={14}/>:<Pencil size={14}/>}{tr(editing?'Fertig':editLabel)}</button>}</div>
-    {!text||editing&&!segments?<textarea aria-label={tr(label)} value={text} rows={10} maxLength={18000} disabled={disabled}
+    {!text||editing&&!segments?<textarea aria-label={tr(label)} value={text} rows={10} maxLength={RECORD_TEXT} disabled={disabled}
       placeholder={tr('Füge Text ein oder übernimm das Ergebnis einer Spracherkennung.')} onChange={event=>{setEditing(true);change(event.target.value);}}/>:
       <div className="audio-transcript-reading" aria-label={tr(label)} ref={reading}>
         {segments?segments.map((segment,index)=>{
-          const time=segment.mark.slice(1,6),end=segments[index+1]?.seconds??Math.max(clock.duration,segment.seconds+1);
+          const time=segment.mark.slice(1,segment.mark.indexOf(']')),end=segments[index+1]?.seconds??Math.max(clock.duration,segment.seconds+1);
           // Lumen knows when a Stelle starts, not when each word falls: inside a Stelle the mark advances evenly.
           const words=segment.body.split(/(\s+)/),spoken=index===current?Math.ceil((clock.position-segment.seconds)/Math.max(.1,end-segment.seconds)*words.length):0;
           return <div className={'audio-transcript-segment'+(index===current?' current':'')} key={index}>

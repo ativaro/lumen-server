@@ -114,7 +114,9 @@ pub(crate) async fn inventory(
         "",
     )];
     for value in crate::mcp_connections::values(&db, &mut tx).await? {
-        let status = if value["enabled"] != true {
+        let status = if !value["broken"].is_null() {
+            "unreadable"
+        } else if value["enabled"] != true {
             "disabled"
         } else if value["target_approval_required"] == true {
             "approval_required"

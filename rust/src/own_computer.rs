@@ -15,9 +15,16 @@
 //! needs before each use (`coderun::projects::unlock`). Every command runs below a process of its own (`command`)
 //! that keeps what it starts, so that ending it reaches all of it.
 //!
+//! A command of a conversation may call the tools of its run (`lumen-tool`, below): it leaves each call in a
+//! folder of its own beside its output, which only that command is granted, so it needs no network, no socket
+//! and no key, and whatever else runs in the same folders cannot speak for it. The run that started the command
+//! takes the calls while it waits for it and makes each one itself (`tool_dispatch`); the service only hands
+//! them over.
+//!
 //! In a Code conversation the computer is the project folder instead: the same tools reach the project's
 //! working copy, and the commands belong to the project's execution broker (`coderun/broker.rs`), which runs
 //! them on this computer (`command`, below) or on the SSH machine the project selected.
+use crate::held::Watched as _;
 use crate::{
     access::{Database, RequestTransaction, ToolCall},
     api::{ApiError, invalid},
@@ -110,6 +117,180 @@ pub fn browser(arguments: impl Iterator<Item = OsString>) -> std::io::Error {
         .exec()
 }
 
+// ---- the tools of the run, from inside a command ----
+
+/// The most one call may hold, as the listener of a run takes one (`tool_host`).
+const CALL_BYTES: u64 = 64 * 1024;
+
+/// The folder of a command's calls: `<logs>/<job>.calls`.
+fn calls_folder(logs: &Path, job: &str) -> PathBuf {
+    logs.join(format!("{job}.calls"))
+}
+
+/// `lumen-tool NAME [ARGUMENTS]`: this program under that name, inside a command of a conversation. It leaves
+/// the call in the command's folder and waits for the run to make it: prints the whole result as JSON, exit code
+/// 1 where that is an error. Without ARGUMENTS they come on standard input; none there means none.
+pub fn tool_call(arguments: impl Iterator<Item = OsString>) -> i32 {
+    match send(arguments.collect()) {
+        Ok(result) => {
+            println!("{result}");
+            i32::from(result.get("error").is_some() || result["isError"] == true)
+        }
+        Err(why) => {
+            eprintln!("lumen-tool: {why}");
+            2
+        }
+    }
+}
+
+fn send(arguments: Vec<OsString>) -> Result<Value, String> {
+    let usage =
+        "usage: lumen-tool NAME [ARGUMENTS as a JSON object, else read from standard input]";
+    let mut arguments = arguments.into_iter().map(OsString::into_string);
+    let name = arguments.next().ok_or(usage)?.map_err(|_| usage)?;
+    let text = match arguments.next() {
+        Some(text) => text.map_err(|_| usage)?,
+        None => {
+            let mut text = String::new();
+            let input = std::io::stdin();
+            if !std::io::IsTerminal::is_terminal(&input) {
+                std::io::Read::read_to_string(&mut input.lock(), &mut text)
+                    .map_err(|_| "standard input is not text")?;
+            }
+            text
+        }
+    };
+    let given: Value = match text.trim() {
+        "" => json!({}),
+        text => {
+            serde_json::from_str(text).map_err(|why| format!("arguments are no JSON: {why}"))?
+        }
+    };
+    if !given.is_object() {
+        return Err("arguments must be a JSON object".into());
+    }
+    let call = json!({"name":name,"arguments":given}).to_string();
+    if call.len() as u64 > CALL_BYTES {
+        return Err("one call may hold at most 64 KiB".into());
+    }
+    let folder = PathBuf::from(
+        std::env::var_os("LUMEN_CALLS")
+            .ok_or("only a command of a conversation on Lumen's computer can call tools")?,
+    );
+    let request = Uuid::new_v4().simple().to_string();
+    let (made, ready) = (
+        folder.join(format!("{request}.new")),
+        folder.join(format!("{request}.call")),
+    );
+    let ended = "the run that could make this call has ended; no answer comes";
+    std::fs::write(&made, call)
+        .and_then(|()| std::fs::rename(&made, &ready))
+        .map_err(|_| ended)?;
+    let answer = folder.join(format!("{request}.answer"));
+    let mut pause = 1;
+    let since = Instant::now();
+    loop {
+        if let Ok(raw) = std::fs::read(&answer) {
+            let _ = std::fs::remove_file(&answer);
+            return serde_json::from_slice(&raw).map_err(|_| "the answer is unreadable".into());
+        }
+        if !folder.is_dir() {
+            return Err(ended.into());
+        }
+        std::thread::sleep(Duration::from_millis(pause));
+        // Soon answered, mostly; one that waits for her answer may wait for days.
+        let most = if since.elapsed() < Duration::from_secs(10) {
+            10
+        } else {
+            500
+        };
+        pause = (pause * 2).min(most);
+    }
+}
+
+/// A file of a command's folder, opened as the service may: the command wrote there, so no link is followed
+/// (it could name anything this service reads) and no pipe waited for.
+fn entry(folder: &OwnedFd, name: &str, flags: OFlags) -> Option<std::fs::File> {
+    let flags = flags | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+    let file = std::fs::File::from(openat(folder, name, flags, Mode::from_raw_mode(0o600)).ok()?);
+    file.metadata().ok()?.is_file().then_some(file)
+}
+
+fn opened(folder: &Path) -> Option<OwnedFd> {
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    rustix::fs::open(folder, flags, Mode::empty()).ok()
+}
+
+/// The names of the calls that wait in a command's folder.
+fn waiting_calls(folder: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        // A folder named like a call could never be taken away: it is none.
+        .filter(|file| file.file_type().is_ok_and(|kind| !kind.is_dir()))
+        .filter_map(|file| {
+            let name = file.file_name().into_string().ok()?;
+            let request = name.strip_suffix(".call")?;
+            (request.len() == 32 && request.bytes().all(|b| b.is_ascii_hexdigit()))
+                .then(|| request.to_owned())
+        })
+        .collect();
+    names.sort();
+    names
+}
+
+/// Hands a command the result of its call `request` and takes the call away.
+fn deliver(folder: &Path, request: &str, result: &Value) {
+    if request.len() != 32 || !request.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return;
+    }
+    let Some(folder) = opened(folder) else {
+        return;
+    };
+    let made = format!("{}.new", Uuid::new_v4().simple());
+    let new = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL;
+    if let Some(mut file) = entry(&folder, &made, new)
+        && file.write_all(result.to_string().as_bytes()).is_ok()
+    {
+        let _ = rustix::fs::renameat(&folder, &made, &folder, format!("{request}.answer"));
+    }
+    let _ = rustix::fs::unlinkat(
+        &folder,
+        format!("{request}.call"),
+        rustix::fs::AtFlags::empty(),
+    );
+}
+
+/// The next call of a command that can be made. One that cannot is answered at once, saying why.
+fn next_call(folder: &Path) -> Option<Value> {
+    let handle = opened(folder)?;
+    for request in waiting_calls(folder) {
+        let mut raw = Vec::new();
+        let call = entry(&handle, &format!("{request}.call"), OFlags::RDONLY)
+            .and_then(|file| {
+                std::io::Read::read_to_end(&mut std::io::Read::take(file, CALL_BYTES + 1), &mut raw)
+                    .ok()
+            })
+            .filter(|_| raw.len() as u64 <= CALL_BYTES)
+            .and_then(|_| serde_json::from_slice::<Value>(&raw).ok())
+            .filter(|call| call["name"].is_string() && call["arguments"].is_object());
+        match call {
+            Some(call) => {
+                return Some(
+                    json!({"request":request,"name":call["name"],"arguments":call["arguments"]}),
+                );
+            }
+            None => deliver(
+                folder,
+                &request,
+                &json!({"error":"This is no readable call."}),
+            ),
+        }
+    }
+    None
+}
+
 // ---- the service, inside the code runtime ----
 
 struct Desk {
@@ -123,8 +304,8 @@ struct Desk {
 }
 
 /// A command a task started: the task with the run that handed it the work (else itself), the person and
-/// conversation, the folder, the job id.
-type Started = ([Uuid; 2], (Uuid, Uuid), Arc<Desk>, String);
+/// conversation, the folder, the job id, and whether it has network.
+type Started = ([Uuid; 2], (Uuid, Uuid), Arc<Desk>, String, bool);
 
 #[derive(Default)]
 struct Held {
@@ -204,6 +385,7 @@ fn project_owner(home: &Path) -> Option<(&Path, Uuid)> {
 /// the person's folder `keep` (linked as `LINK` in `home`), listen and connect on its own ports and reach HTTPS
 /// and DNS; without `network` it has no socket at all. The command comes on standard input (`feed`), so its length meets no
 /// argument limit.
+#[allow(clippy::too_many_arguments)]
 fn shell(
     folder: &Path,
     home: &str,
@@ -212,6 +394,7 @@ fn shell(
     network: bool,
     extra: &[(&str, &str)],
     read: &[PathBuf],
+    calls: Option<&Path>,
 ) -> Outcome<Command> {
     let port = *ports
         .get("PORT")
@@ -245,10 +428,31 @@ fn shell(
             .iter()
             .map(|(name, value)| ((*name).to_owned(), (*value).to_owned())),
     );
-    // What is there under the name already stays: the link of an earlier command, or what a command put there.
-    let _ = std::os::unix::fs::symlink(keep, Path::new(home).join(LINK));
     let mut read_only: Vec<PathBuf> = READ_ONLY.iter().map(PathBuf::from).collect();
     read_only.extend_from_slice(read);
+    let mut writable = vec![PathBuf::from(home), PathBuf::from(keep)];
+    // `lumen-tool` in the command's own folder of calls: this program under that name, found before all else.
+    if let Some(calls) = calls {
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(calls)?;
+        let program = std::env::current_exe()?;
+        std::os::unix::fs::symlink(&program, calls.join("lumen-tool"))?;
+        // Its folder, because the sandbox lets only the files of a granted folder run.
+        read_only.extend(program.parent().map(Path::to_path_buf));
+        let calls = calls
+            .to_str()
+            .ok_or_else(|| Failure::value("Folder name is not text"))?;
+        environment.insert("LUMEN_CALLS".to_owned(), calls.to_owned());
+        environment.insert(
+            "PATH".to_owned(),
+            format!("{calls}:{home}/.local/bin:/usr/local/bin:/usr/bin:/bin"),
+        );
+        writable.push(PathBuf::from(calls));
+    }
+    // What is there under the name already stays: the link of an earlier command, or what a command put there.
+    let _ = std::os::unix::fs::symlink(keep, Path::new(home).join(LINK));
     let spec = json!({
         "root": folder,
         "binary": "/bin/bash",
@@ -260,7 +464,7 @@ fn shell(
             "port": port,
             "tool_port": network.then_some(port),
             "own_ports": ports.values().filter(|other| **other != port).collect::<Vec<_>>(),
-            "project_paths": [home, keep],
+            "project_paths": writable,
             "native_pipes": true,
             "metadata": true,
             "packet_pairs": folder == Path::new(home),
@@ -374,6 +578,8 @@ async fn supervise(command: Option<String>) -> Result<i32, Box<dyn std::error::E
         .as_deref()
         .and_then(Path::parent)
         .map(Path::to_path_buf);
+    // Only a command of a conversation calls tools: its receipt's neighbour, `calls_folder`.
+    let calls = conversation.then(|| receipt.with_extension("").with_extension("calls"));
     let mut shell = shell(
         &working,
         &home,
@@ -382,6 +588,7 @@ async fn supervise(command: Option<String>) -> Result<i32, Box<dyn std::error::E
         network,
         &extra,
         tools.as_slice(),
+        calls.as_deref(),
     )
     .map_err(|_| "The sandbox cannot be set up")?;
     if conversation {
@@ -719,6 +926,12 @@ impl Computer {
                 .create(path)?;
         }
         let folder = std::fs::canonicalize(folder)?;
+        // Folders of calls a service that was cut off left behind: no command of this folder runs yet.
+        for left in std::fs::read_dir(&logs)?.flatten() {
+            if left.path().extension().is_some_and(|kind| kind == "calls") {
+                let _ = std::fs::remove_dir_all(left.path());
+            }
+        }
         let port = held.free_port()?;
         let budget = std::env::var("LUMEN_CODE_LOG_BYTES")
             .ok()
@@ -744,14 +957,20 @@ impl Computer {
         Ok(Some(desk))
     }
 
-    /// Start a command for the tasks `of` in the folder `by`; `own` is the task's own conversation. Answers
-    /// the job and the port it was given.
+    /// Where it is kept that no command of this name is to start any more.
+    fn refused(&self, name: &str) -> PathBuf {
+        self.root.join("refused").join(name)
+    }
+
+    /// Start a command for the tasks `of` in the folder `by`; `own` is the task's own conversation. `name` is the
+    /// call it starts for, where one names it. Answers the job and the port it was given.
     fn start(
         self: &Arc<Self>,
         desk: &Arc<Desk>,
         (of, by, own): ([Uuid; 2], (Uuid, Uuid), Uuid),
         command: &str,
         network: bool,
+        name: Option<&str>,
     ) -> Outcome<(String, u16)> {
         // Held across the start: a cancel either comes first or finds the run.
         let mut held = self.held();
@@ -766,8 +985,22 @@ impl Computer {
         if desk.project == Some(true) && !network {
             return Err(Failure::http(409, OFFLINE_ELSEWHERE));
         }
+        if let Some(name) = name {
+            // The same call asked for twice starts once.
+            if desk.jobs.known(name) {
+                let port = held.ports.get(&of[0]).map_or(desk.port, |used| used.port);
+                return Ok((name.to_owned(), port));
+            }
+            // A run that restarted has asked for it (`lost`), or it ran and was cleared away since.
+            if self.refused(name).exists() || desk.jobs.gone(name) {
+                return Err(Failure::http(
+                    409,
+                    "Dieser Befehl wird nicht noch einmal gestartet.",
+                ));
+            }
+        }
         let Held { started, ports, .. } = &mut *held;
-        started.retain(|(_, _, desk, job)| unfinished(&desk.jobs, job));
+        started.retain(|(_, _, desk, job, _)| unfinished(&desk.jobs, job));
         ports.retain(|part, used| !used.over || started.iter().any(|(of, ..)| of[0] == *part));
         let mut port = desk.port;
         if desk.project.is_none() {
@@ -791,8 +1024,11 @@ impl Computer {
             desk.jobs
                 .policy(json!({"ports":{"PORT":port,"RUN_PORT":desk.port},"connect":[]}));
         }
-        let identity = desk.jobs.start_in(command, &desk.folder, None, !network)?;
-        held.started.push((of, by, desk.clone(), identity.clone()));
+        let identity = desk
+            .jobs
+            .start_in(command, &desk.folder, None, !network, name)?;
+        held.started
+            .push((of, by, desk.clone(), identity.clone(), network));
         if desk.project.is_none() {
             let (computer, desk, job) = (self.clone(), desk.clone(), identity.clone());
             std::thread::spawn(move || computer.watch(&desk, &job));
@@ -809,22 +1045,28 @@ impl Computer {
                     let receipt = desk.logs.join(format!("{identity}.receipt.json"));
                     keep_exit_code(&self.root, &receipt, code as i32);
                 }
+                // All of it ended: nothing calls any more.
+                let _ = std::fs::remove_dir_all(calls_folder(&desk.logs, identity));
                 return;
             }
             std::thread::sleep(Duration::from_millis(50));
         }
     }
 
-    /// A command's state and output, after waiting up to `wait` seconds for its end. Without `offset`
-    /// the answer shows the end of the output.
+    /// A command's state and output, after waiting up to `wait` seconds for its end, or with `calls`, its
+    /// folder of calls and how often to look (ms), until one waits there. Without `offset` the answer shows
+    /// the end of the output.
     fn status(
         &self,
         desk: &Desk,
         identity: &str,
         offset: Option<u64>,
         wait: u64,
+        calls: Option<(&Path, u64)>,
     ) -> Outcome<Value> {
-        let deadline = Instant::now() + Duration::from_secs(wait.min(WAIT));
+        let called = || calls.is_some_and(|(folder, _)| !waiting_calls(folder).is_empty());
+        let begun = Instant::now();
+        let deadline = begun + Duration::from_secs(wait.min(WAIT));
         loop {
             let total = written(desk, identity).map_err(unknown)?;
             let (value, _) = read(desk, identity, total).map_err(unknown)?;
@@ -834,10 +1076,14 @@ impl Computer {
                 && (value["more"] == false || value["exit_code"].is_null())
                 || Instant::now() >= deadline
                 || self.stopping.load(Ordering::SeqCst)
+                || called()
             {
                 break;
             }
-            std::thread::sleep(Duration::from_millis(50));
+            // The next call of a script comes right after the last, or it computes meanwhile.
+            let soon = begun.elapsed() < Duration::from_secs(1);
+            let pause = calls.filter(|_| soon).map_or(50, |(_, pause)| pause);
+            std::thread::sleep(Duration::from_millis(pause));
         }
         let running = desk.jobs.status(identity, 0, true)?["exit_code"].is_null();
         let total = written(desk, identity)?;
@@ -869,6 +1115,9 @@ impl Computer {
         });
         if offset.is_none() && start > 0 || value["skipped"].as_u64() > Some(0) {
             answer["earlier_bytes_not_shown"] = json!(start);
+        }
+        if called() {
+            answer["calls"] = json!(true);
         }
         if value["evidence"]["state"] == "interrupted" {
             answer["interrupted"] = json!(
@@ -933,6 +1182,15 @@ impl Computer {
         )
     }
 
+    /// Whether the command `job` has network, if `task` started it and its service still knows it.
+    fn online(&self, task: Option<Uuid>, by: (Uuid, Uuid), job: &str) -> Option<bool> {
+        self.held()
+            .started
+            .iter()
+            .find(|(of, held, _, id, _)| Some(of[0]) == task && *held == by && id == job)
+            .map(|(.., network)| *network)
+    }
+
     /// End what a cancelled task and its subtasks started. Answers at once; the processes end in the background.
     fn cancel(&self, task: Uuid) -> usize {
         let found = {
@@ -941,8 +1199,8 @@ impl Computer {
             held.over(task);
             held.started
                 .iter()
-                .filter(|(of, _, desk, job)| of.contains(&task) && unfinished(&desk.jobs, job))
-                .map(|(_, _, desk, job)| (desk.clone(), job.clone()))
+                .filter(|(of, _, desk, job, _)| of.contains(&task) && unfinished(&desk.jobs, job))
+                .map(|(_, _, desk, job, _)| (desk.clone(), job.clone()))
                 .collect::<Vec<_>>()
         };
         let count = found.len();
@@ -975,7 +1233,18 @@ impl Computer {
             return Ok(json!({"commands":self.cancel(identity("task")?)}));
         }
         if operation == "over" {
-            self.held().over(identity("task")?);
+            let task = identity("task")?;
+            let mut held = self.held();
+            held.over(task);
+            // The run itself ended: nobody takes the calls of its commands any more, and what waits is told.
+            if body["ended"] == true {
+                for (of, _, desk, job, _) in &held.started {
+                    if of[0] == task {
+                        let _ = std::fs::remove_dir_all(calls_folder(&desk.logs, job));
+                    }
+                }
+            }
+            drop(held);
             return Ok(json!({}));
         }
         let (owner, conversation) = (identity("owner")?, identity("conversation")?);
@@ -996,21 +1265,98 @@ impl Computer {
                     (owner, conversation),
                     identity("own").unwrap_or(conversation),
                 );
+                let name = identity("job").ok().map(|id| id.simple().to_string());
+                let network = body["network"] == true;
                 let (job, port) =
-                    self.start(&desk, started_by, command, body["network"] == true)?;
-                let mut answer = self.status(&desk, &job, None, wait.unwrap_or(30))?;
+                    self.start(&desk, started_by, command, network, name.as_deref())?;
+                let calls = desk
+                    .project
+                    .is_none()
+                    .then(|| calls_folder(&desk.logs, &job));
+                let calls = calls.as_deref().map(|folder| (folder, 50));
+                let mut answer = self.status(&desk, &job, None, wait.unwrap_or(30), calls)?;
                 answer["port"] = json!(port);
                 Ok(answer)
+            }
+            // A run that restarted asks what became of a command it named. From here on that name is not started
+            // any more, so a command that is not known now never starts.
+            "lost" => {
+                let name = identity("id")?.simple().to_string();
+                {
+                    // A start under way holds this lock: once it is free, its job is known.
+                    let _held = self.held();
+                    std::fs::DirBuilder::new()
+                        .recursive(true)
+                        .mode(0o700)
+                        .create(self.root.join("refused"))?;
+                    // one empty file for each command asked about after a restart; never cleared away.
+                    std::fs::File::create(self.refused(&name))?;
+                }
+                match self.desk(body, owner, conversation, false)? {
+                    Some(desk) if desk.jobs.known(&name) => {
+                        let answer = self.status(&desk, &name, None, 0, None)?;
+                        // A command on a system of her own goes on without the broker: cut off says nothing there.
+                        let cut = !answer["interrupted"].is_null() && desk.project == Some(true);
+                        Ok(if cut { json!({}) } else { answer })
+                    }
+                    Some(desk) if desk.jobs.gone(&name) => Ok(json!({"gone":true})),
+                    _ => Ok(json!({"never":true})),
+                }
             }
             "status" => {
                 let desk = self.desk(body, owner, conversation, false)?;
                 match desk {
                     desk if job.is_empty() => Ok(self.list(desk.as_deref())),
                     Some(desk) => {
-                        self.status(&desk, job, body["offset"].as_u64(), wait.unwrap_or(0))
+                        // Calls are only ever taken by the task that started the command.
+                        let task = identity("task").ok();
+                        let calls = self
+                            .online(task, (owner, conversation), job)
+                            .map(|_| calls_folder(&desk.logs, job));
+                        let offset = body["offset"].as_u64();
+                        let calls = calls.as_deref().map(|folder| (folder, 50));
+                        self.status(&desk, job, offset, wait.unwrap_or(0), calls)
                     }
                     None => Err(unknown(Failure::http(410, ""))),
                 }
+            }
+            // The next call of a command this task started, after handing it the answer to the one before.
+            "call" => {
+                let task = identity("task")?;
+                let desk = self
+                    .desk(body, owner, conversation, false)?
+                    .ok_or_else(|| unknown(Failure::http(410, "")))?;
+                let online = self.online(Some(task), (owner, conversation), job);
+                let calls = online.map(|_| calls_folder(&desk.logs, job));
+                if let (Some(calls), Some(request)) = (&calls, body["request"].as_str()) {
+                    deliver(calls, request, &body["result"]);
+                }
+                let take = body["take"] == true;
+                let offset = body["offset"].as_u64();
+                let listen = calls.as_deref().filter(|_| take);
+                // A script makes many calls one after the other: here it is heard soon.
+                let quick = listen.map(|folder| (folder, 5));
+                let deadline = Instant::now() + Duration::from_secs(wait.unwrap_or(0));
+                let mut answer = loop {
+                    let left = deadline.saturating_duration_since(Instant::now());
+                    let mut answer =
+                        self.status(&desk, job, offset, left.as_secs_f64().ceil() as u64, quick)?;
+                    // A command that ended is not waiting for anything.
+                    let running = answer["running"] == true;
+                    match listen.filter(|_| running).and_then(next_call) {
+                        Some(call) => answer["call"] = call,
+                        // Only calls that could not be read waited, and they are answered: listen on.
+                        None if answer["calls"] == true && running && !left.is_zero() => {
+                            // Should a command have shut its folder, its call stays: not asked without pause.
+                            std::thread::sleep(Duration::from_millis(5));
+                            continue;
+                        }
+                        None => {}
+                    }
+                    break answer;
+                };
+                answer["online"] = json!(online == Some(true));
+                Ok(answer)
             }
             "stop" => {
                 // What still runs is ended without opening its folder again: a command may keep that shut.
@@ -1018,8 +1364,8 @@ impl Computer {
                     .held()
                     .started
                     .iter()
-                    .find(|(_, by, _, id)| *by == (owner, conversation) && id == job)
-                    .map(|(_, _, desk, _)| desk.clone());
+                    .find(|(_, by, _, id, _)| *by == (owner, conversation) && id == job)
+                    .map(|(_, _, desk, ..)| desk.clone());
                 let desk = match running {
                     Some(desk) => desk,
                     None => self
@@ -1136,7 +1482,11 @@ pub(crate) async fn serve(projects: Arc<Projects>) -> Result<(), Box<dyn std::er
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port())).await?;
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     let router = Router::new()
-        .route("/{operation}", post(route))
+        // A whole result goes to a command (`call`): what a receipt keeps, escaped.
+        .route(
+            "/{operation}",
+            post(route).layer(axum::extract::DefaultBodyLimit::max(8 << 20)),
+        )
         .with_state(computer.clone());
     tokio::select! {
         served = axum::serve(listener, router) => served?,
@@ -1192,12 +1542,14 @@ pub(crate) async fn her_run(
     // (`task_create::part`). Without a watcher the run is one of a routine or wake that is hers alone, no subtask,
     // in a conversation where no program began a turn in her name: a program may have Lumen set a wake, and the
     // token it holds is no word of hers. What she asked while her desktop's confirmation was over looks like that
-    // only until she confirms it again (`confirmed_desktops`).
+    // only until she confirms it again (`confirmed_desktops`). No turn in the conversation of an automation's step is
+    // such a run: what goes on there after her yes may no more than the step itself.
     let confirmed = crate::task_create::confirmed_desktops(tx).await?;
     let sql = format!(
         "SELECT t.watched,t.actor_id=$2 AND coalesce(t.initiator_id,t.actor_id)=t.actor_id AND CASE WHEN t.watched THEN t.routine_id IS NULL
            ELSE NOT lumen_awaited(t)
              AND EXISTS(SELECT 1 FROM routines r WHERE r.id=t.routine_id AND r.user_id=$2 AND {hers})
+             AND NOT EXISTS(SELECT 1 FROM tasks c WHERE c.id=t.conversation_id AND starts_with(c.idempotency_key,'block:'))
              AND NOT EXISTS(SELECT 1 FROM tasks u WHERE u.id IN (SELECT lumen_family(t.id)) AND u.asked AND NOT u.watched AND NOT coalesce(u.device_confirmation_expired AND u.tool_device_id=ANY($3),false))
            END,t.conversation_id FROM tasks t WHERE t.id=$1",
         hers = crate::outflow::hers("r.data_owner"),
@@ -1335,6 +1687,7 @@ pub(crate) async fn ask(operation: &str, body: &Value, seconds: u64) -> Result<V
         .timeout(Duration::from_secs(seconds))
         .header("content-type", "application/json")
         .body(body.to_string())
+        .watched()
         .send()
         .await
         .map_err(|_| DOWN)?;
@@ -1371,13 +1724,87 @@ pub(crate) async fn cancelled(user: Uuid, task: Uuid) {
 }
 
 /// The subtask `task`, or every subtask of the run `task`, ended: a port of theirs goes once none of its commands
-/// runs. A computer that cannot be reached keeps none past its own restart.
-pub(crate) async fn over(task: Uuid) {
-    let _ = ask("over", &json!({ "task": task }), 5).await;
+/// runs. `ended`: `task` itself ran to its end. A computer that cannot be reached keeps none past its own restart.
+pub(crate) async fn over(task: Uuid, ended: bool) {
+    let _ = ask("over", &json!({ "task": task, "ended": ended }), 5).await;
 }
 
 /// `lumen_computer_run|status|stop`: the shell of this conversation. A run and the subtasks it handed
 /// work to share one folder; in a Code conversation it is the project folder.
+/// What the computer says became of the command of `call`, which was for the folder `desk` names; from then on it never
+/// starts it (`lost`). None where it does not answer. After an update it may start beside the worker: until `until` it
+/// is asked again.
+pub(crate) async fn lost(
+    actor: Uuid,
+    call: Uuid,
+    desk: &Value,
+    until: tokio::time::Instant,
+) -> Option<Value> {
+    let body = json!({"owner":actor,"conversation":desk["conversation"],"project":desk["project"],"id":call.simple().to_string()});
+    loop {
+        match ask("lost", &body, 20).await {
+            Err(error) if error.1 == DOWN.1 && tokio::time::Instant::now() < until => {
+                tokio::time::sleep(Duration::from_millis(500)).await
+            }
+            answer => return answer.ok(),
+        }
+    }
+}
+
+/// What a run that restarted hears of the command of a call that was looked up (`taskexec_resume`).
+pub(crate) fn told(row: &Value) -> Option<String> {
+    // A command's name is that of its call.
+    let id = row["id"].as_str()?.replace('-', "");
+    Some(match row["result"]["settled"].as_str()? {
+        "running" => format!(
+            "The command WAS started and was still running when Lumen looked (id {id}): lumen_computer_status with this id shows its output and waits for its end, lumen_computer_stop ends it. Do not start it again while it runs."
+        ),
+        "ended" => format!(
+            "The command WAS run and ended with exit code {} (id {id}): lumen_computer_status with this id shows its output. Make it again only where the work needs it.",
+            row["result"]["exit_code"]
+        ),
+        "cut" => format!(
+            "The command was started and then interrupted by a restart of the computer (id {id}); what it had done stays, and lumen_computer_status with this id shows its output. Start it again if it is still needed."
+        ),
+        "gone" => format!(
+            "The command WAS run (id {id}); its output is no longer kept. Make it again only where the work needs it."
+        ),
+        "stopping" => "The stop was under way when the server restarted: whether it reached the command was not looked up. Stopping it again does no harm; lumen_computer_status shows whether it still runs.".to_owned(),
+        "never" if row["name"] == "lumen_computer_run" => {
+            "Not carried out: the command never started. Call it again if it is still needed."
+                .to_owned()
+        }
+        _ => return None,
+    })
+}
+
+/// What a later run hears of a call that was looked up and did not simply run to its end; without the command's id,
+/// which answers in its own conversation only.
+pub(crate) fn later(row: &Value) -> Option<&'static str> {
+    Some(match row["result"]["settled"].as_str()? {
+        "running" => "started, and still running when Lumen looked.",
+        "cut" => "started, then cut off by a restart of the computer.",
+        "stopping" => "sent before a restart; whether it reached the command was not looked up.",
+        _ => return None,
+    })
+}
+
+/// A command's id as the model reads it, with the person's computer where it ran there: `lumen_computer_status` needs
+/// both.
+pub(crate) fn job(arguments: &Value, id: &str) -> String {
+    match elsewhere(arguments).and_then(|computer| Uuid::parse_str(computer).ok()) {
+        Some(computer) => format!("{id} (computer {computer})"),
+        None => id.to_owned(),
+    }
+}
+
+/// Where to look, for a command whose outcome stayed unclear.
+pub(crate) fn hint(row: &Value) -> Option<String> {
+    let id = job(&row["arguments"], &row["id"].as_str()?.replace('-', ""));
+    (row["name"] == "lumen_computer_run")
+        .then(|| format!(" lumen_computer_status with id {id} shows what became of the command."))
+}
+
 pub(crate) async fn tool(
     database: &Database,
     mut call: ToolCall,
@@ -1419,6 +1846,14 @@ pub(crate) async fn tool(
     body["own"] = json!(own);
     body["project"] = json!(project);
     body["network"] = json!(!offline);
+    // The command is named after its receipt, so that a run that restarts can ask what became of it.
+    if operation == "run"
+        && let Some(receipt) = call.receipt()
+    {
+        body["job"] = json!(receipt.simple().to_string());
+        call.note(json!({"desk":{"conversation":conversation,"project":body["project"]}}))
+            .await?;
+    }
     let wait = body["wait"].as_u64().unwrap_or(30).min(WAIT);
     // No task or source lock is held while a command runs.
     let (call, mut answer) =
@@ -1433,6 +1868,17 @@ pub(crate) async fn tool(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_folder_named_like_a_call_is_not_waited_for_and_a_link_is_answered() {
+        let folder = std::env::temp_dir().join(format!("lumen-calls-{}", Uuid::new_v4().simple()));
+        let [file, dir, link] = ["a", "b", "c"].map(|c| c.repeat(32));
+        std::fs::create_dir_all(folder.join(format!("{dir}.call"))).unwrap();
+        std::fs::write(folder.join(format!("{file}.call")), "{}").unwrap();
+        std::os::unix::fs::symlink("/nowhere", folder.join(format!("{link}.call"))).unwrap();
+        assert_eq!(waiting_calls(&folder), [file, link]);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
 
     #[test]
     fn the_search_for_a_free_port_ends_when_none_is_left() {

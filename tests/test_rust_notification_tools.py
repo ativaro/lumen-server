@@ -404,7 +404,7 @@ def test_a_started_part_is_not_a_result_but_a_confirmed_answer_is():
     assert outcome["title"] == args["title"]
 
 
-def test_publication_before_receipt_survives_process_loss_once():
+def test_publication_before_receipt_survives_process_loss_once(isolated_database):
     """Stop only this fixture's dispatcher between the two real commits. No receipt is rewritten."""
     import json
     import os
@@ -434,6 +434,12 @@ def test_publication_before_receipt_survives_process_loss_once():
             time.sleep(.02)
         pytest.fail("dispatcher failed to reach the transaction boundary")
 
+    with connection() as db:
+        # Holds only the closing of the receipt back: the change and its mark on the receipt are one commit.
+        db.execute("CREATE FUNCTION hold_close() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN "
+                   "PERFORM pg_advisory_xact_lock(hashtextextended('hold-close',0)); RETURN NEW; END $$")
+        db.execute("CREATE TRIGGER hold_close BEFORE UPDATE ON assistant_tool_calls FOR EACH ROW "
+                   "WHEN (NEW.state<>'started') EXECUTE FUNCTION hold_close()")
     with connection() as barrier, connection() as receipt_lock:
         barrier.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("task-outcome:" + str(task["id"]),))
         proc = subprocess.Popen([str(binary()), "tool-dispatch"], stdin=subprocess.PIPE,
@@ -442,8 +448,7 @@ def test_publication_before_receipt_survives_process_loss_once():
             proc.stdin.write(json.dumps(request).encode())
             proc.stdin.close()
             wait_for("SELECT id FROM assistant_tool_calls WHERE id=%s AND state='started'", call)
-            # Compatible with the application's authorization read, but delays the final UPDATE.
-            receipt_lock.execute("SELECT id FROM assistant_tool_calls WHERE id=%s FOR SHARE", (call,))
+            receipt_lock.execute("SELECT pg_advisory_xact_lock(hashtextextended('hold-close',0))")
             barrier.commit()
             stored = wait_for("SELECT id,state_revision FROM notifications WHERE task_id=%s", task["id"])
         finally:

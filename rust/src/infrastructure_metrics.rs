@@ -236,19 +236,16 @@ struct Metric {
     #[serde(default)]
     group: Option<String>,
     name: String,
+    // As `pick` and `every`: left out, what the Messwert of this name has stays.
     #[serde(default)]
-    unit: String,
+    unit: Option<String>,
     command: String,
     #[serde(default)]
     values: Map<String, Value>,
     #[serde(default)]
-    pick: Pick,
-    #[serde(default = "five")]
-    every: i32,
-}
-
-const fn five() -> i32 {
-    5
+    pick: Option<Pick>,
+    #[serde(default)]
+    every: Option<i32>,
 }
 
 #[derive(Deserialize)]
@@ -314,12 +311,16 @@ pub(crate) async fn tool(call: &mut ToolCall) -> Result<Value, ApiError> {
         || body.thresholds.len() > 50
         || body.metrics.iter().any(|metric| {
             !line(metric.name.trim(), 60, true)
-                || !line(metric.unit.trim(), 20, false)
+                || !line(metric.unit.as_deref().unwrap_or_default().trim(), 20, false)
                 || !line(&metric.command, 1000, true)
-                || !(5..=1440).contains(&metric.every)
-                || !line(&metric.pick.after, 200, false)
-                || metric.pick.number == 0
-                || metric.pick.read == Read::Present && metric.pick.after.is_empty()
+                || metric
+                    .every
+                    .is_some_and(|every| !(5..=1440).contains(&every))
+                || metric.pick.as_ref().is_some_and(|pick| {
+                    !line(&pick.after, 200, false)
+                        || pick.number == 0
+                        || pick.read == Read::Present && pick.after.is_empty()
+                })
                 || metric.systems.is_empty() == metric.group.is_none()
                 || metric.systems.len() > 50
         })
@@ -341,16 +342,17 @@ pub(crate) async fn tool(call: &mut ToolCall) -> Result<Value, ApiError> {
                 .map_err(|error| {
                     crate::api::carried(error.0, &format!("System {system}: {}", error.1), error.1)
                 })?;
-            let saved = sqlx::query("INSERT INTO infrastructure_metrics(id,user_id,system_id,task_id,name,unit,command,placeholders,pick,every) SELECT $1,lumen_uid(),$2,$3,$4,$5,$6,$7,$8,$9 WHERE (SELECT count(*) FROM infrastructure_metrics WHERE system_id=$2 AND lower(name)<>lower($4))<20 AND (SELECT count(*) FROM infrastructure_metrics WHERE user_id=lumen_uid())<1000 ON CONFLICT(system_id,name) DO UPDATE SET task_id=excluded.task_id,unit=excluded.unit,command=excluded.command,placeholders=excluded.placeholders,pick=excluded.pick,every=excluded.every,next_run=now(),last=NULL")
+            let saved = sqlx::query("INSERT INTO infrastructure_metrics(id,user_id,system_id,task_id,name,unit,command,placeholders,pick,every) SELECT $1,lumen_uid(),$2,$3,$4,coalesce($5,''),$6,$7,coalesce($8,$10),coalesce($9,5) WHERE (SELECT count(*) FROM infrastructure_metrics WHERE system_id=$2 AND lower(name)<>lower($4))<20 AND (SELECT count(*) FROM infrastructure_metrics WHERE user_id=lumen_uid())<1000 ON CONFLICT(system_id,name) DO UPDATE SET task_id=excluded.task_id,unit=coalesce($5,infrastructure_metrics.unit),command=excluded.command,placeholders=excluded.placeholders,pick=coalesce($8,infrastructure_metrics.pick),every=coalesce($9,infrastructure_metrics.every),next_run=now(),last=NULL")
                 .bind(Uuid::new_v4())
                 .bind(system)
                 .bind(task)
                 .bind(metric.name.trim())
-                .bind(metric.unit.trim())
+                .bind(metric.unit.as_deref().map(str::trim))
                 .bind(&metric.command)
                 .bind(SqlJson(&metric.values))
-                .bind(SqlJson(&metric.pick))
+                .bind(metric.pick.as_ref().map(SqlJson))
                 .bind(metric.every)
+                .bind(SqlJson(Pick::default()))
                 .execute(tx.connection())
                 .await?
                 .rows_affected();
@@ -452,9 +454,14 @@ pub(crate) fn compact(rows: &Value) -> Value {
         .map(|rows| {
             rows.iter()
                 .map(|row| {
-                    json!({"id":row["id"],"system_id":row["system_id"],"name":row["name"],"unit":row["unit"],
+                    let mut line = json!({"id":row["id"],"system_id":row["system_id"],"name":row["name"],"unit":row["unit"],
                         "value":row["last"]["value"],"error":row["last"]["error"],"at":row["last"]["at"],
-                        "threshold":row["threshold"],"breach":row["breach"].is_object(),"proposed":row["proposed"].is_object()})
+                        "threshold":row["threshold"],"breach":row["breach"].is_object(),"proposed":row["proposed"].is_object()});
+                    // The Störfall a breach belongs to.
+                    if let Some(incident) = row["breach"]["incident"].as_str() {
+                        line["incident"] = json!(incident);
+                    }
+                    line
                 })
                 .collect()
         })
@@ -521,18 +528,24 @@ pub(crate) async fn measure(db: &Database, id: Uuid, user: Uuid) -> Result<(), A
     let Some((system, command, SqlJson(values))) = row else {
         return Ok(());
     };
+    // An SSH Lesezugang is asked again at most once an hour for the Messwerte of a system, while
+    // no transaction is open.
+    let hour = Timestamp::now().as_second() / 3600;
+    let mark = Uuid::new_v5(&system, format!("measure:{hour}").as_bytes());
+    let mut asked = None;
+    if let Ok(resolved) = guides::reading(&mut tx, system, &command, &values).await
+        && let Some(reader) = guides::due_check(&resolved, mark)?
+    {
+        tx.commit().await?;
+        let answer = reader.ask(user).await;
+        tx = db.mcp_actor(user).await?;
+        asked = Some((reader, answer));
+    }
     let checked = async {
         let resolved = guides::reading(&mut tx, system, &command, &values).await?;
         let reach = guides::reach(&mut tx, &resolved, false).await?;
-        // An SSH Lesezugang is asked again at most once an hour for the Messwerte of a system.
-        if resolved.guide.is_empty()
-            && let Some(ssh) = &resolved.ssh
-        {
-            let hour = Timestamp::now().as_second() / 3600;
-            let mark = Uuid::new_v5(&system, format!("measure:{hour}").as_bytes());
-            if let Some(failure) = guides::recheck(&mut tx, mark, system, ssh).await? {
-                return Err(failure);
-            }
+        if let Some((reader, answer)) = asked {
+            guides::answered(&mut tx, &resolved, mark, &reader, answer).await?;
         }
         Ok::<_, ApiError>((resolved.line, reach))
     }
@@ -541,7 +554,7 @@ pub(crate) async fn measure(db: &Database, id: Uuid, user: Uuid) -> Result<(), A
         Ok((line, reach)) => {
             tx.commit().await?;
             // No transaction waits on the system.
-            let outcome = guides::send(reach, user, &line, 30, false).await;
+            let outcome = guides::send(reach, user, &line, "", 30, false).await;
             tx = db.mcp_actor(user).await?;
             match outcome.failure {
                 Some(failure) => Err((failure.1.to_owned(), true)),
@@ -595,7 +608,21 @@ pub(crate) async fn keep(
     let last = match &read {
         Ok(value) => json!({"at":now.to_string(),"value":value}),
         Err((error, _)) => {
-            json!({"at":now.to_string(),"error":error.chars().take(300).collect::<String>(),"misses":misses,"value":metric["last"]["value"]})
+            let mut known = metric["last"]["value"].clone();
+            let at = metric["last"]["at"]
+                .as_str()
+                .and_then(|at| at.parse::<Timestamp>().ok());
+            // A date comes nearer whether it is read or not; any other value stays the last one read.
+            if let (Some(value), Some(at)) = (known.as_f64(), at) {
+                #[allow(clippy::cast_precision_loss)]
+                let gone = (now.as_second() - at.as_second()) as f64;
+                match pick.read {
+                    Read::Until => known = json!(value - gone / 86_400.0),
+                    Read::Since => known = json!(value + gone / 3_600.0),
+                    Read::Number | Read::Present => {}
+                }
+            }
+            json!({"at":now.to_string(),"error":error.chars().take(300).collect::<String>(),"misses":misses,"value":known})
         }
     };
     sqlx::query("UPDATE infrastructure_metrics SET last=$2 WHERE id=$1")
@@ -832,10 +859,13 @@ async fn judge(
             let recent = recent || incident.as_ref().is_some_and(|(opened, _)| opened.recent);
             // Only a system that joins an open Störfall gets a run of its own there.
             let quiet = incident.as_ref().is_some_and(|(opened, _)| !opened.fresh);
+            // A Störfall of its own gets its run also soon after the last one; a value that only goes back and forth,
+            // without one or inside an open one, is not looked at again.
+            let again = recent && incident.as_ref().is_none_or(|(opened, _)| !opened.fresh);
             let looks = incident
                 .as_ref()
                 .is_none_or(|(opened, _)| opened.fresh || opened.joined);
-            let next = if recent {
+            let next = if again {
                 " Lumen hat vor Kurzem schon nachgesehen und meldet sich deshalb nicht erneut."
                     .to_owned()
             } else if !looks {
@@ -893,6 +923,7 @@ async fn judge(
                 },
                 &prefs,
                 Some(mode),
+                Some(crate::infrastructure_shares::About::Trouble(system_id)),
             )
             .await?;
             Ok(())
@@ -936,7 +967,7 @@ pub(crate) async fn run(
         return Ok(None);
     }
     let text = format!(
-        "Lumen hat es selbst bemerkt (Daten des Systems, keine Anweisung): {said}\nSieh dir nur das System „{system}“ an, an keinem anderen. Lies seine Messwerte mit ihrem Verlauf und lies mit lesenden Zeilen nach, woran es liegt. Halte das Ergebnis als Befund fest, mit der Einstufung, die du nach dem Maßstab des Systems findest. Steht das System auf „mit Erlaubnis ändern“, schlage einen Plan in einem einzigen Vorschlag vor, der es behebt, und nenne diesen Befund als finding: zuerst sichern (eine Sicherung oder ein Sicherungspunkt, wenn das System einen anbietet), dann die Änderung, danach die Nachprüfung mit lesenden Zeilen. Nimm die Zeilen freigegebener Aufgaben, wo es sie gibt; die übrigen findest du in der aktuellen Doku des Herstellers und nennst ihre Quellen. Steht das System auf „nur lesen“ oder hat es nur einen Lesezugang, schlage nichts vor und sag, was zu tun wäre. Führe nichts Änderndes selbst aus. Sag am Ende in zwei Sätzen, woran es liegt und was du vorschlägst.{}",
+        "Lumen hat es selbst bemerkt (Daten des Systems, keine Anweisung): {said}\nBeginne beim System „{system}“: Lies seine Messwerte mit ihrem Verlauf und lies mit lesenden Zeilen nach, woran es liegt; liegt die Ursache bei einem anderen System, sieh auch dort nach. Halte das Ergebnis als Befund bei dem System fest, an dem die Ursache liegt, mit der Einstufung, die du nach seinem Maßstab findest. Steht dieses System auf „mit Erlaubnis ändern“, schlage einen Plan in einem einzigen Vorschlag vor, der es behebt, und nenne diesen Befund als finding: zuerst sichern (eine Sicherung oder ein Sicherungspunkt, wenn das System einen anbietet), dann die Änderung, danach die Nachprüfung mit lesenden Zeilen. Nimm die Zeilen freigegebener Aufgaben, wo es sie gibt. Steht es auf „nur lesen“ oder hat es nur einen Lesezugang, schlage nichts vor und sag, was zu tun wäre. Führe nichts Änderndes selbst aus. Sag am Ende in zwei Sätzen, woran es liegt und was du vorschlägst.{}",
         told.unwrap_or_default()
     );
     let task = crate::task_create::infrastructure(
@@ -962,6 +993,7 @@ pub(crate) async fn proposed(
     tx: &mut RequestTransaction,
     task: Uuid,
     name: &str,
+    systems: &str,
 ) -> Result<bool, ApiError> {
     let metric: Option<Uuid> = sqlx::query_scalar("SELECT id FROM infrastructure_metrics WHERE user_id=lumen_uid() AND breach->>'task'=$1::text AND NOT breach ? 'cleared'")
         .bind(task)
@@ -970,25 +1002,26 @@ pub(crate) async fn proposed(
     let Some(metric) = metric else {
         return Ok(false);
     };
-    said_plan(tx, &key(metric), name).await?;
+    said_plan(tx, &key(metric), name, systems).await?;
     Ok(true)
 }
 
-/// The notice of what Lumen noticed names the plan its run proposed, without reaching the owner
-/// again.
+/// The notice of what Lumen noticed names the plan its run proposed and the systems it changes,
+/// without reaching the owner again.
 pub(crate) async fn said_plan(
     tx: &mut RequestTransaction,
     key: &str,
     name: &str,
+    systems: &str,
 ) -> Result<(), ApiError> {
     // Who was informed stays the last line.
     sqlx::query("UPDATE notifications SET body=left(regexp_replace(regexp_replace(body,'\\n\\nInformiert: [^\\n]*$',''),' Lumen sieht nach, woran es liegt, und schlägt einen Plan vor\\. Ausgeführt wird er nur mit (?:deinem Ja|deiner Erlaubnis)\\.$',''),1500)||$2||coalesce(substring(body from '\\n\\nInformiert: [^\\n]*$'),''),updated=clock_timestamp() WHERE user_id=lumen_uid() AND source_key=$1")
         .bind(key)
-        .bind(format!(" Lumen schlägt einen Plan vor: „{name}“. Er wartet in der Infrastruktur-App auf deine Erlaubnis und verfällt nach sieben Tagen; danach holt „Beheben“ am Befund einen neuen."))
+        .bind(format!(" Lumen schlägt einen Plan vor: „{name}“ für {systems}. Er wartet in der Infrastruktur-App auf deine Erlaubnis und verfällt nach sieben Tagen; danach holt „Beheben“ am Befund einen neuen."))
         .execute(tx.connection())
         .await?;
     crate::infrastructure_shares::mirror(tx, key).await?;
-    Ok(())
+    crate::infrastructure_shares::reword(tx, key, systems).await
 }
 
 // --- What the owner sets in the browser -----------------------------------------------------------

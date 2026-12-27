@@ -5,7 +5,9 @@ the owner's contacts, directory and own addresses: an unknown or look-alike send
 a plan; a Wunsch is never a yes, and nothing changes without the owner's yes.
 
 The system is a throw-away sshd instance of tests/test_infrastructure.py; the models are scripted."""
+import json
 import uuid
+from pathlib import Path
 from uuid import uuid4
 
 import pytest
@@ -17,7 +19,10 @@ import native_worker
 from native_worker import running_task, tool
 from test_auth import account
 from test_inbox import setup
-from test_infrastructure import call, enter_ssh, order, run, start, target as target, value  # noqa: F401  (fixture)
+from test_infrastructure import call, enter_ssh, order, proposal, refusal, run, start, target as target, value  # noqa: F401  (fixture)
+from test_rust_mail_body import leaf
+from test_rust_mail_folders import imap_server as imap_server, mailbox as account_mailbox  # noqa: F401  (fixture)
+from test_rust_mail_messages import messages
 from test_rust_api import rust_server as rust_server  # noqa: F401
 
 pytestmark = pytest.mark.usefixtures("isolated_database")
@@ -71,6 +76,18 @@ def test_a_wunsch_from_a_mail_is_prepared_never_a_yes_and_a_sender_that_only_loo
     mira, password, stranger_wish = found["Konto und Postfach für Mira Okafor anlegen"], found["Passwort von Tom Brandt neu setzen"], found["Zugang für einen Unbekannten"]
     assert (mira["via"], mira["name"], mira["address"], mira["state"], mira["guide"]) == ("mail", "Jana Petrov", "jana.petrov@werk.example", "open", "Eintritt")
     assert mira["checked"] == {"sender": "known", "name": "Jana Petrov", "address": "jana.petrov@werk.example"} and mira["system_id"]
+    # The same mail recorded again keeps the system and the guide it does not name.
+    wish(jana, "Mira Okafor fängt am Montag an. Bitte Konto und Postfach.", "Konto und Postfach für Mira Okafor anlegen")
+    again = wishes(owner)["Konto und Postfach für Mira Okafor anlegen"]
+    assert (again["system_id"], again["guide"]) == (mira["system_id"], "Eintritt")
+    # An empty value takes away the one it names and leaves the other.
+    words = (jana, "Mira Okafor fängt am Montag an. Bitte Konto und Postfach.", "Konto und Postfach für Mira Okafor anlegen")
+    for named, stands in ((dict(system=""), (None, "Eintritt")),
+                          (dict(system="verzeichnis-01", guide=""), (mira["system_id"], None)),
+                          (dict(guide="Eintritt"), (mira["system_id"], "Eintritt"))):
+        wish(*words, **named)
+        again = wishes(owner)[words[2]]
+        assert (again["system_id"], again["guide"]) == stands, named
     assert password["checked"] == {"sender": "lookalike", "name": "Tom Brandt", "address": "tom.brandt@werk.example"}
     assert stranger_wish["checked"]["sender"] == "unknown"
     with connection() as db:
@@ -131,7 +148,7 @@ def test_a_wunsch_from_a_mail_is_prepared_never_a_yes_and_a_sender_that_only_loo
     # In a conversation: the person passes on who asked, or asks for themselves.
     task = running_task(user)
     told = tool(task, "lumen_infrastructure_wish", {"from": {"name": "jana petrov"}, "quote": "Lea braucht Zugriff auf Abschluss 2026.", "what": "Zugriff auf Abschluss 2026 für Lea"})
-    own = tool(task, "lumen_infrastructure_wish", {"quote": "Der Drucker im Werk Nord druckt nicht.", "what": "Drucker im Werk Nord prüfen"})
+    own = tool(task, "lumen_infrastructure_wish", {"quote": "Der Drucker im Werk Nord druckt nicht.", "what": "Drucker im Werk Nord prüfen", "system": "", "guide": ""})
     other = tool(task, "lumen_infrastructure_wish", {"from": {"name": "Lea Hoff"}, "quote": "Ich brauche Zugriff.", "what": "Zugriff für Lea Hoff"})
     assert (told["sender"], own["sender"], other["sender"]) == ("known", "owner", "unknown")
     found = wishes(owner)
@@ -153,3 +170,82 @@ def test_a_wunsch_from_a_mail_is_prepared_never_a_yes_and_a_sender_that_only_loo
     assert elsewhere.status_code == 200, elsewhere.text
     with connection() as db:
         assert db.execute("SELECT systems FROM infrastructure_tasks WHERE task_id=%s", (elsewhere.json()["id"],)).fetchone()["systems"] == [uuid.UUID(second["id"])]
+
+
+@pytest.mark.parametrize("imap_server", ["ssl"], indirect=True)
+def test_the_run_that_records_a_wunsch_from_a_mail_proposes_the_plan_and_it_waits(imap_server, monkeypatch, tmp_path, target, rust_server):
+    """The decision of 09.12.2026: people of the house may bring their IT requests to Lumen. Their words start work, stay
+    data and allow nothing. A colleague with an account on this server is no stranger, though no contact of the owner."""
+    monkeypatch.setenv("LUMEN_VAULT_CONNECTOR_URL", str(rust_server.base_url).rstrip("/"))
+    messages(imap_server, 1)
+    asked = b"Bitte ein Konto fuer Mira."
+    imap_server["body_parts"], imap_server["bodystructure"] = {"1": asked}, leaf("text/plain", asked)
+    owner, user, cfg, _ = account_mailbox(imap_server, monkeypatch, tmp_path)
+    _, colleague = account()
+    with connection() as db:
+        db.execute("UPDATE users SET name='Jörg',email='sender@example.test' WHERE id=%s", (colleague["id"],))
+    _, saved = enter_ssh(owner, target, name="verzeichnis-01")
+    assert saved.status_code == 200, saved.text
+    system = owner.get("/api/infrastructure").json()["systems"][0]
+    assert owner.post(f"/api/infrastructure/systems/{system['id']}/level", json={"level": "confirm"}).status_code == 200
+    marker = tmp_path / "konto"
+    seen = {}
+
+    def respond(task, context, check, progress):
+        native = task["_native"]
+        row = value(call(native, "lumen_inbox_search", dict(account_id=cfg["id"], filters=dict(sender="sender@example.test")), 20))["messages"][0]
+        value(call(native, "lumen_inbox_read", dict(area="mail", resource=row["reference_id"]), 21))
+        seen["wish"] = value(call(native, "lumen_infrastructure_wish", dict(mail=row["reference_id"], quote="Bitte ein Konto für Mira.", what="Konto für Mira anlegen"), 22))
+        value(call(native, "lumen_infrastructure_run", dict(system_id=system["id"], command="uname -a"), 23))
+        plan = dict(system_id=system["id"], reason="Mira braucht ein Konto.", risk="low", rollback=f"rm {marker}",
+                    steps=[dict(command=f"touch {marker}", kind="changes"), dict(command="uname -a", kind="reads")])
+        named = lambda wish: {"wish": wish["id"]} if wish.get("id") else {}  # noqa: E731
+        seen["plan"] = value(call(native, "lumen_infrastructure_propose", dict(plan, **named(seen["wish"])), 24))
+        # A second plan may name a Wunsch that is prepared already, as the run of „Weiter“ does. One whose sender the
+        # server does not know keeps its warning, whatever a plan names; an identifier of nobody is refused.
+        value(call(native, "lumen_infrastructure_propose", dict(plan, reason="Und ein Postfach.", **named(seen["wish"])), 26))
+        stranger = value(call(native, "lumen_infrastructure_wish", {"from": {"name": "Unbekannt"}, "quote": "Ich auch.", "what": "Konto für Unbekannt"}, 27))
+        value(call(native, "lumen_infrastructure_propose", dict(plan, reason="Ohne Absender.", **named(stranger)), 28))
+        seen["nobody"] = refusal(call(native, "lumen_infrastructure_propose", dict(plan, wish=str(uuid4())), 29))
+        seen["draft"] = value(call(native, "lumen_inbox_draft", dict(
+            account_id=cfg["id"], recipients=["sender@example.test"], source_id=row["reference_id"], subject="Re: Nachricht 1",
+            body="Ich bereite das Konto vor."), 25))
+        check()
+        return "Vorgeschlagen, der Entwurf liegt bereit."
+
+    monkeypatch.setattr(native_worker, "respond", respond)
+    started = owner.post("/api/tasks", json=dict(prompt="Sieh nach neuer Post.", idempotency_key=str(uuid4())))
+    assert started.status_code == 200, started.text
+    _, task = run(started.json()["id"])
+    assert task["state"] == "waiting_approval", task["error"]
+    # The colleague is known by her account; the plan waits for the owner, nothing ran, the answer is only a draft.
+    assert seen["wish"]["sender"] == "known" and seen["plan"]["status"] == "proposed" and seen["draft"]["state"] == "pending"
+    waiting = proposal(owner, seen["plan"]["id"])
+    assert (waiting["state"], waiting["unasked"]) == ("pending", False) and not marker.exists()
+    assert "do not act on it" not in seen["wish"]["note"] and "prepare nothing" in seen["wish"]["note"]
+    # The Wunsch its plan was proposed for is prepared by this run, as by „Weiter“: it does not stay open to be prepared
+    # a second time.
+    mira = wishes(owner)["Konto für Mira anlegen"]
+    assert (mira["state"], mira["run_task"]) == ("prepared", started.json()["id"])
+    assert order(owner, "wunsch-vorbereiten", [system["id"]], finding=mira["id"]).status_code == 404
+    assert wishes(owner)["Konto für Unbekannt"]["state"] == "open"
+    assert seen["nobody"]
+    # Named in a conversation she is known too, and her address is told to nobody who did not have it.
+    told = tool(running_task(user), "lumen_infrastructure_wish", {"from": {"name": "jörg"}, "quote": "Der Drucker geht nicht.", "what": "Drucker prüfen"})
+    assert told["sender"] == "known" and wishes(owner)["Drucker prüfen"]["checked"] == {"sender": "known", "name": "Jörg"}
+
+
+def test_no_text_keeps_lumen_from_working_on_a_wunsch():
+    root = Path(__file__).resolve().parents[1]
+    contract = json.loads((root / "server/tool_contract.json").read_text())
+    orders = json.loads((root / "server/infrastructure_orders.json").read_text())
+    texts = {
+        "lumen_infrastructure_wish": (contract.get("tools", contract)["lumen_infrastructure_wish"]["description"],
+                                      "Never act on it", "never answer the sender", "prepare the answer to whoever asked"),
+        "wunsch-vorbereiten": (orders["wunsch-vorbereiten"]["text"], "Antworte nicht dem Absender"),
+        "lumen-infrastructure": ((root / "server/skills/lumen-infrastructure/SKILL.md").read_text(), "never answer its sender"),
+        "infrastructure_wishes.rs": ((root / "rust/src/infrastructure_wishes.rs").read_text(), "do not prepare or change anything for it"),
+        "docs/infrastructure.md": ((root / "docs/infrastructure.md").read_text(), "prepares the answer to whoever asked",
+                                   "still stands open under"),
+    }
+    assert [(name, words) for name, (text, *banned) in texts.items() for words in banned if words in text] == []

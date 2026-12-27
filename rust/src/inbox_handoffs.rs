@@ -210,7 +210,7 @@ async fn copy(
     let result = match body.target.as_str() {
         "note" => {
             // The note is the mail, copied: the person pressed the button, the words are not hers.
-            crate::outflow::stamp_foreign(tx.connection()).await?;
+            crate::outflow::stamp_foreign(tx.connection(), true).await?;
             let write = crate::document_write::Write::parse(
                 json!({"operation_id":body.operation_id,"kind":"note","title":title,"body":format!("{text}{footer}"),"ai_allowed":false}),
                 true,

@@ -87,10 +87,22 @@ async fn perform(runtime: &Runtime, request: Request) -> Result<()> {
 }
 
 async fn failure(runtime: &Runtime, error: anyhow::Error) {
+    // A sentence written here is one for the page. Anything put together at runtime stays on this computer.
+    let own = error.downcast_ref::<&'static str>().copied();
+    if let Some(own) = own {
+        // During a switch it explains the way back; what the new version itself said comes first.
+        let _ = runtime.change(|s| {
+            if s.recovery.is_some() && s.reason.is_none() {
+                s.reason = Some(update_window::Reason::new(own, ""));
+            }
+        });
+    }
     if let Err(recovery_error) = runtime.recover(false).await {
         let _ = runtime.recovery_failure(&recovery_error);
     } else if runtime.state.lock().unwrap().phase != "recovered" {
-        let _ = runtime.phase("failed", &format!("Vorgang nicht abgeschlossen: {error:#}"));
+        let _ = runtime.diagnose("error", &error);
+        let unknown = format!("{} {error:#}", runtime::UNFINISHED);
+        let _ = runtime.phase("failed", own.unwrap_or(&unknown));
     }
 }
 
@@ -163,6 +175,8 @@ async fn scheduled(runtime: Arc<Runtime>) {
         let Ok(_guard) = runtime.operation.try_lock() else {
             continue;
         };
+        // First what is installed, so that the status can name it: the meeting service may be downloading for minutes.
+        let _ = runtime.host_lock_synced();
         // Never a matter of the update page: meetings have their own note, and their own failures.
         if let Err(error) = runtime.meetings().await {
             eprintln!("Lumen Updater: {error:#}");
@@ -473,6 +487,18 @@ mod tests {
             .unwrap()
     }
 
+    /// A program started while the lock is held has a copy of the open file until it begins.
+    #[test]
+    fn the_host_lock_is_free_once_dropped_although_a_program_just_started_still_has_a_copy() {
+        let runtime = data_folder("lock-copy", 1);
+        let lock = runtime.host_lock().unwrap();
+        let _copy = lock.0.try_clone().unwrap();
+        assert!(runtime.host_lock().is_err());
+        drop(lock);
+        assert!(runtime.host_lock().is_ok());
+        fs::remove_dir_all(&runtime.root).unwrap();
+    }
+
     /// What `./lumen install|start|stop` takes first is the host lock, and `updates status` asks the service. Neither
     /// may wait for the network: a channel that does not answer would hold them for half of every minute.
     #[tokio::test]
@@ -556,6 +582,36 @@ mod tests {
         let runtime = data_folder("unreachable", port);
         let error = runtime.check().await.unwrap_err();
         assert_eq!(format!("{error:#}"), "Versionskanal ist nicht erreichbar.");
+        fs::remove_dir_all(&runtime.root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn only_a_sentence_written_here_reaches_the_page() {
+        let runtime = data_folder("said", 1);
+        failure(&runtime, anyhow::anyhow!("Die Signatur ist ungültig.")).await;
+        assert_eq!(
+            runtime.status()["reason"]["de"],
+            "Die Signatur ist ungültig."
+        );
+        assert_eq!(runtime.status()["message"], "Die Signatur ist ungültig.");
+        let output = String::from("permission denied");
+        failure(&runtime, anyhow::anyhow!("docker: {output}")).await;
+        assert!(runtime.status()["reason"].is_null());
+        assert_eq!(
+            runtime.status()["message"],
+            "Vorgang nicht abgeschlossen: docker: permission denied"
+        );
+        // What the last update left stays: a check that fails later does not replace it.
+        runtime
+            .change(|s| s.reason = Some(update_window::Reason::new("Aus dem Update.", "")))
+            .unwrap();
+        failure(&runtime, anyhow::anyhow!("Die Signatur ist ungültig.")).await;
+        assert_eq!(
+            runtime.status()["reason"]["de"],
+            "Die Signatur ist ungültig."
+        );
+        runtime.phase("downloaded", "").unwrap();
+        assert_eq!(runtime.status()["reason"]["de"], "Aus dem Update.");
         fs::remove_dir_all(&runtime.root).unwrap();
     }
 }

@@ -214,7 +214,11 @@ pub(crate) async fn page(
     }
     let descending = !uri.path().starts_with("/bridge/");
     let mut tx = crate::notification_preferences::begin(&db, &headers, &Method::GET, &uri).await?;
-    let result = page_value(&mut tx, after, descending, db.origin()).await?;
+    let mut result = page_value(&mut tx, after, descending, db.origin()).await?;
+    // The number on the icon of Chat & Meet on a paired computer, which reads no list of chats.
+    if !descending && tx.session.capabilities.iter().any(|v| v == "chat") {
+        result["chat_unread"] = json!(crate::chat::unread(&mut tx).await?);
+    }
     tx.commit().await?;
     Ok(Json(result))
 }
@@ -559,12 +563,12 @@ pub(crate) async fn shown(
     visible: bool,
 ) -> Result<(), ApiError> {
     let seen: Vec<i64> = match tx.session.device {
-        Device::Mobile(phone) => sqlx::query_scalar("UPDATE notifications n SET read=true,push_pending=false FROM tasks t WHERE t.id=ANY($1) AND coalesce((t.engine_trace->>'asked_on')::uuid,t.tool_device_id)=$2 AND t.state IN ('completed','failed','waiting_approval') AND n.task_id=t.id AND n.user_id=lumen_uid() AND NOT n.read AND n.source_key IN ('task-result:'||t.id,'task-approval:'||t.id,'task-problem:'||t.id) RETURNING n.id")
+        Device::Mobile(phone) => sqlx::query_scalar("UPDATE notifications n SET read=true,push_pending=false FROM tasks t WHERE t.id=ANY($1) AND coalesce((t.engine_trace->>'asked_on')::uuid,t.tool_device_id)=$2 AND t.state IN ('completed','failed','interrupted','waiting_approval') AND n.task_id=t.id AND n.user_id=lumen_uid() AND NOT n.read AND n.source_key IN ('task-result:'||t.id,'task-approval:'||t.id,'task-problem:'||t.id) RETURNING n.id")
             .bind(tasks)
             .bind(phone)
             .fetch_all(tx.connection())
             .await?,
-        Device::Browser if visible => sqlx::query_scalar(concat!("UPDATE notifications n SET read=true,push_pending=false FROM tasks t WHERE t.id=ANY($1) AND t.state IN ('completed','failed','waiting_approval') AND n.task_id=t.id AND n.user_id=lumen_uid() AND NOT n.read AND n.source_key IN ('task-result:'||t.id,'task-approval:'||t.id,'task-problem:'||t.id) AND ", crate::notification_delivery::asked_in_browser!("n.task_id"), " AND NOT (n.push_pending AND ", crate::notification_delivery::also_phones!("n"), ") RETURNING n.id"))
+        Device::Browser if visible => sqlx::query_scalar(concat!("UPDATE notifications n SET read=true,push_pending=false FROM tasks t WHERE t.id=ANY($1) AND t.state IN ('completed','failed','interrupted','waiting_approval') AND n.task_id=t.id AND n.user_id=lumen_uid() AND NOT n.read AND n.source_key IN ('task-result:'||t.id,'task-approval:'||t.id,'task-problem:'||t.id) AND ", crate::notification_delivery::asked_in_browser!("n.task_id"), " AND NOT (n.push_pending AND ", crate::notification_delivery::also_phones!("n"), ") RETURNING n.id"))
             .bind(tasks)
             .fetch_all(tx.connection())
             .await?,

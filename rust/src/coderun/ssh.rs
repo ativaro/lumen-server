@@ -570,15 +570,23 @@ mod tests {
     use super::*;
     use std::os::unix::fs::DirBuilderExt;
 
+    /// A script to run. A child writes it: what this process has open for writing passes to every program another
+    /// test starts at that moment, and the system runs no file that is still being written.
+    fn runnable(path: &std::path::Path, text: &str) {
+        let script = "printf %s \"$1\" >\"$2\" && chmod 700 \"$2\"";
+        let made = Command::new("sh")
+            .args(["-c", script, "sh", text])
+            .arg(path)
+            .status();
+        assert!(made.expect("sh").success());
+    }
+
     #[test]
     fn git_actions_are_validated_and_reach_the_agent_as_one_word() {
         let folder = tempfile::tempdir().expect("folder");
         // A stand-in agent that prints each argument it receives.
         let agent = folder.path().join("agent");
-        std::fs::write(&agent, "#!/bin/sh\nfor a; do printf '%s\\0' \"$a\"; done\n")
-            .expect("agent");
-        std::fs::set_permissions(&agent, std::os::unix::fs::PermissionsExt::from_mode(0o700))
-            .expect("mode");
+        runnable(&agent, "#!/bin/sh\nfor a; do printf '%s\\0' \"$a\"; done\n");
         let payload =
             json!({"operation":"branch","branch":"x'; touch INJECTED; '$(id)","expected_head":""});
         let command = git_action(&payload).expect("branch");
@@ -678,13 +686,10 @@ mod tests {
         // Another system gets no agent; it is only named.
         let fake = root.path().join("bin");
         std::fs::create_dir(&fake).expect("bin");
-        std::fs::write(fake.join("uname"), "#!/bin/sh\ncase $1 in -s) echo FreeBSD;; -m) echo amd64;; *) echo FreeBSD amd64;; esac\n")
-            .expect("uname");
-        std::fs::set_permissions(
-            fake.join("uname"),
-            std::os::unix::fs::PermissionsExt::from_mode(0o700),
-        )
-        .expect("mode");
+        runnable(
+            &fake.join("uname"),
+            "#!/bin/sh\ncase $1 in -s) echo FreeBSD;; -m) echo amd64;; *) echo FreeBSD amd64;; esac\n",
+        );
         let output = Command::new("sh")
             .args([
                 "-c",

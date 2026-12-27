@@ -451,10 +451,13 @@ def test_history_filter_rolls_back_denied_source_area_before_next_session(isolat
     visible = native.get(bridge+'/engine/session/'+first+'/message')
     assert visible.status_code == 200, visible.text
     assert visible.json() == []
-    # Once dispatch may have occurred, cancellation is not evidence of an empty history.
+    # A turn that was handed out and then stopped published nothing either: the conversation reads as it stood before it.
+    # That it was asked, and that it ended, stands with the project's turns; what it did is told to the next turn.
     with connection() as db:
         assert db.execute("UPDATE outbox SET queued=true WHERE task_id=%s AND NOT queued", (job['id'],)).rowcount == 1
-    assert native.get(bridge+'/engine/session/'+first+'/message').status_code == 409
+    stopped = native.get(bridge+'/engine/session/'+first+'/message')
+    assert (stopped.status_code, stopped.json()) == (200, []), stopped.text
+    assert [(t['prompt'], t['state']) for t in client.get(base+'/turns').json()['items'] if t['id'] == job['id']] == [('', 'cancelled')]
 
 
 def test_actual_native_child_cannot_acquire_independent_material_grants(isolated_database,project_runtime):
@@ -469,6 +472,13 @@ def test_actual_native_child_cannot_acquire_independent_material_grants(isolated
     created=native.post(base+'/engine/session',json={'title':'Registered root'})
     assert created.status_code==200,created.text
     root=created.json()['id']
+    # A conversation is made in the engine when that first works in it: open it as a turn does, without a prompt.
+    opened=project_runtime.post(f"/projects/{user['id']}/{entry['id']}/open",json={'session_id':root,'configuration':{
+        'model':'synthetic/test','enabled_providers':['synthetic'],
+        'provider':{'synthetic':{'npm':'@ai-sdk/openai-compatible','models':{'test':{'name':'test'}},
+                                 'options':{'baseURL':'http://127.0.0.1:9/v1','apiKey':'synthetic'}}},
+        'agent':{'lumen-code':{'mode':'primary','description':'Lumen Code'}}}})
+    assert opened.status_code==200,opened.text
     # Test-only administration of our disposable engine, without printing its credentials.
     script='''import base64,hashlib,json,sys,urllib.request
 from pathlib import Path

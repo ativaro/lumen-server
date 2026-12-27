@@ -33,32 +33,36 @@ def rust_server(tmp_path, request,monkeypatch):
     else:
         subprocess.run(['cargo', 'build', '--locked', '--quiet', '--manifest-path', str(root/'rust/Cargo.toml')], check=True, timeout=180)
         binary = Path(os.environ.get('CARGO_TARGET_DIR', root/'rust/target'))/'debug/lumen-backend'
-    with socket.socket() as reserved:
-        reserved.bind(('127.0.0.1', 0))
-        port = reserved.getsockname()[1]
-    env = {**os.environ, 'LUMEN_DATABASE_URL': url, 'LUMEN_RUST_LISTEN': f'127.0.0.1:{port}', 'LUMEN_ORIGIN': 'http://testserver'}
+    env = {**os.environ, 'LUMEN_DATABASE_URL': url, 'LUMEN_ORIGIN': 'http://testserver'}
+    written = tmp_path/'rust.log'
+    process = None
     # Like the gateway route (conftest), a request may take its time on a loaded or slow runner;
     # tests that need a disconnect set their own short timeout.
-    with (tmp_path/'rust.log').open('w+') as log, httpx.Client(base_url=f'http://127.0.0.1:{port}', timeout=60) as client:
-        process = subprocess.Popen([str(binary), 'api'], env=env, stdout=log, stderr=log)
-        def wait_ready():
+    with written.open('w+') as log, httpx.Client(timeout=60) as client:
+        def start():
+            """Whether this server is ready, by its own line: another test can take the port before it is bound here,
+            and that test's server would answer /readyz."""
+            nonlocal process
+            before = written.read_text().count('lumen-backend ready')
+            process = subprocess.Popen([str(binary), 'api'], env=env, stdout=log, stderr=log)
             deadline = time.monotonic()+60  # guards a hang only; the loop ends on readiness or exit
             while True:
-                assert process.poll() is None, 'Rust API exited during startup'
+                if process.poll() is not None:
+                    assert 'AddrInUse' in written.read_text(), 'Rust API exited during startup'
+                    return False
                 try:
-                    if client.get('/readyz').status_code == 204:
-                        break
+                    if written.read_text().count('lumen-backend ready') > before and client.get('/readyz').status_code == 204:
+                        return True
                 except httpx.HTTPError:
                     pass
                 assert time.monotonic() < deadline, 'Rust readiness timeout'
                 time.sleep(.02)
-        def restart():
-            nonlocal process
+        def restart(how=signal.SIGKILL):
+            """Killed, or asked to end (SIGTERM, as an update does it) and waited for."""
             previous = process.pid
-            process.kill()
-            assert process.wait(timeout=3) == -signal.SIGKILL
-            process = subprocess.Popen([str(binary), 'api'], env=env, stdout=log, stderr=log)
-            wait_ready()
+            process.send_signal(how)
+            assert process.wait(timeout=15) == (-how if how == signal.SIGKILL else 0)
+            assert start()
             return previous, process.pid
         client.rust_restart = restart
         client.rust_env = env
@@ -74,7 +78,14 @@ def rust_server(tmp_path, request,monkeypatch):
                     pytest.fail('Rust API did not terminate within its drain bound')
         client.rust_stop = stop
         try:
-            wait_ready()
+            while True:
+                with socket.socket() as reserved:
+                    reserved.bind(('127.0.0.1', 0))
+                    port = reserved.getsockname()[1]
+                env['LUMEN_RUST_LISTEN'] = f'127.0.0.1:{port}'
+                client.base_url = f'http://127.0.0.1:{port}'
+                if start():
+                    break
             monkeypatch.setenv('LUMEN_VAULT_CONNECTOR_URL',str(client.base_url).rstrip('/'))
             yield client
         finally:

@@ -66,7 +66,7 @@ def test_a_planning_turn_changes_and_runs_nothing_in_its_project(isolated_databa
     assert len(fake_runtime.calls) == calls
 
 
-def test_selected_material_is_read_at_its_exact_revision(isolated_database, fake_runtime, monkeypatch):
+def test_a_selected_note_reads_as_it_stands_and_a_copy_at_its_revision(isolated_database, fake_runtime, monkeypatch):
     from test_code_followups import prepared
 
     answer = fake_runtime.answer
@@ -84,12 +84,17 @@ def test_selected_material_is_read_at_its_exact_revision(isolated_database, fake
     chosen = read(id=note['id'], kind='note', revision=note['revision'])
     assert chosen['text'] == 'Chosen note body' and chosen['next_offset'] is None
     for refused in (dict(id=long['id'], kind='note', revision=long['revision'], page=1),  # a copy has no page images
-                    dict(id=note['id'], kind='note', revision=note['revision'] + 1),  # not the selected revision
+                    dict(id=long['id'], kind='note', revision=long['revision'] + 1),  # not the copied revision
                     dict(id=str(uuid4()), kind='note', revision=1)):  # never selected
         with pytest.raises(HTTPException) as no:
             read(**refused)
     # The refusal says what reads the rest: without it a real run asked the person to select the note and stopped.
     assert 'lumen_notes_read' in no.value.detail
-    client.patch('/api/documents/' + note['id'], json={'title': note['title'], 'body': 'Edited', 'revision': note['revision']}).raise_for_status()
+    edit = lambda row, **changes: client.patch('/api/documents/' + row['id'], json={**client.get('/api/documents/' + row['id']).json(), **changes}).raise_for_status()
+    edit(note, body='Edited')
+    assert read(id=note['id'], kind='note', revision=note['revision'])['text'] == 'Edited'
+    edit(long, body='Edited')
+    assert read(id=long['id'], kind='note', revision=long['revision'])['text'] == 'c' * 12000  # the text that was confirmed
+    edit(note, ai_allowed=False)
     with pytest.raises(HTTPException):
         read(id=note['id'], kind='note', revision=note['revision'])

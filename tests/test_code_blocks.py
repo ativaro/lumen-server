@@ -80,3 +80,16 @@ def test_pdf_source_real_output_and_shared_project_fence(monkeypatch,tmp_path):
     # Revisions and revoked source rights stop new processing, even with a stored config.
     with connection() as db:db.execute('UPDATE files SET version=version+1 WHERE id=%s',(f['id'],))
     assert a.post(url,json=dict(revision=1,idempotency_key=uuid4().hex)).status_code==409
+
+
+def test_a_model_step_that_waits_says_why_in_the_run():
+    client,user=account();entry=make(client,[('manual',''),('ai','Fasse zusammen'),('notify','')]);url='/api/code-library/'+entry['id']+'/block-runs'
+    run=client.post(url,json=dict(revision=1,testing=False,input='Text',idempotency_key=uuid4().hex)).json()
+    def step():
+        nonlocal run
+        response=client.post(url+'/'+run['id'],json=dict(revision=run['revision'],action='next'));assert response.status_code==200,response.text;run=response.json();return run
+    step();assert step()['state']=='running' and 'step_task' not in run
+    child=run['value']['steps'][1]['task_id'];note=dict(state='waiting',until='2026-12-26T12:00:00Z',quote='Overloaded')
+    with connection() as db:db.execute("UPDATE tasks SET state='running',engine_trace=%s WHERE id=%s",(json.dumps(dict(provider=note)),child))
+    assert step()['step_task']==dict(state='running',engine_trace=dict(provider=note))
+    assert client.get(url).json()[0]['step_task']['engine_trace']['provider']==note

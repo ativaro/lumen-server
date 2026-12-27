@@ -41,15 +41,22 @@ pub(crate) fn run(
                     let undo = value
                         .as_object_mut()
                         .and_then(|answer| answer.remove("_undo"))
+                        // Without `op` it takes nothing back, it only says where a thing stands (`acts::chain`).
                         .filter(|undo| {
-                            undo["op"]
-                                .as_str()
-                                .is_some_and(|way| crate::acts::WAYS.contains(&way))
+                            undo["op"].as_str().map_or_else(
+                                || undo["target"].is_string(),
+                                |way| crate::acts::WAYS.contains(&way),
+                            )
                         });
                     if serde_json::to_vec(&value).is_ok_and(|v| v.len() <= KEPT) {
                         ("done", value, undo, String::new())
                     } else {
-                        ("done", json!({}), undo, String::new())
+                        // What did not work is said with the step all the same (`acts::settle`).
+                        let kept = match value.get("failed") {
+                            Some(failed) => json!({"failed":failed}),
+                            None => json!({}),
+                        };
+                        ("done", kept, undo, String::new())
                     }
                 }
                 // Refused before the tool changed anything: its transaction ended with the refusal.

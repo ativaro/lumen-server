@@ -6,7 +6,7 @@ async (page, screenshot) => {
   const task = {id, conversation_id:id, title:'Zwei Schritte', kind:'assistant', can_write:true, state:'running', result:'', prompt:'Leg beides an.', created:'2026-12-17T12:00:00Z', revision:1, attachments:[]};
   const step = (n, title) => ({id:'50000000-0000-4000-8000-00000000000' + n, task_id:id, state:'proposed', can_decide:true, title, why:[], error:'', step:{kind:'note', title, body:''}, names:{}});
   // The server says what each tool is called with the step (`label`, `tool_contract.json`).
-  const toolSaid=rows=>rows.map(row=>row.step&&row.step.kind==='tool'?{...row,label:({lumen_bookmarks_save:'Lesezeichen speichern',lumen_drive_copy:'Drive-Datei kopieren',lumen_drive_create_folder:'Drive-Ordner anlegen',lumen_drive_edit:'Drive-Datei ändern',lumen_drive_pdf_export:'PDF aus Drive-Dateien erstellen',lumen_house_call:'Im Haus schalten',lumen_inbox_change:'Mail im Postfach ändern',lumen_inbox_contact_archive:'Kontakt-Papierkorb ändern',lumen_inbox_contact_save:'Kontakt speichern',lumen_inbox_organize:'Mail in der Inbox sortieren',lumen_inbox_task_create:'Aufgabe anlegen',lumen_notes_create:'Notiz anlegen',lumen_notification_remind:'Erinnerung anlegen',lumen_project_create:'Projekt anlegen',lumen_project_link:'In ein Projekt legen',lumen_project_task_archive:'Aufgabe im Projekt in den Papierkorb legen oder wiederherstellen',lumen_project_task_update:'Aufgabe im Projekt ändern',lumen_project_update:'Projekt ändern',lumen_project_task_create:'Aufgabe in einem Projekt',lumen_project_task_remind:'Erinnerung für eine Aufgabe im Projekt setzen',lumen_project_unlink:'Verknüpfung aus einem Projekt entfernen'})[row.step.tool]}:row);
+  const toolSaid=rows=>rows.map(row=>row.step&&row.step.kind==='tool'?{...row,label:({lumen_bookmarks_save:'Lesezeichen speichern',lumen_drive_copy:'Drive-Datei kopieren',lumen_drive_create_folder:'Drive-Ordner anlegen',lumen_drive_edit:'Datei oder Ordner ändern',lumen_drive_pdf_export:'PDF aus Drive-Dateien erstellen',lumen_house_call:'Im Haus schalten',lumen_inbox_change:'Mail im Postfach ändern',lumen_inbox_contact_archive:'Kontakt-Papierkorb ändern',lumen_inbox_contact_save:'Kontakt speichern',lumen_inbox_organize:'Mail in der Inbox sortieren',lumen_inbox_task_create:'Aufgabe speichern',lumen_notes_create:'Notiz anlegen',lumen_notification_remind:'Erinnerung anlegen',lumen_project_create:'Projekt anlegen',lumen_project_link:'In ein Projekt legen',lumen_project_task_archive:'Aufgabe im Projekt in den Papierkorb legen oder wiederherstellen',lumen_project_task_update:'Aufgabe im Projekt ändern',lumen_project_update:'Projekt ändern',lumen_project_task_create:'Aufgabe in einem Projekt',lumen_project_task_remind:'Erinnerung für eine Aufgabe im Projekt setzen',lumen_project_unlink:'Verknüpfung aus einem Projekt entfernen'})[row.step.tool]}:row);
   let acts = [step(1, 'Notiz eins')];
   const decided = [], undone = [];
   let asked = [], answered;
@@ -108,6 +108,17 @@ async (page, screenshot) => {
   await page.reload();
   await page.getByText('Das lässt sich nicht zurücknehmen.', {exact:true}).waitFor();
   assert(await page.getByRole('button', {name:/Zurücknehmen/}).count() === 0, 'No button when nothing can be taken back');
+  // A step that went through only in part says what did not, and the line does not claim all of it.
+  acts = [{...done(1, 'Entwürfe weglegen', {kind:'note', title:'Entwürfe weglegen', body:''}, true),
+    error:'Nicht gelungen:\n„Freitag“: Geplante und gesendete Nachrichten bleiben, wie sie sind.'}];
+  await page.reload();
+  const partly = page.locator('p', {hasText: /^Teilweise erledigt:/});
+  await partly.waitFor();
+  assert(await page.getByRole('alert').filter({hasText:'„Freitag“: Geplante und gesendete Nachrichten'}).count() === 1, 'What did not work is not said');
+  assert(await page.locator('p', {hasText: /^Erledigt:/}).count() === 0, 'A step done in part says done');
+  assert(await partly.getByRole('button', {name:/Zurücknehmen/}).count() === 1, 'What did work can be taken back');
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'Partial card wider than the window');
+  if (screenshot) { await partly.scrollIntoViewIfNeeded(); await screenshot('erledigt-teilweise-' + width); }
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'Done card wider than the window');
   // The same card with something to take back, at phone width.
   acts = [folder, done(1, 'Notiz eins', {kind:'note', title:'Notiz eins', body:''}, true)];

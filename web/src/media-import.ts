@@ -1,4 +1,5 @@
 import {type Attachment} from './context-picker';
+import {RECORD_TEXT} from './audio-transcript';
 
 export type AudioImport = {mode:'meeting'|'radio';text:string;attachments:Attachment[];recording?:string};
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
@@ -6,7 +7,7 @@ export function audioImport(value:unknown):AudioImport|null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   const row=value as Record<string,unknown>;
   if (Object.keys(row).some(key=>!['mode','text','attachments','recording'].includes(key)) ||
-      typeof row.mode!=='string' || !['meeting','radio'].includes(row.mode) || typeof row.text!=='string' || row.text.length>18000 ||
+      typeof row.mode!=='string' || !['meeting','radio'].includes(row.mode) || typeof row.text!=='string' || row.text.length>RECORD_TEXT ||
       !Array.isArray(row.attachments) || row.attachments.length>20 ||
       row.recording!==undefined && (typeof row.recording!=='string' || !uuid.test(row.recording))) return null;
   const ids=new Set<string>();

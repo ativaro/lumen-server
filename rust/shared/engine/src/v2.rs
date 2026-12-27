@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 mod transfer;
 pub use transfer::{SessionSnapshot, TRANSFER_LIMIT};
 
-pub const V2_VERSION: &str = "2.4.6";
+pub const V2_VERSION: &str = "2.6.7";
 
 fn continuity_ready(data: &Value, plugin: &str) -> bool {
     let Some(path) = plugin
@@ -23,7 +23,10 @@ fn continuity_ready(data: &Value, plugin: &str) -> bool {
     matching.next().is_some_and(|p| {
         p["state"]["status"] == "active"
             && p["source"]["type"] == "local"
-            && p["source"]["path"] == path
+            // 2.6.7 drops the folder's closing slash that the configured address has.
+            && p["source"]["path"]
+                .as_str()
+                .is_some_and(|found| found.trim_end_matches('/') == path.trim_end_matches('/'))
     }) && matching.next().is_none()
 }
 
@@ -70,13 +73,15 @@ fn check_owner(value: &Value, sid: &str, id: &str) -> Result<(), Error> {
     Ok(())
 }
 
-fn pending_retry(rows: &[Value]) -> Option<(i64, String)> {
+/// The engine's next attempt (ms since the epoch) and the provider's words.
+type Retry = Option<(i64, String)>;
+
+/// The newest record's retry, where `of` takes its error.
+fn retrying(rows: &[Value], of: impl Fn(&Value) -> bool) -> Retry {
     let row = rows.first()?;
     let retry = &row["retry"];
     let error = &retry["error"];
-    if row["type"] != "assistant"
-        || !(error["status"] == 429 || error["type"] == "provider.rate-limit")
-    {
+    if row["type"] != "assistant" || !of(error) {
         return None;
     }
     let at = retry["at"].as_i64().filter(|at| *at > 0)?;
@@ -87,8 +92,42 @@ fn pending_retry(rows: &[Value]) -> Option<(i64, String)> {
         .zip(error["retryAfterMs"].as_i64())
         .and_then(|(start, delay)| start.checked_add(delay))
         .map_or(at, |earliest| at.max(earliest));
-    let message = error["message"].as_str().unwrap_or_default();
+    // What the engine says about a broken connection is not the provider's words.
+    let message = error["message"]
+        .as_str()
+        .filter(|_| error["type"] != "provider.transport")
+        .unwrap_or_default();
     Some((at, message.chars().take(2048).collect()))
+}
+
+fn pending_retry(rows: &[Value]) -> Retry {
+    retrying(rows, |error| {
+        error["status"] == 429 || error["type"] == "provider.rate-limit"
+    })
+}
+
+/// The provider's own failure (5xx, a broken connection, an overload said inside an answer already begun with 200),
+/// not a limit of this account.
+fn providers_own(error: &Value) -> bool {
+    matches!(
+        error["type"].as_str(),
+        Some("provider.transport" | "provider.internal")
+    ) || error["status"]
+        .as_u64()
+        .is_some_and(|status| (500..600).contains(&status))
+}
+
+/// A tool call the engine ran to an end, also one that ended in an error. A call it never ran it closes with an
+/// error too, then without `time.ran`; one it cut off itself as `aborted`.
+fn ran(part: &Value) -> bool {
+    part["type"] == "tool"
+        && match part["state"]["status"].as_str() {
+            Some("completed") => true,
+            Some("error") => {
+                !part["time"]["ran"].is_null() && part["state"]["error"]["type"] != "aborted"
+            }
+            _ => false,
+        }
 }
 
 fn messages(sid: &str, data: &Value) -> Result<Value, Error> {
@@ -103,6 +142,8 @@ fn project_messages<'a>(
     let mut rows = Vec::<Value>::new();
     let mut ids = std::collections::HashSet::new();
     let mut parent = None;
+    // Whether the engine tried to shorten the history in this turn: it does so when a request does not fit the model.
+    let mut shortened = false;
     // Only the closing idle record can confirm a completed turn.
     for row in rows_in {
         let id = string(&row["id"])?;
@@ -114,6 +155,7 @@ fn project_messages<'a>(
         // or an internal system update in a conversation event.
         let mut info = json!({"sessionID":sid,"id":id,"time":{"created":row["time"]["created"]}});
         match string(&row["type"])? {
+            "compaction" => shortened = true,
             "user" => {
                 parent = Some(id);
                 info["role"] = json!("user");
@@ -126,20 +168,31 @@ fn project_messages<'a>(
                 rows.push(json!({"info":info,"parts":parts}));
             }
             "assistant" => {
-                if !row["error"].is_null() {
-                    // Failure is final only when the corresponding idle record arrives.
+                // A failed answer keeps the calls it ran: she sees the steps, and a new attempt hears of them. Its
+                // words are left to the next attempt, and failure is final only with the corresponding idle record.
+                let broken = !row["error"].is_null();
+                if broken && !row["content"].as_array().is_some_and(|c| c.iter().any(ran)) {
                     continue;
                 }
                 info["role"] = json!("assistant");
-                info["finish"] = row["finish"].clone();
-                info["tokens"] = row["tokens"].clone();
-                info["cost"] = row["cost"].clone();
+                if broken {
+                    // Never a finished answer, and nothing is counted by it: the Server counts a broken answer
+                    // from its relay.
+                    info["finish"] = json!("broken");
+                } else {
+                    info["finish"] = row["finish"].clone();
+                    info["tokens"] = row["tokens"].clone();
+                    info["cost"] = row["cost"].clone();
+                }
                 info["parentID"] = json!(parent);
                 info["modelID"] = row["model"]["id"].clone();
                 info["providerID"] = row["model"]["providerID"].clone();
                 info["time"]["completed"] = Value::Null;
                 let mut parts = vec![];
                 for (n, c) in list(&row["content"])?.iter().enumerate() {
+                    if broken && !ran(c) {
+                        continue;
+                    }
                     check_owner(c, sid, id)?;
                     let mut part = c.clone();
                     if c["type"] == "tool" {
@@ -162,7 +215,9 @@ fn project_messages<'a>(
                 rows.push(json!({"info":info,"parts":parts}));
             }
             "idle" => {
-                if row["outcome"] != "succeeded" {
+                // OpenCode 2.6 asks a model that said nothing twice more and then calls the silence a failure.
+                // It stays a normal end here: whoever asked judges an answer without text.
+                if row["outcome"] != "succeeded" && row["error"]["type"] != "empty-response" {
                     let error = &row["error"];
                     let kind = match (error["type"].as_str(), error["status"].as_u64()) {
                         _ if row["outcome"] == "interrupted" => "interrupted",
@@ -173,16 +228,32 @@ fn project_messages<'a>(
                         // rejected request. Never parse or expose its body.
                         (Some("provider.no-route"), _)
                         | (Some("provider.invalid-request"), Some(404)) => "model",
+                        // The engine names neither a kind nor the provider's code here. That it tried to shorten the
+                        // history says the request did not fit, and here neither that nor the request itself helped.
+                        (Some("provider.invalid-request" | "compaction.failed"), _)
+                            if shortened =>
+                        {
+                            "long"
+                        }
                         _ => "failed",
                     };
-                    rows.push(json!({"info":{"id":id,"sessionID":sid,"role":"assistant","parentID":parent,
-                        "time":row["time"],"error":{"name":"ProviderError","lumen_v2":kind}},"parts":[]}));
-                } else if let Some(last) =
-                    rows.last_mut().filter(|v| v["info"]["role"] == "assistant")
+                    let mut failure = json!({"name":"ProviderError","lumen_v2":kind});
+                    // Unlike a refused request, this one is worth asking again.
+                    if kind == "failed" && providers_own(error) {
+                        failure["down"] = json!(true);
+                    }
+                    rows.push(
+                        json!({"info":{"id":id,"sessionID":sid,"role":"assistant","parentID":parent,
+                        "time":row["time"],"error":failure},"parts":[]}),
+                    );
+                } else if let Some(last) = rows
+                    .last_mut()
+                    .filter(|v| v["info"]["role"] == "assistant" && v["info"]["finish"] != "broken")
                 {
                     last["info"]["time"]["completed"] = row["time"]["created"].clone();
                 }
                 parent = None;
+                shortened = false;
             }
             _ => {}
         }
@@ -240,11 +311,7 @@ impl Client {
         self.history_limit = Some(bytes.min(transfer::TRANSFER_LIMIT));
         self
     }
-    async fn history(
-        &self,
-        sid: &str,
-        query: &str,
-    ) -> Result<(Value, Option<(i64, String)>), Error> {
+    async fn history(&self, sid: &str, query: &str) -> Result<(Value, Retry, Retry), Error> {
         let mut remaining = match query {
             "" => usize::MAX,
             _ => query
@@ -295,16 +362,13 @@ impl Client {
         // A user message and its completion may straddle a page boundary.
         // Only the newest record may still be retrying. Keep the transient
         // provider notice out of the public session history and part records.
-        let retry = pending_retry(&rows);
-        Ok((messages(sid, &Value::Array(rows))?, retry))
+        let (limited, down) = (pending_retry(&rows), retrying(&rows, providers_own));
+        Ok((messages(sid, &Value::Array(rows))?, limited, down))
     }
 
-    pub(super) async fn reply_page(
-        &self,
-        sid: &str,
-    ) -> Result<(Value, Option<(i64, String)>), Error> {
+    pub(super) async fn reply_page(&self, sid: &str) -> Result<(Value, Retry, Retry), Error> {
         if !self.is_v2() {
-            return Ok((self.messages(sid, self.page).await?.json()?, None));
+            return Ok((self.messages(sid, self.page).await?.json()?, None, None));
         }
         let query = self.page.map(|n| format!("limit={n}")).unwrap_or_default();
         self.history(&segment(sid).to_string(), &query).await
@@ -709,6 +773,44 @@ impl Client {
         .await
         .unwrap_or(false)
     }
+    /// The background work that still runs: the subagents and shell commands of one session and of
+    /// the sessions its agents started, or of all sessions. The legacy engine lists none.
+    pub async fn jobs(&self, session: Option<&str>) -> Result<Vec<Value>, Error> {
+        if !self.is_v2() {
+            return Ok(Vec::new());
+        }
+        let of = session.map_or_else(String::new, |sid| {
+            format!("sessionID={}&descendants=true&", segment(sid))
+        });
+        let rows = self
+            .read(&format!("/api/experimental/job?{of}status=running"))
+            .await?;
+        Ok(list(&rows)?.to_vec())
+    }
+    /// Whether the process behind this client runs that shell command. Engines sharing a database
+    /// list each other's work; a command is known only to the process that started it, and only
+    /// under its session's directory.
+    pub async fn runs_shell(&self, session: &str, shell: &str) -> Result<bool, Error> {
+        let of = self
+            .read(&format!("/api/session/{}", segment(session)))
+            .await?;
+        let path = format!(
+            "/api/shell/{}?location%5Bdirectory%5D={}",
+            segment(shell),
+            segment(string(&of["location"]["directory"])?)
+        );
+        match self.wire(Method::GET, &path, None).await?.status {
+            StatusCode::OK => Ok(true),
+            StatusCode::NOT_FOUND => Ok(false),
+            _ => Err(FAILED),
+        }
+    }
+    /// Ends one of them. No notice wakes its session: the caller ends that work itself.
+    pub async fn cancel_job(&self, id: &str) -> Result<(), Error> {
+        let path = format!("/api/experimental/job/{}/cancel?quiet=true", segment(id));
+        self.api(Method::POST, &path, None).await?;
+        Ok(())
+    }
     /// Provider IDs need not match integration IDs. Project only the binding
     /// reported by the engine, never provider settings or credential values.
     pub async fn provider_integration(&self, provider: &str) -> Result<Option<String>, Error> {
@@ -832,6 +934,13 @@ mod tests {
         assert!(continuity_ready(&json!([other, ours]), url));
         assert!(!continuity_ready(&json!([ours, ours]), url));
         assert!(!continuity_ready(&json!([ours]), "file:///somewhere/else/"));
+        // OpenCode 2.6.7 names the folder without its closing slash.
+        ours["source"]["path"] = json!("/test/continuity");
+        assert!(continuity_ready(&json!([ours]), url));
+        assert!(!continuity_ready(
+            &json!([ours]),
+            "file:///test/continuity-else/"
+        ));
         ours["state"]["status"] = json!("failed");
         assert!(!continuity_ready(&json!([other, ours]), url));
     }
@@ -854,6 +963,46 @@ mod tests {
     }
 
     #[test]
+    fn the_providers_own_failure_is_told_apart_from_a_limit_and_a_refusal() {
+        let mut row = json!({"type":"assistant","retry":{"at":1234,"error":{
+            "type":"provider.internal","status":503,"message":"Overloaded"}}});
+        let down = |row: &Value| retrying(std::slice::from_ref(row), providers_own);
+        assert_eq!(down(&row), Some((1234, "Overloaded".into())));
+        assert_eq!(pending_retry(std::slice::from_ref(&row)), None);
+        row["retry"]["error"] = json!({"type":"provider.transport","message":"socket closed"});
+        assert_eq!(down(&row), Some((1234, String::new())));
+        row["retry"]["error"] = json!({"type":"provider.rate-limit","status":429});
+        assert_eq!(down(&row), None);
+        // An overload said inside an answer already begun carries the status of that answer.
+        row["retry"]["error"] =
+            json!({"type":"provider.internal","status":200,"message":"Overloaded"});
+        assert_eq!(down(&row), Some((1234, "Overloaded".into())));
+        for (error, expected) in [
+            (json!({"type":"provider.internal","status":503}), true),
+            (json!({"type":"provider.internal","status":200}), true),
+            (
+                json!({"type":"provider.invalid-output","status":200}),
+                false,
+            ),
+            (json!({"type":"provider.transport"}), true),
+            (
+                json!({"type":"provider.invalid-request","status":400}),
+                false,
+            ),
+            (json!({"type":"provider.auth","status":401}), false),
+            (json!({"type":"provider.rate-limit","status":429}), false),
+        ] {
+            let rows = json!([{"id":"end","type":"idle","outcome":"failed","error":error}]);
+            let told = messages("s", &rows).unwrap();
+            assert_eq!(
+                told[0]["info"]["error"]["down"] == true,
+                expected,
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
     fn only_idle_completes_the_current_prompt() {
         let mut data = vec![
             json!({"type":"assistant","id":"a","finish":"stop","time":{"completed":22},
@@ -872,6 +1021,87 @@ mod tests {
         assert_eq!(v[1]["info"]["parentID"], "u");
         assert_eq!(v[1]["info"]["time"]["completed"], 24);
         assert_eq!(v[1]["info"]["finish"], "stop");
+    }
+
+    #[test]
+    fn a_failed_answer_keeps_the_calls_it_ran_and_is_never_the_answer() {
+        // As OpenCode 2.6.7 stores an answer that broke off: it closes the calls it never ran with an error too.
+        let call = |status: &str, ran: bool, kind: &str| {
+            let mut time = json!({"created":1});
+            if ran {
+                time["ran"] = json!(2);
+            }
+            json!({"type":"tool","id":format!("call_{kind}"),"name":"write","time":time,
+                   "state":{"status":status,"input":{},"error":{"type":kind,"message":"gone"}}})
+        };
+        let broken = json!({"type":"assistant","id":"a","finish":"error","time":{"created":1,"completed":3},
+            "tokens":{"input":9},"cost":1,"retry":{"error":{"response":{"body":"SECRET"}}},
+            "error":{"type":"provider.transport","message":"SECRET"},
+            "content":[{"type":"text","text":"I will wri"},
+                       call("completed", true, "none"),
+                       call("error", true, "tool.execution"),
+                       call("error", false, "provider.transport"),
+                       call("error", true, "aborted"),
+                       call("running", true, "unfinished")]});
+        let asked = json!({"type":"user","id":"u","text":"ask"});
+        for end in [
+            None,
+            Some(json!({"outcome":"succeeded"})),
+            Some(json!({"outcome":"failed","error":{"type":"empty-response"}})),
+            Some(json!({"outcome":"failed","error":{"type":"provider.transport"}})),
+        ] {
+            let mut data = vec![asked.clone(), broken.clone()];
+            if let Some(mut idle) = end.clone() {
+                idle["type"] = json!("idle");
+                idle["id"] = json!("e");
+                idle["time"] = json!({"created":4});
+                data.push(idle);
+            }
+            let newest_first: Vec<&Value> = data.iter().rev().collect();
+            let rows = messages("ses_1", &json!(newest_first)).unwrap();
+            let step = &rows[1];
+            let kept: Vec<&str> = step["parts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|part| part["id"].as_str().unwrap())
+                .collect();
+            assert_eq!(kept, ["prt_a_1", "prt_a_2"], "{rows}");
+            assert_eq!(step["info"]["parentID"], "u");
+            assert_eq!(step["info"]["finish"], "broken");
+            assert!(step["info"]["time"]["completed"].is_null(), "{rows}");
+            for absent in ["error", "tokens", "cost"] {
+                assert!(step["info"].get(absent).is_none(), "{absent} {rows}");
+            }
+            assert!(!rows.to_string().contains("SECRET"), "{rows}");
+            let failed = end.is_some_and(|idle| idle["error"]["type"] == "provider.transport");
+            assert_eq!(
+                rows.as_array().unwrap().len(),
+                if failed { 3 } else { 2 },
+                "{rows}"
+            );
+            assert_eq!(rows[2]["info"]["error"].is_object(), failed, "{rows}");
+            // A kept history reads the same.
+            let saved = json!({"info":{"id":"ses_1","agent":"a","projectID":"p","model":{"id":"m","providerID":"p"},
+                "location":{"directory":"/"},"permissions":[]},"messages":data});
+            let saved = transfer::SessionSnapshot::decode("ses_1", saved.to_string().as_bytes());
+            assert_eq!(saved.unwrap().messages().unwrap(), rows);
+        }
+    }
+
+    #[test]
+    fn a_model_that_says_nothing_ends_its_turn_normally() {
+        // Newest first: the engine asked again and then gave up with a failure of its own.
+        let data = json!([
+            {"type":"idle","id":"e","outcome":"failed","time":{"created":3},
+             "error":{"type":"empty-response","message":"Response remained empty after two continuations"}},
+            {"type":"synthetic","id":"s","time":{"created":2},"text":"Continue and produce a visible response."},
+            {"type":"assistant","id":"a","finish":"stop","time":{"created":1},"content":[]}
+        ]);
+        let rows = messages("s", &data).unwrap();
+        assert_eq!(rows.as_array().unwrap().len(), 1, "{rows}");
+        assert!(rows[0]["info"]["error"].is_null(), "{rows}");
+        assert_eq!(rows[0]["info"]["time"]["completed"], 3);
     }
 
     #[test]
@@ -909,6 +1139,30 @@ mod tests {
             assert_eq!(rows[1]["info"]["parentID"], "u");
             assert!(!rows.to_string().contains("sensitive"));
         }
+    }
+
+    #[test]
+    fn a_request_that_does_not_fit_the_model_is_told_apart() {
+        // As OpenCode 2.6.7 records it, newest first: the refused answer, its attempt to shorten the history, the end.
+        let kind = |end: &str, shortening: Option<&str>| {
+            let error = json!({"type":end,"status":400,"message":"SECRET"});
+            let mut data = vec![
+                json!({"id":"i","type":"idle","outcome":"failed","error":error}),
+                json!({"id":"a","type":"assistant","error":error,"content":[]}),
+            ];
+            if let Some(status) = shortening {
+                data.push(json!({"id":"c","type":"compaction","status":status,"error":error}));
+            }
+            data.push(json!({"id":"u","type":"user","text":"question"}));
+            let rows = messages("s", &json!(data)).unwrap();
+            assert!(!rows.to_string().contains("SECRET"), "{rows}");
+            rows[1]["info"]["error"]["lumen_v2"].clone()
+        };
+        assert_eq!(kind("provider.invalid-request", Some("failed")), "long");
+        assert_eq!(kind("provider.invalid-request", Some("completed")), "long");
+        assert_eq!(kind("compaction.failed", Some("failed")), "long");
+        assert_eq!(kind("provider.invalid-request", None), "failed");
+        assert_eq!(kind("provider.internal", Some("failed")), "failed");
     }
 
     #[test]

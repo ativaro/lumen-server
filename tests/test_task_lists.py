@@ -10,6 +10,7 @@ from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
+from psycopg.types.json import Jsonb
 
 from accounts import no_quiet
 from code_fixtures import case as case, credential
@@ -216,6 +217,23 @@ def test_a_subtask_is_a_step_of_its_run_and_listed_only_where_it_needs_the_perso
     for identity, waits in zip(names, expected):
         history = rust_server.get("/api/tasks/" + identity + "/history", headers=auth(client)).json()
         assert [row["waits_for_part"] for row in history if row["id"] == identity] == [waits]
+
+
+def test_a_step_of_a_run_and_a_paired_computer_say_why_a_run_waits(rust_server):
+    """Where a run is only named (as a step of the run that handed it work, in the connection window of a computer), its
+    row says what it waits for as its own row does: a subtask, or the model provider with its words."""
+    client, user = account()
+    provider = dict(state="waiting", until="2026-12-25T12:00:00Z", quote="Overloaded")
+    main = stored(user, "main", "1 day", state="waiting_approval")
+    held = stored(user, "held", "1 hour", state="queued", delegated_by=main, delegated_generation=1, asked=False,
+                  engine_trace=Jsonb(dict(provider=provider, answer="x")))
+    part, = rust_server.get("/api/tasks/" + main, headers=auth(client)).json()["parts"]
+    assert (part["id"], part["state"], part["engine_trace"]) == (held, "queued", dict(provider=provider))
+    device = client.post("/api/devices", json=dict(name="PC", capabilities=["tasks"])).json()
+    answer = rust_server.get("/bridge/connection", headers=dict(Authorization="Bearer " + device["token"]))
+    rows = {row["id"]: row for row in answer.json()["tasks"]}
+    assert rows[main]["waits_for_part"] is True and "engine_trace" not in rows[main]
+    assert rows[held]["waits_for_part"] is False and rows[held]["engine_trace"] == dict(provider=provider)
 
 
 def test_runs_of_a_code_project_in_the_trash_are_not_fetched_by_either_list(isolated_database, rust_server):

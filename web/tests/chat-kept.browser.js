@@ -233,6 +233,83 @@ async page => {
   await waitFor(()=>appText&&JSON.parse(appText).unsent.every(entry=>entry.text!=='Ohne Datei, gleiche Anmeldung'),'the sent message stays in the app: '+appText.slice(0,300));
   await restartContext.close();
 
+  // --- The server is away while the window is open. Lumen Desktop keeps the page on screen and lets none of its requests
+  // through (`OriginRequests`): it holds what is written and sends it by itself once they pass again, as in a browser.
+  appText='';messages=[];posts=[];refusing=false;csrf='lauf-10';
+  [firstContext,firstTab]=await fresh();
+  // Her computer has its network, only the server is away (a sandbox without any network would say otherwise).
+  await firstTab.addInitScript(()=>Object.defineProperty(Navigator.prototype,'onLine',{get:()=>true}));
+  await open(firstTab);
+  let cut=false;
+  await firstTab.route('**/api/**',route=>cut?route.abort('blockedbyclient'):route.fallback());
+  file=parts(firstTab);
+  cut=true;
+  await file.field.fill('Während des Ausfalls');
+  await send(firstTab);
+  await file.main.getByText('Wartet auf die Verbindung und geht dann von selbst raus.').waitFor();
+  await waitFor(()=>appText.includes('Während des Ausfalls'),'what was written during the outage does not reach the app');
+  check(posts.length===0&&await file.field.count()===1,'something went, or the chat is gone');
+  cut=false;
+  // The next try comes a few seconds later.
+  for(let turn=0;turn<120&&!posts.length;turn++)await firstTab.waitForTimeout(100);
+  await firstTab.waitForTimeout(1000);
+  check(posts.length===1&&posts[0].text==='Während des Ausfalls','written during the outage, sent once: '+JSON.stringify(posts.map(post=>post.text)));
+  await firstContext.close();
+
+  // A tab of its own whose computer has its network: only the server is what is away.
+  const online=async()=>{const [c,t]=await fresh();await t.addInitScript(()=>Object.defineProperty(Navigator.prototype,'onLine',{get:()=>true}));return [c,t];};
+
+  // --- One 503 while sending („gleich noch einmal“, as the server says it, also in the first seconds of an update):
+  // the message waits and goes by itself, and what was written after it goes too.
+  appText='';messages=[];posts=[];refusing=false;csrf='lauf-11';
+  [firstContext,firstTab]=await online();
+  await open(firstTab);
+  let busy=1;
+  await firstTab.route('**/api/chats/'+chatId+'/messages',route=>busy--===1?route.fulfill({status:503,json:{detail:'Der Dienst ist vorübergehend nicht verfügbar.'}}):route.fallback());
+  file=parts(firstTab);
+  await file.field.fill('Erste');
+  await send(firstTab);
+  await file.field.fill('Zweite');
+  await send(firstTab);
+  for(let turn=0;turn<120&&posts.length<2;turn++)await firstTab.waitForTimeout(100);
+  check(posts.map(post=>post.text).join()==='Erste,Zweite','after one 503 both go by themselves: '+JSON.stringify(posts.map(post=>post.text)));
+  await firstContext.close();
+
+  // --- One 502 on a live stream (the gateway, while the server is updated): the browser closes such a stream for good, so
+  // the page opens a new one. The window of Lumen Desktop, the browser, and the stream of who writes.
+  csrf='lauf-12';
+  for(const [address,stream] of [['/?presentation=desktop&app=chat&chat=','/api/desktop/events/stream'],
+      ['/?app=chat&chat=','/api/events/stream'],['/?app=chat&chat=','/api/chats/'+chatId+'/typing']]){
+    [firstContext,firstTab]=await online();
+    let tries=0;
+    await firstTab.route(url=>url.pathname===stream,route=>route.request().method()!=='GET'?route.fallback()
+      :++tries===1?route.fulfill({status:502,body:'update'}):route.fulfill({contentType:'text/event-stream',body:'retry: 60000\n\n'}));
+    await firstTab.goto(origin+address+chatId);
+    await firstTab.locator('.ch-head').waitFor();
+    for(let turn=0;turn<100&&tries<2;turn++)await firstTab.waitForTimeout(100);
+    check(tries===2,'after one 502 the stream is not opened again, once: '+stream+' '+tries);
+    await firstContext.close();
+  }
+
+  // --- A recording without the server: the window of Lumen Desktop refuses the microphone while the chat only stands, and
+  // in the first moments the recorder's own file does not come. Both say that the connection is missing, not that she
+  // should allow something. In a browser a refused microphone says what it said.
+  const gone='Keine Verbindung zum Server. Bitte prüfe deine Netzwerkverbindung.';
+  for(const [address,how,said] of [['/?presentation=desktop&app=chat&chat=','refused',gone],
+      ['/?presentation=desktop&app=chat&chat=','no recorder',gone],
+      ['/?app=chat&chat=','refused','Das Mikrofon ist nicht verfügbar. Bitte im Browser erlauben.']]){
+    [firstContext,firstTab]=await online();
+    await firstTab.addInitScript(how=>{
+      if(how==='refused')navigator.mediaDevices.getUserMedia=()=>Promise.reject(new DOMException('','NotAllowedError'));
+      else{navigator.mediaDevices.getUserMedia=()=>Promise.resolve(new MediaStream());AudioWorklet.prototype.addModule=()=>Promise.reject(new DOMException('','AbortError'));}
+    },how);
+    await firstTab.goto(origin+address+chatId);
+    await firstTab.locator('.ch-head').waitFor();
+    await firstTab.getByRole('button',{name:'Sprachnachricht aufnehmen',exact:true}).click();
+    await firstTab.getByText(said,{exact:true}).first().waitFor({timeout:5000}).catch(()=>failed.push(how+' at '+address+' does not say: '+said));
+    await firstContext.close();
+  }
+
   // --- An app that cannot read what it kept says so: the page keeps nothing there and asks as before.
   appText='gespeichert, nicht lesbar';readFails=true;csrf='lauf-7';
   [firstContext,firstTab]=await fresh();

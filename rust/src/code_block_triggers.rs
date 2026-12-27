@@ -227,21 +227,20 @@ pub(crate) async fn enable(
             tx.commit().await?;
             let mut read = begin(&db, &headers, &method, &uri, Route::Runs).await?;
             bound(&mut read).await?;
-            if !tested["remote_proof"].is_null() {
-                let current = crate::code_workflow::event_snapshot(
-                    &db,
-                    &mut read,
-                    &chosen,
-                    &tested["remote_proof"],
-                    principal,
-                )
-                .await?;
-                if current["proof"] != tested["remote_proof"] {
-                    return Err(crate::code_content::changed());
-                }
-            }
+            let seen = match &tested["remote_proof"] {
+                Value::Null => None,
+                proof => Some(
+                    crate::code_workflow::event_lookup(&mut read, &chosen, proof, principal)
+                        .await?,
+                ),
+            };
             let actor = read.session.id;
             read.commit().await?;
+            if let Some(seen) = seen
+                && seen.read(&db).await?["proof"] != tested["remote_proof"]
+            {
+                return Err(crate::code_content::changed());
+            }
             if remote {
                 observed = observe_remote(&db, actor, &chosen, None, now).await?;
             }
@@ -257,6 +256,11 @@ pub(crate) async fn enable(
                 return Err(conflict("Auslöser inzwischen geändert. Bitte neu laden."));
             }
             (item, row, tested) = again;
+            if !tested["remote_proof"].is_null() {
+                // The mailbox answered while nothing was held: what the database says is asked again.
+                let proof = &tested["remote_proof"];
+                crate::code_workflow::event_lookup(&mut tx, &chosen, proof, principal).await?;
+            }
         }
         if !remote {
             observed = observe(&mut tx, &chosen, None, now).await?;
@@ -272,7 +276,7 @@ pub(crate) async fn enable(
                 .to_string(),
         )
     } else {
-        sqlx::query("UPDATE code_block_runs SET state='paused',revision=revision+1,updated=now() WHERE entry_id=$1 AND state IN ('running','waiting_approval') AND ($2 OR value->'event'->>'background'='true')")
+        sqlx::query("UPDATE code_block_runs SET state='paused',value=value-'model_wait_until',revision=revision+1,updated=now() WHERE entry_id=$1 AND state IN ('running','waiting_approval') AND ($2 OR value->'event'->>'background'='true')")
             .bind(id).bind(body.pause_runs).execute(tx.connection()).await?;
         close_paused(&mut tx, id).await?;
         None
@@ -318,6 +322,26 @@ pub(crate) async fn close_paused(tx: &mut RequestTransaction, entry: Uuid) -> Re
             .await?;
     }
     Ok(())
+}
+
+/// Whether someone else changed the project since the run's trigger last looked. A run no trigger started has no origin of
+/// its own to tell its changes by: then every change counts as another's, which costs one run and loses nothing.
+pub(crate) async fn changed_by_others(
+    tx: &mut RequestTransaction,
+    run: &Value,
+    project: Uuid,
+) -> Result<bool, ApiError> {
+    let origin = &run["value"]["event"]["automation_origin"];
+    let origin = origin
+        .as_array()
+        .filter(|v| !v.is_empty())
+        .map(|_| SqlJson(origin));
+    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM code_block_triggers t JOIN events e ON e.project_id=$2 AND e.kind='project.changed' AND e.id>(t.observed->>'event_id')::bigint WHERE t.entry_id=$1 AND t.enabled AND ($3::jsonb IS NULL OR e.payload->'automation_origin' IS DISTINCT FROM $3::jsonb))")
+        .bind(uuid(&run["entry_id"])?)
+        .bind(project)
+        .bind(origin)
+        .fetch_one(tx.connection())
+        .await?)
 }
 
 /// A run's own project write is the new baseline of its project trigger, never a new event.
@@ -507,7 +531,8 @@ async fn observe(
             let Some(previous) = previous else {
                 return Ok(json!({"since":isoformat(now),"seen":[]}));
             };
-            let rows:Vec<(Uuid,i32)>=sqlx::query_as("SELECT d.id,d.revision FROM documents d JOIN project_collection_links l ON l.kind='note' AND l.resource_id=d.id JOIN events e ON e.subject=d.id::text AND e.kind='document.changed' AND e.payload->>'kind'='note' AND e.payload->>'revision'='1' WHERE l.project_id=$1 AND d.kind='note' AND NOT d.deleted AND d.ai_allowed AND e.created>$2::text::timestamptz GROUP BY d.id ORDER BY min(e.id),d.id LIMIT 1001")
+            // Its first words are not the note yet: it is there once it rests (`routine_jobs::rested`).
+            let rows:Vec<(Uuid,i32)>=sqlx::query_as("SELECT d.id,d.revision FROM documents d JOIN project_collection_links l ON l.kind='note' AND l.resource_id=d.id JOIN events e ON e.subject=d.id::text AND e.kind='document.changed' AND e.payload->>'kind'='note' AND e.payload->>'revision'='1' WHERE l.project_id=$1 AND d.kind='note' AND NOT d.deleted AND d.ai_allowed AND e.created>$2::text::timestamptz AND NOT EXISTS(SELECT 1 FROM events n WHERE n.subject=e.subject AND n.kind=e.kind AND n.created>clock_timestamp()-interval '1 minute') GROUP BY d.id ORDER BY min(e.id),d.id LIMIT 1001")
                 .bind(uuid(&chosen["project_id"])?).bind(previous["since"].as_str().ok_or_else(invalid)?).fetch_all(tx.connection()).await?;
             if rows.len() > 1000 {
                 return Err(ApiError(
@@ -531,14 +556,22 @@ async fn observe(
             Ok(json!({"since":previous["since"],"seen":previous["seen"]}))
         }
         "note" => {
-            let high: i64 = sqlx::query_scalar("SELECT coalesce(max(id),0) FROM events")
-                .fetch_one(tx.connection())
-                .await?;
             let Some(previous) = previous else {
+                let high: i64 = sqlx::query_scalar("SELECT coalesce(max(id),0) FROM events")
+                    .fetch_one(tx.connection())
+                    .await?;
                 return Ok(json!({"event_id":high}));
             };
             let mut cursor = previous["event_id"].as_i64().ok_or_else(invalid)?;
-            let rows:Vec<(i64,SqlJson<Value>)>=sqlx::query_as("SELECT id,payload FROM events WHERE id>$1 AND id<=$2 AND kind='document.changed' AND payload->>'kind'='note' ORDER BY id LIMIT 100")
+            // The first event younger than the minute a note has to rest, and all after it, are looked at later. An older
+            // one can have a higher id: `created` is when its transaction began. So the cursor goes no further than the
+            // last older event below the first young one: a number below the young one may not be committed yet.
+            let high: i64 = sqlx::query_scalar("SELECT greatest($1,max(id)) FROM events WHERE id>$1 AND created<clock_timestamp()-interval '1 minute'
+                AND id<coalesce((SELECT min(id) FROM events WHERE id>$1 AND created>=clock_timestamp()-interval '1 minute'),9223372036854775807)")
+                .bind(cursor)
+                .fetch_one(tx.connection())
+                .await?;
+            let rows:Vec<(i64,SqlJson<Value>)>=sqlx::query_as(concat!("SELECT id,payload FROM events e WHERE id>$1 AND id<=$2 AND kind='document.changed' AND payload->>'kind'='note' AND ", crate::routine_jobs::rested!("e"), " ORDER BY id LIMIT 100"))
                 .bind(cursor).bind(high).fetch_all(tx.connection()).await?;
             let full = rows.len() == 100;
             let project = chosen["project_id"]
@@ -731,16 +764,11 @@ async fn sampled(
     let mut source = source.clone();
     source["trigger"]["sample"] = sample;
     let mut read = db.mcp_actor(actor).await?;
-    let value = crate::code_workflow::event_snapshot(
-        db,
-        &mut read,
-        &source,
-        &Value::Null,
-        Principal::default(),
-    )
-    .await?;
+    let seen =
+        crate::code_workflow::event_lookup(&mut read, &source, &Value::Null, Principal::default())
+            .await?;
     read.commit().await?;
-    Ok(value)
+    seen.read(db).await
 }
 fn uid(row: &Value) -> Result<u64, ApiError> {
     row["uid"].as_u64().ok_or_else(invalid)
@@ -1226,6 +1254,16 @@ async fn dispatch(
             .fetch_optional(tx.connection())
             .await?;
         }
+        // Where this automation's own change came after another's, the other one is the cause: no loop of its own.
+        if kind == "project" {
+            let theirs: Option<i64> = sqlx::query_scalar("SELECT id FROM events WHERE project_id=$1 AND kind='project.changed' AND id>$2 AND NOT coalesce(payload->'automation_origin' ? $3,false) ORDER BY id DESC LIMIT 1")
+                .bind(uuid(&chosen["project_id"])?)
+                .bind(row["observed"]["event_id"].as_i64())
+                .bind(policy::token(tx.session.id, entry))
+                .fetch_optional(tx.connection())
+                .await?;
+            origin = theirs.or(origin);
+        }
         let parent = match origin {
             Some(event) => policy::event_origin(tx, event).await?,
             None => vec![],
@@ -1266,7 +1304,6 @@ async fn dispatch(
             library: true,
         };
         let run = crate::code_flow::start(
-            db,
             tx,
             &code,
             &proof,
@@ -1350,7 +1387,7 @@ async fn due(
         && row["next_run"]
             .as_str()
             .and_then(|v| v.replacen(' ', "T", 1).parse::<Timestamp>().ok())
-            .is_some_and(|v| v <= now);
+            .is_some_and(|v| v <= now || seed["woken"] == true);
     Ok(ready.then_some((item, row)))
 }
 /// Dispatch inside a savepoint; a rejected start stops this trigger visibly.

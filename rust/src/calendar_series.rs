@@ -35,6 +35,24 @@ pub(crate) struct Change {
 fn save() -> String {
     "save".into()
 }
+impl Change {
+    /// One time of a series: saved as `event`, or cancelled without one.
+    pub(crate) fn one(
+        operation_id: Uuid,
+        revision: i32,
+        occurrence: &str,
+        event: Option<Event>,
+    ) -> Self {
+        Change {
+            operation_id,
+            revision,
+            scope: "one".into(),
+            occurrence: json!(occurrence),
+            action: if event.is_some() { "save" } else { "cancel" }.into(),
+            event,
+        }
+    }
+}
 const MISSING: ApiError = ApiError(
     StatusCode::NOT_FOUND,
     "Dieses Serienvorkommen ist nicht verfügbar.",
@@ -135,8 +153,20 @@ pub(crate) async fn edit(
     State(db): State<Database>,
     Path((calendar, id)): Path<(Uuid, Uuid)>,
     headers: HeaderMap,
-    Json(mut body): Json<Change>,
+    Json(body): Json<Change>,
 ) -> Result<Json<Value>, ApiError> {
+    let mut tx = shared::begin(&db, &headers, &Method::PATCH).await?;
+    let value = apply(&mut tx, calendar, id, body).await?;
+    tx.commit().await?;
+    Ok(Json(value))
+}
+/// The one change of a series, for the editor and for a proposal she allows.
+pub(crate) async fn apply(
+    tx: &mut RequestTransaction,
+    calendar: Uuid,
+    id: Uuid,
+    mut body: Change,
+) -> Result<Value, ApiError> {
     if body.revision < 1
         || !matches!(body.scope.as_str(), "one" | "following")
         || !matches!(
@@ -168,8 +198,7 @@ pub(crate) async fn edit(
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect::<String>();
-    let mut tx = shared::begin(&db, &headers, &Method::PATCH).await?;
-    let row = locked(&mut tx, calendar, id, false).await?;
+    let row = locked(tx, calendar, id, false).await?;
     let last = &row["payload"]["_change"];
     if last["operation_id"] == body.operation_id.to_string() {
         if last["request_hash"] != digest
@@ -182,9 +211,7 @@ pub(crate) async fn edit(
             ));
         }
         let following = crate::drive_edit::id(last, "following_id")?;
-        let value = result(&mut tx, &row, following).await?;
-        tx.commit().await?;
-        return Ok(Json(value));
+        return result(tx, &row, following).await;
     }
     if row["revision"] != body.revision {
         return Err(CHANGED);
@@ -247,8 +274,12 @@ pub(crate) async fn edit(
             } else {
                 Value::Null
             };
-        } else if let Some(source) = crate::drive_edit::id(values, "source_id")? {
-            crate::inbox_messages::reference(&mut tx, source, false).await?;
+        } else if let Some(source) = crate::drive_edit::id(values, "source_id")?
+            // A link the series or this time has already stays, whether its mail is still there or not.
+            && ![&spec["source_id"], &spec["_exceptions"][&key]["event"]["source_id"]]
+                .contains(&&values["source_id"])
+        {
+            crate::inbox_messages::reference(tx, source, false).await?;
         }
     }
     let mut following = None;
@@ -354,10 +385,8 @@ pub(crate) async fn edit(
         following = Some(next_id);
     }
     payload["_change"] = json!({"operation_id":body.operation_id,"actor_id":tx.session.id,"request_hash":digest,"revision":body.revision+1,"before":before,"following_id":following,"following_revision":following.map(|_|1)});
-    let row = write(&mut tx, &row, payload).await?;
-    let value = result(&mut tx, &row, following).await?;
-    tx.commit().await?;
-    Ok(Json(value))
+    let row = write(tx, &row, payload).await?;
+    result(tx, &row, following).await
 }
 
 #[derive(Deserialize)]

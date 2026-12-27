@@ -196,6 +196,22 @@ impl Database {
         Ok(Some((tx, row, state)))
     }
 
+    /// Whether a portion whose reading ran out of time is tried again: twice more. It waits at least ten minutes
+    /// (`document_enqueue`), and the next publication starts the count anew.
+    pub(crate) async fn document_again(&self, input: &DocumentInput) -> Result<bool, Error> {
+        let Some((mut tx, _, _)) = self.document_fence(input).await? else {
+            return Ok(false);
+        };
+        let again = sqlx::query("UPDATE document_preparations SET updated=now(),resume=jsonb_set(resume,'{late}',to_jsonb(coalesce((resume->>'late')::int,0)+1)) WHERE file_id=$1::text::uuid AND coalesce((resume->>'late')::int,0)<2")
+            .bind(input.row["id"].as_str())
+            .execute(&mut *tx)
+            .await?
+            .rows_affected()
+            > 0;
+        tx.commit().await?;
+        Ok(again)
+    }
+
     pub(crate) async fn document_failure(
         &self,
         input: &DocumentInput,
@@ -273,7 +289,7 @@ impl Database {
                 refresh(&mut tx, id, &row).await?;
             }
         }
-        let pending=sqlx::query("SELECT p.file_id,p.next_offset FROM document_preparations p JOIN files f ON f.id=p.file_id JOIN users u ON u.id=(f.data_owner).user_id LEFT JOIN document_preferences c ON c.user_id=u.id WHERE p.state IN ('queued','partial') AND p.reader=$1 AND u.active AND coalesce(c.enabled,true) AND f.current AND NOT f.trashed AND f.purpose='user' AND NOT lumen_photo_contains(f.data_owner,f.folder_id) AND p.resume->'revision'=to_jsonb(f.revision) ORDER BY p.updated,p.file_id FOR UPDATE OF p SKIP LOCKED LIMIT 20")
+        let pending=sqlx::query("SELECT p.file_id,p.next_offset FROM document_preparations p JOIN files f ON f.id=p.file_id JOIN users u ON u.id=(f.data_owner).user_id LEFT JOIN document_preferences c ON c.user_id=u.id WHERE p.state IN ('queued','partial') AND p.reader=$1 AND u.active AND coalesce(c.enabled,true) AND f.current AND NOT f.trashed AND f.purpose='user' AND NOT lumen_photo_contains(f.data_owner,f.folder_id) AND p.resume->'revision'=to_jsonb(f.revision) AND (p.resume->'late' IS NULL OR p.updated<now()-interval '10 minutes') ORDER BY p.updated,p.file_id FOR UPDATE OF p SKIP LOCKED LIMIT 20")
             .bind(VERSION).fetch_all(&mut *tx).await?;
         let mut count = 0;
         for row in pending {
@@ -321,7 +337,7 @@ impl RequestTransaction {
     pub(crate) async fn retry_document_index(&mut self) -> Result<(), Error> {
         let actor = self.session.id;
         sqlx::query("RESET ROLE").execute(self.connection()).await?;
-        sqlx::query("UPDATE document_preparations p SET state='partial',error_code=NULL,updated=now() FROM files f WHERE p.file_id=f.id AND (f.data_owner).user_id=$1 AND p.state IN ('failed','budget')")
+        sqlx::query("UPDATE document_preparations p SET state='partial',error_code=NULL,resume=p.resume-'late',updated=now() FROM files f WHERE p.file_id=f.id AND (f.data_owner).user_id=$1 AND p.state IN ('failed','budget')")
             .bind(actor).execute(self.connection()).await?;
         sqlx::query("SET LOCAL ROLE lumen_app")
             .execute(self.connection())

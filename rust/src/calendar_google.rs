@@ -224,6 +224,7 @@ impl Client {
                 return Err(calendar_provider::conflict());
             }
         }
+        let values = &calendar_provider::unnamed_stay(values, &before);
         let after = ["title", "start", "end", "description", "location"]
             .into_iter()
             .map(|key| (key.to_owned(), values[key].clone()))

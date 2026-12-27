@@ -55,11 +55,10 @@ checks every target, limits requests/streams and returns no real access values.
 For this, the Code sandbox needs only its already approved broker port.
 
 **Background access** chooses your own AI routines explicitly for service calls
-without an open chat. It permits reading: in a run that nobody watches, a
-routine calls only tools that the service has declared as reading in a tool list; the
-guard rail refuses a change (nothing is sent, the record keeps the attempt) and
-it goes to the person as a step or suggestion ([Lumen acts](acts.md)). If the run has read private things of the
-person and foreign things, it calls no service at all anymore. The existing
+without an open chat. In a run that nobody watches, a routine calls tools that the service
+has declared as reading in a tool list; any other call waits for the person on a card with its
+arguments, and nothing is sent before she allows it ([Lumen acts](acts.md)). If the run has read
+private things of the person and foreign things, it reads from no service anymore. The existing
 native OpenCode path gets, like every run, the Lumen tools according to the person's rights
 ([Tools](assistant-tools.md)) and the delegated MCP services; selected note sources and
 the structured result/notification system are kept. Revision, activation or explicit manual run, account
@@ -113,24 +112,46 @@ was checked with Brave 1.100.59 without a window; the question in the visible br
 ## Known services
 
 “Add connection” first shows the known services with a search field, and below it “Enter another address” (the
-form above). Whoever chooses a service is guided step by step, without typing an address:
+form above). A service you already have a finished connection for reads “Connected” there. Whoever chooses a
+service is guided step by step:
 
-1. If its targets are not yet allowed, the server administration allows them there with one click; everyone else reads
-   what they have to ask the administration for.
-2. Lumen saves the connection with the address and rights of the entry, **without** the checkbox for all tools, and
-   starts the sign-in. An aborted attempt is continued later, not created twice.
+1. A service that runs under your own address asks for it first. `https://` is assumed, and the full endpoint as copied
+   from the service is taken too. If its targets are not yet allowed, the server administration allows them there with
+   one click; everyone else reads what they have to ask the administration for.
+2. Lumen saves the connection with the address and rights of the entry and starts the sign-in. An app's entry
+   (mail, calendar, contacts) is saved **without** the checkbox for all tools. Any other entry is a connection for
+   tasks: before the sign-in the guide says that Lumen may then use all tools of the service in your tasks, changes
+   included, and the connection is saved with that checkbox. An aborted attempt is continued later, not created twice.
 3. If the service requires its own identifier, its steps appear one by one, with a link and a copy field, at the end the
    two fields. If an identifier is already stored for the same sign-in point, one click is enough.
+
+A service that takes a key instead of a sign-in asks for it in step 2, with the same note about all tools. The key
+goes into one header of the connection, where header values live anyway. Lumen saves it **without** the checkbox,
+asks the service for its tools (`POST /api/services/mcp/{id}/check`) and switches the checkbox on only if it answered;
+a wrong key or address reaches no task and can be corrected over the same connection. An address with `http://` is
+possible only here, with the administration's permission for an unencrypted target and your own checkbox; a sign-in
+needs `https://`. A certificate the server does not trust (self-signed, for example) is refused like everywhere, and a
+`.local` name may not resolve from the server.
 
 The apps have the same path as their own button: “Connect Google account” under Inbox → Accounts (mail, after
 entering a Google address, and “Connect a calendar”) and in the Inbox settings (contacts). After that the
 account is selected in the app. Existing connections can still be chosen there.
 
-The list is in [`server/service_directory.json`](../server/service_directory.json). An entry states the name, purpose,
-address, permissions (`scopes`), where applicable the app and a guide with steps and the targets that
-must be allowed. The list and the guided setup have no code for any single service: whatever is special
-is in the entry. `GET /api/services/directory` returns the entries with the targets still missing and the
-redirect URI.
+The list is in [`server/service_directory.json`](../server/service_directory.json). It holds only services whose
+provider builds the MCP service and describes it, and where a self-hosted Lumen can get in: Lumen registers
+itself there, the person creates a client there, or the person pastes a key from there. **None of them has been tried
+with a real account**; what was checked on 25.12.2026 is the providers' documentation and their public sign-in
+metadata. Atlassian (Jira and Confluence) needs its administration to add your Lumen's domain first, and Stripe ends a
+sign-in after 14 days. Home Assistant, n8n, Nextcloud, Outline and Zapier take a key; your own GitLab signs in.
+
+An entry states the name, purpose and address, permissions (`scopes`, left out where the service asks for none),
+further targets that must be allowed, where applicable the app, a note shown before the sign-in or key (`before`),
+whether only an `https` redirect URI is taken, and a guide with steps. It may ask for exactly this: the person's own
+address (`address`: text and example; `{}` in `url` stands for it) and a key (`key`: text, header and prefix). A
+connection set up from such an entry remembers it (`entry`) while its address stays, and the directory finds it again
+by that. A guide may name how the client secret is sent (`token_auth`) where the service's metadata is silent. The
+list and the guided setup have no code for any single service: whatever is special is in the entry.
+`GET /api/services/directory` returns the entries with the targets still missing and the redirect URI.
 
 ## Services where you create your own client ID
 
@@ -141,8 +162,9 @@ other service: sign in, tools, approvals, automatic renewal, revocation.
 
 The identifier and secret are stored encrypted with the access, like the sign-in itself. Lumen never shows the secret
 again, stores it only once the sign-in has succeeded, and deletes both with “Revoke”. You enter another identifier
-through “Enter another client ID”. The fields appear only if the service describes its sign-in and
-refuses automatic registration. With your own identifier, Lumen additionally asks the service for a permanent sign-in
+through “Enter another client ID”. The fields appear only if the service describes its sign-in and either names no
+place to register or refuses there; only a service that describes nothing is tried at the usual address `/register`
+(MCP 2025-03-26). With your own identifier, Lumen additionally asks the service for a permanent sign-in
 (`access_type=offline`, `prompt=consent`); a service that does not know this ignores it.
 
 ### Google Drive, Docs and Calendar
@@ -161,18 +183,18 @@ signed in in the process. The English labels come from
   `https://accounts.google.com`, `https://oauth2.googleapis.com` and, per service, `https://drivemcp.googleapis.com`,
   `https://docsmcp.googleapis.com`, `https://calendarmcp.googleapis.com`.
 
-For **mail, calendar and contacts in Lumen's apps**, “Connect Google account” is enough (see “Known services”):
-Lumen guides you through the same steps at Google. The following guide is for Drive, Docs and for using Google tools
-in tasks.
+For **mail, calendar and contacts in Lumen's apps**, “Connect Google account” is enough, and **Google Drive** for
+tasks is an entry of its own (see “Known services”): Lumen guides you through the same steps at Google. The following
+guide is for Docs and for using further Google tools in tasks.
 
 **1. Create the connection in Lumen**
 
 Settings → Connections and devices → Service access → Remote MCP connections → “Add connection” →
 “Enter another address”:
 
-- Name: `Google Drive`
+- Name: `Google Docs`
 - What to connect: “A service at an address”
-- Secret endpoint: `https://drivemcp.googleapis.com/mcp/v1`
+- Secret endpoint: `https://docsmcp.googleapis.com/mcp/v1`
 - Authentication method: “Sign in with the service (OAuth)”
 - tick both boxes, “Save connection”
 
@@ -200,8 +222,8 @@ one go, without Google reviewing the app. The identifier applies only to your ow
 Back in Lumen, paste identifier and secret, “Sign in with this client ID”, then “Open sign-in” and allow it at
 Google. When it then says “Signed in with the service”, the connection is done.
 
-You connect **Docs and Calendar** the same way (steps 1 and 3) with the same identifier:
-`https://docsmcp.googleapis.com/mcp/v1` and `https://calendarmcp.googleapis.com/mcp/v1`.
+You connect **Calendar** for tasks (`https://calendarmcp.googleapis.com/mcp/v1`) the same way (steps 1 and 3) with
+the same identifier.
 
 **Your events in Lumen's calendar** need their own connection to `https://calendarmcp.googleapis.com/mcp/v1self`,
 which “Connect Google account” under Inbox → Accounts → “Connect a calendar” creates:
@@ -211,6 +233,7 @@ which “Connect Google account” under Inbox → Accounts → “Connect a cal
 Google's guide lists: for Drive also full access (`drive`, `drive.readonly`, `drive.file`), for Docs in addition
 `documents` and `documents.readonly`, for Calendar all twelve `calendar…` permissions. If Google refuses one
 of them, enter it in the Google Cloud Console under “Google Auth Platform” → “Data Access” → “Add or Remove Scopes”.
+The **Google Drive** entry of the known services asks only for `drive.readonly` and `drive.file`.
 
 **Which address and why.** Google offers two addresses per service. Take `/mcp/v1`: there Google itself asks back before sensitive
 actions, and Lumen shows the question as a card (see “When a service asks back”). The choice on the
@@ -282,7 +305,7 @@ those of the routine.
 Responses: `202 {"accepted":true,"duplicate":false}` for a new run. A wrong
 or withdrawn key, an unknown, paused or a routine switched to another trigger
 and an inactive account get the same response `401`; nothing
-starts. `429` with a reason if the routine is still running, after six
+starts. `429` with a reason if the routine is still running or waits for permission, after six
 automatic starts in five minutes (the same burst pause as for change triggers)
 or when the AI budget is used up. Refused events are not stored and
 not made up later. The run itself is an ordinary routine task in the
@@ -311,7 +334,7 @@ after saving, address and key; templates are pre-filled instructions for
 per routine a page with events, runs and connection (`routine-detail.tsx`).
 “Or describe it in one sentence” on the template page hands the sentence to a conversation with Lumen;
 there the tool `lumen_routine_prepare` prepares the routine paused. For this it knows,
-besides `schedule`, also `external`, `document.changed`, `file.created`, `mail.received` and `chat.message` (`trigger`; for `mail.received`
+besides `schedule`, also `interval` (every `interval_minutes`), `external`, `document.changed`, `file.created`, `mail.received` and `chat.message` (`trigger`; for `mail.received`
 with `senders` only for mail from these senders, for `chat.message` with `chat_id` for a chat of the person and optionally `senders`
 and `words`, see `code-automation.md`). An event routine
 prepared this way does not yet have a key; the owner creates it on the page

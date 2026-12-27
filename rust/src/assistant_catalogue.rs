@@ -19,6 +19,7 @@ const TASK_BOUND: [&str; 25] = [
     "lumen_subtask",
     "lumen_computer_run",
     "lumen_files_transfer",
+    "lumen_drive_update",
     "lumen_computer_status",
     "lumen_computer_stop",
     "lumen_house_read",
@@ -26,7 +27,6 @@ const TASK_BOUND: [&str; 25] = [
     "lumen_service_read",
     "lumen_service_propose",
     "lumen_infrastructure_record",
-    "lumen_infrastructure_plan",
     "lumen_infrastructure_run",
     "lumen_infrastructure_propose",
     "lumen_infrastructure_inventory",
@@ -89,10 +89,16 @@ pub(crate) fn device_rows(memory: bool, capabilities: &[String]) -> Vec<Value> {
     rows(memory)
         .into_iter()
         .filter(|row| {
-            row["name"]
-                .as_str()
-                .and_then(|name| contracts[name]["capability"].as_str())
-                .is_some_and(|needed| capabilities.iter().any(|held| held == needed))
+            row["name"].as_str().is_some_and(|name| {
+                contracts[name]["capability"]
+                    .as_str()
+                    .is_some_and(|needed| {
+                        let grants = crate::tool_contract::grants(name, needed);
+                        capabilities
+                            .iter()
+                            .any(|held| grants.contains(&held.as_str()))
+                    })
+            })
         })
         .collect()
 }

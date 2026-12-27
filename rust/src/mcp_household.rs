@@ -10,7 +10,7 @@ use axum::{
     http::{HeaderMap, Method, StatusCode},
 };
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use sqlx::types::Json as SqlJson;
 use uuid::Uuid;
 
@@ -122,7 +122,14 @@ pub(crate) fn entry(mut value: Value) -> Result<(Entry, Value), ApiError> {
 
 fn public(SqlJson(mut row): SqlJson<Value>) -> Result<Value, ApiError> {
     let object = row.as_object_mut().ok_or_else(invalid)?;
-    for key in ["data_owner", "owner_user_id", "owner_project_id"] {
+    // `holds_foreign` is the stored mark (464), not what a reader is told: `outflow::mark_entries` says that, with all
+    // else that makes an entry another's. So an answer without it counts as foreign.
+    for key in [
+        "data_owner",
+        "owner_user_id",
+        "owner_project_id",
+        "holds_foreign",
+    ] {
         object.remove(key);
     }
     Ok(crate::drive::public_row(SqlJson(row)))
@@ -190,6 +197,7 @@ pub(crate) async fn save_in(
         .execute(tx.connection())
         .await?;
     let mut reactivates = true;
+    let mut attached: Vec<Uuid> = vec![];
     if existing {
         let row: Option<SqlJson<Value>> = sqlx::query_scalar("SELECT to_jsonb(h) FROM household h WHERE id=$1 AND data_owner=$2::text::lumen_data_owner FOR UPDATE")
             .bind(body.id).bind(owner.sql()).fetch_optional(tx.connection()).await?;
@@ -210,6 +218,7 @@ pub(crate) async fn save_in(
             ));
         }
         reactivates = row.0["archived"] == true;
+        attached = serde_json::from_value(row.0["file_ids"].clone()).map_err(|_| invalid())?;
     } else if body.revision != 0 {
         return Err(ApiError(StatusCode::NOT_FOUND, "Eintrag nicht gefunden."));
     }
@@ -220,12 +229,20 @@ pub(crate) async fn save_in(
             "Belege nur einmal auswählen.",
         ));
     }
-    if !body.file_ids.is_empty() {
+    // Only a receipt that is new on the entry has to be one she sees. What is on it stays: one deleted for good since,
+    // and one another member of a shared project attached that she cannot see.
+    let added: Vec<Uuid> = body
+        .file_ids
+        .iter()
+        .filter(|id| !attached.contains(id))
+        .copied()
+        .collect();
+    if !added.is_empty() {
         let visible: i64 = sqlx::query_scalar("SELECT count(*) FROM files WHERE id=ANY($1)")
-            .bind(&body.file_ids)
+            .bind(&added)
             .fetch_one(tx.connection())
             .await?;
-        if visible != body.file_ids.len() as i64 {
+        if visible != added.len() as i64 {
             return Err(ApiError(
                 StatusCode::FORBIDDEN,
                 "Ein Beleg ist nicht für dein Konto freigegeben.",
@@ -308,7 +325,7 @@ pub(crate) async fn save(
     Path(identity): Path<String>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
-    let (headers, value, slot) = crate::notes::input(
+    let (headers, mut value, slot) = crate::notes::input(
         &db,
         request,
         256 * 1024,
@@ -317,6 +334,8 @@ pub(crate) async fn save(
     )
     .await?;
     let identity = Uuid::parse_str(&identity).map_err(|_| invalid())?;
+    // "Daraus anlegen" in Chat & Meet: the message whose words the entry takes, recorded with it (`lumen_chat_taken`).
+    let from = crate::chat_links::take_origin(&mut value)?;
     let body = entry(value)?;
     if body.0.id != identity {
         return Err(ApiError(
@@ -330,6 +349,9 @@ pub(crate) async fn save(
             .begin(&headers, &Method::PUT, Scope::Area("household"))
             .await?;
         let value = save_in(&mut tx, body).await?;
+        if let Some(message) = from {
+            crate::chat_links::record(&mut tx, message, "household", identity).await?;
+        }
         tx.commit().await?;
         Ok(value)
     })
@@ -344,29 +366,104 @@ struct Read {
     offset: i64,
 }
 
-#[derive(Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-struct Page {
-    offset: i64,
-}
-
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Save {
     entry: Value,
 }
 
-/// Assistant (`lumen_household_list`) and paired MCP household tools.
+/// A tool's save names what changes: what it leaves out stays as stored, `null` or an empty value takes it away, and
+/// without an id it is a new entry under the call's own. (The app's save, `save_in`, replaces every field.)
+async fn save_named(call: &mut ToolCall, named: Value, operation: Uuid) -> Result<Value, ApiError> {
+    let Value::Object(mut named) = named else {
+        return Err(invalid());
+    };
+    let id = match named.get("id").and_then(Value::as_str) {
+        None | Some("") => operation,
+        Some(id) => id.parse().map_err(|_| invalid())?,
+    };
+    let stored: Option<SqlJson<Value>> =
+        sqlx::query_scalar("SELECT to_jsonb(h) FROM household h WHERE id=$1")
+            .bind(id)
+            .fetch_optional(call.request.connection())
+            .await?;
+    let at = stored
+        .as_ref()
+        .and_then(|row| row.0["revision"].as_i64())
+        .unwrap_or(0);
+    let kept = |row: &Value| -> Map<String, Value> {
+        FIELDS
+            .iter()
+            .map(|key| ((*key).to_owned(), row[*key].clone()))
+            .collect()
+    };
+    let before = stored.map(|SqlJson(row)| kept(&row));
+    // The steps of one card on one entry follow each other, and what a step did not set out to change stays as it
+    // stands (`acts::meant`).
+    let named_at = named.get("revision").and_then(Value::as_i64).unwrap_or(0);
+    if before.is_some() && named_at > 0 {
+        let (from, base) = crate::acts::chain(call, id, named_at).await?;
+        if let Some(base) = &base {
+            named.remove("id");
+            named.remove("revision");
+            // A field named `null` or empty says what an entry without it says.
+            let empty =
+                |v: &Value| v.is_null() || v == "" || v.as_array().is_some_and(Vec::is_empty);
+            crate::acts::meant(&mut named, |key, value| {
+                base.get(key)
+                    .is_some_and(|was| was == value || empty(was) && empty(value))
+            });
+        }
+        named.insert("revision".into(), json!(from));
+    }
+    let mut fields = before.clone().unwrap_or_default();
+    for (key, value) in named {
+        // Only the fields the contract lets be `null` can be taken away: without them `Entry` has its empty value.
+        if value.is_null() || value == "" {
+            fields.remove(&key);
+        } else {
+            fields.insert(key, value);
+        }
+    }
+    fields.insert("id".into(), json!(id));
+    let saved = save_in(&mut call.request, entry(Value::Object(fields))?).await?;
+    let mut answer = json!({"id": id, "revision": saved["revision"]});
+    crate::acts::way_back(call.allowed(), &mut answer, |answer| {
+        // The app removes an entry by archiving it, so does taking a new one back.
+        let mut was = before.unwrap_or_else(|| {
+            let mut new = kept(&saved);
+            new.insert("archived".into(), json!(true));
+            new
+        });
+        was.insert("id".into(), json!(id));
+        let mut back = json!({"op":"household_change","before":was,"revision":answer["revision"]});
+        // A step that found everything done moved nothing: it is no link between the steps of a card (`acts::chain`),
+        // or her own change in the meantime would count as one of them.
+        if answer["revision"] != at {
+            back["target"] = json!(id);
+            back["from"] = json!(at);
+            back["to"] = answer["revision"].clone();
+        }
+        back
+    });
+    Ok(answer)
+}
+
+/// The run's and the paired computer's household tools.
 pub(crate) async fn tool(call: &mut ToolCall, operation: Option<Uuid>) -> Result<Value, ApiError> {
     match call.name.as_str() {
         "lumen_household_list" => {
-            let args: Page =
+            let args: Read =
                 serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
             if !(0..=5000).contains(&args.offset) {
                 return Err(invalid());
             }
             let owners = call.file_owners().await?;
-            list_in(&mut call.request, false, args.offset, owners, true).await
+            let mut rows =
+                list_in(&mut call.request, args.archived, args.offset, owners, true).await?;
+            // It counts by content (`reads_foreign: "content"`): each entry says it.
+            crate::outflow::mark_entries(&mut call.request, &mut rows).await?;
+            Ok(rows)
         }
         "lumen_household_entries" => {
             let args: Read =
@@ -377,10 +474,10 @@ pub(crate) async fn tool(call: &mut ToolCall, operation: Option<Uuid>) -> Result
             list_in(&mut call.request, args.archived, args.offset, None, false).await
         }
         "lumen_household_save" => {
-            operation.ok_or_else(invalid)?;
+            let operation = operation.ok_or_else(invalid)?;
             let args: Save =
                 serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
-            save_in(&mut call.request, entry(args.entry)?).await
+            save_named(call, args.entry, operation).await
         }
         _ => Err(invalid()),
     }

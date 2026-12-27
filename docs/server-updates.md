@@ -120,7 +120,9 @@ names channel, registry and key themselves and signs in only then (below).
 1. HTTPS without redirects; check Ed25519 signature, expiry time, increasing sequence,
    complete image group and SHA-256 references.
 2. Download all images, with a private channel using the update service's own Docker
-   sign-in. Until then, running services and data remain unchanged.
+   sign-in. Where the images come without OpenCode, the new API image then downloads it from its makers into
+   `app/code-runtime/engine/`, with that one folder and without database and keys; if it cannot, the old version
+   keeps running and the message names the reason. Until then, running services and data remain unchanged.
 3. Read the `compose.yaml` of the version from its API image and check it with the new
    images, `.env` and `compose.override.yaml`. If they do not fit together,
    the process ends here without an outage.
@@ -130,7 +132,8 @@ names channel, registry and key themselves and signs in only then (below).
    Lumen waits for its own services without a time limit. For further services,
    their `stop_grace_period` applies.
 5. Back up data, database, TLS state, configuration and keys encrypted with restic
-   and check the backup. No update without a successful backup.
+   and check the backup. No update without a successful backup. The downloaded OpenCode is left out; after a restore
+   Lumen downloads it again.
 6. Atomically replace `compose.yaml` and image references, start all services except the
    public web access and check their healthchecks as well as the actual
    HTTP application.
@@ -165,14 +168,36 @@ Whoever replaces images on the host by hand voids the release proof previously s
 and switches automatic installation off. The images are not silently treated
 as an earlier signed version; the operator chooses the behavior anew.
 
+### Why an update did not happen
+
+The page names a reason where the part that failed can say it, and never guesses one.
+
+- The program that converts the database prints one marked line when it refuses. A migration puts its
+  sentence into `USING HINT` of its `RAISE`; any other database error becomes one general sentence. The
+  update service reads that line from the new API's log before the way back removes the container, the
+  release tool from the log of the `migrate` init container.
+- Otherwise the update service shows its own fixed sentences, for example that the new version did not
+  start healthy. Where a time window passes because tasks are still running, it says that.
+- The release tool sends its sentence with `report`. Before the claim, quota, node, settings and a
+  version that does not fit end the booking, and the same offer can be booked again; running tasks, a
+  server that is not ready and the bridge services keep it for another try within its window, as does
+  any other check that does not pass: the page says only that, the log says which one. After the
+  claim the delivery is a failed one, and the offer stays used up until the operator offers again. A
+  version before this one refuses the reason, and the report then goes without it.
+- Without a reason the technical details say where to look: `updater/diagnostic.json`, or the
+  `ship-*.log` files on the computer that installs the updates.
+
 ## Limits and abuse cases
 
 Socket: only root and the UID of the Lumen API; additional admin/CSRF check in the API.
 No freely selectable commands, file paths or download sources through the interface.
 Signed metadata is checked again before it is used. A copied old
 or altered publication is refused. Subprocess output does not get
-into the API result. The last failed subprocess stores a
-shortened diagnosis under `updater/diagnostic.json` (readable only on the host, mode 0600).
+into the API result, with one exception: a line that starts with `Lumen-Update-Reason: ` carries a
+sentence Lumen or its release tool wrote itself, as `{"de":…,"en":…}`, each at most 400 bytes and
+without control characters, checked again where it is accepted. A failed subprocess stores a
+shortened diagnosis under `updater/diagnostic.json` (readable only on the host, mode 0600): the first
+command that failed during a switch, later ones below it, and the end of the new API's log.
 Registry tokens, Basic sign-in and installation secrets are removed in the process.
 
 A signed release determines the settings of the installation: services,

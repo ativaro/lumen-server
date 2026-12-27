@@ -142,7 +142,8 @@ fn filled(key: &str) -> Option<String> {
             }
         }
         // {0} is what stood there, {t0} the same translated, {l0} a list of such texts, {o0} the person's own words
-        // joined by „oder“, {d0} a date as the program writes it, in the way of English.
+        // joined by „oder“, {u0} names the program joined with „und“, {d0} a date as the program writes it, in the way
+        // of English.
         let mut out = String::new();
         let mut rest = pattern.english;
         while let Some(open) = rest.find('{') {
@@ -150,12 +151,13 @@ fn filled(key: &str) -> Option<String> {
             rest = &rest[open..];
             let filled = rest.find('}').and_then(|close| {
                 let inside = &rest[1..close];
-                let number = inside.trim_start_matches(['t', 'l', 'o', 'd']);
+                let number = inside.trim_start_matches(['t', 'l', 'o', 'u', 'd']);
                 let found = part(number)?;
                 let text = match &inside[..inside.len() - number.len()] {
                     "t" => tr(found),
                     "l" => found.split(", ").map(tr).collect::<Vec<_>>().join(", "),
                     "o" => found.replace(" oder ", " or "),
+                    "u" => and_joined(found),
                     "d" => dated(found),
                     _ => found.to_owned(),
                 };
@@ -176,6 +178,17 @@ fn filled(key: &str) -> Option<String> {
         return Some(out);
     }
     None
+}
+
+/// Names the program joined with „und“, also cut short („a, b und 22 weitere“), as English joins them.
+fn and_joined(list: &str) -> String {
+    let Some((head, last)) = list.rsplit_once(" und ") else {
+        return list.to_owned();
+    };
+    match last.strip_suffix(" weitere") {
+        Some(more) if more.bytes().all(|b| b.is_ascii_digit()) => format!("{head} and {more} more"),
+        _ => format!("{head} and {last}"),
+    }
 }
 
 /// A date the program wrote as TT.MM.JJJJ, optionally followed by „um HH:MM“ or, as the time a request lapses is written
@@ -241,10 +254,14 @@ fn shown(path: &str) -> &'static [&'static str] {
     }
 }
 
-/// The steps of `/api/acts`: the title, the name of the tool and the reasons of each, as the program stored them. The
-/// words inside a step are the person's or the model's and stay.
+/// The steps of `/api/acts`: the title, the name of the tool, the error and the reasons of each, as the program stored
+/// them. The words inside a step are the person's or the model's and stay.
 fn translate_steps(value: &mut Value) {
     for step in value.as_array_mut().into_iter().flatten() {
+        // A step done in part names each thing on a line of its own (`acts::not_done`).
+        if let Some(text) = step["error"].as_str() {
+            step["error"] = Value::String(text.split('\n').map(tr).collect::<Vec<_>>().join("\n"));
+        }
         for field in ["title", "label"] {
             if let Some(text) = step[field].as_str() {
                 step[field] = Value::String(tr(text));
@@ -398,6 +415,10 @@ mod tests {
                 "Lumen wants to send a message in “Garten”{more}. Open until {until}; nothing is sent without your permission. Look at the text in the chat or in the task.",
             ),
             (
+                "Lumen möchte eine Nachricht in „Garten“ senden{more}. Offen bis {until}; ohne deine Erlaubnis wird nichts gesendet. Sieh dir den Text im Chat oder im Auftrag an: „Um acht geht es los.“",
+                "Lumen wants to send a message in “Garten”{more}. Open until {until}; nothing is sent without your permission. Look at the text in the chat or in the task: “Um acht geht es los.”",
+            ),
+            (
                 "Lumen möchte Nachrichten in „Garten“ markieren{more}. Offen bis {until}; ohne deine Erlaubnis wird nichts markiert. Sieh sie dir im Chat oder im Auftrag an.",
                 "Lumen wants to mark messages in “Garten”{more}. Open until {until}; nothing is marked without your permission. Look at them in the chat or in the task.",
             ),
@@ -434,6 +455,34 @@ mod tests {
                 assert_eq!(tr(&stored), wanted, "{stored}");
             }
         }
+    }
+
+    /// A step done in part names each thing on a line of its own, up to the fifty one call may take: every line is
+    /// translated by itself, in no time.
+    #[test]
+    fn what_did_not_work_of_many_things_comes_out_in_english_line_by_line() {
+        let lines = |one: &str| format!("\n{one}").repeat(50);
+        let stayed =
+            lines("„Haus und Hof“: Geplante und gesendete Nachrichten bleiben, wie sie sind.");
+        let mut steps =
+            serde_json::json!([{ "error": format!("Nicht gelungen:{stayed}\nNicht gefunden.") }]);
+        translate_steps(&mut steps);
+        let stayed = lines("“Haus und Hof”: Scheduled and sent messages stay as they are.");
+        assert_eq!(
+            steps[0]["error"],
+            format!("Did not work:{stayed}\nNot found.")
+        );
+    }
+
+    /// What goes to who looks after a Bestand names people and systems joined by „und“, a long list cut short.
+    #[test]
+    fn the_names_in_the_mitteilung_of_a_shared_bestand_are_joined_in_english() {
+        assert_eq!(
+            tr(
+                "Im Bestand von Ada Owner wartet für „mail-01, web-02 und 22 weitere“ ein Plan auf Erlaubnis. Öffne die Infrastruktur-App: Was du dort sehen und erlauben darfst, richtet sich nach deiner Rolle.\n\nInformiert: Ada Owner, Bo Bauer und Mia Weber."
+            ),
+            "In Ada Owner’s inventory a plan for “mail-01, web-02 and 22 more” is waiting for permission. Open the Infrastructure app: what you can see and allow there depends on your role.\n\nInformed: Ada Owner, Bo Bauer and Mia Weber."
+        );
     }
 
     #[test]

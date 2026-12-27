@@ -43,6 +43,7 @@ time; it does not promise that a server running today has the same version.
 
 - [Access matrix](access-matrix.md), [engine isolation](engine-isolation.md)
 - [AI and search model dependencies](dependencies.md), [setting up the search model](memory/installation.md)
+- [Models on your own computer or server](local-models.md)
 - [MCP](remote-mcp.md), [delegated services](service-access.md), [service checks](service-checks.md), [Infrastructure](infrastructure.md)
 - [Server updates and private releases](server-updates.md), [host commands](host-console.md), [server recovery of older installations](server-recovery.md)
 - [Staging desktop simulator](staging-desktop-simulator.md), [app diagnostics](app-diagnostics.md)

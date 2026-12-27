@@ -13,9 +13,12 @@ use axum::{
 use serde_json::{Value, json};
 use sqlx::types::Json as SqlJson;
 
-/// Every entry with its guide's steps, the targets the server may not reach yet and the caller's own
-/// connection to it whose sign-in was never finished. Only one that was saved as the guide saves it counts:
-/// the entry's address and rights, without the all-tools switch.
+/// Every entry with its guide's steps, the targets the server may not reach yet, whether the caller already
+/// has a connection to it, and one of theirs that was never finished. An entry that asks for something
+/// (`address`, `key`) is found again by the connection's `entry`, any other by its address. Finished is a
+/// sign-in with tokens, or a key that answered: the guide switches the tools on only then. The guide saves an
+/// app's connection without the all-tools switch and any other with it (it is for tasks); only an unfinished
+/// one saved that way, with the entry's address and rights, is taken up again.
 pub(crate) async fn list(
     State(db): State<Database>,
     headers: HeaderMap,
@@ -31,18 +34,15 @@ pub(crate) async fn list(
         .fetch_all(tx.connection())
         .await?;
     tx.commit().await?;
-    let mut unfinished = Vec::new();
+    let mut saved = Vec::new();
     for SqlJson(row) in &rows {
-        let cfg = service_config::config(row)?;
-        if cfg["kind"] == "remote_mcp"
-            && cfg["oauth"] == true
-            && cfg["enabled"] == true
-            && cfg["allow_tools"] != true
-            && cfg["oauth_data"]["tokens"]
-                .as_object()
-                .is_none_or(|tokens| tokens.is_empty())
-        {
-            unfinished.push((cfg["url"].clone(), cfg["scopes"].clone(), row["id"].clone()));
+        let cfg = match service_config::config(row) {
+            Ok(cfg) => cfg,
+            Err(error) if service_config::broken(&error) => continue,
+            Err(error) => return Err(error),
+        };
+        if cfg["kind"] == "remote_mcp" && cfg["enabled"] == true {
+            saved.push((row, cfg));
         }
     }
     let mut entries = Vec::new();
@@ -55,7 +55,12 @@ pub(crate) async fn list(
                 file["guides"][name.as_str().unwrap_or("")].clone()
             });
         let url = entry["url"].as_str().ok_or_else(invalid)?;
-        let mut targets = vec![protocol::origin(url)?];
+        // `{}` stands for the person's own address: its target is known only once the page has asked for it.
+        let mut targets = if url.starts_with("{}") {
+            vec![]
+        } else {
+            vec![protocol::origin(url)?]
+        };
         for listed in [&entry["targets"], &guide["targets"]] {
             targets.extend(
                 listed
@@ -66,13 +71,47 @@ pub(crate) async fn list(
             );
         }
         targets.retain(|target| !allowed.contains(target));
-        let found = unfinished
-            .iter()
-            .find(|(saved, scopes, _)| saved == url && *scopes == entry["scopes"]);
-        entry["unfinished"] = found.map_or(Value::Null, |(_, _, id)| id.clone());
+        let app = !entry["app"].is_null();
+        let keyed = !entry["key"].is_null();
+        let asks = keyed || !entry["address"].is_null();
+        let own = saved.iter().filter(|(_, cfg)| {
+            cfg["oauth"] == !keyed
+                && if asks {
+                    cfg["entry"] == entry["id"]
+                } else {
+                    cfg["url"] == url
+                }
+        });
+        let finished = |cfg: &Value| {
+            let tools = cfg["allow_tools"] == true;
+            if keyed {
+                return tools;
+            }
+            let signed = cfg["oauth_data"]["tokens"]
+                .as_object()
+                .is_some_and(|tokens| !tokens.is_empty());
+            signed && (app || tools)
+        };
+        let connected = own.clone().any(|(_, cfg)| finished(cfg));
+        let found = own.clone().find(|(_, cfg)| {
+            !finished(cfg)
+                && (asks || cfg["scopes"] == entry["scopes"] && (cfg["allow_tools"] == true) != app)
+        });
+        let unfinished = found.map_or(Value::Null, |(row, _)| row["id"].clone());
+        // What the page needs to save over it; of the address it learns the origin, like every list.
+        let stored = found.map_or(
+            Value::Null,
+            |(row, _)| json!({"id":row["id"],"revision":row["revision"],"origin":row["origin"]}),
+        );
+        if asks {
+            entry["saved"] = stored;
+        }
+        entry["unfinished"] = unfinished;
+        entry["connected"] = json!(connected);
         entry["missing"] = json!(targets);
         entry["steps"] = guide["steps"].clone();
-        entry["https"] = json!(guide["https"] == true);
+        entry["token_auth"] = guide["token_auth"].clone();
+        entry["https"] = json!(guide["https"] == true || entry["https"] == true);
         entries.push(entry);
     }
     Ok(Json(json!({

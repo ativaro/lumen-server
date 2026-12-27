@@ -197,6 +197,11 @@ Further optional changes:
 
 ## Upgrades, backup and removal
 
+The published images come without OpenCode: after an installation or an upgrade the API pod downloads it from its
+makers on GitHub into `data/code-runtime/engine/` of the app PVC, and tasks wait until it is there. Without internet
+access, copy `opencode-linux-x64-baseline.tar.gz` of the version named in the third-party notices unchanged into that
+folder (`kubectl cp`). The folder needs no backup.
+
 Before updates, back up the database, the app PVC with its service keys, the backup PVC and the Kubernetes
 Secret consistently and encrypted. A changed database password in the
 Secret does not change the password of an existing PostgreSQL database.

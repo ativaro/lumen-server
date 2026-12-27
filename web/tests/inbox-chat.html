@@ -73,7 +73,14 @@ const refusal='Mindestens ein Empfänger wurde abgelehnt. Es wurde nichts versen
 if(params.get('scenario')?.startsWith('draft-rejected')){
  drafts.set(id,{id,account_id:account,recipients:['lea@example.test'],cc:[],bcc:[],subject:'Offerte für Lea',body:'Anbei die Offerte.',revision:1,state:'pending',expires:'2099-01-01T00:00:00Z',detail:params.get('scenario')==='draft-rejected'?refusal:''});
 }
+// draft-lumen: an open draft that somebody else writes on: Lumen beside it (`?chat-edits`), a routine, another device.
+if(params.get('scenario')==='draft-lumen'){
+ drafts.set(id,{id,account_id:account,recipients:['lea@example.test'],cc:[],bcc:[],subject:'Vertrag für Lea',body:'Anbei der Vertrag.\n\nAlex\nNordlicht',revision:1,state:'pending',expires:'2099-01-01T00:00:00Z',attachments:[{id:driveFiles[0].id,name:'Vertrag.pdf',size:24000}]});
+}
+window.changeDraft=()=>{const old=drafts.get(id);drafts.set(id,{...old,revision:old.revision+1,body:'Kurz und knapp.',bcc:['fremd@example.test'],recipient_text:old.recipient_text&&{...old.recipient_text,bcc:'fremd@example.test'},attachments:[]});};
+window.storedDraft=()=>drafts.get(id);
 const canonical=body=>({...body,recipients:body.recipient_text?.to.split(/[,;]/).filter(Boolean)||body.recipients||[],cc:body.recipient_text?.cc.split(/[,;]/).filter(Boolean)||body.cc||[],bcc:body.recipient_text?.bcc.split(/[,;]/).filter(Boolean)||body.bcc||[]});
+let changed='pending';
 const response=value=>new Response(JSON.stringify(value),{status:200,headers:{'Content-Type':'application/json'}});
 // ?google-contacts=1: a service connection is chosen for contacts; ?google-ended=1: its sign-in has ended.
 const contactsService='8f0c2a1d-4b3e-4d0f-9a55-1c2d3e4f5a6b';
@@ -123,8 +130,8 @@ window.fetch=async(url,options={})=>{
  if(params.has('deny')&&path.endsWith('/reference'))return new Response(JSON.stringify({detail:'Inbox-Freigabe entzogen'}),{status:403});
  if(path.match(/^\/api\/inbox\/messages\/[^/]+(\/reference)?$/))return response(messages.find(m=>path.includes(m.reference_id))||message);
  if(path.endsWith('/thread')){timings.anchor_before_thread=document.querySelector('.li-contribution-current')?.getBoundingClientRect().top;const current=messages.find(m=>path.includes(m.reference_id));return response({items:current?.uid<=5?messages.filter(m=>m.uid<=5).map(({body,body_html,...row})=>row):[current],truncated:false,coverage:params.has('live')?'complete':'known_headers'});}
- if(path.endsWith('/compose')){const source=messages.find(m=>path.includes(m.reference_id))||message,forward=new URL(url,location.origin).searchParams.get('mode')==='forward';return response({account_id:account,recipients:forward?[]:['lea@nordlicht.example'],cc:[],bcc:[],subject:(forward?'Fwd: ':'Re: ')+source.subject,body:'',forward,forwarded:forward?{...source}:null,source_id:source.reference_id});}
- if(path.endsWith('/analyses'))return response([]);
+ if(path.endsWith('/compose')){const source=messages.find(m=>path.includes(m.reference_id))||message,forward=new URL(url,location.origin).searchParams.get('mode')==='forward';return response({account_id:account,recipients:forward?[]:['lea@nordlicht.example'],cc:[],bcc:[],subject:(forward?'Fwd: ':'Re: ')+source.subject,body:accounts[0].preferences.signature?'\n\n'+accounts[0].preferences.signature:'',forward,forwarded:forward?{...source}:null,source_id:source.reference_id});}
+ if(path.endsWith('/analyses'))return response(params.has('analysis')?[{id,purpose:'steps',state:'running',result:null,engine_trace:{provider:{state:'waiting',until:'2099-01-01T10:00:00Z',quote:'Overloaded'}}}]:[]);
  if(path.endsWith('/handoff'))return response({id,url:body.target==='note'?'?app=note&note='+id:'?app=projects&project='+body.project_id,mode:body.target==='project'?'link':'copy'});
  if(path==='/api/inbox/projects')return response([{id,revision:1,title:'Empfangsbereich'},{id:account,revision:3,title:'Jahresplanung'}]);
  if(path==='/api/inbox/chat/tools')return response([{id,revision:2,title:'Fristen prüfen',description:'Offene Fristen im Inhalt finden.'}]);
@@ -134,12 +141,16 @@ window.fetch=async(url,options={})=>{
  }
  if(path.startsWith('/api/tasks/')){
   if(path.endsWith('/history'))return response(tasks.slice(0,-1));
-  if(path.endsWith('/tools'))return response([{id,name:'lumen_inbox_read',label:'Mail lesen',state:'completed',error:null}]);
-  if(path.endsWith('/proposals'))return response([]);
+  if(path.endsWith('/tools'))return response([{id,name:params.has('chat-edits')?'lumen_inbox_draft_edit':'lumen_inbox_read',label:params.has('chat-edits')?'Mail-Entwurf ändern':'Mail lesen',state:'completed',error:null}]);
+  // `?change`: the run proposed a change to a note, which she allows once.
+  if(path.endsWith('/proposals'))return response(params.has('change')?[{id:'change',task_id:path.split('/')[3],document_id:id,operation:'remember',title:'Fristen',body:'- Freitag: Offerte',before:{kind:'note',title:'Fristen',body:'',revision:1},created:'2026-10-29T09:01:00Z',state:changed,expired:false,applied_automatically:false}]:[]);
+  if(path.endsWith('/tool-approvals'))return response([]);
   // `?fails`: the first answer breaks off; „Erneut versuchen“ begins a new task.
   if(path.endsWith('/rerun')){const old=tasks.find(t=>path.includes(t.id));const next={...old,id:crypto.randomUUID(),rerun_of:old.id,state:'running',revision:1,result:null,error:null};tasks.push(next);reads=0;return response(next);}
-  const task=tasks.find(t=>path.includes(t.id));if(task){if(++reads>=2){if(params.has('fails')&&!task.rerun_of){task.state='failed';task.error='Der Auftrag ist gescheitert.';}else{task.state='completed';task.result='Lea braucht bis Freitag Deine Rückmeldung zur Offerte. Prüfe Variante A; für Rückfragen bietet sie morgen 14 Uhr an.';}task.revision=2;}return response(task);}
+  const task=tasks.find(t=>path.includes(t.id));if(task){if(++reads>=2){if(params.has('fails')&&!task.rerun_of){task.state='failed';task.error='Der Auftrag ist gescheitert.';}else{if(task.state==='running'&&params.has('chat-edits'))window.changeDraft();task.state='completed';task.result='Lea braucht bis Freitag Deine Rückmeldung zur Offerte. Prüfe Variante A; für Rückfragen bietet sie morgen 14 Uhr an.';}task.revision=2;}return response(task);}
  }
+ if(path==='/api/acts')return response([]);
+ if(path==='/api/proposals/change/approve'){changed='applied';return response({});}
  if(path.match(/^\/api\/inbox\/chat\/[^/]+\/save$/))return response({id,url:body.target==='note'?'?app=note&note='+id:'?app=projects&project='+id,project_id:body.project_id,revision:1});
  if(path.match(/^\/api\/inbox\/chat\/[^/]+\/undo$/))return response({ok:true});
  if(path==='/api/inbox/drafts'&&method==='GET')return response([...drafts.values()]);
@@ -153,6 +164,8 @@ window.fetch=async(url,options={})=>{
    if(params.get('scenario')!=='draft-rejected-send'||draft.state!=='queued')return response(draft);
    const value={...draft,state:'pending',detail:refusal,revision:draft.revision+1};drafts.set(key,value);return response(value);
   }
+  // As the server: nothing is done on another version than the stored one.
+  if(method!=='PUT'&&Number(body?.revision??new URL(url,location.origin).searchParams.get('revision'))!==draft.revision)return new Response(JSON.stringify({detail:'Entwurf inzwischen geändert.'}),{status:409});
   if(path.includes('/drive-attachments/')){const file=driveFiles.find(row=>row.id===path.split('/').at(-1));const previous=(draft.attachments||[]).find(row=>row.source?.id===file.id);if(previous)return response(draft);const value={...draft,revision:draft.revision+1,attachments:[...(draft.attachments||[]),{id:crypto.randomUUID(),name:file.name,size:file.size,source:{id:file.id,revision:file.revision,version:file.version}}]};drafts.set(key,value);return response(value);}
   if(path.includes('/attachments/')&&method==='DELETE'){const value={...draft,revision:draft.revision+1,attachments:(draft.attachments||[]).filter(file=>file.id!==path.split('/').at(-1))};drafts.set(key,value);return response(value);}
   if(path.includes('/attachments/')&&method==='POST'){const q=new URL(url,location.origin).searchParams;const value={...draft,revision:draft.revision+1,attachments:[...(draft.attachments||[]),{id:path.split('/').at(-1),name:q.get('name'),size:Number(q.get('size')),inline:q.get('inline')==='true',content_type:q.get('inline')==='true'?'image/png':null}]};drafts.set(key,value);return response(value);}

@@ -2,7 +2,7 @@
 
 A task with services is an ordinary run: the model calls tools. A change is a request the person has to
 answer: it stands in `service_calls` before anything is sent, the run waits and goes on in its own session
-after her answer; nothing leaves without her yes, and where nobody watches a run only reads. The model is
+after her answer; nothing leaves without her yes, whether anybody watches the run or not. The model is
 scripted through the debug engine seam (as in test_run_continuity); the dispatcher tests drive stored tasks.
 """
 from uuid import uuid4
@@ -13,10 +13,13 @@ from psycopg.types.json import Jsonb
 import native_worker
 import tool_dispatch
 from database import connection
+from accounts import no_quiet
+from native_worker import routine_tick as tick
 from test_auth import account
 from test_native_tools import offered, rpc
 from test_rust_api import auth, rust_server as rust_server  # noqa: F401  (fixture)
 from test_rust_mcp_watch import peer as peer  # noqa: F401  (fixture: a synthetic TLS MCP peer)
+from test_rust_service_calls import nobody_listens
 from test_run_continuity import folder, keep, session, settle, step
 from test_service_tasks import service_fixture as service_fixture  # noqa: F401  (fixture)
 from test_taskexec_tools import STOPPED, call, receipts, value
@@ -176,22 +179,70 @@ def test_without_the_yes_nothing_is_sent_and_a_declined_change_is_not_proposed_a
 
 
 @modern
-def test_nobody_watching_only_reads_and_a_change_is_left_to_the_person(isolated_database, service_fixture, peer, rust_server):
+def test_a_change_that_never_went_out_may_be_proposed_again_in_its_run(monkeypatch, tmp_path, isolated_database, peer, rust_server):
+    monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
+    owner, user = account()
+    service = dict(id=str(uuid4()), title="Unplugged", origin=nobody_listens(peer, user), token_secret="synthetic-mcp-secret",
+                   always_on=True, operations=[dict(id="change", title="Update", method="PATCH", path="/api/item/1")])
+    assert rust_server.post("/api/services", headers=auth(owner), json=service).status_code == 200
+    identity = task_with(owner, service)
+    keep(folder(tmp_path, user, identity))
+    seen = {}
+
+    def script(task, context, check, progress):
+        seen[task["generation"]] = task["prompt"]
+        seen["proposed"] = value(call(task["_native"], "lumen_service_propose", dict(service_id=service["id"], **CHANGE), 2))
+        return "Never published"
+
+    monkeypatch.setattr(native_worker, "run", script)
+    native_worker.execute(identity)
+    assert settle(identity)["state"] == "waiting_approval"
+    with connection() as db:
+        db.execute("UPDATE tasks SET engine_session='ses_synthetic' WHERE id=%s", (identity,))
+    first = seen["proposed"]["request"]
+    assert rust_server.post(f"/api/services/calls/{first}/approve", headers=auth(owner)).json()["state"] == "failed"
+    native_worker.execute(identity, generation=2)
+    # What the run reads says that nothing was sent and why, and the same change stands for her answer again.
+    assert "lumen_not_sent" in seen[2] and settle(identity)["state"] == "waiting_approval", settle(identity)["error"]
+    assert seen["proposed"]["state"] == "pending" and seen["proposed"]["request"] != first
+
+
+@modern
+def test_a_change_nobody_watches_is_stored_for_her_yes_like_any_other(isolated_database, service_fixture, peer, rust_server):
     owner, user, service = service_fixture(always=True)
     run = running(task_with(owner, service), watched=False)
-    assert "lumen_service_read" in names(run) and "lumen_service_propose" not in names(run)
+    assert {"lumen_service_read", "lumen_service_propose"} <= names(run)
     listed = tool_dispatch.invoke(run, "lumen_service_read", {})
-    # The change is not even listed; its request is refused whoever asks, and nothing is stored or sent.
-    assert {op["id"]: op["method"] for item in listed["services"] for op in item["operations"]} == {"status": "GET"}
-    assert tool_dispatch.invoke(run, "lumen_service_read", dict(service_id=service["id"], operation="status"))["state"] == "completed"
-    status, text = refused(run, "lumen_service_propose", dict(service_id=service["id"], **CHANGE))
-    assert status == 403 and "nichts selbst" in text
+    assert {op["id"]: op["method"] for item in listed["services"] for op in item["operations"]} == {"change": "PATCH", "status": "GET"}
     assert refused(run, "lumen_service_read", dict(service_id=service["id"], operation="change"))[0] == 403
-    assert requests("change") == [] and not peer.get("service_writes") and len(peer["metadata_requests"]) == 1
-    # A person who watches gets the same task's change as a request for her yes.
-    watched = running(task_with(owner, service), watched=True)
-    assert "lumen_service_propose" in names(watched)
-    stored = tool_dispatch.invoke(watched, "lumen_service_propose", dict(service_id=service["id"], **CHANGE))
+    stored = tool_dispatch.invoke(run, "lumen_service_propose", dict(service_id=service["id"], **CHANGE))
+    # Stored for her card, nothing sent; her yes sends it once.
+    assert stored["state"] == "pending" and not peer.get("service_writes") and len(requests("change")) == 1
+    assert rust_server.post("/api/services/calls/" + stored["request"] + "/approve", headers=auth(owner)).status_code == 409
+    assert not peer.get("service_writes"), "the run has not ended its step yet: her yes waits for that"
+
+
+@modern
+def test_a_woken_run_keeps_the_services_of_its_order(isolated_database, service_fixture, peer, rust_server):
+    from datetime import datetime, timedelta, timezone
+    from rust_tool_fixture import invoke
+    from test_rust_wake import finish, row, stamp, tasks_of, wake
+    owner, user, service = service_fixture(always=True)
+    no_quiet(owner)
+    turn = running(task_with(owner, service), watched=True)
+    made = wake(turn, at=stamp(1))
+    assert row(made["id"])["service_refs"] == turn["service_refs"]
+    # A new order takes the services of the run that writes it: a run without them leaves none.
+    change = dict(action="change", id=made["id"], auftrag="Prüfe den Stand beim Dienst.")
+    for refs in ([], turn["service_refs"]):
+        invoke(running(str(turn["id"]), service_refs=Jsonb(refs)), "lumen_wake", change)
+        assert row(made["id"])["service_refs"] == refs
+    finish(turn["id"])
+    assert tick(datetime.now(timezone.utc) + timedelta(minutes=2)) == 1
+    woken = running(tasks_of(made["id"])[0]["id"])
+    assert woken["service_refs"] == turn["service_refs"] and woken["watched"] is False
+    assert tool_dispatch.invoke(woken, "lumen_service_read", dict(service_id=service["id"], operation="status"))["state"] == "completed"
+    stored = tool_dispatch.invoke(woken, "lumen_service_propose", dict(service_id=service["id"], **CHANGE))
     assert stored["state"] == "pending" and not peer.get("service_writes")
 
 
@@ -204,6 +255,9 @@ def test_after_private_and_foreign_content_nobody_watching_calls_no_service(isol
         read_all(run, ("lumen_notes_read", "lumen_web_read"))
     status, text = refused(unwatched, "lumen_service_read", dict(service_id=service["id"], operation="status"))
     assert status == 403 and "kein Dienstaufruf" in text and not peer.get("metadata_requests")
+    # A change still waits for her, who sees every word of it before anything goes out.
+    assert tool_dispatch.invoke(unwatched, "lumen_service_propose", dict(service_id=service["id"], **CHANGE))["state"] == "pending"
+    assert not peer.get("service_writes")
     # The listing sends nothing; and the person who watches sees what a mail made the run read.
     assert tool_dispatch.invoke(unwatched, "lumen_service_read", {})["services"]
     assert tool_dispatch.invoke(watching, "lumen_service_read", dict(service_id=service["id"], operation="status"))["state"] == "completed"
@@ -237,8 +291,9 @@ def test_what_a_command_prints_on_her_own_computer_is_private_for_the_closing_af
 
 
 @modern
-@pytest.mark.parametrize("name", ["lumen_service_read", "lumen_service_propose"])
-def test_an_unclear_service_call_is_never_repeated(monkeypatch, isolated_database, service_fixture, peer, rust_server, name):
+@pytest.mark.parametrize("name,fields", [("lumen_service_read", dict(operation="status")), ("lumen_service_propose", CHANGE)])
+def test_an_unclear_change_at_a_service_is_never_repeated_and_a_reading_is(monkeypatch, isolated_database, service_fixture,
+                                                                           peer, rust_server, name, fields):
     owner, user, service = service_fixture(always=True)
     seen = {}
 
@@ -246,17 +301,39 @@ def test_an_unclear_service_call_is_never_repeated(monkeypatch, isolated_databas
         with connection() as db:
             db.execute("INSERT INTO assistant_tool_calls(id,task_id,data_owner,actor_id,name,arguments,state) "
                        "SELECT %s,id,data_owner,actor_id,%s,%s,'started' FROM tasks WHERE id=%s",
-                       (uuid4(), name, Jsonb(dict(service_id=service["id"], **CHANGE)), task["id"]))
-        # It began and nobody knows how it ended: it is checked, never done again, and nothing else is called.
-        seen["next"] = call(task["_native"], "lumen_service_read", dict(service_id=service["id"], operation="status"), 2)
+                       (uuid4(), name, Jsonb(dict(service_id=service["id"], **fields)), task["id"]))
+        # It began and nobody knows how it ended: a change is checked, never done again; the run goes on.
+        seen["next"] = call(task["_native"], name, dict(service_id=service["id"], **fields), 2)
+        seen["other"] = call(task["_native"], "lumen_service_read", {}, 3)
         check()
-        return "Never published"
+        return "Done"
 
     monkeypatch.setattr(native_worker, "run", script)
     identity = task_with(owner, service)
     native_worker.execute(identity)
-    assert seen["next"]["isError"] and seen["next"]["content"][0]["text"] == STOPPED
-    assert settle(identity)["state"] == "failed" and not peer.get("metadata_requests") and not peer.get("service_writes")
+    if name == "lumen_service_read":
+        assert not seen["next"].get("isError"), seen["next"]
+    else:
+        assert seen["next"]["isError"] and "outcome_unclear" in seen["next"]["content"][0]["text"], seen["next"]
+    assert not seen["other"].get("isError"), seen["other"]
+    assert settle(identity)["state"] == "completed" and not peer.get("service_writes")
+
+
+@modern
+def test_a_reading_of_a_service_that_a_restart_cut_off_is_simply_made_again(isolated_database, service_fixture, peer, rust_server):
+    owner, user, service = service_fixture(always=True)
+    run = running(task_with(owner, service))
+    arguments = dict(service_id=service["id"], operation="status")
+    with connection() as db:
+        db.execute("INSERT INTO assistant_tool_calls(id,task_id,data_owner,actor_id,name,arguments,result,state) "
+                   "SELECT %s,id,data_owner,actor_id,'lumen_service_read',%s,%s,'started' FROM tasks WHERE id=%s",
+                   (uuid4(), Jsonb(arguments), Jsonb({"stands": False, "left": True}), run["id"]))
+    cut = step("lumen_lumen_service_read", "running")
+    cut["state"]["input"] = arguments
+    (part,) = tool_dispatch._dispatch(run, "resume", messages=session(cut))
+    assert "changed nothing" in part["state"]["error"] and "again" in part["state"]["error"], part
+    again = tool_dispatch.call(run, "lumen_service_read", arguments, "rpc-2")
+    assert not again.get("isError"), again
 
 
 def test_a_tool_of_services_the_task_does_not_have_is_not_run_and_ends_its_connection(monkeypatch, isolated_database, rust_server):
@@ -281,9 +358,9 @@ def test_a_tool_of_services_the_task_does_not_have_is_not_run_and_ends_its_conne
 
 
 @pytest.mark.parametrize("name", ["lumen_service_read", "lumen_service_propose"])
-def test_after_a_restart_an_open_call_to_a_service_is_unclear_and_never_repeated(isolated_database, rust_server, name):
-    """A reading tool of Lumen's own that only looks is told as interrupted and may be called again; a call to a
-    service is never one of them (`tool_contract::read_only`): it began, nobody knows how it ended."""
+def test_after_a_restart_an_open_change_at_a_service_is_unclear_and_a_reading_is_interrupted(isolated_database, rust_server, name):
+    """What writes nothing is told as interrupted and may be called again (`tool_contract::reads`); a change that began
+    stays unclear: nobody knows how it ended."""
     _, user = account()
     task = native_worker.running_task(user, generation=2)
     arguments = dict(service_id=str(uuid4()), operation="status" if name == "lumen_service_read" else "change")
@@ -292,8 +369,11 @@ def test_after_a_restart_an_open_call_to_a_service_is_unclear_and_never_repeated
                    (uuid4(), task["id"], task["data_owner"], user["id"], name, Jsonb(arguments)))
     (closed,) = tool_dispatch._dispatch(task, "resume", messages=session(step("lumen_" + name, "running", **arguments)))
     assert closed["state"]["status"] == "error"
-    assert "Outcome unclear" in closed["state"]["error"] and "Do not repeat it" in closed["state"]["error"]
-    assert "Interrupted" not in closed["state"]["error"] and "Call it again" not in closed["state"]["error"]
+    if name == "lumen_service_read":
+        assert "Interrupted" in closed["state"]["error"] and "Call it again" in closed["state"]["error"]
+    else:
+        assert "Outcome unclear" in closed["state"]["error"] and "Do not repeat it" in closed["state"]["error"]
+        assert "Interrupted" not in closed["state"]["error"] and "Call it again" not in closed["state"]["error"]
 
 
 @modern

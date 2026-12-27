@@ -1,4 +1,5 @@
 from datetime import datetime,timedelta,timezone
+import json
 from uuid import uuid4
 import pytest
 from test_auth import account
@@ -49,7 +50,17 @@ def test_clock_requires_matching_successful_test_and_has_no_parent_task():
         assert db.execute('SELECT count(*) AS n FROM outbox').fetchone()['n']==0
         assert db.execute("SELECT count(*) AS n FROM documents WHERE title='Clock note'").fetchone()['n']==1
         assert db.execute('SELECT count(*) AS n FROM code_block_runs').fetchone()['n']==2
-    changed=client.put('/api/code-library/'+item['id'],json=payload(item,title='Edited clock')).json()
+    # A star and a new name are not the flow: the trigger stays on, what was tested stays tested, and it starts again.
+    starred=client.put('/api/code-library/'+item['id'],json=payload(item,favorite=True)).json()
+    assert starred['revision']==item['revision']
+    renamed=client.put('/api/code-library/'+item['id'],json=payload(item,title='Edited clock')).json()
+    status=client.get('/api/code-library/'+item['id']+'/block-trigger').json()
+    assert (status['enabled'],status['test_run_id'],status['entry_revision'])==(True,tested['id'],renamed['revision'])==(True,tested['id'],item['revision']+1),status
+    later=now+timedelta(hours=1);due(renamed,later);tick(later);tick(later+timedelta(seconds=1));tick(later+timedelta(seconds=2))
+    with connection(user['id']) as db:
+        assert [row['entry_revision'] for row in db.execute('SELECT entry_revision FROM code_block_runs ORDER BY created').fetchall()]==[renamed['revision']]*3
+    other=plan(clock_source(),node('save_note','Another note'))
+    changed=client.put('/api/code-library/'+item['id'],json=payload(renamed,definition={**renamed['definition'],'flow':json.dumps(other)})).json()
     status=client.get('/api/code-library/'+item['id']+'/block-trigger').json();assert not status['enabled'] and status['test_run_id'] is None
     assert enable(client,changed).status_code==409
 

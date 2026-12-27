@@ -138,7 +138,7 @@ def test_tasks_invalid_object_and_storage_policy_do_not_copy_body(inbox_target):
     assert client.get('/api/inbox/tasks/'+task['id']+'/content').status_code==503
     assert client.get('/api/inbox/tasks/'+task['id']).status_code==200
     with connection() as db:
-        db.execute("UPDATE storage_classes SET target_id='local-data' WHERE name='app_data'")
+        db.execute('UPDATE storage_targets SET checked_at=NULL WHERE id=%s',(target,))
     assert client.post('/api/inbox/tasks',json=draft()).status_code==409
     with connection() as db:
         assert db.execute('SELECT count(*) n FROM inbox_tasks').fetchone()['n']==1
@@ -170,3 +170,27 @@ def test_edit_task_body_cas_and_replay_preserve_identity(inbox_target):
     assert owner.put(path, json={**changed, "operation_id": str(uuid4())}).status_code == 409
     other, _ = account()
     assert other.put(path, json=changed).status_code == 404
+
+
+def test_the_text_of_a_task_changes_although_its_mail_is_out_of_reach(inbox_target, monkeypatch, tmp_path):
+    from psycopg.types.json import Jsonb
+    from test_inbox import setup
+    owner, user, cfg = setup(monkeypatch, tmp_path)
+    message = uuid4()
+    with connection(user["id"]) as db:
+        db.execute("INSERT INTO inbox_message_states(id,owner_id,account_id,folder,validity,uid,metadata,favorite) VALUES(%s,%s,%s,'INBOX',1,7,%s,false)",
+                   (message, user["id"], cfg["id"], Jsonb({"subject": "Rechnung", "sender": "a@example.test", "labels": []})))
+    body = draft(source_id=str(message))
+    row = create(owner, body)
+    with connection() as db:  # she has taken the mailbox out of Lumen since
+        db.execute("UPDATE mail_accounts SET revoked=true WHERE id=%s", (cfg["id"],))
+    changed = dict(operation_id=str(uuid4()), revision=row["revision"], title=body["title"], due=body["due"],
+                   body="Neuer Text", source_id=str(message))
+    saved = owner.put("/api/inbox/tasks/" + row["id"], json=changed)
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["source_id"] == str(message)
+    assert owner.get("/api/inbox/tasks/" + row["id"] + "/content").json() == {"body": "Neuer Text"}
+    # A link named anew must still lead to a mail.
+    other = owner.put("/api/inbox/tasks/" + row["id"], json={**changed, "operation_id": str(uuid4()),
+                                                             "revision": saved.json()["revision"], "source_id": str(uuid4())})
+    assert other.status_code == 404, other.text

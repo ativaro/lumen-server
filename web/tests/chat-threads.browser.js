@@ -284,6 +284,8 @@ async (page, screenshot) => {
     const filed = await go();
     assert(into(filed, 4) && filed.file, label + ': the file into the thread: ' + JSON.stringify(filed));
 
+    // The row of the thread goes to the end with that answer: a press before it has moved would hit nothing.
+    await until(async () => await kept.count() === 0, label + ': the file has arrived');
     // A recording begun in a thread and kept by „Zurück“ belongs to it.
     await intoMeter();
     await page.locator('.ch-composer').getByRole('button', { name: 'Sprachnachricht aufnehmen' }).click();

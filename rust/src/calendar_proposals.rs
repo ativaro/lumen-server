@@ -14,7 +14,85 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::types::Json as SqlJson;
+use std::collections::BTreeMap;
 use uuid::Uuid;
+
+/// What a read of an appointment shows of it and a change may name.
+const FIELDS: [&str; 11] = [
+    "title",
+    "start",
+    "end",
+    "description",
+    "location",
+    "source_id",
+    "repeat",
+    "recurrence",
+    "timezone",
+    "reminder_minutes",
+    "attendees",
+];
+fn fields(view: &Value) -> serde_json::Map<String, Value> {
+    FIELDS
+        .iter()
+        .filter_map(|key| Some(((*key).to_owned(), view.get(*key)?.clone())))
+        .collect()
+}
+/// An appointment as a read shows it, without what belongs to the whole series.
+fn one_time(view: &Value) -> serde_json::Map<String, Value> {
+    let mut event = fields(view);
+    event.remove("repeat");
+    event.remove("recurrence");
+    event
+}
+
+/// The same inside a rule: a part not named stays, `null` is gone. A series ends by a count or by a date, so naming
+/// one takes the other.
+fn merge_rule(rule: &mut serde_json::Map<String, Value>, parts: &serde_json::Map<String, Value>) {
+    for (part, value) in parts {
+        if value.is_null() {
+            rule.remove(part);
+            continue;
+        }
+        match part.as_str() {
+            "count" => drop(rule.remove("until")),
+            "until" => drop(rule.remove("count")),
+            _ => {}
+        }
+        rule.insert(part.clone(), value.clone());
+    }
+}
+
+/// What an appointment comes to: two spellings of the same time are one.
+fn gist(event: serde_json::Map<String, Value>) -> Option<Value> {
+    let event: Event = serde_json::from_value(event.into()).ok()?;
+    let (_, _, mut payload, start, end) = event.payload().ok()?;
+    for (key, stamp) in [("start", start), ("end", end)] {
+        if payload[key].as_str()?.len() > 10 {
+            payload[key] = json!(stamp);
+        }
+    }
+    Some(payload)
+}
+
+/// What a proposal is made of: a whole appointment (a new one, or a stored one as the editor sends it), or what a call
+/// names of a stored one: not named stays as it is, `null` is gone.
+// Made once per call and passed on at once: a box would only add an allocation.
+#[allow(clippy::large_enum_variant)]
+pub(crate) enum Asked {
+    Whole(Event),
+    Named {
+        revision: i32,
+        fields: BTreeMap<String, Value>,
+    },
+}
+/// The stored appointment a proposal is about.
+pub(crate) struct Target {
+    pub(crate) id: Uuid,
+    pub(crate) whole_series: bool,
+    /// One time of a series, by its `occurrence_key`.
+    pub(crate) occurrence: Option<String>,
+    pub(crate) cancel: bool,
+}
 
 fn public(row: Value) -> Value {
     let row = crate::drive::public_row(SqlJson(row));
@@ -59,19 +137,36 @@ async fn lock(tx: &mut RequestTransaction) -> Result<(), ApiError> {
 pub(crate) async fn prepare_local(
     tx: &mut RequestTransaction,
     calendar: Uuid,
-    body: Event,
+    asked: Asked,
     operation: Option<Uuid>,
-    target: Option<Uuid>,
-    whole_series: bool,
+    mut target: Option<Target>,
 ) -> Result<Value, ApiError> {
-    let body = body.normalized()?;
-    let id = operation.unwrap_or(body.id);
-    let part = target.map_or_else(String::new, |id| {
-        format!("{id}{}", if whole_series { "True" } else { "False" })
+    let asked = match asked {
+        Asked::Whole(body) => Asked::Whole(body.normalized()?),
+        named => named,
+    };
+    let id = match (operation, &asked) {
+        (Some(id), _) => id,
+        (None, Asked::Whole(body)) => body.id,
+        (None, Asked::Named { .. }) => return Err(invalid()),
+    };
+    let part = target.as_ref().map_or_else(String::new, |target| {
+        format!(
+            "{}{}{}{}",
+            target.id,
+            if target.whole_series { "True" } else { "False" },
+            target.occurrence.as_deref().unwrap_or(""),
+            if target.cancel { "cancel" } else { "" }
+        )
     });
+    // What was asked, as it was asked: the same request finds its proposal, whatever is stored meanwhile.
     let serialized = format!(
         "{calendar}{part}{}",
-        serde_json::to_string(&body).map_err(|_| invalid())?
+        match &asked {
+            Asked::Whole(body) => serde_json::to_string(body),
+            Asked::Named { revision, fields } => serde_json::to_string(&(revision, fields)),
+        }
+        .map_err(|_| invalid())?
     );
     let digest = Sha256::digest(serialized.as_bytes())
         .iter()
@@ -102,37 +197,123 @@ pub(crate) async fn prepare_local(
             "Maximal 100 Terminvorschläge pro Tag.",
         ));
     }
-    let before = if let Some(id) = target {
-        let row = events::row(tx, calendar, id)
+    let revision = match &asked {
+        Asked::Whole(body) => body.revision,
+        Asked::Named { revision, .. } => *revision,
+    };
+    let before = if let Some(target) = &mut target {
+        let row = events::row(tx, calendar, target.id)
             .await?
             .ok_or(ApiError(StatusCode::NOT_FOUND, "Termin nicht gefunden."))?;
         if row["payload"]["_trashed"] == true {
             return Err(ApiError(StatusCode::NOT_FOUND, "Termin nicht gefunden."));
         }
-        if row["revision"] != body.revision {
+        if row["revision"] != revision {
             return Err(ApiError(
                 StatusCode::CONFLICT,
                 "Termin inzwischen geändert. Beide Fassungen bleiben erhalten.",
             ));
         }
-        if row["payload"]["_closed"] == true || row["payload"]["repeat"] != "none" && !whole_series
+        let series = row["payload"]["repeat"] != "none";
+        // A read gives every appointment a key; it names one time only in a series.
+        if !series {
+            target.occurrence = None;
+        }
+        // One time of a series, or all of it: a series is never changed by a guess.
+        if row["payload"]["_closed"] == true
+            || series && target.occurrence.is_some() == target.whole_series
         {
             return Err(ApiError(
                 StatusCode::UNPROCESSABLE_ENTITY,
-                "Änderungen einer ganzen Serie ausdrücklich auswählen; einzelne Vorkommen in Inbox bearbeiten.",
+                "Bei einer Serie ausdrücklich wählen: ein einzelnes Mal oder die ganze Serie.",
             ));
         }
-        events::public(&row, tx.session.id)?
+        match &target.occurrence {
+            Some(key) => {
+                crate::calendar_read::local_value(tx, calendar, target.id, Some(key)).await?
+            }
+            None => events::public(&row, tx.session.id)?,
+        }
     } else {
         Value::Null
     };
-    let (_, revision, after, _, _) = body.payload()?;
-    if let Some(id) = crate::drive_edit::id(&after, "source_id")? {
+    let event = match asked {
+        Asked::Whole(body) => body,
+        Asked::Named {
+            revision,
+            fields: named,
+        } => {
+            let target = target.as_ref().ok_or_else(invalid)?;
+            let mut event = if target.occurrence.is_some() {
+                one_time(&before)
+            } else {
+                fields(&before)
+            };
+            event.insert("id".into(), json!(target.id));
+            event.insert("revision".into(), json!(revision));
+            let was = event.clone();
+            if !target.cancel {
+                // A rule belongs to its kind of repeating.
+                if named
+                    .get("repeat")
+                    .is_some_and(|kind| event.get("repeat") != Some(kind))
+                {
+                    event.remove("recurrence");
+                }
+                for (key, value) in named {
+                    if value.is_null() {
+                        // Gone would be their default here: UTC, one single event. The paired computer's calls pass
+                        // no schema that refuses it.
+                        if key == "repeat" || key == "timezone" {
+                            return Err(invalid());
+                        }
+                        event.remove(&key);
+                    } else if key == "recurrence"
+                        && let Some(parts) = value.as_object()
+                        && let Some(rule) = event.get_mut(&key).and_then(Value::as_object_mut)
+                    {
+                        merge_rule(rule, parts);
+                    } else {
+                        event.insert(key, value);
+                    }
+                }
+                if target.occurrence.is_some()
+                    && event.get("repeat").is_some_and(|kind| kind != "none")
+                {
+                    return Err(invalid());
+                }
+                // Her card would not say that nothing changes, and allowing it would still pin that time of a series.
+                if gist(event.clone()).is_some_and(|now| gist(was) == Some(now)) {
+                    return Err(ApiError(
+                        StatusCode::UNPROCESSABLE_ENTITY,
+                        "Der Vorschlag ändert nichts am Termin. Die neuen Angaben nennen oder zum Absagen cancel=true setzen. Ein schon offener Vorschlag bleibt, bis die Person ihn ablehnt.",
+                    ));
+                }
+            }
+            serde_json::from_value(event.into()).map_err(|_| invalid())?
+        }
+    };
+    let (_, revision, mut after, _, _) = event.payload()?;
+    // A link that stays, with a cancellation too, may lead to a mail since deleted or moved: only one named anew must
+    // be there.
+    if after["source_id"] != before["source_id"]
+        && let Some(id) = crate::drive_edit::id(&after, "source_id")?
+    {
         crate::inbox_messages::reference(tx, id, false).await?;
     }
+    // Both marks stand inside `after`: a version that does not know them refuses the whole proposal at approval
+    // (`Event` takes no unknown field) instead of writing one time over the whole series.
+    if let Some(target) = &target {
+        if target.occurrence.is_some() {
+            after["occurrence_key"] = before["occurrence_key"].clone();
+        }
+        if target.cancel {
+            after["cancelled"] = json!(true);
+        }
+    }
     let mut payload = json!({"before":before,"after":after});
-    if let Some(id) = target {
-        payload["target_id"] = json!(id);
+    if let Some(target) = &target {
+        payload["target_id"] = json!(target.id);
         payload["expected_revision"] = json!(revision);
     }
     let owner = crate::file_upload::Owner(tx.session.id, None);
@@ -155,15 +336,21 @@ pub(crate) struct External {
     title: String,
     start: Value,
     end: Value,
-    #[serde(default)]
-    description: String,
-    #[serde(default)]
-    location: String,
+    // Left out of a change of an event, its value stays.
+    description: Option<String>,
+    location: Option<String>,
 }
 impl External {
     fn normalize(mut self) -> Result<Self, ApiError> {
         let (start, _, first, day) = crate::calendar_series::occurrence(&self.start)?;
         let (end, _, last, last_day) = crate::calendar_series::occurrence(&self.end)?;
+        // A new event without them has them empty.
+        if self.path.is_empty() {
+            self.description.get_or_insert_default();
+            self.location.get_or_insert_default();
+        }
+        let description = self.description.as_deref().unwrap_or_default();
+        let location = self.location.as_deref().unwrap_or_default();
         if day != last_day
             || last <= first
             || self.calendar.is_empty()
@@ -172,9 +359,9 @@ impl External {
             || self.etag.chars().count() > 500
             || self.title.is_empty()
             || self.title.chars().count() > 500
-            || self.description.chars().count() > 12000
-            || self.location.chars().count() > 500
-            || [&self.title, &self.description, &self.location]
+            || description.chars().count() > 12000
+            || location.chars().count() > 500
+            || [self.title.as_str(), description, location]
                 .iter()
                 .any(|s| s.contains('\0'))
             || !self.path.is_empty()
@@ -192,8 +379,11 @@ impl External {
 pub(crate) async fn propose_external(
     State(db): State<Database>,
     headers: HeaderMap,
-    Json(body): Json<External>,
+    Json(mut body): Json<External>,
 ) -> Result<Json<Value>, ApiError> {
+    // The page names every field; one it leaves out is empty.
+    body.description.get_or_insert_default();
+    body.location.get_or_insert_default();
     shared::begin(&db, &headers, &Method::POST)
         .await?
         .commit()
@@ -354,7 +544,7 @@ pub(crate) async fn propose_local(
     Json(body): Json<Event>,
 ) -> Result<Json<Value>, ApiError> {
     let mut tx = shared::begin(&db, &headers, &Method::POST).await?;
-    let result = prepare_local(&mut tx, calendar, body, None, None, false).await?;
+    let result = prepare_local(&mut tx, calendar, Asked::Whole(body), None, None).await?;
     tx.commit().await?;
     Ok(Json(result))
 }
@@ -416,10 +606,10 @@ pub(crate) async fn propose_collection(
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Change {
-    pub(crate) request_id: Uuid,
-    pub(crate) event: Event,
+    request_id: Uuid,
+    event: Event,
     #[serde(default)]
-    pub(crate) whole_series: bool,
+    whole_series: bool,
 }
 pub(crate) async fn propose_change(
     State(db): State<Database>,
@@ -437,10 +627,14 @@ pub(crate) async fn propose_change(
     let result = prepare_local(
         &mut tx,
         calendar,
-        body.event,
+        Asked::Whole(body.event),
         Some(body.request_id),
-        Some(id),
-        body.whole_series,
+        Some(Target {
+            id,
+            whole_series: body.whole_series,
+            occurrence: None,
+            cancel: false,
+        }),
     )
     .await?;
     tx.commit().await?;
@@ -612,12 +806,41 @@ async fn approve_action(db: Database, id: Uuid, headers: HeaderMap) -> Result<Va
         .get("expected_revision")
         .and_then(Value::as_i64)
         .unwrap_or(1);
-    let event = Event::from_payload(
-        &row["payload"]["after"],
-        target.unwrap_or(id),
-        i32::try_from(revision).map_err(|_| invalid())?,
-    )?;
-    events::save(&mut tx, calendar, event, target.is_some()).await?;
+    let revision = i32::try_from(revision).map_err(|_| invalid())?;
+    let mut after = row["payload"]["after"].clone();
+    let marks = after.as_object_mut().ok_or_else(invalid)?;
+    let cancel = marks.remove("cancelled") == Some(json!(true));
+    let occurrence = marks.remove("occurrence_key");
+    let mut series = None;
+    if let Some((target, key)) = target.zip(occurrence.as_ref().and_then(Value::as_str)) {
+        // What counts is that this time is still as she saw it: another one of the series may have changed since, as
+        // when she allows two of them one after the other.
+        let stored = events::row(&mut tx, calendar, target)
+            .await?
+            .ok_or(ApiError(StatusCode::NOT_FOUND, "Termin nicht gefunden."))?;
+        let now = crate::calendar_read::local_value(&mut tx, calendar, target, Some(key)).await?;
+        if one_time(&now) != one_time(&row["payload"]["before"]) {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "Termin inzwischen geändert. Beide Fassungen bleiben erhalten.",
+            ));
+        }
+        let revision = stored["revision"]
+            .as_i64()
+            .and_then(|n| i32::try_from(n).ok())
+            .ok_or_else(invalid)?;
+        let event = (!cancel)
+            .then(|| Event::from_payload(&after, target, revision))
+            .transpose()?;
+        let change = crate::calendar_series::Change::one(id, revision, key, event);
+        // Her way back starts from the series as it stands now.
+        series = Some(crate::calendar_series::apply(&mut tx, calendar, target, change).await?);
+    } else if let Some(target) = target.filter(|_| cancel) {
+        events::move_to_bin(&mut tx, calendar, target, revision, false).await?;
+    } else {
+        let event = Event::from_payload(&after, target.unwrap_or(id), revision)?;
+        events::save(&mut tx, calendar, event, target.is_some()).await?;
+    }
     // A new event Lumen proposed in a run about a message leads back to it from her yes on: the proposal is the call's
     // own id, so its run is found by it.
     if target.is_none()
@@ -635,5 +858,9 @@ async fn approve_action(db: Database, id: Uuid, headers: HeaderMap) -> Result<Va
         .execute(tx.connection())
         .await?;
     tx.commit().await?;
-    Ok(json!({"id":id,"state":"accepted"}))
+    let mut done = json!({"id":id,"state":"accepted"});
+    if let Some(mut series) = series {
+        done["event"] = series["event"].take();
+    }
+    Ok(done)
 }

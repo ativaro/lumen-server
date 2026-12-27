@@ -159,12 +159,20 @@ lumen_inbox_calendar_availability use the same search and free-time contracts.
 Private calendar tools need the existing Inbox scope on mobile too.
 The skill lumen-inbox documents parameters, current rights and original references.
 
-lumen_inbox_calendar_propose prepares new native appointments;
-lumen_inbox_calendar_edit checks the current ID and revision and receives the complete
-desired version. Whole series only explicitly, single and following series currently in the
-shared editor. For connected changes lumen_calendar_propose uses
-original path and ETag and the same immutable preview. No model tool
-confirms its own change or manages calendar shares.
+lumen_inbox_calendar_propose prepares new native appointments; without a time zone it takes
+the person's own. lumen_inbox_calendar_edit checks the current ID and revision and receives
+only what changes (not named stays, null or empty removes). It can also propose to cancel an
+event, and to change or cancel one time of a series, named by its occurrence_key; the whole
+series only explicitly. "This and following" stays in the shared editor. A proposal that
+changes nothing is refused. The card names the calendar and, for a cancellation in a shared
+one, says that the event is gone for the others too. Allowing uses the same functions as the
+app: a cancelled event lies in the calendar trash and can be restored, and after allowing one
+time of a series the app offers to take it back.
+One time of a series is checked against what the proposal showed, so two proposals for two
+dates can both be allowed. The Termin of a chat meeting goes from the person's own calendar
+alone; the meeting stays. Connected calendars offer what the app offers there: for single
+events lumen_calendar_propose with original path and ETag and the same immutable preview; no
+cancelling and no series. No model tool confirms its own change or manages calendar shares.
 
 ## Optional offline
 

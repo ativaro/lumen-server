@@ -256,7 +256,7 @@ pub(crate) async fn daily(
         );
         let row:SqlJson<Value>=sqlx::query_scalar("INSERT INTO documents(id,data_owner,author_id,kind,title,body,note_path) VALUES($1,$2::text::lumen_data_owner,$3,'note',$4,$5,$6) RETURNING to_jsonb(documents)")
             .bind(Uuid::new_v4()).bind(owner.sql()).bind(tx.session.id).bind(&day).bind(body).bind(&path).fetch_one(tx.connection()).await?;
-        crate::notes::document_event(&mut tx, &owner, "document.changed", &row.0).await?;
+        crate::notes::document_event(&mut tx, &owner, "document.changed", &row.0, false).await?;
         row.0
     };
     tx.commit().await?;

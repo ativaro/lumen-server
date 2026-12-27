@@ -78,6 +78,11 @@ def test_task_creation_tool_is_the_only_delegated_write(inbox_target, drive_tool
             value=assistant_tools.invoke(task,'lumen_inbox_task_create',{'title':'Delegated task','body':'Reviewed source'},call)
             assert assistant_tools.invoke(task,'lumen_inbox_task_create',{'title':'Delegated task','body':'Reviewed source'},call)['id']==value['id']
             assert not value['done']
+            # The saved permission covers new tasks only: the same tool may not change one there.
+            with pytest.raises(HTTPException) as denied:
+                assistant_tools.invoke(task,'lumen_inbox_task_create',{'id':value['id'],'revision':value['revision'],'done':True})
+            assert denied.value.status_code==403,denied.value.detail
+            assert not client.get('/api/inbox/tasks/'+value['id']).json()['done']
         with pytest.raises(HTTPException):assistant_tools.invoke(task,'lumen_inbox_draft',{},uuid4())
     assert len(client.get('/api/inbox/tasks').json()['items'])==1
 

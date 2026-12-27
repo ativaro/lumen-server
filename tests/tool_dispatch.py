@@ -65,7 +65,7 @@ def execute(task, name, arguments, call_id=None, *_, whole=False):
         from database import connection
 
         with connection() as db:
-            db.execute("DELETE FROM assistant_tool_calls WHERE id=%s AND task_id=%s AND result IS NULL",
+            db.execute("DELETE FROM assistant_tool_calls WHERE id=%s AND task_id=%s AND state='started'",
                        (call_id, task["id"]))
             done = db.execute("SELECT result FROM assistant_tool_calls WHERE id=%s AND task_id=%s",
                               (call_id, task["id"])).fetchone()

@@ -398,6 +398,55 @@ pub(crate) fn card(
     }))
 }
 
+/// The card of a call that may change something at a service while nobody watches its run: the call itself, every
+/// word of it. Her yes lets exactly this call go, made again by the run; `command`: by the command that made it.
+pub(crate) fn permission(
+    english: bool,
+    service: &str,
+    tool: &str,
+    arguments: &Value,
+    command: bool,
+) -> Result<Value, ApiError> {
+    // She reads what she allows: a character nobody sees is written out.
+    let body: String = serde_json::to_string_pretty(arguments)
+        .map_err(|_| invalid())?
+        .chars()
+        .map(|c| match crate::wake::hidden(c) {
+            true => c.escape_unicode().to_string(),
+            false => c.to_string(),
+        })
+        .collect();
+    let (allowed, restarted, refused) = if command {
+        (
+            "she allowed this call. Nothing was carried out yet: the command that made it makes it again by itself. Call lumen_computer_status with that command's id and wait; do not make the call yourself",
+            "she allowed this call. If it is listed as carried out, do not make it again; otherwise call lumen_computer_status with that command's id and wait: the command makes the call again by itself",
+            " The command still waits: lumen_computer_status with its id and wait gives it the refusal",
+        )
+    } else {
+        (
+            "she allowed this call. Nothing was carried out yet: make exactly the same call again now, with the same arguments",
+            "she allowed this call. If it is listed as carried out, do not make it again; otherwise make exactly the same call again",
+            "",
+        )
+    };
+    Ok(json!({
+        // A question with no forms: her yes or no, kept and read like any answer (`answered`).
+        "question": {"forms": []},
+        "title": say(english, &format!("Änderung bei „{service}“ erlauben?")),
+        "body": body,
+        "code": true,
+        "lines": [{"label": say(english, "Aufruf"), "text": tool}],
+        "note": say(english, "Niemand schaut dem Lauf zu. Gesendet wird erst, wenn du es erlaubst, und nur dieser eine Aufruf mit genau diesen Angaben."),
+        "notice": {"title": "Der Auftrag wartet auf deine Erlaubnis",
+            "body": format!("Lumen möchte bei „{service}“ etwas ändern. Sieh dir den Aufruf im Auftrag an: in Lumen im Browser oder am iPhone unter Einstellungen → Technische Aufträge. Offen bis {{until}}; ohne deine Erlaubnis wird nichts gesendet.")},
+        "outcome": {
+            "allowed": allowed,
+            "restarted": restarted,
+            "declined": format!("she declined; nothing was carried out. Do not make that call again in this run, and say that it was not done.{refused}"),
+            "expired": format!("no answer arrived within seven days; nothing was carried out. Do not make that call again in this run, and say that it was not done.{refused}")}
+    }))
+}
+
 /// What goes on the receipt as her answer to `card`: her values, checked against the question the card keeps. None
 /// where there is nothing to keep: the card asks nothing, or she said no. Values for a card that asks nothing are
 /// refused.

@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use axum::{
     Json,
@@ -12,8 +12,10 @@ use sqlx::{PgConnection, Postgres, QueryBuilder, Row, types::Json as SqlJson};
 use uuid::Uuid;
 
 use crate::{
-    access::{Database, Device, RequestTransaction, Scope},
-    api::{ApiError, invalid},
+    access::{Database, Device, RequestTransaction, Scope, ToolCall},
+    api::{ApiError, carried, invalid},
+    photo_catalog::{CAPTURE_DAY, FACE, LISTED, mimes},
+    photo_places::CELL,
 };
 
 pub(crate) async fn browse(
@@ -593,6 +595,25 @@ pub(crate) struct Page {
     pub most: i64,
     pub from: Option<String>,
     pub to: Option<String>,
+    pub only: Only,
+}
+
+/// What a search is narrowed to besides its words: a kind as Drive does, a person, a place and the day taken as
+/// Photos does. Nothing of it narrows nothing.
+#[derive(Default)]
+pub(crate) struct Only {
+    /// The pictures, or everything else.
+    pub images: Option<bool>,
+    /// The first and the last day: a photo counts by the day it was taken, every other file by the day of its last
+    /// change in `zone`.
+    pub first: Option<String>,
+    pub last: Option<String>,
+    pub zone: Option<String>,
+    pub people: Option<Vec<Uuid>>,
+    /// Cells of the Places view (`photo_places::CELL`).
+    pub places: Option<Vec<String>>,
+    /// Whether what Photos knows of a file counts (captions, the day taken); never for Drive's own search.
+    pub photos: bool,
 }
 
 impl Page {
@@ -603,6 +624,7 @@ impl Page {
             most: 50,
             from: None,
             to: None,
+            only: Only::default(),
         }
     }
 }
@@ -623,13 +645,43 @@ pub(crate) async fn search_files(
             .replace('%', "\\%")
             .replace('_', "\\_")
     );
-    let rows: Vec<SqlJson<Value>> = sqlx::query_scalar(r#"SELECT to_jsonb(page) FROM (SELECT id,name,mime,size,version,revision,folder_id,updated FROM files
-        WHERE current AND NOT trashed AND purpose='user' AND (name ILIKE $1 OR id IN(SELECT s.file_id FROM document_sections s JOIN document_preparations p ON p.file_id=s.file_id JOIN files d ON d.id=s.file_id WHERE p.reader=3 AND p.resume->'revision'=to_jsonb(d.revision) AND s.search @@ websearch_to_tsquery('simple',$2)))
+    let only = page.only;
+    let library = "f.folder_id=ANY(ARRAY(SELECT lumen_photo_folders()))";
+    let sql = format!(
+        "SELECT to_jsonb(page) FROM (SELECT id,name,mime,size,version,revision,folder_id,updated FROM files f
+        WHERE current AND NOT trashed AND purpose='user' AND (name ILIKE $1 OR id IN(SELECT s.file_id FROM document_sections s JOIN document_preparations p ON p.file_id=s.file_id JOIN files d ON d.id=s.file_id WHERE p.reader=3 AND p.resume->'revision'=to_jsonb(d.revision) AND s.search @@ websearch_to_tsquery('simple',$2))
+          OR $10 AND {library} AND EXISTS(SELECT 1 FROM photo_labels l WHERE l.family=f.family AND l.caption ILIKE $1))
         AND ($4::text[] IS NULL OR data_owner=ANY(ARRAY(SELECT unnest($4::text[])::lumen_data_owner)))
         AND (NOT $5 OR (folder_id=ANY(ARRAY(SELECT lumen_photo_folders()))) IS NOT TRUE)
         AND ($6::uuid IS NULL OR folder_id=$6)
         AND ($8::timestamptz IS NULL OR updated>=$8::timestamptz) AND ($9::timestamptz IS NULL OR updated<$9::timestamptz)
-        ORDER BY updated DESC,id LIMIT $7 OFFSET $3) page"#).bind(pattern).bind(query).bind(page.offset).bind(owners).bind(hidden).bind(folder).bind(page.most).bind(page.from).bind(page.to).fetch_all(request.connection()).await?;
+        AND ($11::bool IS NULL OR (mime LIKE 'image/%')=$11)
+        AND ($12::date IS NULL AND $13::date IS NULL OR coalesce(
+          (SELECT {CAPTURE_DAY} FROM photos p WHERE $10 AND p.file_id=f.id AND {library}),(updated AT TIME ZONE coalesce($14,'UTC'))::date)
+          BETWEEN coalesce($12::date,'-infinity') AND coalesce($13::date,'infinity'))
+        AND ($15::uuid[] IS NULL OR {library} AND {FACE}$15)))
+        AND ($16::text[] IS NULL OR {library} AND EXISTS(SELECT 1 FROM photos p WHERE p.file_id=f.id AND {CELL}=ANY($16)))
+        ORDER BY updated DESC,id LIMIT $7 OFFSET $3) page"
+    );
+    let rows: Vec<SqlJson<Value>> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+        .bind(pattern)
+        .bind(query)
+        .bind(page.offset)
+        .bind(owners)
+        .bind(hidden)
+        .bind(folder)
+        .bind(page.most)
+        .bind(page.from)
+        .bind(page.to)
+        .bind(only.photos)
+        .bind(only.images)
+        .bind(only.first)
+        .bind(only.last)
+        .bind(only.zone)
+        .bind(only.people)
+        .bind(only.places)
+        .fetch_all(request.connection())
+        .await?;
     let mut items: Vec<Value> = rows.into_iter().map(public_row).collect();
     let ids: Vec<Uuid> = items
         .iter()
@@ -660,6 +712,288 @@ pub(crate) async fn search_files(
             .unwrap_or_else(|| json!([]));
     }
     Ok(json!(items))
+}
+
+const NO_SUCH_PLACE: ApiError = ApiError(
+    StatusCode::NOT_FOUND,
+    "Kein Foto trägt diesen Ortsnamen. Orte heißen wie in den Treffern, etwa „Nice, FR“: Suche ohne Ort und nimm den Namen von dort.",
+);
+
+/// The arguments of `lumen_files_search`.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Find {
+    #[serde(default)]
+    query: String,
+    #[serde(default)]
+    offset: i32,
+    folder: Option<Uuid>,
+    kind: Option<String>,
+    from: Option<String>,
+    to: Option<String>,
+    person: Option<String>,
+    place: Option<Vec<String>>,
+}
+
+/// Whether `asked` is the name or whole words of it: "anna" finds "Anna Berg", not "Johanna".
+pub(crate) fn named(name: &str, asked: &str) -> bool {
+    let words = |text: &str| {
+        let mut spaced = String::from(" ");
+        for word in text
+            .to_lowercase()
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|word| !word.is_empty())
+        {
+            spaced.push_str(word);
+            spaced.push(' ');
+        }
+        spaced
+    };
+    let asked = words(asked);
+    asked.len() > 1 && words(name).contains(&asked)
+}
+
+/// Lumen's search: Drive's own, narrowed as Drive and Photos narrow, in what everybody who reads the answer may
+/// see. The model judges the rest ("at the sea") from what the rows of photos say.
+pub(crate) async fn find(call: &mut ToolCall) -> Result<Value, ApiError> {
+    let args: Find = serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
+    let day = |day: &Option<String>| {
+        day.as_deref()
+            .is_none_or(|day| day.parse::<jiff::civil::Date>().is_ok())
+    };
+    if args.query.chars().count() > 200
+        || !(0..=5000).contains(&args.offset)
+        || !args
+            .kind
+            .as_deref()
+            .is_none_or(|kind| matches!(kind, "images" | "docs"))
+        || !day(&args.from)
+        || !day(&args.to)
+    {
+        return Err(invalid());
+    }
+    let owners = call.file_owners().await?;
+    if let Some(folder) = args.folder {
+        call.folder(folder).await?;
+    }
+    // A paired computer or a phone learns what Photos knows only where it may use Photos.
+    let session = &call.request.session;
+    let photos = matches!(session.device, Device::Browser | Device::Worker)
+        || session.capabilities.iter().any(|c| c == "photos");
+    if !photos && (args.person.is_some() || args.place.is_some()) {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "Photos ist für dieses Gerät nicht freigegeben.",
+        ));
+    }
+    let people = match &args.person {
+        None => None,
+        Some(asked) => {
+            let known: Vec<(Uuid, String)> = sqlx::query_as("SELECT id,name FROM photo_people WHERE $1::text[] IS NULL OR data_owner=ANY(ARRAY(SELECT unnest($1::text[])::lumen_data_owner))")
+                .bind(&owners)
+                .fetch_all(call.request.connection())
+                .await?;
+            let ids: Vec<Uuid> = known
+                .into_iter()
+                .filter(|(_, name)| named(name, asked))
+                .map(|(id, _)| id)
+                .collect();
+            if ids.is_empty() {
+                return Err(ApiError(
+                    StatusCode::NOT_FOUND,
+                    "In Photos ist niemand mit diesem Namen benannt.",
+                ));
+            }
+            Some(ids)
+        }
+    };
+    // A photo carries the nearest town of its cell, in a city often a district: beside the cells named as asked, the
+    // other names around the named towns are said, and the model picks those that belong.
+    let (mut places, mut around, mut known) = (None, BTreeSet::new(), None);
+    if let Some(asked) = &args.place {
+        let towns =
+            crate::photo_places::towns(call.request.connection(), owners.as_deref(), None, asked)
+                .await?;
+        let mut cells = Vec::new();
+        for town in &towns {
+            if asked.iter().any(|asked| named(&town.name, asked)) {
+                cells.push(town.cell.clone());
+            } else if town.around {
+                around.insert(town.name.clone());
+            }
+        }
+        if cells.is_empty() && around.is_empty() {
+            return Err(NO_SUCH_PLACE);
+        }
+        places = Some(cells);
+        known = Some(towns);
+    }
+    // The days of her files are those of her own time zone, as her notices name them.
+    let zone = match args.from.is_some() || args.to.is_some() {
+        true => crate::notification_delivery::settings(&mut call.request)
+            .await
+            .ok()
+            .map(|delivery| delivery.zone().to_owned()),
+        false => None,
+    };
+    let mut page = Page::at(args.offset);
+    page.only = Only {
+        images: args.kind.map(|kind| kind == "images"),
+        first: args.from,
+        last: args.to,
+        zone,
+        people,
+        places,
+        photos,
+    };
+    let mut found = search_files(
+        &mut call.request,
+        &args.query,
+        page,
+        owners.clone(),
+        args.folder,
+    )
+    .await?;
+    pictures(call.request.connection(), &mut found).await?;
+    if photos {
+        facts(
+            call.request.connection(),
+            &mut found,
+            owners.as_deref(),
+            known,
+        )
+        .await?;
+    }
+    if !around.is_empty() {
+        let around: Vec<String> = around.into_iter().collect();
+        // The rows stay the files found (their sources are read from them), so the names go with the first one.
+        match found.as_array_mut().and_then(|rows| rows.first_mut()) {
+            Some(row) => row["places_nearby"] = json!(around),
+            None if args.offset == 0 => {
+                return Err(carried(
+                    StatusCode::NOT_FOUND,
+                    &format!(
+                        "Unter diesem Ortsnamen ist hier nichts gefunden. Orte in der Nähe heißen: {}. Nimm die dazugehörigen in „place“ dazu und suche noch einmal.",
+                        around.join("; ")
+                    ),
+                    NO_SUCH_PLACE.1,
+                ));
+            }
+            None => {}
+        }
+    }
+    Ok(found)
+}
+
+/// Adds to every found photo of the library what Photos knows of it: the day taken, the town, who is on it and its
+/// caption.
+async fn facts(
+    connection: &mut PgConnection,
+    found: &mut Value,
+    owners: Option<&[String]>,
+    known: Option<Vec<crate::photo_places::Town>>,
+) -> Result<(), ApiError> {
+    let Some(rows) = found.as_array_mut() else {
+        return Ok(());
+    };
+    let id = |row: &Value| row["id"].as_str()?.parse::<Uuid>().ok();
+    let ids: Vec<Uuid> = rows.iter().filter_map(id).collect();
+    let sql = format!(
+        "SELECT f.id,({CAPTURE_DAY})::text AS taken,{CELL} AS cell,
+        ARRAY(SELECT DISTINCT n.name FROM photo_faces x JOIN photo_people n ON n.id=x.person_id AND n.data_owner=x.data_owner WHERE x.file_id=f.id AND x.data_owner=f.data_owner AND NOT x.hidden AND n.name<>'' ORDER BY 1) AS people,
+        (SELECT nullif(left(l.caption,300),'') FROM photo_labels l WHERE l.family=f.family) AS caption
+        FROM files f LEFT JOIN photos p ON p.file_id=f.id WHERE {LISTED} AND f.id=ANY($2)"
+    );
+    let photos = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(mimes())
+        .bind(ids)
+        .fetch_all(&mut *connection)
+        .await?;
+    let cell = |row: &sqlx::postgres::PgRow| row.try_get::<Option<String>, _>("cell");
+    // The towns of the found photos' cells alone, where a search by place has not resolved every cell already.
+    let towns = match known {
+        Some(towns) => towns,
+        None => {
+            let cells = photos
+                .iter()
+                .filter_map(|row| cell(row).ok().flatten())
+                .collect::<Vec<_>>();
+            match cells.is_empty() {
+                true => vec![],
+                false => crate::photo_places::towns(connection, owners, Some(&cells), &[]).await?,
+            }
+        }
+    };
+    let towns: HashMap<String, String> = towns
+        .into_iter()
+        .map(|town| (town.cell, town.name))
+        .collect();
+    for photo in &photos {
+        let file: Uuid = photo.try_get("id")?;
+        let Some(row) = rows.iter_mut().find(|row| id(row) == Some(file)) else {
+            continue;
+        };
+        if let Some(taken) = photo.try_get::<Option<String>, _>("taken")? {
+            row["taken"] = json!(taken);
+        }
+        if let Some(town) = cell(photo)?.and_then(|cell| towns.get(&cell)) {
+            row["place"] = json!(town);
+        }
+        let people: Vec<String> = photo.try_get("people")?;
+        if !people.is_empty() {
+            row["people"] = json!(people);
+        }
+        if let Some(caption) = photo.try_get::<Option<String>, _>("caption")? {
+            row["caption"] = json!(caption);
+        }
+    }
+    Ok(())
+}
+
+/// Adds `picture` to every row of an answer that names an image file (`id`, or `file_id` where the answer says
+/// where a file went): the finished reference that shows it (`web/src/answer.tsx` loads these two addresses and
+/// no other) with the name linked under it, which is all that a view without pictures shows. The preview of the
+/// photo library where it made one (HEIC too), else the file itself where a browser shows it; no other gets one.
+pub(crate) async fn pictures(
+    connection: &mut PgConnection,
+    answer: &mut Value,
+) -> Result<(), ApiError> {
+    let rows = match answer {
+        Value::Array(rows) => rows.as_mut_slice(),
+        row => std::slice::from_mut(row),
+    };
+    let id = |row: &Value| {
+        let value = row["file_id"].as_str().or_else(|| row["id"].as_str())?;
+        value.parse::<Uuid>().ok()
+    };
+    let ids: Vec<Uuid> = rows.iter().filter_map(id).collect();
+    let images = sqlx::query(r#"SELECT f.id,f.name,p.file_id IS NOT NULL AS photo FROM files f
+        LEFT JOIN photos p ON p.file_id=f.id AND lumen_photo_contains(f.data_owner,f.folder_id)
+        WHERE f.id=ANY($1) AND f.current AND NOT f.trashed AND f.purpose='user' AND f.mime LIKE 'image/%'
+        AND (p.file_id IS NOT NULL OR f.mime IN ('image/png','image/jpeg','image/webp','image/gif'))"#)
+        .bind(ids)
+        .fetch_all(connection)
+        .await?;
+    for image in images {
+        let file: Uuid = image.try_get("id")?;
+        let source = if image.try_get("photo")? {
+            format!("/api/photos/{file}/preview")
+        } else {
+            format!("/api/files/{file}/content?preview=true")
+        };
+        // Whoever named the file does not write Markdown into the answer.
+        let mut name = String::new();
+        for c in image.try_get::<String, _>("name")?.chars() {
+            if matches!(c, '\\' | '[' | ']' | '`' | '<' | '>') {
+                name.push('\\');
+            }
+            name.push(c);
+        }
+        for row in rows.iter_mut().filter(|row| id(row) == Some(file)) {
+            row["picture"] = json!(format!("![]({source})[{name}](/?app=reader&file={file})"));
+        }
+    }
+    Ok(())
 }
 
 pub(crate) async fn matches(

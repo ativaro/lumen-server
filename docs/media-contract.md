@@ -45,7 +45,9 @@ Without audio data a watchdog ends the recording; data already captured is kept
 on an interruption. Stopping, navigation and a late permission release tracks. The
 recording stays in the browser as a blob and is only transferred to the personal
 account through “Save only” or “Save and turn into text”. Navigation warns of
-loss; switching to Radio while a recording is unsaved stays blocked.
+loss; switching to Radio while a recording is unsaved stays blocked. What is
+saved is the same recording as AAC in MP4 where the browser can record that,
+else the WAV.
 
 Recognition follows as a deliberate separate task: through “Save and turn into
 text” or later through “Turn into text” on the recording. The finished text is

@@ -17,8 +17,8 @@ async page => {
   const say = (seq, text) => ({ id: '70000000-0000-4000-8000-00000000000' + seq, seq, sender: ben.id, text, note: null, about: null, created: at(seq) });
   const spoken = { [direct]: [say(1, 'Kannst du mir die Schlüssel bringen?'), say(2, 'Bis heute Abend?')], [canteen]: [say(1, 'Speiseplan'), say(2, 'Anna, magst du Freitag kochen?')] };
   const fresh = () => [
-    { id: direct, kind: 'direct', name: '', icon: null, muted: false, unread: 2, members: [anna, ben].map(member), last: spoken[direct].at(-1) },
-    { id: canteen, kind: 'group', name: 'Kantine', icon: 'house', muted: false, unread: 2, mentioned: true, members: [anna, ben, cleo].map(member), last: spoken[canteen].at(-1) },
+    { id: direct, kind: 'direct', name: '', icon: null, muted: false, unread: 2, members: [anna, ben].map(member), last: spoken[direct].at(-1), call: { sender: ben.id, lumen: false, text: spoken[direct][0].text, file: null, voice: null } },
+    { id: canteen, kind: 'group', name: 'Kantine', icon: 'house', muted: false, unread: 2, mentioned: true, members: [anna, ben, cleo].map(member), last: spoken[canteen].at(-1), call: { sender: ben.id, lumen: false, text: spoken[canteen][1].text, file: null, voice: null } },
   ];
   let chats = fresh(), runs = [], keepUnread = false;
   const task = '90000000-0000-4000-8000-000000000001';
@@ -60,9 +60,9 @@ async page => {
   const wide = () => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
   const results = {};
   // The page before is gone first: an open chat of it would read the new state, as the server would.
-  const again = async () => {
+  const again = async change => {
     await page.goto('about:blank');
-    asked.length = 0; reads.length = 0; runs = []; chats = fresh();
+    asked.length = 0; reads.length = 0; runs = []; chats = fresh(); change?.(chats);
     await page.goto(origin + '/?app=chat');
     await page.locator('.ch-foryou').waitFor({ timeout: 15000 });
   };
@@ -86,6 +86,8 @@ async page => {
         for (const name of [w.do, w.later, w.done])
           assert(await card.getByRole('button', { name: name + ': ' + title, exact: true }).count() === 1, 'a button "' + name + ': ' + title + '"');
       assert(await card.getByRole('button', { name: w.why, exact: true }).count() === 2, 'Warum? stays on both cards');
+      // What she is wanted for stands in the card, in a group with who wrote it.
+      assert((await card.locator('li .ch-words').allInnerTexts()).join('|') === 'Kannst du mir die Schlüssel bringen?|Ben: Anna, magst du Freitag kochen?', 'the words of the cards: ' + await card.locator('li .ch-words').allInnerTexts());
       // Nothing past the edge of the list or the page; every button as high as a finger needs it on a phone.
       const fit = await page.evaluate(() => {
         const box = document.querySelector('.ch-foryou').getBoundingClientRect();
@@ -129,8 +131,8 @@ async page => {
       assert(reads.length === 1 && reads[0].chat === direct && reads[0].seq === 2, 'read to the newest message: ' + JSON.stringify(reads));
       // The list reads again when the chat was read: its card is gone, the other one stays.
       await page.waitForFunction(() => document.querySelectorAll('.ch-foryou li').length === 1, null, { timeout: 8000 });
-      const left = await card.innerText();
-      assert(left.includes('Kantine') && !left.includes('Ben'), 'only the other card stays: ' + left);
+      const left = (await card.locator('li b').allInnerTexts()).join('|');
+      assert(left === 'Kantine', 'only the other card stays: ' + left);
       assert(asked.length === 0, 'nothing is said to Lumen: ' + JSON.stringify(asked));
       assert(await page.locator('.ch-page[data-open=true]').count() === 0, 'the chat did not open');
 
@@ -148,6 +150,14 @@ async page => {
         one.openAlready = true;
       }
     }
+  }
+  // A message that is only a reference has no words: the card names the thing, as the chat's line does.
+  await page.evaluate(() => sessionStorage.setItem('test-language', 'de'));
+  for (const [label, size] of [['1440', { width: 1440, height: 900 }], ['375', { width: 375, height: 780 }]]) {
+    await page.setViewportSize(size);
+    await again(rows => { rows[0].call = { sender: ben.id, lumen: false, text: '', file: null, voice: null, links: 1, link: { kind: 'event', id: task, title: 'Zahnarzt am Freitag' } }; });
+    assert((await page.locator('.ch-foryou li').first().locator('.ch-words').allInnerTexts()).join('|') === 'Zahnarzt am Freitag', 'the thing of a bare message stands in its card');
+    if (process.env.BILDER) await page.screenshot({ path: process.env.BILDER + '/' + (process.env.THEME || 'glass') + '-braucht-sache-' + label + '.png' });
   }
   assert(!other.length, 'no other write: ' + other);
   assert(!errors.length, 'page errors: ' + errors);

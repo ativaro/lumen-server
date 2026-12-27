@@ -34,6 +34,19 @@ impl RequestTransaction {
             .await?;
         Ok(names.into_iter().map(|v| v.0).collect())
     }
+    /// The other accounts of this server, name and address: who is of the house for the person of a Bestand. Only to
+    /// match the sender of a Wunsch; an address from here is never shown to anyone the Wunsch did not bring it to.
+    pub(crate) async fn house(&mut self) -> Result<Vec<(String, String)>, ApiError> {
+        sqlx::query("RESET ROLE").execute(self.connection()).await?;
+        let people =
+            sqlx::query_as("SELECT name,lower(email) FROM users WHERE active AND id<>lumen_uid()")
+                .fetch_all(self.connection())
+                .await?;
+        sqlx::query("SET LOCAL ROLE lumen_app")
+            .execute(self.connection())
+            .await?;
+        Ok(people)
+    }
     /// Chat: every active account sees the others' names, and nothing else of them.
     pub(crate) async fn chat_directory(&mut self) -> Result<Vec<(Uuid, String)>, ApiError> {
         sqlx::query("RESET ROLE").execute(self.connection()).await?;

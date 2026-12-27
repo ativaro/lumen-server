@@ -1,4 +1,4 @@
-async page => {
+async (page, screenshot = async () => {}) => {
   const assert = (value, message) => { if (!value) throw Error(message); };
   const origin = new URL(page.url()).origin;
   assert(/^http:\/\/127\.0\.0\.1:\d+$/.test(origin), 'Loopback fixture required');
@@ -111,6 +111,7 @@ async page => {
     await recent.getByRole('button',{name:/Älteres Gespräch aktualisiert/}).waitFor();
     rows.splice(6,1);
     await page.waitForFunction(()=>document.querySelectorAll('.recent-conversations .list-row').length===6);
+    Object.assign(rows[3],{can_delete:true,title:'Vergleiche bitte die drei Angebote für das neue Dach und sag mir, welches davon am besten passt und warum'});
 
     for(const theme of ['glass','graphite','atelier','midnight']) {
       await page.evaluate(theme=>localStorage.setItem('lumen-appearance',theme),theme);
@@ -123,6 +124,12 @@ async page => {
       await page.screenshot({path:'output/playwright/conversation-refresh-'+theme+'.png',fullPage:true});
       assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),'Wide conversation overflows '+theme);
     }
+    // Beside the conversation the list is narrow: a long title keeps two lines and its width, the delete button is an icon.
+    await page.setViewportSize({width:921,height:800});
+    const title=await recent.locator('.list-row strong').nth(3).boundingBox();
+    await screenshot('list');
+    assert(title.width>=100&&title.height<=40,'Title in the narrow list: '+Math.round(title.width)+' x '+Math.round(title.height));
+    assert(await recent.getByRole('button',{name:'Gespräch löschen: '+rows[3].title,exact:true}).isVisible(),'Delete button is missing');
     await page.setViewportSize({width:320,height:640});
     assert(await input.isVisible(),'Narrow conversation hides composer');
     assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),'Narrow conversation overflows');

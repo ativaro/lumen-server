@@ -5,6 +5,16 @@ import type { Waiting } from "./chat";
 /** The time of day as part of a file name, so that two sendings never collide in the Drive. */
 export const moment = (at = new Date()) => at.toLocaleString("sv-SE").replaceAll(":", ".");
 
+/** What one message holds (`rust/src/chat.rs`, `TEXT`); beyond it words go with it as a text file. */
+export const MESSAGE = 8000;
+export const textFile = (words: string) => new File([words], `Text ${moment()}.txt`, { type: "text/plain" });
+/** The words of a paste or a drop that do not fit into this field any more, else nothing: the browser would cut them
+ *  without a word. */
+export function overflow(field: HTMLTextAreaElement | HTMLInputElement, data: DataTransfer) {
+  const words = data.getData("text/plain").replace(/\r\n?/g, "\n");
+  return field.value.length - (field.selectionEnd! - field.selectionStart!) + words.length > field.maxLength ? words : "";
+}
+
 /** What waits, one by one. */
 export const each = (waiting: Waiting): Waiting[] => [{ ...waiting, more: undefined }, ...(waiting.more ?? []).map(file => ({ file }))];
 /** All of these as what waits, or nothing. */

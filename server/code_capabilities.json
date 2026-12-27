@@ -481,7 +481,7 @@
   "Clock trigger is optional on any source. File/project triggers match that input kind; file follows only the selected Drive version family.",
   "choose takes first matching typed case, else otherwise. all/any/not are condition groups. Flat node order must match nested ownership; no cycles.",
   "for_each owns its body and matching end_each; the latter config is the loop node ID.",
-  "Only the one-node initial draft is temporary. Saving pauses starts and never runs or activates.",
+  "Only the one-node initial draft is temporary. Saving a changed plan pauses starts and never runs or activates.",
   "Read current plan before CAS edit. Test reads/AI but creates no result actions; activation requires that exact plan's successful test.",
   "AI and AI checks return JSON text; ai_check also returns matched:boolean. Human approval is never given by a tool.",
   "mail_action requires a live message trigger and action plus its exact fields from mail_actions. A reply is only a pending draft; no send. The source is the actual triggering mail, not guessed IDs.",

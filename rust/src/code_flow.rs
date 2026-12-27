@@ -2,8 +2,10 @@
 use crate::{
     access::{Database, RequestTransaction},
     api::{ApiError, invalid},
+    code_workflow::Lookup,
     notification_delivery::{self, Notice},
     project_code::CodeTask,
+    project_source::Reopen,
 };
 use axum::http::StatusCode;
 use serde_json::{Value, json};
@@ -26,7 +28,6 @@ pub(crate) async fn preview(
     Ok(json!({"labels":labels,"writes":false}))
 }
 pub(crate) async fn start(
-    db: &Database,
     tx: &mut RequestTransaction,
     code: &Value,
     proof: &CodeTask,
@@ -56,7 +57,8 @@ pub(crate) async fn start(
         {
             return Err(conflict());
         }
-        return public(db, tx, old.0).await;
+        // The row of an earlier run with this key: a caller that shows it passes it through `public`.
+        return Ok(crate::drive::public_row(old));
     }
     let plan = crate::code_plan::parse(code["definition"]["flow"].as_str().ok_or_else(invalid)?)?;
     let revisions = extra.map_or(&Value::Null, |v| &v["project_revisions"]);
@@ -65,8 +67,9 @@ pub(crate) async fn start(
         .bind(format!("code-runs:{}", tx.session.id))
         .execute(tx.connection())
         .await?;
+    // A run that waits for her holds nothing up: it is not one of the ten, or ten cards would lock every other one.
     let count: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM code_block_runs WHERE state NOT IN ('completed','cancelled')",
+        "SELECT count(*) FROM code_block_runs WHERE state NOT IN ('completed','cancelled','waiting_approval') AND (state<>'running' OR value->'steps'->cursor->>'state' IS DISTINCT FROM 'waiting_approval')",
     )
     .fetch_one(tx.connection())
     .await?;
@@ -125,41 +128,88 @@ pub(crate) async fn start(
     let run:SqlJson<Value>=sqlx::query_scalar("INSERT INTO code_block_runs(id,owner_id,entry_id,entry_revision,idempotency_key,testing,value) VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING to_jsonb(code_block_runs)").bind(Uuid::new_v4()).bind(tx.session.id).bind(proof.entry).bind(proof.revision).bind(key).bind(testing).bind(SqlJson(value)).fetch_one(tx.connection()).await?;
     Ok(crate::drive::public_row(run))
 }
-pub(crate) async fn public(
-    db: &Database,
+/// `code_result::check` in a savepoint: a refusal leaves the transaction usable.
+pub(crate) async fn sources(
     tx: &mut RequestTransaction,
-    mut run: Value,
-) -> Result<Value, ApiError> {
+    run: &Value,
+) -> Result<Option<Lookup>, ApiError> {
     sqlx::query("SAVEPOINT code_result_sources")
         .execute(tx.connection())
         .await?;
-    let result = crate::code_result::check(db, tx, &run).await;
-    match result {
-        Ok(()) => {
-            sqlx::query("RELEASE SAVEPOINT code_result_sources")
-                .execute(tx.connection())
-                .await?;
+    let result = crate::code_result::check(tx, run).await;
+    if result.is_err() {
+        sqlx::query("ROLLBACK TO SAVEPOINT code_result_sources")
+            .execute(tx.connection())
+            .await?;
+    }
+    sqlx::query("RELEASE SAVEPOINT code_result_sources")
+        .execute(tx.connection())
+        .await?;
+    result
+}
+
+/// The run as this viewer may see it: redacted where its sources are refused.
+pub(crate) fn shown(mut run: Value, checked: Result<(), ApiError>) -> Result<Value, ApiError> {
+    if let Err(error) = checked {
+        if !matches!(
+            error.0,
+            StatusCode::FORBIDDEN
+                | StatusCode::NOT_FOUND
+                | StatusCode::CONFLICT
+                | StatusCode::UNPROCESSABLE_ENTITY
+        ) {
+            return Err(error);
         }
-        Err(error) => {
-            sqlx::query("ROLLBACK TO SAVEPOINT code_result_sources")
-                .execute(tx.connection())
-                .await?;
-            sqlx::query("RELEASE SAVEPOINT code_result_sources")
-                .execute(tx.connection())
-                .await?;
-            if !matches!(
-                error.0,
-                StatusCode::FORBIDDEN
-                    | StatusCode::NOT_FOUND
-                    | StatusCode::CONFLICT
-                    | StatusCode::UNPROCESSABLE_ENTITY
-            ) {
-                return Err(error);
-            }
-            run["value"] = json!({"redacted":true,"text":"","initial":"","steps":[],"plan":{"version":3,"nodes":[]}});
-        }
+        run["value"] = json!({"redacted":true,"text":"","initial":"","steps":[],"plan":{"version":3,"nodes":[]}});
     }
     Ok(crate::drive::public_row(SqlJson(run)))
+}
+
+/// Ends `tx` where a mailbox or calendar has to be asked, so that nothing is held while it answers; `reopen` proves
+/// the viewer again and the database is asked once more.
+pub(crate) async fn public(
+    db: &Database,
+    mut tx: RequestTransaction,
+    reopen: Reopen<'_, '_>,
+    run: Value,
+) -> Result<(RequestTransaction, Value), ApiError> {
+    let checked = match sources(&mut tx, &run).await {
+        Ok(Some(seen)) => {
+            tx.commit().await?;
+            let now = seen.read(db).await;
+            let answer = now.and_then(|now| crate::code_result::holds(&run, &now));
+            tx = reopen().await?;
+            sources(&mut tx, &run).await.and(answer)
+        }
+        other => other.map(|_| ()),
+    };
+    let mut run = shown(run, checked)?;
+    // A running model step says why its task waits, to whom that task belongs.
+    let step = run["cursor"]
+        .as_u64()
+        .filter(|_| run["state"] == "running")
+        .and_then(|at| run["value"]["steps"][at as usize]["task_id"].as_str())
+        .and_then(|id| id.parse::<Uuid>().ok());
+    if let Some(id) = step {
+        // Of a step that went on after her answer, the turn that works now.
+        let id = turns(&mut tx, id).await?.pop().unwrap_or(id);
+        let task: Option<SqlJson<Value>> = sqlx::query_scalar(
+            "SELECT to_jsonb(t) FROM tasks t WHERE id=$1 AND actor_id=lumen_uid()",
+        )
+        .bind(id)
+        .fetch_optional(tx.connection())
+        .await?;
+        if let Some(SqlJson(task)) = task {
+            waits(&mut run, &task);
+        }
+    }
+    Ok((tx, run))
+}
+/// A running model step says why its task waits (`engine_trace.provider`, `ProviderNote`).
+fn waits(run: &mut Value, task: &Value) {
+    if let Some(note) = task["engine_trace"].get("provider") {
+        run["step_task"] = json!({"state":task["state"],"engine_trace":{"provider":note}});
+    }
 }
 pub(crate) async fn original(tx: &mut RequestTransaction, run: &Value) -> Result<(), ApiError> {
     if let Some(revision) = run["value"].get("desktop_code_revision") {
@@ -185,6 +235,12 @@ pub(crate) async fn save(tx: &mut RequestTransaction, mut run: Value) -> Result<
         .as_str()
         .and_then(|s| s.parse::<Uuid>().ok())
         .ok_or_else(invalid)?;
+    // Only a run that goes on waits for the budget.
+    if run["state"] != "running"
+        && let Some(value) = run["value"].as_object_mut()
+    {
+        value.remove("model_wait_until");
+    }
     let prefs = notification_delivery::settings(tx).await?;
     if run["testing"] != true {
         if run["state"] == "waiting_approval" {
@@ -340,22 +396,21 @@ pub(crate) async fn advance(
             Some("failed" | "cancelled" | "interrupted")
         ) {
             run["value"]["steps"][cursor]["state"] = json!("failed");
-            run["value"]["steps"][cursor]["error"] =
-                json!("KI-Schritt fehlgeschlagen oder gestoppt.");
+            run["value"]["steps"][cursor]["error"] = json!(
+                task["error"]
+                    .as_str()
+                    .filter(|why| !why.is_empty())
+                    .unwrap_or("KI-Schritt fehlgeschlagen oder gestoppt.")
+            );
             run["state"] = json!("failed");
             return save(tx, run).await;
         }
         if task["state"] != "completed" {
-            return Ok(crate::drive::public_row(SqlJson(run)));
+            let mut run = crate::drive::public_row(SqlJson(run));
+            waits(&mut run, &task);
+            return Ok(run);
         }
         let text = task["result"].as_str().unwrap_or("");
-        if text.chars().count() > 60000 {
-            run["value"]["steps"][cursor]["state"] = json!("failed");
-            run["value"]["steps"][cursor]["error"] =
-                json!("Ergebnis überschreitet 60.000 Zeichen.");
-            run["state"] = json!("failed");
-            return save(tx, run).await;
-        }
         run["value"]["text"] = json!(text);
         run["value"]["steps"][cursor]["state"] = json!("completed");
         run["value"]["steps"][cursor]["output"] = json!(text);
@@ -525,8 +580,9 @@ pub(crate) async fn perform(
         .to_owned();
     let mut effect = Value::Null;
     // What a step writes is what the earlier steps read (a file, a page, a model's answer on it), copied by the server:
-    // the person's session starts the step, her eyes are not on these words. A note and a project say so alike.
-    crate::outflow::stamp_foreign(tx.connection()).await?;
+    // the person's session starts the step, her eyes are not on these words. A note and a project say so alike. It is
+    // hers only where the run knows that all of it is (`run.value.foreign` is `false`, `code_v3`).
+    crate::outflow::stamp_foreign(tx.connection(), run["value"]["foreign"] != false).await?;
     let output = match node["kind"].as_str().ok_or_else(invalid)? {
         "read_file" => {
             let value = prepared.ok_or_else(invalid)??;
@@ -833,26 +889,155 @@ pub(crate) async fn child(
     Ok(task)
 }
 
+/// The turns of the step of an agent or tool block: the one it queued, and each one that went on after she answered what
+/// the one before held (`wake::allowed`). A turn carries the id of its wake at the start of its key, which stays when the
+/// wake's row is gone.
+pub(crate) async fn turns(tx: &mut RequestTransaction, first: Uuid) -> Result<Vec<Uuid>, ApiError> {
+    let user = tx.session.id;
+    let mut turns = vec![first];
+    let mut turn = first;
+    while let Some(next) = sqlx::query_scalar::<_, Uuid>("SELECT id FROM tasks WHERE conversation_id=$1 AND actor_id=lumen_uid() AND starts_with(idempotency_key,$2) ORDER BY created,id LIMIT 1")
+        .bind(first)
+        .bind(format!("{}:", crate::wake::allowed_wake(user, turn)))
+        .fetch_optional(tx.connection())
+        .await?
+    {
+        turns.push(next);
+        turn = next;
+    }
+    Ok(turns)
+}
+
+/// Where the step of an agent or tool block stands.
+pub(crate) enum Standing {
+    Works,
+    /// Something of it waits for her; this turn holds it.
+    Waits(Uuid),
+    /// Over: the answer of this turn is the step's, or how it ended.
+    Over(Uuid),
+}
+
+/// A step is over with the last turn that went on after her answer, not with the one the automation queued: while
+/// something of it waits for her, or a turn of it works or is about to, the automation stays at it. Her answer wakes the
+/// next turn by itself; this wakes it as well, where that had no chance to (the program ended in between, or her time to
+/// answer ran out). Call it before `child`: the wake's row is locked before the turn's (`wake::stopped`).
+pub(crate) async fn standing(
+    tx: &mut RequestTransaction,
+    first: Uuid,
+    server: &str,
+) -> Result<Standing, ApiError> {
+    let turn = turns(tx, first).await?.pop().ok_or_else(invalid)?;
+    let (state, part): (String, bool) = sqlx::query_as(concat!(
+        "SELECT t.state,",
+        crate::task_read::waits_for_part!("t"),
+        " FROM tasks t WHERE t.id=$1 AND t.actor_id=lumen_uid()"
+    ))
+    .bind(turn)
+    .fetch_one(tx.connection())
+    .await?;
+    match state.as_str() {
+        "failed" | "cancelled" | "interrupted" => return Ok(Standing::Over(turn)),
+        "waiting_approval" if !part => return Ok(Standing::Waits(turn)),
+        "completed" => {}
+        _ => return Ok(Standing::Works),
+    }
+    // `now()`, as `wake::allowed` asks: both must agree on what has run out.
+    let (asks, acting): (bool, bool) = sqlx::query_as("SELECT EXISTS(SELECT 1 FROM acts WHERE user_id=lumen_uid() AND task_id=$1 AND state='proposed' AND expires>now()) OR EXISTS(SELECT 1 FROM proposals WHERE task_id=$1 AND state='pending' AND expires>now()),EXISTS(SELECT 1 FROM acts WHERE user_id=lumen_uid() AND task_id=$1 AND state IN ('executing','undoing'))")
+        .bind(turn)
+        .fetch_one(tx.connection())
+        .await?;
+    if asks {
+        return Ok(Standing::Waits(turn));
+    }
+    if acting {
+        return Ok(Standing::Works);
+    }
+    // Her answer is told by a next turn: its wake stands until that one started.
+    let wake = crate::wake::allowed_wake(tx.session.id, turn);
+    let open = "SELECT ended IS NULL FROM routines WHERE id=$1";
+    let mut waiting: Option<bool> = sqlx::query_scalar(open)
+        .bind(wake)
+        .fetch_optional(tx.connection())
+        .await?;
+    if waiting.is_none() {
+        crate::wake::allowed(tx, turn, server, true).await?;
+        // Made now, started or not: the next look finds the turn or the wake.
+        waiting = sqlx::query_scalar::<_, bool>(open)
+            .bind(wake)
+            .fetch_optional(tx.connection())
+            .await?
+            .map(|_| true);
+    }
+    if waiting == Some(true) {
+        return Ok(Standing::Works);
+    }
+    // No next turn and none to come. Where she had answered something here, this turn's answer was given before that: it is
+    // not the step's result. A next turn that started just now is no such case.
+    let answered: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM acts WHERE user_id=lumen_uid() AND task_id=$1 AND kind='tool' AND asked AND (state IN ('done','failed','uncertain','declined','undone','undo_failed') OR state='proposed' AND expires<=now()))")
+        .bind(turn)
+        .fetch_one(tx.connection())
+        .await?;
+    if !answered {
+        return Ok(Standing::Over(turn));
+    }
+    if turns(tx, first).await?.last() != Some(&turn) {
+        return Ok(Standing::Works);
+    }
+    Err(ApiError(
+        StatusCode::CONFLICT,
+        "Lumen-Schritt gestoppt. Verlauf prüfen; keine automatische Wiederholung.",
+    ))
+}
+
+/// Until when the budget holds back the turn that goes on after her answer: its wake stands and nothing is left.
+pub(crate) async fn held_by_budget(
+    tx: &mut RequestTransaction,
+    first: Uuid,
+) -> Result<Option<Value>, ApiError> {
+    let turn = turns(tx, first).await?.pop().ok_or_else(invalid)?;
+    let wake = crate::wake::allowed_wake(tx.session.id, turn);
+    let open: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM routines WHERE id=$1 AND ended IS NULL)")
+            .bind(wake)
+            .fetch_one(tx.connection())
+            .await?;
+    if !open {
+        return Ok(None);
+    }
+    let budget = crate::automation_policy::budget(tx).await?;
+    let none = budget["remaining"].as_i64().ok_or_else(invalid)? <= 0;
+    Ok(none.then(|| budget["resumes_at"].clone()))
+}
+
+/// Stopping a step ends its waiting with it: every turn of it that works is stopped, what it holds reads as declined, and
+/// no answer of hers wakes a further one.
 pub(crate) async fn cancel_child(
     tx: &mut RequestTransaction,
     run: &Value,
     node: &Value,
 ) -> Result<(), ApiError> {
-    let task = child(tx, run, node).await?;
-    let id = task["id"]
+    let cursor = run["cursor"].as_u64().ok_or_else(invalid)? as usize;
+    let first = run["value"]["steps"][cursor]["task_id"]
         .as_str()
         .and_then(|v| v.parse::<Uuid>().ok())
         .ok_or_else(invalid)?;
-    let changed:Option<Uuid>=sqlx::query_scalar("UPDATE tasks SET state='cancelled',revision=revision+1,updated=now() WHERE id=$1 AND state NOT IN ('completed','cancelled','failed','interrupted') RETURNING id").bind(id).fetch_optional(tx.connection()).await?;
-    if changed.is_some() {
-        let owner = crate::file_upload::Owner(tx.session.id, None);
-        crate::drive_edit::event(
-            tx,
-            &owner,
-            "task.changed",
-            json!({"id":id,"state":"cancelled"}),
-        )
-        .await?;
+    // The wakes first, as `task_control` does: the wake's row, then the turn.
+    crate::wake::stopped(tx, first).await?;
+    child(tx, run, node).await?;
+    for id in turns(tx, first).await? {
+        let changed:Option<Uuid>=sqlx::query_scalar("UPDATE tasks SET state='cancelled',revision=revision+1,updated=now() WHERE id=$1 AND state NOT IN ('completed','cancelled','failed','interrupted') RETURNING id").bind(id).fetch_optional(tx.connection()).await?;
+        if changed.is_some() {
+            let owner = crate::file_upload::Owner(tx.session.id, None);
+            crate::drive_edit::event(
+                tx,
+                &owner,
+                "task.changed",
+                json!({"id":id,"state":"cancelled"}),
+            )
+            .await?;
+        }
+        crate::acts::stopped(tx, id).await?;
+        notification_delivery::settle_approval(tx, id).await?;
     }
     Ok(())
 }

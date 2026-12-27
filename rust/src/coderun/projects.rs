@@ -30,6 +30,10 @@ use std::{
 };
 use uuid::Uuid;
 
+/// The format of a stored Code conversation: written into its record and asked of it before it is read or continued.
+/// It is not the engine's version (`lumen_engine::V2_VERSION`): a newer engine reads these records and an older server
+/// reads the ones written meanwhile. It changes only together with a translation of the stored conversations.
+pub(crate) const CONVERSATION_FORMAT: &str = "2.4.6";
 pub(crate) const REFUSED: &str = "Die Projektlaufzeit hat die Anfrage abgewiesen.";
 pub(crate) const CONNECTING: &str = "Die OpenCode-Verbindung wird gerade aufgebaut oder ist unterbrochen. Prüfe den aktuellen Auftragsstand.";
 
@@ -139,12 +143,17 @@ pub(crate) struct Scope {
     pub(crate) connect_ports: Vec<u16>,
 }
 
-// Project edits must not also expose OpenCode's Git worktree removal.
+// Project edits must not also expose OpenCode's Git worktree removal. Skills of connected services, the reach into
+// other sessions and the context caps are what 2.6.7 turns on by itself.
 const EXCLUDED: &[&str] = &[
     "opencode.provider.ollama",
     "opencode.provider.lmstudio",
     "opencode.provider.vllm",
     "opencode.tools",
+    "opencode.mcp.skill",
+    "opencode.tool.cross-session",
+    "opencode.provider.claude-context-caps",
+    "opencode.provider.openai-context-caps",
 ];
 fn project_plugins(plugin: &str) -> Value {
     Value::Array(
@@ -163,7 +172,7 @@ pub(crate) struct Engine {
     pub(crate) preview_port: u16,
     pub(crate) client: lumen_engine::Client,
     pub(crate) profile: PathBuf,
-    pub(crate) session_id: Mutex<Option<String>>,
+    pub(crate) session_id: String,
     pub(crate) busy: AtomicBool,
 }
 
@@ -174,12 +183,6 @@ impl Engine {
     fn stop(&self) {
         self.busy.store(false, Ordering::SeqCst);
         git::stop(&mut self.child.lock().expect("engine"));
-    }
-    fn profile_name(&self) -> String {
-        self.profile
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_default()
     }
 }
 
@@ -193,18 +196,14 @@ struct State {
     brokers: HashMap<(PathBuf, String), Arc<Broker>>,
 }
 
-/// How an engine is opened; the fields of the `open` request.
-#[derive(Default)]
+/// How a turn opens the engine for its conversation; the fields of the `open` request.
 pub(crate) struct Opening {
     pub(super) snapshot: Option<lumen_engine::SessionSnapshot>,
     pub(crate) configuration: Value,
-    /// `None` keeps the project's current mode.
-    pub(crate) mode: Option<String>,
+    pub(crate) mode: String,
     pub(crate) broker_port: u16,
     pub(crate) model_port: u16,
-    pub(crate) passive: bool,
-    pub(crate) session_id: Option<String>,
-    pub(crate) new_profile: bool,
+    pub(crate) session_id: String,
 }
 
 pub(crate) struct Projects {
@@ -334,6 +333,18 @@ impl Projects {
 
     pub(crate) fn scope(&self, repo: &Repository) -> Outcome<Scope> {
         self.scope_in(&mut self.state(), repo)
+    }
+
+    /// The mode of the project's next engine. Choosing it starts none, so it needs no program.
+    pub(crate) fn choose_mode(&self, repo: &Repository, mode: &str) -> Outcome<()> {
+        if !matches!(mode, "plan" | "build") {
+            return Err(http(422, "Unbekannter Projektmodus."));
+        }
+        let mut state = self.state();
+        let mut scope = self.scope_in(&mut state, repo)?;
+        scope.mode = mode.into();
+        state.scopes.insert(repo.root.clone(), scope);
+        replace(&repo.root, ".mode", ".mode-", mode)
     }
 
     fn ports_in(
@@ -578,14 +589,12 @@ impl Projects {
             broker.terminate();
         }
         let scope = self.scope_in(state, repo)?;
-        let broker = Broker::serve(
-            &self.runtime,
+        let broker = Broker::start(
             self.registry.clone(),
             &repo.root,
             &repo.working,
             json!({"ports":scope.ports,"connect":scope.connect_ports}),
             mode,
-            secret()?,
             fingerprint,
         )
         .map_err(|_| {
@@ -669,18 +678,39 @@ impl Projects {
             .ok_or_else(|| http(404, "OpenCode-Gespräch nicht gefunden."))
     }
 
-    /// Only store the initial identity here. A running process cannot publish history.
-    pub(crate) fn remember(
-        &self,
-        repo: &Repository,
-        engine: &Engine,
-        session: &Value,
-    ) -> Outcome<()> {
-        let identity = session["id"]
-            .as_str()
-            .filter(|id| id.starts_with("ses_"))
-            .ok_or_else(unavailable)?;
-        if session["location"]["directory"] != json!(repo.working)
+    /// A new conversation is a name and a title in the index. OpenCode makes it under that name when it
+    /// first works in it (`start`), so it needs neither a running engine nor its program.
+    pub(crate) fn reserve(&self, repo: &Repository, title: &Value) -> Outcome<Value> {
+        let identity = format!("ses_{}", Uuid::new_v4().simple());
+        let now = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map_or(0, |since| since.as_millis() as u64);
+        let mut info = json!({"id":identity,"time":{"created":now,"updated":now},
+            "location":{"directory":repo.working},"version":CONVERSATION_FORMAT});
+        if !title.is_null() {
+            info["title"] = title.clone();
+        }
+        let _state = self.state();
+        let mut index = Self::index(repo, Self::INDEX)?;
+        index.insert(
+            identity,
+            json!({"info":info,"profile":Uuid::new_v4().simple().to_string()}),
+        );
+        replace(
+            &repo.root,
+            Self::INDEX,
+            ".sessions-",
+            &super::python(&Value::Object(index)),
+        )?;
+        Ok(info)
+    }
+
+    /// The record of a conversation OpenCode has just made under its reserved name. A running process
+    /// publishes no history.
+    fn remember(&self, repo: &Repository, engine: &Engine, session: &Value) -> Outcome<()> {
+        let identity = engine.session_id.as_str();
+        if session["id"] != identity
+            || session["location"]["directory"] != json!(repo.working)
             || !session["parentID"].is_null()
             || session["projectID"].as_str().is_none_or(str::is_empty)
         {
@@ -695,102 +725,103 @@ impl Projects {
             return Err(unavailable());
         }
         let mut index = Self::index(repo, Self::INDEX)?;
-        if index.contains_key(identity)
-            || Self::index(repo, ".sessions.json")?.contains_key(identity)
-        {
-            return Err(unavailable());
-        }
+        let record = index.get_mut(identity).ok_or_else(unavailable)?;
         let mut info = session.clone();
-        info["version"] = json!(lumen_engine::V2_VERSION);
-        index.insert(
-            identity.into(),
-            json!({"info":info,"profile":engine.profile_name()}),
-        );
+        info["version"] = json!(CONVERSATION_FORMAT);
+        record["info"] = info;
         replace(
             &repo.root,
             Self::INDEX,
             ".sessions-",
             &super::python(&Value::Object(index)),
-        )?;
-        *engine.session_id.lock().expect("engine session") = Some(identity.to_owned());
-        Ok(())
+        )
     }
 
     /// A turn starts with an empty database. Only the server supplies the committed history.
     pub(crate) fn start(&self, repo: &Repository, opening: Opening) -> Outcome<Arc<Engine>> {
-        // Asked first: the state stays locked from stopping the previous engine until the new one stands in its
-        // place. A read in between started a second engine next to it.
-        let execution = self.execution(repo, None, None)?;
+        // Tests name another launcher, which starts no program.
+        let program = match crate::engine_program::in_runtime() {
+            Some(program) => program,
+            None if std::env::var_os("LUMEN_CODE_ENGINE").is_some() => {
+                "/usr/local/bin/opencode".into()
+            }
+            None => return Err(http(503, crate::engine_program::WAITING.1)),
+        };
         let runner = std::env::var("LUMEN_CODE_RUNNER").unwrap_or_else(|_| "/runner".into());
         let plugin = format!("file://{runner}/plugins/continuity/");
         let mut snapshot = opening.snapshot;
+        // A conversation OpenCode has not made yet (`reserve`): what it is asked to make.
+        let mut unmade = None;
         let engine = {
             let mut state = self.state();
             let previous = state.engines.get(&repo.root).cloned();
             let mut scope = self.scope_in(&mut state, repo)?;
-            let mode = opening.mode.clone().unwrap_or_else(|| scope.mode.clone());
+            let mode = opening.mode.clone();
             if !matches!(mode.as_str(), "plan" | "build") {
                 return Err(http(422, "Unbekannter Projektmodus."));
             }
-            let name = match &opening.session_id {
-                Some(session) => {
-                    let record = self.session(repo, session)?;
-                    let info = &record["info"];
-                    let profile = record["profile"]
-                        .as_str()
-                        .filter(|x| x.len() == 32 && x.bytes().all(|b| b.is_ascii_hexdigit()))
-                        .ok_or_else(unavailable)?;
-                    if info["version"] != lumen_engine::V2_VERSION
-                        || info["id"] != *session
-                        || info["location"]["directory"] != json!(repo.working)
-                        || !info["parentID"].is_null()
-                    {
-                        return Err(unavailable());
-                    }
-                    let cfg = &opening.configuration;
-                    let (provider, model) = cfg["model"]
-                        .as_str()
-                        .and_then(|m| m.split_once('/'))
-                        .filter(|(p, m)| !p.is_empty() && !m.is_empty())
-                        .ok_or_else(unavailable)?;
-                    if cfg["enabled_providers"] != json!([provider]) {
-                        return Err(unavailable());
-                    }
-                    if snapshot.is_none() {
-                        let mut blank = info.clone();
-                        let fields = blank.as_object_mut().ok_or_else(unavailable)?;
-                        fields.remove("version");
-                        fields.remove("directory");
-                        blank["model"] =
-                            json!({"providerID":provider,"id":model,"variant":"default"});
-                        blank["agent"] = json!("lumen-code");
-                        blank["permissions"] = json!([]);
-                        let bytes = serde_json::to_vec(&json!({"info":blank,"messages":[]}))
-                            .map_err(|_| unavailable())?;
-                        snapshot = Some(
-                            lumen_engine::SessionSnapshot::decode(session, &bytes)
-                                .map_err(|_| unavailable())?,
-                        );
-                    }
-                    let stored = snapshot.as_ref().ok_or_else(unavailable)?.info();
-                    if stored["id"] != *session
-                        || stored["projectID"] != info["projectID"]
-                        || stored["location"] != info["location"]
-                        || stored["model"]["providerID"] != provider
-                        || stored["model"]["id"] != model
-                        || stored["agent"] != "lumen-code"
-                        || stored["permissions"] != json!([])
-                    {
-                        return Err(http(
-                            409,
-                            "Das Gespräch gehört zu einem anderen Projekt oder Modell. Bitte starte ein neues Gespräch.",
-                        ));
-                    }
-                    profile.to_owned()
+            let session = &opening.session_id;
+            let record = self.session(repo, session)?;
+            let info = &record["info"];
+            let name = record["profile"]
+                .as_str()
+                .filter(|x| x.len() == 32 && x.bytes().all(|b| b.is_ascii_hexdigit()))
+                .ok_or_else(unavailable)?;
+            if info["version"] != CONVERSATION_FORMAT
+                || info["id"] != **session
+                || info["location"]["directory"] != json!(repo.working)
+                || !info["parentID"].is_null()
+            {
+                return Err(unavailable());
+            }
+            let cfg = &opening.configuration;
+            let (provider, model) = cfg["model"]
+                .as_str()
+                .and_then(|m| m.split_once('/'))
+                .filter(|(p, m)| !p.is_empty() && !m.is_empty())
+                .ok_or_else(unavailable)?;
+            if cfg["enabled_providers"] != json!([provider]) {
+                return Err(unavailable());
+            }
+            let chosen = json!({"providerID":provider,"id":model,"variant":"default"});
+            if snapshot.is_none() && info["projectID"].is_null() {
+                let mut request =
+                    json!({"id":session,"model":chosen,"agent":"lumen-code","permissions":[]});
+                if let Some(title) = info.get("title") {
+                    request["title"] = title.clone();
                 }
-                None if opening.new_profile => Uuid::new_v4().simple().to_string(),
-                None => "metadata".to_owned(),
-            };
+                unmade = Some(request);
+            } else {
+                if snapshot.is_none() {
+                    let mut blank = info.clone();
+                    let fields = blank.as_object_mut().ok_or_else(unavailable)?;
+                    fields.remove("version");
+                    fields.remove("directory");
+                    blank["model"] = chosen;
+                    blank["agent"] = json!("lumen-code");
+                    blank["permissions"] = json!([]);
+                    let bytes = serde_json::to_vec(&json!({"info":blank,"messages":[]}))
+                        .map_err(|_| unavailable())?;
+                    snapshot = Some(
+                        lumen_engine::SessionSnapshot::decode(session, &bytes)
+                            .map_err(|_| unavailable())?,
+                    );
+                }
+                let stored = snapshot.as_ref().ok_or_else(unavailable)?.info();
+                if stored["id"] != **session
+                    || stored["projectID"] != info["projectID"]
+                    || stored["location"] != info["location"]
+                    || stored["model"]["providerID"] != provider
+                    || stored["model"]["id"] != model
+                    || stored["agent"] != "lumen-code"
+                    || stored["permissions"] != json!([])
+                {
+                    return Err(http(
+                        409,
+                        "Das Gespräch gehört zu einem anderen Projekt oder Modell. Bitte starte ein neues Gespräch.",
+                    ));
+                }
+            }
             let profiles = repo.root.join("profiles");
             let profile = profiles.join(name);
             crate::engine_process::private_dir(&profiles).map_err(|_| unavailable())?;
@@ -826,24 +857,14 @@ impl Projects {
                 .cloned()
                 .unwrap_or_default();
             permission.insert("external_directory".into(), json!("deny"));
-            // The engine's own shell exists only for an SSH machine: on Lumen's computer a command goes
-            // through `lumen_computer_run`, where the rule about the network holds.
-            let external =
-                execution["target"] != "" && execution["available"] == true && mode == "build";
-            if !external {
-                permission.insert("bash".into(), json!("deny"));
-            }
-            let shell = std::env::var("LUMEN_CODE_SHELL")
-                .unwrap_or_else(|_| "/usr/local/bin/lumen-code-shell".into());
+            // No shell of the engine's own: a command goes through `lumen_computer_run`, where the rule about the
+            // network holds and where it outlives the turn.
+            permission.insert("bash".into(), json!("deny"));
             configuration.insert("permission".into(), Value::Object(permission));
-            configuration.insert("shell".into(), json!(shell));
             configuration.remove("plugin");
             configuration.insert("plugins".into(), project_plugins(&plugin));
-            if opening.new_profile {
-                configuration.insert("enabled_providers".into(), json!([]));
-            }
             let path = |name: &str| profile.join(name).display().to_string();
-            let mut environment = vec![
+            let environment = vec![
                 (
                     "OPENCODE_CONFIG_CONTENT",
                     super::python(&Value::Object(configuration)),
@@ -857,7 +878,6 @@ impl Projects {
                 ("LUMEN_CODE_DIRECTORY", repo.working.display().to_string()),
                 ("LUMEN_CODE_MODE", mode.clone()),
                 ("LUMEN_CODE_PORTS", super::python(&json!(scope.ports))),
-                ("SHELL", shell),
                 ("HOME", profile.display().to_string()),
                 ("TMPDIR", path("tmp")),
                 ("LUMEN_CODE_PROFILE", profile.display().to_string()),
@@ -868,16 +888,6 @@ impl Projects {
                 ("PATH", "/usr/local/bin:/usr/bin:/bin".into()),
                 ("LANG", "C.UTF-8".into()),
             ];
-            let mut workload_port = None;
-            if external {
-                let broker = self.workload_in(&mut state, repo, &mode)?;
-                workload_port = Some(broker.port);
-                environment.push((
-                    "LUMEN_CODE_WORKLOAD_URL",
-                    format!("http://127.0.0.1:{}", broker.port),
-                ));
-                environment.push(("LUMEN_CODE_WORKLOAD_TOKEN", broker.token.clone()));
-            }
             // The engine starts behind the kernel boundary of `isolate`: its profile is the only
             // writable folder, the project only for a build. Tests name another launcher.
             let launcher = match std::env::var_os("LUMEN_CODE_ENGINE") {
@@ -896,14 +906,14 @@ impl Projects {
                 .collect::<Vec<_>>();
             let spec = json!({
                 "root": text(&profile)?,
-                "binary": "/usr/local/bin/opencode",
+                "binary": text(&program)?,
                 "argv": ["opencode", "serve", "--hostname", "127.0.0.1", "--port", port.to_string()],
                 "scope": {
                     "network": true,
                     "port": port,
                     "read_only": [runner, working],
                     "project_paths": if mode == "build" { vec![&working] } else { vec![] },
-                    "tool_port": workload_port.or((opening.broker_port != 0).then_some(opening.broker_port)),
+                    "tool_port": (opening.broker_port != 0).then_some(opening.broker_port),
                     "remote_ports": remote,
                     "native_pipes": true,
                 },
@@ -931,13 +941,10 @@ impl Projects {
                 preview_port: scope.preview_port,
                 client,
                 profile,
-                session_id: Mutex::new(opening.session_id.clone()),
-                // A turn opens the engine for its conversation, and a new conversation opens its own: both hold it
-                // from this moment. Reading another conversation meanwhile would otherwise stop it before the
-                // prompt arrives or the conversation stands.
-                busy: AtomicBool::new(
-                    !opening.passive && (opening.session_id.is_some() || opening.new_profile),
-                ),
+                session_id: opening.session_id.clone(),
+                // A turn opens the engine for its conversation and holds it from this moment. Reading another
+                // conversation meanwhile would otherwise stop it before the prompt arrives.
+                busy: AtomicBool::new(true),
             });
             state.engines.insert(repo.root.clone(), engine.clone());
             engine
@@ -952,12 +959,19 @@ impl Projects {
                     if !engine.client.ready_v2_excluding(&plugin, EXCLUDED).await {
                         return false;
                     }
-                    match (&opening.session_id, &snapshot) {
-                        (Some(id), Some(history)) => {
-                            engine.client.import_session(id, history).await.is_ok()
-                        }
-                        (None, None) => true,
-                        _ => false,
+                    match (&snapshot, &unmade) {
+                        (Some(history), _) => engine
+                            .client
+                            .import_session(&opening.session_id, history)
+                            .await
+                            .is_ok(),
+                        (None, Some(request)) => engine
+                            .client
+                            .create_session(request.clone())
+                            .await
+                            .and_then(|answer| answer.json())
+                            .is_ok_and(|made| self.remember(repo, &engine, &made).is_ok()),
+                        (None, None) => false,
                     }
                 });
                 if ready {

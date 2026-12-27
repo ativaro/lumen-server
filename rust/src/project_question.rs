@@ -59,8 +59,14 @@ pub(crate) async fn ask(
     } else {
         Some(Scope::Area("projects"))
     };
-    let (headers, mut value, _) =
-        crate::notes::input(&db, request, 128 * 1024, scope, "projects").await?;
+    let (headers, mut value, _) = crate::notes::input(
+        &db,
+        request,
+        crate::task_create::PROMPT_BODY,
+        scope,
+        "projects",
+    )
+    .await?;
     value["project_chat"] = json!(crate::drive_edit::boolean(
         &value,
         "project_chat",
@@ -74,7 +80,6 @@ pub(crate) async fn ask(
     let project = project.parse::<Uuid>().map_err(|_| invalid())?;
     let revision = project_collections::revision(&body.revision)?;
     if body.question.is_empty()
-        || body.question.chars().count() > 12000
         || body.question.contains('\0')
         || body.sources.len() > 20
         || body.web_links.len() > 20
@@ -187,9 +192,6 @@ pub(crate) async fn ask(
             citations.join("\n")
         )
     };
-    if prompt.chars().count() > 20000 {
-        return Err(invalid());
-    }
     let title = question.to_owned();
     crate::telemetry::owned_request(async move {
         let mut tx=project_collections::begin(&db,&headers,&method,&uri).await?;

@@ -132,6 +132,14 @@ pub(crate) async fn active(tx: &mut RequestTransaction, id: Uuid) -> Result<Valu
     record(tx, id, true).await
 }
 
+/// The drafts that have not gone out, newest first: what a run needs to find one and change it.
+pub(crate) async fn open(tx: &mut RequestTransaction) -> Result<Vec<Value>, ApiError> {
+    let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',id,'revision',revision,'account_id',account_id,'recipients',recipients,'cc',coalesce(details->'cc','[]'),'bcc',coalesce(details->'bcc','[]'),'subject',subject,'state',state,'created',created) FROM mail_drafts WHERE state NOT IN ('accepted','declined') ORDER BY created DESC,id DESC LIMIT 100")
+        .fetch_all(tx.connection())
+        .await?;
+    Ok(rows.into_iter().map(|row| row.0).collect())
+}
+
 #[derive(Deserialize)]
 pub(crate) struct Page {
     before: Option<Uuid>,
@@ -194,24 +202,58 @@ pub(crate) async fn transition(
         return Err(invalid());
     }
     crate::telemetry::owned_request(async move {
-        let _slot=slot;
-        let mut tx=begin(&db,&headers,&Method::POST).await?;
-        let restore=uri.path().ends_with("/restore");
-        let cancel=uri.path().ends_with("/cancel");
-        if restore {
-            let row=record(&mut tx,id,false).await?;
-            let account=row["account_id"].as_str().and_then(|v|v.parse().ok()).ok_or_else(invalid)?;
-            crate::inbox_messages::account(&mut tx,account).await?;
-        }
-        let row=record(&mut tx,id,true).await?;
-        let allowed=if restore {row["state"]=="declined"} else if cancel {row["state"]=="queued" || row["state"]=="scheduled"} else {row["state"]=="pending"};
-        if row["revision"]!=body.revision || !allowed {return Err(ApiError(StatusCode::CONFLICT,"Dieser Entwurf wurde inzwischen geändert. Bitte neu laden."));}
-        // A question her connection still asks about this release goes with it: a late yes must not look like sending.
-        if cancel { crate::service_questions::withdraw(&mut tx, &format!("draft:{id}:{}", body.revision)).await?; }
-        let changed: SqlJson<Value>=sqlx::query_scalar("UPDATE mail_drafts SET state=$2,revision=revision+1,approved_revision=NULL,scheduled_at=CASE WHEN $3 THEN NULL ELSE scheduled_at END,detail=CASE WHEN $3 THEN '' ELSE detail END,expires=CASE WHEN $4 THEN now()+interval '24 hours' ELSE expires END WHERE id=$1 RETURNING to_jsonb(mail_drafts)")
-            .bind(id).bind(if restore || cancel {"pending"} else {"declined"}).bind(cancel).bind(restore).fetch_one(tx.connection()).await?;
-        let result=public(changed.0,true)?;
+        let _slot = slot;
+        let mut tx = begin(&db, &headers, &Method::POST).await?;
+        let result = transition_in(
+            &mut tx,
+            id,
+            body.revision.into(),
+            uri.path().ends_with("/restore"),
+            uri.path().ends_with("/cancel"),
+        )
+        .await?;
         tx.commit().await?;
         Ok(Json(result))
-    }).await
+    })
+    .await
+}
+
+/// Discards a pending draft, takes a discarded one back, or withdraws a release. The caller holds the Inbox lock
+/// (`begin`); `lumen_trash` discards and takes back this way.
+pub(crate) async fn transition_in(
+    tx: &mut RequestTransaction,
+    id: Uuid,
+    revision: i64,
+    restore: bool,
+    cancel: bool,
+) -> Result<Value, ApiError> {
+    if restore {
+        let row = record(tx, id, false).await?;
+        let account = row["account_id"]
+            .as_str()
+            .and_then(|v| v.parse().ok())
+            .ok_or_else(invalid)?;
+        crate::inbox_messages::account(tx, account).await?;
+    }
+    let row = record(tx, id, true).await?;
+    let allowed = if restore {
+        row["state"] == "declined"
+    } else if cancel {
+        row["state"] == "queued" || row["state"] == "scheduled"
+    } else {
+        row["state"] == "pending"
+    };
+    if row["revision"] != revision || !allowed {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Dieser Entwurf wurde inzwischen geändert. Bitte neu laden.",
+        ));
+    }
+    // A question her connection still asks about this release goes with it: a late yes must not look like sending.
+    if cancel {
+        crate::service_questions::withdraw(tx, &format!("draft:{id}:{}", revision)).await?;
+    }
+    let changed: SqlJson<Value>=sqlx::query_scalar("UPDATE mail_drafts SET state=$2,revision=revision+1,approved_revision=NULL,scheduled_at=CASE WHEN $3 THEN NULL ELSE scheduled_at END,detail=CASE WHEN $3 THEN '' ELSE detail END,expires=CASE WHEN $4 THEN now()+interval '24 hours' ELSE expires END WHERE id=$1 RETURNING to_jsonb(mail_drafts)")
+        .bind(id).bind(if restore || cancel {"pending"} else {"declined"}).bind(cancel).bind(restore).fetch_one(tx.connection()).await?;
+    public(changed.0, true)
 }

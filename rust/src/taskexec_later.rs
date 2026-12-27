@@ -1,7 +1,11 @@
 //! A model provider that takes no request for now (HTTP 429, 5xx) ends no run with tools. The run gives up its place
 //! and goes on later in the same engine session, with everything it already has: queued again in its next generation
 //! and due at `engine_trace.waited.until` (`worker::clock::PENDING_TASKS`). One rule for every run with a folder of
-//! its own, however it was started. An empty balance or a refused key is no wait and ends the run as before.
+//! its own and every Code turn, however it was started. An empty balance or a refused key is no wait and ends the run
+//! as before. A Code turn goes on in its next generation with the private history of the refused attempt
+//! (`Plan::history`), confirmed like after a wait for subtasks (`lumen_record_code_resume`). Where that history could
+//! not be read or confirmed, or the attempt answered nothing, the turn keeps its generation, starts from the history
+//! it had and is told what an attempt did that the history lacks (`taskexec::code`).
 //!
 //! Where the person chose a replacement model (`providers.config_cipher.fallback`), it takes over in that same session
 //! instead: the run is due at once, and `engine_trace.fallback` says which model works and why
@@ -10,7 +14,6 @@
 use crate::access::Database;
 use crate::access::RequestTransaction;
 use crate::taskexec_engine::Failure;
-use axum::http::Method;
 use jiff::Timestamp;
 use serde_json::{Value, json};
 use sqlx::types::Json as SqlJson;
@@ -45,66 +48,6 @@ fn pause(attempt: u64) -> Duration {
     Duration::from_secs((60 << attempt.saturating_sub(1).min(6)).min(3600))
 }
 
-/// The engine's next attempt and the provider's words, where the newest row of the session is a retry after the
-/// provider's own failure (5xx). The shared engine client, a pinned copy of the desktop's, reports this only for 429,
-/// and as V2 client it takes no route of the engine as it is: `engine` is one without that translation.
-/// one more small request with every poll of a run with tools; it goes once the client reports 5xx itself.
-pub(crate) async fn failing(engine: &lumen_engine::Client, session: &str) -> Option<(i64, String)> {
-    failure(&newest(engine, session).await?)
-}
-
-/// Whether the engine gave up on such a failure: the newest row then ends the turn with its status.
-pub(crate) async fn down(engine: &lumen_engine::Client, session: &str) -> bool {
-    newest(engine, session)
-        .await
-        .is_some_and(|row| ended_down(&row))
-}
-
-async fn newest(engine: &lumen_engine::Client, session: &str) -> Option<Value> {
-    let path = format!("/api/session/{session}/message?order=desc&limit=1");
-    let mut rows: Value = engine
-        .setup_call(Method::GET, &path, None)
-        .await
-        .ok()?
-        .json()
-        .ok()?;
-    rows.get_mut("data")?.get_mut(0).map(Value::take)
-}
-
-/// The provider's 5xx, or a connection to it that broke in the middle of an answer.
-fn providers_own(error: &Value) -> bool {
-    error["type"] == "provider.transport"
-        || error["status"]
-            .as_u64()
-            .is_some_and(|status| (500..600).contains(&status))
-}
-
-fn ended_down(row: &Value) -> bool {
-    row["type"] == "idle" && row["outcome"] != "succeeded" && providers_own(&row["error"])
-}
-
-fn failure(row: &Value) -> Option<(i64, String)> {
-    let (retry, error) = (&row["retry"], &row["retry"]["error"]);
-    if row["type"] != "assistant" || !providers_own(error) {
-        return None;
-    }
-    let at = retry["at"].as_i64().filter(|at| *at > 0)?;
-    // The engine caps its own pause; what the provider named is never earlier than that.
-    let named = row["time"]["created"]
-        .as_i64()
-        .zip(error["retryAfterMs"].as_i64())
-        .and_then(|(start, delay)| start.checked_add(delay));
-    // What the engine says about a broken connection is not the provider's words.
-    let said = error["message"]
-        .as_str()
-        .filter(|_| error["type"] != "provider.transport")
-        .unwrap_or_default();
-    Some((
-        named.map_or(at, |named| at.max(named)),
-        said.chars().take(2048).collect(),
-    ))
-}
-
 /// One wait, as the task keeps it in `engine_trace.waited`.
 #[derive(Debug, PartialEq)]
 pub(crate) struct Plan {
@@ -120,6 +63,8 @@ pub(crate) struct Plan {
     fallback: Value,
     /// Another model goes on than worked until here: what this one used is counted now (`token_usage::part`).
     pub(crate) part: bool,
+    /// The private history of a Code turn's refused attempt (`code_wait`), to go on in.
+    pub(crate) history: Option<Box<Value>>,
 }
 
 impl Plan {
@@ -143,6 +88,7 @@ impl Plan {
             switching: false,
             fallback: Value::Null,
             part: false,
+            history: None,
         }
     }
 }
@@ -252,14 +198,14 @@ pub(crate) async fn next(
 
 /// The person saved another connection or replacement: what waits for the provider is due at once, its pauses and seven
 /// days start anew, and it starts again with her main model. A run with a model of its own (a program's order) does not
-/// follow her choice.
+/// follow her choice; a Code turn on her standard model does (`engine_trace.code_left.follows`).
 pub(crate) async fn wake(tx: &mut RequestTransaction) -> Result<(), sqlx::Error> {
     sqlx::query(
         "UPDATE tasks SET revision=revision+1,updated=now(),engine_trace=(engine_trace-'provider'-'fallback')
          ||jsonb_build_object('waited',((engine_trace->'waited')-'since')||jsonb_build_object('until',now()))
          WHERE actor_id=lumen_uid() AND state='queued'
            AND (engine_trace#>>'{provider,state}'='waiting' OR jsonb_exists(engine_trace,'fallback'))
-           AND coalesce(model,'')=''",
+           AND (coalesce(model,'')='' OR engine_trace#>'{code_left,follows}'='true')",
     )
     .execute(tx.connection())
     .await?;
@@ -267,7 +213,7 @@ pub(crate) async fn wake(tx: &mut RequestTransaction) -> Result<(), sqlx::Error>
     sqlx::query(
         "UPDATE tasks SET engine_trace=engine_trace-'fallback' WHERE actor_id=lumen_uid()
            AND state IN ('waiting_approval','waiting_device','paused') AND jsonb_exists(engine_trace,'fallback')
-           AND coalesce(model,'')=''",
+           AND (coalesce(model,'')='' OR engine_trace#>'{code_left,follows}'='true')",
     )
     .execute(tx.connection())
     .await?;
@@ -283,33 +229,70 @@ pub(crate) async fn postpone(
     generation: i32,
     plan: &Plan,
 ) -> Result<bool, Failure> {
+    // A history whose continuation is not confirmed is left behind: the attempt starts again without it.
+    if let Some(history) = &plan.history
+        && queue(db, actor, task, generation, plan, Some(history)).await?
+    {
+        return Ok(true);
+    }
+    queue(db, actor, task, generation, plan, None).await
+}
+
+async fn queue(
+    db: &Database,
+    actor: Uuid,
+    task: Uuid,
+    generation: i32,
+    plan: &Plan,
+    history: Option<&Value>,
+) -> Result<bool, Failure> {
     let until = plan.until.to_string();
     let mut added = json!({"waited":{"until":until,"since":plan.since.to_string(),"attempt":plan.attempt,
         "tokens":plan.tokens,"generation":generation}});
     if !plan.switching {
-        added["provider"] = json!({"state":"waiting","until":until,"quote":plan.quote});
+        added["provider"] = crate::taskexec_engine::marked(
+            json!({"state":"waiting","until":until,"quote":plan.quote}),
+        );
     }
     if !plan.fallback.is_null() {
         added["fallback"] = plan.fallback.clone();
     }
+    if let Some(history) = history {
+        added["code_wait"] = history.clone();
+    }
     let mut tx = db.mcp_actor(actor).await?;
     // Three restarts in a row hold a run (`taskexec_resume::RESTARTS`); one that got as far as this answer is not in a row.
     let task_owner: Option<SqlJson<Value>> = sqlx::query_scalar(
-        "UPDATE tasks SET state='queued',generation=generation+1,revision=revision+1,lease_until=NULL,updated=now(),
+        "UPDATE tasks SET state='queued',generation=generation+($4 OR NOT EXISTS(SELECT 1 FROM code_native_turns n WHERE n.task_id=$1))::int,revision=revision+1,lease_until=NULL,updated=now(),
          engine_trace=((CASE WHEN engine_trace->'resume' IS NULL THEN coalesce(engine_trace,'{}'::jsonb) ELSE jsonb_set(engine_trace,'{resume,count}','0') END)
            -'provider'-'fallback')||$3::jsonb
          WHERE id=$1 AND state='running' AND generation=$2
            AND NOT EXISTS(SELECT 1 FROM assistant_tool_calls WHERE task_id=$1 AND state='started')
-         RETURNING jsonb_build_object('data_owner',to_jsonb(data_owner))",
+         RETURNING jsonb_build_object('data_owner',to_jsonb(data_owner),'generation',generation)",
     )
     .bind(task)
     .bind(generation)
     .bind(SqlJson(added))
+    .bind(history.is_some())
     .fetch_optional(tx.connection())
     .await?;
     let Some(SqlJson(task_owner)) = task_owner else {
         return Ok(false);
     };
+    if history.is_some() {
+        // Only the worker's own role confirms a continuation; refused, nothing of this is written.
+        sqlx::query("RESET ROLE").execute(tx.connection()).await?;
+        let confirmed: bool = sqlx::query_scalar("SELECT lumen_record_code_resume($1)")
+            .bind(task)
+            .fetch_one(tx.connection())
+            .await?;
+        if !confirmed {
+            return Ok(false);
+        }
+        sqlx::query("SET LOCAL ROLE lumen_app")
+            .execute(tx.connection())
+            .await?;
+    }
     let owner = crate::photo_publish::owner(&task_owner).map_err(|_| Failure::Other)?;
     sqlx::query("UPDATE outbox SET queued=false WHERE task_id=$1")
         .bind(task)
@@ -317,22 +300,24 @@ pub(crate) async fn postpone(
         .await?;
     // What holds for this generation only goes on with the run: a single permission of the person not used yet
     // (`tool_approval::repeat`) and a result the run has handed in already (`lumen_output_submit`).
-    sqlx::query(
-        "UPDATE assistant_tool_calls SET decision_generation=decision_generation+1 WHERE task_id=$1
-         AND actor_id=lumen_uid() AND decision_state='queued' AND decision_generation=$2-1 AND NOT jsonb_exists(confirmation,'used')",
-    )
-    .bind(task)
-    .bind(generation)
-    .execute(tx.connection())
-    .await?;
-    sqlx::query(
-        "UPDATE assistant_tool_calls SET result=jsonb_set(result,'{generation}',to_jsonb($2+1)) WHERE task_id=$1
-         AND actor_id=lumen_uid() AND name='lumen_output_submit' AND result->'generation'=to_jsonb($2)",
-    )
-    .bind(task)
-    .bind(generation)
-    .execute(tx.connection())
-    .await?;
+    if task_owner["generation"] != json!(generation) {
+        sqlx::query(
+            "UPDATE assistant_tool_calls SET decision_generation=decision_generation+1 WHERE task_id=$1
+             AND actor_id=lumen_uid() AND decision_state='queued' AND decision_generation=$2-1 AND NOT jsonb_exists(confirmation,'used')",
+        )
+        .bind(task)
+        .bind(generation)
+        .execute(tx.connection())
+        .await?;
+        sqlx::query(
+            "UPDATE assistant_tool_calls SET result=jsonb_set(result,'{generation}',to_jsonb($2+1)) WHERE task_id=$1
+             AND actor_id=lumen_uid() AND name='lumen_output_submit' AND result->'generation'=to_jsonb($2)",
+        )
+        .bind(task)
+        .bind(generation)
+        .execute(tx.connection())
+        .await?;
+    }
     crate::drive_edit::event(&mut tx, &owner, "task.changed", json!({"id":task}))
         .await
         .map_err(|_| Failure::Other)?;
@@ -349,24 +334,6 @@ mod tests {
             Next::Later(plan) => plan,
             _ => panic!("expected a wait"),
         }
-    }
-
-    #[test]
-    fn only_the_providers_own_failure_is_read_from_the_row() {
-        let row = |status: u64, delay: Value| {
-            json!({"type":"assistant","time":{"created":1000},
-                "retry":{"at":3000,"error":{"status":status,"message":"Down","retryAfterMs":delay}}})
-        };
-        assert_eq!(failure(&row(503, Value::Null)), Some((3000, "Down".into())));
-        assert_eq!(
-            failure(&row(529, json!(90_000))),
-            Some((91_000, "Down".into()))
-        );
-        assert_eq!(failure(&row(429, Value::Null)), None);
-        assert_eq!(failure(&json!({"type":"assistant"})), None);
-        let end = |status: u64| json!({"type":"idle","outcome":"failed","error":{"status":status}});
-        assert!(ended_down(&end(503)));
-        assert!(!ended_down(&end(400)));
     }
 
     #[test]

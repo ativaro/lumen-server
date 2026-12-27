@@ -1,11 +1,13 @@
 """Actual verified TLS/STARTTLS, original envelopes and live revocation; no personal mailbox."""
 import ipaddress
 import re
+import select
 import socket
 import socketserver
 import ssl
 import threading
 import time
+import weakref
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
@@ -53,8 +55,13 @@ def imap_server(request, monkeypatch, tmp_path):
             try:
                 stream = self.request
                 selected_folder = 'INBOX'
+                state.setdefault('connects', []).append(time.monotonic())
+                if state.get('down'):  # the server is restarting
+                    return
                 if request.param == 'ssl':
                     stream = contexts[int(state['wrong_certificate'])].wrap_socket(stream, server_side=True)
+                # Weak: a connection the handler gives up must still close.
+                state.setdefault('streams', weakref.WeakSet()).add(stream)
                 reader = stream.makefile('rb')
                 stream.sendall(b'* OK synthetic IMAP ready\r\n')
                 while line := reader.readline(65536):
@@ -76,12 +83,13 @@ def imap_server(request, monkeypatch, tmp_path):
                         stream = contexts[int(state['wrong_certificate'])].wrap_socket(stream, server_side=True)
                         reader = stream.makefile('rb')
                     elif verb == b'CAPABILITY':
-                        stream.sendall(b'* CAPABILITY IMAP4rev1 STARTTLS'+(b' MOVE UIDPLUS' if state.get('allow_move') else b'')+b'\r\n' + tag + b' OK capability\r\n')
+                        stream.sendall(b'* CAPABILITY IMAP4rev1 STARTTLS'+(b' MOVE UIDPLUS' if state.get('allow_move') else b'')+(b' IDLE' if state.get('idle') else b'')+b'\r\n' + tag + b' OK capability\r\n')
                     elif verb == b'LOGIN':
                         assert isinstance(stream, ssl.SSLSocket)
-                        assert b'synthetic-user' in command and SECRET.encode() in command
+                        assert b'synthetic-user' in command
                         state['logins'] += 1
-                        stream.sendall(tag + (b' NO rejected\r\n' if state['reject'] else b' OK login\r\n'))
+                        wrong = state['reject'] or state.get('password', SECRET).encode() not in command
+                        stream.sendall(tag + (b' NO rejected\r\n' if wrong else b' OK login\r\n'))
                     elif verb in (b'EXAMINE', b'SELECT'):
                         assert verb == b'EXAMINE' or state.get('allow_write')
                         selected_folder=command.split(b' ',1)[1].decode().strip(chr(34))
@@ -134,6 +142,8 @@ def imap_server(request, monkeypatch, tmp_path):
                                 return
                         fields=b'HEADER.FIELDS (SUBJECT FROM TO CC REPLY-TO DATE MESSAGE-ID IN-REPLY-TO REFERENCES)'
                         messages=state['read_mail'](selected_folder) if 'read_mail' in state else {uid:{'header':raw,'structure':state.get('bodystructure'),'parts':state.get('body_parts',{})} for uid,raw in state.get('messages',{}).items()}
+                        for uid,raw in state.get('raws',{}).items():
+                            messages.setdefault(uid,{}).setdefault('raw',raw)
                         for uid in reversed(ids):
                             state.setdefault('calls',[]).append({'uid':uid,'folder':selected_folder})
                             if uid not in messages:
@@ -146,6 +156,12 @@ def imap_server(request, monkeypatch, tmp_path):
                                 payload+=b' BODY['+fields+b'] {'+str(len(raw)).encode()+b'}\r\n'+raw
                             if b'BODYSTRUCTURE' in command:
                                 payload+=b' BODYSTRUCTURE '+messages[uid]['structure']
+                            # The original, as the sender check reads it.
+                            if b'RFC822.SIZE' in command:
+                                payload+=b' RFC822.SIZE '+str(len(messages[uid]['raw'])).encode()+b' INTERNALDATE "01-Dec-2026 09:00:05 +0100"'
+                            for offset,amount in re.findall(rb'BODY.PEEK\[\]<([0-9]+)\.([0-9]+)>',command):
+                                raw=messages[uid]['raw'][int(offset):int(offset)+int(amount)]
+                                payload+=b' BODY[]<'+offset+b'> {'+str(len(raw)).encode()+b'}\r\n'+raw
                             for section,offset,amount in re.findall(rb'BODY.PEEK\[([0-9.]+)\]<([0-9]+)\.([0-9]+)>',command):
                                 state.setdefault('parts_read',[]).append(section.decode())
                                 if state.get('drop_part_once')==section.decode():
@@ -173,6 +189,24 @@ def imap_server(request, monkeypatch, tmp_path):
                         else:
                             stream.sendall(b'* LIST (\\Noselect) "/" "Hidden"\r\n* LIST () "/" "inbox"\r\n* LIST () "/" "A&-B"\r\n* LIST () "/" "&U,BTFw-"\r\n* LIST () "/" {7}\r\nArchive\r\n')
                         stream.sendall(tag + b' OK listed\r\n')
+                    elif verb == b'IDLE' and state.get('idle'):
+                        # Raising `arrived` says to everyone who waits that mail came (ssl only: `pending`).
+                        stream.sendall(b'+ idling\r\n')
+                        told = state.get('arrived', 0)
+                        state.setdefault('idling', set()).add(stream)
+                        try:
+                            while not (stream.pending() or select.select([stream], [], [], .02)[0]):
+                                if state.get('arrived', 0) != told:
+                                    told = state['arrived']
+                                    stream.sendall(f"* {len(state['messages'])} EXISTS\r\n".encode())
+                        finally:
+                            state['idling'].discard(stream)
+                        if not reader.readline():  # DONE, or the watch has gone
+                            return
+                        stream.sendall(tag + b' OK idled\r\n')
+                    elif verb == b'LOGOUT':
+                        stream.sendall(b'* BYE\r\n' + tag + b' OK bye\r\n')
+                        return
                     else:
                         raise AssertionError('Unexpected IMAP command')
             except (OSError, ValueError):

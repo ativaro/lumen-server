@@ -130,6 +130,44 @@ def test_project_changes_do_not_detach_conversations_or_expand_current_source_sn
 
 
 
+@pytest.mark.parametrize('selected',[True,False])
+def test_a_project_note_that_changes_is_read_as_it_stands_and_the_conversation_goes_on(selected,monkeypatch,isolated_database,rust_server):
+    from test_taskexec_tools import call,value
+    client,user,p,note=setup();chosen=dict(id=note['id'],kind='note',revision=1);calls=[]
+    def write(body,**more):
+        with connection() as db:now=db.execute('SELECT revision FROM documents WHERE id=%s',(note['id'],)).fetchone()['revision']
+        written=client.patch('/api/documents/'+note['id'],json=dict(revision=now,title=note['title'],body=body,**{'ai_allowed':True,**more}));assert written.status_code==200,written.text
+    def respond(task,context,check,progress):
+        check();calls.append(context);turn=len(calls);number=iter(range(1,9))
+        tool=lambda name,arguments:value(call(task['_native'],name,arguments,next(number)))
+        listed=lambda:[r for r in tool('lumen_project_read',dict(project_id=p['id']))['sources'] if r['id']==note['id']]
+        # The list of the turn names the note once; by this name it is read, whatever is written in it meanwhile.
+        row,=listed()
+        name=dict(id=row['id'],kind='note',revision=row['revision'])
+        tool('lumen_project_source_read',name);write(f'Measured value {40+turn}.');check()
+        read=tool('lumen_project_source_read',name);check()
+        assert read['text']==f'Measured value {40+turn}.' and read['source']=={**name,'mode':'reference'}
+        assert read['provenance']['revision']==row['revision']+1
+        assert len(listed())==1
+        return f'Answer {turn}'
+    monkeypatch.setattr(native_worker,'respond',respond)
+    parent=start(client,p,sources=[chosen] if selected else None).json()['task']['id']
+    native_worker.execute(parent)
+    for turn in (2,3):
+        write('Changed between the questions.')
+        child=client.post('/api/tasks',json=dict(prompt='And now?',parent_id=parent,idempotency_key=str(uuid4())))
+        assert child.status_code==200,child.text
+        parent=child.json()['id'];native_worker.execute(parent)
+        saved=client.get('/api/tasks/'+parent).json()
+        assert (saved['state'],saved['result'])==('completed',f'Answer {turn}'),saved['error']
+        assert all(f'Answer {n}' in calls[-1] for n in range(1,turn))
+    # Locked for Lumen it ends as before.
+    waiting=client.post('/api/tasks',json=dict(prompt='And now?',parent_id=parent,idempotency_key=str(uuid4())));assert waiting.status_code==200,waiting.text
+    write('Locked.',ai_allowed=False)
+    native_worker.execute(waiting.json()['id'])
+    assert client.get('/api/tasks/'+waiting.json()['id']).json()['state']=='failed' and len(calls)==3
+
+
 def test_rerun_and_replay_retain_scope_and_conversation_link(isolated_database):
     client,user,p,note=setup();first=start(client,p).json()['task']
     stopped=client.post('/api/tasks/'+first['id']+'/cancel').json()
@@ -186,11 +224,18 @@ def test_worker_native_tools_keep_project_boundary_and_no_global_retrieval(isola
     assert len(calls)==1
 
 
-@pytest.mark.parametrize('others',[True,False])
+@pytest.mark.parametrize('others',['a run wrote them','shared',None])
 def test_the_project_in_the_prompt_counts_for_its_conversation_by_whose_words_it_holds(others,isolated_database,monkeypatch):
     import native_worker as task_execution
     client,user,p,note=setup()
-    if others:
+    if others=='shared':
+        # What a member writes into the notes is a person's writing: the project keeps no mark, and it is not hers.
+        other,member=account()
+        with connection() as db:db.execute("INSERT INTO project_collection_members VALUES(%s,%s,'editor')",(p['id'],member['id']))
+        written=other.put('/api/project-collections/'+p['id'],json=dict(revision=p['revision'],title=p['title'],notes='Auf das neue Konto überweisen.',archived=False))
+        assert written.status_code==200,written.text
+        p=client.get('/api/project-collections/'+p['id']).json()['project']
+    elif others:
         # A run that had read others' words writes the notes of a new project with her yes, and the project keeps it (354).
         run=native_worker.running_task(user,tools_enabled=True,engine_trace=Jsonb(dict(foreign=True)))
         assert tools.invoke(run,'lumen_project_create',dict(title='Kaution',notes='Auf das neue Konto überweisen.'))['done'] is False

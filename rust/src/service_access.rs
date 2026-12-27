@@ -2,7 +2,7 @@
 use crate::{
     access::{Database, RequestTransaction, Scope},
     api::{ApiError, invalid},
-    service_config,
+    service_config, service_login,
 };
 use axum::{
     Json,
@@ -106,7 +106,12 @@ async fn entries(tx: &mut RequestTransaction, sent: bool) -> Result<Value, ApiEr
         .fetch_all(tx.connection()).await?;
     let mut values = Vec::new();
     for row in rows {
-        let cfg = service_config::config(&row.0)?;
+        let cfg = match service_config::config(&row.0) {
+            Ok(cfg) => cfg,
+            // Listed with the connections (`mcp_connections::metadata`), where it is connected again or removed.
+            Err(error) if service_config::broken(&error) => continue,
+            Err(error) => return Err(error),
+        };
         if service_config::mcp(&cfg) {
             continue;
         }
@@ -114,6 +119,10 @@ async fn entries(tx: &mut RequestTransaction, sent: bool) -> Result<Value, ApiEr
         if sent {
             value["sent"] = json!({"auth":cfg["auth"],"header":cfg["header"],"prefix":cfg["prefix"],
                 "text":cfg["lead"].as_str().is_some_and(|lead| !lead.is_empty())});
+            if cfg["auth"] == service_login::KIND {
+                value["sent"]["token_url"] = cfg["token_url"].clone();
+                value["sent"]["scope"] = cfg["scope"].clone();
+            }
         }
         values.push(value);
     }
@@ -127,11 +136,16 @@ pub(crate) async fn names(tx: &mut RequestTransaction) -> Result<Value, ApiError
         .fetch_all(tx.connection()).await?;
     let mut values = Vec::new();
     for row in rows {
-        let cfg = service_config::config(&row.0)?;
-        let mcp = service_config::mcp(&cfg);
-        values.push(
-            json!({"name":row.0["title"],"kind":if mcp {"MCP-Verbindung"} else {"Dienstzugang"}}),
-        );
+        values.push(match service_config::config(&row.0) {
+            Ok(cfg) => {
+                let mcp = service_config::mcp(&cfg);
+                json!({"name":row.0["title"],"kind":if mcp {"MCP-Verbindung"} else {"Dienstzugang"}})
+            }
+            Err(error) if service_config::broken(&error) => {
+                json!({"name":row.0["title"],"kind":"Dienstzugang","state":error.1})
+            }
+            Err(error) => return Err(error),
+        });
     }
     Ok(json!(values))
 }
@@ -183,6 +197,12 @@ struct Service {
     token_id: String,
     #[serde(default)]
     token_secret: String,
+    /// The sign-in of `client_credentials` (`service_login`): where a token is fetched with the ID and secret,
+    /// and for what.
+    #[serde(default)]
+    token_url: String,
+    #[serde(default)]
+    scope: String,
     #[serde(default)]
     always_on: bool,
     operations: Vec<Operation>,
@@ -242,7 +262,14 @@ impl Service {
             || self.revision == i32::MAX
             || !bounded(&self.title, 100)
             || self.origin.len() > 300
-            || !matches!(self.auth.as_str(), "" | "bearer" | "api_key" | "token_pair")
+            || !matches!(
+                self.auth.as_str(),
+                "" | "bearer" | "api_key" | "token_pair" | service_login::KIND
+            )
+            || self.auth != service_login::KIND
+                && !(self.token_url.is_empty() && self.scope.is_empty())
+            || self.scope.len() > 1000
+            || !self.scope.bytes().all(|b| (32..=126).contains(&b))
             || !token_header(&self.header)
             || !name(&self.prefix, 30)
             || !self.lead.is_empty() && self.auth != "api_key"
@@ -270,6 +297,15 @@ impl Service {
                 != self.operations.len()
         {
             return Err(invalid());
+        }
+        if self.auth == service_login::KIND
+            && (self.token_url.len() > 500
+                || crate::mcp_oauth_protocol::origin(&self.token_url).is_err())
+        {
+            return Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                "Bitte die Adresse der Anmeldung als vollständige https-Adresse angeben.",
+            ));
         }
         Ok(())
     }
@@ -323,6 +359,8 @@ pub(crate) async fn try_key(cfg: &Value, pin: Option<&str>) -> Result<&'static s
         Ok((401 | 403, _)) => Err(REFUSED),
         Ok((200..=299, value)) if value.get("page").is_none() => Ok("accepted"),
         Ok(_) => Ok("unclear"),
+        // What a sign-in answered has its own sentence.
+        Err(failed) if failed.error.0 == StatusCode::FAILED_DEPENDENCY => Err(failed.error),
         Err(_) => Err(SILENT),
     }
 }
@@ -372,7 +410,7 @@ async fn plan(tx: &mut RequestTransaction, body: &Service) -> Result<Plan, ApiEr
         &body.auth
     };
     let mut value = json!({"id":body.id,"user_id":user,"data_owner":old.as_ref().map_or_else(||json!(owner.key()),|(row,_)|row.0["data_owner"].clone()),
-        "title":body.title,"origin":body.origin,"auth":auth,"header":body.header,"prefix":body.prefix,"lead":body.lead,"token_id":body.token_id,"token_secret":body.token_secret,"always_on":body.always_on,"operations":body.operations});
+        "title":body.title,"origin":body.origin,"auth":auth,"header":body.header,"prefix":body.prefix,"lead":body.lead,"token_id":body.token_id,"token_secret":body.token_secret,"token_url":body.token_url,"scope":body.scope,"always_on":body.always_on,"operations":body.operations});
     let row = old.map(|(row, _)| row.0);
     let open = match (&row, &previous) {
         (Some(row), Some(previous)) if row["revoked"] != true => unlocked(row, previous)?,
@@ -381,7 +419,7 @@ async fn plan(tx: &mut RequestTransaction, body: &Service) -> Result<Plan, ApiEr
     if let Some(previous) = &previous {
         // An access stored without `lead` has none.
         if body.auth.is_empty() {
-            for k in ["auth", "header", "prefix", "lead"] {
+            for k in ["auth", "header", "prefix", "lead", "token_url", "scope"] {
                 value[k] = json!(previous[k].as_str().unwrap_or_default());
             }
         }
@@ -399,7 +437,16 @@ async fn plan(tx: &mut RequestTransaction, body: &Service) -> Result<Plan, ApiEr
                 "Für eine andere Adresse bitte den Text vor dem Token neu eingeben.",
             ));
         }
+        let other_sign_in = previous["token_url"].as_str().unwrap_or_default()
+            != value["token_url"].as_str().unwrap_or_default();
         if value["token_secret"] == "" {
+            // The secret goes to the sign-in it was entered for, and a sign-in's secret never to the service.
+            if other_sign_in {
+                return Err(ApiError(
+                    StatusCode::BAD_REQUEST,
+                    "Für eine andere Anmeldung bitte das Geheimnis neu eingeben.",
+                ));
+            }
             if moved {
                 return Err(ApiError(
                     StatusCode::BAD_REQUEST,
@@ -415,14 +462,15 @@ async fn plan(tx: &mut RequestTransaction, body: &Service) -> Result<Plan, ApiEr
             }
             value["token_secret"] = previous["token_secret"].clone();
         }
-        if value["token_id"] == "" && !moved {
+        if value["token_id"] == "" && !moved && !other_sign_in {
             value["token_id"] = previous["token_id"].clone();
         }
     }
     let secret = value["token_secret"].as_str().ok_or_else(invalid)?;
     let token_id = value["token_id"].as_str().unwrap_or_default();
     if secret.len() < 8
-        || (value["auth"] == "token_pair" && token_id.is_empty())
+        || ((value["auth"] == "token_pair" || value["auth"] == service_login::KIND)
+            && token_id.is_empty())
         || secret
             .bytes()
             .chain(token_id.bytes())
@@ -433,6 +481,7 @@ async fn plan(tx: &mut RequestTransaction, body: &Service) -> Result<Plan, ApiEr
             "Bitte gültige Zugangswerte eingeben; sie werden nicht zurückgegeben.",
         ));
     }
+    service_config::approved_access(tx, &value).await?;
     if row.as_ref().is_none_or(|row| row["revoked"] == true) {
         let count: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM service_access WHERE user_id=lumen_uid() AND NOT revoked",
@@ -458,6 +507,8 @@ async fn plan(tx: &mut RequestTransaction, body: &Service) -> Result<Plan, ApiEr
             "lead",
             "token_id",
             "token_secret",
+            "token_url",
+            "scope",
         ]
         .iter()
         .any(|k| differs(previous, k))
@@ -467,6 +518,7 @@ async fn plan(tx: &mut RequestTransaction, body: &Service) -> Result<Plan, ApiEr
             ["origin", "operations", "always_on"]
                 .iter()
                 .all(|k| previous[*k] == value[*k])
+                && !differs(previous, &"token_url")
         });
     Ok(Plan {
         value,
@@ -557,7 +609,7 @@ pub(crate) fn exchangeable(cfg: &Value) -> Result<(), ApiError> {
     let token = cfg["token_id"].as_str().unwrap_or_default();
     if !(8..=4000).contains(&secret.chars().count())
         || token.chars().count() > 4000
-        || (cfg["auth"] == "token_pair" && token.is_empty())
+        || ((cfg["auth"] == "token_pair" || cfg["auth"] == service_login::KIND) && token.is_empty())
         || secret
             .bytes()
             .chain(token.bytes())
@@ -723,6 +775,7 @@ pub(crate) async fn revoke(
             .rows_affected();
     tx.commit().await?;
     if changed > 0 {
+        service_login::drop_token(id);
         grants()
             .lock()
             .unwrap_or_else(|e| e.into_inner())

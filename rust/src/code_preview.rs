@@ -1,5 +1,6 @@
 //! Restricted Code previews: a one-time launch ticket opens a private random origin per window,
 //! and every request, chunk and socket message rechecks the issuing session and project.
+use crate::held::Watched as _;
 use crate::{
     access::{Database, Device, Error, RequestTransaction, Scope},
     api::{ApiError, invalid},
@@ -171,6 +172,7 @@ pub(crate) async fn runtime(
         .request(method, runtime_url(&endpoint(tx.session.id, entry, path)))
         .bearer_auth(token)
         .header("x-lumen-code-head", head)
+        .watched()
         .send()
         .await
         .map_err(|_| RUNTIME_DOWN)?;
@@ -869,7 +871,7 @@ async fn window_request(
             None,
         )));
     }
-    let upstream = match outgoing.send().await {
+    let upstream = match outgoing.watched().send().await {
         Ok(response) => response,
         Err(_) => {
             return Err(failure
@@ -1007,7 +1009,7 @@ async fn bridge(db: Database, request: Request) -> Result<Response, ApiError> {
             Some(retained.clone()),
         )));
     }
-    let sent = outgoing.send().await;
+    let sent = outgoing.watched().send().await;
     // Release the writer as soon as the runner answered.
     if let Some(tx) = retained.lock().await.take() {
         tx.commit().await?;

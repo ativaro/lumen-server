@@ -75,9 +75,10 @@ You need:
 
 - A computer with **Ubuntu 26.04 LTS (Server or Desktop) or Debian 13** (x86_64, at least 2 processor cores and 4 GB of memory). Other Linux systems with Docker Engine and Docker Compose work too. ARM and rootless Docker do not.
 - **AVX2** for the local meaning search, and Linux kernel 6.12 or newer (Landlock ABI 6) for the sandbox of the AI engine. Ubuntu 26.04 LTS and Debian 13 have a new enough kernel. In a virtual machine, set the processor type to "host".
-- Room for Docker, updates and your own content: 20 GB of free disk space is a good start. On a fresh server the installation uses about 6.7 GiB, the seven images included. While nothing runs, the whole machine needs about 1.4 GiB of memory, about 500 MiB of it for the meaning search, which all accounts share. Tasks that run programs need more (2.4 GiB at the peak in our measurement).
+- Room for Docker, updates and your own content: 20 GB of free disk space is a good start. On a fresh server the installation uses about 6.5 GiB, the seven images and OpenCode included. While nothing runs, the whole machine needs about 1.4 GiB of memory, about 500 MiB of it for the meaning search, which all accounts share. Tasks that run programs need more (2.4 GiB at the peak in our measurement).
 - For meetings from other devices: ports 7881/TCP and 7882/UDP reachable, besides the web port (Lumen takes the next free pair if one is in use). See [Meetings](deploy/container/README.md).
-- Internet access (GitHub and `ghcr.io`). The images are public: no account and no access key are needed, and nothing is built. A fresh installation downloads about 2.2 GB, and about 120 MiB of system packages for Docker if it is missing. Without the download the command takes about a minute on two processor cores.
+- Internet access (GitHub and `ghcr.io`). The images are public: no account and no access key are needed, and nothing is built. A fresh installation downloads about 1.9 GB of images, and about 120 MiB of system packages for Docker if it is missing. Without the download the command takes about a minute on two processor cores.
+- At its first start Lumen also downloads OpenCode, the program that carries out its model runs, from its makers on GitHub (about 130 MB); their terms apply to it. Tasks wait until it is there and then start by themselves, and Lumen shows how far it is. If the server cannot download it, copy `opencode-linux-x64-baseline.tar.gz` of the version named in [the third-party notices](THIRD_PARTY_NOTICES.md), unchanged, into the engine folder: `sudo install -m 0644 opencode-linux-x64-baseline.tar.gz /srv/lumen/instance/app/code-runtime/engine/` (another data folder has `app/code-runtime/engine/` in it). Lumen picks it up within five minutes. See [OpenCode](deploy/container/README.md#opencode).
 
 Copy this into a terminal on the server and press Enter. If it asks for a password, it is the one you sign in with; on a Debian without `sudo` it is the `root` password.
 
@@ -107,6 +108,7 @@ The server runs from `/srv/lumen`; see [Day to day](#day-to-day). The full guide
 
 - **The package:** the file `lumen-server-<revision>.tar.gz` of the latest release of this repository, with its `SHA256SUMS`. `install.sh` (in this repository) refuses a package whose checksum does not match.
 - **The images:** the services run from images in `ghcr.io/ativaro`. The package names each one by its digest.
+- **OpenCode:** it is in none of these images. The server downloads the release that [`deploy/engine/upstream.json`](deploy/engine/upstream.json) pins from [its makers](https://github.com/anomalyco/opencode/releases) and starts it only if size and checksum match.
 - **The update channel:** the file [`release.json`](release.json) at the root of this repository names the current release and its image digests. It is signed. The package brings the address of the channel and the public key [`release.pub`](release.pub), and the update service accepts only a release whose Ed25519 signature matches that key (see [Server updates](docs/server-updates.md)).
 - **The key:** the SHA-256 fingerprint of the public key (its DER form) is
 
@@ -122,7 +124,7 @@ The server runs from `/srv/lumen`; see [Day to day](#day-to-day). The full guide
 
 #### Source code of the third-party software
 
-The images contain free-software programs of other projects, for example Debian and Alpine packages, FFmpeg and the Bun runtime that the OpenCode program carries. [`licenses/SOURCE-OFFER.txt`](licenses/SOURCE-OFFER.txt) names what the source set holds. The set is offered free of charge as the image `ghcr.io/ativaro/lumen-sources` (one tag per release, named after its revision, and `latest`). You need Docker and no account:
+The images contain free-software programs of other projects, for example Debian and Alpine packages and FFmpeg. [`licenses/SOURCE-OFFER.txt`](licenses/SOURCE-OFFER.txt) names what the source set holds. The set is offered free of charge as the image `ghcr.io/ativaro/lumen-sources` (one tag per release, named after its revision, and `latest`). You need Docker and no account:
 
 ```sh
 docker create --name lumen-sources ghcr.io/ativaro/lumen-sources:latest x
@@ -141,7 +143,7 @@ Instead of the one command you can build the images yourself. This needs, beside
 - Docker Engine running as a system service, with Docker Compose and Docker Buildx, and your user allowed to use it. On Ubuntu the packages are `docker.io`, `docker-compose-v2` and `docker-buildx`.
 - Internet access for the public build dependencies. Python and Node are not needed on the host.
 
-The images are large and take several GiB. ARM, rootless Docker and a Docker engine on another machine are not supported.
+The images are large and take several GiB. An image you build yourself contains OpenCode. ARM, rootless Docker and a Docker engine on another machine are not supported.
 
 In a clone of this repository:
 

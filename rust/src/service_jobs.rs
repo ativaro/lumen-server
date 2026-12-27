@@ -104,8 +104,26 @@ pub(crate) async fn waiting(tx: &mut RequestTransaction, task: Uuid) -> Result<b
     Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM service_calls WHERE task_id=$1 AND user_id=lumen_uid() AND state IN ('pending','executing')) OR EXISTS(SELECT 1 FROM assistant_tool_calls WHERE task_id=$1 AND actor_id=lumen_uid() AND decision_state='pending')")
         .bind(task).fetch_one(tx.connection()).await?)
 }
+/// The catalogue entry of a handed service whose saved data cannot be used. One that is no longer the version the
+/// task was handed is refused like any changed service.
+async fn unavailable(
+    tx: &mut RequestTransaction,
+    service: Uuid,
+    revision: i32,
+    error: ApiError,
+) -> Result<Value, ApiError> {
+    let sql = "SELECT title,revision FROM service_access WHERE id=$1 AND user_id=lumen_uid()";
+    let (title, stored): (String, i32) = sqlx::query_as(sql)
+        .bind(service)
+        .fetch_one(tx.connection())
+        .await?;
+    if stored != revision {
+        return Err(error);
+    }
+    Ok(json!({"id":service,"title":title,"unavailable":error.1}))
+}
 /// taskexec: the services handed to the task with their operations, by the task's current authority
-/// (`service_tool.rs`). Nobody watching: only the reading operations are listed.
+/// (`service_tool.rs`).
 pub(crate) async fn task_catalogue(
     db: &Database,
     task_id: Uuid,
@@ -126,17 +144,17 @@ pub(crate) async fn task_catalogue(
             .as_i64()
             .and_then(|v| i32::try_from(v).ok())
             .ok_or_else(invalid)?;
-        let (row, cfg) =
-            crate::service_decision::delegated(&mut tx, &task, service, revision).await?;
-        let mut metadata = crate::service_access::metadata(&row, &cfg)?;
-        // Nobody watching: nothing is sent to a service that changes something (`service_calls::propose_as`).
-        if task["watched"] != true {
-            metadata["operations"]
-                .as_array_mut()
-                .ok_or_else(invalid)?
-                .retain(|op| op["method"] == "GET");
-        }
-        catalogue.push(metadata);
+        let found = crate::service_decision::delegated(&mut tx, &task, service, revision).await;
+        let (row, cfg) = match found {
+            Ok(found) => found,
+            // The other services of the task stay usable; this one is named with the reason.
+            Err(error) if crate::service_config::broken(&error) => {
+                catalogue.push(unavailable(&mut tx, service, revision, error).await?);
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
+        catalogue.push(crate::service_access::metadata(&row, &cfg)?);
     }
     live(&mut tx, task_id, generation).await?;
     tx.commit().await?;

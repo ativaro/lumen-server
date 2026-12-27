@@ -2,10 +2,13 @@
 use crate::{
     access::{Database, ToolCall},
     api::{ApiError, invalid},
+    calendar_proposals::{self as proposals, Asked, Target},
     mail_folders::Principal,
 };
+use axum::http::StatusCode;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use uuid::Uuid;
 
 #[derive(Deserialize)]
@@ -42,9 +45,22 @@ struct Filters<T> {
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Change {
+struct Edit {
     calendar_id: Uuid,
-    change: crate::calendar_proposals::Change,
+    change: Change,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Change {
+    request_id: Uuid,
+    /// `id` and `revision` as read, and only the fields that change.
+    event: BTreeMap<String, Value>,
+    #[serde(default)]
+    whole_series: bool,
+    #[serde(default)]
+    occurrence: Option<String>,
+    #[serde(default)]
+    cancel: bool,
 }
 
 pub(crate) async fn execute(
@@ -75,15 +91,43 @@ pub(crate) async fn execute(
         }
         "lumen_inbox_calendar_edit" => {
             operation.ok_or_else(invalid)?;
-            let args: Change = serde_json::from_value(args).map_err(|_| invalid())?;
-            let target = args.change.event.id;
-            crate::calendar_proposals::prepare_local(
+            let Edit {
+                calendar_id,
+                change,
+            } = serde_json::from_value(args).map_err(|_| invalid())?;
+            // A connected calendar is changed at its provider, and from Lumen only as far as the app does there.
+            let connected: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM calendar_external_collections WHERE id=$1)",
+            )
+            .bind(calendar_id)
+            .fetch_one(call.request.connection())
+            .await?;
+            if connected {
+                return Err(ApiError(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "Verbundener Kalender: Absagen und einzelne Termine einer Serie gehen nur im ursprünglichen Kalender. Andere Änderungen dort schlägt lumen_calendar_propose vor.",
+                ));
+            }
+            let mut fields = change.event;
+            let id = fields
+                .remove("id")
+                .and_then(|v| v.as_str()?.parse().ok())
+                .ok_or_else(invalid)?;
+            let revision = fields
+                .remove("revision")
+                .and_then(|v| i32::try_from(v.as_i64()?).ok())
+                .ok_or_else(invalid)?;
+            proposals::prepare_local(
                 &mut call.request,
-                args.calendar_id,
-                args.change.event,
-                Some(args.change.request_id),
-                Some(target),
-                args.change.whole_series,
+                calendar_id,
+                Asked::Named { revision, fields },
+                Some(change.request_id),
+                Some(Target {
+                    id,
+                    whole_series: change.whole_series,
+                    occurrence: change.occurrence,
+                    cancel: change.cancel,
+                }),
             )
             .await?
         }
@@ -99,21 +143,27 @@ pub(crate) async fn execute(
                 fields.insert("recurrence".into(), json!({}));
             }
             fields.insert("id".into(), json!(id));
+            // No zone named: the person's own. A series under UTC would slip an hour at the change of the clocks.
+            if fields
+                .get("timezone")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .is_empty()
+            {
+                let zone = crate::notification_delivery::settings(&mut call.request)
+                    .await?
+                    .zone()
+                    .to_owned();
+                fields.insert("timezone".into(), json!(zone));
+            }
             let event = serde_json::from_value(args).map_err(|_| invalid())?;
-            crate::calendar_proposals::prepare_local(
-                &mut call.request,
-                calendar,
-                event,
-                None,
-                None,
-                false,
-            )
-            .await?
+            proposals::prepare_local(&mut call.request, calendar, Asked::Whole(event), None, None)
+                .await?
         }
         _ => {
             // A calendar's server answers while no lock is held on the task.
             let name = call.name.clone();
-            call.finish().await?;
+            call.release().await?;
             return remote(db, &name, args, operation, Principal::Call(proof)).await;
         }
     };
@@ -125,9 +175,21 @@ pub(crate) async fn execute(
 fn linked(result: &mut Value) {
     for item in result["items"].as_array_mut().into_iter().flatten() {
         if let (Some(calendar), Some(id)) = (item["calendar_id"].as_str(), item["id"].as_str()) {
-            item["link"] = json!(format!("/?app=inbox&calendar={calendar}&event={id}"));
+            let link = format!("/?app=inbox&calendar={calendar}&event={id}");
+            item["link"] = json!(one_time_link(link, item, item["occurrence_key"].as_str()));
         }
     }
+}
+
+/// The address of the appointment `shown`. One time of a series is named by its `occurrence_key`, as the app does; a
+/// single one needs none and is still found after it moved.
+pub(crate) fn one_time_link(mut link: String, shown: &Value, occurrence: Option<&str>) -> String {
+    let series = shown["repeat"].as_str().is_some_and(|kind| kind != "none");
+    if let Some(key) = occurrence.filter(|_| series) {
+        link.push_str("&occurrence=");
+        link.extend(form_urlencoded::byte_serialize(key.as_bytes()));
+    }
+    link
 }
 
 /// The tools that ask a calendar's server; every transaction of theirs proves the call again.
@@ -193,7 +255,7 @@ async fn remote(
                 .ok_or_else(invalid)?
                 .insert("id".into(), json!(operation.ok_or_else(invalid)?));
             let event = serde_json::from_value(args).map_err(|_| invalid())?;
-            crate::calendar_proposals::prepare_external(db, principal, event).await
+            proposals::prepare_external(db, principal, event).await
         }
         _ => Err(invalid()),
     }

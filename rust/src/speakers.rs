@@ -5,11 +5,11 @@
 //! number of the speaker in front of each Stelle. No voice print, nothing across recordings.
 use crate::{
     media_catalog,
-    taskexec_audio::{RECORDING, digest, engine, mark, segments, text, wav},
+    taskexec_audio::{digest, engine, mark, text, wav},
     taskexec_engine::{Failure, Guard},
 };
-use serde_json::Value;
 use std::{
+    io::{Read, Seek, SeekFrom},
     path::Path,
     process::Stdio,
     time::{Duration, Instant},
@@ -37,6 +37,7 @@ pub(crate) async fn label(
     directory: &Path,
     guard: &impl Guard,
     text_without: String,
+    parts: Vec<(u64, u64, String)>,
 ) -> Result<String, Failure> {
     let Some((model, expected)) = media_catalog::speakers() else {
         return Ok(text_without);
@@ -45,11 +46,6 @@ pub(crate) async fn label(
     if text_without.is_empty() || !runtime.is_file() {
         return Ok(text_without);
     }
-    let raw = tokio::fs::read(directory.join("transcript.json"))
-        .await
-        .map_err(other)?;
-    let data: Value = serde_json::from_slice(&raw).map_err(other)?;
-    let parts = segments(&data, RECORDING.seconds).ok_or(Failure::Other)?;
     if parts.len() < 2 {
         return Ok(text_without);
     }
@@ -70,6 +66,8 @@ pub(crate) async fn label(
     .map_err(other)?;
     guard.progress("Stimmen werden unterschieden …").await?;
     let started = Instant::now();
+    // The work grows with the Stellen, and so does the time a stuck run is given up after.
+    let more = parts.len() as u64;
     let (root, program, weights, library) = (
         text(directory)?,
         text(&std::env::current_exe().map_err(other)?)?,
@@ -85,12 +83,12 @@ pub(crate) async fn label(
             "env": {"HOME": root, "LANG": "C.UTF-8", "ORT_DISABLE_TELEMETRY": "1"},
             "parent": std::process::id(),
             "chdir": true,
-            "limits": {"memory": 2u64 << 30, "file": 1u64 << 20, "cpu": 1200},
+            "limits": {"memory": 2u64 << 30, "file": 1u64 << 20, "cpu": 1200 + 2 * more},
             "scope": {"read_only": [weights, library]},
         }),
         Stdio::null(),
         guard,
-        || (started.elapsed() > Duration::from_secs(600)).then_some(LATE),
+        || (started.elapsed() > Duration::from_secs(600 + more)).then_some(LATE),
         FAILED,
     )
     .await;
@@ -168,18 +166,19 @@ fn run(arguments: &[String]) -> Result<(), String> {
         return Err("usage".into());
     };
     let directory = Path::new(directory);
-    let raw = std::fs::read(directory.join("audio.wav")).map_err(|e| e.to_string())?;
-    let audio = wav(&raw).ok_or("audio")?;
+    // A long recording is not read as a whole: its head here, then one Stelle at a time.
+    let mut file = std::fs::File::open(directory.join("audio.wav")).map_err(|e| e.to_string())?;
+    let mut head = Vec::new();
+    (&mut file)
+        .take(64 * 1024)
+        .read_to_end(&mut head)
+        .map_err(|e| e.to_string())?;
+    let audio = wav(&head).ok_or("audio")?;
     if (audio.channels, audio.width, audio.rate) != (1, 2, RATE as u32) {
         return Err("audio".into());
     }
-    let samples: Vec<f32> = audio
-        .data
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .map(|pair| f32::from(i16::from_le_bytes(*pair)))
-        .collect();
+    let length = file.metadata().map_err(|e| e.to_string())?.len();
+    let count = audio.frames.min(length.saturating_sub(audio.at) / 2) as usize;
     let spans: Vec<(u64, u64)> = serde_json::from_slice(
         &std::fs::read(directory.join("segments.json")).map_err(|e| e.to_string())?,
     )
@@ -192,15 +191,24 @@ fn run(arguments: &[String]) -> Result<(), String> {
     let mut vectors = Vec::with_capacity(spans.len());
     for (from, to) in spans {
         let (from, to) = (
-            (from as usize * RATE / 1000).min(samples.len()),
-            (to as usize * RATE / 1000).min(samples.len()),
+            (from as usize * RATE / 1000).min(count),
+            (to as usize * RATE / 1000).min(count),
         );
         vectors.push(if to.saturating_sub(from) < SHORTEST {
             None
         } else {
             let skip = (to - from).saturating_sub(LONGEST) / 2;
-            let piece = &samples[from + skip..to - skip];
-            Some(embed(&mut session, &fbank(piece, &banks))?)
+            let mut bytes = vec![0; (to - from - 2 * skip) * 2];
+            file.seek(SeekFrom::Start(audio.at + (from + skip) as u64 * 2))
+                .and_then(|_| file.read_exact(&mut bytes))
+                .map_err(|e| e.to_string())?;
+            let piece: Vec<f32> = bytes
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|pair| f32::from(i16::from_le_bytes(*pair)))
+                .collect();
+            Some(embed(&mut session, &fbank(&piece, &banks))?)
         });
     }
     let labels = cluster(&vectors, SAME);

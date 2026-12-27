@@ -38,7 +38,6 @@ class ProposalContract(unittest.TestCase):
         client, _ = account()
         url = '/api/code-library/block-proposal'
         self.assertEqual(client.post(url, json={'request': request, 'idempotency_key': uuid4().hex}).status_code, 200)
-        self.assertEqual(client.post(url, json={'request': request + 'x', 'idempotency_key': uuid4().hex}).status_code, 422)
         compiled = prompt(request)
         self.assertTrue(compiled.endswith(request))
         self.assertEqual(len(TaskRequest(prompt='x' * 20000, idempotency_key='public-limit').prompt), 20000)

@@ -14,10 +14,10 @@ REQUIRED = {
     "bun.lock",
     "LICENSE",
     "package.json",
-    "packages/app/package.json",
     "packages/cli/package.json",
     "packages/cli/script/build.ts",
     "packages/cli/script/app-assets.ts",
+    "packages/desktop/Cargo.lock",
     "packages/server/package.json",
 }
 LIMIT = 10 * 1024**2

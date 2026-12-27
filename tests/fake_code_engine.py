@@ -7,9 +7,12 @@ import os
 import sys
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 PASSWORD = os.environ["OPENCODE_SERVER_PASSWORD"]
 SESSIONS = {}
+# The server asks the engine it starts for the pinned version.
+VERSION = json.loads((Path(__file__).resolve().parents[1] / "deploy/engine/upstream.json").read_text())["version"]
 
 
 def laid():
@@ -42,7 +45,7 @@ class Handler(BaseHTTPRequestHandler):
         body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
         path = self.path.split("?")[0]
         if path == "/api/info":
-            return self.reply({"version": "2.4.6"})
+            return self.reply({"version": VERSION})
         if path == "/api/session" and self.command == "GET":
             return self.reply([])
         if path == "/api/plugin":
@@ -57,14 +60,10 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/session/active":
             return self.reply({})
         if path == "/api/session" and self.command == "POST":
-            from uuid import uuid4
-            title = json.loads(body or b"{}").get("title")
-            if title == "second, slowly":
-                time.sleep(1.5)
-            sid = "ses_second" if title in ("second", "second, slowly") else "ses_" + uuid4().hex
-            info = {"id": sid, "title": title, "time": {"updated": int(time.time()*1000)},
+            # As the engine does: it takes the given name, model, agent and rules.
+            info = {**json.loads(body), "time": {"updated": int(time.time()*1000)},
                     "projectID": "project", "location": {"directory": os.environ["LUMEN_CODE_DIRECTORY"]}}
-            SESSIONS[sid] = {"info": info, "messages": []}
+            SESSIONS[info["id"]] = {"info": info, "messages": []}
             return self.reply(info)
         if path == "/api/experimental/session/import":
             saved = json.loads(body)

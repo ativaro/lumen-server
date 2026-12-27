@@ -40,7 +40,7 @@ Automatic global memory learning stays off; pure text dictations are kept
 There are no special answers that depend on language or keywords.
 
 The existing context readers check RLS, device shares, AI consent, recipient
-group, revision/`context_revision` as well as file integrity. Project-bound
+group, file version/`context_revision` as well as file integrity. Project-bound
 attachments may exclusively be revocable `reference` links; `copy` is rejected
 with 403. Normal chats keep their previous copy semantics. Evidence is stored
 with source type, ID, version and provenance and is checked again before reuse in
@@ -54,9 +54,12 @@ reload; changed project metadata creates no duplicate here.
 
 New sources or additional conversations do not revoke the previous snapshot
 across the board. The next message takes a new allowed metadata inventory.
-A changed or withdrawn original piece of evidence that was already used, however,
-blocks the reuse of its old history. A new conversation with current versions can
-therefore become necessary. Project and original rights are checked even after
+A withdrawn original piece of evidence that was already used, or a file in another
+version, however, blocks the reuse of its old history. A new conversation with
+current versions can therefore become necessary. A note that only changed does not:
+a turn reads it as it stands, under the entry its source list gave it
+(`project_tool::standing`), and `provenance` names the version that was read.
+Project and original rights are checked even after
 withdrawal; the stored binding never silently falls back to a general chat here.
 
 Existing readers for files, notes and finished conversations are reused; no new

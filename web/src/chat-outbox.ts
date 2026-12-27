@@ -1,13 +1,14 @@
 import { pcmWav } from "./audio.ts";
+import { each, together } from "./chat-files.ts";
 import type { Waiting } from "./chat";
 
 // What this page is sending. An entry shows at once and keeps its key, so that sending it again stores nothing twice;
 // one person's entries of one chat leave one after the other, in the order they were written: one that did not go holds
 // back what was written after it, until it is sent again or discarded. Without a connection nothing is refused: the
-// entry waits and goes by itself once there is one. The list outlives the Chat page (another app does not stop a
+// entry waits and goes by itself once there is one; where it is known why it waits, `held` is that sentence. The list outlives the Chat page (another app does not stop a
 // sending) and a change of account in this tab; what has not left is also kept on the device, so a reload forgets none.
 // So is what has not been sent at all (words, what goes with them, a picked file); "Abmelden" takes all of it away.
-export type Outgoing = { key: string; owner: string; chat: string; seq?: number; error?: string; held?: boolean };
+export type Outgoing = { key: string; owner: string; chat: string; seq?: number; error?: string; held?: boolean | string };
 // Nobody waits behind what another account wrote here: that one cannot see it, so could neither send nor discard it.
 const line = (entry: Outgoing) => entry.owner + "/" + entry.chat;
 
@@ -19,8 +20,9 @@ export function createOutbox<T extends Outgoing>(
   deliver: (entry: T) => Promise<number>,
   /** What the entry says after it did not go. */
   refused: (error: unknown, entry: T) => Promise<Partial<T>>,
-  /** Whether it did not go only for want of a connection, and the wait for the next try. */
-  away?: { is: (error: unknown) => boolean; wait: () => Promise<unknown> },
+  /** Whether it did not go only for want of a connection (or why it waits, where that is known), and the wait for the
+   *  next try. */
+  away?: { is: (error: unknown) => boolean | string; wait: () => Promise<unknown> },
   device?: Kept<T>,
 ) {
   let entries: readonly T[] = [];
@@ -43,8 +45,9 @@ export function createOutbox<T extends Outgoing>(
       if (!entry || entry.error !== undefined) break;
       try { patch(entry.key, { seq: await deliver(entry), held: undefined } as Partial<T>); }
       catch (error) {
-        if (away?.is(error)) {
-          patch(entry.key, { held: true } as Partial<T>);
+        const held = away?.is(error);
+        if (away && held) {
+          patch(entry.key, { held } as Partial<T>);
           await away.wait();
           // On its way again: until it is there it can be neither changed nor discarded.
           patch(entry.key, { held: undefined } as Partial<T>);
@@ -216,12 +219,16 @@ const of = (owner: string) => IDBKeyRange.bound(owner + "/", owner + "/\uffff");
 
 // A week covers a weekend. Limit the local copy of a selection, never what can be sent.
 const week = 7 * 86400000;
-const tooLarge = (value: Waiting) => (value.more ?? []).reduce((size, file) => size + file.size, value.file.size) > 64 * 1024 ** 2;
+const most = 64 * 1024 ** 2;
+const tooLarge = (value: Waiting) => (value.more ?? []).reduce((size, file) => size + file.size, value.file.size) > most;
+/** The files of what waits that fit together into the local copy, in their order. */
+const fitting = (value: Waiting) => { let free = most; return together(each(value).filter(row => row.file.size <= free && (free -= row.file.size) >= 0)); };
 type Draft = { savedAt: number } & (Waiting | { pcm: Int16Array; name: string });
 const expired = (row: Draft) => row.savedAt <= Date.now() - week || ("file" in row && tooLarge(row));
 
 /** Files live at owner/chat. Until the recorder stops, keep just the new PCM blocks underneath
- *  that same key, in order. Rewriting a growing WAV four times a second would copy gigabytes. */
+ *  that same key, in order, and at the key itself what is picked meanwhile. Rewriting a growing WAV four times a second
+ *  would copy gigabytes. */
 export function attachmentStore() {
   const run = database("lumen-chat-picked", "picked");
   // A page can leave immediately after a click. Commit while it is still here, without
@@ -235,26 +242,33 @@ export function attachmentStore() {
   return {
     async get(owner: string, chat: string): Promise<Waiting | undefined> {
       const rows = await run<Draft[]>("readonly", store => store.getAll(range(owner + "/" + chat))).catch(() => []);
-      const first = rows[0];
-      if (!first || away.has(owner) || expired(first)) return;
-      if ("file" in first) return first;
-      const chunks = rows.flatMap(row => "pcm" in row ? [row.pcm] : []);
-      const blob = pcmWav(chunks);
-      return { file: new File([blob], first.name, { type: blob.type }), voice: Math.max(1, Math.round((blob.size - 44) / 32000)) };
+      if (away.has(owner)) return;
+      const kept = rows.filter(row => !expired(row));
+      const files = kept.flatMap(row => "file" in row ? each(row) : []);
+      // A recording that did not end comes first: it was begun before anything lay beside it.
+      const pieces = kept.flatMap(row => "pcm" in row ? [row] : []);
+      if (pieces.length) {
+        const blob = pcmWav(pieces.map(row => row.pcm));
+        files.unshift({ file: new File([blob], pieces[0].name, { type: blob.type }), voice: Math.max(1, Math.round((blob.size - 44) / 32000)) });
+      }
+      return together(files) ?? undefined;
     },
-    put(owner: string, chat: string, value: Waiting | null) {
+    /** What waits in a chat from now on; `recording`: one of its own runs, whose pieces stay. */
+    put(owner: string, chat: string, value: Waiting | null, recording = false) {
       if (away.has(owner)) return;
       const key = owner + "/" + chat;
       // A failed replacement (quota) must not resurrect an earlier selection. Commit the removal separately.
-      void save(store => store.delete(range(key)));
-      if (value && !tooLarge(value)) {
-        void save(store => store.put({ ...value, savedAt: Date.now() }, key));
-      }
+      void save(store => store.delete(recording ? key : range(key)));
+      const keep = (row: Waiting | null) => { if (row) void save(store => store.put({ ...row, savedAt: Date.now() }, key)); };
+      // A recording goes in by itself first: where the browser's store is full for what hangs on it, it stays.
+      if (value?.voice && value.more?.length) keep(fitting({ ...value, more: undefined }));
+      if (value) keep(fitting(value));
     },
+    /** One block of a running recording; answers nothing when it was not stored. */
     part(owner: string, chat: string, name: string, index: number, pcm: Int16Array) {
       if (away.has(owner)) return;
       const key = owner + "/" + chat + "/" + String(index).padStart(6, "0");
-      void save(store => store.put({ name, pcm, savedAt: Date.now() }, key));
+      return save(store => store.put({ name, pcm, savedAt: Date.now() }, key));
     },
     clean() {
       void run("readwrite", store => {

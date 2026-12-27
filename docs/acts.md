@@ -61,7 +61,7 @@ conversation there is a **second key** of the same device (`devices.seat_hash`, 
     `DELETE /api/proposals/{id}`, `POST /api/proposals/{id}/undo`), releasing a mail draft for sending
     (`POST /api/inbox/drafts/{id}/approve`) and approving a calendar change
     (`POST /api/calendar/proposals/{id}/approve`), both in the Inbox app, and in the chat window allowing
-    a held change by Lumen as well as taking it back (`POST /api/acts/{id}/decision`, `…/undo` for one step, `POST /api/acts/decision` and `/api/acts/undo` for a card; see below),
+    a held change by Lumen as well as taking it back (`POST /api/acts/{id}/decision`, `…/undo` for one step, `POST /api/acts/decision` and `/api/acts/undo` for a card; see below), and a change Lumen proposed in a run of that chat (the proposal routes above, with the device's rights to what it changes),
   - in every window, whatever counts for the person or lets others in: confirming a memory entry
     (`POST /api/memory/permissions`, `POST /api/documents` with `confirmed`), adding someone to a project or
     setting their role (`PUT /api/project-collections/{id}/members`), sharing a calendar or changing the role
@@ -88,7 +88,8 @@ conversation there is a **second key** of the same device (`devices.seat_hash`, 
   proposals and one-time permissions of a task and, with `services`, the service calls (`service_access::begin`):
   every permission with its key. Waking the conversation after their answer (`acts::woken`) also runs in this
   session. The window takes back a file only if the device also holds `drive` (for Photos `photos`), like the phone
-  (`file_upload::mobile_lock`). Infrastructure plans remain for the person in the browser. Deliberately not covered
+  (`file_upload::mobile_lock`). Infrastructure plans are not decided in this window: the person does that in the browser or
+  on the phone. Deliberately not covered
   remain the releases from the vault (`vault_use::approve`, `mcp_vault::approve`, area `vault_sync`): their body carries the
   decrypted secret of the vault, which a program with the device access alone does not have.
 - **Without the key the run says so itself (migration 265):** For a task that the
@@ -200,8 +201,8 @@ by the device capabilities. Decision of the user of 02.12.2026: a call through t
   error opaque (“Error executing tool …”); it passes on this text and the “read only” one of a preparation
   (`acts::refusal`), because the model needs the way.
 - **Services:** `lumen_service_call` still reads (GET). A changing operation no longer creates the browser approval,
-  but is refused with the same text, just as `lumen_service_propose` is not offered in a run nobody watches
-  (`service_calls::propose_as`). The server determines the method from the stored service operation and checks the same contract as in a run. With an external program it does not know the content read before. A call assembled externally could pass this content on to the service. For a change, therefore, a personal conversation with subsequent approval is intended.
+  but is refused with the same text (`service_calls::propose_as`), while a run nobody watches keeps the change as a
+  card for her. The server determines the method from the stored service operation. With an external program it does not know the content read before. A call assembled externally could pass this content on to the service. For a change, therefore, a personal conversation with subsequent approval is intended.
 - **Transcript, script and reading aloud:** A paired program receives the refusal for a direct call. It can, for example, give the recording as a file reference with “Transcribe this recording” to `lumen_server_submit`. This handover starts only an ordinary task with its rights. The input does not guarantee a finished media file. The personal server conversation is available for direct media creation.
 - **Notification:** `lumen_notification_send` remains (`records`), but, like that of a run nobody watches, counts as
   spoken on its own: the person's choice for such notices applies, and it waits for their quiet hours
@@ -321,7 +322,7 @@ Even with the switch on and “without asking” the following applies: if the r
 changes (`acts::hold`). What decides is the same determination as for the
 outflow guard (`outflow::foreign`, the SQL function `lumen_run_foreign`): a completed receipt of a
 tool with `reads_foreign: true` in the conversation, or of a tool with `reads_foreign: "content"` whose
-answer reported foreign content (`holds_foreign`: notes and memory, project list and project, earlier turns, the areas notes and runs of
+answer reported foreign content (`holds_foreign`: notes and memory, project list and project, Devices & contracts, earlier turns, the areas notes and runs of
 `lumen_news_since`; what the person or a clean run wrote themselves does not count; the list of tasks and the
 history of a routine always count), the answer of a remote service or an
 external trigger (`routine_events`), plus attachments and sources handed along and foreign content in the task of the
@@ -338,25 +339,36 @@ by the card beforehand: the property `undo` of every `changes` line names the re
 (`ToolCall::allowed`), puts `_undo` with the operation and what it needs (revision afterwards, values before) into its result
 (`acts::way_back`); `acts_tool` takes it out and keeps it in `acts.undo`, never in `acts.result`, so it does not reach the
 model. If the tool changes the revision of a project or a mail, it adds `target`, `from` and `to`: several steps of one card on the same project or the same mail thereby recalculate the revision from “when held” to “now” when permitted (`acts::chain`, only over the completed steps of the same card; what someone else changed in between remains a conflict), and taking back runs in reverse order over the same chain (`acts::chain_back`). “Take back” then goes through `undo.op` (`acts::reverse`), the list reports `can_undo` only for steps with
-`undo.op`; without `op` it stays at “This cannot be taken back.” (migration 400). The same permission does not count twice, the same call twice waits only once. The house (`lumen_house_read`, a
+`undo.op`; without `op` it stays at “This cannot be taken back.” (migration 400). The same permission does not count twice, the same call twice waits only once. Where the run that holds the step has ended and a later one asks for the same change (“Try again”, `acts::hold`), the step and its notice go over to that run, so that it is the one that says that something waits. The house (`lumen_house_read`, a
 service answer) and an event like “front door open” count too.
 
-**A card with several steps is one request.** The page sends permitting, rejecting and taking back of a card as `POST /api/acts/decision` (`{ids, allow}`) and `POST /api/acts/undo` (`{ids}`) with the steps it has seen, in the order of the card (taking back: the newest first, `acts::chain_back`). The server answers them one after another, each like the single route (`acts::answer`, `take_back`: the same rights, the same receipt), in one request that belongs to it and not to the connection (`telemetry::owned_request`): if the page is gone right after the tap, all steps are answered nonetheless and the conversation learns of it once. If a step is rejected (409, no longer open, no longer reversible), the card stops there: the steps before stay answered, the rest stays on the card, and the answer names the reason as with the single route. An empty list or a step named twice is not a card (422): nothing is answered for it. The steps of one card must not run at the same time: their order carries the chain. Only reading the answer takes a write slot (`notes::work_slot`, one of two for all write paths): while a tool is running, neither the single route nor the card holds one, when permitting as when taking back. A step of minutes thus slows nobody's writing. Their message (`tool_approval::reply`) goes on afterwards, as its own request.
+One change waits although nothing foreign was read: switching on a routine whose text carries the mark `after_foreign`.
+It is held in every run, also a watched one that read nothing foreign, because her card is where she
+sees that text ([Tools](assistant-tools.md), `lumen_routine_edit`).
+
+**A card with several steps is one request.** The page sends permitting, rejecting and taking back of a card as `POST /api/acts/decision` (`{ids, allow}`) and `POST /api/acts/undo` (`{ids}`) with the steps it has seen, in the order of the card (taking back: the newest first, `acts::chain_back`). The server answers them one after another, each like the single route (`acts::answer`, `take_back`: the same rights, the same receipt), in one request that belongs to it and not to the connection (`telemetry::owned_request`): if the page is gone right after the tap, all steps are answered nonetheless and the conversation learns of it once. Permitting and rejecting stop at the first refused step (409, no longer open): the steps before stay answered, the rest stays on the card, and the answer names the reason as with the single route. Taking back stops at none: what cannot be taken back (409: changed since, no way back, no longer done) stays, every other step is taken back, and the answer then says so: the first such reason where nothing was taken back, otherwise that part of the card was. What stayed is what the card still shows as done; a step whose mailbox answered unclearly shows as “not sure it worked”. A mailbox that does not let Lumen in is asked once per card (`acts::undo_card`, `acts_mail::UNREACHED`): its other steps stay done, and the way back stays open (each try the mailbox refused has its own key). An empty list or a step named twice is not a card (422): nothing is answered for it. The steps of one card must not run at the same time: their order carries the chain. Only reading the answer takes a write slot (`notes::work_slot`, one of two for all write paths): while a tool is running, neither the single route nor the card holds one, when permitting as when taking back. A step of minutes thus slows nobody's writing. Their message (`tool_approval::reply`) goes on afterwards, as its own request.
+
+**The card shows every step of its run.** `GET /api/acts` alone holds the newest fifty steps and, besides, every one that still waits. The card of a run and the lines under a message in a chat therefore ask with `?tasks=<run>,<run>` and get every step of those runs, however many (`acts::list`). The card scrolls its waiting steps, and its lines of done and failed steps count equal ones once (“Create note (500×)”).
+
+**Only their own stop ends what a run prepared.** A run that fails (a limit, a stall, the model provider) or is interrupted by a restart keeps its held steps, its Vault requests and a message it prepared: they can allow them as long as the step, request or card is open (`access::unstopped!`, every state but `cancelled`; rights, device, routine and project role are checked as always). A Vault request belongs to the run, not to the attempt that made it: a restart or a service’s answer puts the run into its next generation and their consent still holds; a handoff to another device ends it (`vault_use::bound`). Allowing a message is what sends it (`runs_on_yes`, `tool_approval::outlives!`), so the run stays failed; a card whose permission only lets the run go on (a command on their computer, a repeat, a service’s question) ends with its run. These cards show where they read the run: in the chat also beside the repeat that replaced the run, and on the page of a later turn of the conversation (`asks_before` of `GET /api/tasks/{id}`, the runs `taskexec_resume::earlier_runs` names, which is also what tells that turn that the change still waits). If they stop the run, its held steps are declined at once (`acts::stopped`); a run that ended as `cancelled` in any other way (stopped routine, withdrawn right) has its steps declined by the clock (`acts::tidy`), and none of them is offered meanwhile (`can_decide`).
 
 **After their answer the conversation learns how it turned out.** A run that holds a change ends its answer with “waiting for the permission”
 (`acts::hold`); by the time of their answer it is long finished. Therefore `acts::decide` wakes the conversation once (`wake::allowed`) as soon as the last step
 of the card is answered and they have permitted or rejected at least one: a turn after the last one that nobody observes, with the outcome of each
 decided step as data (done with the tool's answer, failed with the error, unclear without retry, rejected: not executed and not to be proposed again
-on its own). The text also tells the model that they themselves decided in this conversation and read the answer there. It is the same way as every
+on its own). Of a card with many steps the text first gives the sums (not done, unclear, declined, done), then the lines of what did not work, is unclear or was rejected, and only then the done ones, up to the limit of the text (`wake::TEXT`). The text also tells the model that they themselves decided in this conversation and read the answer there. It is the same way as every
 wake (`wake::publish`, a row `routines` with `origin='lumen'` that ends in the same instant), and the turn appears in the interface as
 “Resumed automatically”; the person does not see its text as theirs (`engine_trace.woken`, in the history too). On the page this turn also carries the line of the
 completed steps of the turn before with “Take back” (`TaskSteps`, `from`). Nothing wakes what ran at once
 (“without asking”, the run's answer already said so), a conversation that did not begin with them (routine, clock), a project or Code conversation, a run whose question is in the chat (others read along,
-`project_chat::Readers`), a chat they have left, a finished or still working conversation, and not a step that merely lapses (`expires`; nothing happens in `acts` then, there is no moment at which the conversation learns of it).
+`project_chat::Readers`), a chat they have left, a finished or still working conversation, and not a step that merely lapses (`expires`; nothing happens in `acts` then, there is no moment at which the conversation learns of it). One conversation the clock began is woken all the same: the step of a running
+Automation, which waits for the answer ([Code & Automation](code-automation.md#an-automation-waits-for-the-person-2026-12-26)). There a lapsed step counts as an answer, told as not allowed in time.
 If they ask Lumen from a chat “Only me” (none of it in the chat), the turn is a turn of the same Lumen window (`wake::publish` creates the row in `chat_runs`, as `chat::ask` does for their question):
 it stands after the “waiting” answer, without a question from them, and their next question there continues with it; the others in the chat read neither the turn nor its text. If their question concerned a message of the chat (`about`) and a step of the turn creates something, only the locked reference “created” stands under that message, as with the original run, without title and content (`chat_announce`; evidence `test_the_woken_turn_of_her_lumen_window_is_read_by_nobody_else_of_the_chat` in `tests/test_woken_after_allowed.py`). The budget for automatic runs holds it like any other (`automation_policy::admitted`; without room the row waits and the clock starts it
-later through `wake::gate`). Their quiet hours and the wake share of the budget do not stop it: it follows their own answer. The row counts
+later through `wake::gate`). Started at once, their quiet hours do not stop it: it follows their own answer. Started later by the clock, they hold it. The row counts
 at `lumen_wake` among the 100 rows of the last two days. If the woken run again holds a change, it waits for the permission like any other; a turn follows only their answer, never on its own.
+
+**A run rings for its first step, and then says how many.** Every step keeps its own notification in Lumen. Only the first step of a run is delivered as the person chose for its type; every later one stays in Lumen, and the run has one notification per type that counts instead (`acts::tally`): how many changes wait for their permission, how many were made without asking, with how many there was a problem. It follows their choice for the type (“Only in Lumen” rings nowhere), is delivered a minute after the last step that raised it, is said once more with the last number when the run stops working if more came after it had gone out (`acts::tidy`), and the one that counts waiting steps is done when none waits. What they answered themselves is not counted among the made or failed ones, and a run they asked from the iPhone or browser says that it waits with its own notification (`task-approval`).
 
 Even with the switch on and “without asking”, a block applies two more times in runs nobody watches:
 
@@ -398,15 +410,27 @@ What a step can be is said by the contract: every tool that changes something in
 (`effect: changes` with `area`), and there is no second tool for it. The step is the call exactly as Lumen
 made it (kind `tool`), with the way back that the contract names: a note (area Notes; “Take back” puts it in the
 trash), a reminder, an Inbox task (area Tasks, with the mail it comes from; “Take back” puts it
-in the trash), sorting a mail (labels, follow-up, snoozing, waiting for a
+in the trash), a change of an Inbox task (the same tool with `id` and `revision`: title, date, tick, mail and text;
+“Take back” restores them as long as nobody changed the task since; the saved permission of an automation step
+covers new tasks only), a change of a mail draft (`lumen_inbox_draft_edit`: recipients, subject, text, files added
+or taken out; “Take back” restores the version from before as long as nobody changed the draft since; an earlier allowance
+to send is lifted and not restored; a file taken out is only set aside, never deleted; the saved permission of an
+automation step does not cover it), sorting a mail (labels, follow-up, snoozing, waiting for a
 reply: Lumen's own order, the mailbox at the provider stays as it is), changing the mail in the
 mailbox itself (`lumen_inbox_change`: read, unread, setting or removing the favourite star, moving to another
 folder; area Mail; “Take back” restores the previous state as long as the mail has not been changed
 otherwise in the meantime), a link in a project (`lumen_project_link`, also a mail as a link to it;
 area Tasks; “Take back” removes the link), a checkbox task in a project (`lumen_project_task_create`;
-“Take back” archives it), title and notes of a project set in full (`lumen_project_update`; “Take back”
-restores title, notes and archive mark from before as long as the project has not been changed otherwise in the meantime) and the copy of a
-Drive file into a folder. Sending, buying and deleting are not steps; no level permits them. A change without a way
+“Take back” archives it), title, notes and archive mark of a project (`lumen_project_update`: what the call leaves out stays; “Take back”
+restores title, notes and archive mark from before as long as the project has not been changed otherwise in the meantime), an entry of
+Devices & contracts (`lumen_household_save`; area Tasks; “Take back” restores the fields from before as long as the entry has not been
+changed since, a new entry goes to the archive), the copy of a
+Drive file into a folder, a new version of a Drive file (`lumen_drive_update`: what Lumen changed on its computer, saved as the same file; the card names the file and what is different, and her permission binds the file as read and the bytes by their sum; “Take back” makes the version from before the file again, as “As a new version” does in Drive, while the saved one is still the file), and the bins (`lumen_trash`: notes, Drive files and folders, Inbox tasks, recordings,
+mail drafts, and the automations and tools of Code & Automation, which are archived; “Take back” moves every thing
+of the step back as long as nobody touched it since, and an automation that was archived comes back switched off).
+Because taking it back does not switch it on again, putting away an automation whose trigger or routine is on waits for
+the permission even at “without asking”, like pausing it. Sending, buying and deleting
+for good are not steps; no level permits them. A change without a way
 back never runs without asking.
 
 A stored step of a kind that no longer exists (`note`, `reminder`, `task`, `mail_sort`, `mail_change`,
@@ -447,7 +471,7 @@ A run nobody watches changes nothing in one go, with one exception ([New items i
 
 | `effect` | Meaning | Without a watcher |
 |---|---|---|
-| `changes` | changes at once (create a note, reminder, sort mail, copy or change a file, contact, task, project, media task, device, browser) | is offered according to the level of the area: “read only” takes it away, otherwise the call waits exactly as it is for the permission or runs with its way back (`acts::hold`). Exception: tools with `only_adds` ([New items in Drive](#new-items-in-drive)) |
+| `changes` | changes at once (create a note, reminder, sort mail, copy or change a file, contact, task, project, media task, device, browser, mail draft) | is offered according to the level of the area: “read only” takes it away, otherwise the call waits exactly as it is for the permission or runs with its way back (`acts::hold`). Exceptions: tools with `only_adds` ([New items in Drive](#new-items-in-drive)) and with `own_proposal` (a run writes on the untouched mail draft it made itself) |
 | `proposes` | prepares something that counts only with the person's permission (mail and appointment draft, proposal for a note or memory, paused routine or automation, plan, Vault request) | is offered unless the level of its area is “read only” |
 | `records` | Lumen's own finding or a notice to the person (records of the Infrastructure app, `lumen_notification_send`) | unchanged |
 | `sets_up` | sets up something that the server afterwards does permanently on its own (`lumen_infrastructure_measure`, `lumen_wake`, `lumen_subtask`) or does on Lumen's own computer (`lumen_computer_run`, `lumen_computer_stop`; without network after private and foreign content when nobody watches; with `computer` on the person's computer, also from their routines and wake-ups, but when nobody watches not after foreign content: [On the person's computer](../deploy/code-execution.md#on-the-persons-computer)) or brings a file there or from there (`lumen_files_transfer`; to Drive without a watcher only like [New items in Drive](#new-items-in-drive): [Moving files](../deploy/code-execution.md#moving-files)) | offered; `lumen_infrastructure_measure` also stays open after private and foreign content (see above), `lumen_wake` stays open but marks the wake after foreign content was read and reports it to the person ([Wake-ups](code-automation.md#wake-ups-set-by-lumen-2026-12-01)); `lumen_subtask` stays open; the subtask is never observed (it reads, calculates and thinks, the run acts, `parent_only`; it runs commands on Lumen's computer itself), and for the outflow and for “private and foreign content read” both are one family ([Subtasks](agent-continuity.md#subtasks-stage-4-2-december-2026-several-side-by-side-8-december-2026)) |
@@ -459,13 +483,15 @@ as long as a connection counts as the house. What the person stored themselves f
 (policy of an automation step) replaces the level: the step gets exactly the tools they
 permitted.
 
-Towards the outside, the following applies in a run nobody watches: a call to a remote MCP connection runs only if
-the service declared the tool as reading in a tool list that the server has seen
-(`readOnlyHint` without `destructiveHint`; a list it has not seen since the start does not count). Otherwise
-the guard refuses without sending anything, and the receipt records the attempt. The same applies to the
+Towards the outside, the following applies in a run nobody watches: a call to a remote MCP connection runs at once
+only if the service declared the tool as reading in a tool list that the server has seen
+(`readOnlyHint` without `destructiveHint`; a list it has not seen since the start does not count). Any other call
+waits for the person on a card with all its arguments (`mcp_tasks.rs`); nothing is sent before she allows it, and
+her permission lets exactly that call go. A subtask and a Code turn cannot wait: they are refused without sending
+anything, and a system of the Infrastructure app only reads. The receipt records the attempt. The same applies to the
 services the person handed to a task (`lumen_service_read`, [Service access](service-access.md)):
-without a watcher only reading happens, `lumen_service_propose` (the change the person must permit, `effect: changes`) is
-not offered. A change to the house is `lumen_house_call`: a call that always waits for the person's permission ([House](#house)).
+`lumen_service_propose` (`effect: proposes`) stores the change as a request for the person, with or without a watcher,
+and nothing is sent before she allows it. A change to the house is `lumen_house_call`: a call that always waits for the person's permission ([House](#house)).
 
 ## New items in Drive
 

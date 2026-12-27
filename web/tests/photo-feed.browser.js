@@ -40,6 +40,53 @@ async page => {
   await page.evaluate(released);
   check(await page.locator('.photos-album img').count()===0,`A late successful ${kind} page cannot restore revoked images`);
  }
+ // Her album: it was deleted elsewhere, reading it fails once, or her access ends.
+ const inAlbum=async()=>{await open('covers');await page.locator('.photos-collections .photos-album').first().click();await page.getByRole('button',{name:'Photo 1.png',exact:true}).waitFor();};
+ const reload=async(what,status)=>{await page.evaluate(([what,status])=>window.__feed[what](status),[what,status]);await page.getByRole('button',{name:'Fixture: reload',exact:true}).click();};
+ const section=page.locator('.photos-section-title h2');
+ await inAlbum();
+ await reload('lose',404);
+ await section.filter({hasText:'Sammlungen'}).waitFor();
+ await page.waitForTimeout(300);
+ check(await page.getByText('Album is gone',{exact:true}).count()===1,'An album that is gone leaves its reason where she lands');
+ await inAlbum();
+ await reload('lose',500);
+ await page.getByRole('alert').filter({hasText:'Read failed'}).waitFor();
+ await page.waitForTimeout(300);
+ check(await section.innerText()==='Synthetic album'&&await page.locator('.photos-card').count()===0&&await page.getByRole('alert').filter({hasText:'Read failed'}).count()===1
+  &&await page.locator('.photos-nav button').filter({hasText:'Synthetic album'}).count()===1,'One failed read leaves her in the album, with the reason and without the whole library');
+ await page.evaluate(()=>window.__feed.lose(0));
+ await page.locator('.photos-nav button').filter({hasText:'Synthetic album'}).click();
+ await page.getByRole('button',{name:'Photo 1.png',exact:true}).waitFor({timeout:5000}).catch(()=>{});
+ check(await page.locator('.photos-card').count()>0&&await page.getByRole('alert').filter({hasText:'Read failed'}).count()===0,'Choosing the same album after a failed read reads it again');
+ await inAlbum();
+ await reload('deny',403);
+ const denial=page.getByRole('alert').filter({hasText:'Access revoked'});
+ await denial.waitFor();
+ for(const name of ['Orte','Sammlungen','Favoriten']){
+  await page.locator('.photos-nav button').filter({hasText:name}).click();
+  await page.waitForTimeout(300);
+  check(await denial.count()===1&&await page.getByText('Wird geladen …',{exact:true}).count()===0,`Why the photos are gone stays in ${name}`);
+ }
+ await page.locator('.photos-nav button').filter({hasText:'Sammlungen'}).click();
+ await page.getByRole('button',{name:'Neues Album',exact:true}).click();
+ const dialog=page.locator('dialog.photos-dialog[open]');
+ await dialog.getByRole('textbox').fill('Synthetic new album');
+ await dialog.getByRole('button',{name:'Bestätigen',exact:true}).click();
+ await dialog.getByRole('alert').waitFor();
+ await dialog.getByRole('button',{name:'Abbrechen',exact:true}).click();
+ for(const name of ['Sammlungen','Orte']){
+  await page.locator('.photos-nav button').filter({hasText:name}).click();
+  await page.waitForTimeout(300);
+  check(await denial.count()===1&&await page.getByText('Wird geladen …',{exact:true}).count()===0,`Why the photos are gone stays in ${name} after an album could not be made`);
+ }
+ await inAlbum();
+ await reload('deny',403);
+ await denial.waitFor();
+ await page.evaluate(()=>window.__feed.deny(0));
+ await page.locator('.photos-content').getByRole('button',{name:'Neu laden',exact:true}).last().click();
+ await page.locator('.photos-card').first().waitFor();
+ check(await section.innerText()==='Alle Fotos','Loading again after a denial names what it shows');
  check(errors.length===0,'No browser runtime errors');
  return {passed:true,checks,errors};
 }

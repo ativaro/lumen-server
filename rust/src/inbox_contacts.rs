@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use sqlx::types::Json as SqlJson;
 use uuid::Uuid;
 
-const MISSING: ApiError = ApiError(StatusCode::NOT_FOUND, "Kontakt nicht gefunden.");
+pub(crate) const MISSING: ApiError = ApiError(StatusCode::NOT_FOUND, "Kontakt nicht gefunden.");
 const CHANGED: ApiError = ApiError(
     StatusCode::CONFLICT,
     "Kontakt inzwischen geändert. Bitte neu laden.",

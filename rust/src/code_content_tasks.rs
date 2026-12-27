@@ -48,9 +48,10 @@ pub(crate) async fn cancel(
     Path((project, id)): Path<(String, String)>,
     uri: Uri,
     headers: HeaderMap,
+    sent: axum::body::Bytes,
 ) -> Result<Json<Value>, ApiError> {
     belongs(&db, &headers, &project, &id).await?;
-    crate::task_control::change(State(db), Path(id), uri, headers).await
+    crate::task_control::change(State(db), Path(id), uri, headers, sent).await
 }
 
 pub(crate) async fn rerun(

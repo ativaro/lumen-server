@@ -20,9 +20,9 @@ Use only the current allowed tool catalogue; loading this skill grants no access
 
 1. In a project conversation, discover sources with `lumen_project_read` and read
    them with `lumen_project_source_read`. Keep the stored project boundary. In a
-   normal conversation, discover Drive IDs with `lumen_files_search` or
-   `lumen_drive_search` and use `lumen_files_read`. An accessible Drive source
-   does not need to be attached again.
+   normal conversation, discover Drive IDs with `lumen_files_search` and use
+   `lumen_files_read`. An accessible Drive source does not need to be attached
+   again.
 2. Read the actual contents. PDF text, local OCR for scans and raster images,
    Word tables, Excel cells/formulas, PowerPoint and OpenDocument use the same
    read tools. Macro code, external document links and formulas are not executed.
@@ -92,9 +92,17 @@ boundary; never replace their scoped source reader with global Drive discovery.
 
 For explicitly requested file operations, inspect with `lumen_drive_info` first.
 `revision` is the **metadata revision** used by edit/copy/export; `version` is the
-content version used by document reads. Reversible rename/move/trash/restore use
-`lumen_drive_edit`; `lumen_drive_copy` creates an independent personal copy without
+content version used by document reads. Reversible rename and move of files and
+folders use `lumen_drive_edit` (a folder with `kind: folder`, id and revision from
+`lumen_drive_folders`; to rename and move, give name and folder_id in one call); putting away and taking back (notes, files, folders, Inbox tasks,
+recordings, mail drafts, automations and tools) uses `lumen_trash`, and `lumen_trash_list` finds what lies in a bin; `lumen_drive_copy` creates an independent personal copy without
 copying grants. Do not promise that a stored reference grants another reader access.
+
+When she asks you to change what is in a file she has (a number in her table), do not put a second
+file beside it: bring it to your computer with `lumen_files_transfer`, change it there with
+`lumen_computer_run` (same file type; everything you were not asked to change stays as it was), take
+its sum with `sha256sum`, and save it with `lumen_drive_update` as the new version of the same file.
+The version before stays.
 
 `lumen_drive_pdf_export` executes a generic page recipe and returns a NEW Drive PDF.
 Discover real source IDs and metadata revisions; select exact one-based pages in

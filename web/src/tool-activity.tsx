@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Check, CircleAlert, LoaderCircle, Wrench } from "lucide-react";
-import { api, states, Task, type SourceItem, type TaskSources } from "./api";
+import { api, stateLabel, Task, type SourceItem, type TaskSources } from "./api";
 import { locale, tr } from "./i18n";
 import { DECIDED } from "./task-steps";
 import "./tool-activity.css";
@@ -87,26 +87,28 @@ export function ToolActivity({ task, expanded = false, tools, openPart }: { task
     {task.delegated_by && <Sources record={task.quellen} />}
     {!!task.parts?.length && <ul className="tool-parts" aria-label={tr("Teilaufträge")}>
       {task.parts.map(part => <li key={part.id}>
-        <strong>{part.title}</strong><small>{tr(states[part.state] ?? part.state)}</small>
+        <strong>{part.title}</strong><small>{tr(stateLabel(part))}</small>
         {openPart && <button className="text-button" onClick={() => openPart(part.id)}>{tr("Teilauftrag öffnen")}</button>}
         <Sources record={part.quellen} />
       </li>)}
     </ul>}
     <ol aria-label={tr("Werkzeugverlauf")}>
       {[...groups].map(([name, steps]) => {
-        const completed = steps.filter(row => row.state === "completed" && row.source !== "engine" && !["proposed", "declined", "expired", "failed", "uncertain", "executing"].includes(row.step ?? "")).length;
+        const completed = steps.filter(row => row.state === "completed" && row.source !== "engine" && !["proposed", "declined", "expired", "failed", "uncertain", "executing", "partly"].includes(row.step ?? "")).length;
         const reported = steps.filter(row => row.state === "completed" && row.source === "engine").length;
         const waiting = steps.filter(row => row.step === "proposed").length;
         const declined = steps.filter(row => row.step === "declined").length;
         const expired = steps.filter(row => row.step === "expired").length;
+        const partly = steps.filter(row => row.step === "partly").length;
         const unclear = steps.filter(unclearRow).length;
         const failures = steps.filter(row => failedRow(row) && !unclearRow(row)).length;
         const queued = steps.filter(row => row.state === "queued").length;
-        const pending = steps.length - completed - reported - failures - unclear - waiting - declined - expired;
+        const pending = steps.length - completed - reported - failures - unclear - waiting - declined - expired - partly;
         const working = active && pending > 0;
-        const Icon = working ? LoaderCircle : failures || pending || unclear || waiting ? CircleAlert : Check;
+        const Icon = working ? LoaderCircle : failures || pending || unclear || waiting || partly ? CircleAlert : Check;
         const statuses = [
           completed ? `${tr("Ausgeführt")}: ${completed}` : "",
+          partly ? `${tr("Teilweise erledigt")}: ${partly}` : "",
           waiting ? `${tr("Wartet auf Erlaubnis")}: ${waiting}` : "",
           declined ? `${tr("Abgelehnt")}: ${declined}` : "",
           expired ? `${tr("Abgelaufen")}: ${expired}` : "",
@@ -121,7 +123,7 @@ export function ToolActivity({ task, expanded = false, tools, openPart }: { task
           <div><strong>{tr(steps[0].label || "Serverwerkzeug")}</strong><small>{statuses}</small>
             <details className="tool-evidence"><summary>{tr("Ausführungsbelege")}</summary><ul>
               {steps.map(step => <li key={step.id}>
-                <span>{tr(step.source === "engine" ? "Laufzeitmeldung" : "Serverbeleg")} · {tr(unclearRow(step) ? "Ergebnis unklar" : step.step === "proposed" ? "Wartet auf Erlaubnis" : step.step === "declined" ? "Abgelehnt" : step.step === "expired" ? "Abgelaufen" : failedRow(step) ? "Fehlgeschlagen" : step.state === "completed" ? "Werkzeug abgeschlossen" : active ? step.state === "queued" ? "Wird vorbereitet" : "Lumen arbeitet" : "Ergebnis prüfen")}</span>
+                <span>{tr(step.source === "engine" ? "Laufzeitmeldung" : "Serverbeleg")} · {tr(unclearRow(step) ? "Ergebnis unklar" : step.step === "proposed" ? "Wartet auf Erlaubnis" : step.step === "declined" ? "Abgelehnt" : step.step === "expired" ? "Abgelaufen" : step.step === "partly" ? "Teilweise erledigt" : failedRow(step) ? "Fehlgeschlagen" : step.state === "completed" ? "Werkzeug abgeschlossen" : active ? step.state === "queued" ? "Wird vorbereitet" : "Lumen arbeitet" : "Ergebnis prüfen")}</span>
                 {step.created && <time dateTime={step.created}>{new Date(step.created).toLocaleTimeString(locale(), { hour: "2-digit", minute: "2-digit", second: "2-digit" })}</time>}
               </li>)}
             </ul></details>

@@ -512,7 +512,7 @@ pub(crate) async fn resolve(
         (
             "mail_draft",
             "inbox",
-            "SELECT d.id,jsonb_build_object('id',d.id,'title',d.subject) FROM mail_drafts d JOIN mail_accounts a ON a.id=d.account_id WHERE d.id=ANY($1) AND NOT a.revoked AND d.state<>'declined'",
+            "SELECT d.id,jsonb_build_object('id',d.id,'title',coalesce(nullif(d.subject,''),d.recipients->>0,'')) FROM mail_drafts d JOIN mail_accounts a ON a.id=d.account_id WHERE d.id=ANY($1) AND NOT a.revoked AND d.state<>'declined'",
         ),
         (
             "reminder",
@@ -553,6 +553,16 @@ pub(crate) async fn resolve(
             "household",
             "household",
             "SELECT id,jsonb_build_object('id',id,'title',title,'type',kind,'due',due) FROM household WHERE id=ANY($1) AND NOT archived",
+        ),
+        (
+            "routine",
+            "tasks",
+            "SELECT id,jsonb_build_object('id',id,'title',name) FROM routines WHERE id=ANY($1)",
+        ),
+        (
+            "mail_account",
+            "inbox",
+            "SELECT id,jsonb_build_object('id',id,'title',title) FROM mail_accounts WHERE id=ANY($1) AND NOT revoked",
         ),
         (
             "memory",

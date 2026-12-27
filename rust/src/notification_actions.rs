@@ -1,6 +1,6 @@
 //! A reply and its notification acknowledgement commit with the same durable task.
 use crate::{
-    access::{Database, Device, Scope},
+    access::{Database, Device, RequestTransaction, Scope},
     api::{ApiError, invalid},
     file_upload::Owner,
 };
@@ -9,6 +9,7 @@ use axum::{
     extract::{Path, Request, State},
     http::{HeaderMap, Method, StatusCode, Uri},
 };
+use futures_util::{FutureExt, TryFutureExt};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::{Row, types::Json as SqlJson};
@@ -113,14 +114,14 @@ pub(crate) async fn preview(
     ))
 }
 
-pub(crate) async fn run_source(
-    State(db): State<Database>,
-    Path(id): Path<String>,
-    headers: HeaderMap,
-    uri: Uri,
-) -> Result<Json<Value>, ApiError> {
-    let id = crate::notifications::identity(&id)?;
-    let mut tx = crate::notification_preferences::begin(&db, &headers, &Method::GET, &uri).await?;
+/// The viewer of a result notice and the run it shows, proven on a new transaction.
+async fn reviewed(
+    db: &Database,
+    headers: &HeaderMap,
+    uri: &Uri,
+    id: i64,
+) -> Result<(RequestTransaction, Value), ApiError> {
+    let mut tx = crate::notification_preferences::begin(db, headers, &Method::GET, uri).await?;
     capability(&tx, "code")?;
     capability(&tx, "tasks")?;
     crate::code_library::authority(&mut tx).await?;
@@ -153,7 +154,22 @@ pub(crate) async fn run_source(
             .ok_or_else(invalid)?,
     )
     .await?;
-    let checked = crate::code_flow::public(&db, &mut tx, run.0).await?;
+    Ok((tx, run.0))
+}
+pub(crate) async fn run_source(
+    State(db): State<Database>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> Result<Json<Value>, ApiError> {
+    let id = crate::notifications::identity(&id)?;
+    let again = || {
+        reviewed(&db, &headers, &uri, id)
+            .map_ok(|(tx, _)| tx)
+            .boxed()
+    };
+    let (tx, run) = reviewed(&db, &headers, &uri, id).await?;
+    let (tx, checked) = crate::code_flow::public(&db, tx, &again, run).await?;
     if checked["value"]["redacted"] == true {
         return Err(ApiError(
             StatusCode::FORBIDDEN,
@@ -243,13 +259,13 @@ pub(crate) async fn reply(
     let (headers, value, _slot) = crate::notes::input(
         &db,
         request,
-        80 * 1024,
+        crate::task_create::PROMPT_BODY,
         Some(Scope::Area("notifications")),
         "notifications",
     )
     .await?;
     let mut body: Reply = serde_json::from_value(value).map_err(|_| invalid())?;
-    if body.revision < 1 || body.text.chars().count() > 16000 || body.text.contains('\0') {
+    if body.revision < 1 || body.text.contains('\0') {
         return Err(invalid());
     }
     body.text = body.text.trim().into();

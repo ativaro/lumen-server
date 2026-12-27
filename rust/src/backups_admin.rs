@@ -1,5 +1,6 @@
 //! Device backups: owner catalogue, device-reported status, time-limited recovery delegation
 //! and the authenticated restic REST endpoint. Clients never choose filesystem paths.
+use crate::held::Watched as _;
 use std::{
     collections::HashMap,
     sync::{Arc, OnceLock, atomic::AtomicBool},
@@ -216,6 +217,7 @@ fn rest_client() -> Result<&'static reqwest::Client, ApiError> {
 async fn rest_usage(client: &reqwest::Client, prefix: &str) -> Result<i64, ()> {
     let config = client
         .head(format!("{prefix}config"))
+        .watched()
         .send()
         .await
         .map_err(|_| ())?;
@@ -234,6 +236,7 @@ async fn rest_usage(client: &reqwest::Client, prefix: &str) -> Result<i64, ()> {
         let response = client
             .get(format!("{prefix}{kind}/"))
             .header("accept", "application/vnd.x.restic.rest.v2")
+            .watched()
             .send()
             .await
             .and_then(|r| r.error_for_status())
@@ -775,6 +778,7 @@ async fn serve(
         let response = rest_client()?
             .get(format!("{}/{}/{device}/config", rest_url(), principal.user))
             .timeout(Duration::from_secs(10))
+            .watched()
             .send()
             .await
             .map_err(|_| {
@@ -870,7 +874,7 @@ async fn rest(
     if matches!(*method, Method::POST) {
         request = request.body(reqwest::Body::wrap_stream(stream));
     }
-    let response = match request.send().await {
+    let response = match request.watched().send().await {
         Ok(response) => response,
         Err(_) if exceeded.load(std::sync::atomic::Ordering::Relaxed) => {
             if !principal.recovery {
@@ -1098,7 +1102,7 @@ async fn objects(
     if requested.is_some() {
         response = response.header("content-range", format!("bytes {start}-{end}/{size}"));
     }
-    let object = Object::open(location(target, key, header), false).await?;
+    let object = Object::open(location(target, key, header)).await?;
     if object.size != size {
         return Err(crate::file_storage::DAMAGED);
     }

@@ -1,7 +1,8 @@
 //! One search for all apps (`GET /api/search`): Chat, Notes, Gedächtnis, Drive, Mail, Kalender, Projekte and Aufgaben,
 //! the newest first. A plain read with the person's rights: row security decides for notes, memories and files;
-//! chat messages are found by `lumen_chat_find` (migration 294), which asks for membership itself, and are then
-//! read under row security like everywhere. New groups share `project_sources::matching` with the agent search.
+//! chat messages, voice messages by their words, are found by `lumen_chat_find` (294, 461) and what was said in
+//! meetings by `lumen_meeting_find` (460), which ask for membership themselves, and are then read under row security
+//! like everywhere. New groups share `project_sources::matching` with the agent search.
 //! This HTTP route accepts browser sessions only; it never contacts a mail or calendar provider.
 
 use crate::{
@@ -95,7 +96,8 @@ pub(crate) async fn search(
     let length = asked.q.chars().count();
     if named.iter().any(|app| !APPS.contains(app))
         || length > 200
-        || length == 1
+        // One letter or digit finds too much to mean anything; a sign like „?“ is looked for.
+        || length == 1 && asked.q.chars().all(|c| c.is_alphanumeric() || c.is_whitespace())
         || (length == 0 && !filtered)
     {
         return Err(invalid());
@@ -187,13 +189,18 @@ fn cut(hits: &mut Vec<Value>, size: usize) -> bool {
     more
 }
 
+/// Of the chat `c` of a hit: how the page calls it.
+const CHAT_OF: &str = "'group',c.kind='group','name',c.name,'icon',c.icon,'peer',(SELECT o.user_id FROM chat_members o WHERE o.chat_id=c.id AND c.kind='direct' AND o.user_id<>lumen_uid())";
+
 async fn messages(
     tx: &mut RequestTransaction,
     asked: &Asked,
     most: usize,
 ) -> Result<Vec<Value>, ApiError> {
+    // The functions compare in the collation of the patterns they are given: pg_c_utf8 puts the same letters into
+    // small ones about twice as fast as the database's own.
     let found: Vec<i64> = sqlx::query_scalar(
-        "SELECT lumen_chat_find($1,$2,$3::timestamptz,$4::timestamptz,$5,$6,$7,$8)",
+        "SELECT lumen_chat_find($1::text[] COLLATE \"pg_c_utf8\",$2,$3::timestamptz,$4::timestamptz,$5,$6,$7,$8)",
     )
     .bind(patterns(&asked.q))
     .bind(asked.person)
@@ -205,6 +212,25 @@ async fn messages(
     .bind(most as i32)
     .fetch_all(tx.connection())
     .await?;
+    // What was said in meetings stands among the messages, in one order of numbers. Only words find a line, and a line
+    // carries no file.
+    let spoken: Vec<i64> = if asked.q.is_empty() || asked.attachment {
+        Vec::new()
+    } else {
+        sqlx::query_scalar(
+            "SELECT lumen_meeting_find($1::text[] COLLATE \"pg_c_utf8\",$2,$3::timestamptz,$4::timestamptz,$5,$6,$7)",
+        )
+        .bind(patterns(&asked.q))
+        .bind(asked.person)
+        .bind(&asked.from)
+        .bind(&asked.to)
+        .bind(asked.chat)
+        .bind(asked.before)
+        .bind(most as i32)
+        .fetch_all(tx.connection())
+        .await?
+    };
+    let mut both: BTreeSet<i64> = found.into_iter().chain(spoken.iter().copied()).collect();
     // What stands in the files and things these messages let the person read is found too, with the passage.
     let mut inside: HashMap<i64, Value> = HashMap::new();
     if !asked.q.is_empty() {
@@ -214,26 +240,45 @@ async fn messages(
             person: asked.person,
             from: asked.from.as_deref(),
             to: asked.to.as_deref(),
-            after: 0,
+            // Nothing older than a full page can still be on it.
+            after: both.iter().rev().nth(most - 1).map_or(0, |seq| seq - 1),
             below: asked.before,
             lumen: None,
         };
         for hit in chat_links::found(tx, &look, most).await? {
             inside.insert(hit.seq, hit.found);
+            both.insert(hit.seq);
         }
     }
-    let both: BTreeSet<i64> = found.into_iter().chain(inside.keys().copied()).collect();
     let found: Vec<i64> = both.into_iter().rev().take(most).collect();
     // Read under row security: whatever the search found, only what the person may read comes out.
     let query = format!(
-        "SELECT jsonb_build_object('id',m.id,'chat',m.chat_id,'seq',m.seq,'sender',m.sender_id,'lumen',m.lumen,'text',{},'file',m.file-'id','voice',m.voice,'links',m.links,'created',m.created,'group',c.kind='group','name',c.name,'icon',c.icon,'peer',(SELECT o.user_id FROM chat_members o WHERE o.chat_id=c.id AND c.kind='direct' AND o.user_id<>lumen_uid())) FROM chat_messages m JOIN chats c ON c.id=m.chat_id WHERE m.seq=ANY($2) ORDER BY m.seq DESC",
-        AROUND.replace("{text}", "m.body")
+        "SELECT jsonb_build_object('id',m.id,'chat',m.chat_id,'seq',m.seq,'sender',m.sender_id,'lumen',m.lumen,'text',{},'file',m.file-'id','voice',m.voice,'links',m.links,'created',m.created,{}) FROM chat_messages m JOIN chats c ON c.id=m.chat_id WHERE m.seq=ANY($2) ORDER BY m.seq DESC",
+        AROUND.replace("{text}", "lumen_chat_words(m)"),
+        CHAT_OF
     );
-    let rows: Vec<SqlJson<Value>> = sqlx::query_scalar(sqlx::AssertSqlSafe(query))
-        .bind(asked.q.split_whitespace().next().unwrap_or(""))
-        .bind(found)
+    let first = asked.q.split_whitespace().next().unwrap_or("");
+    let mut rows: Vec<SqlJson<Value>> = sqlx::query_scalar(sqlx::AssertSqlSafe(query))
+        .bind(first)
+        .bind(&found)
         .fetch_all(tx.connection())
         .await?;
+    // A hit of what was said: who, in which meeting and the line; its number opens the transcript there.
+    if found.iter().any(|seq| spoken.contains(seq)) {
+        let query = format!(
+            "SELECT jsonb_build_object('id',m.seq::text,'chat',m.chat_id,'seq',m.seq,'sender',m.user_id,'text',{},'created',m.said,'said',jsonb_build_object('from',m.speaker,'meeting',g.title),{}) FROM meeting_lines m JOIN chat_meetings g ON g.id=m.meeting_id JOIN chats c ON c.id=m.chat_id WHERE m.seq=ANY($2)",
+            AROUND.replace("{text}", "m.words"),
+            CHAT_OF
+        );
+        rows.extend(
+            sqlx::query_scalar::<_, SqlJson<Value>>(sqlx::AssertSqlSafe(query))
+                .bind(first)
+                .bind(&found)
+                .fetch_all(tx.connection())
+                .await?,
+        );
+        rows.sort_by_key(|row| std::cmp::Reverse(row.0["seq"].as_i64()));
+    }
     Ok(rows
         .into_iter()
         .map(|SqlJson(mut row)| {
@@ -283,6 +328,7 @@ async fn files(
         most: most as i64,
         from: asked.from.clone(),
         to: asked.to.clone(),
+        only: Default::default(),
     };
     let found = crate::drive::search_files(tx, &asked.q, page, None, None).await?;
     let found = found.as_array().cloned().unwrap_or_default();

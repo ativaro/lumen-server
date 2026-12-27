@@ -1,31 +1,33 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
 import { flushSync } from "react-dom";
 import { BellOff, Check, CheckCheck, ChevronDown, ChevronLeft, Clock, Download, FileText, Forward, Mic, MoreHorizontal, PanelRight, Pause, Pin, Play, Plus, SendHorizontal, UserPlus, X } from "lucide-react";
-import { api, csrf } from "./api";
+import { api, csrf, whyWaiting } from "./api";
 import { AppIcon } from "./app-icon";
 import { recordAudio } from "./audio";
-import { ago, clock, Face, mmss, stamp, tint } from "./chat-face";
-import { added, dropped, moment, pasted } from "./chat-files";
+import { ago, clock, Face, mmss, SaidText, stamp, tint } from "./chat-face";
+import { added, dropped, each, MESSAGE, moment, overflow, pasted, textFile, together } from "./chat-files";
 import { WaitingFiles } from "./chat-files-view";
 import { ChatFind } from "./chat-find";
 import { ForwardDialog, type Target } from "./chat-forward";
 import { guestLink, GuestSees, InviteGuest, type ChatGuest } from "./chat-guests";
 import { MakeDialog, Modal } from "./chat-make";
 import { useMeetings } from "./chat-meetings";
+import { goBack, tellShown } from "./meeting-keys";
 import { appKeeps, attachmentStore, back, chatStore, createOutbox, deviceStore, forgetShared, leave, read, takeFromApp, write as keepOn, type Outgoing } from "./chat-outbox";
-import { AppSign, attachedSaid, bytes, cardLabel, cardTitle, forLumen, FromLumen, LinkCard, MadeChip, offered, Readable, readersSaid, SharedList, Unseen, UnseenList, type Card } from "./chat-links";
+import { AppSign, attachedSaid, bytes, cardLabel, cardTitle, forLumen, FromLumen, LinkCard, MadeChip, offered, Readable, readersSaid, SharedList, Unseen, UnseenList, writersSaid, type Card } from "./chat-links";
+import { ChatNote } from "./chat-note";
 import { PushStrip } from "./web-push";
-import { active, asksLumen, LumenRun, lumenPrompt, settled, type Marked, type Run } from "./chat-lumen";
+import { active, asksLumen, asksStill, awaitsHer, LumenRun, lumenPrompt, settled, type Marked, type Run } from "./chat-lumen";
 import { MadeSteps, useMade } from "./chat-made";
 import { doneSentence, groupSentence, MarkChip, MarkSelection, type Mark } from "./chat-marks";
 import { NextAppointment, nextSentences } from "./chat-next";
-import { parts } from "./chat-script";
+import { parts, signs } from "./chat-script";
 import { ChatRead } from "./chat-read";
 import { ChatScript } from "./chat-script-view";
 import { LumenPanel } from "./chat-panel";
 import { DECIDED, endQuiet, QuietNote } from "./task-steps";
 import { forYou } from "./for-you";
-import { plain } from "./chat-words";
+import { plain, wordsOf } from "./chat-words";
 import { Words } from "./chat-words-view";
 import { useWriting } from "./chat-writing";
 import { uploadDrive } from "./drive-upload";
@@ -37,13 +39,16 @@ import PhotoLightbox from "./photo-lightbox";
 import type { Photo } from "./photos";
 import { refreshQueue } from "./refresh-queue";
 import { noAnswer } from "./signed-in";
-import { isDesktopPresentation } from "./app-routes";
+import { isDesktopPresentation, sameRoute } from "./app-routes";
 import "./chat.css";
 
 type Member = { id: string; admin?: boolean; since: number; read: number; delivered: number };
 /** What a message carries besides its words: a file of the sender's Drive, a voice message the seconds. */
 type Carried = {
   file?: { name: string; mime: string; size: number; /** Lumen may read it here. */ read?: boolean } | null; voice?: number | null;
+  /** Of a voice message that can be heard: its words ("" when there are none), or that they are on their way or did not
+   *  come; empty where nobody has asked for them yet. */
+  said?: { text?: string; waiting?: boolean; failed?: boolean } | null;
   /** Written by Lumen and sent in the name of `sender`, with that person's Yes. */
   lumen?: boolean;
 };
@@ -69,12 +74,16 @@ type Message = Carried & {
 type Thread = { thread: number; count: number; first: Message | null };
 /** A reference of a message, as this person sees the thing. */
 type Link = Card & { message: string; how: "shared" | "made"; blind?: string[]; share?: boolean };
-type Row = { id: string; kind: "direct" | "group"; name: string; icon: string; /** Somebody without an account reads along. */ guests?: boolean; muted: boolean; pinned?: boolean; unread: number; mentioned?: boolean; /** The end of her quiet time while it holds this chat's notices. */ quiet_until?: string | null; members: Member[]; last: Message | null };
+type Row = { id: string; kind: "direct" | "group"; name: string; icon: string; /** Somebody without an account reads along. */ guests?: boolean; muted: boolean; pinned?: boolean; unread: number; mentioned?: boolean; /** The first unread words that are for the reader. */ call?: (Carried & { sender: string; lumen: boolean; text: string; link?: Card }) | null; /** The end of her quiet time while it holds this chat's notices. */ quiet_until?: string | null; members: Member[]; last: Message | null };
 type Room = {
   id: string; kind: "direct" | "group"; name: string; icon: string; admin: boolean; muted: boolean; pinned?: boolean; members: Member[]; messages: Message[];
   reactions: { message: string; sign: string; who: string[] }[]; links: Link[]; marks?: Mark[]; project?: Card | null; older?: boolean; more?: boolean; names: Record<string, string>;
   /** Who reads along without an account. */
   guests?: ChatGuest[];
+  /** This server writes voice messages down. */
+  speech?: boolean;
+  /** The number the chat was asked at is a line said in a meeting. */
+  spoken?: { meeting: string; line: number };
   /** Set by the page: it shows a stretch from the middle of the history, and newer messages wait below. */
   detached?: boolean;
   /** Set by the page: it shows this thread alone, in place of the chat. */
@@ -94,11 +103,27 @@ type List = { chats: Row[]; names: Record<string, string> };
 export type Waiting = { file: File; voice?: number; upload?: string; /** The files picked along with it. */ more?: File[];
   /** Noted when it was handed over to be sent: the sentence about who reads it stood below it. */ said?: boolean };
 
-const signs = ["👍", "❤️", "😂", "🎉"], moreSigns = ["😄", "🙏", "👏", "👀", "✅", "🔥", "😮", "😢", "🤔", "💪", "🚚", "📦", "☕"];
+const moreSigns = ["😄", "🙏", "👏", "👀", "✅", "🔥", "😮", "😢", "🤔", "💪", "🚚", "📦", "☕"];
 // The longest recording of one voice message, in seconds.
 const longest = 300;
 
 const pictures = [["house", "Haus"], ["mountain", "Berg"], ["leaf", "Pflanze"], ["ball", "Ball"]] as const;
+/** The address of this step names the chat shown, or none: what a reload opens. */
+function nameChat(chat: string) {
+  const url = new URL(location.href);
+  if (url.searchParams.get("app") !== "chat") return;
+  // While the address names this chat already, what else it says (a message, a meeting) stays.
+  if ((url.searchParams.get("chat") ?? "") !== chat) {
+    for (const key of ["chat", "message", "meeting"]) url.searchParams.delete(key);
+    if (chat) url.searchParams.set("chat", chat);
+  }
+  const message = url.searchParams.get("message");
+  history.replaceState({ ...history.state, lumenRoute: { page: "chat", jump: chat ? { kind: "chat", id: chat, ...message ? { task: message } : {} } : null } }, "", url);
+}
+// How near to the end of a history still is its end, in pixels.
+const atEnd = 24;
+// A stable function: React calls it only when the element comes and goes.
+const keepFocus = (node: HTMLElement | null) => node?.focus({ preventScroll: true });
 const say = (text: string, ...values: string[]) => tr(text).replace(/\{(\d)\}/g, (_, at) => values[Number(at)] ?? "");
 function day(value: string) {
   const days = ago(value);
@@ -106,35 +131,29 @@ function day(value: string) {
   if (days === 1) return tr("Gestern");
   return new Date(value).toLocaleDateString(locale(), { weekday: "short", day: "numeric", month: "long", ...(days > 300 ? { year: "numeric" } : {}) });
 }
-// What a message says in one line: its words, else what it carries or points at.
+// What a message says in one line: its words, written or spoken, else what it carries or points at. A preview of the
+// server holds the spoken ones in `text`.
 const snippet = (message: Carried & { text: string; withdrawn?: boolean }, link?: Card) =>
-  message.withdrawn ? tr("Nachricht zurückgenommen") : plain(message.text) || (message.voice ? say("Sprachnachricht {0}", mmss(message.voice)) : message.file?.name ?? (link ? cardTitle(link) : ""));
+  message.withdrawn ? tr("Nachricht zurückgenommen") : plain(message.text) || message.said?.text || (message.voice ? say("Sprachnachricht {0}", mmss(message.voice)) : message.file?.name ?? (link ? cardTitle(link) : ""));
 /** What a read of newer messages brings to what the page holds. */
 function merged(old: Room, next: Room): Room {
   const added = next.messages.filter(message => !old.messages.some(row => row.seq === message.seq));
   const changed = new Map(next.changed?.map(message => [message.seq, message]));
   return { ...old, ...next, older: old.older, messages: [...old.messages.map(message => changed.get(message.seq) ?? message), ...added] };
 }
+/** What a read of newer messages asks with. `bare`: the voice messages the page holds without words, their own or
+ *  quoted, by number: only those can still get some, so only they come again. */
+function newerThan(have: Room) {
+  const bare = have.messages.filter(message => message.voice && message.said?.text === undefined || message.quote?.voice && !message.quote.text).map(message => message.seq);
+  return `after=${have.messages.at(-1)!.seq}&from=${have.messages[0].seq}` + (bare.length ? `&bare=${bare.join()}` : "");
+}
 const literal = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-/** Puts a file into the sender's own Drive and answers what it is there. `sent`: when its message was written. */
-export async function upload(file: File, owner: string, sent: string, step: (progress: string) => void, signal: AbortSignal) {
-  // The Drive already has a file of this name: the same one with the time of its message in the name. That name stays
-  // the same on every try, so a try after a lost answer goes on with the same upload and makes no second copy. The
-  // files of one sending lie milliseconds apart: those decide where the seconds do not.
-  const time = new Date(sent), dot = file.name.lastIndexOf("."), at = dot > 0 ? dot : file.name.length;
-  type Saved = { id: string; version: number; name: string };
-  const run = async ([stamp, ...others]: string[]): Promise<Saved> => {
-    const value = stamp ? new File([file], `${file.name.slice(0, at)} ${stamp}${file.name.slice(at)}`, { type: file.type }) : file;
-    try {
-      return await uploadDrive<Saved>(value, owner, null, undefined,
-        (done, total) => step(`${total ? Math.round(done / total * 100) : 100} %`), signal);
-    } catch (e) {
-      if ((e as { status?: number }).status !== 409 || !others.length) throw e;
-      return run(others);
-    }
-  };
-  return run(["", moment(time), `${moment(time)}.${time.getMilliseconds()}`]);
+/** Puts a file into the sender's own Drive and answers what it is there. Where the Drive has one of that name, the server
+ *  puts it in as "plan (2).txt": nothing is looked up from here, which a device without the right "drive" may not. */
+export async function upload(file: File, owner: string, step: (progress: string) => void, signal: AbortSignal) {
+  return uploadDrive<{ id: string; version: number; name: string }>(file, owner, null, undefined,
+    (done, total) => step(`${total ? Math.round(done / total * 100) : 100} %`), signal, true);
 }
 /** The server refuses a message without saying which reference: ask for each, as "In Chat & Meet" does. */
 async function unavailable(things: Card[]) {
@@ -195,7 +214,7 @@ const sending = createOutbox<Sending>(
     if (entry.attached) {
       const stop = new AbortController();
       if (!entry.attached.upload) uploading.set(entry.key, stop);
-      try { entry.attached.upload ??= (await upload(entry.attached.file, entry.owner, entry.created, progress => sending.patch(entry.key, { progress }), stop.signal)).id; }
+      try { entry.attached.upload ??= (await upload(entry.attached.file, entry.owner, progress => sending.patch(entry.key, { progress }), stop.signal)).id; }
       finally { uploading.delete(entry.key); }
       // Called off just as the file arrived: the message is not sent.
       stop.signal.throwIfAborted();
@@ -208,7 +227,7 @@ const sending = createOutbox<Sending>(
       ...entry.attached?.said && !entry.attached.voice && { read: true },
       // Only when it is so: a server that does not know the field (after going back) refuses every message with it.
       // `read`: the card was mine, so the sentence under it said who reads it.
-      links: entry.links.map(({ kind, id, own }) => ({ kind, id, ...own && { read: true } })), changed: entry.changed || undefined, lumen: entry.ask,
+      links: entry.links.map(({ kind, id, own, write }) => ({ kind, id, ...own && { read: true }, ...write && { write: true } })), changed: entry.changed || undefined, lumen: entry.ask,
     });
     if (sent.notice) for (const tell of notices) tell(entry.chat, sent.notice);
     return sent.seq;
@@ -220,8 +239,9 @@ const sending = createOutbox<Sending>(
       : { error: say("Nicht gesendet. {0}", (error as Error).message).trim() };
   },
   {
-    // No answer at all, or only the gateway's: whether it arrived is open, and its key makes another try harmless.
-    is: error => error instanceof TypeError || (error as Error).name === "TimeoutError" || [502, 504].includes((error as { status?: number }).status ?? 0),
+    // No answer at all, only the gateway's, or a 503 (busy, an update, the storage away): whether it arrived is open,
+    // and its key makes another try harmless. Why it waits, where that is known, stands at the entry.
+    is: error => noAnswer(error) && (whyWaiting(error) || true),
     // The next try: once the device says it is online, else in a few seconds (the server may be what was away).
     wait: () => new Promise<void>(done => {
       const go = () => { if (!navigator.onLine) return; clearInterval(timer); removeEventListener("online", go); done(); };
@@ -263,11 +283,17 @@ export async function signedOut(owner: string) {
 }
 /** The sign-in ended elsewhere: the copy for reading goes. What has not been sent stays on the device. */
 export const forgetCopy = (owner: string) => { toKeep = null; seen.delete(owner); return copies.forget(owner); };
-/** What this page has read, per account: a chat opened before shows at once, also without a connection. */
-const seen = new Map<string, { chats: Row[] | null; names: Record<string, string>; rooms: Map<string, Room> }>();
-const seenBy = (me: string) => seen.get(me) ?? seen.set(me, { chats: null, names: {}, rooms: new Map() }).get(me)!;
+/** What this page has read, per account: a chat opened before shows at once, also without a connection. `heard` tells
+ *  whether the server's list has come ("no": asked, no answer). Until then the page shows what the device kept, and
+ *  `device` holds the names of that copy: an account the server no longer names is gone with its answer. */
+type Seen = { chats: Row[] | null; names: Record<string, string>; rooms: Map<string, Room>; heard: "" | "no" | "yes"; device: Record<string, string> };
+const seen = new Map<string, Seen>();
+const seenBy = (me: string) => seen.get(me) ?? seen.set(me, { chats: null, names: {}, rooms: new Map(), heard: "", device: {} }).get(me)!;
 
 const lastSeq = (room: Room) => room.messages.at(-1)?.seq ?? 0;
+const readIn = (room: Room, me: string) => room.members.find(member => member.id === me)?.read ?? 0;
+/** Unread ones may lie above what the page holds: it does not reach back to where she has read. */
+const cut = (room: Room, read: number) => !!room.older && (room.messages[0]?.seq ?? 0) > read + 1;
 // the last 100 messages of a chat; more once someone misses older ones without a connection.
 const keepRoom = (owner: string, room: Room) =>
   copies.put(owner, room.id, room.messages.length > 100 ? { ...room, messages: room.messages.slice(-100), older: true } : room);
@@ -302,14 +328,17 @@ function tally(page: List) {
 }
 /** Reads the list while another app is open: that tells the others their messages arrived, and keeps the copy. */
 export const receive = (owner: string) => api<List>("/chats").then(page => keep(owner, page, ""));
-/** The device's copy into the page, where the page holds nothing yet. */
-export async function fromDevice(owner: string) {
-  const list = await copies.get(owner, "") as List | undefined;
-  if (!list) return;
-  const rooms = await Promise.all(list.chats.map(chat => copies.get(owner, chat.id) as Promise<Room | undefined>));
+/** The device's copy into the page, where the page holds nothing yet. `listed` hears of the list before the chats
+ *  in it are read: a page that waits for its list shows this one. */
+export async function fromDevice(owner: string, listed?: (list: List) => void) {
   const kept = seenBy(owner);
+  const list = await copies.get(owner, "") as List | undefined;
+  // Signed out meanwhile: nothing of the account comes back into the page.
+  if (!list || seen.get(owner) !== kept) return;
   kept.chats ??= list.chats;
-  kept.names = { ...list.names, ...kept.names };
+  kept.device = list.names;
+  listed?.(list);
+  const rooms = await Promise.all(list.chats.map(chat => copies.get(owner, chat.id) as Promise<Room | undefined>));
   for (const room of rooms) if (room && !kept.rooms.has(room.id)) kept.rooms.set(room.id, room);
 }
 
@@ -336,20 +365,26 @@ function useGone() {
   const said = gone && <span className="ch-gone">{tr(navigator.onLine && liveConnected() ? "Diese Datei ist nicht mehr verfügbar." : "Ohne Verbindung nicht verfügbar.")}</span>;
   return [said, () => setGone(true)] as const;
 }
-function Voice({ src, seconds }: { src: string; seconds: number }) {
+/** `ask`: her press on „Als Text“, where the server can write it down. */
+function Voice({ src, seconds, said, ask }: { src: string; seconds: number; said?: Carried["said"]; ask?: () => void }) {
   const audio = useRef<HTMLAudioElement>(null);
   const [playing, setPlaying] = useState(false), [at, setAt] = useState(0), [gone, missing] = useGone();
-  if (gone) return gone;
-  return <div className="ch-voice">
+  // Only the player gives way: the words are there to be read without the sound.
+  return <>{gone || <div className="ch-voice">
     <button type="button" aria-label={playing ? say("Sprachnachricht {0} anhalten", mmss(seconds)) : say("Sprachnachricht {0} anhören", mmss(seconds))}
       onClick={() => { const player = audio.current!; if (player.paused) void player.play().catch(() => setPlaying(false)); else player.pause(); }}>
       {playing ? <Pause size={18} aria-hidden="true" /> : <Play size={18} aria-hidden="true" />}
     </button>
     <span className="ch-wave" aria-hidden="true">{Array.from({ length: 24 }, (_, bar) => <i key={bar} className={bar < at * 24 ? "on" : undefined} />)}</span>
     <small>{mmss(seconds)}</small>
-    <audio ref={audio} src={src} preload="none" onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)} onEnded={() => setAt(0)}
+    <audio ref={audio} src={src + "?preview=1"} preload="none" onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)} onEnded={() => setAt(0)}
       onTimeUpdate={event => setAt(event.currentTarget.currentTime / seconds)} onError={missing} />
-  </div>;
+  </div>}
+  {said && (said.text !== undefined ? <SaidText text={said.text} />
+    : said.waiting ? <p className="ch-said-note" role="status">{tr("Wird zu Text …")}</p>
+      : <>{said.failed && <p className="ch-said-note">{tr("Der Text ließ sich nicht schreiben.")}</p>}
+        {ask && <button type="button" className="ch-quiet ch-astext" onClick={ask}>{said.failed ? tr("Erneut versuchen") : tr("Als Text")}</button>}</>)}
+  </>;
 }
 /** `from`: a file of Drive its sender lets be read here, not one attached from a device. */
 function Attached({ src, file, from, show }: { src: string; file: NonNullable<Carried["file"]>; from?: string; show: () => void }) {
@@ -362,7 +397,15 @@ function Attached({ src, file, from, show }: { src: string; file: NonNullable<Ca
     </button>
     {lent && <small className="ch-lent">{lent}</small>}
   </>;
-  return <a className="ch-file" href={src} download={file.name}><FileText size={22} aria-hidden="true" /><span><b>{file.name}</b><small>{[bytes(file.size), lent].filter(Boolean).join(" · ")}</small></span></a>;
+  const card = <a className="ch-file" href={src} download={file.name}><FileText size={22} aria-hidden="true" /><span><b>{file.name}</b><small>{[bytes(file.size), lent].filter(Boolean).join(" · ")}</small></span></a>;
+  // A film plays in the chat, with its length and the slider of the browser; under it the file to take along.
+  if (/^video\/(mp4|webm|ogg)$/.test(file.mime)) return <>
+    <video className="ch-video" controls playsInline preload="metadata" src={src + "?preview=1"} aria-label={file.name}
+      // What this browser cannot play, or what is gone: no empty box, the file stays below.
+      onError={event => { event.currentTarget.style.display = "none"; }} />
+    {card}
+  </>;
+  return card;
 }
 function Pictures({ value, pick }: { value: string; pick: (icon: string) => void }) {
   return <div className="ch-pictures" role="group" aria-label={tr("Bildzeichen")}>
@@ -382,15 +425,17 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
   useLanguage();
   const kept = seenBy(me);
   const [chats, setChats] = useState<Row[] | null>(kept.chats);
-  const [names, setNames] = useState<Record<string, string>>(kept.names);
+  const [served, setNames] = useState<Record<string, string>>(kept.names);
+  const [heard, setHeard] = useState(kept.heard);
+  const names = heard === "yes" ? served : { ...kept.device, ...served };
   const [open, setOpen] = useState("");
   const [room, setRoom] = useState<Room | null>(null);
   const [filter, setFilter] = useState<"all" | "groups">("all");
   const [side, setSide] = useState<"" | "add" | "info" | "lumen" | "script" | "read">("");
   // What the reading view shows: one reference of a message of this chat, and who sent it.
-  const [thing, setThing] = useState<{ message: string; kind: string; id: string; from: string }>();
+  const [thing, setThing] = useState<{ message: string; kind: string; id: string; from: string; write?: boolean }>();
   // The transcript read beside the chat: which meeting, and the time of the minutes that opened it. `visit` opens it anew.
-  const [script, setScript] = useState<{ meeting: string; at?: number; visit: number }>();
+  const [script, setScript] = useState<{ meeting: string; at?: number; line?: number; visit: number }>();
   const opener = useRef<HTMLElement | null>(null);
   /** The picture of a message that is shown large. */
   const [viewed, setViewed] = useState<{ src: string; id: string; name: string; mime: string } | null>(null);
@@ -404,6 +449,8 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
   const [granted, setGranted] = useState<Record<string, string>>({});
   // The message something is being made from, and what was said after the last one.
   const [making, setMaking] = useState<Message | null>(null), [madeSaid, setMadeSaid] = useState("");
+  // Text files made of words that were too long for a message: said below them while they wait.
+  const tooLong = useRef(new WeakSet<File>());
   const [dialog, setDialog] = useState<"chat" | "group" | "add" | "leave" | "withdraw" | "guest" | "sees" | "">("");
   const [guestSeen, setGuestSeen] = useState<ChatGuest>();
   const [people, setPeople] = useState<Person[]>([]);
@@ -432,10 +479,11 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
   // A sentence for Lumen about a chat that may not stand yet: „Warum?“ on the card at the top of the list, „Was hab
   // ich verpasst?“ in a meeting.
   // `fresh`: the sentence is about what is new for her, from the first message she had not read.
-  const [toAsk, setToAsk] = useState<{ chat: string; words: string; meeting?: string; bare?: boolean; fresh?: boolean }>();
-  // The message the next question in the Lumen panel is about.
-  const [aboutIn, setAbout] = useState<{ chat: string; seq: number }>();
-  // On the phone a tapped source puts the panel away to show the message; this is the way back to it.
+  const [toAsk, setToAsk] = useState<{ chat: string; words: string; meeting?: string; fresh?: boolean }>();
+  // Counts the sentences put into the panel from outside: it reads its input anew.
+  const [filled, setFilled] = useState(0);
+  // A tapped source puts the panel away to show what it names (the message on a phone, a transcript everywhere); this is
+  // the way back to it.
   const [back, setBack] = useState(false);
   const [menu, setMenu] = useState(""), [moreOf, setMoreOf] = useState("");
   // "Neu ab hier": the first message of others she had not read when this chat came up; the line stays there while the
@@ -445,10 +493,11 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [status, setStatus] = useState("");
+  const [refused, setRefused] = useState("");
   const [waiting, setWaiting] = useState<Waiting | null>(null);
   const queued = useSyncExternalStore(sending.subscribe, sending.all);
   const [recording, setRecording] = useState<number | null>(null);
-  const take = useRef<{ chat: string; stop: AbortController; then: "" | "send" | "keep" | "drop" } | null>(null);
+  const take = useRef<{ chat: string; stop: AbortController; then: "" | "send" | "keep" | "drop"; over: boolean } | null>(null);
   const picker = useRef<HTMLInputElement>(null);
   // Something of the page itself being dragged, such as a picture of a message: that is no new file.
   const ownDrag = useRef(false);
@@ -461,9 +510,11 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
   const additions = useRef(new Map<string, File[]>());
   const [looked, setLooked] = useState(""), [restored, setRestored] = useState(false);
   // What another app shared, on its way into the input of the chat she chose.
-  const [arrived, setArrived] = useState<NonNullable<typeof offered.share> & { chat: string }>();
+  const [arrived, setArrived] = useState<(NonNullable<typeof offered.share> & { chat: string })[]>([]);
   // "In Chat teilen" without a chat: this thing goes into the one begun next.
   const first = useRef<Card>(undefined);
+  // What another app shared while there was no chat: it goes into the one she then makes.
+  const firstShare = useRef<NonNullable<typeof offered.share>>(undefined);
   const stream = useRef<HTMLDivElement>(null);
   const field = useRef<HTMLTextAreaElement>(null);
   // The chat as it was, and where it stood, while one of its threads takes its place. `input`: what stood in the input
@@ -472,6 +523,12 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
   const queue = useRef<ReturnType<typeof refreshQueue> | null>(null);
   // Where the reader is, so that newer or older messages never move what they are reading.
   const place = useRef<"end" | number | { height: number; top: number } | null>("end");
+  // What the history measured last, after every scroll and drawing: whoever was at its end then stays there when it grows
+  // or its room shrinks, and who reads further up is not moved. A scroll that arrives after the room has changed does
+  // not count: the size watcher answers that change.
+  const measured = useRef({ height: 0, room: 0 });
+  // The chat just chosen, until it stands at „Neu ab hier“.
+  const landing = useRef("");
   // Going to another place of the history: reads that started before it count no more, and none starts meanwhile.
   const turn = useRef(0);
   const seeking = useRef(false);
@@ -488,13 +545,17 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
   const nameOf = (id: string) => names[id] ?? tr("Abgeschaltetes Konto");
 
   const loadList = useCallback(async () => {
-    const page = await api<List>("/chats");
-    named(page.names); setChats(page.chats); keep(me, page, current.current);
+    const page = await api<List>("/chats").catch(error => {
+      if (kept.heard !== "yes") setHeard(kept.heard = "no");
+      throw error;
+    });
+    setHeard(kept.heard = "yes"); named(page.names); setChats(page.chats); keep(me, page, current.current);
   }, [named]);
 
   const drawLine = useCallback((chat: Room) => {
-    const read = chat.members.find(member => member.id === me)?.read ?? 0;
-    const from = chat.messages.find(message => message.seq > read && message.sender !== me && !message.note)?.seq ?? 0;
+    const read = readIn(chat, me);
+    // Where the first unread one is above the page (a jump into the middle), no line stands before the first one on it.
+    const from = cut(chat, read) ? read + 1 : chat.messages.find(message => message.seq > read && message.sender !== me && !message.note)?.seq ?? 0;
     setLine(old => old.chat === chat.id ? old : { chat: chat.id, from });
   }, [me]);
 
@@ -506,7 +567,7 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
     const have = shown.current?.id === id ? shown.current : null;
     const last = have?.messages.at(-1)?.seq;
     try {
-      const next = await api<Room>(address(id, have?.thread, last ? `after=${last}&from=${have!.messages[0].seq}${have!.detached ? `&to=${last}` : ""}` : ""));
+      const next = await api<Room>(address(id, have?.thread, last ? newerThan(have!) + (have!.detached ? `&to=${last}` : "") : ""));
       if (current.current !== id || turn.current !== at) return;
       // Removed and added again meanwhile: what the page still holds from before the new joining goes.
       if (have && have.messages[0]?.seq <= (next.members.find(member => member.id === me)?.since ?? 0)) {
@@ -514,9 +575,18 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
         return;
       }
       const element = stream.current;
-      if (!have || !have.detached && element && element.scrollHeight - element.scrollTop - element.clientHeight < 80) place.current = "end";
+      // A hidden list measures nothing: it says nothing about where she stands.
+      if (!have || !have.detached && element?.clientHeight && element.scrollHeight - element.scrollTop - element.clientHeight < 80) place.current = "end";
+      const now = last ? merged(have!, next) : next, read = readIn(now, me);
+      const scrolled = !!element?.clientHeight && element.scrollHeight - element.scrollTop - element.clientHeight >= 80;
+      // A chat just chosen with more unread than these hold, and not scrolled up since: it opens around where she has
+      // read, as from the middle of the history. The device and this visit keep its newest ones all the same.
+      if (landing.current === id && !scrolled && cut(now, read)) {
+        kept.rooms.set(id, now); void keepRoom(me, now);
+        return await seek(id, undefined, read);
+      }
       named(next.names);
-      drawLine(last ? merged(have!, next) : next);
+      drawLine(now);
       setRoom(old => !last || old?.id !== id ? { ...next, thread: have?.thread } : { ...merged(old, next), detached: old.detached && next.more });
       setError(old => old === unread.current ? "" : old);
       if (next.more && !have?.detached) queue.current?.request();
@@ -524,11 +594,17 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
       if (current.current !== id) return;
       // Removed from the chat: nothing of it stays on the screen.
       if ((e as { status?: number }).status === 404) {
-        setOpen(""); setRoom(null); setSide(""); setDialog(""); setEditing(null); setStatus(tr("Du gehörst nicht mehr zu diesem Chat."));
+        const left = have?.name ?? kept.chats?.find(chat => chat.id === id)?.name;
+        setOpen(""); setRoom(null); setSide(""); setDialog(""); setEditing(null); setStatus(left ? say("Du gehörst nicht mehr zu „{0}“.", left) : tr("Du gehörst nicht mehr zu diesem Chat."));
         forget(id);
       } else behind(e);
     }
   }, [named, behind, drawLine]);
+
+  // The list this device kept stands until the server's is here, also at the first start of a visit. Never over it.
+  useEffect(() => {
+    if (!kept.chats) void fromDevice(me, list => setChats(old => old ?? list.chats));
+  }, [me]);
 
   useEffect(() => {
     // A short rest: a message that follows another one at once should not wait a quarter of a second to show.
@@ -543,33 +619,81 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
     return () => { stop(); updates.dispose(); queue.current = null; document.removeEventListener("visibilitychange", back); };
   }, [loadList, loadRoom, behind]);
 
+  function measure() {
+    const box = stream.current;
+    if (box?.clientHeight) measured.current = { height: box.scrollHeight, room: box.clientHeight };
+  }
+  function keepEnd() {
+    const box = stream.current;
+    if (!box?.clientHeight) return;
+    if (measured.current.room && measured.current.height - box.scrollTop - measured.current.room < atEnd) box.scrollTop = box.scrollHeight;
+    measure();
+  }
   useLayoutEffect(() => {
     const element = stream.current, at = place.current;
-    if (!element || !at || room?.id !== open) return;
-    element.scrollTop = at === "end" ? element.scrollHeight : typeof at === "number" ? at : element.scrollHeight - at.height + at.top;
-    place.current = null;
-  }, [room, open, queued, asking]);
+    // A list hidden behind the side view (a phone) takes no position: it waits until it shows.
+    if (!element?.clientHeight || room?.id !== open) return;
+    if (at !== null) {
+      element.scrollTop = at === "end" ? element.scrollHeight : typeof at === "number" ? at : element.scrollHeight - at.height + at.top;
+      place.current = null;
+      measure();
+    }
+    // The server has said where „Neu ab hier“ stands: a chat just chosen goes there, unless she has scrolled meanwhile.
+    if (landing.current === open && line.chat === open) {
+      landing.current = "";
+      const mark = element.querySelector(".ch-new");
+      if (mark && at === "end") element.scrollTop += mark.getBoundingClientRect().top - element.getBoundingClientRect().top - 8;
+    }
+    // Words under a message that did not go, a reaction, a card that came: whoever was at the end stays there.
+    keepEnd();
+  }, [room, open, queued, asking, side, line]);
 
-  // An open chat on a visible page is read.
+  // Read is what she has really had in front of her: the chat on a visible page, the end of its history in view, nothing
+  // lying over it. Scrolled up, behind Lumen's sheet of a phone, a dialog or a meeting: not yet.
   const newest = room?.id === open ? room.messages.at(-1)?.seq ?? 0 : 0;
   const readTo = room?.members.find(member => member.id === me)?.read ?? 0;
   // Changed ones that name this person: one of them may have been named only after reading it.
   const called = room?.id === open ? room.messages.filter(message => message.edited && message.mentions?.includes(me)).map(message => message.seq).join() : "";
-  const reading = (due: boolean) => () => {
-    if (!due) return;
-    const mark = () => {
-      if (document.visibilityState !== "visible") return;
-      // With the event stream the server says what changed; reading once more here would be the second time.
-      void api("/chats/" + open + "/read", { seq: newest }).then(() => { if (!liveConnected()) queue.current?.request(); }, () => undefined);
-    };
-    mark();
-    document.addEventListener("visibilitychange", mark);
-    return () => document.removeEventListener("visibilitychange", mark);
-  };
-  useEffect(reading(line.chat === open && newest > readTo), [open, newest, readTo, line.chat]);
-  // Nothing moves then, but reading once more settles that Mitteilung.
-  useEffect(reading(!!called), [open, called]);
-
+  // What this page has said it read, so that the next scroll does not say it again; and which of the changed ones.
+  const told = useRef(""), toldCalled = useRef("");
+  // Something new waits below what she reads: „Zu den neuesten“ leads there.
+  const [under, setUnder] = useState(false);
+  const sayRead = (seq: number) => void api("/chats/" + open + "/read", { seq }).then(
+    // With the event stream the server says what changed; reading once more here would be the second time.
+    () => { if (!liveConnected()) queue.current?.request(); }, () => { told.current = toldCalled.current = ""; });
+  function look() {
+    const box = stream.current;
+    // A history that is not shown (another view of a phone, a meeting over it) says nothing.
+    if (!room || !box?.clientHeight) return;
+    const news = line.chat === open && newest > readTo && told.current !== open + " " + newest;
+    const up = box.scrollHeight - box.scrollTop - box.clientHeight >= atEnd;
+    // Only when it changes: React draws the page once more even for the same value.
+    if (under !== (news && up)) setUnder(news && up);
+    // A changed one that names her moves nothing: reading once more settles that Mitteilung.
+    const renamed = !!called && toldCalled.current !== open + " " + called;
+    // A stretch from the middle says how far she has read only where it reaches back to where she had.
+    if (!news && !renamed || up || room.detached && cut(room, readTo) || document.visibilityState !== "visible") return;
+    const at = box.getBoundingClientRect();
+    if (!box.contains(document.elementFromPoint(at.left + at.width / 2, at.bottom - 4))) return;
+    // A thread shows only itself: read there only where nothing else of the chat waits. The list says that, by its own read
+    // mark; one older than the thread says nothing yet.
+    if (room.thread) {
+      const row = chats?.find(chat => chat.id === open), seen = row?.members.find(member => member.id === me)?.read ?? 0;
+      if (!row?.last || row.last.seq < newest || row.unread > room.messages.filter(message => message.seq > seen && message.sender !== me && !message.note && !message.withdrawn).length) return;
+    }
+    if (renamed) toldCalled.current = open + " " + called;
+    if (news) told.current = open + " " + newest;
+    sayRead(news ? newest : readTo);
+  }
+  const looking = useRef(look);
+  looking.current = look;
+  // After every drawing, once all has its place; and when the page is looked at again.
+  useEffect(() => { const frame = requestAnimationFrame(() => looking.current()); return () => cancelAnimationFrame(frame); });
+  useEffect(() => {
+    const again = () => looking.current();
+    document.addEventListener("visibilitychange", again);
+    return () => document.removeEventListener("visibilitychange", again);
+  }, []);
   /** Ends the running recording: send it, keep it in its chat, or drop it. */
   const stopRecording = useCallback((then: "send" | "keep" | "drop") => {
     if (!take.current || take.current.then && then !== "drop") return;
@@ -613,7 +737,7 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
   useEffect(() => { if (!dialog) setError(""); }, [dialog]);
 
   // Only the chat itself is kept for later, not a stretch of its middle or one of its threads.
-  useEffect(() => { kept.chats = chats; kept.names = names; if (room && !room.detached && !room.thread) kept.rooms.set(room.id, room); }, [chats, names, room]);
+  useEffect(() => { kept.chats = chats; kept.names = served; if (room && !room.detached && !room.thread) kept.rooms.set(room.id, room); }, [chats, served, room]);
   useEffect(() => { if (room && !room.detached && !room.thread) void keepRoom(me, room); }, [room]);
   // The words being written and what goes with them stay on this device until sent or emptied, also over a reload.
   useEffect(() => { if (open) keepOn("draft", me, open, text); }, [open, text]);
@@ -623,12 +747,13 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
   function pick(chat: string, value: Waiting | null) {
     additions.current.delete(chat);
     files.current.set(chat, value);
-    pickedFiles.put(me, chat, value);
+    // While its recording runs the store holds the pieces of it: what is picked now lies beside them.
+    pickedFiles.put(me, chat, value, take.current?.chat === chat && !take.current.over);
     if (current.current === chat) setWaiting(value);
   }
   function forget(id: string) {
     if (take.current?.chat === id) stopRecording("drop");
-    keepOn("draft", me, id, ""); keepOn("with", me, id, null); keepOn("panel", me, id, ""); pick(id, null); kept.rooms.delete(id); void copies.put(me, id, null);
+    keepOn("draft", me, id, ""); keepOn("with", me, id, null); keepOn("panel", me, id, ""); keepOn("panel-about", me, id, null); keepOn("panel-answer", me, id, null); pick(id, null); kept.rooms.delete(id); void copies.put(me, id, null);
     sending.drop(entry => entry.chat === id); keepUnsaved(old => old.filter(row => row.chat !== id));
   }
   /** `at`: the message this chat is opened at, wherever it stands. */
@@ -640,8 +765,8 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
     current.current = id; shown.current = known; place.current = "end";
     turn.current++; seeking.current = false;
     setForwarding(null); setSelected(null);
-    setOpen(id); setRoom(known); setReply(more?.reply ?? null); setMenu(""); setSide(""); setBack(false); setDialog(""); setError(""); setStatus(""); setMaking(null); setMadeSaid("");
-    setLine({ chat: "", from: 0 }); setFinding(false); setHit(""); chatWas.current = null;
+    setOpen(id); setRoom(known); setReply(more?.reply ?? null); setMenu(""); setSide(""); setBack(false); setDialog(""); setError(""); setRefused(""); setStatus(""); setMaking(null); setMadeSaid("");
+    setLine({ chat: "", from: 0 }); setFinding(false); setHit(""); chatWas.current = null; landing.current = at ? "" : id; measured.current = { height: 0, room: 0 };
     const cached = files.current.get(id);
     setWaiting(cached ?? null); setLooked(cached === undefined ? "" : id);
     if (cached === undefined) void pickedFiles.get(me, id).then(found => {
@@ -655,14 +780,27 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
     // Another tab may have been closed since with something still waiting.
     void sending.restore(me).finally(() => setRestored(true));
   }
-  /** Shows the stretch around one message, or without one the newest again. */
-  async function seek(chat: string, message?: string) {
+  /** Shows the stretch around one message, or without one the newest again. `read`: around where she has read, for a
+      chat just chosen, which then stands at „Neu ab hier“. */
+  async function seek(chat: string, message?: string, read?: number) {
     const at = ++turn.current, thread = shown.current?.id === chat ? shown.current.thread : undefined;
     seeking.current = true;
+    if (message) landing.current = "";
+    let again = true;
     try {
       // A message is named by its id, or by its number in the chat (the address of a notice).
-      const next = await api<Room>(address(chat, thread, message ? (/^\d+$/.test(message) ? "at=" : "around=") + message : ""));
-      if (current.current !== chat || turn.current !== at) return;
+      const next = await api<Room>(address(chat, thread, message ? (/^\d+$/.test(message) ? "at=" : "around=") + message : read === undefined ? "" : "at=" + read));
+      // She sent or jumped meanwhile: her unread ones no longer come first.
+      if (current.current !== chat || turn.current !== at || read !== undefined && landing.current !== chat) return;
+      // The number named what was said in a meeting: the transcript opens, and the chat stays where it stands. One that
+      // is not on the page yet is read right after this, at its newest.
+      if (next.spoken && read === undefined) {
+        setWanted("");
+        // From a source of Lumen the transcript takes the place of the answer: there is a way back to it.
+        if (shown.current?.id === chat && side === "lumen") setBack(true);
+        readScript(next.spoken.meeting, undefined, next.spoken.line);
+        return;
+      }
       const stretch = { ...next, detached: next.more, thread };
       named(next.names);
       place.current = message ? null : "end";
@@ -671,10 +809,11 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
       if (message && !next.messages.some(row => isAt(row, message))) setWanted("");
     } catch (e) {
       if (current.current !== chat || turn.current !== at) return;
-      setWanted(""); failed(e);
+      // On the way to her unread ones the next usual read tries again: one at once would go round and round.
+      if (read !== undefined) { again = false; behind(e); } else { setWanted(""); failed(e); }
     } finally {
       // Whatever came of it: from here on the usual reads again.
-      if (turn.current === at) { seeking.current = false; queue.current?.request(); }
+      if (turn.current === at) { seeking.current = false; if (again) queue.current?.request(); }
     }
   }
   async function older() {
@@ -683,7 +822,7 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
     try {
       const page = await api<Room>(address(room.id, room.thread, `before=${first}${room.detached ? `&to=${room.messages.at(-1)!.seq}` : ""}`));
       if (current.current !== page.id || turn.current !== at) return;
-      if (element) place.current = { height: element.scrollHeight, top: element.scrollTop };
+      if (element?.clientHeight) place.current = { height: element.scrollHeight, top: element.scrollTop };
       named(page.names);
       // Asked twice while the page is on its way: nothing comes twice.
       setRoom(old => old?.id === page.id ? { ...old, older: page.older, reactions: page.reactions, links: page.links, marks: page.marks, threads: page.threads,
@@ -696,9 +835,11 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
     if (!have?.messages.length || seeking.current) return;
     const at = ++turn.current;
     try {
-      const next = await api<Room>(address(have.id, have.thread, `after=${have.messages.at(-1)!.seq}&from=${have.messages[0].seq}`));
+      const next = await api<Room>(address(have.id, have.thread, newerThan(have)));
       if (current.current !== have.id || turn.current !== at) return;
       named(next.names);
+      // What she reads stays where it is; the newer messages wait below.
+      if (stream.current?.clientHeight) place.current = stream.current.scrollTop;
       setRoom(old => old?.id === have.id ? { ...merged(old, next), detached: next.more } : old);
     } catch (e) { readFailed(e); }
   }
@@ -712,6 +853,7 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
     if (!have.thread && element) chatWas.current = { room: have, top: element.scrollHeight - element.scrollTop - element.clientHeight < 80 ? "end" : element.scrollTop,
       input: answering ? undefined : { text, pending, waiting, recording: recording !== null, reply } };
     const next = { ...have, thread, messages: have.messages.filter(row => row.seq === thread || row.thread === thread), older: false, detached: false };
+    landing.current = "";
     shown.current = next; place.current = "end"; setRoom(next); setMenu(""); setSelected(null);
     // A quote waiting in the input from elsewhere would take what is written here with it.
     if (reply && (reply.thread ?? reply.seq) !== thread) setReply(null);
@@ -731,11 +873,22 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
     requestAnimationFrame(() => stream.current?.querySelector<HTMLElement>(`[data-thread="${thread}"]`)?.focus({ preventScroll: true }));
     if (chat) queue.current?.request(); else void seek(have.id);
   }
-  const leaveThread = () => { if (history.state?.chThread) history.back(); else closeThread(); };
+  // With the sheet over the thread, the step on top is the sheet's: the effect below then finds the thread's.
+  const leaveThread = () => { if (history.state?.chThread && !history.state.chRead) goBack(); else closeThread(); };
+  // A thread's step is passed over while it shows none.
+  useEffect(() => tellShown(() => !!shown.current?.thread), []);
+  // A thread that goes any other way than by „Zurück“ (another chat, a message outside it) takes its step along; after
+  // „Zurück“ there is none to take. A moment later: where the next thread stands at once, the step is that one's.
+  const threaded = !!room?.thread, wasThreaded = useRef(false);
+  useEffect(() => {
+    const gone = wasThreaded.current && !threaded;
+    wasThreaded.current = threaded;
+    if (gone) setTimeout(() => { if (!shown.current?.thread && history.state?.chThread) goBack(); });
+  }, [threaded]);
   useEffect(() => {
     if (!room?.thread) return;
     // A sheet or step on top of the thread keeps the mark: going back from it leaves the thread where it is.
-    const back = () => { if (!history.state?.chThread) closeThread(); };
+    const back = () => { if (!history.state?.chThread) { wasThreaded.current = false; closeThread(); } };
     addEventListener("popstate", back);
     return () => removeEventListener("popstate", back);
   });
@@ -761,19 +914,91 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
     } catch (e) { failed(e); return false; }
     finally { setBusy(false); }
   }
+  // „Zurück“ of a phone leads from a chat to the chat list and only then out: there the open chat has a step of its own
+  // (`chChat`) with the list below it, also when she came straight into it by a link. On a PC only the address follows.
+  const wasOpen = useRef<string>(undefined), cameWith = useRef(jump);
+  useEffect(() => {
+    const old = wasOpen.current;
+    wasOpen.current = open;
+    if (old === undefined || old === open) return;
+    if (!open) { if (history.state?.chChat && !history.state.chMeeting) goBack(); else nameChat(""); return; }
+    if (!old && !history.state?.chChat && !history.state?.chMeeting && matchMedia("(max-width: 760px)").matches) {
+      const came = location.href;
+      // A Mitteilung tapped over the list has brought its step with it: the list is already below.
+      if (jump !== cameWith.current && history.state?.lumenRoute?.jump?.id === open) history.replaceState({ ...history.state, chChat: true }, "");
+      else {
+        if (new URL(came).searchParams.has("chat")) nameChat("");
+        history.pushState({ ...history.state, chChat: true }, "", came);
+      }
+    }
+    nameChat(open);
+  }, [open]);
+  function closeChat() {
+    stopRecording("keep"); setWaiting(null); setPending([]); setEditing(null); setOpen(""); setRoom(null); setSide(""); setError("");
+  }
+  function stepped() {
+    const url = new URL(location.href), here = current.current;
+    const named = url.searchParams.get("chat") ?? "";
+    if (url.searchParams.get("app") !== "chat" || named === here) return;
+    if (!here) choose(named);
+    else if (!named && matchMedia("(max-width: 760px)").matches) closeChat();
+    else nameChat(here);
+  }
+  const step = useRef(stepped);
+  step.current = stepped;
+  useEffect(() => {
+    // Listens all along: a step draws the page anew, and a listener taken off while its own step is told hears nothing.
+    // A moment later, when the others have read the step: a meeting may refuse it, a link's step opens its chat itself.
+    const told = () => setTimeout(() => step.current());
+    addEventListener("popstate", told);
+    return () => removeEventListener("popstate", told);
+  }, []);
+  // The cursor stands in the input of an opened chat (on a touch screen that would only bring the keyboard up) and
+  // comes back there after a dialog.
+  const typeHere = () => { if (!matchMedia("(pointer: coarse)").matches) field.current?.focus({ preventScroll: true }); };
+  useEffect(() => { if (open && side !== "lumen") typeHere(); }, [open, !!(room ?? chats?.find(chat => chat.id === open))]);
+  useEffect(() => { if (document.activeElement === document.body) typeHere(); }, [dialog, making, forwarding]);
+  // Escape closes what stands over the chat, one thing each time: the menu of a message, else the view beside it.
+  useEffect(() => {
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || !menu && !side) return;
+      const at = event.target as Element;
+      // A dialog and a popover close by themselves, as do the reader and a transcript from within; a search field empties first.
+      if (document.querySelector("dialog[open], :popover-open") || at.closest(".ch-read, .cs") || at instanceof HTMLInputElement && at.type === "search" && at.value) return;
+      event.preventDefault();
+      if (menu) setMenu("");
+      else if (side === "read") return closeRead();
+      else if (side === "script") return closeScript();
+      else { setRefused(""); setSide(""); }
+      typeHere();
+    };
+    addEventListener("keydown", escape);
+    return () => removeEventListener("keydown", escape);
+  });
   // A Mitteilung opens its chat; the way back from another app opens it at a message or with a thing to send.
   useEffect(() => {
     if (!jump) return;
-    if (jump.id !== current.current) choose(jump.id, jump.task);
-    else if (jump.task && side === "lumen" && matchMedia("(max-width: 760px)").matches) { setSide(""); setBack(true); }
-    setWanted(jump.task ?? "");
-    if (jump.meeting) meet.arrive(jump.id, jump.meeting);
+    // „lumen“ is no message: her own window beside the chat, where a run that works for it stands.
+    const panel = jump.task === "lumen", at = panel ? undefined : jump.task;
+    if (jump.id && jump.id === open) sameRoute();
+    const goTo = () => {
+      if (jump.id !== current.current) choose(jump.id, at);
+      else if (at && side === "lumen" && (meet.mode || matchMedia("(max-width: 760px)").matches)) { setSide(""); setBack(true); }
+      // In a meeting the message shows in the chat beside it.
+      if (at && meet.mode) meet.talking();
+      setWanted(at ?? "");
+      if (panel) setSide("lumen");
+    };
+    // In a meeting the chat beside it changes only once she has said she leaves it.
+    if (jump.meeting) meet.arrive(jump.id, jump.meeting, goTo); else goTo();
     if (forLumen.chat === jump.id && forLumen.words) {
       setToAsk({ chat: jump.id, words: forLumen.words, meeting: "" });
       forLumen.chat = forLumen.words = undefined;
     }
     if (offered.chat === jump.id && offered.share) {
-      setArrived({ chat: jump.id, ...offered.share });
+      const share = offered.share;
+      if (jump.id) setArrived(old => [...old, { chat: jump.id, ...share }]);
+      else { firstShare.current = share; void show("chat"); }
       offered.chat = offered.share = undefined;
     }
     if (offered.chat === jump.id && offered.card) {
@@ -783,13 +1008,19 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
     }
   }, [jump]);
   // What another app shared stands after what is written and picked in that chat, once both are back from the device.
-  // It waits for a change of a message or a recording to end. She reads it and sends it herself.
+  // It waits for a change of a message or a recording to end, every share of it. She reads it and sends it herself;
+  // in a meeting it is the chat beside it that takes it, so that opens.
   useEffect(() => {
-    if (!arrived || open !== arrived.chat || looked !== open || editing || recording !== null) return;
-    setArrived(undefined);
-    if (arrived.text) setText(old => [old, arrived.text].filter(Boolean).join("\n"));
-    if (arrived.files.length) pick(open, added(files.current.get(open), arrived.files));
-    arrived.done();
+    const mine = arrived.filter(share => share.chat === open);
+    if (!mine.length || looked !== open || editing || recording !== null) return;
+    setArrived(old => old.filter(share => !mine.includes(share)));
+    const words = mine.map(share => share.text).filter(Boolean).join("\n");
+    const more = mine.flatMap(share => share.files), next = [text, words].filter(Boolean).join("\n");
+    // Words only: a share of files alone makes no text file of an old draft that is too long.
+    if (words) { if (next.length > MESSAGE) more.push(longFile(words)); else setText(next); }
+    if (more.length) pick(open, added(files.current.get(open), more));
+    for (const share of mine) share.done();
+    if (meet.mode) meet.talking();
     field.current?.focus();
   }, [arrived, open, looked, editing, recording]);
   // Who manages a group picks its project in the info.
@@ -802,7 +1033,7 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
     const found = room.messages.find(message => isAt(message, wanted));
     if (found && !room.thread && found.thread) openThread(found.thread, wanted);
     else if (found) { setWanted(""); jumpTo(found.id ?? String(found.seq), !finding); }
-    else if (room.thread) closeThread();
+    else if (room.thread) leaveThread();
     else if (!seeking.current) void seek(open, wanted);
   }, [wanted, room]);
 
@@ -812,9 +1043,9 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
     if (!attached?.voice) keepOn("draft", me, id, "");
     if (current.current === id) {
       if (!attached?.voice) { setText(""); setPending([]); }
-      setWaiting(null); setReply(null); place.current = "end";
+      setWaiting(null); setReply(null); place.current = "end"; landing.current = "";
     }
-    setError(""); setMadeSaid("");
+    setError(""); setRefused(""); setMadeSaid("");
     // What she says now stands at the end: the page goes there.
     if (shown.current?.id === id && shown.current.detached) void seek(id);
     const now = Date.now(), entry = () => ({ key: crypto.randomUUID(), chat: id, owner: me, session: csrf });
@@ -840,14 +1071,15 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
   /** „Nur ich“: nothing goes into the chat. Question and answer show in the panel, to her alone. `composed`: her
       words stood in the chat's input, which they leave and, if nothing was sent, come back to. `meeting`: the meeting
       she asks about. `bare`: the words are not about this chat (her next appointment), so Lumen is told nothing of it. */
-  async function askAlone(chat: string, words: string, quoted?: number, since?: number, composed = false, { meeting, bare }: { meeting?: string; bare?: boolean } = {}) {
+  async function askAlone(chat: string, words: string, quoted?: number, since?: number, composed = false, { meeting, bare, after }: { meeting?: string; bare?: boolean; after?: string } = {}) {
     const key = crypto.randomUUID(), question = bare ? words : lumenPrompt(words.trim(), titleOf(head!), chat, true, quoted, since, meeting, chat === open ? view?.thread ?? (composed ? answers?.thread ?? undefined : undefined) : undefined);
-    const last = privateRuns.at(-1);
+    // Her next question goes on from her own last turn here; a job standing in the window is answered only on purpose.
+    const last = privateRuns.filter(run => !run.aside).at(-1);
     if (composed) { keepOn("draft", me, chat, ""); setText(""); setReply(null); }
-    setError(""); setAbout(undefined); setSide("lumen");
+    setError(""); setRefused(""); setSide("lumen");
     setAsking(old => [...old, { chat, key, question, created: new Date().toISOString() }]);
     try {
-      await api(`/chats/${chat}/lumen`, { key, prompt: question, after: last && !active(last) ? last.task : undefined, about: quoted });
+      await api(`/chats/${chat}/lumen`, { key, prompt: question, after: after ?? (last && !active(last) ? last.task : undefined), about: quoted });
       queue.current?.request();
       return true;
     } catch (e) {
@@ -855,18 +1087,48 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
       // The words come back, unless new ones are there by now.
       if (current.current !== chat) { if (composed && !read("draft", me, chat)) keepOn("draft", me, chat, words); return false; }
       if (composed) setText(old => old || words);
-      failed(e);
+      setRefused((e as Error).message);
       return false;
     }
   }
+  // Lumen's field takes the cursor once it stands.
+  const lumenNext = useRef(false);
+  useEffect(() => {
+    const input = lumenNext.current && document.querySelector<HTMLTextAreaElement>("#ch-side textarea");
+    if (input) { lumenNext.current = false; input.focus(); }
+  });
+  /** A sentence waits in Lumen's column until she sends it; what she has typed there stays, about what it was about.
+      About a message (`seq`), the sentence still as it was set moves to the one she taps last. With 0 it is about
+      nothing of the chat (her quiet time, her next appointment) and follows what she had typed. */
+  function prepare(seq: number, words: string, chat = open) {
+    const draft = read<string>("panel", me, chat)?.trim();
+    // Words set there answer no job.
+    if (!draft || draft === words) { keepOn("panel", me, chat, words); keepOn("panel-about", me, chat, seq); keepOn("panel-answer", me, chat, null); }
+    else if (!seq && !draft.includes(words)) keepOn("panel", me, chat, draft + "\n" + words);
+    flushSync(() => { setRefused(""); setSide("lumen"); setFilled(count => count + 1); });
+    const input = document.querySelector<HTMLTextAreaElement>("#ch-side textarea");
+    if (input) input.focus(); else lumenNext.current = true;
+  }
+  const longFile = (words: string) => { const file = textFile(words); tooLong.current.add(file); return file; };
+  /** Words that are too long for a message wait below the input as a text file; what stands in the input stays. */
+  function attachWords(words: string) {
+    if (editing) setError(tr("Der Text ist zu lang für eine Nachricht. Beim Ändern lässt sich nichts anhängen."));
+    else attach([longFile(words)]);
+  }
   /** „Übernehmen“ only fills the input: she reads, changes and sends it herself. */
-  const adopt = (words: string) => { setText(old => (old.trim() ? old.trimEnd() + "\n\n" + words : words).slice(0, 8000)); field.current?.focus(); };
+  const adopt = (words: string) => {
+    const next = text.trim() ? text.trimEnd() + "\n\n" + words : words;
+    if (next.length > MESSAGE) attachWords(words); else setText(next);
+    field.current?.focus();
+  };
+  /** Pasted or dropped onto the input: what does not fit becomes a file instead of being cut. */
+  function fit(event: { preventDefault(): void; currentTarget: HTMLTextAreaElement }, data: DataTransfer) {
+    const words = overflow(event.currentTarget, data);
+    if (words) { event.preventDefault(); attachWords(words); }
+  }
   function edit(next: Editing) {
-    const element = stream.current, ended = !!element && element.scrollHeight - element.scrollTop - element.clientHeight < 80;
     // At once, within the tap: a phone opens its keyboard only then, and nothing moves the cursor later.
     flushSync(() => { setEditing(next); setMenu(""); setError(""); });
-    // The bar above the input takes room: whoever was at the end stays there.
-    if (ended) element!.scrollTop = element!.scrollHeight;
     const input = field.current; input?.focus(); input?.setSelectionRange(input.value.length, input.value.length);
   }
   // What Lumen wrote, and what others said, is not hers to reword under their name; she can take it back.
@@ -919,30 +1181,44 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
   function attach(found: File[]) {
     if (!found.length) return;
     if (editing) return setError(tr("Beim Ändern einer Nachricht lässt sich nichts anhängen."));
-    if (!view || recording !== null) return;
+    // Not `view`: the input stands before the chat itself is there, and what waits needs only its id.
+    if (!open) return;
     setError("");
     if (files.current.has(open)) pick(open, added(files.current.get(open), found));
     else additions.current.set(open, [...additions.current.get(open) ?? [], ...found]);
     aside();
   }
   async function record() {
-    const chat = open, mine = { chat, stop: new AbortController(), then: "" as "" | "send" | "keep" | "drop" };
+    const chat = open, mine = { chat, stop: new AbortController(), then: "" as "" | "send" | "keep" | "drop", over: false };
     take.current = mine; setRecording(0); setError("");
     const name = `${tr("Sprachnachricht")} ${moment()}.wav`;
     let seconds = 0, block = 0;
     try {
-      const { blob } = await recordAudio(mine.stop.signal, (_, at, pcm) => {
+      const { blob, small } = await recordAudio(mine.stop.signal, (_, at, pcm) => {
         seconds = at;
-        if (!mine.then && pcm.length) pickedFiles.part(me, chat, name, block++, pcm);
+        // No room for this block: a file that lies beside gives way (it stays in the page), the recording goes first.
+        if (!mine.then && pcm.length) void pickedFiles.part(me, chat, name, block++, pcm)?.then(stored => {
+          if (stored === undefined && !mine.over && files.current.get(chat)) pickedFiles.put(me, chat, null, true);
+        });
         setRecording(Math.floor(at));
-      }, false, 0, longest);
-      if (mine.then === "drop" || seconds < 0.5) { pickedFiles.put(me, chat, null); return; }
-      const taken = { file: new File([blob], name, { type: "audio/wav" }), voice: Math.max(1, Math.round(seconds)) };
+      }, false, 0, longest, true);
+      mine.over = true;
+      // Files added while it ran go with the recording, or wait without it.
+      const beside = files.current.get(chat);
+      if (mine.then === "drop" || seconds < 0.5) return pick(chat, beside ?? null);
+      // Small where the browser can; the pieces kept above stay WAV either way.
+      const sent = small ?? blob;
+      const voice = { file: new File([sent], small ? name.replace(/wav$/, "m4a") : name, { type: sent.type }), voice: Math.max(1, Math.round(seconds)) };
+      const taken = together([voice, ...beside ? each(beside) : []])!;
       if (mine.then === "send" && current.current === chat) post(chat, "", taken);
       // Ended by the limit, the browser or a change of chat: it waits there for them to send it.
       else pick(chat, taken);
     } catch (e) {
-      if ((e as Error).name !== "AbortError") setError(tr("Das Mikrofon ist nicht verfügbar. Bitte im Browser erlauben."));
+      mine.over = true;
+      if (files.current.get(chat)) pick(chat, files.current.get(chat)!);
+      // Without the server Lumen Desktop grants no microphone, and the recorder's own file does not come (an "AbortError").
+      const cut = isDesktopPresentation() && !liveConnected() && !mine.stop.signal.aborted;
+      if (cut || (e as Error).name !== "AbortError") setError(cut ? tr("Keine Verbindung zum Server. Bitte prüfe deine Netzwerkverbindung.") : tr("Das Mikrofon ist nicht verfügbar. Bitte im Browser erlauben."));
     } finally {
       if (take.current === mine) { take.current = null; setRecording(null); }
     }
@@ -963,7 +1239,9 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
       await loadList();
       choose(made.id);
       if (first.current) addThing(first.current);
-      first.current = undefined;
+      const share = firstShare.current;
+      if (share) setArrived(old => [...old, { chat: made.id, ...share }]);
+      first.current = firstShare.current = undefined;
     } catch (e) { failed(e); }
     finally { setBusy(false); }
   }
@@ -1075,12 +1353,6 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
   // Without the event stream nobody says that something was stored.
   const storedKeys = outgoing.filter(entry => entry.seq).map(entry => entry.key).join();
   useEffect(() => { if (storedKeys && !liveConnected()) queue.current?.request(); }, [storedKeys]);
-  // The words under a message that did not go grow at the end: whoever is there stays there.
-  const refusedKeys = unsent.filter(entry => entry.error || entry.held).map(entry => entry.key).join();
-  useLayoutEffect(() => {
-    const element = stream.current;
-    if (element && refusedKeys && element.scrollHeight - element.scrollTop - element.clientHeight < 200) element.scrollTop = element.scrollHeight;
-  }, [refusedKeys]);
   // A reference that is gone: the message comes back into the empty input, to take it out there.
   useEffect(() => {
     const gone = unsent.find(entry => entry.gone);
@@ -1098,15 +1370,18 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
     setFollow({ chat: open, mark, label: say("„{0}“ abhaken", mark), words: doneSentence(mark) });
     void askAlone(open, groupSentence(mark));
   };
-  async function unmark(marked: Marked[]) {
+  async function unmark(marked: Marked[], told = failed) {
     setError("");
     try { for (const mark of marked) await api(`/chats/${mark.chat}/messages/${mark.message}/mark`, undefined, "DELETE"); }
-    catch (e) { failed(e); }
+    catch (e) { told(e); }
     queue.current?.request();
   }
   const pin = (id: string, on: boolean) => void change(`/messages/${id}/pin`, { on });
   // A message as it is by now: it may have been changed or taken back since it was picked.
   const latest = (picked: Message) => messages.find(message => message.id === picked.id) ?? picked;
+  // Of what she picked to forward, what goes: a message that is only cards she cannot pass on stays behind.
+  const going = forwarding?.filter(message => !!message.text || !!message.file || linked(message.id).some(link => !link.read && !link.locked)) ?? [];
+  const forwarded = going.length ? going : forwarding ?? [];
   // Taken back meanwhile (on another device): nothing of it stays in the input or in a dialog.
   useEffect(() => {
     const gone = (picked?: Message | null) => !!picked && !!view && latest(picked).withdrawn;
@@ -1139,7 +1414,7 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
   // On a phone the sheet is a step of its own, so that „Zurück“ closes it and nothing else.
   function openRead(message: Message, card: Card) {
     opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    setThing({ message: message.id!, kind: card.kind!, id: card.id!, from: nameOf(message.sender) });
+    setThing({ message: message.id!, kind: card.kind!, id: card.id!, from: nameOf(message.sender), write: card.write });
     if (matchMedia("(max-width: 760px)").matches && !history.state?.chRead) history.pushState({ ...history.state, chRead: true }, "");
     setSide("read");
   }
@@ -1151,9 +1426,11 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
     return () => removeEventListener("popstate", back);
   }, [side]);
   /** The transcript of a meeting beside the chat, from a button; closing it gives the focus back to that button. */
-  function readScript(meeting: string, at?: number) {
+  function readScript(meeting: string, at?: number, line?: number) {
     opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    setScript({ meeting, at, visit: Date.now() }); setSide("script");
+    // In a meeting it stands beside it, also when a source in Lumen's column led here.
+    if (meet.mode) meet.talking();
+    setScript({ meeting, at, line, visit: Date.now() }); setSide("script");
   }
   function closeScript() {
     const to = opener.current;
@@ -1164,12 +1441,23 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
   const minuteWords = (words: string, meeting: string | null | undefined, mentions?: string[]) => !meeting ? spoken(words, mentions)
     : parts(words).map((part, at) => typeof part === "string" ? <Fragment key={at}>{spoken(part, mentions)}</Fragment>
       : <button key={at} type="button" className="ch-stamp" aria-label={say("Beleg bei {0} zeigen", part.stamp)} onClick={() => readScript(meeting, part.seconds)}>{part.stamp}</button>);
-  // Whether the new message asks Lumen. The bar about that takes room: whoever was at the end stays there.
+  // Whether the new message asks Lumen.
   const calls = !editing && !waiting?.voice && asksLumen(text);
-  useLayoutEffect(() => {
-    const element = stream.current;
-    if (calls && element && element.scrollHeight - element.scrollTop - element.clientHeight < 140) element.scrollTop = element.scrollHeight;
-  }, [calls]);
+  // What waits below the input and the bars above it take room from the history, a window changes its size, and what a
+  // card of Lumen reads for itself comes after it was drawn. What she opens herself (a menu, a card) moves nothing: it
+  // is only measured, so that the next drawing does not pull her down either.
+  useEffect(() => {
+    const box = stream.current;
+    if (!box) return;
+    const grew = () => { keepEnd(); looking.current(); };
+    const size = new ResizeObserver(grew), content = new MutationObserver(records => {
+      if (records.some(record => (record.target as Element).closest(".ch-lumen"))) grew();
+      else measure();
+    });
+    size.observe(box); content.observe(box, { childList: true, subtree: true });
+    box.addEventListener("toggle", measure, true);
+    return () => { size.disconnect(); content.disconnect(); box.removeEventListener("toggle", measure, true); };
+  }, [!!head]);
   // What is in the input: the new message, or the words being changed.
   const value = editing ? editing.text : text;
   const write = (next: string) => editing ? setEditing({ ...editing, text: next }) : setText(next);
@@ -1199,6 +1487,11 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
   function jumpTo(id: string, focus = true) {
     const element = stream.current?.querySelector<HTMLElement>(`[data-message="${id}"]`);
     element?.scrollIntoView({ block: "center" }); if (focus) element?.focus();
+    landing.current = "";
+    // What led here may stand in the folded part of a voice message: its words open, as „Mehr“ opens them (under the
+    // search of this chat they stand open anyway, `chat.css`).
+    const more = focus && element?.querySelector<HTMLButtonElement>('.ch-said button[aria-expanded="false"]');
+    if (more) { more.click(); requestAnimationFrame(() => element!.scrollIntoView({ block: "center" })); }
   }
   function closeFind() { setFinding(false); setHit(""); lens.current?.focus(); }
 
@@ -1208,15 +1501,18 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
     const sent = messages.find(message => message.id === id);
     return sent ? () => { setWithdrawing(sent); setDialog("withdraw"); } : undefined;
   } });
-  // What the others read the question of stands among the messages; what she asks herself, in the Lumen panel.
-  const boxes = runs.filter(run => run.message && !run.retried && !settled(run));
+  // What the others read the question of stands among the messages; what she asks herself, in the Lumen panel. A run
+  // that was repeated stays only while it still asks her something.
+  const stands = (run: Run) => !run.retried || asksStill(run);
+  const boxes = runs.filter(run => run.message && stands(run) && !settled(run));
   const privateRuns = [
-    ...runs.filter(run => !run.message && !run.retried),
+    ...runs.filter(run => !run.message && stands(run)),
     // What she just asked for herself shows at once, before the server has it.
     ...asking.filter(row => row.chat === open && !runs.some(run => run.key === row.key))
       .map((row): Run => ({ task: "", key: row.key, message: null, created: row.created, state: "queued", question: row.question })),
   ];
-  const about = aboutIn?.chat === open ? aboutIn.seq : undefined;
+  // The sign at Lumen's button: something in the window waits for her.
+  const due = privateRuns.some(awaitsHer), lumenSaid = due ? tr("Lumen öffnen, etwas wartet auf dich") : tr("Lumen öffnen");
   // What her quiet time holds waits, also a message to her: it is not offered here until the quiet time ends.
   const mine = forYou((chats ?? []).filter(chat => !onHold(chat)));
   /** A sentence about a chat on a card of „Was braucht mich?“: the chat opens beside Lumen's answer, with what is new for her. */
@@ -1224,7 +1520,7 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
   /** „Was ist passiert?“, at the line „Neu ab hier“ and in the panel: from the first message she had not read, else since yesterday. */
   const happened = () => {
     const from = line.chat === open ? line.from : 0;
-    void askAlone(open, from ? tr("Was ist passiert?") : tr("Was ist seit gestern passiert?"), undefined, from || undefined);
+    void askAlone(open, from ? tr("Was ist passiert?") : tr("Was ist seit gestern passiert?"), undefined, from || undefined, false, { meeting: meet.written });
   };
   // Her quiet time as the list tells it: the chats it holds, and the latest end (the time itself stands on the line below, as the account states it).
   const quiet = (chats ?? []).filter(onHold), quietUntil = Math.max(...quiet.map(chat => Date.parse(chat.quiet_until!)));
@@ -1265,9 +1561,9 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
         {/* Not pressed it is a sentence to Lumen like the others: it asks until when and which chats come through, and her yes is on its card. Pressed, one tap takes the quiet time back, as the line below does. */}
         {!!chats?.length && <button className="ch-hush" aria-pressed={!!quiet.length} title={quiet.length ? tr("Tippen beendet die Ruhe.") : tr("Lumen fragt dich, bis wann.")} onClick={() => {
           if (quiet.length) return void endQuiet().catch(failed);
-          const chat = open || chats[0].id;
+          const chat = open || chats[0].id, words = tr("Ich möchte Ruhe: Meine Mitteilungen sollen warten. Frag mich, bis wann und aus welchen Chats trotzdem Nachrichten durchkommen sollen.");
           if (chat !== open) choose(chat);
-          setToAsk({ chat, words: tr("Ich möchte Ruhe: Meine Mitteilungen sollen warten. Frag mich, bis wann und aus welchen Chats trotzdem Nachrichten durchkommen sollen."), bare: true });
+          prepare(0, words, chat);
         }}>{tr("Ruhe")}</button>}
         <button className="ch-search" aria-haspopup="dialog" onClick={() => openSearch({ app: "chat" })}>{tr("Suchen")}</button>
       </div>
@@ -1277,12 +1573,14 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
         const chat = open || chats[0].id, { know, again } = nextSentences(next);
         setFollow(again ? { chat, label: tr("Um 9:30 nochmal zeigen"), words: again, bare: true } : null);
         if (chat !== open) choose(chat);
-        setToAsk({ chat, words: know, bare: true });
+        prepare(0, know, chat);
       }} />}
-      {filter === "all" && !!mine.length && <section className="ch-foryou" aria-labelledby="ch-foryou">
+      {/* A card from the device's copy could go again with the server's answer and move the list under her finger. */}
+      {filter === "all" && heard && !!mine.length && <section className="ch-foryou" aria-labelledby="ch-foryou">
         <h2 id="ch-foryou">{tr("Was braucht mich?")}</h2>
         <ul>{mine.map(chat => <li key={chat.id}>
-          <button type="button" onClick={() => choose(chat.id)}><b>{titleOf(chat)}</b><small>{chat.mentioned ? tr("Du wurdest erwähnt") : tr("Direkt an dich")}</small></button>
+          <button type="button" onClick={() => choose(chat.id)}><b>{titleOf(chat)}</b><small>{chat.mentioned ? tr("Du wurdest erwähnt") : tr("Direkt an dich")}</small>
+            {chat.call && snippet(chat.call, chat.call.link) && <small className="ch-words">{chat.call.lumen ? "Lumen: " : chat.kind === "group" ? nameOf(chat.call.sender) + ": " : ""}{snippet(chat.call, chat.call.link)}</small>}</button>
           {/* Sentences of the one way of asking Lumen, about what is new there; what the messages need is for Lumen to judge. „Erledigt“ only reads the chat. */}
           <div className="ch-acts">
             <button type="button" className="primary" aria-label={say("Mach das: {0}", titleOf(chat))} onClick={() => needs(chat, tr("Mach das, was die neuen Nachrichten von mir brauchen."))}>{tr("Mach das")}</button>
@@ -1298,13 +1596,16 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
         {listed.map((chat, at) => {
           const last = chat.last;
           const group = chat.pinned ? at === 0 && tr("Angeheftet") : listed[at - 1]?.pinned && tr("Weitere");
+          // What of hers has not left this chat: a message on its way, or words still standing in its input.
+          const leaves = outgoing.find(entry => entry.chat === chat.id && entry.seq === undefined);
+          const draft = chat.id !== open && read("draft", me, chat.id)?.trim();
           return <Fragment key={chat.id}>{group && <li className="ch-group">{group}</li>}<li><button aria-current={chat.id === open ? "true" : undefined} onClick={() => choose(chat.id)}>
             {face(chat)}
             <span className="ch-row">
               <span><b>{titleOf(chat)}</b>{last && <small>{stamp(last.created)}</small>}</span>
               <span>
                 <small className="ch-preview">
-                  {outgoing.some(entry => entry.chat === chat.id && entry.error) ? <span className="ch-unsent">{tr("Nicht gesendet")}</span> : meet.running(chat.id) ? <span className="ch-live">{tr("Besprechung läuft")}</span> : !last ? tr("Noch keine Nachricht") : last.note ? sentence(last, chat.name) : <>
+                  {outgoing.some(entry => entry.chat === chat.id && entry.error) ? <span className="ch-unsent">{tr("Nicht gesendet")}</span> : leaves ? (leaves.held ? tr("Noch ohne Verbindung") : leaves.progress ? say("Lädt hoch · {0}", leaves.progress) : tr("Wird gesendet")) : meet.running(chat.id) ? <span className="ch-live">{tr("Besprechung läuft")}</span> : draft ? <><b>{tr("Entwurf:")}</b> {draft}</> : !last ? tr("Noch keine Nachricht") : last.note ? sentence(last, chat.name) : <>
                     {last.lumen && !last.withdrawn ? "Lumen: " : last.sender === me ? !last.withdrawn && <Ticks state={arrival(last, chat.members, names, me)} /> : chat.kind === "group" ? nameOf(last.sender) + ": " : ""}
                     {" "}{snippet(last, last.link)}</>}
                 </small>
@@ -1326,7 +1627,7 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
       onDragOver={event => {
         const types = event.dataTransfer.types;
         // A file is taken also where nothing can be attached right now: else the browser opens it and leaves Lumen.
-        if (!ownDrag.current && types.includes("Files") || view && !editing && types.includes("text/lumen")) { event.preventDefault(); setDropping(!!view && !editing); }
+        if (!ownDrag.current && types.includes("Files") || view && !editing && types.includes("text/lumen")) { event.preventDefault(); setDropping(!!open && !editing); }
       }}
       onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDropping(false); }}
       onDrop={event => {
@@ -1346,9 +1647,9 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
           <span className="ch-title"><h2>{tr("Faden")}</h2><small className={writes ? "ch-writing" : undefined}>{writes || titleOf(head)}</small></span>
           <button ref={lens} className="secondary ch-panel" aria-expanded={finding} aria-controls="ch-find" aria-label={tr("In diesem Chat suchen")} title={tr("In diesem Chat suchen")}
             onClick={() => finding ? closeFind() : setFinding(true)}><AppIcon name="search" size={20} /></button>
-          <button className="secondary ch-panel" aria-expanded={side === "lumen"} aria-controls="ch-side" aria-label={tr("Lumen öffnen")} title={tr("Lumen öffnen")} onClick={() => setSide(side === "lumen" ? "" : "lumen")}><LumenHalo size={18} active={privateRuns.some(active)} /></button>
+          <button className={due ? "secondary ch-panel ch-due" : "secondary ch-panel"} aria-expanded={side === "lumen"} aria-controls="ch-side" aria-label={lumenSaid} title={lumenSaid} onClick={() => setSide(side === "lumen" ? "" : "lumen")}><LumenHalo size={18} active={privateRuns.some(active)} /></button>
         </header> : <header className="ch-head">
-          <button className="ch-back" aria-label={tr("Zurück zur Chatliste")} onClick={() => { stopRecording("keep"); setWaiting(null); setPending([]); setEditing(null); setOpen(""); setRoom(null); setSide(""); setError(""); }}><ChevronLeft size={20} aria-hidden="true" /></button>
+          <button className="ch-back" aria-label={tr("Zurück zur Chatliste")} onClick={closeChat}><ChevronLeft size={20} aria-hidden="true" /></button>
           <button className="ch-who" aria-label={say(group ? "Gruppeninfo öffnen: {0}" : "Info öffnen: {0}", titleOf(head))} onClick={() => setSide("info")}>
             {face(head)}
             <span className="ch-title">
@@ -1361,10 +1662,10 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
           <button ref={lens} className="secondary ch-panel" aria-expanded={finding} aria-controls="ch-find" aria-label={tr("In diesem Chat suchen")} title={tr("In diesem Chat suchen")}
             onClick={() => finding ? closeFind() : setFinding(true)}><AppIcon name="search" size={20} /></button>
           {view && <button className="secondary ch-panel ch-wide" aria-pressed={!!view.pinned} aria-label={view.pinned ? tr("Chat lösen") : tr("Chat anheften")} title={view.pinned ? tr("Chat lösen") : tr("Chat anheften")} disabled={busy} onClick={() => void change("/pin", { pinned: !view.pinned })}><Pin size={18} aria-hidden="true" /></button>}
-          <button className="secondary ch-panel" aria-expanded={side === "lumen"} aria-controls="ch-side" aria-label={tr("Lumen öffnen")} title={tr("Lumen öffnen")} onClick={() => setSide(side === "lumen" ? "" : "lumen")}><LumenHalo size={18} active={privateRuns.some(active)} /></button>
-          <button className="secondary ch-panel ch-wide" aria-expanded={!!side} aria-controls="ch-side" aria-label={side ? tr("Nebenansicht zu") : tr("Aus Lumen")} onClick={() => setSide(side ? "" : "add")}><PanelRight size={18} aria-hidden="true" /><span>{side ? tr("Nebenansicht zu") : tr("Aus Lumen")}</span></button>
+          <button className={due ? "secondary ch-panel ch-due" : "secondary ch-panel"} aria-expanded={side === "lumen"} aria-controls="ch-side" aria-label={lumenSaid} title={lumenSaid} onClick={() => setSide(side === "lumen" ? "" : "lumen")}><LumenHalo size={18} active={privateRuns.some(active)} /></button>
+          <button className="secondary ch-panel ch-wide" aria-expanded={!!side} aria-controls="ch-side" aria-label={side ? tr("Nebenansicht zu") : tr("Aus Lumen")} title={side ? tr("Nebenansicht zu") : tr("Anhängen: etwas aus Lumen oder vom Gerät")} onClick={() => setSide(side ? "" : "add")}><PanelRight size={18} aria-hidden="true" /><span>{side ? tr("Nebenansicht zu") : tr("Aus Lumen")}</span></button>
         </header>}
-        {finding && <ChatFind key={open} chat={open} show={seq => { setHit(seq); if (seq) setWanted(seq); }} close={closeFind} />}
+        {finding && <ChatFind key={open} chat={open} me={me} show={seq => { setHit(seq); if (seq) setWanted(seq); }} close={closeFind} />}
         {selected && <div className="ch-selection" role="group" aria-label={tr("Nachrichten auswählen")}>
           <span role="status">{say("{0} ausgewählt", String(selection.length))}</span>
           <button disabled={!selection.length} onClick={() => { setForwarding(selection); setMadeSaid(""); }}><Forward size={16} aria-hidden="true" />{tr("Weiterleiten")}</button>
@@ -1389,7 +1690,7 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
             </li>)}
           </ul>
         </details>}
-        <div className="ch-stream" ref={stream} role="log" aria-label={tr("Nachrichten")} tabIndex={0}>
+        <div className="ch-stream" ref={stream} role="log" aria-label={tr("Nachrichten")} tabIndex={0} onScroll={event => { if (event.currentTarget.clientHeight === measured.current.room) measure(); look(); }}>
           {view?.older && <button className="secondary ch-older" onClick={() => void older()}>{tr("Ältere Nachrichten laden")}</button>}
           {view && !messages.length && !unsent.length && !boxes.length && <p className="ch-empty">{tr("Noch keine Nachricht")}</p>}
           {inside && !view!.older && !opening && <p className="ch-note">{tr(inside <= joined ? "Nachricht von vor deinem Beitritt" : "Nachricht nicht mehr da")}</p>}
@@ -1401,7 +1702,7 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
             const same = !first && !!previous && !previous.note && !message.note && previous.sender === message.sender && !previous.lumen === !message.lumen && !(previous.thread && !inside);
             const before = <>
               {first && <p className="ch-day">{day(message.created)}</p>}
-              {message.seq === newAt && <div className="ch-new"><span role="separator" aria-label={tr("Neu ab hier")}>{tr("Neu ab hier")}</span><button type="button" className="ch-quiet" disabled={privateRuns.some(active)} onClick={happened}>{tr("Was ist passiert?")}</button></div>}
+              {message.seq === newAt && <div className="ch-new"><span role="separator" aria-label={tr("Neu ab hier")}>{tr("Neu ab hier")}</span><button type="button" className="ch-quiet" disabled={privateRuns.some(run => active(run) && !awaitsHer(run))} onClick={happened}>{tr("Was ist passiert?")}</button></div>}
             </>;
             // How many answers a thread has: as the server counts them, else what the page holds.
             const count = (thread: number) => threadOf(thread)?.count ?? messages.filter(row => row.thread === thread && !row.withdrawn).length;
@@ -1411,7 +1712,7 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
               const fresh = line.chat === open && !!line.from ? messages.filter(row => row.thread === thread && row.seq >= line.from && row.sender !== me) : [];
               return <Fragment key={message.seq}>
                 {before}
-                <button type="button" className="ch-thread" data-thread={thread} title={tr("Faden öffnen")} onClick={() => { openThread(thread); requestAnimationFrame(() => up.current?.focus()); }}>
+                <button type="button" className={"ch-thread" + (root?.sender === me ? " own" : "")} data-thread={thread} title={tr("Faden öffnen")} onClick={() => { openThread(thread); requestAnimationFrame(() => up.current?.focus()); }}>
                   {/* Right below its first message, that needs no repeating. */}
                   {previous?.seq !== thread && <small className="ch-thread-of">↳ {root ? `${author(root)}: ${snippet(root, linked(root.id)[0] ?? root.link)}` : tr(thread <= joined ? "Nachricht von vor deinem Beitritt" : "Nachricht nicht mehr da")}</small>}
                   <span className="ch-thread-last">{author(message)}: {snippet(message, linked(message.id)[0])}</span>
@@ -1452,16 +1753,17 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
                         ? <button className={"ch-quote p" + tint(message.quote.sender)} onClick={() => setWanted(message.reply!)}><b>{author(message.quote)}</b><span>{snippet(message.quote, linked(message.reply)[0])}</span></button>
                         : <span className="ch-quote"><span>{tr("Nachricht von vor deinem Beitritt")}</span></span>)}
                       {message.text && <Words text={message.text} mark={words => minutes ? minuteWords(words, message.quote?.meeting, message.mentions) : spoken(words, message.mentions)} />}
-                      {message.file && (message.voice ? <Voice src={src} seconds={message.voice} /> : <Attached src={src} file={message.file} show={() => setViewed({ src, id: message.id!, name: message.file!.name, mime: message.file!.mime })} />)}
+                      {message.file && (message.voice ? <Voice src={src} seconds={message.voice} said={message.said} ask={view?.speech ? () => void change(`/messages/${message.id}/text`, {}) : undefined} />
+                        : <Attached src={src} file={message.file} show={() => setViewed({ src, id: message.id!, name: message.file!.name, mime: message.file!.mime })} />)}
                       {linked(message.id).map((link, at) => {
                         if (!link.read || link.kind !== "file") return <LinkCard key={at} card={link} at={`/?app=chat&chat=${open}&message=${message.id}`}
-                          from={link.read ? nameOf(message.sender) : undefined} onClick={link.read ? () => openRead(message, link) : undefined} />;
+                          from={link.read || link.write ? nameOf(message.sender) : undefined} onClick={link.read || link.write ? () => openRead(message, link) : undefined} />;
                         // A file of Drive its sender lets be read is shown and loaded like an attached one.
                         const file = { name: link.title!, mime: link.mime!, size: link.size! };
                         const path = `/api/chats/${open}/messages/${message.id}/things/file/${link.id}/content`;
                         return <Attached key={link.id} src={path} file={file} from={nameOf(message.sender)} show={() => setViewed({ src: path, id: link.id!, ...file })} />;
                       })}
-                      {minutes && <button type="button" className="secondary ch-mytasks" onClick={() => void askAlone(open, tr("Leg meine Aufgaben aus dem Protokoll an."), message.seq)}><LumenHalo size={16} />{tr("Meine Aufgaben anlegen")}</button>}
+                      {minutes && <button type="button" className="secondary ch-mytasks" onClick={() => prepare(message.seq, tr("Leg aus dem Protokoll an, was mich betrifft: Aufgaben, Termine und Mail-Entwürfe. Frag am Freitag nach, was noch offen ist."))}><LumenHalo size={16} />{tr("Auftrag vorbereiten")}</button>}
                       <span className="ch-meta">{pinned && <span role="img" aria-label={tr("angeheftet")} title={tr("angeheftet")}><Pin size={11} aria-hidden="true" /></span>}{message.edited && <span>{tr("bearbeitet")}</span>}<time dateTime={message.created}>{clock(message.created)}</time>{own && !message.withdrawn && <Ticks state={arrival(message, members, names, me)} />}</span>
                     </div>
                     {!message.withdrawn && <button className="ch-more" aria-label={say("Aktionen: {0}", snippet(message, linked(message.id)[0]).slice(0, 60))} aria-expanded={menu === key} onClick={() => setMenu(menu === key ? "" : key)}><MoreHorizontal size={16} aria-hidden="true" /></button>}
@@ -1475,15 +1777,12 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
                       {!link.blind && granted[key + link.id] && <p className="lk-unseen" role="status">{granted[key + link.id]}</p>}
                     </Fragment>)}
                   </UnseenList>
-                  <Readable links={linked(message.id).filter(link => link.readable)} several={linked(message.id).length > 1} guests={guests.length > 0} busy={busy}
-                    stop={link => void change(`/messages/${message.id}/access`, { kind: link.kind, id: link.id }, "DELETE")} />
+                  <Readable links={linked(message.id).filter(link => link.readable)} several={linked(message.id).length > 1} busy={busy}
+                    stop={link => void change(`/messages/${message.id}/access`, { kind: link.kind, id: link.id }, "DELETE")}
+                    write={(link, on) => void change(`/messages/${message.id}/access`, { kind: link.kind, id: link.id, write: true }, on ? "POST" : "DELETE")} />
                   {linked(message.id).map(link => link.ended && !link.blind && !link.readable && <p className="lk-unseen" role="status" key={"ended" + link.id}>
                     {(linked(message.id).length > 1 ? say("„{0}“", link.title!) + ": " : "") + tr("Freigabe beendet.")}
                   </p>)}
-                  {own && message.file && !message.voice && !message.withdrawn && <p className="lk-unseen">
-                    <span>{tr("Wer diese Nachricht sieht, kann die Datei öffnen.") + (guests.length ? " " + tr("Gäste sehen angehängte Dateien.") : "")}</span>
-                    <button type="button" className="secondary" disabled={busy} onClick={() => { setWithdrawing(message); setDialog("withdraw"); }}>{tr("Nachricht zurücknehmen")}</button>
-                  </p>}
                   {(linked(message.id, "made").length > 0 || markOf(message.id) || madeAt(message.seq).length > 0) && <div className="lk-made">
                     {markOf(message.id) && <MarkChip mark={markOf(message.id)!} done={ticked(message.id)} ask={() => askAbout(markOf(message.id)!.label)} />}
                     {linked(message.id, "made").map((link, at) => <MadeChip key={at} card={link} at={`/?app=chat&chat=${open}&message=${message.id}`} />)}
@@ -1497,6 +1796,7 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
                     <button onClick={() => { setMenu(""); void askAlone(open, tr("Mach das."), message.seq); }}><LumenHalo size={16} />{tr("Mach das")}</button>
                     <button className="ch-quiet" onClick={() => answer(message)}>{tr("Antworten")}</button>
                     {!inside && group && <button className="ch-quiet" onClick={() => answerInThread(message)}>{tr("Im Faden antworten")}</button>}
+                    {(message.text || message.said?.text) && <button className="ch-quiet" onClick={() => { setMenu(""); setMadeSaid(""); void navigator.clipboard.writeText(message.text || message.said!.text!).then(() => setMadeSaid(tr("Kopiert.")), () => setError(tr("Kopieren nicht verfügbar. Bitte den Text markieren und kopieren."))); }}>{tr("Kopieren")}</button>}
                     <button className="ch-quiet" onClick={() => { setForwarding([message]); setMenu(""); setMadeSaid(""); }}>{tr("Weiterleiten")}</button>
                     <button className="ch-quiet" onClick={() => { setSelected(new Set([key])); setMenu(""); }}>{tr("Nachrichten auswählen")}</button>
                     <button className="ch-quiet" onClick={() => { setMaking(message); setMenu(""); setMadeSaid(""); }}>{tr("Daraus anlegen")}</button>
@@ -1513,7 +1813,7 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
             </Fragment>;
           })}
           {view?.detached && <button className="secondary ch-older" onClick={() => void newer()}>{tr("Neuere Nachrichten laden")}</button>}
-          {!view?.detached && unsent.map((entry, index) => {
+          {unsent.map((entry, index) => {
             // In a thread only its own; the chat shows every one, so that nothing gets lost from sight.
             if (inside && entry.reply?.thread !== inside) return null;
             const earlier = unsent.slice(0, index).filter(row => !inside || row.reply?.thread === inside).at(-1), end = drawn.at(-1);
@@ -1540,7 +1840,7 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
                     but a file that is still going into the Drive can be called off. */}
                 {(entry.error || entry.held || waits(index) || calling(entry)) && <div className="ch-refused">
                   {calling(entry) && <button type="button" className="secondary" onClick={() => callOff(entry.key)}>{tr("Abbrechen")}</button>}
-                  {entry.held && !waits(index) && <span className="ch-held" role="status">{tr("Wartet auf die Verbindung und geht dann von selbst raus.")}</span>}
+                  {entry.held && !waits(index) && <span className="ch-held" role="status">{typeof entry.held === "string" ? say("Noch nicht gesendet. {0} Lumen versucht es von selbst weiter.", entry.held) : tr("Wartet auf die Verbindung und geht dann von selbst raus.")}</span>}
                   {entry.error && <>
                     <span role="alert">{entry.error}</span>
                     {!entry.lost && <button className="secondary" onClick={() => sending.again(entry.key, { session: csrf, gone: false })}>{tr("Erneut senden")}</button>}
@@ -1554,7 +1854,7 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
             </Fragment>;
           })}
         </div>
-        {view?.detached && <button className="secondary ch-latest" onClick={() => void seek(open)}>{tr("Zu den neuesten")}</button>}
+        {(view?.detached || under) && <button className="secondary ch-latest" onClick={() => view?.detached ? void seek(open) : stream.current?.scrollTo({ top: stream.current.scrollHeight })}>{tr("Zu den neuesten")}</button>}
         {back && !side && <button type="button" className="secondary ch-backlumen" onClick={() => { setBack(false); setSide("lumen"); }}><LumenHalo size={16} />{tr("Zurück zu Lumen")}</button>}
         <form className="ch-composer" onSubmit={send}>
           {/* Pressing here leaves the cursor in the input (and a phone its keyboard). */}
@@ -1563,14 +1863,15 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
               {id === "lumen" ? <span className="ch-face" aria-hidden="true"><LumenHalo size={22} /></span> : <Face group={false} person={id} name={nameOf(id)} />}<span>{calledName(id)}</span>
             </li>)}
           </ul>}
-          {error && !dialog && <p className="error" role="alert">{error}</p>}
+          {!dialog && (error || refused && side !== "lumen") && <p className="error" role="alert">{error || refused}</p>}
           <p className="ch-status" role="status">{madeSaid}</p>
           {editing && <div className="ch-replybar">
             <span className="ch-quote"><b>{tr("Nachricht ändern")}</b><span>{editing.message ? snippet(latest(editing.message), linked(editing.message.id)[0]) : editing.entry!.text || editing.entry!.attached?.file.name}</span></span>
             <button type="button" aria-label={tr("Ändern abbrechen")} onClick={() => { setEditing(null); field.current?.focus(); }}><X size={18} aria-hidden="true" /></button>
           </div>}
           {!editing && waiting && <WaitingFiles waiting={waiting} busy={busy} change={next => pick(open, next)} />}
-          {!editing && waiting && !waiting.voice && <div className="ch-pending"><small role="status">{attachedSaid(guests.length > 0)}</small></div>}
+          {!editing && waiting && each(waiting).some(row => tooLong.current.has(row.file)) && <div className="ch-pending"><small role="status">{tr("Der Text ist zu lang für eine Nachricht. Er hängt als Textdatei an.")}</small></div>}
+          {!editing && waiting && (!waiting.voice || !!waiting.more?.length) && <div className="ch-pending"><small role="status">{attachedSaid(guests.length > 0)}</small></div>}
           {!editing && pending.length > 0 && <div className="ch-pending" role="group" aria-label={tr("Wird mitgeschickt")}>
             {pending.map(card => <button type="button" key={card.kind! + card.id} disabled={busy} aria-label={say("{0} entfernen", cardTitle(card))}
               onClick={() => setPending(old => old.filter(row => row !== card))}>
@@ -1578,6 +1879,11 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
             </button>)}
             {pending.length >= 10 && <small role="status">{tr("Mehr als zehn Verweise gehen nicht in eine Nachricht.")}</small>}
             {pending.some(card => card.own) && <small role="status">{readersSaid(guests.length > 0, pending)}</small>}
+            {pending.filter(card => card.mine).map(card => <label className="ch-together" key={"write" + card.id}>
+              <input type="checkbox" checked={!!card.write} disabled={busy}
+                onChange={event => setPending(old => old.map(row => row === card ? { ...row, write: event.target.checked } : row))} />
+              <span><b>{pending.length > 1 ? say("Bei „{0}“ mitschreiben lassen", cardTitle(card)) : tr("Mitschreiben")}</b><small>{writersSaid()}</small></span>
+            </label>)}
           </div>}
           {!editing && reply && reply.id !== opening?.id && <div className="ch-replybar">
             <span className={"ch-quote p" + tint(reply.sender)}><b>{!inside && reply.thread ? tr("Im Faden") + " · " : ""}{author(reply)}</b><span>{snippet(latest(reply), linked(reply.id)[0])}</span></span>
@@ -1585,22 +1891,26 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
           </div>}
           {calls && <div className="ch-asking">
             <LumenHalo size={18} />
-            <span role="status">{tr(alone[open] !== false ? "Nur du siehst die Frage und die Antwort." : "Alle im Chat sehen deine Frage. Lumen sendet erst mit deiner Erlaubnis.")}</span>
+            <span role="status">{tr(alone[open] !== false ? "Nur du siehst die Frage und die Antwort." : "Alle im Chat sehen deine Frage. Lumen sendet erst mit deiner Erlaubnis.")}{alone[open] !== false && (waiting || pending.length > 0) && " " + tr("Der Anhang geht nicht mit.")}</span>
             <button type="button" aria-pressed={alone[open] !== false} onClick={() => { setAlone(old => ({ ...old, [open]: old[open] === false })); field.current?.focus(); }}>{tr("Nur ich")}</button>
           </div>}
+          {/* Outside the input row: that row gives way to the recording, and a file is picked then, too. */}
+          <input ref={picker} type="file" multiple hidden onChange={event => {
+            const found = Array.from(event.target.files ?? []);
+            event.target.value = "";
+            attach(found);
+          }} />
           {recording !== null ? <div className="ch-input">
-            <span className="ch-rec" role="timer">● {say("Aufnahme {0}", mmss(recording))}</span>
+            {/* The button that started it is gone: the focus stays in the chat, so that Ctrl+V still reaches it. */}
+            <span className="ch-rec" role="timer" tabIndex={-1} ref={keepFocus}>● {say("Aufnahme {0}", mmss(recording))}</span>
             <span className="ch-gap" />
             <button type="button" className="ch-quiet" onClick={() => stopRecording("drop")}>{tr("Verwerfen")}</button>
             <button type="button" className="primary ch-send" aria-label={tr("Sprachnachricht senden")} title={tr("Sprachnachricht senden")} onClick={() => stopRecording("send")}><SendHorizontal size={20} aria-hidden="true" /></button>
           </div> : <div className="ch-input">
-            <input ref={picker} type="file" multiple hidden onChange={event => {
-              const found = Array.from(event.target.files ?? []);
-              event.target.value = "";
-              attach(found);
-            }} />
             {!editing && <button type="button" className="ch-round quiet" disabled={!view || busy} aria-label={tr("Anhängen: etwas aus Lumen oder vom Gerät")} title={tr("Anhängen: etwas aus Lumen oder vom Gerät")} onClick={() => setSide("add")}><Plus size={22} aria-hidden="true" /></button>}
-            <textarea ref={field} rows={1} maxLength={8000} aria-label={tr("Nachricht")} placeholder={inside ? tr("Antworten …") : tr("Nachricht")} value={value}
+            <textarea ref={field} rows={1} maxLength={MESSAGE} aria-label={tr("Nachricht")} placeholder={inside ? tr("Antworten …") : tr("Nachricht")} value={value}
+              onPaste={event => { if (!pasted(event.clipboardData, "").length) fit(event, event.clipboardData); }}
+              onDrop={event => { if (!ownDrag.current && !["Files", "text/lumen"].some(type => event.dataTransfer.types.includes(type))) fit(event, event.dataTransfer); }}
               aria-autocomplete="list" aria-controls={markedId ? "ch-mentions" : undefined} aria-activedescendant={markedId}
               onChange={event => { write(event.target.value); writing.say(event.target.value); setCaret(event.target.selectionStart); setChoice(0); if (event.target.value[shut] !== "@") setShut(-1); }}
               onSelect={event => setCaret(event.currentTarget.selectionStart)} onFocus={() => setTyping(true)} onBlur={() => setTyping(false)}
@@ -1615,7 +1925,7 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
                   if (event.key === "Escape") { event.preventDefault(); setShut(token!.index); return; }
                 }
                 if (enter) { event.preventDefault(); send(); }
-                if (event.key === "Escape") { if (editing) setEditing(null); else setReply(null); }
+                if (event.key === "Escape" && (editing || reply)) { event.preventDefault(); if (editing) setEditing(null); else setReply(null); }
                 // As in other messengers: "up" in the empty input changes the last own message.
                 if (event.key === "ArrowUp" && !value && !editing) {
                   const mine = [...drawn].reverse().find(row => (inside || !row.thread) && changeable(row));
@@ -1636,15 +1946,18 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
       </>}
     </section>
 
-    {side === "lumen" && view && <LumenPanel key={open} me={me} chat={open} context={about ? tr("Zu dieser Nachricht") : inside ? tr("Zu diesem Faden") : say("Zu {0}", titleOf(view))}
-      drop={about ? () => setAbout(undefined) : undefined} runs={privateRuns}
-      say={words => askAlone(open, words, about)} unmark={unmark}
+    {side === "lumen" && view && <LumenPanel key={open + filled} me={me} chat={open} refused={refused} context={inside ? tr("Zu diesem Faden") : say("Zu {0}", titleOf(view))}
+      runs={privateRuns}
+      say={(words, after, about) => askAlone(open, words, about || undefined, undefined, false, { meeting: meet.written, after, bare: about === 0 })}
+      unmark={marked => void unmark(marked, e => setRefused((e as Error).message))}
       follow={follow?.chat === open && (!follow.mark || view.marks?.some(mark => mark.label === follow.mark && !ticked(mark.message)))
         ? { label: follow.label, go: () => void askAlone(open, follow.words, undefined, undefined, false, follow) } : undefined}
       happened={happened}
-      take={editing ? undefined : words => { aside(); adopt(words); }} close={() => setSide("")} changed={() => queue.current?.request()} failed={failed} />}
-    {side === "script" && view && script && <ChatScript key={script.visit} meeting={script.meeting} at={script.at} close={closeScript} />}
-    {side === "read" && view && thing && <ChatRead key={thing.message + thing.id} from={thing.from} close={closeRead}
+      take={editing ? undefined : words => { if (meet.mode) meet.talking(); else aside(); adopt(words); }} close={() => { setRefused(""); setSide(""); }} changed={() => { setRefused(""); queue.current?.request(); }} failed={e => setRefused((e as Error).message)} />}
+    {side === "script" && view && script && <ChatScript key={script.visit} meeting={script.meeting} at={script.at} line={script.line} close={closeScript} />}
+    {side === "read" && view && thing?.write && <ChatNote key={thing.message + thing.id} from={thing.from} close={closeRead}
+      path={`/chats/${open}/messages/${thing.message}/note/${thing.id}`} />}
+    {side === "read" && view && thing && !thing.write && <ChatRead key={thing.message + thing.id} from={thing.from} close={closeRead}
       path={`/chats/${open}/messages/${thing.message}/things/${thing.kind}/${thing.id}`}
       version={JSON.stringify(linked(thing.message).find(link => link.id === thing.id) ?? null)} />}
     {side && side !== "lumen" && side !== "script" && side !== "read" && view && <aside className="ch-side" id="ch-side" aria-label={tr("Nebenansicht")}>
@@ -1656,9 +1969,9 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
       {side === "add" ? <div className="ch-sidebody">
         {/* A change keeps what the message carries; whatever were picked now would only turn up with the next one. */}
         {editing ? <small>{tr("Beim Ändern einer Nachricht lässt sich nichts anhängen.")}</small> : <>
-          <small>{tr(matchMedia("(pointer: coarse)").matches ? "Tippe +. Es bleibt in seiner App."
+          <small>{tr(matchMedia("(pointer: coarse)").matches ? "Es bleibt in seiner App."
             : "Zieh etwas in den Chat oder drücke +. Es bleibt in seiner App.")}</small>
-          <button className="secondary" disabled={busy || recording !== null} onClick={() => picker.current?.click()}>{tr("Datei oder Bild vom Gerät")}</button>
+          <button className="secondary" disabled={busy} onClick={() => picker.current?.click()}>{tr("Datei oder Bild vom Gerät")}</button>
           <FromLumen add={addThing} />
         </>}
       </div> : <div className="ch-sidebody">
@@ -1678,7 +1991,7 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
         <button className="secondary" disabled={busy} onClick={() => void change("/pin", { pinned: !view.pinned })}><Pin size={18} aria-hidden="true" />{view.pinned ? tr("Chat lösen") : tr("Chat anheften")}</button>
         {meet.schedule}
         <button className="secondary" disabled={busy} onClick={() => void change("/mute", { muted: !view.muted })}>{view.muted ? tr("Stummschaltung aufheben") : tr("Stumm schalten")}</button>
-        <small>{!view.muted ? tr("Jede neue Nachricht meldet sich. Wie und wann, stellst du bei den Mitteilungen ein.") : group ? tr("Stumm: Mitteilung nur, wenn dich jemand mit @ erwähnt.") : tr("Stumm: keine Mitteilungen aus diesem Chat.")}</small>
+        <small>{!view.muted ? <>{tr("Jede neue Nachricht meldet sich.")} <a href="/?app=settings&section=notifications" {...isDesktopPresentation() ? { target: "_blank", rel: "noopener noreferrer" } : {}}>{tr("Wie und wann, stellst du bei den Mitteilungen ein.")}</a></> : group ? tr("Stumm: Mitteilung nur, wenn dich jemand mit @ erwähnt.") : tr("Stumm: keine Mitteilungen aus diesem Chat.")}</small>
         {watch && <>
           <button className="secondary" disabled={busy} onClick={() => watch(view.id)}>{tr("Lumen achtet hier auf Nachrichten")}</button>
           <small>{tr("Du richtest eine Routine ein: Lumen liest, wenn andere hier schreiben, und handelt mit deinen Rechten. Senden und Ändern brauchen dein Erlauben.")}</small>
@@ -1693,7 +2006,8 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
             <Face group={false} person={member.id} name={nameOf(member.id)} />
             <span>{nameOf(member.id)}{member.id === me && ` (${tr("du")})`}{member.admin && <small>{tr("verwaltet")}</small>}</span>
             {view.admin && member.id !== me && <span className="ch-manage">
-              {!member.admin && <button className="secondary" disabled={busy} aria-label={say("{0} verwalten lassen", nameOf(member.id))} onClick={() => void change(`/members/${member.id}/admin`, {})}>{tr("Mitverwalten")}</button>}
+              {member.admin ? <button className="secondary" disabled={busy} aria-label={say("{0} nicht mehr verwalten lassen", nameOf(member.id))} onClick={() => void change(`/members/${member.id}/admin`, undefined, "DELETE")}>{tr("Nicht mehr mitverwalten")}</button>
+                : <button className="secondary" disabled={busy} aria-label={say("{0} verwalten lassen", nameOf(member.id))} onClick={() => void change(`/members/${member.id}/admin`, {})}>{tr("Mitverwalten")}</button>}
               <button className="secondary" disabled={busy} aria-label={say("{0} entfernen", nameOf(member.id))} onClick={() => void change(`/members/${member.id}`, undefined, "DELETE")}>{tr("Entfernen")}</button>
             </span>}
           </li>)}
@@ -1728,15 +2042,15 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
       </div>}
     </aside>}
 
-    {making && view && <MakeDialog chat={view.id} path={`/chats/${view.id}/messages/${making.id}/made`} message={making.id!} text={making.text} links={linked(making.id)}
+    {making && view && <MakeDialog chat={view.id} path={`/chats/${view.id}/messages/${making.id}/made`} message={making.id!} text={wordsOf(making)} links={linked(making.id)}
       project={view.project} close={() => setMaking(null)}
       done={said => { setMaking(null); setMadeSaid(said); queue.current?.request(); }} />}
     {forwarding && view && <ForwardDialog from={view.id} messages={forwarding.map(message => message.id!)}
-      links={forwarding.flatMap(message => linked(message.id))} files={forwarding.some(message => !!message.file && !message.voice)} what={forwarding.length === 1 ? snippet(latest(forwarding[0]), linked(forwarding[0].id)[0]) : say("{0} Nachrichten", String(forwarding.length))}
+      links={forwarding.flatMap(message => linked(message.id))} files={forwarding.some(message => !!message.file && !message.voice)} what={forwarded.length === 1 ? snippet(latest(forwarded[0]), linked(forwarded[0].id)[0]) : say("{0} Nachrichten", String(forwarded.length))}
       chats={(chats ?? []).map(chat => ({ id: chat.id, title: titleOf(chat), group: chat.kind === "group", icon: chat.icon, person: partner(chat.members), guests: chat.guests }))}
       close={() => setForwarding(null)}
       done={target => { choose(target.id); setMadeSaid(say("Weitergeleitet an „{0}“.", target.title)); queue.current?.request(); }} />}
-    {dialog === "chat" && <Modal title={tr("Neuer Chat")} close={() => { first.current = undefined; setDialog(""); }}>
+    {dialog === "chat" && <Modal title={tr("Neuer Chat")} close={() => { first.current = firstShare.current = undefined; setDialog(""); }}>
       <p className="muted">{tr("Mit einer Person auf diesem Server.")}</p>
       {!people.length && <p className="muted">{tr("Auf diesem Server gibt es noch kein weiteres Konto.")}</p>}
       <ul className="ch-people">{people.map(person => <li key={person.id}><button disabled={busy} onClick={() => void start({ person: person.id })}>

@@ -2,7 +2,8 @@
 
 The encrypted desktop backups are one part of the server data. For a
 total loss you additionally need PostgreSQL, result files, application keys,
-device access, the separate `service-keys` store and the TLS identity.
+device access, the separate `service-keys` store and the TLS identity. The OpenCode program that Lumen downloaded
+into `code-runtime/engine/` is left out of the bundle: after a restore Lumen downloads it again.
 For source code/Compose installations, `deploy/recovery.py` creates a
 consistent bundle and backs it up with restic. The restic key must be kept
 independently of the server; the application keys are exclusively in the

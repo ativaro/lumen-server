@@ -107,9 +107,12 @@ def test_run_details_history_and_plans_follow_the_current_role(isolated_database
     label = f"Testplan-{uuid4()}"
     with connection() as db:
         db.execute("UPDATE tasks SET initiator_id=%s WHERE id=%s", (member["id"], run["id"]))
-        db.execute("INSERT INTO infrastructure_plans(id,user_id,task_id,area,title,summary,duration,risk,rollback,steps) "
-                   "VALUES(%s,%s,%s,'compute',%s,'','','low','','[]')",
-                   (uuid4(), user["id"], run["id"], label))
+        system = uuid4()
+        db.execute("INSERT INTO infrastructure_systems(id,user_id,ssh,name,kind) VALUES(%s,%s,%s,'Synthetic system','server')",
+                   (system, user["id"], Jsonb({"hostname": "system.test.invalid"})))
+        db.execute("INSERT INTO infrastructure_proposals(id,user_id,system_id,task_id,note_id,hash,guide,command,line,reason,state,expires) "
+                   "VALUES(%s,%s,%s,%s,%s,'','Wartung','x','x',%s,'declined',now())",
+                   (uuid4(), user["id"], system, run["id"], uuid4(), label))
     at = f"?owner={user['id']}"
     def role(person, value):
         owner.post("/api/infrastructure/shares", json=dict(email=person["email"], role=value)).raise_for_status()
@@ -119,7 +122,7 @@ def test_run_details_history_and_plans_follow_the_current_role(isolated_database
             assert client.get(f"/api/infrastructure/runs/{run['id']}{suffix}{at}").status_code == (200 if expected else 404)
         page = client.get("/api/infrastructure" + at)
         page.raise_for_status()
-        assert (label in [p["title"] for p in page.json()["plans"]]) == expected
+        assert (label in [p["reason"] for p in page.json()["proposals"]]) == expected
 
     role(member, "change")
     role(other, "change")

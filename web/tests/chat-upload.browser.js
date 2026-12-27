@@ -17,9 +17,10 @@ async page => {
   const now=Date.now(),at=seq=>new Date(now-(30-seq)*60000).toISOString();
   const messages=[{id:'70000000-0000-4000-8000-000000000001',seq:1,sender:ben.id,text:'Wer bringt das Brot mit?',note:null,about:null,created:at(1)}];
   const mib=1024*1024,chunk=4*mib;
+  const gone='Speicherziel nicht erreichbar oder nicht beschreibbar. Verbindung und Berechtigungen prüfen.';
   // What the page asked of the Drive and of the chat.
   const seen={begun:[],puts:[],deleted:[],finished:[],posted:[]},sizes={};
-  let hold=true,count=0,release=[],busy=0,taken='',lost=0;
+  let hold=true,count=0,release=[],busy=0,lost=0,hang=0,looked=0,plain=0,down='';
   page.on('pageerror',e=>errors.push(e.message));
   await page.addInitScript(()=>localStorage.setItem('lumen-language','de'));
   await page.route('**/api/**',async route=>{
@@ -35,21 +36,31 @@ async page => {
       return send({seq:100+seen.posted.length});
     }
     if(path.startsWith('/api/chats/'+kitchen+'/')&&['/read','/typing'].some(end=>path.endsWith(end)))return send({});
+    // A device that may send a file and not look into Drive: the page never asks what is there.
+    if(path==='/api/files'&&method==='GET'){looked++;return route.fulfill({status:403,json:{detail:'Dieser Zugriff ist für diese Sitzung nicht freigegeben.'}});}
     const drive=path.match(/^\/api\/drive\/uploads\/([0-9a-f-]{36})(\/finish)?$/);
     if(drive){
       const [,id,finish]=drive;
-      // A name that is taken refuses the finish; an answer that is lost never reaches the page.
-      const named=seen.begun.find(row=>row.session===id)?.name;
-      if(finish&&named===taken)return route.fulfill({status:409,json:{detail:'Diese Datei existiert bereits. Bitte eine neue Version ausdrücklich bestätigen.'}});
-      if(finish&&taken&&lost){lost--;return route.abort('failed');}
+      // The file is saved, only the answer does not come.
+      if(finish&&lost){lost--;return route.abort('failed');}
+      // Saved too, and the page is gone before it hears anything, not even that no answer came.
+      if(finish&&hang){hang--;return new Promise(done=>release.push(()=>done(route.abort('failed').catch(()=>{}))));}
+      // The storage target is away: the server says so, or a gateway answers in its place.
+      if(finish&&down==='silent')return new Promise(done=>release.push(()=>done(route.abort())));
+      if(finish&&(down==='server'||down==='gateway'))return route.fulfill(down==='server'?{status:503,json:{detail:gone}}:{status:503,contentType:'text/html',body:'<h1>503</h1>'});
       if(finish){seen.finished.push(id);return send({id:'80000000-0000-4000-8000-0000000000f'+seen.finished.length,name:'x',version:1});}
       if(method==='POST'){
         // The page's own request id: the session has an id of its own, as on the server.
-        const meta=request.postDataJSON(),session='90000000-0000-4000-8000-0000000000'+String(++count).padStart(2,'0');
-        sizes[session]=meta.size;seen.begun.push({session,request:id,name:meta.name,size:meta.size});
+        // Asked again, it says how much of it is there: all of it once every part has come.
+        const meta=request.postDataJSON(),known=down&&seen.begun.find(row=>row.request===id);
+        if(known)return send({id:known.session,offset:known.size,size:known.size});
+        const session='90000000-0000-4000-8000-0000000000'+String(++count).padStart(2,'0');
+        sizes[session]=meta.size;if(meta.numbered!==true)plain++;seen.begun.push({session,request:id,name:meta.name,size:meta.size});
         return send({id:session,offset:0,size:meta.size});
       }
       if(method==='PUT'){
+        // The server is being replaced while a part is on its way.
+        if(down==='part')return route.fulfill({status:502,contentType:'text/html',body:'<h1>502</h1>'});
         const offset=Number(url.searchParams.get('offset'));seen.puts.push({id,offset,body:sizes[id]<mib?request.postDataBuffer()?.toString('ascii',0,17):null});
         // The first part goes through, the next one is held: the bubble stands at two thirds.
         if(hold&&offset>0)return new Promise(done=>release.push(()=>done(route.fulfill({json:{id,offset:Math.min(offset+chunk,sizes[id]),size:sizes[id]}}))));
@@ -72,6 +83,8 @@ async page => {
   const off=()=>own().getByRole('button',{name:'Abbrechen',exact:true});
   const field=main.getByRole('textbox',{name:'Nachricht',exact:true});
   const until=async(test,message,ms=4000)=>{const end=Date.now()+ms;while(Date.now()<end){if(await test())return;await page.waitForTimeout(40);}throw Error('Timed out: '+message);};
+  // The server has it, and the page has heard so: left earlier, it would send the same message again after the reload.
+  const posted=async(count,message,ms)=>{await until(()=>seen.posted.length===count,message,ms);await until(async()=>!await own().locator('.ch-ticks.pending').count(),'the page hears of it: '+message);};
   const open=async size=>{
     await page.setViewportSize(size);await page.goto(origin+'/?app=chat');
     await main.getByRole('button',{name:/Küche/}).first().click();
@@ -107,9 +120,9 @@ async page => {
   const select=name=>page.locator('.ch-composer input[type=file]').setInputFiles({name,mimeType:'video/mp4',buffer:Buffer.from('video-payload-123')});
   const send=()=>main.getByRole('button',{name:'Senden',exact:true}).click();
   const ready=async()=>{await main.getByRole('button',{name:'Sprachnachricht aufnehmen'}).and(page.locator(':enabled')).waitFor();};
-  const record=async()=>{
+  const record=async(seconds=1)=>{
     await main.getByRole('button',{name:'Sprachnachricht aufnehmen'}).click();
-    await until(async()=>/0:0[1-9]/.test(await main.locator('.ch-rec').innerText()),'one second recorded');
+    await until(async()=>+(/0:0([0-9])/.exec(await main.locator('.ch-rec').innerText())?.[1]??0)>=seconds,seconds+' s recorded');
   };
   const contrast=node=>node.evaluate(element=>{
     const ctx=document.createElement('canvas').getContext('2d',{willReadFrequently:true});
@@ -199,7 +212,7 @@ async page => {
       // Called off, with the keyboard in one view and with the mouse in the others.
       const tries=theme==='atelier'&&label==='1280'?2:1;busy=tries-1;
       if(theme==='glass'&&label==='390'){await off().focus();await page.keyboard.press('Enter');}else await off().click();
-      await until(async()=>seen.posted.length===1,'the message behind it goes once the file is called off');
+      await posted(1,'the message behind it goes once the file is called off');
       await until(async()=>seen.deleted.length>=tries,'the server is asked again while the transfer is busy');
       assert(seen.posted[0].text==='Und die Butter?'&&!seen.posted[0].file,'Only the words go, without the file: '+JSON.stringify(seen.posted[0]));
       one.deleted=seen.deleted.length;
@@ -212,7 +225,7 @@ async page => {
       // The same file once more goes through: the held parts are let go.
       hold=false;seen.posted.length=0;
       await pick('Urlaub '+theme+'-'+label+'.mp4');
-      await until(async()=>seen.finished.length===1&&seen.posted.length===1,'the file sent again goes through');
+      await posted(1,'the file sent again goes through');
       assert(seen.posted[0].file==='80000000-0000-4000-8000-0000000000f1','The message carries the file of the Drive: '+JSON.stringify(seen.posted[0]));
       assert(await off().count()===0,'No way out after it is there');
     }
@@ -224,20 +237,68 @@ async page => {
   await field.fill('Nur Worte');await main.getByRole('button',{name:'Senden',exact:true}).click();
   await until(async()=>await own().count()>=1,'the words show');
   assert(await off().count()===0,'No way out for words on their way');
-  await until(async()=>seen.posted.length===1,'the words are sent');
+  await posted(1,'the words are sent');
   await page.unroute('**/api/chats/'+kitchen+'/messages');
 
-  // The name is taken in the Drive and the answer to finishing is lost: the try that follows asks under the same name
-  // (with the time of the message in it) and the same upload, so no second copy appears.
+  // The answer to finishing is lost: the try that follows asks under the file's own name and the same upload, so no
+  // second copy appears. A name that is taken is the server's to number (tests/test_chat_devices.py).
   // Before the clock is stopped further down: the time between two tries is what is tested.
-  reset();hold=false;taken='Film.mp4';lost=1;
+  reset();hold=false;lost=1;
   await open({width:1280,height:900});
   await select('Film.mp4');await send();
-  await until(()=>seen.posted.length===1,'sent after a lost answer',20000);
-  const other=seen.begun.filter(row=>row.name!==taken);
-  assert(other.length===2&&new Set(other.map(row=>row.name+' '+row.request)).size===1,'One upload under one name: '+JSON.stringify(other));
-  assert(/^Film \d{4}-\d\d-\d\d \d\d\.\d\d\.\d\d\.mp4$/.test(other[0].name),'The name says when: '+other[0].name);
-  taken='';
+  await posted(1,'sent after a lost answer',20000);
+  assert(seen.begun.length===2&&new Set(seen.begun.map(row=>row.name+' '+row.request)).size===1&&seen.begun[0].name==='Film.mp4','One upload under one name: '+JSON.stringify(seen.begun));
+
+  // The page is loaded again while the finish is on its way: the try after it goes on under the same name and upload.
+  reset();hold=false;hang=1;
+  await open({width:1280,height:900});
+  await select('Ausflug.mp4');await send();
+  await until(()=>!hang,'the finish is on its way',20000);
+  await reload();
+  release.forEach(free=>free());
+  await posted(1,'sent after the reload',20000);
+  assert(new Set(seen.begun.map(row=>row.name+' '+row.request)).size===1,'One upload under one name, also after a reload: '+JSON.stringify(seen.begun));
+
+  // The storage target is away: what the server says stands at the waiting message, which is neither refused nor lost.
+  // It is tried again by itself; only the finishing is asked again, the file is not sent a second time.
+  const waiting=own().first().locator('.ch-held');
+  const said='Noch nicht gesendet. '+gone+' Lumen versucht es von selbst weiter.';
+  for(const [theme,size,label] of [['glass',{width:1280,height:900},'1280'],['atelier',{width:390,height:844},'390']]){
+    await page.addInitScript(theme=>localStorage.setItem('lumen-appearance',theme),theme);
+    await page.evaluate(theme=>localStorage.setItem('lumen-appearance',theme),theme);
+    reset();hold=false;down='server';
+    await open(size);
+    // The 30 s the page waits for an answer, shortened.
+    await page.evaluate(()=>{const later=window.setTimeout;window.setTimeout=(fn,ms,...rest)=>later(fn,ms===30000?1000:ms,...rest);});
+    await select('Lager '+label+'.mp4');await send();
+    await field.fill('Danach');await send();
+    await waiting.waitFor();
+    assert(await waiting.innerText()===said,'The reason of the server stands there: '+await waiting.innerText());
+    const buttons=await own().first().locator('.ch-refused button').allInnerTexts();
+    assert(buttons.join()==='Ändern,Verwerfen','It waits, it is not refused: '+JSON.stringify(buttons));
+    assert(await main.locator('.ch-stage').evaluate(e=>e.scrollWidth<=e.clientWidth+1),'The sentence fits at '+label);
+    if(process.env.BILDER)await page.screenshot({path:`${process.env.BILDER}/speicher-weg-${theme}-${label}.png`});
+    // A gateway has no reason of its own: the sentence about the connection, as before.
+    down='gateway';
+    await until(async()=>await waiting.count()&&await waiting.innerText()==='Wartet auf die Verbindung und geht dann von selbst raus.','the connection sentence without a reason',15000);
+    assert(!seen.posted.length,'Nothing overtakes it');
+    // The target hangs and the page gives up: the connection is there, so that is not said.
+    down='silent';
+    await until(async()=>await waiting.count()&&await waiting.innerText()==='Noch nicht gesendet. Der Server hat nicht rechtzeitig geantwortet. Lumen versucht es von selbst weiter.','no connection sentence for an answer that does not come in time',15000);
+    if(process.env.BILDER)await page.screenshot({path:`${process.env.BILDER}/speicher-haengt-${theme}-${label}.png`});
+    down='back';
+    await posted(2,'both go by themselves once the storage is back',15000);
+    assert(seen.posted[0].file==='80000000-0000-4000-8000-0000000000f1'&&seen.posted[1].text==='Danach','In the order written: '+JSON.stringify(seen.posted));
+    assert(seen.puts.length===1&&seen.begun.length===1,'The file went up once: '+JSON.stringify([seen.puts.length,seen.begun.length]));
+    down='';
+  }
+  // The same for a part of the file: the message waits and goes on by itself, it is not refused.
+  reset();hold=false;down='part';
+  await open({width:1280,height:900});
+  await select('Umzug.mp4');await send();
+  await until(async()=>await waiting.count()&&await waiting.innerText()==='Wartet auf die Verbindung und geht dann von selbst raus.','a part that a gateway refused waits',15000);
+  down='';
+  await posted(1,'the file goes on by itself',15000);
 
   reset();await open({width:1280,height:900});
   await field.fill('Zum Film');
@@ -248,7 +309,7 @@ async page => {
   assert(!await page.evaluate(()=>/video-payload-123|dmlkZW8tcGF5bG9hZC0xMjM/.test(JSON.stringify(localStorage))),'No bytes in localStorage');
   assert(await rows.getByText('Entfernen',{exact:true}).isVisible(),'Visible Remove action');
   assert((await rows.boundingBox()).y<(await field.boundingBox()).y,'What goes along stands above the input');
-  await send();await until(()=>seen.posted.length===1,'restored file sent');
+  await send();await posted(1,'restored file sent');
   assert(seen.posted[0].file&&seen.posted[0].text==='Zum Film'&&seen.puts[0].body==='video-payload-123','Original bytes and words sent');
   await reload();await ready();
   assert(!await rows.count()&&!await field.inputValue(),'Sent draft gone');
@@ -260,11 +321,12 @@ async page => {
   assert(seen.begun.length===1,'Recording not uploaded on switch or reload');
   await remove.press('Enter');await rows.waitFor({state:'detached'});await reload();await ready();
   assert(!await rows.count()&&await emptyStore(),'Removed recording gone');
-  await record();
+  // The last block may still be in the microphone when the page goes: one second more than is asked for below.
+  await record(2);
   page.once('dialog',dialog=>dialog.accept());
   await reload();
   await until(()=>rows.count(),'recording restored on direct reload');
-  await send();await until(()=>seen.posted.length===2,'restored voice sent');
+  await send();await posted(2,'restored voice sent');
   assert(seen.posted[1].voice>=1&&seen.puts.at(-1).body.startsWith('RIFF'),'Restored recording has WAV data and duration');
   await reload();await ready();
   await record();await main.getByRole('button',{name:'Verwerfen',exact:true}).click();
@@ -300,7 +362,7 @@ async page => {
   assert(!await rows.count(),'Stale file after quota error');
   await page.evaluate(()=>sessionStorage.noStorage='yes');await reload();await ready();
   reset();await select('Nur hier.mp4');await send();
-  await until(()=>seen.posted.length===1,'send without IndexedDB');
+  await posted(1,'send without IndexedDB');
   assert(seen.posted[0].file&&!await main.getByRole('alert').count(),'No storage error');
   await own().locator('.ch-ticks.sent').waitFor();
   await page.evaluate(()=>sessionStorage.removeItem('noStorage'));
@@ -320,12 +382,13 @@ async page => {
     };
   }),{chat:kitchen,owner:anna.id,session:anna.csrf});
   await reload();
-  await until(()=>seen.posted.length===1,'the file that waited is sent');
+  await posted(1,'the file that waited is sent');
   assert(seen.posted[0].file==='80000000-0000-4000-8000-0000000000f9'&&!('read' in seen.posted[0]),'Not let be read: '+JSON.stringify(seen.posted[0]));
   await ready();seen.posted.length=0;await select('Heute.mp4');await send();
-  await until(()=>seen.posted.length===1,'a file sent now');
+  await posted(1,'a file sent now');
   assert(seen.posted[0].read===true,'Let be read, as the sentence below it said: '+JSON.stringify(seen.posted[0]));
 
+  assert(!looked&&!plain,'Every upload asks for a free name and none looks into Drive: '+looked+' looks, '+plain+' without');
   assert(!errors.length,'No page error: '+errors.join('|'));
   results.passed=true;
   return results;

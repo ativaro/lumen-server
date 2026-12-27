@@ -12,6 +12,7 @@ mod audio_setup;
 mod bridge_versions;
 pub mod chart_init; // chart: the init container of the Helm chart
 pub mod container_install; // audio // audio
+mod held;
 pub mod http_probe; // health checks of the images and the chart test
 pub mod server_backup;
 mod update_window;
@@ -48,6 +49,7 @@ mod chat_links;
 mod chat_marks;
 mod chat_meeting_dates;
 mod chat_meetings;
+mod chat_note;
 mod chat_tool;
 mod chat_typing;
 mod code_authoring;
@@ -113,6 +115,7 @@ pub mod hints;
 mod inbox_accounts;
 mod inbox_bridge;
 mod infrastructure;
+mod infrastructure_accounts;
 mod infrastructure_advisories;
 mod infrastructure_changes;
 mod infrastructure_desired;
@@ -125,6 +128,7 @@ mod infrastructure_settings;
 mod infrastructure_shares;
 mod infrastructure_standing;
 mod infrastructure_wishes;
+mod trash_tool;
 // inbox-calendar
 mod due_work;
 mod inbox_attachment_upload;
@@ -173,6 +177,7 @@ mod mail_html;
 mod mail_messages;
 mod mail_oauth;
 mod mail_outbound;
+mod mail_sender;
 mod mail_smtp;
 mod mail_transport;
 mod mcp_client;
@@ -189,6 +194,7 @@ mod mcp_oauth_tokens;
 mod mcp_paired;
 #[cfg(debug_assertions)]
 pub use mcp_paired::call_seam as paired_mcp_seam;
+pub mod chat_said;
 mod mcp_questions;
 mod mcp_receipts;
 mod mcp_schema;
@@ -197,7 +203,10 @@ mod mcp_tasks;
 mod mcp_transport;
 mod mcp_vault;
 mod media_catalog;
-mod meeting_script;
+pub mod meeting_recording;
+mod meeting_script; // chat_said: the text of voice messages
+pub use meeting_script::{closing as close_meetings, resumed as resume_meetings};
+pub mod engine_program; // the engine's program, fetched where the images come without it
 mod memory_cache;
 mod memory_context;
 mod memory_encoder; // encoder
@@ -218,6 +227,7 @@ mod note_capture;
 mod note_checklist;
 mod note_collections;
 pub mod note_create;
+mod note_merge;
 mod note_tags;
 mod note_tool;
 mod notes;
@@ -327,6 +337,7 @@ pub use service_client::seam as service_call_seam;
 mod service_config;
 mod service_directory; // known services, each with what is needed to connect it
 mod service_jobs;
+mod service_login; // the sign-in of a service that wants one before a call
 mod service_origins;
 mod service_questions; // a connected service asks in the middle of an app's call
 
@@ -343,6 +354,7 @@ mod conversation_delete;
 mod conversation_read;
 mod database_budget;
 mod desktop_artifact;
+mod own_model;
 mod project_tool;
 mod proposal_decision;
 mod proposal_sources;

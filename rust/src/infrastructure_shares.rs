@@ -13,6 +13,9 @@
 //! for the owner. `tx.session.name` stays the caller's, so a yes, an approval, an allowance or the
 //! Not-Aus carries the name of the person who gave it. Without `?owner=` (or with the caller's own
 //! id) a request works in the caller's own Bestand, as before this stage.
+//!
+//! Vertretung: a Störung and a waiting plan also reach everyone who may change the Bestand and gets its
+//! Mitteilungen, in fixed sentences (`About`); each may ask for themselves to be woken (`wake`).
 use crate::{
     access::{Database, RequestTransaction, Scope},
     api::{ApiError, invalid},
@@ -247,7 +250,7 @@ pub(crate) async fn page(tx: &mut RequestTransaction, person: &Person) -> Result
         })
         .collect();
     let shared = if person.owner.is_none() {
-        let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('owner_id',owner_id,'role',role) FROM infrastructure_shares WHERE user_id=lumen_uid() AND lumen_infrastructure_role(owner_id) IS NOT NULL ORDER BY added")
+        let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('owner_id',owner_id,'role',role,'notify',notify,'wake',EXISTS(SELECT 1 FROM infrastructure_share_wakes w WHERE w.owner_id=s.owner_id AND w.user_id=s.user_id)) FROM infrastructure_shares s WHERE user_id=lumen_uid() AND lumen_infrastructure_role(owner_id) IS NOT NULL ORDER BY added")
             .fetch_all(tx.connection())
             .await?;
         let owners: Vec<Uuid> = rows
@@ -340,13 +343,79 @@ pub(crate) async fn share(
         .bind(&person.name)
         .execute(tx.connection())
         .await?;
+    if !body.notify {
+        // What of this Bestand still waits for their quiet time is not sent any more; it stays to be read.
+        let owner = tx.session.id;
+        act_as(&mut tx, user).await?;
+        sqlx::query("UPDATE notifications SET push_pending=false WHERE user_id=lumen_uid() AND starts_with(source_key,$1) AND push_pending")
+            .bind(copy_key(owner, ""))
+            .execute(tx.connection())
+            .await?;
+        act_as(&mut tx, owner).await?;
+    }
     if body.role != "manage" {
         withdraw(&mut tx, user).await?;
+    }
+    if body.role == "read" {
+        sqlx::query(
+            "DELETE FROM infrastructure_share_wakes WHERE owner_id=lumen_uid() AND user_id=$1",
+        )
+        .bind(user)
+        .execute(tx.connection())
+        .await?;
     }
     tx.commit().await?;
     Ok(Json(
         json!({"id":user,"name":found["name"],"role":body.role,"notify":body.notify}),
     ))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OwnWake {
+    owner: Uuid,
+    wake: bool,
+}
+
+/// `POST /api/infrastructure/shares/wake`: „Weckt dich“ for a Bestand someone shares with the caller, switched by the
+/// person herself in the browser. It does not `enter` the Bestand: the switch is hers, nobody else's.
+pub(crate) async fn wake_own(
+    State(db): State<Database>,
+    request: Request,
+) -> Result<Json<Value>, ApiError> {
+    let (headers, value, _slot) = crate::notes::input(
+        &db,
+        request,
+        4096,
+        Some(Scope::Area("services")),
+        "services",
+    )
+    .await?;
+    let body: OwnWake = serde_json::from_value(value).map_err(|_| invalid())?;
+    let mut tx = db
+        .begin(&headers, &Method::POST, Scope::Area("services"))
+        .await?;
+    guides::person(&tx)?;
+    let role: Option<String> = sqlx::query_scalar("SELECT lumen_infrastructure_role($1)")
+        .bind(body.owner)
+        .fetch_one(tx.connection())
+        .await?;
+    match role.as_deref() {
+        Some("change" | "manage") => {}
+        Some("read") => return Err(ONLY_READ),
+        _ => return Err(NOT_SHARED),
+    }
+    let query = if body.wake {
+        "INSERT INTO infrastructure_share_wakes(owner_id,user_id) VALUES($1,lumen_uid()) ON CONFLICT DO NOTHING"
+    } else {
+        "DELETE FROM infrastructure_share_wakes WHERE owner_id=$1 AND user_id=lumen_uid()"
+    };
+    sqlx::query(query)
+        .bind(body.owner)
+        .execute(tx.connection())
+        .await?;
+    tx.commit().await?;
+    Ok(Json(json!({"wake":body.wake})))
 }
 
 /// A yes in advance does not outlive the role it was given with: when someone no longer manages the
@@ -474,15 +543,106 @@ pub(crate) fn listed(names: &[&str]) -> String {
     }
 }
 
+/// „a, b und 22 weitere“: the first of `names` that fit into `room` characters, at least one, and how many more there
+/// are. None when all fit. A Mitteilung holds at most 2000 characters.
+fn cut(names: &[&str], room: usize) -> Option<String> {
+    let mut used = 0;
+    let fit = names
+        .iter()
+        .take_while(|name| {
+            used += name.chars().count() + 2;
+            used <= room + 2
+        })
+        .count()
+        .max(1);
+    (fit < names.len()).then(|| {
+        let more = format!("und {} weitere", names.len() - fit);
+        format!("{} {more}", names[..fit].join(", "))
+    })
+}
+
+/// The systems of a plan or a Störung as a Mitteilung and the Zeitleiste name them.
+pub(crate) fn systems_named(names: &[&str]) -> String {
+    cut(names, 300).unwrap_or_else(|| names.join(", "))
+}
+
+/// Whether the Mitteilung under `key` is that of a Störfall; the others tell of a Messwert alone.
+fn of_incident(key: &str) -> bool {
+    key.starts_with("infrastructure-incident:")
+}
+
+/// What a Mitteilung is about that also goes to everyone who may change the Bestand, in fixed sentences.
+pub(crate) enum About<'a> {
+    /// A Störung at this system.
+    Trouble(Uuid),
+    /// A plan for these systems waits for a permission.
+    Plan(&'a [Uuid]),
+}
+
+/// „A, B“: the systems as the person of the Bestand entered them.
+async fn named_systems(tx: &mut RequestTransaction, ids: &[Uuid]) -> Result<String, ApiError> {
+    let names: Vec<String> = sqlx::query_scalar("SELECT name FROM infrastructure_systems WHERE user_id=lumen_uid() AND id=ANY($1) ORDER BY array_position($1,id)")
+        .bind(ids)
+        .fetch_all(tx.connection())
+        .await?;
+    Ok(systems_named(
+        &names.iter().map(String::as_str).collect::<Vec<_>>(),
+    ))
+}
+
+/// The closing sentence of the fixed texts about a plan.
+const BY_ROLE: &str = "Öffne die Infrastruktur-App: Was du dort sehen und erlauben darfst, richtet sich nach deiner Rolle.";
+
+/// The closing sentence about a Störung: the Störfall itself may be closed to who may change, the system is not.
+const LOOK: &str = "Öffne die Infrastruktur-App: Dort siehst du, was deine Rolle zeigt, und kannst das System selbst prüfen lassen.";
+
+/// Title and text for who looks after the Bestand and may change it: fixed words with the names of the person and the
+/// systems, nothing of the owner's notice, which can quote a system's event or a chat message.
+fn fixed(owner: &str, about: &About, incident: bool, systems: &str) -> (String, String) {
+    match about {
+        About::Trouble(_) if incident => (
+            format!("Infrastruktur: Störfall an „{systems}“"),
+            format!("Im Bestand von {owner} gibt es einen Störfall an „{systems}“. {LOOK}"),
+        ),
+        About::Trouble(_) => (
+            format!("Infrastruktur: Störung an „{systems}“"),
+            format!("Im Bestand von {owner} gibt es eine Störung an „{systems}“. {LOOK}"),
+        ),
+        About::Plan(_) => (
+            "Infrastruktur: Ein Plan wartet auf Erlaubnis".to_owned(),
+            format!(
+                "Im Bestand von {owner} wartet für „{systems}“ ein Plan auf Erlaubnis. {BY_ROLE}"
+            ),
+        ),
+    }
+}
+
+/// While a copy is written for someone else, this transaction can see that one key; readers never set it.
+async fn delivering(tx: &mut RequestTransaction, key: &str) -> Result<(), ApiError> {
+    sqlx::query("SELECT set_config('lumen.infrastructure_delivery',$1,true)")
+        .bind(key)
+        .execute(tx.connection())
+        .await?;
+    Ok(())
+}
+
+/// The key of the copies of the owner's Mitteilung under `key`.
+fn copy_key(owner: Uuid, key: &str) -> String {
+    format!("infrastructure-shared:{owner}:{key}")
+}
+
 /// A Mitteilung of the Bestand the transaction works in (as its owner): to the owner as before,
 /// and a copy to everyone who shares the Bestand with „bekommt Mitteilungen“, each with their own
 /// way and quiet hours. When it reaches anyone besides the owner, it names everyone it reached.
+/// With `about` it also goes to everyone who may change the Bestand, whoever started the run, and
+/// their copy holds fixed sentences instead of the owner's words.
 /// Returns the names of those besides the owner.
 pub(crate) async fn publish(
     tx: &mut RequestTransaction,
     notice: Notice<'_>,
     prefs: &Delivery,
     mode: Option<Mode>,
+    about: Option<About<'_>>,
 ) -> Result<Vec<String>, ApiError> {
     let owner = tx.session.id;
     // Standing and unasked results link to the proposal, whose task owns the output.
@@ -509,38 +669,56 @@ pub(crate) async fn publish(
             .fetch_optional(tx.connection())
             .await?
             .flatten();
-    let ids: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT user_id FROM infrastructure_shares WHERE owner_id=lumen_uid() AND notify AND (role='manage' OR role='change' AND user_id=$1 OR $2 AND (role<>'read' OR $3<>'decision'))",
+    // Each with whether the copy is the fixed one.
+    let rows: Vec<(Uuid, bool)> = sqlx::query_as(
+        "SELECT user_id,$4 AND role<>'read' FROM infrastructure_shares WHERE owner_id=lumen_uid() AND notify AND (role='manage' OR role='change' AND user_id=$1 OR $2 AND (role<>'read' OR $3<>'decision') OR $4 AND role<>'read')",
     )
     .bind(initiator)
     .bind(task.is_none() && !proposal_notice)
     .bind(notice.kind)
+    .bind(about.is_some())
     .fetch_all(tx.connection())
     .await?;
-    let others = if ids.is_empty() {
+    let others = if rows.is_empty() {
         vec![]
     } else {
+        let ids: Vec<Uuid> = rows.iter().map(|row| row.0).collect();
         tx.share_active(&ids).await?
     };
     let names: Vec<String> = others
         .iter()
         .filter_map(|row| row["name"].as_str().map(str::to_owned))
         .collect();
-    let body = if names.is_empty() {
-        notice.body.to_owned()
+    let (own, informed) = if names.is_empty() {
+        (String::new(), String::new())
     } else {
         let (own, _) = tx.share_people(owner, &[]).await?;
-        let everyone: Vec<&str> = std::iter::once(own["name"].as_str().unwrap_or_default())
+        let own = own["name"].as_str().unwrap_or_default().to_owned();
+        let everyone: Vec<&str> = std::iter::once(own.as_str())
             .chain(names.iter().map(String::as_str))
             .collect();
-        let named = format!("\n\nInformiert: {}.", listed(&everyone));
-        let room = 2000usize.saturating_sub(named.chars().count());
-        format!(
-            "{}{named}",
-            notice.body.chars().take(room).collect::<String>()
-        )
+        // An account name has no limit: twenty long ones are cut like the systems.
+        let named = cut(&everyone, 1000).unwrap_or_else(|| listed(&everyone));
+        let informed = format!("\n\nInformiert: {named}.");
+        (own, informed)
+    };
+    let room = 2000usize.saturating_sub(informed.chars().count());
+    let fit = |text: &str| format!("{}{informed}", text.chars().take(room).collect::<String>());
+    let body = fit(notice.body);
+    // The owner's systems are named while the transaction still works for the owner.
+    let words = match &about {
+        Some(about) if !others.is_empty() => {
+            let systems = match about {
+                About::Trouble(system) => named_systems(tx, &[*system]).await?,
+                About::Plan(systems) => named_systems(tx, systems).await?,
+            };
+            let (title, text) = fixed(&own, about, of_incident(notice.key), &systems);
+            Some((title, fit(&text)))
+        }
+        _ => None,
     };
     let send = async |tx: &mut RequestTransaction,
+                      (title, body): (&str, &str),
                       key: &str,
                       origin: Value,
                       task: Option<Uuid>,
@@ -548,8 +726,8 @@ pub(crate) async fn publish(
            -> Result<(), ApiError> {
         let notice = Notice {
             task_id: task,
-            title: notice.title,
-            body: &body,
+            title,
+            body,
             kind: notice.kind,
             key,
             origin,
@@ -563,42 +741,168 @@ pub(crate) async fn publish(
         };
         Ok(())
     };
-    send(tx, notice.key, notice.origin.clone(), notice.task_id, prefs).await?;
+    send(
+        tx,
+        (notice.title, &body),
+        notice.key,
+        notice.origin.clone(),
+        notice.task_id,
+        prefs,
+    )
+    .await?;
     if others.is_empty() {
         return Ok(names);
     }
-    let key = format!("infrastructure-shared:{owner}:{}", notice.key);
+    let key = copy_key(owner, notice.key);
     let mut origin = notice.origin.clone();
     origin["owner"] = json!(owner);
+    origin["shared_initiator"] = json!(initiator);
+    // A fixed copy holds nothing of a run; the mark lets who may change see it without seeing one.
+    let mut deputy = origin.clone();
+    deputy["deputy"] = json!(true);
+    // Fixed words repeat: the time of the event renews a copy she has read, as a new value renews the owner's.
+    deputy["at"] = json!(notice.visible.to_string());
     if task.is_some() || !proposal_notice {
         origin["shared_task"] = json!(task);
     }
-    origin["shared_initiator"] = json!(initiator);
     // An upsert may replace a previous copy whose run the recipient can no longer read.
-    // This transaction can see that one key while publishing; readers never set it.
-    sqlx::query("SELECT set_config('lumen.infrastructure_delivery',$1,true)")
-        .bind(&key)
-        .execute(tx.connection())
-        .await?;
+    delivering(tx, &key).await?;
     let result = async {
         for other in &others {
-            let Some(id) = other["id"].as_str().and_then(|id| id.parse().ok()) else {
+            let Some(id) = other["id"].as_str().and_then(|id| id.parse::<Uuid>().ok()) else {
                 continue;
             };
             act_as(tx, id).await?;
             let theirs = delivery::settings(tx).await?;
-            // The run belongs to the owner; the copy opens the app at the system instead.
-            send(tx, &key, origin.clone(), None, &theirs).await?;
+            // The run belongs to the owner; a copy opens the app at the system instead.
+            let (words, origin) = match &words {
+                Some((title, text)) if rows.contains(&(id, true)) => {
+                    ((title.as_str(), text.as_str()), deputy.clone())
+                }
+                _ => ((notice.title, body.as_str()), origin.clone()),
+            };
+            send(tx, words, &key, origin, None, &theirs).await?;
         }
         Ok::<(), ApiError>(())
     }
     .await;
     act_as(tx, owner).await?;
-    sqlx::query("SELECT set_config('lumen.infrastructure_delivery','',true)")
-        .execute(tx.connection())
-        .await?;
+    delivering(tx, "").await?;
     result?;
     Ok(names)
+}
+
+/// „Weckt dich“ for who looks after the Bestand and asked for it, for the Störfall `incident` at `system`: her copy of
+/// its Mitteilung says that it is not settled, past her quiet hours. Only with „bekommt Mitteilungen“ and a role that
+/// may change, not once she read her copy, and not for a Störfall that was due before she switched it on. Answers whom
+/// it woke.
+pub(crate) async fn wake(
+    tx: &mut RequestTransaction,
+    incident: Uuid,
+    system: Uuid,
+) -> Result<Vec<String>, ApiError> {
+    let owner = tx.session.id;
+    let ids: Vec<Uuid> = sqlx::query_scalar("SELECT w.user_id FROM infrastructure_share_wakes w JOIN infrastructure_shares s ON s.owner_id=w.owner_id AND s.user_id=w.user_id JOIN infrastructure_incidents i ON i.id=$1 WHERE w.owner_id=lumen_uid() AND s.notify AND s.role<>'read' AND i.opened>w.since-interval '15 minutes'")
+        .bind(incident)
+        .fetch_all(tx.connection())
+        .await?;
+    if ids.is_empty() {
+        return Ok(vec![]);
+    }
+    let others = tx.share_active(&ids).await?;
+    let (own, _) = tx.share_people(owner, &[]).await?;
+    let own = own["name"].as_str().unwrap_or_default();
+    let name = named_systems(tx, &[system]).await?;
+    // The wake takes the place of her earlier copy, so it still says that a plan of this Störfall waits.
+    let waits: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM infrastructure_incidents i JOIN tasks c ON c.id=ANY(i.tasks) JOIN tasks t ON t.conversation_id=c.conversation_id JOIN infrastructure_proposals p ON p.task_id=t.id WHERE i.id=$1 AND p.user_id=lumen_uid() AND p.state='pending' AND p.expires>now())")
+        .bind(incident)
+        .fetch_one(tx.connection())
+        .await?;
+    let title = format!("Infrastruktur: Weckt dich – {name}");
+    let body = if waits {
+        format!(
+            "Im Bestand von {own} ist ein Störfall an „{name}“ seit 15 Minuten nicht behoben, und ein Plan wartet auf Erlaubnis. {LOOK}"
+        )
+    } else {
+        format!(
+            "Im Bestand von {own} ist ein Störfall an „{name}“ seit 15 Minuten nicht behoben. {LOOK}"
+        )
+    };
+    let key = copy_key(owner, &crate::infrastructure_incidents::key(incident));
+    let origin = json!({"kind":"infrastructure","id":system,"item_ref":format!("incident:{incident}"),"owner":owner,"deputy":true});
+    delivering(tx, &key).await?;
+    let mut woken = vec![];
+    let result = async {
+        for other in &others {
+            let Some(id) = other["id"]
+                .as_str()
+                .and_then(|id| id.parse::<Uuid>().ok())
+            else {
+                continue;
+            };
+            act_as(tx, id).await?;
+            let seen: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM notifications WHERE user_id=lumen_uid() AND source_key=$1 AND (read OR resolved))")
+                .bind(&key)
+                .fetch_one(tx.connection())
+                .await?;
+            if seen {
+                continue;
+            }
+            let theirs = delivery::settings(tx).await?;
+            let notice = delivery::publish_as(
+                tx,
+                Notice {
+                    task_id: None,
+                    title: &title,
+                    body: &body,
+                    kind: "problem",
+                    key: &key,
+                    origin: origin.clone(),
+                    attention: true,
+                    // Asked for by the person herself: the switch for unasked notices does not hold it back.
+                    proactive: false,
+                    visible: jiff::Timestamp::now(),
+                },
+                &theirs,
+                Mode::Immediate,
+            )
+            .await?;
+            delivery::past_quiet(tx, notice).await?;
+            woken.push(other["name"].as_str().unwrap_or_default().to_owned());
+        }
+        Ok::<(), ApiError>(())
+    }
+    .await;
+    act_as(tx, owner).await?;
+    delivering(tx, "").await?;
+    result?;
+    Ok(woken)
+}
+
+/// The Mitteilung under `key` now says that a plan for `systems` waits: the fixed copies say it too, without
+/// reaching anyone again.
+pub(crate) async fn reword(
+    tx: &mut RequestTransaction,
+    key: &str,
+    systems: &str,
+) -> Result<(), ApiError> {
+    let (own, _) = tx.share_people(tx.session.id, &[]).await?;
+    let own = own["name"].as_str().unwrap_or_default();
+    let words = if of_incident(key) {
+        format!(
+            "Im Bestand von {own} gibt es einen Störfall, und dazu wartet ein Plan auf Erlaubnis. Er betrifft „{systems}“. {BY_ROLE}"
+        )
+    } else {
+        format!(
+            "Im Bestand von {own} gibt es eine Störung, und dazu wartet ein Plan auf Erlaubnis. Er betrifft „{systems}“. {BY_ROLE}"
+        )
+    };
+    sqlx::query("SELECT lumen_infrastructure_reword($1,$2)")
+        .bind(key)
+        .bind(words)
+        .execute(tx.connection())
+        .await?;
+    Ok(())
 }
 
 /// The owner's Mitteilung under `key` changed (settled, reworded): the copies follow.
@@ -627,5 +931,15 @@ mod tests {
         assert!(Need::Read < Need::Change && Need::Change < Need::Manage);
         assert_eq!(listed(&["Ada", "Ali", "Bo"]), "Ada, Ali und Bo");
         assert_eq!(listed(&["Ada"]), "Ada");
+        assert_eq!(systems_named(&["mail-01", "web-02"]), "mail-01, web-02");
+        assert_eq!(
+            cut(&["aaaa", "bbbb", "cccc"], 10).as_deref(),
+            Some("aaaa, bbbb und 1 weitere")
+        );
+        assert_eq!(
+            cut(&["a long name", "b"], 4).as_deref(),
+            Some("a long name und 1 weitere")
+        );
+        assert_eq!(cut(&["aaaa", "bbbb"], 10), None);
     }
 }

@@ -1,6 +1,6 @@
 // node --experimental-strip-types tests/chat-files.test.ts
 import assert from "node:assert/strict";
-import { added, dropped, each, pasted, together } from "../src/chat-files.ts";
+import { added, dropped, each, overflow, pasted, textFile, together } from "../src/chat-files.ts";
 
 const file = (name: string, type = "text/plain") => new File(["x"], name, { type });
 const names = (rows: { file: File }[]) => rows.map(row => row.file.name);
@@ -29,3 +29,12 @@ assert.equal(kept.name, "Rechnung.pdf");
 const item = (name: string, folder = false) => ({ kind: "file", getAsFile: () => file(name), webkitGetAsEntry: () => ({ isDirectory: folder }) });
 assert.deepEqual(dropped({ items: [item("a"), item("Ordner", true), { kind: "string" }] } as unknown as DataTransfer).map(row => row.name), ["a"]);
 console.log("ok");
+
+// What does not fit into the field is named, so that it is not cut: what a paste replaces counts, and a line break once.
+const field = (value: string, selected = 0) => ({ value, maxLength: 10, selectionStart: 0, selectionEnd: selected }) as HTMLTextAreaElement;
+const words = (text: string) => ({ getData: () => text }) as unknown as DataTransfer;
+assert.equal(overflow(field("123456"), words("7890")), "");
+assert.equal(overflow(field("123456"), words("78901")), "78901");
+assert.equal(overflow(field("123456", 1), words("78901")), "");
+assert.equal(overflow(field("12345678"), words("\r\n9")), "");
+assert.match(textFile("x").name, /^Text \d{4}-\d\d-\d\d \d\d\.\d\d\.\d\d\.txt$/);

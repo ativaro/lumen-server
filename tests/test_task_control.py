@@ -204,7 +204,8 @@ def test_reader_cannot_control_shared_tasks():
 
 @pytest.mark.parametrize('change', ['edit', 'withdraw'])
 def test_plain_chat_rerun_rechecks_earlier_turn_sources(monkeypatch, change):
-    """A plain retry is a conversation turn: the earlier turns' source receipts are checked as for a new turn."""
+    """A plain retry is a conversation turn: the earlier turns' sources are checked as for a new turn. A note that
+    changed still stands, one taken away from Lumen does not."""
     owner, user = account()
     note = owner.post('/api/documents', json={'title': 'Quelle', 'body': 'Erste Fassung', 'ai_allowed': True}).json()
     first = owner.post('/api/tasks', json={
@@ -225,5 +226,8 @@ def test_plain_chat_rerun_rechecks_earlier_turn_sources(monkeypatch, change):
     monkeypatch.setattr('native_worker.respond', lambda *args: called.append(args) or 'Neu')
     execute(fresh.json()['id'])
     finished = owner.get('/api/tasks/' + fresh.json()['id']).json()
+    if change == 'edit':
+        assert called and finished['state'] == 'completed', finished.get('error')
+        return
     assert not called and finished['state'] == 'failed', (finished['state'], finished.get('error'), len(called))
     assert 'Frühere Quelle geändert' in finished['error'], finished['error']

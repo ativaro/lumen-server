@@ -384,7 +384,7 @@ pub(crate) async fn held_approval(
 ) -> Result<(), ApiError> {
     let hers = from_device(tx, task).await?;
     sqlx::query("UPDATE notifications n SET title=coalesce(nullif(left(t.title,300),''),'Dein Auftrag'),body=$3,
-        origin=jsonb_build_object('kind','task','id',t.id),updated=clock_timestamp() FROM tasks t
+        origin=jsonb_build_object('kind','task','id',t.id)||jsonb_strip_nulls(jsonb_build_object('chat',n.origin->'chat','chat_message',n.origin->'chat_message')),updated=clock_timestamp() FROM tasks t
         WHERE t.id=$1 AND n.user_id=lumen_uid() AND n.task_id=$1 AND n.source_key=$2 AND n.kind='decision' AND NOT n.resolved
         AND n.origin->>'kind' IS DISTINCT FROM 'task' AND NOT ($4 AND t.state IN ('queued','running'))")
         .bind(task)
@@ -551,8 +551,23 @@ pub(crate) async fn publish_in(
 ) -> Result<i64, ApiError> {
     check(notice.title, notice.body, notice.key, notice.kind)?;
     let user = tx.session.id;
+    let mut origin = notice.origin;
+    // A job of a chat, and what Lumen goes on with there on its own, is told where she looks for it (`chat::job`): in
+    // that chat, at her question's message where the question stands there. `kind` stays as it is: to everything else it
+    // is still a Mitteilung of the task. So is the answer to what she asked herself.
+    if let Some(task) = notice.task_id
+        && matches!(origin["kind"].as_str(), None | Some("task"))
+    {
+        let place: Option<Json<Value>> = sqlx::query_scalar("SELECT jsonb_strip_nulls(jsonb_build_object('chat',r.chat_id,'chat_message',m.seq)) FROM chat_runs r JOIN tasks t ON t.id=r.task_id LEFT JOIN chat_messages m ON m.id=r.message_id WHERE r.task_id=$1 AND r.user_id=lumen_uid() AND t.routine_id IS NOT NULL AND lumen_chat_since(r.chat_id) IS NOT NULL")
+            .bind(task)
+            .fetch_optional(tx.connection())
+            .await?;
+        if let (Some(Json(Value::Object(place))), Some(fields)) = (place, origin.as_object_mut()) {
+            fields.extend(place);
+        }
+    }
     let id:Option<i64>=sqlx::query_scalar(concat!("INSERT INTO notifications(user_id,data_owner,title,body,kind,source_key,origin,attention,proactive,visible_after,task_id) VALUES($1,$2::text::lumen_data_owner,$3,$4,$5,$6,$7,$8,$9,$10::text::timestamptz,$11)", renewed!(""), " RETURNING id"))
-        .bind(user).bind(owner.sql()).bind(notice.title).bind(notice.body).bind(notice.kind).bind(notice.key).bind(Json(notice.origin)).bind(notice.attention).bind(notice.proactive).bind(notice.visible.to_string()).bind(notice.task_id).fetch_optional(tx.connection()).await?;
+        .bind(user).bind(owner.sql()).bind(notice.title).bind(notice.body).bind(notice.kind).bind(notice.key).bind(Json(origin)).bind(notice.attention).bind(notice.proactive).bind(notice.visible.to_string()).bind(notice.task_id).fetch_optional(tx.connection()).await?;
     if let Some(id) = id {
         let chosen;
         let prefs = if notice.proactive && !prefs.modes.contains_key(notice.kind) {

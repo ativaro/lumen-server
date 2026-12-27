@@ -106,6 +106,9 @@
 .ch-unsent { color: var(--danger); }
 .ch-muted { display: inline-flex; flex-shrink: 0; color: var(--muted); }
 .panorama .ch-page .ch-panel[aria-pressed=true] { border-color: var(--accent); color: var(--accent); }
+/* Something in her Lumen window beside the chat waits for her. */
+.ch-head .ch-due { position: relative; }
+.ch-head .ch-due::after { content: ""; position: absolute; top: 4px; right: 4px; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
 .ch-group { padding: 10px 12px 4px; color: var(--muted); font-size: 12px; font-weight: 600; }
 .ch-page .quiet-note { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 0; padding: 0 12px 8px; }
 .ch-foryou { margin: 0 12px 8px; padding: 8px 12px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); max-height: 40%; overflow: auto; }
@@ -115,12 +118,15 @@
 .ch-foryou li + li { border-top: 1px solid var(--line); }
 .panorama .ch-foryou li > button:first-child { flex: 1 1 100%; min-width: 0; min-height: 0; gap: 0; padding: 0; display: flex; flex-direction: column; align-items: flex-start; border: 0; background: transparent; color: var(--text); text-align: left; }
 .ch-foryou small { color: var(--muted); }
+.ch-foryou .ch-words { color: var(--text); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
 .ch-acts { display: flex; flex: 1 1 100%; flex-wrap: wrap; gap: 4px; }
 .ch-page .ch-foryou .ch-acts button { min-height: 28px; padding: 2px 8px; font-size: 12px; white-space: nowrap; }
 @media (pointer: coarse) { .ch-page .ch-foryou .ch-acts button { min-height: 40px; } }
 /* A thread of a group: in the chat one line at its newest answer, opened it takes the chat's place. */
 .panorama .ch-page .ch-thread { display: flex; flex-shrink: 0; flex-direction: column; align-items: stretch; gap: 0; width: min(100%, 560px); margin-top: 8px; padding: 8px 12px; border: 1px solid var(--line); border-left: 3px solid var(--accent); border-radius: var(--radius); background: transparent; color: var(--text); font-weight: 400; text-align: left; }
 .panorama .ch-page .ch-thread:hover { background: var(--soft); }
+/* A thread stands on the side of the message it starts from. */
+.panorama .ch-page .ch-thread.own { align-self: flex-end; }
 .ch-thread-of, .ch-thread-last { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .ch-thread-foot { display: flex; align-items: center; gap: 8px; }
 .ch-thread-foot b { color: var(--accent); font-weight: 600; }
@@ -136,6 +142,7 @@
 .ch-asleep { flex-shrink: 0; white-space: nowrap; }
 .ch-page .ch-more { width: 28px; min-height: 28px; flex-shrink: 0; padding: 0; border: 0; background: transparent; color: var(--muted); opacity: .7; }
 .ch-message:hover .ch-more, .ch-page .ch-more:focus-visible, .ch-page .ch-more[aria-expanded=true] { opacity: 1; }
+@media (pointer: coarse) { .ch-page .ch-more { width: 44px; min-height: 44px; } }
 .ch-menu { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; padding: 4px; background: var(--window); border: 1px solid var(--line); border-radius: var(--radius); }
 .ch-menu small { flex-basis: 100%; padding: 0 8px; color: var(--muted); }
 .panorama .ch-page .ch-menu .ch-sign { min-width: 40px; padding: 4px 8px; border: 0; background: transparent; color: var(--text); }
@@ -154,9 +161,19 @@
 .ch-wave i:nth-child(5n+2) { height: 20px; }
 .ch-wave i:nth-child(7n+4) { height: 24px; }
 .ch-wave i.on { background: var(--read); }
+/* The words of a voice message, under its player. */
+.ch-bubble .ch-said p { margin: 4px 0 0; }
+.ch-bubble .ch-said p.folded { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 4; }
+.ch-bubble p.ch-said-note { color: var(--muted); font-size: 13px; }
+/* The search of the chat stands on this message: the words it looks for may be below the fold. */
+.ch-message.found .ch-said p.folded { display: block; }
+.ch-message.found .ch-said p.folded + button { display: none; }
+.panorama .ch-page .ch-said button, .panorama .ch-page button.ch-astext { align-self: flex-start; min-height: 32px; margin: 2px 0 0 -8px; font-size: 13px; text-decoration: underline; text-underline-offset: 3px; }
 .panorama .ch-page button.ch-picture { display: block; min-height: 0; margin: 4px 0 2px; padding: 0; border: 0; background: transparent; }
 /* A fixed box: a picture that arrives late never moves what is being read. */
 .ch-picture img { display: block; width: 260px; max-width: 100%; height: 180px; object-fit: cover; border-radius: 8px; }
+/* The same for a film: its box stands before anything of it has loaded. */
+.ch-video { display: block; width: 360px; max-width: 100%; aspect-ratio: 16 / 9; margin: 4px 0 2px; border-radius: 8px; background: #0b0d10; }
 .ch-page .ch-file { display: flex; align-items: center; gap: 12px; margin: 4px 0 2px; padding: 8px 12px; border: 1px solid var(--line); border-radius: calc(var(--radius) * .7); background: var(--surface); color: var(--text); text-decoration: none; text-align: start; }
 .ch-page .ch-file:hover { border-color: var(--accent); }
 .ch-file svg { flex-shrink: 0; }
@@ -184,6 +201,10 @@
 .ch-pending { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
 .panorama .ch-page .ch-pending button { max-width: 100%; min-height: 32px; gap: 6px; padding: 2px 10px; border: 1px solid var(--line); border-radius: 16px; background: transparent; color: var(--text); font-size: 12px; font-weight: 400; }
 .ch-pending button > span:not(.lumen-symbol) { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.ch-pending .ch-together { flex-basis: 100%; display: flex; flex-direction: row; align-items: flex-start; gap: 8px; margin: 0; font-size: 13px; }
+.ch-together input { flex: none; width: 17px; height: 17px; min-height: 0; margin: 2px 0 0; padding: 0; accent-color: var(--accent); }
+.ch-together span { display: flex; flex-direction: column; }
+.ch-together small { color: var(--muted); }
 .ch-bubble .lk-card { min-width: min(260px, 60vw); }
 .ch-replybar { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
 .ch-page .ch-replybar .ch-quote { flex: 1; margin: 0; }
@@ -194,15 +215,15 @@
 .panorama .ch-page .ch-asking button { flex-shrink: 0; min-height: 32px; padding: 2px 12px; border: 1px solid var(--line); border-radius: 16px; background: transparent; color: var(--text); font-size: 13px; }
 .panorama .ch-page .ch-asking button[aria-pressed=true] { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 22%, transparent); }
 .ch-lumen { flex-shrink: 0; align-self: flex-start; width: min(100%, 600px); margin-top: 8px; padding: 4px 12px; border: 1px dashed color-mix(in srgb, var(--accent) 55%, var(--line)); border-radius: var(--radius); background: var(--window); overflow-wrap: anywhere; }
-.ch-lumen summary { display: flex; align-items: center; gap: 8px; min-height: 32px; list-style: none; cursor: pointer; }
-.ch-lumen summary::-webkit-details-marker { display: none; }
-.ch-lumen summary small { margin-left: auto; color: var(--muted); }
+.ch-lumen > summary { display: flex; align-items: center; gap: 8px; min-height: 32px; list-style: none; cursor: pointer; }
+.ch-lumen > summary::-webkit-details-marker { display: none; }
+.ch-lumen > summary small { margin-left: auto; color: var(--muted); }
 .ch-lumen > p { margin: 4px 0; line-height: 22px; }
 .ch-lumen > .ch-asked { color: var(--muted); white-space: pre-wrap; }
 /* Folded, its question stands in the one line. */
 .ch-lumenq { min-width: 0; overflow: hidden; color: var(--muted); white-space: nowrap; text-overflow: ellipsis; }
 .ch-lumen[open] .ch-lumenq { display: none; }
-.ch-lumen summary > :not(.ch-lumenq) { flex-shrink: 0; }
+.ch-lumen > summary > :not(.ch-lumenq) { flex-shrink: 0; }
 .ch-lumen .answer > :first-child { margin-top: 0; }
 .ch-lumen .answer > :last-child { margin-bottom: 0; }
 .ch-lumen .approval-card { margin: 8px 0; }
@@ -228,7 +249,7 @@
 .panorama .ch-page .ch-quiet { padding: 4px 8px; border: 0; background: transparent; color: var(--text); }
 .ch-rec { align-self: center; padding: 2px 10px; border: 1px solid var(--danger); border-radius: 14px; color: var(--danger); font-size: 12px; font-variant-numeric: tabular-nums; }
 .ch-gap { flex: 1; }
-.panorama .ch-input textarea { flex: 1; min-width: 0; min-height: 44px; max-height: 132px; margin: 0; padding: 10px 16px; border: 1px solid var(--line); border-radius: 22px; background: var(--surface); color: var(--text); font: inherit; resize: none; field-sizing: content; }
+.panorama .ch-input textarea, .panorama .ch-talkline textarea { flex: 1; min-width: 0; min-height: 44px; max-height: 132px; margin: 0; padding: 10px 16px; border: 1px solid var(--line); border-radius: 22px; background: var(--surface); color: var(--text); font: inherit; resize: none; field-sizing: content; }
 .panorama .ch-page .ch-send { width: 44px; min-height: 44px; flex-shrink: 0; padding: 0; border-radius: 50%; }
 
 .ch-side { display: flex; flex-direction: column; width: 320px; flex-shrink: 0; min-height: 0; background: var(--window); border-left: 1px solid var(--line); }
@@ -255,8 +276,7 @@
 .panorama .ch-page .ch-context button { min-height: 24px; padding: 0 4px; }
 .ch-sentences { display: flex; flex-wrap: wrap; gap: 4px; }
 .panorama .ch-page .ch-sentences button { min-height: 32px; padding: 0 12px; border: 1px solid var(--line); border-radius: 16px; background: transparent; color: var(--text); font-size: 13px; }
-.ch-talkline { display: flex; align-items: center; gap: 8px; }
-.ch-talkline input { flex: 1; min-width: 0; }
+.ch-talkline { display: flex; align-items: flex-end; gap: 8px; }
 .ch-page .ch-backlumen { align-self: center; margin-bottom: 8px; }
 .ch-name { margin: 0; font-size: 18px; text-align: center; overflow-wrap: anywhere; }
 .ch-rename { display: flex; gap: 8px; }
@@ -315,7 +335,7 @@
   .ch-composer { padding: 8px; }
 }
 /* A message as it reads (chat-words): links, marks, code and lists use the colors and radii of the theme. */
-.ch-bubble a { color: color-mix(in srgb, var(--accent) 70%, var(--text)); text-decoration: underline; text-underline-offset: 2px; overflow-wrap: anywhere; }
+.ch-bubble a, .ch-side small a { color: color-mix(in srgb, var(--accent) 70%, var(--text)); text-decoration: underline; text-underline-offset: 2px; overflow-wrap: anywhere; }
 .ch-bubble strong { font-weight: 600; }
 .ch-bubble code { padding: 0 4px; border-radius: 4px; background: var(--surface); font: 13px/20px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
 .ch-bubble pre.ch-code { min-width: 0; max-width: 100%; margin: 4px 0; padding: 8px 10px; overflow-x: auto; border: 1px solid var(--line); border-radius: calc(var(--radius) * .7); background: var(--surface); }
@@ -334,6 +354,9 @@
 .ch-find-found { order: 10; flex-basis: 100%; display: flex; align-items: flex-start; gap: 8px; min-width: 0; margin: 0; color: var(--muted); font-size: 12px; line-height: 18px; overflow-wrap: anywhere; }
 .ch-find-found svg { flex-shrink: 0; margin-top: 1px; }
 .ch-find-found .sx-line { display: -webkit-box; overflow: hidden; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+/* What was said in a meeting is no message of the chat: the line under the bar opens the transcript at it. */
+.panorama .ch-find .ch-find-said { justify-content: flex-start; width: 100%; min-height: 44px; padding: 2px 0; border: 0; border-radius: 4px; background: transparent; color: var(--muted); font-weight: 400; text-align: left; cursor: pointer; }
+.panorama .ch-find .ch-find-said:hover, .panorama .ch-find .ch-find-said:focus-visible { background: var(--soft); }
 /* As tall as the buttons of the head above it (44 px, the size of a finger); the word has the measures of the other fields of the chat (.ch-field). */
 .panorama .ch-page .ch-find .ch-panel { min-height: 44px; }
 .panorama .ch-find input { min-height: 44px; padding: 8px 12px; font-size: 14px; }
@@ -371,6 +394,12 @@
 
 /* Reading what a message lets be read (`chat-read.tsx`): a column wide enough for text; on a phone the whole chat. */
 @media (min-width: 1151px) { .ch-side.ch-read { width: 360px; } }
+/* A note written together: room for the editor beside the chat, the whole page on a phone (as `.ch-read`). */
+@media (min-width: 1151px) { .ch-side.ch-read.ch-write { width: min(560px, 44vw); } }
+@media (min-width: 761px) and (max-width: 1150px) { .ch-side.ch-read.ch-write { width: 380px; } }
+.ch-write .note-rich-text { min-height: 12rem; padding: 14px; }
+.ch-write-state { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 0; }
+.note-rich-text [data-by]::after { content: attr(data-by); margin-left: 8px; font-size: 11px; font-weight: 400; color: var(--muted); user-select: none; }
 .ch-read .answer, .ch-read .answer > :first-child { margin-top: 0; }
 .ch-facts { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 12px; margin: 0; }
 .ch-facts dt { color: var(--muted); }

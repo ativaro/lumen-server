@@ -13,6 +13,7 @@ import type {InboxPreferencesValue} from "./inbox-preferences";
 import type { InboxAccount } from "./inbox-accounts";
 import { movedAway } from "./inbox-provider-settings";
 import { later } from "./ui";
+import { DECIDED } from "./task-steps";
 
 const InboxFilePicker=later(()=>import("./inbox-file-picker").then(module=>({default:module.InboxFilePicker})));
 const MailText=later(()=>import("./mail-text").then(module=>({default:module.MailText})));
@@ -22,11 +23,16 @@ export type MailDraft={from_address?:string;id:string;revision:number;account_id
   forward?:boolean;forwarded?:ForwardedMail|null;source_id?:string|null;sender_name?:string;attachments?:{id:string;name:string;size:number;content_type?:string;inline?:boolean;source?:{id:string;revision:number;version:number}}[];
   state?:string;expires?:string;scheduled_at?:string|null;detail?:string;};
 export type ComposeIntent=Partial<MailDraft>&{token:string;mode?:"reply"|"reply_all"|"forward";source_attachments?:{id:number;name:string;size:number}[]};
-export type MailComposerHandle={flush:()=>Promise<MailDraft>;apply:(body:string)=>void};
+export type MailComposerHandle={flush:()=>Promise<MailDraft>;apply:(body:string)=>void;look:()=>Promise<void>};
+/** The server's rule (`inbox_draft_write::signed`): the signature stands under the text, once. */
+export function signed(text:string,signature:string){
+  const lines=(value:string)=>"\n"+value.split("\n").map(line=>line.trim()).filter(Boolean).join("\n")+"\n";
+  return !signature.trim()||lines(text).includes(lines(signature))?text:text.trimEnd()+"\n\n"+signature;
+}
 export const draftStatus:Record<string,string>={pending:"Entwurf",queued:"Wird gesendet …",scheduled:"Geplant",sending:"Wird gesendet …",accepted:"Vom Mailserver angenommen",uncertain:"Versand unklar – im Postfach prüfen",declined:"Im Papierkorb"};
 // What the server says about a mail that is no longer just released: it came back, or it waits for its next try.
 export const draftLabel=(state:string,detail?:string)=>detail&&state==="pending"?"Nicht gesendet":detail&&(state==="queued"||state==="scheduled")?"Noch nicht gesendet":draftStatus[state]||"";
-function formOf(draft:ComposeIntent,accounts:InboxAccount[]){
+function formOf(draft:Partial<MailDraft>,accounts:InboxAccount[]){
   // A resting Google account takes nothing new.
   const account=(draft.revision||!movedAway(accounts.find(a=>a.id===draft.account_id))?draft.account_id:"")||accounts.find(a=>!movedAway(a))?.id||draft.account_id||accounts[0]?.id||"";
   const bridge=accounts.find(a=>a.id===account)?.preferences?.bridge;
@@ -38,6 +44,14 @@ function formOf(draft:ComposeIntent,accounts:InboxAccount[]){
 type Form=ReturnType<typeof formOf>;
 function payload(value:Form){return{id:value.id,from_address:value.from_address,account_id:value.account_id,recipients:[],cc:[],bcc:[],subject:value.subject,body:value.body,body_html:value.body_html,
   source_id:value.source_id,forward:value.forward,recipient_text:{to:value.toText,cc:value.ccText,bcc:value.bccText}};}
+/** The fields a saved text came from, to see what she has typed since. */
+function typed({recipient_text:text,recipients:_,cc:__,bcc:___,...rest}:ReturnType<typeof payload>):Form{return{...rest,toText:text.to,ccText:text.cc,bccText:text.bcc};}
+// What changes together when somebody else writes on the draft.
+const TOGETHER:(keyof Form)[][]=[["account_id","from_address"],["toText"],["ccText"],["bccText"],["subject"],["body","body_html"],["source_id","forward"]];
+const THEIRS="Der Entwurf wurde geändert, bitte prüfen.",MINE="Der Entwurf wurde geändert, bitte prüfen. Was du gerade getippt hast, ist geblieben.";
+/** A write that found a newer version: the window shows it now, and whatever was to follow waits for her. */
+class Outdated extends Error{}
+const late=(e:unknown)=>(e as {status?:number}).status===409;
 
 export function MailComposer({userId,initial,accounts,canCreate,inline=false,onDirty,onSaved,onClose,controller}:{
   userId?:string;initial:ComposeIntent;accounts:InboxAccount[];canCreate:boolean;inline?:boolean;onDirty:(dirty:boolean)=>void;
@@ -52,7 +66,7 @@ export function MailComposer({userId,initial,accounts,canCreate,inline=false,onD
   const inFlight=useRef<Promise<MailDraft>|null>(null),alive=useRef(true),acting=useRef(false);
   const callbacks=useRef({onDirty,onSaved,onClose});callbacks.current={onDirty,onSaved,onClose};
   const [saving,setSaving]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState(""),[ready,setReady]=useState(false);
-  const [offlineError,setOfflineError]=useState("");
+  const [offlineError,setOfflineError]=useState(""),[changed,setChanged]=useState("");
   const [details,setDetails]=useState(!inline),[cc,setCc]=useState(!!form.ccText),[bcc,setBcc]=useState(!!form.bccText),[at,setAt]=useState("");
   const [queue,setQueue]=useState<{id:string;file:File;inline:boolean}[]>([]),[uploading,setUploading]=useState(false),[forwarded,setForwarded]=useState<Set<number>>(new Set());
   const [sourcePicker,setSourcePicker]=useState(false);
@@ -64,7 +78,36 @@ export function MailComposer({userId,initial,accounts,canCreate,inline=false,onD
   const signature=accounts.find(a=>a.id===form.account_id)?.preferences.signature??"";
   const untouched=!server.current&&!queue.length&&!form.source_id&&!form.forward&&form.body.trim()===signature.trim()&&![form.toText,form.ccText,form.bccText,form.subject].some(value=>value.trim());
   function update(change:Partial<Form>){const next={...formRef.current,...change};formRef.current=next;setForm(next);}
-  function accept(value:MailDraft){if(value.state==="pending"&&value.detail)setReason(value.detail);server.current=value;if(alive.current){setDraft(value);callbacks.current.onSaved?.(value);}return value;}
+  // A version this window did not write is shown before anything else goes out: each field it changed takes the new
+  // value, unless she typed into it since the last save.
+  function accept(value:MailDraft,written=false){
+    const before=server.current;
+    if(!written&&before&&value.revision>before.revision){
+      const theirs=formOf(value,accounts),was=formOf(before,accounts),sent=typed(JSON.parse(savedHash.current)),next={...formRef.current};
+      let said="";
+      for(const keys of TOGETHER){
+        const equal=(a:Form,b:Form)=>keys.every(key=>a[key]===b[key]);
+        if(equal(theirs,was))continue;
+        const hers=!equal(next,sent),taken=Object.fromEntries(keys.map(key=>[key,theirs[key]]));
+        Object.assign(sent,taken);if(!hers)Object.assign(next,taken);
+        said=hers||said===MINE?MINE:THEIRS;
+      }
+      savedHash.current=JSON.stringify(payload(sent));update(next);
+      if(said){setChanged(said);setDetails(true);}
+    }
+    if(value.state==="pending"&&value.detail)setReason(value.detail);server.current=value;if(alive.current){setDraft(value);callbacks.current.onSaved?.(value);}return value;
+  }
+  // Reads the version the server holds; says whether somebody else has written on the draft meanwhile.
+  async function catchUp(){
+    const before=server.current;if(!before)return false;
+    const value=await api<MailDraft>("/inbox/drafts/"+before.id);
+    if(!alive.current||server.current!==before)return false;
+    const newer=value.revision>before.revision;
+    if(newer){retry.current=sendIntent.current=null;if(value.state==="pending"){setChanged(old=>old||THEIRS);setDetails(true);}}
+    accept(value);return newer;
+  }
+  // Lumen beside the window, or her yes on a card, may have written on the draft.
+  async function look(){await inFlight.current?.catch(()=>{});if(!acting.current)await catchUp().catch(()=>{});}
   async function persist():Promise<MailDraft>{
     if(inFlight.current)return inFlight.current;
     const snapshot=payload(formRef.current),signature=JSON.stringify(snapshot);
@@ -75,8 +118,9 @@ export function MailComposer({userId,initial,accounts,canCreate,inline=false,onD
     const operation=(async()=>{
       const previous=server.current;
       if(previous)retry.current ||= {value:submitted,revision:previous.revision};
-      const value=await api<MailDraft>("/inbox/drafts"+(previous?"/"+previous.id:""),{...submitted,revision:retry.current?.revision||previous?.revision||0},previous?"PUT":"POST");
-      savedHash.current=JSON.stringify(submitted);first.current=null;retry.current=null;accept(value);if(alive.current)setError("");return value;
+      const value=await api<MailDraft>("/inbox/drafts"+(previous?"/"+previous.id:""),{...submitted,revision:retry.current?.revision||previous?.revision||0},previous?"PUT":"POST")
+        .catch(async e=>{if(previous&&late(e)&&await catchUp())throw new Outdated(tr(THEIRS));throw e;});
+      savedHash.current=JSON.stringify(submitted);first.current=null;retry.current=null;accept(value,true);if(alive.current)setError("");return value;
     })();inFlight.current=operation;
     try{return await operation;}finally{inFlight.current=null;if(alive.current)setSaving(false);}
   }
@@ -86,12 +130,15 @@ export function MailComposer({userId,initial,accounts,canCreate,inline=false,onD
     if(savedHash.current!==JSON.stringify(payload(formRef.current)))value=await persist();
     return value;
   }
-  if(controller)controller.current={flush,apply:body=>{if(editing&&!acting.current)update({body,body_html:null});}};
+  // A text taken over keeps the signature that stands in the draft.
+  if(controller)controller.current={flush,look,apply:body=>{if(!editing||acting.current)return;const old=formRef.current.body;
+    update({body:signed(old,signature)===old?signed(body,signature):body,body_html:null});}};
+  useEffect(()=>{const again=()=>void look();window.addEventListener(DECIDED,again);return()=>window.removeEventListener(DECIDED,again);});
   useEffect(()=>{alive.current=true;return()=>{alive.current=false;abort.current?.abort();if(controller)controller.current=null;callbacks.current.onDirty(false);};},[]);
   useEffect(()=>{callbacks.current.onDirty(editing&&!untouched&&(hash!==savedHash.current||saving||busy||!!queue.length));},[hash,saving,busy,draft?.revision,editing,queue.length]);
   useEffect(()=>{
     if(!canCreate||!editing||busy||untouched)return;
-    const timer=setTimeout(()=>{void persist().catch(e=>{if(alive.current)setError((e as Error).message);});},server.current?750:0);
+    const timer=setTimeout(()=>{void persist().catch(e=>{if(alive.current&&!(e instanceof Outdated))setError((e as Error).message);});},server.current?750:0);
     return()=>clearTimeout(timer);
   },[hash,canCreate,editing,busy,draft?.revision]);
   // A mail that waits for its next try says so, whichever way it was released: watch it until it went or came back.
@@ -109,24 +156,27 @@ export function MailComposer({userId,initial,accounts,canCreate,inline=false,onD
     const timer=setTimeout(()=>{void saveOfflineDraft(userId,snapshot).then(()=>{if(alive.current)setOfflineError("");}).catch(()=>{if(alive.current)setOfflineError(tr("Die lokale Offlinekopie konnte nicht gespeichert werden. Dein Serverentwurf bleibt erhalten."));});},250);
     return()=>clearTimeout(timer);
   },[hash,userId,draft?.revision,editing]);
-  async function act(fn:()=>Promise<void>){if(acting.current)return false;acting.current=true;setBusy(true);setError("");try{await fn();return true;}catch(e){if(alive.current)setError((e as Error).message);return false;}finally{acting.current=false;if(alive.current)setBusy(false);}}
+  async function act(fn:()=>Promise<void>){if(acting.current)return false;acting.current=true;setBusy(true);setError("");try{await fn();return true;}catch(e){
+    // A write on an older version: the window shows the newer one, and she decides again.
+    const shown=e instanceof Outdated||late(e)&&await catchUp().catch(()=>false);
+    if(alive.current&&!shown)setError((e as Error).message);return false;}finally{acting.current=false;if(alive.current)setBusy(false);}}
   async function send(sendAt:string|null){
     if(!senderReady)throw Error(tr("Bitte eine bestätigte Absenderadresse auswählen und erneut prüfen."));
     if(queue.length)throw Error(tr("Warte, bis alle Anhänge übertragen sind."));
     if(!formRef.current.toText.trim()||!formRef.current.subject.trim()||!formRef.current.body.trim())throw Error(tr("Empfänger, Betreff und Nachricht vor dem Senden ergänzen."));
     const value=await flush();
-    setReason("");
+    setReason("");setChanged("");
     sendIntent.current ||= {revision:value.revision,send_at:sendAt};
     const request=sendIntent.current;
     try{accept(await api<MailDraft>("/inbox/drafts/"+value.id+"/approve",request));sendIntent.current=null;}
-    catch(e){const latest=await api<MailDraft>("/inbox/drafts/"+value.id);accept(latest);sendIntent.current=null;throw e;}
+    catch(e){sendIntent.current=null;if(await catchUp()&&late(e))return;throw e;}
   }
   async function attach(items=queue){
     const c=new AbortController();abort.current=c;setUploading(true);
     try{let value=await flush();for(const item of items){
       const response=await fetch("/api/inbox/drafts/"+value.id+"/attachments/"+item.id+"?"+new URLSearchParams({revision:String(value.revision),name:item.file.name,size:String(item.file.size),inline:String(item.inline)}),{
         method:"POST",headers:{"Content-Type":"application/octet-stream",...(csrf?{"X-Lumen-CSRF":csrf}:{})},body:item.file,signal:c.signal});
-      const data=await response.json();if(!response.ok)throw Error(tr(typeof data.detail==="string"?data.detail:"Anhang konnte nicht gespeichert werden."));value=accept(data);if(item.inline)textEditor.current?.image(item.id,item.file.name);setQueue(old=>old.filter(v=>v.id!==item.id));
+      const data=await response.json();if(!response.ok)throw Object.assign(Error(tr(typeof data.detail==="string"?data.detail:"Anhang konnte nicht gespeichert werden.")),{status:response.status});value=accept(data);if(item.inline)textEditor.current?.image(item.id,item.file.name);setQueue(old=>old.filter(v=>v.id!==item.id));
     }}catch(e){if(c.signal.aborted)throw Error(tr("Upload unterbrochen. Bereits gespeicherte Anhänge bleiben erhalten."));throw e;}finally{abort.current=null;setUploading(false);}
   }
   function attachLocal(files:File[],inline=false){
@@ -163,6 +213,7 @@ export function MailComposer({userId,initial,accounts,canCreate,inline=false,onD
     {error&&!sourcePicker&&canCreate&&<div className="li-compose-error" role="alert"><p>{tr(error)}</p>{editing&&<button disabled={busy} onClick={()=>void act(async()=>{await flush();})}>{tr("Erneut speichern")}</button>}</div>}
     {offlineError&&<p role="status" className="li-notice">{offlineError}</p>}
     {editing?<>{inline&&<header className="li-compose-head"><div>{initial.mode==="forward"?<Forward size={17}/>:<Reply size={17}/>}<span>{title}</span><button type="button" disabled={blocked} aria-label={tr("Absender und Betreff bearbeiten")} aria-expanded={details} onClick={()=>setDetails(v=>!v)}><ChevronDown size={16}/></button></div>{saveStatus}{closeButton}</header>}
+      {changed&&<div className="li-compose-error" role="alert"><p>{tr(changed)}</p></div>}
       {reason&&<div className="li-compose-error" role="alert"><p><strong>{tr("Nicht gesendet")}</strong></p><p>{tr(reason)}</p></div>}
       <fieldset disabled={blocked}><div className="li-compose-fields">
         {details&&(accounts.length>1?<label><span>{tr("Von")}</span><select value={form.account_id} onChange={e=>update({account_id:e.target.value,from_address:accounts.find(a=>a.id===e.target.value)?.preferences?.bridge?.default})}>{accounts.filter(a=>a.id===form.account_id||!movedAway(a)).map(a=><option key={a.id} value={a.id}>{a.title} · {a.address}</option>)}</select></label>:bridge?null:<p className="li-compose-from">{tr("Von")} <span>{sender?.address}</span></p>)}
@@ -187,7 +238,7 @@ export function MailComposer({userId,initial,accounts,canCreate,inline=false,onD
       {!!queue.length&&<p className="li-notice">{tr(uploading?"Anhänge werden hochgeladen …":"Anhänge noch nicht übertragen")}{!uploading&&<button type="button" disabled={busy} onClick={()=>void act(()=>attach())}>{tr("Übertragung erneut versuchen")}</button>}</p>}
       </fieldset>
       <footer className="li-compose-footer">{inline&&sendControls}<span>{tr("Nicht gesendet? Bleibt als Entwurf.")}</span>{uploading?<button type="button" onClick={()=>abort.current?.abort()}>{tr("Hochladen abbrechen")}</button>:<button type="button" disabled={blocked} aria-label={tr("Entwurf in den Papierkorb")} onClick={()=>void act(async()=>{if(untouched){callbacks.current.onClose();return;}const value=await flush();accept(await api<MailDraft>("/inbox/drafts/"+value.id+"/decline",{revision:value.revision}));})}><Trash2 size={17}/></button>}</footer>
-    </>:<div className="li-compose-result" role="status"><h3>{tr(draftLabel(state,draft?.detail)||state)}</h3><p>{draft?.recipients.join(", ")} · {draft?.subject}</p>{draft?.detail&&<p>{tr(draft.detail)}</p>}
+    </>:<div className="li-compose-result" role="status"><h3>{tr(draftLabel(state,draft?.detail)||state)}</h3><p>{[draft?.recipients.join(", "),draft?.cc?.length&&"Cc: "+draft.cc.join(", "),draft?.bcc?.length&&"Bcc: "+draft.bcc.join(", "),draft?.subject].filter(Boolean).join(" · ")}</p>{draft?.detail&&<p>{tr(draft.detail)}</p>}
       {state==="scheduled"&&draft?.scheduled_at&&<p><Clock size={16}/> {new Date(draft.scheduled_at).toLocaleString(locale())}</p>}
       {["queued","scheduled","declined"].includes(state)&&<button disabled={busy||!canCreate} onClick={()=>void act(async()=>{const value=await api<MailDraft>("/inbox/drafts/"+draft!.id+(state==="declined"?"/restore":"/cancel"),{revision:draft!.revision});sendIntent.current=null;accept(value);})}>{tr(state==="declined"?"Wiederherstellen":state==="queued"?"Zurücknehmen":"Zurück zum Entwurf")}</button>}
       <button disabled={busy} onClick={()=>callbacks.current.onClose()}><ArrowLeft size={16}/>{tr(inline?"Zur Nachricht":"Zur Post")}</button>

@@ -58,6 +58,10 @@ def test_after_her_yes_every_notice_waits_except_the_named_chat(people):
         """What the desktop hears of, asking for what is new to it."""
         return {row["origin"]["id"] for row in ok(native.get("/bridge/notifications", params=dict(after=newest)))["items"] if row["origin"].get("kind") == "chat"}
 
+    def number():
+        """The number on the icon of the desktop's Chat & Meet."""
+        return ok(native.get("/bridge/notifications"))["chat_unread"]
+
     task = running_task(anna.account, tools_enabled=True)
     with pytest.raises(Exception, match="Enddatum"):
         quiet(task, bis=None, ruhe_durch=[])
@@ -66,9 +70,9 @@ def test_after_her_yes_every_notice_waits_except_the_named_chat(people):
     step, = steps(anna, task)
     assert (step["kind"], step["state"]) == ("quiet", "proposed") and "Umzug" in step["why"][0]
     # Asked, not yet allowed: nothing waits.
-    assert alerted() == {moving, canteen} and waiting_on_her() == 3
+    assert alerted() == {moving, canteen} and waiting_on_her() == 3 and number() == 3
     assert decide(anna, step)["state"] == "done"
-    assert alerted() == {moving} and waiting_on_her() == 1
+    assert alerted() == {moving} and waiting_on_her() == 1 and number() == 2
     with connection(anna.id) as db:
         held = {row["chat"]: row["held"] for row in db.execute(
             "SELECT origin->>'id' AS chat,lumen_quiet_until(origin) IS NOT NULL AS held FROM notifications WHERE user_id=%s AND origin->>'kind'='chat'", (anna.id,))}
@@ -86,7 +90,7 @@ def test_after_her_yes_every_notice_waits_except_the_named_chat(people):
 
     assert routine()["enabled"] is True and routine()["next_run"] is not None
     assert ok(anna.client.post(f"/api/acts/{step['id']}/undo", json={}))["state"] == "undone"
-    assert alerted() == {moving, canteen} and waiting_on_her() == 2
+    assert alerted() == {moving, canteen} and waiting_on_her() == 2 and number() == 3
     assert {row["quiet_until"] for row in listed(anna).values()} == {None}
     # Ending the quiet time ends the wake that was set for its end: nothing stays armed.
     assert (routine()["enabled"], routine()["ended"] is not None, routine()["next_run"]) == (False, True, None)

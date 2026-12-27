@@ -220,7 +220,10 @@ pub(crate) async fn execute(
     }
     fields.insert("idempotency_key".into(), json!(key));
     let intent = crate::audio::intent(producer, body)?;
-    let row = crate::task_create::media_tool(db, call.request, proof, intent, audio).await?;
+    // Her yes is carried out after its receipt was closed: there is nothing to keep on it then.
+    let receipt = call.receipt().filter(|_| !call.allowed());
+    let row =
+        crate::task_create::media_tool(db, call.request, proof, intent, audio, receipt).await?;
     Ok(if paired {
         crate::task_api::public(row, db.origin())
     } else {

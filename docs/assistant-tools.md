@@ -17,16 +17,16 @@ server-specific operating instructions. Desktop Python/Qt modules are not copied
 | Drive | Search names/metadata with authenticated links, inspect versions, read current permitted PDF/Office/text files by ID; explicit attachments retain selected versions/snapshots |
 | Projects | Read explicit project collections; create requested initiatives and task drafts without starting them |
 | Tasks | Inspect recent titles, status and timestamps |
-| Routines | List schedules/history, preview cron/timezone, save a paused routine for later activation |
-| Wecken | `lumen_wake` sets, changes and ends a later start of the run itself in its own conversation (at a time, on a rhythm, on an event, once a computer of the person is back or once a command no longer runs), without a per-Wecken approval; budget (at most half for all wakes), quiet time, one turn at a time per conversation, chain rule, a limit of 20 and an idle stop hold for every Wecken (see [Code & Automation](code-automation.md#wake-ups-set-by-lumen-2026-12-01)) |
+| Routines | List schedules/history, preview cron/timezone, save a paused routine, change one, switch it on or pause it |
+| Wecken | `lumen_wake` sets, changes and ends a later start of the run itself in its own conversation (at a time, on a rhythm, on an event, once a computer of the person is back or once a command no longer runs), without a per-Wecken approval; budget, quiet time, one turn at a time per conversation, chain rule, a limit of 20 and an idle stop hold for every Wecken (see [Code & Automation](code-automation.md#wake-ups-set-by-lumen-2026-12-01)) |
 | Subtasks | `lumen_subtask` hands a bounded piece of reading, research or thinking to a subtask: an ordinary task of the same person with its own conversation and session, her rights to read and the one limit rule of every run. A subtask reads, calculates and thinks, its run acts: it runs commands on Lumen's computer (also the browser) in the folder of the run's conversation; nobody watches it, so it changes nothing, and it proposes, drafts, reminds, notifies, remembers, wakes and starts nothing (`parent_only` in the contract, below); changing and telling the person is the run's, with the subtask's result. Called several times in one step, the subtasks run side by side. A subtask has the sources the person gave the conversation. The run waits like for a Yes and continues in its own session with only the answer texts (see [continuity](agent-continuity.md#subtasks-stage-4-2-december-2026-several-side-by-side-8-december-2026)) |
 | Computer | `lumen_computer_run`, `lumen_computer_status` and `lumen_computer_stop`: Lumen's own shell on the Server, one folder per conversation and one per person that stays (`~/.lumen-keep`), in the sandbox of the code runtime (see [Lumen's computer](../deploy/code-execution.md#lumens-own-computer)), with a headless browser as an ordinary program ([Browser](../deploy/code-execution.md#browser)). No single yes; internet over HTTPS, none in a run nobody watches that has read private and foreign content. Not in project conversations others read or for members. In a Code turn it works in the project folder; `~/.lumen-keep` is there too (not on an SSH target). With `computer` (a desktop id from `lumen_devices_list`) the same three tools run in that desktop's own session instead; once a run nobody watches has read foreign content, its first command there asks the person for one yes for that run: [Lumen at your computer](../deploy/code-execution.md#on-the-persons-computer) |
-| Files between places | `lumen_files_transfer` copies a file byte for byte from Drive, a mail attachment or a computer to Drive or a computer (Lumen's own or the person's desktop), up to 256 MiB, never replacing a file; each end asks for its own right, a write into Drive in a conversation the person watches or, without a yes, in her own routines and wakes ([Neues in Drive](acts.md#new-items-in-drive)), her computer by the rules of `lumen_computer_run` (see [Moving files](../deploy/code-execution.md#moving-files)) |
+| Files between places | `lumen_files_transfer` copies a file byte for byte from Drive, a mail attachment or a computer to Drive or a computer (Lumen's own or the person's desktop), up to 256 MiB, never replacing a file (what Lumen changed on its own computer becomes the new version of the Drive file with `lumen_drive_update`, a change that waits or runs by the level for files); each end asks for its own right, a write into Drive in a conversation the person watches or, without a yes, in her own routines and wakes ([Neues in Drive](acts.md#new-items-in-drive)), her computer by the rules of `lumen_computer_run` (see [Moving files](../deploy/code-execution.md#moving-files)) |
 | System/storage | Server CPU counters/RAM, private storage usage |
 | Bookmarks | `lumen_bookmarks_read` reads the person's start page and asks the addresses then (all for the administration account, else only at approved service targets; one `GET` without a login: answers or not, and the page's title as foreign text; a bookmark without a logo is also asked for the service's own icon); `lumen_bookmarks_save` creates, changes or trashes up to 50 bookmarks, writes the one sentence on a bookmark and names the Infrastructure system a bookmark stands for (the page then shows its Messwerte); deleting from the trash for good is the person's own on the page. A run nobody watches only writes sentences. See [Lesezeichen](apps.md#bookmarks) |
 | Devices | Discover allowed desktops, Wake-on-LAN through an already configured relay. Maintenance and diagnostics stay with the person's buttons under Devices |
 | Backups/Vault | Backup/check/restore timestamps, encrypted version metadata and published entry labels; secret use requires the separate explicit Vault consent below |
-| Inbox | List configured accounts; prepare an immutable mail draft requiring explicit sending approval |
+| Inbox | List configured accounts and open drafts; prepare a mail draft, also forwarding a mail with its files, and change it on request; sending requires the person's explicit allowance |
 | Calendar | List accounts/calendars; prepare an immutable event requiring explicit CalDAV approval |
 | Media | Read the permitted library and use explicitly requested bounded media jobs; no implicit microphone or automatic playback |
 | Infrastructure | Any run with the required permissions can read a system, record findings, set up measurements and propose plans. A reading command needs an approved guide or read-only access. The owner approves each change in the app. Existing permissions to run without asking remain limited to the runs they cover. In an app run, Notes drafts and proposals stay in the systems' collections ([Infrastruktur](infrastructure.md)). |
@@ -64,6 +64,21 @@ model, which had no list that would have stopped it, and ends nothing. After a r
 tool inside `lumen_tool_call` the same way. `lumen_computer_run` carries her desktops (id and name) in its description so
 that the computer argument costs no step. The bytes of the first listing are fenced by
 `tests/test_tool_loading.py` and `tool_dispatch::tests` (the number only goes down).
+
+**From a script.** A command of a conversation on Lumen's computer calls the tools of its run with
+`lumen-tool NAME '{json}'`: Lumen's own and those of the connected services (`m_…`), under the names the run's engine
+knows them by. The command leaves each call in a folder only it is granted; the run makes it while
+`lumen_computer_run` or `lumen_computer_status` waits (`rust/src/tool_dispatch/script.rs`), and the script gets the
+whole result without the model reading it. A call to a service goes to the relay with the run's own ticket, so
+`mcp_tasks` decides it like any call of the model: rights, outflow guard, receipt, changed connection, time limit
+(`rust/src/tool_dispatch/service.rs`). It prints the MCP result (`content`, `structuredContent`, `isError`) or
+`{"error": …}`. Each call has a receipt named by command and call, so a restart sends nothing twice; a call that was
+begun and not answered is unclear. A call to a tool the service declares reading may be made again with the same
+arguments, also after an error, by the model and by a command; one that may change something may not while an earlier
+one is open or unclear. Where a service asks the person, the run waits and the call stays with the command,
+which makes it again after her answer. After a restart or a pause the model is told of the calls of a command that may
+have changed something, not of those to a tool the service declares reading. Not from a command: the computer tools
+and everything on the person's computers, also their MCP programs.
 
 The exact current catalogue is `GET /api/assistant/tools`.
 Builtin capabilities, effect flags, descriptions and input schemas are declared
@@ -183,6 +198,31 @@ the last one before the moment (`lumen_changed` says whether a plan of Lumen ran
 meanwhile: the existing data show no other author) and what comes up in 60 days. Personal conversations and routines only. The moment defaults to
 24 hours ago, at most 31 days back.
 
+`lumen_routine_edit` changes one routine of the person, switches it on or pauses it. It takes `id`, `revision` and only
+what changes: what is not named stays, `null` or an empty value takes it away; a list is replaced whole. A change to the
+trigger `schedule` or `interval` names its time too. It saves and switches on with the two
+functions behind the app's editor and switch, in one transaction, so a routine that was on stays on, its next start is
+counted anew and every check of switching on runs again. While trigger, chat, mailbox and `only_new` stay the same,
+what arrived since its last run still counts for the next one. It is a change without a way back: in a conversation the
+person watches and that read nothing foreign it takes effect at once, otherwise it waits until she allows it, with a card that
+names the routine and shows what changes; a card that switches one on also shows all that starts it as it stays stored:
+the task text whole (the name where there is no text, for that is what runs), the start, what it waits for (sender,
+words, chat, mailbox), the chosen notes and the connected services, by name. A change the tool would refuse, also one that names another version than the stored one, is refused
+before any card (`routines::rehearse`: made and taken back). A run that changes its own
+routine goes on under the new version; every other run of a changed routine is over, and a step of it says so. A routine
+whose service grant changed since it was saved is refused; she looks
+at it under Routines herself. Of a wake (`origin` `lumen`), of any conversation, it does the two things her list does:
+`end: true` ends it, `enabled: true` lets a stopped one go on; its text and time change only in its own conversation
+(`lumen_wake`). A program on a paired computer is not offered the tool.
+
+A routine's text carries a mark (`routines.after_foreign`): a run that had read content that is not the person's, or a
+program on a paired computer, wrote it. `lumen_routine_prepare`, this tool and the paired
+routine tools set it. Switching a marked routine on always asks with that card, also in a conversation that read nothing
+foreign. The mark goes when she changes the text herself or allows the card that showed it; her own switch in the app
+leaves it, and it does not make the routine's own run foreign: that run has the text as its order already, so reading it
+there with `lumen_routine_history` adds nothing (`outflow::own_read`; a text written since the run started is not its
+order). Routines saved before the mark existed carry none.
+
 There are no prepared routines (decision of 01.12.2026): a routine is
 its text and its start, and its run goes the one way of every routine. An overview of the day is
 such a routine whose text asks for it; the skill `lumen-overview` is an ordinary skill the model
@@ -203,7 +243,9 @@ So that a recurring run does not tell the same
 twice, `lumen_routine_history` shows it the last 30
 runs of its routine (without an id: its own; older ones are not shown): the answer of each and what
 it told the person (`told`, the title and text of its notices), each cut after 1000 characters (the
-whole answer is the run's file), by the rights of the person like every read. The routine's page shows the same last runs with their answers. A device reads the answers in the history (HTTP and MCP) under
+whole answer is the run's file), by the rights of the person like every read. With an `id` the history also gives the
+routine's task text whole (`prompt`; the runs stand in `runs`), and `lumen_routines_list` names each start as the person
+set it and the lists and filters an edit would replace, so that a change knows what it replaces. The routine's page shows the same last runs with their answers. A device reads the answers in the history (HTTP and MCP) under
 the capability `tasks`, as it reads the tasks themselves; a run in an Inbox conversation needs `inbox`
 as well. Every run with tools is told the moment it begins in the person's time zone by one line
 (`Now: …`), whoever started it.
@@ -250,18 +292,31 @@ declares in the contract what it needs and what it may do:
   preparation is offered unless its area is „nur lesen“, a record stays as it is. A conversation
   the person watches has the tools themselves, as before.
 - `undo` for every tool with `effect: changes`: the operation that takes its change back (`acts::WAYS`: `file`,
-  `project_link`, `project_task`, `note`, `reminder`, `task`, `mail_sort`, `mail_change`, `project_update`), or
+  `project_link`, `project_task`, `note`, `reminder`, `task`, `task_change`, `draft_change`, `mail_sort`, `mail_change`,
+  `project_update`), or
   `false` when nothing does. One place reads it (`tool_contract::undo`): the held step of the tool says it as `back`, so
   the card tells the person before she allows it. A tool with a way back hands over what the operation needs (the
   revision it left, the values before) as `_undo` in its answer when it runs on her yes (`acts::way_back`); the
   server keeps it with the step (`acts_tool`) and the model never sees it. A tool whose change moves the revision of a
-  project or a mail adds `target`, `from` and `to` (the revision it was made on and the one it left), so the steps of
-  one card on the same project or mail follow each other (`acts::chain` before the tool's own check, `acts::chain_back`
-  when they are taken back, newest first). Today `lumen_drive_copy`, `lumen_project_unlink`, `lumen_project_task_archive`
-  and the eight tools that used to wait as steps of their own kind (`lumen_notes_create`, `lumen_notification_remind`,
+  project, a mail, a task or a mail draft adds `target`, `from` and `to` (the revision it was made on and the one it left), so the steps of
+  one card on the same project, mail, task or draft follow each other (`acts::chain` before the tool's own check, `acts::chain_back`
+  when they are taken back, newest first). A new version of a file starts a new id: its way back says `previous` at revision
+  `at` is now `file` at revision `now`, and the later steps of the card on that file (new version, rename, bin) follow it
+  there (`acts::chain_file`). `lumen_trash` hands the three over for every thing it moved;
+  `lumen_drive_edit` hands them over without `op`, so its steps follow each other and still have no way back. Today `lumen_drive_copy`, `lumen_drive_update`, `lumen_project_unlink`, `lumen_project_task_archive`,
+  `lumen_trash` and the eight tools that used to wait as steps of their own kind (`lumen_notes_create`, `lumen_notification_remind`,
   `lumen_inbox_task_create`, `lumen_inbox_organize`, `lumen_inbox_change`, `lumen_project_link`,
-  `lumen_project_task_create`, `lumen_project_update`) do; every other change says `false`. There is no list of these
+  `lumen_project_task_create`, `lumen_project_update`) and `lumen_inbox_draft_edit` do; every other change says `false`. There is no list of these
   tools in the server: every held change is the tool itself on her yes.
+- `own_proposal` says what a call's `id` names when the change may continue on Lumen's own proposal: with `mail_draft`,
+  a draft that this run made (or, while the person watches, an earlier turn of the same conversation), and that she has
+  not touched since, is changed without her permission, also after foreign content. It goes nowhere without her. Every
+  other run goes the way of any change: a card, or a step with “Take back”. Every save of hers, and every change of its
+  files, ends the exception (`details.own_revision` no longer matches the revision); `details.own_run` names the run that
+  made the draft. The area level „nur lesen“ still takes the tool away from a run nobody watches.
+- `areas`: a tool over things of several kinds (`lumen_trash`) names the area of each kind instead of one `area`. A call
+  stands in the areas of the kinds its `items` name and is judged by the strictest of them; the tool is offered while one
+  of its areas is more than „nur lesen“. The device right is asked per item (`trash_tool`).
 - `needs`: a tool that works on something only some conversations have (`project`: the sources of a
   project conversation; `services`: services the person handed to
   this task) exists where that is.
@@ -275,20 +330,21 @@ declares in the contract what it needs and what it may do:
   request in `service_calls` that stands before anything is sent. The run waits for the person's yes
   (`Tools::asking`, one answer for every run) and goes on in the same engine session, told what she decided
   and what the service answered (`taskexec_resume::notice`); a no sends nothing, and the same change is
-  never proposed twice. Where nobody watches, a run only reads: the change is not offered (`effect:
-  changes`), the catalogue lists only reading operations, and after private plus foreign content no call
-  goes at all (`acts::exposed`). What a service answers counts as foreign, not as private content of the
+  never proposed twice. The same holds where nobody watches: the change waits for her (`effect: proposes`);
+  after private plus foreign content nothing is read from a service there any more (`acts::exposed`), a change
+  still waits for her. What a service answers counts as foreign, not as private content of the
   person (`lumen_service_read`: `reads_foreign` true, `reads_private` false, a named exception to „true
   when in doubt“: with `true` a run nobody watches could read no service at all, because its listing
   already closed the way; whether service data count as private is the person's decision, open since
   01.12.2026). Only a task that has services has these tools, and a task with services is offered no
   remote connection (`mcp_tasks::authority`, also the gate of the Vault MCP
   tools: a routine's background consent for a connection names routines without services and is not
-  asked again when a routine gets services). An interrupted or unclear call is never repeated (it is
-  `external`, so `tool_contract::read_only` does not count it as repeatable).
-- Remote services: in a run nobody watches a call runs only if the service declared the tool
-  read-only in a listing this server saw (`mcp_tasks.rs`); every other call is refused, nothing is
-  sent, and the receipt keeps the attempt. A system of the Infrastructure app only reads in every run.
+  asked again when a routine gets services). A reading that a restart cut off may be made again (it
+  writes nothing, `tool_contract::repeatable`); an unclear change is never repeated.
+- Remote services: in a run nobody watches a call runs at once only if the service declared the tool
+  read-only in a listing this server saw (`mcp_tasks.rs`); every other call waits for her on a card
+  and nothing is sent before she allows it (a subtask and a Code turn are refused instead). The
+  receipt keeps the attempt. A system of the Infrastructure app only reads in every run.
   Once such a run has read private content (a completed receipt of a `private` tool, a source or a note handed
   along; the memory every run is given at its start is none unless it holds foreign content itself, user decision of
   12.12.2026) and foreign content, no call goes at all (`acts::exposed`), nor does a request for access
@@ -347,12 +403,20 @@ transaction; the old Python send implementation has been removed.
   call and at its end (`taskexec::Body::check`) except for a task an app, a device or a saved automation owns:
   its owner's own guard judges it, because `proposal_sources::staged` knows the capabilities of a paired device and
   the data areas of a Code device, not those of the other desktop apps (Projects). A source of a receipt that was
-  deleted, changed or withdrawn ends the conversation, and the turn says so and that a new conversation is the way on
-  (`SOURCE_GONE`, no name and no content; a routine run keeps the general text). Attached file references keep
-  their revision checks; explicit snapshots retain their original semantics.
-- Each tool call receives a durable receipt before execution. Interrupted receipts
-  are not automatically replayed and end the tool connection: a receipt that was begun and
-  never finished, or whose outcome is `uncertain`, is checked, not repeated. A mutating
+  deleted or withdrawn, or a file in a new version, ends the conversation, and the turn says so and that a new
+  conversation is the way on (`SOURCE_GONE`, no name and no content; a routine run keeps the general text). A note or a
+  memory that only changed does not. Attached file references keep their revision checks; explicit snapshots retain
+  their original semantics.
+- Each tool call receives a durable receipt before execution. Interrupted calls are not
+  automatically replayed. A change of Lumen's own says on its receipt, in the transaction of the
+  change, that it stands, so it is never unclear; a command on a computer is looked up there after
+  a restart ([Agent continuity](agent-continuity.md)). What stays unclear (it left Lumen and cannot
+  be looked up, or the receipt's outcome is `uncertain`) is never made again: the call with the same
+  tool and arguments is refused (`error_code` `outcome_unclear`) and everything else goes on. A call
+  that does nothing twice (it writes nothing, or it ends a command) is never refused. A call
+  that went out, ran before a restart and whose result never arrived is not forbidden: the first
+  equal call is only told so (`already_carried_out`), the next is carried out
+  ([Agent continuity](agent-continuity.md)). A mutating
   request that repeats a *completed* one (same tool, same arguments) is refused with the
   earlier receipt's id and does not run (`error_code` `already_written`); the run goes on. An
   attempt that was refused and never ran does not count as written. Existing
@@ -377,6 +441,14 @@ One rule for every tool and every run (`tool_dispatch.rs` `answer` and `kept`, s
   of that tool has the same size and names its `next_offset` until it is null. The beginning and
   the parts together are the receipt's text to the last character. `offset` is not a tool's own
   `next_offset`, which still pages that tool inside the text.
+- A note comes in parts of its own: `lumen_notes_read` hands out 12,000 characters with `length`
+  and `next_offset`, so each part is a whole answer. `lumen_notes_propose_edit` changes one passage
+  (`replace`), adds text at the end (`append`) or takes the whole new text (`body`); the whole text
+  is refused for a note longer than one part, so a change never loses what Lumen did not read. A
+  recalled memory or note that a prompt shows only in part says so and names the tool that reads it
+  whole. A passage or an appendix is made on the note as it stands, also when it was saved since
+  the revision the call names; a whole new text from an earlier revision is prepared only where
+  what was saved since lies elsewhere ([Lumen Notes](notes.md#changed-in-two-places)).
 - Sealed receipts read the same way, and nothing is kept in the clear that was sealed: results of
   `lumen_conversation_read` stay `_conversation_cipher`; a remote service's answer keeps its own
   seal and bound (`content_cipher`, 64 KiB, `mcp_receipts.rs`) and needs the current grant to be read.
@@ -415,18 +487,22 @@ before it can pass.
   counts as foreign; a list with no rows delivered nothing. These are the tools that show what
   Lumen and the person write themselves: `lumen_notes_search`, `lumen_notes_read`,
   `lumen_memory_list`, `lumen_memory_read`, `lumen_conversation_read`, `lumen_news_since`,
-  `lumen_projects_list`, `lumen_project_read`, and the
-  tools for changing notes and memories. A project holds others' words once a run that had read
+  `lumen_projects_list`, `lumen_project_read`, `lumen_household_list`, and the
+  tools for changing notes and memories. An entry of Devices & contracts holds others' words once
+  a run that had read them, a program writing directly, or anyone but its owner wrote its title,
+  provider, reference or notes (`household.holds_foreign`, migration 464; see
+  [Household contract](household-contract.md)). A project holds others' words once a run that had read
   them, or any writer that is not the person's session, wrote its name, its notes or a title or
   notes of one of its entries (`project_collections.holds_foreign`, migration 354); a shared
   project always counts. Text taken over into a project (a capture, a task from a Code or app
-  result) counts too, and a conversation in a project that holds others' words is foreign from
-  its first run, its name and notes being in the prompt. `lumen_notes_propose_edit` and
+  result) counts too, and a conversation in a project that is not surely hers (shared, or holding
+  others' words) is foreign from its first run, its name and notes being in the prompt. `lumen_notes_propose_edit` and
   `lumen_notes_propose_connections` prepare a proposal. `lumen_memory_propose` and
   `lumen_memory_forget` apply a change in a watched conversation and return a receipt.
   In an unattended run they can only prepare a proposal if the current rights permit it.
   `lumen_tasks_list` and `lumen_routine_history` stay `true`: a title
-  is the name of a routine or the beginning of an order, and the texts of routines carry no mark yet.
+  is the name of a routine or the beginning of an order, the history holds the answers of runs, and neither answer says
+  per row whether it holds content that is not the person's.
   See [Where content comes from](#where-content-comes-from).
 - `from_outside`: its result shows what stands outside Lumen, as it stands there: mail and
   calendar entries, attachments of mail, web pages and search hits, the weather. Never what Lumen
@@ -450,7 +526,9 @@ A conversation has read foreign content once one of these holds for one of its t
 - the answer of a remote MCP service in the ledger, completed or failed (the error message of a
   service is shown to the model too); one not begun, refused or of unknown outcome is none;
 - an external event started it (`routine_events`; cutting the events down never removes the row
-  of a task that still runs or waits);
+  of a task that still runs or waits). The text of the event stays in the prompt for good, so the run is marked
+  as well (`engine_trace.foreign`, `routine_jobs::publish`). Read from another conversation, a run from before the
+  mark counts by that text;
 - attachments or sources were handed to it (`attachments`, `context_ids`): content that is not
   typed by the person and came without a call of a tool;
 - an Infrastructure request includes foreign content such as an SSH banner, plan lines or a
@@ -462,6 +540,11 @@ A conversation has read foreign content once one of these holds for one of its t
   outside the conversation of its run; told by how the text begins), or it repeats a turn and takes
   over earlier turns or a checkpoint of a conversation that had read foreign content
   (`engine_trace.foreign`).
+- the server put text into its order that others may have written (`engine_trace.foreign`): a Code tool started on
+  a to-do of a project that is not surely hers (shared, holding words of others, or a to-do that came from a mail;
+  `outflow::own_read`), and a flow step whose source a mail, an appointment or a service brought, whose saved source
+  (project, to-dos, conversation, note, file or web link; a source block or a "read file" block) is not surely hers
+  (`outflow::own_source`; an Inbox to-do never is), or that follows a step of its run which had read foreign content.
 
 The person's own computer asks something narrower when nobody watches (`outflow::foreign_here`): a
 tool may state `own_if` (`"computer"`: its answer from her computer is not foreign there; `"store"`:
@@ -471,10 +554,13 @@ by it.
 
 What the person wrote herself (`outflow::WORDS`) is less than the text of her tasks. None of it is
 hers in a woken turn, a subtask, a task Lumen began on its own without a routine (`tasks.asked`:
-the windows of a Dauerfreigabe, an event of a system, a Störfall, a member's button in the Infrastructure app), a handed
-mail or notice and a Code tool started on a to-do. Where the maker of a task
+the windows of a Dauerfreigabe, an event of a system, a Störfall, a member's button in the Infrastructure app) and a handed
+mail or notice. Where the maker of a task
 knows which words are hers, it says so (`engine_trace.words`): her answer to a notice, what she
-typed into the field of a button. Of a routine an event started only the routine's text is hers.
+typed into the field of a button, the saved instruction of a flow step (not one a run wrote after it had
+read foreign content, [Code automation](code-automation-v3.md)), the saved text of a Code tool started on
+a to-do (what the source or the to-do adds is not). Of a routine an event started only the routine's text
+is hers.
 What she writes in a later message of the same conversation is hers as in any message.
 
 Migration 324 updates the definition from migration 318 of `lumen_run_foreign(task, foreign_tools, known_tools, handed)`. The caller supplies
@@ -560,8 +646,9 @@ there stood only what the person or a clean run had written. Now the mark sits o
   result note of an approved plan (`taskexec_routine`) and the saving of the answer of an Inbox
   conversation (`inbox_chat::save`) say what the run says, so that a yes makes nothing hers; the
   server's own copies of text she did not see say `foreign`: a mail made a note (`inbox_handoffs`),
-  the transcript or summary of a recording made a note (`audio_note`), and the step „Notiz
-  speichern“ of a Code flow (`code_flow`). Whoever says nothing is foreign: a program with the
+  the transcript or summary of a recording made a note (`audio_note`), and the writing steps of a
+  Code flow (`code_flow`), unless the run knows that all it writes is hers
+  ([Code automation](code-automation-v3.md)). Whoever says nothing is foreign: a program with the
   device token, a worker, an import, a path that forgot.
 - Whoever copies from a stored source sets the mark on the new row himself (`holds_foreign`
   in the `INSERT`): the trigger sees no source. The copies the server makes of a note do not exist
@@ -573,10 +660,10 @@ there stood only what the person or a clean run had written. Now the mark sits o
   the entry it is for and the notes it links. `lumen_news_since` says it per call: `true` for every
   area except `notes` and `runs` (mail, calendar, tasks, projects, household, infrastructure, done,
   decisions show text that stays foreign as before), from the items shown for these two (a failed
-  run of a routine is foreign: the texts of routines carry no mark), `false` for the overview,
+  run of a routine always is), `false` for the overview,
   which counts only. Where a call mixes rows, one foreign row makes the call foreign.
 - Stays foreign as before (stage 2): files, contacts, calendar, tasks, drafts, projects,
-  infrastructure, notifications, texts of routines (so `lumen_tasks_list` and
+  infrastructure, notifications, titles and answers of runs (so `lumen_tasks_list` and
   `lumen_routine_history` stay `true`), attachments, skills, and everything of the services
   (`lumen_service_read` is unchanged: `reads_foreign` true, `reads_private` false).
 - What the start feeds into the prompt counts: `tasks.context_sources` keeps the id and revision
@@ -635,8 +722,8 @@ Not covered, by decision or still open:
 - Encrypted receipts of remote MCP answers are not searched for addresses: a link in one does not
   count as seen. A part read with `lumen_conversation_read` counts when the receipt it reads is the
   answer of a tool from outside.
-- A Code turn's own file and shell tools (OpenCode's, on the project's copy and the execution target) are outside this guard;
-  its own web is off, so its network runs through Lumen's tools, which this guard holds.
+- A Code turn's own file tools (OpenCode's, on the project's copy) are outside this guard; its own shell and web are
+  off, so its commands and its network run through Lumen's tools, which this guard holds.
 
 ## Vault discovery and service decisions
 
@@ -668,12 +755,43 @@ capabilities require current user consent and a generic isolated executor.
 
 ## Opening Drive results
 
-Both `lumen_files_search` and `lumen_drive_search` return `open_url` and
-`download_url` alongside existing metadata. The shared Drive bridge and MCP read
-use the same result. Both search tools are also available through the native
-engine MCP binding, with the same per-call capability and audience checks.
+`lumen_files_search` is the one search of Drive and Photos, for every run and
+through `lumen_server_read`. It is Drive's own search (the one behind the Drive
+bridge), narrowed as the apps narrow: `folder` (that folder itself), `kind`
+(`images` or `docs`), the days `from` and `to`, `person`, and `place` (one or
+several names) as Photos names them. A photo counts for the days by the day it was taken, every
+other file by the day of its last change in the person's time zone. Words are
+also looked for in photo captions. A row that is a photo of the library says
+what Photos knows: `taken`, `place` (the nearest town and its country),
+`people` and `caption`; what is "at the sea" the model judges from these. A
+person or place nobody and no photo has is said as such, not answered with an
+empty list. A photo carries the nearest town of its cell of a tenth of a degree,
+which in a city is often a district. So a search with `place` also says which
+other names the library's cells carry within the same 25 km of a town called as
+asked: `places_nearby` on the first row, or in the refusal where nothing is
+found. Lumen adds those that belong and searches again; the server keeps no list
+of cities and decides nothing about them. Where others read the answer, only what all of them may see is
+searched, names and places included. A paired computer or phone needs the
+Photos right for `person`, `place` and these facts; the computer needs the
+result files right (`artifacts`) or the Drive right (`drive`) for the search
+(`or_capability` in the contract: one search for both). Reading a file still
+needs `artifacts`.
+Results carry `open_url` and `download_url` alongside existing metadata.
 Answers should link the file name using the returned `open_url` value, with the
 file name as the Markdown label (not the literal text `open_url` as a URL).
+A row that names an image file also carries `picture`, the finished reference
+that shows it: `![](preview)[name](open_url)`. The preview is
+`/api/photos/<id>/preview` where the photo library made one (HEIC too), else
+`/api/files/<id>/content?preview=true` for PNG, JPEG, WebP and GIF.
+`lumen_drive_info`, `lumen_drive_copy`, `lumen_drive_update` and
+`lumen_files_transfer` into Drive carry it too. An answer in the web app shows these two addresses and no other
+as a picture, loaded with the reader's own session, and opens the file when it
+is tapped; every other image address, above all one from elsewhere, stays a
+link and is never loaded. A chat message is plain text: the picture goes there
+as the `file` of `lumen_chat_write`. The desktop assistant and the iPhone's
+native history show the name link, not the picture. So does every view that may
+not load it (a window of Lumen Desktop, a guest, a file that is gone): a picture
+without words of its own then shows nothing above the name link.
 The relative `/?app=reader&file=<id>` route opens the existing Lumen Reader
 (PDF, images, text and media; unsupported formats offer a download).
 `/api/files/<id>/content` is the authenticated download, not a public share.

@@ -389,6 +389,9 @@ def test_a_mail_opens_with_its_text(box, gmail):
     # No read-ahead, however it is asked for.
     ahead = box.get("/api/inbox/messages/ahead", ids=row["reference_id"])
     assert ahead.status_code == 200 and ahead.json()["messages"] == [], ahead.text
+    # Google hands out ready text, never the original: nothing to check, and nothing asked.
+    sender = box.get(f"/api/inbox/messages/{row['reference_id']}/sender")
+    assert sender.json() == {"sender": None, "provider": True}, sender.text
     assert gmail.names() == ["get_message"]
     download = box.get(f"/api/inbox/accounts/{box.id}/messages/{row['uid']}/attachments/0",
                        validity=row["validity"], folder=row["folder"])

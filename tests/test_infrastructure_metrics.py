@@ -108,6 +108,13 @@ def test_a_messwert_is_read_by_the_server_kept_condensed_and_private(monkeypatch
     due_now()
     rows = measured(owner, "Platte belegt", lambda row: "keinen Wert" in (row["last"] or {}).get("error", ""))
     assert rows[0]["last"]["value"] == 86 and rows[0]["last"]["misses"] == 1   # the last value stays shown
+    # A date comes nearer whether it is read or not: two days after the last reading it is two days less.
+    certificate.write_text("kaputt\n")
+    with connection() as db:
+        db.execute("UPDATE infrastructure_metrics SET next_run=now(),last=jsonb_set(last,'{at}',to_jsonb(%s::text)) WHERE name='Zertifikat'",
+                   ((datetime.now(timezone.utc) - timedelta(days=2)).isoformat(),))
+    cert = measured(owner, "Zertifikat", lambda row: "keinen Wert" in (row["last"] or {}).get("error", ""))[0]
+    assert 17.5 <= cert["last"]["value"] <= 18.5
 
     # History: single values for 48 hours, then hours for 30 days, then days for 400; older ones go.
     metric_id = rows[0]["id"]
@@ -165,6 +172,11 @@ def test_a_schwelle_crossed_tells_the_owner_once_and_lumen_proposes_a_plan(monke
     note = guide(owner.get("/api/infrastructure").json(), "Wartung")
     owner.post("/api/infrastructure/guides", json=dict(system_id=system["id"], note_id=note["id"], hash=note["hash"])).raise_for_status()
     assert owner.post(f"/api/infrastructure/systems/{system['id']}/level", json={"level": "confirm"}).status_code == 200
+    # A second system, where the cause of what is noticed at the first may lie.
+    _, saved = enter_ssh(owner, target, name="db-01")
+    assert saved.status_code == 200, saved.text
+    other = next(row for row in owner.get("/api/infrastructure").json()["systems"] if row["name"] == "db-01")
+    assert owner.post(f"/api/infrastructure/systems/{other['id']}/level", json={"level": "confirm"}).status_code == 200
 
     def act(native):
         return dict(
@@ -211,15 +223,25 @@ def test_a_schwelle_crossed_tells_the_owner_once_and_lumen_proposes_a_plan(monke
                                                                          title="Platte fast voll", text="93 % belegt.", system_id=system["id"]), 40))
         seen["proposed"] = value(call(native, "lumen_infrastructure_propose", dict(
             system_id=system["id"], command=f"touch {marker}", reason="Aufräumen.", finding=found["ids"][0]), 41))
+        # The alarm names „web-01“, yet the run reads another system, records the cause there and proposes there.
+        value(call(native, "lumen_infrastructure_run", dict(system_id=other["id"], command="uname -a"), 42))
+        cause = value(call(native, "lumen_infrastructure_record", dict(kind="finding", area="services", aspect="stability", severity="important",
+                                                                         title="Schreibt ohne Ende", text="Ein Lauf auf db-01 füllt web-01.", system_id=other["id"]), 43))
+        seen["elsewhere"] = value(call(native, "lumen_infrastructure_propose", dict(
+            system_id=other["id"], reason="Dort liegt die Ursache.", risk="low", rollback=f"rm {marker}-db", finding=cause["ids"][0],
+            steps=[dict(command=f"touch {marker}-db", kind="changes"), dict(command="uname -a", kind="reads")]), 44))
         check()
         return "Vorgeschlagen."
 
     monkeypatch.setattr(native_worker, "respond", breach)
     assert run(task["id"])[1]["state"] == "waiting_approval"
     assert seen["proposed"]["status"] == "proposed" and not marker.exists()
+    assert seen["elsewhere"]["status"] == "proposed" and "an keinem anderen" not in task["prompt"]
     infra = [notice for notice in notices(user) if notice["source_key"].startswith("infrastructure-")]
     assert [notice["source_key"] for notice in infra] == ["infrastructure-metric:" + row["id"]]
     assert "Lumen schlägt einen Plan vor: „Wartung“" in infra[0]["body"] and "Beheben" in infra[0]["body"]
+    # The notice of „web-01“ says which system each plan changes; no other notice says it.
+    assert "„Wartung“ für web-01." in infra[0]["body"] and "„Plan von Lumen“ für db-01." in infra[0]["body"], infra[0]["body"]
     assert owner.get("/api/infrastructure").json()["proposals"][0]["state"] == "pending"
 
     # While it holds nothing more is said and no other run starts.
@@ -298,3 +320,32 @@ def test_a_schwelle_of_a_group_holds_for_each_of_its_systems(monkeypatch, target
     assert breached == {one["id"]: True, two["id"]: False}
     (notice,) = [n for n in notices(user) if n["source_key"].startswith("infrastructure-metric:")]
     assert "„web-01“" in notice["title"] and "Dringlichkeit: Dringend." in notice["body"] and notice["push_mode"] == "immediate"
+
+
+def test_a_messwert_set_again_keeps_what_the_call_does_not_name(monkeypatch, target, rust_server, tmp_path):
+    monkeypatch.setenv("LUMEN_VAULT_CONNECTOR_URL", str(rust_server.base_url).rstrip("/"))
+    owner, _ = administrator()
+    account_as(target, tmp_path)
+    system = reader_system(owner, target)
+    disk = tmp_path / "df"
+    disk.write_text("Use%\n 86%\n")
+    metric = dict(systems=[system["id"]], name="Platte belegt", command=f"cat {disk}")
+    kept = []
+
+    def stands():
+        with connection() as db:
+            return db.execute("SELECT name,unit,every,pick->>'after' AS after FROM infrastructure_metrics ORDER BY name").fetchall()
+
+    def act(native):
+        for identity, given in enumerate((dict(unit="%", every=60, pick=dict(after="Use%")), {}, dict(unit="")), 30):
+            value(call(native, "lumen_infrastructure_measure", dict(metrics=[metric | given]), identity))
+            kept.append(stands())
+        value(call(native, "lumen_infrastructure_measure", dict(metrics=[metric | dict(name="Zweite")]), 33))
+        kept.append(stands())
+        return {}
+
+    in_run(monkeypatch, owner, system, act)
+    full = dict(name="Platte belegt", unit="%", every=60, after="Use%")
+    assert kept[:3] == [[full], [full], [full | dict(unit="")]]
+    # A new Messwert without them starts with no unit, every five minutes and the first number.
+    assert kept[3][1] == dict(name="Zweite", unit="", every=5, after="")

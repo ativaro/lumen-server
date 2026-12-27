@@ -1,4 +1,6 @@
-// A person's or a group's picture and the short way of saying when, for Chat & Meet and the search over all apps.
+// A person's or a group's picture, the short way of saying when, and the words of a voice message, for Chat & Meet
+// and the search over all apps.
+import { useState } from "react";
 import { AppIcon } from "./app-icon";
 import { locale, tr } from "./i18n";
 import "./chat-face.css";
@@ -13,6 +15,14 @@ export function stamp(value: string) {
   return new Date(value).toLocaleDateString(locale(), days < 7 ? { weekday: "short" } : { day: "2-digit", month: "2-digit", year: "2-digit" });
 }
 export const mmss = (seconds: number) => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+/** The words of a voice message, under its player; long ones are folded to a few lines. */
+export function SaidText({ text }: { text: string }) {
+  const [all, setAll] = useState(false), long = text.length > 240;
+  return <div className="ch-said">
+    <p className={long && !all ? "folded" : undefined}>{text || tr("Keine Sprache erkannt.")}</p>
+    {long && <button type="button" className="ch-quiet" aria-expanded={all} onClick={() => setAll(!all)}>{all ? tr("Weniger zeigen") : tr("Mehr")}</button>}
+  </div>;
+}
 // The same colour for the same person on every device.
 export const tint = (id: string) => 1 + [...id].reduce((sum, char) => sum + char.charCodeAt(0), 0) % 4;
 const initial = (name: string) => [...name.trim()][0]?.toLocaleUpperCase() ?? "?";

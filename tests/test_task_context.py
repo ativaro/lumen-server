@@ -39,7 +39,10 @@ def test_reference_revision_and_snapshot_semantics_are_explicit(monkeypatch, tmp
     changed = a.patch(
         "/api/documents/" + doc["id"], json=dict(revision=1, title="Changed", body="Different")
     ).json()
-    assert submit(ref).status_code == 409
+    # A reference names the note, whichever version it has by now; a copy is the text that was confirmed.
+    assert submit({**ref, "mode": "copy"}).status_code == 409
+    later = submit(ref).json()
+    assert later["attachments"][0]["revision"] == changed["revision"]
     calls = []
 
     def respond(task, context, check, progress):
@@ -48,11 +51,14 @@ def test_reference_revision_and_snapshot_semantics_are_explicit(monkeypatch, tmp
 
     monkeypatch.setattr("native_worker.respond", respond)
     execute(referenced["id"])
-    assert a.get("/api/tasks/" + referenced["id"]).json()["state"] == "failed" and not calls
+    assert a.get("/api/tasks/" + referenced["id"]).json()["state"] == "completed"
+    assert "Content has not been read" in calls[0] and "Original 日本語" not in calls[0]
     a.delete("/api/documents/" + doc["id"], params={"revision": changed["revision"]})
+    execute(later["id"])
+    assert a.get("/api/tasks/" + later["id"]).json()["state"] == "failed" and len(calls) == 1
     execute(copied["id"])
     assert a.get("/api/tasks/" + copied["id"]).json()["state"] == "completed"
-    assert "Original 日本語" in calls[0] and "Different" not in calls[0]
+    assert "Original 日本語" in calls[1] and "Different" not in calls[1]
     file = a.post(
         "/api/files",
         files={"file": ("context.txt", b"text bytes", "text/plain")},

@@ -40,6 +40,14 @@ async page => {
     await page.getByRole('button',{name:'Text',exact:true}).click();
     await page.getByRole('button',{name:'PDF-Dokument',exact:true}).click();
     assert(await page.getByLabel('Dokumentauftrag auswählen').inputValue() === job.id, 'Switching formats discarded the PDF job');
+    // A PDF translation whose model does not answer says why it waits.
+    const running = {...job, state:'running', result:'PDF: Textabschnitt 1 von 1 …',
+      engine_trace:{provider:{state:'waiting', until:new Date(Date.now() + 120000).toISOString(), quote:'Overloaded'}}};
+    await page.route('**/api/translate/pdf/' + job.id, route => route.fulfill({json:running}));
+    const note = page.locator('.compose-pdf-work .provider-note');
+    await note.getByText('Der Modellanbieter schreibt: „Overloaded“', {exact:false}).waitFor();
+    assert((await note.innerText()).includes('Wartet auf das Modell. Nächster Versuch:'), 'No reason and next attempt: ' + await note.innerText());
+    await page.screenshot({path:'output/playwright/compose-pdf-waits.png', fullPage:true, animations:'disabled'});
     results.push({oldRows:snapshot.length,selected:job.id,posts});
   }
   return {passed:true,apiMocked:true,results};

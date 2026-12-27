@@ -64,8 +64,10 @@ def test_mobile_proposals_preserve_exact_revision_and_target_permissions():
     assert mobile.post('/api/proposals/'+note['id']+'/approve',json={}).status_code == 200
     assert mobile.post('/api/proposals/'+note['id']+'/approve',json={}).status_code == 409
     assert owner.get('/api/documents/'+doc['id']).json()['revision'] == 2
+    owner.patch('/api/documents/'+doc['id'],json=dict(revision=2,title='Before',body='Before the proposal'))
     stale = proposal(owner,user,owner.get('/api/documents/'+doc['id']).json())
-    owner.patch('/api/documents/'+doc['id'],json=dict(revision=2,title='Manual',body='Newer content'))
+    # What the proposal would replace is no longer there: refused, not merged (`proposal_decision::rebase`).
+    owner.patch('/api/documents/'+doc['id'],json=dict(revision=3,title='Manual',body='Newer content'))
     assert mobile.post('/api/proposals/'+stale['id']+'/approve',json={}).status_code == 409
     assert owner.get('/api/documents/'+doc['id']).json()['body'] == 'Newer content'
     scopes(['tasks','memory_sync'])

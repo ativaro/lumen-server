@@ -1,6 +1,10 @@
 use crate::snapshot::{Repository, validate_id};
-use crate::{model::*, renewal::Itself, update_window::Window};
-use anyhow::{Context, Result, anyhow, ensure};
+use crate::{
+    model::*,
+    renewal::Itself,
+    update_window::{Reason, Window},
+};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use base64::{Engine, prelude::BASE64_STANDARD};
 use chrono::Utc;
 use ring::rand::{SecureRandom, SystemRandom};
@@ -8,12 +12,21 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     fs,
-    os::unix::fs::{OpenOptionsExt, PermissionsExt, chown},
+    os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt, chown},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::Duration,
 };
 use tokio::{process::Command, sync::Mutex as AsyncMutex};
+
+/// How the message of a failure starts whose cause the service has no sentence for.
+pub const UNFINISHED: &str = "Vorgang nicht abgeschlossen:";
+/// Where the servers keep the engine they fetched themselves (rust/src/engine_program.rs).
+const ENGINE: &str = "app/code-runtime/engine";
+
+fn read_diagnostic(path: &Path) -> Option<Value> {
+    serde_json::from_slice(&fs::read(path).ok()?).ok()
+}
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -246,18 +259,28 @@ fn registry_login(home: &Path, config: &Config) -> Result<()> {
     )
 }
 
+/// The host lock, held until it is dropped. Closing the file is not enough for that: a program started at that moment
+/// has a copy of it until it begins, and would keep the lock.
+pub struct HostLock(pub fs::File);
+
+impl Drop for HostLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 impl Runtime {
-    pub fn host_lock(&self) -> Result<fs::File> {
+    pub fn host_lock(&self) -> Result<HostLock> {
         let file = fs::OpenOptions::new()
             .write(true)
             .open(self.root.join("updater-api/operation.lock"))?;
         file.try_lock()
             .context("Eine Installation am Host läuft bereits.")?;
-        Ok(file)
+        Ok(HostLock(file))
     }
     /// The host lock once the state agrees with what is installed. The lock is for what touches the installation,
     /// so a caller keeps it only that long: never across a wait for the network.
-    pub fn host_lock_synced(&self) -> Result<fs::File> {
+    pub fn host_lock_synced(&self) -> Result<HostLock> {
         let lock = self.host_lock()?;
         self.reconcile_images()?;
         Ok(lock)
@@ -404,6 +427,7 @@ impl Runtime {
             }
             s.phase = "scheduled".into();
             s.message.clear();
+            s.reason = None;
         })
     }
 
@@ -456,6 +480,9 @@ impl Runtime {
             return Ok(());
         }
         if !plan.open(now) {
+            if self.state.lock().unwrap().phase == "waiting" {
+                self.change(|s| s.reason = Some(Reason::busy()))?;
+            }
             return self.finish_plan("missed");
         }
         let release = self.candidate()?;
@@ -515,6 +542,7 @@ impl Runtime {
             });
         json!({
             "available":true,"manager":"docker","renews":true,"planning":true,
+            "reason":Self::reason(&s),
             "offer":offer,"plan":s.plan,"last_plan":s.last_plan,"outcome":s.outcome,
             "returnable":returnable,"bridge_blocked":incompatible,"invalid":s.invalid_offer || s.candidate.is_some() && candidate.is_none(),
             "phase":s.phase,"message":s.message,"current":s.current,"previous":s.previous,
@@ -525,13 +553,69 @@ impl Runtime {
         })
     }
 
+    /// A check or a start that failed says its own sentence, without erasing what the last update left.
+    fn reason(s: &State) -> Option<Reason> {
+        if s.phase != "failed" {
+            return s.reason.clone();
+        }
+        (!s.message.starts_with(UNFINISHED)).then(|| Reason::new(&s.message, ""))
+    }
+
+    /// What the new version says about why it did not start, read before the way back removes its containers, and
+    /// kept at once: a restart in between loses nothing. The end of its log goes into the diagnosis file.
+    async fn keep_cause(&self, since: &str) {
+        let logs = [
+            "logs",
+            "--no-color",
+            "--no-log-prefix",
+            "--since",
+            since,
+            "--tail",
+            "500",
+            "api",
+        ];
+        let Ok(logs) = self.compose(&logs).await else {
+            return;
+        };
+        let said = logs
+            .lines()
+            .find_map(|line| line.strip_prefix(Reason::MARK).and_then(Reason::parse));
+        if said.is_some() {
+            let _ = self.change(|s| s.reason = said);
+        }
+        let logs = self.redact(logs);
+        let end = logs.chars().count().saturating_sub(8192);
+        let path = self.home.join("diagnostic.json");
+        let mut diagnostic = read_diagnostic(&path).unwrap_or_else(|| json!({}));
+        diagnostic["api"] = json!(logs.chars().skip(end).collect::<String>());
+        if let Ok(bytes) = serde_json::to_vec(&diagnostic) {
+            let _ = atomic(&path, &bytes);
+        }
+    }
+
+    fn redact(&self, mut text: String) -> String {
+        let mut secrets = vec![];
+        if let Some((username, token)) = self.config.login() {
+            secrets.push(token.to_owned());
+            secrets.push(BASE64_STANDARD.encode(format!("{username}:{token}")));
+        }
+        if let Ok(metadata) = root_metadata(&self.root)
+            && let Some(values) = metadata["secrets"].as_object()
+        {
+            secrets.extend(values.values().filter_map(Value::as_str).map(str::to_owned));
+        }
+        for secret in secrets {
+            if !secret.is_empty() {
+                text = text.replace(&secret, "[redacted]");
+            }
+        }
+        text
+    }
+
     /// Adds an error to the private diagnosis file.
     pub fn diagnose(&self, key: &str, error: &anyhow::Error) -> Result<()> {
         let path = self.home.join("diagnostic.json");
-        let mut diagnostic = fs::read(&path)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-            .unwrap_or_else(|| json!({}));
+        let mut diagnostic = read_diagnostic(&path).unwrap_or_else(|| json!({}));
         // Command errors contain only our fixed message, never child output or arguments.
         diagnostic[key] = json!(format!("{error:#}"));
         atomic(&path, &serde_json::to_vec(&diagnostic)?)
@@ -581,30 +665,24 @@ impl Runtime {
         // Keep diagnostics private; never return child output through the control API.
         // A look at a container that is not there, or an image that is still used, is no fault to record.
         if !output.status.success() && !matches!(args.first(), Some(&"inspect" | &"image")) {
-            let mut diagnostic = String::from_utf8_lossy(&output.stderr).into_owned();
-            let mut secrets = vec![];
-            if let Some((username, token)) = self.config.login() {
-                secrets.push(token.to_owned());
-                secrets.push(BASE64_STANDARD.encode(format!("{username}:{token}")));
-            }
-            if let Ok(metadata) = root_metadata(&self.root)
-                && let Some(values) = metadata["secrets"].as_object()
-            {
-                secrets.extend(values.values().filter_map(Value::as_str).map(str::to_owned));
-            }
-            for secret in secrets {
-                if !secret.is_empty() {
-                    diagnostic = diagnostic.replace(&secret, "[redacted]");
+            let detail = self.redact(String::from_utf8_lossy(&output.stderr).into_owned());
+            let path = self.home.join("diagnostic.json");
+            let failed = json!({
+                "at": Utc::now().to_rfc3339(), "program": binary,
+                "operation": args.first(), "exit": output.status.code(),
+                "detail": detail.chars().take(8192).collect::<String>()
+            });
+            // What failed first in a switch stays: the way back runs further commands, theirs goes beside it.
+            let switching = self.state.lock().unwrap().recovery.is_some();
+            let first = read_diagnostic(&path).filter(|d| switching && !d["program"].is_null());
+            let diagnostic = match first {
+                Some(mut first) => {
+                    first["later"] = failed;
+                    first
                 }
-            }
-            let _ = atomic(
-                &self.home.join("diagnostic.json"),
-                &serde_json::to_vec(&json!({
-                    "at": Utc::now().to_rfc3339(), "program": binary,
-                    "operation": args.first(), "exit": output.status.code(),
-                    "detail": diagnostic.chars().take(8192).collect::<String>()
-                }))?,
-            );
+                None => failed,
+            };
+            let _ = atomic(&path, &serde_json::to_vec(&diagnostic)?);
         }
         ensure!(
             output.status.success(),
@@ -615,6 +693,17 @@ impl Runtime {
 
     pub(crate) async fn docker(&self, args: &[&str]) -> Result<String> {
         self.command("docker", args).await
+    }
+
+    /// Docker gives up on a download when one connection drops, but keeps what it already has: up to three attempts.
+    async fn pull(&self, image: &str) -> Result<String> {
+        for pause in [3, 10] {
+            if let Ok(loaded) = self.docker(&["pull", image]).await {
+                return Ok(loaded);
+            }
+            tokio::time::sleep(self.tick * pause).await;
+        }
+        self.docker(&["pull", image]).await
     }
 
     pub async fn verify_installation(&self) -> Result<()> {
@@ -779,7 +868,6 @@ impl Runtime {
         let status = response.status();
         ensure!(
             status.is_success(),
-            "{}",
             match (status.as_u16(), self.config.login().is_some()) {
                 (401 | 403, true) => "Der Versionskanal hat die Anmeldung abgewiesen.",
                 (401 | 403, false) =>
@@ -834,6 +922,7 @@ impl Runtime {
                 .is_none_or(|old| old.payload != envelope.payload)
             {
                 s.downloaded = None;
+                s.reason = None;
                 if s.outcome == "missed" {
                     s.last_plan = None;
                     s.outcome.clear();
@@ -863,13 +952,76 @@ impl Runtime {
         self.phase("downloading", "Die neue Version wird geladen.")?;
         registry_login(&self.home, &self.config)?;
         for image in candidate.images.values() {
-            self.docker(&["pull", image]).await?;
+            self.pull(image).await.context(
+                "Die neue Version ließ sich nicht herunterladen. Prüfe die Internetverbindung und den freien Speicher.",
+            )?;
         }
+        self.fetch_engine(&candidate).await?;
         self.change(|s| {
             s.downloaded = Some(candidate.sequence);
             s.phase = "downloaded".into();
             s.message = "Version ist heruntergeladen und bereit zur Installation.".into();
         })
+    }
+
+    /// A version whose images come without the engine fetches it into the installation before anything is switched,
+    /// so that no run waits for it afterwards. The new API image does it with this one folder, without database and
+    /// keys; one that carries the engine says nothing.
+    async fn fetch_engine(&self, release: &Release) -> Result<()> {
+        let folder = self.root.join(ENGINE);
+        // The application writes beside this folder: no link of its making is followed.
+        let data = folder.parent().context("Datenordner fehlt.")?;
+        let owner = fs::symlink_metadata(data).context("Datenordner fehlt.")?;
+        ensure!(owner.is_dir(), "Der Datenordner ist kein Ordner.");
+        match fs::create_dir(&folder) {
+            // It is the application's, like the folder it stands in: the servers write it too.
+            Ok(()) => chown(&folder, Some(owner.uid()), Some(owner.gid()))?,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => ensure!(
+                fs::symlink_metadata(&folder)?.is_dir(),
+                "Der Datenordner ist kein Ordner."
+            ),
+            Err(error) => return Err(error.into()),
+        }
+        let mount = format!(
+            "type=bind,source={},target=/data/code-runtime/engine",
+            folder.display()
+        );
+        let said = self
+            .docker(&[
+                "run",
+                "--rm",
+                "--read-only",
+                "--cap-drop",
+                "ALL",
+                "--security-opt",
+                "no-new-privileges",
+                "--mount",
+                &mount,
+                "--entrypoint",
+                "/usr/local/bin/lumen-backend",
+                &release.images["api"],
+                "engine-fetch",
+            ])
+            .await
+            .context("Die neue Version ist noch nicht bereit, die bisherige läuft weiter: OpenCode ließ sich nicht herunterladen. Prüfe die Internetverbindung und den freien Speicher.")?;
+        match said.trim() {
+            "" => Ok(()),
+            "network" => bail!(
+                "Die neue Version ist noch nicht bereit, die bisherige läuft weiter: OpenCode ließ sich nicht herunterladen, weil die Verbindung zum Internet fehlt. Prüfe die Internetverbindung des Servers."
+            ),
+            "space" => bail!(
+                "Die neue Version ist noch nicht bereit, die bisherige läuft weiter: Für OpenCode ist zu wenig Speicherplatz frei. Gib auf dem Server mindestens 500 MB frei."
+            ),
+            "folder" => bail!(
+                "Die neue Version ist noch nicht bereit, die bisherige läuft weiter: OpenCode ließ sich im Datenordner nicht ablegen und starten. Prüfe, ob dort geschrieben und Programme ausgeführt werden dürfen."
+            ),
+            "file" => bail!(
+                "Die neue Version ist noch nicht bereit, die bisherige läuft weiter: Die von Hand abgelegte Datei passt nicht zu dieser Fassung von OpenCode."
+            ),
+            _ => bail!(
+                "Die neue Version ist noch nicht bereit, die bisherige läuft weiter: OpenCode ließ sich nicht von GitHub herunterladen."
+            ),
+        }
     }
 
     /// A restic that was cut off (power cut, restart of the server) leaves its lock in the repository, and restic never
@@ -892,8 +1044,13 @@ impl Runtime {
             self.command("restic", &["init"]).await?;
         }
         self.unlock_backups().await?;
-        self.save(&self.root, &[&self.home, &self.root.join("updater-api")])
-            .await
+        // The engine is loaded again from its makers: it is no part of a backup.
+        let engine = self.root.join(ENGINE);
+        self.save(
+            &self.root,
+            &[&self.home, &self.root.join("updater-api"), &engine],
+        )
+        .await
     }
 
     /// `all`: also the worker and every further service of this version, the gateway excepted, so that one that cannot
@@ -1054,6 +1211,7 @@ impl Runtime {
                 s.last_plan = s.plan.take();
                 s.outcome = "started".into();
             }
+            s.reason = None;
             s.recovery = Some(Recovery {
                 images: before.clone(),
                 settings: before_settings,
@@ -1064,6 +1222,8 @@ impl Runtime {
                 bridge_proof: bridge_proof.clone(),
             });
         })?;
+        // The diagnosis file is this switch's from here on.
+        let _ = fs::remove_file(self.home.join("diagnostic.json"));
         atomic(&self.root.join("updater-api/maintenance"), b"update\n")?;
         self.phase(
             "waiting",
@@ -1114,7 +1274,11 @@ impl Runtime {
         self.phase("installing", "Neue Version wird gestartet und geprüft.")?;
         atomic(&self.root.join("compose.yaml"), settings.as_bytes())?;
         write_images(&self.root.join("images.env"), &release.images)?;
-        self.validate(true).await?;
+        let started = Utc::now().to_rfc3339();
+        if let Err(error) = self.validate(true).await {
+            self.keep_cause(&started).await;
+            return Err(error);
+        }
         self.confirm_bridges(Some(&release), bridge_proof.as_deref())
             .await?;
         // Persist commitment before opening writes; crash recovery must never rewind accepted data.
@@ -1208,6 +1372,12 @@ impl Runtime {
             if recovery.bridge_proof.is_some() {
                 self.quarantine_bridges()?;
             }
+            // The fetched engine is in no backup: it steps aside while the data folder is brought back, so that the
+            // way back does not wait for a download. Where this fails, the servers load it again.
+            let (engine, aside) = (self.root.join(ENGINE), self.home.join("engine.aside"));
+            if !aside.exists() {
+                let _ = fs::rename(&engine, &aside);
+            }
             for name in folders {
                 let path = self.root.join(name);
                 match fs::symlink_metadata(&path) {
@@ -1223,6 +1393,7 @@ impl Runtime {
                 }
             }
             self.restore_verified(&snapshot, &self.root).await?;
+            let _ = fs::rename(&aside, &engine);
         }
         self.validate(recovery.bridge_proof.is_some()).await?;
         self.confirm_bridges(recovery.current.as_ref(), recovery.bridge_proof.as_deref())
@@ -1553,7 +1724,7 @@ esac
             serde_json::to_vec(&envelope).unwrap(),
         )
         .unwrap();
-        let runtime = Runtime::open(root.clone()).unwrap();
+        let mut runtime = Runtime::open(root.clone()).unwrap();
 
         images.insert("api".into(), "example.test/lumen/api:source".into());
         write_images(&root.join("images.env"), &images).unwrap();
@@ -1563,8 +1734,78 @@ esac
         write_images(&root.join("images.env"), &release.images).unwrap();
         runtime.reconcile_images().unwrap();
         let state = runtime.state.lock().unwrap().clone();
-        assert_eq!(state.current, Some(release));
+        assert_eq!(state.current, Some(release.clone()));
         assert_eq!(state.highest_sequence, 3);
+
+        // After a new installation the service first downloads the meeting service. Its Docker never answers here, and
+        // the status names the installed version all the same.
+        runtime.state.lock().unwrap().current = None;
+        fs::write(root.join("compose.yaml"), "services:\n  lumen-meet:\n").unwrap();
+        fs::create_dir_all(root.join("updater-api")).unwrap();
+        fs::write(root.join("updater-api/operation.lock"), "").unwrap();
+        fs::create_dir_all(root.join("bin")).unwrap();
+        fs::write(
+            root.join("bin/docker"),
+            format!("#!/bin/sh\ntouch {}/asked\nexec sleep 60\n", root.display()),
+        )
+        .unwrap();
+        fs::set_permissions(root.join("bin/docker"), fs::Permissions::from_mode(0o755)).unwrap();
+        runtime.programs = format!("{}:/usr/bin:/bin", root.join("bin").display());
+        let runtime = Arc::new(runtime);
+        let service = tokio::spawn(crate::scheduled(runtime.clone()));
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !root.join("asked").exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the meeting service is looked after");
+        assert_eq!(runtime.state.lock().unwrap().current, Some(release));
+        service.abort();
+        let _ = service.await;
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_download_that_breaks_off_is_tried_again_and_a_lasting_fault_ends_it() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let root = std::env::temp_dir().join(format!("lumen-update-pull-{}", std::process::id()));
+        fs::create_dir_all(root.join("updater")).unwrap();
+        fs::create_dir_all(root.join("bin")).unwrap();
+        fs::write(
+            root.join(".lumen-install.json"),
+            serde_json::to_vec(&json!({"format":1,"host_dir":root,"name":"synthetic"})).unwrap(),
+        )
+        .unwrap();
+        let config = Config {
+            channel: "https://example.test/release.json".into(),
+            registry: "example.test/lumen".into(),
+            username: None,
+            token: None,
+            public_key: String::new(),
+        };
+        fs::write(
+            root.join("updater/config.json"),
+            serde_json::to_vec(&config).unwrap(),
+        )
+        .unwrap();
+        // It fails as often as the file `broken` has lines.
+        let docker = "#!/bin/sh\necho \"$*\" >> ROOT/calls\n[ \"$(wc -l < ROOT/calls)\" -gt \"$(wc -l < ROOT/broken)\" ]\n"
+            .replace("ROOT", root.to_str().unwrap());
+        fs::write(root.join("bin/docker"), docker).unwrap();
+        fs::set_permissions(root.join("bin/docker"), fs::Permissions::from_mode(0o755)).unwrap();
+        let mut runtime = Runtime::open(root.clone()).unwrap();
+        runtime.programs = format!("{}:/usr/bin:/bin", root.join("bin").display());
+        runtime.tick = Duration::from_millis(1);
+        for (broken, attempts, loaded) in [(0, 1, true), (2, 3, true), (9, 3, false)] {
+            fs::write(root.join("broken"), "\n".repeat(broken)).unwrap();
+            let _ = fs::remove_file(root.join("calls"));
+            assert_eq!(runtime.pull("example.test/image").await.is_ok(), loaded);
+            assert_eq!(
+                fs::read_to_string(root.join("calls")).unwrap(),
+                "pull example.test/image\n".repeat(attempts)
+            );
+        }
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -1585,7 +1826,13 @@ esac
             "lumen-update-settings-{paired}-{}",
             std::process::id()
         ));
-        for folder in ["updater", "updater-api", "bin", "in-image"] {
+        for folder in [
+            "updater",
+            "updater-api",
+            "bin",
+            "in-image",
+            "app/code-runtime",
+        ] {
             fs::create_dir_all(root.join(folder)).unwrap();
         }
         let write = |name: &str, text: &str| fs::write(root.join(name), text).unwrap();
@@ -1614,14 +1861,16 @@ case "$*" in
  *"config --services"*) printf 'db\napi\nweb\nworker\nextra\n';;
  *"update-probe protocol"*) echo 1;;
  *"update-probe active"*) if test -f ROOT/activity; then cat ROOT/activity; else echo 0; fi;;
- *" down "*) cp ROOT/compose.yaml ROOT/at-down;;
- *" up "*) ! grep -q BROKEN ROOT/compose.yaml;;
+ *" down "*) cp ROOT/compose.yaml ROOT/at-down; test ! -e ROOT/down-fails || { echo second-cause >&2; exit 1; };;
+ *" logs "*) printf '%s\n' 'a line of another program' 'Lumen-Update-Reason: {"de":"Nur deutsch."}' 'Lumen-Update-Reason: {"de":"Aus dem Protokoll.","en":"From the log."}' 'Lumen-Update-Reason: {"de":"Später.","en":"Later."}';;
+ *" up "*) ! grep -q BROKEN ROOT/compose.yaml || { echo first-cause >&2; exit 1; };;
+ *" engine-fetch") if test -f ROOT/engine-says; then cat ROOT/engine-says; fi;;
 esac
 "#;
         let restic = r#"#!/bin/sh
 case "$1" in
- backup) test ! -e ROOT/no-backup || exit 1; if test -d ROOT/bridges; then cp -r ROOT/bridges ROOT/updater/; fi; cp ROOT/compose.yaml ROOT/images.env ROOT/updater/; printf '{"snapshot_id":"%064d"}\n' 1;;
- restore) if test -d ROOT/updater/bridges; then cp -r ROOT/updater/bridges ROOT/; fi; cp ROOT/updater/compose.yaml ROOT/updater/images.env ROOT/;;
+ backup) echo "$*" > ROOT/backup-args; test ! -e ROOT/no-backup || exit 1; if test -d ROOT/bridges; then cp -r ROOT/bridges ROOT/updater/; fi; cp ROOT/compose.yaml ROOT/images.env ROOT/updater/; printf '{"snapshot_id":"%064d"}\n' 1;;
+ restore) mkdir -p ROOT/app/code-runtime; if test -d ROOT/updater/bridges; then cp -r ROOT/updater/bridges ROOT/; fi; cp ROOT/updater/compose.yaml ROOT/updater/images.env ROOT/;;
 esac
 "#;
         for (name, script) in [("bin/docker", docker), ("bin/restic", restic)] {
@@ -1799,6 +2048,28 @@ esac
 
         let larger = release(3, "larger\n");
         offer(&larger);
+        // Images without the engine: the new version fetches it first, and nothing is switched while it cannot.
+        runtime.change(|s| s.downloaded = None).unwrap();
+        write("engine-says", "network\n");
+        let failed = runtime.download().await.unwrap_err();
+        let said = failed.downcast_ref::<&str>().unwrap();
+        assert!(
+            said.ends_with("Prüfe die Internetverbindung des Servers."),
+            "{said}"
+        );
+        assert!(runtime.state.lock().unwrap().downloaded.is_none());
+        assert!(!read("calls").contains(" stop "));
+        assert_eq!(read("compose.yaml"), "small\n");
+        fs::remove_file(root.join("engine-says")).unwrap();
+        runtime.download().await.unwrap();
+        assert_eq!(runtime.state.lock().unwrap().downloaded, Some(3));
+        let fetched = format!(
+            "--mount type=bind,source={}/app/code-runtime/engine,target=/data/code-runtime/engine --entrypoint /usr/local/bin/lumen-backend {} engine-fetch\n",
+            root.display(),
+            larger.0.images["api"]
+        );
+        assert!(read("calls").contains(&fetched), "{}", read("calls"));
+        assert!(root.join("app/code-runtime/engine").is_dir());
         let pin = runtime.status()["offer"].as_str().unwrap().to_owned();
         assert!(runtime.schedule("stale", None).is_err());
         assert!(runtime.schedule(&pin, Some(1)).is_err());
@@ -1821,6 +2092,7 @@ esac
         assert!(!root.join("updater-api/maintenance").exists());
         runtime.run_plan(&p, p.end).await.unwrap();
         assert_eq!(runtime.status()["outcome"], "missed");
+        assert_eq!(runtime.status()["reason"]["de"], Reason::busy().de);
         assert!(runtime.status()["plan"].is_null());
         runtime.schedule(&pin, None).unwrap();
         let p = runtime.state.lock().unwrap().plan.clone().unwrap();
@@ -1869,9 +2141,31 @@ esac
         );
 
         // A version that cannot start: its settings are gone again before `down` and stay gone.
+        // The fetched engine is in no backup, and the way back keeps it.
+        assert!(read("backup-args").contains(&format!(
+            "--exclude {}/app/code-runtime/engine",
+            root.display()
+        )));
+        fs::create_dir_all(root.join("app/code-runtime/engine/1")).unwrap();
+        write("app/code-runtime/engine/1/opencode", "kept");
         offer(&release(4, "BROKEN\n"));
         assert!(runtime.install(4).await.is_err());
         assert_eq!(read("compose.yaml"), "BROKEN\n");
+        // What the new version said of itself, kept before anything removes its containers.
+        assert_eq!(runtime.status()["reason"]["en"], "From the log.");
+        // A way back that fails on the way does not write over the first cause.
+        let diagnosis = || serde_json::from_str::<Value>(&read("updater/diagnostic.json")).unwrap();
+        write("down-fails", "");
+        assert!(runtime.recover(false).await.is_err());
+        fs::remove_file(root.join("down-fails")).unwrap();
+        assert_eq!(diagnosis()["detail"], "first-cause\n");
+        assert_eq!(diagnosis()["later"]["detail"], "second-cause\n");
+        assert!(
+            diagnosis()["api"]
+                .as_str()
+                .unwrap()
+                .contains("a line of another program")
+        );
         fs::write(root.join("calls"), "").unwrap();
         runtime.recover(false).await.unwrap();
         // What only the failed version had goes as an orphan, with its own grace period.
@@ -1883,6 +2177,8 @@ esac
             installed.images
         );
         assert_eq!(runtime.state.lock().unwrap().phase, "recovered");
+        assert_eq!(read("app/code-runtime/engine/1/opencode"), "kept");
+        assert!(!root.join("updater/engine.aside").exists());
         assert!(
             runtime
                 .state
@@ -1891,6 +2187,7 @@ esac
                 .message
                 .ends_with("nicht richtig gestartet ist.")
         );
+        assert_eq!(runtime.status()["reason"]["de"], "Aus dem Protokoll.");
         assert_eq!(own_files(), own);
 
         // An installation renews the update service. This stand-in never gets ready: the app is on the new version, the

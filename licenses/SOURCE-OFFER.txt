@@ -4,8 +4,9 @@ The images of Lumen Server contain programs and libraries of other projects that
 under the GNU General Public License (GPL), the GNU Lesser General Public License (LGPL), the
 Mozilla Public License (MPL) or similar licenses. Examples: the Debian and Alpine system
 packages (bash, coreutils, busybox, glibc and many more), FFmpeg with x264 and x265, git, GCC
-and binutils in the code runtime image, LibRaw, and the parts of the Bun runtime that the
-OpenCode program carries. Lumen Server's own code is Copyright (c) 2026 Lumen contributors and
+and binutils in the code runtime image and LibRaw. Images up to release 2026.12.7 also contain
+the OpenCode program with the parts of the Bun runtime it carries; later images do not contain
+OpenCode, a running server downloads it from its makers. Lumen Server's own code is Copyright (c) 2026 Lumen contributors and
 licensed under AGPL-3.0-only; its source code is named in SOURCE.txt next to this file.
 
 Their license texts are in the images: /usr/share/doc/<package>/copyright and
@@ -23,8 +24,8 @@ of the images comes with a source package set. It holds:
     archive, Debian changes, .dsc file), for the source package named in packages.txt;
   - for each Alpine package: its APKBUILD and the source archives it names;
   - for LibRaw: the source archive in licenses/photo-formats/libraw/ of the source code;
-  - for the Bun runtime of the OpenCode program: the source code of Bun and of the WebKit
-    parts it links, in the versions named in the notices of the program;
+  - for releases up to 2026.12.7, for the Bun runtime of the OpenCode program: the source code
+    of Bun and of the WebKit parts it links, in the versions named in the notices of the program;
   - a packages.txt per image (name and version of every source package) and a SHA256SUMS file.
 
 Where to get it
@@ -45,17 +46,39 @@ see licenses/photo-formats/README.md.
 
 Rebuilding OpenCode with a changed Bun library (Linux x64)
 ---------------------------------------------------------
-OpenCode 2.4.6 uses the following source revisions. Before distributing
+For images you build yourself: they contain OpenCode. Images up to release 2026.12.7 contain
+OpenCode 2.4.6, and their own copy of this file names its revisions.
+OpenCode 2.6.7 uses the following source revisions. Before distributing
 an image, check these revisions against its source set and SHA256SUMS.
 
   OpenCode     https://github.com/anomalyco/opencode
-               9f37636147b5426080bb14cac524cca7ca71f116
+               e78283a2217c8c7501c5b45a4687ab1781f8e8c2
   Bun 1.4.4    https://github.com/oven-sh/bun
                38afee6c84fcf48c0edb2466aa4b27d287a59c30
   WebKit/JSC   https://github.com/oven-sh/WebKit
                d6375c72affe0f70222cdcb45012b10f0bf3a9d5
   tinycc       https://github.com/oven-sh/tinycc
                05f0fafaa3be31e31d7b4b5c17dc60f62c991171
+  Rune         https://github.com/anomalyco/rune
+               591bc516d500b169855c176a50eab40f38c11dec
+  PsychoScript https://github.com/anomalyco/psychoscript
+               8e22e3f360341c831c7483b6fa3589da310fd180
+  OpenTUI      https://github.com/anomalyco/opentui
+               514532afbe14fa133a3ad3ec381d7d5053b72e52
+  FFmpeg 9.0.2 https://ffmpeg.org/releases/ffmpeg-9.0.2.tar.xz
+               SHA-256 8c3850283eb25fa026482078a04051e0be17347b09ef81a0849bec15a96e002e
+  zlib 1.3.2   https://zlib.net/fossils/zlib-1.3.2.tar.gz
+               SHA-256 bb329a0a2cd0274d05519d61c667c062e06990d72e125ee2dfa8de64f0119d16
+  spellbook    https://static.crates.io/crates/spellbook/spellbook-0.4.2.crate
+               (MPL 2.0, unmodified, in the spell checking module of the web interface)
+
+Rune and PsychoScript belong to the web interface that the program carries.
+
+The native OpenTUI library inside the program (OpenTUI 0.9.18, built for Linux x64) links FFmpeg
+statically, under the LGPL, version 2.1 or later. To use a changed FFmpeg, build that library from the
+OpenTUI revision above (packages/native, scripts/build-ffmpeg.ts holds the FFmpeg build) and put it
+in place of the one in the OpenTUI package for Linux x64 before step 3. The OpenTUI, FFmpeg and zlib
+sources are not yet part of the source package set.
 
 1. Use the build instructions at the indicated Bun revision. Build Bun
    with the changed library from source. Check the dependency selections
@@ -63,9 +86,21 @@ an image, check these revisions against its source set and SHA256SUMS.
    The license texts are in licenses/opencode/JavaScriptCore-COPYING.LIB
    and licenses/opencode/tinycc-COPYING.
 
-2. In a separate copy of the OpenCode source, follow the build-cli job of
-   .github/workflows/release.yml at the indicated revision. Prepare its
-   dependencies, app assets and model catalog. In packages/cli/script/build.ts
+2. In a separate copy of the OpenCode source, build the web interface as the
+   build-web job of .github/workflows/release.yml does at the indicated
+   revision. It is a Rust program compiled to WebAssembly; OpenCode builds it
+   apart from the program and then embeds it. In packages/desktop, with
+   PowerShell installed:
+
+       rustup toolchain install
+       rustup target add wasm32-unknown-unknown
+       cargo install wasm-bindgen-cli --version 0.2.129 --locked
+       OPENCODE_WEB_FAST=0 pwsh scripts/web.ps1 -NoServe -Out "$WEB"
+
+   To change a library of the web interface, change it before this step.
+
+3. Then follow the build-cli job of the same workflow. Prepare its
+   dependencies and model catalog. In packages/cli/script/build.ts
    replace the assignment
 
        const executablePath = await compileExecutable(item)
@@ -75,12 +110,12 @@ an image, check these revisions against its source set and SHA256SUMS.
    The release normally uses BUN_COMPILE_RELEASE=bun-v1.4.4. Unset it for
    this build. From packages/cli with the prepared inputs, run
 
-       export OPENCODE_VERSION=2.4.6 OPENCODE_CHANNEL=latest
-       export OPENCODE_MODELS_SNAPSHOT="$CATALOG"
+       export OPENCODE_VERSION=2.6.7 OPENCODE_CHANNEL=latest
+       export OPENCODE_MODELS_SNAPSHOT="$CATALOG" OPENCODE_WEB_DIR="$WEB"
        export OPENCODE_TARGET=linux-x64-baseline
        bun run build
        dist/cli-linux-x64-baseline/bin/opencode --version
 
-3. Verify the changed library in the resulting executable. Use the program
+4. Verify the changed library in the resulting executable. Use the program
    as /usr/local/bin/opencode in your own images and record its new digest.
    The original release receipt only describes the upstream executable.

@@ -14,7 +14,7 @@ Lumen-owned code is licensed under [AGPL-3.0-only](LICENSE). Dependencies retain
 
 Container base images also carry their own bundled dependency notices. Published images name their source location and revision in `licenses/SOURCE.txt`. This inventory is not a legal certification of a distributed binary bundle.
 
-Docker services: PostgreSQL 18.7 (PostgreSQL License; the database image is an unchanged copy of the official `postgres:18.7-bookworm` image, see "PostgreSQL image" below), Caddy 2.11.9 (Apache-2.0), rest-server 0.14.0 (BSD-2-Clause); rest-server is Lumen's own build of upstream commit ad130de0 (`deploy/rest-server/Dockerfile`) whose only source change is golang.org/x/crypto v0.55.0 instead of v0.38.0 (BSD-3-Clause); OpenCode 2.4.6 (MIT for the upstream project). Published images contain these components under their own licenses, not relicensed as Lumen; the OpenCode release below is unmodified. Official sources: https://github.com/postgres/postgres, https://github.com/caddyserver/caddy, https://github.com/restic/rest-server, https://github.com/restic/restic, https://github.com/anomalyco/opencode.
+Docker services: PostgreSQL 18.7 (PostgreSQL License; the database image is an unchanged copy of the official `postgres:18.7-bookworm` image, see "PostgreSQL image" below), Caddy 2.11.9 (Apache-2.0), rest-server 0.14.0 (BSD-2-Clause); rest-server is Lumen's own build of upstream commit ad130de0 (`deploy/rest-server/Dockerfile`) whose only source change is golang.org/x/crypto v0.55.0 instead of v0.38.0 (BSD-3-Clause). Published images contain these components under their own licenses, not relicensed as Lumen. OpenCode 2.6.7 (MIT for the upstream project) is in no published image: a running server loads it, unmodified, from its makers (see below). Official sources: https://github.com/postgres/postgres, https://github.com/caddyserver/caddy, https://github.com/restic/rest-server, https://github.com/restic/restic, https://github.com/anomalyco/opencode.
 
 whisper.cpp 1.9.4 and its GGML code use MIT; source is pinned by SHA-256 during the image build. Its miniaudio decoder offers MIT-0 or Unlicense; the unchanged license block is supplied in `licenses/whisper.cpp/miniaudio-LICENSE.txt`. The optional small-q5_1 weights derive from OpenAI Whisper (MIT), are downloaded only on administrator request and remain separate from user recordings. Source and model digests are in `server/media_models.json`; the MIT text is in `licenses/whisper.cpp/LICENSE` and `licenses/whisper-model/LICENSE`.
 
@@ -443,33 +443,102 @@ fonts they depend on. Their complete copyright and license notices are installed
 
 Tiptap / ProseMirror and their Markdown dependencies are bundled locally; their versions are in "Web runtime and fonts" above. Upstream: https://github.com/ueberdosis/tiptap and https://prosemirror.net/. Original license texts are retained under `licenses/web/`.
 
-## OpenCode 2.4.6 for Linux x64
+## OpenCode 2.6.7 for Linux x64
 
-The API and Code images use the unmodified [baseline executable](https://github.com/anomalyco/opencode/releases/tag/v2.4.6).
-The [upstream project](https://github.com/anomalyco/opencode/tree/9f37636147b5426080bb14cac524cca7ca71f116)
+The published images do not contain OpenCode. A running server downloads the unmodified
+[baseline executable](https://github.com/anomalyco/opencode/releases/tag/v2.6.7) from its makers'
+release on GitHub into its own data folder, checks size and checksum against
+[the pin](deploy/engine/upstream.json) and starts it from there; their terms apply to it.
+An API or Code image you build yourself from the recipes contains the executable.
+The [upstream project](https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2)
 is covered by the [MIT license](licenses/opencode/OpenCode-LICENSE).
 This does not assign that license to embedded dependencies.
 The build verifies the archive, executable, reported version and notice inventory.
-See [pinned inputs](deploy/engine/upstream.json) and the installed receipt in
-`/app/licenses/opencode/build/receipt.json`. The upstream lock lists
+See [pinned inputs](deploy/engine/upstream.json) and, in an image built from source,
+the receipt in `/app/licenses/opencode/build/receipt.json`. The upstream lock lists
 @modelcontextprotocol/sdk 1.32.2. Lumen installs no separate OpenCode plugin SDK.
 
-[Bundled license inventory](licenses/opencode/manifest.json) includes 655 dependency entries
-and references to the runtime notices. This conservative list includes optional and
-platform-specific packages. An entry alone does not establish that its code executes.
+**One part is not freely licensed:** the Claude Agent SDK, described below.
+
+[Bundled license inventory](licenses/opencode/manifest.json) includes 600 npm dependency entries,
+277 Rust crates of the web interface, the Rune and PsychoScript sources, the grammars named below and
+references to the runtime notices. This conservative list includes optional, platform-specific and development packages;
+37 entries of the earlier list are no longer reached from the program's dependencies and are
+marked so. An entry alone does not establish that its code executes. Where a package or crate ships
+no license file, its entry says where the text comes from: the same repository, a sibling package,
+or the standard Apache-2.0 text for a dual-licensed crate.
+`@opentui/core` carries compiled tree-sitter grammars (JavaScript, Markdown, TypeScript, Zig) and
+nvim-treesitter queries; their license texts are inventory entries of their own.
 Bun 1.4.4 includes WebKit and TinyCC components. See [Bun notices](licenses/opencode/Bun-LICENSE.md),
 [JavaScriptCore](licenses/opencode/JavaScriptCore-COPYING.LIB),
 [TinyCC](licenses/opencode/tinycc-COPYING), [ripgrep](licenses/opencode/ripgrep-LICENSE-MIT),
 [models.dev](licenses/models.dev/LICENSE) and the [source offer](licenses/SOURCE-OFFER.txt).
 
-The executable contains Claude Agent SDK 0.3.301 JavaScript. Its use is subject to
-[Anthropic's commercial terms](https://www.anthropic.com/legal/commercial-terms).
-The Linux native package is an optional dependency. Its inclusion has not been confirmed.
-The two SDK rows link to the corresponding upstream terms. For packages without an
-individual notice, the table identifies the repository license or standard license
-text and the author listed in the package metadata, where available. Generic texts
-are not package-specific copyright notices. This inventory is for internal qualification.
-External redistribution remains subject to review of those notices, SDK terms and corresponding sources.
+### Terminal library (LGPL parts)
+
+The native OpenTUI library inside the program links FFmpeg 9.0.2 statically, under the
+[GNU Lesser General Public License, version 2.1 or later](licenses/opencode/246041b6ecf9bc32d718a62c57877c78b5eb397b6467e74ed7ae2626ab189c30.txt), and zlib 1.3.2
+([OpenTUI's statement](licenses/opencode/aac99b4cb876a54b3e17234dcbd186bd54289f84457205776f0f3040c28fd023.txt), with the source addresses). The inventory entry
+`@opentui/core-linux-x64` also holds the texts for Ghostty, Yoga, uucode, lcms2, libwebp, stb, Wuffs,
+miniaudio and parts of the Zig and LLVM runtimes.
+
+### Web interface in the executable
+
+The executable carries OpenCode's web interface, built from Rust to WebAssembly with Rune and
+PsychoScript. According to the build scripts of this revision the whole web output is embedded except
+precompressed copies and source maps; this was not checked against the executable.
+[Upstream's notices](licenses/opencode/bb18cd37057e6f493df9d825f6509c790f20d9175ad1bebd3522292b7c3c16c3.txt) are kept verbatim, with the
+[license of the desktop tree](licenses/opencode/b1fe69afe2f6fe0884efc8936dab69bbdf3a319b3828a965ee1304fbd6a60021.txt). They cover the whole desktop application; parts such
+as its office preview fonts and engines are not among the files the web build stages.
+
+- Fonts: [Inter](licenses/opencode/262481e844521b326f5ecd053e59b98c8b2da78c8ee1bdbb6e8174305e54935a.txt), [CommitMono](licenses/opencode/005e08f22d472be5139dcaf876dbed7ce8f17a501cd180c3259ad2aaf27237fe.txt) and
+  [OpenMono](licenses/opencode/a204a2f4247ebb39ea25aeca239becfc8738b72e77f965beb16688d8469bd5ac.txt) under the SIL Open Font License 1.1, inside Rune also
+  [IBM Plex Mono](licenses/opencode/7e6b2818edbd8f6a01ae80641cc8f16a51080d08fb4e532be3a0b6f74adb07da.txt). Formulas use the KaTeX fonts
+  ([OFL 1.1](licenses/opencode/f19c674290e5dc79f02e8efe16139ab56a06a7128876f5b1579ffd0db5bc897e.txt)).
+- OpenMono carries Nerd Fonts icon sets (MIT, Apache-2.0, OFL 1.1, Unlicense and CC BY 4.0; among the
+  CC BY 4.0 icons are Codicons by Microsoft Corporation and Font Awesome by Fonticons, Inc.). Upstream's
+  copy of their license texts is cut off at its start; the [license file of Nerd Fonts 3.5.1](licenses/opencode/1f6ad4edae6479aaace3112ede5279a23284ae54b2a34db66357aef5f64df160.txt)
+  stands in for that part.
+- Spelling dictionary en_US (SCOWL, distributed by wooorm/dictionaries),
+  [full license file](licenses/opencode/2a7e8d8ae9e8facc84818546ae2a8d83aec5e9c80a675ff789acd1c338b53b3d.txt): Copyright 2000-2018 by Kevin
+  Atkinson; Copyright 2016 by Benjamin Titze; Copyright 1993, Geoff Kuenning (Ispell, BSD); WordNet 1.6
+  Copyright 1997 by Princeton University; and the UK Advanced Cryptics Dictionary:
+
+  > Copyright (c) J Ross Beresford 1993-1999. All Rights Reserved.
+  > The following restriction is placed on the use of this publication: if The UK Advanced Cryptics
+  > Dictionary is used in a software package or redistributed in any form, the copyright notice must be
+  > prominently displayed and the text of this document must be included verbatim. There are no other
+  > restrictions: I would like to see the list distributed as widely as possible.
+
+- The 45 sounds and the file type, provider and application icons of the web interface carry no
+  statement of their own in the source tree; only the license of the tree covers them.
+- JPEG: the lockfile of the web interface holds `jpeg-encoder`; this software is based in part on the work
+  of the Independent JPEG Group.
+- MPL-2.0: the spell checking module contains [spellbook 0.4.2](https://crates.io/crates/spellbook/0.4.2),
+  used unmodified; its source is at that address. Upstream names further crates under this license;
+  no lockfile of this web interface holds them. Rune's `rune-avif-parse`, `rune-hunspell` and `rune-spell`
+  are declared MIT and Rune's changelog calls the first two its own replacements. Their source comments name
+  avif-parse and spellbook as the behaviour being matched; they carry no MPL header or note of derivation, and
+  a line comparison of the first two with those projects found only trivial lines in common.
+- Audio: Rune's own `rune-audio` replaced symphonia and opuscule. The range decoder of its Opus decoder
+  names libopus as the model it matches bit for bit; the Rune entry of the inventory carries
+  [libopus's license text](licenses/opencode/01e1167d54a096d123cf6dfbbeb19587278845c6481d2d66d545669846079551.txt).
+  Among the npm entries, lightningcss 1.33.0 and its two Linux bindings are MPL-2.0
+  ([source](https://github.com/parcel-bundler/lightningcss)); the program's dependencies no longer reach them.
+
+### Claude Agent SDK: not a free license
+
+The executable of 2.6.7 carries the identifiers of the Claude Agent SDK (the lockfile lists 0.3.301).
+Its use is subject to [Anthropic's commercial terms](https://www.anthropic.com/legal/commercial-terms),
+which are not a free-software license. The Linux native package is an optional dependency; its
+inclusion has not been confirmed. The inventory marks both entries with `"free": false`, and the two
+SDK rows link to the corresponding upstream terms. That is why the published images come without the
+program.
+
+For packages without an individual notice, the table identifies the repository license or standard
+license text and the author listed in the package metadata, where available. Generic texts
+are not package-specific copyright notices. Whoever passes on an image that contains the
+executable has to review those notices, SDK terms and corresponding sources first.
 
 | Package | Version | License | Author in metadata | Source | Reference |
 |---|---|---|---|---|---|
@@ -478,7 +547,6 @@ External redistribution remains subject to review of those notices, SDK terms an
 | @aws-sdk/credential-provider-http | 3.972.71 | Apache-2.0 | AWS SDK for JavaScript Team | [package](https://registry.npmjs.org/@aws-sdk/credential-provider-http/-/credential-provider-http-3.972.71.tgz) | [Repository license](licenses/opencode/edea91454b811f127fbdea3d86f378f6719bd372ed440abf82b232f6fca06c3d.txt) |
 | @aws-sdk/credential-provider-login | 3.972.76 | Apache-2.0 | AWS SDK for JavaScript Team | [package](https://registry.npmjs.org/@aws-sdk/credential-provider-login/-/credential-provider-login-3.972.76.tgz) | [Repository license](licenses/opencode/edea91454b811f127fbdea3d86f378f6719bd372ed440abf82b232f6fca06c3d.txt) |
 | @aws-sdk/nested-clients | 3.997.43 | Apache-2.0 | AWS SDK for JavaScript Team | [package](https://registry.npmjs.org/@aws-sdk/nested-clients/-/nested-clients-3.997.43.tgz) | [Repository license](licenses/opencode/edea91454b811f127fbdea3d86f378f6719bd372ed440abf82b232f6fca06c3d.txt) |
-| @electron-internal/extract-zip | 1.0.5 | BSD-2-Clause | No author in package metadata | [package](https://registry.npmjs.org/@electron-internal/extract-zip/-/extract-zip-1.0.5.tgz) | [Declared license text](licenses/opencode/f32fb3b417a194167cfad068223fc975ba96c5960513a10f66a3c28720aec1df.txt) |
 | @napi-rs/lzma-linux-x64-gnu | 1.5.1 | MIT | No author in package metadata | [package](https://registry.npmjs.org/@napi-rs/lzma-linux-x64-gnu/-/lzma-linux-x64-gnu-1.5.1.tgz) | [Declared license text](licenses/opencode/d040359701c01996a017d5c515678929cd1b0625e64cb86db44025fbb6cdf1fc.txt) |
 | @npmcli/agent | 4.0.2 | ISC | GitHub Inc. | [package](https://registry.npmjs.org/@npmcli/agent/-/agent-4.0.2.tgz) | [Declared license text](licenses/opencode/029bf3ac760fb93537ed330e9f65dd4850ff1e1a3df5bc966d06609b7b58b482.txt) |
 | @solidjs/meta | 0.29.4 | MIT | Ryan Carniato | [package](https://registry.npmjs.org/@solidjs/meta/-/meta-0.29.4.tgz) | [Declared license text](licenses/opencode/d040359701c01996a017d5c515678929cd1b0625e64cb86db44025fbb6cdf1fc.txt) |

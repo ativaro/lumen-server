@@ -40,8 +40,41 @@ if(new URLSearchParams(location.search).has('wake')){
   Object.assign(window,{publishWake:publish});
  }else publish();
 }
+if(new URLSearchParams(location.search).has('waiting')){
+ // A turn that waits for its model provider, as every run does, and one behind it.
+ task={id:'task_fixture',session_id:session.id,created:new Date().toISOString(),prompt:'Bitte ergänze die Zuganzeige.',state:'queued',title:'Anzeige',engine_trace:{provider:{state:'waiting',until:new Date(Date.now()+3600e3).toISOString(),quote:'Rate limit reached for requests.'}}};
+}
+// `?restarted`: a turn the server took back after its worker was gone. It is queued again and the history does not
+// have it. `loaded`: the page is opened in that state; else `restart()` puts the sent turn into it.
+const restarted=new URLSearchParams(location.search).get('restarted');
+if(restarted!==null){
+ const restart=()=>{task={...task,created:task.created||new Date(Date.now()-3600e3).toISOString(),state:'queued',engine_trace:{resume:{count:1}}};};
+ Object.assign(window,{restart});
+ if(restarted==='loaded'){task={id:'task_fixture',session_id:session.id,prompt:'Bitte ergänze die Zuganzeige.',title:'Anzeige'};restart();}
+}
+// `?lost`: a run that ended without an answer the engine kept. Its question is in the list of turns, not in the messages.
+const lost=new URLSearchParams(location.search).get('lost');
+const turnId=(n:number)=>'00000000-0000-4000-8000-00000000000'+n;
+const turnRow=(n:number,state:string,prompt:string)=>({id:turnId(n),session_id:session.id,state,prompt,title:entry.title,created:new Date(Date.now()-600000+n*1000).toISOString(),error:state==='failed'?'Der Anbieter hat die Anmeldung abgelehnt. Bitte prüfe den Zugang unter Einstellungen → KI und Modelle.':null});
+let lostTurns=[turnRow(3,'completed','Und die Punkte?'),turnRow(2,'failed','Bau die Zuganzeige.'),turnRow(1,'completed','Leg das Spielfeld an.')];
+if(lost!==null){
+ if(lost==='only')lostTurns=[lostTurns[1]];
+ messages=lostTurns.filter(row=>row.state==='completed').reverse().flatMap((row,i)=>{const id='msg_'+row.id.replaceAll('-','');return[
+  {info:{id,role:'user',time:{created:Date.parse(row.created)}},parts:[{id:'prt_asked'+i,type:'text',text:row.prompt}]},
+  {info:{id:id+'-answer',role:'assistant',parentID:id,time:{created:Date.parse(row.created)+100}},parts:[{id:'prt_answer'+i,type:'text',text:'Fertig.'}]},
+ ];});
+}
 const execution=()=>({target:activeTarget,available:!!activeTarget,items:configured?[{id:'qa-builder',title:'Prüfrechner (synthetisch)',kind:'ssh'}]:[]});
 const fetchOriginal=window.fetch.bind(window);
+// The parts of an upload go by XMLHttpRequest (only it tells the progress): here they reach the stubbed fetch too.
+(window as any).XMLHttpRequest=class{
+ upload={};status=0;responseText='';method='';url='';headers:Record<string,string>={};
+ onload?:()=>void;onerror?:()=>void;onabort?:()=>void;onloadend?:()=>void;
+ open(method:string,url:string){this.method=method;this.url=url;}
+ setRequestHeader(name:string,value:string){this.headers[name]=value;}
+ send(body:Blob){window.fetch(this.url,{method:this.method,headers:this.headers,body}).then(async response=>{this.status=response.status;this.responseText=await response.text();this.onload?.();},()=>this.onerror?.()).finally(()=>this.onloadend?.());}
+ abort(){this.onabort?.();}
+};
 window.fetch=async(input,init={})=>{
  const url=new URL(typeof input==='string'?input:input instanceof URL?input.href:input.url,location.origin),path=url.pathname,method=init.method||'GET';
  if(!path.startsWith('/api/'))return fetchOriginal(input,init);
@@ -60,7 +93,9 @@ window.fetch=async(input,init={})=>{
  }
 
  if(path.endsWith('/runtime/models')&&modelFailures-->0)return Response.json({detail:'Eine Verbindung wird gerade geprüft.'},{status:429});
- if(path.endsWith('/runtime/models'))return Response.json({selected:'synthetic/model',items:[{id:'synthetic/model',name:'Testmodell'}]});
+ // `?usual=provider/model`: the model of her settings, as the server names it.
+ const usual=new URLSearchParams(location.search).get('usual'),provider=usual?.split('/')[0]||'synthetic';
+ if(path.endsWith('/runtime/models'))return Response.json({selected:usual||'synthetic/model',provider,items:[{id:provider+'/model',name:'Testmodell'},...usual?[{id:provider+'/second',name:'Zweitmodell'}]:[]]});
  if(path.endsWith('/events'))return new Response(new ReadableStream({start(controller){streams.add(controller);controller.enqueue(new TextEncoder().encode(': ready\n\n'));init.signal?.addEventListener('abort',()=>{if(streams.delete(controller))controller.close();},{once:true});}}),{headers:{'Content-Type':'text/event-stream'}});
  if(path.includes('/message/'))return Response.json(messages.find(m=>m.info.id===path.split('/').at(-1)));
  if(path.endsWith('/runtime/status'))return Response.json({head:'a'.repeat(40),changes:false,preview_port:null,mode:'build',execution:execution()});
@@ -68,6 +103,15 @@ window.fetch=async(input,init={})=>{
  if(path.endsWith('/runtime/execution')){if(method==='POST')activeTarget=JSON.parse(String(init.body)).target;return Response.json(execution());}
  if(path.endsWith('/runtime/open'))return openFailures-->0?new Response('upstream disconnected',{status:502}):Response.json({ready:true});
  if(path.endsWith('/runtime/preview'))return Response.json({url:location.origin+'/tests/code-chat.html?preview-content'});
+ if(lost!==null){
+  if(path.endsWith('/runtime/turns')){
+   if(method==='GET')return Response.json({items:lostTurns});
+   const row=turnRow(4,'failed',JSON.parse(String(init.body)).prompt);lostTurns=[row,...lostTurns];
+   return Response.json({...row,state:'queued',error:null,revision:0});
+  }
+  const row=lostTurns.find(value=>path==='/api/tasks/'+value.id);
+  if(row)return Response.json({...row,revision:1});
+ }
  if(new URLSearchParams(location.search).has('session-switch')){
   if(path.endsWith('/engine/session')&&method==='GET')return Response.json([session,{...session,id:'ses_second',title:'Zweites Gespräch'}]);
   if(path.endsWith('/runtime/turns'))return Response.json({items:[{id:'task_switch',session_id:session.id,state:'failed',created:'2026-10-28T10:00:00Z'}]});
@@ -83,13 +127,16 @@ window.fetch=async(input,init={})=>{
  if(path==='/api/tasks/foreign_task'){(window as any).foreignTaskReads=((window as any).foreignTaskReads||0)+1;return Response.json({id:'foreign_task',state:'failed',error:'FOREIGN_SESSION_RESULT',session_id:'another_session'});}
  if(path.endsWith('/runtime/turns')){
   if(method==='GET'&&new URLSearchParams(location.search).has('foreign-history'))return Response.json({items:[{id:'foreign_task',session_id:'another_session',state:'failed'}]});
+  if(method==='GET'&&new URLSearchParams(location.search).has('waiting'))return Response.json({items:[{id:'task_behind',session_id:session.id,state:'queued',created:new Date().toISOString(),prompt:'Und dann die Punkte.'},task]});
+  if(method==='GET'&&restarted!==null&&task?.engine_trace)return Response.json({items:[{id:'task_behind',session_id:session.id,state:'queued',created:new Date().toISOString(),prompt:'Und dann die Punkte.'},task]});
   if(method==='GET')return Response.json({items:task?[task]:[]});
   (window as any).codeWrites++;
-  const body=JSON.parse(String(init.body));task={id:'task_fixture',session_id:session.id,prompt:body.prompt,state:'running',title:entry.title};
+  const body=JSON.parse(String(init.body));(window as any).turnModel=body.model;task={id:'task_fixture',session_id:session.id,prompt:body.prompt,state:'running',title:entry.title};
   delayedUser={info:{id:'msg_new_user',role:'user',time:{created:Date.now()}},parts:[{id:'prt_new_user',type:'text',text:body.prompt}]};
   return Response.json(task);
  }
  if(path==='/api/tasks/task_fixture')return Response.json(task);
+ if(path==='/api/tasks/task_behind')return Response.json({id:'task_behind',session_id:session.id,state:'queued',revision:1,created:new Date().toISOString(),prompt:'Und dann die Punkte.'});
  if(path==='/api/tasks/task_fixture/cancel'){task.state='cancelled';return Response.json(task);}
  if(path.endsWith('/runtime/diff'))return denied?Response.json({detail:'Zugriff entzogen'},{status:403}):Response.json({head:'a'.repeat(40),tree:(changed?'c':'b').repeat(40),output:'diff --git a/index.html b/index.html\n--- a/index.html\n+++ b/index.html\n@@ -1 +1,2 @@\n-<title>Spiel</title>\n+<title>Vier gewinnt</title>\n+<main>Spielbrett</main>\ndiff --git a/bild.png b/bild.png\nBinary files a/bild.png and b/bild.png differ\n'});
  if(path.endsWith('/runtime/tree'))return Response.json({items:[{name:'index.html',directory:false,size:100}]});
@@ -108,7 +155,7 @@ function stream(){
 }
 function Fixture(){
  useLanguage();const modelCache=useRef<Promise<CodeModels>|null>(null);const drafts=useRef(new Map<string,CodeDraft>());const [selected,setSelected]=useState(entry);
- return <main style={{padding:24}}><header className="inline-actions" style={{marginBottom:16,flexWrap:'nowrap',overflowX:'auto',height:64}}><strong>Isolierte UI-Prüfung</strong><select aria-label="Zielzustand" onChange={e=>probeCase=e.target.value}>{['ready','host','tool'].map(v=><option key={v}>{v}</option>)}</select><select aria-label="Prüfnachweis" onChange={e=>proofCase=e.target.value}>{['missing','success','failed','stale','incomplete','running','starting','hashless'].map(v=><option key={v}>{v}</option>)}</select><button onClick={()=>{changed=true;}}>Prüffassung ändern</button><button onClick={()=>{denied=true;}}>Diff-Zugriff entziehen</button><button onClick={stream}>Antwort erweitern</button><button onClick={()=>{if(delayedUser){messages.push(delayedUser);emit('message.updated',delayedUser.info.id);delayedUser=null;}}}>Nutzerbeitrag bestätigen</button><button onClick={()=>{if(task){stream();task.state='completed';}}}>Antwort abschließen</button><button onClick={()=>{if(task)questions=[{id:'que_fixture',sessionID:session.id,questions:[{header:'Darstellung',question:'Wie soll die Zuganzeige aussehen?',options:[{label:'Kompakt',description:'Name und Farbe in einer Zeile'},{label:'Mit Symbol',description:'Mit zusätzlichem Spielstein'}],custom:true}]}];emit('question.created');}}>Rückfrage zeigen</button><button onClick={()=>{failures=2;for(const stream of streams){streams.delete(stream);stream.close();}}}>Verbindung kurz unterbrechen</button><button onClick={()=>{configured=true;}}>Testziel freigeben</button><label>Theme <select aria-label="Theme" onChange={e=>document.documentElement.dataset.theme=e.target.value}>{['graphite','glass','atelier','midnight'].map(t=><option key={t}>{t}</option>)}</select></label><LanguageSwitch/></header><CodeProject modelCache={modelCache} key={selected.id} entry={selected} back={()=>{}} details={()=>{}} openTask={()=>{}} onDirty={()=>{}} select={id=>setSelected(id===entry.id?entry:second)} create={()=>{}} drafts={drafts.current}/></main>;
+ return <main style={{padding:24}}><header className="inline-actions" style={{marginBottom:16,flexWrap:'nowrap',overflowX:'auto',height:64}}><strong>Isolierte UI-Prüfung</strong><select aria-label="Zielzustand" onChange={e=>probeCase=e.target.value}>{['ready','host','tool'].map(v=><option key={v}>{v}</option>)}</select><select aria-label="Prüfnachweis" onChange={e=>proofCase=e.target.value}>{['missing','success','failed','stale','incomplete','running','starting','hashless'].map(v=><option key={v}>{v}</option>)}</select><button onClick={()=>{changed=true;}}>Prüffassung ändern</button><button onClick={()=>{denied=true;}}>Diff-Zugriff entziehen</button><button onClick={stream}>Antwort erweitern</button><button onClick={()=>{if(delayedUser){messages.push(delayedUser);emit('message.updated',delayedUser.info.id);delayedUser=null;}}}>Nutzerbeitrag bestätigen</button><button onClick={()=>{if(task){stream();task.state='completed';}}}>Antwort abschließen</button><button onClick={()=>{if(task)questions=[{id:'que_fixture',sessionID:session.id,questions:[{header:'Darstellung',question:'Wie soll die Zuganzeige aussehen?',options:[{label:'Kompakt',description:'Name und Farbe in einer Zeile'},{label:'Mit Symbol',description:'Mit zusätzlichem Spielstein'}],custom:true}]}];emit('question.created');}}>Rückfrage zeigen</button><button onClick={()=>{failures=2;for(const stream of streams){streams.delete(stream);stream.close();}}}>Verbindung kurz unterbrechen</button><button onClick={()=>{configured=true;}}>Testziel freigeben</button><label>Theme <select aria-label="Theme" onChange={e=>document.documentElement.dataset.theme=e.target.value}>{['graphite','glass','atelier','midnight'].map(t=><option key={t}>{t}</option>)}</select></label><LanguageSwitch/></header><CodeProject modelCache={modelCache} key={selected.id} entry={selected} back={()=>{}} details={()=>{}} openTask={()=>{}} onDirty={()=>{}} select={id=>setSelected(id===entry.id?entry:second)} create={()=>{}} drafts={drafts.current} userId={new URLSearchParams(location.search).has('usual')?'fixture-user':undefined}/></main>;
 }
 function ActivityFixture(){
  useLanguage();const [phase,setPhase]=useState('running');

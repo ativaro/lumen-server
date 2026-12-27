@@ -877,25 +877,37 @@ fn pdf_blocks(input: &mut File, scratch: &Path, first: usize, out: &mut dyn Writ
     let pages = document.pages.len();
     line(out, &format!("{{\"info\": {{\"pages\": {pages}}}}}"))?;
     for index in first..pages {
-        let page = index + 1;
-        match page_text(&document, index, scratch) {
-            Ok(Some((text, method))) => {
-                let location = format!("{{\"page\": {page}}}");
-                block(out, &format!("Page {page}\n{text}\n"), &location, method)?;
-            }
-            Ok(None) => line(out, &format!("{{\"blank\": {page}}}"))?,
-            // One page the core cannot read does not end the document; a missing or stalled tool does.
-            Err(failure) if failure.code == "parse_failed" => {
-                let detail = quote(&failure.detail);
-                line(
-                    out,
-                    &format!("{{\"unread\": {page}, \"detail\": {detail}}}"),
-                )?;
-            }
-            Err(failure) => return Err(failure),
-        }
+        said(index + 1, page_text(&document, index, scratch), out)?;
     }
     Ok(())
+}
+
+/// The line of one page. A page the core cannot read, or whose recognition ran out of its time, does not end the
+/// document (`late` marks the second: under load that says nothing about the file); a missing tool does.
+fn said(
+    page: usize,
+    read: Outcome<Option<(String, &'static str)>>,
+    out: &mut dyn Write,
+) -> Outcome<()> {
+    match read {
+        Ok(Some((text, method))) => {
+            let location = format!("{{\"page\": {page}}}");
+            block(out, &format!("Page {page}\n{text}\n"), &location, method)
+        }
+        Ok(None) => line(out, &format!("{{\"blank\": {page}}}")),
+        Err(failure) if matches!(failure.code, "parse_failed" | "resource_limit") => {
+            let late = match failure.code {
+                "resource_limit" => ", \"late\": true",
+                _ => "",
+            };
+            let detail = quote(&failure.detail);
+            line(
+                out,
+                &format!("{{\"unread\": {page}{late}, \"detail\": {detail}}}"),
+            )
+        }
+        Err(failure) => Err(failure),
+    }
 }
 
 // ---- Commands ----
@@ -1484,6 +1496,23 @@ mod tests {
         assert!(!reliable(&format!("{}\u{E000}", "a".repeat(48))));
         assert!(!reliable(&format!("{}\u{FDD0}\u{10FFFF}", "a".repeat(90))));
         assert_eq!(strip("\u{1f} a\u{a0}\n"), "a");
+    }
+
+    #[test]
+    fn a_page_that_ran_out_of_time_is_named_late_and_a_missing_tool_ends_the_reading() {
+        let failure = |code| {
+            Err(Failure {
+                code,
+                detail: "tesseract".into(),
+            })
+        };
+        let mut out = Vec::new();
+        said(2, failure("resource_limit"), &mut out).unwrap();
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            "{\"unread\": 2, \"late\": true, \"detail\": \"tesseract\"}\n"
+        );
+        assert!(said(2, failure("parser_unavailable"), &mut Vec::new()).is_err());
     }
 
     #[test]

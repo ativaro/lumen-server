@@ -84,3 +84,5 @@ const flat = (parts: Span[]): string => parts.map(part => typeof part === "strin
 /** The words without their marks, for a quote, a pinned line or a label. */
 export const plain = (text: string) => !text ? "" : blocks(text).map(block =>
   "text" in block ? flat(block.text) : "code" in block ? block.code : block.list.map(item => "• " + flat(item)).join("\n")).join("\n");
+/** What a message says, as `lumen_chat_words` reads it on the server: what was written and what is heard in its recording. */
+export const wordsOf = (message: { text: string; said?: { text?: string } | null }) => [message.text, message.said?.text].filter(Boolean).join("\n");

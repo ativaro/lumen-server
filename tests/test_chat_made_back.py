@@ -132,6 +132,15 @@ def test_a_message_sent_and_a_mark_set_by_her_yes_are_lines_under_the_message(pe
     assert [state for state, _ in cards(task)] == ["proposed"]
     ok(decide_card(anna, task, step["id"], True))
     assert cards(task) == [("done", dict(what="Gast einladen", subject="Frau Keller"))]
+    # A new group: no way back from the line, and withdrawing its first message does not take the group back.
+    task, step = asking(lambda task: tool_dispatch.invoke(task, "lumen_chat_write", dict(group=dict(name="Urlaub", people=["Ben"], text="Hallo ihr"))))
+    assert cards(task) == [("proposed", "Gruppe „Urlaub“ anlegen?")]
+    ok(decide_card(anna, task, step["id"], True))
+    assert cards(task) == [("done", dict(what="Gruppe anlegen", subject="Urlaub"))] and sent_of(task) == [None]
+    with connection() as db:
+        greeting = db.execute("SELECT chat_id,id FROM chat_messages WHERE body='Hallo ihr'").fetchone()
+    ok(anna.client.delete(f"{CHATS}/{greeting['chat_id']}/messages/{greeting['id']}"))
+    assert cards(task) == [("done", dict(what="Gruppe anlegen", subject="Urlaub"))]
     task, step = asking(lambda task: tool_dispatch.invoke(task, "lumen_chat_write", dict(chat=chat, text="Doch nicht")))
     ok(decide_card(anna, task, step["id"], False))
     assert cards(task) == []

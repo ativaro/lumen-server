@@ -89,120 +89,138 @@ pub(crate) async fn approve(
                 })
         })
         .ok_or_else(invalid)?;
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
-        .bind(tx.session.id.to_string())
-        .execute(tx.connection())
-        .await?;
-    let row = request(&mut tx, id).await?;
-    let action = Action::parse(&row["action"])?;
-    let origin = row["origin"].as_str().ok_or_else(invalid)?;
-    grants::entry(&mut tx, &row, origin).await?;
-    let url = value["url"].as_str().ok_or_else(invalid)?;
-    if value["origin"] != origin {
-        return Err(invalid());
-    }
-    let (parsed, _) = service_config::target(url, origin, false).await?;
-    let path = format!(
-        "{}{}",
-        parsed.path(),
-        parsed.query().map(|q| format!("?{q}")).unwrap_or_default()
-    );
-    if !action.path.is_empty() && action.path != path {
-        return Err(invalid());
-    }
-    service_config::approved(&mut tx, origin).await?;
-    let old: Option<SqlJson<Value>> = sqlx::query_scalar("SELECT to_jsonb(s)||jsonb_build_object('data_owner',lumen_data_key(s.data_owner)) FROM service_access s WHERE id=$1 FOR UPDATE")
+    // The target's name is looked up with no transaction open; the pass after it checks everything again.
+    let mut looked_up = None;
+    loop {
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+            .bind(tx.session.id.to_string())
+            .execute(tx.connection())
+            .await?;
+        let row = request(&mut tx, id).await?;
+        let action = Action::parse(&row["action"])?;
+        let origin = row["origin"].as_str().ok_or_else(invalid)?;
+        grants::entry(&mut tx, &row, origin).await?;
+        let url = value["url"].as_str().ok_or_else(invalid)?;
+        if value["origin"] != origin {
+            return Err(invalid());
+        }
+        let Some((_, parsed)) = looked_up.as_ref().filter(|(asked, _)| asked == origin) else {
+            let origin = origin.to_owned();
+            tx.commit().await?;
+            let (parsed, _) = service_config::target(url, &origin, false).await?;
+            looked_up = Some((origin, parsed));
+            tx = db
+                .begin(&headers, &Method::POST, Scope::Area("vault_sync"))
+                .await?;
+            continue;
+        };
+        let path = format!(
+            "{}{}",
+            parsed.path(),
+            parsed.query().map(|q| format!("?{q}")).unwrap_or_default()
+        );
+        if !action.path.is_empty() && action.path != path {
+            return Err(invalid());
+        }
+        service_config::approved(&mut tx, origin).await?;
+        let old: Option<SqlJson<Value>> = sqlx::query_scalar("SELECT to_jsonb(s)||jsonb_build_object('data_owner',lumen_data_key(s.data_owner)) FROM service_access s WHERE id=$1 FOR UPDATE")
         .bind(action.connection_id).fetch_optional(tx.connection()).await?;
-    let previous = if let Some(old) = old {
-        let cfg = service_config::config(&old.0)?;
-        if old.0["revoked"] == true
-            || old.0["revision"] != action.revision
-            || old.0["origin"] != origin
-            || cfg["vault_ref"]["entry_id"] != row["entry_id"]
-        {
-            return Err(grants::ended());
-        }
-        cfg
-    } else {
-        if action.revision != 0 {
-            return Err(grants::ended());
-        }
-        json!({})
-    };
-    let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT to_jsonb(s)||jsonb_build_object('data_owner',lumen_data_key(s.data_owner)) FROM service_access s WHERE user_id=lumen_uid() AND NOT revoked AND id!=$1")
-        .bind(action.connection_id).fetch_all(tx.connection()).await?;
-    let mut enabled = 0;
-    for other in &rows {
-        let cfg = service_config::config(&other.0)?;
-        if service_config::mcp(&cfg) {
-            enabled += usize::from(cfg["enabled"] == true);
-            if other.0["id"]
-                .as_str()
-                .and_then(|s| s.parse::<Uuid>().ok())
-                .is_some_and(|id| {
-                    id.simple().to_string()[..12] == action.connection_id.simple().to_string()[..12]
-                })
+        let previous = if let Some(old) = old {
+            let cfg = service_config::config(&old.0)?;
+            if old.0["revoked"] == true
+                || old.0["revision"] != action.revision
+                || old.0["origin"] != origin
+                || cfg["vault_ref"]["entry_id"] != row["entry_id"]
             {
-                return Err(ApiError(
-                    StatusCode::CONFLICT,
-                    "Bitte die Verbindung mit einer neuen Kennung anlegen.",
-                ));
+                return Err(grants::ended());
+            }
+            cfg
+        } else {
+            if action.revision != 0 {
+                return Err(grants::ended());
+            }
+            json!({})
+        };
+        let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT to_jsonb(s)||jsonb_build_object('data_owner',lumen_data_key(s.data_owner)) FROM service_access s WHERE user_id=lumen_uid() AND NOT revoked AND id!=$1")
+        .bind(action.connection_id).fetch_all(tx.connection()).await?;
+        let mut enabled = 0;
+        for other in &rows {
+            // A broken one keeps its identifier and counts to no limit of the active ones.
+            let cfg = match service_config::config(&other.0) {
+                Err(error) if !service_config::broken(&error) => return Err(error),
+                found => found.ok(),
+            };
+            if cfg.as_ref().is_none_or(service_config::mcp) {
+                enabled += usize::from(cfg.is_some_and(|cfg| cfg["enabled"] == true));
+                if other.0["id"]
+                    .as_str()
+                    .and_then(|s| s.parse::<Uuid>().ok())
+                    .is_some_and(|id| {
+                        id.simple().to_string()[..12]
+                            == action.connection_id.simple().to_string()[..12]
+                    })
+                {
+                    return Err(ApiError(
+                        StatusCode::CONFLICT,
+                        "Bitte die Verbindung mit einer neuen Kennung anlegen.",
+                    ));
+                }
             }
         }
-    }
-    if rows.len() >= 50 || enabled >= 16 {
-        return Err(ApiError(
-            StatusCode::TOO_MANY_REQUESTS,
-            "Maximal 16 aktive Remote-MCP-Verbindungen und 50 Dienstzugänge.",
-        ));
-    }
-    let user = tx.session.id;
-    let owner = crate::file_upload::Owner(user, None).key();
-    let revision = action.revision + 1;
-    let cfg = json!({"kind":"remote_mcp","id":action.connection_id,"user_id":user,"data_owner":owner,"revision":revision,
+        if rows.len() >= 50 || enabled >= 16 {
+            return Err(ApiError(
+                StatusCode::TOO_MANY_REQUESTS,
+                "Maximal 16 aktive Remote-MCP-Verbindungen und 50 Dienstzugänge.",
+            ));
+        }
+        let user = tx.session.id;
+        let owner = crate::file_upload::Owner(user, None).key();
+        let revision = action.revision + 1;
+        let cfg = json!({"kind":"remote_mcp","id":action.connection_id,"user_id":user,"data_owner":owner,"revision":revision,
         "origin":origin,"enabled":true,"allow_tools":true,"allow_plaintext":false,"headers":{},"url":"","path":action.path,
         "project_ids":previous.get("project_ids").cloned().unwrap_or_else(||json!([])),
         "code_ids":previous.get("code_ids").cloned().unwrap_or_else(||json!([])),
         "routine_ids":previous.get("routine_ids").cloned().unwrap_or_else(||json!([])),
         "vault_ref":{"scope":"personal","entry_id":row["entry_id"],"version_id":row["version_id"]}});
-    sqlx::query("INSERT INTO service_access(id,user_id,data_owner,title,origin,config_cipher,revision) VALUES($1,$2,$3::text::lumen_data_owner,$4,$5,$6,$7) ON CONFLICT(id) DO UPDATE SET title=excluded.title,config_cipher=excluded.config_cipher,revision=excluded.revision")
+        sqlx::query("INSERT INTO service_access(id,user_id,data_owner,title,origin,config_cipher,revision) VALUES($1,$2,$3::text::lumen_data_owner,$4,$5,$6,$7) ON CONFLICT(id) DO UPDATE SET title=excluded.title,config_cipher=excluded.config_cipher,revision=excluded.revision")
         .bind(action.connection_id).bind(user).bind(crate::file_upload::Owner(user,None).sql()).bind(&action.title).bind(origin).bind(service_config::encrypt(&cfg)?).bind(revision as i32).execute(tx.connection()).await?;
-    let result = json!({"connection_id":action.connection_id,"credential_source":"vault"});
-    let changed=sqlx::query("UPDATE vault_use_requests SET state='completed',started=now(),result=$2 WHERE id=$1 AND state='pending' AND expires>clock_timestamp()")
+        let result = json!({"connection_id":action.connection_id,"credential_source":"vault"});
+        let changed=sqlx::query("UPDATE vault_use_requests SET state='completed',started=now(),result=$2 WHERE id=$1 AND state='pending' AND expires>clock_timestamp()")
         .bind(id).bind(SqlJson(&result)).execute(tx.connection()).await?.rows_affected();
-    if changed != 1 {
-        return Err(grants::ended());
+        if changed != 1 {
+            return Err(grants::ended());
+        }
+        let expires = DateTimePrinter::new()
+            .precision(Some(6))
+            .timestamp_to_string(
+                &Timestamp::now()
+                    .checked_add(jiff::SignedDuration::from_secs(3600))
+                    .map_err(|_| invalid())?,
+            );
+        let grant = grants::Grant {
+            user,
+            revision,
+            session_hash: crate::access::session_hash(&headers)?,
+            deadline: Instant::now() + Duration::from_secs(3600),
+            expires,
+            url: url.to_owned(),
+            token: value["token_secret"]
+                .as_str()
+                .ok_or_else(invalid)?
+                .to_owned(),
+            nonce: Uuid::new_v4(),
+            catalogue_version: row["version_id"]
+                .as_str()
+                .and_then(|s| s.parse().ok())
+                .ok_or_else(invalid)?,
+            entry: row["entry_id"].as_str().ok_or_else(invalid)?.to_owned(),
+            origin: origin.to_owned(),
+        };
+        tx.commit().await?;
+        grants::hub().install(action.connection_id, grant)?;
+        grants::live(&db, action.connection_id, revision).await?;
+        return Ok(Json(json!({"state":"completed","result":result})));
     }
-    let expires = DateTimePrinter::new()
-        .precision(Some(6))
-        .timestamp_to_string(
-            &Timestamp::now()
-                .checked_add(jiff::SignedDuration::from_secs(3600))
-                .map_err(|_| invalid())?,
-        );
-    let grant = grants::Grant {
-        user,
-        revision,
-        session_hash: crate::access::session_hash(&headers)?,
-        deadline: Instant::now() + Duration::from_secs(3600),
-        expires,
-        url: url.to_owned(),
-        token: value["token_secret"]
-            .as_str()
-            .ok_or_else(invalid)?
-            .to_owned(),
-        nonce: Uuid::new_v4(),
-        catalogue_version: row["version_id"]
-            .as_str()
-            .and_then(|s| s.parse().ok())
-            .ok_or_else(invalid)?,
-        entry: row["entry_id"].as_str().ok_or_else(invalid)?.to_owned(),
-        origin: origin.to_owned(),
-    };
-    tx.commit().await?;
-    grants::hub().install(action.connection_id, grant)?;
-    grants::live(&db, action.connection_id, revision).await?;
-    Ok(Json(json!({"state":"completed","result":result})))
 }
 
 pub(crate) async fn revoke(

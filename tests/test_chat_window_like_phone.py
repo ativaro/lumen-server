@@ -44,6 +44,8 @@ GET /api/tasks/{id}/tools''',
     'Dieses Gespräch gehört dem Posteingang.': '''
 GET /api/inbox/chat
 GET /api/inbox/chat/tools''',
+    'Einen Plan für ihre Systeme entscheidet sie im Browser oder am Handy, nicht in einem Fenster des Rechners.': '''
+POST /api/infrastructure/proposals/{id}/decline''',
     'Geräte, ihre Kopplung und was auf ihnen läuft verwaltet man im Browser und am Handy.': '''
 GET /api/desktop-actions
 GET /api/desktop-actions/{identity}

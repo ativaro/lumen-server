@@ -59,13 +59,11 @@ async (page, screenshot, desktop = true) => {
   const access=state=>page.getByRole("button",{name:"KI-Zugriff auf diese Notiz: "+state});
   await access("Lumen darf lesen").click();
   await page.getByRole("menuitemradio",{name:"Lesen für diese Notiz sperren"}).click();
-  await page.getByText("Ungespeicherte Änderungen",{exact:true}).waitFor();
-  assert(saves===0 && note.ai_allowed,"A pending choice must not change the saved access");
-  await page.getByRole("button",{name:"Speichern",exact:true}).click();
+  // A note saves itself: the choice goes out without a button.
   await page.getByText("Gespeichert · Version 2",{exact:true}).waitFor();
   await access("Für Lumen gesperrt").click();
   await page.getByRole("menuitemradio",{name:"Regel der Sammlung übernehmen"}).click();
-  await page.getByRole("button",{name:"Speichern",exact:true}).click();
+  await page.getByText("Gespeichert · Version 3",{exact:true}).waitFor();
   await access("Lumen darf lesen").waitFor();
   assert(saves===2 && note.ai_override===null,"Inheritance restored");
   await nav.getByRole("button",{name:/Planung\/Büro/}).first().click();

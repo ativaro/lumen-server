@@ -16,6 +16,14 @@ async (page, screenshot) => {
     // What an older version stored for an English account: it stays as it was, in both languages.
     { ...base, id: 'q3', area: 'tasks', title: 'Quiet until 19.12.2026 at 07:00', state: 'declined', why: ['All notices wait until then.'], step: { kind: 'quiet', until: '2026-12-19T06:00:00Z', except: [], wake: 'w3' } },
   ];
+  // A step that went through only in part: what did not is said line by line in the card, as many lines as one call may
+  // name (fifty), and its notice says in one sentence that it is so.
+  const many = (first, line, last) => [first, ...Array.from({ length: 50 }, line), last].join('\n');
+  const stayed = many('Nicht gelungen:', (_, i) => `„Entwurf ${i + 1}“: Geplante und gesendete Nachrichten bleiben, wie sie sind.`, 'Nicht gefunden.');
+  const STAYED = { de: stayed, en: many('Did not work:', (_, i) => `“Entwurf ${i + 1}”: Scheduled and sent messages stay as they are.`, 'Not found.') };
+  const PARTLY = { de: 'Nur zum Teil erledigt. Was nicht gelungen ist, steht beim Schritt.', en: 'Only partly done. The step says what did not work.' };
+  steps.push({ ...base, id: 'p1', area: 'mail', title: 'Entwürfe weglegen', state: 'done', can_undo: true, why: [], error: stayed,
+    step: { kind: 'tool', tool: 'lumen_trash', arguments: { action: 'trash', items: [{ kind: 'mail_draft', id: 'd1', revision: 1 }] }, back: 'bin' } });
   const now = new Date().toISOString();
   const notices = [
     { id: 1, title: 'Änderung von Lumen', body: 'Mit deiner Erlaubnis erledigt.', source_key: 'act:q1' },
@@ -23,6 +31,7 @@ async (page, screenshot) => {
     { id: 3, title: 'Ruhe bis 20.12.2026 um 08:00', body: 'Die Notiz einer Person.', source_key: 'note:own-words' },
     // A request that waits for her yes: the others that wait and the time it lapses are written as the server writes them (`taskexec.rs`).
     { id: 4, title: 'Eine Einladung wartet auf deine Erlaubnis', body: 'Lumen möchte einen Gast in „Gartenhaus“ einladen und 2 weitere. Offen bis 26.12.2026, 14:03; ohne deine Erlaubnis kommt niemand dazu. Sieh dir im Auftrag in Lumen im Browser an, was der Gast sehen würde.', source_key: 'task-approval:t4' },
+    { id: 5, title: 'Entwürfe weglegen', body: PARTLY.de, source_key: 'act:p1' },
   ].map(item => ({ ...item, task_id: null, created: now, read: false, archived: false, snoozed_until: null, state_revision: 0, attention: false, proactive: false, kind: 'result' }));
   page.on('pageerror', e => errors.push(e.message));
   await page.route('**/api/**', async route => {
@@ -69,6 +78,16 @@ async (page, screenshot) => {
     // A title an older version stored in English stays as it is.
     assert(await main.getByRole('heading', { name: 'Quiet until 19.12.2026 at 07:00', exact: true }).count() === 1, language + ': the older title stays');
     await screenshot?.('acts-language-' + language);
+    const part = main.locator('article', { hasText: 'Entwurf 50' });
+    assert((await part.locator('.chip').innerText()) === (language === 'en' ? 'Partly done' : 'Teilweise erledigt'), language + ': the chip of a step done in part ' + await part.locator('.chip').innerText());
+    assert((await part.locator('p.preserve-lines').innerText()) === STAYED[language], language + ': what did not work reads ' + await part.locator('p.preserve-lines').innerText());
+    await part.scrollIntoViewIfNeeded();
+    await screenshot?.('acts-language-partly-' + language);
+    await page.setViewportSize({ width: 375, height: 900 });
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), language + ': no overflow with a step done in part');
+    await part.scrollIntoViewIfNeeded();
+    await screenshot?.('acts-language-partly-' + language + '-375');
+    await page.setViewportSize({ width: 1440, height: 1000 });
     // The notices of the steps.
     await page.goto(origin + '/?app=notifications');
     await main.getByRole('heading', { name: say.change, exact: true }).waitFor();
@@ -79,6 +98,7 @@ async (page, screenshot) => {
       : { title: 'Eine Einladung wartet auf deine Erlaubnis', body: 'Lumen möchte einen Gast in „Gartenhaus“ einladen und 2 weitere. Offen bis 26.12.2026, 14:03; ohne deine Erlaubnis kommt niemand dazu.' };
     await main.getByRole('heading', { name: waits.title, exact: true }).waitFor();
     assert((await main.innerText()).includes(waits.body), language + ': the waiting request reads ' + (await main.innerText()).slice(0, 600));
+    assert((await main.innerText()).includes(PARTLY[language]), language + ': the notice of a step done in part reads ' + (await main.innerText()).slice(0, 900));
     // For the pictures: the page with the waiting request at both widths (nothing is cut off), then back to the wide window.
     for (const width of [1440, 375]) {
       await page.setViewportSize({ width, height: 1000 });

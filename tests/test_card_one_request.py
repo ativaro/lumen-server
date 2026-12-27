@@ -163,25 +163,27 @@ def project_card(people):
     return home, made
 
 
-def test_taking_a_card_back_goes_through_the_steps_in_the_order_given_and_stops_at_the_first_refusal(isolated_database, rust_server, people):
+def test_taking_a_card_back_goes_through_the_steps_in_the_order_given_and_takes_back_what_it_can(isolated_database, rust_server, people):
     home, made = project_card(people)
     ids = [row["id"] for row in made]
-    # The earliest first would override the later ones: it is refused, and nothing was taken back.
+    # The earliest first would override the later ones: it alone is refused, and the answer says so.
     first = home.anna.client.post("/api/acts/undo", json=dict(ids=ids))
-    assert first.status_code == 409, first.text
-    assert [row["state"] for row in steps(home.anna, {"id": made[0]["task_id"]})] == ["done"] * 3
+    assert first.status_code == 409 and first.json()["detail"].startswith("Ein Teil wurde zurückgenommen. Anderes wurde inzwischen geändert"), first.text
+    assert [row["state"] for row in steps(home.anna, {"id": made[0]["task_id"]})] == ["done", "undone", "undone"]
     # Newest first, as the card says: all three, in one request.
+    home, made = project_card(people)
+    ids = [row["id"] for row in made]
     back = home.anna.client.post("/api/acts/undo", json=dict(ids=ids[::-1]))
     assert back.status_code == 200, back.text
     assert [row["state"] for row in back.json()] == ["undone"] * 3
     assert (home.stored()["title"], home.stored()["notes"]) == ("Haus", "")
-    # A step that is refused (here one taken back by hand before) stops the rest: the ones before it stay taken back, the ones after it stay.
+    # A step that is refused (here one taken back by hand before) stops nothing: the others are taken back, then she hears why.
     home, made = project_card(people)
     ids = [row["id"] for row in made]
-    assert home.anna.client.post(f"/api/acts/{ids[1]}/undo").status_code == 200
-    stopped = home.anna.client.post("/api/acts/undo", json=dict(ids=[ids[2], ids[1], ids[0]]))
-    assert stopped.status_code == 409 and "nicht mehr zurücknehmen" in stopped.json()["detail"], stopped.text
-    assert [row["state"] for row in steps(home.anna, {"id": made[0]["task_id"]})] == ["done", "undone", "undone"]
+    assert home.anna.client.post(f"/api/acts/{ids[2]}/undo").status_code == 200
+    partly = home.anna.client.post("/api/acts/undo", json=dict(ids=[ids[2], ids[1], ids[0]]))
+    assert partly.status_code == 409 and partly.json()["detail"].startswith("Ein Teil wurde zurückgenommen"), partly.text
+    assert [row["state"] for row in steps(home.anna, {"id": made[0]["task_id"]})] == ["undone"] * 3
 
 
 def test_the_page_leaves_right_after_the_tap_and_every_step_of_the_card_is_still_taken_back(isolated_database, rust_server, people):

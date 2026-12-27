@@ -395,12 +395,12 @@ pub(crate) async fn move_asset(
             ));
         }
         let location = tx.file_storage(id).await?;
-        let object = crate::file_storage::Object::open(location, false).await?;
+        let object = crate::file_storage::Object::open(location).await?;
         crate::file_copy::verified(object, &sealed, None, false).await?;
         tx.retire_photo_plaintext(source, id).await?;
     } else {
         let location = tx.file_storage(source).await?;
-        let object = crate::file_storage::Object::open(location, false).await?;
+        let object = crate::file_storage::Object::open(location).await?;
         crate::file_copy::verified(object, &row, None, false).await?;
         sqlx::query("SELECT lumen_lock_data_owner($1::text::lumen_data_owner,true)")
             .bind(owner.sql())

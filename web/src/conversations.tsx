@@ -1,9 +1,10 @@
 import { tr, locale, order } from "./i18n";
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Check, Copy, RotateCcw } from "lucide-react";
+import { Check, Copy, RotateCcw, Trash2 } from "lucide-react";
 import { LumenHalo } from "./lumen-halo";
 import { api, isWoken, stateLabel, waitsForPart, waitsForProvider, type Said, Task } from "./api";
 import { gone, lastRead } from "./read-requests";
+import { useEngine } from "./engine-program";
 
 export { Answer } from "./answer";
 import { Answer } from "./answer";
@@ -111,14 +112,21 @@ export function ProviderNote({ task }: { task: Task }) {
   const replaced = replacement(task);
   const note = task.engine_trace?.provider;
   const active = !["completed", "failed", "cancelled", "interrupted"].includes(task.state);
-  if (!note || note.state === "waiting" && !active) return replaced && <div className="provider-note" role="status"><p>{replaced}</p></div>;
+  // A queued run on the server that needs the engine: it may be waiting for Lumen to have loaded it.
+  const engine = useEngine(task.state === "queued" && task.target === "server" && ["assistant", "text_transform", "compose_pdf"].includes(task.kind ?? ""));
+  if (!note || note.state === "waiting" && !active) return (replaced || engine) && <div className="provider-note" role="status">{replaced && <p>{replaced}</p>}{engine && <p>{engine}</p>}</div>;
   const until = note.until ? new Date(note.until) : null;
   const known = until && !Number.isNaN(until.getTime());
   const day = known ? until.toDateString() === new Date().toDateString() ? until.toLocaleTimeString(locale(), { hour: "2-digit", minute: "2-digit" })
     : until.toLocaleString(locale(), { dateStyle: "short", timeStyle: "short" }) : "";
+  if (note.lumen) return <div className="provider-note" role="status">
+    {replaced && <p>{replaced}</p>}
+    <p>{tr(note.lumen)}{note.state === "waiting" && day && <> {tr("Nächster Versuch:")} {day}</>}</p>
+  </div>;
   return <div className="provider-note" role="status">
     {replaced && <p>{replaced}</p>}
-    {note.state === "waiting" ? <p>{tr("Wartet auf den Anbieter. Nächster Versuch:")} {day}</p>
+    {engine && <p>{engine}</p>}
+    {note.state === "waiting" ? <p>{day ? <>{tr("Wartet auf das Modell. Nächster Versuch:")} {day}</> : tr("Wartet auf das Modell")}</p>
       : day && <p>{tr("Laut Modellanbieter frühestens wieder ab")} {day}.</p>}
     {note.quote && <p className="muted">{tr("Der Modellanbieter schreibt:")} {tr("„{0}“").replace("{0}", () => note.quote!)}</p>}
     <a href="/?app=settings&section=provider#tokenverbrauch">{tr("Tokenverbrauch ansehen")}</a>
@@ -204,7 +212,7 @@ export function RecentConversations({ open, selectedId, selectedConversationId, 
     <h3>{tr("Letzte Gespräche")}</h3>
     {!rows.length && !error && <p className="muted" role="status">{tr(busy ? "Gespräche werden geladen …" : "Deine Gespräche erscheinen hier.")}</p>}
     {rows.map(row => <div className="recent-conversation-row" key={row.conversation_id}>
-    <button className="list-row" disabled={busy}
+    <button className="list-row" title={row.title} disabled={busy}
       aria-current={row.conversation_id === selectedConversationId ? "true" : undefined}
       onClick={async () => {
         if (busy) return;
@@ -228,7 +236,7 @@ export function RecentConversations({ open, selectedId, selectedConversationId, 
     </button>
     {row.can_delete && <button className="conversation-delete-button" disabled={busy}
       aria-label={tr("Gespräch löschen") + ": " + row.title}
-      onClick={() => remove(row)}>{tr("Löschen")}</button>}
+      title={tr("Gespräch löschen")} onClick={() => remove(row)}><Trash2 size={16}/></button>}
     </div>)}
     {next && <button disabled={busy} onClick={() => { setBusy(true); setPages(n => n + 1); }}>{tr("Mehr laden")}</button>}
     {error && <p className="error" role="alert">{error}</p>}

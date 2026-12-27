@@ -54,7 +54,17 @@ impl Readers {
         match self {
             Self::Nobody => true,
             Self::Project => crate::tool_contract::shared(tool),
-            Self::Chat(_) => crate::tool_contract::shared(tool) || crate::tool_contract::chat(tool),
+            // The two note tools open nothing there but a note the chat lets the asking person write
+            // (`chat_note::only_in_run`); a wake set there starts only on a time or on that chat, and comes back under
+            // the question with the same limits (`wake::publish`).
+            Self::Chat(_) => {
+                crate::tool_contract::shared(tool)
+                    || crate::tool_contract::chat(tool)
+                    || matches!(
+                        tool,
+                        "lumen_notes_read" | "lumen_notes_propose_edit" | "lumen_wake"
+                    )
+            }
             Self::Guests(_) => {
                 crate::tool_contract::chat(tool)
                     || crate::tool_contract::get(tool).is_ok_and(|spec| {
@@ -102,6 +112,22 @@ pub(crate) async fn lookup(
     .fetch_optional(tx.connection())
     .await?
     .map(|v| v.0))
+}
+
+/// A source of the conversation as it stands, held for this change (`project_tool::standing`).
+async fn held(
+    tx: &mut RequestTransaction,
+    id: Uuid,
+    kind: &str,
+    revision: &Value,
+) -> Result<Value, ApiError> {
+    let given = revision.as_i64().ok_or_else(invalid)?;
+    let source = crate::project_source::Source {
+        id,
+        kind: kind.to_owned(),
+        revision: revision.clone(),
+    };
+    crate::project_source::hold(tx, None, &source, (kind != "note").then_some(given)).await
 }
 
 pub(crate) async fn inputs(
@@ -165,24 +191,9 @@ pub(crate) async fn inputs(
         let value = json!({"id":source.id,"kind":source.kind,"revision":source.revision});
         let visible =
             crate::project_tool::source_versions(tx, id, std::slice::from_ref(&value)).await?;
-        if visible
-            .get(&(source.kind.clone(), source.id))
-            .map(|v| i64::from(*v))
-            != source.revision.as_i64()
-        {
-            return Err(CHANGED);
-        }
-        crate::project_source::check(
-            tx,
-            None,
-            &crate::project_source::Source {
-                id: source.id,
-                kind: source.kind.clone(),
-                revision: source.revision.clone(),
-            },
-            source.revision.as_i64().ok_or_else(invalid)?,
-        )
-        .await?;
+        crate::project_tool::standing(&visible, &source.kind, source.id, &source.revision)
+            .ok_or(CHANGED)?;
+        held(tx, source.id, &source.kind, &source.revision).await?;
     }
     Ok(Some(scope))
 }
@@ -193,18 +204,13 @@ pub(crate) async fn prepared(
 ) -> Result<Value, ApiError> {
     let mut values = vec![];
     for source in refs {
-        let row = crate::project_source::check(
-            tx,
-            None,
-            &crate::project_source::Source {
-                id: source.id,
-                kind: source.kind.clone(),
-                revision: source.revision.clone(),
-            },
-            source.revision.as_i64().ok_or_else(invalid)?,
-        )
-        .await?;
-        values.push(json!({"id":source.id,"kind":source.kind,"revision":source.revision,"mode":"reference","title":if source.kind=="file" {&row["name"]}else{&row["title"]}}));
+        let row = held(tx, source.id, &source.kind, &source.revision).await?;
+        let (title, revision) = if source.kind == "file" {
+            ("name", "version")
+        } else {
+            ("title", "revision")
+        };
+        values.push(json!({"id":source.id,"kind":source.kind,"revision":row[revision],"mode":"reference","title":row[title]}));
     }
     Ok(json!(values))
 }
@@ -305,7 +311,7 @@ pub(crate) async fn inherit(
                         .find(|r| {
                             r["id"] == s["id"]
                                 && r["kind"] == s["kind"]
-                                && r["revision"] == s["revision"]
+                                && (s["kind"] == "note" || r["revision"] == s["revision"])
                                 && r["eligible"] == true
                         })
                         .map(crate::project_questions::kept)
@@ -323,41 +329,28 @@ pub(crate) async fn inherit(
         }
     } else {
         let visible = crate::project_tool::source_versions(tx, project, &chosen).await?;
-        for source in &chosen {
+        for source in &mut chosen {
             let source_id: Uuid = source["id"]
                 .as_str()
                 .and_then(|s| s.parse().ok())
                 .ok_or_else(invalid)?;
             let kind = source["kind"].as_str().ok_or_else(invalid)?;
-            if source["eligible"] != true
-                || visible
-                    .get(&(kind.to_owned(), source_id))
-                    .map(|v| i64::from(*v))
-                    != source["revision"].as_i64()
-            {
-                return Err(CHANGED);
-            }
-            crate::project_source::check(
-                tx,
-                None,
-                &crate::project_source::Source {
-                    id: source_id,
-                    kind: kind.into(),
-                    revision: source["revision"].clone(),
-                },
-                source["revision"].as_i64().ok_or_else(invalid)?,
-            )
-            .await
-            .map_err(|e| {
-                if matches!(
-                    e.0,
-                    StatusCode::FORBIDDEN | StatusCode::NOT_FOUND | StatusCode::CONFLICT
-                ) {
-                    CHANGED
-                } else {
-                    e
-                }
-            })?;
+            let now = crate::project_tool::standing(&visible, kind, source_id, &source["revision"])
+                .filter(|_| source["eligible"] == true)
+                .ok_or(CHANGED)?;
+            held(tx, source_id, kind, &source["revision"])
+                .await
+                .map_err(|e| {
+                    if matches!(
+                        e.0,
+                        StatusCode::FORBIDDEN | StatusCode::NOT_FOUND | StatusCode::CONFLICT
+                    ) {
+                        CHANGED
+                    } else {
+                        e
+                    }
+                })?;
+            source["revision"] = json!(now);
         }
         chosen
     };

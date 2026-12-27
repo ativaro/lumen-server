@@ -322,7 +322,7 @@ pub(crate) async fn origin(db: &Database, user: Uuid, cfg: &Value) -> Result<(),
     if allowed {
         Ok(())
     } else {
-        Err(Failure::Shown(crate::provider::NOT_APPROVED.into()))
+        Err(Failure::Shown(crate::provider::refusal(address).into()))
     }
 }
 
@@ -438,14 +438,25 @@ pub(crate) fn sdk_address(package: &str) -> Option<&'static str> {
 }
 
 pub(crate) fn endpoint(
+    user: Uuid,
     cfg: &Value,
     provider: &str,
     name: &str,
 ) -> Result<(String, crate::tool_host::Provider), Failure> {
+    // A model on her own computer is asked over the server's inner way (`own_model`).
+    let cfg = &crate::own_model::reach(user, cfg).map_err(shown)?;
     let text = |key| crate::provider::text(cfg, key);
     let shown = |message: &str| Failure::Shown(message.to_owned());
     let (package, mut address) = match text("base_url") {
-        "" => crate::engine_process::model_api(provider, name)
+        // The way her provider named for a model Lumen's lists lack goes first.
+        "" => crate::engine_process::model_info(cfg, &format!("{provider}/{name}"))
+            .and_then(|info| {
+                Some((
+                    info["npm"].as_str()?.to_owned(),
+                    info["api"].as_str()?.to_owned(),
+                ))
+            })
+            .or_else(|| crate::engine_process::model_api(provider, name))
             .ok_or_else(|| shown("Dieses Modell ist für die Anbieteranbindung nicht bekannt."))?,
         url => ("@ai-sdk/openai-compatible".to_owned(), url.to_owned()),
     };
@@ -473,11 +484,15 @@ pub(crate) fn endpoint(
     {
         address = stand_in;
     }
+    let unnamed = !crate::engine_process::engine_has(provider, name)
+        && crate::engine_process::model_info(cfg, &format!("{provider}/{name}"))
+            .is_none_or(|info| !info["limit"].is_object());
     Ok((
         package,
         crate::tool_host::Provider {
             base_url: address,
             api_key: text("api_key").to_owned(),
+            unnamed,
         },
     ))
 }
@@ -547,7 +562,7 @@ async fn engine(
                     "Bitte ein Modell der gewählten KI-Anbindung auswählen.".into(),
                 ));
             }
-            let (package, target) = endpoint(&own, provider, name)?;
+            let (package, target) = endpoint(run.actor, &own, provider, name)?;
             let checkpoint = run
                 .native
                 .and_then(|native| native.checkpoint.as_ref())
@@ -720,9 +735,10 @@ fn activity(messages: &[Value]) -> Vec<Value> {
 
 /// What one message of the engine session used: its model steps (one message is one step; an engine that keeps several in
 /// one marks each), all its tokens and, of them, those read again from the model service's cache. Nothing for a message
-/// that is not the model's.
+/// that is not the model's, and none for an answer that broke off (`finish: broken`, only its calls): its step and its
+/// tokens are counted from what the relay passed on (`torn_answer`).
 fn spent(message: &Value) -> Option<(usize, u64, u64)> {
-    if message["info"]["role"] != "assistant" {
+    if message["info"]["role"] != "assistant" || message["info"]["finish"] == "broken" {
         return None;
     }
     let steps = message["parts"]
@@ -795,14 +811,11 @@ struct Session<'a, G> {
     checked: Mutex<Option<Instant>>,
     failure: Mutex<Option<Failure>>,
     shown: Mutex<Vec<Value>>,
-    /// The engine of the exchange, then the engine session: where the engine's own wait for a
-    /// refusing provider is read.
+    /// The engine of the exchange, then the engine session.
     engine: OnceLock<Arc<Slot>>,
     id: OnceLock<String>,
     receipt: OnceLock<()>,
     reconciled: OnceLock<crate::taskexec_resume::Reconciled>,
-    /// The same engine without the client's translation, for `taskexec_later::failing`.
-    raw: OnceLock<Option<lumen_engine::Client>>,
     wait: Mutex<Wait>,
     progress: Mutex<Progress>,
     /// What the run has written so far (`written`): the task's result while it works and when it is done.
@@ -817,6 +830,10 @@ const STOPPED: ApiError = ApiError(StatusCode::CONFLICT, "Der Auftrag wurde been
 const SESSION: &str = "UPDATE tasks SET engine_session=$1,engine_trace=CASE WHEN $5 AND NOT coalesce(engine_trace ? 'resume',false) THEN coalesce(engine_trace,'{}'::jsonb)||'{\"resume\":{\"count\":0}}'::jsonb ELSE engine_trace END WHERE id=$2 AND actor_id=$3 AND generation=$4 AND state='running'";
 
 const QUOTA: &str = "Das Kontingent beim Anbieter ist ausgeschöpft. Bitte prüfe dein Guthaben.";
+
+/// The request did not fit the chosen model (`long`). Lumen cuts nothing and asks no second time: what helps is the
+/// person's choice.
+const TOO_LONG: &str = "Das passt nicht in das gewählte Modell. Wähle ein Modell mit größerem Fenster, hänge lange Texte als Datei an (die liest Lumen in Teilen) oder beginne ein neues Gespräch.";
 
 /// The provider refused for a limit (HTTP 429), and the engine's own retries did not help or would
 /// wait too long. The provider's words stay apart in the trace (`provider`), for the owner's app only.
@@ -844,20 +861,20 @@ pub(crate) struct Limits {
 ///   are most of it). What a step reads again from the model service's cache counts a tenth, as
 ///   services mostly charge it; where all is new a run ends after roughly 100 to 250 steps, a
 ///   multiple of what 180 s allowed.
-/// - 40 writes: what a run may change in Lumen itself, the same for every run. It stands against a
-///   run steered by content it read, which could otherwise make hundreds of changes with
-///   changing arguments; the old limit was 12 (decision of 01.12.2026: about three times that,
-///   so that work across several systems fits; the person may change the number).
+/// - 500 writes: what a run may change in Lumen itself, the same for every run. It ends a loop that
+///   keeps changing things (40 before, decision of 25.12.2026: long orders make hundreds of
+///   changes). Against a run steered by foreign content stands `acts`, which holds what it changes
+///   for her Erlaubnis, not this number.
 pub(crate) const LIMITS: Limits = Limits {
     stall: Duration::from_secs(600),
     steps: 500,
     tokens: 5_000_000,
-    writes: 40,
+    writes: 500,
 };
 pub(crate) const STALLED: &str = "Lumen hat den Lauf beendet: Zehn Minuten lang kam weder eine Ausgabe des Modells noch ein Werkzeugschritt. Was der Lauf bis dahin gespeichert hat, bleibt erhalten. Bitte erneut versuchen.";
 pub(crate) const STEPS: &str = "Lumen hat den Lauf nach 500 Schritten beendet, der Grenze für einen Lauf. Was der Lauf bis dahin gespeichert hat, bleibt erhalten. Für den Rest bitte einen neuen, kleineren Auftrag geben.";
 pub(crate) const TOKENS: &str = "Lumen hat den Lauf nach 5 Millionen Token beendet, der Grenze für einen Lauf; erneut gelesener Text zählt zu einem Zehntel. Was der Lauf bis dahin gespeichert hat, bleibt erhalten. Für den Rest bitte einen neuen, kleineren Auftrag geben.";
-pub(crate) const WRITES: &str = "Lumen hat den Lauf nach 40 Schreibaufrufen beendet, der Grenze für einen Lauf. Was der Lauf bis dahin gespeichert hat, bleibt erhalten. Für den Rest bitte einen neuen, kleineren Auftrag geben.";
+pub(crate) const WRITES: &str = "Lumen hat den Lauf nach 500 Schreibaufrufen beendet, der Grenze für einen Lauf. Was der Lauf bis dahin gespeichert hat, bleibt erhalten. Für den Rest bitte einen neuen, kleineren Auftrag geben.";
 
 /// What one run has done so far, measured against the rule.
 pub(crate) struct Progress {
@@ -943,64 +960,36 @@ impl Progress {
 
 #[derive(Default)]
 struct Wait {
-    /// The retry the engine waits for is one after the provider's own failure (5xx), not after a limit.
+    /// The engine waits after a limit (429), and what it waits for else is the provider's own failure (5xx).
+    limited: bool,
     down: bool,
     /// The engine's next attempt (ms since the epoch) the trace shows.
     shown: Option<i64>,
+    /// Its time has come: the trace shows a wait without a time or a reason.
+    asking: bool,
     quote: Option<String>,
 }
 
-/// The provider's message as the app may show it: one line, no control characters, anything that
-/// looks like a key, token or address masked, at most 300 characters. The engine appends the raw
-/// response body to its message for some answers (`Too Many Requests: {…}`); that part never passes.
-fn quote(message: &str) -> Option<String> {
-    let message = message.split(['{', '<']).next().unwrap_or("");
-    let message = message.trim_end().trim_end_matches(':');
-    let words: Vec<String> = message
-        .split(|c: char| c.is_whitespace() || c.is_control())
-        .filter(|word| !word.is_empty())
-        .map(|word| {
-            // Each run of key characters inside the word with 20+ characters and a digit becomes „…“; quotes,
-            // brackets and commas around it stay.
-            let key = |c: char| c.is_ascii_alphanumeric() || "-_./+=:%?&#~".contains(c);
-            let mut said = String::new();
-            let mut run = String::new();
-            let flush = |run: &mut String, said: &mut String| {
-                if run.chars().count() >= 20 && run.chars().any(|c| c.is_ascii_digit()) {
-                    said.push('…');
-                } else {
-                    said.push_str(run);
-                }
-                run.clear();
-            };
-            for c in word.chars() {
-                if key(c) {
-                    run.push(c);
-                } else {
-                    flush(&mut run, &mut said);
-                    said.push(c);
-                }
-            }
-            flush(&mut run, &mut said);
-            said
-        })
-        .collect();
-    let line = words.join(" ");
-    if line.is_empty() {
-        return None;
+/// `engine_trace.provider` as the views get it: a sentence Lumen itself answered the engine with, where it asks again
+/// (429, 5xx), stands as `lumen` and never as the provider's `quote`, so that no view puts it in the provider's mouth.
+pub(crate) fn marked(mut note: Value) -> Value {
+    let lumens = note["quote"].as_str().is_some_and(|said| {
+        use crate::tool_host::{BUSY, ENDED, REVOKED};
+        let database = crate::access::Error::Database.response().1;
+        crate::own_model::SENTENCES.contains(&said)
+            || [BUSY.1, ENDED.1, REVOKED, database].contains(&said)
+    });
+    if lumens {
+        note["lumen"] = note["quote"].take();
     }
-    Some(if line.chars().count() > 300 {
-        line.chars().take(299).collect::<String>() + "…"
-    } else {
-        line
-    })
+    note
 }
 
 /// What a run shows, and the worker logs, when the engine ended its request without any reply
-/// (`Observer::abandoned`). The engine's words pass the same mask as the provider's (`quote`), which hides long
+/// (`Observer::abandoned`). The engine's words pass the same mask as the provider's, which hides long
 /// names: the model is named apart.
 fn gave_up(model: &str, said: Option<&str>) -> String {
-    let said = said.and_then(quote);
+    let said = said.and_then(lumen_engine::provider_words);
     crate::worker::log("engine.abandoned", said.as_deref().unwrap_or(""));
     let said = said.map_or_else(String::new, |said| format!(" Die Engine meldet: „{said}“"));
     format!(
@@ -1011,13 +1000,14 @@ fn gave_up(model: &str, said: Option<&str>) -> String {
 impl<G: Guard> Session<'_, G> {
     /// Shows on the task what the provider's limit means for the run now, or nothing.
     async fn provider(&self, value: Option<Value>) {
-        let Some(generation) = self.run.stored() else {
+        // A throw-away run of a task, as PDF translation makes them, says it on its task all the same.
+        let Some(generation) = self.run.generation else {
             return;
         };
         let written = async {
             let mut tx = self.db.mcp_actor(self.run.actor).await?;
             let changed = sqlx::query("UPDATE tasks SET engine_trace=CASE WHEN $1::jsonb IS NULL THEN coalesce(engine_trace,'{}'::jsonb)-'provider' ELSE coalesce(engine_trace,'{}'::jsonb)||jsonb_build_object('provider',$1::jsonb) END WHERE id=$2 AND generation=$3 AND state='running'")
-                .bind(value.map(SqlJson)).bind(self.run.task).bind(generation).execute(tx.connection()).await?.rows_affected();
+                .bind(value.map(marked).map(SqlJson)).bind(self.run.task).bind(generation).execute(tx.connection()).await?.rows_affected();
             if changed == 1 {
                 sqlx::query("INSERT INTO events(data_owner,kind,payload) SELECT data_owner,'task.changed',$2 FROM tasks WHERE id=$1 AND actor_id=lumen_uid()")
                     .bind(self.run.task).bind(SqlJson(json!({"id":self.run.task}))).execute(tx.connection()).await?;
@@ -1033,33 +1023,32 @@ impl<G: Guard> Session<'_, G> {
     /// Only OpenCode retries. Each reply poll reports when it will try again.
     async fn waited(&self, retry: Option<(i64, &str)>) -> Result<(), Failure> {
         let next = retry.map(|(at, _)| at);
-        let (changed, quote) = {
+        let until = next.and_then(|next| Timestamp::from_millisecond(next).ok());
+        let rest = until.map(|until| {
+            Duration::try_from(until.duration_since(Timestamp::now())).unwrap_or_default()
+        });
+        // The engine keeps its note of a retry while that attempt runs, which has not said a word yet.
+        let asking = rest.is_some_and(|rest| rest.is_zero());
+        let (changed, quote, limited) = {
             let mut wait = self.wait.lock().map_err(|_| Failure::Other)?;
             if let Some((_, said)) = retry {
-                let key = crate::provider::text(self.cfg, "api_key");
-                // The relay's own sentence, where nobody was reached, is not the provider's words.
-                wait.quote = if said.contains(crate::tool_proxy::FAILED.1) {
-                    None
-                } else if key.is_empty() {
-                    quote(said)
-                } else {
-                    quote(&said.replace(key, "…"))
-                };
+                wait.quote = reported(self.cfg, said);
             }
-            let changed = wait.shown != next;
+            let changed = wait.shown != next || wait.asking != asking;
             wait.shown = next;
-            (changed, wait.quote.clone())
+            wait.asking = asking;
+            (changed, wait.quote.clone(), wait.limited)
         };
-        let Some(until) = next.and_then(|next| Timestamp::from_millisecond(next).ok()) else {
+        let (Some(until), Some(rest)) = (until, rest) else {
             if changed {
                 self.provider(None).await;
             }
             return Ok(());
         };
-        let rest = Duration::try_from(until.duration_since(Timestamp::now())).unwrap_or_default();
         let allowed = self.progress.lock().map_err(|_| Failure::Other)?.rest();
-        // A run that can go on later decides that with the messages of this poll (`hand_over`).
-        if rest >= allowed && !self.resumable() {
+        // A run that can go on later decides that with the messages of this poll (`hand_over`). One that cannot ends here
+        // only on a limit; what else it waits for, it only shows.
+        if rest >= allowed && !self.resumable() && limited {
             self.provider(Some(
                 json!({"state":"refused","until":until.to_string(),"quote":quote}),
             ))
@@ -1067,9 +1056,11 @@ impl<G: Guard> Session<'_, G> {
             return Err(Failure::Shown(LIMITED.into()));
         }
         if changed {
-            self.provider(Some(
-                json!({"state":"waiting","until":until.to_string(),"quote":quote}),
-            ))
+            self.provider(Some(if asking {
+                json!({"state":"waiting"})
+            } else {
+                json!({"state":"waiting","until":until.to_string(),"quote":quote})
+            }))
             .await;
         }
         Ok(())
@@ -1091,11 +1082,10 @@ impl<G: Guard> Session<'_, G> {
             });
         answered.then(|| json!({"why":mark["why"],"model":mark["model"],"from":mark["from"]}))
     }
-    /// A run with tools works in a folder of its own and keeps its engine session there.
+    /// A run whose tool listener is bound to its task can go on later: with tools it keeps its engine session in its
+    /// folder, and a Code turn's history is the server's.
     fn resumable(&self) -> bool {
-        self.run
-            .native
-            .is_some_and(|native| native.task.is_some() && native.checkpoint.is_some())
+        self.run.native.is_some_and(|native| native.task.is_some())
     }
     /// A provider that takes no request for now (429, 5xx) ends no such run: once the engine's own quick retries would
     /// leave it standing too long, or the engine gave up, her replacement takes over where she chose one; else, and
@@ -1106,15 +1096,9 @@ impl<G: Guard> Session<'_, G> {
             return Ok(());
         }
         let last = rows.last().filter(|row| self.this_turn(row));
-        // The client names a limit; a turn that ended on the provider's own failure is only "failed" there.
         let error = last.and_then(|row| row["info"]["error"]["lumen_v2"].as_str());
-        let down = match error {
-            Some("failed") => match self.raw() {
-                Some((raw, id)) => crate::taskexec_later::down(raw, id).await,
-                None => false,
-            },
-            _ => false,
-        };
+        // The turn ended on the provider's own failure, not on a request it refused.
+        let down = last.is_some_and(|row| row["info"]["error"]["down"] == true);
         let gave_up = error == Some("busy") || down;
         let (next, quote, retried_down) = {
             let wait = self.wait.lock().map_err(|_| Failure::Other)?;
@@ -1127,7 +1111,10 @@ impl<G: Guard> Session<'_, G> {
         };
         let replaced = self.fallback["active"] == true;
         // The replacement cannot do this run (her key, its model, what it cannot read or hold, an empty balance).
-        if replaced && !gave_up && matches!(error, Some("auth" | "model" | "failed" | "quota")) {
+        if replaced
+            && !gave_up
+            && matches!(error, Some("auth" | "model" | "long" | "failed" | "quota"))
+        {
             return self.without_replacement().await;
         }
         // An empty balance is no wait: only her replacement helps here, else the run ends as it did.
@@ -1141,6 +1128,12 @@ impl<G: Guard> Session<'_, G> {
             let progress = self.progress.lock().map_err(|_| Failure::Other)?;
             (progress.standing(), progress.rest())
         };
+        // The engine dates a task's answer anew with each of its attempts: the turn stands since the first failure
+        // of the row, as a Code turn's does (`refused`).
+        let relay = self.run.native.and_then(|native| native.relay.as_ref());
+        let standing = relay
+            .and_then(|(host, _)| host.answers().refused)
+            .map_or(standing, |refused| standing.max(refused.since.elapsed()));
         let until = next.and_then(|next| Timestamp::from_millisecond(next).ok());
         let rest = until.map(|until| {
             Duration::try_from(until.duration_since(Timestamp::now())).unwrap_or_default()
@@ -1211,7 +1204,7 @@ impl<G: Guard> Session<'_, G> {
         if own.is_null()
             || same
             || anonymous(&own, model)
-            || endpoint(&own, provider, named(&own)).is_err()
+            || endpoint(self.run.actor, &own, provider, named(&own)).is_err()
             || origin(self.db, self.run.actor, &own).await.is_err()
         {
             return Ok(None);
@@ -1287,14 +1280,6 @@ impl<G: Guard> Session<'_, G> {
             .await?;
         tx.commit().await?;
         Ok(())
-    }
-    /// The engine of this session without the client's translation, for what the client does not report.
-    fn raw(&self) -> Option<(&lumen_engine::Client, &str)> {
-        let (slot, id) = (self.engine.get()?, self.id.get()?);
-        let raw = self
-            .raw
-            .get_or_init(|| crate::engine_process::untranslated(&slot.engine));
-        Some((raw.as_ref()?, id))
     }
     fn mark(&self, phase: &'static str) {
         if let Ok(mut marks) = self.marks.lock() {
@@ -1387,6 +1372,84 @@ impl<G: Guard> Session<'_, G> {
     }
 }
 
+/// A Code turn's engine runs in the project's runtime: of its provider this process sees what the turn's listener was
+/// answered (`tool_host::Answers`) and the error of its last reply. With that the turn waits, takes her replacement and
+/// gives up exactly like every other run (`Session::hand_over`).
+pub(crate) struct Waiting<'a, G>(Session<'a, G>);
+
+impl<'a, G: Guard> Waiting<'a, G> {
+    pub(crate) fn new(
+        db: &'a Database,
+        run: &'a Run<'a>,
+        cfg: &'a Value,
+        fallback: &'a Value,
+        guard: &'a G,
+    ) -> Self {
+        Self(Session {
+            db,
+            run,
+            cfg,
+            fallback,
+            model: "",
+            context: "",
+            guard,
+            started: Instant::now(),
+            marks: Mutex::default(),
+            checked: Mutex::default(),
+            failure: Mutex::default(),
+            shown: Mutex::default(),
+            engine: OnceLock::new(),
+            id: OnceLock::new(),
+            receipt: OnceLock::new(),
+            reconciled: OnceLock::new(),
+            wait: Mutex::default(),
+            progress: Mutex::default(),
+            written: Mutex::default(),
+            said: Default::default(),
+        })
+    }
+    /// The refusal that stands, shown as long as the engine asks on. Like a run that stands still, the turn stands since
+    /// the first refusal of the row.
+    async fn refused(&self, refused: Option<&crate::tool_host::Refused>) -> Result<(), Failure> {
+        if let Ok(mut wait) = self.0.wait.lock() {
+            wait.limited = refused.is_some_and(|refused| refused.status == 429);
+            wait.down = refused.is_some_and(|refused| refused.status != 429);
+        }
+        if let Ok(mut progress) = self.0.progress.lock() {
+            progress.moved =
+                refused.map_or_else(Instant::now, |refused| Instant::from_std(refused.since));
+        }
+        self.0
+            .waited(refused.map(|refused| (refused.at, refused.said.as_str())))
+            .await
+    }
+    /// While the engine still asks: once its quick retries would leave the turn standing too long, it ends the exchange
+    /// (`Failure::Later`).
+    pub(crate) async fn look(
+        &self,
+        refused: Option<&crate::tool_host::Refused>,
+    ) -> Result<(), Failure> {
+        self.refused(refused).await?;
+        self.0.hand_over(&[]).await
+    }
+    /// The engine gave up with this error; `Ok` where the turn ends with it.
+    pub(crate) async fn gave_up(
+        &self,
+        refused: Option<&crate::tool_host::Refused>,
+        error: &Value,
+    ) -> Result<(), Failure> {
+        self.refused(refused).await?;
+        let created = Timestamp::now().as_millisecond();
+        self.0
+            .hand_over(&[json!({"info":{"error":error,"time":{"created":created}}})])
+            .await
+    }
+    /// She saved another connection while the turn waits with its engine.
+    pub(crate) async fn chosen(&self) -> Result<Option<Failure>, Failure> {
+        self.0.chosen().await
+    }
+}
+
 /// Usage, tool names and public activity of the run so far; a changed activity tells clients.
 async fn record(
     db: &Database,
@@ -1474,18 +1537,27 @@ impl<G: Guard> Observer for Session<'_, G> {
         }
         Ok(())
     }
-    async fn provider_retry(&self, retry: Option<(i64, &str)>) -> Result<(), ApiError> {
-        // The engine client reports only a limit (429). A run that can go on later waits out the provider's failures too.
-        let failing = match (retry, self.raw()) {
-            (None, Some((raw, id))) if self.resumable() => {
-                crate::taskexec_later::failing(raw, id).await
-            }
-            _ => None,
-        };
+    async fn provider_retry(&self, limit: Option<(i64, &str)>) -> Result<(), ApiError> {
         if let Ok(mut wait) = self.wait.lock() {
-            wait.down = failing.is_some();
+            wait.limited = limit.is_some();
         }
-        let retry = retry.or_else(|| failing.as_ref().map(|(at, said)| (*at, said.as_str())));
+        // Without a limit the wait is what `provider_down` says, which every poll asks right after.
+        if limit.is_none() {
+            return Ok(());
+        }
+        self.waited(limit)
+            .await
+            .map_err(|failure| self.stop(failure))
+    }
+    async fn provider_down(&self, retry: Option<(i64, &str)>) -> Result<(), ApiError> {
+        // Every run says what it waits for; only one that can go on later is carried on for it (`hand_over`).
+        let limited = self.wait.lock().is_ok_and(|mut wait| {
+            wait.down = !wait.limited && retry.is_some();
+            wait.limited
+        });
+        if limited {
+            return Ok(());
+        }
         self.waited(retry)
             .await
             .map_err(|failure| self.stop(failure))
@@ -1698,6 +1770,7 @@ pub(crate) fn provider_reason(error: &Value) -> Option<&'static str> {
         ),
         Some("quota") => Some(QUOTA),
         Some("busy") => Some(LIMITED),
+        Some("long") => Some(TOO_LONG),
         Some("model") => Some(
             "Das gewählte Modell ist nicht verfügbar. Prüfe die Adresse oder wähle unter Einstellungen → KI und Modelle ein anderes Modell.",
         ),
@@ -1783,11 +1856,7 @@ fn answer(message: &Value) -> Result<String, Failure> {
         let name = error["name"].as_str().unwrap_or("ProviderError");
         let mut label = if matches!(
             name,
-            "ProviderAuthError"
-                | "APIError"
-                | "UnknownError"
-                | "MessageAbortedError"
-                | "ContextOverflowError"
+            "ProviderAuthError" | "APIError" | "UnknownError" | "MessageAbortedError"
         ) {
             name.to_owned()
         } else {
@@ -1904,7 +1973,6 @@ async fn reply(
         id: OnceLock::new(),
         receipt: OnceLock::new(),
         reconciled: OnceLock::new(),
-        raw: OnceLock::new(),
         wait: Mutex::default(),
         progress: Mutex::new(progress),
         written: Mutex::default(),
@@ -2208,8 +2276,27 @@ impl<O: Observer<Error = ApiError>> Observer for Bounded<'_, O> {
     async fn waiting(&self) -> Result<bool, ApiError> {
         self.inner.waiting().await
     }
+    async fn provider_retry(&self, next: Option<(i64, &str)>) -> Result<(), ApiError> {
+        self.inner.provider_retry(next).await
+    }
+    async fn provider_down(&self, next: Option<(i64, &str)>) -> Result<(), ApiError> {
+        self.inner.provider_down(next).await
+    }
     fn abandoned(&self, said: Option<&str>) -> ApiError {
         self.inner.abandoned(said)
+    }
+}
+
+/// What the model provider said, as it may be shown or handed on: never with her key, and not the relay's own
+/// sentence where nobody was reached.
+fn reported(cfg: &Value, said: &str) -> Option<String> {
+    let key = crate::provider::text(cfg, "api_key");
+    if said.contains(crate::tool_proxy::FAILED.1) {
+        None
+    } else if key.is_empty() {
+        lumen_engine::provider_words(said)
+    } else {
+        lumen_engine::provider_words(&said.replace(key, "…"))
     }
 }
 
@@ -2231,18 +2318,56 @@ pub(crate) async fn ask(
     crate::engine_response::exchange(engine, setup, payload, None, &rule, None).await
 }
 
-/// The observer of one image analysis: only the caller's live guard matters; its token usage
-/// counts for the caller and the image model.
+/// The observer of one image analysis: the caller's live guard and the time of the tool call that asked for it;
+/// its token usage counts for the caller and the image model.
 struct Vision<'a, G: Guard> {
     guard: &'a G,
     db: &'a Database,
     actor: Uuid,
     model: &'a str,
+    cfg: &'a Value,
+    /// The answer has to be there by then: the rest of the call's time closes it.
+    until: tokio::time::Instant,
+    /// What the image model reported at its latest refusal.
+    said: Mutex<Option<String>>,
+}
+pub(crate) const UNSEEN: ApiError = ApiError(
+    StatusCode::BAD_GATEWAY,
+    "Das Bildmodell hat nicht geantwortet.",
+);
+impl<G: Guard> Vision<'_, G> {
+    /// The engine asks again at `next`: past the call's time there is nothing to wait for.
+    fn refused(&self, next: Option<(i64, &str)>) -> Result<(), ApiError> {
+        let Some((at, said)) = next else {
+            return Ok(());
+        };
+        if let Ok(mut kept) = self.said.lock() {
+            *kept = reported(self.cfg, said);
+        }
+        let ahead = u64::try_from(at.saturating_sub(Timestamp::now().as_millisecond()));
+        let left = self
+            .until
+            .saturating_duration_since(tokio::time::Instant::now());
+        if Duration::from_millis(ahead.unwrap_or(0)) < left {
+            Ok(())
+        } else {
+            Err(UNSEEN)
+        }
+    }
 }
 impl<G: Guard> Observer for Vision<'_, G> {
     type Error = ApiError;
     async fn check(&self) -> Result<(), ApiError> {
+        if tokio::time::Instant::now() >= self.until {
+            return Err(UNSEEN);
+        }
         self.guard.check().await.map_err(|_| IMAGE_CHANGED)
+    }
+    async fn provider_retry(&self, next: Option<(i64, &str)>) -> Result<(), ApiError> {
+        self.refused(next)
+    }
+    async fn provider_down(&self, next: Option<(i64, &str)>) -> Result<(), ApiError> {
+        self.refused(next)
     }
     async fn text(&self, _text: &str) -> Result<(), ApiError> {
         Ok(())
@@ -2259,14 +2384,14 @@ const IMAGE_CHANGED: ApiError = ApiError(
 
 /// The configured image expert's answer about one checked page view (a bounded JPEG). The
 /// conversation model stays unchanged; the answer is derived analysis, never a source.
-/// Returns the text and the model that produced it.
+/// Returns the text and the model that produced it; `Ok(Err)`: what the image model reported instead.
 pub(crate) async fn describe(
     db: &Database,
     actor: Uuid,
     image: &Value,
     question: &str,
     guard: &impl Guard,
-) -> Result<(String, String), ApiError> {
+) -> Result<Result<(String, String), String>, ApiError> {
     use base64::Engine as _;
     const INCOMPLETE: ApiError = ApiError(
         StatusCode::BAD_GATEWAY,
@@ -2289,9 +2414,15 @@ pub(crate) async fn describe(
             "Der anonyme OpenCode-Zugang ist derzeit deaktiviert. Bitte eine eigene KI-Anbindung mit Schlüssel oder freigegebener Anbieteradresse einrichten.",
         ));
     }
+    let address = crate::provider::text(&cfg, "base_url");
     let revoked = ApiError(
         StatusCode::FORBIDDEN,
-        "Die Adresse des Bildmodells ist nicht mehr freigegeben. Einstellungen → KI und Modelle prüfen.",
+        match crate::own_model::computer(address) {
+            Some(_) => crate::provider::refusal(address),
+            None => {
+                "Die Adresse des Bildmodells ist nicht mehr freigegeben. Einstellungen → KI und Modelle prüfen."
+            }
+        },
     );
     origin(db, actor, &cfg).await.map_err(|_| revoked)?;
     let data = image["data"].as_str().unwrap_or("");
@@ -2323,11 +2454,11 @@ pub(crate) async fn describe(
         let text = scripted(&socket, db, &asked, "", guard, None)
             .await
             .map_err(|_| INCOMPLETE)?;
-        return Ok((
+        return Ok(Ok((
             text.trim_matches(lumen_memory::unicode::whitespace)
                 .to_owned(),
             model.to_owned(),
-        ));
+        )));
     }
     let slot = engine(db, &run, &cfg, guard, true)
         .await
@@ -2342,27 +2473,45 @@ pub(crate) async fn describe(
     let body = json!({"agent":"lumen-image","model":{"providerID":provider,"modelID":name},
         "parts":[{"type":"text","text":question},
             {"type":"file","filename":"image.jpg","mime":"image/jpeg","url":format!("data:image/jpeg;base64,{data}")}]});
-    let message = ask(
-        &slot.engine,
-        &setup,
-        body,
-        &Vision {
-            guard,
-            db,
-            actor,
-            model,
-        },
-    )
-    .await
-    .map_err(|error| {
-        if error.0 == StatusCode::CONFLICT {
-            error
-        } else {
-            INCOMPLETE
+    // A few seconds of the call stay for closing the session and the receipt.
+    let until = crate::tool_host::until() - Duration::from_secs(3);
+    let watched = Vision {
+        guard,
+        db,
+        actor,
+        model,
+        cfg: &cfg,
+        until,
+        said: Mutex::default(),
+    };
+    let message = match ask(&slot.engine, &setup, body, &watched).await {
+        Ok(message) => message,
+        Err(error) if error.0 == StatusCode::CONFLICT => return Err(error),
+        Err(_) => {
+            return match watched.said.lock().ok().and_then(|mut said| said.take()) {
+                Some(said) => Ok(Err(said)),
+                None if tokio::time::Instant::now() >= until => Err(ApiError(
+                    StatusCode::GATEWAY_TIMEOUT,
+                    crate::tool_host::LATE,
+                )),
+                None => Err(INCOMPLETE),
+            };
         }
-    })?;
+    };
     let info = &message["info"];
-    let text = answer(&message).map_err(|_| INCOMPLETE)?;
+    // The engine gave up on a model that takes nothing for now (429, 5xx): what that model reported is the answer.
+    if (info["error"]["lumen_v2"] == "busy" || info["error"]["down"] == true)
+        && let Some(said) = watched.said.lock().ok().and_then(|mut said| said.take())
+    {
+        return Ok(Err(said));
+    }
+    // Only the engine's closed set of categories names a reason, never text of the answer.
+    let text = answer(&message).map_err(|_| {
+        ApiError(
+            StatusCode::BAD_GATEWAY,
+            provider_reason(&info["error"]).unwrap_or(INCOMPLETE.1),
+        )
+    })?;
     let text = text.trim_matches(lumen_memory::unicode::whitespace);
     if info["time"]["completed"].is_null()
         || info["finish"] != "stop"
@@ -2376,12 +2525,18 @@ pub(crate) async fn describe(
     if crate::provider::image_config(&current) != cfg {
         return Err(IMAGE_CHANGED);
     }
-    Ok((text.to_owned(), model.to_owned()))
+    Ok(Ok((text.to_owned(), model.to_owned())))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_request_too_long_for_the_model_says_so() {
+        let error = json!({"name":"ProviderError","lumen_v2":"long"});
+        assert_eq!(provider_reason(&error), Some(TOO_LONG));
+    }
 
     #[test]
     fn the_engine_of_a_run_is_started_for_the_model_the_run_asks_for() {
@@ -2471,6 +2626,26 @@ mod tests {
     }
 
     #[test]
+    fn a_sentence_of_lumens_own_never_stands_as_the_providers() {
+        use crate::tool_host::{BUSY, ENDED, REVOKED};
+        // The last one is what the way to the computer answers where the database fails for a moment.
+        for said in crate::own_model::SENTENCES.into_iter().chain([
+            BUSY.1,
+            ENDED.1,
+            REVOKED,
+            crate::access::Error::Database.response().1,
+        ]) {
+            let note = marked(json!({"state":"waiting","quote":said}));
+            assert_eq!(
+                (&note["lumen"], &note["quote"]),
+                (&json!(said), &Value::Null)
+            );
+        }
+        let providers = json!({"state":"waiting","quote":"Overloaded"});
+        assert_eq!(marked(providers.clone()), providers);
+    }
+
+    #[test]
     fn steps_and_tokens_of_a_run_are_counted_once_per_message() {
         let limits = Limits {
             stall: Duration::from_secs(1),
@@ -2506,7 +2681,7 @@ mod tests {
         assert!(LIMITS.tokens == 5_000_000 && TOKENS.contains("nach 5 Millionen Token"));
         assert!(
             WRITES.contains(&format!("nach {} Schreibaufrufen", LIMITS.writes))
-                && LIMITS.writes == 40
+                && LIMITS.writes == 500
         );
     }
 
@@ -2625,6 +2800,14 @@ mod tests {
         assert_eq!(
             trace(&rows, "fixture/one")["spent"],
             json!({"steps":3,"tokens":95,"cached":30})
+        );
+        // An answer that broke off shows the calls it ran and counts nothing here: the relay counts it.
+        let broken = json!({"info":{"id":"d","role":"assistant","finish":"broken"},"parts":[{"type":"tool","tool":"write","state":{"status":"completed"}}]});
+        let traced = trace(&[rows, vec![broken]].concat(), "fixture/one");
+        assert_eq!(traced["spent"]["steps"], 3);
+        assert_eq!(
+            traced["tools"],
+            json!([{"name":"write","state":"completed"}])
         );
     }
 
@@ -2863,35 +3046,35 @@ mod tests {
     }
 
     #[test]
-    fn provider_quote_is_one_masked_bounded_line() {
+    fn the_way_her_provider_named_leads_to_that_model() {
+        let api = "https://opencode.ai/inference/anthropic/v1";
+        let cfg = json!({"provider":"opencode","api_key":"k","model":"opencode/claude-from-tomorrow","model_info":{
+            "id":"opencode/claude-from-tomorrow","npm":"@ai-sdk/anthropic","api":api}});
+        let reached = |name| {
+            endpoint(Uuid::nil(), &cfg, "opencode", name)
+                .map(|(package, target)| (package, target.base_url))
+        };
         assert_eq!(
-            quote("Rate limit\n\u{1b}[31mreached.\tKey sk-proj-a1B2c3D4e5F6g7H8i9J0 used"),
-            Some("Rate limit [31mreached. Key … used".into())
+            reached("claude-from-tomorrow"),
+            Ok(("@ai-sdk/anthropic".into(), api.into()))
         );
+        // Another model of the run goes the usual way of the provider.
         assert_eq!(
-            quote("see https://example.com/workspace/0123456789abcdef/go now").as_deref(),
-            Some("see … now")
+            reached("another-from-tomorrow").map(|(package, _)| package),
+            Ok("@ai-sdk/openai-compatible".into())
         );
-        assert_eq!(
-            quote("key 'sk-proj-a1B2c3D4e5F6g7H8i9J0', used (sk-a1B2c3D4e5F6g7H8i9J0) sk-a1B2c3D4e5F6g7H8i9J0,").as_deref(),
-            Some("key '…', used (…) …,")
-        );
-        assert_eq!(quote(" \n "), None);
-        assert_eq!(
-            quote("Too Many Requests: {\"error\":{\"code\":\"SECRET\"}}").as_deref(),
-            Some("Too Many Requests")
-        );
-        assert_eq!(quote("{\"error\":\"SECRET\"}"), None);
-        let long = quote(&"Kontingent ".repeat(60)).unwrap();
-        assert_eq!(long.chars().count(), 300);
-        assert!(long.ends_with('…'));
     }
 
     #[test]
     fn an_own_address_may_be_http_and_the_scheme_of_no_other_is_taken_on_trust() {
         let reached = |address: &str| {
-            endpoint(&json!({"base_url": address}), "custom", "model")
-                .map(|(_, target)| target.base_url)
+            endpoint(
+                Uuid::nil(),
+                &json!({"base_url": address}),
+                "custom",
+                "model",
+            )
+            .map(|(_, target)| target.base_url)
         };
         assert_eq!(
             reached("http://10.0.0.5:11434/v1"),

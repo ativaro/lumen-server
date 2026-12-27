@@ -49,5 +49,11 @@ async page => {
   await more.click();
   await spam.waitFor({state:'visible'});
   assert(!await spam.isEnabled(), 'Read-only users cannot move mail');
+  // An older short analysis whose model takes nothing for now says why.
+  await page.goto(base + '&analysis=1');
+  await page.getByRole('button', {name:'Mit Lumen besprechen',exact:true}).click();
+  await page.getByText('Frühere Kurzanalysen').click({timeout:5000});
+  const why = await page.locator('.li-analysis .provider-note').textContent({timeout:5000}).catch(()=>'');
+  assert(why.includes('Wartet auf das Modell. Nächster Versuch:') && why.includes('Overloaded'), 'A waiting analysis says why: ' + why);
   return {forward_inline:true,draft_preserved:true,spam_roundtrip:true,bulk:true,setup_link:true,readonly:true,no_send:true};
 }

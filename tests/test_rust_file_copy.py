@@ -128,7 +128,23 @@ def test_copy_readonly_share_is_independent_after_revocation(ready,request):
     assert reader.get('/api/files/'+body['operation_id']+'/content').content == ready['raw']
 
 
-@pytest.mark.parametrize('fault',['hash','too_large','local_destination','unchecked_destination','no_scratch','processing_busy'])
+def test_a_copy_stays_local_where_drive_does(ready,request):
+    owner = ready['owner']
+    file = source(ready)
+    with connection() as db:
+        db.execute("UPDATE storage_targets SET reserve_bytes=0,reserve_percent=0 WHERE id='local-data'")
+        db.execute("UPDATE storage_classes SET target_id='local-data' WHERE name='data'")
+    rust = request.getfixturevalue('rust_server')
+    path = '/api/files/'+str(file['id'])+'/copy'
+    body = {'operation_id':str(uuid4()),'name':'Local.pdf','revision':1}
+    response = rust.post(path,headers=auth(owner),json=body)
+    assert response.status_code == 200, response.text
+    assert response.json()['storage_target'] == 'local-data'
+    assert rust.post(path,headers=auth(owner),json=body).json() == response.json()
+    assert owner.get('/api/files/'+body['operation_id']+'/content').content == ready['raw']
+
+
+@pytest.mark.parametrize('fault',['hash','too_large','no_scratch','processing_busy'])
 def test_copy_storage_integrity_capacity_and_processing_guards(ready,request,monkeypatch,fault):
     owner = ready['owner']
     file = source(ready)
@@ -142,17 +158,13 @@ def test_copy_storage_integrity_capacity_and_processing_guards(ready,request,mon
             db.execute('UPDATE files SET sha256=%s WHERE id=%s',('0'*64,file['id']))
         elif fault=='too_large':
             db.execute('UPDATE files SET size=%s WHERE id=%s',(512*1024**2+1,file['id']))
-        elif fault=='local_destination':
-            db.execute("UPDATE storage_classes SET target_id='local-data' WHERE name='data'")
-        elif fault=='unchecked_destination':
-            db.execute('UPDATE storage_targets SET checked_at=NULL WHERE id=%s',(ready['target'],))
     rust = request.getfixturevalue('rust_server')
     with connection() as db:
         if fault=='processing_busy':
             for key in (86249070,86249071):
                 db.execute('SELECT pg_advisory_xact_lock(%s)',(key,))
         result = rust.post(path,headers=auth(owner),json=body)
-    assert result.status_code == {'hash':409,'too_large':413,'local_destination':409,'unchecked_destination':409,'no_scratch':503,'processing_busy':503}[fault], result.text
+    assert result.status_code == {'hash':409,'too_large':413,'no_scratch':503,'processing_busy':503}[fault], result.text
     assert owner.get('/api/files/'+body['operation_id']).status_code == 404
 
 

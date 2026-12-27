@@ -113,7 +113,7 @@ fail() { printf 'Lumen: ' >&2; text "$@" >&2; printf '\n' >&2; exit 1; }
 
 fetch() { # name file
     curl --fail --silent --show-error --location --proto '=https,file' --proto-redir '=https' \
-        --connect-timeout 15 --max-time 900 --output "$2" "$package_url/$1" ||
+        --connect-timeout 15 --max-time 900 --retry 2 --retry-all-errors --output "$2" "$package_url/$1" ||
         fail fetch_failed "$1"
 }
 

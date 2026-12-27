@@ -10,16 +10,17 @@ use tokio::{
     sync::oneshot,
 };
 
-const USAGE: &str = "Usage: lumen-backend api | migrate | worker [--once STEP|--health] | tool | isolate SPEC | tool-host | task-context | paired-tasks | note-create | photo-codec DIR PARENT MODE MIME | photo-raster DIR MIME MODE | speakers DIR MODEL RUNTIME | photo-publish | photo-import | pdf-codec DIR PARENT | pdf-export | text-transform | compose-pdf | memory-install DIR | code-runtime [--health] | container-install ACTION | chart-init | probe URL --status CODE [--contains TEXT] | backup-device CONTROL_DIRECTORY DEVICE_NAME FULL_UNIT [DATABASE_UNIT] | update-probe protocol|health|active|managed|bridges|capacity | diagnostics init PRIVATE_DIR HTTPS_ORIGIN LUMEN_ORIGIN | diagnostics serve PRIVATE_DIR\nLUMEN_RUST_LISTEN defaults to 127.0.0.1:8090.\nAPI and internal worker modes require LUMEN_DATABASE_URL and LUMEN_ORIGIN. The worker owns the clock and every queue. Diagnostics uses its own private configuration, without app database or model initialization.";
+const USAGE: &str = "Usage: lumen-backend api | migrate | worker [--once STEP|--health] | tool | isolate SPEC | tool-host | task-context | paired-tasks | note-create | photo-codec DIR PARENT MODE MIME | photo-raster DIR MIME MODE | speakers DIR MODEL RUNTIME | photo-publish | photo-import | pdf-codec DIR PARENT | pdf-export | text-transform | compose-pdf | memory-install DIR | engine-fetch | code-runtime [--health] | container-install ACTION | chart-init | probe URL --status CODE [--contains TEXT] | backup-device CONTROL_DIRECTORY DEVICE_NAME FULL_UNIT [DATABASE_UNIT] | update-probe protocol|health|active|managed|bridges|capacity | diagnostics init PRIVATE_DIR HTTPS_ORIGIN LUMEN_ORIGIN | diagnostics serve PRIVATE_DIR\nLUMEN_RUST_LISTEN defaults to 127.0.0.1:8090.\nAPI and internal worker modes require LUMEN_DATABASE_URL and LUMEN_ORIGIN. The worker owns the clock and every queue. Diagnostics uses its own private configuration, without app database or model initialization.";
 
 fn main() -> Result<(), Box<dyn Error>> {
-    // chromium: the browser of Lumen's computer is this program under that name.
+    // chromium and lumen-tool: the browser of Lumen's computer and the way of its commands to the tools of
+    // their run are this program under these names.
     let mut called = env::args_os();
-    if called
-        .next()
-        .is_some_and(|name| Path::new(&name).file_name() == Some(OsStr::new("chromium")))
-    {
-        return Err(lumen_backend::own_computer::browser(called).into());
+    let name = called.next().unwrap_or_default();
+    match Path::new(&name).file_name().and_then(OsStr::to_str) {
+        Some("chromium") => return Err(lumen_backend::own_computer::browser(called).into()),
+        Some("lumen-tool") => std::process::exit(lumen_backend::own_computer::tool_call(called)),
+        _ => {}
     }
     // isolate: restrict this still single-threaded process, then become the helper program.
     let arguments: Vec<_> = env::args().skip(1).collect();
@@ -184,19 +185,16 @@ async fn serve(arguments: Vec<String>) -> Result<(), Box<dyn Error>> {
     {
         return lumen_backend::memory_install::run(target).await;
     }
+    if arguments == ["engine-fetch"] {
+        lumen_backend::engine_program::fetch().await;
+        return Ok(());
+    }
     // code-runtime: bound a Git child's heap, then become it.
     if arguments
         .first()
         .is_some_and(|mode| mode == "code-git-exec")
     {
         return Err(lumen_backend::coderun::git_exec(&arguments[1..]).into());
-    }
-    // code-runtime: the engine's shell is this program under another name.
-    if env::args()
-        .next()
-        .is_some_and(|name| name.ends_with("lumen-code-shell"))
-    {
-        std::process::exit(lumen_backend::coderun::shell(&arguments).await);
     }
     if let [mode, command] = arguments.as_slice()
         && mode == "code-ssh-command"
@@ -264,6 +262,8 @@ async fn serve(arguments: Vec<String>) -> Result<(), Box<dyn Error>> {
             eprintln!("lumen-backend TCP_NODELAY could not be enabled");
         }
     });
+    lumen_backend::resume_meetings(&database).await;
+    tokio::spawn(lumen_backend::engine_program::keep());
     let router = api::router(database.clone());
     let (stop, stopped) = oneshot::channel();
     let (push_stop, push_stopped) = oneshot::channel();
@@ -273,6 +273,16 @@ async fn serve(arguments: Vec<String>) -> Result<(), Box<dyn Error>> {
     ));
     let (hints_stop, hints_stopped) = oneshot::channel();
     let hints = tokio::spawn(lumen_backend::hints::run(database.clone(), hints_stopped));
+    let (recordings_stop, recordings_stopped) = oneshot::channel();
+    let recordings = tokio::spawn(lumen_backend::meeting_recording::run(
+        database.clone(),
+        recordings_stopped,
+    ));
+    let (said_stop, said_stopped) = oneshot::channel();
+    let said = tokio::spawn(lumen_backend::chat_said::run(
+        database.clone(),
+        said_stopped,
+    ));
     // auth: the login budget keys on the TCP peer, or on the trusted gateway's client entry.
     lumen_backend::access::trust_forwarding_proxy();
     let serving = axum::serve(
@@ -295,10 +305,16 @@ async fn serve(arguments: Vec<String>) -> Result<(), Box<dyn Error>> {
     let _ = stop.send(());
     let _ = push_stop.send(());
     let _ = hints_stop.send(());
+    let _ = recordings_stop.send(());
+    let _ = said_stop.send(());
     tokio::time::timeout(Duration::from_secs(10), async {
+        // What a meeting still waits to have written is noted before the database goes.
+        lumen_backend::close_meetings().await;
         (&mut serving).await?;
         push.await.map_err(std::io::Error::other)?;
         hints.await.map_err(std::io::Error::other)?;
+        recordings.await.map_err(std::io::Error::other)?;
+        said.await.map_err(std::io::Error::other)?;
         database.close().await;
         Ok::<(), std::io::Error>(())
     })

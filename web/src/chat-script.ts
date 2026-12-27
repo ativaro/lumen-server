@@ -1,6 +1,11 @@
 // The transcript of a meeting and the times of its minutes. A time of the minutes is written [mm:ss] in the words of the
 // message (so every device reads it); it names the line said that long after the first sentence of the meeting.
 export type Line = { number: number; at: string; from: string; words: string };
+/** What a line says where a sentence could not be written down (`meeting_script.rs`); shown in her language. */
+export const MISSING = "[Hier fehlt etwas]";
+
+/** The signs one answers a message, or somebody in a meeting, with at a click. */
+export const signs = ["👍", "❤️", "😂", "🎉"];
 
 /** How far from a time a line may lie and still be the one it names: the clocks of a line and of a model differ by a second or two. */
 export const NEAR = 3;

@@ -163,6 +163,8 @@ pub struct State {
     pub attempted_day: String,
     pub recovery: Option<Recovery>,
     pub snapshot: Option<String>,
+    /// Why the last update did not happen, for the page.
+    pub reason: Option<crate::update_window::Reason>,
     /// The new image of the update service, while it still has to take over.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub renewal: Option<String>,

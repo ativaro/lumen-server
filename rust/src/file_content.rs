@@ -781,7 +781,7 @@ async fn serve(reader: Reader, preview: bool) -> Result<Response, ApiError> {
         None
     };
     let prepare = async {
-        let source = Object::open(location.ok_or(DAMAGED)?, pdf).await?;
+        let source = Object::open(location.ok_or(DAMAGED)?).await?;
         if bound {
             verified(source, &row, pdf).await
         } else {

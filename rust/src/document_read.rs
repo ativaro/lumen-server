@@ -468,6 +468,16 @@ pub(crate) async fn decode(
                     .as_array_mut()
                     .ok_or("parse_failed")?
                     .push(json!(blank));
+                // Not read only because its time ran out: said apart, the file is not damaged.
+                if value["late"] == true {
+                    if coverage["pages_late"].is_null() {
+                        coverage["pages_late"] = json!([]);
+                    }
+                    coverage["pages_late"]
+                        .as_array_mut()
+                        .ok_or("parse_failed")?
+                        .push(json!(blank));
+                }
                 done = Some(blank);
             } else {
                 let (Some(part), Some(method)) = (value["text"].as_str(), value["method"].as_str())
@@ -542,7 +552,9 @@ pub(crate) async fn decode(
     if cut.is_none() && format != "text" && offset == 0 && portion.text.trim().is_empty() {
         // Nothing readable is not the same as nothing written.
         let unread = coverage["pages_unreadable"].as_array();
-        return Err(if unread.is_some_and(|pages| !pages.is_empty()) {
+        return Err(if coverage["pages_late"].is_array() {
+            "resource_limit"
+        } else if unread.is_some_and(|pages| !pages.is_empty()) {
             "parse_failed"
         } else {
             "no_content"

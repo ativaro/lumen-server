@@ -2,7 +2,10 @@ async page => {
   // Her window of Lumen beside a chat ("Nur ich"): she allows what Lumen held there, and without reloading the answer that tells
   // how it went stands below the one that said "waits", as the automatic continuation, without the text Lumen wrote itself;
   // what she allowed can still be taken back there, and her next question goes on from the continuation (`wake::allowed`,
-  // `chat::ask`). Mocked API; no model is reached; 1280 and 375 px.
+  // `chat::ask`). A change to a note that waits for her yes stands there too, in her Lumen column and in the box under her
+  // question, with the card of the conversation: she allows it once and reads there what came of it, without a second clock;
+  // a device that may not read changes hears only that something waits. Mocked API; no model is reached; 1280 and 375 px,
+  // the change at 1440 and 390 px.
   const origin = new URL(page.url()).origin;
   if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(origin)) throw Error('Synthetic loopback fixture required');
   await page.unrouteAll({ behavior: 'ignoreErrors' });
@@ -20,6 +23,12 @@ async page => {
   const say = { id: '70000000-0000-4000-8000-000000000001', seq: 1, sender: ben.id, text: 'Bitte leg alles ab.', note: null, about: null, created };
   const room = { id: chat, kind: 'group', name: 'Kantine', icon: 'house', muted: false, unread: 0, members: [anna, ben].map(member), last: say };
   let provider = false;
+  // `change`: what became of the change each run proposed. A device that may not read them is told no number (`blind`).
+  let change = null, blind = false, read = 0, unlisted = 0;
+  const made = (n, message, question) => ({ task: '90000000-0000-4000-8000-00000000001' + n, key: 'k1' + n, message, created, state: 'completed', question, result: 'Ich habe eine Änderung an der Liste vorbereitet.',
+    steps: blind ? null : 0, waiting: Object.values(change)[n - 1] === 'pending' ? 1 : 0, proposals: blind ? null : 1, woken: false, about: null, cards: [], sent: true });
+  const proposal = task => ({ id: 'a' + task.slice(1), task_id: task, document_id: '80000000-0000-4000-8000-000000000001', operation: 'remember', title: 'Einkauf', body: '- Milch\n- Eier',
+    before: { kind: 'note', title: 'Einkauf', body: '- Milch', revision: 1 }, created, state: change[task], expired: false, applied_automatically: false });
   const first = () => ({ task: '90000000-0000-4000-8000-000000000001', key: 'k1', message: null, created, state: 'completed', question: 'Lies den Chat und leg einen Ordner an.', result: waits, steps: 1, waiting: allowed ? 0 : 1, woken: false, about: null, cards: [] });
   // The same run while it waits for the model provider: her yes is taken already, and the column says what it waits for.
   const waiting = () => ({ ...first(), state: 'queued', result: null, engine_trace: { provider: { state: 'waiting' } } });
@@ -34,7 +43,14 @@ async page => {
     if (path === '/api/status') return send({ ready: true });
     if (path === '/api/me') return send({ user: anna, can_create: true });
     if (path === '/api/chats' && method === 'GET') return send({ chats: [room], names });
-    if (path === '/api/chats/' + chat && method === 'GET') return send({ ...room, admin: false, messages: [say], marks: [], reactions: [], links: [], names, pins: [], older: false, more: false, runs: provider ? [waiting()] : allowed ? [first(), next] : [first()] });
+    if (path === '/api/chats/' + chat && method === 'GET') return send({ ...room, admin: false, messages: [say], marks: [], reactions: [], links: [], names, pins: [], older: false, more: false, runs: change ? [made(1, say.id, null), made(2, null, 'Und Salz dazu.')] : provider ? [waiting()] : allowed ? [first(), next] : [first()] });
+    const listed = /^\/api\/tasks\/([^/]+)\/proposals$/.exec(path);
+    if (listed && change) {
+      read++;
+      return unlisted === 403 ? route.fulfill({ status: 403, json: { detail: 'Dieser Zugriff ist für diese Sitzung nicht freigegeben.' } }) : send(unlisted ? [] : [proposal(listed[1])]);
+    }
+    const allow = /^\/api\/proposals\/([^/]+)\/approve$/.exec(path);
+    if (allow && method === 'POST') { change['9' + allow[1].slice(1)] = 'applied'; return send({}); }
     if (path === '/api/acts') return send([allowed ? { ...step, state: 'done', can_decide: false, can_undo: true } : step]);
     if (path === '/api/acts/decision' && method === 'POST') { decided.push(request.postDataJSON()); allowed = true; return send({ ...step, state: 'done', can_decide: false, can_undo: true }); }
     if (path.endsWith('/lumen') && method === 'POST') { asked.push(request.postDataJSON()); return send({ task: '90000000-0000-4000-8000-000000000003' }); }
@@ -85,12 +101,58 @@ async page => {
   await page.getByRole('button', { name: 'Lumen öffnen' }).click();
   const column = page.locator('.ch-side[aria-label=Lumen]'), card = column.locator('.approval-card');
   await card.waitFor();
-  await column.getByText('Wartet auf den Anbieter').waitFor({ timeout: 5000 }).catch(() => assert(false, 'The column says it works while it waits for the provider'));
+  await column.getByText('Wartet auf das Modell').waitFor({ timeout: 5000 }).catch(() => assert(false, 'The column says it works while it waits for the provider'));
   assert(await column.getByText('Lumen arbeitet …').count() === 0, 'Both is said');
   await card.getByRole('button', { name: 'Erlauben', exact: true }).click({ timeout: 5000 }).catch(() => assert(false, 'No yes in the column while the run waits for the provider'));
   for (let i = 0; i < 50 && !decided.length; i++) await page.waitForTimeout(100);
   assert(decided.length === 1 && decided[0].allow === true, 'Her yes: ' + JSON.stringify(decided));
   if (process.env.BILDER) await page.screenshot({ path: process.env.BILDER + '/chat-lumen-wartet.png' });
+  for (const width of [1440, 390]) {
+    provider = false; blind = false; read = 0;
+    change = { '90000000-0000-4000-8000-000000000011': 'pending', '90000000-0000-4000-8000-000000000012': 'pending' };
+    await page.setViewportSize({ width, height: width < 500 ? 780 : 900 });
+    await page.goto(origin + '/?app=chat&chat=' + chat);
+    // The box under her question, then her Lumen column: one card each.
+    for (const place of ['.ch-lumen', '.ch-side[aria-label=Lumen]']) {
+      if (place !== '.ch-lumen') await page.getByRole('button', { name: 'Lumen öffnen' }).click();
+      const here = page.locator(place), yes = here.getByRole('button', { name: 'Einmal erlauben' });
+      await here.getByText('Notiz überarbeiten').waitFor({ timeout: 10000 });
+      assert(await yes.count() === 1 && await here.getByText('Wartet auf deine Erlaubnis', { exact: true }).count() === 1, 'No card in ' + place);
+      assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'The card makes the page wider at ' + width);
+      await yes.scrollIntoViewIfNeeded();
+      if (process.env.BILDER) await page.screenshot({ path: process.env.BILDER + '/' + (process.env.THEME || 'glass') + '-karte-' + (place === '.ch-lumen' ? 'kasten-' : 'spalte-') + width + '.png' });
+      // By keyboard, as on the card of the conversation.
+      await yes.focus();
+      await page.keyboard.press('Enter');
+      await here.getByText('Übernommen', { exact: true }).waitFor({ timeout: 10000 });
+      assert(await yes.count() === 0 && await here.getByRole('button', { name: 'Änderung zurücknehmen' }).count() === 1, 'Not what came of it with its way back in ' + place);
+      assert(await here.getByRole('button', { name: 'Gespräch öffnen' }).or(here.getByRole('link', { name: 'Gespräch öffnen' })).count() === 1, 'The way to the conversation is gone in ' + place);
+    }
+    // No clock of its own: the card reads when the chat does.
+    const before = read;
+    await page.waitForTimeout(5000);
+    assert(read === before && read <= 8, 'The cards poll: ' + before + ' -> ' + read);
+    // A device that may not read changes: that something waits, and no card. (The copy of the chat kept on the device may
+    // still show for a moment what this session saw before, so the reads are counted from the fresh state on.)
+    blind = true;
+    change = { '90000000-0000-4000-8000-000000000011': 'pending', '90000000-0000-4000-8000-000000000012': 'pending' };
+    await page.goto(origin + '/?app=chat&chat=' + chat);
+    const box = page.locator('.ch-lumen');
+    await box.getByText('Wartet auf deine Erlaubnis im Browser oder am Handy').waitFor({ timeout: 10000 });
+    read = 0;
+    await page.waitForTimeout(1000);
+    assert(await box.getByRole('button', { name: 'Einmal erlauben' }).count() === 0 && read === 0, 'A card where none can be read');
+    // A device that may read the conversations but not what the change is about: it is counted and listed to nobody here,
+    // or the window may not ask at all. Either way the box says that it waits, and shows no error.
+    for (const refused of [false, true]) {
+      blind = false; unlisted = refused ? 403 : 200;
+      await page.goto(origin + '/?app=chat&chat=' + chat);
+      await box.getByText('Wartet auf deine Erlaubnis im Browser oder am Handy').waitFor({ timeout: 10000 });
+      assert(await box.getByRole('button', { name: 'Einmal erlauben' }).count() === 0 && await box.getByRole('alert').count() === 0, 'Not only that it waits: ' + unlisted);
+    }
+    unlisted = 0;
+    change = null;
+  }
   assert(!errors.length, 'Page errors: ' + errors.join('; '));
   return { passed: true, results };
 }

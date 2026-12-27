@@ -20,6 +20,7 @@ export function Recorder({
 }) {
   const [active, setActive] = useState(false),
     [pending, setPending] = useState(false);
+  const small = useRef<Blob | undefined>(undefined);
   const [blob, setBlob] = useState<Blob | null>(null),
     [url, setUrl] = useState(""),
     [title, setTitle] = useState("");
@@ -73,12 +74,15 @@ export function Recorder({
         },
         autoStop,
         threshold,
+        undefined,
+        true,
       );
       if (mounted.current && !discard.current) {
         if (value.blob.size <= 44)
           setError(tr("Es wurde kein Audio aufgenommen."));
         else {
           setTitle(tr("Aufnahme") + " " + new Date().toLocaleString(locale(), { dateStyle: "short", timeStyle: "short" }));
+          small.current = value.small;
           setBlob(value.blob);
           if (value.interrupted)
             setError(
@@ -112,7 +116,8 @@ export function Recorder({
     setError("");
     try {
       // The title becomes the file name in the personal Lumen Drive.
-      await save(blob, title.trim().replace(/[/\\]/g, "-"), toText);
+      // Kept small where the browser can; the WAV is what plays here before saving.
+      await save(small.current ?? blob, title.trim().replace(/[/\\]/g, "-"), toText);
       if (mounted.current) setBlob(null);
     } catch (e) {
       if (mounted.current) setError((e as Error).message);

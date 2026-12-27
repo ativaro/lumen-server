@@ -9,7 +9,7 @@ use crate::{
     api::{ApiError, invalid},
     chat, chat_meetings,
     file_storage::{DAMAGED, Object},
-    livekit, notification_delivery as delivery,
+    livekit, meeting_recording, notification_delivery as delivery,
 };
 use axum::{
     Json,
@@ -109,6 +109,16 @@ pub(crate) fn slot() -> Result<SemaphorePermit<'static>, ApiError> {
     GUESTS.try_acquire().map_err(|_| BUSY)
 }
 
+/// The same for one that waits its turn: the guests of a meeting all come in when it begins, and each press on "join",
+/// each question at the door and each message is a short one. A page that only reads again asks again by itself.
+pub(crate) async fn turn() -> Result<SemaphorePermit<'static>, ApiError> {
+    tokio::time::timeout(Duration::from_secs(10), GUESTS.acquire())
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .ok_or(BUSY)
+}
+
 /// One part to the one who downloads. `false`: they are gone, or took nothing `within` that time.
 async fn handed<T>(send: &Sender<T>, part: T, within: Duration) -> bool {
     matches!(
@@ -126,6 +136,13 @@ pub(crate) struct Asking {
     key: String,
 }
 
+/// Whether somebody records the meeting a view names: beside `meeting`, said before a microphone opens. The preview
+/// and the members' look at the view say the same.
+fn taped(view: &Value) -> Value {
+    let meeting: Option<Uuid> = view["meeting"].as_str().and_then(|id| id.parse().ok());
+    json!(meeting.is_some_and(|id| meeting_recording::taping().contains(&id)))
+}
+
 /// Everything a guest sees. `meeting` only says whether one can be joined.
 pub(crate) async fn look(
     State(db): State<Database>,
@@ -135,6 +152,7 @@ pub(crate) async fn look(
     let (guest, number) = claimed(&body.key)?;
     let _slot = slot()?;
     let mut view = db.guest_view(guest, number).await?.ok_or(LINK)?;
+    view["recording"] = taped(&view);
     view["meeting"] = json!(view["meeting"].is_string() && livekit::load().is_some());
     Ok(Json(view))
 }
@@ -156,7 +174,7 @@ pub(crate) async fn write(
     let Json(body) = body.map_err(|_| invalid())?;
     let (guest, number) = claimed(&body.key)?;
     let text = chat::written(&body.text)?;
-    let _slot = slot()?;
+    let _slot = turn().await?;
     let stored = db
         .guest_send(guest, number, &text, body.id)
         .await
@@ -200,7 +218,7 @@ pub(crate) async fn file(
     };
     let size = u64::try_from(size).map_err(|_| DAMAGED)?;
     let slot = DOWNLOADS.try_acquire().map_err(|_| BUSY_FILES)?;
-    let mut source = Object::open(location, false).await?;
+    let mut source = Object::open(location).await?;
     let (send, receive) = tokio::sync::mpsc::channel::<Result<Bytes, std::io::Error>>(1);
     tokio::spawn(async move {
         let _slot = slot;
@@ -248,7 +266,7 @@ pub(crate) async fn meet(
 ) -> Result<Json<Value>, ApiError> {
     let Json(body) = body.map_err(|_| invalid())?;
     let (guest, number) = claimed(&body.key)?;
-    let _slot = slot()?;
+    let _slot = turn().await?;
     let view = db.guest_view(guest, number).await?.ok_or(LINK)?;
     let live = livekit::load().ok_or(NO_MEETING)?;
     let meeting: Uuid = view["meeting"]
@@ -347,6 +365,7 @@ pub(crate) async fn preview(
         .execute(tx.connection())
         .await?;
     let mut view = seen?.ok_or(DAMAGED)?;
+    view["recording"] = taped(&view);
     view["meeting"] = json!(view["meeting"].is_string());
     Ok(json!({"name": name, "since": since, "today": today, "view": view}))
 }
@@ -452,6 +471,7 @@ pub(crate) async fn view(
         .ok_or(ENDED)?;
     let mut seen = tx.as_guest(guest, number).await?.ok_or(ENDED)?;
     tx.commit().await?;
+    seen["recording"] = taped(&seen);
     seen["meeting"] = json!(seen["meeting"].is_string());
     Ok(Json(seen))
 }

@@ -2,6 +2,7 @@
 //! (`crate::calendar_google` reads those over the person's connection).
 mod write;
 use crate::api::ApiError;
+use crate::held::Watched as _;
 use axum::http::StatusCode;
 use futures_util::StreamExt;
 use jiff::{
@@ -53,6 +54,7 @@ impl Client {
             .bearer_auth(&self.token)
             .header("accept", "application/json")
             .header("prefer", "outlook.timezone=\"UTC\"")
+            .watched()
             .send()
             .await
             .map_err(|_| invalid())?;
@@ -226,6 +228,16 @@ fn moment(google: bool, row: &Value, key: &str) -> Result<String, ApiError> {
     };
     Ok(crate::calendar_recurrence::iso(stamp, offset))
 }
+/// The description and location a change of a stored event does not name are the event's own.
+pub(crate) fn unnamed_stay(values: &Value, before: &Value) -> Value {
+    let mut values = values.clone();
+    for key in ["description", "location"] {
+        if values[key].is_null() {
+            values[key] = before[key].clone();
+        }
+    }
+    values
+}
 pub(crate) fn fields(google: bool, row: &Value) -> Result<Value, ApiError> {
     let id = identity(row)?;
     let start = moment(google, row, "start")?;
@@ -305,6 +317,12 @@ mod tests {
         ] {
             assert!(next_page(&original, value).is_err());
         }
+    }
+    #[test]
+    fn only_what_a_change_leaves_out_is_taken_from_the_event() {
+        let before = json!({"description":"Karte","location":"Praxis"});
+        let values = unnamed_stay(&json!({"description":null,"location":""}), &before);
+        assert_eq!(values, json!({"description":"Karte","location":""}));
     }
     /// Both providers' events in the one shape, and the times a Microsoft change is written with.
     #[test]

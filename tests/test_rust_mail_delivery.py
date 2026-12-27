@@ -75,11 +75,16 @@ def approve(owner, user, value, native):
     return value
 
 
-@pytest.mark.parametrize("regular", [False, True])
+# `local`: files of the apps may stay local (docs/storage.md), a mail with attachments needs no extra storage.
+@pytest.mark.parametrize("regular,local", [(False, False), (True, False), (True, True)])
 def test_native_mime_delivery_preserves_headers_inline_and_binary(
-    inbox_target, smtp_server, imap_server, request, monkeypatch, tmp_path, regular
+    inbox_target, smtp_server, imap_server, request, monkeypatch, tmp_path, regular, local
 ):
     owner, user, body, value, native = prepare(imap_server, smtp_server, request, monkeypatch, tmp_path)
+    if local:
+        with connection() as db:
+            db.execute("UPDATE storage_targets SET reserve_bytes=0,reserve_percent=0 WHERE id='local-data'")
+            db.execute("UPDATE storage_classes SET target_id='local-data' WHERE name='app_data'")
     binary = bytes(range(256)) * 1000
     name = "Grüsse " + ("日本語" * 30) + ".bin"
     image = BytesIO()

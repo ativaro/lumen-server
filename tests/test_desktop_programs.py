@@ -307,10 +307,12 @@ def test_an_unwatched_run_and_a_routine_only_read_and_only_where_selected(rust_s
         task = running(owner, user)
         with connection() as db:
             task = db.execute("UPDATE tasks SET watched=false WHERE id=%s RETURNING *", (task["id"],)).fetchone()
-        assert relay(rust_server, task, saved, 1).status_code == 403
         assert relay(rust_server, task, saved, 2, "tools/list").status_code == 200
-        assert relay(rust_server, task, saved, 3).status_code == 403
         assert relay(rust_server, task, saved, 4, name="read_page").status_code == 200
+        # A change waits for her on a card: it does not reach the program, and the run starts nothing new.
+        held = relay(rust_server, task, saved, 3)
+        assert held.status_code == 403 and "Karte" in held.text, held.text
+        assert relay(rust_server, task, saved, 8, name="read_page").status_code == 409
         assert [request["message"].get("params", {}).get("name") for request in host.requests] == [None, "read_page"]
         # A routine reaches the program only once the person chose it for this connection.
         routine = owner.post("/api/routines", json={"name": "Seite lesen", "kind": "assistant"}).json()

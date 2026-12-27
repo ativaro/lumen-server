@@ -38,6 +38,7 @@ async fn listener(address: std::net::SocketAddr, dispatch: Local) -> Arc<Host> {
     let target = Provider {
         base_url: format!("https://localhost:{}", address.port()),
         api_key: String::new(),
+        unnamed: false,
     };
     assert!(host.bind_provider(target).is_ok());
     host
@@ -128,6 +129,7 @@ async fn handoff(h2: bool, revoke: bool) {
     let target = || Provider {
         base_url: format!("https://localhost:{}", address.port()),
         api_key: String::new(),
+        unnamed: false,
     };
     assert!(host.bind_provider(target()).is_ok());
     assert!(

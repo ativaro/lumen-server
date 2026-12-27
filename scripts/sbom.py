@@ -77,6 +77,12 @@ def main():
                     "url": "https://github.com/anomalyco/opencode/tree/" + commit,
                 }
             ],
+            "properties": [
+                {
+                    "name": "lumen:scope",
+                    "value": "Not in the published images: the running server downloads it from its makers. An image built from source carries it.",
+                }
+            ],
         }
     )
     backend.append(ref)
@@ -86,7 +92,7 @@ def main():
     MODEL_URL, MODEL_HASH = speech["model_url"], speech["model_hash"]
 
     for name, version, url, digest, scope in (
-        ("whisper.cpp", VERSION, SOURCE_URL, SOURCE_HASH, "CPU recognizer built from pinned source"),
+        ("whisper.cpp", VERSION, SOURCE_URL, SOURCE_HASH, "CPU recognizer built from pinned source, changed by deploy/fetch_speech.py"),
         (
             "whisper-small-q5_1",
             "5359861c739e955e79d9a303bcbc70fb988958b1",

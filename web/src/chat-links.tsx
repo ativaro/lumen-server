@@ -20,6 +20,10 @@ export type Card = {
   task?: string;
   /** Mine, of a kind that can be read in a chat: sending it there lets the others read it. */
   own?: boolean;
+  /** A note that is mine alone, not a project's: it can also be written in a chat. */
+  mine?: boolean;
+  /** Who reads the message may change its text there; on a card being sent, that they shall. */
+  write?: boolean;
   /** Its sender lets me read it in the chat; I see it in no app of mine. */
   read?: boolean;
   /** On my own message: the others can read it there. */
@@ -156,6 +160,11 @@ export function Way({ card, className, drag, onClick, children }: { card: Card; 
 // A window of Lumen Desktop may lack the right for another app's thing and gets it locked: `at`, the address of the
 // place where the card stands, then leads the browser to it, which shows the card with the person's own rights.
 export function LinkCard({ card, onClick, drag, at, from }: { card: Card; onClick?: () => void; drag?: boolean; at?: string; from?: string }) {
+  // What can be written there opens as its editor beside the chat, for its owner too.
+  if (card.write && onClick) return <button type="button" className="lk-card" onClick={onClick}>
+    <AppSign kind={card.kind!} />
+    <span><b>{titleSaid(card)}</b><small>{[tr(appOf(card.kind!).name), from && tr("von {0}").replace("{0}", () => from), tr("hier mitschreiben")].filter(Boolean).join(" · ")}</small></span>
+  </button>;
   // What the sender lets be read opens here, beside the chat, in every window.
   if (card.read) return <button type="button" className="lk-card" onClick={onClick}>
     <AppSign kind={card.kind!} />
@@ -236,7 +245,7 @@ export function SharedList({ chat, version, nameOf, named, jump }: { chat: strin
 /** What was made from a message, as a chip that leads to it; of one the reader may not see only that there is one. */
 export function MadeChip({ card, at }: { card: Card; at: string }) {
   if (card.locked) {
-    const said = <><Lock size={14} aria-hidden="true" />{tr("Daraus wurde etwas angelegt")}</>;
+    const said = <><Lock size={14} aria-hidden="true" />{tr("Daraus wurde etwas angelegt, das hier nicht zu sehen ist")}</>;
     return isDesktopPresentation() ? <a className="locked" href={at} target="_blank" rel="noopener noreferrer">{said}</a> : <span className="locked">{said}</span>;
   }
   return <Way card={card}><AppSign kind={card.kind!} size={16} /><span>{cardLabel(card)}</span></Way>;
@@ -275,7 +284,7 @@ export function FromLumen({ add }: { add: (card: Card) => void }) {
 }
 
 type Place = { chat: string; how: "shared" | "made" | "group" | "asked"; message: string | null; sender: string | null; text: string | null; created: string; readable?: boolean };
-type Places = { places: Place[]; chats: { id: string; kind: "direct" | "group"; name: string; peer: string | null }[]; names: Record<string, string>; own?: boolean };
+type Places = { places: Place[]; chats: { id: string; kind: "direct" | "group"; name: string; peer: string | null }[]; names: Record<string, string>; own?: boolean; mine?: boolean };
 const hows = { shared: "dort geteilt", made: "daraus entstanden", group: "Gruppe ist mit diesem Projekt verknüpft", asked: "dort gefragt" };
 
 /** What was chosen with "In Chat teilen", or shared into Lumen from another app; the chat takes it over when it opens.
@@ -290,6 +299,12 @@ export function askLumenIn(chat: string, words: string) {
   // The page may not have followed (the person kept unsaved changes there): the sentence is not kept for a later visit.
   setTimeout(() => { if (forLumen.words === words) forLumen.chat = forLumen.words = undefined; }, 30000);
 }
+
+/** Where something is to go into a chat and there is none yet. */
+export const NoChat = ({ start, disabled }: { start: () => void; disabled?: boolean }) => <>
+  <p>{tr("Noch kein Chat. Beginne einen in Chat & Meet.")}</p>
+  <button type="button" className="primary" disabled={disabled} onClick={start}>{tr("Neuer Chat")}</button>
+</>;
 
 /** "In Chat & Meet" next to a thing in its own app; `closed` where it sits above the content itself, so that it
  * takes one line there. With `share` off the thing is not offered to a chat, and without a place there is no block.
@@ -323,7 +338,7 @@ export function InChat({ kind, id, title, closed, share: offer = true }: { kind:
       : tr("Chat mit {0}").replace("{0}", () => data.names[row?.peer ?? ""] ?? tr("Abgeschaltetes Konto"));
   };
   const share = (chat: string) => {
-    offered.chat = chat; offered.card = { kind, id, title, own: data.own };
+    offered.chat = chat; offered.card = { kind, id, title, own: data.own, mine: data.mine };
     openPage("chat", { kind: "chat", id: chat });
   };
   // Said once per chat; one tap ends everything I let be read of this there.
@@ -348,10 +363,7 @@ export function InChat({ kind, id, title, closed, share: offer = true }: { kind:
     {picking && <dialog ref={dialog} className="lk-dialog" aria-label={tr("In welchen Chat?")} onClose={() => setPicking(false)}>
       <h2>{tr("In welchen Chat?")}</h2>
       {data.chats.map(row => <button type="button" className="secondary" key={row.id} onClick={() => share(row.id)}>{nameOf(row.id)}</button>)}
-      {!data.chats.length && <>
-        <p>{tr("Noch kein Chat. Beginne einen in Chat & Meet.")}</p>
-        <button type="button" className="primary" onClick={() => share("")}>{tr("Neuer Chat")}</button>
-      </>}
+      {!data.chats.length && <NoChat start={() => share("")} />}
       <button type="button" className="secondary" onClick={() => dialog.current?.close()}>{tr("Abbrechen")}</button>
     </dialog>}
   </section>;
@@ -399,17 +411,28 @@ export const readersSaid = (guests: boolean, cards: { own?: boolean; title?: str
     + (guests ? " " + guestsSaid() : "");
 };
 
+/** Who can change a note that may be written in the chat, and that this also means deleting. */
+export const writersSaid = () => tr("Alle im Chat und ihr Lumen können den Text ändern und löschen. Frühere Fassungen bleiben.");
+
 /** Who reads the file a message carries, said before it is sent or let be read. Unlike what is lent, guests get it. */
 export const attachedSaid = (guests: boolean) => tr("Alle im Chat und ihr Lumen können das lesen.") + (guests ? " " + tr("Gäste sehen angehängte Dateien.") : "");
 
-/** Under one's own message: what the others can read there, said once, and for each thing the way to end it. */
-export function Readable({ links, several, guests, busy, stop }: { links: Card[]; several: boolean; guests: boolean; busy: boolean; stop: (link: Card) => void }) {
+/** Under one's own message: what the others can read there, said once, and for each thing the way to end it. A note
+ *  of one's own also has writing there: switched on for this message, and off (like reading) for the whole chat. */
+export function Readable({ links, several, busy, stop, write }: { links: Card[]; several: boolean; busy: boolean;
+  stop: (link: Card) => void; write: (link: Card, on: boolean) => void }) {
   if (!links.length) return null;
+  const named = (with_: string, without: string, link: Card) => several ? tr(with_).replace("{0}", () => link.title!) : tr(without);
   return <p className="lk-unseen">
-    <span>{readersSaid(guests, links.map(link => ({ own: true, kind: link.kind })))}</span>
-    {links.map(link => <button type="button" className="secondary" key={link.kind! + link.id} disabled={busy} onClick={() => stop(link)}>
-      {several ? tr("„{0}“ nicht mehr lesen lassen").replace("{0}", () => link.title!) : tr("Nicht mehr lesen lassen")}
-    </button>)}
+    {links.some(link => link.write) && <span>{writersSaid()}</span>}
+    {links.map(link => <Fragment key={link.kind! + link.id}>
+      {link.kind === "note" && (link.write || link.mine) && <button type="button" className="secondary" disabled={busy} onClick={() => write(link, !link.write)}>
+        {link.write ? named("Bei „{0}“ Mitschreiben beenden", "Mitschreiben beenden", link) : named("Bei „{0}“ mitschreiben lassen", "Mitschreiben lassen", link)}
+      </button>}
+      <button type="button" className="secondary" disabled={busy} onClick={() => stop(link)}>
+        {named("„{0}“ nicht mehr lesen lassen", "Nicht mehr lesen lassen", link)}
+      </button>
+    </Fragment>)}
   </p>;
 }
 

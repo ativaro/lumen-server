@@ -7,16 +7,76 @@ use serde_json::Value;
 use sqlx::{Row, types::Json};
 use uuid::Uuid;
 
+/// SQL: the states of a run `t` whose calls, held steps, requests and messages her yes can still carry out. A limit, the
+/// provider or a restart ends a run badly, not what it prepared: only her own stop does.
+macro_rules! unstopped {
+    () => {
+        "t.state IN ('running','waiting_approval','completed','queued','pause_requested','paused','failed','interrupted')"
+    };
+}
+pub(crate) use unstopped;
+
+/// SQL: a card `c` her yes still carries out although its run `t` failed or was interrupted: the yes is the call itself
+/// (`runs_on_yes`, their names bound at `$names`), so the run need not go on. Her own stop ends it.
+macro_rules! outlives {
+    ($names:literal) => {
+        concat!(
+            "t.state IN ('failed','interrupted') AND c.name=ANY(",
+            $names,
+            ") AND NOT jsonb_exists(c.confirmation,'repeat')"
+        )
+    };
+}
+pub(crate) use outlives;
+
+const OUTSIDE_AUDIENCE: ApiError = ApiError(
+    StatusCode::FORBIDDEN,
+    "Eine Quelle ist nicht für alle Leser dieses Gesprächs freigegeben. Bitte ein persönliches Gespräch verwenden.",
+);
 const INACTIVE: ApiError = ApiError(
     StatusCode::CONFLICT,
     "Der zugehörige Dienstauftrag ist nicht mehr aktiv.",
 );
+/// A run of a routine that is no longer the one it started from: she reads it where her yes came too late.
+const ROUTINE_MOVED: ApiError = ApiError(
+    StatusCode::CONFLICT,
+    "Die Routine wurde inzwischen geändert oder pausiert. Dieser Auftrag ist nicht mehr aktiv.",
+);
+
+/// The run of this task still holds its lease.
+pub(crate) async fn leased(tx: &mut RequestTransaction, task: Uuid) -> Result<(), ApiError> {
+    let live: bool =
+        sqlx::query_scalar("SELECT lease_until>clock_timestamp() FROM tasks WHERE id=$1")
+            .bind(task)
+            .fetch_one(tx.connection())
+            .await?;
+    if !live {
+        return Err(INACTIVE);
+    }
+    Ok(())
+}
+
+/// Writes `mark` into the result of a receipt that is still open, in the transaction at hand; whether it was open.
+pub(crate) async fn mark(
+    tx: &mut RequestTransaction,
+    receipt: Uuid,
+    mark: Value,
+) -> Result<bool, ApiError> {
+    let marked = sqlx::query("UPDATE assistant_tool_calls SET result=coalesce(result,'{}'::jsonb)||$2 WHERE id=$1 AND actor_id=lumen_uid() AND state='started'")
+        .bind(receipt)
+        .bind(Json(mark))
+        .execute(tx.connection())
+        .await?;
+    Ok(marked.rows_affected() == 1)
+}
 
 pub(crate) struct ToolCall {
     pub request: RequestTransaction,
     pub name: String,
     pub arguments: Value,
     pub destination: String,
+    /// The receipt that keeps this call, where a run made it.
+    receipt: Option<Uuid>,
     task: Option<Uuid>,
     generation: Option<i32>,
     /// Whether the person watches this run (`tasks.watched`). A call outside any task is hers only from a
@@ -138,7 +198,6 @@ impl Database {
                     | "lumen_inbox_rule_templates"
                     | "lumen_inbox_rule_sources"
                     | "lumen_files_search"
-                    | "lumen_drive_search"
                     | "lumen_files_versions"
                     | "lumen_drive_folders"
                     | "lumen_drive_info"
@@ -188,7 +247,7 @@ impl Database {
             &mut tx,
             &mut session,
             device,
-            capability,
+            crate::tool_contract::grants(&name, capability),
             areas,
             !matches!(
                 name.as_str(),
@@ -258,10 +317,12 @@ impl Database {
                 transaction: tx,
                 automation_origin: vec![],
                 tool_scope: None,
+                _held: Default::default(),
             },
             name,
             arguments,
             destination,
+            receipt: None,
             task: None,
             generation: None,
             watched,
@@ -315,10 +376,11 @@ impl Database {
                 .await
                 .map_err(|e| crate::task_read::policy(e, crate::task_read::DENIED))?;
         }
-        // Only a key lock on the task: generation and state are key columns (tasks_run_key), so a
+        // Only key locks: the receipt may be closed while this call works (`taskexec_resume`), and `finish` then finds
+        // it closed. On the task: generation and state are key columns (tasks_run_key), so a
         // stop, a completion, a takeover or an interruption waits for this call, while the run's
         // own writes of lease, progress and trace change no key column and do not wait.
-        let row = sqlx::query("SELECT c.name,c.arguments,t.data_owner::text AS destination,t.tool_device_id,r.routine_id,r.manual_run,r.routine_revision,t.watched,t.initiator_id IS NOT NULL AND t.initiator_id<>t.actor_id AS shared_member,coalesce(t.engine_trace->'automation_origin','[]'::jsonb) AS automation_origin FROM assistant_tool_calls c JOIN tasks t ON t.id=c.task_id JOIN tasks r ON r.id=(SELECT lumen_root($2)) WHERE c.id=$1 AND t.id=$2 AND c.actor_id=$3 AND t.actor_id=$3 AND c.data_owner=t.data_owner AND t.quellen IS NULL AND r.quellen IS NULL AND c.state='started' AND t.state='running' AND t.generation=$4 AND t.lease_until>clock_timestamp() FOR KEY SHARE OF t FOR SHARE OF c")
+        let row = sqlx::query("SELECT c.name,c.arguments,t.data_owner::text AS destination,t.tool_device_id,r.routine_id,r.manual_run,r.routine_revision,t.watched,t.initiator_id IS NOT NULL AND t.initiator_id<>t.actor_id AS shared_member,coalesce(t.engine_trace->'automation_origin','[]'::jsonb) AS automation_origin FROM assistant_tool_calls c JOIN tasks t ON t.id=c.task_id JOIN tasks r ON r.id=(SELECT lumen_root($2)) WHERE c.id=$1 AND t.id=$2 AND c.actor_id=$3 AND t.actor_id=$3 AND c.data_owner=t.data_owner AND t.quellen IS NULL AND r.quellen IS NULL AND c.state='started' AND t.state='running' AND t.generation=$4 AND t.lease_until>clock_timestamp() FOR KEY SHARE OF t FOR KEY SHARE OF c")
             .bind(call).bind(task).bind(actor).bind(generation).fetch_optional(&mut *tx).await?.ok_or(INACTIVE)?;
         let tool: String = row.try_get("name")?;
         let mut session = Session {
@@ -353,6 +415,7 @@ impl Database {
             generation,
             watched,
             false,
+            call,
         )
         .await
     }
@@ -399,7 +462,7 @@ impl Database {
                 .ok_or(INACTIVE)?;
         // Only the key lock, as every call of the run: her answer to another step of it takes the row (`acts::over`)
         // and does not wait for as long as this tool works.
-        let row = sqlx::query("SELECT t.data_owner::text AS destination,t.tool_device_id,r.routine_id,r.manual_run,r.routine_revision,t.initiator_id IS NOT NULL AND t.initiator_id<>t.actor_id AS shared_member,coalesce(t.engine_trace->'automation_origin','[]'::jsonb) AS automation_origin FROM tasks t JOIN tasks r ON r.id=(SELECT lumen_root($1)) WHERE t.id=$1 AND t.actor_id=lumen_uid() AND t.generation=$2 AND t.state IN ('running','waiting_approval','completed','queued') FOR KEY SHARE OF t")
+        let row = sqlx::query(concat!("SELECT t.data_owner::text AS destination,t.tool_device_id,r.routine_id,r.manual_run,r.routine_revision,t.initiator_id IS NOT NULL AND t.initiator_id<>t.actor_id AS shared_member,coalesce(t.engine_trace->'automation_origin','[]'::jsonb) AS automation_origin FROM tasks t JOIN tasks r ON r.id=(SELECT lumen_root($1)) WHERE t.id=$1 AND t.actor_id=lumen_uid() AND t.generation=$2 AND ", unstopped!(), " FOR KEY SHARE OF t"))
             .bind(task).bind(generation).fetch_optional(&mut *tx).await?.ok_or(INACTIVE)?;
         let mut session = Session {
             id: actor,
@@ -424,6 +487,7 @@ impl Database {
             generation,
             true,
             true,
+            act,
         )
         .await
     }
@@ -457,7 +521,11 @@ impl ToolCall {
         match self.request.session.device {
             Device::Browser | Device::Worker => true,
             Device::Mobile(_) => !mobile.is_empty() && mobile.iter().all(|c| held(c)),
-            Device::Paired(_) | Device::Desktop { .. } => held(capability),
+            Device::Paired(_) | Device::Desktop { .. } => {
+                crate::tool_contract::grants(tool, capability)
+                    .into_iter()
+                    .any(held)
+            }
         }
     }
     pub(crate) fn task_id(&self) -> Option<Uuid> {
@@ -496,6 +564,7 @@ impl ToolCall {
             name,
             arguments,
             destination,
+            receipt: None,
             task: Some(task),
             generation: Some(generation),
             watched,
@@ -561,24 +630,56 @@ impl ToolCall {
         let allowed:bool=sqlx::query_scalar("SELECT (f.purpose='user' AND (d.o).project_id IS NULL AND (d.o).user_id=lumen_uid()) OR (lumen_data_role(f.data_owner) IS NOT NULL AND NOT EXISTS(SELECT 1 FROM lumen_data_members(d.o) recipient WHERE NOT EXISTS(SELECT 1 FROM lumen_data_members(f.data_owner) allowed WHERE allowed.user_id=recipient.user_id))) FROM files f CROSS JOIN (SELECT $2::text::lumen_data_owner o) d WHERE f.id=$1")
             .bind(id).bind(&self.destination).fetch_one(self.request.connection()).await?;
         if !allowed {
-            return Err(ApiError(
-                StatusCode::FORBIDDEN,
-                "Eine Quelle ist nicht für alle Leser dieses Gesprächs freigegeben. Bitte ein persönliches Gespräch verwenden.",
-            ));
+            return Err(OUTSIDE_AUDIENCE);
         }
         Ok(result)
     }
+    /// `file` for a folder: the same rule for who may see it.
+    pub(crate) async fn folder(&mut self, id: Uuid) -> Result<Value, ApiError> {
+        let (owner, row) = crate::drive_edit::row(&mut self.request, id, true, false).await?;
+        if self
+            .file_owners()
+            .await?
+            .is_some_and(|readers| !readers.contains(&owner.sql()))
+        {
+            return Err(OUTSIDE_AUDIENCE);
+        }
+        Ok(row)
+    }
+    pub(crate) fn receipt(&self) -> Option<Uuid> {
+        self.receipt
+    }
+    /// Keeps on the receipt, in the call's own transaction, what its commit means. Where the answer never arrives,
+    /// `taskexec_resume` reads it there. A receipt that is closed already belongs to a later attempt, and nothing of
+    /// this one is committed; her yes is carried out after its receipt was closed.
+    pub(crate) async fn note(&mut self, noted: Value) -> Result<(), ApiError> {
+        let Some(receipt) = self
+            .receipt
+            .filter(|_| !crate::tool_contract::read_only(&self.name))
+        else {
+            return Ok(());
+        };
+        if !mark(&mut self.request, receipt, noted).await? && !self.allowed {
+            return Err(INACTIVE);
+        }
+        Ok(())
+    }
+    /// Commits the change: it stands.
     pub(crate) async fn finish(mut self) -> Result<(), ApiError> {
+        self.note(serde_json::json!({"stands":true})).await?;
+        self.pause().await
+    }
+    /// Commits before the call goes elsewhere: from here on the database alone does not know what becomes of it.
+    pub(crate) async fn release(mut self) -> Result<(), ApiError> {
+        self.note(serde_json::json!({"stands":false,"left":true}))
+            .await?;
+        self.pause().await
+    }
+    /// Commits a call that has changed nothing yet, so that it holds no lock while it waits.
+    pub(crate) async fn pause(mut self) -> Result<(), ApiError> {
         // The run of an allowed step is over: its lease is no part of her yes.
         if let Some(task) = self.task.filter(|_| !self.allowed) {
-            let live: bool =
-                sqlx::query_scalar("SELECT lease_until>clock_timestamp() FROM tasks WHERE id=$1")
-                    .bind(task)
-                    .fetch_one(self.request.connection())
-                    .await?;
-            if !live {
-                return Err(INACTIVE);
-            }
+            leased(&mut self.request, task).await?;
         }
         self.request.commit().await?;
         Ok(())
@@ -648,11 +749,12 @@ fn specification(tool: &str) -> Result<(&'static str, bool, &'static [&'static s
         "lumen_computer_run" | "lumen_computer_status" | "lumen_computer_stop" => {
             ("tasks", true, &["tasks"])
         }
-        // Its places ask for their own grants on top (`file_transfer`).
-        "lumen_files_transfer" => ("tasks", true, &["tasks"]),
+        // Their places ask for their own grants on top (`file_transfer`).
+        "lumen_files_transfer" | "lumen_drive_update" => ("tasks", true, &["tasks"]),
         "lumen_tasks_list"
         | "lumen_routine_preview"
         | "lumen_routine_prepare"
+        | "lumen_routine_edit"
         | "lumen_server_routine_preview"
         | "lumen_server_routine_create"
         | "lumen_server_routine_edit"
@@ -685,7 +787,10 @@ fn specification(tool: &str) -> Result<(&'static str, bool, &'static [&'static s
         | "lumen_memory_forget"
         | "lumen_memory_propose" => ("memory", false, &["memory_sync"]),
         "lumen_notes_create" => ("memory", true, &["notes"]),
+        // The bins of several apps: the right of each thing's app is asked per item (`trash_tool`).
+        "lumen_trash" | "lumen_trash_list" => ("tasks", true, &["tasks"]),
         "lumen_inbox_draft"
+        | "lumen_inbox_draft_edit"
         | "lumen_inbox_organize"
         | "lumen_inbox_change"
         | "lumen_inbox_rule_prepare" => ("inbox", true, &["inbox"]),
@@ -720,9 +825,7 @@ fn specification(tool: &str) -> Result<(&'static str, bool, &'static [&'static s
         "lumen_drive_create_folder" => ("artifacts", false, &["drive", "photos"]),
         "lumen_storage_usage" => ("artifacts", true, &[]),
         "lumen_files_versions" => ("artifacts", false, &["drive", "photos", "artifacts"]),
-        "lumen_drive_search" | "lumen_drive_info" | "lumen_drive_edit" | "lumen_drive_copy" => {
-            ("drive", true, &["drive"])
-        }
+        "lumen_drive_info" | "lumen_drive_edit" | "lumen_drive_copy" => ("drive", true, &["drive"]),
         // vault2: Vault labels, proposals and request status
         "lumen_vault_entries"
         | "lumen_vault_request"
@@ -730,12 +833,10 @@ fn specification(tool: &str) -> Result<(&'static str, bool, &'static [&'static s
         | "lumen_vault_request_status"
         | "lumen_vault_status" => ("vault_sync", true, &["vault_sync"]),
         "lumen_vault_mcp_propose" => ("services", true, &["services", "vault_sync"]),
-        // Mobile devices never received the assistant household tool; MCP keeps its own grant.
-        "lumen_household_list" => ("household", false, &[]),
-        "lumen_household_entries" | "lumen_household_save" => ("household", false, &["household"]),
+        "lumen_household_list" | "lumen_household_entries" => ("household", false, &["household"]),
+        "lumen_household_save" => ("household", true, &["household"]),
         "lumen_infrastructure_read"
         | "lumen_infrastructure_record"
-        | "lumen_infrastructure_plan"
         | "lumen_infrastructure_run"
         | "lumen_infrastructure_inventory"
         | "lumen_infrastructure_measure"
@@ -762,6 +863,7 @@ async fn assembled(
     generation: i32,
     watched: bool,
     allowed: bool,
+    receipt: Uuid,
 ) -> Result<ToolCall, ApiError> {
     crate::outflow::stamp(&mut tx, task).await?;
     let Json(automation_origin): Json<Vec<String>> = row.try_get("automation_origin")?;
@@ -778,10 +880,12 @@ async fn assembled(
             transaction: tx,
             automation_origin,
             tool_scope: None,
+            _held: Default::default(),
         },
         name,
         arguments,
         destination,
+        receipt: Some(receipt),
         task: Some(task),
         generation: Some(generation),
         watched,
@@ -825,11 +929,12 @@ async fn task_authority(
         .fetch_optional(&mut **tx)
         .await?;
         if open.is_none() {
-            return Err(INACTIVE);
+            return Err(ROUTINE_MOVED);
         }
     }
     if let Some(device) = row.try_get::<Option<Uuid>, _>("tool_device_id")? {
-        tool_device(tx, session, device, capability, mobile_areas, true).await?;
+        let grants = crate::tool_contract::grants(tool, capability);
+        tool_device(tx, session, device, grants, mobile_areas, true).await?;
     }
     let destination: String = row.try_get("destination")?;
     let allowed: bool = sqlx::query_scalar("SELECT coalesce(lumen_data_role($1::text::lumen_data_owner) IN ('manager','editor'),false)")
@@ -854,7 +959,7 @@ pub(crate) async fn confirmation_authority(
     generation: i32,
     name: &str,
 ) -> Result<Session, ApiError> {
-    let row = sqlx::query("SELECT t.data_owner::text AS destination,t.tool_device_id,r.routine_id,r.manual_run,r.routine_revision FROM tasks t JOIN tasks r ON r.id=(SELECT lumen_root($1)) WHERE t.id=$1 AND t.actor_id=lumen_uid() AND t.generation=$2 AND t.state IN ('running','waiting_approval','completed') FOR SHARE OF t")
+    let row = sqlx::query(concat!("SELECT t.data_owner::text AS destination,t.tool_device_id,r.routine_id,r.manual_run,r.routine_revision FROM tasks t JOIN tasks r ON r.id=(SELECT lumen_root($1)) WHERE t.id=$1 AND t.actor_id=lumen_uid() AND t.generation=$2 AND ", unstopped!(), " FOR SHARE OF t"))
         .bind(task)
         .bind(generation)
         .fetch_optional(&mut *tx.transaction)
@@ -877,7 +982,7 @@ async fn tool_device(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     session: &mut Session,
     device: Uuid,
-    capability: &str,
+    grants: [&str; 2],
     mobile_areas: &[&str],
     requires_tasks: bool,
 ) -> Result<(), ApiError> {
@@ -890,19 +995,19 @@ async fn tool_device(
         .await?;
     let mobile = device_row.try_get::<&str, _>("kind")? == "mobile";
     session.capabilities = device_row.try_get("capabilities")?;
-    let required = if mobile { mobile_areas } else { &[capability] };
-    if required.is_empty()
-        || !std::iter::once(&"tasks")
-            .filter(|_| requires_tasks)
-            .chain(required.iter())
-            .all(|c| session.capabilities.iter().any(|v| v == *c))
-    {
+    let held = |c: &str| session.capabilities.iter().any(|v| v == c);
+    // A phone needs every one of the tool's data areas, a paired computer one of its grants.
+    let covered = match mobile {
+        true => !mobile_areas.is_empty() && mobile_areas.iter().all(|c| held(c)),
+        false => grants.iter().any(|c| held(c)),
+    };
+    if !covered || (requires_tasks && !held("tasks")) {
         return Err(Error::DeviceCapability.into());
     }
     if mobile {
         for area in std::iter::once(&"tasks")
             .filter(|_| requires_tasks)
-            .chain(required.iter())
+            .chain(mobile_areas.iter())
         {
             sqlx::query("SELECT lumen_lock_mobile($1,$2)")
                 .bind(device)

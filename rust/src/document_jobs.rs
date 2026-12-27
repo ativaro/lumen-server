@@ -32,6 +32,16 @@ pub(crate) async fn prepare(
         std::time::Duration::ZERO,
     )
     .await;
+    // A page, or the whole reading, that ran out of its time is tried again later, a bounded number of times
+    // (`document_again`); then what was read is kept and names what is missing, or the file is given up.
+    let late = match &result {
+        Ok(value) => value["coverage"]["pages_late"].is_array(),
+        Err(document_source::Error::Decoder(code)) => *code == "resource_limit",
+        Err(_) => false,
+    };
+    if late && db.document_again(&source).await? {
+        return Ok(json!({"prepared":false}));
+    }
     let published = match result {
         Ok(value) => db.document_publish(&source, value).await?,
         Err(error) => {

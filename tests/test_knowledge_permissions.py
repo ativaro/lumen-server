@@ -114,7 +114,8 @@ def test_paired_context_needs_both_capabilities_and_fresh_grant():
 
 
 
-def test_worker_keeps_read_sources_valid_until_answer_then_applies(monkeypatch, tmp_path):
+@pytest.mark.parametrize("meanwhile", [False, True])
+def test_worker_keeps_read_sources_valid_until_answer_then_applies(monkeypatch, tmp_path, meanwhile):
     import json
     import native_worker as task_execution
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
@@ -138,15 +139,19 @@ def test_worker_keeps_read_sources_valid_until_answer_then_applies(monkeypatch, 
                    dict(id=doc["id"], revision=doc["revision"], title="Travel", body="Take the bus"), 3))
         # The change waits for the end of the run: what the run read stays as it was until it answered.
         assert owner.get("/api/documents/" + doc["id"]).json()["body"] == "Take the train"
+        if meanwhile:
+            owner.patch("/api/documents/" + doc["id"],
+                        json=dict(revision=1, title="Travel", body="Book a seat\n\nTake the train")).raise_for_status()
         return "The note change is prepared."
 
     monkeypatch.setattr(task_execution, "respond", respond)
     task_execution.execute(job["id"])
     result = owner.get("/api/tasks/" + job["id"]).json()
-    assert result["state"] == "completed", result
-    assert owner.get("/api/documents/" + doc["id"]).json()["body"] == "Take the bus"
     changes = owner.get("/api/tasks/" + job["id"] + "/proposals").json()
+    assert result["state"] == "completed", result
     assert changes[0]["state"] == "applied" and changes[0]["applied_automatically"]
+    # What she wrote into the note meanwhile ends nothing and stays beside the change.
+    assert owner.get("/api/documents/" + doc["id"]).json()["body"] == ("Book a seat\n\n" if meanwhile else "") + "Take the bus"
 
 
 pytestmark = pytest.mark.usefixtures("isolated_database")

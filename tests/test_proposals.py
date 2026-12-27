@@ -40,8 +40,9 @@ def test_exact_note_revision_and_double_approval():
         results = list(pool.map(lambda _: a.post(url, json={}), range(2)))
     assert sorted(r.status_code for r in results) == [200, 409]
     assert a.get("/api/documents/" + doc["id"]).json()["revision"] == 2
+    a.patch("/api/documents/" + doc["id"], json=dict(revision=2, title="Before", body="Before the proposal"))
     old = proposal(a, user, a.get("/api/documents/" + doc["id"]).json())
-    a.patch("/api/documents/" + doc["id"], json=dict(revision=2, title="Manual", body="Must survive"))
+    a.patch("/api/documents/" + doc["id"], json=dict(revision=3, title="Manual", body="Must survive"))
     assert a.post("/api/proposals/" + old["id"] + "/approve", json={}).status_code == 409
     assert a.get("/api/documents/" + doc["id"]).json()["body"] == "Must survive"
 

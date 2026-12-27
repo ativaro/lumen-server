@@ -27,10 +27,15 @@ def test_native_worker_recall_receipts_are_bounded_current_and_private(drive_too
     refs = [dict(id=note['id'], revision=1)]
     assert task_context(task, 'memory_sources_record', refs) == {'ok':True}
     assert task_context(task, 'memory_sources_check', [str(task['id'])]) == {'ok':True}
-    owner.patch('/api/documents/'+note['id'], json=dict(revision=1,title='Cobalt train',body='New',ai_allowed=True)).raise_for_status()
-    with pytest.raises(HTTPException) as changed:
+    changed = owner.patch('/api/documents/'+note['id'], json=dict(revision=1,title='Cobalt train',body='New',ai_allowed=True))
+    changed.raise_for_status()
+    # A note she changes stands, whichever revision the receipt names; one she takes away does not.
+    assert task_context(task, 'memory_sources_check', [str(task['id'])]) == {'ok':True}
+    assert task_context(task, 'memory_sources_record', refs) == {'ok':True}
+    owner.patch('/api/documents/'+note['id'], json={**changed.json(),'ai_allowed':False}).raise_for_status()
+    with pytest.raises(HTTPException) as taken:
         task_context(task, 'memory_sources_check', [str(task['id'])])
-    assert changed.value.status_code == 409
+    assert taken.value.status_code == 403
     with pytest.raises(HTTPException):
         task_context(task, 'memory_sources_record', refs)
     with connection(user['id']) as db:
@@ -148,9 +153,8 @@ def test_native_collection_permissions_are_not_available_to_mobile(rust_server):
                            json=dict(collection='Notes', allowed=True, revision=0)).status_code == 403
 
 
-def test_automatic_recall_skips_busy_note_but_explicit_receipt_remains_strict(drive_tools):
+def test_automatic_recall_skips_busy_note_but_explicit_receipt_does_not_wait(drive_tools):
     from time import monotonic
-    from fastapi import HTTPException
     from native_tool import task_context
     owner, user = account()
     note = owner.post('/api/documents', json=dict(title='Cobalt train', body='Cobalt train source', ai_allowed=True)).json()
@@ -163,14 +167,11 @@ def test_automatic_recall_skips_busy_note_but_explicit_receipt_remains_strict(dr
         assert task_context(task, 'memory_recall', {}) == []
         assert monotonic() - started < 1
         assert task_context(task, 'memory_sources_record', []) == {'ok': True}
-        # The explicit receipt is checked by visibility and revision without a row lock (a project
-        # reader may not share-lock): it neither waits for the writer nor accepts another revision.
+        # The explicit receipt is checked by visibility without a row lock (a project reader may not
+        # share-lock): it does not wait for the writer.
         started = monotonic()
         assert task_context(task, 'memory_sources_record', [dict(id=note['id'], revision=1)]) == {'ok': True}
         assert monotonic() - started < 1
-        with pytest.raises(HTTPException) as stale:
-            task_context(task, 'memory_sources_record', [dict(id=note['id'], revision=2)])
-        assert stale.value.status_code == 409
     assert [r['id'] for r in task_context(task, 'memory_recall', {})] == [note['id']]
 
 

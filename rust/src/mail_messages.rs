@@ -108,7 +108,7 @@ async fn remember_in(
 ) -> Result<HashMap<Uuid, String>, ApiError> {
     let values=messages.iter().map(|value| {
         let key=format!("{}:{}:{}",value["folder"].as_str().unwrap_or("INBOX"),value["validity"].as_str().unwrap_or_default(),value["uid"]);
-        let metadata=["subject","sender","sent","to","cc","reply_to","message_id","in_reply_to","references","unread","external_images"].into_iter().filter_map(|k|value.get(k).map(|v|(k.to_owned(),v.clone()))).collect::<serde_json::Map<_,_>>();
+        let metadata=["subject","sender","sent","to","cc","reply_to","message_id","in_reply_to","references","unread","external_images","attachments"].into_iter().filter_map(|k|value.get(k).map(|v|(k.to_owned(),v.clone()))).collect::<serde_json::Map<_,_>>();
         json!({"id":Uuid::new_v5(&id,key.as_bytes()),"folder":value["folder"],"validity":value["validity"],"uid":value["uid"],"favorite":value["favorite"],"metadata":metadata})
     }).collect::<Vec<_>>();
     let rows:Vec<SqlJson<Value>>=sqlx::query_scalar(r#"WITH incoming AS (

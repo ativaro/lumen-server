@@ -46,21 +46,81 @@ struct Entry {
     project_id: Option<Uuid>,
 }
 
-const LIMITS: [(&str, usize); 13] = [
-    ("prompt", 20000),
+/// The fields of a definition and how long each may be. What Lumen is to do (an instruction, a draft of one, the rules
+/// of a tool, the steps of a flow) has no length of its own.
+const LIMITS: [(&str, usize); 14] = [
+    ("prompt", usize::MAX),
     ("workflow_id", 80),
     ("routine_id", 80),
     ("source_task", 80),
-    ("draft_prompt", 20000),
-    ("flow", 30000),
-    ("tool_spec", 20000),
+    ("draft_prompt", usize::MAX),
+    ("flow", usize::MAX),
+    ("tool_spec", usize::MAX),
     ("editor", 20),
     ("assistant_policy", 20),
     ("code_entry", 36),
     ("code_revision", 10),
     ("code_sha256", 64),
     ("runtime", 6),
+    ("foreign_steps", 4000),
 ];
+
+/// `definition.foreign_steps`: the Lumen steps of a flow whose instruction a run wrote after it had read what others
+/// wrote; `code_v3` takes none of it for her words. What is sent can only add to the list: a text stays on it until it
+/// reads differently, so a star, a new name, a changed time or an earlier version put back does not make it hers.
+/// Says whether such a run writes more of the flow than those instructions (a title of a note, a block): the flow is
+/// then never surely hers again (`code_library.surely_hers`).
+pub(crate) fn mark_foreign(
+    old: &Value,
+    definition: &mut Map<String, Value>,
+    foreign: bool,
+) -> bool {
+    let parsed = |flow: Option<&Value>| {
+        flow.and_then(Value::as_str)
+            .and_then(|flow| serde_json::from_str::<Value>(flow).ok())
+    };
+    // The flow without the instructions of its Lumen steps, which have their own list.
+    let rest = |flow: Option<&Value>| {
+        let mut plan = parsed(flow);
+        let nodes = plan.as_mut().and_then(|plan| plan["nodes"].as_array_mut());
+        for node in nodes.into_iter().flatten() {
+            if node["kind"] == "agent" {
+                node["config"] = Value::Null;
+            }
+        }
+        plan
+    };
+    let rewritten = foreign && rest(definition.get("flow")) != rest(old.get("flow"));
+    let instructions = |flow: Option<&Value>| -> Vec<String> {
+        parsed(flow)
+            .as_ref()
+            .and_then(|plan| plan["nodes"].as_array())
+            .into_iter()
+            .flatten()
+            .filter(|node| node["kind"] == "agent")
+            .filter_map(|node| node["config"].as_str().map(str::to_owned))
+            .collect()
+    };
+    let before = instructions(old.get("flow"));
+    let sent = definition.remove("foreign_steps");
+    let listed = format!(
+        "{} {}",
+        old["foreign_steps"].as_str().unwrap_or_default(),
+        sent.as_ref().and_then(Value::as_str).unwrap_or_default()
+    );
+    let kept: Vec<String> = instructions(definition.get("flow"))
+        .iter()
+        .filter(|text| {
+            let hash = crate::code_block_runs::digest(text);
+            listed.split(' ').any(|old| old == hash) || foreign && !before.contains(text)
+        })
+        .map(|text| crate::code_block_runs::digest(text))
+        .collect();
+    if !kept.is_empty() {
+        definition.insert("foreign_steps".into(), json!(kept.join(" ")));
+    }
+    rewritten
+}
 
 fn uuid_text(value: &str) -> bool {
     Uuid::parse_str(value).is_ok()
@@ -100,9 +160,8 @@ fn definition(
             .find(|(k, _)| k == key)
             .ok_or("Ungültige Werkzeugdefinition.")?
             .1;
-        let unbounded = kind == "code" && matches!(key.as_str(), "prompt" | "draft_prompt");
         let text = text.as_str().ok_or(invalid_field(key))?;
-        if !unbounded && chars(text) > limit || text.contains('\0') {
+        if chars(text) > limit || text.contains('\0') {
             return Err(invalid_field(key));
         }
     }
@@ -139,9 +198,6 @@ fn definition(
             return Err("Werkzeugregeln gehören zu einem Werkzeug.");
         }
         let prompt = crate::code_authoring::instructions(&spec, english).map_err(|e| e.1)?;
-        if chars(&prompt) > 20000 {
-            return Err("Werkzeugregeln sind zu lang.");
-        }
         value.insert("prompt".into(), json!(prompt));
     }
     let text = |key: &str| value.get(key).and_then(Value::as_str);
@@ -264,7 +320,7 @@ fn checked(body: &Map<String, Value>, extra: &[&str], english: bool) -> Result<E
 
 /// Bindings are checked only when new or changed.
 async fn bindings(
-    db: &Database,
+    origin: &str,
     tx: &mut RequestTransaction,
     body: &Entry,
     old: Option<&Value>,
@@ -307,7 +363,7 @@ async fn bindings(
         crate::task_api::result(
             tx,
             identity(&task)?,
-            db.origin(),
+            origin,
             crate::task_read::Columns::Full,
         )
         .await?;
@@ -315,7 +371,8 @@ async fn bindings(
     Ok(())
 }
 
-/// Every saved block plan starts its trigger again from off; open runs pause.
+/// Every saved block plan starts its trigger again from off; open runs pause. None of them can go on with the old definition,
+/// so one whose step waits for her ends with it, as on Cancel: no card of it stays open.
 async fn reset_trigger(
     tx: &mut RequestTransaction,
     id: Uuid,
@@ -323,9 +380,58 @@ async fn reset_trigger(
 ) -> Result<(), ApiError> {
     sqlx::query("INSERT INTO code_block_triggers(entry_id,owner_id,entry_revision) VALUES($1,lumen_uid(),$2) ON CONFLICT(entry_id) DO UPDATE SET entry_revision=excluded.entry_revision,revision=code_block_triggers.revision+1,enabled=false,test_run_id=NULL,device_id=NULL,device_revision=NULL,desktop_bound=false,next_run=NULL,observed='{}',error='',updated=now()")
         .bind(id).bind(i32::try_from(revision).map_err(|_| invalid())?).execute(tx.connection()).await?;
-    sqlx::query("UPDATE code_block_runs SET state='paused',revision=revision+1,updated=now() WHERE entry_id=$1 AND state IN ('running','waiting_approval')")
+    let waiting: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT to_jsonb(r) FROM code_block_runs r WHERE entry_id=$1 AND state IN ('running','paused') AND value->'steps'->cursor->>'task_id' IS NOT NULL AND (value->'steps'->cursor->>'state'='waiting_approval' OR EXISTS(SELECT 1 FROM tasks t WHERE t.conversation_id=(r.value->'steps'->r.cursor->>'task_id')::uuid AND (t.state='waiting_approval' OR EXISTS(SELECT 1 FROM acts a WHERE a.task_id=t.id AND a.state='proposed' AND a.expires>clock_timestamp()) OR EXISTS(SELECT 1 FROM proposals p WHERE p.task_id=t.id AND p.state='pending' AND p.expires>clock_timestamp())))) FOR UPDATE")
+        .bind(id)
+        .fetch_all(tx.connection())
+        .await?;
+    for SqlJson(mut run) in waiting {
+        let cursor = run["cursor"].as_u64().ok_or_else(invalid)? as usize;
+        let node = run["value"]["plan"]["nodes"][cursor].clone();
+        crate::code_flow::cancel_child(tx, &run, &node).await?;
+        run["state"] = json!("cancelled");
+        crate::code_flow::save(tx, run).await?;
+    }
+    sqlx::query("UPDATE code_block_runs SET state='paused',value=value-'model_wait_until',revision=revision+1,updated=now() WHERE entry_id=$1 AND state IN ('running','waiting_approval')")
         .bind(id).execute(tx.connection()).await?;
     crate::code_block_triggers::close_paused(tx, id).await
+}
+
+/// A definition with its flow as the plan it says, not as the text it was written as.
+fn readable(mut definition: Value) -> Result<Value, ApiError> {
+    if let Some(flow) = definition
+        .get("flow")
+        .and_then(Value::as_str)
+        .filter(|flow| !flow.is_empty())
+    {
+        definition["flow"] = serde_json::from_str(flow)
+            .map_err(|_| conflict("Die gespeicherte Ablaufdefinition ist nicht lesbar."))?;
+    }
+    Ok(definition)
+}
+
+/// A new revision of the same flow: the trigger stays as it is, and tested, waiting and earlier runs stay its own.
+async fn carry_over(
+    tx: &mut RequestTransaction,
+    id: Uuid,
+    from: i64,
+    to: i64,
+) -> Result<(), ApiError> {
+    let (from, to) = (
+        i32::try_from(from).map_err(|_| invalid())?,
+        i32::try_from(to).map_err(|_| invalid())?,
+    );
+    for sql in [
+        "UPDATE code_block_triggers SET entry_revision=$3 WHERE entry_id=$1 AND entry_revision=$2",
+        "UPDATE code_block_runs SET entry_revision=$3 WHERE entry_id=$1 AND entry_revision=$2",
+    ] {
+        sqlx::query(sql)
+            .bind(id)
+            .bind(from)
+            .bind(to)
+            .execute(tx.connection())
+            .await?;
+    }
+    Ok(())
 }
 
 /// Insert one entry; a named draft ID replays only the identical definition.
@@ -335,6 +441,8 @@ pub(crate) async fn insert(
     body: &Map<String, Value>,
     id: Option<Uuid>,
     allow_app: bool,
+    // `code_library.surely_hers`: true only where the maker is known to have read nothing that is not hers.
+    surely_hers: bool,
 ) -> Result<Value, ApiError> {
     let body = checked(body, &[], crate::english::chosen(tx).await?)?;
     if let Some(id) = id {
@@ -348,21 +456,14 @@ pub(crate) async fn insert(
                 .fetch_optional(tx.connection())
                 .await?;
         if let Some(old) = old {
-            let readable = |d: &Value| -> Result<Value, ApiError> {
-                let mut d = d.clone();
-                if let Some(flow) = d
-                    .get("flow")
-                    .and_then(Value::as_str)
-                    .filter(|f| !f.is_empty())
-                {
-                    d["flow"] = serde_json::from_str(flow).map_err(|_| {
-                        conflict("Die gespeicherte Ablaufdefinition ist nicht lesbar.")
-                    })?;
+            let written = |mut d: Value| {
+                if let Some(d) = d.as_object_mut() {
+                    d.remove("foreign_steps");
                 }
-                Ok(d)
+                readable(d)
             };
-            let before = readable(&old.0["definition"])?;
-            let after = readable(&Value::Object(body.definition.clone()))?;
+            let before = written(old.0["definition"].clone())?;
+            let after = written(Value::Object(body.definition.clone()))?;
             if old.0["kind"] != body.kind.as_str()
                 || old.0["title"] != body.title.as_str()
                 || old.0["description"] != body.description.as_str()
@@ -379,13 +480,13 @@ pub(crate) async fn insert(
             "Apps werden aus einer geprüften vollständigen Code-Projektfassung gespeichert.",
         ));
     }
-    bindings(db, tx, &body, None).await?;
+    bindings(db.origin(), tx, &body, None).await?;
     let plan_version = truthy(&body.definition, "flow")
         .as_deref()
         .map(version)
         .transpose()?;
-    let row: SqlJson<Value> = sqlx::query_scalar("INSERT INTO code_library(id,owner_id,kind,title,description,definition,project_id) VALUES($1,lumen_uid(),$2,$3,$4,$5,$6) RETURNING to_jsonb(code_library)-'owner_id'")
-        .bind(id.unwrap_or_else(Uuid::new_v4)).bind(&body.kind).bind(&body.title).bind(&body.description).bind(SqlJson(Value::Object(body.definition))).bind(body.project_id)
+    let row: SqlJson<Value> = sqlx::query_scalar("INSERT INTO code_library(id,owner_id,kind,title,description,definition,project_id,surely_hers) VALUES($1,lumen_uid(),$2,$3,$4,$5,$6,$7) RETURNING to_jsonb(code_library)-'owner_id'")
+        .bind(id.unwrap_or_else(Uuid::new_v4)).bind(&body.kind).bind(&body.title).bind(&body.description).bind(SqlJson(Value::Object(body.definition))).bind(body.project_id).bind(surely_hers)
         .fetch_one(tx.connection()).await?;
     if plan_version.is_some_and(|v| v == 3) {
         reset_trigger(tx, identity(row.0["id"].as_str().unwrap_or(""))?, 1).await?;
@@ -412,7 +513,7 @@ pub(crate) async fn saved(
     head: &str,
     app: Option<App<'_>>,
 ) -> Result<Value, ApiError> {
-    let row = insert(db, tx, body, Some(id), app.is_some()).await?;
+    let row = insert(db, tx, body, Some(id), app.is_some(), false).await?;
     sqlx::query("INSERT INTO code_native_projects(entry_id,owner_id,head) VALUES($1,lumen_uid(),$2) ON CONFLICT(entry_id) DO NOTHING")
         .bind(id).bind(head).execute(tx.connection()).await?;
     if let Some(app) = app {
@@ -422,6 +523,15 @@ pub(crate) async fn saved(
             .execute(tx.connection()).await?;
     }
     Ok(row)
+}
+
+/// Whether the run that writes through the code tool has read what others wrote, as its signed ticket says.
+fn ticket_foreign(headers: &HeaderMap) -> Result<bool, ApiError> {
+    let Some(value) = headers.get("x-lumen-code-tool") else {
+        return Ok(false);
+    };
+    let value = value.to_str().map_err(|_| invalid())?;
+    Ok(crate::service_config::ticket(value, 60)?["foreign"] == true)
 }
 
 /// The signed draft ID an internal Code caller derived exactly as before.
@@ -446,7 +556,7 @@ async fn input(
     route: Route,
 ) -> Result<(HeaderMap, Uri, Value), ApiError> {
     let uri = request.uri().clone();
-    let limit = 8 * 1024 * 1024;
+    let limit = crate::task_create::PROMPT_BODY;
     let (headers, value, _slot) = if request.headers().contains_key("x-lumen-code-tool") {
         begin(db, request.headers(), request.method(), &uri, route)
             .await?
@@ -509,6 +619,10 @@ pub(crate) async fn create(
         .get("operation_id")
         .map(|v| v.parse::<Uuid>().map_err(|_| invalid()))
         .transpose()?;
+    let foreign = ticket_foreign(&headers)?;
+    if let Some(definition) = value.get_mut("definition").and_then(Value::as_object_mut) {
+        mark_foreign(&Value::Null, definition, foreign);
+    }
     let body = value.as_object().ok_or_else(invalid)?;
     let mut tx = begin(&db, &headers, &Method::POST, &uri, Route::Create).await?;
     let signed = ticket_entry(&headers)?;
@@ -516,7 +630,7 @@ pub(crate) async fn create(
         (Some(id), _) => Some(id),
         (None, Some(operation)) => {
             let english = crate::english::chosen(&mut tx).await?;
-            bindings(&db, &mut tx, &checked(body, &[], english)?, None).await?;
+            bindings(db.origin(), &mut tx, &checked(body, &[], english)?, None).await?;
             Some(Uuid::new_v5(
                 &tx.session.id,
                 format!("code-create:{operation}").as_bytes(),
@@ -525,7 +639,7 @@ pub(crate) async fn create(
         (None, None) => None,
     };
     // A reviewed app version is saved by the Code project's own publish route only.
-    let row = insert(&db, &mut tx, body, id, false).await?;
+    let row = insert(&db, &mut tx, body, id, false, !foreign).await?;
     if let Some(message) = origin {
         let id = serde_json::from_value(row["id"].clone()).map_err(|_| invalid())?;
         crate::chat_links::record(&mut tx, message, "code", id).await?;
@@ -576,7 +690,7 @@ pub(crate) async fn import(
     let (headers, uri, value) = input(&db, request, Route::Import).await?;
     let body = template(&value)?;
     let mut tx = begin(&db, &headers, &Method::POST, &uri, Route::Import).await?;
-    let row = insert(&db, &mut tx, &body, None, false).await?;
+    let row = insert(&db, &mut tx, &body, None, false, false).await?;
     current(&db, &mut tx).await?;
     tx.commit().await?;
     Ok(Json(row))
@@ -606,7 +720,7 @@ pub(crate) async fn from_task(
         "definition".into(),
         json!({"prompt":task["prompt"],"source_task":id.to_string()}),
     );
-    let row = insert(&db, &mut tx, &body, None, false).await?;
+    let row = insert(&db, &mut tx, &body, None, false, false).await?;
     current(&db, &mut tx).await?;
     tx.commit().await?;
     Ok(Json(row))
@@ -685,16 +799,16 @@ fn flag(value: Option<&Value>) -> Result<bool, ApiError> {
     }
 }
 
-pub(crate) async fn edit(
-    State(db): State<Database>,
-    Path(id): Path<String>,
-    request: Request,
-) -> Result<Json<Value>, ApiError> {
-    let (headers, uri, value) = input(&db, request, Route::Edit).await?;
-    let id = identity(&id)?;
-    let raw = value.as_object().ok_or_else(invalid)?;
-    let mut tx = begin(&db, &headers, &Method::PUT, &uri, Route::Edit).await?;
-    let body = checked(
+/// What a `PUT` of an entry does, in the caller's transaction; `lumen_trash` archives and takes back this way. `foreign`:
+/// a run writes it that has read what others wrote (`mark_foreign`).
+pub(crate) async fn edit_in(
+    tx: &mut RequestTransaction,
+    origin: &str,
+    id: Uuid,
+    raw: &Map<String, Value>,
+    foreign: bool,
+) -> Result<(), ApiError> {
+    let mut body = checked(
         raw,
         &[
             "revision",
@@ -703,7 +817,7 @@ pub(crate) async fn edit(
             "event_settings_version",
             "paused_trigger_revision",
         ],
-        crate::english::chosen(&mut tx).await?,
+        crate::english::chosen(tx).await?,
     )?;
     let revision = positive(raw.get("revision"))?;
     let (favorite, archived) = (flag(raw.get("favorite"))?, flag(raw.get("archived"))?);
@@ -715,7 +829,7 @@ pub(crate) async fn edit(
     let routines = truthy(&body.definition, "routine_id")
         .into_iter()
         .collect::<Vec<_>>();
-    let entries = lock_entries(&mut tx, &[id], &routines).await?;
+    let entries = lock_entries(tx, &[id], &routines).await?;
     let old = entries
         .into_iter()
         .find(|r| r["id"] == json!(id))
@@ -772,7 +886,7 @@ pub(crate) async fn edit(
         .and_then(Value::as_str)
         .map(str::to_owned);
     if archived && old["archived"] != true || old_routine != new_routine {
-        check_archive(&mut tx, &old, &body.definition).await?;
+        check_archive(tx, &old, &body.definition).await?;
     }
     if old_flow.is_some() && new_flow.is_none() {
         return Err(rejected(
@@ -786,7 +900,7 @@ pub(crate) async fn edit(
             "Routinen und manuelle Bausteine bleiben getrennte Abläufe.",
         ));
     }
-    bindings(&db, &mut tx, &body, Some(&old)).await?;
+    bindings(origin, tx, &body, Some(&old)).await?;
     let new_version = new_flow.as_deref().map(version).transpose()?;
     if archived || old["archived"] == true {
         let new_routine = body
@@ -803,12 +917,46 @@ pub(crate) async fn edit(
                 .bind(identity(&routine)?).execute(tx.connection()).await?;
         }
     }
-    let saved: i64 = sqlx::query_scalar("UPDATE code_library SET title=$1,description=$2,definition=$3,project_id=$4,favorite=$5,archived=$6,revision=revision+1,updated=now() WHERE id=$7 RETURNING revision::bigint")
-        .bind(&body.title).bind(&body.description).bind(SqlJson(Value::Object(body.definition.clone()))).bind(body.project_id).bind(favorite).bind(archived).bind(id)
-        .fetch_one(tx.connection()).await?;
-    if new_version.is_some_and(|v| v == 3) {
-        reset_trigger(&mut tx, id, saved).await?;
+    let rewritten = mark_foreign(&old["definition"], &mut body.definition, foreign);
+    // A run and its trigger read the definition and whether the entry is archived, never its name, description, project
+    // or star: a save that leaves those two as they are breaks nothing off.
+    let same_flow = old["archived"] == archived
+        && readable(old["definition"].clone())?
+            == readable(Value::Object(body.definition.clone()))?;
+    if same_flow
+        && old["title"] == body.title.as_str()
+        && old["description"] == body.description.as_str()
+        && old["project_id"] == json!(body.project_id)
+    {
+        // A star alone is no new version.
+        sqlx::query("UPDATE code_library SET favorite=$1 WHERE id=$2")
+            .bind(favorite)
+            .bind(id)
+            .execute(tx.connection())
+            .await?;
+        return Ok(());
     }
+    let saved: i64 = sqlx::query_scalar("UPDATE code_library SET title=$1,description=$2,definition=$3,project_id=$4,favorite=$5,archived=$6,surely_hers=surely_hers AND NOT $8,revision=revision+1,updated=now() WHERE id=$7 RETURNING revision::bigint")
+        .bind(&body.title).bind(&body.description).bind(SqlJson(Value::Object(body.definition.clone()))).bind(body.project_id).bind(favorite).bind(archived).bind(id).bind(rewritten)
+        .fetch_one(tx.connection()).await?;
+    if same_flow {
+        carry_over(tx, id, revision, saved).await?;
+    } else if new_version.is_some_and(|v| v == 3) {
+        reset_trigger(tx, id, saved).await?;
+    }
+    Ok(())
+}
+
+pub(crate) async fn edit(
+    State(db): State<Database>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Result<Json<Value>, ApiError> {
+    let (headers, uri, value) = input(&db, request, Route::Edit).await?;
+    let id = identity(&id)?;
+    let raw = value.as_object().ok_or_else(invalid)?;
+    let mut tx = begin(&db, &headers, &Method::PUT, &uri, Route::Edit).await?;
+    edit_in(&mut tx, db.origin(), id, raw, ticket_foreign(&headers)?).await?;
     let result = entry(&mut tx, id).await?;
     current(&db, &mut tx).await?;
     tx.commit().await?;

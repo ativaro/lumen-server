@@ -11,8 +11,8 @@ export type Target = { id: string; title: string; group: boolean; icon: string; 
 type Person = { id: string; name: string };
 
 /** `links`: what the forwarded messages carry; what is one's own among it, the readers there can then read, and what
- *  one only reads here or may not see at all stays behind. `files`: they carry attached files, each of which goes on as a copy of one's own
- *  that is read there too. */
+ *  one only reads here or may not see at all stays behind. `files`: they carry attached files, each of which goes on as one's own (one's own
+ *  file as it is, another's as a copy) and is read there too. */
 export function ForwardDialog({ from, messages, what, chats, links, files, close, done }: {
   from: string; messages: string[]; what: string; chats: Target[]; links: Card[]; files: boolean; close: () => void; done: (to: Target) => void;
 }) {

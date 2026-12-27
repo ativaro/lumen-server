@@ -16,14 +16,16 @@ export function Guest() {
 }
 
 function MeetingGuest({ meetingKey: key }: { meetingKey: string }) {
-  const [found, setFound] = useState<{ title: string; by: string; starts: string | null; script: boolean }>();
+  const [found, setFound] = useState<{ title: string; by: string; starts: string | null; script: boolean; recording: boolean }>();
   const [refused, setRefused] = useState<Error & { status?: number }>();
-  useEffect(() => { void api<NonNullable<typeof found>>("/meetings/guest", { key }).then(setFound, setRefused); }, [key]);
+  // Asked again while she waits at the door; what was found stays where a later question is refused.
+  const look = () => void api<NonNullable<typeof found>>("/meetings/guest", { key }).then(setFound, setRefused);
+  useEffect(look, [key]);
   if (found) {
     const title = found.title || tr("Besprechung");
     const starts = found.starts && new Date(found.starts).toLocaleString(locale(), { weekday: "long", day: "numeric", month: "numeric", hour: "2-digit", minute: "2-digit" });
     return <main className="mt-page"><Suspense fallback={<Loading />}>
-      <MeetingRoom title={title} scripted={found.script} invite={{ heading: tr("{0} lädt dich ein").replace("{0}", () => found.by), detail: [title, starts].filter(Boolean).join(" · ") }}
+      <MeetingRoom title={title} scripted={found.script} recorded={found.recording} look={look} invite={{ heading: tr("{0} lädt dich ein").replace("{0}", () => found.by), detail: [title, starts].filter(Boolean).join(" · ") }}
         enter={name => api("/meetings/guest/join", { key, name })} />
     </Suspense></main>;
   }

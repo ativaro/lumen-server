@@ -1,4 +1,5 @@
 //! Existing MCP OAuth envelopes, bounded refresh, no implicit authorization flow.
+use crate::held::Watched as _;
 use crate::{api::ApiError, mcp_frames, service_config};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use base64::Engine;
@@ -92,14 +93,21 @@ where
         }
     }
 }
-fn text(value: &Value) -> Result<&str, ApiError> {
+fn sized(value: &Value, limit: usize) -> Result<&str, ApiError> {
     value
         .as_str()
-        .filter(|s| mcp_frames::text(s, 4096))
+        .filter(|s| mcp_frames::text(s, limit))
         .ok_or_else(denied)
 }
+fn text(value: &Value) -> Result<&str, ApiError> {
+    sized(value, 4096)
+}
+/// An access token may carry many roles or groups (a JWT): it is longer than every other value here.
+fn access_text(value: &Value) -> Result<&str, ApiError> {
+    sized(value, 16 * 1024)
+}
 pub(crate) fn access(cfg: &Value, minimum_seconds: u8) -> Result<Option<String>, ApiError> {
-    let token = text(&cfg["oauth_data"]["tokens"]["access_token"])?;
+    let token = access_text(&cfg["oauth_data"]["tokens"]["access_token"])?;
     match &cfg["oauth_data"]["expires_at"] {
         Value::Null => Ok(Some(token.to_owned())),
         Value::Number(number) => {
@@ -185,6 +193,8 @@ pub(crate) fn token_form(
         HeaderValue::from_static("application/x-www-form-urlencoded"),
     );
     headers.insert("accept-encoding", HeaderValue::from_static("identity"));
+    // Without it some services answer as form data.
+    headers.insert("accept", HeaderValue::from_static("application/json"));
     match client["token_endpoint_auth_method"]
         .as_str()
         .unwrap_or("none")
@@ -226,7 +236,7 @@ pub(crate) fn token_form(
 }
 
 pub(crate) fn rotated(cfg: &Value, value: &Value) -> Result<Value, ApiError> {
-    let token = text(&value["access_token"])?;
+    let token = access_text(&value["access_token"])?;
     let token_type = match value.get("token_type") {
         Some(value) => text(value)?,
         None => "Bearer",
@@ -288,29 +298,42 @@ pub(crate) struct Reply {
 pub(crate) async fn send(
     url: &str,
     method: reqwest::Method,
+    headers: HeaderMap,
+    body: Option<Vec<u8>>,
+) -> Result<Reply, ApiError> {
+    send_to(url, method, headers, body, None).await
+}
+
+/// `send` that accepts exactly the certificate with this fingerprint where `pin` is given.
+pub(crate) async fn send_to(
+    url: &str,
+    method: reqwest::Method,
     mut headers: HeaderMap,
     body: Option<Vec<u8>>,
+    pin: Option<&str>,
 ) -> Result<Reply, ApiError> {
     let offset = url.find("://").ok_or_else(denied)? + 3;
     let end = url[offset..]
         .find(['/', '?', '#'])
         .map_or(url.len(), |v| offset + v);
     let (url, addresses) = service_config::target(url, &url[..end], false).await?;
-    let client = reqwest::Client::builder()
+    let mut client = reqwest::Client::builder()
         .no_proxy()
         .retry(reqwest::retry::never())
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(20))
-        .resolve_to_addrs(url.host_str().ok_or_else(denied)?, &addresses)
-        .build()
-        .map_err(|_| denied())?;
+        .resolve_to_addrs(url.host_str().ok_or_else(denied)?, &addresses);
+    if let Some(pin) = pin {
+        client = client.tls_backend_preconfigured(crate::tls_pin::pinned(pin).ok_or_else(denied)?);
+    }
+    let client = client.build().map_err(|_| denied())?;
     headers.insert("accept-encoding", HeaderValue::from_static("identity"));
     let mut request = client.request(method, url).headers(headers);
     if let Some(body) = body {
         request = request.body(body);
     }
-    let mut response = request.send().await.map_err(|_| denied())?;
+    let mut response = request.watched().send().await.map_err(|_| denied())?;
     if response
         .headers()
         .get_all("content-encoding")

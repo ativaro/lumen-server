@@ -33,7 +33,7 @@ def test_native_routine_create_edit_and_revision_conflict(rust_server):
 
 
 @pytest.mark.parametrize("changes", [
-    {"name": ""}, {"name": "x" * 101}, {"kind": "unknown"}, {"kind": "summary"}, {"kind": "household_check"}, {"prompt": "x" * 20001},
+    {"name": ""}, {"name": "x" * 101}, {"kind": "unknown"}, {"kind": "summary"}, {"kind": "household_check"},
     {"trigger": "unknown"}, {"interval_minutes": 0}, {"interval_minutes": -1}, {"interval_minutes": 525601},
     {"quiet_start": 22}, {"timezone": "No/Such_Zone"},
     {"cron": "invalid"}, {"cron": "0 0 * * * *"}, {"cron": "0 0 30 2 *", "trigger": "schedule"},

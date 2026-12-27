@@ -27,7 +27,40 @@ pub(crate) struct Write {
     payload: Value,
     operation: Option<Uuid>,
     override_present: bool,
+    /// A note's edit that says nothing about `confirmed` leaves it as it is.
+    confirmed_present: bool,
     from_message: Option<Uuid>,
+    /// Who wrote it, where the transaction acts as someone else: a note written in a chat (`chat_note.rs`).
+    writer: Option<Uuid>,
+    /// Lumen wrote it for that person, so the version says.
+    lumen: bool,
+}
+const CHANGED: &str = "Inzwischen geändert. Bitte den aktuellen Stand laden.";
+const REUSED: &str = "Diese Übertragungskennung wurde bereits anders verwendet.";
+
+/// Title and text of a note changed twice since `base` (each as [title, text]), by `note_merge`; None is a no.
+pub(crate) fn merge(
+    base: [&str; 2],
+    current: [&str; 2],
+    new: [&str; 2],
+    strict: bool,
+) -> Option<[String; 2]> {
+    let header = |text: &str| crate::note_tags::front(text).map_or(0, |front| front.end);
+    crate::note_merge::note(base, current, new, header, strict)
+}
+
+/// Title and text note `id` had at `revision`: the newest kept version up to it (a revision need not change the text).
+/// None for a revision the note has not reached.
+pub(crate) async fn version(
+    tx: &mut RequestTransaction,
+    id: Uuid,
+    revision: i64,
+) -> Result<Option<(String, String)>, ApiError> {
+    Ok(sqlx::query_as("SELECT v.title,v.body FROM note_versions v JOIN documents d ON d.id=v.document_id WHERE v.document_id=$1 AND v.revision<=$2 AND d.revision>=$2 ORDER BY v.revision DESC LIMIT 1")
+        .bind(id)
+        .bind(revision)
+        .fetch_optional(tx.connection())
+        .await?)
 }
 impl Write {
     pub(crate) fn parse(value: Value, create: bool) -> Result<Self, ApiError> {
@@ -132,13 +165,33 @@ impl Write {
             .filter(|v| *v >= 1)
             .ok_or_else(invalid)?;
             payload["revision"] = json!(revision);
+            // The title and text the writer changed, when she says them: else they are those of `revision`.
+            if let Some(base) = value.get("base").filter(|base| !base.is_null()) {
+                let part = |key, limit| {
+                    base.get(key)
+                        .and_then(Value::as_str)
+                        .filter(|text| text.chars().count() <= limit && !text.contains('\0'))
+                        .ok_or_else(invalid)
+                };
+                payload["base"] = json!({"title":part("title", 200)?,"body":part("body", 200000)?});
+            }
         }
         Ok(Self {
             payload,
             operation,
             override_present: fields.contains_key("ai_override"),
+            confirmed_present: fields
+                .get("confirmed")
+                .is_some_and(|value| !value.is_null()),
             from_message: None,
+            writer: None,
+            lumen: false,
         })
+    }
+    pub(crate) fn by(mut self, writer: Uuid, lumen: bool) -> Self {
+        self.writer = Some(writer);
+        self.lumen = lumen;
+        self
     }
     fn fingerprint(&self, id: Option<Uuid>) -> String {
         crate::file_upload::python_digest(&crate::file_upload::python_json(&json!([
@@ -147,10 +200,12 @@ impl Write {
         ])))
     }
 }
+/// The row an earlier write under the same identifier gave. `keeps`: this write will add a receipt of its own.
 async fn receipt(
     tx: &mut RequestTransaction,
     body: &Write,
     id: Option<Uuid>,
+    keeps: bool,
 ) -> Result<Option<Value>, ApiError> {
     let Some(operation) = body.operation else {
         return Ok(None);
@@ -167,10 +222,7 @@ async fn receipt(
     if let Some(record) = record {
         let fingerprint: String = record.try_get("fingerprint")?;
         if fingerprint != body.fingerprint(id) {
-            return Err(ApiError(
-                StatusCode::CONFLICT,
-                "Diese Übertragungskennung wurde bereits anders verwendet.",
-            ));
+            return Err(ApiError(StatusCode::CONFLICT, REUSED));
         }
         let row:Option<SqlJson<Value>>=sqlx::query_scalar("SELECT to_jsonb(d)||jsonb_build_object('can_write',lumen_data_role(data_owner) IN ('manager','editor')) FROM documents d WHERE id=$1")
             .bind(record.try_get::<Uuid,_>("document_id")?).fetch_optional(tx.connection()).await?;
@@ -178,6 +230,9 @@ async fn receipt(
             StatusCode::FORBIDDEN,
             "Die Freigabe dieses Eintrags wurde entzogen.",
         ));
+    }
+    if !keeps {
+        return Ok(None);
     }
     let count: i64 = sqlx::query_scalar("SELECT count(*) FROM note_receipts")
         .fetch_one(tx.connection())
@@ -203,7 +258,7 @@ async fn finish(
     }
     Ok(())
 }
-async fn lock(tx: &mut RequestTransaction, owner: &Owner) -> Result<(), ApiError> {
+pub(crate) async fn lock(tx: &mut RequestTransaction, owner: &Owner) -> Result<(), ApiError> {
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
         .bind(format!("memory-sync:{}", owner.key()))
         .execute(tx.connection())
@@ -364,7 +419,7 @@ pub(crate) async fn create_in(
     let owner = Owner(tx.session.id, None);
     body.payload["data_owner"] = json!([owner.0, owner.1]);
     memory_size(&kind, &body.payload)?;
-    if let Some(row) = receipt(tx, &body, None).await? {
+    if let Some(row) = receipt(tx, &body, None, true).await? {
         return Ok((row, false));
     }
     lock(tx, &owner).await?;
@@ -394,7 +449,7 @@ pub(crate) async fn create_in(
     };
     let row:SqlJson<Value>=sqlx::query_scalar("INSERT INTO documents(id,data_owner,author_id,kind,title,body,confirmed,note_path,ai_override,memory_meta,holds_foreign) VALUES($1,$2::text::lumen_data_owner,$3,$4,$5,$6,$7,$8,$9,$10,$11::uuid IS NOT NULL AND NOT EXISTS(SELECT 1 FROM chat_messages WHERE id=$11 AND sender_id=lumen_uid() AND forwarded IS NULL)) RETURNING to_jsonb(documents)||jsonb_build_object('can_write',true)")
        .bind(id).bind(owner.sql()).bind(actor).bind(&kind).bind(body.payload["title"].as_str()).bind(body.payload["body"].as_str()).bind(body.payload["confirmed"].as_bool()).bind(path).bind(override_value).bind(SqlJson(meta)).bind(body.from_message).fetch_one(tx.connection()).await.map_err(policy)?;
-    crate::notes::document_event(tx, &owner, "document.changed", &row.0).await?;
+    crate::notes::document_event(tx, &owner, "document.changed", &row.0, false).await?;
     finish(tx, &body, None, &row.0).await?;
     Ok((row.0, true))
 }
@@ -411,18 +466,23 @@ pub(crate) async fn edit(
         .await?;
     let (owner, old) = row(&mut tx, id, true).await?;
     memory_size(old["kind"].as_str().unwrap_or(""), &body.payload)?;
-    if let Some(row) = receipt(&mut tx, &body, Some(id)).await? {
+    // A note keeps its save identifiers with its versions (`edit_in`), which have no bound per person.
+    let keeps = old["kind"] != "note";
+    if let Some(row) = receipt(&mut tx, &body, Some(id), keeps).await? {
         tx.commit().await?;
         return response(&db, &headers, &Method::PATCH, area, row, slot).await;
     }
     let changed_override = value.get("ai_allowed").is_some() || value.get("ai_override").is_some();
     let row = edit_in(&mut tx, id, &owner, &body, changed_override).await?;
-    finish(&mut tx, &body, Some(id), &row).await?;
+    if keeps {
+        finish(&mut tx, &body, Some(id), &row).await?;
+    }
     tx.commit().await?;
     response(&db, &headers, &Method::PATCH, area, row, slot).await
 }
 
-/// Writes `body` to document `id` at its expected revision inside the caller's transaction.
+/// Writes `body` to document `id` inside the caller's transaction. A memory must still stand at the expected revision;
+/// a note changed meanwhile takes both changes (`merge`), but never another place or other access than it has now.
 pub(crate) async fn edit_in(
     tx: &mut RequestTransaction,
     id: Uuid,
@@ -433,12 +493,24 @@ pub(crate) async fn edit_in(
     lock(tx, owner).await?;
     let (current_owner, old) = row(tx, id, true).await?;
     if current_owner != *owner {
-        return Err(ApiError(
-            StatusCode::CONFLICT,
-            "Inzwischen geändert. Bitte den aktuellen Stand laden.",
-        ));
+        return Err(ApiError(StatusCode::CONFLICT, CHANGED));
     }
-    let path = if old["kind"] == "note" {
+    let note = old["kind"] == "note";
+    // A save whose answer got lost comes again: it is written once.
+    let save = body.operation.filter(|_| note);
+    let writer = body.writer.unwrap_or(tx.session.id);
+    if let Some(operation) = save {
+        let seen: Option<String> = sqlx::query_scalar("SELECT fingerprint FROM note_versions WHERE document_id=$1 AND operation_id=$2 AND writer=$3 LIMIT 1")
+            .bind(id).bind(operation).bind(writer).fetch_optional(tx.connection()).await?;
+        if let Some(seen) = seen {
+            return if seen == body.fingerprint(Some(id)) {
+                Ok(old)
+            } else {
+                Err(ApiError(StatusCode::CONFLICT, REUSED))
+            };
+        }
+    }
+    let path = if note {
         path(
             tx,
             owner,
@@ -460,12 +532,54 @@ pub(crate) async fn edit_in(
     {
         override_value = body.payload["ai_allowed"].as_bool();
     }
+    // A memory whose edit does not say `confirmed` needs her yes again, as before: Lumen uses confirmed memories.
+    let confirmed = if note && !body.confirmed_present {
+        &old["confirmed"]
+    } else {
+        &body.payload["confirmed"]
+    };
+    let mut title = body.payload["title"].as_str().unwrap_or("").to_owned();
+    let mut text = body.payload["body"].as_str().unwrap_or("").to_owned();
+    let mut revision = body.payload["revision"].as_i64().ok_or_else(invalid)?;
+    let stale = old["revision"] != revision;
+    let base = &body.payload["base"];
+    if note && (stale || !base.is_null()) {
+        let conflict = || ApiError(StatusCode::CONFLICT, CHANGED);
+        // Only title and text are merged. A window that is behind never moves the note and never opens or lifts a
+        // lock that was set meanwhile.
+        if stale
+            && (path.as_deref() != old["note_path"].as_str()
+                || changed_override && json!(override_value) != old["ai_override"]
+                || *confirmed != old["confirmed"])
+        {
+            return Err(conflict());
+        }
+        let (base_title, base_text) = if base.is_null() {
+            version(tx, id, revision).await?.ok_or_else(conflict)?
+        } else {
+            (
+                base["title"].as_str().unwrap_or("").to_owned(),
+                base["body"].as_str().unwrap_or("").to_owned(),
+            )
+        };
+        [title, text] = merge(
+            [&base_title, &base_text],
+            [
+                old["title"].as_str().unwrap_or(""),
+                old["body"].as_str().unwrap_or(""),
+            ],
+            [&title, &text],
+            false,
+        )
+        .ok_or_else(conflict)?;
+        revision = old["revision"].as_i64().ok_or_else(invalid)?;
+    }
     let mut meta = json!({});
     if !body.payload["memory_kind"].is_null() {
         meta["kind"] = body.payload["memory_kind"].clone();
     }
-    if body.payload["title"] != old["title"]
-        || body.payload["body"] != old["body"]
+    if old["title"] != *title
+        || old["body"] != *text
         || (!body.payload["memory_kind"].is_null()
             && body.payload["memory_kind"]
                 != old["memory_meta"]
@@ -476,13 +590,21 @@ pub(crate) async fn edit_in(
         meta["automatic"] = json!(false);
         meta["verification"] = json!("");
     }
+    // The version this write makes says who wrote it, and under which identifier if it has one.
+    if note {
+        sqlx::query("SELECT set_config('lumen.save',$1,true)")
+            .bind(json!({"document":id,"writer":writer,"lumen":body.lumen,"operation":save,"fingerprint":save.map(|_| body.fingerprint(Some(id)))}).to_string())
+            .execute(tx.connection())
+            .await?;
+    }
     let row:SqlJson<Value>=sqlx::query_scalar("UPDATE documents SET title=$1,body=$2,confirmed=$3,note_path=$4,ai_override=CASE WHEN $5 THEN $6 ELSE ai_override END,memory_meta=CASE WHEN kind='memory' THEN memory_meta||$7 ELSE memory_meta END,revision=revision+1,updated=now() WHERE id=$8 AND revision=$9 AND NOT deleted AND data_owner=$10::text::lumen_data_owner RETURNING to_jsonb(documents)||jsonb_build_object('can_write',true)")
-        .bind(body.payload["title"].as_str()).bind(body.payload["body"].as_str()).bind(body.payload["confirmed"].as_bool()).bind(path).bind(changed_override).bind(override_value).bind(SqlJson(meta)).bind(id).bind(body.payload["revision"].as_i64()).bind(owner.sql()).fetch_optional(tx.connection()).await.map_err(policy)?.ok_or(ApiError(StatusCode::CONFLICT,"Inzwischen geändert. Bitte den aktuellen Stand laden."))?;
-    crate::notes::document_event(tx, owner, "document.changed", &row.0).await?;
+        .bind(title).bind(text).bind(confirmed.as_bool()).bind(path).bind(changed_override).bind(override_value).bind(SqlJson(meta)).bind(id).bind(revision).bind(owner.sql()).fetch_optional(tx.connection()).await.map_err(policy)?.ok_or(ApiError(StatusCode::CONFLICT, CHANGED))?;
+    let lost = !note || old["ai_allowed"] == true && row.0["ai_allowed"] != true;
+    crate::notes::document_event(tx, owner, "document.changed", &row.0, lost).await?;
     Ok(row.0)
 }
 
-/// Ticks or unticks one checklist item of a note at its expected revision.
+/// Ticks or unticks one checklist item of a note, found on the revision its line number belongs to.
 pub(crate) async fn check(
     State(db): State<Database>,
     Path(identity): Path<String>,
@@ -502,19 +624,20 @@ pub(crate) async fn check(
     }
     let mut tx = db.begin(&headers, &Method::POST, Scope::Area(area)).await?;
     let (owner, old) = row(&mut tx, id, true).await?;
-    let changed = || {
-        ApiError(
-            StatusCode::CONFLICT,
-            "Inzwischen geändert. Bitte den aktuellen Stand laden.",
-        )
+    let changed = || ApiError(StatusCode::CONFLICT, CHANGED);
+    // The line number belongs to the revision the list showed: ticked there, and what was changed since stays.
+    let (title, text, base) = if old["revision"] == revision {
+        let title = old["title"].as_str().unwrap_or("").to_owned();
+        let text = old["body"].as_str().unwrap_or("").to_owned();
+        (title, text, Value::Null)
+    } else {
+        let (title, text) = version(&mut tx, id, revision).await?.ok_or_else(changed)?;
+        let base = json!({"title":title,"body":text});
+        (title, text, base)
     };
-    if old["revision"].as_i64() != Some(revision) {
-        return Err(changed());
-    }
-    let body = crate::note_checklist::set(old["body"].as_str().unwrap_or(""), line as usize, done)
-        .ok_or_else(changed)?;
+    let text = crate::note_checklist::set(&text, line as usize, done).ok_or_else(changed)?;
     let write = Write::parse(
-        json!({"title":old["title"],"body":body,"confirmed":old["confirmed"],"revision":revision}),
+        json!({"title":title,"body":text,"revision":revision,"base":base}),
         false,
     )?;
     let row = edit_in(&mut tx, id, &owner, &write, false).await?;
@@ -559,6 +682,6 @@ pub(crate) async fn delete_in(
     if old["kind"] == "memory" {
         crate::memory_lifecycle::forget(tx, &owner, &old).await?;
     }
-    crate::notes::document_event(tx, &owner, "document.deleted", &row.0).await?;
+    crate::notes::document_event(tx, &owner, "document.deleted", &row.0, true).await?;
     Ok(())
 }

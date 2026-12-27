@@ -21,7 +21,7 @@ impl Database {
         key: &str,
         source: std::fs::File,
     ) -> Result<(), ApiError> {
-        crate::file_write::put(&self.storage_url, target, key, source, false, true).await
+        crate::file_write::put(&self.storage_url, target, key, source, false, false).await
     }
     pub(crate) async fn write_inbox_attachment(
         &self,
@@ -35,7 +35,7 @@ impl Database {
             &format!("inbox-attachment-{}", id.simple()),
             source,
             true,
-            true,
+            false,
         )
         .await
     }
@@ -83,7 +83,6 @@ impl Database {
         target: &str,
         id: Uuid,
         source: std::fs::File,
-        dedicated: bool,
     ) -> Result<(), ApiError> {
         crate::file_write::put(
             &self.storage_url,
@@ -91,7 +90,7 @@ impl Database {
             &id.to_string(),
             source,
             false,
-            dedicated,
+            false,
         )
         .await
     }

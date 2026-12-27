@@ -40,7 +40,7 @@
 .lk-many summary { min-height: 32px; align-content: center; margin: 2px 4px 0 auto; padding-inline: 4px; width: fit-content; max-width: 520px; color: var(--muted); font-size: 12px; line-height: 18px; text-align: right; cursor: pointer; }
 
 /* What was made from a message. */
-.lk-made { display: flex; flex-wrap: wrap; justify-content: flex-start; gap: 6px; margin: 2px 8px 0; }
+.lk-made { display: flex; flex-wrap: wrap; justify-content: flex-start; gap: 6px; margin: 2px 8px 0; max-height: min(24rem, 50dvh); overflow: auto; }
 .own .lk-made { justify-content: flex-end; }
 .lk-made > span, .panorama .ch-page .lk-made :is(a, button) { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; max-width: 100%; padding: 2px 12px; border: 1px solid var(--line); border-radius: 16px; background: var(--surface); color: var(--text); font-size: 12px; font-weight: 400; text-align: left; text-decoration: none; overflow-wrap: anywhere; }
 /* A finger gets what the other buttons of this page give it, 44 px like „Neu seit …“ (chat.css); the mouse keeps 32. The lines stay as high as their row. */

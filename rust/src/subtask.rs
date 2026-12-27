@@ -69,10 +69,10 @@ pub(crate) async fn allowed(
     Ok(())
 }
 
-/// The title names the subtask for the person; the order is plain text of its run. Both are Lumen's own words,
-/// possibly resting on something it read: they are shown to the person as written and told to the subtask as data.
+/// The title names the subtask for the person; the order is plain text of its run and has no length of its own. Both
+/// are Lumen's own words, possibly resting on something it read: they are shown to the person as written and told to
+/// the subtask as data.
 pub(crate) const TITLE: usize = 80;
-const ORDER: usize = 4000;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -230,7 +230,7 @@ pub(crate) async fn tick(db: &Database) -> Result<(usize, usize), ApiError> {
     futures_util::future::join_all(
         ready
             .iter()
-            .map(|(run, ..)| crate::own_computer::over(*run)),
+            .map(|(run, ..)| crate::own_computer::over(*run, false)),
     )
     .await;
     Ok((stopped.len(), resumed))
@@ -258,9 +258,9 @@ pub(crate) async fn tool(
             "Der Titel braucht einen einzeiligen Text von höchstens 80 Zeichen ohne unsichtbare Zeichen.",
         ));
     }
-    if !plain(&input.auftrag, ORDER, true) {
+    if !plain(&input.auftrag, usize::MAX, true) {
         return Err(refuse(
-            "Der Auftrag braucht einen Text von höchstens 4000 Zeichen ohne unsichtbare Zeichen oder Steuerzeichen. Bitte als einfachen Text schreiben.",
+            "Der Auftrag braucht einen Text ohne unsichtbare Zeichen oder Steuerzeichen. Bitte als einfachen Text schreiben.",
         ));
     }
     // A repeated call (the same receipt) gives the same subtask again: the key of its creation is the receipt.
@@ -311,9 +311,11 @@ mod tests {
     #[test]
     fn the_title_is_one_line_and_the_order_may_have_lines_but_no_hidden_characters() {
         assert!(plain("Zähler prüfen", TITLE, false));
-        assert!(!plain("Zwei\nZeilen", TITLE, false) && plain("Zwei\nZeilen", ORDER, true));
+        assert!(!plain("Zwei\nZeilen", TITLE, false) && plain("Zwei\nZeilen", usize::MAX, true));
         assert!(!plain("  ", TITLE, false) && !plain(&"a".repeat(TITLE + 1), TITLE, false));
-        assert!(!plain("Tarnung\u{200b}hier", ORDER, true) && !plain("Tab\u{7}", ORDER, true));
+        assert!(
+            !plain("Tarnung\u{200b}hier", usize::MAX, true) && !plain("Tab\u{7}", usize::MAX, true)
+        );
     }
 
     #[test]

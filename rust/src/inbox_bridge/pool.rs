@@ -1,6 +1,7 @@
 //! Capacity is supplied by the operator, ownership only by the authenticated
 //! request. No address, hostname, cluster credential or key comes from the UI.
 use super::*;
+use crate::held::Watched as _;
 use std::os::unix::fs::PermissionsExt;
 use std::{fs, path::PathBuf, time::Duration};
 
@@ -131,6 +132,7 @@ impl Slot {
     pub(super) async fn identity(&self, owner: Uuid, service: &str) -> Result<Value, ApiError> {
         let resp = self
             .request(owner, service, "identity", Method::POST)?
+            .watched()
             .send()
             .await
             .map_err(|_| UNAVAILABLE)?;

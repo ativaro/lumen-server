@@ -201,7 +201,9 @@ def pending_tasks():
     """The native dispatcher's admission query, read from its source so tests fence the real statement."""
     import re
     source = (Path(__file__).resolve().parents[1] / "rust/src/worker/clock.rs").read_text()
-    return re.search(r'const PENDING_TASKS: &str =\s*"([^"]+)";', source)[1]
+    query = re.search(r'const PENDING_TASKS: &str =\s*"([^"]+)";', source)[1]
+    # As the dispatcher binds it while the engine's program is there: nothing is held back.
+    return query.replace("$1", "true").replace("$2", "'{}'::text[]")
 
 
 def apply_schema(db):
@@ -238,9 +240,14 @@ def device_tick():
     return step("devices")["scheduled"]
 
 
-def routine_tick(now=None):
-    """The routine and block-trigger clock on the native API process (signed internal call)."""
+def routine_tick(now=None, rested=True):
+    """The routine and block-trigger clock on the native API process (signed internal call). A start on a changed note
+    waits until nobody wrote in it for a minute; `rested` lets that minute pass."""
     from native_tool import _run
+    if rested:
+        from database import connection
+        with connection() as db:
+            db.execute("UPDATE events SET created=created-interval '2 minutes' WHERE kind='document.changed' AND created>now()-interval '1 minute'")
     arguments = {"operation": "tick"}
     if now is not None:
         arguments["now"] = now.isoformat()

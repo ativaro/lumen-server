@@ -40,7 +40,7 @@ pub(crate) const STALE: ApiError = ApiError(
     "Durchlauf inzwischen geändert. Bitte neu laden.",
 );
 
-fn digest(text: &str) -> String {
+pub(crate) fn digest(text: &str) -> String {
     Sha256::digest(text.as_bytes())
         .iter()
         .map(|b| format!("{b:02x}"))
@@ -69,9 +69,6 @@ fn version(item: &Value) -> Option<i64> {
         .ok()?
         .get("version")?
         .as_i64()
-}
-fn text(value: &str, limit: usize) -> bool {
-    value.chars().count() <= limit && !value.contains('\0')
 }
 pub(crate) async fn record(tx: &mut RequestTransaction, id: Uuid) -> Result<Value, ApiError> {
     let row: Option<SqlJson<Value>> =
@@ -140,17 +137,32 @@ pub(crate) async fn runs(
         .get("selected")
         .map(|v| v.parse::<Uuid>().map_err(|_| invalid()))
         .transpose()?;
-    let mut tx = begin(&db, &headers, &Method::GET, &uri, Route::Runs).await?;
-    bound(&mut tx).await?;
-    record(&mut tx, id).await?;
+    let again = || viewer(&db, &headers, &Method::GET, &uri, id).boxed();
+    let mut tx = again().await?;
     let rows:Vec<SqlJson<Value>>=sqlx::query_scalar("SELECT to_jsonb(r) FROM code_block_runs r WHERE entry_id=$1 AND (state NOT IN ('completed','cancelled') OR id=$2 OR id IN (SELECT id FROM code_block_runs WHERE entry_id=$1 ORDER BY created DESC,id DESC LIMIT 5)) ORDER BY created DESC,id DESC")
         .bind(id).bind(selected).fetch_all(tx.connection()).await?;
     let mut result = Vec::with_capacity(rows.len());
     for row in rows {
-        result.push(crate::code_flow::public(&db, &mut tx, row.0).await?);
+        let (next, run) = crate::code_flow::public(&db, tx, &again, row.0).await?;
+        tx = next;
+        result.push(run);
     }
     tx.commit().await?;
     Ok(Json(json!(result)))
+}
+
+/// Who may look at the runs of this entry, proven on a new transaction.
+async fn viewer(
+    db: &Database,
+    headers: &HeaderMap,
+    method: &Method,
+    uri: &Uri,
+    id: Uuid,
+) -> Result<RequestTransaction, ApiError> {
+    let mut tx = begin(db, headers, method, uri, Route::Runs).await?;
+    bound(&mut tx).await?;
+    record(&mut tx, id).await?;
+    Ok(tx)
 }
 
 #[derive(Deserialize)]
@@ -166,8 +178,8 @@ struct Start {
 fn testing() -> bool {
     true
 }
+/// The row of an earlier run with this key, as saved: the caller shows it through `code_flow::public`.
 async fn replay(
-    db: &Database,
     tx: &mut RequestTransaction,
     id: Uuid,
     body: &Start,
@@ -191,7 +203,7 @@ async fn replay(
             "Durchlauf-ID wurde bereits anders verwendet.",
         ));
     }
-    Ok(Some(crate::code_flow::public(db, tx, old).await?))
+    Ok(Some(old))
 }
 fn admitted(item: &Value, body: &Start) -> Result<Option<Value>, ApiError> {
     automation(item, body.revision)?;
@@ -248,7 +260,7 @@ async fn admit(
     body: Start,
 ) -> Result<Value, ApiError> {
     if !(1..=i64::from(i32::MAX)).contains(&body.revision)
-        || !text(&body.input, 60000)
+        || body.input.contains('\0')
         || !(1..=80).contains(&body.idempotency_key.chars().count())
     {
         return Err(invalid());
@@ -258,7 +270,9 @@ async fn admit(
     let (_, grant) = bound(&mut tx).await?;
     maintained()?;
     let mut item = locked(&mut tx, id).await?;
-    if let Some(run) = replay(db, &mut tx, id, &body).await? {
+    let again = || viewer(db, headers, &method, uri, id).boxed();
+    if let Some(run) = replay(&mut tx, id, &body).await? {
+        let (tx, run) = crate::code_flow::public(db, tx, &again, run).await?;
         tx.commit().await?;
         return Ok(run);
     }
@@ -272,12 +286,15 @@ async fn admit(
         read.commit().await?;
         let mut read = begin(db, headers, &method, uri, Route::Runs).await?;
         let (principal, _) = bound(&mut read).await?;
-        let mut value =
-            crate::code_workflow::event_snapshot(db, &mut read, &source, &Value::Null, principal)
-                .await?;
-        value["binding"] = binding;
+        let seen =
+            crate::code_workflow::event_lookup(&mut read, &source, &Value::Null, principal).await?;
+        // No connection is held while the mailbox or calendar answers.
         read.commit().await?;
+        let mut value = seen.read(db).await?;
+        value["binding"] = binding;
         tx = begin(db, headers, &method, uri, Route::Runs).await?;
+        // What may be read is asked again before anything is written.
+        crate::code_workflow::event_lookup(&mut tx, &source, &Value::Null, principal).await?;
         if bound(&mut tx).await?.1 != grant {
             return Err(ApiError(
                 StatusCode::FORBIDDEN,
@@ -286,7 +303,8 @@ async fn admit(
         }
         let revision = item["revision"].clone();
         item = locked(&mut tx, id).await?;
-        if let Some(run) = replay(db, &mut tx, id, &body).await? {
+        if let Some(run) = replay(&mut tx, id, &body).await? {
+            let (tx, run) = crate::code_flow::public(db, tx, &again, run).await?;
             tx.commit().await?;
             return Ok(run);
         }
@@ -297,7 +315,6 @@ async fn admit(
         remote = Some(value);
     }
     let run = crate::code_flow::start(
-        db,
         &mut tx,
         &item,
         &proof(&item, grant)?,
@@ -503,23 +520,35 @@ pub(crate) async fn step(
         {
             let before = (run["id"].clone(), run["revision"].clone(), proof);
             let source = crate::code_plan::config(&run["value"]["plan"]["nodes"][0])?;
-            let remote_proof = run["value"]["remote_proof"].clone();
+            let mut remote_proof = run["value"]["remote_proof"].clone();
+            let own = crate::code_v3::own_mail(&mut tx, &run, &mut remote_proof).await?;
             tx.commit().await?;
             let mut read = caller.begin(&db).await?;
             let (principal, _) = bound(&mut read).await?;
-            let current = crate::code_workflow::event_snapshot(
-                &db,
-                &mut read,
-                &source,
-                &remote_proof,
-                principal,
-            )
-            .await;
+            let seen =
+                crate::code_workflow::event_lookup(&mut read, &source, &remote_proof, principal)
+                    .await;
             read.commit().await?;
+            let current = match seen {
+                Ok(seen) => seen.read(&db).await,
+                Err(error) => Err(error),
+            };
             tx = caller.begin(&db).await?;
+            let current = match current {
+                Ok(current) => {
+                    crate::code_workflow::event_lookup(&mut tx, &source, &remote_proof, principal)
+                        .await
+                        .map(|_| current)
+                }
+                failed => failed,
+            };
             (_, run, proof) = load(&mut tx, id, run_id, caller).await?;
             reopen(before, &run, &proof)?;
             let failure = match current {
+                Ok(current) if own => {
+                    crate::code_v3::adopt_mail(&mut tx, &mut run, &current).await?;
+                    None
+                }
                 Ok(current) if current["proof"] == remote_proof => None,
                 Ok(_) => Some(crate::code_content::changed()),
                 // A busy mailbox is retried; it is no evidence of a changed source.
@@ -561,7 +590,8 @@ pub(crate) async fn step(
                 (_, run, proof) = load(&mut tx, id, run_id, caller).await?;
                 reopen(before, &run, &proof)?;
                 if result.as_ref().is_ok_and(|v| v["state"] == "sending") {
-                    let public = crate::code_flow::public(&db, &mut tx, run).await?;
+                    let again = || caller.begin(&db).boxed();
+                    let (tx, public) = crate::code_flow::public(&db, tx, &again, run).await?;
                     tx.commit().await?;
                     return Ok(public);
                 }
@@ -656,8 +686,8 @@ pub(crate) async fn step(
         // message on its own connection: it runs after the step's locks (a mail effect holds
         // its message row) are committed, never inside them.
         if run["value"]["plan"]["version"] == 3 && matches!(caller, Caller::Http(..)) {
-            let mut tx = caller.begin(&db).await?;
-            let run = crate::code_flow::public(&db, &mut tx, run).await?;
+            let again = || caller.begin(&db).boxed();
+            let (tx, run) = crate::code_flow::public(&db, again().await?, &again, run).await?;
             tx.commit().await?;
             return Ok(run);
         }
@@ -673,7 +703,7 @@ struct Proposal {
 }
 fn proposal_body(value: Value) -> Result<Proposal, ApiError> {
     let body: Proposal = serde_json::from_value(value).map_err(|_| invalid())?;
-    if !(1..=12000).contains(&body.request.chars().count())
+    if body.request.is_empty()
         || body.request.contains('\0')
         || !(1..=80).contains(&body.idempotency_key.chars().count())
     {

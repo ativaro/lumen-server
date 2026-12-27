@@ -118,6 +118,44 @@ def test_the_first_start_of_a_day_runs_and_then_only_something_new(clock):
     assert tick(clock, row) is None
 
 
+def test_a_note_being_written_starts_its_routine_once_when_it_rests(clock):
+    """A note saves itself while it is written: no run on half a sentence, and one run for all of it."""
+    owner, user = account()
+    row = ready(owner, prompt="Sieh nach.", trigger="document.changed")
+    hourly = every_hour(owner, only_new=True)
+    looks = lambda: clock(rested=False)
+    end(tick(looks, hourly))
+    shopping, travel = (note(owner, title, "-", ai_allowed=True) for title in ("Einkauf", "Reise"))
+
+    def write(paper, text):
+        saved = owner.patch("/api/documents/" + paper["id"], json=dict(revision=paper["revision"], title=paper["title"], body=text))
+        assert saved.status_code == 200, saved.text
+        paper["revision"] = saved.json()["revision"]
+
+    def rest(paper):
+        with connection() as db:
+            db.execute("UPDATE events SET created=created-interval '2 minutes' WHERE kind='document.changed' AND subject=%s", (paper["id"],))
+
+    for text in ("Mil", "Milch und B", "Milch und Brot"):
+        write(shopping, text)
+        assert tick(looks, row) is None
+    # One note rests while the other is still being written: the run is told of that one alone.
+    rest(travel)
+    first = tick(looks, row)
+    assert [item["id"] for item in news(first)] == [travel["id"]]
+    end(first)
+    assert tick(looks, row) is None
+    rest(shopping)
+    second = tick(looks, row)
+    assert [item["id"] for item in news(second)] == [shopping["id"]]
+    end(second)
+    assert tick(looks, row) is None
+    # A routine that looks once an hour is told of what is being written at that moment, or it would hear of it an hour later.
+    write(travel, "Zug")
+    third = tick(looks, hourly)
+    assert {item["id"] for item in news(third)} == {shopping["id"], travel["id"]}
+
+
 def test_the_routine_does_not_wake_itself(clock, drive_tools):
     owner, user = account()
     parent = collection(owner, "Garten")["id"]
@@ -637,3 +675,14 @@ def test_a_wake_on_mail_from_senders_is_woken_by_those_alone_and_says_so(imap_se
         with pytest.raises(HTTPException) as refused:
             asking(turn, **arguments)
         assert refused.value.status_code in (409, 422), (arguments, refused.value.detail)
+
+
+def test_a_run_that_waits_for_her_holds_the_next_start_back(clock):
+    """It waits on her card: a second run would ask her for the same again."""
+    owner, _ = account()
+    row = every_hour(owner)
+    end(tick(clock, row), "waiting_approval")
+    assert tick(clock, row) is None
+    with connection() as db:
+        db.execute("UPDATE tasks SET state='completed' WHERE routine_id=%s", (row["id"],))
+    assert tick(clock, row) is not None

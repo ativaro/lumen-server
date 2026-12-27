@@ -5,7 +5,7 @@ import {rightName} from './mcp-rights';
 
 /** `scopes`: the rights to choose among; `reuse`: connections whose client signs in at the same place (`issuer`). */
 type Flow={status:string;url:string|null;redirect?:string;scopes?:string[];chosen?:string[]|null;reuse?:{id:string;title:string}[];issuer?:string};
-export type Client={client_id?:string;client_secret?:string;reuse?:string;scopes?:string[]};
+export type Client={client_id?:string;client_secret?:string;reuse?:string;scopes?:string[];token_auth?:string};
 
 /** Starting a connection's sign-in and following it until it is ready; then `ready` runs. */
 export function useSignIn(identity:string,ready:()=>Promise<void>) {

@@ -110,7 +110,17 @@ pub(crate) async fn run(args: &[String]) -> Result<()> {
             }
             // Never drop another writer's locks on a mounted repository.
             Volume.restic(&["unlock"]).await?;
-            Volume.save(state, &[&state.join("lost+found")]).await?
+            // The fetched engine is loaded again from its makers, whichever part of the data this volume holds.
+            Volume
+                .save(
+                    state,
+                    &[
+                        &state.join("lost+found"),
+                        &state.join("code-runtime/engine"),
+                        &state.join("data/code-runtime/engine"),
+                    ],
+                )
+                .await?
         }
         [cmd, id] if cmd == "restore" => {
             validate_id(id)?;

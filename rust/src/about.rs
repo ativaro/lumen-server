@@ -90,8 +90,13 @@ fn version() -> Value {
     for entry in &mut news {
         entry.as_object_mut().map(|entry| entry.remove("de"));
     }
+    // Everything the installed version brought, however many entries that are, and never fewer than six.
+    let brought = news
+        .iter()
+        .take_while(|entry| entry["date"] == news[0]["date"])
+        .count();
     json!({"installed":news.first().map(|entry| json!({"stage":entry["stage"],"date":entry["date"]})),
-        "license":ABOUT["license"],"news":news.into_iter().take(6).collect::<Vec<_>>()})
+        "license":ABOUT["license"],"news":news.into_iter().take(brought.max(6)).collect::<Vec<_>>()})
 }
 
 async fn account(call: &mut ToolCall) -> Result<Value, ApiError> {
@@ -313,6 +318,16 @@ mod tests {
                 .ends_with("/?app=settings&section=memory")
         );
         assert_eq!(version()["installed"]["stage"], ABOUT["news"][0]["stage"]);
+        let of_the_version = |news: &Value| {
+            let news = news.as_array().unwrap();
+            news.iter()
+                .filter(|entry| entry["date"] == ABOUT["news"][0]["date"])
+                .count()
+        };
+        assert_eq!(
+            of_the_version(&version()["news"]),
+            of_the_version(&ABOUT["news"])
+        );
         assert_eq!(version()["license"], "AGPL-3.0");
     }
 }

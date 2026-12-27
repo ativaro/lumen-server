@@ -1,6 +1,8 @@
 import {useEffect,useRef,useState} from 'react';
 import {ArrowLeft,Bell,CalendarDays,Link,Play,Plus,Trash2,Undo2,Wrench,Workflow,X} from 'lucide-react';
-import {api,states,stepLabel} from './api';
+import {api,states,stepLabel,waitingTurn,type Task} from './api';
+import {presentationLink} from './app-routes';
+import {ProviderNote} from './conversations';
 import {Answer} from './answer';
 import {tr,locale} from './i18n';
 import { InChat } from "./chat-links";
@@ -11,8 +13,8 @@ type Action={id:string;title:string;kind:'tool'|'automation';revision:number;des
 export type ProjectTask={id:string;project_id:string;title:string;notes:string;done:boolean;due:string|null;archived:boolean;revision:number;
   origin?:{id:string|null;available:boolean;finding?:number;proposal_kind?:string};code_entry_id:string|null;code_revision:number|null;action:(Partial<Action>&{available:boolean})|null;reminder_revision?:number;
   reminder:{due:string;phone:boolean;revision?:number}|null;last_action:{kind:'flow'|'task';id:string;entry_id:string}|null};
-type Run={kind:'flow'|'task';run:{id:string;state:string;revision:number;result?:string;error?:string;cursor?:number;
-  value?:{redacted?:boolean;text:string;plan:{version:number;nodes:{id:string;title:string}[]};steps:{state:string;output:string;error:string}[]}}};
+type Run={kind:'flow'|'task';run:{step_task?:Task;id:string;state:string;revision:number;result?:string;error?:string;cursor?:number;
+  value?:{redacted?:boolean;text:string;plan:{version:number;nodes:{id:string;title:string}[]};steps:{state:string;output:string;error:string;waiting?:string|null}[]}}};
 type Preview={title:string;kind:string;labels:string[];input:string};
 const body=(t:ProjectTask)=>({revision:t.revision,title:t.title,notes:t.notes,done:t.done,due:t.due,code_entry_id:t.code_entry_id,code_revision:t.code_revision});
 const localTime=(v?:string)=>v?new Date(Date.parse(v)-new Date(v).getTimezoneOffset()*60000).toISOString().slice(0,16):'';
@@ -162,7 +164,7 @@ export function ProjectTasks({project,initialTask,onDirty,changed}:{project:Proj
           {draft.action?<><div className="lpt-linked">{draft.action.kind==='automation'?<Workflow size={20}/>:<Wrench size={20}/>}<span><strong>{draft.action.title||tr('Aktion nicht verfügbar')}</strong><small>{tr(draft.action.kind==='automation'?'Automation aus Lumen Code':'Werkzeug aus Lumen Code')}</small></span></div>
             {!draft.action.available&&<p className="muted">{tr('Aktion geändert oder nicht mehr freigegeben. Verknüpfung prüfen.')}</p>}<p className="lpt-caption">{tr('Eingabe: Aufgabentext und Projektbezug. Die Aktion behält ihre eigenen Quellen und Freigaben.')}</p>
             <button className="lpt-run" disabled={busy||dirty||!editable||!draft.action.available||!!result&&!terminal(result.run.state)} onClick={()=>void action(()=>preview('start'))}><Play size={16}/>{tr(draft.action.kind==='automation'?'Automation starten':'Werkzeug starten')}</button>
-            {result&&<section className="lpt-result"><p role="status">{tr(states[result.run.state]||result.run.state)} · {tr(draft.done?'Aufgabe erledigt':'Aufgabe weiterhin offen')}</p>{result.kind==='flow'&&result.run.state==='waiting_approval'&&<><p>{result.run.value?.plan.nodes[result.run.cursor??0]?.title}</p><button disabled={busy} onClick={()=>void action(()=>preview('approve'))}>{tr('Schritt prüfen und erlauben')}</button></>}{result.kind==='flow'&&['paused','failed'].includes(result.run.state)&&<button disabled={busy} onClick={()=>void action(()=>advance('resume'))}>{tr('Fortsetzen')}</button>}{result.kind==='flow'&&!['completed','cancelled'].includes(result.run.state)&&<button disabled={busy} onClick={()=>void action(()=>advance('cancel'))}>{tr('Durchlauf abbrechen')}</button>}
+            {result&&<section className="lpt-result"><p role="status">{tr(waitingTurn(result.run)?'Wartet auf Erlaubnis':states[result.run.state]||result.run.state)} · {tr(draft.done?'Aufgabe erledigt':'Aufgabe weiterhin offen')}{waitingTurn(result.run)&&<> · <a href={presentationLink('/?app=conversations&task='+waitingTurn(result.run))}>{tr('Ansehen und erlauben')}</a></>}</p><ProviderNote task={(result.run.step_task??result.run) as unknown as Task}/>{result.kind==='flow'&&result.run.state==='waiting_approval'&&<><p>{result.run.value?.plan.nodes[result.run.cursor??0]?.title}</p><button disabled={busy} onClick={()=>void action(()=>preview('approve'))}>{tr('Schritt prüfen und erlauben')}</button></>}{result.kind==='flow'&&['paused','failed'].includes(result.run.state)&&<button disabled={busy} onClick={()=>void action(()=>advance('resume'))}>{tr('Fortsetzen')}</button>}{result.kind==='flow'&&!['completed','cancelled'].includes(result.run.state)&&<button disabled={busy} onClick={()=>void action(()=>advance('cancel'))}>{tr('Durchlauf abbrechen')}</button>}
               {(result.run.result||result.run.value?.text||result.run.error)&&<details><summary>{tr('Ergebnis ansehen')}</summary>{result.run.value?.redacted?<p>{tr('Ergebnis nicht mehr freigegeben.')}</p>:<Answer text={result.run.result||result.run.value?.text||tr(result.run.error)}/>}</details>}</section>}
             {editable&&<button className="lpt-unlink" disabled={busy||dirty} onClick={()=>void action(()=>link(null))}>{tr('Verknüpfung entfernen')}</button>}</>:<><button disabled={!editable||busy||dirty} onClick={()=>void action(()=>loadChoices())}><Link size={16}/>{tr('Werkzeug oder Automation verknüpfen')}</button><p className="lpt-caption">{tr('Die Aufgabe funktioniert auch ohne Code-Aktion.')}</p></>}
         </section>

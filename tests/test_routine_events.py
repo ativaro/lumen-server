@@ -295,3 +295,19 @@ def test_cutting_down_the_events_keeps_the_row_of_a_run_that_still_goes_on(isola
     kept = {row["task_id"] for row in rows}
     # The 200 newest rows, and the old rows of the runs that go on or whose conversation goes on; the row of the finished run is gone.
     assert going["id"] in kept and waiting["id"] in kept and answered["id"] in kept and ended["id"] not in kept and len(rows) == 203
+
+
+def test_an_event_does_not_start_beside_a_run_that_waits_for_her(isolated_database, monkeypatch, tmp_path):
+    from fastapi.testclient import TestClient
+    from gateway_app import app
+
+    monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
+    a, _ = account()
+    routine, path, token = _external(a, kind="assistant", prompt="Schalte das Flurlicht ein.")
+    a.patch("/api/routines/" + routine["id"], json={"enabled": True, "revision": 1}).raise_for_status()
+    remote, headers = TestClient(app), {"Authorization": "Bearer " + token}
+    assert remote.post(path, json={"id": "ha-1", "event": "offen"}, headers=headers).status_code == 202
+    with connection() as db:
+        db.execute("UPDATE tasks SET state='waiting_approval' WHERE routine_id=%s", (routine["id"],))
+    refused = remote.post(path, json={"id": "ha-2", "event": "offen"}, headers=headers)
+    assert refused.status_code == 429 and "Erlaubnis" in refused.text, refused.text

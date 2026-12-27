@@ -15,6 +15,13 @@ impl Database {
             .bind(selected).bind(skip).fetch_optional(&self.pool).await?;
         Ok(row.map(|v| v.0))
     }
+    /// The mailboxes with a watch (`worker::mail_watch`): what the background sync reads over IMAP, and how each is
+    /// signed in to, so that a change of it begins a new watch.
+    pub(crate) async fn watched_mailboxes(&self) -> Result<Vec<(Uuid, Uuid, String)>, Error> {
+        Ok(sqlx::query_as("SELECT a.id,a.user_id,a.revision||' '||t.host||' '||t.port||' '||t.tls FROM inbox_sync_state s JOIN mail_accounts a ON a.id=s.account_id JOIN users u ON u.id=a.user_id JOIN mail_targets t ON t.id=a.imap_target LEFT JOIN inbox_preferences p ON p.owner_id=a.user_id WHERE NOT a.revoked AND u.active AND NOT t.revoked AND a.auth_provider<>'google' AND a.service_id IS NULL AND NOT lumen_sign_in_ended(a.id,'mail') AND coalesce((p.payload->>'poll_minutes')::int,5)>0 ORDER BY a.id")
+            .fetch_all(&self.pool)
+            .await?)
+    }
     pub(crate) async fn inbox_sync_enqueue(&self) -> Result<bool, Error> {
         sqlx::query("INSERT INTO inbox_sync_state(account_id,user_id) SELECT a.id,a.user_id FROM mail_accounts a JOIN users u ON u.id=a.user_id LEFT JOIN inbox_preferences p ON p.owner_id=a.user_id WHERE NOT a.revoked AND u.active AND a.auth_provider<>'google' AND coalesce((p.payload->>'poll_minutes')::int,5)>0 AND NOT EXISTS(SELECT 1 FROM inbox_sync_state s WHERE s.account_id=a.id) ORDER BY a.id LIMIT 100 ON CONFLICT DO NOTHING").execute(&self.pool).await?;
         Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM inbox_sync_state s JOIN mail_accounts a ON a.id=s.account_id JOIN users u ON u.id=s.user_id LEFT JOIN inbox_preferences p ON p.owner_id=s.user_id WHERE s.next_due<=now() AND NOT a.revoked AND u.active AND a.auth_provider<>'google' AND NOT lumen_sign_in_ended(a.id,'mail') AND (s.requested OR coalesce((p.payload->>'poll_minutes')::int,5)>0))").fetch_one(&self.pool).await?)

@@ -66,8 +66,30 @@ pub(crate) fn image_config(cfg: &Value) -> Value {
     }
     json!({})
 }
-pub(crate) fn public_image(cfg: &Value) -> Value {
-    json!({"provider":text(cfg,"provider"),"base_url":text(cfg,"base_url"),"model":text(cfg,"model"),"has_key":!text(cfg,"api_key").is_empty(),"configured":!text(cfg,"model").is_empty() && !anonymous(cfg)})
+pub(crate) async fn public_image(
+    tx: &mut RequestTransaction,
+    cfg: &Value,
+) -> Result<Value, ApiError> {
+    let approved = approved(tx, cfg).await?;
+    Ok(with_own_model(
+        cfg,
+        json!({"provider":text(cfg,"provider"),"base_url":text(cfg,"base_url"),"address_approved":approved,"model":text(cfg,"model"),"has_key":!text(cfg,"api_key").is_empty(),"configured":!text(cfg,"model").is_empty() && !anonymous(cfg)}),
+    ))
+}
+
+/// Whether the administration still holds the saved address, or the computer is still hers: the page does not show a
+/// withdrawn one as working.
+async fn approved(tx: &mut RequestTransaction, cfg: &Value) -> Result<bool, ApiError> {
+    let url = text(cfg, "base_url");
+    Ok(url.is_empty() || address_allowed(tx, url).await?)
+}
+
+/// What the page shows of a model at an address of one's own goes with its connection (`own_model`).
+fn with_own_model(cfg: &Value, mut shown: Value) -> Value {
+    if let Some(own) = crate::own_model::shown(cfg) {
+        shown["own_model"] = own;
+    }
+    shown
 }
 
 pub(crate) async fn browser(
@@ -109,35 +131,43 @@ pub(crate) async fn config(
     Ok((raw.is_some(), cfg))
 }
 
-/// How the administration approves a saved provider address: its scheme in lower case and its address as written,
-/// `https://host` or `http://10.0.0.5:11434`. The scheme belongs to the origin, so an approved `https://host` is
-/// not an approval of `http://host`.
+/// The origin of an address over http or https, as a browser writes it: `https://host` or
+/// `http://10.0.0.5:11434`, names in small letters and without the port that goes without saying. The scheme
+/// belongs to the origin, so an approved `https://host` is not an approval of `http://host`.
 pub(crate) fn origin_of(address: &str) -> Option<String> {
-    let (scheme, rest) = address.split_once("://")?;
-    let authority = rest.split(['/', '?', '#']).next()?;
-    Some(format!("{}://{authority}", scheme.to_ascii_lowercase()))
+    let url = reqwest::Url::parse(address)
+        .ok()
+        .filter(|url| matches!(url.scheme(), "http" | "https"))?;
+    Some(url.origin().ascii_serialization())
+}
+
+/// Why a saved address that `address_allowed` refuses is not used.
+pub(crate) fn refusal(address: &str) -> &'static str {
+    match crate::own_model::computer(address) {
+        Some(_) => crate::own_model::UNPAIRED,
+        None => NOT_APPROVED,
+    }
 }
 
 pub(crate) async fn address_allowed(
     tx: &mut RequestTransaction,
     address: &str,
 ) -> Result<bool, ApiError> {
+    // Her own computer, reached through Lumen Desktop, needs no approval: it has to be hers and not revoked.
+    if let Some(device) = crate::own_model::computer(address) {
+        return Ok(crate::mcp_desktop::desktops(tx)
+            .await?
+            .contains_key(&device));
+    }
     let Some(origin) = origin_of(address) else {
         return Ok(false);
     };
-    let configured = crate::service_origins::managed(crate::service_origins::Purpose::Provider)
-        .contains(&origin);
-    sqlx::query("RESET ROLE").execute(tx.connection()).await?;
-    let found: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM service_origins WHERE purpose='provider' AND origin=$1)",
-    )
-    .bind(&origin)
-    .fetch_one(tx.connection())
-    .await?;
-    sqlx::query("SET LOCAL ROLE lumen_app")
-        .execute(tx.connection())
-        .await?;
-    Ok(configured || found)
+    // Both sides are read alike: an approval saved as written counts for every way to write it.
+    let purpose = crate::service_origins::Purpose::Provider;
+    Ok(crate::service_origins::values(tx, purpose)
+        .await?
+        .iter()
+        .any(|one| origin_of(one).as_ref() == Some(&origin)))
 }
 
 pub(crate) async fn prepare(
@@ -161,7 +191,16 @@ pub(crate) async fn prepare(
     body.model = trim(&body.model).to_owned();
     body.api_key = trim(&body.api_key).to_owned();
     body.base_url = trim(&body.base_url).trim_end_matches('/').to_owned();
-    if !body.base_url.is_empty() {
+    if body.base_url.starts_with("desktop://") {
+        // Her own computer: it takes no key of hers.
+        if !address_allowed(tx, &body.base_url).await? {
+            return Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                crate::own_model::UNPAIRED,
+            ));
+        }
+        body.api_key.clear();
+    } else if !body.base_url.is_empty() {
         // An `http://` address passes only where the administration approved exactly that address.
         let parsed = reqwest::Url::parse(&body.base_url).map_err(|_| SCHEME)?;
         if !matches!(parsed.scheme(), "http" | "https")
@@ -195,6 +234,13 @@ pub(crate) async fn prepare(
     {
         cfg["vision"] = image_config(previous);
     }
+    // What her provider, or her own model server, said about her model stays with that model at that address
+    // (`provider_models`, `own_model`).
+    if previous["model_info"]["id"] == body.model.as_str()
+        && text(previous, "base_url").trim_end_matches('/') == body.base_url
+    {
+        cfg["model_info"] = previous["model_info"].clone();
+    }
     // Her replacement model is a connection of its own and stays until she changes it.
     if let Some(fallback) = previous.get("fallback") {
         cfg["fallback"] = fallback.clone();
@@ -224,13 +270,24 @@ pub(crate) async fn get(
 ) -> Result<Json<Value>, ApiError> {
     let mut tx = browser(&db, &headers, &Method::GET).await?;
     let (_, cfg) = config(&mut tx, false).await?;
-    // The saved address as the administration holds it now: the page does not show a withdrawn one as working.
-    let url = text(&cfg, "base_url");
-    let approved = url.is_empty() || address_allowed(&mut tx, url).await?;
+    let approved = approved(&mut tx, &cfg).await?;
+    let vision = public_image(&mut tx, &image_config(&cfg)).await?;
+    let fallback = public_image(&mut tx, &cfg["fallback"]).await?;
+    // Her computers for the choice of a model, and the ones her saved connections name.
+    let named: Vec<uuid::Uuid> = [
+        text(&cfg, "base_url"),
+        text(&image_config(&cfg), "base_url"),
+        text(&cfg["fallback"], "base_url"),
+    ]
+    .into_iter()
+    .filter_map(crate::own_model::computer)
+    .collect();
+    let computers = crate::mcp_desktop::model_computers(&mut tx, &named).await?;
     tx.commit().await?;
-    Ok(Json(
-        json!({"provider":text(&cfg,"provider"),"model":text(&cfg,"model"),"vision":public_image(&image_config(&cfg)),"fallback":public_image(&cfg["fallback"]),"has_key":!text(&cfg,"api_key").is_empty(),"base_url":text(&cfg,"base_url"),"address_approved":approved,"model_name":text(&cfg,"model_name"),"verified_at":cfg.get("verified_at").cloned().unwrap_or(Value::Null),"configured":!text(&cfg,"provider").is_empty() && !anonymous(&cfg)}),
-    ))
+    Ok(Json(with_own_model(
+        &cfg,
+        json!({"computers":computers,"provider":text(&cfg,"provider"),"model":text(&cfg,"model"),"vision":vision,"fallback":fallback,"has_key":!text(&cfg,"api_key").is_empty(),"base_url":text(&cfg,"base_url"),"address_approved":approved,"model_name":text(&cfg,"model_name"),"verified_at":cfg.get("verified_at").cloned().unwrap_or(Value::Null),"configured":!text(&cfg,"provider").is_empty() && !anonymous(&cfg)}),
+    )))
 }
 
 pub(crate) async fn save(

@@ -9,6 +9,7 @@ import { RoutineDetail } from "./routine-detail";
 import { RoutineEditor } from "./routine-editor";
 import { useChats, watchText } from "./routine-chat";
 import { isWake, Wakes } from "./routine-wakes";
+import { cronText } from "./routine-words";
 
 export type Action = (fn: () => Promise<unknown>) => Promise<void>;
 export type Routine = {
@@ -35,7 +36,7 @@ export const eventOutcomes: Record<string, string> = {
   started: "Lauf gestartet",
   duplicate: "Bereits bekannt, kein zweiter Lauf",
   closed: "Abgelehnt: Routine ist pausiert",
-  busy: "Abgelehnt: Routine lief noch",
+  busy: "Abgelehnt: Routine war noch nicht fertig",
   // Only events recorded earlier: the quiet time refuses no event any more.
   quiet: "Abgelehnt: Ruhezeit",
   later: "Angenommen, startet nach der Ruhezeit",
@@ -46,8 +47,6 @@ export const eventOutcomes: Record<string, string> = {
   too_large: "Abgelehnt: Meldung zu groß",
 };
 
-/** The start of the Herzschlag template: every hour from 8 to 21. */
-export const daytime = "0 8-21 * * *";
 export const isEvent = (routine: Routine) => routine.trigger === "external";
 /** A start on something new (a note, a file, a mail): it has no time of its own, its next_run only paces the look. */
 export const onNews = (routine: Routine) => ["document.changed", "file.created", "mail.received", "chat.message", "meeting.ended"].includes(routine.trigger);
@@ -68,12 +67,7 @@ function begins(routine: Routine): [string, string] {
   if (routine.trigger === "chat.message") return [tr("Änderung"), watchText(routine)];
   if (routine.trigger === "meeting.ended") return [tr("Änderung"), tr("Nach einer mitgeschriebenen Besprechung")];
   if (routine.trigger !== "schedule") return [tr("Regelmäßig"), routine.interval_minutes === 1 ? tr("Jede Minute") : tr("Alle {0} Minuten").replace("{0}", String(routine.interval_minutes))];
-  if (routine.cron === daytime) return [tr("Zeitplan"), tr("Stündlich · 8 bis 21 Uhr")];
-  const [minute, hour, day, month, weekday] = String(routine.cron).split(" ");
-  const days: Record<string, string> = { "*": "Täglich", "1-5": "Montag bis Freitag", "1": "Montags", "0": "Sonntags" };
-  if (/^\d+$/.test(minute) && /^\d+$/.test(hour) && day === "*" && month === "*" && days[weekday])
-    return [tr("Zeitplan"), tr(days[weekday]) + ", " + hour.padStart(2, "0") + ":" + minute.padStart(2, "0")];
-  return [tr("Zeitplan"), routine.cron];
+  return [tr("Zeitplan"), cronText(String(routine.cron))];
 }
 
 const views = [["all", "Alle Routinen"], ["clock", "Zeitpläne"], ["event", "Ereignisse"], ["paused", "Pausiert"]] as const;

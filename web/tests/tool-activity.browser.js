@@ -58,10 +58,13 @@ async page => {
  const said=label=>activity.locator('li',{has:page.locator('strong',{hasText:label})}).first().locator('small').first().innerText();
  assert(await said('Create note')==='Waiting for permission: 1','A change that waits for her yes is not counted as executed');
  assert(await said('Create reminder')==='Executed: 1','A change she allowed is executed');
- assert(await said('Create task')==='Declined: 1','A change she declined is neither executed nor failed');
+ assert(await said('Save task')==='Declined: 1','A change she declined is neither executed nor failed');
  assert(await said('Change project')==='Failed: 1','A change that failed is a failure');
  assert(await said('Search notes and projects')==='Executed: 1','A call that held nothing counts as before');
  assert(await said('Delete note')==='Expired: 1','A change that ran out is neither waiting nor executed');
+ const ticks=label=>activity.locator('li',{has:page.locator('strong',{hasText:label})}).locator('svg.lucide-check').count();
+ assert(await said('Move to the trash or take back')==='Partly done: 1','A change done only in part is not counted as executed');
+ assert(await ticks('Create reminder')===1&&await ticks('Move to the trash or take back')===0,'A change done only in part has no tick');
  await activity.locator('li',{has:page.locator('strong',{hasText:'Delete note'})}).locator('.tool-evidence summary').click();
  assert((await activity.innerText()).includes('Server receipt · Expired'),'The receipt of a change that ran out says so');
  await page.setViewportSize({width:390,height:844});

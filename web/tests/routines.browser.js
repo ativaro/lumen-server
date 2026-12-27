@@ -31,7 +31,7 @@ async page => {
     if(path==='/api/routines'&&method==='GET')return send(rows);
     if(path==='/api/routines'&&method==='POST'){
       const body=request.postDataJSON();posts.push(body);
-      const row={id:'50000000-0000-4000-8000-00000000000'+next++,...body,enabled:false,revision:1,next_run:null,project_error:'',can_write:true,event_key:false,event_last:null,last_run:null,code_entry_id:null};
+      const row={id:'50000000-0000-4000-8000-00000000000'+next++,...body,service_refs:body.name==='Wochenblick'?[{id:'90000000-0000-4000-8000-000000000001'}]:[],enabled:false,revision:1,next_run:null,project_error:'',can_write:true,event_key:false,event_last:null,last_run:null,code_entry_id:null};
       rows.push(row);return send(row);
     }
     if(found&&path==='/api/routines/'+found.id&&method==='DELETE'){deletes.push(found.id);rows=rows.filter(row=>row!==found);return send({ok:true});}
@@ -113,13 +113,15 @@ async page => {
   assert(patches.length===1&&patches[0].enabled===true,'Switched on once');
   await main.getByText('Aktiv',{exact:false}).first().waitFor();
 
-  // Change the text.
+  // Change the text. Its service was removed meanwhile: it is still shown, so it can be taken out before saving.
   await main.getByRole('button',{name:'Bearbeiten'}).click();
+  const lost=main.getByRole('checkbox',{name:/Dienst nicht mehr verfügbar/});
+  await lost.click();await lost.waitFor({state:'detached'});
   await main.getByPlaceholder('Was soll Lumen prüfen oder erledigen?').fill('Fasse zusammen, was diese Woche erledigt wurde und was offen ist.');
   await main.getByRole('button',{name:'Speichern und aktivieren'}).click();
   await main.getByRole('button',{name:'Fertig, zur Routine'}).click();
   await noted(()=>puts.length>=1);
-  assert(puts.length===1&&puts[0].prompt.endsWith('was offen ist.')&&puts[0].revision===2,'Change sent with its revision: '+JSON.stringify(puts));
+  assert(puts.length===1&&puts[0].prompt.endsWith('was offen ist.')&&puts[0].revision===2&&puts[0].service_ids.length===0,'Change sent with its revision: '+JSON.stringify(puts));
   assert(!('kind' in puts[0])&&!('template' in puts[0]),'No kind and no template on change');
 
   // Run once: a routine started by an event.

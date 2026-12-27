@@ -62,9 +62,9 @@ def test_the_migration_only_adds_and_rewrites_no_row():
     with connection() as db:
         columns = {(row["table_name"], row["column_name"]): row for row in db.execute(
             "SELECT table_name,column_name,column_default,is_nullable FROM information_schema.columns WHERE column_name IN ('holds_foreign','delivered_foreign')").fetchall()}
-    # Since 354 a project carries the mark as well.
+    # Since 354 a project carries the mark as well, since 464 an entry of Devices & contracts.
     assert set(columns) == {("documents", "holds_foreign"), ("note_versions", "holds_foreign"), ("assistant_tool_calls", "delivered_foreign"),
-                            ("project_collections", "holds_foreign")}
+                            ("project_collections", "holds_foreign"), ("household", "holds_foreign")}
     assert all(row["column_default"] == "false" and row["is_nullable"] == "NO" for (table, _), row in columns.items() if table != "assistant_tool_calls")
     # A receipt of a call from before the migration has no entry (NULL), and nothing fills one in; every call since says true or false.
     assert columns[("assistant_tool_calls", "delivered_foreign")]["column_default"] is None and columns[("assistant_tool_calls", "delivered_foreign")]["is_nullable"] == "YES"
@@ -391,6 +391,11 @@ CONTENT = {
     "lumen_conversation_read": "run", "lumen_news_since": "documents and run",
     # The mark of the project (354) and `own_read` for what the read shows with it.
     "lumen_project_read": "projects and documents", "lumen_projects_list": "projects",
+    # Notes, files and folders by whose they are (`outflow::her_document`, `her_file`, `hers`); tasks and recordings are always foreign.
+    "lumen_trash_list": "documents and files",
+    # The mark of the entry (464) and whose its receipts are (`outflow::her_entry`): the owner's decision of 26.12.2026:
+    # exactly this one more trigger and this one more tool.
+    "lumen_household_list": "household and files",
 }
 # What shows the titles of runs and the answers of routines is foreign whatever it delivers, until the texts of routines carry a mark.
 ALWAYS_FOREIGN = ("lumen_tasks_list", "lumen_routine_history")
@@ -408,7 +413,7 @@ def foreign_after(task):
 
 def test_every_tool_that_counts_by_content_has_a_mark_where_it_reads_and_the_others_say_true_or_false():
     contract = {name: spec["reads_foreign"] for name, spec in tool_dispatch.TOOLS.items()}
-    assert {name for name, value in contract.items() if value == "content"} == set(CONTENT) and len(CONTENT) == 12
+    assert {name for name, value in contract.items() if value == "content"} == set(CONTENT) and len(CONTENT) == 14
     assert all(value is True or value is False for name, value in contract.items() if name not in CONTENT)
     assert all(contract[name] is True for name in ALWAYS_FOREIGN)
     # A tool with `from_outside` shows what stands outside Lumen: it is foreign whatever it answers.
@@ -779,7 +784,8 @@ def test_what_the_desktop_learned_from_a_conversation_counts_as_foreign():
 def test_the_origin_of_what_is_written_is_declared_in_a_few_named_places_and_read_in_one():
     """Origin per content (stage 1): whoever writes notes or memory declares themselves with `lumen.origin` (`person` or `foreign`); whoever says
     nothing counts as foreign. This is a guardrail in the tool and run path, the same for every run, and no kind of run. It is declared in a few
-    named places and read only by triggers: that of the notes (migration 318) and the two of the projects (354). Whoever would have to add a place stops and asks the user."""
+    named places and read only by triggers: that of the notes (migration 318), the two of the projects (354) and that of the entries of Devices & contracts
+    (464; the owner's decision of 26.12.2026: exactly this one more trigger and this one more tool). Whoever would have to add a place stops and asks the user."""
     from test_one_run_path import HINT, RUST, production
     sources = {str(path.relative_to(RUST)): production(str(path.relative_to(RUST))) for path in sorted(RUST.rglob("*.rs"))}
     declared = {name: len(re.findall(r"set_config\('lumen\.origin'", text)) for name, text in sources.items()}
@@ -790,9 +796,10 @@ def test_the_origin_of_what_is_written_is_declared_in_a_few_named_places_and_rea
     # (the server copies transcript or summary) and the step "save note" of a Code flow (text from read sources).
     # These two places came after the review of 02.12.2026, before shipping: the guardrail got stricter, no list of special ways longer.
     # Likewise the taking over of material into a project and the task from a Code or app result (copied text into a project, 354).
+    # And what somebody else writes into a note let be written in a chat (the owner's decision of 25.12.2026: exactly this one more place).
     callers = {name: len(re.findall(r"outflow::stamp(?:_foreign)?\(", text)) for name, text in sources.items()}
     assert {name: count for name, count in callers.items() if count} == {
-        "access/tool.rs": 1, "acts.rs": 2, "audio_note.rs": 1, "code_flow.rs": 1, "code_preview_results.rs": 1, "inbox_chat.rs": 1,
+        "access/tool.rs": 1, "acts.rs": 2, "audio_note.rs": 1, "chat_note.rs": 1, "code_flow.rs": 1, "code_preview_results.rs": 1, "inbox_chat.rs": 1,
         "inbox_handoffs.rs": 1, "project_capture.rs": 1, "proposal_decision.rs": 1}, HINT
     # The declaration is read only by the trigger; no Rust code asks for it and decides by it.
     assert not [name for name, text in sources.items() if "current_setting('lumen.origin'" in text], HINT
@@ -800,6 +807,8 @@ def test_the_origin_of_what_is_written_is_declared_in_a_few_named_places_and_rea
     assert trigger.count("current_setting('lumen.origin',true)") == 1, HINT
     projects = (ROOT / "server/migrations/354_herkunft_je_projekt.sql").read_text()
     assert projects.count("current_setting('lumen.origin',true)") == 2, HINT
+    household = (ROOT / "server/migrations/464_household_origin.sql").read_text()
+    assert household.count("current_setting('lumen.origin',true)") == 1, HINT
 
 
 def test_infrastructure_start_names_only_the_content_carried_into_the_question():

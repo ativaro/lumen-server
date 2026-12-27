@@ -3,6 +3,7 @@
 //! persistent maintenance marker blocks writes here and holds the worker before it starts jobs.
 
 mod managed;
+use crate::held::Watched as _;
 pub(crate) use managed::running;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -48,9 +49,10 @@ pub(crate) fn held(method: &Method, path: &str) -> Option<Response> {
         return None;
     }
     let mut response = ApiError(StatusCode::SERVICE_UNAVAILABLE, MAINTENANCE).into_response();
-    response
-        .headers_mut()
-        .insert("retry-after", "30".parse().expect("constant header"));
+    let headers = response.headers_mut();
+    headers.insert("retry-after", "30".parse().expect("constant header"));
+    // The answer does not wait for the body, and the connection ends with what was left unread: say so.
+    headers.insert("connection", "close".parse().expect("constant header"));
     Some(response)
 }
 
@@ -297,7 +299,9 @@ pub(crate) async fn notify_administrators(db: &Database) -> Result<(), ApiError>
             );
             let body = format!(
                 "Details unter Einstellungen → Verwaltung → Serverupdates. {}",
-                if missed {
+                if missed && status["reason"].is_object() {
+                    "Auf der Seite steht, warum."
+                } else if missed {
                     "Die gewählte Zeit ist vorbei. Installiere das Update, wenn es dir passt."
                 } else if held && status["manager"] == "helm" {
                     "Das Update wurde nicht bestätigt. Wer deinen Server betreut, sollte nachsehen."
@@ -363,6 +367,7 @@ pub async fn probe(arguments: &[String]) -> Result<(), Box<dyn std::error::Error
                 .timeout(Duration::from_secs(10))
                 .build()?
                 .get(format!("http://127.0.0.1:{port}/api/status"))
+                .watched()
                 .send()
                 .await?;
             if response.status() != reqwest::StatusCode::OK {

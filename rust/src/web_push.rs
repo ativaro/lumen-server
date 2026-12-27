@@ -3,6 +3,7 @@
 //! own key pair (RFC 8292). The address of a subscription comes from the browser, so it is a stranger's input the
 //! server calls: public HTTPS only, resolved and pinned for each send, no redirect followed. Nothing goes to a
 //! browser's maker before she switched it on in that browser.
+use crate::held::Watched as _;
 use crate::{
     access::{Database, Scope, digest, session_hash},
     api::{ApiError, invalid},
@@ -274,6 +275,7 @@ impl Vapid {
             .header("urgency", "high")
             .header("topic", topic)
             .body(body)
+            .watched()
             .send()
             .await
         else {

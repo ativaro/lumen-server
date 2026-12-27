@@ -87,7 +87,7 @@ impl<G: Guard> Photo<'_, G> {
     /// The verified original as a private file of this run.
     async fn copy(&self, directory: &Path) -> Result<Value, Failure> {
         let (row, location) = original(self.db, self.actor, self.owner, self.file()?).await?;
-        let stored = crate::file_storage::Object::open(location, false)
+        let stored = crate::file_storage::Object::open(location)
             .await
             .map_err(other)?;
         let file = std::fs::OpenOptions::new()

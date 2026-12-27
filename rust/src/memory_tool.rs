@@ -52,7 +52,7 @@ async fn target(call: &mut ToolCall, id: Option<Uuid>) -> Result<Option<Value>, 
     ))
 }
 
-async fn apply(db: &Database, call: &mut ToolCall, body: Proposal) -> Result<Value, ApiError> {
+async fn apply(db: &Database, call: &mut ToolCall, mut body: Proposal) -> Result<Value, ApiError> {
     let (task, generation) = call.run().ok_or_else(invalid)?;
     let watched = call.watched();
     let spec = crate::tool_contract::for_call(&call.name, true)?;
@@ -64,7 +64,7 @@ async fn apply(db: &Database, call: &mut ToolCall, body: Proposal) -> Result<Val
         Some("changes") if watched => {}
         _ => return Err(invalid()),
     }
-    let change = crate::memory_proposals::prepare(tx, task, &body).await?;
+    let change = crate::memory_proposals::prepare(tx, task, &mut body).await?;
     let saved = json!({
         "task_id": task, "author_id": tx.session.id,
         "operation": body.operation, "document_revision": body.document_revision,
@@ -122,6 +122,7 @@ pub(crate) async fn forget(db: &Database, call: &mut ToolCall) -> Result<Value, 
             reason: String::new(),
             manual_review: false,
             related_notes: vec![],
+            composed: false,
         },
     )
     .await
@@ -174,6 +175,7 @@ pub(crate) async fn propose(db: &Database, call: &mut ToolCall) -> Result<Value,
             reason: String::new(),
             manual_review: false,
             related_notes: vec![],
+            composed: false,
         },
     )
     .await

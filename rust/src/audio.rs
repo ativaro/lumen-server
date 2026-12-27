@@ -119,9 +119,7 @@ pub(crate) fn intent(producer: &str, value: Value) -> Result<Value, ApiError> {
             let order = orders[body.mode.as_str()]["text"]
                 .as_str()
                 .ok_or_else(invalid)?;
-            if body.instruction.chars().count() > 2000
-                || body.text.chars().count() > 18000
-                || body.attachments.len() > 20
+            if body.attachments.len() > 20
                 || body.source_ids.len() > 20
                 || body.language.chars().count() > 100
                 || !(1..=20).contains(&body.minutes)
@@ -144,12 +142,6 @@ pub(crate) fn intent(producer: &str, value: Value) -> Result<Value, ApiError> {
             if !strip(&body.instruction).is_empty() {
                 prompt += "\n\nZusätzlicher Auftrag der Person:\n";
                 prompt += strip(&body.instruction);
-            }
-            if prompt.chars().count() > 20000 {
-                return Err(ApiError(
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    "Ausgewählter Text und Auftrag sind zusammen zu lang.",
-                ));
             }
             // `said` (`outflow::stated`): the Audio Studio lists the task by `audio`; of its text only the
             // added instruction is the person's, and a handed-in text is content like an attachment.
@@ -185,8 +177,14 @@ pub(crate) fn intent(producer: &str, value: Value) -> Result<Value, ApiError> {
 }
 
 async fn produce(db: &Database, request: Request, producer: &str) -> Result<Response, ApiError> {
-    let (headers, value, slot) =
-        crate::notes::input(db, request, 256 * 1024, Some(Scope::Profile), "tasks").await?;
+    let (headers, value, slot) = crate::notes::input(
+        db,
+        request,
+        crate::task_create::PROMPT_BODY,
+        Some(Scope::Profile),
+        "tasks",
+    )
+    .await?;
     let value = intent(producer, value)?;
     drop(slot);
     crate::task_create::media(db, &headers, value).await

@@ -14,22 +14,33 @@ export function onServiceQuestion(show: typeof asker) { asker = show; }
 // One card for one question and one repeat: two clicks that ran into the same one share both.
 const asked = new Map<string, Promise<unknown>>();
 
+/** Why something waits that is tried again by itself, where that is known: the server's own sentence, or that no answer
+ *  came in the time this page waits. "" where nothing is known: then it is the connection. */
+export const whyWaiting = (error: unknown) => (error as Error).name === "TimeoutError" ? tr("Der Server hat nicht rechtzeitig geantwortet.")
+  : (error as { said?: boolean }).said ? (error as Error).message : "";
+
+/** What an answer that refuses is thrown as, whoever asked. `said`: the sentence is the server's own, not this page's
+ *  stand-in for an answer without one. */
+export const refusal = (status: number, data: { detail?: unknown; question?: unknown }, said: boolean) => Object.assign(
+  new Error(typeof data.detail === "string" ? tr(data.detail) : tr("Bitte prüfe deine Eingaben.")),
+  { status, said: said && typeof data.detail === "string", question: status === 428 ? data.question : undefined });
+
 /** `untimed`: the request has no clock of its own here; only the server and the caller's `signal` end it. */
 export async function api<T = any>(
   path: string,
   body?: unknown,
   method?: string,
   signal?: AbortSignal,
-  options?: { untimed?: boolean },
+  options?: { untimed?: boolean; keepalive?: boolean },
 ): Promise<T> {
   const verb = (method ?? (body === undefined ? "GET" : "POST")).toUpperCase();
-  const untimed = options?.untimed;
+  const untimed = options?.untimed, keepalive = options?.keepalive;
   if (verb === "GET" && body === undefined)
     return readRequest(path, shared => request<T>(path, body, verb, shared, untimed), signal);
   // Any other write may have removed something: no kept list may bring it back.
   const changed = () => { invalidateReads(); if (!quiet.test(path)) forgetReads(); };
   changed();
-  try { return await request<T>(path, body, verb, signal, untimed); }
+  try { return await request<T>(path, body, verb, signal, untimed, keepalive); }
   catch (error) {
     // A connected service asks in the middle of her click: with her answer the very same request goes out again.
     const question = (error as { question?: { id: string } }).question;
@@ -46,7 +57,7 @@ export async function api<T = any>(
   }
   finally { changed(); }
 }
-async function request<T>(path: string, body: unknown, method: string, signal?: AbortSignal, untimed?: boolean): Promise<T> {
+async function request<T>(path: string, body: unknown, method: string, signal?: AbortSignal, untimed?: boolean, keepalive?: boolean): Promise<T> {
   signal?.throwIfAborted();
   const controller = new AbortController();
   const cancel = () => controller.abort(signal?.reason);
@@ -58,7 +69,7 @@ async function request<T>(path: string, body: unknown, method: string, signal?: 
   const timer = untimed ? undefined : setTimeout(() => controller.abort(new DOMException(
     tr("Die Anfrage dauert zu lange. Bitte prüfe den Status, bevor du sie erneut ausführst."), "TimeoutError")), body instanceof FormData ? 180000 : 30000);
   try {
-    return await Promise.race([requestBody<T>(path, body, method, controller.signal), interrupted]);
+    return await Promise.race([requestBody<T>(path, body, method, controller.signal, keepalive), interrupted]);
   } finally {
     clearTimeout(timer); signal?.removeEventListener("abort", cancel);
   }
@@ -67,8 +78,9 @@ async function request<T>(path: string, body: unknown, method: string, signal?: 
 // to her browsers. On any other page a run is fetched without being shown.
 const reading = () => globalThis.document?.visibilityState === "visible" &&
   ["chat", "conversations", "tasks"].includes(new URLSearchParams(globalThis.location?.search).get("app") ?? "conversations");
-async function requestBody<T>(path: string, body: unknown, method: string, signal: AbortSignal): Promise<T> {
+async function requestBody<T>(path: string, body: unknown, method: string, signal: AbortSignal, keepalive?: boolean): Promise<T> {
   const form = body instanceof FormData;
+  const sent = body === undefined ? undefined : form ? body : JSON.stringify(body);
   for (let attempt = 0; ; attempt++) {
     signal.throwIfAborted();
     const response = await fetch("/api" + path, {
@@ -81,15 +93,19 @@ async function requestBody<T>(path: string, body: unknown, method: string, signa
         ...(csrf ? { "X-Lumen-CSRF": csrf } : {}),
         ...(reading() ? { "X-Lumen-Visible": "1" } : {}),
       },
-      body: body === undefined ? undefined : form ? body : JSON.stringify(body),
+      body: sent,
+      // Outlives the page. Browsers allow that only for small bodies.
+      keepalive: keepalive && typeof sent === "string" && new Blob([sent]).size < 60000,
     }).catch(cause => {
       signal.throwIfAborted();
       // Still a TypeError, which callers read as "no answer": the request may have arrived.
       throw new TypeError(tr("Keine Verbindung zum Server. Bitte prüfe deine Netzwerkverbindung."), { cause });
     });
-    const data = await response.json().catch(() => ({
-      detail: tr("Der Server hat keine gültige Antwort gesendet."),
-    }));
+    let said = true;
+    const data = await response.json().catch(() => {
+      said = false;
+      return { detail: tr("Der Server hat keine gültige Antwort gesendet.") };
+    });
     signal.throwIfAborted();
     // Busy for a moment only, whatever its sentence says (`ApiError` in api.rs): a read asks again by itself.
     if (method === 'GET' && response.status === 503 && response.headers.get('retry-after') === '1' && attempt < 3) {
@@ -101,14 +117,7 @@ async function requestBody<T>(path: string, body: unknown, method: string, signa
       window.dispatchEvent(new CustomEvent("lumen-management-denied", {detail: response.status}));
     }
     if (!response.ok)
-      throw Object.assign(
-        new Error(
-          typeof data.detail === "string"
-            ? tr(data.detail)
-            : tr("Bitte prüfe deine Eingaben."),
-        ),
-        { status: response.status, question: response.status === 428 ? data.question : undefined },
-      );
+      throw refusal(response.status, data, said);
     return data;
   }
 }
@@ -146,10 +155,12 @@ export type TaskSources = {
 export type Task = {
   said?: Said[];
   engine_trace?: {
+    /** How often the server took the run back after its worker was gone, to go on with it. */
+    resume?: { count?: number };
     /** A script the Audio Studio asked for. */
     audio?: "meeting" | "radio";
     /** The provider's limit on the run: the engine waits until `until`, or the refusal stands. */
-    provider?: { state: "waiting" | "refused"; until?: string; quote?: string | null };
+    provider?: { state: "waiting" | "refused"; until?: string; quote?: string | null; lumen?: string };
     /** Her replacement model stood in for `from` (`active`), or it could not take the task over (`failed`). */
     fallback?: { active: boolean; failed?: boolean; why: "limit" | "down" | "quota"; model: string; from: string };
     /** Her replacement model really answered in this run: it did stand in, whatever `fallback` says now. */
@@ -165,13 +176,15 @@ export type Task = {
   updated?: string;
   dismissed?: boolean;
   rerun_of?: string | null;
+  /** Earlier runs this one goes on from that still hold something for her yes (the single task, not the lists). */
+  asks_before?: { id: string; state: string }[];
   /** The run that handed this task work: it is a subtask of that run. */
   delegated_by?: string | null;
   /** Lumen wrote the text of this task (a woken turn or a subtask): it is not repeated, and a subtask is not continued. */
   lumens_text?: boolean;
   woken?: boolean;
   /** The subtasks this run handed work to, in order (the full row only). */
-  parts?: { id: string; title: string; state: string; quellen?: TaskSources }[];
+  parts?: Pick<Task, "id" | "title" | "state" | "engine_trace" | "quellen">[];
   quellen?: TaskSources;
   /** The run waits for a subtask it handed work to, not for the person's Yes (every row). */
   waits_for_service?: boolean;
@@ -221,11 +234,18 @@ export const states: Record<string, string> = {
 };
 /** A run that waits for a subtask it handed work to: it waits for no Yes (the server says it in every row). */
 export const waitsForPart = (task: Pick<Task, "waits_for_part">) => !!task.waits_for_part;
+/** The turn of a running automation step that waits for her answer: what it holds stands in that conversation. */
+export const waitingTurn = (run: { state: string; cursor?: number; value?: { steps?: { state: string; waiting?: string | null }[] } }) => {
+  const step = run.value?.steps?.[run.cursor ?? 0];
+  return run.state === "running" && step?.state === "waiting_approval" ? step.waiting || undefined : undefined;
+};
 let person = "";
 /** Who is signed in. */
 export function setPerson(id: string) {
   person = id;
 }
+/** Whether she gave this run its order: others of a project read it too. */
+export const isHers = (task: Pick<Task, "actor_id">) => task.actor_id === person;
 /** Dazwischenreden: whether this run takes the person's messages while it works (`POST /tasks/{id}/say`). */
 export const takesWords = (task: Task) =>
   task.kind === "assistant" && task.target === "server" && task.actor_id === person && !task.delegated_by &&
@@ -241,4 +261,4 @@ export const waitsForProvider = (task: Pick<Task, "state" | "engine_trace">) =>
   task.state === "queued" && task.engine_trace?.provider?.state === "waiting";
 /** The state of a run in words (the key of `states`, or of what it waits for). */
 export const stateLabel = (task: Pick<Task, "state" | "waits_for_part" | "engine_trace">) =>
-  waitsForPart(task) ? "Wartet auf Teilaufträge" : waitsForProvider(task) ? "Wartet auf den Anbieter" : states[task.state] ?? task.state;
+  waitsForPart(task) ? "Wartet auf Teilaufträge" : waitsForProvider(task) ? "Wartet auf das Modell" : states[task.state] ?? task.state;

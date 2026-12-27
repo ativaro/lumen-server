@@ -176,7 +176,7 @@ pub(crate) fn resolve(
 }
 
 /// Recheck the material before opening it and after any transaction-free extraction.
-/// A copy belongs to the task. A live document must still have the selected revision.
+/// A copy belongs to the task. A live document must still count (`proposal_sources::given`).
 pub(crate) fn verify(task: &Value, documents: &[Value]) -> Result<(), ApiError> {
     let Some(entries) = stored(&task["quellen"])? else {
         return Ok(());
@@ -189,9 +189,10 @@ pub(crate) fn verify(task: &Value, documents: &[Value]) -> Result<(), ApiError> 
     for e in entries {
         if e.kind == "context" {
             if !ids.contains(&json!(e.id))
-                || !documents
-                    .iter()
-                    .any(|row| row["id"] == json!(e.id) && row["revision"] == e.revision)
+                || !documents.iter().any(|row| {
+                    row["id"] == json!(e.id)
+                        && crate::proposal_sources::given(row, e.revision).is_ok()
+                })
             {
                 return Err(CHANGED);
             }

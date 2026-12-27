@@ -9,7 +9,7 @@ use crate::{
     access::{Database, ToolCall},
     api::{ApiError, invalid},
     service_calls::{self, Caller},
-    service_jobs,
+    service_config, service_jobs,
 };
 use axum::http::StatusCode;
 use serde::Deserialize;
@@ -20,7 +20,6 @@ const NOT_DELEGATED: &str =
     "Diese Operation gehört nicht zu den Diensten, die die Person diesem Auftrag übergeben hat.";
 const NOT_A_READ: &str = "Diese Operation ändert etwas und wird hier nicht ausgeführt. Schlage sie mit lumen_service_propose vor.";
 const NOT_A_CHANGE: &str = "Diese Operation liest nur. Lies sie mit lumen_service_read; vorgeschlagen wird nur eine Änderung.";
-const UNWATCHED: &str = "In einem Lauf, dem niemand zuschaut, ändert Lumen nichts an einem Dienst und sendet nichts. Schlage die Änderung der Person in deiner Meldung vor.";
 /// What the model reads after a request was stored: the run waits and goes on after the answer.
 const WAITS: &str = "Stored exactly as written; nothing was sent. The person sees it and allows or declines it, and only an allowed change is sent, once. This run waits for her answer and goes on in this conversation afterwards, told what she decided and what the service answered. Do not propose it again and call no other tool meanwhile.";
 
@@ -46,15 +45,27 @@ struct Propose {
     body: Map<String, Value>,
 }
 
-/// The method of one operation of a service of this task, from its catalogue.
-fn method(catalogue: &Value, service: Uuid, operation: &str) -> Option<String> {
-    catalogue
-        .as_array()?
-        .iter()
-        .filter(|item| item["id"] == json!(service))
-        .flat_map(|item| item["operations"].as_array().into_iter().flatten())
+/// The method of one operation of a service of this task, from its catalogue. Refused with the reason where the
+/// service cannot be used now.
+fn method(catalogue: &Value, service: Uuid, operation: &str) -> Result<Option<String>, ApiError> {
+    let item = catalogue
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|item| item["id"] == json!(service));
+    if let Some(why) = item.and_then(|item| item["unavailable"].as_str()) {
+        return Err(forbidden(if why == service_config::MISASSIGNED {
+            service_config::MISASSIGNED
+        } else {
+            service_config::UNREADABLE
+        }));
+    }
+    Ok(item
+        .and_then(|item| item["operations"].as_array())
+        .into_iter()
+        .flatten()
         .find(|op| op["id"] == operation)
-        .and_then(|op| op["method"].as_str().map(str::to_owned))
+        .and_then(|op| op["method"].as_str().map(str::to_owned)))
 }
 
 /// One request to a service under the receipt of this call: a reading operation is sent at once, a
@@ -110,7 +121,7 @@ pub(crate) async fn read(
         return Err(forbidden(crate::acts::CLOSED));
     }
     let catalogue = service_jobs::task_catalogue(db, task, generation).await?;
-    match method(&catalogue, service, &operation).as_deref() {
+    match method(&catalogue, service, &operation)?.as_deref() {
         Some("GET") => {}
         Some(_) => return Err(forbidden(NOT_A_READ)),
         None => return Err(forbidden(NOT_DELEGATED)),
@@ -129,13 +140,10 @@ pub(crate) async fn propose(
     receipt: Uuid,
     proof: &[u8],
 ) -> Result<Value, ApiError> {
-    if !call.watched() {
-        return Err(forbidden(UNWATCHED));
-    }
     let input: Propose = serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
     let (task, generation) = call.run().ok_or_else(invalid)?;
     let catalogue = service_jobs::task_catalogue(db, task, generation).await?;
-    match method(&catalogue, input.service_id, &input.operation).as_deref() {
+    match method(&catalogue, input.service_id, &input.operation)?.as_deref() {
         Some("GET") => return Err(forbidden(NOT_A_CHANGE)),
         Some(_) => {}
         None => return Err(forbidden(NOT_DELEGATED)),

@@ -39,7 +39,7 @@ pub(crate) async fn transfer(
     let (headers, value, _slot) = crate::notes::input(
         &db,
         request,
-        128 * 1024,
+        crate::task_create::PROMPT_BODY,
         Some(Scope::Area("tasks")),
         "tasks",
     )
@@ -47,7 +47,7 @@ pub(crate) async fn transfer(
     let body: Transfer = serde_json::from_value(value).map_err(|_| invalid())?;
     if body.revision < 1
         || body.target.chars().count() > 80
-        || !(1..=20000).contains(&body.checkpoint.chars().count())
+        || body.checkpoint.is_empty()
         || !(1..=128).contains(&body.idempotency_key.chars().count())
     {
         return Err(invalid());

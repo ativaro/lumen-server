@@ -61,6 +61,8 @@ pub(crate) struct Answer {
 /// for a decision, so two listeners cannot reserve the same permission. The reservation
 /// and the new start receipt commit together, before the normal tool path can run. A call that was held as a step of
 /// `acts` (its answer says `done: false` and names the step) made no change: her yes stands in the step.
+/// A call of a `command` (`tool_dispatch::script`) started before that boundary is no repetition: the command
+/// ran on through the loss and knows what it did.
 pub(crate) async fn repeat(
     tx: &mut RequestTransaction,
     task: Uuid,
@@ -68,6 +70,7 @@ pub(crate) async fn repeat(
     call: Uuid,
     name: &str,
     arguments: &Value,
+    command: Option<&str>,
 ) -> Result<Option<&'static str>, ApiError> {
     let previous: Option<Uuid> = sqlx::query_scalar(
         "SELECT c.id FROM assistant_tool_calls c JOIN tasks t ON t.id=c.task_id
@@ -75,8 +78,11 @@ pub(crate) async fn repeat(
            AND c.actor_id=t.actor_id AND c.data_owner=t.data_owner AND c.name=$3 AND c.state='completed'
            AND NOT coalesce(c.result->>'done'='false' AND jsonb_exists(c.result,'act'),false)
            AND jsonb_exists(t.engine_trace#>'{resume,before_restart}',c.id::text)
+           AND NOT EXISTS(SELECT 1 FROM assistant_tool_calls r WHERE r.task_id=t.id AND r.name='lumen_computer_run'
+             AND r.result->>'id'=$4 AND (jsonb_exists(t.engine_trace#>'{resume,before_restart}',r.id::text)
+               OR jsonb_exists(r.result,'settled')))
          ORDER BY c.created DESC,c.id DESC LIMIT 1 FOR UPDATE OF c")
-        .bind(task).bind(generation).bind(name).fetch_optional(tx.connection()).await?;
+        .bind(task).bind(generation).bind(name).bind(command).fetch_optional(tx.connection()).await?;
     let Some(previous) = previous else {
         return Ok(None);
     };
@@ -237,12 +243,12 @@ pub(crate) async fn pending(
     // given with the steps of the run, `code` how the body is to be read (a command, or Markdown); `chat` is read by the
     // installed desktop (`desktop_backend.tool_card`). A card with something to fill in (a line says `field`) is shown
     // only where it can be filled in.
-    Ok(sqlx::query_scalar("SELECT jsonb_build_object('kind','tool','id',c.id,'tool',c.name,'title',confirmation->>'title',
+    Ok(sqlx::query_scalar(concat!("SELECT jsonb_build_object('kind','tool','id',c.id,'tool',c.name,'title',confirmation->>'title',
         'body',CASE WHEN jsonb_exists(confirmation,'repeat') THEN c.arguments::text ELSE confirmation->>'body' END,
         'lines',coalesce(confirmation->'lines','[]'::jsonb),'note',confirmation->>'note','together',coalesce((confirmation->>'together')::boolean,false),'code',coalesce(confirmation->'code','false'::jsonb),
         'device',confirmation->>'device','device_name',confirmation->>'name','chat',confirmation->>'chat') || jsonb_strip_nulls(jsonb_build_object('renewed',confirmation->>'renewed')) || CASE WHEN jsonb_exists(confirmation,'repeat') THEN jsonb_build_object('repeat',confirmation->>'repeat') ELSE '{}'::jsonb END
         FROM assistant_tool_calls c JOIN tasks t ON t.id=c.task_id
-        WHERE c.task_id=$1 AND c.actor_id=lumen_uid() AND decision_state='pending' AND decision_expires>clock_timestamp() AND t.state='waiting_approval' AND t.generation=decision_generation AND ($2 OR NOT jsonb_exists(confirmation,'repeat') AND NOT jsonb_path_exists(coalesce(confirmation->'lines','[]'::jsonb),'$[*].field')) ORDER BY c.created,c.id LIMIT 1").bind(task).bind(show_repeat).fetch_all(tx.connection()).await?)
+        WHERE c.task_id=$1 AND c.actor_id=lumen_uid() AND decision_state='pending' AND decision_expires>clock_timestamp() AND (t.state='waiting_approval' AND t.generation=decision_generation OR ", crate::access::outlives!("$3"), ") AND ($2 OR NOT jsonb_exists(confirmation,'repeat') AND NOT jsonb_path_exists(coalesce(confirmation->'lines','[]'::jsonb),'$[*].field')) ORDER BY c.created,c.id LIMIT 1")).bind(task).bind(show_repeat).bind(crate::tool_contract::on_yes()).fetch_all(tx.connection()).await?)
 }
 
 /// The one step the chat window of a device may see and answer (`proposal_api::begin_step`): a plan that says `window`, of a
@@ -352,8 +358,15 @@ pub(crate) async fn reply(
     // wait on the receipt while the first one needs the task exclusively to resume.
     let (plan,generation,name,arguments):(SqlJson<Value>,i32,String,SqlJson<Value>)=sqlx::query_as("SELECT confirmation,decision_generation,name,arguments FROM assistant_tool_calls WHERE id=$1 AND task_id=$2 AND actor_id=lumen_uid() AND decision_state='pending' AND decision_expires>clock_timestamp() FOR UPDATE SKIP LOCKED")
         .bind(id).bind(task).fetch_optional(tx.connection()).await?.ok_or(CHANGED)?;
-    let row:SqlJson<Value>=sqlx::query_scalar("SELECT to_jsonb(t) FROM tasks t WHERE id=$1 AND actor_id=lumen_uid() AND state='waiting_approval' AND generation=$2 FOR UPDATE")
-        .bind(task).bind(generation).fetch_optional(tx.connection()).await?.ok_or(CHANGED)?;
+    // A message stays hers to send after its run ended badly (`outlives!`): then nothing goes on, her yes is all of it.
+    let runs = crate::tool_contract::runs_on_yes(&name);
+    let row:SqlJson<Value>=sqlx::query_scalar("SELECT to_jsonb(t) FROM tasks t WHERE id=$1 AND actor_id=lumen_uid() AND (state='waiting_approval' AND generation=$2 OR $3 AND state IN ('failed','interrupted')) FOR UPDATE")
+        .bind(task).bind(generation).bind(runs && plan.0.get("repeat").is_none()).fetch_optional(tx.connection()).await?.ok_or(CHANGED)?;
+    let ended = row.0["state"] != "waiting_approval";
+    let generation = row.0["generation"]
+        .as_i64()
+        .and_then(|v| i32::try_from(v).ok())
+        .ok_or(CHANGED)?;
     crate::task_control::original(&db, &mut tx, task, &row.0, db.origin(), true).await?;
     let repeat = plan.0.get("repeat");
     if repeat != answer.repeat.map(|v| json!(v)).as_ref()
@@ -372,7 +385,7 @@ pub(crate) async fn reply(
         let source =
             crate::access::confirmation_authority(&mut tx, task, generation, &name).await?;
         if repeat.is_none() {
-            if crate::tool_contract::runs_on_yes(&name) {
+            if runs {
                 // Her yes is the call itself, made once more as the tool with what she saw, in this answer: what it
                 // refuses leaves the card open, and a card it asks again is kept as it wrote it.
                 let yes = Yes {
@@ -421,19 +434,22 @@ pub(crate) async fn reply(
         &json!({"task_id":task,"task_generation":generation}),
     )
     .await?;
+    if ended {
+        crate::acts::over(&mut tx, Some(task)).await?;
+    }
     tx.commit().await?;
     Ok(Json(json!({"state":outcome})))
 }
 
 pub(crate) async fn expire(db: &Database) -> Result<usize, ApiError> {
     let mut worker = db.worker_transaction().await?;
-    let due:Vec<(Uuid,Uuid)>=sqlx::query_as("SELECT c.id,c.actor_id FROM assistant_tool_calls c JOIN tasks t ON t.id=c.task_id JOIN users u ON u.id=c.actor_id WHERE u.active AND decision_state='pending' AND (decision_expires<=clock_timestamp() OR t.state IN ('completed','failed','cancelled','interrupted')) ORDER BY decision_expires,c.id LIMIT 100").fetch_all(&mut *worker).await?;
+    let due:Vec<(Uuid,Uuid)>=sqlx::query_as(concat!("SELECT c.id,c.actor_id FROM assistant_tool_calls c JOIN tasks t ON t.id=c.task_id JOIN users u ON u.id=c.actor_id WHERE u.active AND decision_state='pending' AND (decision_expires<=clock_timestamp() OR t.state IN ('completed','failed','cancelled','interrupted') AND NOT (", crate::access::outlives!("$1"), ")) ORDER BY decision_expires,c.id LIMIT 100")).bind(crate::tool_contract::on_yes()).fetch_all(&mut *worker).await?;
     worker.commit().await?;
     let mut count = 0;
     for (id, actor) in due {
         let mut tx = db.mcp_actor(actor).await?;
-        let closed:Option<(Uuid,i32)>=sqlx::query_as("UPDATE assistant_tool_calls c SET decision_state='expired' FROM tasks t WHERE c.id=$1 AND t.id=c.task_id AND c.actor_id=lumen_uid() AND c.decision_state='pending' AND (c.decision_expires<=clock_timestamp() OR t.state IN ('completed','failed','cancelled','interrupted')) RETURNING c.task_id,c.decision_generation")
-            .bind(id).fetch_optional(tx.connection()).await?;
+        let closed:Option<(Uuid,i32)>=sqlx::query_as(concat!("UPDATE assistant_tool_calls c SET decision_state='expired' FROM tasks t WHERE c.id=$1 AND t.id=c.task_id AND c.actor_id=lumen_uid() AND c.decision_state='pending' AND (c.decision_expires<=clock_timestamp() OR t.state IN ('completed','failed','cancelled','interrupted') AND NOT (", crate::access::outlives!("$2"), ")) RETURNING c.task_id,c.decision_generation"))
+            .bind(id).bind(crate::tool_contract::on_yes()).fetch_optional(tx.connection()).await?;
         if let Some((task, generation)) = closed {
             crate::service_decision::resume(
                 &mut tx,

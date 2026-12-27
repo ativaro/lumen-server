@@ -434,3 +434,20 @@ def test_lumens_calendar_tools_see_and_propose_in_a_calendar_over_a_connection(p
     assert proposed["state"] == "pending" and google.named("create_event") == []
     done = rust_server.post("/api/calendar/proposals/" + proposed["id"] + "/approve", headers=auth(owner))
     assert done.json()["state"] == "accepted" and len(google.named("create_event")) == 1, done.text
+
+
+@MODERN
+def test_a_change_over_lumens_tool_sends_only_what_it_names(peer, rust_server, drive_tools):
+    google = Google(peer)
+    owner, user, service = connected(peer)
+    identity, calendars = synced(rust_server, owner, service)
+    task = running(owner, user)
+    arguments = dict(account_id=identity, calendar=ALEX, title="Nachkontrolle", start="2026-12-28T09:00:00+01:00",
+                     end="2026-12-28T10:00:00+01:00", **dentist(rust_server, owner, calendars["Alex"]))
+    proposed = tool_dispatch.invoke(task, "lumen_calendar_propose", arguments,
+                                    receipt(task, "lumen_calendar_propose", arguments))
+    assert (proposed["after"]["description"], proposed["after"]["location"]) == ("Kontrolle", "Praxis")
+    done = rust_server.post("/api/calendar/proposals/" + proposed["id"] + "/approve", headers=auth(owner))
+    assert done.json()["state"] == "accepted", done.text
+    assert google.named("update_event") == [dict(
+        calendarId=ALEX, eventId="dentist", notificationLevel="NONE", summary="Nachkontrolle")]

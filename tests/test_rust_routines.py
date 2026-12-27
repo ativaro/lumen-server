@@ -89,8 +89,9 @@ def test_native_routine_tools_are_read_only_and_bounded():
         assert assistant_tools.TOOLS[name]["native"]
     listed = invoke(task, "lumen_routines_list", {})
     assert [row["id"] for row in listed] == [saved["id"]]
-    assert set(listed[0]) == {"id", "name", "kind", "trigger", "enabled", "next_run", "revision", "origin", "conversation_id"}
-    assert invoke(task, "lumen_routine_history", {"id": saved["id"]}) == []
+    assert set(listed[0]) == {"id", "name", "kind", "trigger", "enabled", "next_run", "revision", "origin", "conversation_id",
+                              "interval_minutes", "source_ids", "only_new", "senders", "words"}
+    assert invoke(task, "lumen_routine_history", {"id": saved["id"]}) == {"prompt": saved["prompt"], "runs": []}
     with connection(user["id"]) as db:
         assert not db.execute("SELECT enabled FROM routines WHERE id=%s", (saved["id"],)).fetchone()["enabled"]
         assert db.execute("SELECT count(*) AS n FROM tasks").fetchone()["n"] == 1
@@ -109,11 +110,12 @@ def test_a_recurring_run_reads_what_its_earlier_runs_answered_without_naming_the
     with connection(user["id"]) as db:
         db.execute("UPDATE tasks SET routine_id=%s,routine_revision=%s,manual_run=true,watched=false WHERE id=%s", (saved["id"], saved["revision"], now["id"]))
     # Without an id: the routine this run belongs to, newest first, this run itself still without an answer.
-    runs = invoke(now, "lumen_routine_history", {})
+    runs = invoke(now, "lumen_routine_history", {})["runs"]
     assert [(row["id"], row["result"]) for row in runs] == [(str(now["id"]), ""), (str(earlier["id"]), "Frist am Montag gemeldet")]
     # Each run says what it told the person, so that a run which only answered "Erledigt." is still known to have told her.
     assert [row["told"] for row in runs] == [[], [dict(title="Vertrag kündigen", text="ä" * 1000, text_cut=True)]]
-    assert runs == invoke(now, "lumen_routine_history", {"id": saved["id"]})
+    # Without an id the run has the routine's text as its own; naming a routine gives its text too.
+    assert invoke(now, "lumen_routine_history", {"id": saved["id"]}) == {"prompt": saved["prompt"], "runs": runs}
     # A conversation belongs to no routine: nothing to read, and no other routine is guessed.
     chat = running(owner, user)
     with pytest.raises(HTTPException) as none:

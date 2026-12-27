@@ -2,13 +2,16 @@
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
+from pathlib import Path
 from uuid import uuid4
 import pytest
 
 from database import connection
 from test_auth import account
+from test_provider_wait import ENGINE, chat as chat, row, stand_in as stand_in, work
 from test_rust_api import auth, rust_server as rust_server
 from test_rust_task_create import body
+from test_taskexec import submit
 
 
 def example(owner):
@@ -98,3 +101,29 @@ def test_native_handoff_to_busy_receiver_does_not_deadlock(rust_server):
         response=rust_server.post('/api/tasks/'+task['id']+'/handoff',headers=auth(owner),json=transfer(task,device['id']),timeout=1)
         assert response.status_code==503,response.text
     assert owner.get('/api/tasks/'+task['id']).json()['state']=='completed'
+
+
+@pytest.mark.skipif(not Path(ENGINE).is_file(),reason='needs the engine of the image')
+def test_a_task_that_comes_back_from_a_computer_starts_from_the_checkpoint(chat,rust_server):
+    owner,_,provider=chat
+    provider.respond=lambda _:None
+    device=owner.post('/api/devices',json={'name':'Synthetic handoff receiver'}).json()
+    identity=submit(owner,'Fass den Stand zusammen')
+    work()
+    assert row(identity)['state']=='completed' and row(identity)['engine_session'],row(identity)['error']
+    path='/tasks/'+identity
+    def over(target):
+        task=owner.get('/api'+path).json()
+        rust_server.post('/api'+path+'/handoff',headers=auth(owner),json=transfer(task,target)).raise_for_status()
+        return owner.get('/api'+path).json()
+    task=over(device['id'])
+    headers={'Authorization':'Bearer '+device['token']}
+    claimed=rust_server.post('/bridge'+path+'/claim',headers=headers,json={k:task[k] for k in ('generation','revision')})
+    claimed.raise_for_status()
+    rust_server.post('/bridge'+path+'/complete',headers=headers,
+                     json={**{k:claimed.json()[k] for k in ('generation','revision')},'result':'Am Rechner erledigt'}).raise_for_status()
+    before=len(provider.requests)
+    over('server')
+    work()
+    assert row(identity)['state']=='completed',row(identity)['error']
+    assert 'Weiter mit geprüftem Stand' in json.dumps(provider.requests[before:],ensure_ascii=False)

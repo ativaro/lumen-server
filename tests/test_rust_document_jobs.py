@@ -1,10 +1,13 @@
 """Actual private native producer/worker, durable queue wire format and publication fences."""
+import sys
+from pathlib import Path
 from uuid import uuid4
 
 import pytest
 from test_auth import account
 from database import connection
 from file_fixtures import immutable_file
+from native_tool import reader_launcher
 
 
 def native(kind, file_id=None, offset=0):
@@ -112,3 +115,60 @@ def test_native_document_step_rejects_unsupported_input(isolated_database):
         result = subprocess.run([str(native_worker.binary()), 'worker', '--once', step],
                                 env=native_worker.environment(), capture_output=True, text=True, timeout=60)
         assert result.returncode != 0 and result.stdout == ''
+
+
+def late_scan(tmp_path, monkeypatch, pages, late):
+    """A scan whose reader says in its first `late` readings that page 2 (its only page, if it has one) ran out of
+    time; the file is queued for preparation."""
+    slow = min(2, pages)
+    tries = tmp_path / 'tries'
+    monkeypatch.setattr(sys, 'executable', str(Path(sys.prefix) / 'bin/python'))
+    monkeypatch.setenv('LUMEN_READER_SANDBOX', str(reader_launcher(
+        tmp_path / 'late-reader.py',
+        before='import json\n'
+        'if os.pread(0, 4, 0) == b"LATE":\n'
+        f'    open({str(tries)!r}, "a").write("x")\n'
+        f'    late = len(open({str(tries)!r}).read()) <= {late}\n'
+        f'    print(json.dumps({{"info": {{"pages": {pages}}}}}))\n'
+        f'    for n in range(1, {pages} + 1):\n'
+        f'        print(json.dumps({{"unread": n, "late": True}} if late and n == {slow} else {{"text": f"Page {{n}}\\n", "location": {{"page": n}}, "method": "ocr"}}))\n'
+        '    sys.exit(0)')))
+    user = account()[1]
+    queue_schema()
+    return immutable_file(uuid4(), user['data_owner'], user, 'Scan.pdf', b'LATE scan', 'application/pdf')
+
+
+def prepared(row):
+    with connection() as db:
+        state = db.execute('SELECT state,error_code FROM document_preparations WHERE file_id=%s', (row['id'],)).fetchone()
+        sections = db.execute('SELECT payload FROM document_sections WHERE file_id=%s ORDER BY offset_start', (row['id'],)).fetchall()
+    return state['state'], state['error_code'], [section['payload'] for section in sections]
+
+
+def test_a_page_that_ran_out_of_time_is_tried_again_later(isolated_database, tmp_path, monkeypatch):
+    row = late_scan(tmp_path, monkeypatch, pages=3, late=1)
+    assert native('prepare', file_id=str(row['id'])) == {'prepared': False}
+    assert prepared(row) == ('queued', None, [])
+    # Later, not at once: the queue leaves it alone for a while.
+    assert native('enqueue') == {'enqueued': 0}
+    assert native('prepare', file_id=str(row['id'])) == {'prepared': True}
+    state, error, [section] = prepared(row)
+    assert (state, error, section['text']) == ('complete', None, 'Page 1\nPage 2\nPage 3\n')
+    assert 'pages_late' not in section['coverage'] and section['coverage']['pages_unreadable'] == []
+
+
+def test_a_page_that_stays_late_is_named_and_the_rest_is_read(isolated_database, tmp_path, monkeypatch):
+    row = late_scan(tmp_path, monkeypatch, pages=3, late=99)
+    assert [native('prepare', file_id=str(row['id']))['prepared'] for _ in range(3)] == [False, False, True]
+    state, error, [section] = prepared(row)
+    assert (state, error, section['text']) == ('complete', None, 'Page 1\nPage 3\n')
+    assert section['coverage']['pages_unreadable'] == section['coverage']['pages_late'] == [2]
+
+
+def test_a_scan_of_one_late_page_is_given_up_only_after_three_tries(isolated_database, tmp_path, monkeypatch):
+    row = late_scan(tmp_path, monkeypatch, pages=1, late=99)
+    for _ in range(2):
+        assert native('prepare', file_id=str(row['id'])) == {'prepared': False}
+        assert prepared(row)[:2] == ('queued', None)
+    assert native('prepare', file_id=str(row['id'])) == {'prepared': False}
+    assert prepared(row)[:2] == ('failed', 'resource_limit')

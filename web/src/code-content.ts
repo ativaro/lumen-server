@@ -23,7 +23,7 @@ export function validateContents(value:unknown):asserts value is ContentBlock[]{
   if(!b||typeof b!=='object'||Array.isArray(b)||!(b.kind in contentNames))throw Error('Unbekannter Inhaltsbaustein.');
   const keys=b.kind==='text'?['kind','text']:['kind','project_id','scope','ids','refs'];
   if(Object.keys(b).some(k=>!keys.includes(k)))throw Error('Unbekannte Inhaltsfelder.');
-  if(b.kind==='text'){if(typeof b.text!=='string'||[...b.text].length>8000||b.text.includes('\0'))throw Error('Ungültiger Inhaltstext.');continue;}
+  if(b.kind==='text'){if(typeof b.text!=='string'||b.text.includes('\0'))throw Error('Ungültiger Inhaltstext.');continue;}
   if(b.project_id!=null&&!uuid(b.project_id))throw Error('Ungültiges Quellprojekt.');
   if(b.kind==='inbox_tasks'&&b.project_id!=null)throw Error('Persönliche Inbox-Aufgaben haben kein Quellprojekt.');
   const scopes:Record<string,string[]>={inbox_tasks:['open','due','selected'],tasks:['open','due','selected'],conversations:['new','all'],sources:['selected'],changes:['new']};

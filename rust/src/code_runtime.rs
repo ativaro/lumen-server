@@ -1,6 +1,7 @@
 //! Authenticated project runtime operations; the runtime never receives a user session.
 pub(crate) mod history;
 pub(crate) mod transfer;
+use crate::held::Watched as _;
 use crate::{
     access::{Database, Device, Error, RequestTransaction, Scope},
     api::{ApiError, invalid},
@@ -284,12 +285,17 @@ impl Call<'_> {
     }
 }
 
+async fn folder(tx: &mut RequestTransaction, id: Uuid) -> Result<Option<String>> {
+    Ok(
+        sqlx::query_scalar("SELECT head FROM code_native_projects WHERE entry_id=$1")
+            .bind(id)
+            .fetch_optional(tx.connection())
+            .await?,
+    )
+}
+
 async fn saved_head(tx: &mut RequestTransaction, id: Uuid) -> Result<String> {
-    sqlx::query_scalar("SELECT head FROM code_native_projects WHERE entry_id=$1")
-        .bind(id)
-        .fetch_optional(tx.connection())
-        .await?
-        .ok_or(conflict(FOLDER))
+    folder(tx, id).await?.ok_or(conflict(FOLDER))
 }
 
 async fn active(tx: &mut RequestTransaction, ids: &[Uuid]) -> Result<bool> {
@@ -357,7 +363,7 @@ async fn exchange(
             .header("content-type", "application/json")
             .body(serde_json::to_vec(&value).map_err(|_| invalid())?);
     }
-    let response = request.send().await.map_err(|_| unreachable())?;
+    let response = request.watched().send().await.map_err(|_| unreachable())?;
     let status = response.status();
     let bytes = response.bytes().await.map_err(|_| unreachable())?;
     if !status.is_success() {
@@ -388,7 +394,7 @@ async fn input(db: &Database, request: Request) -> Result<(HeaderMap, Method, Ur
         request.uri().clone(),
     );
     caller(db, &headers, &method, &uri).await?.commit().await?;
-    let (_, value, _slot) = crate::notes::body(request, 256 * 1024).await?;
+    let (_, value, _slot) = crate::notes::body(request, crate::task_create::PROMPT_BODY).await?;
     Ok((headers, method, uri, value))
 }
 
@@ -553,31 +559,33 @@ pub(crate) async fn create(
             "Code-Projekt inzwischen geändert. Bitte neu laden.",
         ));
     }
-    let existing: Option<String> =
-        sqlx::query_scalar("SELECT head FROM code_native_projects WHERE entry_id=$1")
-            .bind(id)
-            .fetch_optional(tx.connection())
-            .await?;
-    let result = match existing {
-        Some(head) => json!({"head":head}),
-        None => {
-            let result = runtime(
-                tx.session.id,
-                id,
-                Method::POST,
-                "create",
-                Some(json!({"remote":body.remote})),
-                None,
-            )
-            .await?;
-            sqlx::query("INSERT INTO code_native_projects(entry_id,owner_id,head) VALUES($1,lumen_uid(),$2)")
-                .bind(id)
-                .bind(result["head"].as_str())
-                .execute(tx.connection())
-                .await?;
-            result
-        }
-    };
+    if let Some(head) = folder(&mut tx, id).await? {
+        r.finish(tx).await?;
+        return Ok(Json(json!({"head":head})));
+    }
+    let owner = tx.session.id;
+    r.finish(tx).await?;
+    // With a Git address the runtime clones from a foreign server: the entry is free meanwhile. Asking twice is
+    // harmless, the runtime keeps the folder it already made.
+    let body_remote = json!({"remote":body.remote});
+    let result = runtime(owner, id, Method::POST, "create", Some(body_remote), None).await?;
+    let (mut tx, item) = r.authorized(true, false).await?;
+    if item["revision"] != json!(body.entry_revision) {
+        return Err(conflict(
+            "Code-Projekt inzwischen geändert. Bitte neu laden.",
+        ));
+    }
+    if let Some(head) = folder(&mut tx, id).await? {
+        r.finish(tx).await?;
+        return Ok(Json(json!({"head":head})));
+    }
+    sqlx::query(
+        "INSERT INTO code_native_projects(entry_id,owner_id,head) VALUES($1,lumen_uid(),$2)",
+    )
+    .bind(id)
+    .bind(result["head"].as_str())
+    .execute(tx.connection())
+    .await?;
     r.finish(tx).await?;
     Ok(Json(result))
 }
@@ -655,13 +663,13 @@ pub(crate) async fn change_mode(
         return Err(conflict(ACTIVE));
     }
     let head = saved_head(&mut tx, id).await?;
-    let body = json!({"configuration":configuration(),"mode":mode});
+    // The next turn opens its engine with this mode; choosing it starts none, so it needs no program.
     let result = runtime(
         tx.session.id,
         id,
         Method::POST,
-        "open",
-        Some(body),
+        "mode",
+        Some(json!({"mode":mode})),
         Some(&head),
     )
     .await?;
@@ -819,7 +827,9 @@ pub(crate) async fn turns(
         id,
     };
     let (mut tx, _) = r.authorized(true, false).await?;
-    let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('session_id',n.session_id,'mode',n.mode,'id',t.id,'state',t.state,'created',t.created,'prompt',t.prompt,'model',t.model) FROM code_native_turns n JOIN tasks t ON t.id=n.task_id WHERE n.entry_id=$1 ORDER BY n.created DESC LIMIT 51 OFFSET $2")
+    // Her words only where the conversation shows them from this list: waiting, or ended without an answer the engine
+    // kept. The list is read every few seconds, and an order can be long.
+    let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('session_id',n.session_id,'mode',n.mode,'id',t.id,'state',t.state,'created',t.created,'prompt',CASE WHEN t.state IN ('queued','failed','interrupted') THEN t.prompt ELSE '' END,'model',t.model,'error',t.error) FROM code_native_turns n JOIN tasks t ON t.id=n.task_id WHERE n.entry_id=$1 ORDER BY n.created DESC LIMIT 51 OFFSET $2")
         .bind(id).bind(offset).fetch_all(tx.connection()).await?;
     let next = (rows.len() > 50).then_some(offset + 50);
     let mut items: Vec<Value> = rows.into_iter().take(50).map(|r| r.0).collect();
@@ -984,15 +994,15 @@ const TURN_DENIED: &str = "Die Code-Auftragsfreigabe wurde geändert oder entzog
 
 /// One contribution to a Code project's conversation becomes a durable task.
 /// The turn's conversation exists in this project and is a main conversation.
-async fn main_session(tx: &mut RequestTransaction, id: Uuid, session: &str) -> Result<()> {
-    let (owner, head) = (tx.session.id, saved_head(tx, id).await?);
+/// Asks the project runtime, so no transaction is open meanwhile.
+async fn main_session(owner: Uuid, id: Uuid, head: &str, session: &str) -> Result<()> {
     let info = runtime(
         owner,
         id,
         Method::GET,
         &format!("engine/session/{session}"),
         None,
-        Some(&head),
+        Some(head),
     )
     .await?;
     if info["version"]
@@ -1072,14 +1082,21 @@ pub(crate) async fn start_turn(
         uri: &uri,
         id,
     };
+    let (mut tx, item) = r.authorized(false, false).await?;
+    if item["revision"].as_i64() != Some(body.entry_revision) {
+        return Err(changed());
+    }
+    turn_principal(&mut tx).await?;
+    let (owner, head) = (tx.session.id, saved_head(&mut tx, id).await?);
+    r.finish(tx).await?;
+    // An unknown or child conversation is refused before any selected source is looked at.
+    main_session(owner, id, &head, &body.session_id).await?;
     // Materials are read before the writer order is entered: reading a document may take long.
     let (mut tx, item) = r.authorized(false, false).await?;
     if item["revision"].as_i64() != Some(body.entry_revision) {
         return Err(changed());
     }
     let (device, _) = turn_principal(&mut tx).await?;
-    // An unknown or child conversation is refused before any selected source is looked at.
-    main_session(&mut tx, id, &body.session_id).await?;
     if let Some(device) = device {
         crate::code_authoring::source_access(&mut tx, device, &[], &body.attachments).await?;
     }
@@ -1103,13 +1120,16 @@ pub(crate) async fn start_turn(
             }
         }
     };
+    // Asked again after the read, still before the entry is locked.
+    main_session(owner, id, &head, &body.session_id).await?;
     let (mut tx, item) = r.authorized(true, false).await?;
     if item["revision"].as_i64() != Some(body.entry_revision) {
         return Err(changed());
     }
     let (device, revision) = turn_principal(&mut tx).await?;
-    main_session(&mut tx, id, &body.session_id).await?;
-    materials(&mut tx, db.origin(), id, Some(&body.session_id), None).await?;
+    // A main conversation is its own whole lineage.
+    let lineage = vec![body.session_id.clone()];
+    materials(&mut tx, db.origin(), id, None, Some(lineage)).await?;
     if let Some(device) = device {
         crate::code_authoring::source_access(&mut tx, device, &[], &body.attachments).await?;
     }
@@ -1620,6 +1640,21 @@ fn conversation(value: &str) -> bool {
         && value[4..].bytes().all(|b| b.is_ascii_alphanumeric())
 }
 
+/// The conversation and the ones it grew from, as the project runtime tells them.
+async fn walk(owner: Uuid, id: Uuid, head: &str, session: Option<&str>) -> Result<Vec<String>> {
+    let (mut lineage, mut next) = (Vec::<String>::new(), session.map(str::to_owned));
+    while let Some(current) = next.filter(|v| !v.is_empty()) {
+        if lineage.contains(&current) {
+            return Err(conflict("Die Gesprächszuordnung ist widersprüchlich."));
+        }
+        let path = format!("engine/session/{current}");
+        lineage.push(current);
+        let info = runtime(owner, id, Method::GET, &path, None, Some(head)).await?;
+        next = info["parentID"].as_str().map(str::to_owned);
+    }
+    Ok(lineage)
+}
+
 /// A replay rechecks the sources in its native session and parent sessions.
 async fn materials(
     tx: &mut RequestTransaction,
@@ -1632,17 +1667,7 @@ async fn materials(
         Some(lineage) => lineage,
         None => {
             let (owner, head) = (tx.session.id, saved_head(tx, id).await?);
-            let (mut lineage, mut next) = (Vec::<String>::new(), session.map(str::to_owned));
-            while let Some(current) = next.filter(|v| !v.is_empty()) {
-                if lineage.contains(&current) {
-                    return Err(conflict("Die Gesprächszuordnung ist widersprüchlich."));
-                }
-                let path = format!("engine/session/{current}");
-                lineage.push(current);
-                let info = runtime(owner, id, Method::GET, &path, None, Some(&head)).await?;
-                next = info["parentID"].as_str().map(str::to_owned);
-            }
-            lineage
+            walk(owner, id, &head, session).await?
         }
     };
     let device = crate::task_read::device(tx);
@@ -1708,8 +1733,12 @@ pub(crate) async fn stop_turns(
         uri: &uri,
         id,
     };
+    let mut tx = r.check(false).await?;
+    let (owner, head) = (tx.session.id, saved_head(&mut tx, id).await?);
+    r.finish(tx).await?;
+    let lineage = walk(owner, id, &head, Some(&body.session_id)).await?;
     let (mut tx, _) = r.authorized(true, false).await?;
-    materials(&mut tx, db.origin(), id, Some(&body.session_id), None).await?;
+    materials(&mut tx, db.origin(), id, None, Some(lineage)).await?;
     let tasks: Vec<Uuid> = sqlx::query_scalar("SELECT t.id FROM code_native_turns n JOIN tasks t ON t.id=n.task_id WHERE n.entry_id=$1 AND n.session_id=$2 AND t.state IN ('queued','running','waiting_approval')")
         .bind(id).bind(&body.session_id).fetch_all(tx.connection()).await?;
     let origin = db.origin().to_owned();
@@ -1739,6 +1768,8 @@ pub(crate) async fn stop_turns(
         let changed = sqlx::query("UPDATE tasks SET state='cancelled',revision=revision+1,updated=now() WHERE id=$1 AND state NOT IN ('completed','cancelled','failed','interrupted')")
             .bind(task).execute(tx.connection()).await?.rows_affected() > 0;
         if changed {
+            crate::notification_delivery::settle_approval(&mut tx, *task).await?;
+            crate::acts::stopped(&mut tx, *task).await?;
             crate::drive_edit::event(
                 &mut tx,
                 &owner,
@@ -2119,7 +2150,7 @@ async fn forward(db: Database, id: Uuid, path: String, request: Request) -> Resu
             Some(&head),
         )
         .await?;
-        if info["version"] == lumen_engine::V2_VERSION {
+        if info["version"] == crate::coderun::projects::CONVERSATION_FORMAT {
             if pieces[3] == "events" {
                 publication = Some((sid.clone(), history::count(&mut tx, id, sid).await?));
             } else {
@@ -2165,7 +2196,7 @@ async fn forward(db: Database, id: Uuid, path: String, request: Request) -> Resu
             held.clone(),
         )));
     }
-    let sent = request.send().await;
+    let sent = request.watched().send().await;
     let (authority, failure) = std::mem::take(&mut *held.lock().await);
     if let Some(failure) = failure {
         return Err(failure);
@@ -2288,6 +2319,7 @@ pub(crate) async fn import_folder(
             guard.clone(),
             held.clone(),
         )))
+        .watched()
         .send()
         .await;
     let (authority, failure) = std::mem::take(&mut *held.lock().await);

@@ -54,7 +54,7 @@ def test_native_mcp_rejects_unauthorized_or_invalid_request_before_dispatch(case
         if case == "batch":
             body = [body]
         if case == "oversized":
-            body["params"] = {"text": "x" * 65537}
+            body["params"] = {"text": "x" * (9 * 1024 * 1024)}
         if case == "version":
             headers["MCP-Protocol-Version"] = "invalid"
         reply = httpx.post(f"http://127.0.0.1:{port}/mcp", headers=headers, json=body)

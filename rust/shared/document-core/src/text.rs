@@ -1014,7 +1014,7 @@ impl Program {
 }
 
 /// The metric-compatible Liberation font for a font the file does not carry.
-fn substitute(family: &str, bold: bool, italic: bool) -> Option<Vec<u8>> {
+fn substitute(family: &str, bold: bool, italic: bool) -> Outcome<Vec<u8>> {
     let style = match (bold, italic) {
         (false, false) => "Regular",
         (true, false) => "Bold",
@@ -1024,6 +1024,9 @@ fn substitute(family: &str, bold: bool, italic: bool) -> Option<Vec<u8>> {
     font_file(&format!(
         "Liberation{}-{style}.ttf",
         family.trim_start_matches("Liberation ").replace(' ', "")
+    ))
+    .ok_or(Error::Pdf(
+        "Systemschrift für PDF fehlt. Installiere das Paket ttf-liberation.".into(),
     ))
 }
 
@@ -1283,10 +1286,7 @@ impl Font {
             } else {
                 "Liberation Sans"
             };
-            Program::Open(
-                substitute(family, bold, italic)
-                    .ok_or(Error::Pdf("Systemschrift für PDF fehlt.".into()))?,
-            )
+            Program::Open(substitute(family, bold, italic)?)
         };
         let (own_ascent, own_descent) = program.vertical();
         let metric = |key: &str, own: f64| -> Outcome<f64> {
@@ -2494,6 +2494,14 @@ pub(crate) fn right_to_left(c: char) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_missing_substitute_font_names_the_package_to_install() {
+        let Err(Error::Pdf(words)) = substitute("Liberation Nirgends", false, false) else {
+            panic!("a font that is not installed must be an error of the file");
+        };
+        assert!(words.contains("ttf-liberation"), "{words}");
+    }
 
     #[test]
     fn glyph_names_read_by_the_glyph_list_rules() {

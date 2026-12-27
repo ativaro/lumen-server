@@ -4,7 +4,7 @@ async page => {
   const actor = '74000000-0000-4000-8000-000000000001';
   const device = '74000000-0000-4000-8000-000000000002';
   const text = 'Bitte sende mir die Unterlagen zum Workshop.';
-  let status = 200, account = actor, app = 'compose', writable = false, submitStatus = 200, readStatus = 200, lastTask;
+  let status = 200, account = actor, app = 'compose', writable = false, submitStatus = 200, readStatus = 200, lastTask, waiting;
   const taskId = '74000000-0000-4000-8000-000000000004';
   page.setDefaultTimeout(12000);
   page.on('pageerror', error => errors.push(error.message));
@@ -27,7 +27,8 @@ async page => {
     }
     if (writable && path === '/api/tasks/' + taskId && request.method() === 'GET') {
       return route.fulfill({ status:readStatus, json:readStatus === 200 ? {...lastTask, state:'completed',
-        result:'Synthetic result [file](/api/files/forbidden/content)', artifact_id:'forbidden'} : {detail:'Synthetic read revoked'} });
+        result:'Synthetic result [file](/api/files/forbidden/content)', artifact_id:'forbidden'} : {detail:'Synthetic read revoked'},
+        ...(waiting ? { json:{...lastTask, state:'running', engine_trace:{provider:waiting}} } : {}) });
     }
     if (path === '/api/desktop/events/stream') return route.fulfill({ contentType: 'text/event-stream', body: ': fixture\n\n' });
     return route.fulfill({ status: 403, json: { detail: 'Fixture: dieser Appweg bleibt gesperrt.' } });
@@ -139,6 +140,22 @@ async page => {
   await input.fill('Known ID subsequently revoked'); await submit.click();
   await page.getByRole('alert').filter({hasText:'Synthetic read revoked'}).waitFor();
   assert(await page.locator('.translation-result .answer').count() === 0 && await submit.isDisabled(), 'Revoked known ID retained result or send authority');
+  // While the model does not answer, the running task says why and when it is asked again: a sentence the server marks
+  // as Lumen's own stands as itself, the provider's words as theirs (engine_trace.provider).
+  readStatus = 200;
+  const away = 'Dein Rechner ist gerade nicht erreichbar. Ist er an, sieh in Lumen Desktop unter „Befehle auf diesem Rechner“ nach dem Haken für das KI-Modell.';
+  for (const [name, note, said] of [['pc', {quote:null, lumen:away}, away], ['anbieter', {quote:'Overloaded'}, 'Der Modellanbieter schreibt: „Overloaded“']]) {
+    waiting = {state:'waiting', until:new Date(Date.now() + 120000).toISOString(), ...note};
+    await input.fill(''); await page.reload();
+    await page.getByRole('heading', {name:'Lumen Compose', exact:true}).waitFor();
+    await input.fill('Grüezi'); await submit.click();
+    const shown = page.locator('.translation-result .provider-note');
+    await shown.getByText(said, {exact:false}).waitFor();
+    assert((await shown.innerText()).includes('Nächster Versuch:'), 'No next attempt: ' + await shown.innerText());
+    assert(name !== 'pc' || !/Modellanbieter|Wartet auf/.test(await shown.innerText()), 'Lumen’s sentence is put in the provider’s mouth');
+    const path = 'output/playwright/desktop-compose/waits-' + name + '.png';
+    await page.screenshot({ path, fullPage:true, animations:'disabled' }); images.push(path);
+  }
   await isolated();
   assert(!errors.length && !dialogs.length, 'Page errors or unexpected dialogs: ' + [...errors, ...dialogs].join('; '));
   return { passed: true, apiMocked: true, actualComponent: 'web/src/translate.tsx', readonlyCasePreserved: true,

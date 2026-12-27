@@ -37,8 +37,8 @@ const NOT_ITS_RUN: ApiError = ApiError(
 const KEY: ApiError = ApiError(StatusCode::UNAUTHORIZED, "Ungültiger Ereignisschlüssel.");
 /// A Zeitleiste holds at most this many entries; a flood of events adds nothing beyond.
 const ENTRIES: i64 = 300;
-/// A Störfall at a system soon after the last one there is kept, but reaches the owner only in
-/// Lumen and starts no run, like a repeated breach of a Messwert.
+/// A Störfall at a system soon after the last one there gets its run of Lumen as every other, but
+/// reaches nobody loudly: only in Lumen, like a repeated breach of a Messwert.
 const QUIET_HOURS: i32 = 6;
 
 pub(crate) fn key(id: Uuid) -> String {
@@ -208,6 +208,7 @@ pub(crate) async fn notify(
         },
         &prefs,
         Some(mode),
+        Some(crate::infrastructure_shares::About::Trouble(system)),
     )
     .await?;
     entry(
@@ -221,10 +222,11 @@ pub(crate) async fn notify(
     .await
 }
 
-/// „Weckt dich“: a Störfall at a system or group the owner set so, open for 15 minutes and not
-/// settled by then (its latest mark is not „in Ordnung“), while its Mitteilung is unread, reaches the
-/// owner at once with a Mitteilung of its own, also in the quiet hours. Once per Störfall. Without
-/// that setting the quiet hours hold for every Dringlichkeit.
+/// „Weckt dich“: a Störfall open for 15 minutes and not settled by then (its latest mark is not „in
+/// Ordnung“), while the Mitteilung is unread, reaches at once, also in the quiet hours: the owner with a
+/// Mitteilung of its own at a system or group the owner set so, and whoever looks after the Bestand and
+/// asked for it (`infrastructure_shares::wake`). Once per Störfall. Without that the quiet hours hold
+/// for every Dringlichkeit.
 pub(crate) async fn wake(db: &Database) -> Result<(), ApiError> {
     for (id, user) in db.infrastructure_wake_due().await? {
         let mut tx = match db.mcp_actor(user).await {
@@ -232,20 +234,34 @@ pub(crate) async fn wake(db: &Database) -> Result<(), ApiError> {
             Err(crate::access::Error::Login) => continue,
             Err(error) => return Err(error.into()),
         };
-        let row: Option<(String, Uuid, bool)> = sqlx::query_as("SELECT i.title,i.systems[1],coalesce((SELECT e.mark='ok' FROM infrastructure_incident_entries e WHERE e.incident_id=i.id AND e.mark IS NOT NULL ORDER BY e.at DESC,e.id DESC LIMIT 1),false) OR EXISTS(SELECT 1 FROM notifications n WHERE n.user_id=lumen_uid() AND n.source_key=$2 AND (n.read OR n.resolved)) FROM infrastructure_incidents i WHERE i.id=$1 AND i.state='open' AND i.woken IS NULL FOR UPDATE SKIP LOCKED")
+        let row: Option<(String, Uuid, bool, bool, bool)> = sqlx::query_as("SELECT i.title,i.systems[1],coalesce((SELECT e.mark='ok' FROM infrastructure_incident_entries e WHERE e.incident_id=i.id AND e.mark IS NOT NULL ORDER BY e.at DESC,e.id DESC LIMIT 1),false),EXISTS(SELECT 1 FROM notifications n WHERE n.user_id=lumen_uid() AND n.source_key=$2 AND (n.read OR n.resolved)),EXISTS(SELECT 1 FROM infrastructure_systems s WHERE s.id=ANY(i.systems) AND (s.wake OR EXISTS(SELECT 1 FROM infrastructure_wake_groups g WHERE g.user_id=i.user_id AND g.name=ANY(s.groups)))) FROM infrastructure_incidents i WHERE i.id=$1 AND i.state='open' AND i.woken IS NULL FOR UPDATE SKIP LOCKED")
             .bind(id)
             .bind(key(id))
             .fetch_optional(tx.connection())
             .await?;
-        let Some((title, system, settled)) = row else {
+        let Some((title, system, settled, seen, wakes_owner)) = row else {
             continue;
         };
-        // Settled by Lumen, or seen by the owner: nothing to wake for, now or later.
+        // Once per Störfall: settled by Lumen there is nothing to wake anyone for, now or later.
         sqlx::query("UPDATE infrastructure_incidents SET woken=now() WHERE id=$1")
             .bind(id)
             .execute(tx.connection())
             .await?;
         if settled {
+            tx.commit().await?;
+            continue;
+        }
+        let others = crate::infrastructure_shares::wake(&mut tx, id, system)
+            .await?
+            .join(", ");
+        // The owner's own switch, and not once they have seen it.
+        if !wakes_owner || seen {
+            if !others.is_empty() {
+                let text = format!(
+                    "An {others}, Dringlichkeit „Weckt dich“: seit 15 Minuten nicht behoben, sofort und auch in der Ruhezeit."
+                );
+                entry(&mut tx, id, "notice", &text, None, Some("wake")).await?;
+            }
             tx.commit().await?;
             continue;
         }
@@ -269,15 +285,14 @@ pub(crate) async fn wake(db: &Database) -> Result<(), ApiError> {
         .await?;
         // Neither the quiet hours nor a quiet time holds it back: out at once.
         delivery::past_quiet(&mut tx, notice).await?;
-        entry(
-            &mut tx,
-            id,
-            "notice",
-            "An dich, Dringlichkeit „Weckt dich“: seit 15 Minuten nicht behoben, sofort und auch in deiner Ruhezeit.",
-            None,
-            Some("wake"),
-        )
-        .await?;
+        let text = if others.is_empty() {
+            "An dich, Dringlichkeit „Weckt dich“: seit 15 Minuten nicht behoben, sofort und auch in deiner Ruhezeit.".to_owned()
+        } else {
+            format!(
+                "An dich, {others}, Dringlichkeit „Weckt dich“: seit 15 Minuten nicht behoben, sofort und auch in der Ruhezeit."
+            )
+        };
+        entry(&mut tx, id, "notice", &text, None, Some("wake")).await?;
         tx.commit().await?;
     }
     Ok(())
@@ -314,7 +329,7 @@ pub(crate) async fn proposed(
         None,
     )
     .await?;
-    crate::infrastructure_metrics::said_plan(tx, &key(incident), name).await?;
+    crate::infrastructure_metrics::said_plan(tx, &key(incident), name, systems).await?;
     Ok(true)
 }
 
@@ -338,11 +353,13 @@ pub(crate) async fn taken(
 ) -> Result<(), ApiError> {
     for proposal in proposals {
         if let Some((incident, row)) = of_proposal(tx, *proposal).await? {
-            let text = format!(
-                "{name} erlaubt im Browser den Plan „{}“ an {}.",
-                row["plan"].as_str().unwrap_or_default(),
-                row["system"].as_str().unwrap_or_default()
-            );
+            let plan = row["plan"].as_str().unwrap_or_default();
+            let system = row["system"].as_str().unwrap_or_default();
+            let text = if matches!(tx.session.device, crate::access::Device::Mobile(_)) {
+                format!("{name} erlaubt am Handy den Plan „{plan}“ an {system}.")
+            } else {
+                format!("{name} erlaubt im Browser den Plan „{plan}“ an {system}.")
+            };
             entry(
                 tx,
                 incident,
@@ -383,6 +400,8 @@ fn steps_said(
     way: &str,
 ) -> Vec<(usize, &'static str, Option<&'static str>, String)> {
     let mut changed = false;
+    // A plan that only reads changes nothing and checks no change: its lines were read.
+    let reading = crate::infrastructure_changes::only_reads(steps);
     let mut said = vec![];
     for (index, step) in steps.iter().enumerate() {
         let state = step["state"].as_str().unwrap_or_default();
@@ -400,7 +419,9 @@ fn steps_said(
             _ => format!("unklar, {detail}"),
         };
         let reads = step["kind"] == "reads";
-        said.push(if reads && changed && step["role"] != "before" {
+        said.push(if reading {
+            (index, "reads", None, format!("{line} – {outcome}"))
+        } else if reads && changed && step["role"] != "before" {
             let mark = if state == "completed" { "ok" } else { "bad" };
             (index, "check", Some(mark), format!("{line} – {outcome}"))
         } else if reads {
@@ -459,10 +480,10 @@ pub(crate) async fn shown(tx: &mut RequestTransaction, id: Uuid) -> Result<Value
     row.map(|row| row.0).ok_or(NO_INCIDENT)
 }
 
-/// The latest Störfälle of the caller, the open ones first, each in short; and which systems
+/// Every open Störfall of the caller and the latest fifty closed ones, each in short; and which systems
 /// have a key to send events with.
 pub(crate) async fn listed(tx: &mut RequestTransaction) -> Result<Value, ApiError> {
-    let incidents: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',i.id,'title',i.title,'state',i.state,'urgency',i.urgency,'opened',i.opened,'closed',i.closed,'systems',i.systems,'note_id',i.note_id,'report_state',(SELECT state FROM tasks WHERE id=i.report_task),'settled',(SELECT e.mark='ok' FROM infrastructure_incident_entries e WHERE e.incident_id=i.id AND e.mark IS NOT NULL ORDER BY e.at DESC,e.id DESC LIMIT 1),'last',(SELECT jsonb_build_object('at',e.at,'kind',e.kind,'text',e.text) FROM infrastructure_incident_entries e WHERE e.incident_id=i.id ORDER BY e.at DESC,e.id DESC LIMIT 1)) FROM infrastructure_incidents i WHERE i.user_id=lumen_uid() ORDER BY i.state='open' DESC,i.opened DESC LIMIT 50")
+    let incidents: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',i.id,'title',i.title,'state',i.state,'urgency',i.urgency,'opened',i.opened,'closed',i.closed,'systems',i.systems,'note_id',i.note_id,'report_state',(SELECT state FROM tasks WHERE id=i.report_task),'settled',(SELECT e.mark='ok' FROM infrastructure_incident_entries e WHERE e.incident_id=i.id AND e.mark IS NOT NULL ORDER BY e.at DESC,e.id DESC LIMIT 1),'last',(SELECT jsonb_build_object('at',e.at,'kind',e.kind,'text',e.text) FROM infrastructure_incident_entries e WHERE e.incident_id=i.id ORDER BY e.at DESC,e.id DESC LIMIT 1)) FROM infrastructure_incidents i WHERE i.user_id=lumen_uid() ORDER BY i.state='open' DESC,i.opened DESC LIMIT 50+(SELECT count(*) FROM infrastructure_incidents o WHERE o.user_id=lumen_uid() AND o.state='open')")
         .fetch_all(tx.connection())
         .await?;
     let events: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('system_id',system_id,'created',created,'last_at',last_at,'last_event',last_event) FROM infrastructure_event_inputs WHERE user_id=lumen_uid()")
@@ -774,7 +795,7 @@ pub(crate) async fn report(
     // Read the words with the chat member's rights before entering the system owner's inventory.
     let message = body.from_message;
     let text: String = sqlx::query_scalar(
-        "SELECT body FROM chat_messages WHERE id=$1 AND note IS NULL AND withdrawn IS NULL",
+        "SELECT lumen_chat_words(m) FROM chat_messages m WHERE id=$1 AND note IS NULL AND withdrawn IS NULL",
     )
     .bind(message)
     .fetch_optional(tx.connection())
@@ -963,32 +984,30 @@ async fn receive_alarm(
         None,
     )
     .await?;
-    let task = if opened.recent {
-        None
-    } else {
-        crate::infrastructure_metrics::run(
-            tx,
-            alarm.task_key,
-            (&system.to_string(), system_name),
-            &alarm.investigation,
-            Some(&told(opened.id, &alarm.title)),
-            origin,
-        )
-        .await?
-    };
+    let task = crate::infrastructure_metrics::run(
+        tx,
+        alarm.task_key,
+        (&system.to_string(), system_name),
+        &alarm.investigation,
+        Some(&told(opened.id, &alarm.title)),
+        origin,
+    )
+    .await?;
     if let Some(task) = task {
         add_run(tx, opened.id, task).await?;
     }
-    let next = match (opened.recent, task) {
-        (true, _) => {
-            " Lumen hat vor Kurzem schon einen Störfall an diesem System eröffnet und meldet sich deshalb nicht laut."
-        }
-        (_, Some(_)) => {
-            " Lumen sieht nach, woran es liegt, und schlägt einen Plan vor. Ausgeführt wird er nur mit deiner Erlaubnis."
-        }
-        (_, None) => {
-            " Lumen hat heute keinen Lauf mehr frei, um nachzusehen. „Jetzt prüfen“ an diesem System sieht nach."
-        }
+    let next = if task.is_some() {
+        " Lumen sieht nach, woran es liegt, und schlägt einen Plan vor. Ausgeführt wird er nur mit deiner Erlaubnis."
+    } else {
+        " Lumen hat heute keinen Lauf mehr frei, um nachzusehen. „Jetzt prüfen“ an diesem System sieht nach."
+    };
+    // The sentence about a plan stays last: a proposed plan takes its place (metrics::said_plan).
+    let next = if opened.recent {
+        format!(
+            " Lumen hat vor Kurzem schon einen Störfall an diesem System eröffnet und meldet sich deshalb nicht laut.{next}"
+        )
+    } else {
+        next.to_owned()
     };
     let mode = crate::infrastructure_metrics::mode(opened.recent, urgency, way);
     notify(
@@ -1050,6 +1069,12 @@ mod tests {
             "Ohne Rückfrage: systemctl restart mail – ausgeführt"
         );
         assert_eq!((unasked[1].1, unasked[1].2), ("check", Some("ok")));
+        // A plan that only reads is no change in the Zeitleiste.
+        let read = steps_said(&[step("reads", "journalctl -u mail", "completed")], "");
+        assert_eq!(
+            (read[0].1, read[0].3.as_str()),
+            ("reads", "journalctl -u mail – ausgeführt")
+        );
     }
 
     #[test]

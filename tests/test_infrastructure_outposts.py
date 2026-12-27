@@ -184,6 +184,26 @@ def test_an_outpost_reaches_a_system_only_as_the_server_and_its_own_check_allow(
         done = settled(owner, first, seconds=60)
         assert done["state"] == "completed" and [path.name for path in place.iterdir()] == ["vom-werk"], done
 
+        # A text for the command goes with the plan, through the outpost to the command's input, wherever its step stands.
+        conf, text = tmp_path / "app.conf", "port = 1\n# Grüße\n" + '"\\\n' * 1359   # near 4 KiB, much to escape
+
+        def respond_fed(task, context, check, progress):
+            native = task["_native"]
+            value(call(native, "lumen_infrastructure_run", dict(system_id=system["id"], command="uname -s"), 30))
+            seen["fed"] = value(call(native, "lumen_infrastructure_propose", dict(
+                system_id=system["id"], reason="Synthetic reason.", risk="low", rollback="Die Datei entfernen.",
+                steps=[dict(command=f"touch {conf}", kind="changes"), dict(command=f"tee -a {conf}", kind="changes", input=text),
+                       dict(command=f"tee -a {conf}", kind="changes", input="ende = 1\n"), dict(command=f"test -s {conf}", kind="reads")]), 31))
+            check()
+            return "Vorgeschlagen."
+
+        monkeypatch.setattr(native_worker, "respond", respond_fed)
+        run(follow_up(owner, "Schreib die Datei.").json()["id"])
+        fed = seen["fed"]["id"]
+        assert owner.post(f"/api/infrastructure/proposals/{fed}/approve", json={"plan": shown_plan(owner, fed)}).status_code == 200
+        done = settled(owner, fed, seconds=60)
+        assert done["state"] == "completed" and conf.read_bytes() == (text + "ende = 1\n").encode(), done
+
         # A changing line without the plan its yes names: the outpost itself sends nothing.
         def job(kind, line, plan):
             identity = str(uuid.uuid4())

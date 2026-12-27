@@ -26,24 +26,25 @@ pub(crate) fn time(row: &Value, field: &str) -> Result<Option<Timestamp>, ApiErr
         .map(|s| s.parse().map_err(|_| invalid()))
         .transpose()
 }
+/// What stands for one automation of one person in the chain of causes of an event.
+pub(crate) fn token(actor: Uuid, routine: Uuid) -> String {
+    let mut fingerprint = crate::file_upload::python_digest(&format!("{actor}:{routine}"));
+    fingerprint.truncate(24);
+    fingerprint
+}
 pub(crate) fn origin(
     parent: &[String],
     actor: Uuid,
     routine: Uuid,
 ) -> Result<Vec<String>, &'static str> {
-    let fingerprint = crate::file_upload::python_digest(&format!("{actor}:{routine}"));
-    let token = &fingerprint[..24];
-    if parent.iter().any(|v| v == token) {
+    let token = token(actor, routine);
+    if parent.contains(&token) {
         return Err(LOOP);
     }
     if parent.len() >= 32 {
         return Err(CHAIN);
     }
-    Ok(parent
-        .iter()
-        .cloned()
-        .chain(std::iter::once(token.into()))
-        .collect())
+    Ok(parent.iter().cloned().chain([token]).collect())
 }
 pub(crate) async fn event_origin(
     tx: &mut RequestTransaction,
@@ -138,20 +139,16 @@ struct Charge {
     held: i64,
 }
 
-/// The counted runs of the person in the last 24 hours, newest first. `only` narrows them by a condition on the root `r`;
-/// it is a text of the program (never of a person), which is why the query may be put together.
-async fn charges(
-    tx: &mut RequestTransaction,
-    user: Uuid,
-    only: &'static str,
-) -> Result<Vec<Charge>, ApiError> {
-    let sql = format!(
-        "SELECT to_jsonb(t.created)#>>'{{}}',greatest(x.s,$2),CASE WHEN t.state=ANY($4) THEN 0 ELSE greatest($3-greatest(x.s,$2),0) END FROM tasks t JOIN tasks r ON r.id=lumen_root(t.id) CROSS JOIN LATERAL (SELECT {} AS s) x WHERE t.actor_id=$1 AND t.created>now()-interval '24 hours' AND NOT r.manual_run AND {} {} ORDER BY t.created DESC",
+/// The counted runs of the person in the last 24 hours, newest first.
+async fn charges(tx: &mut RequestTransaction, user: Uuid) -> Result<Vec<Charge>, ApiError> {
+    let sql = concat!(
+        "SELECT to_jsonb(t.created)#>>'{}',greatest(x.s,$2),CASE WHEN t.state=ANY($4) THEN 0 ELSE greatest($3-greatest(x.s,$2),0) END FROM tasks t JOIN tasks r ON r.id=lumen_root(t.id) CROSS JOIN LATERAL (SELECT ",
         spent!(),
+        " AS s) x WHERE t.actor_id=$1 AND t.created>now()-interval '24 hours' AND NOT r.manual_run AND ",
         automatic!(),
-        only
+        " ORDER BY t.created DESC"
     );
-    let rows: Vec<(String, i64, i64)> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+    let rows: Vec<(String, i64, i64)> = sqlx::query_as(sql)
         .bind(user)
         .bind(LEAST)
         .bind(RUN)
@@ -186,18 +183,6 @@ fn frees(rows: &[Charge], limit: i64) -> Result<Option<Timestamp>, ApiError> {
     Ok(None)
 }
 
-/// When the runs of the person that match `only` (a condition on the root `r`) have used `limit` tokens of the last 24 hours
-/// and when they have room again; `None` while they have not.
-pub(crate) async fn full_until(
-    tx: &mut RequestTransaction,
-    only: &'static str,
-    limit: i64,
-) -> Result<Option<Timestamp>, ApiError> {
-    let user = tx.session.id;
-    let rows = charges(tx, user, only).await?;
-    frees(&rows, limit)
-}
-
 /// The account's rolling budget: the tokens that the automatically started model runs of the last 24 hours used (and an
 /// unfinished one still may use) against the person's limit. A subtask is a run of its own and counts by its own tokens.
 /// Manual runs, plain reminders and model-free routine reports take nothing. A run starts only while `remaining` is above
@@ -222,7 +207,7 @@ pub(crate) async fn budget(tx: &mut RequestTransaction) -> Result<Value, ApiErro
         .map(|(tokens, revision)| (tokens.unwrap_or(default), revision))
         .unwrap_or((default, 0));
     let total = limit.min(max);
-    let rows = charges(tx, user, "").await?;
+    let rows = charges(tx, user).await?;
     let used: i64 = rows.iter().map(|run| run.used).sum();
     let held: i64 = rows.iter().map(|run| run.held).sum();
     let resumes =

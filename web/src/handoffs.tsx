@@ -121,7 +121,6 @@ export function TaskHandoff({
             {tr("Bestätigter Zwischenstand")}
             <textarea
               required
-              maxLength={20000}
               value={checkpoint}
               onChange={(e) => setCheckpoint(e.target.value)}
               placeholder={tr(

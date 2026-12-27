@@ -91,3 +91,88 @@ def test_native_document_receipt_quota_does_not_reject_retry(rust_server):
             SELECT %s,gen_random_uuid(),'synthetic',%s FROM generate_series(1,49999)""",(user['id'],first.json()['id']))
     assert rust_server.post('/api/documents',headers=auth(owner),json=body).json()==first.json()
     assert rust_server.post('/api/documents',headers=auth(owner),json={**body,'operation_id':str(uuid4())}).status_code==507
+
+
+def saver(rust_server, owner, identity):
+    def save(revision, body, title='Plan', status=200, **extra):
+        reply = rust_server.patch('/api/documents/'+identity, headers=auth(owner), json={'revision': revision, 'title': title, 'body': body, **extra})
+        assert reply.status_code == status, (reply.status_code, reply.text)
+        return reply.json()
+    return save
+
+
+def test_two_windows_keep_both_changes(rust_server):
+    owner, _ = account()
+    row = owner.post('/api/documents', json={'title': 'Plan', 'body': 'a\nb\nc'}).json()
+    save = saver(rust_server, owner, row['id'])
+    assert save(1, 'A\nb\nc')['body'] == 'A\nb\nc'
+    # A window that is behind says only its revision (the phone): both changes hold, its own title too.
+    both = save(1, 'a\nb\nc\nd', title='Einkauf')
+    assert (both['title'], both['body'], both['revision']) == ('Einkauf', 'A\nb\nc\nd', 3)
+    # The page says what it was typed on, whatever revision it names.
+    third = save(3, 'a\nB\nc', base={'title': 'Plan', 'body': 'a\nb\nc'})
+    assert (third['title'], third['body']) == ('Einkauf', 'A\nB\nc\nd')
+    # The same words changed on both sides: both lines, nothing lost.
+    assert save(1, 'x\nb\nc')['body'] == 'A\nx\nB\nc\nd'
+    assert save(99, 'z', status=409)['detail'].startswith('Inzwischen geändert')
+    for base in ({'title': 'Plan'}, {'title': 'Plan', 'body': 'x'*200001}, 'text'):
+        save(5, 'z', status=422, base=base)
+
+
+def test_a_save_whose_answer_got_lost_is_written_once(rust_server):
+    owner, user = account()
+    row = owner.post('/api/documents', json={'title': 'Plan', 'body': 'x'}).json()
+    save = saver(rust_server, owner, row['id'])
+    operation = str(uuid4())
+    assert save(1, 'x\nMilch', operation_id=operation)['revision'] == 2
+    assert save(2, 'x\nMilch!')['revision'] == 3
+    again = save(1, 'x\nMilch', operation_id=operation)
+    assert (again['body'], again['revision']) == ('x\nMilch!', 3)
+    assert save(1, 'x\nBrot', operation_id=operation, status=409)['detail'] == 'Diese Übertragungskennung wurde bereits anders verwendet.'
+    # Note saves keep their identifiers with the versions, not in the receipts, which end per person.
+    with connection() as db:
+        assert db.execute('SELECT count(*) n FROM note_receipts WHERE user_id=%s', (user['id'],)).fetchone()['n'] == 0
+        db.execute("""INSERT INTO note_receipts(user_id,operation_id,fingerprint,document_id)
+            SELECT %s,gen_random_uuid(),'synthetic',%s FROM generate_series(1,50000)""", (user['id'], row['id']))
+    assert save(3, 'x\nMilch!\ny', operation_id=str(uuid4()))['revision'] == 4
+    # Typed on after a save without an answer: nothing stands twice.
+    assert save(4, 'x\nMilch!\ny\nEier 2')['revision'] == 5
+    assert save(4, 'x\nMilch!\ny\nEier 2 Stück')['body'] == 'x\nMilch!\ny\nEier 2 Stück'
+
+
+def test_a_window_behind_never_changes_who_may_read_or_where_a_note_lies(rust_server):
+    owner, _ = account()
+    row = owner.post('/api/documents', json={'title': 'Plan', 'body': 'a\nb', 'collection': 'Work', 'ai_allowed': True}).json()
+    save = saver(rust_server, owner, row['id'])
+    locked = save(1, 'a\nb', ai_override=False)
+    assert locked['ai_allowed'] is False and locked['revision'] == 2
+    # The old window still shows the note open to Lumen.
+    for extra in ({'ai_override': True}, {'ai_override': None}, {'collection': 'Privat'}, {'confirmed': True}):
+        save(1, 'a!\nb', status=409, **extra)
+    kept = save(1, 'a!\nb', collection='Work')
+    assert kept['ai_allowed'] is False and kept['body'] == 'a!\nb' and kept['collection'] == 'Work'
+    # A revision that came without a text change still has its text.
+    assert save(2, 'a\nb\nc')['body'] == 'a!\nb\nc'
+    # Both changed the tag header: no.
+    tagged = save(4, '---\ntags: eins\n---\n\na')
+    save(4, '---\ntags: zwei\n---\n\na!\nb\nc', status=409)
+    assert save(tagged['revision'], '---\ntags: eins\n---\n\na')['revision'] == tagged['revision']+1
+
+
+def test_merging_keeps_the_mark_of_foreign_content(rust_server):
+    owner, _ = account()
+    row = owner.post('/api/documents', json={'title': 'Plan', 'body': 'a\nb'}).json()
+    with connection() as db:
+        db.execute("UPDATE documents SET body='a\nvon jemand anderem',holds_foreign=true,revision=2 WHERE id=%s", (row['id'],))
+    merged = saver(rust_server, owner, row['id'])(1, 'A\nb')
+    assert merged['body'] == 'A\nvon jemand anderem' and merged['holds_foreign'] is True
+
+
+def test_a_memory_changed_meanwhile_is_not_merged(rust_server):
+    owner, _ = account()
+    row = owner.post('/api/documents', json={'kind': 'memory', 'title': 'Plan', 'body': 'a\nb', 'confirmed': True}).json()
+    save = saver(rust_server, owner, row['id'])
+    assert save(1, 'A\nb', confirmed=True)['confirmed'] is True
+    save(1, 'a\nB', status=409)
+    # An edit that does not say so takes her yes away, as before: Lumen uses confirmed memories.
+    assert save(2, 'a\nb, anders')['confirmed'] is False

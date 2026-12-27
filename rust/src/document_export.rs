@@ -135,6 +135,13 @@ impl Actor {
             Self::Tool(call) => call.finish().await,
         }
     }
+    /// Commits a step that stored no export yet.
+    async fn pause(self) -> Result<(), ApiError> {
+        match self {
+            Self::Http(tx) => Ok(tx.commit().await?),
+            Self::Tool(call) => call.pause().await,
+        }
+    }
 }
 
 enum Proof {
@@ -171,7 +178,7 @@ impl Proof {
                 return Err(CHANGED);
             }
         }
-        actor.finish().await
+        actor.pause().await
     }
 }
 
@@ -243,7 +250,7 @@ async fn export(
             "Die PDF-Auswahl ist auf insgesamt 64 MiB begrenzt.",
         ));
     }
-    actor.finish().await?;
+    actor.pause().await?;
     let probe = tokio::task::spawn_blocking(crate::file_content::scratch_file)
         .await
         .map_err(|_| CHANGED)??;
@@ -267,13 +274,8 @@ async fn export(
                 .create_new(true)
                 .open(&path)
                 .map_err(crate::file_write::io_error)?;
-            crate::file_copy::verified(
-                Object::open(location, false).await?,
-                row,
-                Some(output),
-                true,
-            )
-            .await?;
+            crate::file_copy::verified(Object::open(location).await?, row, Some(output), true)
+                .await?;
             std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o400))
                 .map_err(crate::file_write::io_error)?;
         }
@@ -398,17 +400,17 @@ async fn create_run(db: Database, request: Request) -> Result<Json<Value>, ApiEr
 /// (`acts_tool`). After foreign content a watched run exports only with her yes (`acts::hold`).
 pub(crate) async fn tool(
     db: &Database,
-    mut call: ToolCall,
+    call: ToolCall,
     operation: Option<Uuid>,
     invocation: Vec<u8>,
 ) -> Result<Value, ApiError> {
     if call.name != "lumen_drive_pdf_export" {
         return Err(invalid());
     }
-    if let Some(held) = crate::acts::hold(db, &mut call, operation).await? {
-        call.finish().await?;
-        return Ok(held);
-    }
+    let call = match crate::acts::hold(db, call, operation).await? {
+        crate::acts::Hold::Goes(call) => call,
+        crate::acts::Hold::Taken(held) => return Ok(held),
+    };
     let arguments = call.arguments.clone();
     let object = arguments.as_object().ok_or_else(invalid)?;
     if object.len() != 1 || !object.contains_key("plan") {
@@ -420,7 +422,7 @@ pub(crate) async fn tool(
         return Err(invalid());
     }
     plan.validate()?;
-    call.finish().await?;
+    call.pause().await?;
     let mut value = export(
         db,
         Proof::Tool {

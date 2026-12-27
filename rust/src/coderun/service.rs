@@ -298,6 +298,9 @@ async fn handle(
                         if keys(
                             &request,
                             &["owner", "address", "command", "seconds", "whole"],
+                        ) || keys(
+                            &request,
+                            &["owner", "address", "command", "seconds", "whole", "input"],
                         ) =>
                     {
                         registry.access_run(owner, part(1), &request)
@@ -862,6 +865,10 @@ async fn project(
                     projects.scope(repo)?.preview_port
                 } else {
                     let port = |name: &str| request[name].as_u64().unwrap_or(0) as u16;
+                    let session_id = request["session_id"]
+                        .as_str()
+                        .ok_or_else(|| Failure::value("Missing request field"))?
+                        .to_owned();
                     projects
                         .start(
                             repo,
@@ -870,18 +877,25 @@ async fn project(
                                     .get("configuration")
                                     .cloned()
                                     .ok_or_else(|| Failure::value("Missing request field"))?,
-                                mode: Some(request["mode"].as_str().unwrap_or("build").to_owned()),
+                                mode: request["mode"].as_str().unwrap_or("build").to_owned(),
                                 broker_port: port("broker_port"),
                                 model_port: port("model_port"),
-                                passive: false,
-                                session_id: request["session_id"].as_str().map(str::to_owned),
-                                new_profile: false,
+                                session_id,
                                 snapshot,
                             },
                         )?
                         .preview_port
                 };
                 Ok(json!({"head":repo.head()?,"preview_port":preview}))
+            })?;
+            Ok(reply(200, &value))
+        }
+        // A route of its own: reading the project (`open`, passive) must not change what plan mode refuses.
+        "mode" if post => {
+            let request = payload(body, None).await?;
+            let value = work!(move |projects: &Arc<Projects>, repo: &Arc<Repository>| {
+                projects.choose_mode(repo, request["mode"].as_str().unwrap_or_default())?;
+                Ok(json!({"head":repo.head()?,"preview_port":projects.scope(repo)?.preview_port}))
             })?;
             Ok(reply(200, &value))
         }
@@ -1055,11 +1069,11 @@ impl lumen_engine::Observer for Engine {
     }
 }
 
-/// The engine of a new conversation, held since its start (`Projects::start`). Dropping this frees it, however the
-/// creation ends, also when the asker left in the middle.
-struct Starting(Arc<Engine>);
+/// The engine while a request works in it. Dropping this frees it, however the request ends, also when the asker
+/// left in the middle.
+struct Held(Arc<Engine>);
 
-impl Drop for Starting {
+impl Drop for Held {
     fn drop(&mut self) {
         self.0.busy.store(false, Ordering::SeqCst);
     }
@@ -1145,33 +1159,17 @@ async fn engine(
             } else {
                 serde_json::from_slice(&raw).map_err(|_| Failure::value("Invalid request body"))?
             };
-            if request
-                .as_object()
-                .is_none_or(|fields| fields.keys().any(|name| name != "title"))
-            {
+            if request.as_object().is_none_or(|fields| {
+                fields
+                    .iter()
+                    .any(|(name, value)| name != "title" || !(value.is_string() || value.is_null()))
+            }) {
                 return Err(http(
                     422,
                     "Ein neues Gespräch beginnt in einem eigenen privaten Profil.",
                 ));
             }
-            let (projects2, repo2) = (projects.clone(), repo.clone());
-            let starting = blocking(move || {
-                let opening = Opening {
-                    new_profile: true,
-                    ..Opening::default()
-                };
-                projects2.start(&repo2, opening).map(Starting)
-            })
-            .await?;
-            let engine = starting.0.clone();
-            let session = engine
-                .client
-                .create_session(request)
-                .await
-                .and_then(|r| r.json())
-                .map_err(interrupted)?;
-            let created = session.clone();
-            blocking(move || projects.remember(&repo, &engine, &created)).await?;
+            let session = blocking(move || projects.reserve(&repo, &request["title"])).await?;
             return Ok(reply(200, &session));
         }
     }
@@ -1199,8 +1197,7 @@ async fn engine(
         }
         let engine = projects2.active(&repo2).filter(|e| {
             e.profile.file_name().and_then(|name| name.to_str()) == info["profile"].as_str()
-                && e.session_id.lock().expect("engine session").as_deref()
-                    == Some(identity.as_str())
+                && e.session_id == identity
                 && e.running()
         });
         Ok((info, engine))
@@ -1263,7 +1260,9 @@ async fn engine(
             "Diese Ansicht gehört nicht zum früheren Gespräch.",
         ));
     }
-    if info["info"]["version"] != lumen_engine::V2_VERSION || info["info"]["id"] != session {
+    if info["info"]["version"] != super::projects::CONVERSATION_FORMAT
+        || info["info"]["id"] != session
+    {
         return Err(http(409, "Gespräch nicht eindeutig zugeordnet."));
     }
     if single {
@@ -1335,11 +1334,36 @@ async fn engine(
             .map_err(interrupted)?;
         return Ok(reply(200, &messages));
     }
+    if progress && get && parts.len() == 7 && part(4) == "session" && last == "export" {
+        // Internal as well: an attempt the model provider refused keeps its history (`taskexec::code`).
+        // Only a still session holds one; the server has stopped it before it asks.
+        let status = engine
+            .client
+            .session_status()
+            .await
+            .and_then(|a| a.json())
+            .map_err(interrupted)?;
+        if !status[session.as_str()].is_null() {
+            return Err(http(409, CONNECTING));
+        }
+        let data = engine
+            .client
+            .export_session(&session)
+            .await
+            .and_then(|snapshot| snapshot.encode())
+            .map_err(interrupted)?;
+        let control = serde_json::to_vec(&session).map_err(|_| http(502, CONNECTING))?;
+        let stream = transfer::send(control, data).map_err(|_| http(502, CONNECTING))?;
+        return Ok(with_headers(
+            Body::from_stream(stream),
+            &[(header::CONTENT_TYPE, transfer::MIME.into())],
+        ));
+    }
     if !post || parts.len() != 7 || !matches!(last, "message" | "abort") {
         return Err(http(404, REFUSED));
     }
     if last == "abort" {
-        let _held = Starting(engine.clone());
+        let _held = Held(engine.clone());
         engine
             .client
             .abort_session(&session)
@@ -1353,13 +1377,14 @@ async fn engine(
         return Err(http(422, REFUSED));
     }
     engine.busy.store(true, Ordering::SeqCst);
-    let _held = Starting(engine.clone());
+    let _held = Held(engine.clone());
     let answer =
         lumen_engine::response(&engine.client, &session, data, None, false, engine.as_ref())
             .await
             .map_err(interrupted)?;
     if !answer["info"]["error"].is_null() {
-        // Already sanitized by the shared client. A failure publishes no history.
+        // Already sanitized by the shared client. The reply to a failure carries no history: the server asks for it
+        // apart (`export`) where the turn waits for the provider.
         return Ok(reply(200, &answer));
     }
     let id = answer["info"]["id"]
@@ -1406,10 +1431,9 @@ fn event_stream(projects: Arc<Projects>, repo: Arc<Repository>, session: String)
         let mut ticks = tokio::time::interval(std::time::Duration::from_secs(1));
         loop {
             tokio::select! { _=send.closed()=>return, _=ticks.tick()=>{} }
-            let active = projects.active(&repo).filter(|e| {
-                e.busy.load(Ordering::SeqCst)
-                    && e.session_id.lock().expect("engine session").as_deref() == Some(&session)
-            });
+            let active = projects
+                .active(&repo)
+                .filter(|e| e.busy.load(Ordering::SeqCst) && e.session_id == session);
             for (n, kind) in ["permission", "question"].iter().enumerate() {
                 let next = if let Some(engine) = &active {
                     match requests(engine, &session, kind).await {

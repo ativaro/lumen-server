@@ -83,10 +83,9 @@ impl Sources {
         // A list of hits is not a set of read documents.
         let action = match row["name"].as_str() {
             Some("lumen_web_search") => Some("web"),
-            Some(
-                "lumen_notes_search" | "lumen_memory_list" | "lumen_files_search"
-                | "lumen_drive_search",
-            ) => Some("suche"),
+            Some("lumen_notes_search" | "lumen_memory_list" | "lumen_files_search") => {
+                Some("suche")
+            }
             Some("lumen_inbox_read" | "lumen_inbox_thread" | "lumen_inbox_search") => Some("mail"),
             Some("lumen_infrastructure_run" | "lumen_house_read") => Some("system"),
             _ => None,
@@ -202,7 +201,7 @@ pub(crate) async fn attach(
         );
     }
     let calls:Vec<(Uuid,SqlJson<Value>)>=sqlx::query_as("SELECT task_id,jsonb_build_object('name',name,'refs',source_revisions,'result',jsonb_build_object(
-        'id',result->'id','revision',result->'revision','file',result#>'{evidence,file_id}','version',result#>'{evidence,version}',
+        'id',result->'id','revision',result->'revision','file',result#>'{evidence,file_id}','version',result#>'{evidence,version}','read',result#>'{evidence,revision}',
         'content',coalesce(length(coalesce(result->>'body',result->>'text',result->>'prompt',result->>'result')),0)>0))
         FROM assistant_tool_calls WHERE task_id=ANY($1) AND state='completed' AND finished IS NOT NULL AND result IS NOT NULL AND error IS NULL
         AND result->>'uncertain' IS DISTINCT FROM 'true' AND result->>'isError' IS DISTINCT FROM 'true' AND result->>'error' IS NULL ORDER BY created,id")
@@ -241,7 +240,10 @@ pub(crate) async fn attach(
                         let kind=source["kind"].as_str().ok_or_else(invalid)?;
                         let key=id(&source["id"]).ok_or_else(invalid)?;
                         if versions.contains_key(&(kind.to_owned(),key)) {
-                            record.used.push(json!({"kind":kind,"id":key,"revision":source["revision"],"nachweis":"projekt"}));
+                            // A note is read as it stands, not in the version the conversation began with.
+                            let read=&call["result"]["read"];
+                            let revision=if kind=="note" && read.is_number() {read} else {&source["revision"]};
+                            record.used.push(json!({"kind":kind,"id":key,"revision":revision,"nachweis":"projekt"}));
                         }
                     }
                 }

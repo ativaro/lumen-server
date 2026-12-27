@@ -185,11 +185,14 @@ async fn public(tx: &mut RequestTransaction, row: &Value) -> Result<Value, ApiEr
                 )
             })?;
     }
-    Ok(
-        json!({"id":row["id"],"message_id":row["message_id"],"purpose":row["purpose"],
+    let mut analysis = json!({"id":row["id"],"message_id":row["message_id"],"purpose":row["purpose"],
         "created":crate::drive::public_row(SqlJson(json!({"created":row["created"]})))["created"],
-        "task_id":task["id"],"state":task["state"],"result":task["result"],"error":task["error"],"revision":task["revision"]}),
-    )
+        "task_id":task["id"],"state":task["state"],"result":task["result"],"error":task["error"],"revision":task["revision"]});
+    // Why its task waits for the model, where it does.
+    if let Some(note) = task["engine_trace"].get("provider") {
+        analysis["engine_trace"] = json!({ "provider": note });
+    }
+    Ok(analysis)
 }
 
 async fn prior(tx: &mut RequestTransaction, id: Uuid) -> Result<Option<Value>, ApiError> {

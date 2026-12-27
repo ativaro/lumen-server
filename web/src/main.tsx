@@ -1,6 +1,6 @@
-import {liveChanged, liveRefresh} from "./live-refresh";
+import {liveChanged, liveRefresh, liveStream} from "./live-refresh";
 import {Loading} from "./loading";
-import { desktopSessionApp, isDesktopApp, isDesktopPresentation, isMobilePresentation, readAppRoute, useAppHistory, useDesktopReferenceNavigation, type AppRoute } from "./app-routes";
+import { desktopSessionApp, isDesktopApp, isDesktopPresentation, isMobilePresentation, readAppRoute, useAppHistory, useDesktopReferenceNavigation, useDesktopShare, type AppRoute } from "./app-routes";
 import { refreshQueue } from "./refresh-queue";
 import { invitationToken } from "./invitation-link";
 import { setupToken } from "./setup-link";
@@ -14,6 +14,7 @@ import { VaultRequestPrompt } from "./vault-request-prompt";
 import { clearCodeDrafts } from "./code-drafts";
 import { NotificationBell, Notifications, type NoticeDraft } from "./notifications";
 import { ChatRing } from "./chat-ring";
+import { mayLeaveMeeting, stays } from "./meeting-keys";
 import { ConversationPage, isConversation } from "./conversation-page";
 import { LumenHalo } from "./lumen-halo";
 import { TaskCenter } from "./task-center";
@@ -66,9 +67,9 @@ import "./style.css";
 import "./panorama.css";
 import "./mobile-shell.css";
 import "./appearance";
-// An app whose code can be fetched ahead. Code that is already here renders at once: React.lazy alone shows its
-// placeholder first even then.
-function app<T extends React.ComponentType<any>>(load: () => Promise<{ default: T }>) {
+// An app whose code can be fetched ahead, and is waited for here: behind Suspense React holds code that has arrived
+// for another 300 ms, so every first visit of an app stood that long for nothing.
+function app<T extends React.ComponentType<any>>(load: () => Promise<{ default: T }>, label?: () => string) {
   let ready: T | undefined;
   const preload = () => load().then(module => { ready = module.default; return module; });
   // The browser remembers a file it could not fetch until the page is loaded again, whether that happened ahead or on
@@ -76,28 +77,31 @@ function app<T extends React.ComponentType<any>>(load: () => Promise<{ default: 
   const Late = later<React.ComponentType<any>>(preload);
   return Object.assign(function App(props: React.ComponentProps<T>) {
     // Chosen once per visit: another type while the app is open would mount it anew.
-    const [Shown] = useState<React.ComponentType<any>>(() => ready ?? Late);
-    return <Shown {...props}/>;
+    const [Shown, show] = useState<React.ComponentType<any> | undefined>(() => ready);
+    // Asked for while rendering: after it the page puts its pictures in, and the code would queue behind them.
+    const [loading] = useState(() => ready ? undefined : preload().then(module => module.default, () => Late));
+    useLayoutEffect(() => { void loading?.then(loaded => show(() => loaded)); }, []);
+    return Shown ? <Shown {...props}/> : <Loading label={label?.()}/>;
   }, { preload });
 }
-const Photos = app(() => import("./photos"));
-const Reader = later(() => import("./reader"));
+const Photos = app(() => import("./photos"), () => tr("Fotos werden geladen …"));
+const Reader = app(() => import("./reader"), () => tr("Reader wird geladen …"));
 const CodeLibrary = app(() => import("./code-library").then(module => ({default: module.CodeLibrary})));
 const Backups = app(() => import("./backups").then(module => ({default: module.Backups})));
-const Household = later(() => import("./household").then(module => ({default: module.Household})));
-const CalendarView = later(() => import("./calendar").then(module => ({default: module.CalendarView})));
+const Household = app(() => import("./household").then(module => ({default: module.Household})));
+const CalendarView = app(() => import("./calendar").then(module => ({default: module.CalendarView})));
 const Inbox = app(() => import("./inbox").then(module => ({default: module.Inbox})));
 const ProjectCollections = app(() => import("./project-collections").then(module => ({default: module.ProjectCollections})));
 const Documents = app(() => import("./knowledge").then(module => ({default: module.Documents})));
 const Files = app(() => import("./files").then(module => ({default: module.Files})));
 const devicesSection = {kind: "settings", id: "devices"};
 const SettingsPage = app(() => import("./settings").then(module => ({default: module.SettingsPage})));
-const Routines = later(() => import("./pages").then(module => ({default: module.Routines})));
+const Routines = app(() => import("./pages").then(module => ({default: module.Routines})));
 const Infrastructure = app(() => import("./infrastructure").then(module => ({default: module.Infrastructure})));
 const Bookmarks = app(() => import("./bookmarks").then(module => ({default: module.Bookmarks})));
 // Before the first chat shows: what the app around the page kept over its restart is back (nothing for a browser).
 const Chat = app(() => import("./chat").then(async module => { await module.fromApp(); return {default: module.Chat}; }));
-const Guest = later(() => import("./meeting-guest").then(module => ({default: module.Guest})));
+const Guest = app(() => import("./meeting-guest").then(module => ({default: module.Guest})));
 const ShareIn = later(() => import("./share-in").then(module => ({default: module.ShareIn})));
 // Work that no first screen waits for runs once the browser has nothing else to do; the returned function cancels it.
 function idle(run: () => void, within = 3000) {
@@ -392,10 +396,10 @@ function App() {
       setSelected(null); setPrompt(""); setAttachments([]); setError("");
     }
     setPage(next.page); setJump(next.jump?.kind === "conversation" && !switching ? null : next.jump);
-  }, next => ((page === "settings" || page === "devices") && next.page === page) ||
+  }, (next, link) => (!link || next.page === "chat" || mayLeaveMeeting()) && (((page === "settings" || page === "devices") && next.page === page) ||
     (!switchingConversation(next) && !unsaved && ["conversations", "reader", "translate", "note", "memory"].includes(page) && ["conversations", "reader", "translate", "note", "memory"].includes(next.page)) ||
     ((page === "settings" || next.page === "settings") && !switchingConversation(next) && !unsaved) ||
-    !(unsaved || prompt.trim() || attachments.length) || confirm(tr("Ungespeicherte Änderungen verwerfen?")), !desktop);
+    !(unsaved || prompt.trim() || attachments.length) || confirm(tr("Ungespeicherte Änderungen verwerfen?"))) || stays(), !desktop);
   // What was typed or chosen and is not saved goes with the page: the browser asks first, whoever reloads it, also the
   // note that stands for a part that could not be fetched (`later`). The code library asks for itself, and keeps its
   // drafts over the reload it offers after an update.
@@ -424,6 +428,11 @@ function App() {
     void import("./chat-outbox").then(module => module.takeShared(profile.user.id)).then(found => { if (current) setShared(found); }).catch(() => undefined);
     return () => { current = false; };
   }, [profile?.user.id]);
+  // In the chat window of Lumen Desktop it comes from the computer's own files, stays in this page only, and what comes
+  // while the question is still open goes after what waits there. Its hook stands whenever the one above does, on any
+  // page: the window takes the one without the other for an older Server.
+  useDesktopShare(desktop && profile?.user.desktop_app === "chat" && !loading && connected,
+    share => setShared(old => old ? { text: [old.text, share.text].filter(Boolean).join("\n"), files: [...old.files, ...share.files] } : share));
   // The share ended before it reached this device (`public/sw.js`, `deploy/Caddyfile`): said once.
   const [missed, setMissed] = useState(() => new URLSearchParams(location.search).get("share") === "failed");
   useEffect(() => {
@@ -674,25 +683,26 @@ function App() {
       }, 250);
     };
     // Mobile uses opaque, permission-filtered invalidations, never the global feed.
-    const events = new EventSource(desktop ? "/api/desktop/events/stream" : "/api/mobile/events/stream");
-    events.addEventListener("ready", message => {
-      try {
-        if (grants === undefined || grantKey(JSON.parse((message as MessageEvent).data).areas) !== grants) { events.close(); ended(); return; }
-      } catch { events.close(); ended(); return; }
-      if (active) { live = true; liveChanged(true); setMobileLive("connected"); updates.request(); }
+    const events = liveStream(desktop ? "/api/desktop/events/stream" : "/api/mobile/events/stream", events => {
+      events.addEventListener("ready", message => {
+        try {
+          if (grants === undefined || grantKey(JSON.parse((message as MessageEvent).data).areas) !== grants) { events.close(); ended(); return; }
+        } catch { events.close(); ended(); return; }
+        if (active) { live = true; liveChanged(true); setMobileLive("connected"); updates.request(); }
+      });
+      events.addEventListener("invalidate", message => {
+        try {
+          const event = JSON.parse((message as MessageEvent).data);
+          liveChanged(true, event.kind);
+          if (["photos", "drive"].includes(event.area)) refreshPhotos(!(event.area === "photos" && event.kind === "photos.changed"));
+        } catch { /* Invalid frames cannot grant access; ordinary reads still check it. */ }
+        updates.request();
+      });
+      events.addEventListener("reset", () => { liveChanged(true, "reset"); refreshPhotos(); updates.request(); });
+      // Stop displaying cached protected content before a new native access revision.
+      for (const name of ["permissions", "revoked"]) events.addEventListener(name, () => { events.close(); ended(); });
+      events.onerror = () => { if (active) { live = false; liveChanged(false); setMobileLive("disconnected"); } };
     });
-    events.addEventListener("invalidate", message => {
-      try {
-        const event = JSON.parse((message as MessageEvent).data);
-        liveChanged(true, event.kind);
-        if (["photos", "drive"].includes(event.area)) refreshPhotos(!(event.area === "photos" && event.kind === "photos.changed"));
-      } catch { /* Invalid frames cannot grant access; ordinary reads still check it. */ }
-      updates.request();
-    });
-    events.addEventListener("reset", () => { liveChanged(true, "reset"); refreshPhotos(); updates.request(); });
-    // Stop displaying cached protected content before a new native access revision.
-    for (const name of ["permissions", "revoked"]) events.addEventListener(name, () => { events.close(); ended(); });
-    events.onerror = () => { if (active) { live = false; liveChanged(false); setMobileLive("disconnected"); } };
     updates.request();
     const timer = setInterval(() => { if (!live) updates.request(); }, 4000);
     return () => {
@@ -713,7 +723,7 @@ function App() {
     }
     let active = true;
     const controller = new AbortController();
-    let events: EventSource;
+    let events: ReturnType<typeof liveStream>;
     let live = false;
     let photoTimer: ReturnType<typeof setTimeout> | undefined;
     let photoAccessChanged = false;
@@ -795,9 +805,6 @@ function App() {
       document.addEventListener("visibilitychange", visible);
       window.addEventListener("lumen-management-denied", denied);
       updates.request(); selectionUpdates.request(); statusUpdates.request();
-      events = new EventSource(
-        "/api/events/stream?tail=true",
-      );
       const refreshPhotos = (accessChanged = true) => {
         if (!active) return;
         photoAccessChanged ||= accessChanged;
@@ -809,40 +816,42 @@ function App() {
           photoAccessChanged = false;
         }, 250);
       };
-      events.onmessage = message => {
-        try {
-          const event = JSON.parse(message.data);
-          liveChanged(true, event.kind);
-          if (typeof event.kind !== "string") return;
-          if (event.kind.startsWith("task.")) {
-            updates.request();
-            // A finished answer unlocks "Send": it is read at once, not after the pause of the last read.
-            const task = selectedRef.current;
-            if (task && (event.payload?.id === task.id || task.parts?.some(part => part.id === event.payload?.id)))
-              selectionUpdates.request(event.kind === "task.completed");
-          }
-          // A finished answer of a project conversation is listed as a source from then on.
-          if (event.kind === "project.changed" || event.kind === "task.completed" || /^(file|folder)\./.test(event.kind) || event.kind === "drive.share_changed") window.dispatchEvent(new Event("lumen-project-files"));
-          if (event.kind === "photos.changed") refreshPhotos(false);
-          else if (event.kind.startsWith("file.") || event.kind.startsWith("folder.") || event.kind === "photos.settings" || event.kind === "drive.share_changed") refreshPhotos();
-        } catch { /* A malformed event must not interrupt the existing status polling. */ }
-      };
-      // Take the first photo snapshot after the live cursor, without discarding its images.
-      const initialPhotos = () => {
-        if (!active) return;
-        photoReady.current = profile.user.id;
-        setPhotoReadyUser(profile.user.id);
-      };
-      events.onopen = () => {
-        live = true; liveChanged(true);
-        window.dispatchEvent(new Event('lumen-project-files'));
-        updates.request(); selectionUpdates.request(); statusUpdates.request();
-        opened();
-        if (photoReady.current === profile.user.id) refreshPhotos();
-        else initialPhotos();
-      };
-      events.onerror = () => { live = false; liveChanged(false); opened(); initialPhotos(); };
-      events.addEventListener("revoked", ended);
+      events = liveStream("/api/events/stream?tail=true", events => {
+        events.onmessage = message => {
+          try {
+            const event = JSON.parse(message.data);
+            liveChanged(true, event.kind);
+            if (typeof event.kind !== "string") return;
+            if (event.kind.startsWith("task.")) {
+              updates.request();
+              // A finished answer unlocks "Send": it is read at once, not after the pause of the last read.
+              const task = selectedRef.current;
+              if (task && (event.payload?.id === task.id || task.parts?.some(part => part.id === event.payload?.id)))
+                selectionUpdates.request(event.kind === "task.completed");
+            }
+            // A finished answer of a project conversation is listed as a source from then on.
+            if (event.kind === "project.changed" || event.kind === "task.completed" || /^(file|folder)\./.test(event.kind) || event.kind === "drive.share_changed") window.dispatchEvent(new Event("lumen-project-files"));
+            if (event.kind === "photos.changed") refreshPhotos(false);
+            else if (event.kind.startsWith("file.") || event.kind.startsWith("folder.") || event.kind === "photos.settings" || event.kind === "drive.share_changed") refreshPhotos();
+          } catch { /* A malformed event must not interrupt the existing status polling. */ }
+        };
+        // Take the first photo snapshot after the live cursor, without discarding its images.
+        const initialPhotos = () => {
+          if (!active) return;
+          photoReady.current = profile.user.id;
+          setPhotoReadyUser(profile.user.id);
+        };
+        events.onopen = () => {
+          live = true; liveChanged(true);
+          window.dispatchEvent(new Event('lumen-project-files'));
+          updates.request(); selectionUpdates.request(); statusUpdates.request();
+          opened();
+          if (photoReady.current === profile.user.id) refreshPhotos();
+          else initialPhotos();
+        };
+        events.onerror = () => { live = false; liveChanged(false); opened(); initialPhotos(); };
+        events.addEventListener("revoked", ended);
+      });
       const timer = setInterval(() => { if (!live) { updates.request(); selectionUpdates.request(); statusUpdates.request(); } }, 4000);
       // Changes to a part or its sources need not change its parent's revision.
       const sourceTimer = setInterval(() => {
@@ -871,6 +880,8 @@ function App() {
   useEffect(() => {
     const show = (event: Event) => {
       const next = (event as CustomEvent<AppRoute>).detail;
+      // Another page takes Chat away and with it the meeting she is in: asked first, it does not hang up by itself.
+      if (next.page !== "chat" && !mayLeaveMeeting()) return;
       if (go(next.page)) setJump(next.jump);
     };
     window.addEventListener("lumen-open", show);
@@ -1026,7 +1037,9 @@ function App() {
             const task=await api<Task>('/tasks/'+id);
             setPage(isConversation(task)?'conversations':'tasks');setSelected(task);
           }} discuss={discussNotification} openOrigin={async (origin,noticeId)=>{
-            if(origin.kind==='task'){
+            // A run of a chat is told there: at her question's message, or in her own window beside the chat.
+            if(origin.chat){if(go('chat'))setJump({id:origin.chat,kind:'chat',task:origin.chat_message?String(origin.chat_message):'lumen'});}
+            else if(origin.kind==='task'){
               const task=await api<Task>('/tasks/'+origin.id);
               if(!go(isConversation(task)?'conversations':'tasks'))return;
               setSelected(task);
@@ -1081,7 +1094,7 @@ function App() {
       {shared && <React.Suspense fallback={null}><ShareIn key={profile.user.id} me={profile.user.id} share={shared} offline={!connected}
         close={() => setShared(undefined)}
         toChat={id => { if (!go("chat")) return false; setJump({ id, kind: "chat" }); return true; }}
-        toLumen={canCreate ? shareWithLumen : undefined}/></React.Suspense>}
+        toLumen={canCreate && !desktop ? shareWithLumen : undefined} kept={!desktop}/></React.Suspense>}
       <ServiceQuestions key={"questions:" + profile.user.id} />
       {conversationToDelete && <ConversationDelete key={profile.user.id} task={conversationToDelete} cancel={() => setConversationToDelete(null)} deleted={deletedConversation}/>}
       <a href="#main-content" className="skip-link">
@@ -1394,34 +1407,29 @@ function App() {
               }}
             />
           </div>}
-          {page === "photos" && <React.Suspense fallback={<Loading label={tr("Fotos werden geladen …")}/>}>
-            <Photos key={profile.user.id} profile={profile} ready={!!desktop || !!mobile || photoReadyUser === profile.user.id} canCreate={canCreate} user={profile.user.id} navigation={photoNavigation} serverRevision={photoRevision + photoContentRevision} accessRevision={photoRevision}
-              initialId={jump?.kind === "photo" ? jump.id : new URLSearchParams(location.search).get("photo") ?? undefined}
-              openProject={id => { if (desktop) { const link = document.createElement("a"); link.href = `/?app=projects&project=${encodeURIComponent(id)}`; link.click(); return; } setJump({id, kind: "project"}); setPage("projects"); }}
-              openDrive={(id, family) => { if (desktop) { const link = document.createElement("a"); link.href = `/?app=files${family ? "&family=" + encodeURIComponent(family) : ""}`; link.click(); return; } setJump(id ? { id, kind: "file" } : null); setPage("files"); }}
-              openTask={(task) => { setSelected(task); setPage("tasks"); }} />
-          </React.Suspense>}
+          {page === "photos" && <Photos key={profile.user.id} profile={profile} ready={!!desktop || !!mobile || photoReadyUser === profile.user.id} canCreate={canCreate} user={profile.user.id} navigation={photoNavigation} serverRevision={photoRevision + photoContentRevision} accessRevision={photoRevision}
+            initialId={jump?.kind === "photo" ? jump.id : new URLSearchParams(location.search).get("photo") ?? undefined}
+            openProject={id => { if (desktop) { const link = document.createElement("a"); link.href = `/?app=projects&project=${encodeURIComponent(id)}`; link.click(); return; } setJump({id, kind: "project"}); setPage("projects"); }}
+            openDrive={(id, family) => { if (desktop) { const link = document.createElement("a"); link.href = `/?app=files${family ? "&family=" + encodeURIComponent(family) : ""}`; link.click(); return; } setJump(id ? { id, kind: "file" } : null); setPage("files"); }}
+            openTask={(task) => { setSelected(task); setPage("tasks"); }} />}
           {page === "reader" && <div>
-            <React.Suspense
-              fallback={<Loading label={tr("Reader wird geladen …")}/>}
-            >
-              <Reader
-                key={profile.user.id}
-                canCreate={canCreate}
-                initialId={jump?.kind === "reader" ? jump.id : new URLSearchParams(location.search).get("file") ?? undefined}
-                backLabel={tr(readerReturn ? "Zurück zum Gespräch" : "Zurück zu Drive")}
-                back={mobile ? undefined : (id) => {
-                  if(readerReturn){setPage(readerReturn.page);setJump(readerReturn.jump);setReaderReturn(null);return;}
-                  setJump(id ? { id, kind: "file" } : null);
-                  setPage("files");
-                }}
-              />
-            </React.Suspense>
+            <Reader
+              key={profile.user.id}
+              canCreate={canCreate}
+              initialId={jump?.kind === "reader" ? jump.id : new URLSearchParams(location.search).get("file") ?? undefined}
+              backLabel={tr(readerReturn ? "Zurück zum Gespräch" : "Zurück zu Drive")}
+              back={mobile ? undefined : (id) => {
+                if(readerReturn){setPage(readerReturn.page);setJump(readerReturn.jump);setReaderReturn(null);return;}
+                setJump(id ? { id, kind: "file" } : null);
+                setPage("files");
+              }}
+            />
           </div>}
           {page === "media" && (
             <Media
               key={profile.user.id + ":" + referenceRevision}
               embedded={desktop || mobile}
+              account={profile.user.id}
               initialRecord={jump?.kind === "record" ? jump.id : undefined}
               initialSeek={jump?.kind === "record" ? jump.offset : undefined}
               canCreate={canCreate}
@@ -1596,6 +1604,8 @@ function Composer({
   useEffect(() => {
     const field = input.current;
     if (!field) return;
+    // Pages of text fill the whole height anyway, and measuring them lays them out twice at every key.
+    if (prompt.length > 5000) { field.style.height = "160px"; return; }
     field.style.height = "auto";
     field.style.height = Math.min(field.scrollHeight, 160) + "px";
   }, [prompt, placeholder]);

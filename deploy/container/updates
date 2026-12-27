@@ -123,6 +123,9 @@ esac
 [ -f "$image_file" ] || fail image_missing
 image=$(cat "$image_file")
 printf '%s\n' "$image" | grep -Eq '^(lumen-server-updater:build-[a-f0-9]{64}|[A-Za-z0-9][A-Za-z0-9./:_-]*@sha256:[a-f0-9]{64})$' || fail image_invalid
+# Loaded before its first use: Docker gives up when one connection drops, but keeps what it already has. The third attempt
+# is the `docker run` below, which says what is wrong.
+docker image inspect "$image" >/dev/null 2>&1 || docker pull "$image" >&2 || { sleep 3; docker pull "$image" >&2; } || sleep 10
 # The installation name comes from the same already validated private metadata.
 name=$(docker run --rm --network none --read-only -v "$directory:$directory:ro" "$image" name "$directory")
 [ -n "$name" ] || fail name_missing

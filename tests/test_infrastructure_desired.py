@@ -8,6 +8,7 @@ import json
 from uuid import uuid4
 
 import pytest
+from psycopg.types.json import Jsonb
 
 import native_worker
 from database import connection
@@ -15,6 +16,7 @@ from test_auth import account
 from test_infrastructure import (administrator, account_as, call, enter_ssh, examine, guide, judged, order, refusal, run, sectioned, start,
                                  target as target, value)  # noqa: F401  (fixture)
 from test_infrastructure_metrics import reader_system
+from test_infrastructure_read import lean
 from test_native_tools import refused as outflow
 from test_rust_api import rust_server as rust_server  # noqa: F401
 
@@ -93,13 +95,21 @@ def test_a_soll_is_confirmed_by_the_owner_and_every_check_tells_a_deviation_and_
     # The first check that compares: the run reads the Soll with its points, a point that does not hold is a finding.
     seen = compare("PasswordAuthentication no", "ok", "Abweichung 40 s", "important", 40)
     assert "Sicherung läuft täglich" not in seen["context"]
-    assert seen["desired"] == [soll]
+    assert seen["desired"] == [lean(soll, system["id"])]
     found = compared(owner)
     assert found["Punkt 1"]["desired"]["holds"] == "yes" and found["Punkt 2"]["desired"]["holds"] == "no"
     assert found["Punkt 2"]["severity"] == "important" and found["Punkt 2"]["desired"]["changed_by"] is None
 
-    # Someone else changes the system: no plan of Lumen ran there. The deviation says so, and a point that holds again
-    # but reads differently is a finding of the server's own.
+    def ran(line, kind, reason):
+        """A plan of Lumen at the system, started now."""
+        with connection() as db:
+            db.execute("""INSERT INTO infrastructure_proposals(id,user_id,system_id,task_id,note_id,hash,guide,command,line,reason,state,steps,started,finished)
+                SELECT %s,%s,%s,id,%s,repeat('a',64),'',%s,%s,%s,'completed',%s,now(),now() FROM tasks WHERE id=(SELECT task_id FROM infrastructure_tasks WHERE %s=ANY(systems::text[]) ORDER BY task_id LIMIT 1)""",
+                       (uuid4(), user["id"], system["id"], uuid4(), line, line, reason, Jsonb([{"kind": kind, "line": line}]), system["id"]))
+
+    # Someone else changes the system: no plan of Lumen changed there (one that only read ran). The deviation says so, and a
+    # point that holds again but reads differently is a finding of the server's own.
+    ran("cat x", "reads", "Nachsehen.")
     config.write_text("PasswordAuthentication yes\n")
     compare("PasswordAuthentication yes", "important", "Abweichung 0 s", "ok", 50, backup="sicherung.timer aktiv")
     found = compared(owner)
@@ -115,10 +125,7 @@ def test_a_soll_is_confirmed_by_the_owner_and_every_check_tells_a_deviation_and_
     assert "Punkt 2" not in found or found["Punkt 2"]["desired"]["holds"] == "yes"
 
     # A plan of Lumen ran at the system since: a changed reading is then Lumen's, and nothing of the server's own follows.
-    with connection() as db:
-        db.execute("""INSERT INTO infrastructure_proposals(id,user_id,system_id,task_id,note_id,hash,guide,command,line,reason,state,started,finished)
-            SELECT %s,%s,%s,id,%s,repeat('a',64),'','touch x','touch x','Zurück auf das Soll.','completed',now(),now() FROM tasks WHERE id=(SELECT task_id FROM infrastructure_tasks WHERE %s=ANY(systems::text[]) ORDER BY task_id LIMIT 1)""",
-                   (uuid4(), user["id"], system["id"], uuid4(), system["id"]))
+    ran("touch x", "changes", "Zurück auf das Soll.")
     config.write_text("PasswordAuthentication no\n")
     compare("PasswordAuthentication no", "ok", "Abweichung 0 s", "ok", 60, backup="sicherung.timer aktiv")
     found = compared(owner)

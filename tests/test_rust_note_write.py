@@ -6,8 +6,9 @@ from threading import Barrier
 from uuid import uuid4
 import pytest
 
+import native_worker
 from database import connection
-from memory_cache_fixture import Index
+from memory_cache_fixture import Index, cache_path
 from test_account_sync import share
 from test_auth import account
 from test_project_sync import paired
@@ -133,3 +134,108 @@ def test_native_small_notes_do_not_reject_ten_concurrent_users(rust_server):
     assert all(r.json()['applied'] and r.json()['note']['revision'] == 1 for r in responses)
 
 
+
+
+def cache(data, user, *ids):
+    """One account's note index, as a search leaves it, holding these documents."""
+    path = cache_path(data, str(user['id']), 'note')
+    path.parent.mkdir(parents=True, exist_ok=True)
+    index = Index(path)
+    with index.db:
+        for identity in ids:
+            index.db.execute('INSERT INTO records(id,revision,digest,complete) VALUES(?,?,?,1)', (identity, '1', 'd'))
+            index.db.execute('INSERT INTO vectors VALUES(?,0,?)', (identity, b'1234'))
+    index.close()
+    return path
+
+
+def held(path):
+    index = Index(path)
+    try:
+        rows = {row[0] for row in index.db.execute('SELECT id FROM records')}
+        assert {row[0] for row in index.db.execute('SELECT id FROM vectors')} == rows
+        return rows
+    finally:
+        index.close()
+
+
+def test_saving_a_note_leaves_the_search_indexes_and_losing_a_right_takes_only_that_note(writable_notes):
+    rust_server, data = writable_notes
+    owner, user = account()
+    other, person = account()
+    note = owner.post('/api/documents', json={'title': 'One', 'body': 'text', 'ai_override': True}).json()
+    mine = owner.post('/api/documents', json={'title': 'Two', 'body': 'text', 'ai_override': True}).json()
+    theirs = other.post('/api/documents', json={'title': 'Theirs', 'body': 'text', 'ai_override': True}).json()
+    own = cache(data, user, note['id'], mine['id'])
+    foreign = cache(data, person, theirs['id'], note['id'])
+    session = {'Cookie': 'lumen_session=' + owner.cookies['lumen_session'], 'Origin': 'http://testserver',
+               'X-Lumen-CSRF': owner.headers['X-Lumen-CSRF']}
+    path = '/api/documents/' + note['id']
+    # A save that takes nobody's right away: every index stays as it is, it is scored only against what is current.
+    saved = rust_server.patch(path, headers=session, json={'revision': 1, 'title': 'One', 'body': 'typed on'})
+    assert saved.status_code == 200, saved.text
+    assert held(own) == {note['id'], mine['id']} and held(foreign) == {theirs['id'], note['id']}
+    # Closed to Lumen: exactly this note leaves every index, at once.
+    locked = rust_server.patch(path, headers=session, json={'revision': 2, 'title': 'One', 'body': 'typed on', 'ai_override': False})
+    assert locked.status_code == 200, locked.text
+    assert held(own) == {mine['id']} and held(foreign) == {theirs['id']}
+    # And so does a deleted one.
+    removed = rust_server.delete('/api/documents/' + mine['id'] + '?revision=1', headers=session)
+    assert removed.status_code == 200, removed.text
+    assert held(own) == set() and held(foreign) == {theirs['id']}
+
+
+def test_history_lists_each_writer_every_five_minutes_and_what_stood_before_a_big_removal(rust_server):
+    owner, user = account()
+    member, person = account()
+    note = owner.post('/api/documents', json={'title': 'Shared', 'body': 'start'}).json()
+    shared = share(user, person, 'editor')
+    with connection() as db:
+        db.execute('UPDATE documents SET data_owner=%s WHERE id=%s', (shared, note['id']))
+    path = '/api/documents/' + note['id']
+    session = lambda client: {'Cookie': 'lumen_session=' + client.cookies['lumen_session'], 'Origin': 'http://testserver',
+                              'X-Lumen-CSRF': client.headers['X-Lumen-CSRF']}
+    revision = 1
+    def save(client, body):
+        nonlocal revision
+        response = rust_server.patch(path, headers=session(client), json={'revision': revision, 'title': 'Shared', 'body': body})
+        assert response.status_code == 200, response.text
+        revision = response.json()['revision']
+    def listed(client):
+        response = rust_server.get('/api/notes/' + note['id'] + '/versions', headers=session(client))
+        assert response.status_code == 200, response.text
+        return [(row['revision'], row.get('writer')) for row in response.json()]
+    for text in ('a' * 100, 'a' * 200, 'a' * 500):
+        save(owner, text)
+    for text in ('a' * 500 + ' member', 'a' * 500 + ' member wrote'):
+        save(member, text)
+    with connection() as db:
+        # All within one window of five minutes, whatever the time the test runs at.
+        db.execute("UPDATE note_versions SET updated=date_bin('5 minutes',updated,'2000-01-01')+interval '1 second' WHERE document_id=%s", (note['id'],))
+        assert db.execute('SELECT count(*) n FROM note_versions WHERE document_id=%s', (note['id'],)).fetchone()['n'] == 6
+    # One entry for each writer: the member's last, her own last, and the start from before writers were kept.
+    seen = listed(owner)
+    assert [r for r, _ in seen] == [6, 4, 1], seen
+    assert seen[0][1] and seen[1][1] is None, seen
+    assert [r for r, _ in listed(member)] == [6, 4, 1] and listed(member)[1][1], listed(member)
+    # Much taken out: the state from before is listed, although it is not the newest of its window.
+    save(owner, 'gone')
+    seen = listed(owner)
+    assert [r for r, _ in seen] == [7, 6, 1], seen
+    # What lies between them goes after 30 days, not before, and the list stays as it is.
+    def kept(days):
+        with connection() as db:
+            db.execute("UPDATE note_versions SET updated=updated-make_interval(days=>%s) WHERE document_id=%s", (days, note['id']))
+        native_worker.step('versions')
+        with connection() as db:
+            return [row['revision'] for row in db.execute('SELECT revision FROM note_versions WHERE document_id=%s ORDER BY revision', (note['id'],)).fetchall()]
+    assert kept(29) == [1, 2, 3, 4, 5, 6, 7] and listed(owner) == seen
+    assert kept(2) == [1, 6, 7] and listed(owner) == seen
+    # Another long text after the big removal: what was taken out stays in the list, however often is tidied up.
+    save(owner, 'b' * 500)
+    with connection() as db:
+        db.execute("UPDATE note_versions SET updated=(SELECT updated FROM note_versions WHERE document_id=%s AND revision=7) WHERE document_id=%s AND revision=8", (note['id'],) * 2)
+    seen = listed(owner)
+    assert [r for r, _ in seen] == [8, 6, 1], seen
+    for _ in range(2):
+        assert kept(0) == [1, 6, 7, 8] and listed(owner) == seen

@@ -180,6 +180,37 @@ pub(crate) async fn event_snapshot(
     proof: &Value,
     principal: Principal,
 ) -> Result<Value, ApiError> {
+    event_lookup(tx, source, proof, principal)
+        .await?
+        .read(db)
+        .await
+}
+
+/// What the database says about an event source, and what is left to ask a mailbox or calendar. A caller whose
+/// transaction ends here closes it before `read` asks, and looks up once more before it writes.
+pub(crate) enum Lookup {
+    Here(Value),
+    Mail {
+        actor: Uuid,
+        account: Uuid,
+        uid: u32,
+        validity: u32,
+        folder: String,
+        message: Option<Uuid>,
+        revision: Value,
+    },
+    Calendar {
+        actor: Uuid,
+        chosen: Value,
+    },
+}
+
+pub(crate) async fn event_lookup(
+    tx: &mut RequestTransaction,
+    source: &Value,
+    proof: &Value,
+    principal: Principal,
+) -> Result<Lookup, ApiError> {
     let chosen = &source["trigger"];
     match chosen["kind"].as_str() {
         Some("service") => {
@@ -200,9 +231,9 @@ pub(crate) async fn event_snapshot(
             {
                 return Err(changed());
             }
-            return Ok(
+            return Ok(Lookup::Here(
                 json!({"data":{"text":event["payload"]["text"],"event":event["event"]},"proof":{"kind":"service","signature":code_content::signature(&event)}}),
-            );
+            ));
         }
         Some("note") => {
             local_source(tx, source, principal).await?;
@@ -254,50 +285,22 @@ pub(crate) async fn event_snapshot(
                     row["folder"].as_str().ok_or_else(changed)?.to_owned(),
                 )
             };
-            let (_, mut mail) = crate::mail_folders::fetch(
-                db,
-                crate::mail_folders::Principal::Held(tx.session.id),
+            return Ok(Lookup::Mail {
+                actor: tx.session.id,
                 account,
-                crate::mail_folders::Read::Message(crate::mail_transport::MessagePage {
-                    folder,
-                    uid,
-                    validity,
-                }),
-            )
-            .await?;
-            if mail["truncated"] == true {
-                return Err(changed());
-            }
-            if let Some(message) = message {
-                mail["reference_id"] = json!(message);
-            }
-            let message = identity(&mail["reference_id"])?;
-            let attachments = mail["attachments"].as_array().ok_or_else(changed)?;
-            let data = json!({"message_id":message,"text":mail["body"],"sender":mail["sender"],"subject":mail["subject"],"recipient":mail["to"],"attachment_names":attachments.iter().map(|v|v["name"].as_str().unwrap_or("")).collect::<Vec<_>>().join("\n"),"has_attachment":!attachments.is_empty()});
-            let mut checked = json!({"kind":"message","message_id":message,"signature":code_content::signature(&json!({"validity":mail["validity"],"uid":uid,"data":data}))});
-            if !proof["message_revision"].is_null() {
-                if proof["message_revision"] != mail["reference_revision"] {
-                    return Err(changed());
-                }
-                checked["message_revision"] = mail["reference_revision"].clone();
-            }
-            return Ok(
-                json!({"data":data,"proof":checked,"reference_revision":mail["reference_revision"]}),
-            );
+                uid,
+                validity,
+                folder,
+                message,
+                revision: proof["message_revision"].clone(),
+            });
         }
         Some("calendar") => {
             principal.area(tx, "inbox").await?;
-            let mut sample = None;
-            let held = crate::mail_folders::Principal::Held(tx.session.id);
-            for row in calendar_rows(db, held, chosen).await? {
-                if row["uid"] == chosen["sample"]["uid"]
-                    && row["start"] == chosen["sample"]["start"]
-                    && sample.replace(row).is_some()
-                {
-                    return Err(changed());
-                }
-            }
-            return calendar_event(&sample.ok_or_else(changed)?);
+            return Ok(Lookup::Calendar {
+                actor: tx.session.id,
+                chosen: chosen.clone(),
+            });
         }
         _ => {
             if !proof.is_null() {
@@ -305,7 +308,68 @@ pub(crate) async fn event_snapshot(
             }
         }
     }
-    Ok(Value::Null)
+    Ok(Lookup::Here(Value::Null))
+}
+
+impl Lookup {
+    pub(crate) async fn read(self, db: &Database) -> Result<Value, ApiError> {
+        match self {
+            Self::Here(value) => Ok(value),
+            Self::Mail {
+                actor,
+                account,
+                uid,
+                validity,
+                folder,
+                message,
+                revision,
+            } => {
+                let (_, mut mail) = crate::mail_folders::fetch(
+                    db,
+                    crate::mail_folders::Principal::Held(actor),
+                    account,
+                    crate::mail_folders::Read::Message(crate::mail_transport::MessagePage {
+                        folder,
+                        uid,
+                        validity,
+                    }),
+                )
+                .await?;
+                if mail["truncated"] == true {
+                    return Err(changed());
+                }
+                if let Some(message) = message {
+                    mail["reference_id"] = json!(message);
+                }
+                let message = identity(&mail["reference_id"])?;
+                let attachments = mail["attachments"].as_array().ok_or_else(changed)?;
+                let data = json!({"message_id":message,"text":mail["body"],"sender":mail["sender"],"subject":mail["subject"],"recipient":mail["to"],"attachment_names":attachments.iter().map(|v|v["name"].as_str().unwrap_or("")).collect::<Vec<_>>().join("\n"),"has_attachment":!attachments.is_empty()});
+                let mut checked = json!({"kind":"message","message_id":message,"signature":code_content::signature(&json!({"validity":mail["validity"],"uid":uid,"data":data}))});
+                if !revision.is_null() {
+                    if revision != mail["reference_revision"] {
+                        return Err(changed());
+                    }
+                    checked["message_revision"] = mail["reference_revision"].clone();
+                }
+                Ok(
+                    json!({"data":data,"proof":checked,"reference_revision":mail["reference_revision"]}),
+                )
+            }
+            Self::Calendar { actor, chosen } => {
+                let mut sample = None;
+                let held = crate::mail_folders::Principal::Held(actor);
+                for row in calendar_rows(db, held, &chosen).await? {
+                    if row["uid"] == chosen["sample"]["uid"]
+                        && row["start"] == chosen["sample"]["start"]
+                        && sample.replace(row).is_some()
+                    {
+                        return Err(changed());
+                    }
+                }
+                calendar_event(&sample.ok_or_else(changed)?)
+            }
+        }
+    }
 }
 
 /// The observed window of a selected calendar, spelled as the established event proofs.

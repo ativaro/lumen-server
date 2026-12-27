@@ -90,6 +90,9 @@ const NOT_SSH: ApiError = refused(
 const TARGET: ApiError = refused(
     "Leitplanke Infrastruktur: Das Ziel dieses Systems ist nicht mehr von der Serververwaltung freigegeben. Nichts wurde ausgeführt.",
 );
+const SIGN_IN_TARGET: ApiError = refused(
+    "Leitplanke Infrastruktur: Die Adresse der Anmeldung dieses Systems ist nicht von der Serververwaltung freigegeben. Nichts wurde gesendet.",
+);
 const ADDRESS: ApiError = refused(
     "Leitplanke Infrastruktur: Die Adresse dieses Systems ist nicht auflösbar oder nicht erlaubt (Loopback, Link-local, Multicast). Nichts wurde ausgeführt.",
 );
@@ -123,6 +126,9 @@ const OUTPOST: ApiError = refused(
 );
 const OUTPOST_REFUSED: ApiError = refused(
     "Leitplanke Infrastruktur: Der Außenposten hat die Zeile abgelehnt, weil sie nicht zum erlaubten Plan passt. Nichts wurde ausgeführt.",
+);
+const OUTPOST_REFUSED_INPUT: ApiError = refused(
+    "Leitplanke Infrastruktur: Der Außenposten hat die Zeile abgelehnt. Für einen Plan mit Text für einen Befehl braucht er das Programm dieser Serverversion. Nichts wurde ausgeführt.",
 );
 const OUTPOST_DENIED: ApiError = ApiError(
     StatusCode::BAD_GATEWAY,
@@ -158,8 +164,12 @@ const FORM: ApiError = refused(
 const BODY: ApiError = refused(
     "Leitplanke Infrastruktur: Der Rumpf eines ändernden Aufrufs steht nach dem Pfad und einem Leerzeichen in derselben Zeile: ein JSON-Objekt oder eine JSON-Liste, höchstens 4 KiB, ohne Backtick und ohne unsichtbares Zeichen, auch nicht als Escape. Nichts wurde vorgeschlagen.",
 );
-/// The largest JSON body Lumen writes for a changing call of a plan, in bytes as written.
+/// The largest content Lumen writes for a changing line of a plan, in bytes as written: the JSON
+/// body of a call, or the text an SSH command gets on its input.
 const BODY_BYTES: usize = 4096;
+const INPUT: ApiError = refused(
+    "Leitplanke Infrastruktur: input ist der Text, den eine ändernde SSH-Zeile auf ihrer Eingabe bekommt: höchstens 4 KiB, ohne unsichtbare Zeichen und ohne Steuerzeichen außer Zeilenumbruch und Tabulator. Nichts wurde vorgeschlagen.",
+);
 const KIND: ApiError = refused(
     "Leitplanke Infrastruktur: Diese Zeile steht in keiner freigegebenen Aufgabe des Systems. Gib für sie kind an: reads für eine Zeile, die nichts ändert, sonst changes. Nichts wurde vorgeschlagen.",
 );
@@ -415,6 +425,8 @@ pub(crate) struct Guide {
     pub purpose: String,
     pub commands: Vec<Command>,
     pub sources: Vec<String>,
+    /// The senders the task names (``Absender: name@domain``): after their checked mails a Dauerfreigabe acts.
+    pub senders: Vec<String>,
 }
 
 /// How a system with guides is reached. It decides what a line of a guide is: a command for the
@@ -499,6 +511,12 @@ pub(crate) fn parse(body: &str, way: Way) -> Result<Guide, &'static str> {
             if guide.purpose.is_empty() {
                 guide.purpose = rest.trim().chars().take(500).collect();
             }
+        } else if let Some(rest) = line.strip_prefix("Absender:") {
+            // One address, written out; any other such line is free text and names nobody.
+            let sender = rest.trim().trim_matches('`').to_ascii_lowercase();
+            if crate::inbox_identity::address(&sender).is_ok() && !guide.senders.contains(&sender) {
+                guide.senders.push(sender);
+            }
         } else if let Some(rest) = line.strip_prefix("Quelle:")
             && guide.sources.len() < 10
         {
@@ -581,8 +599,12 @@ fn fill(command: &str, value: impl Fn(&str) -> Option<String>) -> Option<String>
 /// One plain command: besides its placeholders nothing a shell would chain, redirect or expand.
 fn simple(command: &str) -> bool {
     !command.starts_with('-')
-        && fill(command, |_| Some(String::new()))
-            .is_some_and(|bare| !bare.chars().any(|c| ";&|<>$\\(){}".contains(c)))
+        && fill(command, |_| Some(String::new())).is_some_and(|bare| plain(&bare))
+}
+
+/// Nothing a shell would chain, redirect or expand.
+fn plain(line: &str) -> bool {
+    !line.chars().any(|c| ";&|<>$\\(){}".contains(c))
 }
 
 /// A call of a web interface as a guide writes it: the method and the path below the service's
@@ -600,8 +622,9 @@ impl Call<'_> {
 }
 
 /// Reads `METHOD /path` or `METHOD /path {json}`. With any placeholder filled the path is one the
-/// service broker accepts and the body is a JSON object or array; a placeholder of the body
-/// stands inside a JSON string, where its checked value cannot end the string.
+/// service broker accepts. The body is a JSON object or array as written: a placeholder stands
+/// inside a JSON string, where its checked value cannot end the string, and a `<…>` that is text
+/// (`filled`) is sent as it stands.
 pub(crate) fn call(command: &str) -> Option<Call<'_>> {
     let (method, rest) = command.split_once(' ')?;
     let (path, body) = match rest.split_once(' ') {
@@ -611,7 +634,7 @@ pub(crate) fn call(command: &str) -> Option<Call<'_>> {
     let bare = fill(path, |_| Some("x".into()))?;
     let body = match body {
         Some(text) => Some(
-            serde_json::from_str::<Value>(&fill(text, |_| Some("x".into()))?)
+            serde_json::from_str::<Value>(text)
                 .ok()
                 .filter(|value| value.is_object() || value.is_array())?,
         ),
@@ -636,21 +659,35 @@ fn word(value: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | ':' | '-'))
 }
 
-/// The line that is sent: the approved line with its checked values. `None` refuses. `reads`
-/// says which kind of line the caller may send: a reading one (run) or a changing one (the
-/// owner's yes).
-fn filled(command: &str, values: &Map<String, Value>, way: Way, reads: bool) -> Option<String> {
-    let line = fill(command, |name| {
-        let value = values.get(name).and_then(Value::as_str);
-        value.filter(|value| word(value)).map(str::to_owned)
+/// The line that is sent: the command with its checked values. `None` refuses. `reads` says which
+/// kind of line the caller may send: a reading one (run) or a changing one (the owner's yes). A
+/// line of a task needs a value for every `<…>`; in a line written as it is to run (`own`) a
+/// `<…>` is a placeholder only if a value is given for it, and text otherwise.
+fn filled(
+    command: &str,
+    values: &Map<String, Value>,
+    way: Way,
+    reads: bool,
+    own: bool,
+) -> Option<String> {
+    let line = fill(command, |name| match values.get(name) {
+        None if own => Some(format!("<{name}>")),
+        value => value
+            .and_then(Value::as_str)
+            .filter(|value| word(value))
+            .map(str::to_owned),
     })?;
-    // Every placeholder has its value; every given value belongs to a placeholder.
+    // Every given value belongs to a placeholder.
     let named = values
         .keys()
         .all(|name| placeholder(name) && command.contains(&format!("<{name}>")));
     let sound = match way {
-        Way::Ssh => !command.starts_with('-') && (!reads || simple(command)),
-        Way::Api => call(&line).is_some_and(|call| call.reads() == reads),
+        // As it is sent: a shell reads a `<…>` left in a line as a redirection.
+        Way::Ssh => !command.starts_with('-') && (!reads || plain(&line)),
+        // None is left in a path; a body may hold one as text.
+        Way::Api => {
+            call(&line).is_some_and(|call| call.reads() == reads && !call.path.contains(['<', '>']))
+        }
     };
     (named && sound).then_some(line)
 }
@@ -721,6 +758,9 @@ pub(crate) async fn load_notes(
                     note["purpose"] = json!(guide.purpose);
                     note["commands"] = json!(guide.commands);
                     note["sources"] = json!(guide.sources);
+                    if !guide.senders.is_empty() {
+                        note["senders"] = json!(guide.senders);
+                    }
                 }
                 Err(problem) => note["problem"] = json!(problem),
             }
@@ -759,7 +799,7 @@ pub(crate) async fn load_notes(
 }
 
 /// Only a person in the server's web app approves, unlocks or enters an SSH system: never a
-/// paired device, an agent or a task.
+/// paired device, an agent or a task. What her phone may send too asks `decider`.
 pub(crate) fn person(tx: &RequestTransaction) -> Result<(), ApiError> {
     if tx.session.device == Device::Browser {
         Ok(())
@@ -767,6 +807,19 @@ pub(crate) fn person(tx: &RequestTransaction) -> Result<(), ApiError> {
         Err(ApiError(
             StatusCode::FORBIDDEN,
             "Das geht nur in der Infrastruktur-App im Browser.",
+        ))
+    }
+}
+
+/// The yes or no to a plan, and the Not-Aus switched on: a person in the browser or on her phone, her
+/// own sign-in there. Never a window of her desktop (the chat window neither), a paired computer or a run.
+pub(crate) fn decider(tx: &RequestTransaction) -> Result<(), ApiError> {
+    if matches!(tx.session.device, Device::Browser | Device::Mobile(_)) {
+        Ok(())
+    } else {
+        Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "Das geht nur in der Infrastruktur-App im Browser oder am Handy.",
         ))
     }
 }
@@ -932,13 +985,15 @@ pub(crate) struct Resolved {
 /// The checks every execution starts with, reading or changing: the system is the caller's and
 /// reached over SSH or a web interface, its access is not locked, the line stands word for word
 /// in a guide approved for this system and unchanged since, marked as the caller asks (`reads`),
-/// and every placeholder has a checked value.
+/// and every placeholder has a checked value. Several guides may have the line: it is taken from
+/// the one asked for (`from`, a step's own), if that still has it, else from the first.
 pub(crate) async fn resolve(
     tx: &mut RequestTransaction,
     system: Uuid,
     command: &str,
     values: &Map<String, Value>,
     reads: bool,
+    from: Option<Uuid>,
 ) -> Result<Resolved, ApiError> {
     let (found, ssh, service, way) = target(tx, system, reads).await?;
     let listed = |note: &Value, kind: &str| {
@@ -955,7 +1010,10 @@ pub(crate) async fn resolve(
     };
     let guides = notes(tx, Some(system)).await?;
     let approved = || guides.iter().filter(|note| note["state"] == "approved");
-    let Some(guide) = approved().find(|note| listed(note, asked)) else {
+    let Some(guide) = approved()
+        .filter(|note| listed(note, asked))
+        .min_by_key(|note| note["id"] != json!(from))
+    else {
         return Err(if approved().any(|note| listed(note, other)) {
             if reads { CHANGES } else { READS }
         } else if guides.iter().any(|note| {
@@ -966,7 +1024,7 @@ pub(crate) async fn resolve(
             UNLISTED
         });
     };
-    let line = filled(command, values, way, reads).ok_or(VALUES)?;
+    let line = filled(command, values, way, reads, false).ok_or(VALUES)?;
     let text = |value: &Value| value.as_str().map(str::to_owned).ok_or_else(invalid);
     Ok(Resolved {
         system,
@@ -1025,9 +1083,10 @@ async fn target(
 /// a line of an approved task could have (`parse`: one line between backticks, at most 500
 /// characters, no control character, over SSH not beginning with „-“ and when reading one plain
 /// command; over a web interface a call whose method fits `reads`, a changing one with at most a
-/// JSON body of 4 KiB, see `shaped`), its values are checked as in a task, and everything about
-/// the system holds as for `resolve`. There is no task, no note
-/// (`Uuid::nil`) and no hash.
+/// JSON body of 4 KiB, see `shaped`), its values are checked as in a task, a `<…>` without one
+/// is text of the line unless a task of the system lists this very line (approved or not: there an
+/// open placeholder never runs), and everything about the system holds as for `resolve`. There is
+/// no task, no note (`Uuid::nil`) and no hash.
 pub(crate) async fn unlisted(
     tx: &mut RequestTransaction,
     system: Uuid,
@@ -1037,7 +1096,12 @@ pub(crate) async fn unlisted(
 ) -> Result<Resolved, ApiError> {
     let (found, ssh, service, way) = target(tx, system, reads).await?;
     shaped(command, way, reads)?;
-    let line = filled(command, values, way, reads).ok_or(VALUES)?;
+    let listed = notes(tx, Some(system)).await?.iter().any(|note| {
+        note["commands"]
+            .as_array()
+            .is_some_and(|lines| lines.iter().any(|line| line["command"] == command))
+    });
+    let line = filled(command, values, way, reads, !listed).ok_or(VALUES)?;
     let text = |value: &Value| value.as_str().map(str::to_owned).ok_or_else(invalid);
     Ok(Resolved {
         system,
@@ -1054,6 +1118,32 @@ pub(crate) async fn unlisted(
     })
 }
 
+/// A line of a plan that gets `input` on its standard input: a changing SSH line, and always one of
+/// the plan's own (`unlisted`), also where a task lists it, so that no permission given in advance
+/// covers text nobody has seen. The text goes out as written; it is shown word for word and part of
+/// the plan's hash.
+pub(crate) async fn fed(
+    tx: &mut RequestTransaction,
+    system: Uuid,
+    command: &str,
+    values: &Map<String, Value>,
+    input: &str,
+    kind: Option<&str>,
+) -> Result<Resolved, ApiError> {
+    let hidden = |c: char| !matches!(c, '\n' | '\t') && (c.is_control() || unseen(c));
+    if kind == Some("reads") || input.len() > BODY_BYTES || input.chars().any(hidden) {
+        return Err(INPUT);
+    }
+    let mut resolved = unlisted(tx, system, command, values, false).await?;
+    if resolved.way != Way::Ssh {
+        return Err(INPUT);
+    }
+    // The step rests on this text as a task's step rests on its task. A version that does not know
+    // `input` finds another hash here and sends nothing, not the line without its text.
+    resolved.hash = hash("input", input);
+    Ok(resolved)
+}
+
 /// Whether the system's own access is also its Lesezugang (then it has no access that changes).
 pub(crate) fn only_reader(system: &Value) -> bool {
     let reader = &system["reader"];
@@ -1068,16 +1158,11 @@ pub(crate) fn only_reader(system: &Value) -> bool {
 /// A line Lumen reads freely over a Lesezugang, as it is sent. Over SSH any command line, pipes
 /// included: the account is the boundary, not the line. Over a web interface only GET or HEAD
 /// with a path below the service's fixed origin and no body. Given values fill placeholders
-/// checked as in a task; without values the line is sent as written. `None` refuses.
+/// checked as in a task; over SSH any other `<…>` is sent as written. `None` refuses.
 pub(crate) fn free(command: &str, values: &Map<String, Value>, way: Way) -> Option<String> {
     match way {
-        Way::Api => filled(command, values, way, true),
-        Way::Ssh => if values.is_empty() {
-            Some(command.to_owned())
-        } else {
-            filled(command, values, way, false)
-        }
-        .filter(|line| {
+        Way::Api => filled(command, values, way, true, false),
+        Way::Ssh => filled(command, values, way, false, true).filter(|line| {
             !line.is_empty()
                 && !line.starts_with('-')
                 && line.chars().count() <= 1000
@@ -1145,25 +1230,38 @@ pub(crate) async fn reading(
 ) -> Result<Resolved, ApiError> {
     match reader(tx, system, command, values).await? {
         Some(free) => Ok(free),
-        None => resolve(tx, system, command, values, true).await,
+        None => resolve(tx, system, command, values, true, None).await,
     }
 }
 
-/// The check of an SSH Lesezugang at the start of a run (`reader.task` notes the run that last
-/// passed it, or the hour in which a Messwert last did). Not reached says nothing about the
-/// account: the call goes on and fails as any other. A failed check drops the Lesezugang (kept by
-/// the caller's commit) and gives the refusal.
-pub(crate) async fn recheck(
+/// The SSH Lesezugang a Messwert still has to ask (`reader.task` notes the hour in which one last
+/// passed it). The system is asked while no transaction is open; `answered` keeps the answer.
+pub(crate) fn due_check(resolved: &Resolved, task: Uuid) -> Result<Option<Unasked>, ApiError> {
+    match &resolved.ssh {
+        Some(ssh) if resolved.guide.is_empty() => unasked(ssh, task),
+        _ => Ok(None),
+    }
+}
+
+/// Keeps what the asked Lesezugang answered, for the line read again. Not reached says nothing
+/// about the account: the call goes on and fails as any other. A failed check drops the
+/// Lesezugang (kept by the caller's commit) and gives the refusal.
+pub(crate) async fn answered(
     tx: &mut RequestTransaction,
+    resolved: &Resolved,
     task: Uuid,
-    system: Uuid,
-    reader: &Value,
-) -> Result<Option<ApiError>, ApiError> {
-    let Some(reader) = unasked(reader, task)? else {
-        return Ok(None);
-    };
-    let asked = reader.ask(tx.session.id).await;
-    kept(tx, task, system, reader.access(), asked).await
+    reader: &Unasked,
+    asked: Result<Result<crate::infrastructure_settings::Account, String>, String>,
+) -> Result<(), ApiError> {
+    match due_check(resolved, task)? {
+        // Another Messwert of the system asked meanwhile.
+        None => Ok(()),
+        Some(now) if now != *reader => Err(READER_MOVED),
+        Some(_) => match kept(tx, task, resolved.system, reader.access(), asked).await? {
+            Some(failure) => Err(failure),
+            None => Ok(()),
+        },
+    }
 }
 
 /// The SSH Lesezugang of a system, if this run has not asked it yet.
@@ -1191,14 +1289,14 @@ fn unasked(reader: &Value, task: Uuid) -> Result<Option<Unasked>, ApiError> {
 /// An SSH Lesezugang a run has not asked yet: the account at the host, or the way to the system
 /// through an Außenposten.
 #[derive(PartialEq)]
-enum Unasked {
+pub(crate) enum Unasked {
     Direct(String, String, u16),
     Outpost(Value),
 }
 
 impl Unasked {
     /// Asks the system what the Lesezugang may do there. No transaction is needed for it.
-    async fn ask(
+    pub(crate) async fn ask(
         &self,
         owner: Uuid,
     ) -> Result<Result<crate::infrastructure_settings::Account, String>, String> {
@@ -1273,11 +1371,12 @@ pub(crate) async fn resolve_step(
     command: &str,
     values: &Map<String, Value>,
 ) -> Result<(Resolved, bool), ApiError> {
-    match resolve(tx, system, command, values, false).await {
+    match resolve(tx, system, command, values, false, None).await {
         Ok(resolved) => Ok((resolved, false)),
-        Err(error) if error.1 == READS.1 => {
-            Ok((resolve(tx, system, command, values, true).await?, true))
-        }
+        Err(error) if error.1 == READS.1 => Ok((
+            resolve(tx, system, command, values, true, None).await?,
+            true,
+        )),
         Err(error) => Err(error),
     }
 }
@@ -1296,7 +1395,7 @@ pub(crate) async fn plan_step(
     single: bool,
 ) -> Result<(Resolved, bool, bool), ApiError> {
     let listed = if single {
-        resolve(tx, system, command, values, false)
+        resolve(tx, system, command, values, false, None)
             .await
             .map(|resolved| (resolved, false))
     } else {
@@ -1320,8 +1419,9 @@ pub(crate) async fn plan_step(
     }
 }
 
-/// A step of a proposal checked again, the way it was checked when it was proposed: a line of an
-/// approved task, or a line of its own (`free`).
+/// A step of a proposal checked again, the way it was checked when it was proposed: a line of its
+/// approved task (`from`), a line of its own (`free`), or one with a text on its input (`fed`).
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn again(
     tx: &mut RequestTransaction,
     system: Uuid,
@@ -1329,11 +1429,15 @@ pub(crate) async fn again(
     values: &Map<String, Value>,
     reads: bool,
     free: bool,
+    input: &str,
+    from: Option<Uuid>,
 ) -> Result<Resolved, ApiError> {
-    if free {
+    if !input.is_empty() {
+        fed(tx, system, command, values, input, reads.then_some("reads")).await
+    } else if free {
         unlisted(tx, system, command, values, reads).await
     } else {
-        resolve(tx, system, command, values, reads).await
+        resolve(tx, system, command, values, reads, from).await
     }
 }
 
@@ -1434,6 +1538,9 @@ impl Reach {
                     .iter()
                     .map(|step| {
                         let mut kept = json!({"kind":step["kind"],"line":step["line"]});
+                        if step["input"].is_string() {
+                            kept["input"] = step["input"].clone();
+                        }
                         if step["role"] == "before" || step["role"] == "back" {
                             kept["role"] = step["role"].clone();
                         }
@@ -1471,9 +1578,15 @@ pub(crate) async fn reach(
         if !usable {
             return Err(SERVICE);
         }
-        crate::service_config::approved(tx, cfg["origin"].as_str().ok_or_else(invalid)?)
+        crate::service_config::approved_access(tx, &cfg)
             .await
-            .map_err(|_| TARGET)?;
+            .map_err(|error| {
+                if error.1 == crate::service_config::SIGN_IN_UNAPPROVED.1 {
+                    SIGN_IN_TARGET
+                } else {
+                    TARGET
+                }
+            })?;
         return Ok(Reach::Api(cfg, resolved.pin.clone()));
     }
     let ssh = resolved.ssh.as_ref().ok_or(NOT_SSH)?;
@@ -1523,10 +1636,11 @@ const UNREACHABLE: ApiError = ApiError(
 /// the connection broke off): for a system restarting itself a passing state, unlike a refused key
 /// or another host key or certificate.
 pub(crate) fn out_of_reach(outcome: &Outcome) -> bool {
-    outcome
-        .failure
-        .as_ref()
-        .is_some_and(|failure| failure.1 == UNREACHABLE.1 || failure.1 == UNSENT.1)
+    outcome.failure.as_ref().is_some_and(|failure| {
+        [UNREACHABLE, UNSENT, crate::service_decision::UNREACHED]
+            .iter()
+            .any(|away| away.1 == failure.1)
+    })
 }
 
 pub(crate) struct Outcome {
@@ -1539,11 +1653,13 @@ pub(crate) struct Outcome {
 
 /// Send the checked line. No transaction is open here. A reading line is cut off after 30
 /// seconds and 12 KiB; a changing one (`whole`) is given `seconds` and never ended for its
-/// output. A call goes through the service broker's own sender with its own bounds.
+/// output. An SSH command reads `input` on its input. A call goes through the service broker's own
+/// sender with its own bounds.
 pub(crate) async fn send(
     reach: Reach,
     owner: Uuid,
     line: &str,
+    input: &str,
     seconds: u64,
     whole: bool,
 ) -> Outcome {
@@ -1602,6 +1718,7 @@ pub(crate) async fn send(
                         failure: None,
                     }
                 }
+                Err(failed) if !failed.sent => unsent(failed.error),
                 // Whether the call arrived is not known.
                 Err(_) => Outcome {
                     sent: true,
@@ -1610,6 +1727,11 @@ pub(crate) async fn send(
             }
         }
         Reach::Outpost(at) => {
+            // An outpost older than the text on an input computes another hash and refuses such a plan.
+            let fed = at
+                .plan
+                .as_ref()
+                .is_some_and(|plan| plan.steps.iter().any(|step| step["input"].is_string()));
             let job = lumen_outpost::Job {
                 id: Uuid::new_v4().to_string(),
                 system: at.system.to_string(),
@@ -1619,7 +1741,11 @@ pub(crate) async fn send(
                 host_key: at.host_key,
                 line: line.to_owned(),
                 kind: if whole { "changes" } else { "reads" }.into(),
-                plan: if whole { at.plan } else { None },
+                plan: if whole {
+                    at.plan.map(|plan| plan.now(line, input))
+                } else {
+                    None
+                },
                 seconds,
                 whole,
             };
@@ -1632,6 +1758,7 @@ pub(crate) async fn send(
                         truncated: answer.truncated,
                         failure: None,
                     },
+                    Some("refused") if fed => unsent(OUTPOST_REFUSED_INPUT),
                     Some("refused") => unsent(OUTPOST_REFUSED),
                     Some("host_key") => unsent(HOST_KEY),
                     Some("denied") => unsent(OUTPOST_DENIED),
@@ -1670,10 +1797,15 @@ pub(crate) async fn send(
             let Ok(addresses) = crate::service_config::addresses(&host, port).await else {
                 return unsent(ADDRESS);
             };
+            let mut run =
+                json!({"command":line,"address":addresses[0].ip(),"seconds":seconds,"whole":whole});
+            if !input.is_empty() {
+                run["input"] = json!(input);
+            }
             let result = match access(
                 Method::POST,
                 &format!("/{identity}/run"),
-                json!({"command":line,"address":addresses[0].ip(),"seconds":seconds,"whole":whole}),
+                run,
                 owner,
                 seconds + 20,
             )
@@ -1740,7 +1872,7 @@ async fn start_page(mut call: ToolCall, system: Uuid) -> Result<Value, ApiError>
     }
     let (_, config) = crate::service_access::owned(tx, service.ok_or(NO_PAGE)?).await?;
     let origin = config["origin"].as_str().ok_or_else(invalid)?.to_owned();
-    crate::service_config::approved(tx, &origin).await?;
+    crate::service_config::approved_access(tx, &config).await?;
     // No transaction waits on the system.
     call.finish().await?;
     let page = crate::infrastructure_probe::look(&origin, pin.as_deref())
@@ -1787,7 +1919,7 @@ pub(crate) async fn run(
     };
     if let Some(reader) = unasked(&resolved)? {
         let asked = async { Ok(reader.ask(owner).await) };
-        let (again, asked) = crate::tool::unlocked(db, call, proof, asked).await?;
+        let (again, asked) = crate::tool::unlocked_reading(db, call, proof, asked).await?;
         call = again;
         call.workflow(db).await?;
         (resolved, reach) = checked(&mut call).await?;
@@ -1810,7 +1942,7 @@ pub(crate) async fn run(
     // The checks are done; no transaction waits on the system.
     call.finish().await?;
     let api = resolved.way == Way::Api;
-    let outcome = send(reach, owner, &resolved.line, 30, false).await;
+    let outcome = send(reach, owner, &resolved.line, "", 30, false).await;
     if let Some(failure) = outcome.failure {
         return Err(failure);
     }
@@ -2009,6 +2141,17 @@ mod tests {
     }
 
     #[test]
+    fn a_task_names_as_many_senders_as_it_needs() {
+        let lines: String = (0..30)
+            .map(|n| format!("Absender: p{n}@firma.example\n"))
+            .collect();
+        let task = format!(
+            "Zweck: x\n{lines}Absender: P0@firma.example\nAbsender: jeder\n- liest: `uptime`"
+        );
+        assert_eq!(parse(&task, Way::Ssh).unwrap().senders.len(), 30);
+    }
+
+    #[test]
     fn placeholder_values_are_short_names_and_nothing_else() {
         let values = |pairs: &[(&str, &str)]| {
             pairs
@@ -2022,13 +2165,14 @@ mod tests {
                 command,
                 &values(&[("host", "node-01.intern")]),
                 Way::Ssh,
-                true
+                true,
+                false
             )
             .as_deref(),
             Some("pvesh get /nodes/node-01.intern/status")
         );
         assert_eq!(
-            filled("uname -a", &Map::new(), Way::Ssh, true).as_deref(),
+            filled("uname -a", &Map::new(), Way::Ssh, true, false).as_deref(),
             Some("uname -a")
         );
         for wrong in [
@@ -2049,28 +2193,29 @@ mod tests {
             &"x".repeat(65),
         ] {
             assert_eq!(
-                filled(command, &values(&[("host", wrong)]), Way::Ssh, true),
+                filled(command, &values(&[("host", wrong)]), Way::Ssh, true, false),
                 None,
                 "{wrong:?}"
             );
         }
-        assert_eq!(filled(command, &Map::new(), Way::Ssh, true), None);
+        assert_eq!(filled(command, &Map::new(), Way::Ssh, true, false), None);
         assert_eq!(
             filled(
                 command,
                 &values(&[("host", "a"), ("other", "b")]),
                 Way::Ssh,
-                true
+                true,
+                false
             ),
             None
         );
         assert_eq!(
-            filled("uname -a", &values(&[("host", "a")]), Way::Ssh, true),
+            filled("uname -a", &values(&[("host", "a")]), Way::Ssh, true, false),
             None
         );
         let mut number = Map::new();
         number.insert("host".into(), json!(1));
-        assert_eq!(filled(command, &number, Way::Ssh, true), None);
+        assert_eq!(filled(command, &number, Way::Ssh, true, false), None);
     }
 
     #[test]
@@ -2112,7 +2257,7 @@ mod tests {
         };
         let line = "GET /api/v1/volumes/<name>/state";
         assert_eq!(
-            filled(line, &values("daten-02"), Way::Api, true).as_deref(),
+            filled(line, &values("daten-02"), Way::Api, true, false).as_deref(),
             Some("GET /api/v1/volumes/daten-02/state")
         );
         // A name as the vendor's documentation writes the parameter of a path.
@@ -2124,7 +2269,7 @@ mod tests {
             json!("88f7af54-98f8-306a-a1c7-c9349722b1f6"),
         );
         assert_eq!(
-            filled(site, &map, Way::Api, true).as_deref(),
+            filled(site, &map, Way::Api, true, false).as_deref(),
             Some(
                 "GET /proxy/network/integration/v1/sites/88f7af54-98f8-306a-a1c7-c9349722b1f6/devices"
             )
@@ -2142,16 +2287,16 @@ mod tests {
             "",
         ] {
             assert_eq!(
-                filled(line, &values(wrong), Way::Api, true),
+                filled(line, &values(wrong), Way::Api, true, false),
                 None,
                 "{wrong:?}"
             );
         }
         assert_eq!(
-            filled("POST /api/v1/update", &Map::new(), Way::Api, true),
+            filled("POST /api/v1/update", &Map::new(), Way::Api, true, false),
             None
         );
-        assert_eq!(filled(line, &Map::new(), Way::Api, true), None);
+        assert_eq!(filled(line, &Map::new(), Way::Api, true, false), None);
     }
 
     #[test]
@@ -2175,6 +2320,7 @@ mod tests {
                 "systemctl restart <dienst>",
                 &values(&[("dienst", "nginx")]),
                 Way::Ssh,
+                false,
                 false
             )
             .as_deref(),
@@ -2185,6 +2331,7 @@ mod tests {
                 "apt update && apt dist-upgrade",
                 &Map::new(),
                 Way::Ssh,
+                false,
                 false
             )
             .as_deref(),
@@ -2196,7 +2343,8 @@ mod tests {
                 "apt update && apt dist-upgrade",
                 &Map::new(),
                 Way::Ssh,
-                true
+                true,
+                false
             ),
             None
         );
@@ -2206,6 +2354,7 @@ mod tests {
                     "systemctl restart <dienst>",
                     &values(&[("dienst", wrong)]),
                     Way::Ssh,
+                    false,
                     false
                 ),
                 None,
@@ -2231,7 +2380,14 @@ mod tests {
             assert!(parse(unclear, Way::Api).is_err(), "{unclear}");
         }
         let line = "POST /api/v1/update/install {\"version\":\"<version>\",\"reboot\":false}";
-        let sent = filled(line, &values(&[("version", "1.10.0")]), Way::Api, false).unwrap();
+        let sent = filled(
+            line,
+            &values(&[("version", "1.10.0")]),
+            Way::Api,
+            false,
+            false,
+        )
+        .unwrap();
         assert_eq!(
             sent,
             "POST /api/v1/update/install {\"version\":\"1.10.0\",\"reboot\":false}"
@@ -2242,17 +2398,23 @@ mod tests {
         // A value cannot leave its JSON string, and a changing call is never sent as a read.
         for wrong in ["1\",\"reboot\":true,\"x\":\"", "1\\", "a b", "{}"] {
             assert_eq!(
-                filled(line, &values(&[("version", wrong)]), Way::Api, false),
+                filled(line, &values(&[("version", wrong)]), Way::Api, false, false),
                 None,
                 "{wrong}"
             );
         }
         assert_eq!(
-            filled(line, &values(&[("version", "1.10.0")]), Way::Api, true),
+            filled(
+                line,
+                &values(&[("version", "1.10.0")]),
+                Way::Api,
+                true,
+                false
+            ),
             None
         );
         assert_eq!(
-            filled("GET /api/v1/status", &Map::new(), Way::Api, false),
+            filled("GET /api/v1/status", &Map::new(), Way::Api, false, false),
             None
         );
         assert!(
@@ -2260,6 +2422,55 @@ mod tests {
                 .unwrap()
                 .body
                 .is_none()
+        );
+    }
+
+    #[test]
+    fn in_a_line_of_its_own_an_angle_bracket_is_a_placeholder_only_with_a_value() {
+        let values = |pairs: &[(&str, &str)]| {
+            pairs
+                .iter()
+                .map(|(name, value)| ((*name).to_owned(), json!(value)))
+                .collect::<Map<String, Value>>()
+        };
+        let own = |line: &str, given: &[(&str, &str)], way, reads| {
+            filled(line, &values(given), way, reads, true)
+        };
+        let page = "echo '<h1>Hallo <name></h1>' > /srv/www/index.html";
+        assert_eq!(
+            own(page, &[("name", "welt")], Way::Ssh, false).as_deref(),
+            Some("echo '<h1>Hallo welt</h1>' > /srv/www/index.html")
+        );
+        assert_eq!(own(page, &[], Way::Ssh, false).as_deref(), Some(page));
+        // A line of a task needs every value: an open placeholder never runs there.
+        assert_eq!(filled(page, &Map::new(), Way::Ssh, false, false), None);
+        // A given value is checked, and belongs to a placeholder.
+        assert_eq!(own(page, &[("name", "a b")], Way::Ssh, false), None);
+        assert_eq!(own(page, &[("other", "x")], Way::Ssh, false), None);
+        // A reading line stays one plain command: the shell would redirect at a `<…>` left in it.
+        for redirects in ["cat <a>/etc/motd", "grep -c <h1> index.html"] {
+            assert_eq!(own(redirects, &[], Way::Ssh, true), None, "{redirects}");
+        }
+        // The body of a call is sent as written; its path takes no `<…>`.
+        let put = r#"PUT /api/v1/page {"html":"<h1>Hallo</h1>"}"#;
+        let sent = own(put, &[], Way::Api, false).unwrap();
+        assert_eq!(sent, put);
+        assert_eq!(
+            call(&sent).unwrap().body,
+            Some(json!({"html":"<h1>Hallo</h1>"}))
+        );
+        for path in ["GET /api/v1/volumes/<name>", "GET /api/v1/status?q=<b>"] {
+            assert_eq!(own(path, &[], Way::Api, true), None, "{path}");
+        }
+        // Over a Lesezugang too: what has no value is text.
+        assert_eq!(
+            free(
+                "grep '<title>' <datei>",
+                &values(&[("datei", "a.html")]),
+                Way::Ssh
+            )
+            .as_deref(),
+            Some("grep '<title>' a.html")
         );
     }
 

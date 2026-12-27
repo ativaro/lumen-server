@@ -63,6 +63,21 @@ def test_note_from_a_recording_links_back_to_it_and_its_places(audio):
     assert note(audio.owner, {**saved, "revision": saved["revision"] + 1}).status_code == 409
 
 
+def test_a_long_text_is_saved_summarised_and_made_a_note_without_place_links(audio):
+    text = "\n\n".join(f"[{minute:02}:00] " + "Wort " * 30 for minute in range(900))
+    recording = upload(audio).json()["id"]
+    body = {"id": str(uuid4()), "title": "Vorlesung", "mode": "meeting", "text": text, "attachments": [], "recording": recording}
+    saved = audio.owner.post("/api/media/records", json=body)
+    assert saved.status_code == 200, saved.text
+    created = note(audio.owner, saved.json(), marks=True)
+    assert created.status_code == 200, created.text
+    written = stored(created.json()["id"])["body"]
+    assert "Wort Wort" in written and "&t=" not in written
+    # The studio's summary takes the same text.
+    summary = audio.client.post("/api/media/script", json={"mode": "meeting", "text": text, "idempotency_key": str(uuid4())})
+    assert summary.status_code == 200 and text in summary.json()["prompt"], summary.text
+
+
 def test_note_of_an_english_person_names_the_day_the_english_way(audio):
     """The note is written in her language (`english.rs`): „vom 30.11.2026“ is „of 30 Nov 2026“, not „of 30.11.2026“."""
     saved = record(audio)

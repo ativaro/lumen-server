@@ -22,7 +22,8 @@ version change:
 
 Node uses the version- and integrity-bound
 `package-lock.json` with `npm ci`. Base images are pinned by digest. Both
-server images use the same unchanged OpenCode archive. The
+server images use the same unchanged OpenCode archive; the published images come without it, and a running server
+loads that release from its makers (with the same checksums). The
 [packaging step](../deploy/engine/README.md) checks the hashes of the archive and of the
 executable file as well as the exact version, and creates a receipt.
 
@@ -78,7 +79,7 @@ The checking tool is not part of the Lumen runtime installation. The analysis at
 found 159 API, 179 web, 151 DB and 41 rest packages; CycloneDX additionally lists
 file components. The counts apply only to the checked images.
 
-**Open limit:** JavaScript dependencies embedded in the OpenCode/Bun binary
+**Open limit** (images that carry OpenCode; the published ones do not): JavaScript dependencies embedded in the OpenCode/Bun binary
 are not completely identified by Syft. The source inventory names the
 pinned engine but does not replace a complete upstream bundle bill of materials.
 Some Go packages provide no licence metadata. These gaps remain to be clarified before a
@@ -87,9 +88,13 @@ container release; a generated inventory is not a licence clearance.
 ## Source inventory for the switch to OpenCode 2
 
 The [fixed source files](../deploy/engine/upstream.json) belong to the
-[source state of OpenCode 2.4.6](https://github.com/anomalyco/opencode/tree/9f37636147b5426080bb14cac524cca7ca71f116).
+[source state of OpenCode 2.6.7](https://github.com/anomalyco/opencode/tree/e78283a2217c8c7501c5b45a4687ab1781f8e8c2).
 They describe the candidate for the shared client. Which engine is in the
-server image follows from its build receipt.
+server image follows from its build receipt. The program also carries its web
+interface, a Rust program compiled to WebAssembly from `packages/desktop`; its
+`Cargo.lock` is therefore one of the source files. The crates and their notice
+texts are part of the [notice inventory](../licenses/opencode/manifest.json),
+whose `missing` list names what has no text yet.
 
 For an existing copy of the package data and a verified Syft scanner:
 
@@ -128,7 +133,8 @@ a mere licence identifier from the scanner is not enough for this.
 
 Still open before a container publication are the exact bundle mapping
 and notices for OpenCode/Bun and the two provenance limits named above. These
-points are not marked as done or as licence-compliant across the board.
+points are not marked as done or as licence-compliant across the board. (Published images have since come without
+OpenCode.)
 
 Sources: [OpenCode build script](https://github.com/anomalyco/opencode/blob/aec0b9a6d8898f68f923aaf08b7306d931fd9d76/packages/opencode/script/build.ts),
 [Go licence](https://github.com/golang/go/blob/go1.26.0/LICENSE),

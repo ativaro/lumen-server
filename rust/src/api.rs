@@ -88,6 +88,7 @@ impl IntoResponse for Error {
 pub fn router(database: Database) -> Router {
     #[cfg(debug_assertions)]
     crate::telemetry::install_statement_counter();
+    crate::mcp_desktop::started();
     Router::new()
         .route("/readyz", get(ready))
         // MCP programs on the person's computer: the paired desktop asks and answers.
@@ -633,10 +634,6 @@ pub fn router(database: Database) -> Router {
             axum::routing::delete(crate::infrastructure_guides::withdraw),
         )
         .route(
-            "/api/infrastructure/plans/{id}",
-            axum::routing::delete(crate::infrastructure::remove_plan),
-        )
-        .route(
             "/api/infrastructure/tasks",
             axum::routing::post(crate::infrastructure::start),
         )
@@ -697,6 +694,10 @@ pub fn router(database: Database) -> Router {
         .route(
             "/api/infrastructure/shares",
             axum::routing::post(crate::infrastructure_shares::share),
+        )
+        .route(
+            "/api/infrastructure/shares/wake",
+            axum::routing::post(crate::infrastructure_shares::wake_own),
         )
         .route(
             "/api/infrastructure/shares/{user}",
@@ -947,6 +948,16 @@ pub fn router(database: Database) -> Router {
             axum::routing::post(crate::chat_links::open_up).delete(crate::chat_links::close),
         )
         .route(
+            "/api/chats/{chat}/messages/{message}/note/{id}",
+            get(crate::chat_note::read)
+                .patch(crate::chat_note::write)
+                .head(not_allowed),
+        )
+        .route(
+            "/api/chats/{chat}/messages/{message}/note/{id}/live",
+            get(crate::chat_note::live).head(not_allowed),
+        )
+        .route(
             "/api/chats/{chat}/messages/{message}/things/{kind}/{id}",
             get(crate::chat_links::read).head(not_allowed),
         )
@@ -964,7 +975,7 @@ pub fn router(database: Database) -> Router {
         )
         .route(
             "/api/chats/{chat}/members/{person}/admin",
-            axum::routing::post(crate::chat::promote),
+            axum::routing::post(crate::chat::promote).delete(crate::chat::demote),
         )
         .route(
             "/api/chats/{chat}/messages",
@@ -1005,6 +1016,10 @@ pub fn router(database: Database) -> Router {
             axum::routing::delete(crate::chat_marks::remove),
         )
         .route(
+            "/api/chats/{chat}/messages/{message}/text",
+            axum::routing::post(crate::chat_said::ask),
+        )
+        .route(
             "/api/chats/{chat}/messages/{message}/forward",
             axum::routing::post(crate::chat_forward::forward),
         )
@@ -1040,6 +1055,15 @@ pub fn router(database: Database) -> Router {
         .route(
             "/api/meetings/{meeting}/lines",
             get(crate::meeting_script::lines).head(not_allowed),
+        )
+        .route(
+            "/api/meetings/{meeting}/recording/{id}",
+            axum::routing::post(crate::meeting_recording::start)
+                .put(crate::meeting_recording::part),
+        )
+        .route(
+            "/api/meetings/{meeting}/recording/{id}/finish",
+            axum::routing::post(crate::meeting_recording::finish),
         )
         .route(
             "/api/meetings/{meeting}/later",
@@ -1466,6 +1490,10 @@ pub fn router(database: Database) -> Router {
             get(crate::mcp_oauth::callback).head(not_allowed),
         )
         .route(
+            "/api/services/mcp/{id}/check",
+            axum::routing::post(crate::code_targets_mcp::check),
+        )
+        .route(
             "/api/services/mcp/{id}/oauth",
             get(crate::mcp_oauth::status)
                 .post(crate::mcp_oauth::start)
@@ -1474,6 +1502,11 @@ pub fn router(database: Database) -> Router {
         .route(
             "/api/services/mcp",
             get(crate::mcp_connections::list).head(not_allowed),
+        )
+        // A model on a computer of the person, for her runs: the pass in the request is checked there.
+        .route(
+            "/api/internal/own-model/{*path}",
+            axum::routing::any(crate::own_model::proxy),
         )
         .route(
             "/api/internal/meeting-gate",
@@ -1692,6 +1725,10 @@ pub fn router(database: Database) -> Router {
         .route(
             "/api/inbox/messages/{id}/links",
             get(crate::inbox_links::links).head(not_allowed),
+        )
+        .route(
+            "/api/inbox/messages/{id}/sender",
+            get(crate::mail_sender::read).head(not_allowed),
         )
         .route(
             "/api/inbox/messages/{id}",
@@ -2124,7 +2161,7 @@ pub fn router(database: Database) -> Router {
         )
         .route(
             "/api/calendar/local/{identity}/trash",
-            get(crate::calendar_events::trash).head(not_allowed),
+            get(crate::calendar_events::bin).head(not_allowed),
         )
         .route(
             "/api/calendar/search",

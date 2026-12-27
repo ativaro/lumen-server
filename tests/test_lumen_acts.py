@@ -14,11 +14,12 @@ from psycopg.types.json import Jsonb
 import native_worker
 import tool_dispatch
 from database import connection
+from accounts import no_quiet
 from test_auth import account
 from test_inbox import setup
 from test_projects import collection
 from test_rust_api import rust_server as rust_server  # noqa: F401
-from test_tool_rights import autonomous, levels, notes, routine_task
+from test_tool_rights import autonomous, levels, make, notes, routine_task, step_of
 
 AREAS = ["mail", "calendar", "tasks", "notes", "files", "household"]
 
@@ -620,3 +621,156 @@ def test_her_yes_while_a_run_waits_for_the_provider_makes_each_step_once(monkeyp
     assert owner.get(f"/api/inbox/messages/{message}/reference").json()["labels"] == ["Haus"]
     with connection(user["id"]) as db:
         assert [r["name"] for r in db.execute("SELECT name FROM file_folders")] == ["Belege"]
+
+
+def steps_of(task, state="done", count=1):
+    """`count` steps of one run, as it left them."""
+    with connection() as db:
+        with db.cursor() as cursor:
+            cursor.executemany("INSERT INTO acts(id,user_id,task_id,kind,area,title,why,step,asked,state) VALUES(%s,%s,%s,'tool','notes','Änderung von Lumen','[]',%s,true,%s)",
+                               [(uuid4(), task["actor_id"], task["id"], Jsonb(call(f"S{n}")), state) for n in range(count)])
+
+
+def test_the_card_and_the_chat_read_every_step_of_their_runs_however_many():
+    """The card and the lines in a chat ask for the steps of their runs: none of them falls off a page of the newest."""
+    client, user = account()
+    first, second, other = (routine_task(client, user) for _ in range(3))
+    steps_of(first, count=60)
+    steps_of(second, "proposed", 2)
+    steps_of(other, count=55)
+
+    def of(query):
+        answer = client.get("/api/acts?tasks=" + query)
+        assert answer.status_code == 200, answer.text
+        return [row["task_id"] for row in answer.json()]
+
+    assert of(str(first["id"])) == [str(first["id"])] * 60
+    assert sorted(of(f"{first['id']},{second['id']}")) == sorted([str(first["id"])] * 60 + [str(second["id"])] * 2)
+    stranger, _ = account()
+    assert stranger.get(f"/api/acts?tasks={first['id']}").json() == []
+    assert client.get("/api/acts?tasks=nonsense").status_code in (400, 422)
+
+
+def ended(task, state):
+    with connection() as db:
+        db.execute("UPDATE tasks SET state=%s,lease_until=NULL WHERE id=%s", (state, task["id"]))
+
+
+@pytest.mark.parametrize("state", ["failed", "interrupted"])
+def test_her_yes_still_makes_what_a_run_prepared_that_ended_without_her_stopping_it(state):
+    """A limit, a stall, the provider or a restart ends a run: what it prepared she can still allow."""
+    client, user = account()
+    task = routine_task(client, user)
+    act = tool_dispatch.invoke(task, "lumen_notes_create", dict(title="Vorbereitet", body="x"))["act"]
+    ended(task, state)
+    assert step_of(client, act)["can_decide"] is True
+    assert [row["step"] for row in client.get(f"/api/tasks/{task['id']}/tools").json()] == ["proposed"]
+    taken = client.post(f"/api/acts/{act}/decision", json=dict(allow=True))
+    assert taken.status_code == 200 and taken.json()["state"] == "done", taken.text
+    assert notes(user, "Vorbereitet") == 1
+
+
+def test_her_own_stop_ends_what_the_run_prepared():
+    client, user = account()
+    task = routine_task(client, user)
+    act = tool_dispatch.invoke(task, "lumen_notes_create", dict(title="Gestoppt", body="x"))["act"]
+    assert client.post(f"/api/tasks/{task['id']}/cancel", json={}).status_code == 200
+    row = step_of(client, act)
+    assert (row["state"], row["can_decide"], row["expired"]) == ("declined", False, False), row
+    assert client.post(f"/api/acts/{act}/decision", json=dict(allow=True)).status_code == 409
+    assert notes(user, "Gestoppt") == 0 and notice(user, act)["resolved"] is True
+
+
+def test_what_a_run_prepared_that_ended_as_cancelled_is_never_offered():
+    """A run also ends as cancelled where a right it needed was taken away: her yes could not make its steps."""
+    client, user = account()
+    task = routine_task(client, user)
+    act = tool_dispatch.invoke(task, "lumen_notes_create", dict(title="Entzogen", body="x"))["act"]
+    ended(task, "cancelled")
+    assert step_of(client, act)["can_decide"] is False
+    assert client.post(f"/api/acts/{act}/decision", json=dict(allow=True)).status_code == 409
+    native_worker.step("requests")
+    assert step_state(act) == "declined" and notice(user, act)["resolved"] is True
+
+
+def rings(user):
+    """The Mitteilungen about steps that go (or went) to her devices, and the titles of those of a whole run."""
+    with connection() as db:
+        rows = db.execute("SELECT source_key,title,push_pending,push_mode,read,resolved,push_after>now()+interval '30 seconds' AS later FROM notifications WHERE user_id=%s AND starts_with(source_key,'act') ORDER BY created,id", (user["id"],)).fetchall()
+    return [row for row in rows if row["push_pending"] and not row["read"] and not row["resolved"]], {row["source_key"]: row for row in rows}
+
+
+def heard_on_devices():
+    client, user = account()
+    no_quiet(client)
+    client.put("/api/notifications/preferences", json=dict(revision=client.get("/api/notifications/preferences").json()["revision"], proactive_push=True)).raise_for_status()
+    return client, user
+
+
+def test_a_run_that_changes_without_asking_rings_for_its_first_step_and_once_for_all():
+    client, user = heard_on_devices()
+    levels(client, notes="unasked")
+    autonomous(client, True)
+    task = routine_task(client, user)
+    for n in range(6):
+        make(task, f"Viele {n}")
+    ringing, all_of_them = rings(user)
+    assert len(all_of_them) == 7, sorted(all_of_them)
+    assert len(ringing) == 2, ringing
+    total = all_of_them[f"acts:{task['id']}:result"]
+    assert total["title"] == "6 Änderungen ohne Rückfrage erledigt" and total["push_pending"] and total["later"], total
+
+
+def test_a_run_that_holds_changes_rings_for_its_first_step_and_once_for_all():
+    client, user = heard_on_devices()
+    task = routine_task(client, user)
+    held_steps = [tool_dispatch.invoke(task, "lumen_notes_create", dict(title=f"Wartet {n}", body="x"))["act"] for n in range(5)]
+    ringing, all_of_them = rings(user)
+    assert len(ringing) == 2, ringing
+    total = f"acts:{task['id']}:decision"
+    assert all_of_them[total]["title"] == "5 Änderungen warten auf deine Erlaubnis" and all_of_them[total]["later"], all_of_them[total]
+    client.post(f"/api/acts/{held_steps[0]}/decision", json=dict(allow=False)).raise_for_status()
+    assert rings(user)[1][total]["title"] == "4 Änderungen warten auf deine Erlaubnis"
+    answered = client.post("/api/acts/decision", json=dict(ids=held_steps[1:], allow=True))
+    assert answered.status_code == 200, answered.text
+    ringing, all_of_them = rings(user)
+    assert ringing == [] and all_of_them[total]["resolved"], ringing
+
+
+@pytest.mark.parametrize("state", ["completed", "waiting_approval"])
+def test_a_count_that_went_out_while_the_run_still_worked_is_said_once_more_with_the_last_number(state):
+    """The count goes out a minute after the last step. A run that pauses longer and then adds more says the number
+    again when it stops working, once."""
+    client, user = heard_on_devices()
+    task = routine_task(client, user)
+    total = f"acts:{task['id']}:decision"
+
+    def sent():
+        with connection() as db:
+            db.execute("UPDATE notifications SET push_pending=false WHERE user_id=%s", (user["id"],))
+
+    for n in range(3):
+        tool_dispatch.invoke(task, "lumen_notes_create", dict(title=f"Vorher {n}", body="x"))
+    sent()
+    for n in range(5):
+        tool_dispatch.invoke(task, "lumen_notes_create", dict(title=f"Nachher {n}", body="x"))
+    native_worker.step("requests")
+    assert rings(user)[0] == [], rings(user)[0]
+    ended(task, state)
+    native_worker.step("requests")
+    ringing, all_of_them = rings(user)
+    assert [row["source_key"] for row in ringing] == [total] and all_of_them[total]["title"] == "8 Änderungen warten auf deine Erlaubnis", ringing
+    sent()
+    native_worker.step("requests")
+    assert rings(user)[0] == []
+
+
+def test_who_keeps_these_mitteilungen_in_lumen_gets_none_for_a_whole_run_either():
+    client, user = heard_on_devices()
+    value = client.get("/api/notifications/delivery").json()
+    client.put("/api/notifications/delivery", json=value | dict(modes=dict(decision="inbox"))).raise_for_status()
+    task = routine_task(client, user)
+    for n in range(3):
+        tool_dispatch.invoke(task, "lumen_notes_create", dict(title=f"Still {n}", body="x"))
+    ringing, all_of_them = rings(user)
+    assert ringing == [] and f"acts:{task['id']}:decision" in all_of_them, ringing

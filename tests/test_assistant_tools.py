@@ -205,10 +205,8 @@ def test_duplicate_mutation_and_uncertain_receipt_are_not_replayed(monkeypatch, 
     with connection() as db:
         db.execute("UPDATE assistant_tool_calls SET state='started' WHERE task_id=%s", (job["id"],))
         task = db.execute("SELECT * FROM tasks WHERE id=%s", (job["id"],)).fetchone()
-    # The started receipt is uncertain; the dispatcher ends the run instead of replaying it.
-    with pytest.raises(HTTPException) as ended:
-        tools._dispatch(task, "history")
-    assert ended.value.status_code == 503
+    # A begun receipt ends nothing: the run reads on, only that one call is not made again.
+    assert [row["state"] for row in tools._dispatch(task, "history")] == ["started"]
 
 
 def test_mcp_uses_same_scopes_and_cannot_mutate():

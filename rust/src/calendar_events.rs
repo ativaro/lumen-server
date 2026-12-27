@@ -279,7 +279,15 @@ pub(crate) async fn save(
 ) -> Result<Value, ApiError> {
     let (id, revision, mut payload, start, end) = event.payload()?;
     shared::guard(tx, calendar, Access::Write, false).await?;
-    if let Some(source) = payload["source_id"].as_str() {
+    // A link that stays may lead to a mail since deleted or moved: only one named anew must be there.
+    if let Some(source) = payload["source_id"].as_str()
+        && !sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM inbox_calendar_events WHERE calendar_id=$1 AND id=$2 AND payload->>'source_id'=$3)")
+            .bind(calendar)
+            .bind(id)
+            .bind(source)
+            .fetch_one(tx.connection())
+            .await?
+    {
         crate::inbox_messages::reference(tx, source.parse().map_err(|_| invalid())?, false).await?;
     }
     if update {
@@ -403,21 +411,29 @@ async fn trash_change(
     revision: i32,
     restore: bool,
 ) -> Result<Json<Value>, ApiError> {
+    let method = if restore {
+        &Method::POST
+    } else {
+        &Method::DELETE
+    };
+    let mut tx = shared::begin(&db, &headers, method).await?;
+    let value = move_to_bin(&mut tx, calendar, id, revision, restore).await?;
+    tx.commit().await?;
+    Ok(Json(value))
+}
+/// Into the calendar's bin or out of it, for the app and for a cancellation she allows.
+pub(crate) async fn move_to_bin(
+    tx: &mut RequestTransaction,
+    calendar: Uuid,
+    id: Uuid,
+    revision: i32,
+    restore: bool,
+) -> Result<Value, ApiError> {
     if revision < 1 {
         return Err(invalid());
     }
-    let mut tx = shared::begin(
-        &db,
-        &headers,
-        if restore {
-            &Method::POST
-        } else {
-            &Method::DELETE
-        },
-    )
-    .await?;
-    shared::guard(&mut tx, calendar, Access::Write, false).await?;
-    let mut row = row(&mut tx, calendar, id).await?.ok_or(CHANGED)?;
+    shared::guard(tx, calendar, Access::Write, false).await?;
+    let mut row = row(tx, calendar, id).await?.ok_or(CHANGED)?;
     let marker = if restore {
         "_restored_from"
     } else {
@@ -427,9 +443,7 @@ async fn trash_change(
         && row["revision"].as_i64() == Some(i64::from(revision) + 1);
     let trashed = row["payload"]["_trashed"] == true;
     if previous && trashed != restore {
-        let result = public(&row, tx.session.id)?;
-        tx.commit().await?;
-        return Ok(Json(result));
+        return public(&row, tx.session.id);
     }
     if row["revision"] != revision || trashed != restore {
         return Err(CHANGED);
@@ -445,9 +459,8 @@ async fn trash_change(
     let saved: SqlJson<Value> = sqlx::query_scalar("UPDATE inbox_calendar_events SET payload=$2,revision=revision+1,updated=now() WHERE id=$1 RETURNING to_jsonb(inbox_calendar_events)")
         .bind(id).bind(SqlJson(&row["payload"])).fetch_one(tx.connection()).await?;
     let result = public(&crate::drive::public_row(saved), tx.session.id)?;
-    crate::events::account(&mut tx, "calendar.changed", json!({"id":calendar})).await?;
-    tx.commit().await?;
-    Ok(Json(result))
+    crate::events::account(tx, "calendar.changed", json!({"id":calendar})).await?;
+    Ok(result)
 }
 pub(crate) async fn remove(
     State(db): State<Database>,
@@ -469,7 +482,7 @@ pub(crate) async fn restore(
 pub(crate) struct Page {
     after: Option<Uuid>,
 }
-pub(crate) async fn trash(
+pub(crate) async fn bin(
     State(db): State<Database>,
     Path(calendar): Path<Uuid>,
     Query(page): Query<Page>,

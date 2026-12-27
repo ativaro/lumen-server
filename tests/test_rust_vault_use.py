@@ -18,9 +18,11 @@ from fastapi import HTTPException
 import pytest
 
 from rust_tool_fixture import drive_tools as drive_tools, receipt, running
+import native_worker
 import tool_dispatch as assistant_tools
 from database import connection
 from test_auth import account
+from test_run_continuity import folder, keep, started
 
 pytestmark = pytest.mark.usefixtures("isolated_database", "vault_storage", "drive_tools")
 SECRET = "synthetic-vault-only-secret-12345"
@@ -496,7 +498,10 @@ def test_consent_stays_bound_to_the_proposing_task_run(peers, monkeypatch):
             db.execute(sql, values)
 
     task, pending = propose()
+    # Handed to another device: the request belongs to the run as it stood before.
     change("UPDATE tasks SET generation=generation+1 WHERE id=%s", task["id"])
+    change("INSERT INTO handoffs(id,task_id,data_owner,generation,source,target,checkpoint,idempotency_key,request_hash) "
+           "SELECT %s,id,data_owner,generation,'server','server','',%s,'synthetic' FROM tasks WHERE id=%s", uuid4(), str(uuid4()), task["id"])
     assert approve(client, pending["id"], token(peer.origin)).status_code == 409
     task, pending = propose()
     change("UPDATE tasks SET state='cancelled' WHERE id=%s", task["id"])
@@ -520,11 +525,11 @@ def test_reply_after_the_run_lost_its_authority_is_not_stored(peers, monkeypatch
     client, user, _, entry = setup(monkeypatch, plain.origin, kind="login")
     task = running(client, user)
 
-    def rerun_while_sending(request):
+    def stop_while_sending(request):
         with connection() as db:
-            db.execute("UPDATE tasks SET generation=generation+1 WHERE id=%s", (task["id"],))
+            db.execute("UPDATE tasks SET state='cancelled' WHERE id=%s", (task["id"],))
         return 200, [], {"saved": True}
-    plain.handler = rerun_while_sending
+    plain.handler = stop_while_sending
     proposal = tool(client, user, "lumen_vault_http_request",
                     dict(scope="personal", entry_id=entry["id"], reason="One write",
                          requests=[dict(method="POST", path="/write", body={})]), task)
@@ -533,6 +538,59 @@ def test_reply_after_the_run_lost_its_authority_is_not_stored(peers, monkeypatch
     assert response.json() == {"state": "uncertain", "result": None}
     assert [r["path"] for r in plain.requests] == ["/write"]
     assert "saved" not in stored(user)
+
+
+@pytest.mark.parametrize("name", ["lumen_vault_request", "lumen_vault_http_request"])
+def test_a_consent_being_carried_out_goes_on_with_a_run_that_is_put_back_meanwhile(peers, monkeypatch, name):
+    """The model provider takes no request while her yes is carried out: the run is queued anew (`taskexec_later::postpone`)
+    and what the service answers is still hers."""
+    http = name == "lumen_vault_http_request"
+    peer = peers(tls=not http)
+    client, user, _, entry = setup(monkeypatch, peer.origin, kind="login" if http else "token")
+    task = running(client, user)
+
+    def put_back(request):
+        if len(peer.requests) == 1:
+            with connection() as db:
+                db.execute("UPDATE tasks SET state='queued',generation=generation+1,lease_until=NULL WHERE id=%s", (task["id"],))
+        return 200, [], {"saved": True}
+    peer.handler = put_back
+    arguments = (dict(scope="personal", entry_id=entry["id"], reason="Zwei Schritte",
+                      requests=[dict(method="POST", path="/one", body={}), dict(method="GET", path="/two")]) if http
+                 else dict(scope="personal", entry_id=entry["id"], method="POST", path="/one", reason="Ein Schritt", body={}))
+    proposal = tool(client, user, name, arguments, task)
+    envelope = login(peer.origin, allow_plaintext=True) if http else token(peer.origin)
+    response = approve(client, proposal["id"], envelope)
+    assert response.status_code == 200, response.text
+    assert response.json()["state"] == "completed", response.text
+    assert [r["path"] for r in peer.requests] == (["/one", "/two"] if http else ["/one"])
+
+
+@pytest.mark.parametrize("after", ["restart", "failed", "interrupted"])
+def test_her_consent_goes_through_after_the_run_went_on_or_ended_badly(peers, monkeypatch, tmp_path, after):
+    """A restart puts the run into its next generation; a limit, the provider or a restart ends it. Only her own stop
+    or a handoff ends what it asked her."""
+    peer = peers()
+    client, user, _, entry = setup(monkeypatch, peer.origin)
+    monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
+    task = running(client, user)
+    pending = tool(client, user, "lumen_vault_request",
+                   dict(scope="personal", entry_id=entry["id"], method="POST", path="/api/items", reason="Create one item",
+                        body={"name": "sample"}), task)
+    if after == "restart":
+        keep(folder(tmp_path, user, task["id"]))
+        started(task["id"])
+        native_worker.recover_expired()
+        with connection() as db:
+            row = db.execute("SELECT state,generation FROM tasks WHERE id=%s", (task["id"],)).fetchone()
+        assert (row["state"], row["generation"]) == ("queued", 2), row
+    else:
+        with connection() as db:
+            db.execute("UPDATE tasks SET state=%s,lease_until=NULL WHERE id=%s", (after, task["id"]))
+    response = approve(client, pending["id"], token(peer.origin))
+    assert response.status_code == 200, response.text
+    assert response.json()["state"] == "completed", response.text
+    assert len(peer.requests) == 1
 
 
 def test_plan_waits_run_only_as_confirmed(peers, monkeypatch):

@@ -17,8 +17,8 @@ import service_keys
 from database import connection
 from native_worker import routine_tick, running_task
 from test_auth import account
-from test_chat import group, send as send_to, texts
-from test_chat_lumen import decide, person, waiting
+from test_chat import group, ok, send as send_to, show, texts
+from test_chat_lumen import asks_alone, decide, person, waiting
 from test_rust_api import auth, rust_server as rust_server
 from rust_tool_fixture import drive_tools as drive_tools
 from test_project_collections import create as create_project
@@ -283,10 +283,12 @@ def test_a_retry_hears_what_became_of_a_held_step(monkeypatch, isolated_database
     hears(monkeypatch, first, holds, ends=GONE)
     context = hears(monkeypatch, redo(rust_server, anna.client, first))['context']
     told = line(context, made(first, 'lumen_notes_create'))
-    assert (': carried out' in told) if answer else (told is None), told
     if answer is None:
-        # A card of a run that failed carries nothing out any more, so the retry is not told to leave the step alone.
-        assert decide_step(True)['state'] == 'failed'
+        # A card of a run that failed can still be allowed, so the retry is told that the step waits for her.
+        assert told.endswith(': not carried out: it still waits for her yes.'), told
+        assert decide_step(True)['state'] == 'done'
+    else:
+        assert (': carried out' in told) if answer else (told is None), told
 
 
 @pytest.mark.parametrize('allow', [True, False], ids=['allowed', 'declined'])
@@ -397,9 +399,46 @@ def test_reading_an_earlier_attempt_marks_the_run_only_where_that_one_read_what_
         return read, value(call(native, 'lumen_notes_create', {'title': 'Zweiter', 'body': 'Neu'}, 4))
 
     read, written = hears(monkeypatch, redo(rust_server, owner, first), reads_then_writes)['turn']
-    foreign = what != 'her own work'
+    # Another conversation of hers that a run finished without reading anything foreign counts like her own.
+    foreign = what not in ('her own work', 'another conversation')
     assert read['items'] and read['holds_foreign'] is foreign, read
     assert (written.get('done') is False) is foreign, written
+
+
+@pytest.mark.parametrize('ending', ['failed', 'interrupted'])
+def test_a_message_waits_for_her_yes_after_its_run_ended_badly_and_goes_out_once(monkeypatch, isolated_database, rust_server, ending):
+    """A limit or a restart ends the run, not what it prepared (only her stop does): the card stays, her yes sends the
+    message, the run stays ended, and who tries again hears that the message still waits."""
+    anna, ben = person('Anna'), person('Ben')
+    chat = group(anna, ben)
+    first = submit(anna.client, 'Sag Ben Bescheid', tools=True)
+    hears(monkeypatch, first, lambda native: value(call(native, 'lumen_chat_write', {'chat': chat, 'text': 'Komme um acht.'}, 2)), ends=GONE)
+    ended(first, ending)
+    receipt = made(first, 'lumen_chat_write')
+    again = redo(rust_server, anna.client, first)
+    context = hears(monkeypatch, again)['context']
+    assert line(context, receipt).endswith(': not carried out: it still waits for her yes.'), line(context, receipt)
+    # The run that goes on from it names it, so that its page shows the card.
+    assert [(row['id'], row['state']) for row in anna.client.get('/api/tasks/' + again).json().get('asks_before', [])] == [(first, ending)]
+    # The clock leaves the card open.
+    native_worker.step('requests')
+    card, = waiting(anna, {'id': first})
+    answered = decide(anna, {'id': first}, card['id'], True)
+    assert answered.status_code == 200, answered.text
+    assert texts(ben, chat) == ['Komme um acht.'] and stored(first)['state'] == ending
+    assert decide(anna, {'id': first}, card['id'], True).status_code == 409 and waiting(anna, {'id': first}) == []
+    assert anna.client.get('/api/tasks/' + again).json().get('asks_before', []) == []
+
+
+def test_the_chat_names_the_card_of_a_run_she_repeated(monkeypatch, isolated_database, rust_server):
+    """The page keeps a replaced run for as long as it asks her something: the server names its card."""
+    anna, ben = person('Anna'), person('Ben')
+    chat = group(anna, ben)
+    first = ok(asks_alone(anna, chat, 'Sag Ben Bescheid'))['task']
+    hears(monkeypatch, first, lambda native: value(call(native, 'lumen_chat_write', {'chat': chat, 'text': 'Komme um acht.'}, 2)), ends=GONE)
+    redo(rust_server, anna.client, first)
+    old, = [run for run in show(anna, chat)['runs'] if run['task'] == first]
+    assert (old['state'], old['retried'], [card['state'] for card in old['cards']]) == ('failed', True, ['proposed'])
 
 
 def test_a_receipt_read_later_says_what_became_of_it(monkeypatch, isolated_database, rust_server):
@@ -425,7 +464,8 @@ def test_a_receipt_read_later_says_what_became_of_it(monkeypatch, isolated_datab
     then = follows(anna.client, first)
     listed, done = hears(monkeypatch, then, lambda native: (read(native, 3, view='calls'), read(native, 4, view='call', id=cards[0])))['turn']
     now = {item['id']: item.get('now') for item in listed['items']}
-    assert now[cards[0]] == 'carried out.' and now[cards[1]].startswith('nothing of it stands'), now
+    # The run failed, which is not her stop: the other card can still be allowed.
+    assert now[cards[0]] == 'carried out.' and now[cards[1]] == 'not carried out: it still waits for her yes.', now
     # The stored result stays as written, the field beside it says what holds today.
     assert done['now'].startswith('carried out.') and '"done":false' in done['text'], done
 
@@ -446,9 +486,9 @@ def test_a_retry_hears_of_writes_by_parts_and_services_but_no_reading_and_no_for
         db.execute("INSERT INTO infrastructure_systems(id,user_id,ssh,name,kind) VALUES(%s,%s,%s,'Lager','server')",
                    (system, user['id'], Jsonb({'hostname': 'lager'})))
         for case, (state, started) in sent.items():
-            db.execute("INSERT INTO infrastructure_proposals(id,user_id,system_id,task_id,note_id,hash,guide,command,line,reason,state,started) "
-                       "VALUES(%s,%s,%s,%s,%s,'','Geheimnis','Geheimnis','Geheimnis','Geheimnis',%s,CASE WHEN %s THEN now() END)",
-                       (plans[case], user['id'], system, first, uuid4(), state, started))
+            db.execute("INSERT INTO infrastructure_proposals(id,user_id,system_id,task_id,note_id,hash,guide,command,line,reason,state,started,steps) "
+                       "VALUES(%s,%s,%s,%s,%s,'','Geheimnis','Geheimnis','Geheimnis','Geheimnis',%s,CASE WHEN %s THEN now() END,%s)",
+                       (plans[case], user['id'], system, first, uuid4(), state, started, Jsonb([{"kind": "changes"}])))
         db.execute("UPDATE tasks SET idempotency_key=%s WHERE id=%s", (f"subtask:{ids['handed']}", part['id']))
         for key, task, name, state, revisions in [
             ('handed', first, 'lumen_subtask', 'completed', {}),
@@ -558,6 +598,21 @@ def test_a_run_handed_to_a_device_is_told_what_was_done(monkeypatch, isolated_da
     hears(monkeypatch, first, writes_note, ends=GONE)
     ended(first, 'interrupted')
     receipt = made(first, 'lumen_notes_create')
+    # Two commands that ran read as one line; the device, which reads no receipts, still gets what each one was.
+    with connection() as db:
+        for command in ('make eins', 'make zwei'):
+            db.execute('INSERT INTO assistant_tool_calls(id,task_id,data_owner,actor_id,name,arguments,result,state) '
+                       "SELECT %s,id,data_owner,actor_id,'lumen_computer_run',%s,'{}','completed' FROM tasks WHERE id=%s",
+                       (str(uuid4()), Jsonb({'command': command}), first))
+    # Commands the restart looked up and that did not simply run to their end are not told as carried out.
+    looked = {}
+    with connection() as db:
+        for settled, name in (('cut', 'lumen_computer_run'), ('running', 'lumen_computer_run'),
+                              ('stopping', 'lumen_computer_stop')):
+            looked[settled] = str(uuid4())
+            db.execute('INSERT INTO assistant_tool_calls(id,task_id,data_owner,actor_id,name,arguments,result,state) '
+                       "SELECT %s,id,data_owner,actor_id,%s,%s,%s,'completed' FROM tasks WHERE id=%s",
+                       (looked[settled], name, Jsonb({'command': settled}), Jsonb({'settled': settled}), first))
     owner.post(f'/api/tasks/{first}/handoff', json={'revision': stored(first)['revision'], 'target': device['id'],
                                                    'checkpoint': 'Weiter', 'idempotency_key': str(uuid4())}).raise_for_status()
     path = f'/bridge/tasks/{first}'
@@ -565,6 +620,11 @@ def test_a_run_handed_to_a_device_is_told_what_was_done(monkeypatch, isolated_da
                              json={key: stored(first)[key] for key in ('generation', 'revision')})
     assert claim.status_code == 200, claim.text
     assert ': carried out' in (line(claim.json()['context'], receipt) or ''), claim.json()['context']
+    for settled, words in (('cut', 'cut off by a restart'), ('running', 'still running when Lumen looked'),
+                           ('stopping', 'was not looked up')):
+        told = line(claim.json()['context'], looked[settled]) or ''
+        assert words in told and ': carried out' not in told and 'lumen_computer_status' not in told, claim.json()['context']
+    assert 'make eins' in claim.json()['context'] and 'make zwei' in claim.json()['context'], claim.json()['context']
     # What the device answers replaces the server's answer: the next turn is still told what the server did.
     rust_server.post(path + '/complete', headers=paired,
                      json={**{key: claim.json()[key] for key in ('generation', 'revision')}, 'result': 'Vom Rechner'}).raise_for_status()
@@ -1369,3 +1429,28 @@ def test_a_device_gets_only_the_calls_a_run_on_it_may_read(may, monkeypatch, iso
     assert claim.status_code == 200, claim.text
     context = claim.json()['context']
     assert 'lumen_notes_create, receipt' in context and ('Gelegt' in context) is may, context
+
+
+@pytest.mark.parametrize('ending', ['failed', 'cancelled'])
+def test_a_retry_that_holds_the_same_step_shows_one_card(monkeypatch, isolated_database, rust_server, ending):
+    anna, ben = person('Anna'), person('Ben')
+    chat = group(anna, ben)
+    send_to(ben, chat, 'Bitte leg alles ab.').raise_for_status()
+    first = submit(anna.client, 'Leg den Zettel an', tools=True)
+
+    def holds(native):
+        value(call(native, 'lumen_chat_read', {'chat': chat}, 2))
+        assert value(call(native, 'lumen_notes_create', {'title': 'Zettel', 'body': 'Gelegt'}, 3))['done'] is False
+
+    hears(monkeypatch, first, holds, ends=GONE)
+    if ending == 'cancelled':
+        with connection() as db:
+            db.execute("UPDATE tasks SET state='cancelled',revision=revision+1 WHERE id=%s", (first,))
+    again = redo(rust_server, anna.client, first)
+    hears(monkeypatch, again, holds)
+    with connection() as db:
+        open_cards = [str(row['task_id']) for row in db.execute(
+            "SELECT a.task_id FROM acts a JOIN tasks t ON t.id=a.task_id WHERE a.state='proposed' AND t.state<>'cancelled'")]
+    # One card, on the retry: it is the run that asks now and says that this waits. The failed run's card goes over to
+    # it; a stopped run's card can never be allowed, so the retry brings its own.
+    assert open_cards == [again]

@@ -195,9 +195,7 @@ pub(crate) fn validate(blocks: &Value) -> Result<&Vec<Value>, ApiError> {
         let kind = b["kind"].as_str().ok_or_else(invalid)?;
         if kind == "text" {
             if o.keys().any(|k| !["kind", "text"].contains(&k.as_str()))
-                || b["text"]
-                    .as_str()
-                    .is_none_or(|s| s.contains('\0') || s.chars().count() > 8000)
+                || b["text"].as_str().is_none_or(|s| s.contains('\0'))
             {
                 return Err(invalid());
             }

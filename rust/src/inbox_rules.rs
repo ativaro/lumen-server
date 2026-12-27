@@ -87,10 +87,22 @@ pub(crate) struct Rule {
     pub plan: Value,
     #[serde(default)]
     pub policy: String,
+    /// Set by `prepare`: the run that writes it has read what others wrote (`code_writes::mark_foreign`).
+    #[serde(skip)]
+    pub foreign: bool,
 }
 pub(crate) async fn create_in(tx: &mut RequestTransaction, body: Rule) -> Result<Value, ApiError> {
     let plan = plan(body.plan)?;
-    crate::code_library::insert_automation(tx, body.id, &body.name, "", &plan, &body.policy).await
+    crate::code_library::insert_automation(
+        tx,
+        body.id,
+        &body.name,
+        "",
+        &plan,
+        &body.policy,
+        body.foreign,
+    )
+    .await
 }
 
 #[derive(Deserialize)]
@@ -102,6 +114,8 @@ struct TaskAutomation {
     plan: Value,
     #[serde(default)]
     policy: String,
+    #[serde(skip)]
+    foreign: bool,
 }
 
 async fn task_in(
@@ -142,6 +156,7 @@ async fn task_in(
         &description,
         &plan,
         &body.policy,
+        body.foreign,
     )
     .await
 }
@@ -199,6 +214,7 @@ pub(crate) async fn prepare(
     tx: &mut RequestTransaction,
     id: Uuid,
     arguments: Value,
+    foreign: bool,
 ) -> Result<Value, ApiError> {
     let body: Preparation = serde_json::from_value(arguments).map_err(|_| invalid())?;
     let plan = checked_plan(body.plan)?;
@@ -215,6 +231,7 @@ pub(crate) async fn prepare(
                 name: body.name,
                 plan,
                 policy: body.policy,
+                foreign,
             },
             None,
         )
@@ -227,6 +244,7 @@ pub(crate) async fn prepare(
                 name: body.name,
                 plan,
                 policy: body.policy,
+                foreign,
             },
         )
         .await

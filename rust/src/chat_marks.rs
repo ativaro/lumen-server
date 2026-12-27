@@ -65,7 +65,7 @@ pub(crate) async fn plan(
         return Err(invalid());
     }
     type Row = (Uuid, Uuid, String, Option<String>, Option<String>);
-    let rows: Vec<Row> = sqlx::query_as("SELECT m.id,m.sender_id,CASE WHEN char_length(m.body)>80 THEN left(m.body,80)||'…' ELSE m.body END,m.file->>'name',k.label FROM chat_messages m LEFT JOIN chat_marks k ON k.message_id=m.id WHERE m.chat_id=$1 AND m.seq=ANY($2) AND m.seq>$3 AND m.note IS NULL AND m.withdrawn IS NULL ORDER BY m.seq")
+    let rows: Vec<Row> = sqlx::query_as("SELECT m.id,m.sender_id,CASE WHEN char_length(lumen_chat_words(m))>80 THEN left(lumen_chat_words(m),80)||'…' ELSE lumen_chat_words(m) END,m.file->>'name',k.label FROM chat_messages m LEFT JOIN chat_marks k ON k.message_id=m.id WHERE m.chat_id=$1 AND m.seq=ANY($2) AND m.seq>$3 AND m.note IS NULL AND m.withdrawn IS NULL ORDER BY m.seq")
         .bind(chat)
         .bind(&numbers)
         .bind(floor)

@@ -1,5 +1,6 @@
-use super::{Client, fields, invalid};
+use super::{Client, fields, invalid, unnamed_stay};
 use crate::api::ApiError;
+use crate::held::Watched as _;
 use axum::http::StatusCode;
 use jiff::{Timestamp, tz::TimeZone};
 use serde_json::{Value, json};
@@ -60,9 +61,13 @@ impl Client {
         let path = values["path"].as_str().ok_or_else(invalid)?;
         self.writable(calendar).await?;
         let mut before = Value::Null;
+        let filled;
+        let mut values = values;
         if !path.is_empty() {
             let (original, _) = self.page(self.endpoint(calendar, path)?).await?;
             before = fields(false, &original)?;
+            filled = unnamed_stay(values, &before);
+            values = &filled;
             if before["etag"] != values["etag"]
                 || before["recurring"] == true
                 || before["invited"] == true
@@ -143,7 +148,7 @@ impl Client {
         if !event.is_empty() {
             request = request.header("If-Match", payload["etag"].as_str().ok_or_else(invalid)?);
         }
-        let response = request.send().await.map_err(|_| invalid())?;
+        let response = request.watched().send().await.map_err(|_| invalid())?;
         Ok(response.status().as_u16())
     }
 }

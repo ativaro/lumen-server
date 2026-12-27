@@ -89,7 +89,7 @@ export function ProjectConversation({task,changed,close,dirty,project,createdTas
       {({stopping,stop,say}) =>
       <form className="lpj-composer" onSubmit={e=>{e.preventDefault();void send(say);}}>
         <label className="sr-only" htmlFor="project-followup">{tr('Frage zum Projekt')}</label>
-        <textarea id="project-followup" value={prompt} rows={3} maxLength={12000} disabled={busy||voiceBusy} onChange={e=>setPrompt(e.target.value)}
+        <textarea id="project-followup" value={prompt} rows={3} disabled={busy||voiceBusy} onChange={e=>setPrompt(e.target.value)}
           placeholder={tr(active&&say?'Lumen noch etwas sagen …':'Was möchtest du über dein Projekt wissen?')} onKeyDown={e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.nativeEvent.isComposing){e.preventDefault();void send(say);}}}/>
         <div className="lpj-composer-actions">
           <ProjectDictation disabled={busy||active} field="project-followup" onBusy={setVoiceBusy} onText={text=>setPrompt(old=>(old?old+'\n':'')+text)}/>

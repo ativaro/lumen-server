@@ -126,9 +126,10 @@ async page => {
   };
   const reader = () => page.locator('.ch-read');
   const readCard = () => page.locator('.ch-message button.lk-card');
-  // One sentence says who reads: before something is let be read, by every way, and under one's message after.
+  // One sentence says who reads: before something is let be read, by every way. Under one's message after stands the
+  // way to end it, and the sentence only where it can be let be read again.
   const said = 'Alle im Chat und ihr Lumen können das lesen, auch spätere Änderungen.';
-  const sentence = () => page.locator('.ch-pending').getByText(said), under = () => page.locator('.ch-message .lk-unseen').getByText(said);
+  const sentence = () => page.locator('.ch-pending').getByText(said), under = () => page.locator('.ch-message .lk-unseen');
   const wide = { width: 1280, height: 800 }, narrow = { width: 390, height: 780 };
 
   // --- the reader: the card says whose it is and that it is read here; the view shows the note whole, read only.
@@ -164,7 +165,8 @@ async page => {
 
   // --- the sender: one tap ends it, one tap lets it be read again.
   await open(anna, wide);
-  await under().waitFor();
+  await under().first().waitFor();
+  assert(await page.locator('.ch-message').getByText(said).count() === 0, 'a standing sentence under her own message');
   await shot(`breit-absender-${theme}`);
   await page.getByRole('button', { name: 'Nicht mehr lesen lassen' }).click();
   await page.getByText('Freigabe beendet. Ben sieht über diesen Verweis nichts.').waitFor();
@@ -230,13 +232,13 @@ async page => {
   assert(await page.locator('.ch-head').isVisible(), 'closing left the chat');
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'sideways scrolling on the phone');
   await open(anna, narrow);
-  await under().waitFor();
+  await under().first().waitFor();
   await shot(`handy-absender-${theme}`);
 
-  // With a guest in the chat the same sentence says so, under the message and before sending.
+  // With a guest in the chat the sentence says so before sending.
   guests = [{ id: id(8), name: 'Gisela' }];
   await open(anna, wide);
-  await under().filter({ hasText: 'Gäste sehen es nicht.' }).waitFor();
+  await under().first().waitFor();
   await page.getByRole('button', { name: 'Aus Lumen', exact: true }).first().click();
   await page.getByRole('button', { name: `${title} an die Nachricht hängen` }).click();
   await sentence().filter({ hasText: 'Gäste sehen es nicht.' }).waitFor();
@@ -275,10 +277,11 @@ async page => {
   // One from before is read once she says so in its menu, which tells who reads it; and she can end it there.
   old = true;
   await open(anna, wide);
-  // Under a file from her device: who can open it, and the way to end that.
+  // Under a file from her device nothing stands for good; its menu takes the message back.
   const device = page.locator('.ch-message').filter({ hasText: 'Rechnung.pdf' });
-  await device.getByText('Wer diese Nachricht sieht, kann die Datei öffnen.').waitFor({ timeout: 6000 });
-  await device.getByRole('button', { name: 'Nachricht zurücknehmen' }).click();
+  await device.getByRole('button', { name: /^Aktionen/ }).click({ timeout: 6000 });
+  assert(await device.locator('.lk-unseen').filter({ hasText: 'kann die Datei öffnen' }).count() === 0, 'a standing hint under her own file');
+  await device.getByRole('button', { name: 'Zurücknehmen', exact: true }).click();
   const takeBack = page.locator('dialog').filter({ hasText: 'Nachricht zurücknehmen?' });
   await takeBack.waitFor();
   await page.keyboard.press('Escape');
@@ -353,7 +356,7 @@ async page => {
     await reader().getByRole('cell', { name: '12.400 €' }).waitFor();
     await shot(`handy-leser-${theme}`);
     await open(anna, wide);
-    await under().waitFor();
+    await under().first().waitFor();
     await shot(`breit-absender-${theme}`);
     await page.getByRole('button', { name: 'Aus Lumen', exact: true }).first().click();
     await page.getByRole('button', { name: `${title} an die Nachricht hängen` }).click();
@@ -379,7 +382,7 @@ async page => {
       await shot(`${name}-weiterleiten-${theme}`);
       guests = [{ id: id(8), name: 'Gisela' }];
       await open(anna, size);
-      await under().filter({ hasText: 'Gäste sehen es nicht.' }).waitFor();
+      await under().first().waitFor();
       assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'sideways scrolling with the longer sentence');
       await shot(`${name}-gaeste-${theme}`);
       guests = []; lent = false;
@@ -533,8 +536,8 @@ async page => {
   await readCard().filter({ hasText: 'Notes · from Anna · read only here' }).click();
   await reader().getByText(/^From Anna · as of today \d\d:\d\d.* · read only$/).waitFor();
   await open(anna, wide);
-  await page.getByText('Everyone in the chat and their Lumen can read it, including later changes.').waitFor();
   await page.getByRole('button', { name: 'Stop letting them read it' }).waitFor();
+  assert(await page.locator('.ch-message').getByText('Everyone in the chat and their Lumen can read it').count() === 0, 'a standing sentence under her own message');
 
   assert(!errors.length, errors.join('\n'));
 }

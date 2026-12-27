@@ -3,7 +3,8 @@ import { Check, Copy } from "lucide-react";
 import { api } from "./api";
 import { tr, locale } from "./i18n";
 import { connectionPlace } from "./remote-mcp";
-import { daytime, eventOutcomes, type Action, type Routine } from "./routines";
+import { eventOutcomes, type Action, type Routine } from "./routines";
+import { daytime } from "./routine-words";
 import { chatTitles, type ChatChoice } from "./routine-chat";
 import type { InboxAccount } from "./inbox-accounts";
 
@@ -77,7 +78,7 @@ export function RoutineEditor({ action, routine, ask, onDirty, onClose, chats, c
   const [sources, setSources] = useState(new Set(routine?.source_ids ?? []));
   const [serviceIds, setServiceIds] = useState(new Set((routine?.service_refs ?? []).map(ref => ref.id)));
   const [notes, setNotes] = useState<Choice[]>([]);
-  const [services, setServices] = useState<Choice[]>([]);
+  const [services, setServices] = useState<Choice[] | null>(null);
   const [connections, setConnections] = useState<Connection[]>([]);
   const [quiet, setQuiet] = useState<[number, number] | null>(null);
   useEffect(() => { void api<{ quiet_from: number; quiet_until: number }>("/notifications/delivery").then(d => setQuiet([d.quiet_from, d.quiet_until]), () => setQuiet(null)); }, []);
@@ -95,7 +96,7 @@ export function RoutineEditor({ action, routine, ask, onDirty, onClose, chats, c
 
   useEffect(() => {
     api<Choice[]>("/documents?kind=note&ai_only=true").then(setNotes, () => setNotes([]));
-    api<(Choice & { always_on?: boolean })[]>("/services").then(rows => setServices(rows.filter(row => row.always_on)), () => setServices([]));
+    api<(Choice & { always_on?: boolean })[]>("/services").then(rows => setServices(rows.filter(row => row.always_on)), () => setServices(null));
     api<Connection[]>("/services/mcp").then(all => {
       // Without the switch a connection serves the person's apps alone: a routine gets none of its tools.
       const rows = all.filter(row => row.allow_tools);
@@ -144,6 +145,8 @@ export function RoutineEditor({ action, routine, ask, onDirty, onClose, chats, c
   const senders = mail || talk ? pieces(form.senders) : [];
   const words = talk ? pieces(form.words) : [];
   const mayGrant = serviceIds.size === 0;
+  // A chosen service that was removed since still belongs to the routine: it is shown, so it can be taken out.
+  const gone = services ? [...serviceIds].filter(id => !services.some(service => service.id === id)) : [];
   const used = mayGrant ? connections.filter(c => chosen.has(c.id)) : [];
   const body = () => {
     const [hour, minute] = form.at.split(":").map(Number);
@@ -333,6 +336,10 @@ export function RoutineEditor({ action, routine, ask, onDirty, onClose, chats, c
               </label>
             )}
 
+            {form.trigger === "document.changed" && (
+              <p className="muted">{tr("Die Routine startet, sobald eine Minute lang niemand mehr an der Notiz schreibt.")}</p>
+            )}
+
             {mail && (
               <>
                 <label>{tr("Posteingang")}
@@ -381,7 +388,7 @@ export function RoutineEditor({ action, routine, ask, onDirty, onClose, chats, c
             )}
 
             <h2 id="routine-flow-prompt">{tr("Was soll Lumen tun?")}</h2>
-            <textarea aria-labelledby="routine-flow-prompt" value={form.prompt} maxLength={20000} rows={4} onChange={event => set({ prompt: event.target.value })}
+            <textarea aria-labelledby="routine-flow-prompt" value={form.prompt} rows={4} onChange={event => set({ prompt: event.target.value })}
               placeholder={tr("Was soll Lumen prüfen oder erledigen?")} />
             {hint && <p className="muted">{tr(hint)}</p>}
             <div className="routine-chips" role="group" aria-label={tr("Sätze anhängen")}>
@@ -425,7 +432,7 @@ export function RoutineEditor({ action, routine, ask, onDirty, onClose, chats, c
               )}
               {used.length > 0 && <small className="muted">{tr("Das Speichern der Freigabe beendet den Dienstzugriff gerade laufender Aufträge.")}</small>}
             </fieldset>
-            {services.length > 0 && (
+            {services && services.length + gone.length > 0 && (
               <fieldset>
                 <legend>{tr("Dienstquellen für KI-Prüfungen")}</legend>
                 <div className="routine-flow-list">
@@ -435,8 +442,14 @@ export function RoutineEditor({ action, routine, ask, onDirty, onClose, chats, c
                       <span><strong>{service.title}</strong><small>{service.origin}</small></span>
                     </label>
                   ))}
+                  {gone.map(id => (
+                    <label className="routine-flow-choice" key={id}>
+                      <input type="checkbox" checked onChange={() => { setServiceIds(toggled(serviceIds, id, false)); onDirty(true); }} />
+                      <span><strong>{tr("Dienst nicht mehr verfügbar")}</strong><small>{tr("Abwählen, damit sich die Routine speichern lässt.")}</small></span>
+                    </label>
+                  ))}
                 </div>
-                <small className="muted">{tr("Nur ausgewählte, dauerhaft freigegebene Dienste. Routinen verwenden ausschließlich lesende Aktionen.")}</small>
+                <small className="muted">{tr("Nur ausgewählte, dauerhaft freigegebene Dienste. Routinen lesen dort; eine Änderung wartet als Karte, bis du sie erlaubst.")}</small>
               </fieldset>
             )}
 

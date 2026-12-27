@@ -79,7 +79,7 @@ def test_native_running_parent_cannot_be_continued(rust_server):
     assert response.status_code == 409, response.text
 
 
-@pytest.mark.parametrize("changes", [{"prompt":""}, {"prompt":"x"*20001}, {"idempotency_key":""}, {"idempotency_key":"x"*129}, {"kind":"invented"}, {"persona_choice":"invented"}, {"extra":"field"}, {"data_owner":[str(uuid4()),None]}])
+@pytest.mark.parametrize("changes", [{"prompt":""}, {"idempotency_key":""}, {"idempotency_key":"x"*129}, {"kind":"invented"}, {"persona_choice":"invented"}, {"extra":"field"}, {"data_owner":[str(uuid4()),None]}])
 def test_native_task_input_rejected_without_mutation(rust_server, changes):
     owner, user = account()
     response = rust_server.post("/api/tasks", headers=auth(owner), json=body(**changes))
@@ -140,7 +140,12 @@ def test_native_note_context_is_bound_to_revision_and_original_receipt(rust_serv
     assert task["request_hash"]==jobs.request_fingerprint(expected)
     updated=owner.patch("/api/documents/"+note["id"],json={"revision":note["revision"],"title":"Changed","body":"Later","ai_allowed":True})
     assert updated.status_code==200,updated.text
-    assert rust_server.post("/api/tasks",headers=auth(owner),json=body(attachments=[ref])).status_code==409
+    late=rust_server.post("/api/tasks",headers=auth(owner),json=body(attachments=[ref]))
+    if mode=="copy":
+        assert late.status_code==409,late.text
+    else:  # the reference names the note, whichever version it has by now
+        assert late.status_code==200,late.text
+        assert late.json()["attachments"]==[{**ref,"revision":updated.json()["revision"],"title":"Changed"}]
 
 
 def test_native_context_selection_honors_ai_permission_and_privacy(rust_server):

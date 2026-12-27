@@ -49,6 +49,15 @@ macro_rules! written {
     };
 }
 
+/// A note saves itself while it is written: a change of it is news once nothing more came for a minute.
+macro_rules! rested {
+    ($event:literal) => {
+        concat!("(", $event, ".created<clock_timestamp()-interval '1 minute' AND NOT EXISTS(SELECT 1 FROM events n WHERE n.subject=",
+            $event, ".subject AND n.kind=", $event, ".kind AND n.id>", $event, ".id))")
+    };
+}
+pub(crate) use rested;
+
 fn mail_account(row: &Value) -> Result<Option<Uuid>, ApiError> {
     if row["mail_account"].is_null() {
         Ok(None)
@@ -208,8 +217,8 @@ async fn due(
         Err(error) if busy(&error) => return Ok(0),
         Err(error) => return Err(error.into()),
     };
-    let row:Option<Json<Value>>=sqlx::query_scalar("SELECT to_jsonb(r) FROM routines r WHERE r.id=$1 AND r.enabled AND r.next_run<=$2::text::timestamptz AND r.user_id=$3 AND r.revision=$4 AND lumen_data_role(r.data_owner) IN ('manager','editor') FOR UPDATE SKIP LOCKED")
-        .bind(id).bind(now.to_string()).bind(actor).bind(seed["revision"].as_i64().ok_or_else(invalid)?).fetch_optional(tx.connection()).await?;
+    let row:Option<Json<Value>>=sqlx::query_scalar("SELECT to_jsonb(r) FROM routines r WHERE r.id=$1 AND r.enabled AND (r.next_run<=$2::text::timestamptz OR $5) AND r.user_id=$3 AND r.revision=$4 AND lumen_data_role(r.data_owner) IN ('manager','editor') FOR UPDATE SKIP LOCKED")
+        .bind(id).bind(now.to_string()).bind(actor).bind(seed["revision"].as_i64().ok_or_else(invalid)?).bind(seed["woken"] == true).fetch_optional(tx.connection()).await?;
     let Some(row) = row.map(|v| v.0) else {
         return Ok(0);
     };
@@ -254,7 +263,7 @@ async fn due(
         .execute(tx.connection())
         .await?;
     let active: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM tasks WHERE routine_id=$1 AND state IN ('queued','running'))",
+        "SELECT EXISTS(SELECT 1 FROM tasks WHERE routine_id=$1 AND state IN ('queued','running','waiting_approval'))",
     )
     .bind(id)
     .fetch_one(tx.connection())
@@ -326,7 +335,7 @@ async fn ordinary(
     // Only the events after the last one seen: this is asked every few seconds.
     // An event of a chat (a message, a meeting that ended) belongs to the one routine whose watching it came from
     // (`share::watchers`, `meeting_end`): what another routine of the same person watches there is not this one's.
-    let latest: i64 = sqlx::query_scalar(concat!("SELECT coalesce(max(id),0) FROM events WHERE kind=$1 AND id>$2 AND (kind NOT IN ('chat.message','meeting.ended') OR payload->>'routine'=$3) AND ", written!()))
+    let latest: i64 = sqlx::query_scalar(concat!("SELECT coalesce(max(id),0) FROM events e WHERE kind=$1 AND id>$2 AND (kind NOT IN ('chat.message','meeting.ended') OR payload->>'routine'=$3) AND ", written!(), " AND (kind<>'document.changed' OR ", rested!("e"), ")"))
         .bind(trigger)
         .bind(row["last_event"].as_i64().ok_or_else(invalid)?)
         .bind(id.to_string())
@@ -356,7 +365,7 @@ async fn ordinary(
             .await?;
         return Ok(false);
     }
-    // A wake of Lumen's own: end date, quiet time, share of the budget, idle stop and a busy conversation.
+    // A wake of Lumen's own: end date, quiet time, idle stop and a busy conversation.
     if let Some(hold) = crate::wake::gate(tx, row, now).await? {
         crate::wake::hold(tx, id, hold).await?;
         return Ok(false);
@@ -485,7 +494,8 @@ pub(crate) fn narrowed(row: &Value) -> Vec<String> {
 }
 
 /// What came after the event the routine saw last, up to `until`, as data below its text; `None` for nothing.
-/// What Lumen remembers about the person is no news, and neither is what this routine caused itself.
+/// What Lumen remembers about the person is no news, and neither is what this routine caused itself. A note that goes on
+/// being written after `until` is named by the start its later change brings.
 async fn arrived(
     tx: &mut RequestTransaction,
     row: &Value,
@@ -495,7 +505,7 @@ async fn arrived(
     let own = policy::origin(&[], tx.session.id, policy::id(row, "id")?)
         .map_err(|_| invalid())?
         .concat();
-    let new: Vec<(Json<Value>, i64)> = sqlx::query_as(concat!("SELECT jsonb_strip_nulls(jsonb_build_object('art',kind,'id',subject,'projekt',project_id,'konto',payload->>'account','ab',min(CASE WHEN kind IN ('chat.message','meeting.ended') THEN (payload->>'seq')::bigint END),'bis',max(CASE WHEN kind IN ('chat.message','meeting.ended') THEN (payload->>'seq')::bigint END))),count(*) OVER() FROM events e WHERE id>$1 AND id<=$2 AND kind=ANY($3) AND NOT (kind='document.changed' AND coalesce(payload->>'kind','')='memory') AND NOT jsonb_exists(coalesce(payload->'automation_origin','[]'::jsonb),$4) AND (kind NOT IN ('chat.message','meeting.ended') OR payload->>'routine'=$7) AND (kind<>'mail.received' OR ", mail_matches!("6","8"), ") AND ", written!(), " GROUP BY kind,subject,project_id,payload->>'account' ORDER BY max(id) DESC LIMIT $5"))
+    let new: Vec<(Json<Value>, i64)> = sqlx::query_as(concat!("SELECT jsonb_strip_nulls(jsonb_build_object('art',kind,'id',subject,'projekt',project_id,'konto',payload->>'account','ab',min(CASE WHEN kind IN ('chat.message','meeting.ended') THEN (payload->>'seq')::bigint END),'bis',max(CASE WHEN kind IN ('chat.message','meeting.ended') THEN (payload->>'seq')::bigint END))),count(*) OVER() FROM events e WHERE id>$1 AND id<=$2 AND kind=ANY($3) AND NOT (kind='document.changed' AND coalesce(payload->>'kind','')='memory') AND NOT jsonb_exists(coalesce(payload->'automation_origin','[]'::jsonb),$4) AND (kind NOT IN ('chat.message','meeting.ended') OR payload->>'routine'=$7) AND (kind<>'mail.received' OR ", mail_matches!("6","8"), ") AND ", written!(), " AND NOT (kind='document.changed' AND EXISTS(SELECT 1 FROM events n WHERE n.subject=e.subject AND n.kind=e.kind AND n.id>$2)) GROUP BY kind,subject,project_id,payload->>'account' ORDER BY max(id) DESC LIMIT $5"))
         .bind(row["last_event"].as_i64().ok_or_else(invalid)?).bind(until).bind(kinds).bind(own).bind(TOLD).bind(narrowed(row)).bind(policy::id(row, "id")?.to_string()).bind(mail_account(row)?)
         .fetch_all(tx.connection()).await?;
     let Some(total) = new.first().map(|v| v.1) else {
@@ -521,9 +531,26 @@ pub(crate) async fn publish(
     input: &str,
     server: &str,
 ) -> Result<Option<Uuid>, ApiError> {
-    if row["origin"] == "lumen" {
-        return crate::wake::publish(tx, row, key, origin, input, server).await;
+    let made = if row["origin"] == "lumen" {
+        crate::wake::publish(tx, row, key, origin, input, server).await?
+    } else {
+        stored(tx, row, key, origin, input).await?
+    };
+    // What an event brought is written into the prompt for good, its row in `routine_events` only for days.
+    if let Some(task) = made.filter(|_| input.contains(crate::routine_events::EVENT)) {
+        crate::outflow::stated(tx, task, json!({"foreign":true})).await?;
     }
+    Ok(made)
+}
+
+/// The run of a routine the person wrote.
+async fn stored(
+    tx: &mut RequestTransaction,
+    row: &Value,
+    key: &str,
+    origin: &[String],
+    input: &str,
+) -> Result<Option<Uuid>, ApiError> {
     let id = policy::id(row, "id")?;
     let task = Uuid::new_v4();
     // What an event brought stands below the text of the routine in the prompt, and `engine_trace.event_from` says where the text of the
@@ -533,6 +560,7 @@ pub(crate) async fn publish(
     if inserted.is_some() {
         crate::task_create::mark(tx, task, crate::task_create::Start::Clock).await?;
         policy::bind(tx, task, origin).await?;
+        crate::chat::job(tx, task).await?;
         sqlx::query("INSERT INTO outbox(task_id) VALUES($1)")
             .bind(task)
             .execute(tx.connection())
@@ -553,8 +581,7 @@ pub(crate) enum External {
     Later,
 }
 
-pub(crate) const EVENT_BUSY: &str =
-    "Diese Routine läuft noch. Das Ereignis wurde nicht übernommen.";
+pub(crate) const EVENT_BUSY: &str = "Diese Routine läuft noch oder wartet auf deine Erlaubnis. Das Ereignis wurde nicht übernommen.";
 pub(crate) const EVENT_BUDGET: &str =
     "Das KI-Budget für automatische Läufe ist ausgeschöpft. Das Ereignis wurde nicht übernommen.";
 
@@ -600,7 +627,7 @@ pub(crate) async fn external(
         return Ok(External::Duplicate);
     }
     let active: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM tasks WHERE routine_id=$1 AND state IN ('queued','running'))",
+        "SELECT EXISTS(SELECT 1 FROM tasks WHERE routine_id=$1 AND state IN ('queued','running','waiting_approval'))",
     )
     .bind(id)
     .fetch_one(tx.connection())
@@ -623,7 +650,6 @@ pub(crate) async fn external(
                 External::Closed
             }
             crate::wake::Hold::Wait(_) => External::Deferred("busy", EVENT_BUSY),
-            crate::wake::Hold::Share(_) => External::Deferred("budget", EVENT_BUDGET),
         });
     }
     if policy::burst(tx, &row, now).await? {

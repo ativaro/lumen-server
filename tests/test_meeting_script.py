@@ -5,11 +5,13 @@ LiveKit is the stand-in of `test_chat_meetings`, the recognizer the stand-in of 
 import base64
 import json
 import os
+import signal
 import threading
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
+from pathlib import Path
 
 import pytest
 
@@ -18,7 +20,7 @@ import tool_dispatch
 from database import connection
 from native_worker import execute, running_task
 from test_chat import CHATS, group, ok, send, texts
-from test_chat_lumen import asks_alone, claimed, decide, person, waiting
+from test_chat_lumen import asks_alone, claimed, decide, person, refused, waiting
 from test_chat_meetings import MEETINGS, act, enter, guest, livekit as livekit, meetings, report, start
 from test_rust_api import rust_server as rust_server  # noqa: F401  (fixture)
 from test_rust_audio_setup import wav
@@ -89,6 +91,341 @@ def test_a_slow_upload_holds_no_place_of_the_recognizer_and_no_second_one_of_its
     assert ok(said(rust_server, slow[0]))["line"], "free again"
 
 
+def recognizer(work):
+    """The stand-in recognizer anew, at the path the running server calls."""
+    native_worker.script(Path(os.environ["LUMEN_WHISPER_BIN"]), work)
+
+
+WROTE = """printf '%s' '{"transcription":[{"offsets":{"from":0,"to":900},"text":"Satz"}]}' > transcript.json"""
+
+
+def until(found):
+    ends = time.monotonic() + 30
+    while time.monotonic() < ends:
+        if found():
+            return
+        time.sleep(0.2)
+    raise AssertionError("not in time")
+
+
+def test_many_who_speak_at_once_are_all_written_however_long_it_takes(hearing, people, rust_server):
+    anna, ben, _ = people
+    meeting = ok(start(anna, group(anna, ben)))["id"]
+    link = meetings(anna)[meeting]["key"]
+    ok(act(anna, meeting, "script", on=True))
+    guests = [ok(enter(link, f"Gast {number}")) for number in range(25)]
+    recognizer("sleep 0.2\n" + WROTE)
+    # One after another by the time they spoke, handed in all at once: nobody is turned away.
+    with ThreadPoolExecutor(len(guests)) as pool:
+        answers = list(pool.map(lambda pair: said(rust_server, pair[1], age=(25 - pair[0]) * 3000), enumerate(guests)))
+    assert [answer.status_code for answer in answers] == [200] * 25, [answer.text for answer in answers]
+    assert any(answer.json().get("waiting") for answer in answers), "the page does not wait for a long line"
+    until(lambda: len(lines(anna, meeting)) == 25)
+    assert [row["from"] for row in lines(anna, meeting)] == [f"Gast {number} (Gast)" for number in range(25)]
+    assert not list(hearing.scratch.iterdir())
+
+
+def test_a_sentence_sent_late_keeps_its_time_and_one_sent_twice_is_written_once(hearing, people, rust_server):
+    anna, ben, _ = people
+    chat = group(anna, ben)
+    meeting = ok(start(anna, chat))["id"]
+    ok(act(anna, meeting, "script", on=True))
+    mine = ok(act(anna, meeting, "join"))
+
+    def hand(**params):
+        return ok(rust_server.post(f"{MEETINGS}/{meeting}/speech", params=params, content=wav(sample=b"\1\0"),
+                                   headers={"Content-Type": "audio/wav", "X-Lumen-Speak": mine["ticket"]}))
+
+    assert hand(age_ms=600_000, began=1)["line"]
+    assert hand(age_ms=601_000, began=1)["line"] is None, "sent again"
+    assert hand(age_ms=0, began=2)["line"]
+    first, _ = lines(anna, meeting)
+    with connection() as db:
+        ago = db.execute("SELECT extract(epoch FROM now()-said) AS s FROM meeting_lines WHERE seq=%s",
+                         (first["number"],)).fetchone()["s"]
+    assert 599 < ago < 660, ago
+    # What waited long has a later number; Lumen reads it where it was said, as the transcript shows it.
+    assert hand(age_ms=900_000, began=3)["line"]
+    task = running_task(anna.account, tools_enabled=True)
+    read = [row["number"] for row in tool_dispatch.invoke(task, "lumen_chat_read", dict(chat=chat))["messages"]
+            if row.get("spoken")]
+    assert read == [row["number"] for row in lines(anna, meeting)]
+    assert read[0] > read[1]
+
+
+def test_a_database_that_does_not_answer_for_a_moment_costs_no_sentence(hearing, people, rust_server):
+    anna, ben, _ = people
+    meeting = ok(start(anna, group(anna, ben)))["id"]
+    ok(act(anna, meeting, "script", on=True))
+    mine = ok(act(anna, meeting, "join"))
+
+    def rename(table, to):
+        with connection() as db:
+            db.execute(f"ALTER TABLE {table} RENAME TO {to}")
+
+    recognizer("sleep 2\n" + WROTE)
+    # First the check of the speaker gets no answer while the recognizer works, then the line cannot be written.
+    for count, table in enumerate(("chat_members", "meeting_lines"), 1):
+        assert ok(said(rust_server, mine))["waiting"]
+        rename(table, table + "_away")
+        time.sleep(3)
+        rename(table + "_away", table)
+        until(lambda: len(lines(anna, meeting)) == count)
+    assert [row["words"] for row in lines(anna, meeting)] == ["Satz", "Satz"]
+
+
+def hand(server, access, sample=b"\1\0", **params):
+    """As the page hands in: a recording, or with `ask` or `lost` nothing but what it knows."""
+    content = None if params.get("ask") or params.get("lost") else wav(sample=sample)
+    return server.post(f"{MEETINGS}/{access['meeting']}/speech", params=params, content=content,
+                       headers={"Content-Type": "audio/wav", "X-Lumen-Speak": access["ticket"]})
+
+
+def stamps(who, meeting):
+    """Each line's speaker, words and time in milliseconds, as its receipt names it."""
+    return [(row["from"], row["words"], round(datetime.fromisoformat(row["at"]).timestamp() * 1000))
+            for row in lines(who, meeting)]
+
+
+def when(taken):
+    return int(taken["receipt"].split(".")[0])
+
+
+@pytest.mark.parametrize("how", [signal.SIGTERM, signal.SIGKILL], ids=["update", "killed"])
+def test_a_server_that_starts_anew_costs_no_sentence_and_writes_none_twice(hearing, people, rust_server, how):
+    anna, ben, _ = people
+    chat = group(anna, ben)
+    meeting = ok(start(anna, chat))["id"]
+    ok(act(anna, meeting, "script", on=True))
+    mine = ok(act(anna, meeting, "join"))
+    theirs = ok(enter(meetings(anna)[meeting]["key"], "Jonas"))
+    bens = ok(act(ben, meeting, "join"))
+
+    recognizer(WROTE)
+    assert ok(hand(rust_server, mine, age_ms=9000, began=1))["line"]
+    recognizer("sleep 30\n" + WROTE)
+    waiting = [(access, began, ok(hand(rust_server, access, age_ms=age, began=began)))
+               for access, began, age in ((mine, 2, 6000), (theirs, 3, 4000), (mine, 4, 2000), (bens, 5, 1000))]
+    assert all(taken["waiting"] and taken["receipt"] for _, _, taken in waiting)
+    # Asked after, or sent again because the answer got lost: it is one and waits.
+    access, began, taken = waiting[0]
+    for again in (dict(ask=True, receipt=taken["receipt"]), dict()):
+        assert ok(hand(rust_server, access, began=began, **again)) == dict(line=None, waiting=True, receipt=taken["receipt"])
+    written = stamps(anna, meeting)
+    assert [row[:2] for row in written] == [("Anna", "Satz")]
+    # Ben leaves the chat while his waits.
+    ok(anna.client.delete(f"{CHATS}/{chat}/members/{ben.id}"))
+
+    ok(act(anna, meeting, "end"))
+    later(meeting, "ended")
+    recognizer(WROTE)
+    rust_server.rust_restart(how)
+    note = "[Hier fehlt etwas]"
+    notes = [("Jonas (Gast)", note, when(waiting[1][2])), ("Anna", note, when(waiting[2][2]))]
+    # Asked to end, the server says where something is missing, once per speaker and at their last that waited;
+    # killed, it cannot.
+    assert stamps(anna, meeting) == written + (notes if how == signal.SIGTERM else [])
+
+    # The room is not back yet. What was taken needs neither it nor the minute after the end, for a guest too.
+    hearing.status = 404
+    for access, began, taken in waiting[:3]:
+        assert ok(hand(rust_server, access, began=began, ask=True, receipt=taken["receipt"])) == dict(line=None, again=True)
+        # Without the server's word for it, or with another sound under it, it stays refused.
+        assert hand(rust_server, access, began=began).status_code == 409
+        assert hand(rust_server, access, began=began, sample=b"\2\0", receipt=taken["receipt"]).status_code == 422
+        ok(hand(rust_server, access, began=began, receipt=taken["receipt"]))
+    # Who has left the chat hands in nothing more.
+    access, began, taken = waiting[3]
+    assert hand(rust_server, access, began=began, receipt=taken["receipt"]).status_code == 409
+
+    expected = sorted(written + [(who, "Satz", when(taken)) for who, (_, _, taken) in
+                                 zip(("Anna", "Jonas (Gast)", "Anna"), waiting)], key=lambda row: row[2])
+    until(lambda: stamps(anna, meeting) == expected)
+    # Written is written: asked again or sent again, by this server or the next, it stays one.
+    for _ in range(2):
+        for access, began, taken in waiting[:3]:
+            assert ok(hand(rust_server, access, began=began, ask=True, receipt=taken["receipt"])) == dict(line=None)
+            assert ok(hand(rust_server, access, began=began, receipt=taken["receipt"])) == dict(line=None)
+            # A page that closes now leaves no note where its sentence stands.
+            assert ok(hand(rust_server, access, began=began, lost=True, receipt=taken["receipt"])) == dict(line=None)
+        rust_server.rust_restart(how)
+    assert stamps(anna, meeting) == expected
+
+
+def test_a_note_of_a_gap_goes_where_nothing_was_said_and_stays_where_nothing_comes(hearing, people, rust_server):
+    anna, ben, _ = people
+    meeting = ok(start(anna, group(anna, ben)))["id"]
+    ok(act(anna, meeting, "script", on=True))
+    mine = ok(act(anna, meeting, "join"))
+    theirs = ok(enter(meetings(anna)[meeting]["key"], "Jonas"))
+    recognizer("sleep 30\n" + WROTE)
+    quiet = ok(hand(rust_server, theirs, age_ms=5000, began=1))
+    # Behind a sentence that waits, so it waits as well, whatever it holds.
+    silent = ok(hand(rust_server, mine, age_ms=3000, began=2, sample=b"\0\0"))
+    assert silent["waiting"]
+    rust_server.rust_restart(signal.SIGTERM)
+    assert [row["words"] for row in lines(anna, meeting)] == ["[Hier fehlt etwas]"] * 2
+    recognizer(WROTE)
+    # Anna's turns out to have no words: its note goes. Jonas's page is gone: his stays.
+    assert ok(hand(rust_server, mine, began=2, sample=b"\0\0", receipt=silent["receipt"])) == dict(line=None)
+    until(lambda: stamps(anna, meeting) == [("Jonas (Gast)", "[Hier fehlt etwas]", when(quiet))])
+    # A page that closes before it noticed the new server says so for what it still held.
+    gone = ok(hand(rust_server, mine, began=3, ask=True, receipt=silent["receipt"].replace(".", "0.", 1)))
+    assert gone == dict(line=None, again=True), "a changed receipt is none"
+    recognizer("sleep 30\n" + WROTE)
+    held = ok(hand(rust_server, mine, age_ms=1000, began=4))
+    rust_server.rust_restart()
+    assert ok(hand(rust_server, mine, began=4, lost=True, receipt=held["receipt"]))["line"]
+    assert stamps(anna, meeting)[-1] == ("Anna", "[Hier fehlt etwas]", when(held))
+
+
+def test_the_lag_clears_when_the_last_that_waited_had_no_words(hearing, people, rust_server):
+    anna, ben, _ = people
+    meeting = ok(start(anna, group(anna, ben)))["id"]
+    ok(act(anna, meeting, "script", on=True))
+    mine = ok(act(anna, meeting, "join"))
+    theirs = ok(enter(meetings(anna)[meeting]["key"], "Jonas"))
+
+    def data():
+        return [(body["topic"], "late" in json.loads(base64.b64decode(body["data"])))
+                for method, body, _ in hearing.calls if method == "SendData"]
+
+    # The last that waits turns out to be noise: no caption comes, so the room is told. It is the longer recording.
+    recognizer("sleep 2\n[ $(wc -c < audio.wav) -gt 5000 ] && " + WROTE.replace("Satz", "[Musik]")
+               + " || " + WROTE)
+    ok(hand(rust_server, mine, age_ms=40_000, began=1))
+    ok(hand(rust_server, theirs, began=2, sample=b"\1\0\1\0"))
+    until(lambda: data() == [("line", True), ("caught-up", False)])
+    hearing.calls.clear()
+    assert ok(hand(rust_server, mine, began=3, sample=b"\0\0")) == dict(line=None), "nothing is ahead of it"
+    assert data() == [("caught-up", False)]
+
+
+def test_a_sentence_the_database_would_not_keep_is_handed_in_again(hearing, people, rust_server):
+    anna, ben, _ = people
+    meeting = ok(start(anna, group(anna, ben)))["id"]
+    ok(act(anna, meeting, "script", on=True))
+    mine = ok(act(anna, meeting, "join"))
+
+    def rename(table, to):
+        with connection() as db:
+            db.execute(f"ALTER TABLE {table} RENAME TO {to}")
+
+    recognizer("sleep 2\n" + WROTE)
+    taken = ok(hand(rust_server, mine, began=1))
+    ask = lambda: hand(rust_server, mine, began=1, ask=True, receipt=taken["receipt"])
+    rename("meeting_lines", "meeting_lines_away")
+    # Longer than all the pauses together: then the server forgets it and no longer says that it waits.
+    ends = time.monotonic() + 90
+    while ask().status_code == 200:
+        assert time.monotonic() < ends
+        time.sleep(1)
+    rename("meeting_lines_away", "meeting_lines")
+    assert ok(ask()) == dict(line=None, again=True)
+    recognizer(WROTE)
+    assert ok(hand(rust_server, mine, began=1, receipt=taken["receipt"]))["line"]
+    assert stamps(anna, meeting) == [("Anna", "Satz", when(taken))]
+
+
+def test_where_a_sentence_could_not_be_written_the_transcript_says_so(hearing, people, rust_server):
+    anna, ben, _ = people
+    chat = group(anna, ben)
+    meeting = ok(start(anna, chat))["id"]
+    ok(act(anna, meeting, "script", on=True))
+    mine = ok(act(anna, meeting, "join"))
+    theirs = ok(enter(meetings(anna)[meeting]["key"], "Jonas"))
+
+    def note(access):
+        return rust_server.post(f"{MEETINGS}/{meeting}/speech", params=dict(age_ms=1000, began=7, lost=True),
+                                headers={"X-Lumen-Speak": access["ticket"]})
+
+    # What the recognizer cannot do, after a second try.
+    recognizer("exit 1")
+    assert ok(said(rust_server, theirs, age=5000))["line"]
+    # What the page had and cannot send any more, said once.
+    hearing.status = 404
+    assert ok(note(mine))["line"] and ok(note(mine))["line"] is None
+    hearing.status = 200
+    assert [(row["from"], row["words"]) for row in lines(anna, meeting)] == [
+        ("Jonas (Gast)", "[Hier fehlt etwas]"), ("Anna", "[Hier fehlt etwas]")]
+    # Long after the end a member may still leave the note, a guest may not; the words themselves no longer arrive.
+    ok(act(anna, meeting, "end"))
+    later(meeting, "ended")
+    assert said(rust_server, mine).status_code == 409
+    assert note(theirs).status_code == 409
+    again = rust_server.post(f"{MEETINGS}/{meeting}/speech", params=dict(age_ms=1000, began=8, lost=True),
+                             headers={"X-Lumen-Speak": mine["ticket"]})
+    assert ok(again)["line"]
+    assert len(lines(anna, meeting)) == 2, "one note for one gap"
+
+
+def test_what_waits_when_a_meeting_ends_arrives_and_only_then_come_the_minutes(hearing, people, clock, rust_server):
+    anna, ben, cleo = people
+    chat = group(anna, ben)
+    job = ready(anna.client, prompt="Schreib das Protokoll.", trigger="meeting.ended", chat_id=chat, once=True)
+    meeting = ok(start(anna, chat))["id"]
+    link = meetings(anna)[meeting]["key"]
+    ok(act(anna, meeting, "script", on=True))
+    mine = ok(act(anna, meeting, "join"))
+    theirs = [ok(enter(link, f"Gast {number}")) for number in range(3)]
+    ok(said(rust_server, mine))
+    recognizer("sleep 3\n" + WROTE)
+    for access in theirs:
+        assert ok(said(rust_server, access))["waiting"]
+    ok(act(anna, meeting, "end"))
+
+    def aged():
+        with connection() as db:
+            db.execute("UPDATE events SET created=created-interval '2 minutes' WHERE kind='meeting.ended'")
+
+    def tick():
+        with connection() as db:
+            db.execute("UPDATE routines SET next_run=now()-interval '1 second' WHERE id=%s", (job["id"],))
+        return clock()
+
+    def fresh():
+        with connection() as db:
+            return db.execute("SELECT created>now()-interval '1 minute' AS new FROM events WHERE kind='meeting.ended'").fetchone()["new"]
+
+    # The minute after the end passes while a guest's sentences still wait: each one written starts it anew.
+    aged()
+    assert len(lines(anna, meeting)) < 4, "sentences still wait"
+    until(fresh)
+    assert tick() == 0, "the minutes do not start while sentences wait"
+    until(lambda: len(lines(anna, meeting)) == 4)
+    time.sleep(0.5)
+    assert tick() == 0
+    aged()
+    assert tick() == 1 and len(tasks_of(job["id"])) == 1
+
+
+def test_after_a_start_the_minutes_of_a_meeting_with_a_gap_wait_their_minute_again(hearing, people, clock, rust_server):
+    anna, ben, _ = people
+    chat = group(anna, ben)
+    job = ready(anna.client, prompt="Schreib das Protokoll.", trigger="meeting.ended", chat_id=chat, once=True)
+    meeting = ok(start(anna, chat))["id"]
+    ok(act(anna, meeting, "script", on=True))
+    mine = ok(act(anna, meeting, "join"))
+    ok(hand(rust_server, mine, began=1, lost=True))
+    ok(act(anna, meeting, "end"))
+
+    def aged():
+        with connection() as db:
+            db.execute("UPDATE events SET created=created-interval '2 minutes' WHERE kind='meeting.ended'")
+
+    def tick():
+        with connection() as db:
+            db.execute("UPDATE routines SET next_run=now()-interval '1 second' WHERE id=%s", (job["id"],))
+        return clock()
+
+    # An update takes longer than the minute: the pages get theirs after the server is back.
+    aged()
+    rust_server.rust_restart()
+    assert tick() == 0
+    aged()
+    assert tick() == 1
+
+
 def test_any_member_switches_the_transcript_and_everyone_is_told(hearing, people):
     anna, ben, cleo = people
     chat = group(anna, ben)
@@ -121,9 +458,11 @@ def test_any_member_switches_the_transcript_and_everyone_is_told(hearing, people
     assert act(anna, meeting, "script", on=True).status_code == 502
     hearing.status = 200
     assert meetings(anna)[meeting]["script"] is False
+    assert ok(anna.client.get(MEETINGS))["hears"] is True
     os.remove(os.environ["LUMEN_WHISPER_BIN"])
     refused = act(anna, meeting, "script", on=True)
     assert refused.status_code == 503 and "Spracherkennung" in refused.json()["detail"]
+    assert ok(anna.client.get(MEETINGS))["hears"] is False, "the page then offers no switch"
 
 
 def test_what_is_said_stands_under_the_speakers_name_and_no_sound_stays(hearing, people):
@@ -202,9 +541,13 @@ def test_lumen_reads_what_was_said_and_only_a_watched_word_wakes(hearing, people
         ("Anna", "Gleich geht es los", False), ("Anna", HEARD, True), ("Ben", "Bis gleich", False)]
     assert [row["number"] for row in read] == sorted(row["number"] for row in read)
     assert [row["at"] for row in read if row.get("spoken")] == ["00:00"], read
-    hit, = tool_dispatch.invoke(task, "lumen_chat_read", dict(query="zweiter"))["hits"]
+    searched = tool_dispatch.invoke(task, "lumen_chat_read", dict(query="zweiter"))
+    hit, = searched["hits"]
     assert (hit["from"], hit["spoken"], hit["number"]) == ("Anna", True, number)
     assert hit["at"] == "00:00"
+    # Lumen links a spoken line like a message, and that link opens the transcript at it.
+    assert "it opens the transcript at that line" in searched["sources"] and "without a link" not in searched["sources"]
+    assert ok(ben.client.get(f"{CHATS}/{chat}", params=dict(at=number)))["spoken"] == dict(meeting=meeting, line=number)
 
     # Who joins the chat later reads nothing that was said before.
     ok(anna.client.post(f"{CHATS}/{chat}/members", json=dict(people=[cleo.id])))
@@ -381,3 +724,50 @@ def test_what_was_said_in_a_running_meeting_is_all_found_with_the_chat_tool(hear
     spoken = [row for row in older["messages"] + newest["messages"] if row.get("spoken")]
     assert [row["text"] for row in spoken] == said_words
     assert all(datetime.fromisoformat(row["time"]) >= began for row in spoken)
+
+
+def test_asked_while_the_meeting_runs_lumen_reads_what_was_said_by_then(hearing, people, monkeypatch):
+    anna, ben, cleo = people
+    chat = group(anna, ben)
+    meeting = ok(start(anna, chat))["id"]
+    ok(act(anna, meeting, "script", on=True))
+    mine = ok(act(anna, meeting, "join"))
+    read = []
+
+    def model(turn, *_):
+        rows = value(call(turn["_native"], "lumen_chat_read", dict(chat=chat), 1))["messages"]
+        read.append([row["number"] for row in rows if row.get("spoken")])
+        return "Bisher: Hallo [00:00]."
+
+    monkeypatch.setattr(native_worker, "respond", model)
+    before = ok(said(anna.client, mine))["line"]
+    first = ok(asks_alone(anna, chat, "Was hab ich in dieser Besprechung verpasst?"))["task"]
+    execute(first)
+    # The meeting goes on; the further question of the same conversation reads the new sentence too.
+    after = ok(said(anna.client, mine))["line"]
+    again = ok(anna.client.post(f"{CHATS}/{chat}/lumen", json=dict(
+        key=str(uuid.uuid4()), prompt="Und seither?", after=first)))["task"]
+    execute(again)
+    assert read == [[before], [before, after]]
+    with connection() as db:
+        parent = db.execute("SELECT parent_id FROM tasks WHERE id=%s", (again,)).fetchone()["parent_id"]
+    assert str(parent) == first
+    # A member of the server who is not in the chat gets nothing, neither by asking nor by reading.
+    assert asks_alone(cleo, chat, "Was hab ich in dieser Besprechung verpasst?").status_code == 404
+    assert "Hallo" not in refused(running_task(cleo.account, tools_enabled=True), "lumen_chat_read", dict(chat=chat))
+
+
+def test_an_update_while_a_caption_is_on_its_way_leaves_no_note_beside_the_words(hearing, people, rust_server):
+    anna, ben, _ = people
+    meeting = ok(start(anna, group(anna, ben)))["id"]
+    ok(act(anna, meeting, "script", on=True))
+    mine = ok(act(anna, meeting, "join"))
+    recognizer(WROTE)
+    hearing.slow = 4
+    taken = ok(hand(rust_server, mine, age_ms=3000, began=1))
+    # The words stand already; only the caption to the room is still under way.
+    assert taken["waiting"] and [row["words"] for row in lines(anna, meeting)] == ["Satz"]
+    rust_server.rust_restart(signal.SIGTERM)
+    hearing.slow = 0
+    ok(hand(rust_server, mine, began=1, ask=True, receipt=taken["receipt"]))
+    assert [row["words"] for row in lines(anna, meeting)] == ["Satz"]

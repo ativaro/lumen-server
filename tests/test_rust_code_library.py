@@ -143,7 +143,7 @@ def test_native_authoring_tasks_are_idempotent_tools_free_and_device_bound(rust_
     assert "data_owner" not in task and task["idempotency_key"] == "code-plan:k1"
     assert rust_server.post("/api/code-library/creation-plan", headers=auth(owner), json={"goal": "Wochenbericht", "idempotency_key": "k1"}).json()["id"] == task["id"]
     assert rust_server.post("/api/code-library/creation-plan", headers=auth(owner), json={"goal": "Anders", "idempotency_key": "k1"}).status_code == 409
-    assert rust_server.post("/api/code-library/creation-plan", headers=auth(owner), json={"goal": " ", "idempotency_key": "k2"}).json()["detail"] == "Beschreibe dein Ziel mit höchstens 8.000 Zeichen."
+    assert rust_server.post("/api/code-library/creation-plan", headers=auth(owner), json={"goal": " ", "idempotency_key": "k2"}).json()["detail"] == "Beschreibe dein Ziel."
     planned = "/api/code-library/creation-plan/" + task["id"]
     assert rust_server.get(planned, headers=auth(owner)).status_code == 409
     answer = {"kind": "tool", "title": "T", "prompt": "P", "reason": "R", "checks": ["C"]}

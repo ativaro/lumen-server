@@ -943,11 +943,12 @@ pub(crate) async fn health(
     .fetch_optional(tx.connection())
     .await?;
     tx.commit().await?;
-    Ok(reply(
-        StatusCode::OK,
-        json!({"worker":healthy == Some(true)}),
-        None,
-    ))
+    let mut value = json!({"worker":healthy == Some(true)});
+    // Only while the engine's program is still being fetched: how far, or why not.
+    if let Some(engine) = crate::engine_program::status() {
+        value["engine"] = engine;
+    }
+    Ok(reply(StatusCode::OK, value, None))
 }
 
 const APPS: &[(&str, &str)] = &[

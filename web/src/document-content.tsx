@@ -3,7 +3,7 @@ import { api } from "./api";
 import { tr } from "./i18n";
 
 type Block = {start:number;end:number;method:string;location:Record<string,string|number>};
-type Portion = {text:string;next_offset:number|null;blocks:Block[];coverage:{pages?:number;pages_without_text?:number[]};reading?:{format:string}};
+type Portion = {text:string;next_offset:number|null;blocks:Block[];coverage:{pages?:number;pages_without_text?:number[];pages_unreadable?:number[]};reading?:{format:string}};
 
 function locationName(location:Block["location"]) {
   return Object.entries(location).map(([k,v])=>{
@@ -43,6 +43,7 @@ export function DocumentContent({id,revision,initialOffset=0}:{id:string;revisio
     {error&&<div><p role="alert" className="error">{error}</p><button className="secondary" onClick={()=>setRetry(n=>n+1)}>{tr("Erneut versuchen")}</button></div>}
     {!value&&!error&&<p role="status">{tr("Dokument wird auf dem Server gelesen …")}</p>}
     {value&&<>{value.coverage.pages_without_text?.length ? <p role="status">{tr("Ohne erkannten Text:")} {value.coverage.pages_without_text.join(", ")}</p>:null}
+      {value.coverage.pages_unreadable?.length ? <p role="status">{tr("Nicht gelesen, Seite:")} {value.coverage.pages_unreadable.join(", ")}</p>:null}
       {value.blocks.some(b=>b.method==="office")&&<p className="lr-reading-note">{tr("Lesefassung des gespeicherten Inhalts. Layout, Diagramme und Formeln werden nicht neu berechnet; Makros werden nicht ausgeführt.")}</p>}
       {(value.blocks.length?value.blocks:[{start:offset,end:offset+characters.length,location:{},method:"text"}]).map((b,i)=><article key={i}>
         <h3>{locationName(b.location)}{b.method==="ocr"&&<small> · OCR</small>}</h3>

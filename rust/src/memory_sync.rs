@@ -263,6 +263,7 @@ pub(crate) async fn change(
                 "document.changed"
             },
             &json!({"id":id,"kind":"memory","revision":row["revision"]}),
+            true,
         )
         .await?;
     }

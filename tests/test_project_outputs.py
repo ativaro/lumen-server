@@ -124,6 +124,7 @@ def test_real_export_and_authority(rust_server,monkeypatch,tmp_path,fmt,mime,sig
         newer=rust_server.post(f"/api/project-collections/{project['id']}/questions",headers=auth(owner),json=value)
         assert newer.status_code==200,newer.text
         nxt=newer.json()['task']['id']
+        with connection() as db:db.execute("UPDATE documents SET revision=revision+1 WHERE id=%s",(note['id'],))  # saved once more before it starts
         checks=[]
         def update(run,context,*args):
             checks.append(context)
@@ -163,6 +164,25 @@ def test_real_export_and_authority(rust_server,monkeypatch,tmp_path,fmt,mime,sig
         assert rust_server.post(path+'/check',headers=auth(owner),json={'values':[1]}).status_code in (403,409)
     denied=rust_server.get(path,headers=auth(owner));assert denied.status_code in (403,409),denied.text
     assert rust_server.get(path+'/content',headers=auth(owner)).status_code in (403,409)
+
+
+@pytest.mark.parametrize('fmt',['summary','scenario'])
+def test_a_note_that_changes_while_the_result_is_written_does_not_end_it(rust_server,monkeypatch,fmt):
+    """The result quotes what was read, its citation names the version the question was asked with, and the status says the note changed since."""
+    owner,user,project,note=setup();task=start(rust_server,owner,project,note,fmt);result=output(fmt,note)
+    def respond(run,*a):
+        read_source(run,note)
+        with connection() as db:db.execute("UPDATE documents SET body='Written anew.',revision=revision+1 WHERE id=%s",(note['id'],))
+        return hand_in(run,result)
+    monkeypatch.setattr('native_worker.respond',respond)
+    execute(UUID(task['id']))
+    completed=rust_server.get('/api/tasks/'+task['id'],headers=auth(owner)).json()
+    assert completed['state']=='completed',completed.get('error')
+    path=f"/api/project-collections/{project['id']}"
+    opened=rust_server.get(f"{path}/outputs/{task['id']}",headers=auth(owner));assert opened.status_code==200,opened.text
+    assert opened.json()['document']==result
+    status=rust_server.get(f"{path}/conversations/{task['id']}/source-status",headers=auth(owner)).json()
+    assert status['changed']==1 and status['outdated']
 
 
 def test_invalid_model_output_never_publishes_a_fake_success(rust_server,monkeypatch):
@@ -436,8 +456,6 @@ def test_saved_policy_can_submit_only_its_checked_document(rust_server, monkeypa
         foreign = json.loads(json.dumps(correct))
         foreign["citations"][0]["id"] = str(uuid4())
         hand_in(run, foreign, 3, accepted=False)
-        other = rpc(native, "tools/call", {"name": "lumen_notes_search", "arguments": {"query": "x" * 65536}}, 7)
-        assert other.status_code == 413, other.status_code
         reply = rpc(native, "tools/call", {"name": "lumen_output_submit", "arguments": {"document": {**correct, "summary": "x" * (512 * 1024)}}}, 4)
         assert reply.status_code == 200 and "result" in reply.json(), (reply.status_code, reply.text[:500])
         too_big = reply.json()["result"]

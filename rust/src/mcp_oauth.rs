@@ -67,6 +67,9 @@ struct Flow {
     taken_from: Option<String>,
     /// The rights the person just chose.
     picked: Option<Vec<String>>,
+    /// How the own client hands over its secret, where the service lists no way: named by the guide or taken
+    /// over with the client.
+    secret_way: Option<String>,
     nonce: String,
     deadline: Instant,
     cancelled: AtomicBool,
@@ -346,10 +349,12 @@ impl Flow {
             }
         };
         let base = protocol::origin(url)?;
+        // A service that describes its sign-in and names no place to sign up has none; only without any
+        // description is the usual address tried (MCP 2025-03-26, fallbacks without metadata).
         let registration_url = metadata["registration_endpoint"]
             .as_str()
             .map(str::to_owned)
-            .unwrap_or_else(|| format!("{base}/register"));
+            .or_else(|| metadata.is_null().then(|| format!("{base}/register")));
         let redirect = redirect_uri(&self.db);
         let issuer = metadata["issuer"].as_str().unwrap_or(&expected);
         if self
@@ -370,7 +375,11 @@ impl Flow {
             phase.chosen = chosen.clone();
         }
         let client = if let Some((id, secret)) = &self.typed {
-            protocol::own_client(id, secret, &metadata, issuer, &redirect)?
+            let way = self
+                .secret_way
+                .as_deref()
+                .or_else(|| saved.and_then(|client| client["token_endpoint_auth_method"].as_str()));
+            protocol::own_client(id, secret, &metadata, issuer, &redirect, way)?
         } else if let Some(saved) = saved {
             let mut client = protocol::registration(saved, issuer, &redirect)?;
             if own {
@@ -382,7 +391,11 @@ impl Flow {
             if let Some(scope) = &scope {
                 request["scope"] = json!(scope);
             }
-            match self.register(&registration_url, request).await? {
+            let signed_up = match &registration_url {
+                Some(address) => self.register(address, request).await?,
+                None => None,
+            };
+            match signed_up {
                 Some(value) => protocol::registration(&value, issuer, &redirect)?,
                 // A service that describes its sign-in takes a client the person creates there.
                 None if !metadata.is_null() => {
@@ -574,6 +587,9 @@ struct Start {
     reuse: Option<Uuid>,
     #[serde(default)]
     scopes: Option<Vec<String>>,
+    /// The entry's `token_auth`.
+    #[serde(default)]
+    token_auth: Option<String>,
 }
 
 pub(crate) async fn start(
@@ -611,6 +627,13 @@ pub(crate) async fn start(
             return Err(invalid());
         }
     }
+    if body
+        .token_auth
+        .as_deref()
+        .is_some_and(|way| way != "client_secret_post")
+    {
+        return Err(invalid());
+    }
     let mut typed = body.client_id.map(|client| {
         (
             client.trim().to_owned(),
@@ -633,6 +656,7 @@ pub(crate) async fn start(
         typed: None,
         taken_from: None,
         picked: body.scopes,
+        secret_way: body.token_auth,
         nonce: random()?,
         deadline: Instant::now() + Duration::from_secs(600),
         cancelled: AtomicBool::new(false),
@@ -659,6 +683,9 @@ pub(crate) async fn start(
         let text = |key: &str| client[key].as_str().unwrap_or_default().to_owned();
         typed = Some((text("client_id"), text("client_secret")));
         flow.taken_from = Some(text("issuer"));
+        if flow.secret_way.is_none() {
+            flow.secret_way = Some(text("token_endpoint_auth_method"));
+        }
     }
     flow.typed = typed;
     tx.commit().await?;

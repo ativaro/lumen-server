@@ -3,7 +3,9 @@
 The records are written straight into the tables: what is read is at stake here, not how it came to be there.
 """
 import json
+from datetime import datetime, timedelta, timezone
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 import pytest
 from fastapi import HTTPException
@@ -75,6 +77,14 @@ def whole(task, **arguments):
 
 def size(value):
     return len(json.dumps(value, separators=(",", ":"), ensure_ascii=False))
+
+
+def lean(value, system=None):
+    """What a run that asked for one system reads of a row of the page: nothing empty, and not that system's id on it."""
+    if isinstance(value, dict):
+        fields = {key: lean(held) for key, held in value.items() if key != "system_id" or held != str(system)}
+        return {key: held for key, held in fields.items() if held is not None and held not in ("", [], {})}
+    return [lean(held) for held in value] if isinstance(value, list) else value
 
 
 def refused(task, **arguments):
@@ -158,16 +168,25 @@ def test_every_system_and_proposal_is_read_whole_and_every_section_stays_reachab
 
     for system in ids:
         answer = whole(task, system=str(system))
-        # The system as the page shows it: notes, commands, standard, states, access.
-        assert answer["systems"] == [rows[str(system)]]
+        # The system as the page shows it: notes, commands, standard, states, access. Beside it the section it asks for alone.
+        row = lean(rows[str(system)], system)
+        assert whole(task, system=str(system), list="systems") == dict(access="read_only", stopped=False, systems=[row])
+        for note in row.get("notes", []):
+            assert note.pop("hash") and note.pop("updated") and note.pop("title") == note["name"]
+        assert answer["systems"] == [row] and "more" not in answer
         for key in ("findings", "wishes", "deadlines"):
-            assert answer[key] == [row for row in page[key] if row["system_id"] == str(system)], key
+            own = [lean(row, system) for row in page[key] if row["system_id"] == str(system)]
+            assert own == whole(task, system=str(system), list=key)[key], key
+            # A Wunsch stands there without its words, which may quote a mail: those come with the list.
+            short = [{"id": row["id"], "state": row["state"], "via": row["via"], "sender": row["checked"]["sender"],
+                      **({"message_id": row["message_id"]} if "message_id" in row else {})} for row in own] if key == "wishes" else own
+            assert answer.get(key, []) == short, key
         # Its proposals in short, also those older than the latest forty of all systems.
         assert {row["id"] for row in answer["proposals"]} == {str(proposal) for proposal, own, _ in made if own == system}
         assert not any("steps" in row for row in answer["proposals"])
         # A Schwelle of a group holds for the systems in it, a Störfall for the systems it names.
-        assert [row["metric"] for row in answer["thresholds"]] == (["Platte"] if rows[str(system)]["groups"] else [])
-        assert [row["title"] for row in answer["incidents"]] == (["Platte voll", "Lange her"] if system == ids[0] else [])
+        assert [row["metric"] for row in answer.get("thresholds", [])] == (["Platte"] if rows[str(system)]["groups"] else [])
+        assert [row["title"] for row in answer.get("incidents", [])] == (["Platte voll", "Lange her"] if system == ids[0] else [])
 
     listed = {row["id"]: row for row in page["proposals"]}
     for number, (proposal, system, state) in enumerate(made):
@@ -178,7 +197,7 @@ def test_every_system_and_proposal_is_read_whole_and_every_section_stays_reachab
             assert row == listed[str(proposal)]
 
     # A whole section, also what belongs to no system.
-    for section in ("findings", "plans", "incidents", "events", "desired", "advisories", "wishes", "standing", "thresholds",
+    for section in ("findings", "incidents", "events", "desired", "advisories", "wishes", "standing", "thresholds",
                     "deadlines", "inventory", "wake_groups"):
         assert whole(task, list=section)[section] == page[section], section
     assert {row["id"] for row in whole(task, list="systems")["systems"]} == set(rows)
@@ -217,6 +236,86 @@ def test_foreign_and_unknown_ids_read_alike_and_a_shared_bestand_is_read_the_sam
     assert refused(task, system=system)[0] == 404 and refused(task, proposal=proposal)[0] == 404
 
 
+def test_a_system_with_much_to_say_is_seen_at_once_and_each_of_its_lists_stays_whole(isolated_database):
+    client, user = account()
+    task = reading(user)
+    (one, other), made = bestand(user, task, 2, 80, 12)
+    with connection() as db:
+        for number in range(40):
+            db.execute("""INSERT INTO infrastructure_findings(id,user_id,system_id,task_id,kind,area,severity,title,body,aspect)
+                VALUES(%s,%s,%s,%s,'finding','compute',%s,%s,%s,'security')""",
+                       (uuid4(), user["id"], one, task["id"], "important" if number % 10 == 9 else "info", f"Einzeln {number}", "Ein langer Text. " * 25))
+    for name, line in (("Zustand prüfen", "- liest: `uname -s`"), ("Dienst neu starten", "- ändert: `systemctl restart web`")):
+        note = client.post("/api/documents", json=dict(kind="note", title=name, collection="Infrastruktur", ai_allowed=True,
+                                                       body=f"Zweck: {name}.\n\n## anwendungsserver-00.werk.example\n\n{line}\n"))
+        assert note.status_code == 200, note.text
+    page = client.get("/api/infrastructure").json()
+
+    seen = shown(task, system=str(one))
+    assert "truncated" not in seen and size(seen) <= SEEN_AT_ONCE, seen.get("size")
+    # Of everything how many there are, and first what presses.
+    assert (seen["total"]["findings"], seen["total"]["proposals"]) == (41, 40) and "list" in seen["more"]
+    assert [row["severity"] for row in seen["findings"]][:6] == ["important"] * 4 + ["notice", "info"]
+    assert [row["state"] for row in seen["proposals"]][:6] == ["pending"] * 6 and "text" not in seen["findings"][0]
+    # The guides by name; what a draft would run stands in its note.
+    assert {(row["name"], row["state"]) for row in seen["systems"][0]["notes"]} == {("Zustand prüfen", "draft"), ("Dienst neu starten", "draft")}
+    assert not any("commands" in row for row in seen["systems"][0]["notes"]) and seen["systems"][0]["states"]
+    # One of its lists comes whole, and only what is its own.
+    findings = whole(task, system=str(one), list="findings")
+    assert set(findings) == {"access", "stopped", "findings"} and len(findings["findings"]) == 41
+    assert findings["findings"] == [lean(row, one) for row in page["findings"] if row["system_id"] == str(one)]
+    notes = whole(task, system=str(one), list="systems")["systems"][0]["notes"]
+    assert all(row["commands"] for row in notes)
+    assert whole(task, system=str(other), list="wishes")["wishes"] == []
+
+
+def test_long_guides_and_a_long_soll_push_out_nothing_that_waits(isolated_database):
+    """What waits, what is broken and what cannot be read stays in sight, however much else there is to say."""
+    client, user = account()
+    task = reading(user)
+    (one, other), _ = bestand(user, task, 2, 40, 12)
+    for number in range(12):
+        lines = "".join(f"- liest: `systemctl status dienst-{number}-{line}`\n" for line in range(20))
+        note = client.post("/api/documents", json=dict(kind="note", title=f"Dienste {number}", collection="Infrastruktur", ai_allowed=True,
+                                                       body=f"Zweck: Dienste lesen.\n\n## anwendungsserver-00.werk.example\n\n{lines}"))
+        assert note.status_code == 200, note.text
+    [system] = [row for row in client.get("/api/infrastructure").json()["systems"] if row["id"] == str(one)]
+    for guide in system["notes"]:
+        allowed = client.post("/api/infrastructure/guides", json=dict(system_id=str(one), note_id=guide["id"], hash=guide["hash"]))
+        assert allowed.status_code == 200, allowed.text
+    done = reading(user)
+    with connection() as db:
+        db.execute("UPDATE tasks SET state='completed' WHERE id=%s", (done["id"],))
+        for number in range(90):
+            db.execute("""INSERT INTO infrastructure_desired_results(id,user_id,system_id,task_id,desired,point,holds,reading)
+                VALUES(%s,%s,%s,%s,'Grundschutz',%s,%s,%s)""", (uuid4(), user["id"], one, done["id"], f"Punkt {number:02}",
+                                                               "no" if number == 70 else "yes", "gelesen und in Ordnung " * 4))
+        for name, last in (("Last", dict(value=1)), ("Platte", dict(value=12, error="Verbindung abgelehnt", misses=1))):
+            db.execute("INSERT INTO infrastructure_metrics(id,user_id,system_id,name,command,pick,last) VALUES(%s,%s,%s,%s,'cat /srv/wert','{}',%s)",
+                       (uuid4(), user["id"], one, name, Jsonb(dict(last, at="2026-12-25T10:00:00Z"))))
+        for title, dismissed in (("Abgehakt", "2026-12-01"), ("Offen", None)):
+            advisory = uuid4()
+            db.execute("""INSERT INTO infrastructure_advisories(id,user_id,url,source,read,title,body,severity,affects,dismissed)
+                VALUES(%s,%s,%s,'Hersteller',now(),%s,'Text','important','1.0',%s)""", (advisory, user["id"], f"https://vendor.example/{title}", title, dismissed))
+            db.execute("INSERT INTO infrastructure_advisory_systems(id,advisory_id,system_id,user_id,task_id,version) VALUES(%s,%s,%s,%s,%s,'1.0')",
+                       (uuid4(), advisory, one, user["id"], done["id"]))
+
+    seen = shown(task, system=str(one))
+    assert "truncated" not in seen and size(seen) <= SEEN_AT_ONCE, seen.get("size")
+    assert [row["state"] for row in seen["proposals"]] == ["pending"] * 5 and seen["incidents"][0]["title"] == "Platte voll"
+    assert (seen["pressing"]["proposals"], seen["pressing"]["incidents"], seen["total"]["proposals"]) == (6, 1, 20)
+    assert (seen["desired_results"][0]["point"], seen["desired_results"][0]["holds"], seen["pressing"]["desired_results"]) == ("Punkt 70", "no", 1)
+    assert (seen["metrics"][0]["name"], seen["metrics"][0]["error"]) == ("Platte", "Verbindung abgelehnt")
+    assert [(row["title"], "dismissed" in row) for row in seen["advisories"]] == [("Offen", False), ("Abgehakt", True)]
+    # Every guide by name, the first ones with their lines; whole on request, as the Soll with what was read.
+    guides = seen["systems"][0]["notes"]
+    assert len(guides) == 12 and "commands" in guides[0] and "commands" not in guides[-1] and "lumen_notes_read" in seen["more"]
+    assert all(len(row["commands"]) == 20 for row in whole(task, system=str(one), list="systems")["systems"][0]["notes"])
+    soll = whole(task, system=str(one), list="desired")
+    assert set(soll) == {"access", "stopped", "desired", "desired_results"}
+    assert len(soll["desired_results"]) == 90 and all(row["reading"] for row in soll["desired_results"])
+
+
 def test_list_and_system_name_every_proposal_also_those_the_page_no_longer_shows(isolated_database):
     client, user = account()
     task = reading(user)
@@ -224,7 +323,7 @@ def test_list_and_system_name_every_proposal_also_those_the_page_no_longer_shows
     every = {str(proposal) for proposal, _, _ in made}
     assert len(client.get("/api/infrastructure").json()["proposals"]) == 40  # the latest forty, the waiting ones among them
     assert {row["id"] for row in whole(task, list="proposals")["proposals"]} == every
-    assert {row["id"] for row in whole(task, system=str(ids[0]))["proposals"]} == every
+    assert {row["id"] for row in whole(task, system=str(ids[0]), list="proposals")["proposals"]} == every
     assert whole(task)["total"]["proposals"] == 60
 
 
@@ -267,3 +366,36 @@ def test_every_system_keeps_its_line_before_any_keeps_its_group_and_place(isolat
     assert not any("groups" in row or "location" in row for row in seen["systems"]) and "groups" in seen["more"]
     for row in whole(task, list="systems")["systems"]:
         assert (row["groups"], row["location"]) == (["web", "produktion"], "Rechenzentrum Nord, Raum 2")
+
+
+def test_the_overview_says_the_numbers_of_the_page_also_where_its_lists_end(isolated_database):
+    """More Störfälle and deadlines than a list holds are all counted; a day is the person's day; what the page
+    names once is counted once."""
+    client, user = account()
+    task = reading(user)
+    ids, _ = bestand(user, task, 2, 0, 0)
+    # A zone whose day is not the day of UTC at this hour.
+    zone = "Pacific/Kiritimati" if datetime.now(timezone.utc).hour >= 10 else "Pacific/Pago_Pago"
+    today = datetime.now(ZoneInfo(zone)).date()
+    series, incident = str(uuid4()), uuid4()
+    with connection() as db:
+        db.execute("""INSERT INTO notification_preferences(user_id,delivery) VALUES(%s,%s)
+            ON CONFLICT(user_id) DO UPDATE SET delivery=excluded.delivery""", (user["id"], Jsonb(dict(timezone=zone))))
+        for number in range(55):
+            db.execute("INSERT INTO infrastructure_incidents(id,user_id,title,systems,urgency) VALUES(%s,%s,'Offen',%s,'notice')",
+                       (incident if not number else uuid4(), user["id"], ids[:1]))
+        for number, days in enumerate([1] * 44 + [60, 61]):
+            db.execute("""INSERT INTO infrastructure_objects(id,user_id,system_id,task_id,area,kind,name,due)
+                VALUES(%s,%s,%s,%s,'compute','Vertrag',%s,%s)""", (uuid4(), user["id"], ids[0], task["id"], f"Vertrag {number}", today + timedelta(days=days)))
+        # One plan for both systems, and a Messwert whose breach its Störfall already names.
+        for system in ids:
+            db.execute("""INSERT INTO infrastructure_proposals(id,user_id,system_id,task_id,note_id,hash,guide,command,line,reason,steps,series,expires)
+                VALUES(%s,%s,%s,%s,%s,'','Wartung','x','x','Neu starten',%s,%s,now()+interval '1 day')""",
+                       (uuid4(), user["id"], system, task["id"], uuid4(), Jsonb(steps(0)), series))
+        for name, inside in (("Platte", True), ("Last", False)):
+            db.execute("INSERT INTO infrastructure_metrics(id,user_id,system_id,name,command,pick,breach) VALUES(%s,%s,%s,%s,'cat /srv/wert','{}',%s)",
+                       (uuid4(), user["id"], ids[0], name, Jsonb(dict(urgency="urgent", value=99, **(dict(incident=str(incident)) if inside else {})))))
+    seen = whole(task)
+    assert (seen["total"]["incidents"], seen["open"]["incidents"]) == (57, 56), (seen["total"], seen["open"])
+    assert seen["total"]["deadlines"] == 46 and seen["open"]["deadlines"] == 45, (seen["total"], seen["open"])
+    assert seen["open"]["proposals"] == 1 and seen["total"]["proposals"] == 2 and seen["open"]["breaches"] == 1, seen["open"]

@@ -103,9 +103,11 @@ async fn response(tx: &mut RequestTransaction, id: Uuid, origin: &str) -> Result
     Ok(value)
 }
 
+/// How much the caller may still set going. What waits for her (her permission, her computer) takes no place; what is
+/// queued, running or about to pause does, and every new task counts towards the hour, which ends a loop.
 pub(crate) async fn limits(tx: &mut RequestTransaction, owner: &Owner) -> Result<(), ApiError> {
     let actor = tx.session.id;
-    let counts=sqlx::query("SELECT (SELECT count(*) FROM tasks WHERE actor_id=$1 AND NOT photo_background AND state IN ('queued','running','waiting_device','device_running','pause_requested','waiting_approval')) AS actor,(SELECT count(*) FROM tasks WHERE data_owner=$2::text::lumen_data_owner AND NOT photo_background AND state IN ('queued','running','waiting_device','device_running','pause_requested','waiting_approval')) AS owner,(SELECT count(*) FROM tasks WHERE actor_id=$1 AND NOT photo_background AND created>now()-interval '1 hour') AS recent")
+    let counts=sqlx::query("SELECT (SELECT count(*) FROM tasks WHERE actor_id=$1 AND NOT photo_background AND state IN ('queued','running','device_running','pause_requested')) AS actor,(SELECT count(*) FROM tasks WHERE data_owner=$2::text::lumen_data_owner AND NOT photo_background AND state IN ('queued','running','device_running','pause_requested')) AS owner,(SELECT count(*) FROM tasks WHERE actor_id=$1 AND NOT photo_background AND created>now()-interval '1 hour') AS recent")
         .bind(actor).bind(owner.sql()).fetch_one(tx.connection()).await?;
     if counts.try_get::<i64, _>("actor")?
         >= crate::photo_submit::limit("LUMEN_USER_PENDING_TASKS", 20)?

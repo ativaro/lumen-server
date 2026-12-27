@@ -2,7 +2,7 @@ import { tr } from "./i18n";
 import { useEffect, useRef, useState } from "react";
 import { Languages, Copy } from "lucide-react";
 import { api, states, type Task } from "./api";
-import { Answer } from "./conversations";
+import { Answer, ProviderNote } from "./conversations";
 import { PageTitle, Empty } from "./ui";
 import { isDesktopPresentation } from "./app-routes";
 import { ComposePdf } from './compose-pdf';
@@ -225,7 +225,7 @@ export function Translate({
           </div>
           {task ? (
             <>
-              <small>{tr(states[task.state])}</small>
+              <small>{tr(states[task.state])}</small><ProviderNote task={task}/>
               {task.error && (
                 <p role="alert" className="error">
                   {tr(task.error)}

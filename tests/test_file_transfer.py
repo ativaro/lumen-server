@@ -122,6 +122,12 @@ def test_drive_and_lumens_computer_exchange_a_file_byte_for_byte(computer):
     saved = move(task, here("tabelle.csv"), into_drive())
     assert saved["name"] == "tabelle.csv" and download(client, saved["file_id"]) == b"Monat;Euro\nMai;12\n"
     assert "Mai;12" in tool_dispatch.invoke(task, "lumen_files_read", {"id": saved["file_id"]})["text"]
+    # A picture it drew there comes back with the reference that shows it; a table has none.
+    computer.run(desk, "printf 'gezeichnet' > diagramm.png")
+    drawn = move(task, here("diagramm.png"), into_drive())
+    assert drawn["picture"] == (f"![](/api/files/{drawn['file_id']}/content?preview=true)"
+                                f"[diagramm.png](/?app=reader&file={drawn['file_id']})")
+    assert "picture" not in saved
     # Once more: the same bytes there are the same answer. Other bytes are never replaced.
     assert move(task, drive(original), here("eingang/daten.bin"))["sha256"] == digest(blob)
     computer.run(desk, "printf hers > eigene.bin")
@@ -214,7 +220,7 @@ def test_her_routine_adds_to_her_drive_without_a_yes_and_replaces_nothing(vault_
     assert "existiert bereits" in turned_away(clock_run(user, routine), "lumen_drive_copy",
                                               {"id": own, "revision": 1, "name": "rechnung.pdf", "folder_id": folder}, 409)
     turned_away(clock_run(user, routine), "lumen_drive_create_folder", {"name": "2026", "parent_id": folder}, 409)
-    waiting = tool_dispatch.invoke(clock_run(user, routine), "lumen_drive_edit", {"id": own, "revision": 1, "action": "trash"})
+    waiting = tool_dispatch.invoke(clock_run(user, routine), "lumen_trash", {"action": "trash", "items": [{"kind": "file", "id": own, "revision": 1}]})
     assert waiting["done"] is False and "setting for this area" in waiting["status"]
     assert stored(owner) == before and download(owner, saved["file_id"]) == invoice
     assert download(owner, top) == b"eine andere\n"
@@ -358,12 +364,12 @@ def test_one_yes_covers_command_and_transfer_and_where_a_file_came_from_stays(co
         computer.run((str(user["id"]), str(watched["conversation_id"])), "printf netz > Netz.txt")
         move(watched, here("Netz.txt"), into_drive())
         own = clock_run(user, routine)
-        tool_dispatch.invoke(own, "lumen_drive_search", {"query": "Brief"})
-        assert tool_dispatch.recorded(own, "lumen_drive_search")["own:read"] is True
+        tool_dispatch.invoke(own, "lumen_files_search", {"query": "Brief"})
+        assert tool_dispatch.recorded(own, "lumen_files_search")["own:read"] is True
         assert run(own, desk["id"], "ls")["exit_code"] == 0
         seen = clock_run(user, routine)
-        tool_dispatch.invoke(seen, "lumen_drive_search", {"query": "Netz"})
-        assert "own:read" not in tool_dispatch.recorded(seen, "lumen_drive_search")
+        tool_dispatch.invoke(seen, "lumen_files_search", {"query": "Netz"})
+        assert "own:read" not in tool_dispatch.recorded(seen, "lumen_files_search")
         refused(seen, desk["id"], NEEDS_YES)
 
 
@@ -396,3 +402,330 @@ def test_a_whole_run_with_a_scripted_model_brings_a_file_over_and_back(computer,
     assert [(r["name"], r["state"]) for r in receipts(identity)] == [
         (TOOL, "completed"), ("lumen_computer_run", "completed"), (TOOL, "completed")]
     assert [f["name"] for f in client.get("/api/files").json()].count("Summe.txt") == 1
+
+
+UPDATE = "lumen_drive_update"
+BEFORE, AFTER = b"Monat;Euro\nMai;12\n", b"Monat;Euro\nMai;15\n"
+
+
+def update(task, file, path, content, revision=1):
+    """What lies at `path` on Lumen's computer, saved as the new version of the Drive file read as `file`."""
+    return tool_dispatch.invoke(task, UPDATE, {"id": str(file), "revision": revision, "path": path,
+                                               "sha256": digest(content), "changes": "Mai steht auf 15."})
+
+
+def steps(client, task):
+    return [row for row in reversed(client.get("/api/acts").json()) if row["task_id"] == str(task["id"])]
+
+
+def answered(client, step, allow=True):
+    response = client.post(f"/api/acts/{step['id']}/decision", json={"allow": allow})
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def versions(client, file):
+    """(version, id) of every version, the current one first."""
+    rows = sorted(client.get(f"/api/files/{file}/versions").json(), key=lambda row: -row["version"])
+    assert [row["current"] for row in rows] == [True] + [False] * (len(rows) - 1), rows
+    return [(row["version"], row["id"]) for row in rows]
+
+
+def edited(computer, client, user, task, folder=None):
+    """„Ändere die Zahl in meiner Tabelle“: she has a table, the run brought it over and changed the number there."""
+    fields = {"folder": folder} if folder else {}
+    original = upload(client, "tabelle.csv", BEFORE, "text/csv", **fields)
+    move(task, drive(original), here("tabelle.csv"))
+    computer.run((str(user["id"]), str(task["conversation_id"])), "sed -i s/12/15/ tabelle.csv")
+    return original
+
+
+def test_an_edited_file_becomes_the_new_version_of_the_same_file(computer):
+    client, user = account()
+    task = running_task(user)
+    folder = client.post("/api/file-folders", json={"name": "Haushalt"}).json()["id"]
+    original = edited(computer, client, user, task, folder)
+    # What the run brought to its computer counts as foreign content: the change waits for her, nothing is changed yet.
+    held = update(task, original, "tabelle.csv", AFTER)
+    assert held["done"] is False and "Not done yet" in held["status"], held
+    assert versions(client, original) == [(1, original)]
+    step, = steps(client, task)
+    assert (step["state"], step["area"], step["label"], step["names"], step["step"]["back"]) == (
+        "proposed", "files", "Neue Fassung speichern", {original: "tabelle.csv"}, "version")
+    assert answered(client, step)["state"] == "done"
+    (number, new), _ = versions(client, original)
+    assert number == 2 and download(client, new) == AFTER and download(client, original) == BEFORE
+    # The same file in the same place, not a second one beside it.
+    assert stored(client) == [("tabelle.csv", folder, new)]
+    # „Zurücknehmen“ makes the version from before the file again, as „Als neue Fassung“ does in the app.
+    back = client.post(f"/api/acts/{step['id']}/undo", json={})
+    assert back.status_code == 200 and back.json()["state"] == "undone", back.text
+    (number, restored), *_ = versions(client, original)
+    assert number == 3 and download(client, restored) == BEFORE and stored(client) == [("tabelle.csv", folder, restored)]
+
+
+def test_a_new_version_is_only_made_of_the_file_and_the_bytes_that_were_meant(computer):
+    client, user = account()
+    task = running_task(user)
+    original = edited(computer, client, user, task)
+    desk = (str(user["id"]), str(task["conversation_id"]))
+
+    def refused_at_once(*arguments, revision=1, words, status=409):
+        with pytest.raises(HTTPException) as refusal:
+            update(*arguments, revision=revision)
+        assert refusal.value.status_code == status and words in refusal.value.detail, refusal.value.detail
+        assert steps(client, arguments[0]) == []  # nothing she would be asked for could work
+
+    refused_at_once(task, original, "tabelle.csv", b"anderes", words="sha256")
+    refused_at_once(task, original, "gibtsnicht.csv", AFTER, words="gibt es dort nicht")
+    refused_at_once(task, original, "tabelle.csv", AFTER, revision=2, words="seit dem Lesen")
+    # A device without Drive in its grants, and somebody else's account.
+    plain = running_task(user, UUID(device(client, "Ohne")["id"]))
+    with pytest.raises(HTTPException) as refusal:
+        update(plain, original, "tabelle.csv", AFTER)
+    assert refusal.value.status_code == 403 and steps(client, plain) == [], refusal.value.detail
+    _, other = account()
+    with pytest.raises(HTTPException) as refusal:
+        update(running_task(other), original, "tabelle.csv", AFTER)
+    assert refusal.value.status_code in (403, 404)
+    assert versions(client, original) == [(1, original)]
+    # Between her card and her yes the bytes on the computer change: her yes was to the ones named.
+    assert update(task, original, "tabelle.csv", AFTER)["done"] is False
+    step, = steps(client, task)
+    computer.run(desk, "printf 'Mai;99\\n' > tabelle.csv")
+    failed = answered(client, step)
+    assert failed["state"] == "failed" and "seit dem Vorschlag geändert" in failed["error"], failed
+    assert "sha256" not in failed["error"] and "lumen_" not in failed["error"], failed
+    assert versions(client, original) == [(1, original)]
+    computer.run(desk, "printf 'Monat;Euro\\nMai;15\\n' > tabelle.csv")
+    # Between her card and her yes she uploads a newer version herself: the step fails and hers stays.
+    assert update(task, original, "tabelle.csv", AFTER)["done"] is False
+    step = [row for row in steps(client, task) if row["state"] == "proposed"][0]
+    newer = upload(client, "tabelle.csv", b"von mir\n", "text/csv", replaces=original)
+    failed = answered(client, step)
+    assert failed["state"] == "failed" and "seit dem Lesen" in failed["error"] and "lumen_" not in failed["error"], failed
+    assert versions(client, original) == [(2, newer), (1, original)]
+    refused_at_once(running_task(user), original, "tabelle.csv", AFTER, words="seit dem Lesen")
+
+
+def test_taking_a_new_version_back_never_overwrites_a_newer_one(computer):
+    client, user = account()
+    task = running_task(user)
+    original = edited(computer, client, user, task)
+    update(task, original, "tabelle.csv", AFTER)
+    step, = steps(client, task)
+    answered(client, step)
+    (_, new), _ = versions(client, original)
+    newer = upload(client, "tabelle.csv", b"von mir\n", "text/csv", replaces=new)
+    refused = client.post(f"/api/acts/{step['id']}/undo", json={})
+    assert refused.status_code == 409 and "Inzwischen geändert" in refused.json()["detail"], refused.text
+    assert versions(client, original)[0] == (3, newer) and download(client, newer) == b"von mir\n"
+
+
+def waiting(client, task):
+    return [row for row in steps(client, task) if row["state"] == "proposed"]
+
+
+def test_two_new_versions_of_one_file_on_one_card_both_take_and_both_come_back(computer):
+    client, user = account()
+    task = running_task(user)
+    original = edited(computer, client, user, task)
+    computer.run((str(user["id"]), str(task["conversation_id"])), "sed s/15/16/ tabelle.csv > neu.csv")
+    later = AFTER.replace(b"15", b"16")
+    assert update(task, original, "tabelle.csv", AFTER)["done"] is False
+    assert update(task, original, "neu.csv", later)["done"] is False
+    first, second = waiting(client, task)
+    for step in (first, second):
+        done = answered(client, step)
+        assert done["state"] == "done", done
+    (number, head), *_ = versions(client, original)
+    assert number == 3 and download(client, head) == later and stored(client)[0][2] == head
+    # Newest first, as she takes them back: each makes the version from before it the file again.
+    for step, bytes_again in ((second, AFTER), (first, BEFORE)):
+        back = client.post(f"/api/acts/{step['id']}/undo", json={})
+        assert back.status_code == 200 and back.json()["state"] == "undone", back.text
+        assert download(client, versions(client, original)[0][1]) == bytes_again
+
+
+def test_a_new_version_then_a_new_name_on_one_card(computer):
+    client, user = account()
+    task = running_task(user)
+    original = edited(computer, client, user, task)
+    assert update(task, original, "tabelle.csv", AFTER)["done"] is False
+    rename = {"kind": "file", "id": str(original), "revision": 1, "action": "rename", "name": "tabelle-2026.csv"}
+    assert tool_dispatch.invoke(task, "lumen_drive_edit", rename)["done"] is False
+    for step in waiting(client, task):
+        done = answered(client, step)
+        assert done["state"] == "done", done
+    (number, head), *_ = versions(client, original)
+    assert number == 2 and download(client, head) == AFTER
+    assert [(name, file) for name, _, file in stored(client)] == [("tabelle-2026.csv", head)]
+    # The new name stays with the file when the version is taken back.
+    step = steps(client, task)[0]
+    back = client.post(f"/api/acts/{step['id']}/undo", json={})
+    assert back.status_code == 200 and back.json()["state"] == "undone", back.text
+    head = versions(client, original)[0][1]
+    assert download(client, head) == BEFORE and [(name, file) for name, _, file in stored(client)] == [("tabelle-2026.csv", head)]
+
+
+def test_a_new_version_then_into_the_bin_on_one_card(computer):
+    client, user = account()
+    task = running_task(user)
+    original = edited(computer, client, user, task)
+    assert update(task, original, "tabelle.csv", AFTER)["done"] is False
+    binned = {"action": "trash", "items": [{"kind": "file", "id": str(original), "revision": 1}]}
+    assert tool_dispatch.invoke(task, "lumen_trash", binned)["done"] is False
+    for step in waiting(client, task):
+        done = answered(client, step)
+        assert done["state"] == "done", done
+    assert stored(client) == []
+    first, second = steps(client, task)
+    for step in (second, first):
+        back = client.post(f"/api/acts/{step['id']}/undo", json={})
+        assert back.status_code == 200 and back.json()["state"] == "undone", back.text
+    assert download(client, stored(client)[0][2]) == BEFORE
+
+
+def test_the_same_path_twice_says_in_her_words_why_the_first_was_not_saved(computer):
+    client, user = account()
+    task = running_task(user)
+    original = edited(computer, client, user, task)
+    later = AFTER.replace(b"15", b"16")
+    assert update(task, original, "tabelle.csv", AFTER)["done"] is False
+    computer.run((str(user["id"]), str(task["conversation_id"])), "sed -i s/15/16/ tabelle.csv")
+    assert update(task, original, "tabelle.csv", later)["done"] is False
+    first, second = waiting(client, task)
+    failed = answered(client, first)
+    assert failed["state"] == "failed" and "sha256" not in failed["error"], failed
+    assert answered(client, second)["state"] == "done"
+    assert download(client, versions(client, original)[0][1]) == later
+
+
+def test_a_new_version_is_taken_back_from_a_window_of_lumen_desktop(computer):
+    from test_chat_devices import desktop_of, rights
+    from test_desktop_app_scopes import app_client
+    from test_desktop_seat import seat
+
+    client, user, paired_as, native, _ = desktop_of("Anna", ["chat", "tasks", "drive"])
+    window = app_client(native, user, paired_as, "chat")
+    seat(paired_as["id"])
+    task = running_task(user)
+    original = edited(computer, client, user, task)
+    update(task, original, "tabelle.csv", AFTER)
+    step, = steps(client, task)
+    assert answered(window, step)["state"] == "done"
+    (_, new), _ = versions(client, original)
+    # The window takes the step back; „Als neue Fassung“ in Drive stays the browser's and the Photos window's.
+    assert window.post(f"/api/files/{original}/restore?replaces={new}", json={}).status_code == 403
+
+    def opened(*areas):
+        """A window after the device's rights were set: setting them ends the windows open before."""
+        rights(client, paired_as["id"], list(areas))
+        window = app_client(native, user, paired_as, "chat")
+        seat(paired_as["id"])
+        return window
+
+    # Without the Drive right the step has no way back from there, as for every change of a file.
+    assert opened("chat", "tasks").post(f"/api/acts/{step['id']}/undo", json={}).status_code == 409
+    assert download(client, versions(client, original)[0][1]) == AFTER
+    back = opened("chat", "tasks", "drive").post(f"/api/acts/{step['id']}/undo", json={})
+    assert back.status_code == 200 and back.json()["state"] == "undone", back.text
+    assert download(client, versions(client, original)[0][1]) == BEFORE
+
+
+def test_without_a_watcher_a_new_version_follows_the_level_and_never_counts_as_hers(computer, server):
+    owner, user, _ = person()
+    routine = routine_of(owner)
+    original = upload(owner, "Stand.txt", b"alt\n", "text/plain")
+
+    def made(content):
+        """A routine of hers that wrote `content` on its computer without reading anything of others."""
+        task = clock_run(user, routine)
+        computer.run((str(user["id"]), str(task["conversation_id"])), f"printf '{content}\\n' > stand.txt")
+        return task
+
+    # „mit Erlaubnis ändern“ holds it.
+    task = made("neu")
+    head = versions(owner, original)[0][1]
+    assert update(task, head, "stand.txt", b"neu\n")["done"] is False and versions(owner, original) == [(1, original)]
+    # „ohne Rückfrage“ with the switch makes it at once, with the way back.
+    levels = owner.get("/api/acts/levels").json()
+    owner.put("/api/acts/levels", json={"revision": levels["revision"], "autonomous": True,
+                                        "levels": {"files": "unasked"}}).raise_for_status()
+    task = made("neuer")
+    done = update(task, head, "stand.txt", b"neuer\n")
+    assert done["done"] is True and done["state"] == "done", done
+    (number, new), _ = versions(owner, original)
+    assert number == 2 and download(owner, new) == b"neuer\n"
+    step, = steps(owner, task)
+    assert step["asked"] is False and step["can_undo"] is True
+
+    def hers():
+        seen = clock_run(user, routine)
+        tool_dispatch.invoke(seen, "lumen_files_search", {"query": "Stand"})
+        return "own:read" in tool_dispatch.recorded(seen, "lumen_files_search")
+
+    # It came off Lumen's computer, which has the network: not surely hers, also not after „Als neue Fassung“.
+    assert not hers()
+    assert owner.post(f"/api/files/{original}/restore?replaces={new}", json={}).status_code == 200
+    assert hers()  # her first version again
+    head = versions(owner, original)[0][1]
+    assert owner.post(f"/api/files/{new}/restore?replaces={head}", json={}).status_code == 200
+    assert not hers()
+    # What she uploads herself over it is hers.
+    upload(owner, "Stand.txt", b"meins\n", "text/plain", replaces=versions(owner, original)[0][1])
+    assert hers()
+    # „nur lesen“ holds.
+    set_files_level(owner, "read")
+    task = made("gesperrt")
+    with pytest.raises(HTTPException) as refusal:
+        update(task, versions(owner, original)[0][1], "stand.txt", b"gesperrt\n")
+    assert refusal.value.status_code == 403 and "nur lesen" in refusal.value.detail, refusal.value.detail
+
+
+def test_taking_a_new_version_back_says_why_it_cannot(computer):
+    client, user = account()
+    owner, who = account()
+    shared = upload(owner, "tabelle.csv", BEFORE, "text/csv")
+    share = grant(owner, {"id": shared, "revision": 1}, user, role="editor")
+    task = running_task(user)
+    move(task, drive(shared), here("tabelle.csv"))
+    computer.run((str(user["id"]), str(task["conversation_id"])), "sed -i s/12/15/ tabelle.csv")
+    assert update(task, shared, "tabelle.csv", AFTER)["done"] is False
+    step, = steps(client, task)
+    assert answered(client, step)["state"] == "done"
+    (_, new), _ = versions(client, shared)
+
+    def why():
+        refused = client.post(f"/api/acts/{step['id']}/undo", json={})
+        assert refused.status_code == 409, refused.text
+        return refused.json()["detail"]
+
+    # Her storage is not the owner's: the owner's is full.
+    with connection() as db:
+        full = db.execute("SELECT id,size FROM files WHERE id=%s", (new,)).fetchone()
+        db.execute("UPDATE files SET size=%s WHERE id=%s", (10 * 1024**3, full["id"]))
+    assert why() == "Speicherlimit erreicht."
+    with connection() as db:
+        db.execute("UPDATE files SET size=%s WHERE id=%s", (full["size"], full["id"]))
+    # In the bin.
+    def binned(trashed):
+        current = owner.get(f"/api/files/{new}").json()
+        assert owner.patch(f"/api/files/{new}", json=dict(name=current["name"], folder_id=current["folder_id"],
+                                                          revision=current["revision"], trashed=trashed)).status_code == 200
+
+    binned(True)
+    assert why() == "Bitte zuerst die Datei aus dem Papierkorb wiederherstellen."
+    binned(False)
+    # Her permission to edit is gone, then her permission to see it.
+    from test_drive_sharing import endpoint
+    lowered = owner.post(endpoint("file", new), json=dict(email=user["email"], revision=owner.get(f"/api/files/{new}").json()["revision"],
+                                                          role="reader", share_id=share["id"]))
+    assert lowered.status_code == 200, lowered.text
+    assert why() == "Dieser Inhalt ist nicht zum Bearbeiten freigegeben."
+    seen = owner.get(endpoint("file", new)).json()
+    member, = seen["members"]
+    removed = owner.delete(endpoint("file", new) + "/" + member["id"], params={"revision": seen["revision"]})
+    assert removed.status_code == 200, (removed.text, share, member)
+    assert why() == "Datei nicht gefunden."
+    assert download(owner, new) == AFTER and steps(client, task)[0]["state"] == "done"

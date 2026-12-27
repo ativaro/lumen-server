@@ -27,6 +27,8 @@ pub(crate) fn hide_sources(row: &mut Value) {
             // Copies out of `result`, for the run itself and for a flow (`taskexec_engine`).
             trace.remove("shown_at_wait");
             trace.remove("answer");
+            // The words of a running transcription, kept for a restart (`taskexec_audio`).
+            trace.remove("heard");
         }
         if personal {
             for key in ["attachments", "context_ids", "context_sources"] {
@@ -142,6 +144,23 @@ macro_rules! waits_for_part {
 }
 pub(crate) use waits_for_part;
 
+/// Why a run waits for its model provider or was refused by it, at the place its own row has that
+/// (`engine_trace.provider`): for the rows that only name a run. For its owner, as on the full row.
+macro_rules! provider_note {
+    ($t:literal) => {
+        concat!(
+            "CASE WHEN ",
+            $t,
+            ".actor_id=lumen_uid() AND jsonb_exists(",
+            $t,
+            ".engine_trace,'provider') THEN jsonb_build_object('engine_trace',jsonb_build_object('provider',",
+            $t,
+            ".engine_trace->'provider')) ELSE '{}'::jsonb END"
+        )
+    };
+}
+pub(crate) use provider_note;
+
 // One projection for task details and the authenticated conversation history.
 // Archived notices stay with their turn. Receipt IDs are never part of the display.
 macro_rules! outcomes {
@@ -254,7 +273,9 @@ pub(crate) async fn selected_rows(
     // The subtasks a run handed work to (title, state, id), on its full row: the person sees them as steps of the run.
     let parts = if columns == Columns::Full {
         concat!(
-            ",'parts',(SELECT coalesce(jsonb_agg(jsonb_build_object('id',x.id,'title',x.title,'state',x.state) ORDER BY x.created,x.id),'[]'::jsonb) FROM tasks x WHERE x.delegated_by=t.id),
+            ",'parts',(SELECT coalesce(jsonb_agg(jsonb_build_object('id',x.id,'title',x.title,'state',x.state)||",
+            provider_note!("x"),
+            " ORDER BY x.created,x.id),'[]'::jsonb) FROM tasks x WHERE x.delegated_by=t.id),
          'outcomes',",
             outcomes!(),
             ",
@@ -729,7 +750,10 @@ pub(crate) async fn audio_sources(
         if !row.try_get::<bool, _>("personal")? {
             audience(request, row.try_get("owner")?, &owner).await?;
         }
-        if Some(i64::from(row.try_get::<i32, _>("revision")?)) != reference["revision"].as_i64() {
+        // A note counts as it stands (`task_sources::Source::named`).
+        if reference["kind"] != "note"
+            && Some(i64::from(row.try_get::<i32, _>("revision")?)) != reference["revision"].as_i64()
+        {
             return Err(ApiError(StatusCode::CONFLICT, changed));
         }
     }

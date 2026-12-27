@@ -479,6 +479,44 @@ def receipt_of(task, name, result=None, state="completed"):
                    (uuid4(), task["id"], task["data_owner"], task["actor_id"], name, Jsonb(result or {}), state))
 
 
+def test_a_turn_an_outside_event_woke_stays_foreign_without_the_row_of_the_event(monkeypatch, tmp_path):
+    """The row of an event goes days after its wake, what the sender wrote stays in the prompt of the turn for good: the
+    turn carries the mark itself (`routine_jobs::publish`), and one from before the mark counts by that text."""
+    client, user = account()
+    turn, made, remote, path, headers = external_wake(client, user, monkeypatch, tmp_path)
+    plain = conversation(client, user)
+    timed = wake(plain, at=stamp(1))
+    finish(plain["id"])
+    assert remote.post(path, json={"id": "bell-1", "event": "klingel", "data": {"wer": "Post"}}, headers=headers).status_code == 202
+    assert tick(datetime.now(timezone.utc) + timedelta(minutes=2)) == 1
+    woken, clock = tasks_of(made["id"])[0], tasks_of(timed["id"])[0]
+    with connection() as db:
+        # Every turn finished as a server run finishes it, told to her (so the list shows it), and the events gone.
+        db.execute("UPDATE tasks SET state='completed',result='Erledigt.',lease_until=NULL,engine_trace=coalesce(engine_trace,'{}')||'{\"origin_tracked\":true}' "
+                   "WHERE conversation_id IN (%s,%s)", (turn["conversation_id"], plain["conversation_id"]))
+        for task in (woken, clock):
+            db.execute("INSERT INTO notifications(user_id,data_owner,title,task_id) VALUES(%s,%s,'Gemeldet',%s)", (user["id"], user["data_owner"], task["id"]))
+        db.execute("DELETE FROM routine_events")
+    other = running(client, user)
+
+    def seen(task, source):
+        answer = invoke(other, "lumen_conversation_read", {"view": "turns", "conversation": str(source["conversation_id"])})
+        assert str(task["id"]) in [item["id"] for item in answer["items"]], answer
+        return answer["holds_foreign"]
+
+    assert seen(woken, turn) is True
+    assert seen(clock, plain) is False
+    assert woken["engine_trace"]["foreign"] is True and "foreign" not in clock["engine_trace"]
+    # A turn from before the mark counts by the text of its event.
+    with connection() as db:
+        db.execute("UPDATE tasks SET engine_trace=engine_trace-'foreign' WHERE id=%s", (woken["id"],))
+    assert seen(woken, turn) is True
+    # The mark guards the run of its own conversation as well.
+    with connection() as db:
+        db.execute("UPDATE tasks SET engine_trace=engine_trace||'{\"foreign\":true}' WHERE id=%s", (woken["id"],))
+    assert invoke(run_now(woken["id"]), "lumen_conversation_read", {"view": "turns"})["holds_foreign"] is True
+
+
 def test_a_woken_turn_speaks_the_language_of_the_request_it_came_from(monkeypatch, tmp_path):
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     seen = []
@@ -585,32 +623,25 @@ def test_f2_ending_in_the_list_stops_a_queued_and_a_running_woken_turn(monkeypat
     assert invoke(own, "lumen_wake", {"action": "set", "titel": "Wecken", "auftrag": "Nachfolger.", "at": stamp(30)})["id"]
 
 
-def test_f3_wakes_together_use_at_most_half_of_the_daily_budget_and_leave_the_rest_to_the_routines(monkeypatch):
+def test_f3_wakes_draw_on_the_one_daily_budget_like_every_run():
     client, user = account()
     turn = conversation(client, user)
-    client.put("/api/automation-budget", json={"limit": 8 * RUN, "revision": 0}).raise_for_status()
+    client.put("/api/automation-budget", json={"limit": 4 * RUN, "revision": 0}).raise_for_status()
     made = wake(turn, every={"minutes": 15})
     finish(turn["id"])
     base = datetime.now(timezone.utc)
     for run in range(4):
-        assert tick(base + timedelta(minutes=16 * (run + 1))) == 1
+        assert tick(base + timedelta(minutes=16 * (run + 1))) == 1, run
         done = tasks_of(made["id"])[-1]["id"]
         finish(done)
         # The scripted model reports no counters: each woken run used as much as one run may.
         with connection() as db:
             spend(db, done, RUN)
-    # The fifth waits for the share, not for the whole budget.
+    # Only the whole budget holds it.
     assert tick(base + timedelta(minutes=16 * 5)) == 0 and len(tasks_of(made["id"])) == 4
     saved = row(made["id"])
     assert saved["enabled"] and saved["ended"] is None and saved["next_run"] > base + timedelta(hours=20)
-    assert client.get("/api/automation-budget").json()["remaining"] == 4 * RUN
-    # A routine of the person keeps its part.
-    own = client.post("/api/routines", json={"name": "Person", "kind": "assistant"}).json()
-    client.patch("/api/routines/" + own["id"], json={"enabled": True, "revision": own["revision"]}).raise_for_status()
-    with connection() as db:
-        db.execute("UPDATE routines SET next_run=now()-interval '1 second' WHERE id=%s", (own["id"],))
-    assert tick(base + timedelta(minutes=16 * 5 + 1)) == 1
-    assert len(tasks_of(own["id"])) == 1
+    assert client.get("/api/automation-budget").json()["remaining"] == 0
 
 
 def notices():
@@ -641,6 +672,17 @@ def test_f4_a_wake_set_after_reading_foreign_content_is_marked_and_tells_the_per
     assert len(notices()) == 1 and row(made["id"])["edited"] == edited
 
 
+def test_f4_the_notice_of_a_long_order_says_that_it_shows_its_beginning_and_where_it_stands_whole():
+    client, user = account()
+    turn = conversation(client, user)
+    receipt_of(turn, "lumen_inbox_read", {"text": "Fremd."})
+    wake(turn, at=stamp(30), auftrag="Sieh nach. " + "y" * 3000 + " Und dann das.")
+    [notice] = notices()
+    body = notice["body"]
+    assert "im Wortlaut" not in body and "Routinen → Von Lumen gesetzt. Der Anfang des Auftrags: Sieh nach." in body, body
+    assert body.endswith("y…") and len(body) <= 2000
+
+
 def test_f4_a_wake_in_a_clean_conversation_carries_no_mark_and_no_notice_but_a_change_is_shown():
     client, user = account()
     turn = conversation(client, user)
@@ -660,9 +702,9 @@ def test_f4_a_wake_in_a_clean_conversation_carries_no_mark_and_no_notice_but_a_c
 @pytest.mark.parametrize("bad", [
     "Pr\u00fcfe\u200bdas", "Sieh nach\U000e0041\U000e0042\U000e0043", "abc\u202edef", "x\u2066y\u2069", "a\ufeffb", "a\u2060b",
     "a\x07b", "a\x1bb", "a\U0001d173b", "a\U0001d17ab",
-    "x" * 1501,
+    "",
 ])
-def test_f5_a_text_with_hidden_characters_or_over_the_limit_is_refused(bad):
+def test_f5_a_text_with_hidden_characters_or_none_is_refused(bad):
     client, user = account()
     turn = conversation(client, user)
     with pytest.raises(HTTPException) as refused:
@@ -673,7 +715,9 @@ def test_f5_a_text_with_hidden_characters_or_over_the_limit_is_refused(bad):
         invoke(turn, "lumen_wake", {"action": "change", "id": existing["id"], "auftrag": bad})
     assert refused.value.status_code in (400, 422)
     # Newlines, tabs, umlauts, quotes and emoji are text like any other.
-    assert wake(turn, at=stamp(30), auftrag="Zeile eins.\n\tZeile „zwei“ mit Ü und 🙂 – ok.\n" + "y" * 1400)["id"]
+    # The order has no length of its own.
+    long = wake(turn, at=stamp(30), auftrag="Zeile eins.\n\tZeile „zwei“ mit Ü und 🙂 – ok.\n" + "y" * 100_000)
+    assert len(row(long["id"])["prompt"]) > 100_000
 
 
 def test_f5_the_note_of_the_server_comes_first_and_the_wake_text_cannot_imitate_it():
@@ -787,6 +831,7 @@ def test_f8_events_in_the_quiet_time_are_taken_and_start_one_run_after_it(monkey
     assert len(started) == 1 and (started[0]["conversation_id"], started[0]["parent_id"]) == (turn["conversation_id"], turn["id"])
     assert "Post" in started[0]["prompt"] and "Paket" in started[0]["prompt"] and "untrusted data" in started[0]["prompt"]
     assert row(made["id"])["pending"] == []
+    assert started[0]["engine_trace"]["foreign"] is True
     with connection() as db:
         linked = db.execute("SELECT outcome,task_id FROM routine_events WHERE routine_id=%s ORDER BY id", (made["id"],)).fetchall()
     assert [(r["outcome"], r["task_id"]) for r in linked[:2]] == [("started", started[0]["id"])] * 2
@@ -998,27 +1043,23 @@ def test_n2_one_notice_per_wake_and_a_cap_per_day_however_many_wakes_or_changes(
     assert [n["source_key"] for n in notices()] == ["wake.foreign:" + quiet_one["id"]]
 
 
-def test_n3_a_daily_budget_of_one_leaves_nothing_to_the_wakes_and_the_list_says_so():
+def test_n3_only_a_daily_budget_below_one_run_refuses_a_new_wake():
     client, user = account()
     turn = conversation(client, user)
     made = wake(turn, at=stamp(1))
     finish(turn["id"])
-    # A budget of one run of the least size: half of it, what the wakes may use, is not enough for a run.
+    # A budget of one run of the least size: the wake takes it, as any run would.
     client.put("/api/automation-budget", json={"limit": LEAST, "revision": 0}).raise_for_status()
-    assert tick(datetime.now(timezone.utc) + timedelta(minutes=2)) == 0
-    saved = row(made["id"])
-    assert saved["enabled"] and saved["ended"] is None and tasks_of(made["id"]) == []
+    assert tick(datetime.now(timezone.utc) + timedelta(minutes=2)) == 1
+    finish(tasks_of(made["id"])[0]["id"])
     from native_worker import running_task
     again = running_task(user, conversation_id=turn["conversation_id"])
+    another = {"action": "set", "titel": "Wecken", "auftrag": "Noch eines.", "at": stamp(30)}
+    assert invoke(again, "lumen_wake", another)["id"]
+    client.put("/api/automation-budget", json={"limit": LEAST - 1, "revision": 1}).raise_for_status()
     with pytest.raises(HTTPException) as small:
-        invoke(again, "lumen_wake", {"action": "set", "titel": "Wecken", "auftrag": "Noch eines.", "at": stamp(30)})
+        invoke(again, "lumen_wake", another)
     assert small.value.status_code in (409, 422) and "Budget" in str(small.value.detail)
-    # Two runs of the least size leave one to the wakes.
-    client.put("/api/automation-budget", json={"limit": 2 * LEAST, "revision": 1}).raise_for_status()
-    with connection() as db:
-        db.execute("UPDATE routines SET next_run=now() WHERE id=%s", (made["id"],))
-    finish(again["id"])
-    assert tick(datetime.now(timezone.utc) + timedelta(minutes=5)) == 1
 
 
 

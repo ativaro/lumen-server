@@ -367,7 +367,7 @@ async fn has_systems(call: &mut ToolCall) -> Result<bool, ApiError> {
 /// the runs that ended (`runs`), Messwerte beyond their Schwelle (`breaches`), Lumen's plans and whether one
 /// waits for a yes (`plans`), Messwerte whose value changed and whether Lumen changed that system
 /// meanwhile (`changed`), and what comes up in 60 days (`coming`): a date read as a Messwert, the
-/// age of one, a part's due day, a draft plan. `total` adds them up.
+/// age of one, a part's due day. `total` adds them up.
 async fn infrastructure(call: &mut ToolCall, w: &Window) -> Result<Value, ApiError> {
     let since = w.since.to_string();
     let today = w.today.to_string();
@@ -390,14 +390,12 @@ async fn infrastructure(call: &mut ToolCall, w: &Window) -> Result<Value, ApiErr
         .bind(&since).fetch_all(call.request.connection()).await?);
     // A counted or read state that differs from its last value before the moment. Dates change by
     // themselves and stand under `coming`.
-    let changed = values(sqlx::query_scalar("SELECT jsonb_build_object('metric',m.name,'system',s.name,'unit',m.unit,'before',b.value,'now',(m.last->>'value')::float8,'at',m.last->'at','lumen_changed',EXISTS(SELECT 1 FROM infrastructure_proposals p WHERE p.user_id=lumen_uid() AND p.system_id=m.system_id AND p.started>$1::text::timestamptz)) FROM infrastructure_metrics m JOIN infrastructure_systems s ON s.id=m.system_id CROSS JOIN LATERAL (SELECT x.value FROM infrastructure_samples x WHERE x.metric_id=m.id AND x.at<=$1::text::timestamptz ORDER BY x.at DESC,x.span='raw' DESC LIMIT 1) b WHERE m.user_id=lumen_uid() AND coalesce(m.pick->>'read','number') IN ('number','present') AND jsonb_typeof(m.last->'value')='number' AND (m.last->>'value')::float8<>b.value ORDER BY s.name,m.name LIMIT 200")
+    let changed = values(sqlx::query_scalar("SELECT jsonb_build_object('metric',m.name,'system',s.name,'unit',m.unit,'before',b.value,'now',(m.last->>'value')::float8,'at',m.last->'at','lumen_changed',EXISTS(SELECT 1 FROM infrastructure_proposals p WHERE p.user_id=lumen_uid() AND p.system_id=m.system_id AND p.started>$1::text::timestamptz AND p.steps @> '[{\"kind\":\"changes\"}]')) FROM infrastructure_metrics m JOIN infrastructure_systems s ON s.id=m.system_id CROSS JOIN LATERAL (SELECT x.value FROM infrastructure_samples x WHERE x.metric_id=m.id AND x.at<=$1::text::timestamptz ORDER BY x.at DESC,x.span='raw' DESC LIMIT 1) b WHERE m.user_id=lumen_uid() AND coalesce(m.pick->>'read','number') IN ('number','present') AND jsonb_typeof(m.last->'value')='number' AND (m.last->>'value')::float8<>b.value ORDER BY s.name,m.name LIMIT 200")
         .bind(&since).fetch_all(call.request.connection()).await?);
     let mut coming = values(sqlx::query_scalar(concat!("SELECT jsonb_build_object('kind',CASE m.pick->>'read' WHEN 'until' THEN 'ends' ELSE 'age' END,'metric',m.name,'system',s.name,CASE m.pick->>'read' WHEN 'until' THEN 'days_left' ELSE 'hours' END,m.last->'value','at',m.last->'at','threshold',", crate::infrastructure_metrics::holds!(), ",'beyond',m.breach ? 'since' AND NOT m.breach ? 'cleared') FROM infrastructure_metrics m JOIN infrastructure_systems s ON s.id=m.system_id WHERE m.user_id=lumen_uid() AND jsonb_typeof(m.last->'value')='number' AND (m.pick->>'read'='since' OR m.pick->>'read'='until' AND (m.last->>'value')::float8<=60) ORDER BY m.pick->>'read' DESC,(m.last->>'value')::float8,m.id LIMIT 200"))
         .fetch_all(call.request.connection()).await?);
     coming.extend(values(sqlx::query_scalar("SELECT jsonb_build_object('kind','due','name',o.name,'what',o.kind,'system',s.name,'due',o.due,'note',o.detail) FROM infrastructure_objects o JOIN infrastructure_systems s ON s.id=o.system_id WHERE o.user_id=lumen_uid() AND o.due<=$1::date+60 ORDER BY o.due,o.name LIMIT 200")
         .bind(&today).fetch_all(call.request.connection()).await?));
-    coming.extend(values(sqlx::query_scalar("SELECT jsonb_build_object('kind','plan','title',p.title,'system',(SELECT s.name FROM infrastructure_systems s WHERE s.id=p.system_id),'risk',p.risk,'duration',p.duration,'created',p.created) FROM infrastructure_plans p WHERE p.user_id=lumen_uid() AND p.created>$1::text::timestamptz ORDER BY p.created DESC LIMIT 200")
-        .bind(&since).fetch_all(call.request.connection()).await?));
     let lists = [
         ("incidents", incidents),
         ("runs", runs),
@@ -454,7 +452,7 @@ async fn done(call: &mut ToolCall, w: &Window) -> Result<Value, ApiError> {
             .bind(&since).fetch_all(call.request.connection()).await?));
     }
     if call.allows("lumen_notifications_list") {
-        rows.extend(values(sqlx::query_scalar("SELECT jsonb_build_object('kind','lumen','title',title,'area',area,'asked',asked,'taken_back',state='undone','at',coalesce(decided,created)) FROM acts WHERE user_id=lumen_uid() AND state IN ('done','undone') AND coalesce(decided,created)>$1::text::timestamptz ORDER BY coalesce(decided,created) DESC,id LIMIT 200")
+        rows.extend(values(sqlx::query_scalar("SELECT jsonb_build_object('kind','lumen','title',title,'area',area,'asked',asked,'taken_back',state='undone','partly',state='done' AND error<>'','at',coalesce(decided,created)) FROM acts WHERE user_id=lumen_uid() AND state IN ('done','undone') AND coalesce(decided,created)>$1::text::timestamptz ORDER BY coalesce(decided,created) DESC,id LIMIT 200")
             .bind(&since).fetch_all(call.request.connection()).await?));
     }
     rows.sort_by(|a, b| b["at"].as_str().cmp(&a["at"].as_str()));

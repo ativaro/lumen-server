@@ -25,6 +25,9 @@ pub(crate) struct Document {
     nodes: usize,
     invalid: bool,
     english: bool,
+    /// Whether the text says where each link leads (`linked`), and the open link: its target and where its words begin.
+    links: bool,
+    link: Option<(String, usize)>,
 }
 struct Sink(RefCell<Document>);
 
@@ -42,6 +45,16 @@ impl Document {
             return;
         }
         self.html.push_str(&format!("</{tag}>"));
+        if tag == "a"
+            && self.links
+            && let Some((href, start)) = self.link.take()
+        {
+            // An address that already stands as the words needs no second time.
+            let words = self.text[start..].trim();
+            if words != href && words != href.strip_prefix("mailto:").unwrap_or(&href) {
+                self.text.push_str(&format!(" ({href})"));
+            }
+        }
         if matches!(
             tag,
             "p" | "img" | "blockquote" | "pre" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6"
@@ -119,6 +132,7 @@ impl TokenSink for Sink {
                         return TokenSinkResult::Continue;
                     }
                     attributes = format!(" href=\"{}\"", escape(href));
+                    doc.link = Some((href.to_owned(), doc.text.len()));
                 } else if name == "img" {
                     let src = attr("src").unwrap_or("");
                     let identity = src
@@ -164,6 +178,16 @@ impl TokenSink for Sink {
 }
 
 pub(crate) fn document(raw: &str, english: bool) -> Result<Document, ApiError> {
+    parse(raw, english, false)
+}
+
+/// The plain text with the target behind each link, „der Vertrag (https://…)“: how a model reads a text whose links a
+/// new plain text would otherwise lose without anybody knowing. Never stored.
+pub(crate) fn linked(raw: &str, english: bool) -> Result<String, ApiError> {
+    parse(raw, english, true).map(|doc| doc.text)
+}
+
+fn parse(raw: &str, english: bool, links: bool) -> Result<Document, ApiError> {
     if raw.contains('\0') || raw.chars().count() > 180000 {
         return Err(invalid());
     }
@@ -172,6 +196,7 @@ pub(crate) fn document(raw: &str, english: bool) -> Result<Document, ApiError> {
     let tokenizer = Tokenizer::new(
         Sink(RefCell::new(Document {
             english,
+            links,
             ..Default::default()
         })),
         Default::default(),

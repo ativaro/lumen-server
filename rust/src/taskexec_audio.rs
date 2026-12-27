@@ -166,6 +166,8 @@ pub(crate) struct Wav {
     pub(crate) width: u16,
     pub(crate) rate: u32,
     pub(crate) frames: u64,
+    /// The byte of the file at which the samples begin.
+    pub(crate) at: u64,
     /// The sample bytes actually present; shorter than `frames` for a cut-off file.
     pub(crate) data: Vec<u8>,
 }
@@ -203,6 +205,7 @@ pub(crate) fn wav(raw: &[u8]) -> Option<Wav> {
                     width,
                     rate,
                     frames: (size / (channels as usize * width as usize)) as u64,
+                    at: body as u64,
                     data: raw.get(body..end)?.to_vec(),
                 });
             }
@@ -297,10 +300,7 @@ async fn recording(
     let audio = row["mime"]
         .as_str()
         .is_some_and(|mime| crate::audio_media::AUDIO_MIMES.contains(&mime));
-    if crate::photo_publish::owner(&row).map_err(other)?.sql() != owner.sql()
-        || !audio
-        || row["size"].as_u64().is_none_or(|size| size > LARGEST)
-    {
+    if crate::photo_publish::owner(&row).map_err(other)?.sql() != owner.sql() || !audio {
         return Err(Failure::Other);
     }
     let location = tx.file_storage(file).await?;
@@ -343,14 +343,25 @@ async fn turn(
     }
 }
 
-/// The timestamped transcript of the task's recording.
+/// What a transcription has heard so far, kept with the task (`engine_trace.heard`) after each piece: of which
+/// recording, up to which byte of its sound, and the Stellen in milliseconds.
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+struct Heard {
+    of: Value,
+    at: u64,
+    parts: Vec<(u64, u64, String)>,
+}
+
+/// The timestamped transcript of the task's recording, written piece after piece: however long it is, a step needs the
+/// memory of one piece, and a run after a restart goes on behind the last one heard. `None`: another recording waited,
+/// the task is queued again and goes on after it.
 pub(crate) async fn transcribe(
     db: &Database,
     task: &Value,
     actor: Uuid,
     owner: &Owner,
     guard: &impl Guard,
-) -> Result<String, Failure> {
+) -> Result<Option<String>, Failure> {
     let id: Uuid = task["id"]
         .as_str()
         .and_then(|v| v.parse().ok())
@@ -359,6 +370,7 @@ pub(crate) async fn transcribe(
         .as_str()
         .and_then(|v| v.parse().ok())
         .ok_or(Failure::Other)?;
+    let generation = task["generation"].as_i64().ok_or(Failure::Other)?;
     let consent = Consent {
         db,
         actor,
@@ -371,7 +383,7 @@ pub(crate) async fn transcribe(
     // is no part of it and runs beside a recording (`audio_setup::dictate`).
     let directory = scratch("speech-jobs", id)?;
     let (location, row) = recording(db, actor, owner, file).await?;
-    let stored = crate::file_storage::Object::open(location, false)
+    let stored = crate::file_storage::Object::open(location)
         .await
         .map_err(other)?;
     let output = std::fs::OpenOptions::new()
@@ -379,29 +391,196 @@ pub(crate) async fn transcribe(
         .create_new(true)
         .open(directory.0.join("source"))
         .map_err(other)?;
-    // The private copy is exactly the stored recording: size and digest are verified.
-    crate::file_copy::verified(stored, &row, Some(output), false)
-        .await
-        .map_err(other)?;
-    prepare(&directory.0, &consent).await?;
-    let text = recognize(
-        &directory.0,
-        task["speech_language"].as_str().unwrap_or("auto"),
-        &consent,
-        RECORDING,
-    )
-    .await?;
-    let text = crate::speakers::label(&directory.0, &consent, text).await?;
-    Ok(if text.is_empty() {
+    // The private copy is exactly the stored recording: size and digest are verified. It takes what room there is.
+    let mut copy = std::pin::pin!(crate::file_copy::verified(stored, &row, Some(output), true));
+    // A large one takes a while: the run's consent, and with it its lease, is renewed meanwhile.
+    loop {
+        tokio::select! {
+            copied = &mut copy => {
+                copied.map_err(crate::taskexec_engine::shown)?;
+                break;
+            }
+            () = tokio::time::sleep(Duration::from_secs(10)) => consent.check().await?,
+        }
+    }
+    let room = std::fs::File::open(&directory.0).map_err(other)?;
+    let room = crate::file_copy::room(&room).map_err(crate::taskexec_engine::shown)?;
+    let (start, length) = prepare(&directory.0, &consent, room).await?;
+    let language = task["speech_language"].as_str().unwrap_or("auto");
+    let mut kept = task["engine_trace"]["heard"].clone();
+    if kept.is_null() {
+        kept = heard_before(db, actor, file, language).await?;
+    }
+    let mut heard: Heard = serde_json::from_value(kept).unwrap_or_default();
+    if heard.of != row["sha256"] || heard.at > length {
+        heard = Heard {
+            of: row["sha256"].clone(),
+            ..Heard::default()
+        };
+    }
+    let folder = directory.0.join("piece");
+    while heard.at < length {
+        consent
+            .progress(&if length > PIECE {
+                format!(
+                    "Sprache wird auf deinem Server erkannt · {} von {} Minuten",
+                    heard.at / SECOND / 60,
+                    length.div_ceil(SECOND * 60)
+                )
+            } else {
+                "Sprache wird auf deinem Server erkannt …".to_owned()
+            })
+            .await?;
+        let mut sound = read(
+            &directory.0.join("audio.wav"),
+            start + heard.at,
+            PIECE.min(length - heard.at),
+        )
+        .await?;
+        if length - heard.at > PIECE {
+            sound.truncate(cut(&sound));
+        }
+        // The recognizer is locked into a folder of its own, made anew: it sees this piece and no other one's text.
+        let _ = tokio::fs::remove_dir_all(&folder).await;
+        tokio::fs::create_dir(&folder).await.map_err(other)?;
+        tokio::fs::write(folder.join("audio.wav"), pcm(&sound, 16000))
+            .await
+            .map_err(other)?;
+        let found = transcribed(&folder, language, &consent, PIECE_BOUNDS).await?;
+        let from = heard.at / (SECOND / 1000);
+        heard.at += sound.len() as u64;
+        // A stamp past the end of a piece would stand behind the next one's first.
+        let until = if heard.at < length {
+            heard.at / (SECOND / 1000)
+        } else {
+            u64::MAX
+        };
+        heard.parts.extend(
+            found.into_iter().map(|(start, end, text)| {
+                ((from + start).min(until), (from + end).min(until), text)
+            }),
+        );
+        if heard.at < length {
+            keep(db, actor, id, generation, &heard).await?;
+            if gave_way(db, actor, owner, id, generation).await? {
+                return Ok(None);
+            }
+        }
+    }
+    let text = written(&heard.parts, true);
+    let text = crate::speakers::label(&directory.0, &consent, text, heard.parts).await?;
+    Ok(Some(if text.is_empty() {
         "Keine Sprache erkannt.".to_owned()
     } else {
         text
-    })
+    }))
 }
 
-/// The largest recording, the upload limit of the Audio Studio.
-const LARGEST: u64 = 64 * 1024 * 1024;
+/// `length` bytes of the file from byte `at` on.
+async fn read(path: &Path, at: u64, length: u64) -> Result<Vec<u8>, Failure> {
+    use tokio::io::{AsyncReadExt, AsyncSeekExt};
+    let mut file = tokio::fs::File::open(path).await.map_err(other)?;
+    file.seek(std::io::SeekFrom::Start(at))
+        .await
+        .map_err(other)?;
+    let mut bytes = vec![0; usize::try_from(length).map_err(other)?];
+    file.read_exact(&mut bytes).await.map_err(other)?;
+    Ok(bytes)
+}
+
+/// What an earlier try at this recording in this language had heard: „Noch einmal versuchen“ and „Erneut versuchen“
+/// make a new task, which goes on behind it. Null once the recording has been written down since: asking again then
+/// is a new transcription.
+async fn heard_before(
+    db: &Database,
+    actor: Uuid,
+    file: Uuid,
+    language: &str,
+) -> Result<Value, Failure> {
+    let mut tx = db.mcp_actor(actor).await.map_err(other)?;
+    let kept: Option<Option<sqlx::types::Json<Value>>> = sqlx::query_scalar("SELECT CASE WHEN state<>'completed' THEN engine_trace->'heard' END FROM tasks WHERE actor_id=lumen_uid() AND kind='transcription' AND media_file=$1 AND speech_language=$2 AND (state='completed' OR engine_trace ? 'heard') ORDER BY created DESC LIMIT 1")
+        .bind(file)
+        .bind(language)
+        .fetch_optional(tx.connection())
+        .await?;
+    tx.commit().await.map_err(other)?;
+    Ok(kept.flatten().map_or(Value::Null, |kept| kept.0))
+}
+
+/// Keeps what was heard with the running task. Its own answers never carry it (`task_read::hide_sources`).
+async fn keep(
+    db: &Database,
+    actor: Uuid,
+    task: Uuid,
+    generation: i64,
+    heard: &Heard,
+) -> Result<(), Failure> {
+    let mut tx = db.mcp_actor(actor).await.map_err(other)?;
+    sqlx::query("UPDATE tasks SET engine_trace=coalesce(engine_trace,'{}'::jsonb)||jsonb_build_object('heard',$3::jsonb) WHERE id=$1 AND generation=$2 AND state='running'")
+        .bind(task)
+        .bind(generation)
+        .bind(sqlx::types::Json(heard))
+        .execute(tx.connection())
+        .await?;
+    tx.commit().await.map_err(other)
+}
+
+/// Whether another recording waits in the line of the job queue (`speech-recognition`) and would have its turn: then
+/// this task is queued again, behind it.
+async fn gave_way(
+    db: &Database,
+    actor: Uuid,
+    owner: &Owner,
+    task: Uuid,
+    generation: i64,
+) -> Result<bool, Failure> {
+    let mut line = db.worker_transaction().await.map_err(other)?;
+    let waits: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM procrastinate_jobs WHERE status='todo' AND lock='speech-recognition' AND priority>=coalesce((SELECT max(priority) FROM procrastinate_jobs WHERE status='doing' AND args->>'task_id'=$1),0))")
+        .bind(task.to_string())
+        .fetch_one(&mut *line)
+        .await?;
+    drop(line);
+    if !waits {
+        return Ok(false);
+    }
+    let mut tx = db.mcp_actor(actor).await.map_err(other)?;
+    // Stopped or paused in this moment: the next check of the run sees it.
+    let queued = sqlx::query("UPDATE tasks SET state='queued',generation=generation+1,revision=revision+1,lease_until=NULL,updated=now() WHERE id=$1 AND generation=$2 AND state='running'")
+        .bind(task)
+        .bind(generation)
+        .execute(tx.connection())
+        .await?;
+    if queued.rows_affected() == 0 {
+        return Ok(false);
+    }
+    sqlx::query("UPDATE outbox SET queued=false WHERE task_id=$1")
+        .bind(task)
+        .execute(tx.connection())
+        .await?;
+    crate::drive_edit::event(
+        &mut tx,
+        owner,
+        "task.changed",
+        serde_json::json!({"id":task}),
+    )
+    .await
+    .map_err(other)?;
+    tx.commit().await.map_err(other)?;
+    Ok(true)
+}
+
+/// The bytes of one second of sound as the recognizer takes it: mono, 16 kHz, 16 bit.
+const SECOND: u64 = 32_000;
+/// The sound one step of a transcription takes: after each, what was heard is kept and another recording gets its turn.
+const PIECE: u64 = 300 * SECOND;
+/// The bounds of recognizing one such piece; the recognizer may stamp past the end of a short one.
+const PIECE_BOUNDS: Recognition = Recognition {
+    seconds: 330,
+    timeout: 900,
+    timestamps: true,
+};
 const UNREADABLE: &str = "Die Aufnahme konnte nicht gelesen werden.";
+const NO_ROOM: &str = "Auf dem Server ist nicht genug Platz für diese Aufnahme.";
 
 /// The WAV header of a private file; the head is enough for format and length.
 async fn header(path: &Path) -> Result<Option<Wav>, Failure> {
@@ -419,9 +598,14 @@ async fn header(path: &Path) -> Result<Option<Wav>, Failure> {
 
 /// The copied recording `source` becomes `audio.wav` as the recognizer reads it: mono, 16 kHz,
 /// 16 bit. Such a recording is taken as it is; any other is converted on this server by FFmpeg
-/// behind `isolate` (offline, only this job folder), cut one second after the limit so that a
-/// longer recording is still told apart. Nothing of it is stored outside the job folder.
-async fn prepare(directory: &Path, guard: &impl Guard) -> Result<(), Failure> {
+/// behind `isolate` (offline, only this job folder). Nothing of it is stored outside the job folder.
+/// `room` is how many bytes it may take; a recording that needs more is refused. Returns at which
+/// byte of the file the sound begins and how many bytes of it there are.
+pub(crate) async fn prepare(
+    directory: &Path,
+    guard: &impl Guard,
+    room: u64,
+) -> Result<(u64, u64), Failure> {
     let (source, target) = (directory.join("source"), directory.join("audio.wav"));
     let ready = header(&source)
         .await?
@@ -435,20 +619,23 @@ async fn prepare(directory: &Path, guard: &impl Guard) -> Result<(), Failure> {
         let binary = std::fs::canonicalize(binary).map_err(|_| shown(UNREADABLE))?;
         let started = Instant::now();
         let (root, program) = (text(directory)?, text(&binary)?);
+        // The time follows the recording: five minutes and a second for each MiB of it.
+        let size = tokio::fs::metadata(&source).await.map_err(other)?.len();
+        let seconds = 300 + size / (1 << 20);
         engine(
             serde_json::json!({
                 "root": root,
                 "binary": program,
-                "argv": convert(&program, &text(&source)?, &text(&target)?, RECORDING.seconds + 1),
+                "argv": convert(&program, &text(&source)?, &text(&target)?, room),
                 "env": {"HOME": root, "LANG": "C.UTF-8"},
                 "parent": std::process::id(),
                 "chdir": true,
-                "limits": {"memory": 2u64 << 30, "file": LARGEST, "cpu": 600},
+                "limits": {"memory": 2u64 << 30, "file": room.saturating_add(16 << 20), "cpu": 2 * seconds},
             }),
             Stdio::null(),
             guard,
             || {
-                (started.elapsed() > Duration::from_secs(300))
+                (started.elapsed() > Duration::from_secs(seconds))
                     .then_some("Die Vorbereitung der Aufnahme hat das Zeitlimit erreicht.")
             },
             UNREADABLE,
@@ -457,15 +644,21 @@ async fn prepare(directory: &Path, guard: &impl Guard) -> Result<(), Failure> {
         tokio::fs::remove_file(&source).await.map_err(other)?;
     }
     let audio = header(&target).await?.ok_or_else(|| shown(UNREADABLE))?;
-    if audio.frames > 16000 * RECORDING.seconds {
-        return Err(shown("Aufnahmen dürfen höchstens 15 Minuten lang sein."));
+    let length = tokio::fs::metadata(&target).await.map_err(other)?.len();
+    // FFmpeg stops a little beyond what it may write.
+    if length >= room {
+        return Err(shown(NO_ROOM));
     }
-    Ok(())
+    let sound = (audio.frames * 2).min(length.saturating_sub(audio.at));
+    if sound < 2 {
+        return Err(shown(UNREADABLE));
+    }
+    Ok((audio.at, sound - sound % 2))
 }
 
 /// FFmpeg's arguments: only local files of the Audio Studio's formats, the first audio stream,
-/// no metadata, mono 16 kHz 16-bit PCM of at most `seconds`.
-fn convert(program: &str, source: &str, target: &str, seconds: u64) -> Vec<String> {
+/// no metadata, mono 16 kHz 16-bit PCM of at most `bytes`.
+fn convert(program: &str, source: &str, target: &str, bytes: u64) -> Vec<String> {
     [
         program,
         "-nostdin",
@@ -490,8 +683,8 @@ fn convert(program: &str, source: &str, target: &str, seconds: u64) -> Vec<Strin
         "16000",
         "-c:a",
         "pcm_s16le",
-        "-t",
-        &seconds.to_string(),
+        "-fs",
+        &bytes.to_string(),
         "-fflags",
         "+bitexact",
         "-f",
@@ -510,18 +703,74 @@ pub(crate) struct Recognition {
     pub timeout: u64,
     pub timestamps: bool,
 }
-pub(crate) const RECORDING: Recognition = Recognition {
-    seconds: 900,
-    timeout: 900,
-    timestamps: true,
-};
+/// How much of its 30 s window the recognizer works through for a recording of `samples`, counted in its steps of
+/// 20 ms (`--audio-ctx`); nothing for the whole of it. Every step costs the same, spoken or not. `QUIET` steps stay
+/// behind the recording; under `LEAST` it makes up more text out of noise than with the whole window.
+fn window(samples: u64) -> Option<u64> {
+    const QUIET: u64 = 64;
+    const LEAST: u64 = 896;
+    let steps = (samples.div_ceil(320) + QUIET)
+        .max(LEAST)
+        .next_multiple_of(64);
+    (steps < 1500).then_some(steps)
+}
 
+/// Where a window of sound (16 kHz, mono, 16 bit) is cut: at the quietest tenth of a second of its last five seconds,
+/// where hardly a word is.
+fn cut(window: &[u8]) -> usize {
+    const TENTH: usize = 16000 * 2 / 10;
+    let end = window.len();
+    let loudness = |at: usize| {
+        window[at..at + TENTH]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|one| u64::from(i16::from_le_bytes(*one).unsigned_abs()))
+            .sum::<u64>()
+    };
+    (end - 50 * TENTH..end)
+        .step_by(TENTH)
+        .min_by_key(|at| loudness(*at))
+        .unwrap_or(end - TENTH)
+        + TENTH / 2
+}
+
+/// A long recording (16 kHz, mono, 16 bit) in pieces that fit the recognizer's window of 30 s, each cut where it is
+/// quiet (`cut`). A short one stays whole.
+pub(crate) fn pieces(mut samples: &[u8]) -> Vec<&[u8]> {
+    const WINDOW: usize = 30 * 16000 * 2;
+    let mut pieces = Vec::new();
+    while samples.len() > WINDOW {
+        let (piece, rest) = samples.split_at(cut(&samples[..WINDOW]));
+        pieces.push(piece);
+        samples = rest;
+    }
+    pieces.push(samples);
+    pieces
+}
+
+/// The words of `directory/audio.wav`, of at most `bounds.seconds`.
 pub(crate) async fn recognize(
     directory: &Path,
     language: &str,
     guard: &impl Guard,
     bounds: Recognition,
 ) -> Result<String, Failure> {
+    let parts = transcribed(directory, language, guard, bounds).await?;
+    let result = written(&parts, bounds.timestamps);
+    if result.chars().count() > 200000 {
+        return Err(shown("Der Text der Aufnahme ist zu lang."));
+    }
+    Ok(result)
+}
+
+/// The recognizer's Stellen of `directory/audio.wav`; none for digital silence.
+async fn transcribed(
+    directory: &Path,
+    language: &str,
+    guard: &impl Guard,
+    bounds: Recognition,
+) -> Result<Vec<(u64, u64, String)>, Failure> {
     if !media_catalog::speech_ready() {
         return Err(shown(
             "Die lokale Spracherkennung ist noch nicht eingerichtet.",
@@ -546,7 +795,7 @@ pub(crate) async fn recognize(
         || !(1..=16000 * bounds.seconds).contains(&audio.frames)
     {
         return Err(shown(
-            "Spracherkennung benötigt Mono-WAV, 16 kHz, 16 Bit und höchstens 15 Minuten.",
+            "Spracherkennung benötigt Mono-WAV, 16 kHz und 16 Bit.",
         ));
     }
     if audio.data.len() as u64 != audio.frames * 2 {
@@ -555,22 +804,31 @@ pub(crate) async fn recognize(
     guard.check().await?;
     if audio.data.iter().all(|byte| *byte == 0) {
         // Digital silence never reaches a model that could invent speech.
-        return Ok(String::new());
+        return Ok(Vec::new());
     }
-    guard
-        .progress("Sprache wird auf deinem Server erkannt …")
-        .await?;
     let started = Instant::now();
     let (root, program, weights) = (text(directory)?, text(binary.as_ref())?, text(&model)?);
     // Never more threads than processors: the recognizer's threads wait spinning for each other, which
     // then makes decoding many times slower.
     let threads = processors().min(4).to_string();
+    let (recorded, heard) = (
+        text(&directory.join("audio.wav"))?,
+        text(&directory.join("transcript"))?,
+    );
+    let mut argv: Vec<String> = [
+        &program, "-m", &weights, "-f", &recorded, "-l", language, "-t", &threads, "-ng", "-oj",
+        "-of", &heard,
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    if let Some(steps) = window(audio.frames) {
+        argv.extend(["-ac".to_owned(), steps.to_string()]);
+    }
     engine(
         serde_json::json!({
             "root": root,
             "binary": program,
-            "argv": [program, "-m", weights, "-f", text(&directory.join("audio.wav"))?, "-l", language,
-                     "-t", threads, "-ng", "-oj", "-of", text(&directory.join("transcript"))?],
+            "argv": argv,
             "env": {"HOME": root, "LANG": "C.UTF-8"},
             "parent": std::process::id(),
             "chdir": true,
@@ -595,12 +853,9 @@ pub(crate) async fn recognize(
     }
     let data: Value =
         serde_json::from_slice(&tokio::fs::read(output).await.map_err(other)?).map_err(other)?;
-    let result = transcript(&data, bounds.seconds, bounds.timestamps).ok_or(Failure::Other)?;
-    if result.chars().count() > 200000 {
-        return Err(shown("Der Text der Aufnahme ist zu lang."));
-    }
+    let parts = segments(&data, bounds.seconds).ok_or(Failure::Other)?;
     guard.check().await?;
-    Ok(result)
+    Ok(parts)
 }
 
 /// The recognizer's segments in order, each with start and end in milliseconds; anything
@@ -633,19 +888,19 @@ pub(crate) fn mark(start: u64) -> String {
     format!("[{:02}:{:02}] ", start / 60000, start / 1000 % 60)
 }
 
-/// Ordered, bounded segments as text; anything else is no transcript.
-fn transcript(data: &Value, seconds: u64, timestamps: bool) -> Option<String> {
-    let lines: Vec<String> = segments(data, seconds)?
-        .into_iter()
+/// The Stellen as text, each on its own, with its start before it when `timestamps` asks for that.
+fn written(parts: &[(u64, u64, String)], timestamps: bool) -> String {
+    let lines: Vec<String> = parts
+        .iter()
         .map(|(start, _, text)| {
             if timestamps {
-                mark(start) + &text
+                mark(*start) + text
             } else {
-                text
+                text.clone()
             }
         })
         .collect();
-    Some(lines.join("\n\n"))
+    lines.join("\n\n")
 }
 
 /// The longest part the voice gets, in characters.
@@ -1032,7 +1287,7 @@ fn generated(log: &str) -> Option<u64> {
 }
 
 /// Mono 16-bit PCM in its canonical 44-byte frame.
-fn pcm(samples: &[u8], rate: u32) -> Vec<u8> {
+pub(crate) fn pcm(samples: &[u8], rate: u32) -> Vec<u8> {
     let mut out = Vec::with_capacity(44 + samples.len());
     out.extend(b"RIFF");
     out.extend((36 + samples.len() as u32).to_le_bytes());
@@ -1053,6 +1308,22 @@ fn pcm(samples: &[u8], rate: u32) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_recording_is_cut_where_it_is_quiet_and_nothing_of_it_is_lost() {
+        let second = 16000 * 2;
+        // Loud all through, quiet for half a second at 27 s and at 55 s.
+        let mut samples = [0, 0x40].repeat(70 * 16000);
+        for at in [27, 55] {
+            samples[at * second..at * second + second / 2].fill(0);
+        }
+        let cut = pieces(&samples);
+        assert_eq!(cut.concat(), samples);
+        // In the first tenth of a second that is quiet all through: 27.05 s, then 55.1 s, and the rest.
+        let lengths: Vec<usize> = cut.iter().map(|piece| piece.len()).collect();
+        assert_eq!(lengths, [865_600, 897_600, 476_800]);
+        assert_eq!(pieces(&samples[..30 * second]).len(), 1);
+    }
 
     #[test]
     fn voice_budget_respects_cpu_quota_and_stays_bounded() {
@@ -1094,16 +1365,28 @@ mod tests {
     }
 
     #[test]
+    fn a_short_recording_gets_a_short_window() {
+        let samples = |seconds: u64| seconds * 16000;
+        // Never under the floor, then the recording and the silence behind it in whole blocks of 64.
+        assert_eq!(window(1), Some(896));
+        assert_eq!(window(samples(16)), Some(896));
+        assert_eq!(window(samples(20)), Some(1088));
+        assert_eq!(window(samples(28)), Some(1472));
+        // A recording that needs (nearly) the whole 30 s is left as it was.
+        assert_eq!(window(samples(29)), None);
+        assert_eq!(window(samples(900)), None);
+    }
+
+    #[test]
     fn transcripts_are_ordered_bounded_and_stamped() {
         let data = json!({"transcription":[
             {"offsets":{"from":0,"to":1500},"text":" Hallo "},
             {"offsets":{"from":61000,"to":62000},"text":"Welt"}]});
-        assert_eq!(
-            transcript(&data, 900, true).unwrap(),
-            "[00:00] Hallo\n\n[01:01] Welt"
-        );
-        assert_eq!(transcript(&data, 900, false).unwrap(), "Hallo\n\nWelt");
-        assert_eq!(transcript(&json!({}), 900, true).unwrap(), "");
+        let parts = segments(&data, 900).unwrap();
+        assert_eq!(written(&parts, true), "[00:00] Hallo\n\n[01:01] Welt");
+        assert_eq!(written(&parts, false), "Hallo\n\nWelt");
+        assert!(segments(&json!({}), 900).unwrap().is_empty());
+        assert_eq!(mark(6_000_000), "[100:00] ");
         for bad in [
             json!({"transcription":[{"offsets":{"from":5,"to":4},"text":"x"}]}),
             json!({"transcription":[{"offsets":{"from":0,"to":900001},"text":"x"}]}),
@@ -1112,7 +1395,7 @@ mod tests {
             json!({"transcription":{}}),
             json!([]),
         ] {
-            assert!(transcript(&bad, 900, true).is_none(), "{bad}");
+            assert!(segments(&bad, 900).is_none(), "{bad}");
         }
     }
 

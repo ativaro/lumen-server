@@ -7,7 +7,7 @@ async (page, screenshot) => {
   await page.unrouteAll({behavior:'wait'});
   const assert=(value,message)=>{if(!value)throw Error(message)},errors=[],puts=[];
   // The server says what each tool is called with the step (`label`, `tool_contract.json`).
-  const toolSaid=rows=>rows.map(row=>row.step&&row.step.kind==='tool'?{...row,label:({lumen_bookmarks_save:'Lesezeichen speichern',lumen_drive_copy:'Drive-Datei kopieren',lumen_drive_create_folder:'Drive-Ordner anlegen',lumen_drive_edit:'Drive-Datei ändern',lumen_drive_pdf_export:'PDF aus Drive-Dateien erstellen',lumen_house_call:'Im Haus schalten',lumen_inbox_change:'Mail im Postfach ändern',lumen_inbox_contact_archive:'Kontakt-Papierkorb ändern',lumen_inbox_contact_save:'Kontakt speichern',lumen_inbox_organize:'Mail in der Inbox sortieren',lumen_inbox_task_create:'Aufgabe anlegen',lumen_media_transcribe:'Aufnahme transkribieren',lumen_notes_create:'Notiz anlegen',lumen_notification_remind:'Erinnerung anlegen',lumen_project_create:'Projekt anlegen',lumen_project_link:'In ein Projekt legen',lumen_project_task_archive:'Aufgabe im Projekt in den Papierkorb legen oder wiederherstellen',lumen_project_task_update:'Aufgabe im Projekt ändern',lumen_project_update:'Projekt ändern'})[row.step.tool]}:row);
+  const toolSaid=rows=>rows.map(row=>row.step&&row.step.kind==='tool'?{...row,label:({lumen_household_save:'Eintrag in Geräte & Verträge speichern',lumen_drive_update:'Neue Fassung speichern',lumen_bookmarks_save:'Lesezeichen speichern',lumen_drive_copy:'Drive-Datei kopieren',lumen_drive_create_folder:'Drive-Ordner anlegen',lumen_inbox_draft_edit:'Mail-Entwurf ändern',lumen_drive_edit:'Datei oder Ordner ändern',lumen_drive_pdf_export:'PDF aus Drive-Dateien erstellen',lumen_house_call:'Im Haus schalten',lumen_inbox_change:'Mail im Postfach ändern',lumen_inbox_contact_archive:'Kontakt-Papierkorb ändern',lumen_inbox_contact_save:'Kontakt speichern',lumen_inbox_organize:'Mail in der Inbox sortieren',lumen_inbox_task_create:'Aufgabe speichern',lumen_media_transcribe:'Aufnahme transkribieren',lumen_notes_create:'Notiz anlegen',lumen_notification_remind:'Erinnerung anlegen',lumen_project_create:'Projekt anlegen',lumen_project_link:'In ein Projekt legen',lumen_project_task_archive:'Aufgabe im Projekt in den Papierkorb legen oder wiederherstellen',lumen_project_task_update:'Aufgabe im Projekt ändern',lumen_project_update:'Projekt ändern',lumen_trash:'In den Papierkorb legen oder zurückholen'})[row.step.tool]}:row);
   const levels={levels:['mail','calendar','tasks','notes','files','household'].map(area=>({area,level:'confirm',highest:area==='calendar'||area==='household'?'confirm':'unasked'})),
     house_service:null,houses:[{id:'h1',title:'Home Assistant'}],autonomous:false,revision:3};
   const step=(id,area,title,body)=>({id,area,title,state:'proposed',asked:true,error:'',created:'2026-12-09T10:00:00Z',why:['Mail von 11:31'],step:body});
@@ -40,20 +40,40 @@ async (page, screenshot) => {
     {...step('a21','notes','Änderung von Lumen',{kind:'tool',tool:'lumen_notes_create',arguments:{title:'Zähler',body:'Stand 1',collection:'Haus'},back:'note'}),names:{}},
     {...step('a22','tasks','Änderung von Lumen',{kind:'tool',tool:'lumen_project_update',arguments:{project_id:'p1',revision:3,title:'Haus und Hof'},back:'project_update'}),names:mail},
     {...step('a23','mail','Änderung von Lumen',{kind:'tool',tool:'lumen_inbox_organize',arguments:{message_id:'m1',changes:{revision:2,labels:['Haus']}},back:'mail_sort'}),names:mail},
+    // Things of several kinds in one call, each by its name.
+    {...step('a41','files','Änderung von Lumen',{kind:'tool',tool:'lumen_trash',arguments:{action:'trash',items:[{kind:'note',id:'n1',revision:4},{kind:'file',id:'f2',revision:3},{kind:'mail_draft',id:'d1',revision:1},{kind:'automation',id:'c1',revision:2}]},back:'bin'}),names:{n1:'Einkauf',f2:'Rechnung.pdf',d1:'Angebot',c1:'Rechnungen ablegen'}},
+    // A folder goes under the same tool as a file: the card says what it is, and no number.
+    {...step('a42','files','Änderung von Lumen',{kind:'tool',tool:'lumen_drive_edit',arguments:{kind:'folder',id:'o1',revision:2,action:'move',folder_id:'o2'}}),names:{o1:'Steuern 2026',o2:'Finanzen'}},
     // The house: one tool of its service with its arguments, named as the person reads it, and said to have no way back.
     {...step('a40','household','Änderung von Lumen',{kind:'tool',tool:'lumen_house_call',arguments:{tool:'HassTurnOn',arguments:{name:'Flur'}},back:false}),names:{}});
+  // A move without a folder, or with an empty one, goes to the top and the card says so; a rename names no folder.
+  // A new task made with every field filled shows no id of its own.
+  const top=(id,name,args)=>({...step(id,'files','Änderung von Lumen',{kind:'tool',tool:'lumen_drive_edit',arguments:args}),names:{[args.id]:name}});
+  steps.push(top('a43','Rechnungen 2025',{kind:'folder',id:'o3',revision:2,action:'move'}),top('a44','Vertrag.pdf',{id:'f3',revision:2,action:'move',folder_id:null}),
+    top('a45','Alt.txt',{id:'f4',revision:2,action:'rename',name:'Neu.txt',folder_id:null}),
+    {...step('a46','tasks','Änderung von Lumen',{kind:'tool',tool:'lumen_inbox_task_create',arguments:{id:null,revision:null,title:'Reifen wechseln',done:false},back:'task'}),names:{}});
   // A held change whose tool brings its way back says so before her yes, and the one it took has the button.
   steps.push({...step('a18','files','Änderung von Lumen',{kind:'tool',tool:'lumen_drive_copy',arguments:{id:'f1',revision:2,name:'Kopie.txt'},back:'file'}),names:{f1:'Angebot.txt'}},
     {...step('a19','tasks','Änderung von Lumen',{kind:'tool',tool:'lumen_project_task_archive',arguments:{project_id:'p1',item_id:'t1',revision:2,archived:true},back:'project_task'}),state:'done',can_undo:true,names:{p1:'Haus'}});
+  // A new version of a file: the card names the file and what is different, not the sum that binds her yes to the bytes.
+  steps.push({...step('a47','files','Änderung von Lumen',{kind:'tool',tool:'lumen_drive_update',arguments:{id:'f5',path:'tabelle.csv',sha256:'0'.repeat(64),changes:'Mai steht auf 15 statt 12.',revision:2},back:'version'}),names:{f5:'tabelle.csv'}});
   // The card of a transcription names the recording as the server does for any file (`names`), not by its id.
   steps.push({...step('a27','files','Änderung von Lumen',{kind:'tool',tool:'lumen_media_transcribe',arguments:{file_id:'r1',language:'auto'},back:false}),names:{r1:'Besprechung.wav'}});
   // A step that failed, was declined or ended unclear has nothing to take back: its card says no word of a way back.
   steps.push({...step('a24','tasks','Änderung von Lumen',{kind:'tool',tool:'lumen_project_link',arguments:{project_id:'p1',revision:3,resource_kind:'mail',resource_id:'m1'},back:'project_link'}),state:'failed',error:'Projekt inzwischen geändert. Bitte neu laden.',names:mail},
     {...step('a25','tasks','Änderung von Lumen',{kind:'tool',tool:'lumen_inbox_task_create',arguments:{title:'Rechnung zahlen'},back:'task'}),state:'declined',names:{}},
     {...step('a26','tasks','Änderung von Lumen',{kind:'tool',tool:'lumen_notification_remind',arguments:{title:'Zähler ablesen',due:'2026-12-20T08:00:00Z'},back:'reminder'}),state:'uncertain',names:{}});
+  // A change of a task: the card names the task by its title, then what the call sets; no number of anything.
+  steps.push({...step('a28','tasks','Änderung von Lumen',{kind:'tool',tool:'lumen_inbox_task_create',arguments:{id:'t9',revision:3,done:true,due:null,title:'Miete zahlen'},back:'task'}),names:{t9:'Rechnung zahlen'}});
+  // An entry of Geräte & Verträge: a new one says what it is, a changed one which entry and what changes.
+  steps.push({...step('a60','tasks','Änderung von Lumen',{kind:'tool',tool:'lumen_household_save',arguments:{entry:{kind:'device',title:'Waschmaschine',provider:'Miele',starts:'2026-12-26',due:'2028-12-26',file_ids:['h9']}},back:'household_change'}),names:{h9:'Rechnung Waschmaschine.pdf'}},
+    {...step('a61','tasks','Änderung von Lumen',{kind:'tool',tool:'lumen_household_save',arguments:{entry:{id:'e1',revision:2,due:'2027-11-30',notes:''}},back:'household_change'}),names:{e1:'Haftpflicht'}});
   // One that ran out before she said anything: the server says so, and there is nothing left to decide.
   steps.push({...step('a50','tasks','Änderung von Lumen',{kind:'tool',tool:'lumen_project_task_create',arguments:{title:'Zu spät'},back:'project_task'}),can_decide:false,expired:true,names:{}},
     {...step('a51','tasks','Alter Vorschlag 4',{kind:'note',title:'Protokoll',body:'x'}),can_decide:false,expired:true});
+  // A change of a mail draft: the card names the draft and what changes; files stand by their names, a cleared field says so.
+  steps.push({...step('a29','mail','Änderung von Lumen',{kind:'tool',tool:'lumen_inbox_draft_edit',arguments:{id:'d7',revision:2,recipients:['anna@example.test'],cc:['tom@example.test'],bcc:[],subject:'Angebot',body:'Hallo Anna,\nkurz gesagt: passt.',
+    attachments:[{kind:'file',id:'f7'},{kind:'mail',message_id:'m1',part:0},{kind:'chat',chat:'c1',number:4}],remove_attachments:['x1']},back:'draft_change'}),names:{d7:'Angebot Anna',f7:'Preise.pdf',m1:'Rechnung 7 (rechnung@example.test)','m1:0':'Angebot.docx',c1:'Anna','c1:4':'Foto.jpg',x1:'Alt.txt'}});
   const notices=[];
   page.on('pageerror',e=>errors.push(e.message));
   await page.addInitScript(()=>localStorage.setItem('lumen-language','de'));
@@ -111,11 +131,14 @@ async (page, screenshot) => {
     ['Alter Vorschlag 3','Diesen Vorschlag kann Lumen nicht mehr ausführen. Nichts wurde geändert. Du kannst ihn ablehnen, sonst läuft er von selbst ab.'],
     ['Mail im Postfach ändern','Das lässt sich zurücknehmen.\nMail: Rechnung 7 (rechnung@example.test)\nAktion: Mail als Favorit markieren'],
     ['Notiz anlegen','Das lässt sich zurücknehmen.\nTitel: Zähler\nText: Stand 1\nSammlung: Haus'],
+    ['Mail-Entwurf ändern','Das lässt sich zurücknehmen.\nMail-Entwurf: Angebot Anna\nAn: anna@example.test\nCC: tom@example.test\nBCC: (leer)\nBetreff: Angebot\nText: Hallo Anna,\nkurz gesagt: passt.\nAnhänge dazu: Preise.pdf, Angebot.docx · Rechnung 7 (rechnung@example.test), Foto.jpg · Anna\nAnhänge weg: Alt.txt'],
     ['Projekt ändern','Das lässt sich zurücknehmen.\nProjekt: Haus\nTitel: Haus und Hof'],
     ['Mail in der Inbox sortieren','Das lässt sich zurücknehmen.\nMail: Rechnung 7 (rechnung@example.test)\nÄnderungen:\n  Labels: Haus'],
     ['Lesezeichen speichern','Das lässt sich nicht zurücknehmen.\nLesezeichen:\n  1:\n    Adresse: https://abnahme.example\n    Name: Abnahme'],
     ['Drive-Ordner anlegen','Das lässt sich nicht zurücknehmen.\nName: Ablage'],
+    ['In den Papierkorb legen oder zurückholen','Das lässt sich zurücknehmen. Eine Automation kommt ausgeschaltet zurück.\nAktion: In den Papierkorb legen\nDinge:\n  1:\n    Art: Notiz\n    Name: Einkauf\n  2:\n    Art: Datei\n    Name: Rechnung.pdf\n  3:\n    Art: Mail-Entwurf\n    Name: Angebot\n  4:\n    Art: Automation\n    Name: Rechnungen ablegen'],
     ['Drive-Datei kopieren','Das lässt sich zurücknehmen.\nDatei: Angebot.txt\nName der Kopie: Kopie.txt'],
+    ['Neue Fassung speichern','Das lässt sich zurücknehmen.\nDatei: tabelle.csv\nNeue Fassung aus: tabelle.csv\nÄnderungen: Mai steht auf 15 statt 12.'],
     ['Aufnahme transkribieren','Das lässt sich nicht zurücknehmen.\nDatei: Besprechung.wav\nSprache: auto'],
     ['Kontakt-Papierkorb ändern','Das lässt sich nicht zurücknehmen.\nKontakt: Mara Beispiel\nIm Papierkorb: ja'],
     ['Im Haus schalten','Das lässt sich nicht zurücknehmen.\nWerkzeug: HassTurnOn\nAngaben:\n  Name: Flur'],
@@ -135,12 +158,34 @@ async (page, screenshot) => {
     const said=await card.locator('.watch-stepline').textContent(),expected=text.replace('WHEN',when);
     assert(said.replace(/\u202f|\u00a0/g,' ')===expected.replace(/\u202f|\u00a0/g,' '),title+': '+said);
   }
-  for(const [title,line] of [['In ein Projekt legen','Projekt: Haus'],['Aufgabe anlegen','Titel: Rechnung zahlen'],['Erinnerung anlegen','Titel: Zähler ablesen']]){
-    const card=await main.locator('article',{has:page.getByRole('heading',{name:title,exact:true})}).locator('.watch-stepline').textContent();
+  for(const [title,line] of [['In ein Projekt legen','Projekt: Haus'],['Aufgabe speichern','Titel: Rechnung zahlen'],['Erinnerung anlegen','Titel: Zähler ablesen']]){
+    const card=await main.locator('article',{has:page.getByRole('heading',{name:title,exact:true})}).filter({hasNotText:'Miete zahlen'}).filter({hasNotText:'Reifen wechseln'}).locator('.watch-stepline').textContent();
     assert(card.split('\n')[0]===line,title+': a step that did not go through says what it was and nothing of a way back: '+card);
   }
-  const renames=await main.locator('article',{has:page.getByRole('heading',{name:'Drive-Datei ändern',exact:true})}).locator('.watch-stepline').allTextContents();
-  assert(renames.length===2&&renames.includes('Das lässt sich nicht zurücknehmen.\nDatei: Angebot.txt\nAktion: Umbenennen\nNeuer Name: Angebot neu.txt')
+  const taskCard=main.locator('article',{hasText:'Miete zahlen'});
+  assert(await taskCard.getByRole('heading',{name:'Aufgabe speichern',exact:true}).count()===1
+    &&await taskCard.locator('.watch-stepline').textContent()==='Das lässt sich zurücknehmen.\nAufgabe: Rechnung zahlen\nErledigt: ja\nFällig: (leer)\nTitel: Miete zahlen',
+    'A change of a task says which task and what changes: '+await taskCard.locator('.watch-stepline').textContent());
+  const born=await main.locator('article',{hasText:'Reifen wechseln'}).locator('.watch-stepline').textContent();
+  assert(born==='Das lässt sich zurücknehmen.\nTitel: Reifen wechseln\nErledigt: nein','A new task shows no id of its own: '+born);
+  const household=await main.locator('article',{has:page.getByRole('heading',{name:'Eintrag in Geräte & Verträge speichern',exact:true})}).locator('.watch-stepline').allTextContents();
+  assert(household.includes('Das lässt sich zurücknehmen.\nAngaben zum Eintrag:\n  Art: Gerät\n  Titel: Waschmaschine\n  Anbieter: Miele\n  Beginn: 26.12.2026\n  Frist / Termin: 26.12.2028\n  Belege: Rechnung Waschmaschine.pdf')
+    &&household.includes('Das lässt sich zurücknehmen.\nAngaben zum Eintrag:\n  Name: Haftpflicht\n  Frist / Termin: 30.11.2027\n  Notizen: (leer)'),'An entry of Geräte & Verträge stands in words: '+JSON.stringify(household));
+  if(screenshot)for(const [width,height] of [[1440,900],[390,844]]){
+    await page.setViewportSize({width,height});await taskCard.scrollIntoViewIfNeeded();await screenshot('aufgabe-aendern-'+width);
+    for(const [name,has] of [['eintrag-neu','Waschmaschine.pdf'],['eintrag-aendern','Haftpflicht']]){
+      const card=main.locator('article',{hasText:has});await card.scrollIntoViewIfNeeded();await screenshot(name+'-'+width);
+    }
+    await main.locator('article',{has:page.getByRole('heading',{name:'Neue Fassung speichern',exact:true})}).scrollIntoViewIfNeeded();await screenshot('neue-fassung-'+width);
+    for(const [name,has] of [['ordner-verschieben','Steuern 2026'],['ohne-ordner','Rechnungen 2025'],['ablage-karte','Rechnungen ablegen'],['mail-entwurf','Angebot Anna']]){
+      await main.locator('article',{hasText:has}).scrollIntoViewIfNeeded();await screenshot(name+'-'+width);
+    }
+  }
+  await page.setViewportSize({width:1440,height:1000});
+  const renames=await main.locator('article',{has:page.getByRole('heading',{name:'Datei oder Ordner ändern',exact:true})}).locator('.watch-stepline').allTextContents();
+  assert(renames.length===6&&['Ordner: Rechnungen 2025\nAktion: Verschieben\nZielordner: Ohne Ordner','Datei: Vertrag.pdf\nAktion: Verschieben\nZielordner: Ohne Ordner',
+    'Datei: Alt.txt\nAktion: Umbenennen\nNeuer Name: Neu.txt'].every(said=>renames.includes('Das lässt sich nicht zurücknehmen.\n'+said)),'A move to the top says where, a rename names no folder: '+JSON.stringify(renames));
+  assert(renames.includes('Das lässt sich nicht zurücknehmen.\nOrdner: Steuern 2026\nAktion: Verschieben\nZielordner: Finanzen')&&renames.includes('Das lässt sich nicht zurücknehmen.\nDatei: Angebot.txt\nAktion: Umbenennen\nNeuer Name: Angebot neu.txt')
     &&renames.includes('Das lässt sich nicht zurücknehmen.\nAktion: Umbenennen\nNeuer Name: Angebot neu.txt'),'The rename says old and new, or only the new name: '+JSON.stringify(renames));
   const saves=await main.locator('article',{has:page.getByRole('heading',{name:'Kontakt speichern',exact:true})}).locator('.watch-stepline').allTextContents();
   assert(saves.length===3&&saves.includes('Das lässt sich nicht zurücknehmen.\nKontakt:\n  Bisheriger Name: Mara Beispiel\n  Name: Mara Neu\n  E-Mail: mara@example.test')

@@ -15,6 +15,7 @@
 //!
 //! `POST /api/infrastructure/requests` lets an account that does not administer ask for the
 //! targets a look named as not approved: the server tells every administrator in fixed words.
+use crate::held::Watched as _;
 use crate::{
     access::{Database, Scope},
     api::{ApiError, invalid},
@@ -157,6 +158,7 @@ fn short(value: &str) -> String {
 
 /// The software an SSH server names in its greeting. Nothing is sent.
 async fn ssh(address: SocketAddr) -> Option<String> {
+    crate::held::network();
     let mut stream = TcpStream::connect(address).await.ok()?;
     let mut buffer = [0u8; 255];
     let mut filled = 0;
@@ -186,6 +188,7 @@ pub(crate) fn title(page: &[u8]) -> Option<String> {
 /// `Err` when something listens there that does not speak HTTPS with a valid certificate; `None`
 /// when nothing listens or the answer does not come in time.
 async fn https(host: &str, port: u16, address: SocketAddr) -> Option<Result<String, ()>> {
+    crate::held::network();
     TcpStream::connect(address).await.ok()?;
     let _ = rustls::crypto::ring::default_provider().install_default();
     let name = if host.contains(':') {
@@ -204,6 +207,7 @@ async fn https(host: &str, port: u16, address: SocketAddr) -> Option<Result<Stri
             .map_err(|_| ())?;
         let mut reply = client
             .get(format!("https://{name}:{port}/"))
+            .watched()
             .send()
             .await
             .map_err(|_| ())?;
@@ -244,7 +248,7 @@ pub(crate) async fn look(origin: &str, pin: Option<&str>) -> Option<String> {
     }
     let client = client.build().ok()?;
     let work = async {
-        let mut reply = client.get(url).send().await.ok()?;
+        let mut reply = client.get(url).watched().send().await.ok()?;
         let header = |name: &str| {
             reply
                 .headers()
@@ -476,6 +480,7 @@ async fn device(address: std::net::Ipv4Addr) -> Option<Value> {
     if let Some(software) = timeout(MOMENT, ssh(at(22))).await.ok().flatten() {
         ways.push(json!({"way":"ssh","port":22,"state":"open","detail":software}));
     }
+    crate::held::network();
     if timeout(MOMENT, TcpStream::connect(at(443)))
         .await
         .is_ok_and(|open| open.is_ok())

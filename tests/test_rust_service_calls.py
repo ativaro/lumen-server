@@ -1,6 +1,8 @@
 """Native service calls use a bounded TLS peer and explicit write confirmation."""
 from uuid import uuid4
 from concurrent.futures import ThreadPoolExecutor
+from urllib.parse import urlsplit
+import socket
 import time
 
 import httpx
@@ -74,6 +76,33 @@ def test_uncertain_write_stays_uncertain_without_retry(peer, rust_server, failur
     assert rust_server.post(path, headers=auth(owner)).status_code == 409
     assert peer["service_writes"] == [{"value": 8}]
     assert "/must-not-follow" not in peer.get("metadata_requests", [])
+
+
+def nobody_listens(peer, user):
+    """An approved target at the address of the peer where nothing takes a connection."""
+    host = urlsplit(peer["origin"]).hostname
+    with socket.socket() as free:
+        free.bind((host, 0))
+        origin = f"https://{host}:{free.getsockname()[1]}"
+    with connection() as db:
+        db.execute("INSERT INTO service_origins(origin,approved_by) VALUES(%s,%s)", (origin, user["id"]))
+    return origin
+
+
+def test_a_request_that_never_went_out_has_failed_with_the_reason_and_is_not_unclear(peer, rust_server):
+    owner, user = account()
+    body = {"id": str(uuid4()), "title": "Unplugged", "origin": nobody_listens(peer, user), "token_secret": "synthetic-mcp-secret",
+            "operations": [{"id": "change", "title": "Update", "method": "PATCH", "path": "/api/item/1"},
+                           {"id": "status", "title": "Status", "method": "GET", "path": "/api/item/1"}]}
+    assert rust_server.post("/api/services", headers=auth(owner), json=body).status_code == 200
+    reason = {"lumen_not_sent": "Der Dienst ist nicht erreichbar oder seine Adresse nicht erlaubt."}
+    for operation in ("status", "change"):
+        request = {"id": str(uuid4()), "operation": operation, "body": {} if operation == "status" else {"value": 7}}
+        reply = rust_server.post("/api/services/" + body["id"] + "/calls", headers=auth(owner), json=request)
+        if operation == "change":
+            reply = rust_server.post("/api/services/calls/" + request["id"] + "/approve", headers=auth(owner))
+        assert reply.status_code == 200, reply.text
+        assert (reply.json()["state"], reply.json()["status_code"], reply.json()["result"]) == ("failed", None, reason)
 
 
 def test_native_read_failure_has_no_write_side_effect(peer, rust_server):
@@ -285,3 +314,22 @@ def test_uncertain_notification_is_not_replayed(peer, rust_server, choice):
     assert peer["service_writes"] == [{"value": 8}]
 
 
+
+
+def test_a_service_withdrawn_while_it_answers_is_not_held_up_and_its_answer_is_not_kept(peer, rust_server, tmp_path):
+    owner, _, config, body, _ = propose(peer, rust_server)
+    peer["block_call"] = True
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        approving = pool.submit(rust_server.post, "/api/services/calls/" + body["id"] + "/approve", headers=auth(owner))
+        assert peer["call_ready"].wait(5)
+        withdrawn = rust_server.delete("/api/services/" + config["id"], headers=auth(owner), timeout=3)
+        assert withdrawn.status_code == 200, withdrawn.text
+        peer["call_release"].set()
+        answer = approving.result()
+    assert "synthetic-mcp-secret" not in answer.text and '"number"' not in answer.text, answer.text
+    with connection() as db:
+        kept = db.execute("SELECT state,status_code,result FROM service_calls WHERE id=%s", (body["id"],)).fetchone()
+    # What is not kept says so: nothing reads it as if the service had answered nothing.
+    assert (kept["state"], kept["status_code"], list(kept["result"] or {})) == ("completed", 200, ["lumen_answer_not_kept"]), kept
+    assert peer["service_writes"] == [{"value": 8}]
+    assert "lumen-backend held:" not in (tmp_path / "rust.log").read_text()

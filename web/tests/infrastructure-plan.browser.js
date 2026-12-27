@@ -2,7 +2,7 @@
 // the order it runs, „liest nur“, „laut Lumen nur lesend“ or „ändert“ (changing lines stand out), where each comes from (an approved task, or
 // none with its source), risk, way back and sources; the yes names exactly the plan shown (its hash), „Ablehnen“ sends
 // nothing else; a plan that ran and passed its check can be kept as a task. A system whose only access is its
-// Lesezugang names no task that waits. Atelier and Graphit, wide and 390 px.
+// Lesezugang names no task that waits. A text for a command stands whole under its line. Atelier and Graphit, wide and 390 px.
 // Playwright callback like the other *.browser.js files; `screenshot(name)` is optional.
 async (page, screenshot) => {
   const origin = new URL(page.url()).origin;
@@ -41,10 +41,12 @@ async (page, screenshot) => {
   const zwei = system(3, "infra-drei", [learn]);
   const runA = proposal(4, "pending", {series: "t:lauf", line: "touch /tmp/lauf-a", steps: [step("changes", "touch /tmp/lauf-a"), step("reads", "test -f /tmp/lauf-a")]});
   const runB = proposal(5, "pending", {series: "t:lauf", system_id: zwei.id, line: "touch /tmp/lauf-b", steps: [step("reads", "id -un"), step("changes", "touch /tmp/lauf-b"), step("reads", "test -f /tmp/lauf-b")]});
-  const state = {access: "confirm", systems: [test, reader, zwei], findings: [], plans: [], log: [], proposals: [runB, runA, open, other, ran], stopped: false, objects: [], connections: [], services: [],
+  const state = {access: "confirm", systems: [test, reader, zwei], findings: [], log: [], proposals: [runB, runA, open, other, ran], stopped: false, objects: [], connections: [], services: [],
     intro: {title: "Kennenlernen", hash: "c".repeat(64), purpose: "", commands: []}, can_add_ssh: true, admin: false, ranges: [], checked: null, last_run: null, metrics: [], thresholds: [], incidents: [], events: [], desired: [], desired_results: [], advisories: [], wishes: [], standing: [], wake_groups: []};
   const task = {id: id("7", 1), title: "Infrastruktur", prompt: "", state: "running", result: null, error: null, revision: 1, created: now, kind: "assistant", can_write: true};
   const calls = [];
+  // A question from the column whose run waits with the first plan.
+  const question = {...task, id: id("7", 2), prompt: "?", state: "waiting_approval", infrastructure_plans: [open.id]};
   await page.unroute("**/api/**");
   await page.route("**/api/**", async route => {
     const request = route.request(), url = new URL(request.url()), path = url.pathname.slice(4), method = request.method();
@@ -70,6 +72,8 @@ async (page, screenshot) => {
     if (path === "/infrastructure/tasks" && method === "POST") return send(task);
     if (path === "/tasks/" + task.id) return send(task);
     if (path === "/tasks/" + task.id + "/tools") return send([]);
+    if (path === "/tasks" && method === "POST" || path === "/tasks/" + question.id) return send(question);
+    if (path === "/acts" || [task, question].some(row => path.startsWith("/tasks/" + row.id + "/"))) return send([]);
     return route.fulfill({status: 403, json: {detail: "No other fixture data"}});
   });
   const view = page.locator(".infra-view"), dialog = page.locator("dialog.infra-dialog");
@@ -82,6 +86,14 @@ async (page, screenshot) => {
   await dialog.getByRole("heading", {name: "Plan ausführen?"}).waitFor();
   assert((await dialog.innerText()).includes(long) && !new URL(page.url()).searchParams.has("plan"), "Only the linked pending plan opens");
   assert(!calls.some(c => /\/approve/.test(c.path)), "A link never approves a plan");
+  // The card of a waiting run in the column leads to its plan.
+  await page.goto(origin + "/?app=infrastructure");
+  const column = page.locator(".infra-side");
+  await column.getByLabel("Frage an Lumen").fill("Was ist mit nginx?");
+  await column.getByRole("button", {name: "Senden"}).click();
+  await column.getByRole("link", {name: "Plan ansehen"}).click();
+  await dialog.getByRole("heading", {name: "Plan ausführen?"}).waitFor();
+  assert((await dialog.innerText()).includes(long) && !calls.some(c => /\/approve/.test(c.path)), "Plan ansehen does not open the plan");
   await page.goto(origin + "/?app=infrastructure");
   await page.evaluate(() => { document.documentElement.dataset.theme = "atelier"; });
   // „Braucht dich“: the two plans, named as Lumen's, and no task of the system that can only be read.
@@ -183,5 +195,108 @@ async (page, screenshot) => {
   await view.getByRole("button", {name: "infra-lesen", exact: true}).click();
   await view.getByRole("heading", {name: "infra-lesen"}).waitFor();
   assert(await view.getByRole("group", {name: "Wartet auf deine Freigabe"}).count() === 0, "No band on a system whose only access reads");
+
+  // A plan that only reads: the card says so and asks in those words; once it ran it is no change of the system.
+  const cat = "sudo cat /var/log/nginx/error.log", mine = [step("reads", cat, {source: null}), step("reads", "sudo journalctl -u nginx -n 200", {source: null})];
+  const look = proposal(6, "pending", {line: cat, risk: "", rollback: "", sources: [], reason: "Synthetisch: Nur root darf das Protokoll lesen.", steps: mine});
+  state.proposals.unshift(look, proposal(7, "completed", {...look, id: id("5", 7), state: "completed", decided_name: "Infra QA", decided: earlier, finished: earlier,
+    steps: mine.map(row => ({...row, state: "completed", output: "2026/12/26 [warn] synthetisch"}))}));
+  await page.goto(origin + "/?app=infrastructure&plan=" + look.id);
+  await dialog.getByRole("heading", {name: "Nachsehen?"}).waitFor();
+  const said = await dialog.innerText();
+  for (const part of ["Nur nachsehen: Laut Lumen liest jede Zeile nur.", cat, "Du erlaubst jede gezeigte Zeile: Lumen führt genau diese 2 Zeilen aus, in dieser Reihenfolge."])
+    assert(said.includes(part), "The card of a plan that only reads says: " + part + "\n" + said);
+  assert(!/ändern|Risiko|Rückweg/i.test(said), "Nothing of a change on it: " + said);
+  await shot("nachsehen-hell");
+  await page.setViewportSize({width: 390, height: 844});
+  await page.evaluate(() => { document.documentElement.dataset.theme = "graphite"; });
+  await page.waitForTimeout(200);
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1), "No sideways scrolling on the narrow card");
+  await shot("nachsehen-schmal-dunkel");
+  await page.setViewportSize({width: 1440, height: 900});
+  await dialog.getByRole("button", {name: "Schließen"}).click();
+  await page.locator(".infra-tabs button").filter({hasText: /^Bestand/}).click();
+  await view.getByRole("button", {name: "infra-test", exact: true}).click();
+  await view.getByRole("heading", {name: "Letzte Änderungen"}).waitFor();
+  const recent = await view.locator("section").filter({has: page.getByRole("heading", {name: "Letzte Änderungen"})}).innerText();
+  assert(!recent.includes(cat), "A plan that only read is not under „Letzte Änderungen“: " + recent);
+
+  // A text for a command stands in the card word for word: open when short, folded when long, never cut.
+  const conf = "server {\n\tlisten 80; # <name>\n}\n", far = Array.from({length: 40}, (_, n) => "set port " + n + " " + "x".repeat(90)).join("\n") + "\n";
+  const write = "sudo tee /etc/nginx/conf.d/lumen.conf >/dev/null";
+  const fed = proposal(8, "pending", {line: write, sources: [], steps: [step("changes", write, {source: null, input: conf}), step("changes", "switch-load", {source: null, input: far}),
+    step("reads", "sudo nginx -t", {source: null})]});
+  // A run over two systems with the same lines but another text is not one plan: each stands in full.
+  const runC = proposal(9, "pending", {series: "t:text", line: write, steps: [step("changes", write, {input: "eins\n"})]});
+  const runD = proposal(10, "pending", {series: "t:text", system_id: zwei.id, line: write, steps: [step("changes", write, {input: "zwei\n"})]});
+  state.proposals.unshift(fed, runC, runD, proposal(11, "completed", {...fed, id: id("5", 11), state: "completed", detail: "alle 3 Schritte ausgeführt", decided_name: "Infra QA",
+    decided: earlier, finished: earlier, steps: fed.steps.map(row => ({...row, state: "completed"}))}));
+  await page.evaluate(() => { document.documentElement.dataset.theme = "atelier"; });
+  await page.goto(origin + "/?app=infrastructure&plan=" + fed.id);
+  await dialog.getByRole("heading", {name: "Plan ausführen?"}).waitFor();
+  const texts = dialog.locator(".infra-fed");
+  assert(await texts.count() === 2, "One text for each line that has one");
+  assert(await texts.nth(0).getAttribute("open") !== null && await texts.nth(1).getAttribute("open") === null, "A short text is open, a long one folded");
+  assert(await texts.nth(0).locator("code").textContent() === conf && await texts.nth(1).locator("code").textContent() === far, "Each text whole, word for word");
+  assert(JSON.stringify(await texts.locator("summary").allInnerTexts()) === JSON.stringify(["Text für den Befehl · 3 Zeilen", "Text für den Befehl · 40 Zeilen"]), "What it is and how long");
+  await shot("text-hell");
+  await texts.nth(1).locator("summary").click();
+  assert((await texts.nth(1).locator("code").innerText()).includes("set port 39 "), "Unfolded, the last line is there");
+  await page.setViewportSize({width: 390, height: 844});
+  await page.evaluate(() => { document.documentElement.dataset.theme = "graphite"; });
+  await page.waitForTimeout(200);
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1), "No sideways scrolling with a text");
+  assert(await dialog.evaluate(node => [...node.querySelectorAll(".infra-plan code")].every(code => code.scrollWidth <= code.clientWidth + 1
+    && code.getBoundingClientRect().right <= node.getBoundingClientRect().right)), "Every text is readable within the dialog");
+  await shot("text-schmal-dunkel");
+  await page.setViewportSize({width: 1440, height: 900});
+  await page.goto(origin + "/?app=infrastructure&plan=" + runC.id);
+  await dialog.getByRole("heading", {name: "Ausführen?"}).waitFor();
+  assert(JSON.stringify((await dialog.locator(".infra-fed code").allTextContents()).sort()) === JSON.stringify(["eins\n", "zwei\n"]), "Another text at each system: both stand there");
+  await dialog.getByRole("button", {name: "Schließen"}).click();
+  // Ran and passed, it still does not become a task: a task's line has no text.
+  await page.locator(".infra-tabs button").filter({hasText: /^Verlauf/}).click();
+  await view.getByRole("button").filter({hasText: "alle 3 Schritte ausgeführt"}).click();
+  await dialog.getByRole("heading", {name: "Änderung"}).waitFor();
+  assert(await dialog.getByRole("button", {name: "Als Aufgabe übernehmen …"}).count() === 0, "No task from a plan with a text");
+
+  // A run of a plan that only reads and one that changes: the one yes releases both, so neither card says „Nachsehen“.
+  const look1 = step("reads", "journalctl -u lumen-test -n 50", {source: null}), wipe = step("changes", "sudo rm -rf /srv/lumen-test", {source: null});
+  const mixedRead = proposal(12, "pending", {series: "t:mix", line: look1.line, risk: "", rollback: "", sources: [], steps: [look1]});
+  const mixedChange = proposal(13, "pending", {series: "t:mix", system_id: zwei.id, line: wipe.line, sources: [], steps: [wipe, step("reads", "test ! -e /srv/lumen-test", {source: null})]});
+  // A run that only reads, its own lines all from a task: Lumen's word is still in the other plan.
+  const byTask = proposal(14, "pending", {series: "t:lesen", line: "uname -a", risk: "", rollback: "", sources: [], steps: [step("reads", "uname -a", {free: false, guide: "Kennenlernen", hash: learn.hash, source: null})]});
+  const byLumen = proposal(15, "pending", {series: "t:lesen", system_id: zwei.id, line: look1.line, risk: "", rollback: "", sources: [], steps: [{...look1}]});
+  // Read and done, while two other plans of its series still wait: it stays what it was. Its output is longer than shown.
+  const done = proposal(16, "completed", {series: "t:nach", line: look1.line, risk: "", rollback: "", sources: [], decided_name: "Infra QA", decided: earlier, finished: earlier,
+    detail: "Synthetisch nachgesehen", steps: [{...look1, state: "completed", output: "x".repeat(600), more: true}, step("reads", "uname -r", {source: null, state: "completed", output: "6.0.0", more: false})]});
+  const waiting = [17, 18].map(n => proposal(n, "pending", {series: "t:nach", system_id: n === 17 ? test.id : zwei.id, line: wipe.line, sources: [], steps: [{...wipe}]}));
+  state.proposals.unshift(mixedRead, mixedChange, byTask, byLumen, done, ...waiting);
+  await page.evaluate(() => { document.documentElement.dataset.theme = "atelier"; });
+  await page.goto(origin + "/?app=infrastructure&plan=" + mixedRead.id);
+  await dialog.getByRole("button", {name: "Alle 2 nacheinander erlauben"}).waitFor();
+  const mixed = await dialog.innerText();
+  assert(!/Nachsehen|Nur nachsehen/.test(mixed) && mixed.includes(wipe.line) && mixed.includes("lesend oder ändernd"), "A run that changes is no looking up: " + mixed);
+  assert(await dialog.locator("h2").innerText() === "Ausführen?", "Its title asks to run");
+  await shot("lauf-gemischt");
+  await page.setViewportSize({width: 390, height: 844});
+  await page.waitForTimeout(200);
+  await shot("lauf-gemischt-schmal");
+  await page.setViewportSize({width: 1440, height: 900});
+  await page.goto(origin + "/?app=infrastructure&plan=" + byTask.id);
+  await dialog.getByRole("heading", {name: "Nachsehen?"}).waitFor();
+  assert((await dialog.innerText()).includes("Nur nachsehen: Laut Lumen liest jede Zeile nur."), "A line of Lumen's own anywhere in the run is Lumen's word: " + await dialog.innerText());
+  await dialog.getByRole("button", {name: "Schließen"}).click();
+  await page.locator(".infra-tabs button").filter({hasText: /^Verlauf/}).click();
+  await view.getByRole("button").filter({hasText: "Synthetisch nachgesehen"}).click();
+  await dialog.getByRole("heading", {name: "Nachsehen", exact: true}).waitFor();
+  const outputs = await dialog.locator(".infra-plan > li").allInnerTexts();
+  assert(outputs[0].includes("Nur der Anfang. Lumen kann mehr davon lesen.") && !outputs[1].includes("Nur der Anfang"), "Only a shortened output says so: " + JSON.stringify(outputs));
+  await shot("nachgesehen-gekuerzt");
+  await page.setViewportSize({width: 390, height: 844});
+  await page.waitForTimeout(200);
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1), "No sideways scrolling with a long output");
+  await shot("nachgesehen-gekuerzt-schmal");
+  await page.setViewportSize({width: 1440, height: 900});
   return "plan: ok";
 };

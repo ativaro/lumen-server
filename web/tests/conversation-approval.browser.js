@@ -2,6 +2,8 @@ async (page, screenshot) => {
   const origin = new URL(page.url()).origin;
   if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(origin)) throw Error('Loopback fixture required');
   const assert = (ok, reason) => { if (!ok) throw Error(reason); };
+  // The page moves the card into view as the lines around it load; measured in between, it would seem hidden.
+  const settled = async check => { for (let i = 0; i < 40; i++) { if (await check()) return true; await page.waitForTimeout(50); } return false; };
   const id = '40000000-0000-4000-8000-000000000001';
   // A long command stays inside its own box: the buttons are in view before the first interaction.
   const decision = {id:'request-1', title:'Befehl auf deinem Rechner erlauben?', code:true, lines:[{label:'Rechner', text:'Prüfrechner'}], note:'Niemand schaut zu, und Lumen hat Fremdes gelesen. Deine Erlaubnis gilt für alle weiteren Befehle und Dateiübertragungen dieses Auftrags, auch auf anderen deiner Rechner.', device:'test-device', device_name:'Prüfrechner', body:Array.from({length:60}, (_, i) => 'echo Zeile ' + i).join('\n')};
@@ -44,10 +46,10 @@ async (page, screenshot) => {
     await page.getByRole('button', {name: 'Auftrag abbrechen', exact: true}).waitFor();
     await page.evaluate(() => document.fonts.ready);
     for (const target of [yes, no, page.getByLabel('Befehl auf deinem Rechner erlauben?', {exact: true})]) {
-      assert(await target.evaluate(el => {
+      assert(await settled(() => target.evaluate(el => {
         const r = el.getBoundingClientRect(), view = el.closest('.conversation-transcript').getBoundingClientRect();
         return r.top >= view.top && r.bottom <= view.bottom && el.contains(document.elementFromPoint(r.x + r.width/2, r.y + r.height/2));
-      }), 'Decision is obscured before first interaction at ' + width);
+      })), 'Decision is obscured before first interaction at ' + width);
     }
     assert(await page.evaluate(() => document.querySelector('.decision-status').getBoundingClientRect().top
       >= document.querySelector('.conversation-message--user').getBoundingClientRect().bottom), 'The question is not above what it asks for at ' + width);
@@ -64,15 +66,39 @@ async (page, screenshot) => {
     assert(await page.getByLabel("Weitere Änderung erlauben?").textContent() === body, "Exact arguments");
     await page.getByText("Vorheriger Beleg: " + repeat, {exact:true}).waitFor();
     for (const target of [yes,no]) {
-      assert(await target.evaluate(el => {
+      assert(await settled(() => target.evaluate(el => {
         const r=el.getBoundingClientRect(), view=el.closest('.conversation-transcript').getBoundingClientRect();
         return r.top >= view.top && r.bottom <= view.bottom && el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
-      }), "Additional action obscured at " + width);
+      })), "Additional action obscured at " + width);
     }
   }
   await yes.click();
   await page.getByRole("status").filter({hasText:"Erlaubt."}).waitFor();
   assert(posted?.allow === true && posted.repeat === repeat, "Approval must identify the earlier receipt");
+  // A new group Lumen prepared: who is in it, two of one name told apart, and the first message stand whole.
+  const group = 'Mit dir in der Gruppe:\nBen\nDora Weber (Familie, Chat zu zweit)\nDora Weber (kein gemeinsamer Chat)\n\nErste Nachricht:\nHallo zusammen, wir treffen uns am Samstag um zehn am Bahnhof. Bringt bitte etwas zu trinken mit.';
+  approvals = [{id:'request-3', tool:'lumen_chat_write', title:'Gruppe „Urlaub“ anlegen?', body:group, window:true,
+    note:'Mit deiner Erlaubnis entsteht die Gruppe mit genau diesen Personen, und du verwaltest sie. Die erste Nachricht steht dort in deinem Namen, als von Lumen geschrieben.'}];
+  for (const [width, height, size] of [[1440, 900, 'wide'], [390, 844, 'small']]) {
+    await page.setViewportSize({width, height});
+    await page.reload();
+    await yes.waitFor();
+    await page.evaluate(() => document.fonts.ready);
+    const card = page.getByLabel('Gruppe „Urlaub“ anlegen?', {exact:true});
+    assert(await card.textContent() === group, 'The card does not say who is in the group at ' + width);
+    assert(await card.evaluate(el => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight), 'The people or the message are cut off at ' + width);
+    if (typeof screenshot === 'function') await screenshot('group-' + size);
+    // A long card scrolls like any long message; both answers are reachable and not covered there.
+    for (const target of [yes, no]) {
+      await target.scrollIntoViewIfNeeded();
+      assert(await settled(() => target.evaluate(el => {
+        const r=el.getBoundingClientRect(), view=el.closest('.conversation-transcript').getBoundingClientRect();
+        return r.top >= view.top && r.bottom <= view.bottom && el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+      })), 'The decision about the group cannot be reached at ' + width);
+    }
+    if (typeof screenshot === 'function') await screenshot('group-' + size + '-answers');
+  }
+  await page.setViewportSize({width:1440,height:900});
   approvals = [{...decision, body: ''}];
   await page.reload(); await no.waitFor();
   assert(await yes.count() === 0, 'A request without its command must not be approvable');

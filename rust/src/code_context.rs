@@ -117,8 +117,13 @@ pub(crate) async fn read(
         .collect::<HashMap<_, _>>();
     let mut texts = Vec::new();
     let mut size = 0usize;
-    let mut push = |text: String| -> Result<(), ApiError> {
-        size += text.chars().count() + if texts.is_empty() { 0 } else { 7 };
+    // `chosen`: content picked from what is stored. What the person typed for Lumen has no length of its own.
+    let mut push = |text: String, chosen: bool| -> Result<(), ApiError> {
+        size += if chosen {
+            text.chars().count() + if texts.is_empty() { 0 } else { 7 }
+        } else {
+            0
+        };
         if size > 120000 {
             return Err(ApiError(
                 StatusCode::PAYLOAD_TOO_LARGE,
@@ -138,19 +143,22 @@ pub(crate) async fn read(
             let zone = jiff::tz::TimeZone::get(contents["zone"].as_str().ok_or_else(invalid)?)
                 .map_err(|_| invalid())?;
             let summary = json!({"kind":"inbox_tasks","count":items.len(),"on":instant.to_zoned_datetime(zone).date().to_string(),"status":if source["blocks"][index]["scope"]=="due"{"upcoming"}else{"open"},"instruction":"Read the live list with lumen_inbox_tasks and follow next. Read individual content only when needed."});
-            push(ordered(
-                &summary,
-                &["kind", "count", "on", "status", "instruction"],
-            )?)?;
+            push(
+                ordered(&summary, &["kind", "count", "on", "status", "instruction"])?,
+                true,
+            )?;
             continue;
         }
         for item in items {
             match item["kind"].as_str().ok_or_else(invalid)? {
-                "text" => push(item["text"].as_str().ok_or_else(invalid)?.to_owned())?,
-                "inbox_task" => push(ordered(
-                    item,
-                    &["kind", "id", "title", "revision", "state", "updated", "due"],
-                )?)?,
+                "text" => push(item["text"].as_str().ok_or_else(invalid)?.to_owned(), false)?,
+                "inbox_task" => push(
+                    ordered(
+                        item,
+                        &["kind", "id", "title", "revision", "state", "updated", "due"],
+                    )?,
+                    true,
+                )?,
                 "task" => {
                     let id = item["id"]
                         .as_str()
@@ -159,18 +167,24 @@ pub(crate) async fn read(
                     let (notes, goal) = task_text
                         .get(&id)
                         .ok_or_else(crate::code_content::changed)?;
-                    push(format!(
-                        "{}\nStatus: {}\nFrist: {}\n{notes}\n{goal}",
-                        item["title"].as_str().ok_or_else(invalid)?,
-                        item["state"].as_str().ok_or_else(invalid)?,
-                        item["due"].as_str().unwrap_or("keine")
-                    ))?;
+                    push(
+                        format!(
+                            "{}\nStatus: {}\nFrist: {}\n{notes}\n{goal}",
+                            item["title"].as_str().ok_or_else(invalid)?,
+                            item["state"].as_str().ok_or_else(invalid)?,
+                            item["due"].as_str().unwrap_or("keine")
+                        ),
+                        true,
+                    )?;
                 }
-                "url" => push(format!(
-                    "{}\nGespeicherte Webadresse (Seiteninhalt nicht abgerufen):\n{}",
-                    item["title"].as_str().ok_or_else(invalid)?,
-                    item["url"].as_str().ok_or_else(invalid)?
-                ))?,
+                "url" => push(
+                    format!(
+                        "{}\nGespeicherte Webadresse (Seiteninhalt nicht abgerufen):\n{}",
+                        item["title"].as_str().ok_or_else(invalid)?,
+                        item["url"].as_str().ok_or_else(invalid)?
+                    ),
+                    true,
+                )?,
                 kind @ ("note" | "file" | "conversation") => {
                     let source = crate::project_source::Source {
                         id: item["id"]
@@ -187,14 +201,17 @@ pub(crate) async fn read(
                     if data["truncated"] == true || !data["next_offset"].is_null() {
                         return Err(ApiError(StatusCode::PAYLOAD_TOO_LARGE,"Die Quelle ist zu groß für einen einzelnen Automation-Kontext. Bitte einen kleineren Inhalt auswählen.").into());
                     }
-                    push(format!(
-                        "{}\n{}",
-                        item["title"].as_str().ok_or_else(invalid)?,
-                        data["text"]
-                            .as_str()
-                            .filter(|v| !v.contains('\0'))
-                            .ok_or_else(invalid)?
-                    ))?;
+                    push(
+                        format!(
+                            "{}\n{}",
+                            item["title"].as_str().ok_or_else(invalid)?,
+                            data["text"]
+                                .as_str()
+                                .filter(|v| !v.contains('\0'))
+                                .ok_or_else(invalid)?
+                        ),
+                        true,
+                    )?;
                 }
                 _ => return Err(invalid().into()),
             }

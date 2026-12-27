@@ -59,6 +59,7 @@ pub(crate) async fn read(
     id: Uuid,
     window: Option<Window>,
 ) -> Result<Value, ApiError> {
+    crate::held::network();
     let window = window
         .map(|w| {
             let start = w

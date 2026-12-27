@@ -14,14 +14,16 @@ async page => {
   const members = [anna, ben].map(row => ({ id: row.id, since: 0, read: 0, delivered: 0 }));
   const head = { id: chat, kind: 'group', name: 'Gartenhaus', icon: 'house', muted: false, members };
   const now = Date.now(), at = seq => new Date(now - (61 - seq) * 60000).toISOString();
-  // 60 messages: the even ones up to 50 hold "Zement" (25 hits, the newest is number 50), the others do not.
+  // 60 messages: the even ones up to 50 hold "Zement" (25 hits, the newest is number 50), the others do not. Four of
+  // those hold a longer and longer beginning of "Fenster", the newest of each beginning further up in the chat.
+  const beginnings = { 59: ' Fe', 41: ' Fen', 21: ' Fens', 9: ' Fenster' };
   const all = Array.from({ length: 60 }, (_, index) => {
     const seq = index + 1, hit = seq % 2 === 0 && seq <= 50;
-    return { id: '70000000-0000-4000-8000-' + String(seq).padStart(12, '0'), seq, sender: seq % 3 ? ben.id : anna.id, text: hit ? `Zement Lieferung Nr. ${seq}` : `Anderes Thema Nr. ${seq}`, note: null, about: null, created: at(seq) };
+    return { id: '70000000-0000-4000-8000-' + String(seq).padStart(12, '0'), seq, sender: seq % 3 ? ben.id : anna.id, text: hit ? `Zement Lieferung Nr. ${seq}` : `Anderes Thema Nr. ${seq}${beginnings[seq] ?? ''}`, note: null, about: null, created: at(seq) };
   });
   const idOf = seq => all[seq - 1].id;
   const room = (from, to) => ({ ...head, admin: false, messages: all.slice(from - 1, to), marks: [], reactions: [], links: [], names, pins: [], older: from > 1, more: to < all.length, runs: [] });
-  let failing = false;
+  let failing = false, stretches = 0;
   page.on('pageerror', e => errors.push(e.message));
   await page.addInitScript(() => { localStorage.setItem('lumen-language', sessionStorage.getItem('test-language') || 'de'); });
   await page.route('**/api/**', async route => {
@@ -39,7 +41,7 @@ async page => {
         return send({ ...room(edge + 1, to), older: false, more: to < all.length });
       }
       const around = q.get('at') ? Number(q.get('at')) : q.get('around') ? all.find(row => row.id === q.get('around')).seq : 0;
-      if (around) return send(room(Math.max(1, around - 6), Math.min(all.length, around + 5)));
+      if (around) { stretches++; return send(room(Math.max(1, around - 6), Math.min(all.length, around + 5))); }
       if (q.get('before')) { const edge = Number(q.get('before')); return send(room(Math.max(1, edge - 12), edge - 1)); }
       return send(room(49, 60));
     }
@@ -106,10 +108,17 @@ async page => {
     await page.keyboard.type('z');
     await page.waitForTimeout(300);
     assert(searches.length === 0, label + ': one letter asks nothing: ' + searches);
-    await page.keyboard.type('ement');
+    await page.keyboard.type('emen');
+    // Every letter asks at once: by the next painted frame the question is out, with no rest before it.
+    await page.evaluate(() => { const sent = window.fetch; window.asked = []; window.fetch = (...args) => { window.asked.push(String(args[0])); return sent(...args); }; });
+    await page.keyboard.type('t');
+    const out = await page.evaluate(() => new Promise(done => requestAnimationFrame(() => done(window.asked))));
+    assert(out.some(address => new URLSearchParams(address.split('?')[1]).get('q') === 'zement'), label + ': asked at once: ' + out);
     await page.locator('.ch-find-state', { hasText: say.many }).waitFor({ timeout: 8000 });
     assert(await page.locator('.ch-find-state').innerText().then(text => text.includes(say.many)), label + ': count with more');
-    assert(searches.length === 1 && new URLSearchParams(searches[0]).get('q') === 'zement', label + ': one search for the word: ' + searches);
+    // One question a letter, the last one for the word; what follows counts from there.
+    assert(searches.every(row => 'zement'.startsWith(new URLSearchParams(row).get('q'))) && new URLSearchParams(searches.at(-1)).get('q') === 'zement', label + ': the last search is for the word: ' + searches);
+    searches.splice(0, searches.length - 1);
     await standsOn(50, label + ' first');
     one.first = await found();
     if (proof) await page.screenshot({ path: `${proof}/suche-${label}.png` });
@@ -164,6 +173,10 @@ async page => {
     await page.locator('.ch-find-state', { hasText: say.none }).waitFor({ timeout: 8000 });
     assert(await page.locator('.ch-message.found').count() === 0, label + ': nothing outlined without a hit');
     assert(await bar.getByRole('button', { name: say.prev, exact: true }).isDisabled() && await bar.getByRole('button', { name: say.next, exact: true }).isDisabled(), label + ': both off without a hit');
+    // One sign is a word too: it is asked, and without a hit that is said.
+    await page.locator('.ch-find input').fill('?');
+    await page.locator('.ch-find-state', { hasText: say.none }).waitFor({ timeout: 8000 });
+    assert(searches.at(-1).includes('q=%3F'), label + ': a single sign is searched: ' + searches.at(-1));
     // The search failed: it says so and asks again on the button.
     failing = true;
     await page.locator('.ch-find input').fill('zement');
@@ -186,6 +199,49 @@ async page => {
     await lens.click(); await bar.waitFor(); await lens.click();
     await page.locator('.ch-find').waitFor({ state: 'detached' });
   }
+  // A word typed letter by letter: the count follows every letter, the chat moves once, to the newest hit of the word.
+  await page.evaluate(() => { sessionStorage.setItem('test-language', 'de'); localStorage.setItem('lumen-language', 'de'); localStorage.setItem('lumen-appearance', 'glass'); });
+  const openBar = async () => {
+    await page.goto(origin + '/?app=chat&chat=' + chat);
+    await page.locator('.ch-stream').getByText('Anderes Thema Nr. 60').waitFor({ timeout: 15000 });
+    await page.locator('.ch-head').getByRole('button', { name: texts.de.lens, exact: true }).click();
+    await page.getByRole('search', { name: texts.de.lens, exact: true }).waitFor();
+  };
+  await openBar();
+  await page.evaluate(() => {
+    window.outlined = [];
+    new MutationObserver(() => {
+      const number = /Nr\. (\d+)/.exec(document.querySelector('.ch-message.found')?.innerText ?? '')?.[1];
+      if (number && window.outlined.at(-1) !== number) window.outlined.push(number);
+    }).observe(document.body, { subtree: true, childList: true, attributes: true });
+  });
+  searches.length = 0; stretches = 0;
+  await page.keyboard.type('fenster', { delay: 40 });
+  await standsOn(9, 'typed');
+  await page.waitForTimeout(500);
+  results.typed = { outlined: await page.evaluate(() => window.outlined), stretches, searches: searches.length };
+  assert(results.typed.outlined.join() === '9' && stretches === 1, 'the chat moves once, to the hit of the whole word: ' + JSON.stringify(results.typed));
+  // Enter before the chat has moved: the bar stands on the newest hit already, so it goes on to the older one, and the move
+  // still to come does not pull it back.
+  await openBar();
+  await page.keyboard.type('zemen');
+  await page.evaluate(() => {
+    const field = document.querySelector('.ch-find input'), state = () => document.querySelector('.ch-find-state')?.textContent ?? '';
+    new MutationObserver((_, watch) => {
+      if (field.value !== 'zement' || !state().includes('mehr als')) return;
+      watch.disconnect();
+      field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    }).observe(document.querySelector('.ch-find'), { subtree: true, childList: true, characterData: true });
+  });
+  // The five letters before are answered and shown, then comes the sixth.
+  await standsOn(50, 'five letters');
+  await page.locator('.ch-find input').fill('');
+  await page.waitForFunction(() => !document.querySelector('.ch-message.found'));
+  await page.locator('.ch-find input').fill('zement');
+  await standsOn(48, 'quick Enter');
+  await page.waitForTimeout(500);
+  assert((await found())[0].includes('Nr. 48'), 'quick Enter: nothing pulls it back: ' + await found());
+  await page.keyboard.press('Enter'); await standsOn(46, 'Enter after the quick one');
   // The window over all apps stays, and has no chip of a chat any more.
   await page.evaluate(() => { sessionStorage.setItem('test-language', 'de'); localStorage.setItem('lumen-language', 'de'); });
   await page.setViewportSize({ width: 1440, height: 900 });

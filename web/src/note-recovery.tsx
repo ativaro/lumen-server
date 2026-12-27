@@ -6,7 +6,7 @@ import type { Doc } from "./knowledge";
 import { splitNote } from "./note-rich-document";
 
 export type RecoveryLocation = { kind: string; id: string; revision?: number };
-type Row = { id?: string; revision: number; title: string; updated: string; can_write?: boolean; restorable?: boolean; body?: string };
+type Row = { id?: string; revision: number; title: string; updated: string; writer?: string; lumen?: boolean; can_write?: boolean; restorable?: boolean; body?: string };
 type Props = {
   location: RecoveryLocation;
   note: Doc | null;
@@ -14,6 +14,10 @@ type Props = {
   close: () => void;
   restored: (next: Doc) => void;
 };
+
+/** Who wrote a version, where that was not she herself: "Anna", "Lumen" or "Lumen für Anna". */
+const who = (row: Row) => row.lumen ? " · " + (row.writer ? tr("Lumen für {name}").replace("{name}", row.writer) : "Lumen")
+  : row.writer ? " · " + row.writer : "";
 
 export function NoteRecovery({ location, note, select, close, restored }: Props) {
   const trash = location.kind === "note_trash";
@@ -117,7 +121,7 @@ export function NoteRecovery({ location, note, select, close, restored }: Props)
       {rows.map(row => <button type="button" key={key(row)} disabled={busy}
         aria-current={selection === key(row) ? "true" : undefined}
         onClick={() => {setError(""); select(trash ? {kind:location.kind, id:row.id!} : {...location, revision:row.revision});}}>
-        <strong>{row.title}</strong><small>{new Date(row.updated).toLocaleString(locale())} · {tr("Version")} {row.revision}</small></button>)}
+        <strong>{row.title}</strong><small>{new Date(row.updated).toLocaleString(locale())} · {tr("Version")} {row.revision}{who(row)}</small></button>)}
       {next !== null && <button type="button" disabled={busy || loading} onClick={() => setPage(next)}>{tr("Weitere laden")}</button>}
     </nav><section aria-label={tr("Vorschau")}>
       {preview ? <><h3>{preview.title}</h3><div className="note-recovery-text">{splitNote(preview.body || "").body}</div>

@@ -196,6 +196,45 @@ def test_steps_made_on_the_same_state_follow_each_other_and_keep_what_the_earlie
     assert decide(anna, later)["state"] == "failed" and stored()["title"] == "Neu"
 
 
+def test_a_later_step_of_the_card_takes_a_rename_and_move_of_a_folder_back(people):
+    anna, ben, _ = people
+
+    def made(name, parent=None):
+        return ok(anna.client.post("/api/file-folders", json=dict(name=name, parent_id=parent)))
+
+    def lies(folder):
+        with connection() as db:
+            row = db.execute("SELECT name,parent_id FROM file_folders WHERE id=%s", (folder["id"],)).fetchone()
+        return row["name"], row["parent_id"] and str(row["parent_id"])
+
+    here, there, third = made("Hier"), made("Dort"), made("Drittes")
+    back, on, root, kept = made("Eins", here["id"]), made("Zwei", here["id"]), made("Drei"), made("Vier", here["id"])
+    task = others_words_read(anna, ben)
+
+    def edit(folder, **fields):
+        held = tool_dispatch.invoke(task, "lumen_drive_edit",
+                                    dict(kind="folder", id=folder["id"], revision=folder["revision"], **fields))
+        assert held["done"] is False, held
+
+    # Both taken back by a call that names only what stood before.
+    edit(back, action="rename", name="Eins neu", folder_id=there["id"])
+    edit(back, action="rename", name="Eins", folder_id=here["id"])
+    # The old name again beside another folder: the action's own field and the new one both count.
+    edit(on, action="rename", name="Zwei neu", folder_id=there["id"])
+    edit(on, action="rename", name="Zwei", folder_id=third["id"])
+    # Back to the root by a move, which names no folder, with the old name.
+    edit(root, action="rename", name="Drei neu", folder_id=there["id"])
+    edit(root, action="move", name="Drei")
+    # A new name beside the old folder, only repeated: the move before it stays.
+    edit(kept, action="move", folder_id=there["id"])
+    edit(kept, action="rename", name="Vier neu", folder_id=here["id"])
+    waiting = steps(anna, task)
+    ended(task)
+    assert [decide(anna, row)["state"] for row in waiting] == ["done"] * 8
+    assert [lies(folder) for folder in (back, on, root, kept)] == [
+        ("Eins", here["id"]), ("Zwei", third["id"]), ("Drei", None), ("Vier neu", there["id"])]
+
+
 def read_project(task, project):
     return tool_dispatch.invoke(task, "lumen_project_read", dict(project_id=project))
 
@@ -414,6 +453,22 @@ def tiles(who):
     return sorted(tile["name"] for tile in ok(who.client.get("/api/bookmarks"))["tiles"])
 
 
+def test_the_waiting_step_stands_on_the_run_that_asks_last_once_the_earlier_one_has_ended(people):
+    anna, ben, _ = people
+    first = others_words_read(anna, ben)
+    change = ("lumen_drive_create_folder", dict(name="Ablage"))
+    held = tool_dispatch.invoke(first, *change)["act"]
+    later = running_task(anna.account, tools_enabled=True, parent_id=first["id"],
+                         conversation_id=first["conversation_id"])
+    # While the first still runs, it keeps its step: it is the one that will say that it waits.
+    assert tool_dispatch.invoke(later, *change)["act"] == held
+    assert [row["id"] for row in steps(anna, first)] == [held] and steps(anna, later) == []
+    with connection() as db:
+        db.execute("UPDATE tasks SET state='failed',lease_until=now() WHERE id=%s", (first["id"],))
+    assert tool_dispatch.invoke(later, *change)["act"] == held
+    assert steps(anna, first) == [] and [row["id"] for row in steps(anna, later)] == [held]
+
+
 def test_every_other_change_waits_for_one_yes_after_others_words_and_cannot_be_taken_back(people):
     anna, ben, _ = people
     file = stored_file(anna.account, "Angebot.txt")
@@ -442,7 +497,7 @@ def test_every_other_change_waits_for_one_yes_after_others_words_and_cannot_be_t
     # The notice under Heute names the tool as the card does (`label`), not by `lumen_...` and not only as „Änderung von Lumen“.
     with connection() as db:
         notices = {row["source_key"]: row["title"] for row in db.execute("SELECT source_key,title FROM notifications WHERE source_key=ANY(%s)", ([f"act:{row['id']}" for row in waiting],))}
-    assert [notices[f"act:{row['id']}"] for row in waiting] == ["Drive-Ordner anlegen", "Drive-Datei ändern", "Projekt anlegen", "Lesezeichen speichern"], notices
+    assert [notices[f"act:{row['id']}"] for row in waiting] == ["Drive-Ordner anlegen", "Datei oder Ordner ändern", "Projekt anlegen", "Lesezeichen speichern"], notices
     assert waiting[3]["area"] == "tasks"
     # The card names the file by its name, not by its id.
     assert waiting[1]["names"][str(file["id"])] == "Angebot.txt"
@@ -704,6 +759,48 @@ def test_two_changes_of_one_mail_in_one_card_go_through_and_the_mailbox_takes_bo
     assert [row["can_undo"] for row in steps(her, later)] == [False, False]
 
 
+def test_a_card_says_what_came_back_and_asks_a_dead_mailbox_only_once(imap_server, monkeypatch, tmp_path):
+    owner, user, cfg, _ = filled(imap_server, monkeypatch, tmp_path)
+    writable(imap_server)
+    her = SimpleNamespace(client=owner, id=str(user["id"]), account=user)
+    ben = person("Ben")
+    chat = group(her, ben)
+    ok(send(ben, chat, "Bitte erledigen."))
+    task = running_task(user, tools_enabled=True)
+    tool_dispatch.invoke(task, "lumen_chat_read", dict(chat=chat))
+    for title in ("Eins", "Zwei"):
+        tool_dispatch.invoke(task, "lumen_notes_create", dict(title=title, body="x"))
+    for uid in (1, 2, 3):
+        mail = reference(user, cfg, uid)
+        with connection(user["id"]) as db:
+            revision = db.execute("SELECT revision FROM inbox_message_states WHERE id=%s", (mail,)).fetchone()["revision"]
+        tool_dispatch.invoke(task, "lumen_inbox_change", dict(message_id=mail, revision=revision, action="star"))
+    ended(task)
+    made = steps(her, task)
+    ids = [row["id"] for row in made]
+    ok(owner.post("/api/acts/decision", json=dict(ids=ids, allow=True)))
+    assert all(b"\\Flagged" in flags(imap_server, uid) for uid in (1, 2, 3))
+    assert [row["state"] for row in steps(her, task)] == ["done"] * 5 and notes(her) == ["Eins", "Zwei"]
+    imap_server["down"] = True
+    before = len(imap_server["connects"])
+    partly = owner.post("/api/acts/undo", json=dict(ids=ids[::-1]))
+    assert partly.status_code == 409 and "Ein Teil wurde zurückgenommen" in partly.json()["detail"], partly.text
+    assert "nicht erreichbar" in partly.json()["detail"], partly.text
+    assert len(imap_server["connects"]) == before + 1
+    assert [row["state"] for row in steps(her, task)] == ["undone", "undone", "done", "done", "done"] and notes(her) == []
+    # A mailbox alone: nothing was changed, and it says why.
+    mails = ids[2:][::-1]
+    alone = owner.post("/api/acts/undo", json=dict(ids=mails))
+    assert alone.status_code == 409 and alone.json()["detail"] == "Das Postfach war nicht erreichbar; nichts wurde geändert.", alone.text
+    # Back again, the way back is still open: a try that reached nothing is not the answer to the next one.
+    imap_server["down"] = False
+    again = owner.post("/api/acts/undo", json=dict(ids=mails))
+    assert again.status_code == 200, again.text
+    assert [row["state"] for row in steps(her, task)] == ["undone"] * 5
+    # As the mailbox had them: the second one had its star before.
+    assert [flags(imap_server, uid) for uid in (1, 2, 3)] == [{b"\\Seen"}, {b"\\Flagged"}, {b"\\Seen"}]
+
+
 def test_a_bookmark_and_a_task_after_a_message_wait_in_one_card_and_the_bookmark_only_after_the_yes(inbox_target, people):
     anna, ben, _ = people
     task = others_words_read(anna, ben)
@@ -720,7 +817,7 @@ def test_a_bookmark_and_a_task_after_a_message_wait_in_one_card_and_the_bookmark
 def test_a_refused_or_declined_general_step_changes_nothing(people):
     anna, ben, _ = people
     task = others_words_read(anna, ben)
-    gone = dict(id=str(uuid4()), revision=1, action="trash")
+    gone = dict(id=str(uuid4()), revision=1, action="rename", name="neu.txt")
     assert tool_dispatch.invoke(task, "lumen_drive_edit", gone)["done"] is False
     assert tool_dispatch.invoke(task, "lumen_drive_create_folder", dict(name="Nein"))["done"] is False
     edit, folder = steps(anna, task)
@@ -777,3 +874,135 @@ def test_the_card_names_a_contact_and_the_files_of_a_pdf_export(people):
     assert archive["names"] == {contact["id"]: "Mara Beispiel"}
     assert export["names"] == {str(file["id"]): "Rechnung.pdf"}
     assert save["names"] == {contact["id"]: "Mara Beispiel"}
+
+
+def test_taking_back_what_she_put_away_herself_says_where_it_is(inbox_target, people):
+    """Nothing newer would be overwritten there, so „Zurücknehmen“ does not say so."""
+    anna, ben, _ = people
+    project = collection(anna.client, "Haus")["id"]
+    own = running_task(anna.account, tools_enabled=True)
+    item = tool_dispatch.invoke(own, "lumen_project_task_create", dict(project_id=project, title="Alt"))
+    todo = tool_dispatch.invoke(own, "lumen_inbox_task_create", dict(title="Steht"))
+    task = others_words_read(anna, ben)
+    due = (datetime.now(timezone.utc) + timedelta(days=30)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    calls = (
+        ("lumen_notes_create", dict(title="Notiz", body="x")),
+        ("lumen_inbox_task_create", dict(title="Aufgabe")),
+        ("lumen_inbox_task_create", dict(id=todo["id"], revision=todo["revision"], title="Anders")),
+        ("lumen_project_task_create", dict(project_id=project, title="Neu")),
+        ("lumen_project_task_archive", dict(project_id=project, item_id=item["id"], revision=item["revision"], archived=True)),
+        ("lumen_notification_remind", dict(title="Zähler", due=due)),
+    )
+    for name, arguments in calls:
+        assert tool_dispatch.invoke(task, name, arguments)["done"] is False, (name, arguments)
+    ended(task)
+    made = steps(anna, task)
+    assert [decide(anna, row)["state"] for row in made] == ["done"] * 6
+    # She puts each one away herself (the restored item comes back instead).
+    with connection() as db:
+        # The newest of each name: the database is this file's, not this test's.
+        note = db.execute("SELECT id,revision FROM documents WHERE title='Notiz' AND kind='note' ORDER BY updated DESC LIMIT 1").fetchone()
+        tasks = {row["title"]: row for row in db.execute("SELECT id,title,done,revision FROM inbox_tasks WHERE owner_id=%s",
+                                                         (anna.id,)).fetchall()}
+        db.execute("UPDATE project_items SET archived=true,revision=revision+1 WHERE project_id=%s AND title='Neu'", (project,))
+        db.execute("UPDATE project_items SET archived=false,revision=revision+1 WHERE id=%s", (item["id"],))
+    assert anna.client.delete(f"/api/documents/{note['id']}", params=dict(revision=note["revision"])).status_code == 200
+    for row in (tasks["Aufgabe"], tasks["Anders"]):
+        ok(anna.client.patch(f"/api/inbox/tasks/{row['id']}", json=dict(revision=row["revision"], done=False, trashed=True)))
+    reminder, = [row for row in ok(anna.client.get("/api/notifications"))["items"] if row["title"] == "Zähler"]
+    ok(anna.client.post(f"/api/notifications/{reminder['id']}", json=dict(revision=reminder["state_revision"], archived=True)))
+
+    said = []
+    for row in made:
+        refused = anna.client.post(f"/api/acts/{row['id']}/undo", json={})
+        assert refused.status_code == 409, (row["step"]["tool"], refused.text)
+        said.append(refused.json()["detail"])
+    there = "Liegt schon im Papierkorb."
+    assert said == [there, there, there, there, "Liegt nicht im Papierkorb.", "Die Erinnerung ist schon archiviert."]
+    assert [row["state"] for row in steps(anna, task)] == ["done"] * 6
+
+
+def test_taking_back_a_copy_she_has_binned_says_so(people, copies_to):
+    anna, ben, _ = people
+    file = stored_file(anna.account, "Angebot.txt")
+    task = others_words_read(anna, ben)
+    assert tool_dispatch.invoke(task, "lumen_drive_copy", dict(id=str(file["id"]), revision=file["revision"], name="Kopie.txt"))["done"] is False
+    step, = steps(anna, task)
+    ended(task)
+    assert decide(anna, step)["state"] == "done"
+    with connection() as db:
+        copy = db.execute("SELECT id,revision FROM files WHERE name='Kopie.txt' ORDER BY created DESC LIMIT 1").fetchone()
+    ok(anna.client.patch(f"/api/files/{copy['id']}", json=dict(revision=copy["revision"], name="Kopie.txt", folder_id=None, trashed=True)))
+    refused = anna.client.post(f"/api/acts/{step['id']}/undo", json={})
+    assert (refused.status_code, refused.json()["detail"]) == (409, "Liegt schon im Papierkorb."), refused.text
+
+
+def test_a_value_only_repeated_leaves_the_earlier_step_of_a_mail_standing(monkeypatch, tmp_path):
+    owner, user, cfg = setup(monkeypatch, tmp_path)
+    her = SimpleNamespace(client=owner, id=str(user["id"]), account=user)
+    message = uuid5(UUID(cfg["id"]), "INBOX:1:7")
+    with connection(user["id"]) as db:
+        db.execute("INSERT INTO inbox_message_states(id,owner_id,account_id,folder,validity,uid,metadata,favorite) VALUES(%s,%s,%s,'INBOX',1,7,%s,false)",
+                   (message, user["id"], cfg["id"], Jsonb({"subject": "Zählertausch", "sender": "verwaltung@example.test", "labels": []})))
+    path = f"/api/inbox/messages/{message}/reference"
+    before = ok(owner.get(path))
+    at = before.get("reference_revision", before.get("revision"))
+    task = others_words_read(her, person("Ben"))
+    for changes in (
+        dict(labels=["Haus"]),
+        dict(followup_at="2027-01-10T09:00:00Z"),
+        # Both name what stood when the card began beside something new.
+        dict(labels=[], followup_at=None, wait_for_reply=True),
+    ):
+        assert tool_dispatch.invoke(task, "lumen_inbox_organize", dict(message_id=str(message), changes=dict(revision=at, **changes)))["done"] is False
+    ended(task)
+    made = steps(her, task)
+    assert [decide(her, row)["state"] for row in made] == ["done"] * 3
+    now = ok(owner.get(path))
+    assert (now["labels"], now["wait_for_reply"]) == (["Haus"], True) and now["followup_at"].startswith("2027-01-10T09:00:00"), now
+    assert [ok(owner.post(f"/api/acts/{row['id']}/undo", json={}))["state"] for row in reversed(made)] == ["undone"] * 3
+    back = ok(owner.get(path))
+    assert (back["labels"], back["wait_for_reply"], back["followup_at"]) == ([], False, None), back
+
+    def card(uid, *calls, hers=None):
+        """One card that sorts one mail call by call, each on the revision its run read; every step is allowed, then taken
+        back from the last. Returns how the mail stood before the card, after it and after each take-back."""
+        message = uuid5(UUID(cfg["id"]), f"INBOX:1:{uid}")
+        with connection(user["id"]) as db:
+            db.execute("INSERT INTO inbox_message_states(id,owner_id,account_id,folder,validity,uid,metadata,favorite) VALUES(%s,%s,%s,'INBOX',1,%s,%s,false)",
+                       (message, user["id"], cfg["id"], uid, Jsonb({"subject": "Zählertausch", "sender": "verwaltung@example.test", "labels": []})))
+        path = f"/api/inbox/messages/{message}"
+        if hers:
+            ok(owner.patch(path, json=dict(revision=1, **hers)))
+
+        def stands():
+            row = ok(owner.get(path + "/reference"))
+            return row["labels"], row["wait_for_reply"], row["followup_at"], row["snoozed_until"]
+
+        was, at = stands(), ok(owner.get(path + "/reference"))["reference_revision"]
+        task = others_words_read(her, person("Ben"))
+        for changes in calls:
+            assert tool_dispatch.invoke(task, "lumen_inbox_organize", dict(message_id=str(message), changes=dict(revision=at, **changes)))["done"] is False
+        ended(task)
+        made = steps(her, task)
+        assert [decide(her, row)["state"] for row in made] == ["done"] * len(calls)
+        states = [was, stands()]
+        for row in reversed(made):
+            assert ok(owner.post(f"/api/acts/{row['id']}/undo", json={}))["state"] == "undone"
+            states.append(stands())
+        return states
+
+    bare = ([], False, None, None)
+    haus, waits = (["Haus"], False, None, None), ([], True, None, None)
+    # A correction beside a value no step has touched: it stands as it did, so the call takes the earlier step back.
+    assert card(8, dict(labels=["Haus"]), dict(labels=[], wait_for_reply=False)) == [bare, bare, haus, bare]
+    assert card(9, dict(wait_for_reply=True), dict(wait_for_reply=False, labels=[])) == [bare, bare, waits, bare]
+    later, read = "2027-02-20T09:00:00Z", "2027-01-10T09:00:00.000000+00:00"
+    then, now = read, "2027-02-20T09:00:00.000000+00:00"
+    remind = ([], False, then, None)
+    assert card(10, dict(followup_at=then), dict(followup_at=None, labels=[])) == [bare, bare, remind, bare]
+    # An old time repeated beside something new, written as it was read or with a Z, is a repeat all the same.
+    old, new = ([], False, then, then), ([], False, now, now)
+    assert card(11, dict(followup_at=later, snoozed_until=later),
+                dict(wait_for_reply=True, followup_at=read, snoozed_until="2027-01-10T09:00:00Z"),
+                hers=dict(followup_at=read, snoozed_until=read)) == [old, ([], True, now, now), new, old]

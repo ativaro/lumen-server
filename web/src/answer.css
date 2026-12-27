@@ -13,6 +13,8 @@
 .answer-checklist input { appearance: auto; width: 18px; height: 18px; margin: 0 10px 0 0; vertical-align: middle; accent-color: var(--accent); cursor: pointer; }
 .answer-checklist input:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 .answer-checklist > small { display: block; padding: 4px 17px 14px; }
+/* A picture of this Lumen, as wide as it fits and not taller than a card. */
+.answer-cards img { display: block; max-width: 100%; max-height: 340px; margin: 10px 0 4px; border: 1px solid var(--line); border-radius: 12px; }
 .answer-cards .answer-quote { padding: 4px 17px; border-left: 3px solid var(--accent); }
 .answer-cards pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14px; }
 @container (max-width: 560px) {

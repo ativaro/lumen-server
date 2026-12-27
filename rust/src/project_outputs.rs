@@ -228,13 +228,14 @@ async fn check_references(
             StatusCode::FORBIDDEN,
             "Eine Quelle der Ausarbeitung ist nicht mehr freigegeben.",
         ))?;
-        if strict && r["revision"].as_i64() != Some(i64::from(current)) {
+        if strict && crate::project_tool::standing(&visible, &kind, id, &r["revision"]).is_none() {
             return Err(ApiError(
                 StatusCode::CONFLICT,
                 "Eine Quelle wurde während der Ausarbeitung geändert. Bitte neu erstellen.",
             ));
         }
-        crate::project_source::check(
+        let expected = (kind != "note").then_some(i64::from(current));
+        crate::project_source::hold(
             tx,
             None,
             &crate::project_source::Source {
@@ -242,7 +243,7 @@ async fn check_references(
                 kind,
                 revision: json!(current),
             },
-            i64::from(current),
+            expected,
         )
         .await?;
     }
@@ -321,17 +322,19 @@ pub(crate) async fn living_baseline(
                 && s["request_only"] != true
                 && s["id"] == r["id"]
                 && s["kind"] == kind
-                && s["revision"] == *rev
+                && crate::project_tool::standing(&current, kind, id, &s["revision"]).is_some()
         }) {
-            crate::project_source::check(
+            // A note somebody goes on writing in is held as it stands; `current` found it in the project.
+            let fixed = kind != "note";
+            crate::project_source::hold(
                 tx,
-                Some(project),
+                fixed.then_some(project),
                 &crate::project_source::Source {
                     id,
                     kind: kind.into(),
                     revision: json!(rev),
                 },
-                i64::from(*rev),
+                fixed.then_some(i64::from(*rev)),
             )
             .await?;
             allowed.insert(i + 1);

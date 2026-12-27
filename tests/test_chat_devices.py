@@ -169,8 +169,8 @@ def chat_controls(who, chat, message, calendar, project):
     call('code project', 'POST', '/api/code-library?operation_id=' + new(), json=dict(
         kind='code', title='Code', definition=dict(prompt='x'), from_message=message))
     entry = new()
-    entry = call('household', 'PUT', '/api/household/' + entry, json=dict(id=entry, kind='contract', title='Vertrag', notes=''))
-    record('household', 'household', entry and entry['id'])
+    call('household', 'PUT', '/api/household/' + entry, json=dict(
+        id=entry, kind='contract', title='Vertrag', notes='', from_message=message))
     tile = call('bookmark', 'POST', '/api/bookmarks', json=dict(tiles=[dict(url='https://example.org', name='Seite')]))
     record('bookmark', 'bookmark', tile and tile['tiles'][0]['id'])
     opened = call('project', 'GET', f'/api/project-collections/{project}')
@@ -215,8 +215,8 @@ def test_the_chat_window_of_the_desktop_may_do_what_a_phone_with_the_same_rights
     if areas == ('chat',):
         assert refused_both == set(by_phone)
     elif areas == EVERY:
-        # Only the Infrastruktur app of the browser reports an incident, and a task in Inbox needs extra storage here.
-        assert {name: status for name, status in by_phone.items() if status != 200} == {'incident systems': 403, 'task': 409}
+        # Only the Infrastruktur app of the browser reports an incident.
+        assert {name: status for name, status in by_phone.items() if status != 200} == {'incident systems': 403}
 
 
 def test_a_chat_window_reaches_nothing_of_another_account_and_nothing_once_disconnected(mobile_storage):
@@ -383,6 +383,33 @@ def test_the_desktop_chat_window_attaches_too(uploads):
     assert begin(app_client(native, user, device, 'notes'), 'b.txt').status_code == 403
 
 
+def test_a_taken_name_gets_a_number_without_a_look_into_drive(uploads):
+    """The calls of the page (`upload` in web/src/chat.tsx) from a device that may send a file and not list Drive."""
+    phone, anna, identity = phone_of('Anna')
+    rights(anna.client, identity, ['chat'])
+    owner, user, device, native, carl = desktop_of('Carl')
+    for client in (phone.client, app_client(native, user, device, 'chat')):
+        def sent(**more):
+            intent = f'/api/drive/uploads/{uuid.uuid4()}'
+            body = dict(name='bild.jpg', size=1, sha256=hashlib.sha256(b'x').hexdigest(), mime='image/jpeg', **more)
+            path = f"/api/drive/uploads/{ok(client.post(intent, json=body))['id']}"
+            ok(client.put(path, params=dict(offset=0), content=b'x'))
+            return intent, body, path, client.post(path + '/finish')
+
+        saved = []
+        for _ in range(2):
+            intent, body, path, finished = sent(numbered=True)
+            saved.append((ok(finished)['id'], ok(finished)['name']))
+            # A lost answer: the page asks once more with the same request and gets the same file.
+            assert ok(client.post(intent, json=body))['completed']
+            again = ok(client.post(path + '/finish'))
+            assert (again['id'], again['name']) == saved[-1]
+        assert [name for _, name in saved] == ['bild.jpg', 'bild (2).jpg']
+        # Who does not ask for a number is refused as before.
+        assert sent()[3].status_code == 409
+        assert client.get('/api/files', params=dict(destination=True, name='bild.jpg')).status_code == 403
+
+
 def test_a_device_with_the_right_searches_chats_only_and_finds_a_thing_in_them():
     phone, anna, identity = phone_of('Anna')
     owner, user, device, native, carl = desktop_of('Carl', ['chat', 'notes'])
@@ -454,6 +481,19 @@ def test_the_desktop_hears_how_a_chat_notice_goes_and_that_it_is_new_again():
     # Read here, it is nothing new any more.
     ok(native.post(f"/bridge/notifications/{again['id']}", json=dict(revision=again['state_revision'], read=True)))
     assert notices(newest) == []
+
+    # The number on the icon of its Chat & Meet: the unread messages of the chats that are not muted, whatever became of
+    # their notices.
+    def number():
+        return ok(native.get('/bridge/notifications'))['chat_unread']
+
+    assert number() == 3
+    ok(carl.client.post(f'{CHATS}/{direct}/read', json=dict(seq=seq)))
+    assert number() == 1
+    ok(carl.client.post(f'{CHATS}/{room}/mute', json=dict(muted=True)))
+    assert number() == 0
+    rights(owner, device['id'], ['notifications'])
+    assert 'chat_unread' not in ok(native.get('/bridge/notifications'))
 
 
 def states_window(step):
@@ -678,9 +718,17 @@ def test_a_chat_window_without_the_right_tasks_learns_only_that_steps_wait_for_h
     run, = show(window, chat)['runs']
     # The steps themselves and the answer stay closed to it; that something waits does not.
     assert (run['waiting'], run['steps'], run['result']) == (1, None, None)
+    # A change the run proposed waits the same way; how many it proposed only the session that may read them is told.
+    ok(carl.client.post(f"/api/tasks/{task['id']}/proposals", json=dict(title='Ablage', body='Belege liegen in Drive.')))
+    run, = show(carl, chat)['runs']
+    assert (run['waiting'], run['proposals']) == (2, 1)
+    run, = show(window, chat)['runs']
+    assert (run['waiting'], run['proposals']) == (2, None)
     with connection() as db:
         db.execute("UPDATE acts SET state='declined' WHERE task_id=%s", (task['id'],))
-    assert show(window, chat)['runs'][0]['waiting'] == 0
+        db.execute("UPDATE proposals SET expires=now()-interval '1 second' WHERE task_id=%s", (task['id'],))
+    # One whose time ran out waits no longer and stays counted.
+    assert show(window, chat)['runs'][0]['waiting'] == 0 and show(carl, chat)['runs'][0]['proposals'] == 1
 
 
 def test_without_the_right_tasks_a_chat_tells_nothing_of_what_lumen_was_asked_and_answered():
@@ -882,3 +930,24 @@ def test_a_window_of_the_desktop_lets_something_be_read_as_it_shares_files():
     assert mine['blind'] == [ben.id] and mine['share'] is True
     ok(window.post(f'{path}/access', json=ref('note', plan)))
     assert ok(ben.client.get(f"{path}/things/note/{plan['id']}"))['text'] == 'Inhalt'
+
+
+def test_a_chat_window_that_may_not_read_a_note_hears_that_a_change_waits_and_lists_none():
+    owner, user, device, native, carl = desktop_of('Carl', ['chat', 'tasks'])
+    chat = group(carl, person('Ben'))
+    thing = ok(carl.client.post('/api/documents', json=dict(kind='note', title='Einkauf', body='- Milch', ai_allowed=True,
+                                                          operation_id=str(uuid.uuid4()))))
+    ok(asks_alone(carl, chat, 'Setz Eier auf meine Liste.'))
+    run_task = claimed(turns(carl)[-1]['id'])
+    page = tool_dispatch.invoke(run_task, 'lumen_notes_read', dict(id=thing['id']))
+    proposal = tool_dispatch.invoke(run_task, 'lumen_notes_propose_edit',
+                                    dict(id=thing['id'], revision=page['revision'], reason='Gefragt', append='- Eier'))
+    assert proposal['state'] == 'pending'
+    path = f"/api/tasks/{run_task['id']}/proposals"
+    window = SimpleNamespace(client=app_client(native, user, device, 'chat'))
+    run, = show(window, chat)['runs']
+    # The chat counts it; the list leaves it out where the device has no right to notes: the page says that it waits.
+    assert (run['waiting'], run['steps'], run['proposals'], ok(window.client.get(path))) == (1, 0, 1, [])
+    rights(owner, device['id'], ['chat', 'tasks', 'notes'])
+    window = SimpleNamespace(client=app_client(native, user, device, 'chat'))
+    assert [card['id'] for card in ok(window.client.get(path))] == [proposal['id']]

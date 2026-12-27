@@ -132,6 +132,11 @@ pub(crate) async fn remove(
             .execute(tx.connection())
             .await?;
         project_collections::changed(&mut tx, id, id).await?;
+        // Whoever leaves keeps no search index of the project's notes and memories.
+        let data = std::path::PathBuf::from(
+            std::env::var_os("LUMEN_DATA").unwrap_or_else(|| ".runtime/data".into()),
+        );
+        crate::memory_cache::revoke(&data).await?;
         tx.commit().await?;
         Ok(json!({"removed":true}))
     })

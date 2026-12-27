@@ -128,8 +128,8 @@ recorded separately. Personal data stays unconnected until activation.
   cleaned up silently. Low local space stops further transfers.
 - **Use/tools:** Server connection → **Synchronization** shows the
   existing scopes. `lumen_sync_status` only returns status and counts;
-  `lumen_drive_folders` and `lumen_drive_create_folder` use the same
-  server domain operations. Sync does not activate any AI content access.
+  `lumen_drive_folders`, `lumen_drive_create_folder` and `lumen_drive_edit`
+  (which renames and moves folders) use the same server domain operations. Sync does not activate any AI content access.
 
 ### Deliberate limits
 

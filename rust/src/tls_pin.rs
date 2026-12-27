@@ -110,6 +110,7 @@ pub(crate) fn pinned(pin: &str) -> Option<rustls::ClientConfig> {
 /// no request. `None` if nothing there speaks TLS.
 pub(crate) async fn shown(host: &str, address: std::net::SocketAddr) -> Option<String> {
     let name = ServerName::try_from(host.to_owned()).ok()?;
+    crate::held::network();
     let stream = tokio::net::TcpStream::connect(address).await.ok()?;
     let session = tokio_rustls::TlsConnector::from(Arc::new(config(None)?))
         .connect(name, stream)

@@ -55,6 +55,10 @@ struct Connection {
     /// A program on the person's computer instead of an endpoint.
     #[serde(default)]
     program: Option<Pick>,
+    /// The directory entry this connection was set up from, where it asked for something: the directory finds
+    /// the connection again by it. Kept while the address stays.
+    #[serde(default)]
+    entry: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -112,7 +116,7 @@ async fn endpoint(
     tx: &mut RequestTransaction,
     value: &str,
     plaintext: bool,
-) -> Result<String, ApiError> {
+) -> Result<(String, (String, u16)), ApiError> {
     let rejected = || bad("Bitte einen erlaubten Remote-MCP-Endpunkt angeben.");
     let start = value.find("://").ok_or_else(rejected)?;
     let rest = &value[start + 3..];
@@ -127,10 +131,7 @@ async fn endpoint(
         .ok_or_else(rejected)?
         .trim_matches(['[', ']']);
     let port = url.port_or_known_default().ok_or_else(rejected)?;
-    service_config::addresses(host, port)
-        .await
-        .map_err(|_| rejected())?;
-    Ok(origin)
+    Ok((origin, (host.to_owned(), port)))
 }
 
 fn header_values(values: BTreeMap<String, String>) -> Result<Value, ApiError> {
@@ -243,24 +244,30 @@ fn unchangeable(error: sqlx::Error) -> ApiError {
     error.into()
 }
 
-/// A connection to an address: the approved endpoint, its headers or its login.
-async fn at_address(
-    tx: &mut RequestTransaction,
-    body: &Connection,
-    previous: &Value,
-) -> Result<(String, Value), ApiError> {
+/// The endpoint and transport a saved connection is meant to have.
+fn wanted(body: &Connection, previous: &Value) -> Result<(String, bool), ApiError> {
     let url = body
         .url
         .clone()
         .or_else(|| previous["url"].as_str().map(str::to_owned))
         .filter(|v| !v.is_empty())
         .ok_or_else(|| bad("Bitte einen Remote-MCP-Endpunkt angeben."))?;
-    let same = previous["url"].as_str() == Some(url.as_str());
     // Transport consent is inherited only for the same endpoint.
-    let plaintext = body
-        .allow_plaintext
-        .unwrap_or_else(|| same && previous["allow_plaintext"] == true);
-    let target = endpoint(tx, &url, plaintext).await?;
+    let plaintext = body.allow_plaintext.unwrap_or_else(|| {
+        previous["url"].as_str() == Some(url.as_str()) && previous["allow_plaintext"] == true
+    });
+    Ok((url, plaintext))
+}
+
+/// A connection to an address: the approved endpoint, its headers or its login.
+async fn at_address(
+    tx: &mut RequestTransaction,
+    body: &Connection,
+    previous: &Value,
+) -> Result<(String, Value), ApiError> {
+    let (url, plaintext) = wanted(body, previous)?;
+    let same = previous["url"].as_str() == Some(url.as_str());
+    let (target, _) = endpoint(tx, &url, plaintext).await?;
     if truthy(previous)
         && previous["origin"] != target.as_str()
         && body.headers.is_none()
@@ -312,8 +319,13 @@ async fn at_address(
             data.remove(key);
         }
     }
-    let cfg = json!({"kind":"remote_mcp","url":url,"headers":headers,"allow_plaintext":plaintext,"oauth":oauth,
+    let mut cfg = json!({"kind":"remote_mcp","url":url,"headers":headers,"allow_plaintext":plaintext,"oauth":oauth,
         "scopes":scopes,"oauth_data":oauth_data});
+    if let Some(entry) = &body.entry {
+        cfg["entry"] = json!(entry);
+    } else if let Some(entry) = previous.get("entry").filter(|_| same) {
+        cfg["entry"] = entry.clone();
+    }
     Ok((target, cfg))
 }
 
@@ -330,6 +342,7 @@ async fn on_computer(
         || body.headers.as_ref().is_some_and(|v| !v.is_empty())
         || body.oauth == Some(true)
         || body.allow_plaintext == Some(true)
+        || body.entry.is_some()
     {
         return Err(invalid());
     }
@@ -364,6 +377,7 @@ pub(crate) async fn save(
     State(db): State<crate::access::Database>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
+    let (headers, method) = (request.headers().clone(), request.method().clone());
     let (mut tx, value, _) = begin(&db, request).await?;
     let body: Connection = serde_json::from_value(value).map_err(|_| invalid())?;
     if !(0..i32::MAX).contains(&body.revision)
@@ -371,109 +385,147 @@ pub(crate) async fn save(
         || body.title.contains('\0')
         || body.url.as_ref().is_some_and(|v| v.chars().count() > 4096)
         || body.headers.as_ref().is_some_and(|v| v.len() > 16)
+        || body.entry.as_ref().is_some_and(|v| v.len() > 64)
     {
         return Err(invalid());
     }
-    let user = tx.session.id;
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
-        .bind(user.to_string())
-        .execute(tx.connection())
-        .await?;
-    let old: Option<SqlJson<Value>> =
-        sqlx::query_scalar(rows!("WHERE id=$1 AND user_id=lumen_uid() FOR UPDATE"))
-            .bind(body.id)
-            .fetch_optional(tx.connection())
+    // The endpoint's name is looked up with no transaction open; the pass after it checks everything again.
+    let mut looked_up = None;
+    loop {
+        let user = tx.session.id;
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+            .bind(user.to_string())
+            .execute(tx.connection())
             .await?;
-    let old = old.map(|row| row.0);
-    let previous = old
-        .as_ref()
-        .map(service_config::config)
-        .transpose()?
-        .unwrap_or_else(|| json!({}));
-    if truthy(&previous["vault_ref"]) {
-        return Err(conflict(
-            "Vault-Verbindungen werden ausschließlich im Tresor erneut freigegeben.",
-        ));
-    }
-    if truthy(&previous) && !service_config::mcp(&previous) {
-        return Err(conflict(
-            "Dieser Dienstzugang hat einen anderen Verbindungstyp.",
-        ));
-    }
-    let computer = body.program.is_some() || previous["kind"] == mcp_desktop::KIND;
-    if truthy(&previous) && computer != (previous["kind"] == mcp_desktop::KIND) {
-        return Err(conflict(
-            "Ein Dienst unter einer Adresse und ein Programm auf deinem Rechner sind verschiedene Verbindungen. Bitte eine neue anlegen.",
-        ));
-    }
-    if old
-        .as_ref()
-        .map_or(body.revision != 0, |row| row["revision"] != body.revision)
-    {
-        return Err(conflict("Dienstzugang inzwischen geändert."));
-    }
-    let owner = Owner(user, None);
-    if old
-        .as_ref()
-        .is_some_and(|row| row["data_owner"] != owner.key())
-    {
-        return Err(ApiError(
-            StatusCode::FORBIDDEN,
-            "Dieser Dienstzugang ist nicht persönlich zugeordnet.",
-        ));
-    }
-    let (target, mut cfg) = if computer {
-        on_computer(&mut tx, &body, &previous).await?
-    } else {
-        at_address(&mut tx, &body, &previous).await?
-    };
-    let rows: Vec<SqlJson<Value>> = sqlx::query_scalar(rows!(
-        "WHERE user_id=lumen_uid() AND NOT revoked AND id<>$1"
-    ))
-    .bind(body.id)
-    .fetch_all(tx.connection())
-    .await?;
-    let mut active = 0;
-    for SqlJson(row) in &rows {
-        let cfg = service_config::config(row)?;
-        if !service_config::mcp(&cfg) {
-            continue;
-        }
-        if alias(row["id"].as_str().unwrap_or("")) == alias(&body.id.to_string()) {
+        let old: Option<SqlJson<Value>> =
+            sqlx::query_scalar(rows!("WHERE id=$1 AND user_id=lumen_uid() FOR UPDATE"))
+                .bind(body.id)
+                .fetch_optional(tx.connection())
+                .await?;
+        let old = old.map(|row| row.0);
+        // A broken entry is connected anew: nothing of what cannot be read is carried over, releases included.
+        let previous = match old.as_ref().map(service_config::config) {
+            Some(Err(error)) if !service_config::broken(&error) => return Err(error),
+            found => found.and_then(Result::ok).unwrap_or_else(|| json!({})),
+        };
+        if truthy(&previous["vault_ref"]) {
             return Err(conflict(
-                "Bitte die Verbindung mit einer neuen Kennung anlegen.",
+                "Vault-Verbindungen werden ausschließlich im Tresor erneut freigegeben.",
             ));
         }
-        active += usize::from(cfg["enabled"] == true);
-    }
-    if rows.len() >= 50 || body.enabled && active >= LIMIT {
-        return Err(ApiError(
-            StatusCode::TOO_MANY_REQUESTS,
-            "Maximal 16 aktive Remote-MCP-Verbindungen und 50 Dienstzugänge.",
-        ));
-    }
-    for (key, value) in [
-        ("id", json!(body.id)),
-        ("user_id", json!(user)),
-        ("data_owner", json!(owner.key())),
-        ("revision", json!(body.revision + 1)),
-        ("origin", json!(target)),
-        ("enabled", json!(body.enabled)),
-        ("allow_tools", json!(body.allow_tools)),
-    ] {
-        cfg[key] = value;
-    }
-    for key in ["project_ids", "code_ids", "routine_ids"] {
-        cfg[key] = previous.get(key).cloned().unwrap_or_else(|| json!([]));
-    }
-    service_config::prepare(&mut tx).await?;
-    let row: SqlJson<Value> = sqlx::query_scalar("INSERT INTO service_access(id,user_id,data_owner,title,origin,config_cipher,revision) VALUES($1,lumen_uid(),$2::text::lumen_data_owner,$3,$4,$5,$6) ON CONFLICT(id) DO UPDATE SET title=excluded.title,origin=excluded.origin,config_cipher=excluded.config_cipher,revision=excluded.revision,revoked=false WHERE service_access.user_id=lumen_uid() RETURNING to_jsonb(service_access)")
+        if truthy(&previous) && !service_config::mcp(&previous) {
+            return Err(conflict(
+                "Dieser Dienstzugang hat einen anderen Verbindungstyp.",
+            ));
+        }
+        let computer = body.program.is_some() || previous["kind"] == mcp_desktop::KIND;
+        if truthy(&previous) && computer != (previous["kind"] == mcp_desktop::KIND) {
+            return Err(conflict(
+                "Ein Dienst unter einer Adresse und ein Programm auf deinem Rechner sind verschiedene Verbindungen. Bitte eine neue anlegen.",
+            ));
+        }
+        if old
+            .as_ref()
+            .map_or(body.revision != 0, |row| row["revision"] != body.revision)
+        {
+            return Err(conflict("Dienstzugang inzwischen geändert."));
+        }
+        let owner = Owner(user, None);
+        if old
+            .as_ref()
+            .is_some_and(|row| row["data_owner"] != owner.key())
+        {
+            return Err(ApiError(
+                StatusCode::FORBIDDEN,
+                "Dieser Dienstzugang ist nicht persönlich zugeordnet.",
+            ));
+        }
+        if !computer {
+            let (url, plaintext) = wanted(&body, &previous)?;
+            let (_, name) = endpoint(&mut tx, &url, plaintext).await?;
+            if looked_up.as_ref() != Some(&name) {
+                tx.commit().await?;
+                service_config::addresses(&name.0, name.1)
+                    .await
+                    .map_err(|_| bad("Bitte einen erlaubten Remote-MCP-Endpunkt angeben."))?;
+                looked_up = Some(name);
+                tx = crate::service_access::begin(&db, &headers, &method).await?;
+                continue;
+            }
+        }
+        let (target, mut cfg) = if computer {
+            on_computer(&mut tx, &body, &previous).await?
+        } else {
+            at_address(&mut tx, &body, &previous).await?
+        };
+        let rows: Vec<SqlJson<Value>> = sqlx::query_scalar(rows!(
+            "WHERE user_id=lumen_uid() AND NOT revoked AND id<>$1"
+        ))
+        .bind(body.id)
+        .fetch_all(tx.connection())
+        .await?;
+        let mut active = 0;
+        for SqlJson(row) in &rows {
+            // A broken one keeps its identifier and counts to no limit of the active ones.
+            let cfg = match service_config::config(row) {
+                Err(error) if !service_config::broken(&error) => return Err(error),
+                found => found.ok(),
+            };
+            if cfg.as_ref().is_some_and(|cfg| !service_config::mcp(cfg)) {
+                continue;
+            }
+            if alias(row["id"].as_str().unwrap_or("")) == alias(&body.id.to_string()) {
+                return Err(conflict(
+                    "Bitte die Verbindung mit einer neuen Kennung anlegen.",
+                ));
+            }
+            active += usize::from(cfg.is_some_and(|cfg| cfg["enabled"] == true));
+        }
+        if rows.len() >= 50 || body.enabled && active >= LIMIT {
+            return Err(ApiError(
+                StatusCode::TOO_MANY_REQUESTS,
+                "Maximal 16 aktive Remote-MCP-Verbindungen und 50 Dienstzugänge.",
+            ));
+        }
+        for (key, value) in [
+            ("id", json!(body.id)),
+            ("user_id", json!(user)),
+            ("data_owner", json!(owner.key())),
+            ("revision", json!(body.revision + 1)),
+            ("origin", json!(target)),
+            ("enabled", json!(body.enabled)),
+            ("allow_tools", json!(body.allow_tools)),
+        ] {
+            cfg[key] = value;
+        }
+        for key in ["project_ids", "code_ids", "routine_ids"] {
+            cfg[key] = previous.get(key).cloned().unwrap_or_else(|| json!([]));
+        }
+        service_config::prepare(&mut tx).await?;
+        let row: SqlJson<Value> = sqlx::query_scalar("INSERT INTO service_access(id,user_id,data_owner,title,origin,config_cipher,revision) VALUES($1,lumen_uid(),$2::text::lumen_data_owner,$3,$4,$5,$6) ON CONFLICT(id) DO UPDATE SET title=excluded.title,origin=excluded.origin,config_cipher=excluded.config_cipher,revision=excluded.revision,revoked=false WHERE service_access.user_id=lumen_uid() RETURNING to_jsonb(service_access)")
         .bind(body.id).bind(owner.sql()).bind(&body.title).bind(&target).bind(service_config::encrypt(&cfg)?).bind(body.revision + 1)
         .fetch_optional(tx.connection()).await.map_err(unchangeable)?
         .ok_or_else(|| conflict("Dieser Dienstzugang kann nicht geändert werden."))?;
-    let result = metadata(&mut tx, &row.0, &cfg).await?;
+        let result = metadata(&mut tx, &row.0, &cfg).await?;
+        tx.commit().await?;
+        return Ok(Json(result));
+    }
+}
+
+/// Whether the stored connection answers with what is stored: the guide for a service that takes a key saves
+/// it without the tools switch, asks here, and only then switches the tools on.
+pub(crate) async fn check(
+    State(db): State<crate::access::Database>,
+    Path(identity): Path<String>,
+    request: Request,
+) -> Result<Json<Value>, ApiError> {
+    let (tx, _, _) = begin(&db, request).await?;
+    let user = tx.session.id;
     tx.commit().await?;
-    Ok(Json(result))
+    // The session is proven before the path is judged.
+    let identity: Uuid = identity.parse().map_err(|_| invalid())?;
+    let mut service = crate::service_client::connect(&db, user, identity).await?;
+    Ok(Json(json!({"tools": service.tools().await?.len()})))
 }
 
 /// Code entries follow the scheduler's Routine-then-Entry lock order.

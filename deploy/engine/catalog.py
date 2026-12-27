@@ -26,8 +26,11 @@ import time
 
 ASSETS = Path(__file__).resolve().parent
 RAW = dict(reasoningField="reasoning_field", maxTokensField="max_tokens_field", mediaInput="media_input")
-# Lumen's engines run without these discovery plugins (`rust/src/engine_process.rs`).
-PLUGINS = ["-opencode.provider.ollama", "-opencode.provider.lmstudio", "-opencode.provider.vllm"]
+# Lumen's engines run without these plugins (`rust/src/engine_process.rs`): a comparison with them would hide a limit
+# the caps lower on both sides.
+PLUGINS = ["-opencode.provider.ollama", "-opencode.provider.lmstudio", "-opencode.provider.vllm",
+           "-opencode.mcp.skill", "-opencode.tool.cross-session", "-opencode.provider.claude-context-caps",
+           "-opencode.provider.openai-context-caps"]
 
 
 def snapshot(binary):
@@ -118,6 +121,9 @@ def route(info, model):
 
 def raw_model(info, model, reasoning):
     capabilities = model["capabilities"]
+    default = (model.get("experimental") or {}).get("defaultVariant")
+    if default and reasoning["supported"]:
+        reasoning = dict(reasoning, default=dict(type="effort", value=default))
     out = dict(id=model["modelID"], type=model["type"], name=model["name"], release_date=released(model["time"]["released"]),
                status=model["status"], modalities=dict(input=capabilities["input"], output=capabilities["output"]),
                capabilities=dict(tools=dict(supported=capabilities["tools"]), reasoning=reasoning),
@@ -152,7 +158,7 @@ def entry(provider, specs, dated):
         base.setdefault("experimental", {}).setdefault("modes", {})[mode] = spec
     out = {pid: dict(id=pid, name=info["name"], env=provider.get("environment", []), models=models)}
     for name, ids in (provider.get("subscriptions") or {}).items():
-        out[name] = dict(id=name, name=name, env=[], models={i: dict(id=i) for i in ids})
+        out[name] = dict(id=name, name=name, env=[], models={m["id"]: dict(m) for m in ids})
     return out
 
 
@@ -189,6 +195,9 @@ def reasonings(pinned, model):
     levels = [i for i in ids if i not in ("none", "thinking")]
     out += [dict(supported=True, effort=ids), dict(supported=True, toggle=True, effort=levels),
             dict(supported=True, toggle=True), dict(supported=True, effort=levels)]
+    if "persistent" in ids:
+        # The engine makes a variant of this name from the effort "disabled".
+        out.append(dict(supported=True, effort=["disabled" if i == "persistent" else i for i in ids]))
     found = budgets(model)
     top = found.get("max", found.get("thinking", found.get("high")))
     if top is not None:
@@ -260,8 +269,11 @@ def generate(binary):
         raise ValueError("Not the pinned engine")
     pinned = json.loads(gzip.decompress((ASSETS / "models.dev-api.json.gz").read_bytes()))
     providers, dated = snapshot(binary)
-    # `entry` states dated prices with their modes only; another one would be lost, unseen until its date.
-    if set(dated) - {(p, m["id"]) for p, data in providers.items() for m in data["models"] if m["id"] != m["modelID"]}:
+    # `entry` states dated prices with their modes only; another one would be lost, unseen until its date. Nothing is
+    # lost where all cases name one price (2.6.7 marks promotions so) or the price names no model of the bundle.
+    modes = {(p, m["id"]) for p, data in providers.items() for m in data["models"] if m["id"] != m["modelID"]}
+    bases = {(p, m["id"]) for p, data in providers.items() for m in data["models"]} - modes
+    if any(len({json.dumps(case["cost"], sort_keys=True) for case in dated[key]}) > 1 for key in set(dated) & bases):
         raise ValueError("A dated price that no mode carries: adapt this step")
     engine = Engine(binary)
     own_models, own_providers = engine.says(sorted(providers))

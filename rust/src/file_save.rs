@@ -159,7 +159,7 @@ pub(crate) async fn save(
             })
             .await
             .map_err(|_| STORAGE)??;
-            let stored = Object::open(location, false).await?;
+            let stored = Object::open(location).await?;
             let pinned = file_copy::verified(stored, &original, Some(temporary), !bound || pdf)
                 .await?
                 .ok_or(STORAGE)?;
@@ -204,7 +204,7 @@ pub(crate) async fn save(
             database.register_upload(&target, copy).await?;
             tx.upload_publication_lock(&target, copy).await?;
             database
-                .write_upload(&target, copy, pinned.into_std().await, false)
+                .write_upload(&target, copy, pinned.into_std().await)
                 .await?;
             let name = original["name"].as_str().ok_or(CHANGED)?;
             sqlx::query("SAVEPOINT save_file_name")

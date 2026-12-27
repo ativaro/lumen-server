@@ -12,21 +12,25 @@ pub fn hash(title: &str, body: &str) -> String {
     digest.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-/// What the owner's yes is bound to: this system and exactly these lines, each with its kind and,
-/// for a restore point or a line of the way back, that role, in this order. A plan that differs in
-/// anything has another hash.
+/// What the owner's yes is bound to: this system and exactly these lines, each with its kind, for
+/// a restore point or a line of the way back that role, and the text it gets on its input, in this
+/// order. A plan that differs in anything has another hash.
 pub fn plan_hash(system: &Value, steps: &[Value]) -> String {
     let lines: Vec<Value> = steps
         .iter()
         // Stored, a line of the way back carries `back`; as the page lists it, the role `back`.
         .map(|step| {
+            let mut line = vec![step["kind"].clone(), step["line"].clone()];
             if step["role"] == "before" {
-                json!([step["kind"], step["line"], "before"])
+                line.push(json!("before"));
             } else if step["back"] == true || step["role"] == "back" {
-                json!([step["kind"], step["line"], "back"])
-            } else {
-                json!([step["kind"], step["line"]])
+                line.push(json!("back"));
             }
+            // An object, so that no text on an input can pass for a role.
+            if let Some(input) = step["input"].as_str() {
+                line.push(json!({ "input": input }));
+            }
+            Value::Array(line)
         })
         .collect();
     hash("plan", &json!([system, lines]).to_string())
@@ -63,6 +67,41 @@ pub struct Job {
 pub struct Plan {
     pub steps: Vec<Value>,
     pub hash: String,
+}
+
+impl Plan {
+    /// Marks the step that goes out now, the one with this line and this text on its input: the
+    /// outpost feeds the line from it. The hash does not read the mark.
+    pub fn now(mut self, line: &str, input: &str) -> Plan {
+        if let Some(step) = self.steps.iter_mut().find(|step| {
+            step["kind"] == "changes" && step["line"] == line && step["input"] == input
+        }) {
+            step["now"] = json!(true);
+        }
+        self
+    }
+}
+
+/// The step of the permitted plan a changing job runs: the one marked `now`, without a mark one
+/// with this line that gets no input.
+fn step(job: &Job) -> Option<&Value> {
+    let steps = &job.plan.as_ref()?.steps;
+    let runs = |step: &&Value| step["kind"] == "changes" && step["line"] == job.line.as_str();
+    match steps.iter().find(|step| step["now"] == true) {
+        Some(step) => Some(step).filter(runs),
+        None => steps
+            .iter()
+            .find(|step| runs(step) && step["input"].is_null()),
+    }
+}
+
+/// What the line of an admissible job gets on its input: the text of its step in the permitted
+/// plan, and nothing for a reading line.
+pub fn input(job: &Job) -> &str {
+    step(job)
+        .filter(|_| job.kind == "changes")
+        .and_then(|step| step["input"].as_str())
+        .unwrap_or_default()
 }
 
 /// What an outpost answers for a job: how the line ended, or why it was not sent.
@@ -139,11 +178,7 @@ pub fn admissible(job: &Job) -> Result<(), &'static str> {
             if plan.steps.is_empty() || plan_hash(&json!(job.system), &plan.steps) != plan.hash {
                 return Err("Der Plan passt nicht zu seinem Hash. Nichts wird ausgeführt.");
             }
-            if !plan
-                .steps
-                .iter()
-                .any(|step| step["kind"] == "changes" && step["line"] == job.line.as_str())
-            {
+            if step(job).is_none() {
                 return Err("Diese Zeile steht in dem Plan nicht als ändernde Zeile.");
             }
             Ok(())
@@ -217,6 +252,50 @@ mod tests {
         let mut odd = job("reads", "uptime", None);
         odd.host = "-oProxyCommand=x".into();
         assert!(admissible(&odd).is_err());
+    }
+
+    #[test]
+    fn a_line_gets_exactly_the_text_its_permitted_step_names() {
+        let line = "tee /etc/app.conf";
+        let steps = vec![
+            json!({"kind":"changes","line":line,"input":"port = 1\n"}),
+            json!({"kind":"changes","line":line,"back":true,"input":"port = 0\n"}),
+        ];
+        let system = json!("11111111-1111-4111-8111-111111111111");
+        let plan = Plan {
+            hash: plan_hash(&system, &steps),
+            steps: steps.clone(),
+        };
+        // The same line twice: the mark says which step, the hash does not read it.
+        for text in ["port = 1\n", "port = 0\n"] {
+            let sent = job("changes", line, Some(plan.clone().now(line, text)));
+            assert_eq!((admissible(&sent), input(&sent)), (Ok(()), text));
+        }
+        // Without a mark, a step that gets no input: here there is none.
+        assert!(admissible(&job("changes", line, Some(plan.clone()))).is_err());
+        // Another text than the permitted one has another hash; a mark at another line names nothing.
+        let mut forged = plan.clone().now(line, "port = 1\n");
+        forged.steps[0]["input"] = json!("port = 2\n");
+        assert!(admissible(&job("changes", line, Some(forged))).is_err());
+        assert!(
+            admissible(&job(
+                "changes",
+                "uptime",
+                Some(plan.clone().now(line, "port = 1\n"))
+            ))
+            .is_err()
+        );
+        // A reading job never gets the text of a plan.
+        assert_eq!(
+            input(&job("reads", line, Some(plan.now(line, "port = 1\n")))),
+            ""
+        );
+        // A text on the input is part of the hash, and none of it can pass for a role.
+        let hashed = |step: Value| plan_hash(&system, &[step]);
+        let plain = hashed(json!({"kind":"changes","line":line}));
+        let fed = hashed(json!({"kind":"changes","line":line,"input":"back"}));
+        let back = hashed(json!({"kind":"changes","line":line,"back":true}));
+        assert!(plain != fed && fed != back);
     }
 
     #[test]

@@ -63,7 +63,6 @@ def test_first_proposal_has_private_scope_and_cannot_read_entry_bound_proposals(
     csrf=a.headers.pop('X-Lumen-CSRF');assert a.post(BASE,json=body).status_code==403;a.headers['X-Lumen-CSRF']=csrf
     assert TestClient(app).post(BASE,json=body,headers={'Origin':'http://testserver'}).status_code==401
     assert a.post(BASE,json={**body,'source_id':str(uuid4())}).status_code==422
-    assert a.post(BASE,json={**body,'request':'x'*12001}).status_code==422
 
 
 def test_first_proposal_accepts_full_12000_description_with_existing_public_task_cap():

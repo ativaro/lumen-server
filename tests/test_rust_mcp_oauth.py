@@ -191,6 +191,71 @@ def stored(user, identity):
     return row, service_keys.service_config(row)
 
 
+def approve(rust_server, owner, peer, identity):
+    """The person says yes at the service: the started sign-in comes back."""
+    asked = parse_qs(urlsplit(wait(rust_server, owner, identity, "waiting")["url"]).query)
+    peer["challenge"] = asked["code_challenge"][0]
+    params = dict(code="synthetic-code", state=asked["state"][0], iss=peer["origin"])
+    rust_server.get("/api/services/mcp/oauth/callback", headers=auth(owner), params=params).raise_for_status()
+    wait(rust_server, owner, identity, "ready")
+
+
+def expire(user, identity):
+    cfg = stored(user, identity)[1]
+    cfg["oauth_data"]["expires_at"] = 0
+    with connection(user["id"]) as db:
+        db.execute("UPDATE service_access SET config_cipher=%s WHERE id=%s",
+                   (service_keys.service_cipher().encrypt(json.dumps(cfg).encode()).decode(), identity))
+
+
+def test_token_requests_ask_for_json(peer, rust_server):
+    """GitHub's token endpoint answers as form data unless the request accepts JSON, on renewal too."""
+    peer["form_unless_asked"] = True
+    owner, user, identity = setup(peer)
+    path = "/api/services/mcp/" + identity + "/oauth"
+    rust_server.post(path, headers=auth(owner)).raise_for_status()
+    approve(rust_server, owner, peer, identity)
+    expire(user, identity)
+    rust_server.post(path, headers=auth(owner)).raise_for_status()
+    wait(rust_server, owner, identity, "ready")
+    assert peer["refreshes"] == 1 and peer["code_exchanges"] == 1
+
+
+def test_a_described_sign_in_without_sign_up_is_not_guessed(peer, rust_server):
+    """The service describes its sign-in and names no place to sign up: nothing is sent to a guessed one, whose
+    error would end the guide before it starts."""
+    owner, _, identity = setup(peer)
+    peer["own"] = dict(id="unused", secret="unused")
+    peer["register_status"] = 500
+    rust_server.post("/api/services/mcp/" + identity + "/oauth", headers=auth(owner)).raise_for_status()
+    assert ends(rust_server, owner, identity, "client_required")["redirect"] == CALLBACK
+    assert peer.get("registrations", 0) == 0
+
+
+def test_a_service_without_any_description_is_still_signed_up_at_the_usual_address(peer, rust_server):
+    owner, _, identity = setup(peer)
+    peer["gate"] = lambda headers: (404, {})
+    rust_server.post("/api/services/mcp/" + identity + "/oauth", headers=auth(owner)).raise_for_status()
+    assert urlsplit(wait(rust_server, owner, identity, "waiting")["url"]).path == "/authorize"
+    assert peer["registrations"] == 1
+
+
+def test_an_own_client_posts_its_secret_where_the_service_is_silent_about_it(peer, rust_server):
+    """A service that lists no way of signing in takes the client the entry names (RFC 8414 would be basic)."""
+    owner, user, identity = setup(peer)
+    own = peer["own"] = dict(id="own-client.apps.example", secret="own-secret", post=True)
+    path = "/api/services/mcp/" + identity + "/oauth"
+    start = dict(client_id=own["id"], client_secret=own["secret"], token_auth="client_secret_post")
+    rust_server.post(path, headers=auth(owner), json=start).raise_for_status()
+    approve(rust_server, owner, peer, identity)
+    assert stored(user, identity)[1]["oauth_data"]["client"]["token_endpoint_auth_method"] == "client_secret_post"
+    expire(user, identity)
+    rust_server.post(path, headers=auth(owner)).raise_for_status()
+    wait(rust_server, owner, identity, "ready")
+    assert peer["refreshes"] == 1
+    assert rust_server.post(path, headers=auth(owner), json=dict(start, token_auth="none")).status_code == 422
+
+
 def test_own_client_for_a_service_without_sign_up(peer, rust_server):
     owner, user, identity = setup(peer)
     own = peer["own"] = dict(id="own-client.apps.example", secret="own/secret+value")

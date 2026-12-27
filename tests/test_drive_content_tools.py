@@ -79,7 +79,7 @@ def test_found_pdf_is_readable_without_attaching_it(drive_tools):
     client, user = account()
     file = stored(user)
     task = drive_task(client, user)
-    found = drive_invoke(task, "lumen_drive_search", {"query": "evidence"})
+    found = drive_invoke(task, "lumen_files_search", {"query": "evidence"})
     assert [row["id"] for row in found] == [str(file["id"])]
     result = document_invoke(task, "lumen_files_read", {"id": str(file["id"])}, uuid4())
     assert "Page 1" in result["text"] and "Synthetic Drive evidence 37" in result["text"]

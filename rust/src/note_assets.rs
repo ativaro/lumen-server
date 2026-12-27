@@ -183,7 +183,7 @@ pub(crate) async fn upload(
                 let row=receipt(&mut tx,row.0,id,&owner,size,&source.checksum).await?;
                 let location=tx.file_storage(id).await?;
                 tx.commit().await?;
-                let object=Object::open(location,false).await?;
+                let object=Object::open(location).await?;
                 crate::file_copy::verified(object,&row,None,false).await?;
                 let mut fresh=db.begin_device(&headers,"notes").await?;
                 if upload_owner(&mut fresh,&source).await?!=owner {return Err(CHANGED);}
@@ -197,12 +197,12 @@ pub(crate) async fn upload(
             tx.upload_quota(&owner,size,crate::file_upload::quota()?).await?;
             let target=tx.app_data_target().await?;
             db.register_upload(&target,id).await?;tx.upload_publication_lock(&target,id).await?;
-            db.write_upload(&target,id,raw.into_std().await,false).await?;
+            db.write_upload(&target,id,raw.into_std().await).await?;
             let actor=tx.session.id;
             let row=sqlx::query_scalar::<_,SqlJson<Value>>("INSERT INTO files(id,data_owner,author_id,name,mime,size,sha256,family,storage_target,purpose) VALUES($1,$2::text::lumen_data_owner,$3,$4,'application/octet-stream',$5,$6,$1,$7,'note_asset') RETURNING to_jsonb(files)")
                 .bind(id).bind(owner.sql()).bind(actor).bind(format!("Notizanhang-{}",source.checksum)).bind(size as i64).bind(&source.checksum).bind(&target).fetch_one(tx.connection()).await?.0;
             let row=receipt(&mut tx,row,id,&owner,size,&source.checksum).await?;
-            let object=Object::open(tx.file_storage(id).await?,false).await?;
+            let object=Object::open(tx.file_storage(id).await?).await?;
             crate::file_copy::verified(object,&row,None,false).await?;
             crate::drive_edit::event(&mut tx,&owner,"file.created",json!({"id":id})).await?;
             tx.complete_upload(&target,id).await?;tx.commit().await?;Ok(Json(file_read::public(row)))

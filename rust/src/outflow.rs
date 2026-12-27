@@ -54,7 +54,8 @@ pub(crate) const HANDED_NOTICE: &str =
 /// Infrastructure app, an event of a system, a Störfall, a member's button). A text the server put together around
 /// other content holds none of her words either: a handed mail or notice. Where the maker of a task
 /// knows better, it says which words are hers (`engine_trace.words`, `stated`): her answer to a
-/// notice, what she typed into the field of a button. Of a routine that an event started only the
+/// notice, what she typed into the field of a button, what she saved as the instruction of a flow step
+/// or as a Code tool started on a to-do. Of a routine that an event started only the
 /// text of the routine is hers: what the event brought stands below it, from
 /// `engine_trace.event_from` on (`routine_jobs::publish`), and the sender wrote that. What she wrote while a run worked (`tasks.said`) is hers in every run, unless
 /// it is a handed mail or notice.
@@ -99,10 +100,29 @@ static OUTSIDE: LazyLock<Vec<&'static str>> = LazyLock::new(|| stating("from_out
 /// some values of an argument (`lumen_inbox_read`: its mail and calendar, not the drafts, tasks and
 /// contacts that Lumen writes itself).
 fn outside(name: &str, arguments: &Value) -> bool {
+    states(name, "from_outside", arguments)
+}
+
+/// Whether a call showed content of mail, as `reads_mail` of its contract says: always, or for some values of an
+/// argument; `content`: where what it delivered is foreign; `elsewhere`: the same, and only of what it reads outside
+/// its own conversation (another one, or a search), whose calls are counted where they read first.
+pub(crate) fn reads_mail(name: &str, arguments: &Value, delivered_foreign: Option<bool>) -> bool {
     match tool_contract::all()
         .get(name)
-        .map(|spec| &spec["from_outside"])
+        .and_then(|spec| spec["reads_mail"].as_str())
     {
+        Some("content") => delivered_foreign != Some(false),
+        Some("elsewhere") => {
+            delivered_foreign != Some(false)
+                && (arguments["conversation"].is_string() || arguments["view"] == "search")
+        }
+        _ => states(name, "reads_mail", arguments),
+    }
+}
+
+/// What the contract of a tool states under `key`: for every call, or only for some values of an argument.
+fn states(name: &str, key: &str, arguments: &Value) -> bool {
+    match tool_contract::all().get(name).map(|spec| &spec[key]) {
         Some(Value::Bool(yes)) => *yes,
         Some(Value::Object(only)) => only.iter().all(|(argument, values)| {
             values
@@ -453,7 +473,8 @@ pub(crate) fn always() -> &'static [&'static str] {
 /// unknown Infrastructure context, attachments or sources handed to a task of it, a run an
 /// external event started, a completed call of a tool that reads such content, or an answer of a remote
 /// service (also its error). A subtask knows what its run read, and its run what the subtask read. The one
-/// definition is the SQL function `lumen_run_foreign` (migration 354), the same for every reader.
+/// definition is the SQL function `lumen_run_foreign` (its body since migration
+/// 470 in `lumen_run_foreign_besides`), the same for every reader.
 pub(crate) async fn foreign(tx: &mut RequestTransaction, task: Uuid) -> Result<bool, ApiError> {
     Ok(sqlx::query_scalar("SELECT lumen_run_foreign($1,$2,$3,$4)")
         .bind(task)
@@ -462,6 +483,22 @@ pub(crate) async fn foreign(tx: &mut RequestTransaction, task: Uuid) -> Result<b
         .bind([HANDED_MAIL, HANDED_NOTICE].as_slice())
         .fetch_one(tx.connection())
         .await?)
+}
+
+/// `foreign` for several tasks at once: whether one of their families has read such content.
+pub(crate) async fn any_foreign(
+    tx: &mut RequestTransaction,
+    tasks: &[Uuid],
+) -> Result<bool, ApiError> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM unnest($1::uuid[]) t(id) WHERE lumen_run_foreign(t.id,$2,$3,$4))",
+    )
+    .bind(tasks)
+    .bind(always())
+    .bind(tool_contract::names())
+    .bind([HANDED_MAIL, HANDED_NOTICE].as_slice())
+    .fetch_one(tx.connection())
+    .await?)
 }
 
 /// The mark on the receipt of a read that showed only her own (`own_read`). The colon is the point: the source
@@ -512,8 +549,50 @@ fn from_mail(id: &str, text: &str) -> String {
     )
 }
 
+/// The three lists `lumen_run_foreign` takes, written into the statement: `her_file` stands under several bind
+/// numberings. Only names of the contract and the fixed prefixes of a handoff.
+static RUN_LISTS: LazyLock<String> = LazyLock::new(|| {
+    [
+        always(),
+        &tool_contract::names(),
+        &[HANDED_MAIL, HANDED_NOTICE],
+    ]
+    .map(|list| {
+        let quoted = list
+            .iter()
+            .map(|text| format!("'{}'", text.replace('\'', "''")));
+        format!("ARRAY[{}]::text[]", quoted.collect::<Vec<_>>().join(","))
+    })
+    .join(",")
+});
+
+/// A call `m` that carried bytes into Drive from anywhere but her own computer.
+const CARRIED: &str = "m.name IN ('lumen_files_transfer','lumen_drive_update') AND coalesce(m.arguments->'from'->>'computer','')=''";
+
+/// Whether the file `f` is surely hers: what she put into her Drive herself, or Lumen from what she wrote. Its name
+/// counts too: nobody else may write it (a share to edit, on it or a folder above), and no run that had read
+/// foreign content renamed it, her yes included.
+pub(crate) fn her_file() -> String {
+    format!(
+        "f.author_id=lumen_uid() AND {} AND f.purpose='user' AND f.saved_from IS NULL
+         AND NOT EXISTS(SELECT 1 FROM inbox_handoff_receipts h WHERE h.owner_id=lumen_uid() AND h.result->>'id' IN (f.id::text,f.family::text))
+         AND NOT EXISTS(SELECT 1 FROM assistant_tool_calls m WHERE m.id=f.family AND {CARRIED})
+         AND NOT EXISTS(SELECT 1 FROM files v JOIN assistant_tool_calls m ON m.id=v.id WHERE v.family=f.family AND v.sha256=f.sha256 AND {CARRIED})
+         AND NOT EXISTS(WITH RECURSIVE up(id) AS (SELECT f.folder_id UNION SELECT d.parent_id FROM file_folders d JOIN up ON d.id=up.id)
+             SELECT 1 FROM drive_shares s WHERE s.role='editor'
+             AND CASE s.resource_kind WHEN 'file' THEN s.resource_id=f.family ELSE s.resource_id IN (SELECT id FROM up) END)
+         AND f.family<>ALL(ARRAY(SELECT v.family FROM files v WHERE v.id IN (
+             SELECT CASE WHEN x.id~*'^[0-9a-f]{{8}}(-?[0-9a-f]{{4}}){{3}}-?[0-9a-f]{{12}}$' THEN x.id::uuid END
+             FROM (SELECT coalesce(a.undo->>'target',a.step->'arguments'->>'id') AS id FROM acts a WHERE a.user_id=lumen_uid()
+                 AND a.step->>'tool'='lumen_drive_edit' AND a.step->'arguments'->>'name' IS NOT NULL
+                 AND a.state NOT IN ('proposed','declined','failed') AND lumen_run_foreign(a.task_id,{})) x)))",
+        hers("f.data_owner"),
+        RUN_LISTS.as_str()
+    )
+}
+
 /// Whether the note or memory `d` is surely hers.
-fn her_document() -> String {
+pub(crate) fn her_document() -> String {
     format!(
         "NOT lumen_document_foreign(d) AND d.author_id=lumen_uid() AND {}",
         hers("d.data_owner")
@@ -564,22 +643,48 @@ pub(crate) async fn foreign_here(
         .await?)
 }
 
+/// Whether the household entry `h` is surely hers, with all a read shows of it: hers alone, no words of others written
+/// into it (464), not made from another's chat message, and every receipt it names is hers.
+fn her_entry() -> String {
+    format!(
+        "{} AND NOT h.holds_foreign AND NOT lumen_chat_taken(h.id) AND NOT EXISTS(SELECT 1 FROM files f WHERE f.id=ANY(h.file_ids) AND ({}) IS NOT TRUE)",
+        hers("h.data_owner"),
+        her_file()
+    )
+}
+
 /// A project `p` that is surely hers: her own, shared with nobody, and no words of others written into it (354).
 const HER_PROJECT: &str = "p.owner_id=lumen_uid() AND NOT p.holds_foreign AND NOT EXISTS(SELECT 1 FROM project_collection_members m WHERE m.project_id=p.id AND m.user_id<>lumen_uid())";
 
-/// Says on each listed project whether it holds what is not the person's (`reads_foreign: "content"`).
 pub(crate) async fn mark_projects(
     tx: &mut RequestTransaction,
     rows: &mut Value,
 ) -> Result<(), ApiError> {
+    let sql =
+        format!("SELECT p.id FROM project_collections p WHERE p.id=ANY($1) AND {HER_PROJECT}");
+    mark(tx, rows, sql).await
+}
+
+pub(crate) async fn mark_entries(
+    tx: &mut RequestTransaction,
+    rows: &mut Value,
+) -> Result<(), ApiError> {
+    let sql = format!(
+        "SELECT h.id FROM household h WHERE h.id=ANY($1) AND {}",
+        her_entry()
+    );
+    mark(tx, rows, sql).await
+}
+
+/// Says on each listed row whether it holds what is not the person's (`reads_foreign: "content"`): `sql` picks, from the
+/// ids of the rows, those that are surely hers.
+async fn mark(tx: &mut RequestTransaction, rows: &mut Value, sql: String) -> Result<(), ApiError> {
     let id = |row: &Value| row["id"].as_str().and_then(|id| id.parse::<Uuid>().ok());
     let rows = rows
         .as_array_mut()
         .into_iter()
         .flatten()
         .collect::<Vec<_>>();
-    let sql =
-        format!("SELECT p.id FROM project_collections p WHERE p.id=ANY($1) AND {HER_PROJECT}");
     let hers: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
         .bind(rows.iter().filter_map(|row| id(row)).collect::<Vec<_>>())
         .fetch_all(tx.connection())
@@ -601,21 +706,23 @@ pub(crate) async fn own_read(
     result: &Value,
     refs: &[Value],
     revisions: &Map<String, Value>,
+    // The run that read, where what it read can name a routine.
+    run: Option<Uuid>,
 ) -> Result<bool, ApiError> {
     // A picture on Lumen's computer is what commands left there, not surely hers.
     if crate::document_tool::computer_path(name, arguments).is_some() {
         return Ok(false);
     }
-    // documents, files, household entries, projects, other tasks, to-dos and links of projects
-    let mut shown: [Vec<&str>; 6] = Default::default();
+    // documents, files, household entries, projects, other tasks, to-dos and links of projects, routines by their text
+    let mut shown: [Vec<&str>; 7] = Default::default();
     shown[0].extend(refs.iter().filter_map(Value::as_str));
     for (key, value) in revisions {
         match key.split_once(':') {
             Some(("file" | "drive_file", id)) => shown[1].push(id),
             Some(("household", id)) => shown[2].push(id),
             Some(("task", id)) => shown[4].push(id),
-            // A routine itself holds her words; what its runs said is judged by those runs below.
-            Some(("routine", _)) => {}
+            // Named in a history, so its task text was shown; what its runs said is judged by those runs below.
+            Some(("routine", id)) => shown[6].push(id),
             Some(_) => return Ok(false),
             None if key == "_conversation" => shown[4].extend(
                 value
@@ -668,7 +775,7 @@ pub(crate) async fn own_read(
         }
         "lumen_project_tasks" => pieces.extend(rows(&result["items"]).map(|row| id(&row["id"]))),
         "lumen_project_task_read" => pieces.push(id(&arguments["item_id"])),
-        "lumen_routine_history" => runs.extend(rows(result).map(|row| id(&row["id"]))),
+        "lumen_routine_history" => runs.extend(rows(&result["runs"]).map(|row| id(&row["id"]))),
         // A transfer showed what its source holds: her own computer's as there (decision 58), a Drive file as
         // any other; a mail and what lies on the Server's computer are not surely hers.
         "lumen_files_transfer" => match arguments["from"]["place"].as_str() {
@@ -681,7 +788,7 @@ pub(crate) async fn own_read(
     shown[3].extend(listed.iter().map(String::as_str));
     shown[4].extend(runs.iter().map(String::as_str));
     shown[5].extend(pieces.iter().map(String::as_str));
-    let mut ids: [Vec<Uuid>; 6] = Default::default();
+    let mut ids: [Vec<Uuid>; 7] = Default::default();
     for (kind, found) in shown.into_iter().enumerate() {
         for value in found {
             let Ok(value) = value.parse() else {
@@ -692,23 +799,34 @@ pub(crate) async fn own_read(
         ids[kind].sort_unstable();
         ids[kind].dedup();
     }
-    let [documents, files, household, projects, tasks, pieces] = ids;
+    let [
+        documents,
+        files,
+        household,
+        projects,
+        tasks,
+        pieces,
+        routines,
+    ] = ids;
     let sql = format!(
         "SELECT (SELECT count(*) FROM documents d WHERE d.id=ANY($1) AND {document})=cardinality($1::uuid[])
-          AND (SELECT count(*) FROM files f WHERE f.id=ANY($2) AND f.author_id=lumen_uid() AND {file} AND f.purpose='user' AND f.saved_from IS NULL
-                 AND NOT EXISTS(SELECT 1 FROM inbox_handoff_receipts h WHERE h.owner_id=lumen_uid() AND h.result->>'id' IN (f.id::text,f.family::text))
-                 AND NOT EXISTS(SELECT 1 FROM assistant_tool_calls m WHERE m.id IN (f.id,f.family) AND m.name='lumen_files_transfer' AND coalesce(m.arguments->'from'->>'computer','')=''))=cardinality($2::uuid[])
-          AND (SELECT count(*) FROM household h WHERE h.id=ANY($3) AND {entry} AND NOT lumen_chat_taken(h.id))=cardinality($3::uuid[])
+          AND (SELECT count(*) FROM files f WHERE f.id=ANY($2) AND {file})=cardinality($2::uuid[])
+          AND (SELECT count(*) FROM household h WHERE h.id=ANY($3) AND {entry})=cardinality($3::uuid[])
           AND (SELECT count(*) FROM project_collections p WHERE p.id=ANY($4) AND {project})=cardinality($4::uuid[])
           AND (SELECT count(*) FROM tasks t WHERE t.id=ANY($5) AND t.actor_id=lumen_uid() AND {task})=cardinality($5::uuid[])
           AND NOT EXISTS(SELECT 1 FROM unnest($6::uuid[]) s(id) LEFT JOIN project_items i ON i.id=s.id LEFT JOIN project_web_links w ON w.id=s.id WHERE {piece}
                  OR EXISTS(SELECT 1 FROM documents d WHERE d.id=s.id AND NOT ({document}))
-                 OR EXISTS(SELECT 1 FROM project_collections c WHERE c.id=i.project_id AND c.holds_foreign))",
+                 OR EXISTS(SELECT 1 FROM project_collections c WHERE c.id=i.project_id AND c.holds_foreign))
+          AND (SELECT count(*) FROM routines r WHERE r.id=ANY($7) AND r.user_id=lumen_uid() AND {routine} AND (NOT r.after_foreign
+                 OR EXISTS(SELECT 1 FROM tasks t WHERE t.id=lumen_root($8) AND t.routine_id=r.id AND starts_with(t.prompt,coalesce(nullif(r.prompt,''),r.name)))))=cardinality($7::uuid[])",
+        // A routine's text and a wake's say themselves that they were written after foreign content. The run that has
+        // that very text as its order (`routine_jobs`; a wake's is wrapped) reads nothing new in it.
+        routine = hers("r.data_owner"),
         document = her_document(),
         project = HER_PROJECT,
         piece = from_mail("s.id", "concat(i.notes,w.url)"),
-        file = hers("f.data_owner"),
-        entry = hers("h.data_owner"),
+        file = her_file(),
+        entry = her_entry(),
         task = hers("t.data_owner"),
     );
     let all: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
@@ -718,9 +836,78 @@ pub(crate) async fn own_read(
         .bind(&projects)
         .bind(&tasks)
         .bind(&pieces)
+        .bind(&routines)
+        .bind(run)
         .fetch_one(tx.connection())
         .await?;
     Ok(all && (tasks.is_empty() || !foreign_here(tx, &tasks).await?))
+}
+
+/// Whether what a saved flow source puts into its run is surely hers (decision 10): `items` are the entries of its
+/// content blocks or its one reference, each with `kind` and `id`, `projects` those it names. By the rules for what
+/// a run reads (`own_read`), a conversation by the one for reading another conversation. An Inbox to-do never is, as
+/// with its tool.
+pub(crate) async fn own_source(
+    tx: &mut RequestTransaction,
+    items: &[Value],
+    projects: &[&str],
+) -> Result<bool, ApiError> {
+    let mut rows = projects
+        .iter()
+        .map(|id| json!({"kind":"project","id":id}))
+        .collect::<Vec<_>>();
+    let (mut notes, mut files, mut links, mut turns) = (vec![], Map::new(), vec![], vec![]);
+    for item in items {
+        let id = item["id"].as_str().unwrap_or_default();
+        match item["kind"].as_str() {
+            // What she wrote into the block.
+            Some("text") => {}
+            Some("note") => notes.push(json!(id)),
+            Some("file") => drop(files.insert(format!("file:{id}"), Value::Null)),
+            Some("task") => {
+                rows.push(json!({"kind":"project_task","project_id":item["project_id"],"id":id}))
+            }
+            Some("url") => links.push(id.parse::<Uuid>().map_err(|_| crate::api::invalid())?),
+            Some("conversation") => {
+                turns.push(id.parse::<Uuid>().map_err(|_| crate::api::invalid())?)
+            }
+            _ => return Ok(false),
+        }
+    }
+    let rows = Value::Array(rows);
+    if !own_read(
+        tx,
+        "lumen_notes_search",
+        &Value::Null,
+        &rows,
+        &notes,
+        &files,
+        None,
+    )
+    .await?
+    {
+        return Ok(false);
+    }
+    // A web link is hers where she saved it herself; a project that holds it is judged above.
+    links.sort_unstable();
+    links.dedup();
+    let sql = format!(
+        "SELECT count(*) FROM project_web_links w WHERE w.id=ANY($1) AND w.owner_id=lumen_uid() AND NOT {}",
+        from_mail("w.id", "w.url")
+    );
+    let saved: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+        .bind(&links)
+        .fetch_one(tx.connection())
+        .await?;
+    if saved != links.len() as i64 {
+        return Ok(false);
+    }
+    for turn in turns {
+        if crate::conversation_read::elsewhere_foreign(tx, turn).await? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// What the maker of a task says about its prompt where the text alone does not, written where the
@@ -750,10 +937,11 @@ pub(crate) fn delivered(answer: &Value) -> bool {
     }
 }
 
-/// Says what the writes of this transaction hold, from here on, to the trigger `note_origin` of `documents`
-/// (`lumen.origin`, local to the transaction): `person` if the family of the task has read nothing that is not
-/// the person's, else `foreign`. For every writer that writes on behalf of a run: a tool call, and her yes to what a run
-/// proposed (a yes does not make foreign content hers). A writer that never says is foreign.
+/// Says what the writes of this transaction hold, from here on, to the triggers that mark foreign content (notes and
+/// memory 318, projects 354, household entries 464; `lumen.origin`, local to the transaction): `person` if the family
+/// of the task has read nothing that is not the person's, else `foreign`. For every writer that writes on behalf of a
+/// run: a tool call, and her yes to what a run proposed (a yes does not make foreign content hers). A writer that never
+/// says is foreign.
 pub(crate) async fn stamp(connection: &mut sqlx::PgConnection, task: Uuid) -> Result<(), ApiError> {
     sqlx::query("SELECT set_config('lumen.origin',CASE WHEN lumen_run_foreign($1,$2,$3,$4) THEN 'foreign' ELSE 'person' END,true)")
         .bind(task)
@@ -765,11 +953,18 @@ pub(crate) async fn stamp(connection: &mut sqlx::PgConnection, task: Uuid) -> Re
     Ok(())
 }
 
-/// What the transaction writes from here on is foreign, whoever asks: it copies content that is not the person's.
-pub(crate) async fn stamp_foreign(connection: &mut sqlx::PgConnection) -> Result<(), ApiError> {
-    sqlx::query("SELECT set_config('lumen.origin','foreign',true)")
-        .execute(connection)
-        .await?;
+/// What the transaction writes from here on copies content, whoever asks: it is foreign where `foreign` says so. Only a
+/// writer that knows for certain that all of it is the person's passes `false`.
+pub(crate) async fn stamp_foreign(
+    connection: &mut sqlx::PgConnection,
+    foreign: bool,
+) -> Result<(), ApiError> {
+    sqlx::query(
+        "SELECT set_config('lumen.origin',CASE WHEN $1 THEN 'foreign' ELSE 'person' END,true)",
+    )
+    .bind(foreign)
+    .execute(connection)
+    .await?;
     Ok(())
 }
 
@@ -1026,6 +1221,14 @@ mod tests {
         wanted(&arguments)
             .and_then(|wanted| verdict(wanted, &typed, &seen))
             .map_err(|error| error.1)
+    }
+
+    #[test]
+    fn whose_a_file_is_asks_for_its_calls_by_their_key() {
+        // Joined with OR in one condition, each file read every call of the server: 100 files at a million calls took
+        // more than the five seconds a statement has.
+        assert!(!her_file().contains("OR m.id"));
+        assert_eq!(her_file().matches("assistant_tool_calls m").count(), 2);
     }
 
     #[test]

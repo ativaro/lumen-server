@@ -253,7 +253,7 @@ pub(crate) fn validate(source: &Value) -> Result<(), ApiError> {
             }
             _ => {
                 if v.as_str()
-                    .is_none_or(|s| s.chars().count() > 8000 || s.contains('\0'))
+                    .is_none_or(|s| key != "text" && s.chars().count() > 8000 || s.contains('\0'))
                 {
                     return Err(invalid());
                 }

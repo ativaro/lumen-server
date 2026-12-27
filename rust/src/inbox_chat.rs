@@ -203,6 +203,8 @@ pub(crate) async fn source(
     let mut value = json!({"area":scope.area});
     let text = |v: &Value, key: &str| v[key].as_str().unwrap_or("").to_owned();
     let mut tx = who.begin(db).await?;
+    // Only a run of the server finds drafts by itself and reads their BCC; a paired program reads the one it names.
+    let run = matches!(who, Who::Tool(_)) && tx.session.device == crate::access::Device::Worker;
     match (scope.area.as_str(), scope.resource) {
         ("mail", Some(id)) => {
             if metadata {
@@ -228,8 +230,27 @@ pub(crate) async fn source(
                         "truncated",
                     ],
                 );
+                // What Lumen found about the sender; reading never fails for it.
+                if let Some(reference) =
+                    mail["reference_id"].as_str().and_then(|id| id.parse().ok())
+                    && let Ok(Some(found)) = crate::mail_sender::of(db, who.mail(), reference).await
+                {
+                    value["sender_checked"] = match &found["sender"] {
+                        Value::String(address) => json!(address),
+                        _ => json!(false),
+                    };
+                    // For the receipt of the tool call that reads it; a copy for a new conversation has none.
+                    if found["whole"] == true && matches!(who, Who::Tool(_)) {
+                        value["checked_senders"] = json!([found["sender"]]);
+                    }
+                }
             }
             return Ok((title, value));
+        }
+        // A run finds the draft it is to change; a chat beside the Inbox starts from the opened one.
+        ("drafts", None) if !metadata && run => {
+            lock(&mut tx).await?;
+            value = json!(crate::inbox_drafts::open(&mut tx).await?);
         }
         ("drafts", None) => {
             return Err(ApiError(
@@ -240,24 +261,32 @@ pub(crate) async fn source(
         ("drafts", Some(id)) => {
             lock(&mut tx).await?;
             let row = crate::inbox_drafts::record(&mut tx, id, false).await?;
-            let draft = crate::inbox_drafts::public(row, true)?;
+            let mut draft = crate::inbox_drafts::public(row, true)?;
+            // A model reads where her links lead: what it writes anew is plain text.
+            if !metadata && let Some(html) = draft["body_html"].as_str() {
+                let english = crate::english::chosen(&mut tx).await?;
+                if let Ok(text) = crate::mail_document::linked(html, english) {
+                    draft["body"] = json!(text);
+                }
+            }
             if !text(&draft, "subject").is_empty() {
                 title = text(&draft, "subject");
             }
             if !metadata {
-                value = pick(
-                    &draft,
-                    &[
-                        "id",
-                        "revision",
-                        "subject",
-                        "body",
-                        "recipients",
-                        "cc",
-                        "attachments",
-                        "source_id",
-                    ],
-                );
+                let mut shown = vec![
+                    "id",
+                    "revision",
+                    "subject",
+                    "body",
+                    "recipients",
+                    "cc",
+                    "attachments",
+                    "source_id",
+                ];
+                if run {
+                    shown.extend(["account_id", "bcc", "state"]);
+                }
+                value = pick(&draft, &shown);
                 if draft["forwarded"].is_object() {
                     value["forwarded"] = pick(
                         &draft["forwarded"],
@@ -464,8 +493,14 @@ pub(crate) async fn send(
     State(db): State<Database>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
-    let (headers, value, _) =
-        crate::notes::input(&db, request, 64 * 1024, Some(Scope::Area("inbox")), "inbox").await?;
+    let (headers, value, _) = crate::notes::input(
+        &db,
+        request,
+        crate::task_create::PROMPT_BODY,
+        Some(Scope::Area("inbox")),
+        "inbox",
+    )
+    .await?;
     let body: Turn = serde_json::from_value(value).map_err(|_| invalid())?;
     let scope = ChatScope {
         area: body.area,
@@ -474,8 +509,7 @@ pub(crate) async fn send(
         occurrence: body.occurrence,
     }
     .checked()?;
-    let length = body.prompt.chars().count();
-    if !(1..=12000).contains(&length) || body.tool_revision.is_some_and(|v| v < 1) {
+    if body.prompt.is_empty() || body.tool_revision.is_some_and(|v| v < 1) {
         return Err(invalid());
     }
     let prompt = body.prompt.trim().to_owned();
@@ -486,6 +520,9 @@ pub(crate) async fn send(
         ));
     }
     let key = format!("inbox-chat:{}", body.operation_id);
+    // Read before the transaction: a mailbox or a name server may take longer than a transaction may stand idle. Its
+    // error counts only where the source is needed, so a repeated call finds its conversation also when that is gone.
+    let read = source(&db, Who::Session(&headers), &scope, false).await;
     let mut tx = reader(&db, &headers, &Method::POST).await?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
         .bind(format!(
@@ -548,7 +585,7 @@ pub(crate) async fn send(
             "Dieses Gespräch gehört zu einem anderen Inbox-Inhalt.",
         ));
     }
-    let (title, value) = source(&db, Who::Session(&headers), &scope, false).await?;
+    let (title, value) = read?;
     let mut text = python_json(&value);
     if text.chars().count() > 24000 {
         text = text.chars().take(24000).collect::<String>()

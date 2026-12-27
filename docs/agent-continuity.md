@@ -78,7 +78,7 @@ Selected Notes and memory context carries its source kind, revision and matching
 Stage 1b of the one run path (Zielbild, point 4). The same rules
 hold for every run with tools; no kind of run has a path of its own.
 
-- OpenCode 2.4.6 keeps the live session in memory. To continue a tool run,
+- OpenCode 2 keeps the live session in memory. To continue a tool run,
   Lumen needs the task's committed encrypted checkpoint and its session ID.
   The [run folder](engine-isolation.md) alone cannot restore the session.
   Cleanup preserves both the profile and the checkpoint while a decision is pending.
@@ -132,12 +132,12 @@ hold for every run with tools; no kind of run has a path of its own.
   decided requests as data (operation, state, status, result; a declined request says that
   nothing was sent) and an id that follows the messages of the session. The task text and
   the context are not sent again; the session holds them.
-- The live checks end a run when a note it read has changed since (the answer is published only
-  while the sources it read hold). A change the run's own approved action made does not count: the
-  owner's yes for a plan has the server write the change log into the system's note, and the
-  server marks that write at the task that proposed the plan, from revision to revision
-  (`proposal_sources::written`, read by `revision` for every receipt of the conversation). Every
-  other change of the note, and its withdrawal, still ends the run.
+- The live checks end a run when a source it read is gone: deleted, or locked for Lumen (the answer is
+  published only while Lumen may read its sources). A note or a memory that only changed ends neither the
+  run nor its conversation, whoever changed it (`proposal_sources::given`, decision of 25 December 2026): a
+  note saves itself while somebody writes in it. It is read again as it stands, and what was said about it
+  before stays said. A write still goes by the version it was made for. Everything else counts in the
+  version that was read: a file, a turn of a conversation, a text confirmed as a copy.
 - The message id has the engine's own form: `msg_`, twelve hex digits of time and counter,
   fourteen letters and digits, and it sorts after every message of the session. The engine
   reads a session by these ids when it starts again. A random `msg_<uuid hex>`, as the
@@ -207,8 +207,13 @@ server's own words cross. It is information, not a lock.
   key or token is a header the server adds afterwards and is in no receipt. Receipts made before
   this keep `{}`.
 - Reading the conversation of such a run marks the reader only where a run there read what is not
-  hers, as with her own conversation. Every other conversation counts as foreign, also as a hit of
-  `view=search`.
+  hers, as with her own conversation. Any other conversation of hers (read or found with
+  `view=search`) counts the same way, and also as foreign where another person wrote there (a shared
+  project, chat or stock) or where nothing proves what it read: an answered turn without receipts from
+  before runs were marked (`engine_trace.origin_tracked`), a receipt from before the origin was
+  tracked, the turn of a routine, a turn of the Code app (its engine reads files and runs commands without a
+  receipt), a task handed to a computer (which delivers any result) or a task Lumen began on its own and whose
+  order the server put together (a flow step, an automatic check).
 - Not readable: from a shared project conversation any other conversation, and anything on a device,
   whose run has no tools. A change she made herself after a call, such as deleting a note, does not
   change what is told of it.
@@ -248,13 +253,18 @@ It does not edit the engine's saved messages or replay the tool to obtain its re
 
 - Matching uses the tool and its arguments. For a remote tool it also uses
   the connection and request fingerprint. Completed calls account for their
-  receipts first. A mismatch is not proof that a write never started.
+  receipts first. Where the steps of one of Lumen's own calls and its receipts stand one to one and
+  their order says which is which (a step is closed, or each is in a message of its own), each open
+  step is told from the receipt at its place, so that an older run of the same command does not answer
+  for the one a restart ended. A mismatch is not proof that a write never started.
 - A completed change is reported as already carried out. A missing or ambiguous
   outcome must not be treated as permission to repeat the operation.
 - A step that never started may be attempted again. An interrupted read can
-  be retried when needed. The server closes the matching started read receipt
-  as failed with `result.interrupted` only for the current generation.
-  The shared tool contract determines which calls are read-only.
+  be retried when needed. The shared tool contract determines which calls are read-only.
+- Before anything else, the continuation closes every receipt of Lumen's own tools that is still
+  `started`, only while the task is still this attempt's (generation, and for a Code turn
+  `engine_trace.resume.count`). What it writes is what is true of the call (below). Receipts of
+  connected services stay as they are.
 - A resume notice records the outcome. A new read still requires current access.
 - Before the model reads any of this, every receipt that could be a call that could do harm
   twice (a connection to another service, a tool that writes) is written to
@@ -268,14 +278,81 @@ It does not edit the engine's saved messages or replay the tool to obtain its re
   proven generation, state and lease (`mcp_tasks.rs`: `authority` and `FOR SHARE`), and an
   internal one by `Tools::execute` only while it is still `started` and the task still has the
   generation of the writing run and a lease that has not run out (the task row held `FOR KEY
-  SHARE` until the commit); otherwise the receipt stays as it is and counts as unclear.
+  SHARE` until the commit); otherwise the receipt stays as it is, begun.
   A remote connection refuses the same request again ("MCP-Aufruf bereits belegt oder Ausgang
-  unklar. Ergebnis zuerst prüfen; nicht wiederholen.", `mcp_receipts::Record::reserve`) and so does
-  an external write of Lumen's own tools (`tool_dispatch::Tools::call`). The marks do not
-  restrict calls the model saw the result of: those remain its decision, as in any run.
+  unklar. Ergebnis zuerst prüfen; nicht wiederholen.", `mcp_receipts::Record::reserve`). The marks
+  do not restrict calls the model saw the result of: those remain its decision, as in any run.
 
-`tests/test_run_continuity.py` runs this on the real receipts: a write that went out once reaches
-the service once, however the continuation asks for it again, and a different call goes out.
+### A call whose result was lost is told once, not forbidden
+
+For an external write of Lumen's own tools (`lumen_computer_run`, `lumen_computer_stop`,
+`lumen_code_git`, `lumen_files_transfer`) a mark forbids nothing. The first call that equals a marked
+one that ran gets a short answer and is not carried out (`tool_dispatch::Tools::call`,
+`already_carried_out`): when it ran, its receipt, and for a command its id and, on Lumen's computer,
+its exit code; where no exit code is known, that it may still be running and is looked at first.
+Nothing it printed then is handed out. In the same step every mark of that tool with
+those arguments is used up, so the same call once more is carried out. The answer is no call that
+ran: a later continuation does not count its step as one (`taskexec_resume::answered_before`). No
+mark is set for `lumen_computer_stop`, and none on a call that a newer equal one has passed: one the
+model saw the result of, or one that never started or was cut off (`taskexec_resume::passed`).
+A change in Lumen is still refused a second time (`already_written`), and a connected service as
+above.
+
+`tests/test_run_continuity.py` runs this on the real receipts.
+
+### What an open receipt of Lumen's own says
+
+- A change of Lumen's own writes `result.stands` on its receipt in the same transaction as the
+  change (`access::ToolCall::finish`). A receipt that has `stands: true` was carried out. A receipt
+  is closed only by the continuation or by the call that began it, and a commit that finds it closed
+  takes its change back, so `stands: false` without `left` proves that nothing was changed and the call may be made
+  again, also against a worker that only hangs.
+- A call that commits before it goes elsewhere (a command, a mailbox, a calendar, a Code runtime, a
+  house, a service request) keeps `left: true` (`ToolCall::release`). Without a later commit of the
+  change its outcome is unclear.
+- A command of `lumen_computer_run` on Lumen's computer is named after its receipt. The
+  continuation asks the computer for that name (`lost`): still running, ended with its exit code,
+  cut off by a restart of the computer, cleared away, or never started. A name the computer was
+  asked about is never started afterwards, so "never started" holds. A computer that does not answer
+  is asked again for 15 seconds (after an update it may start beside the worker); after that the
+  command is unclear. A command on the person's own computer that was sent is unclear;
+  `lumen_computer_status` with that computer and the receipt's id shows what became of it.
+- Fetching a mail attachment, a Drive file or a file of a computer for a draft or a transfer commits
+  nothing that stands (`ToolCall::pause`): cut off there, nothing was placed.
+- A call that does nothing twice (`tool_contract::repeatable`: the tool writes nothing, also where it
+  asks a system outside, or its contract says `repeatable`, as `lumen_computer_stop` does) is never
+  unclear after a restart and never refused.
+- Unclear calls of other tools are never made again (`tool_dispatch::Tools::call`,
+  `outcome_unclear`); nothing else is refused and no run is ended for them.
+
+### One list of the calls
+
+A Code turn that waited for its model provider goes on like every run, in the history it has. The session
+of the refused attempt is read from the project runtime once it is still and kept privately, confirmed like
+a wait for subtasks (`lumen_record_code_resume`), and the turn goes on in its next generation: the model
+reads its own words and tool results, the server's notice and the receipts, with the model she has chosen
+by then. Steps and tokens count over the wait. Calls of an earlier attempt whose history was not kept are
+named to it beside the history, as data, in every turn that goes on in a history (also after subtasks).
+She sees one request and one answer, with the tool steps its kept history shows; the words the model wrote
+beside them are not shown, as after a wait for subtasks. Where the provider's answer broke off, the calls the
+engine had already run stay in the conversation, also those that ended in an error, and a later attempt is told
+of them (`lumen_engine`, `v2.rs`, the same for every run and on the desktop). A Code turn keeps its history for
+such a call as for a whole answer. The words of that answer, the calls the engine never ran and the ones it cut
+off are left out. Such a message is never taken as the answer, and nothing is counted from it: the model relay
+counts a broken answer (`rust/src/torn_answer.rs`). What its calls brought counts as seen only in a kept history:
+where the attempt starts again, also after a restart, a change among them is one whose result was lost (above).
+
+A turn starts an attempt again where its history could not be read or confirmed (its engine or runtime is
+gone), or the server restarted under it.
+
+A Code turn that starts again has no words of its earlier attempts. It is given the newest tool calls
+the engine showed, as data, and one list of Lumen's receipts (`taskexec_resume::own`): each call once,
+with what stands of it, also a command that was looked up or never started. Lines of what may be made
+again (the four tools above) that differ in their receipt alone are told as one with the number of calls
+and the newest receipts; a change in Lumen, a call to a connected service and a call of an unclear end
+are always named by themselves (`taskexec_resume::gathered`, for every list of receipts). A later run
+(a repeat, a follow-up, a device) is told of a command that was cut off or still running, without
+the id that answers in its own conversation only (`own_computer::later`).
 
 ### A session that lost its newest steps
 
@@ -289,7 +366,7 @@ the model made the write again.
   attempt cannot stand for the same write that is gone. A step with a result whose arguments the
   engine wrote another way still shows a receipt of its tool. A compacted session keeps its steps.
 - Each receipt that no step shows is named in the next message (tool, receipt, carried out or
-  unclear; arguments and result stay in the receipt, read with `view=call`) and marked in
+  unclear; several that may be made again and say the same in one line; arguments and result stay in the receipt, read with `view=call`) and marked in
   `engine_trace.resume.carried`, with or without open steps. Nothing is held, and no table is added.
 - A handoff-only call that was carried out is left out: it keeps no result.
 - It cannot know more than the receipts: what the model said or planned in the lost steps is gone.
@@ -370,7 +447,10 @@ field for it, and the run path does not branch on it. That a task is a subtask i
   person wrote, and below it what the event brought, which the sender wrote. `routine_jobs::publish` stores where the
   first ends (`engine_trace.event_from`, written with the prompt; older rows have none), and the outflow guard counts
   only that part as "named by the person" (`outflow::guard`, the one place that decides it). The run is guarded from its
-  first step (the row of the event in `routine_events`), so an address the event brought is neither named nor seen.
+  first step (`engine_trace.foreign`, which `routine_jobs::publish` writes on every run whose input holds an event,
+  also an event that waited for the end of the quiet time), so an address the event brought is neither named nor seen.
+  The mark stays, while the row in `routine_events` goes after a few days. Read from another conversation, a run
+  from before the mark counts by the text of the event in its prompt.
 - **Limits and budget.** The one limit rule (`taskexec_engine::LIMITS`) holds for a run and its subtasks together,
   with no number of their own: a run records its steps and tokens at every step (`engine_trace.spent`, counted by the
   function that counts them for the rule; what was read again from the model service's cache counts a tenth for it
@@ -387,7 +467,7 @@ field for it, and the run path does not branch on it. That a task is a subtask i
   has ended, so that a call that appears a moment later is not cut off) and waits with its session (`waiting_approval`,
   like for a Yes; the wait announces nothing to the person when no request of hers is open). A request that waits for
   the person's Yes stops further subtasks as it stops every call. Depth one, and no number of subtasks of their own:
-  what bounds them are the rules of every run and task (40 writes of a run; 20 open tasks and 100 new ones an hour per
+  what bounds them are the rules of every run and task (500 writes of a run; 20 open tasks and 100 new ones an hour per
   account; the daily budget below). They queue like any task and run as many at once as the worker has places
   (from its memory, or `LUMEN_JOB_CONCURRENCY`), one account at most three quarters of them. The one queue takes what
   a person began or started by hand before what Lumen began on its own, a subtask as its main run, and takes the

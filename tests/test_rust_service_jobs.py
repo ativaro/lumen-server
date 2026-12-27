@@ -87,25 +87,25 @@ def test_the_listing_rechecks_current_task_and_service_authority(peer, rust_serv
 
 
 @pytest.mark.parametrize("manual", [False, True])
-def test_the_listing_keeps_the_manual_routine_grant_but_only_exposes_reads(peer, rust_server, manual):
+def test_the_listing_keeps_the_manual_routine_grant(peer, rust_server, manual):
     owner, _, cfg, task = running(peer, rust_server)
     routine = owner.post("/api/routines", json={"name": "Selected service check", "kind": "assistant", "service_ids": [cfg["id"]]}).json()
     with connection() as db:
         # A routine's run is one nobody watches (`tasks.watched`, written when it is created).
         db.execute("UPDATE tasks SET routine_id=%s,routine_revision=1,manual_run=%s,watched=false WHERE id=%s", (routine["id"], manual, task["id"]))
     if manual:
-        assert [op["id"] for op in listing(task)[0]["operations"]] == ["status"]
+        assert [op["id"] for op in listing(task)[0]["operations"]] == ["change", "status"]
     else:
         assert refused(task, "lumen_service_read", {}) == (503, ENDED)
 
 
 @pytest.mark.parametrize("watched", [False, True])
-def test_the_listing_exposes_only_reads_where_nobody_watches(peer, rust_server, watched):
-    """The same for every run, whatever began it: no routine is needed, `tasks.watched` decides."""
+def test_the_listing_is_the_same_whether_anybody_watches(peer, rust_server, watched):
+    """The same for every run, whatever began it: a change waits for her card either way."""
     _, _, _, task = running(peer, rust_server)
     with connection() as db:
         db.execute("UPDATE tasks SET watched=%s WHERE id=%s", (watched, task["id"]))
-    assert [op["id"] for op in listing(task)[0]["operations"]] == (["change", "status"] if watched else ["status"])
+    assert [op["id"] for op in listing(task)[0]["operations"]] == ["change", "status"]
 
 
 @pytest.mark.parametrize("name", ["lumen_service_read", "lumen_service_propose"])
@@ -358,29 +358,20 @@ def test_a_run_reads_natively_or_stores_a_write_that_waits_and_is_not_repeated(p
     assert len(peer.get("metadata_requests", [])) == int(read)
 
 
-@pytest.mark.parametrize("boundary", ["six_calls", "pending", "duplicate_write", "routine_write", "unwatched_write", "other_task"])
+@pytest.mark.parametrize("boundary", ["pending", "duplicate_write", "other_task"])
 def test_a_run_cannot_bypass_current_limits_or_receipt_binding(peer, rust_server, boundary):
     owner, user, cfg, task = running(peer, rust_server)
     identity = uuid4()
     with connection(user["id"]) as db:
-        count = 6 if boundary == "six_calls" else 0 if boundary in ("routine_write", "unwatched_write") else 1
-        for _ in range(count):
-            db.execute("INSERT INTO service_calls(id,service_id,user_id,data_owner,service_revision,operation,body,state,task_id,task_generation,result) VALUES(%s,%s,%s,%s,1,'change',%s,%s,%s,1,%s)",
-                       (identity, cfg["id"], user["id"], user["data_owner"], Jsonb({"value": 30}),
-                        "pending" if boundary == "pending" else "completed", None if boundary == "other_task" else task["id"],
-                        Jsonb({"private": "Unrelated result"})))
-            if boundary != "other_task":
-                identity = uuid4()
-    if boundary == "routine_write":
-        routine = owner.post("/api/routines", json={"name": "Read-only service routine", "kind": "assistant", "service_ids": [cfg["id"]]}).json()
-        with connection() as db:
-            db.execute("UPDATE tasks SET routine_id=%s,routine_revision=1,manual_run=true,watched=false WHERE id=%s", (routine["id"], task["id"]))
-    if boundary == "unwatched_write":
-        with connection() as db:
-            db.execute("UPDATE tasks SET watched=false WHERE id=%s", (task["id"],))
+        db.execute("INSERT INTO service_calls(id,service_id,user_id,data_owner,service_revision,operation,body,state,task_id,task_generation,result) VALUES(%s,%s,%s,%s,1,'change',%s,%s,%s,1,%s)",
+                   (identity, cfg["id"], user["id"], user["data_owner"], Jsonb({"value": 30}),
+                    "pending" if boundary == "pending" else "completed", None if boundary == "other_task" else task["id"],
+                    Jsonb({"private": "Unrelated result"})))
+    if boundary != "other_task":
+        identity = uuid4()
     status, text = refused(task, "lumen_service_propose", dict(service_id=cfg["id"], operation="change", body={"value": 31 if boundary == "pending" else 30}), identity)
-    assert status == (429 if boundary == "six_calls" else 403 if boundary in ("routine_write", "unwatched_write") else 409), (status, text)
+    assert status == 409, (status, text)
     assert "Unrelated result" not in text
     with connection(user["id"]) as db:
-        assert db.execute("SELECT count(*) n FROM service_calls").fetchone()["n"] == count
+        assert db.execute("SELECT count(*) n FROM service_calls").fetchone()["n"] == 1
     assert not peer.get("metadata_requests") and not peer.get("service_writes")

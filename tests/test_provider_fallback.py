@@ -3,6 +3,7 @@ engine session with the model she chose as a replacement, if she chose one. With
 (`LUMEN_OPENCODE_BIN`, or the image's `/usr/local/bin/opencode`) against two stand-ins of
 tests/provider_wait_stand_in.py: her main provider and the one of her replacement."""
 import json
+import time
 
 import pytest
 
@@ -13,8 +14,8 @@ from provider_wait_stand_in import NOTES, TEXT, provider
 from test_auth import account
 from test_project_collections import shared_project
 from test_provider_wait import (  # noqa: F401
-    BUSY, DOWN, EMPTY, ENGINE, LIMITED, NAMED, QUOTA, UNNAMED, begin, calls, due, notes, row, seconds_left, stand_in,
-    trace, work)
+    ASKED, BUSY, DOWN, EMPTY, ENGINE, LIMITED, NAMED, QUOTA, UNNAMED, WRITTEN, begin, calls, code_project, due, notes,
+    project_runtime, row, seconds_left, stand_in, trace, work, writes)
 from test_rust_api import rust_server as rust_server  # noqa: F401
 from test_taskexec import submit
 
@@ -116,6 +117,32 @@ def test_a_refused_run_is_finished_by_the_replacement(chat, refusal, why):
     work()
     assert row(other)["state"] == "completed" and "fallback" not in row(other)["engine_trace"]
     assert len(spare.runs()) == 1 and stand_in.runs()[-1]["model"] == "warte"
+
+
+# A patience above the engine's longest own pause: only the time since the first failure reaches it.
+@pytest.mark.parametrize("stand_in", ["15"], indirect=True)
+@pytest.mark.parametrize("spared", [True, False], ids=["replacement", "without"])
+@pytest.mark.parametrize("silence", [-1, -2], ids=["says-nothing", "stops-mid-answer"])
+def test_a_main_model_that_falls_silent_ends_no_run(chat, monkeypatch, silence, spared):
+    """A model server of one's own that hangs: the relay ends the silent request, and the run goes on with the
+    replacement, or waits, instead of ending after ten minutes of nothing."""
+    client, user, stand_in, spare = chat
+    # Debug builds only: five minutes otherwise.
+    monkeypatch.setenv("LUMEN_TEST_MODEL_SILENCE", "3")
+    if not spared:
+        save(user, None)
+    started = time.monotonic()
+    identity = begin(client, stand_in, (silence, [], None))
+    assert time.monotonic() - started < 120
+    assert stand_in.seen.count(silence) <= 4, stand_in.seen
+    if not spared:
+        task = row(identity)
+        assert task["state"] == "queued" and task["engine_trace"]["provider"]["state"] == "waiting", (
+            task["state"], task["error"], task["engine_trace"])
+        return
+    switched(identity, stand_in, "down")
+    work()
+    done_by(identity, spare)
 
 
 def test_without_a_replacement_nothing_changes(chat):
@@ -258,7 +285,8 @@ def test_she_chooses_and_removes_her_replacement(chat):
     assert spare.requests, "checked with a short request of its own"
     shown = client.get("/api/provider").json()["fallback"]
     assert shown == {"provider": "ersatz", "base_url": f"{spare.origin}/v1", "model": "ersatz/zwei", "has_key": True,
-                     "configured": True}, shown
+                     "configured": True, "address_approved": True}, shown
+    assert response.json() == shown
     # Saving the main model keeps it.
     response = client.post("/api/provider", json=dict(provider="warte", model="warte/drei", api_key="",
                                                       base_url=f"{stand_in.origin}/v1"))
@@ -273,6 +301,14 @@ def test_she_chooses_and_removes_her_replacement(chat):
     response = client.put("/api/provider/fallback", json=dict(model=""))
     assert response.status_code == 200, response.text
     assert client.get("/api/provider").json()["fallback"]["configured"] is False
+
+
+def test_a_replacement_whose_address_is_not_allowed_any_more_does_not_look_set_up(chat):
+    client, user, _stand_in, spare = chat
+    assert client.get("/api/provider").json()["fallback"]["address_approved"] is True
+    save(user, ersatz(spare, base_url="http://10.0.0.5:11434/v1"))
+    now = client.get("/api/provider").json()
+    assert (now["fallback"]["address_approved"], now["address_approved"]) == (False, True), now
 
 
 def test_a_replacement_that_does_not_answer_is_not_saved(chat):
@@ -386,3 +422,77 @@ def test_what_the_replacement_did_stays_said_after_the_run_goes_back_to_the_main
     assert "fallback" not in task["engine_trace"] and task["engine_trace"]["stood_in"] == stood_in, task["engine_trace"]
     for shown in (client.get(f"/api/tasks/{identity}").json(), client.get(f"/api/tasks/{identity}/history").json()[-1]):
         assert shown["engine_trace"]["stood_in"] == stood_in, shown
+
+
+@pytest.mark.parametrize("refusal,why", [(NAMED, "limit"), (EMPTY, "quota")], ids=["429-named", "402"])
+def test_a_refused_code_turn_is_finished_by_the_replacement(project_runtime, chat, refusal, why):  # noqa: F811
+    client, user, stand_in, spare = chat
+    coding = code_project(project_runtime, client, user, stand_in)
+    spare.script = writes
+    stand_in.refuse, stand_in.after = refusal, 1
+    identity = coding.turn()
+    work()
+    task = row(identity)
+    assert task["state"] == "queued", (task["state"], task["error"], task["engine_trace"], stand_in.seen)
+    mark = task["engine_trace"]["fallback"]
+    assert (mark["active"], mark["why"], mark["model"], mark["from"]) == (True, why, "zwei", "warte"), mark
+    assert seconds_left(identity) <= 0 and not spare.requests and coding.file() == WRITTEN
+    work()
+    task = row(identity)
+    assert task["state"] == "completed" and task["result"] == TEXT, (task["error"], spare.seen, task["engine_trace"])
+    assert coding.file() == WRITTEN and [run["model"] for run in spare.runs()] == ["zwei"]
+    assert task["engine_trace"]["stood_in"] == {"why": why, "model": "zwei", "from": "warte"}, task["engine_trace"]
+    # The replacement reads the history of the turn: the step her model took, with its result.
+    assert [m["role"] for m in spare.runs()[0]["messages"]].count("tool") == 1, spare.runs()[0]["messages"]
+    # The next turn asks her main model again, and the conversation is whole.
+    stand_in.refuse = None
+    other = coding.turn("Und du?")
+    work()
+    assert row(other)["state"] == "completed", row(other)["error"]
+    assert len(spare.runs()) == 1 and stand_in.runs()[-1]["model"] == "warte"
+    assert [words for role, words in coding.said() if role == "user"] == [ASKED, "Und du?"]
+    assert [words for role, words in coding.said() if role == "assistant" and words] == [TEXT, TEXT]
+
+
+
+def test_a_later_code_turn_takes_its_history_to_the_replacement(project_runtime, chat):  # noqa: F811
+    client, user, stand_in, spare = chat
+    coding = code_project(project_runtime, client, user, stand_in)
+    spare.script = writes
+    first = coding.turn()
+    work()
+    assert row(first)["state"] == "completed", row(first)["error"]
+    stand_in.refuse, stand_in.after = NAMED, 0
+    identity = coding.turn("Und jetzt?")
+    work()
+    work()
+    task = row(identity)
+    assert task["state"] == "completed" and task["result"] == TEXT, (task["error"], spare.seen, task["engine_trace"])
+    said = [str(m["content"]) for m in spare.runs()[0]["messages"] if m["role"] == "user"]
+    assert any(ASKED in text for text in said) and any("Und jetzt?" in text for text in said), said
+    assert [words for role, words in coding.said() if role == "user"] == [ASKED, "Und jetzt?"]
+    assert [words for role, words in coding.said() if role == "assistant" and words] == [TEXT, TEXT]
+
+
+@pytest.mark.parametrize("change", ["model", "provider"])
+def test_a_code_conversation_goes_on_under_the_model_she_chooses_meanwhile(project_runtime, chat, change):  # noqa: F811
+    """The saved history was written under another model: a later turn reads it all the same, whether she chose the
+    model for this task or another provider in Settings."""
+    client, user, stand_in, spare = chat
+    coding = code_project(project_runtime, client, user, stand_in)
+    first = coding.turn()
+    work()
+    assert row(first)["state"] == "completed", row(first)["error"]
+    if change == "provider":
+        service_keys.store_provider(user["id"], ersatz(spare))
+    identity = coding.turn("Und jetzt?", **({"model": "warte/anders"} if change == "model" else {}))
+    work()
+    task = row(identity)
+    answering = stand_in if change == "model" else spare
+    assert task["state"] == "completed", (task["error"], answering.seen, task["engine_trace"])
+    asked = answering.runs()[-1]
+    assert asked["model"] == ("anders" if change == "model" else "zwei")
+    said = [str(m["content"]) for m in asked["messages"] if m["role"] == "user"]
+    assert any(ASKED in text for text in said) and any("Und jetzt?" in text for text in said), said
+    assert any(m["role"] == "tool" for m in asked["messages"]), "the first turn's step went along"
+    assert [words for role, words in coding.said() if role == "user"] == [ASKED, "Und jetzt?"]

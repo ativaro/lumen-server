@@ -1,12 +1,17 @@
 import { useLayoutEffect, useRef, useState } from "react";
-import { EditorContent, useEditor } from "@tiptap/react";
-import { EditorState } from "@tiptap/pm/state";
+import { EditorContent, useEditor, type Editor } from "@tiptap/react";
+import { EditorState, Plugin, PluginKey, type Transaction } from "@tiptap/pm/state";
+import { Decoration, DecorationSet } from "@tiptap/pm/view";
+import type { Node as PMNode } from "@tiptap/pm/model";
 import { Bold, Italic, Underline, List, ListOrdered, ListTodo, Quote, Link, ExternalLink, Table, Undo2, Redo2 } from "lucide-react";
 import { tr, useLanguage } from "./i18n";
 import { NoteRichDocument, noteExtensions, splitNote } from "./note-rich-document";
 
-export function NoteEditor({value, readOnly, onChange}: {
-  value: string; readOnly: boolean; onChange: (text: string) => void;
+/** Who wrote a line last, where somebody else did: shown at its paragraph. */
+export type Mark = {line: string; by: string};
+
+export function NoteEditor({value, readOnly, onChange, marks}: {
+  value: string; readOnly: boolean; onChange: (text: string) => void; marks?: Mark[];
 }) {
   const language = useLanguage();
   const current = useRef({value, readOnly, onChange}); current.current = {value, readOnly, onChange};
@@ -42,13 +47,23 @@ export function NoteEditor({value, readOnly, onChange}: {
       codec.current.header = next.header;
     } else {
       const document = new NoteRichDocument(editor.markdown!, tr("Eingebetteter Inhalt · unverändert erhalten"), json => editor.schema.nodeFromJSON(json).toJSON());
-      const json = document.load(value); codec.current = document;
-      editor.view.updateState(EditorState.create({doc: editor.schema.nodeFromJSON(json), plugins: editor.state.plugins}));
-      editor.commands.setMeta("addToHistory", false);
+      const loaded = editor.schema.nodeFromJSON(document.load(value));
+      // The same note in a new state (saved together with another change, or read again): only what differs changes.
+      const shown = codec.current !== null;
+      codec.current = document;
+      if (!shown || !follow(editor, loaded)) {
+        editor.view.updateState(EditorState.create({doc: loaded, plugins: editor.state.plugins}));
+        editor.commands.setMeta("addToHistory", false);
+      }
       setLink(null);
     }
     emitted.current = value;
   }, [editor, value]);
+  useLayoutEffect(() => {
+    if (!editor || !marks) return;
+    if (!markKey.get(editor.state)) editor.registerPlugin(marked());
+    editor.view.dispatch(editor.state.tr.setMeta(markKey, marks).setMeta("addToHistory", false));
+  }, [editor, marks, value]);
   if (!editor) return <p role="status">{tr("Notiz wird geladen …")}</p>;
   const headings: {position: number; title: string; level: number}[] = [];
   editor.state.doc.forEach((node, position) => {
@@ -115,6 +130,84 @@ export function NoteEditor({value, readOnly, onChange}: {
     <p className="muted note-writing-hint">{readOnly ? tr("Diese Notiz ist schreibgeschützt.") : tr("Direkt schreiben · Text markieren und oben formatieren")}</p>
   </div>;
 }
+
+/** Turns the shown document into `next` by changing only what differs, so the cursor stays where it was and undo
+ * still takes back her own typing. False when that would not give exactly `next`. */
+function follow(editor: Editor, next: PMNode): boolean {
+  // Where a block stood in the stored text (`noteOrigin`) is no difference; it is taken over afterwards.
+  const plain = (doc: PMNode) => doc.type.create(doc.attrs,
+    doc.content.content.map(node => node.type.create({...node.attrs, noteOrigin: null}, node.content, node.marks)));
+  const change = editor.state.tr;
+  patch(change, 0, plain(editor.state.doc), plain(next));
+  if (!plain(change.doc).eq(plain(next))) return false;
+  change.doc.forEach((_node, at, index) => { change.setNodeMarkup(at, undefined, next.child(index).attrs); });
+  editor.view.dispatch(change.setMeta("addToHistory", false).setMeta("preventUpdate", true));
+  return true;
+}
+
+/** Turns the content of `from`, which begins at `at`, into that of `to`: blocks both have stay untouched, a changed
+ * list or item is compared inside, and text only where it differs. So a change above and one below her cursor leave
+ * it where it is. Done from the end, so that the positions before stay. */
+function patch(change: Transaction, at: number, from: PMNode, to: PMNode) {
+  if (from.inlineContent) {
+    const start = from.content.findDiffStart(to.content);
+    if (start === null) return;
+    let {a, b} = from.content.findDiffEnd(to.content)!;
+    const overlap = start - Math.min(a, b);
+    if (overlap > 0) { a += overlap; b += overlap; }
+    change.replace(at + start, at + a, to.slice(start, b));
+    return;
+  }
+  const old = from.content.content, next = to.content.content;
+  // The longest run of blocks both have, in order.
+  const common = Array.from({length: old.length + 1}, () => new Array<number>(next.length + 1).fill(0));
+  for (let i = old.length - 1; i >= 0; i--) for (let j = next.length - 1; j >= 0; j--)
+    common[i][j] = old[i].eq(next[j]) ? common[i + 1][j + 1] + 1 : Math.max(common[i + 1][j], common[i][j + 1]);
+  const places = [at];
+  for (const node of old) places.push(places.at(-1)! + node.nodeSize);
+  const differing: [number, number, number, number][] = [];
+  for (let i = 0, j = 0; i < old.length || j < next.length;) {
+    if (i < old.length && j < next.length && old[i].eq(next[j])) { i++; j++; continue; }
+    const from = [i, j];
+    while (i < old.length || j < next.length) {
+      if (i < old.length && j < next.length && old[i].eq(next[j])) break;
+      if (j >= next.length || i < old.length && common[i + 1][j] >= common[i][j + 1]) i++; else j++;
+    }
+    differing.push([from[0], i, from[1], j]);
+  }
+  for (const [i, iEnd, j, jEnd] of differing.reverse()) {
+    if (iEnd - i === jEnd - j && old.slice(i, iEnd).every((node, k) => node.type === next[j + k].type && !node.isLeaf && !node.isAtom)) {
+      for (let k = iEnd - i - 1; k >= 0; k--) {
+        patch(change, places[i + k] + 1, old[i + k], next[j + k]);
+        if (!old[i + k].sameMarkup(next[j + k])) change.setNodeMarkup(places[i + k], undefined, next[j + k].attrs, next[j + k].marks);
+      }
+    } else change.replaceWith(places[i], places[iEnd], next.slice(j, jEnd));
+  }
+}
+
+const markKey = new PluginKey<Mark[]>("note-by");
+/** The words of a line or a paragraph without the signs Markdown puts around them. */
+const words = (text: string) => text.replace(/^\s*(?:>\s*)*(?:(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?|#{1,6}\s+)?/, "")
+  .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/<\/?u>|[*_`~\\|]/g, "").trim();
+/** Names at the paragraphs somebody else wrote last. They are no part of the note. */
+const marked = () => new Plugin<Mark[]>({
+  key: markKey,
+  state: {init: () => [], apply: (change, marks) => change.getMeta(markKey) ?? marks},
+  props: {
+    decorations(state) {
+      const by = new Map(markKey.getState(state)!.map(mark => [words(mark.line), mark.by]));
+      if (!by.size) return null;
+      const found: Decoration[] = [];
+      state.doc.descendants((node, at) => {
+        if (!node.isTextblock) return true;
+        const name = by.get(words(node.textContent));
+        if (name) found.push(Decoration.node(at, at + node.nodeSize, {"data-by": name}));
+        return false;
+      });
+      return DecorationSet.create(state.doc, found);
+    },
+  },
+});
 
 /** A Lumen link (`?app=…`, for example back to a recording) opens here; any other web or mail link in a new tab. */
 function openLink(href: string) {

@@ -396,3 +396,20 @@ def test_a_tool_hears_that_the_mailbox_is_busy_before_its_time_is_up(imap_server
     with held("mail", cfg["id"]), pytest.raises(HTTPException) as busy:  # as long as a sync round may have it
         tool_dispatch.invoke(turn, "lumen_inbox_folders", args, call)
     assert (busy.value.status_code, busy.value.detail) == (429, "Eine Postfachanfrage läuft bereits.")
+
+
+def test_a_mail_change_that_cannot_be_taken_back_says_why(imap_server, clock, monkeypatch, tmp_path):
+    owner, user, cfg, arrive = filled(imap_server, monkeypatch, tmp_path)
+    writable(imap_server)
+    archive_exists(user, cfg)
+    levels(owner, mail="unasked")
+    run = silent(owner, clock)
+    mail = reference(user, cfg, 2)
+    moved = step(run, "move", mail, revision(user, mail), folder=ARCHIVE)
+    assert moved["state"] == "done", moved
+    # She has taken the mailbox out of Lumen since: nothing newer stands in the way, the account is gone.
+    with connection() as db:
+        db.execute("UPDATE mail_accounts SET revoked=true WHERE id=%s", (cfg["id"],))
+    refused = owner.post("/api/acts/" + moved["act"] + "/undo")
+    assert (refused.status_code, refused.json()["detail"]) == (409, "Mailkonto nicht gefunden."), refused.text
+    assert act(moved["act"])["state"] == "done" and imap_server["changes"] == 1

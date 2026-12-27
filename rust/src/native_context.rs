@@ -94,8 +94,8 @@ pub(crate) async fn create(
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
     let id = id.parse::<Uuid>().map_err(|_| invalid())?;
-    let (headers, value, _slot) =
-        crate::notes::input(&db, request, 512 * 1024, None, "tasks").await?;
+    // The write place is free again as soon as the body is read: the file store may take long.
+    let (headers, value, _) = crate::notes::input(&db, request, 512 * 1024, None, "tasks").await?;
     let body: Text = serde_json::from_value(value).map_err(|_| invalid())?;
     if body.name.is_empty()
         || body.name.chars().count() > 180
@@ -146,9 +146,21 @@ pub(crate) async fn create(
         {
             return Err(conflict());
         }
-        let mut file = crate::file_storage::Object::open(tx.file_storage(id).await?, false).await?;
+        // A sent-again request reads the stored bytes with nothing held, then proves device and row again.
+        let storage = tx.file_storage(id).await?;
+        tx.commit().await?;
+        let mut file = crate::file_storage::Object::open(storage).await?;
         if file.size != body.text.len() as u64 || file.read(0, 60001).await? != body.text.as_bytes()
         {
+            return Err(conflict());
+        }
+        tx = begin(&db, &headers, false).await?;
+        let again: Option<SqlJson<Value>> =
+            sqlx::query_scalar("SELECT to_jsonb(f) FROM files f WHERE id=$1")
+                .bind(id)
+                .fetch_optional(tx.connection())
+                .await?;
+        if again.map(|again| again.0).as_ref() != Some(&row.0) {
             return Err(conflict());
         }
         row.0

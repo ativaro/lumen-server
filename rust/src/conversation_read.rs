@@ -168,7 +168,7 @@ async fn search(
     .bind(OPENED as i64 + 1)
     .fetch_all(tx.connection())
     .await?;
-    let (mut items, mut evidence, mut looked) = (Vec::new(), Vec::new(), 0);
+    let (mut items, mut evidence, mut looked, mut holds) = (Vec::new(), Vec::new(), 0, false);
     for Json(turn) in rows.iter().take(OPENED) {
         if items.len() == FOUND {
             break;
@@ -178,13 +178,47 @@ async fn search(
             continue;
         }
         evidence.push(evidence_of(turn));
+        holds = holds || elsewhere_foreign(tx, uuid(&turn["id"])?).await?;
         let prompt = excerpt(&turn["prompt"], 300) + &added(turn, 300);
         items.push(json!({"conversation":turn["conversation_id"],"id":turn["id"],"title":turn["title"],"created":turn["created"],"prompt":prompt,"result":excerpt(&turn["result"],500)}));
     }
     let next = (rows.len() > looked).then(|| args.offset + looked);
-    Ok(
-        json!({"items":items,"next":next,"holds_foreign":!items.is_empty(),"evidence":{"turns":evidence}}),
-    )
+    Ok(json!({"items":items,"next":next,"holds_foreign":holds,"evidence":{"turns":evidence}}))
+}
+
+/// Whether another conversation of the person holds what is not hers, over the turns of its family (decision 10): a
+/// run there read it, another person wrote there, or nothing proves what an answered turn read. No proof: a receipt
+/// from before origin was tracked says nothing, a turn without receipts that ran before runs were marked
+/// (`origin_tracked`), the text of a routine, which no mark covers, a turn of the Code app (its engine reads without
+/// a receipt), a task handed to a computer (which delivers any result) and a task Lumen began on its own, whose order
+/// it put together (a flow step, an automatic check). A turn an external event started before its run was marked
+/// (`routine_jobs::publish`) counts by the text of the event, which stays when the row of the event is gone.
+pub(crate) async fn elsewhere_foreign(
+    tx: &mut RequestTransaction,
+    turn: Uuid,
+) -> Result<bool, ApiError> {
+    if crate::outflow::foreign(tx, turn).await?
+        || crate::tool_dispatch::bestand_only(tx, turn).await?
+    {
+        return Ok(true);
+    }
+    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM tasks t WHERE t.id IN (SELECT lumen_family($1)) AND (
+        t.actor_id<>lumen_uid() OR t.initiator_id<>t.actor_id
+        OR (t.data_owner).user_id IS DISTINCT FROM lumen_uid() OR (t.data_owner).project_id IS NOT NULL
+        OR EXISTS(SELECT 1 FROM chat_runs c WHERE c.task_id=t.id AND c.message_id IS NOT NULL)
+        OR EXISTS(SELECT 1 FROM project_chat_contexts p WHERE p.task_id=t.id)
+        OR EXISTS(SELECT 1 FROM code_native_turns n WHERE n.task_id=t.id)
+        OR t.handoff_hops>0
+        OR NOT t.asked AND NOT lumen_wrote_text(t)
+        OR strpos(t.prompt,$2)>0
+        OR (t.routine_id IS NOT NULL OR jsonb_exists(coalesce(t.engine_trace,'{}'),'automation_origin')) AND NOT jsonb_exists(coalesce(t.engine_trace,'{}'),'woken')
+        OR EXISTS(SELECT 1 FROM assistant_tool_calls c WHERE c.task_id=t.id AND c.delivered_foreign IS NULL)
+        OR t.result<>'' AND NOT jsonb_exists(coalesce(t.engine_trace,'{}'),'origin_tracked')
+           AND NOT EXISTS(SELECT 1 FROM assistant_tool_calls c WHERE c.task_id=t.id)))")
+        .bind(turn)
+        .bind(crate::routine_events::EVENT)
+        .fetch_one(tx.connection())
+        .await?)
 }
 
 fn missing() -> ApiError {
@@ -403,9 +437,13 @@ pub(crate) async fn execute(
         }
     };
     let gone = if span.own { missing } else { unreadable };
-    // The conversation of an earlier try at what this run is asked is her own work: like her own conversation it
-    // marks the run only where a run there read what is not hers. Every other one counts as foreign.
-    let holds = !span.own && earlier.is_empty() || crate::outflow::foreign(tx, span.task).await?;
+    // Her own conversation and that of an earlier try at what this run is asked mark it only where a run there read
+    // what is not hers; any other one of hers also where `elsewhere_foreign` says so.
+    let holds = if span.own || !earlier.is_empty() {
+        crate::outflow::foreign(tx, span.task).await?
+    } else {
+        elsewhere_foreign(tx, span.task).await?
+    };
     let cursor = if let Some(before) = args.before {
         let mut query = query(calls, &span);
         query
@@ -532,7 +570,8 @@ pub(crate) async fn execute(
                     continue;
                 }
                 if row["source_revisions"].get("_remote_mcp").is_some() {
-                    crate::mcp_tasks::receipt(db, tx, current, row).await?;
+                    crate::mcp_tasks::receipt(db, tx, current, row, &mut Default::default())
+                        .await?;
                 }
                 let mut item = json!({"id":row["id"],"task_id":row["task_id"],"name":row["name"],"state":row["state"],"created":row["created"],"finished":row["finished"],"uncertain":uncertain(row),"this_run":row["task_id"]==current["id"]});
                 if let Some(now) = now.get(&uuid(&row["id"])?) {

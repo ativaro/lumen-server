@@ -23,6 +23,8 @@ pub(crate) const AUDIO_MIMES: &[&str] = &[
     "audio/ogg",
     "audio/webm",
     "audio/mp4",
+    // What a browser calls an .m4a, as a phone records it.
+    "audio/x-m4a",
     "audio/flac",
 ];
 pub(crate) const APP: ApiError = ApiError(
@@ -243,7 +245,9 @@ pub(crate) async fn metadata(
             "Diese Notiz ist für Lumen gesperrt. Bitte zuerst in Lumen Notes freigeben.",
         ));
     }
-    if Some(i64::from(row.1)) != source.revision.as_i64() {
+    if source.named() {
+        value["revision"] = json!(row.1);
+    } else if Some(i64::from(row.1)) != source.revision.as_i64() {
         return changed(if note {
             "Die Kontextnotiz wurde geändert. Bitte die neue Fassung prüfen."
         } else {
@@ -443,11 +447,8 @@ pub(crate) async fn tasks(
 }
 
 // Recordings: explicit Audio Studio uploads and their bounded readers.
-pub(crate) const MAX_RECORDING: u64 = 64 * 1024 * 1024;
 const RECORDING_MISSING: ApiError =
     ApiError(StatusCode::NOT_FOUND, "Die Aufnahme ist nicht verfügbar.");
-const RECORDING_SIZE: ApiError =
-    ApiError(StatusCode::PAYLOAD_TOO_LARGE, "Maximal 64 MB pro Datei.");
 
 /// `media.recording_record`: a current audio file under the actual file reader and device area.
 pub(crate) async fn recording(
@@ -466,9 +467,6 @@ pub(crate) async fn recording(
         || row["trashed"] != false
     {
         return Err(RECORDING_MISSING);
-    }
-    if row["size"].as_u64().is_none_or(|s| s > MAX_RECORDING) {
-        return Err(RECORDING_SIZE);
     }
     if let Some(device) = audio(tx) {
         let area: String = sqlx::query_scalar(crate::task_create::AUDIO_FILE_AREA)
@@ -583,6 +581,8 @@ pub(crate) async fn upload(
     let mut file = tokio::fs::File::from_std(file);
     let mut body = request.into_body().into_data_stream();
     let mut size = 0_u64;
+    // A recording has no size of its own: what the account may store bounds it.
+    let most = crate::file_upload::quota()?;
     while let Some(chunk) = tokio::time::timeout(
         std::time::Duration::from_secs(60),
         futures_util::StreamExt::next(&mut body),
@@ -592,8 +592,11 @@ pub(crate) async fn upload(
     {
         let chunk = chunk.map_err(|_| invalid())?;
         size += chunk.len() as u64;
-        if size > MAX_RECORDING {
-            return Err(RECORDING_SIZE);
+        if size > most {
+            return Err(ApiError(
+                StatusCode::INSUFFICIENT_STORAGE,
+                "Der Verarbeitungs- oder Zielspeicher ist voll.",
+            ));
         }
         file.write_all(&chunk).await.map_err(full)?;
     }
@@ -611,7 +614,7 @@ pub(crate) async fn upload(
         let tx = begin(&db, &headers, &Method::POST, None).await?;
         let mut row = tokio::time::timeout(
             std::time::Duration::from_secs(240),
-            crate::file_upload::recording(&db, tx, name, mime, file.into_std().await, key),
+            crate::file_upload::recording(&db, tx, name, mime, file.into_std().await, key, true),
         )
         .await
         .map_err(|_| crate::file_storage::UNAVAILABLE)??;

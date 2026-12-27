@@ -10,7 +10,7 @@ import pytest
 import tool_dispatch
 from database import connection
 from test_auth import account
-from test_rust_api import rust_server as rust_server
+from test_rust_api import auth, rust_server as rust_server
 from test_rust_mcp_watch import peer as peer
 
 pytestmark = pytest.mark.usefixtures("isolated_database")
@@ -227,3 +227,24 @@ def test_native_service_finishes_after_receiving_client_disconnects(peer, rust_s
         assert time.monotonic() < end, state
         time.sleep(0.02)
     assert len(peer["service_writes"]) == 1
+
+
+@pytest.mark.parametrize("route", ["web", "device"])
+def test_a_stop_while_the_service_answers_keeps_the_answer_of_the_change_that_was_made(peer, rust_server, route):
+    owner, user, config, task, call, device, headers = prepared(peer)
+    peer["block_call"] = True
+    url, who, sent = ((f"/api/services/calls/{call['id']}/approve", auth(owner), {}) if route == "web"
+                      else (path(task, call), headers, {"json": {"allow": True}}))
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        approving = pool.submit(rust_server.post, url, headers=who, **sent)
+        assert peer["call_ready"].wait(5)
+        stopped = owner.post(f"/api/tasks/{task['id']}/cancel")
+        assert stopped.status_code == 200, stopped.text
+        peer["call_release"].set()
+        answer = approving.result()
+    assert answer.status_code == 200 and (answer.json()["result"] or {}).get("number") == 12, answer.text
+    with connection() as db:
+        kept = db.execute("SELECT state,result->>'number' AS number FROM service_calls WHERE id=%s", (call["id"],)).fetchone()
+        assert db.execute("SELECT state FROM tasks WHERE id=%s", (task["id"],)).fetchone()["state"] == "cancelled"
+    assert (kept["state"], kept["number"]) == ("completed", "12"), kept
+    assert peer["service_writes"] == [{"value": 7}]

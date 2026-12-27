@@ -17,6 +17,7 @@ import {
   ChevronRight,
 } from "lucide-react";
 import { api } from "./api";
+import { wordsOf } from "./chat-words";
 import { tr, locale } from "./i18n";
 import { InChat } from "./chat-links";
 import { PageTitle } from "./ui";
@@ -456,12 +457,12 @@ export function VaultBrowser({
       if (!latest) await publish();
       const jump = destination.current;
       if (jump?.kind === "vault_from_chat" && jump.task) {
-        const room = await api<{ messages: { id: string; text: string; withdrawn?: boolean }[] }>(
+        const room = await api<{ messages: { id: string; text: string; said?: { text?: string } | null; withdrawn?: boolean }[] }>(
           `/chats/${jump.id}?around=${jump.task}`, undefined, undefined, signal);
         if (worker.current !== w) return;
         const msg = room.messages.find(row => row.id === jump.task && !row.withdrawn);
         if (!msg) throw Error(tr("Nachricht nicht gefunden."));
-        setChatNote({ message: msg.id, text: msg.text });
+        setChatNote({ message: msg.id, text: wordsOf(msg) });
         setSelected("chat-new");
       } else if (jump?.kind === "vault_entry") {
         const found = (await w.call<EntrySummary[]>("list")).find(row => row.chatLink === jump.id && !row.conflict);

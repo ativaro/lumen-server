@@ -170,7 +170,7 @@ async fn preview(db: &Database, task: &Value, file: Uuid) -> Result<(), ApiError
         .create_new(true)
         .open(directory.path().join("original"))
         .map_err(crate::file_write::io_error)?;
-    let object = crate::file_storage::Object::open(location, false).await?;
+    let object = crate::file_storage::Object::open(location).await?;
     let transfer = crate::file_copy::verified(object, &row.0, Some(output), true);
     tokio::pin!(transfer);
     let mut heartbeat = tokio::time::interval(Duration::from_secs(2));

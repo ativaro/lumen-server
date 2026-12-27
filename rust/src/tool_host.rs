@@ -32,24 +32,91 @@ fn invalid() -> ApiError {
 }
 mod delivery;
 const LIMIT: usize = 8 * 1024 * 1024;
-/// A domain callback is answered, or ends the listener, within this; waiting for its turn counts, waiting for one
-/// of the places before that does not.
-pub(crate) const CALL: Duration = Duration::from_secs(180);
+/// The most a request relayed to a connected service may take.
+pub(crate) const RELAY: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 180 });
+/// A domain callback is answered within this. Waiting for a place or for its turn before that does not count: whoever
+/// has the turn keeps to this time. A call of a tool that needs longer ends alone, with `SLOW`; what cannot be cut off
+/// like that ends the listener. Short in this crate's own tests.
+pub(crate) const CALL: Duration = Duration::from_secs(if cfg!(test) { 6 } else { 180 });
+/// What the model reads of a call whose time ran out: that one call ends, the run goes on. `LATE` where the call
+/// changes nothing.
+pub(crate) const LATE: &str = "Der Aufruf hat zu lange gedauert.";
+pub(crate) const SLOW: &str =
+    "Der Aufruf hat zu lange gedauert. Ein möglicherweise begonnenes Ergebnis zuerst prüfen.";
+/// What a call gets on top of its time to close its receipt, before its callback is dropped.
+const CLOSING: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 10 });
+/// `CALL`; a debug build takes a shorter one for a test.
+fn call_time() -> Duration {
+    #[cfg(debug_assertions)]
+    if let Some(seconds) = std::env::var("LUMEN_TEST_TOOL_CALL")
+        .ok()
+        .and_then(|value| value.parse().ok())
+    {
+        return Duration::from_secs(seconds);
+    }
+    CALL
+}
+/// How long a model may say nothing, before the first word of an answer and between two of them.
+fn silence() -> Duration {
+    #[cfg(debug_assertions)]
+    if let Some(seconds) = std::env::var("LUMEN_TEST_MODEL_SILENCE")
+        .ok()
+        .and_then(|value| value.parse().ok())
+    {
+        return Duration::from_secs(seconds);
+    }
+    Duration::from_secs(if cfg!(test) { 4 } else { 300 })
+}
 /// The engine's own clock for one call to this listener, in milliseconds (`engine_process`, `tool_remote`,
-/// `taskexec::code`). A call beyond the four places stays in line as long as its connection and the run live, and its
-/// `CALL` counts from its place: the engine's clock must not be what ends it.
+/// `taskexec::code`). A call stays in line as long as its connection and the run live, and its `CALL` counts from its
+/// turn: the engine's clock must not be what ends it.
 pub(crate) const ENGINE_WAIT_MS: u64 = 24 * 60 * 60 * 1000;
 /// The pauses before a save that failed is tried again, in milliseconds. Short in this crate's own tests.
 const SAVE_AGAIN: [u64; 2] = if cfg!(test) { [1, 1] } else { [1000, 4000] };
+tokio::task_local! {
+    /// Until when the callback under way has to be answered (`Host::run`).
+    static UNTIL: std::cell::Cell<Instant>;
+    /// The listener whose callback is under way.
+    static HOST: Arc<Host>;
+}
+/// For a command's call to a service (`tool_dispatch::service`): the relays of this run and the sessions over them.
+pub(crate) fn current() -> Option<Arc<Host>> {
+    HOST.try_with(Arc::clone).ok()
+}
+/// A call that a script makes while a call waits for its command (`tool_dispatch::script`) is a call of its own:
+/// the time starts anew with it.
+pub(crate) fn renew() {
+    let _ = UNTIL.try_with(|until| until.set(Instant::now() + call_time()));
+}
+/// Until when the callback under way has to be answered; outside one: the whole time of a call from now.
+pub(crate) fn until() -> Instant {
+    UNTIL
+        .try_with(std::cell::Cell::get)
+        .unwrap_or_else(|_| Instant::now() + call_time())
+}
+/// Resolves once the time of the callback under way is up, and never outside one.
+pub(crate) async fn late() {
+    while let Ok(until) = UNTIL.try_with(std::cell::Cell::get) {
+        tokio::time::sleep_until(until).await;
+        if UNTIL
+            .try_with(std::cell::Cell::get)
+            .is_ok_and(|now| now <= until)
+        {
+            return;
+        }
+    }
+    std::future::pending().await
+}
 pub(crate) const BUSY: ApiError = ApiError(
     StatusCode::TOO_MANY_REQUESTS,
     "Werkzeugverbindung ausgelastet.",
 );
-const ENDED: ApiError = ApiError(
+pub(crate) const ENDED: ApiError = ApiError(
     StatusCode::SERVICE_UNAVAILABLE,
     "Die Werkzeugverbindung ist beendet.",
 );
-#[derive(Deserialize)]
+pub(crate) const REVOKED: &str = "Die Werkzeugfreigabe ist nicht mehr gültig.";
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Relay {
     pub url: String,
@@ -60,6 +127,31 @@ pub(crate) struct Relay {
 pub(crate) struct Provider {
     pub base_url: String,
     pub api_key: String,
+    /// Neither the engine nor her provider names a window for the model (`tool_proxy::too_long`).
+    #[serde(default)]
+    pub unnamed: bool,
+}
+/// What the model provider of this listener answered, as far as a Code turn needs it to wait like every run
+/// (`taskexec::code`): its engine runs in the project's runtime, so this process sees no more of its provider.
+#[derive(Clone, Default)]
+pub(crate) struct Answers {
+    /// The refusal that stands, until an answer arrives.
+    pub refused: Option<Refused>,
+    /// A whole answer has arrived.
+    pub answered: bool,
+    /// The first refusal of this row. Only a whole answer ends the row: one that breaks off is a refusal too.
+    stood: Option<std::time::Instant>,
+}
+#[derive(Clone)]
+pub(crate) struct Refused {
+    /// 429, or the provider's own failure (5xx; 502 where nobody was reached).
+    pub status: u16,
+    /// Since the first refusal of this row.
+    pub since: std::time::Instant,
+    /// The next attempt (ms since the epoch): what the provider named, else ten seconds on, as the engine's own pauses.
+    pub at: i64,
+    /// The provider's words.
+    pub said: String,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -88,6 +180,8 @@ pub(crate) struct Host {
     pub provider: std::sync::OnceLock<Provider>,
     pub port: u16,
     pub client: reqwest::Client,
+    /// The sessions the run's commands opened at its relays, by connection.
+    pub(crate) sessions: Mutex<BTreeMap<uuid::Uuid, Option<crate::tool_dispatch::Session>>>,
     deliveries: delivery::Deliveries,
     pub(crate) checkpoint: std::sync::OnceLock<Arc<crate::taskexec_engine::checkpoint::Journal>>,
     dispatch: Arc<Mutex<Dispatch>>,
@@ -95,7 +189,8 @@ pub(crate) struct Host {
     active: AtomicBool,
     failure: std::sync::OnceLock<&'static str>,
     stopped: Notify,
-    /// Model requests and a connection's standalone stream: four at once, one more is refused.
+    /// Model requests: four at once, one more is refused. A connection's standalone stream stays open for the whole run
+    /// and counts as none: with four such services no model request would ever get through.
     requests: Arc<Semaphore>,
     /// Tool calls of the engine, Lumen's own and relayed ones: four at once, one more waits for a
     /// place (`place`). Apart from `requests`, so that a model request never stands behind waiting
@@ -103,13 +198,13 @@ pub(crate) struct Host {
     places: Arc<Semaphore>,
     /// The calls the engine cancelled, told to those still waiting.
     cancelled: broadcast::Sender<String>,
+    answers: std::sync::Mutex<Answers>,
 }
-/// A domain callback about to be made: the dispatcher, until when to answer it, and the place of a
-/// tool call (the grant check of a forwarded request brings none: that request holds its own).
+/// A domain callback about to be made: the dispatcher and the place of a tool call (the grant check
+/// of a forwarded request brings none: that request holds its own).
 struct Turn {
     place: Option<OwnedSemaphorePermit>,
     dispatch: OwnedMutexGuard<Dispatch>,
-    until: Instant,
 }
 fn emit(value: &Value) -> Result<(), ApiError> {
     let mut raw = serde_json::to_vec(value).map_err(|_| ENDED)?;
@@ -124,6 +219,53 @@ fn emit(value: &Value) -> Result<(), ApiError> {
         .map_err(|_| ENDED)
 }
 impl Host {
+    pub(crate) fn answers(&self) -> Answers {
+        self.answers
+            .lock()
+            .map(|own| own.clone())
+            .unwrap_or_default()
+    }
+    /// The model provider's answer arrived whole.
+    pub(crate) fn whole(&self) {
+        if let Ok(mut answers) = self.answers.lock() {
+            answers.answered = true;
+            answers.stood = None;
+        }
+    }
+    /// The model provider answered with `status`; 502 also where it was not reached or its answer broke off.
+    pub(crate) fn answered(&self, status: u16, retry: Option<&str>, body: &[u8]) {
+        let Ok(mut answers) = self.answers.lock() else {
+            return;
+        };
+        if status != 429 && status < 500 {
+            answers.refused = None;
+            // A refused key or model ends the row; an answer that only began does not (`whole`).
+            if status >= 400 {
+                answers.stood = None;
+            }
+            return;
+        }
+        let now = jiff::Timestamp::now().as_millisecond();
+        let at = retry
+            .and_then(|retry| match retry.trim().parse::<i64>() {
+                Ok(seconds) => Some(now.saturating_add(seconds.saturating_mul(1000))),
+                Err(_) => jiff::fmt::rfc2822::parse(retry)
+                    .ok()
+                    .map(|at| at.timestamp().as_millisecond()),
+            })
+            .unwrap_or(now + 10_000);
+        let since = *answers.stood.get_or_insert_with(std::time::Instant::now);
+        let said = serde_json::from_slice::<Value>(body)
+            .ok()
+            .and_then(|body| body["error"]["message"].as_str().map(str::to_owned))
+            .unwrap_or_default();
+        answers.refused = Some(Refused {
+            status,
+            since,
+            at,
+            said,
+        });
+    }
     /// Task sessions select their model after the listener starts. It can never
     /// be replaced by a later connection or an instruction from the engine.
     pub(crate) fn bind_provider(&self, target: Provider) -> Result<(), ApiError> {
@@ -138,21 +280,10 @@ impl Host {
     /// Waits for the dispatcher: domain callbacks run one at a time, as the single reply pipe
     /// always enforced. The caller waits in its own future, so whoever gives up meanwhile never
     /// runs.
-    async fn turn(
-        &self,
-        place: Option<OwnedSemaphorePermit>,
-        until: Instant,
-    ) -> Result<Turn, ApiError> {
-        match tokio::time::timeout_at(until, self.dispatch.clone().lock_owned()).await {
-            Ok(dispatch) => Ok(Turn {
-                place,
-                dispatch,
-                until,
-            }),
-            Err(_) => {
-                self.stop();
-                Err(ENDED)
-            }
+    async fn turn(&self, place: Option<OwnedSemaphorePermit>) -> Turn {
+        Turn {
+            place,
+            dispatch: self.dispatch.clone().lock_owned().await,
         }
     }
     /// One of the four places of tool calls. Who waits stays in line until one is free or the run ends (`stop`).
@@ -194,13 +325,36 @@ impl Host {
             let Turn {
                 place: _place,
                 mut dispatch,
-                until,
             } = turn;
-            let exchange = host.exchange(&mut dispatch, &operation, data);
-            match tokio::time::timeout_at(until, exchange).await {
-                Ok(Ok(reply)) if operation == "call" => host.deliveries.hold(reply),
-                Ok(result) => result,
-                Err(_) => {
+            // The worker's own callback can be dropped. The pipe cannot: its late reply would answer the next request.
+            let local = matches!(*dispatch, Dispatch::Local(_));
+            let exchange = UNTIL.scope((Instant::now() + call_time()).into(), async {
+                let exchange = host.exchange(&mut dispatch, &operation, data);
+                tokio::pin!(exchange);
+                loop {
+                    // A call closes itself once its time is up (`late`); this ends one that does not.
+                    let until = UNTIL.with(std::cell::Cell::get) + CLOSING;
+                    tokio::select! {
+                        biased;
+                        result = &mut exchange => break Some(result),
+                        () = tokio::time::sleep_until(until) => {
+                            if UNTIL.with(std::cell::Cell::get) + CLOSING <= until {
+                                break None;
+                            }
+                        }
+                    }
+                }
+            });
+            match HOST.scope(host.clone(), exchange).await {
+                Some(Ok(reply)) if operation == "call" => host.deliveries.hold(reply),
+                Some(result) => result,
+                None if local && operation == "call" => {
+                    Ok(json!({"content":[{"type":"text","text":SLOW}],"isError":true}))
+                }
+                None if local && operation == "stdio" => {
+                    Err(ApiError(StatusCode::GATEWAY_TIMEOUT, SLOW))
+                }
+                None => {
                     host.stop();
                     Err(ENDED)
                 }
@@ -296,7 +450,7 @@ impl Host {
     }
     /// The grant check of a forwarded request.
     pub async fn check(self: &Arc<Self>) -> Result<(), ApiError> {
-        let turn = self.turn(None, Instant::now() + CALL).await?;
+        let turn = self.turn(None).await;
         self.granted(turn).await
     }
     async fn granted(self: &Arc<Self>, turn: Turn) -> Result<(), ApiError> {
@@ -309,10 +463,7 @@ impl Host {
             .filter(|v| matches!(*v, 400 | 401 | 403 | 404 | 409 | 413 | 422 | 429 | 503))
             .and_then(|v| StatusCode::from_u16(v as u16).ok())
             .unwrap_or(StatusCode::SERVICE_UNAVAILABLE);
-        Err(ApiError(
-            status,
-            "Die Werkzeugfreigabe ist nicht mehr gültig.",
-        ))
+        Err(ApiError(status, REVOKED))
     }
     fn authorize(&self, headers: &HeaderMap, model: bool) -> Result<(), ApiError> {
         if !self.active.load(Ordering::Acquire) {
@@ -396,30 +547,12 @@ async fn mcp(host: Arc<Host>, path: &str, request: Request) -> Result<Response, 
             "JSON wird benötigt.",
         ));
     }
-    const RPC_BYTES: usize = 64 * 1024;
-    let bytes = read(
-        request.into_body(),
-        RPC_BYTES + crate::project_output_data::MAX_DOCUMENT_BYTES,
-    )
-    .await?;
+    let bytes = read(request.into_body(), crate::task_create::PROMPT_BODY).await?;
     let value: Value = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
     if !value.is_object() || value["jsonrpc"] != "2.0" {
         return Err(invalid());
     }
     let method = value["method"].as_str().ok_or_else(invalid)?;
-    if bytes.len() > RPC_BYTES {
-        let submission = method == "tools/call"
-            && value["params"]["name"]
-                .as_str()
-                .and_then(|name| crate::tool_contract::get(name).ok())
-                .is_some_and(|spec| spec["needs"] == "output");
-        if !submission {
-            return Err(ApiError(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                "Werkzeuganfrage zu groß.",
-            ));
-        }
-    }
     let id = value.get("id").cloned();
     if id.as_ref().is_some_and(|id| {
         !(id.is_i64() || id.is_u64() || id.as_str().is_some_and(|s| s.len() <= 512))
@@ -442,7 +575,7 @@ async fn mcp(host: Arc<Host>, path: &str, request: Request) -> Result<Response, 
     let turn = host
         .unless_cancelled(path, &value, async {
             let place = host.place().await?;
-            host.turn(Some(place), Instant::now() + CALL).await
+            Ok(host.turn(Some(place)).await)
         })
         .await?;
     if id.is_none() {
@@ -488,7 +621,10 @@ async fn mcp(host: Arc<Host>, path: &str, request: Request) -> Result<Response, 
                 json!({"name":name,"method":method,"params":params}),
             )
             .await
-            .map_err(|_| (-32603, "Werkzeugverbindung beendet."))
+            .map_err(|error| {
+                let ended = "Werkzeugverbindung beendet.";
+                (-32603, if error.1 == SLOW { SLOW } else { ended })
+            })
         }
         "tools/list" => host
             .run(turn, "list", json!({}))
@@ -537,12 +673,11 @@ async fn serve(State(host): State<Arc<Host>>, request: Request) -> Result<Respon
         let message = serde_json::from_slice(&body).unwrap_or(Value::Null);
         let place = host.unless_cancelled(&path, &message, host.place()).await?;
         let request = Request::from_parts(head, Body::from(body));
-        return crate::tool_proxy::forward(host, request, place).await;
+        return crate::tool_proxy::forward(host, request, Some(place)).await;
     }
-    let permit = host
-        .requests
-        .clone()
-        .try_acquire_owned()
+    let permit = model
+        .then(|| host.requests.clone().try_acquire_owned())
+        .transpose()
         .map_err(|_| BUSY)?;
     crate::tool_proxy::forward(host, request, permit).await
 }
@@ -558,13 +693,16 @@ async fn bind(
         provider: input.provider.take().map(Into::into).unwrap_or_default(),
         checkpoint: Default::default(),
         input,
+        sessions: Default::default(),
         port,
         client: reqwest::Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never())
             .connect_timeout(Duration::from_secs(3))
-            .timeout(Duration::from_secs(180))
+            // A model may take as long as it likes, but not say nothing for longer than this: a server that
+            // hangs is asked again, and then her replacement or a later try takes over (`hand_over`).
+            .read_timeout(silence())
             .build()
             .map_err(|_| ENDED)?,
         dispatch: Arc::new(Mutex::new(dispatch)),
@@ -577,6 +715,7 @@ async fn bind(
         places: Arc::new(Semaphore::new(4)),
         // Every call in line listens for its own cancellation; one that fell behind would miss it and run.
         cancelled: broadcast::channel(1024).0,
+        answers: Default::default(),
     });
     Ok((host, listener))
 }
@@ -806,6 +945,71 @@ mod tests {
         reply.0 == 200 && reply.1.contains("\"isError\":false")
     }
 
+    /// A model of one's own may load for minutes before its first word: the relay sets no clock on a model request,
+    /// the engine has its own and a run that stands still ends by its rule.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_model_that_is_slow_to_answer_is_not_cut_off() {
+        let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = upstream.local_addr().unwrap();
+        let answering = tokio::spawn(async move {
+            let router = Router::new().fallback(any(|| async {
+                tokio::time::sleep(RELAY + Duration::from_millis(500)).await;
+                "late"
+            }));
+            let _ = axum::serve(upstream, router).await;
+        });
+        let provider = Provider {
+            base_url: format!("http://{address}"),
+            api_key: String::new(),
+            unnamed: false,
+        };
+        let service = uuid::Uuid::new_v4().to_string();
+        let remote = Relay {
+            url: format!("http://{address}"),
+            token: String::new(),
+        };
+        let bench = Bench::start(Some(provider), BTreeMap::from([(service.clone(), remote)])).await;
+        let answer = |path: String, body: Value| {
+            let asked = bench.post(&path, body);
+            async {
+                tokio::time::timeout(RELAY * 3, asked)
+                    .await
+                    .expect("answered")
+                    .unwrap()
+            }
+        };
+        let model = answer("/model/chat/completions".into(), json!({"messages":[]}));
+        assert_eq!(model.await, (200, "late".to_owned()));
+        // A connected service keeps the relay's own clock.
+        let request = json!({"jsonrpc":"2.0","id":1,"method":"tools/list"});
+        let service = answer(format!("/remote/{service}"), request);
+        assert_eq!(service.await.0, 502);
+        answering.abort();
+    }
+
+    /// A server that hangs says nothing: the relay ends the request, and the run can ask again or elsewhere.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_model_that_says_nothing_is_cut_off() {
+        let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = upstream.local_addr().unwrap();
+        let held = tokio::spawn(async move {
+            let mut open = vec![];
+            while let Ok((stream, _)) = upstream.accept().await {
+                open.push(stream);
+            }
+        });
+        let provider = Provider {
+            base_url: format!("http://{address}"),
+            api_key: String::new(),
+            unnamed: false,
+        };
+        let bench = Bench::start(Some(provider), BTreeMap::new()).await;
+        let asked = bench.post("/model/chat/completions", json!({"messages":[]}));
+        let reply = tokio::time::timeout(silence() * 3, asked).await;
+        assert_eq!(reply.expect("answered").unwrap().0, 502);
+        held.abort();
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn eight_calls_at_once_get_eight_results() {
         let bench = Bench::start(None, BTreeMap::new()).await;
@@ -867,7 +1071,7 @@ mod tests {
             pause(100).await;
         }
         let fifth = bench.call(5);
-        // Longer than a call waited for a place before it was refused (3 s in these tests).
+        // Longer than a call once waited for a place before it was refused.
         pause(4000).await;
         assert!(!fifth.is_finished(), "answered while it had no place");
         bench.done.add_permits(5);
@@ -893,6 +1097,7 @@ mod tests {
             Some(Provider {
                 base_url: "http://127.0.0.1:1".into(),
                 api_key: String::new(),
+                unnamed: false,
             }),
             BTreeMap::new(),
         )
@@ -965,6 +1170,35 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn a_long_wait_for_its_turn_ends_nothing() {
+        let bench = Bench::start(None, BTreeMap::new()).await;
+        // Two calls of one step, each as long as two thirds of `CALL`: the second one's time starts with its turn.
+        let first = bench.call(1);
+        pause(100).await;
+        for call in [first, bench.call(2)] {
+            tokio::time::sleep(CALL * 2 / 3).await;
+            bench.done.add_permits(1);
+            let reply = soon(call).await;
+            assert!(ran(&reply) && bench.host.is_active(), "{reply:?}");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_call_that_takes_too_long_ends_alone() {
+        let bench = Bench::start(None, BTreeMap::new()).await;
+        // No permit: the first call never ends by itself. The model reads why, and the listener goes on.
+        let reply = bench.call(1).await.unwrap();
+        assert!(
+            reply.1.contains("zu lange gedauert") && reply.1.contains("\"isError\":true"),
+            "{reply:?}"
+        );
+        assert!(bench.host.is_active());
+        bench.done.add_permits(1);
+        let reply = soon(bench.call(2)).await;
+        assert!(ran(&reply), "{reply:?}");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn model_requests_do_not_stand_behind_waiting_tool_calls() {
         let model = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = format!("http://{}", model.local_addr().unwrap());
@@ -974,6 +1208,7 @@ mod tests {
         let provider = Provider {
             base_url: address,
             api_key: String::new(),
+            unnamed: false,
         };
         let bench = Bench::start(Some(provider), BTreeMap::new()).await;
         let mut sent = vec![];

@@ -17,10 +17,7 @@ use serde_json::{Value, json};
 use sqlx::types::Json;
 use std::{
     collections::HashMap,
-    sync::{
-        Arc, LazyLock, Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, LazyLock, Mutex, OnceLock},
 };
 use uuid::Uuid;
 
@@ -50,9 +47,8 @@ fn declare(connection: Uuid, revision: i32, tools: &[Value]) {
         seen.insert(name.to_owned(), reads);
     }
     if let Ok(mut all) = DECLARED.lock() {
-        if all.len() >= 64 && !all.contains_key(&(connection, revision)) {
-            all.clear();
-        }
+        // One entry per connection: what it declared before it was saved again counts no more.
+        all.retain(|(id, saved), _| *id != connection || *saved == revision);
         all.entry((connection, revision)).or_default().extend(seen);
     }
 }
@@ -85,20 +81,31 @@ const PLAIN: [&str; 8] = [
     "prompts/list",
 ];
 
-/// The refusal of a changing call in a run nobody watches: nothing was sent.
+/// The refusal of a changing call in a run that cannot wait for her (a subtask, whose run acts, and a Code turn):
+/// nothing was sent.
 const UNWATCHED: ApiError = ApiError(
     StatusCode::FORBIDDEN,
     "Leitplanke Dienst: In einem Lauf, dem niemand zuschaut, ruft Lumen nur Werkzeuge auf, die der Dienst als lesend ausweist. Dieses weist er nicht als lesend aus, oder Lumen kennt es nicht aus seiner Werkzeugliste. Nichts wurde gesendet. Eine Änderung braucht die Erlaubnis der Person: Schlage sie ihr in deiner Meldung vor.",
 );
 
-/// The refusal of a call she said no to, or did not answer, when the service asked about it.
+/// What a run is told of a change nobody watches: it waits for her on a card, nothing was sent.
+const HELD: ApiError = ApiError(
+    StatusCode::FORBIDDEN,
+    "Noch nicht ausgeführt: Niemand schaut zu, und dieses Werkzeug kann beim Dienst etwas ändern. Der Aufruf steht als Karte bei der Person, der Lauf wartet bis zu sieben Tage auf sie. Beende diesen Schritt. Nach ihrer Erlaubnis mache genau denselben Aufruf erneut, mit denselben Angaben.",
+);
+
+/// The refusal of a call she said no to, or did not answer, on its card (the service's question, or her permission).
 const DECLINED: ApiError = ApiError(
     StatusCode::FORBIDDEN,
-    "Nicht ausgeführt: Die Person hat die Frage des Dienstes zu diesem Aufruf abgelehnt oder nicht beantwortet. Nichts wurde gesendet. Wiederhole ihn in diesem Lauf nicht und sag ihr, dass es nicht getan wurde.",
+    "Nicht ausgeführt: Die Person hat diesen Aufruf abgelehnt oder nicht beantwortet. Nichts wurde gesendet. Wiederhole ihn in diesem Lauf nicht und sag ihr, dass es nicht getan wurde.",
 );
+/// A command does not reach a program on the person's computer (`tool_dispatch::service`).
+const HERS: ApiError = ApiError(StatusCode::FORBIDDEN, crate::tool_dispatch::DIRECT);
 /// What the model reads when its call went out and the exchange ended without an answer; the receipt says the same
 /// (`Outcome::unknown`).
-const UNCLEAR: &str = "Der Aufruf ging an den Dienst, aber seine Antwort kam nicht an: Die Verbindung wurde inzwischen geändert oder brach ab. Es ist unklar, ob er ausgeführt wurde. Wiederhole ihn nicht und sag der Person, dass der Ausgang unklar ist.";
+pub(crate) const UNCLEAR: &str = "Der Aufruf ging an den Dienst, aber seine Antwort kam nicht an: Die Verbindung wurde inzwischen geändert oder brach ab. Es ist unklar, ob er ausgeführt wurde. Wiederhole ihn nicht und sag der Person, dass der Ausgang unklar ist.";
+/// The same for a tool the service declares reading.
+const UNREAD: &str = "Die Antwort des Dienstes kam nicht an: Die Verbindung wurde inzwischen geändert oder brach ab. Das Werkzeug liest nur, derselbe Aufruf darf noch einmal hinaus.";
 /// What the model is told in place of a question of the service.
 const ASKED: &str = "Not carried out yet: the connected service asks the person something before it does this. The question is on a card for her now and this run waits for her answer, up to seven days. End this step. After her answer make exactly the same call again, with the same arguments.";
 const AGAIN: &str = "Not carried out: the service did not accept her earlier answer (its question may have expired) and asks once more. She has a new card and this run waits. End this step. After her answer make exactly the same call again.";
@@ -258,10 +265,13 @@ async fn bound(
     {
         return Err(no(PERSONAL));
     }
-    // What a connected service of hers holds is hers: a question others in a chat read along reaches none. A project
-    // conversation has her release per project (`tool_remote::context_allowed`).
+    // What a connected service of hers holds is hers: a question others in a chat read along reaches none, and keeps
+    // its own tools (`delegated`: a follow-up of such a question runs as a routine). A project conversation has her
+    // release per project (`tool_remote::context_allowed`).
     match crate::project_chat::readers(tx, id).await? {
         crate::project_chat::Readers::Nobody | crate::project_chat::Readers::Project => {}
+        crate::project_chat::Readers::Chat(_) | crate::project_chat::Readers::Guests(_)
+            if delegated => {}
         crate::project_chat::Readers::Chat(_) | crate::project_chat::Readers::Guests(_) => {
             return Err(no(
                 "Hier lesen andere im Chat mit: Verbundene Dienste gibt es hier nicht. Die Person kann dich mit „Nur ich“ fragen.",
@@ -492,6 +502,7 @@ async fn check(
     let refuse = |why| Err(ApiError(StatusCode::FORBIDDEN, why));
     let (row, cfg) = match grants::service(tx, ticket.connection_id, false).await {
         Err(error) if error.0 == StatusCode::NOT_FOUND => return refuse(CHANGED),
+        Err(error) if crate::service_config::broken(&error) => return refuse(error.1),
         found => found?,
     };
     if cfg["enabled"] != true || cfg["allow_tools"] != true {
@@ -531,6 +542,7 @@ pub(crate) async fn receipt(
     tx: &mut RequestTransaction,
     task: &Value,
     row: &Value,
+    granted: &mut std::collections::BTreeSet<String>,
 ) -> Result<Option<ApiError>, ApiError> {
     let meta = row["source_revisions"]["_remote_mcp"]
         .as_object()
@@ -565,10 +577,19 @@ pub(crate) async fn receipt(
         .as_i64()
         .and_then(|v| i32::try_from(v).ok())
         .ok_or_else(denied)?;
+    // What this check asked before for the same run stands: its right, and the service as it was asked then.
+    let right = format!("run {task_id} {generation}");
+    let service = format!(
+        "service {task_id} {generation} {connection_id} {} {}",
+        meta["revision"], meta["origin"]
+    );
     // The run's own right first: a personal task of hers that nobody else reads along.
-    authority(db, tx, task_id, generation, true).await?;
+    if !granted.contains(&right) {
+        authority(db, tx, task_id, generation, true).await?;
+        granted.insert(right);
+    }
     // What Lumen itself wrote into her calls needs no word of the service (`conversation_read`, a run's own checks).
-    if task["services"] == "unasked" {
+    if task["services"] == "unasked" || granted.contains(&service) {
         return Ok(None);
     }
     // Asking about the connection may refuse inside the database; the transaction has to stay usable.
@@ -618,6 +639,9 @@ pub(crate) async fn receipt(
         Err(error) => return Err(error),
     };
     sqlx::query(end).execute(tx.connection()).await?;
+    if closed.is_none() {
+        granted.insert(service);
+    }
     Ok(closed)
 }
 
@@ -634,8 +658,8 @@ struct TaskAuthority {
     answered: tokio::sync::Mutex<Option<Value>>,
     /// The questions of this call she has answered that a service on the stream has asked again in this exchange.
     repeated: tokio::sync::Mutex<Vec<Value>>,
-    /// Whether a call of this exchange was let out to the service.
-    sent: AtomicBool,
+    /// Set when a call of this exchange was let out to the service: what is said if its answer never comes.
+    sent: OnceLock<&'static str>,
 }
 impl TaskAuthority {
     async fn current(&self) -> Result<RequestTransaction, ApiError> {
@@ -686,7 +710,7 @@ impl TaskAuthority {
         let mut tx = self.current().await?;
         let english = crate::english::chosen(&mut tx).await?;
         let (service, _) = grants::service(&mut tx, self.ticket.connection_id, false).await?;
-        let plan = crate::mcp_questions::card(
+        let mut plan = crate::mcp_questions::card(
             english,
             service["title"].as_str().unwrap_or(""),
             record.tool(),
@@ -695,6 +719,14 @@ impl TaskAuthority {
             again,
             before,
         )?;
+        // A command waits for this call and makes it again itself (`tool_dispatch::script`).
+        if crate::mcp_receipts::by_command(&record.rpc) {
+            plan["outcome"] = json!({
+                "allowed": "she answered the service's question. Nothing was carried out yet: the command that made the call makes it again by itself. Call lumen_computer_status with that command's id and wait; do not make the call yourself",
+                "restarted": "she answered the service's question. If that call is listed as carried out, do not make it again; otherwise call lumen_computer_status with that command's id and wait: the command makes the call again by itself",
+                "declined": "she declined; nothing was carried out. Do not make that call again in this run, and say that it was not done. The command still waits: lumen_computer_status with its id and wait gives it the refusal",
+                "expired": "no answer arrived within seven days; nothing was carried out. Do not make that call again in this run, and say that it was not done. The command still waits: lumen_computer_status with its id and wait gives it the refusal"});
+        }
         crate::tool_approval::request(
             &mut tx,
             record.task,
@@ -706,6 +738,29 @@ impl TaskAuthority {
         record.finish(tx, Outcome::without_effect("asked")).await?;
         *slot = None;
         Ok(told(if again { AGAIN } else { ASKED }))
+    }
+
+    /// A change nobody watches: the call goes onto a card of the run, nothing is sent, and the run waits for her.
+    async fn hold(&self, record: &Record, command: bool) -> Result<(), ApiError> {
+        let mut tx = self.current().await?;
+        let english = crate::english::chosen(&mut tx).await?;
+        let (service, _) = grants::service(&mut tx, self.ticket.connection_id, false).await?;
+        let plan = crate::mcp_questions::permission(
+            english,
+            service["title"].as_str().unwrap_or(""),
+            record.tool(),
+            &record.arguments,
+            command,
+        )?;
+        crate::tool_approval::request(
+            &mut tx,
+            record.task,
+            self.ticket.generation,
+            record.id,
+            &plan,
+        )
+        .await?;
+        record.finish(tx, Outcome::without_effect("held")).await
     }
 }
 impl Authority for TaskAuthority {
@@ -736,29 +791,40 @@ impl Authority for TaskAuthority {
             if secret.chars().count() < 32 {
                 return Err(invalid());
             }
-            let record = Arc::new(Record::prepare(
+            let mut record = Record::prepare(
                 self.ticket.user_id,
                 self.ticket.task_id,
                 self.ticket.generation,
                 &json!({"id":self.ticket.connection_id,"revision":self.ticket.revision,"origin":self.origin}),
                 &request,
                 secret.as_bytes(),
-            )?);
-            // A system of the Infrastructure app only reads, whoever asks. A run nobody watches
-            // calls only what its service declared read-only, in every connection.
+            )?;
+            // A system of the Infrastructure app only reads, whoever asks. In a run nobody watches a call of what
+            // its service did not declare read-only waits for her on a card, in every connection; a subtask only reads
+            // (its run acts) and a Code turn cannot wait for her.
             let tool = request["params"]["name"].as_str().unwrap_or("");
+            let command = crate::mcp_receipts::by_command(&request["id"]);
+            let declared = declared_reads(self.ticket.connection_id, self.ticket.revision, tool);
+            record.reads = self.system.is_some() || declared;
+            let record = Arc::new(record);
             let exposed =
                 !self.watched && crate::acts::exposed(&mut tx, self.ticket.task_id).await?;
+            let change = self.system.is_none() && !self.watched && !declared;
+            let waits = change
+                && !self.code
+                // A subtask is not its own root.
+                && sqlx::query_scalar::<_, bool>("SELECT lumen_root($1)=$1")
+                    .bind(self.ticket.task_id)
+                    .fetch_one(tx.connection())
+                    .await?;
             let refusal = match self.system {
-                _ if exposed => Some(EXPOSED),
+                // After private and foreign content nothing is looked up any more; a change she sees first.
+                _ if exposed && !waits => Some(EXPOSED),
                 Some(system) if !crate::infrastructure::reads(&mut tx, system, tool).await? => {
                     Some(crate::infrastructure::REFUSED)
                 }
-                None if !self.watched
-                    && !declared_reads(self.ticket.connection_id, self.ticket.revision, tool) =>
-                {
-                    Some(UNWATCHED)
-                }
+                _ if command && self.origin.starts_with("desktop://") => Some(HERS),
+                _ if change && !waits => Some(UNWATCHED),
                 _ => None,
             };
             if let Some(refusal) = refusal {
@@ -782,15 +848,23 @@ impl Authority for TaskAuthority {
                     *slot = None;
                     return Err(DECLINED);
                 }
-                Some(Answered::Yes(plan)) => *self.answered.lock().await = Some(plan),
-                None => {}
+                // Her answer to the service's own question goes with the call; her permission only lets it go.
+                Some(Answered::Yes(plan)) if plan["question"]["forms"] != json!([]) => {
+                    *self.answered.lock().await = Some(plan)
+                }
+                None if waits => {
+                    self.hold(&record, command).await?;
+                    *slot = None;
+                    return Err(HELD);
+                }
+                Some(Answered::Yes(_)) | None => {}
             }
-            self.sent.store(true, Ordering::Release);
+            let _ = self.sent.set(if record.reads { UNREAD } else { UNCLEAR });
             Ok(())
         })
     }
     fn unanswered(&self) -> Option<&'static str> {
-        self.sent.load(Ordering::Acquire).then_some(UNCLEAR)
+        self.sent.get().copied()
     }
     fn outgoing(&self, mut payload: Value) -> BoxFuture<'_, Result<Option<Value>, ApiError>> {
         Box::pin(async move {
@@ -927,7 +1001,7 @@ async fn proxy(
         record: tokio::sync::Mutex::new(None),
         answered: tokio::sync::Mutex::new(None),
         repeated: tokio::sync::Mutex::new(Vec::new()),
-        sent: AtomicBool::new(false),
+        sent: OnceLock::new(),
     });
     let cfg = &access.config;
     let mut outgoing = HeaderMap::new();
@@ -1055,5 +1129,20 @@ mod tests {
         }
         let mut plain = json!({"method":"notifications/initialized"});
         assert!(!capable(&mut plain, true) && plain.get("params").is_none());
+    }
+
+    #[test]
+    fn what_a_service_declared_stays_known_beside_many_others() {
+        let reading = |name: &str| json!({"name":name,"annotations":{"readOnlyHint":true}});
+        let id = Uuid::from_u128(1);
+        declare(id, 1, &[reading("a")]);
+        declare(id, 1, &[reading("b")]);
+        for other in 2..400 {
+            declare(Uuid::from_u128(other), 1, &[reading("a")]);
+        }
+        assert!(declared_reads(id, 1, "a") && declared_reads(id, 1, "b"));
+        declare(id, 2, &[reading("b")]);
+        assert!(!declared_reads(id, 1, "a") && !declared_reads(id, 2, "a"));
+        assert!(declared_reads(id, 2, "b"));
     }
 }

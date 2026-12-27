@@ -64,8 +64,11 @@ async (page, screenshot) => {
   await form.getByLabel("Kennung (Client-ID)").fill("typed-client");
   await form.getByLabel("Geheimnis (Client-Secret), falls der Dienst eines ausgibt").fill("typed-secret");
   const posted = page.waitForRequest(request => request.method() === "POST" && request.url().endsWith(`/services/mcp/${id}/oauth`));
+  // The form goes while the sign-in is prepared and comes back anew with the next answer.
+  const answered = page.waitForResponse(response => response.request().method() === "GET" && response.url().endsWith(`/services/mcp/${id}/oauth`));
   await form.getByLabel("Kennung (Client-ID)").press("Enter");
   const typed = (await posted).postDataJSON();
+  await answered;
   assert(JSON.stringify(typed) === JSON.stringify({client_id: "typed-client", client_secret: "typed-secret", scopes: rights}), "Enter sends the typed client: " + JSON.stringify(typed));
   await group.waitFor();
 

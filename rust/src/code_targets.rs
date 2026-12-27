@@ -1,5 +1,6 @@
 //! Operator-only build target management; project/device grants cannot register execution hosts.
 //! The code runtime owns the encrypted target registry; this module only authorizes and relays.
+use crate::held::Watched as _;
 use crate::{
     access::{Database, Device, RequestTransaction, Scope},
     api::ApiError,
@@ -61,7 +62,7 @@ pub(crate) async fn exchange(
             .header("content-type", "application/json")
             .body(value.to_string());
     }
-    let response = request.send().await.map_err(|_| DOWN)?;
+    let response = request.watched().send().await.map_err(|_| DOWN)?;
     let status = response.status();
     let body = response.bytes().await.map_err(|_| DOWN)?;
     Ok((status, serde_json::from_slice(&body).ok()))
@@ -134,11 +135,15 @@ pub(crate) async fn list(
     State(db): State<Database>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-    let mut tx = operator(&db, &headers, &Method::GET).await?;
+    operator(&db, &headers, &Method::GET)
+        .await?
+        .commit()
+        .await?;
     let mut result = match runtime(Method::GET, "", None).await {
         Ok(value) => value,
         Err(response) => return Ok(*response),
     };
+    let mut tx = operator(&db, &headers, &Method::GET).await?;
     sqlx::query("RESET ROLE").execute(tx.connection()).await?;
     let owners: SqlJson<Value> = sqlx::query_scalar("SELECT coalesce(jsonb_agg(jsonb_build_object('id',id,'name',name,'email',email) ORDER BY name,id),'[]') FROM (SELECT id,name,email FROM users WHERE active ORDER BY name,id LIMIT 1000) u")
         .fetch_one(tx.connection())

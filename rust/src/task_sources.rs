@@ -25,6 +25,10 @@ fn reference() -> String {
     "reference".into()
 }
 impl Source {
+    /// A reference to a note is the note, whichever version it has by now; a copy is the text the person confirmed.
+    pub(crate) fn named(&self) -> bool {
+        self.kind == "note" && self.mode == "reference"
+    }
     pub(crate) fn normalize(&mut self) -> Result<(), ApiError> {
         let revision = crate::project_collections::revision(&self.revision)?;
         if revision > i64::from(i32::MAX)
@@ -129,7 +133,8 @@ async fn bounded(
                 "Diese Notiz ist für Lumen gesperrt. Bitte zuerst in Lumen Notes freigeben.",
             ));
         }
-        if row.0["revision"] != source.revision {
+        let named = source.named();
+        if !named && row.0["revision"] != source.revision {
             return Err(ApiError(
                 StatusCode::CONFLICT,
                 if source.kind == "note" {
@@ -160,12 +165,19 @@ async fn bounded(
             .bind(limit)
             .fetch_optional(tx.connection())
             .await?;
-        if current.is_none_or(|v| v.0 != row.0) {
-            return Err(ApiError(
+        // Somebody may have gone on writing in a named note until the lock stood.
+        let row = current
+            .filter(|current| {
+                current.0 == row.0
+                    || named
+                        && ["owner", "allowed"]
+                            .iter()
+                            .all(|key| current.0[*key] == row.0[*key])
+            })
+            .ok_or(ApiError(
                 StatusCode::CONFLICT,
                 "Die Quelle wurde geändert oder entzogen.",
-            ));
-        }
+            ))?;
         let text = row.0["text"].as_str().ok_or_else(invalid)?;
         if !whole && text.chars().count() > 60000 {
             return Err(ApiError(
@@ -182,6 +194,7 @@ async fn bounded(
         }
         let mut value = serde_json::to_value(source).map_err(|_| invalid())?;
         value["title"] = row.0["title"].clone();
+        value["revision"] = row.0["revision"].clone();
         if source.mode == "copy" {
             value["text"] = json!(text);
         }
@@ -307,6 +320,14 @@ pub(crate) async fn scalar_copy(
     origin: &str,
 ) -> Result<Value, ApiError> {
     let mut source = source.clone();
+    if source.kind == "note" {
+        // The task names the note; the device is given it as it stands.
+        let now: Option<i32> = sqlx::query_scalar("SELECT revision FROM documents WHERE id=$1")
+            .bind(source.id)
+            .fetch_optional(tx.connection())
+            .await?;
+        source.revision = now.map_or(source.revision, |now| json!(now));
+    }
     source.mode = "copy".into();
     Ok(scalars(tx, &[source], &[], &Owner(tx.session.id, None), origin).await?[0].clone())
 }

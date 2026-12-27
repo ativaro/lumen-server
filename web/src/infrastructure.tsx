@@ -1,15 +1,17 @@
 import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
 import { ArrowLeft, Plus, X } from "lucide-react";
 import { api as request, states, stateLabel, waitsForProvider, type Task } from "./api";
-import { presentationLink } from "./app-routes";
+import { isMobilePresentation, presentationLink } from "./app-routes";
 import { calendarDay } from "./calendar-layout";
 import { Answer } from "./answer";
 import { ProviderNote } from "./conversations";
 import { locale, tr } from "./i18n";
 import { InChat } from "./chat-links";
 import { connectionPlace } from "./remote-mcp";
+import { AllowAddresses, missingSignIn, signInAddress, SignInFields } from "./service-setup";
 import { LumenHalo } from "./lumen-halo";
 import { ToolActivity } from "./tool-activity";
+import { RunCards, useWoken } from "./run-cards";
 import "./infrastructure.css";
 
 // The Bestand the page shows: the person's own, or one shared with them (`?owner=` in the address). Every request of the app
@@ -62,7 +64,7 @@ const pointName = (what: string) => { const now = new Date(), two = (n: number) 
 // A note of the app's one collection „Infrastruktur“ as it holds for a system: its own note (`profile`), or a task
 // whose note has a section that names the system; a task carries what the server read from that section.
 type Note = { id: string; title: string; kind: "profile" | "guide" | "note"; name?: string; hash?: string; state?: "approved" | "changed" | "draft";
-  purpose?: string; commands?: Command[]; sources?: string[]; problem?: string; approval_id?: string; approved?: string; approved_name?: string;
+  purpose?: string; commands?: Command[]; sources?: string[]; senders?: string[]; problem?: string; approval_id?: string; approved?: string; approved_name?: string;
   // Lumen drafted it in a run, and nobody changed it since. `barred`: why it never gets a Dauerfreigabe, as the server checks it.
   drafted?: boolean; barred?: string };
 type Access = { id: string; hostname: string; port: number; user: string; fingerprint: string; public_key: string };
@@ -127,13 +129,21 @@ type Proposal = { id: string; system_id: string; guide: string; line: string; re
   // A plan has several steps that run in order after one yes; a single line is a plan of one step.
   // A restore point made first is `before`, a line of the way back `back` (of an action or of a plan).
   // `free`: the line stands in no approved task; Lumen wrote it, with the page it read for it in `source`, or without (shown „ohne Quelle“).
-  steps: { kind: "reads" | "changes"; line: string; hash: string; guide: string; state: "waiting" | "running" | "completed" | "failed" | "uncertain" | "skipped"; detail?: string; output?: string; role?: "before" | "back";
-    free: boolean; source?: string | null }[] };
+  steps: { kind: "reads" | "changes"; line: string; hash: string; guide: string; state: "waiting" | "running" | "completed" | "failed" | "uncertain" | "skipped"; detail?: string; output?: string; more?: boolean; role?: "before" | "back";
+    free: boolean; source?: string | null; input?: string | null }[] };
 // A plan whose change comes from an approved task bears its name; one whose change stands in no task is Lumen's plan.
 const planName = (row: Proposal) => row.guide || tr("Plan von Lumen");
 // What a plan runs: its lines with their kinds and roles. One plan for several systems has the same at each.
-const shape = (row: Proposal) => JSON.stringify(row.steps.map(step => [step.kind, step.line, step.role ?? ""]));
+const shape = (row: Proposal) => JSON.stringify(row.steps.map(step => [step.kind, step.line, step.role ?? "", step.input ?? ""]));
+// A plan that only reads changes nothing.
+const onlyReads = (row: Proposal) => row.steps.every(step => step.kind === "reads");
 const stepMarks = { waiting: "…", running: "●", completed: "✓", failed: "✕", uncertain: "?", skipped: "–" } as const;
+// What a command reads on its input, word for word; a long text is folded, never cut.
+function Fed({ text }: { text: string }) {
+  const rows = text.replace(/\n$/, "").split("\n").length;
+  return <details className="infra-fed" open={rows <= 12 && text.length <= 600}>
+    <summary>{tr("Text für den Befehl")} · {rows === 1 ? tr("1 Zeile") : `${rows} ${tr("Zeilen")}`}</summary><code className="infra-cmd">{text}</code></details>;
+}
 type Intro = { title: string; hash: string; purpose: string; commands: Command[] };
 // How a system is reached: Lumen's own SSH key, a stored service access (web interface) or a remote MCP connection.
 type Way = "ssh" | "api" | "mcp";
@@ -152,7 +162,8 @@ type Ist = { name?: string; desired?: string; point: string; holds: "yes" | "no"
   changed_by: "lumen" | "other" | null; at?: string; system_id?: string; finding_id?: string | null };
 // A vendor's security notice that fits the version Lumen read at a system. It is data and starts nothing.
 // A Wunsch: someone asked for something about the owner's IT in a mail or in a conversation. It is never a yes;
-// `checked` is how the server sees its sender now, against the owner's contacts, directory and own addresses.
+// `checked` is how the server sees its sender now, against the owner's contacts and directory, the accounts of this
+// server and the owner's own addresses.
 type Wish = { id: string; via: "mail" | "conversation"; message_id: string | null; name: string; address: string; quote: string; what: string;
   system_id: string | null; guide: string | null; state: "open" | "prepared" | "declined"; run_task: string | null; asked: string; decided: string | null;
   checked: { sender: "known" | "owner" | "lookalike" | "unknown"; name?: string; address?: string; reply_to?: string } };
@@ -161,13 +172,11 @@ const asker = (row: Wish) => row.checked.sender === "owner" ? tr("Du") : row.nam
 const doubtful = (row: Wish) => row.checked.sender === "lookalike" || row.checked.sender === "unknown";
 type Advisory = { id: string; title: string; text: string; severity: "notice" | "important"; affects: string; fixed: string; url: string; source: string; read: string;
   dismissed: string | null; systems: { system_id: string; version: string; at: string }[] };
-type Plan = { id: string; area: Area; title: string; summary: string; duration: string; risk: "low" | "medium" | "high"; rollback: string;
-  steps: { kind: "reads" | "changes"; title: string; text: string }[]; system_id: string | null; sources: Source[]; created: string };
 type Entry = { id: string; at: string; name: string; label: string; state: string; refused: boolean; tool: string | null; connection_id: string | null;
   system_id: string | null; command: string | null; error: string | null;
   // How a web interface answered the call: its HTTP status.
   http?: number | null };
-type State = { systems: System[]; findings: Finding[]; plans: Plan[]; connections: Connection[]; services: Service[]; log: Entry[]; intro: Intro; can_add_ssh: boolean; admin: boolean; ranges: string[]; objects: Thing[]; proposals: Proposal[]; stopped: boolean;
+type State = { systems: System[]; findings: Finding[]; connections: Connection[]; services: Service[]; log: Entry[]; intro: Intro; can_add_ssh: boolean; admin: boolean; ranges: string[]; objects: Thing[]; proposals: Proposal[]; stopped: boolean;
   checked: string | null; last_run: { task_id: string; state: string; started: string; refused?: boolean | null } | null;
   metrics: Metric[]; thresholds: Threshold[]; incidents: Incident[]; events: EventInput[];
   // The Soll with the latest Ist of each point at each system, and the Herstellermeldungen that fit a system now.
@@ -175,7 +184,7 @@ type State = { systems: System[]; findings: Finding[]; plans: Plan[]; connection
   // The Dauerfreigaben, live ones first, and the groups whose Störfälle wake the owner.
   standing: Standing[]; wake_groups: string[]; bestand: Bestand; stopped_name: string; outposts?: Outpost[] };
 // The owner's yes in advance for many runs of one task, given in the browser for exactly the content read, within fixed limits.
-type Standing = { id: string; guide: string; note_id: string; systems: string[]; content: Record<string, string>; incident: boolean; days: number[];
+type Standing = { id: string; guide: string; note_id: string; senders?: string[]; no_restore?: string[]; systems: string[]; content: Record<string, string>; incident: boolean; days: number[];
   from: number; to: number; most: number; until: string; granted: string; granted_name: string; resting: string | null; resting_detail: string;
   revoked: string | null; revoked_name: string; runs: number; last: string | null; kennung: string; when: string; how_many: string;
   state: "active" | "resting" | "lapsed" | "expired" | "revoked" };
@@ -186,17 +195,21 @@ const weekdays: [number, string][] = [[1, "Mo"], [2, "Di"], [3, "Mi"], [4, "Do"]
 // „…“ in the first stands for the Kennung: the first eight characters of the hash of what was read.
 const standingFixed = [
   "Gilt nur für genau diesen Inhalt (Kennung …). Ändert jemand die Aufgabe, erlischt die Dauerfreigabe.",
-  "Immer mit Vorprüfung, Sicherungspunkt, Änderung und Nachprüfung.",
+  "Immer mit Vorprüfung, Sicherungspunkt, Änderung und Nachprüfung. Nur Cloud-Dienste kennen keinen Sicherungspunkt; dort bleibt der Rückweg.",
+  "Nach einer Mail handelt Lumen nur allein, wenn die Aufgabe den Absender nennt und Lumen ihn geprüft hat.",
+  "Eine alte Mail zählt wieder, solange sie im Eingang liegt: Ein Konto, das du von Hand wieder geöffnet hast, kann sie im nächsten Fenster erneut sperren.",
+  "Was die lesenden Zeilen ausgeben, gilt als Teil der Aufgabe, auch wenn darin Text von anderen steht, etwa in einem Protokoll.",
   "Schlägt die Nachprüfung fehl: Rückweg, anhalten, die Dauerfreigabe ruht, du bekommst eine Mitteilung.",
   "Not-Aus geht vor. Widerrufen kannst du jederzeit; es wirkt vor dem nächsten Schritt.",
   "Jeder Lauf steht im Verlauf und im Änderungsprotokoll, mit dem Vermerk „allein gelaufen“.",
   "Erteilen geht nur hier im Browser – nicht aus einem Gespräch, einem Wunsch, einem Ereignis oder vom Handy. Lumen kann eine Dauerfreigabe vorschlagen, nie erteilen.",
-  "Nie per Dauerfreigabe: Löschen, Bereitstellen, Aktionen im Bestand und Aufgaben zu Konten, Passwörtern, Zugriffen und Schlüsseln."];
+  "Bei Konten nur Anlegen, Sperren und eine feste Gruppe, nie im Störfall. Geht danach etwas schief, bleibt das Konto, wie es ist, und du liest, was geschehen ist. Hat der Lauf etwas anderes gelesen als die Aufgabe nennt, fragt Lumen.",
+  "Nie per Dauerfreigabe: Löschen, Passwörter, zweiter Faktor, Schlüssel, Rechte, Bereitstellen und Aktionen im Bestand. Solche Zeilen erkennt Lumen nur an festen Wörtern, nicht an der Wirkung einer Zeile, und darum nicht jede: Lies die Zeilen selbst."];
 type Role = "owner" | "read" | "change" | "manage";
 // Whose Bestand the page shows, the person's role there, who else looks after it, and on one's own page the Bestände shared with one.
 type Bestand = { owner: { id: string; name: string }; me: string; own: boolean; role: Role;
   people: { id: string; name?: string; email?: string; role: Exclude<Role, "owner">; notify: boolean; added_name: string; added: string }[];
-  shared: { owner_id: string; name: string; role: Exclude<Role, "owner"> }[] };
+  shared: { owner_id: string; name: string; role: Exclude<Role, "owner">; notify: boolean; wake: boolean }[] };
 // A Messwert: a reading line the server sends on its own every few minutes, with its latest value, the Schwelle that holds for it
 // (the system's own or its group's), what Lumen proposed and a breach that holds. Its course comes only for the system shown.
 type Urgency = "notice" | "important" | "urgent";
@@ -304,9 +317,9 @@ const findingSaid = (row: Finding, text: string) => row.desired?.changed_by === 
 const hostOf = (url: string) => { try { return new URL(url).host; } catch { return url; } };
 const rules = [
   "Ohne deine Erlaubnis ändert Lumen an deinen Systemen nichts: für einen Plan, oder im Voraus als Dauerfreigabe, die nur du im Browser erteilst.",
-  "Eine Dauerfreigabe gilt für genau den Inhalt einer Aufgabe, den du gelesen hast, in einem Fenster oder bei einem Störfall, für die Systeme, die du wählst, höchstens so oft wie festgelegt und bis zu ihrem Ablauf. Jeder Lauf prüft vorher, legt einen Sicherungspunkt an, ändert und prüft nach; schlägt das fehl, geht Lumen den Rückweg, hält an, und die Dauerfreigabe ruht. Löschen, Bereitstellen, Aktionen im Bestand und Aufgaben zu Konten, Passwörtern, Zugriffen und Schlüsseln gehen nie per Dauerfreigabe.",
+  "Eine Dauerfreigabe gilt für genau den Inhalt einer Aufgabe, den du gelesen hast, in einem Fenster oder bei einem Störfall, für die Systeme, die du wählst, höchstens so oft wie festgelegt und bis zu ihrem Ablauf. Jeder Lauf prüft vorher, legt einen Sicherungspunkt an (außer bei Cloud-Diensten), ändert und prüft nach; schlägt das fehl, geht Lumen den Rückweg, hält an, und die Dauerfreigabe ruht. Bei Konten gehen nur Anlegen, Sperren und eine feste Gruppe, und der Rückweg lässt sie, wie sie sind. Löschen, Passwörter, zweiter Faktor, Schlüssel, Rechte, Bereitstellen und Aktionen im Bestand gehen nie per Dauerfreigabe. Solche Zeilen erkennt Lumen nur an festen Wörtern, nicht an der Wirkung einer Zeile, und darum nicht jede.",
   "Ändern kann Lumen nur an Systemen, die du auf „mit Erlaubnis ändern“ gestellt hast, und nur mit einem Plan, den du erlaubst. Zeilen, die in keiner freigegebenen Aufgabe stehen, schreibt Lumen selbst; hat es dafür eine Seite gelesen, nennt der Plan sie als Quelle, sonst steht dort „ohne Quelle“. Den Rumpf eines Aufrufs siehst du wörtlich in seiner Zeile; ein anderer Rumpf ist ein anderer Plan und braucht eine neue Erlaubnis.",
-  "Jede Änderung braucht genau eine Erlaubnis im Browser: einmal für einen Plan, dessen Zeilen du alle siehst, in ihrer Reihenfolge. Danach laufen genau diese Zeilen über den Zugang des Systems, nie über einen Lesezugang. Ein Vorschlag verfällt nach sieben Tagen; ändert sich bis dahin eine Aufgabe, aus der eine Zeile stammt, die Zielfreigabe, die Stufe oder die Sperre, wird nichts ausgeführt.",
+  "Jede Änderung braucht genau eine Erlaubnis im Browser oder am Handy: einmal für einen Plan, dessen Zeilen du alle siehst, in ihrer Reihenfolge. Danach laufen genau diese Zeilen über den Zugang des Systems, nie über einen Lesezugang. Ein Vorschlag verfällt nach sieben Tagen; ändert sich bis dahin eine Aufgabe, aus der eine Zeile stammt, die Zielfreigabe, die Stufe oder die Sperre, wird nichts ausgeführt.",
   "Eine Aktion im Bestand (Starten, Stoppen, Neu starten, Sicherungspunkt anlegen, Auf Sicherungspunkt zurücksetzen, Löschen) ist eine ändernde Zeile aus der freigegebenen Aufgabe „Steuern“ des Systems, Bereitstellen eine Zeile aus der Aufgabe „Bereitstellen“. Mit deinem Klick auf „Ausführen“ oder „Anlegen“ erlaubst du genau diese Zeilen; Lumen setzt nur den Namen des Bausteins und deine Angaben ein und liest danach den Betrieb. Löschen verlangt den Namen des Bausteins und geht nur einzeln.",
   "Auf einem System läuft höchstens eine Änderung zugleich. Jede Ausführung schreibt der Server ins Änderungsprotokoll in Notes.",
   "Ein Soll, eine Abweichung und eine Herstellermeldung erlauben nichts. Beheben und Aktualisieren gehen nur als Plan, den du erlaubst; eine Herstellermeldung zählt nur, wenn Lumen die Version am System selbst gelesen hat.",
@@ -326,9 +339,10 @@ const rules = [
 const guideStates = { approved: ["ok", "freigegeben"], changed: ["warn", "geändert, neu freigeben"], draft: ["warn", "Entwurf"] } as const;
 // A task that only reads its system (such as „Zustand prüfen“ or „Bestand lesen“): what Lumen drafts it for is reading.
 const reads = (note: Note) => !!note.commands?.length && note.commands.every(line => line.kind !== "changes" && !line.action);
-// The newest call at a web system that it answered with 401 or 403: the key or the way it is sent is wrong.
+// The newest call at a web system that did not get past its key: the status where the system answered it with 401 or
+// 403, or what the server says where the sign-in before the call failed and nothing was sent. 0: neither.
 const unaccepted = (log: Entry[], id: string) => { const last = log.find(row => row.system_id === id && row.name === "lumen_infrastructure_run");
-  return last?.http === 401 || last?.http === 403 ? last.http : 0; };
+  return last?.http === 401 || last?.http === 403 ? last.http : /Die (Adresse der )?Anmeldung /.test(last?.error ?? "") ? last!.error! : 0; };
 const guidesOf = (row: System) => row.notes.filter(note => note.kind === "guide");
 // What waits for the owner's approval, where an approval does something. A system with a Lesezugang is read without
 // tasks: a task there that only reads asks for nothing. A system whose only access is its Lesezugang is never changed:
@@ -572,7 +586,7 @@ function WishView({ row, system, busy, canCreate, close, decline, prepare }: { r
       <div className="infra-sheet-body">
         <p className="muted">{[row.name && row.address, tr(row.via === "mail" ? "Inbox" : "Gespräch"), when(row.asked)].filter(Boolean).join(" · ")}</p>
         <blockquote className="infra-quote">{row.quote}</blockquote>
-        {seen.sender === "known" ? <p><Status kind="ok">{tr("Absender geprüft")}</Status> <span className="muted">{tr("Steht in deinen Kontakten als")} {seen.name} &lt;{seen.address}&gt;.</span></p>
+        {seen.sender === "known" ? <p><Status kind="ok">{tr("Absender bekannt")}</Status> <span className="muted">{tr("Bekannt als")} {seen.name}{seen.address && <> &lt;{seen.address}&gt;</>}.</span></p>
           : seen.sender === "owner" ? <p><Status kind="ok">{tr("Von dir")}</Status></p>
           : seen.sender === "lookalike" ? <><p><Status kind="bad">{tr("Ähnlicher Absender")}</Status></p>
             <p>{seen.reply_to ? <>{tr("Kommt von")} {seen.address}, {tr("aber Antworten gingen an")} {seen.reply_to}. {tr("Lumen bereitet nichts vor.")}</>
@@ -696,7 +710,7 @@ function SystemIncidents({ system, rows, input, busy, run, reload, open }: { sys
 export function Infrastructure({ canCreate, openNote, jump, onDirty }: { canCreate: boolean; openNote: (id: string) => void; jump?: { kind: string; id: string; task?: string }; onDirty?: (value: boolean) => void }) {
   const [state, setState] = useState<State | null>(null), [tab, setTab] = useState<Tab>("today"), [error, setError] = useState(""),
     [task, setTask] = useState<Task | null>(null), [asked, setAsked] = useState(""), [prompt, setPrompt] = useState(""), [busy, setBusy] = useState(false),
-    [selected, setSelected] = useState(""), [adding, setAdding] = useState(false), [side, setSide] = useState(false),
+    [adding, setAdding] = useState(false), [side, setSide] = useState(false),
     [opened, setOpened] = useState(""), [area, setArea] = useState<Area | "">(""), [viewing, setViewing] = useState(""), [drafting, setDrafting] = useState<string[] | null>(null), [deciding, setDeciding] = useState(""),
     // The page of the inventory: a system (`opened`), its settings (`pane`) or a part beneath it (`part`); `aspect` is the chosen state.
     [part, setPart] = useState(""), [pane, setPane] = useState<Pane | "">(""), [aspect, setAspect] = useState<Aspect | "">(""), [said, setSaid] = useState(""),
@@ -728,6 +742,9 @@ export function Infrastructure({ canCreate, openNote, jump, onDirty }: { canCrea
     return () => { alive.current = false; };
   }, []);
   const active = !!task && !terminal(task.state);
+  // Only a run of her own is hers to decide; „System hinzufügen“ follows its own run itself.
+  const hers = !!task && (mine || !owner);
+  useWoken(hers && !adding ? task : null, setTask);
   useEffect(() => {
     if (!task || !active) return;
     const controller = new AbortController(); let fetching = false;
@@ -816,12 +833,12 @@ export function Infrastructure({ canCreate, openNote, jump, onDirty }: { canCrea
     return made;
   };
   const top = () => { if (view.current) view.current.scrollTop = 0; };
-  const go = (next: Tab) => { setTab(next); setOpened(""); setPane(""); setPart(""); setAspect(""); setSelected(""); setIncident(""); top(); };
+  const go = (next: Tab) => { setTab(next); setOpened(""); setPane(""); setPart(""); setAspect(""); setIncident(""); top(); };
   const openIncident = (id: string) => { go("today"); setIncident(id); };
   // A system, its settings or a part, always on the page of the inventory.
-  const openSystem = (id: string, state: Aspect | "" = "") => { setTab("inventory"); setSelected(""); setPart(""); setPane(""); setOpened(id); setAspect(state); top(); };
+  const openSystem = (id: string, state: Aspect | "" = "") => { setTab("inventory"); setPart(""); setPane(""); setOpened(id); setAspect(state); top(); };
   const openPart = (id: string, state: Aspect | "" = "") => id.startsWith("system:") ? openSystem(id.slice(7), state)
-    : (setTab("inventory"), setSelected(""), setOpened(""), setPane(""), setPart(id), setAspect(state), top());
+    : (setTab("inventory"), setOpened(""), setPane(""), setPart(id), setAspect(state), top());
   const openPane = (id: string, next: Pane) => { setTab("inventory"); setPart(""); setOpened(id); setPane(next); top(); };
   // Another Bestand, or one's own again (`""`): the page starts over there.
   const openBestand = (id: string) => {
@@ -833,7 +850,7 @@ export function Infrastructure({ canCreate, openNote, jump, onDirty }: { canCrea
   if (!state) return <div className="infra"><header className="infra-head"><h1 tabIndex={-1}>{tr("Infrastruktur")}</h1></header>
     {error ? <p className="error" role="alert">{error}</p> : <p role="status" className="muted">{tr("Lädt")} …</p>}</div>;
 
-  const { systems, findings, plans, objects, last_run: last } = state;
+  const { systems, findings, objects, last_run: last } = state;
   const checked = !!state.checked;
   const system = (id: string | null) => systems.find(row => row.id === id);
   // What stands in the way of reaching a system, in a few words; nothing when Lumen reaches it.
@@ -872,8 +889,7 @@ export function Infrastructure({ canCreate, openNote, jump, onDirty }: { canCrea
   const awaited = (rows: Proposal[]) => rows.length > 0 && <><h2>{tr("Wartet auf deine Erlaubnis")}</h2><ul className="infra-rows">{rows.map(proposalRow)}</ul></>;
   // Findings, the ones that need the owner most first.
   const found = findings.filter(row => row.kind === "finding").sort((a, b) => rank.indexOf(b.severity as Grade) - rank.indexOf(a.severity as Grade));
-  const read = [...new Map([...findings, ...plans].flatMap(row => row.sources).sort((a, b) => a.read.localeCompare(b.read)).map(row => [row.url, row])).values()].reverse();
-  const plan = plans.find(row => row.id === selected);
+  const read = [...new Map(findings.flatMap(row => row.sources).sort((a, b) => a.read.localeCompare(b.read)).map(row => [row.url, row])).values()].reverse();
   const aspectWord = (row: Finding) => aspects.find(([id]) => id === row.aspect)?.[1] ?? "";
   const finding = (row: Finding) => <li key={row.id} className="infra-row">
     {row.kind === "finding" && row.severity !== "info" && <Mark grade={row.severity}/>}
@@ -920,21 +936,6 @@ export function Infrastructure({ canCreate, openNote, jump, onDirty }: { canCrea
       <button data-need="owner" className="primary" onClick={() => { go("inventory"); setAdding(true); }}><Plus size={16}/>{tr("System hinzufügen")}</button></div>
     : incident ? <IncidentView key={incident} id={incident} systems={systems} busy={busy} back={() => setIncident("")} openSystem={openSystem} decide={setDeciding}
       openNote={openNote} run={run} reload={load}/>
-    : plan ? <>
-      <p><button className="secondary" onClick={() => setSelected("")}><ArrowLeft size={16}/>{tr("Heute")}</button></p>
-      <article className="infra-card">
-      <div className="infra-bar"><h2>{tr("Plan")}: {plan.title}</h2><Status kind="info">{tr("Entwurf von Lumen")}</Status></div>
-      <p className="muted">{tr("Dauer")}: {plan.duration} · {tr(risks[plan.risk][1])} · {tr("vorgelegt")} {when(plan.created)}</p>
-      {plan.summary && <p className="infra-text">{plan.summary}</p>}
-      <h3>{tr("Rückweg")}</h3><p className="infra-text">{plan.rollback}</p>
-      <h3>{tr("Schritte")}</h3>
-      <ol className="infra-steps">{plan.steps.map((step, index) => <li key={index}><span aria-hidden="true">{index + 1}</span>
-        <div><strong>{step.title}</strong>{step.text && <p className="infra-text">{step.text}</p>}</div>
-        <span className={"infra-kind" + (step.kind === "changes" ? " changes" : "")}>{tr(step.kind === "changes" ? "ändert" : "liest nur")}</span></li>)}</ol>
-      <Sources rows={plan.sources}/>
-      <div className="infra-bar"><p className="muted">{tr("Lumen zeigt den Plan nur. Ausgeführt wird nichts.")}</p>
-        <button data-need="change" className="secondary" disabled={busy} onClick={() => void run(async () => { await api("/infrastructure/plans/" + plan.id, undefined, "DELETE"); setSelected(""); await load(); })}>{tr("Plan entfernen")}</button></div>
-      </article></>
     : <>
       <h2>{tr("Braucht dich")}</h2>
       {needing ? <ul className="infra-rows">
@@ -973,14 +974,11 @@ export function Infrastructure({ canCreate, openNote, jump, onDirty }: { canCrea
         <small>{tr("Ansehen")}</small></button></li>)}</ul>
         : <p className="muted">{tr("Keine offenen Wünsche. Bitten aus Mails und Gesprächen landen hier.")}</p>}
       <h2>{tr("Steht an")}</h2>
-      {soon.length + plans.length ? <ul className="infra-rows">
+      {soon.length ? <ul className="infra-rows">
         {soon.map((row, index) => { const target = row.thing ?? (row.system_id ? "system:" + row.system_id : ""), inner = <>{dueIn(row.due)}
           <div><strong>{row.name}</strong><small>{[row.what, system(row.system_id)?.name, row.note].filter(Boolean).join(" · ")}</small></div></>;
           return <li key={index}>{target ? <button className="infra-row" onClick={() => openPart(target)}>{inner}<small>{tr("Ansehen")}</small></button> : <div className="infra-row">{inner}</div>}</li>; })}
-        {plans.map(row => <li key={row.id}><button className="infra-row" onClick={() => { setSelected(row.id); if (view.current) view.current.scrollTop = 0; }}>
-          <Status kind={risks[row.risk][0]}>{tr(risks[row.risk][1])}</Status>
-          <div><strong>{row.title}</strong><small>{[system(row.system_id)?.name, row.duration].filter(Boolean).join(" · ")}</small></div><small>{tr("Plan ansehen")}</small></button></li>)}
-      </ul> : <p className="muted">{tr("In den nächsten 60 Tagen läuft nichts ab, und Lumen hat keinen Plan vorgelegt.")}</p>}
+      </ul> : <p className="muted">{tr("In den nächsten 60 Tagen läuft nichts ab.")}</p>}
       {systems.filter(row => row.level === "confirm").length > 1 && <div className="infra-bar"><p className="muted">{tr("Lumen prüft bei allen Systemen auf „mit Erlaubnis ändern“, was ansteht, und schlägt je System einen Plan vor. Jeder Plan braucht deine Erlaubnis.")}</p>
         <button data-need="change" className="secondary" disabled={busy || active || !canCreate} onClick={() => void order("alle-patchen", systems.filter(row => row.level === "confirm"), tr("Patche alle Systeme, nacheinander"))}>{tr("Alle Systeme patchen · nacheinander")}</button></div>}
       {deadlines.length > soon.length && <details className="infra-more"><summary>{tr("Alle Fristen")} <small>{deadlines.length}</small></summary>
@@ -1021,7 +1019,7 @@ export function Infrastructure({ canCreate, openNote, jump, onDirty }: { canCrea
         fitsHere = state.advisories.filter(row => row.systems.some(item => item.system_id === shown.id));
       const own = found.filter(row => row.system_id === shown.id && !row.object_id), loose = own.filter(row => !row.aspect);
       const beneath = objects.filter(row => row.system_id === shown.id), units = beneath.filter(row => row.role !== "service"), stores = beneath.filter(row => row.role === "service");
-      const changes = state.proposals.filter(row => row.system_id === shown.id && row.state !== "pending").slice(0, 5);
+      const changes = state.proposals.filter(row => row.system_id === shown.id && row.state !== "pending" && !onlyReads(row)).slice(0, 5);
       const at = aspects.map(([id]) => held[id].at).filter(Boolean).sort().pop();
       // The system itself as the inventory lists it: whether it runs and what it can do itself.
       const itself = parts.find(row => row.id === "system:" + shown.id)!, mine = shown.level === "confirm" && !stopped && !state.stopped ? fitting(itself) : [];
@@ -1197,7 +1195,7 @@ export function Infrastructure({ canCreate, openNote, jump, onDirty }: { canCrea
         {read.length ? <ul className="infra-rows">{read.map(row => <li key={row.url} className="infra-row"><div>
           <a href={row.url} target="_blank" rel="noreferrer noopener">{row.title}</a><small>{tr("gelesen")} {when(row.read)}</small></div></li>)}</ul>
           : <p className="muted">{tr("Noch keine Doku gelesen.")}</p>}
-        <p className="muted infra-note">{tr("Lumen liest die Doku der Hersteller mit seinen Web-Werkzeugen, bei jeder Prüfung und vor jedem Plan.")}</p></details>
+        <p className="muted infra-note">{tr("Lumen liest die Doku der Hersteller mit seinen Web-Werkzeugen, bei jeder Prüfung.")}</p></details>
     </section>
     <section>
       <h2>{tr("Protokoll")}</h2>
@@ -1265,10 +1263,12 @@ export function Infrastructure({ canCreate, openNote, jump, onDirty }: { canCrea
         : state.checked ? `${tr("Zuletzt geprüft")}: ${when(state.checked)}` : tr("Noch nicht geprüft")}</span>
       <button data-need="change" className="secondary" disabled={busy || active || !systems.length || !canCreate} onClick={() => void order("system-pruefen", systems, stateCheck())}>{tr("Jetzt prüfen")}</button>
       <button data-need="change" className="primary" disabled={!systems.length || active && !waitsForProvider(task)} onClick={() => { setSide(true); requestAnimationFrame(() => question.current?.focus()); }}>{tr("Mit Lumen besprechen")}</button>
+      {/* Lifting is for the browser. The phone app would answer the question before it with no, and nothing would happen. */}
+      {state.stopped && isMobilePresentation() ? <span className="muted" data-need="change">{tr("Aufheben geht nur im Browser.")}</span> :
       <button data-need={state.stopped ? "change" : undefined} className={"infra-stop" + (state.stopped ? " on" : "")} aria-pressed={state.stopped} disabled={busy} onClick={() => {
         if (!state.stopped || confirm(tr("Not-Aus aufheben? Danach kann Lumen wieder Änderungen vorschlagen; ausgeführt wird weiterhin jede erst mit deiner Erlaubnis.")))
           void run(async () => { await api("/infrastructure/stop", { stopped: !state.stopped }); await load(); });
-      }}>{tr(state.stopped ? "Not-Aus aufheben" : "Not-Aus")}</button>
+      }}>{tr(state.stopped ? "Not-Aus aufheben" : "Not-Aus")}</button>}
     </header>
     <div className="infra-tabs" role="group" aria-label={tr("Ansicht")}>{tabs.map(([id, label, count]) =>
       <button key={id} aria-pressed={tab === id} onClick={() => go(id)}>{tr(label)}{count > 0 && <small> {count}</small>}</button>)}</div>
@@ -1294,7 +1294,8 @@ export function Infrastructure({ canCreate, openNote, jump, onDirty }: { canCrea
           {task.error && <p className="error" role="alert">{tr(task.error)}</p>}
           <ProviderNote task={task}/>
           {!active && !task.result && !task.error && <p role="status">{tr(stateLabel(task))}</p>}
-          {/* A run that ended can still hold a step for her „erlauben“, and only her conversation answers it. */}
+          {hers && <RunCards task={task} writable={canCreate} navigation={false}/>}
+          {/* A run that ended can still hold a step for her „erlauben“: the way to her conversation stays. */}
           {(mine || !owner && task.state === "waiting_approval") && <p className="infra-bar"><a className="secondary" href={presentationLink(`/?app=conversations&task=${task.id}`)} target="_blank" rel="noopener noreferrer">{tr("Gespräch öffnen")}</a></p>}
           {active && <button data-need={mine ? undefined : "owner"} className="secondary" disabled={busy} onClick={() => void run(async () => setTask(await api<Task>("/tasks/" + task.id + "/cancel", {})))}>{tr("Stoppen")}</button>}
         </>}
@@ -1302,7 +1303,7 @@ export function Infrastructure({ canCreate, openNote, jump, onDirty }: { canCrea
           {!task && <><h3>{tr("Frag einfach")}</h3>
             <div className="infra-rows">{questions.map(text => <button type="button" key={text} className="infra-row" disabled={busy || !canCreate} onClick={() => void start(tr(text))}>{tr(text)}</button>)}</div></>}
           {owner && <p className="muted">{tr("Eine Frage zeigt nur den gespeicherten Stand. Für einen frischen Blick oder zum Ändern nimm die Knöpfe auf der Seite.")}</p>}
-          <textarea ref={question} aria-label={tr("Frage an Lumen")} maxLength={6000} rows={3} value={prompt} disabled={busy || !canCreate}
+          <textarea ref={question} aria-label={tr("Frage an Lumen")} rows={3} value={prompt} disabled={busy || !canCreate}
             placeholder={tr(task ? "Noch etwas fragen …" : "Oder frag Lumen etwas zu deinen Systemen …")} onChange={e => setPrompt(e.target.value)}
             onKeyDown={e => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); if (prompt.trim()) void start(prompt); } }}/>
           <p className="infra-bar"><button className="primary" disabled={busy || !canCreate || !prompt.trim()}>{tr("Senden")}</button>
@@ -1448,6 +1449,8 @@ function People({ bestand, busy, run, reload, open }: { bestand: Bestand; busy: 
     : "Mit „verwalten“ sieht die Person alle Läufe dieses Bestands, auch frühere, und alles, was Lumen darin gelesen hat, etwa aus Mails, Dateien und Notizen des Besitzers, aus anderen Diensten oder von dessen Rechner. Aufgaben, die sie schreibt, führt Lumen nach dem Klick des Besitzers mit dessen Rechten aus.");
   const choice = (value: string, change: (role: Exclude<Role, "owner">) => void, label: string) => <select aria-label={label} value={value} disabled={busy}
     onChange={e => change(e.target.value as Exclude<Role, "owner">)}>{(["read", "change", "manage"] as const).map(id => <option key={id} value={id}>{tr(roles[id])}</option>)}</select>;
+  // Being woken for someone else's Bestand is one's own switch, for who gets its Mitteilungen and may change it.
+  const wakeable = (row: Bestand["shared"][number]) => row.role !== "read" && row.notify;
   return <>
     <p className="muted">{tr("„lesen“ sieht alles außer Zugangsdaten und darf den Not-Aus einschalten. „mit Erlaubnis ändern“ darf auch Pläne und Aktionen erlauben oder ablehnen. „verwalten“ ändert auch Zugänge, Freigaben und wer mitbetreut. Jede Erlaubnis trägt den Namen der Person, die sie erteilt; Zugangsdaten sieht niemand.")}</p>
     <ul className="infra-rows">
@@ -1471,8 +1474,12 @@ function People({ bestand, busy, run, reload, open }: { bestand: Bestand; busy: 
       if (!confirm(tr("Diesen Bestand nicht mehr mitbetreuen? Wieder hinzufügen kann dich nur, wer ihn verwaltet."))) return;
       await api("/infrastructure/shares/" + bestand.me, undefined, "DELETE"); open(""); })}>{tr("Nicht mehr mitbetreuen")}</button></p>}
     {bestand.own && bestand.shared.length > 0 && <><h3>{tr("Mit dir geteilt")}</h3>
-      <ul className="infra-rows">{bestand.shared.map(row => <li key={row.owner_id} className="infra-row"><div><strong>{tr("Bestand von")} {row.name}</strong>
-        <small>{tr("Du darfst")}: {tr(roles[row.role])}</small></div><button className="secondary" onClick={() => open(row.owner_id)}>{tr("Öffnen")}</button></li>)}</ul></>}
+      {bestand.shared.some(wakeable) && <p className="muted">{tr("„Weckt dich“: Ein Störfall dort, den Lumen nicht in 15 Minuten selbst behebt, erreicht dich auch in deiner Ruhezeit. Sonst wartet jede Mitteilung, bis deine Ruhezeit vorbei ist.")}</p>}
+      <ul className="infra-rows">{bestand.shared.map(row => <li key={row.owner_id} className="infra-row infra-person"><div><strong>{tr("Bestand von")} {row.name}</strong>
+        <small>{tr("Du darfst")}: {tr(roles[row.role])}</small></div>
+        <div className="infra-bar">{wakeable(row) && <label><input type="checkbox" checked={row.wake} disabled={busy}
+          onChange={e => void run(async () => { await api("/infrastructure/shares/wake", { owner: row.owner_id, wake: e.target.checked }); await reload(); })}/>{tr("Weckt dich")}</label>}
+          <button className="secondary" onClick={() => open(row.owner_id)}>{tr("Öffnen")}</button></div></li>)}</ul></>}
   </>;
 }
 
@@ -1544,8 +1551,8 @@ function SwapKey({ path, cancel, done }: { path: string; cancel: () => void; don
     } catch (e) { setRefused((e as Error).message); setAnyway((e as { status?: number }).status === 424); setBusy(false); }
   };
   return <form className="infra-sub infra-fix" onSubmit={e => { e.preventDefault(); void save(true); }}>
-    <label className="infra-field">{tr("Neuer Token")}<input type="password" value={token} minLength={8} maxLength={4000} required autoFocus autoComplete="off" onChange={e => setToken(e.target.value)}/></label>
-    <label className="infra-field">{tr("Kennung (nur bei „Kennung mit Secret“, leer behält die bisherige)")}<input value={tokenId} maxLength={4000} autoComplete="off" spellCheck={false} onChange={e => setTokenId(e.target.value)}/></label>
+    <label className="infra-field">{tr("Neuer Token oder neues Geheimnis")}<input type="password" value={token} minLength={8} maxLength={4000} required autoFocus autoComplete="off" onChange={e => setToken(e.target.value)}/></label>
+    <label className="infra-field">{tr("Kennung oder Anwendungs-ID (leer behält die bisherige)")}<input value={tokenId} maxLength={4000} autoComplete="off" spellCheck={false} onChange={e => setTokenId(e.target.value)}/></label>
     {refused && <p className="error" role="alert">{refused}</p>}
     <div className="infra-links"><button className="primary" disabled={busy || token.length < 8}>{tr("Prüfen und speichern")}</button>
       {anyway && <button type="button" className="secondary" disabled={busy || token.length < 8} onClick={() => void save(false)}>{tr("Trotzdem speichern")}</button>}
@@ -1568,6 +1575,7 @@ function SystemSettings({ system, pane, choose, log, busy, canLearn, services, b
     // A second SSH account for the Lesezugang: its pending access with the key to enter; or the chosen service access.
     [reading, setReading] = useState<{ pending?: string; public_key?: string; user: string; own?: boolean; account?: Account } | null>(null), [readerUser, setReaderUser] = useState(""), [readerService, setReaderService] = useState("");
   const ssh = system.ssh, path = `/infrastructure/systems/${system.id}`, guided = system.via !== "mcp";
+  const refusal = unaccepted(log, system.id);
   const act = async (fn: () => Promise<unknown>) => {
     if (working) return;
     setWorking(true); setError("");
@@ -1676,7 +1684,7 @@ function SystemSettings({ system, pane, choose, log, busy, canLearn, services, b
       <div className="infra-set-row"><div><strong>{tr("Web-Schnittstelle")}</strong><small>{tr("Lumen ruft das System über deinen Dienstzugang auf. Die Zugangsdaten sieht Lumen nie.")}</small></div></div>
       <div className="infra-set-row"><div><strong>{tr("Dienstzugang")} „{system.service?.title ?? ""}“</strong>
         <small>{system.service ? <>{system.service.origin}{!system.service.usable && <> · {tr("Aufträge erreichen das System erst, wenn beim Dienstzugang „Auch nach Serverneustart automatisch nutzen dürfen“ gewählt ist.")}</>}</> : tr("Der Dienstzugang wurde widerrufen oder entfernt.")}
-          {unaccepted(log, system.id) > 0 && <> · {tr("Der letzte Aufruf wurde abgelehnt")} (HTTP {unaccepted(log, system.id)}). {tr("Prüfe beim Dienstzugang den Schlüssel und wie er gesendet wird.")}</>}</small></div>
+          {typeof refusal === "string" ? <> · {tr(refusal)}</> : refusal > 0 && <> · {tr("Der letzte Aufruf wurde abgelehnt")} (HTTP {refusal}). {tr("Prüfe beim Dienstzugang den Schlüssel und wie er gesendet wird.")}</>}</small></div>
         {mine ? <a className="secondary" href={`/?app=settings&section=connections&connection=${system.service?.id ?? ""}`}>{tr("In den Dienstzugängen ändern")}</a>
           // The owner's access is not in the settings of someone who manages a shared Bestand: the key is replaced here.
           : !swap && <button className="secondary" disabled={working || system.locked} onClick={() => setSwap(true)}>{tr("Token ersetzen")} …</button>}
@@ -1695,7 +1703,7 @@ function SystemSettings({ system, pane, choose, log, busy, canLearn, services, b
     <div><h2>{tr("Was Lumen darf")}</h2><p className="muted">{tr("Gilt für")} {system.name} {tr("und alles darunter.")}</p></div>
     {guided ? <div role="radiogroup" aria-label={tr("Was Lumen darf")} className="infra-set">
       {([["read", "Nur lesen", "Lumen liest Zustand und Messwerte. Änderungen schlägt Lumen nicht vor, und die Knöpfe dafür sind abgeschaltet."],
-        ["confirm", "Mit Erlaubnis ändern", "Lumen schlägt Änderungen aus freigegebenen Aufgaben vor. Ausgeführt wird erst, wenn du es im Browser erlaubst, für einen Befehl oder einmal für einen Plan."]] as const).map(([level, label, text]) =>
+        ["confirm", "Mit Erlaubnis ändern", "Lumen schlägt Änderungen aus freigegebenen Aufgaben vor. Ausgeführt wird erst, wenn du es im Browser oder am Handy erlaubst, für einen Befehl oder einmal für einen Plan."]] as const).map(([level, label, text]) =>
         <label key={level} className="infra-opt"><input type="radio" name="infra-level" checked={system.level === level} disabled={working || system.old || level === "confirm" && !!system.reader?.own}
           onChange={() => void act(() => api(path + "/level", { level }))}/><span><strong>{tr(label)}</strong><small>{tr(text)}</small></span></label>)}</div>
       : <p className="muted">{tr("Lumen nutzt nur Werkzeuge, die der Dienst selbst als lesend ausweist. Ändernde lehnt der Server ab.")}</p>}
@@ -1810,6 +1818,9 @@ function ChangeView({ proposal, system, stopped, busy, close, run, decide, allow
   // The one change of the step the server lets the person allow; offered only while no allowance holds that line.
   const change = proposal.allowable == null ? undefined : proposal.steps[proposal.allowable];
   const offered = !!change && !system?.without_asking.some(row => row.line === change.line);
+  // All lines the one yes releases: of this plan, or of every plan of the run. „Nachsehen“ only where none of them changes.
+  const released = open && run.length > 1 ? run.map(row => row.plan) : [proposal], count = released.reduce((sum, row) => sum + row.steps.length, 0);
+  const reading = released.every(onlyReads);
   // Where the lines come from: one approved task, several, or (partly) none.
   const free = proposal.steps.filter(step => step.free).length, tasks = [...new Set(proposal.steps.filter(step => !step.free && step.guide).map(step => step.guide))];
   const from = free ? free === proposal.steps.length ? tr("Plan von Lumen, aus keiner freigegebenen Aufgabe")
@@ -1820,21 +1831,23 @@ function ChangeView({ proposal, system, stopped, busy, close, run, decide, allow
     return <ol className="infra-steps infra-plan">{shown.steps.map((step, index) => { const source = shown.sources.find(row => row.url === step.source);
       return <li key={index} className={step.kind === "changes" ? "changes" : undefined}><span aria-hidden="true">{open ? index + 1 : stepMarks[step.state]}</span>
       <div><code className="infra-cmd">{step.line}</code>
+        {step.input && <Fed text={step.input}/>}
         {step.role ? <small>{tr(step.role === "before" ? "Sicherungspunkt vorher" : shown.action ? "Rückweg, nur wenn die Nachprüfung fehlschlägt" : "Rückweg, nur wenn ab der Änderung ein Schritt nicht gut ausgeht")}{step.free ? source ? <> · {tr("Quelle")}: <a href={source.url} target="_blank" rel="noreferrer noopener">{source.title}</a> ({host(source.url)})</> : <> · {tr("ohne Quelle")}</> : null}</small>
           : step.free ? <small className="infra-free">{tr("aus keiner freigegebenen Aufgabe")} · {source ? <>{tr("Quelle")}: <a href={source.url} target="_blank" rel="noreferrer noopener">{source.title}</a> ({host(source.url)})</> : tr("ohne Quelle")}</small>
           : mixed ? <small>{tr("aus der freigegebenen Aufgabe")} „{step.guide}“</small> : null}
         {!open && step.detail && <small className="infra-text">{tr(step.detail)}</small>}
-        {!open && step.output && <code className="infra-cmd infra-out">{step.output}</code>}</div>
+        {!open && step.output && <code className="infra-cmd infra-out">{step.output}</code>}
+        {!open && step.more && <small className="infra-text">{tr("Nur der Anfang. Lumen kann mehr davon lesen.")}</small>}</div>
       <span className={"infra-kind" + (step.kind === "changes" ? " changes" : "")}>{tr(step.role === "before" ? "sichert" : step.kind === "changes" ? "ändert" : step.free ? "laut Lumen nur lesend" : "liest nur")}</span></li>; })}</ol>; };
-  // All lines the one yes releases: of this plan, or of every plan of the run.
-  const count = (run.length > 1 ? run.map(row => row.plan) : [proposal]).reduce((sum, row) => sum + row.steps.length, 0);
+  const every = tr(reading ? "Du erlaubst jede gezeigte Zeile: Lumen führt genau diese" : "Du erlaubst jede gezeigte Zeile, lesend oder ändernd: Lumen führt genau diese");
   // One plan for several systems: the same lines, in the same order and roles, at each of them.
   const one = run.length > 1 && run.every(row => shape(row.plan) === shape(proposal));
   // After the yes: where the plan stands at each system.
   const stand = whole.length > 1 && !open;
   // A plan with lines from no task that ran with the yes and passed its check can become a task: Lumen drafts it, the owner
   // approves it as any other.
-  const adoptable = !!adopt && free > 0 && proposal.state === "completed" && !proposal.unasked && !proposal.action;
+  // A task's line has no text on its input.
+  const adoptable = !!adopt && free > 0 && proposal.state === "completed" && !proposal.unasked && !proposal.action && !proposal.steps.some(step => step.input);
   useEffect(() => { dialog.current?.showModal(); }, []);
   const grant = async () => {
     if (!change || working) return;
@@ -1862,18 +1875,19 @@ function ChangeView({ proposal, system, stopped, busy, close, run, decide, allow
   </dialog>;
   return <dialog ref={dialog} className="infra-dialog" aria-labelledby="infra-change-title" onClose={close}>
     <div className="infra-sheet">
-      <h2 id="infra-change-title">{proposal.action ? `${tr(actionWords[proposal.action])}: ${proposal.part ?? ""}` : tr(open ? plan ? "Plan ausführen?" : "Ausführen?" : "Änderung")}</h2>
+      <h2 id="infra-change-title">{proposal.action ? `${tr(actionWords[proposal.action])}: ${proposal.part ?? ""}` : tr(reading ? open ? "Nachsehen?" : "Nachsehen" : open ? plan ? "Plan ausführen?" : "Ausführen?" : "Änderung")}</h2>
       <div className="infra-sheet-body">
         <p className="muted">{open && one ? `${run.length} ${tr("Systeme")}` : system?.name ?? tr("System")} · {proposal.action ? `${tr("aus der freigegebenen Aufgabe")} „${proposal.guide}“` : from}
           {proposal.risk && <> · <Status kind={risks[proposal.risk][0]}>{tr(risks[proposal.risk][1])}</Status></>}</p>
         {open && <p className="infra-sources">{madeAt(proposal)}</p>}
+        {reading && <p className="infra-text"><strong>{tr(released.some(row => row.steps.some(step => step.free)) ? "Nur nachsehen: Laut Lumen liest jede Zeile nur." : "Nur nachsehen: Jede Zeile liest nur.")}</strong></p>}
         {open && one && <>
           <h3>{tr("Ein Plan für")} {run.length} {tr("Systeme, eines nach dem anderen")}</h3>
           <ol className="infra-systems">{run.map(row => <li key={row.plan.id}>{row.name}</li>)}</ol>
           <h3>{tr("Zeilen an jedem System, in dieser Reihenfolge")}</h3>
           {lines(proposal)}
           {proposal.rollback && <><h3>{tr("Rückweg")}</h3><p className="infra-text">{proposal.rollback}</p></>}
-          <p className="infra-sources">{tr("Vorprüfung, Sicherungspunkt, Nachprüfung und Rückweg gelten an jedem System für sich. Endet dort ein Schritt nicht gut, hält Lumen an diesem System an: Die Systeme danach werden nicht angefasst.")}</p></>}
+          {!reading && <p className="infra-sources">{tr("Vorprüfung, Sicherungspunkt, Nachprüfung und Rückweg gelten an jedem System für sich. Endet dort ein Schritt nicht gut, hält Lumen an diesem System an: Die Systeme danach werden nicht angefasst.")}</p>}</>}
         {stand && <>
           <h3>{tr("Stand je System")}</h3>
           <ol className="infra-stand">{whole.map(row => { const [mark, word] = row.plan.state === "expired" && row.plan.detail.startsWith("Nicht ausgeführt") ? ["info", "nicht begonnen"] as const : proposalStates[row.plan.state];
@@ -1898,9 +1912,10 @@ function ChangeView({ proposal, system, stopped, busy, close, run, decide, allow
         <p className="infra-text">{proposal.reason}</p>
         <p className="infra-sources">{tr(plan ? "Das ist Lumens Angabe, keine geprüfte Tatsache. Was ausgeführt wird, sind allein die Zeilen oben, in dieser Reihenfolge. Endet ein Schritt nicht gut, hält der Server an und sendet die folgenden nicht."
           : "Das ist Lumens Angabe, keine geprüfte Tatsache. Was ausgeführt wird, ist allein die Zeile oben.")}</p></>}
-        {open ? <p data-need={stopped ? undefined : "change"} className="infra-sources">{stopped ? tr("Not-Aus ist an: Nichts Änderndes wird ausgeführt.")
-          : `${one ? `${tr("Du erlaubst jede gezeigte Zeile, lesend oder ändernd: Lumen führt genau diese")} ${proposal.steps.length} ${tr("Zeilen an jedem der")} ${run.length} ${tr("Systeme aus, in dieser Reihenfolge.")}`
-            : count === 1 ? tr("Du erlaubst diese eine Zeile: Lumen führt genau sie aus.") : `${tr("Du erlaubst jede gezeigte Zeile, lesend oder ändernd: Lumen führt genau diese")} ${count} ${tr("Zeilen aus, in dieser Reihenfolge.")}`} ${tr("Der Vorschlag verfällt am")} ${when(proposal.expires)}.`}</p> : <>
+        {open && proposal.detail && <p className="infra-text">{tr(proposal.detail)}</p>}
+        {open ? <p data-need={stopped ? undefined : "change"} className="infra-sources">{stopped ? tr(reading ? "Not-Aus ist an: Kein Plan wird ausgeführt." : "Not-Aus ist an: Nichts Änderndes wird ausgeführt.")
+          : `${one ? `${every} ${proposal.steps.length} ${tr("Zeilen an jedem der")} ${run.length} ${tr("Systeme aus, in dieser Reihenfolge.")}`
+            : count === 1 ? tr("Du erlaubst diese eine Zeile: Lumen führt genau sie aus.") : `${every} ${count} ${tr("Zeilen aus, in dieser Reihenfolge.")}`} ${tr("Der Vorschlag verfällt am")} ${when(proposal.expires)}.`}</p> : <>
           <p><Status kind={kind}>{tr(text)}</Status> <span className="muted">{[proposal.standing_id ? tr("allein gelaufen, in den Grenzen der Dauerfreigabe") : proposal.unasked ? tr("ohne Rückfrage") : proposal.decided_name, proposal.decided && when(proposal.decided), proposal.detail && tr(proposal.detail)].filter(Boolean).join(" · ")}</span></p>
           {proposal.state === "executing" && <p role="status" className="infra-working"><LumenHalo active size={18}/>{tr(proposal.queued ? "Wartet, bis die Systeme davor fertig sind" : "Wird ausgeführt")} …</p>}
           {proposal.result && <>{!plan && <><h3>{tr("Ausgabe (Auszug)")}</h3><code className="infra-cmd">{proposal.result.output || tr("Keine Ausgabe.")}</code></>}
@@ -2130,8 +2145,10 @@ function StandingView({ name, rows, held, stopped, busy, close, act }: { name: s
   const [chosen, setChosen] = useState<string[]>([]), [read, setRead] = useState(false), [error, setError] = useState("");
   const barred = rows.find(([, note]) => note.barred)?.[1].barred;
   const picked = fit.filter(([row]) => chosen.includes(row.id));
+  // A cloud service knows no restore point; the server checks that the page said so.
+  const cloud = (row: System) => row.kind === "cloud" && row.via === "api";
   // What the person reads: the lines of the task at each chosen system; systems with the same lines share one block.
-  const shown = [...picked.reduce((all, [row, note]) => { const key = JSON.stringify(note.commands);
+  const shown = [...picked.reduce((all, [row, note]) => { const key = JSON.stringify([note.commands, note.senders]);
     return all.set(key, [...(all.get(key) ?? []), [row, note] as const]); }, new Map<string, (readonly [System, Note])[]>()).values()];
   const header = <h2 id="infra-standing-title">{tr("Dauerfreigabe")}: {name}</h2>;
   const fixed = (kennung: string) => <><h3>{tr("Das steht fest")}</h3>
@@ -2139,7 +2156,8 @@ function StandingView({ name, rows, held, stopped, busy, close, act }: { name: s
   const send = (fn: () => Promise<unknown>) => void act(async () => { setError(""); try { await fn(); } catch (e) { setError((e as Error).message); throw e; } });
   const give = () => send(async () => {
     await api("/infrastructure/standing", { guide: name, content: Object.fromEntries(picked.map(([row, note]) => [row.id, note.hash])), read,
-      incident, valid_days: valid, ...(incident ? {} : { days, from, to, most, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone }) });
+      incident, valid_days: valid, ...(incident ? {} : { days, from, to, most, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone }),
+      without_restore: picked.filter(([row]) => cloud(row)).map(([row]) => row.id) });
     setGiving(false);
   });
   const toggle = (list: number[], value: number) => list.includes(value) ? list.filter(item => item !== value) : [...list, value];
@@ -2153,7 +2171,9 @@ function StandingView({ name, rows, held, stopped, busy, close, act }: { name: s
           {held.state === "lapsed" && <p className="infra-text">{tr("Die Aufgabe wurde geändert. Die Dauerfreigabe gilt nicht mehr; erteile sie für den neuen Inhalt neu.")}</p>}
           <div className="infra-set">{[["Wann", held.when], ["Wie viel", held.how_many],
             ["Wo", held.systems.map(id => rows.find(([row]) => row.id === id)?.[0].name ?? tr("entferntes System")).join(", ")],
-            ["Läufe", held.runs ? `${held.runs} · ${tr("zuletzt")} ${when(held.last!)}` : tr("noch keiner")]].map(([label, text]) =>
+            ["Läufe", held.runs ? `${held.runs} · ${tr("zuletzt")} ${when(held.last!)}` : tr("noch keiner")],
+            ...(held.senders?.length ? [["Nach Mails von", held.senders.join(", ")]] : []),
+            ...(held.no_restore?.length ? [["Ohne Sicherungspunkt", held.no_restore.map(id => rows.find(([row]) => row.id === id)?.[0].name ?? tr("entferntes System")).join(", ")]] : [])].map(([label, text]) =>
             <div key={label} className="infra-set-row"><div><strong>{tr(label)}</strong><small>{tr(text)}</small></div></div>)}</div>
           {fixed(held.kennung)}
           {error && <p className="error" role="alert">{error}</p>}
@@ -2194,6 +2214,8 @@ function StandingView({ name, rows, held, stopped, busy, close, act }: { name: s
           : <p className="muted">{tr("Kein System steht auf „mit Erlaubnis ändern“ und hat diese Aufgabe freigegeben.")}</p>}
         {shown.length > 0 && <><h3>{tr("Inhalt der Aufgabe")}</h3>
           {shown.map(group => <div key={group[0][0].id}><p className="muted">{group.map(([row]) => row.name).join(", ")}</p>
+            {group.some(([row]) => cloud(row)) && <p className="infra-text">{group.filter(([row]) => cloud(row)).map(([row]) => row.name).join(", ")}: {tr("Cloud-Dienst ohne Sicherungspunkt: Eine Änderung nimmt nur der Rückweg zurück.")}</p>}
+            {!!group[0][1].senders?.length && <p className="infra-text">{tr("Nennt als Absender")}: {group[0][1].senders.join(", ")}</p>}
             <ol className="infra-steps">{(group[0][1].commands ?? []).map((line, index) => <li key={index}><div><code className="infra-cmd">{line.command}</code></div>
               <span className={"infra-kind" + (line.kind === "changes" ? " changes" : "")}>{tr(line.kind === "changes" ? "ändert" : "liest nur")}</span></li>)}</ol></div>)}</>}
         {fixed("…")}
@@ -2246,7 +2268,7 @@ const startCall = { id: "start", title: "Startseite lesen", method: "GET", path:
  *  The server looks and decides what may be reached; a remote MCP connection is the other way in. */
 function AddSystem({ state, canCreate, task, reload, adopt, close, dirty }: { state: State; canCreate: boolean; task: Task | null;
   reload: () => Promise<State | undefined>; adopt: (task: Task, asked: string) => void; close: (id?: string) => void; dirty?: (value: boolean) => void }) {
-  const dialog = useRef<HTMLDialogElement>(null), unused = useRef(""), learning = useRef("");
+  const dialog = useRef<HTMLDialogElement>(null), unused = useRef(""), learning = useRef(""), switched = useRef(false);
   // The service access this dialog made for the system being added, without its key.
   const own = useRef<Record<string, unknown> | null>(null);
   const [step, setStep] = useState(0), [mcp, setMcp] = useState(!state.can_add_ssh), [address, setAddress] = useState(""), [found, setFound] = useState<Probe | null>(null),
@@ -2257,7 +2279,9 @@ function AddSystem({ state, canCreate, task, reload, adopt, close, dirty }: { st
     [token, setToken] = useState(""), [connection, setConnection] = useState(state.connections[0]?.id ?? ""), [entered, setEntered] = useState(""),
     [busy, setBusy] = useState(false), [error, setError] = useState(""), [copied, setCopied] = useState(""), [asked, setAsked] = useState(false), [product, setProduct] = useState(""),
     // How a new token is sent to a web interface, and the first reading call the person approves with it.
-    [sent, setSent] = useState<"bearer" | "api_key" | "token_pair">("bearer"), [header, setHeader] = useState("X-API-KEY"), [tokenId, setTokenId] = useState(""), [prefix, setPrefix] = useState("Token"), [lead, setLead] = useState(""), [first, setFirst] = useState("/"),
+    [sent, setSent] = useState<"bearer" | "api_key" | "token_pair" | "client_credentials">("bearer"),
+    // A sign-in before each call: its address and scope, and the targets the server may reach.
+    [signInUrl, setSignInUrl] = useState(""), [scope, setScope] = useState(""), [targets, setTargets] = useState<string[] | null>(null), [header, setHeader] = useState("X-API-KEY"), [tokenId, setTokenId] = useState(""), [prefix, setPrefix] = useState("Token"), [lead, setLead] = useState(""), [first, setFirst] = useState("/"),
     // The access is a Lesezugang: Lumen reads through it without tasks, and the first check runs at once.
     [readOnly, setReadOnly] = useState(false), [checked, setChecked] = useState<Account | null>(null),
     // The conversation „Lumen fragen“ started here.
@@ -2279,6 +2303,7 @@ function AddSystem({ state, canCreate, task, reload, adopt, close, dirty }: { st
     }, 1500);
     return () => { controller.abort(); clearInterval(timer); };
   }, [helped?.id, answering]);
+  useWoken(helped, setHelped);
   // An access that was made but not entered as a system is dropped again.
   const drop = () => { if (unused.current) void api("/infrastructure/accesses/" + unused.current, undefined, "DELETE").catch(() => undefined); unused.current = ""; setAccess(null); setChecked(null); };
   const way = found?.ways[picked], matching = way?.way === "api" ? state.services.filter(row => row.origin === way.origin) : [];
@@ -2301,33 +2326,47 @@ function AddSystem({ state, canCreate, task, reload, adopt, close, dirty }: { st
   const help = (who: string) => act(async () => {
     const web = way?.way === "api", named = product.trim();
     const facts = [`${tr("Art")}: ${tr(kinds[kind])}`, named && `${tr("Hersteller und Produkt")}: ${named}`, !web && `${tr("Benutzer auf dem System")}: ${who}`];
-    const asked = tr(web ? "Ich will ein System über seine Web-Schnittstelle erfassen. Erkläre mir aus der aktuellen Doku des Herstellers, wie ich dort einen Zugang nur zum Lesen anlege, wie er gesendet wird und welcher lesende Aufruf mit JSON-Antwort sich als erster eignet (Methode und Pfad). Im Dialog wähle ich unter „So wird der Token gesendet“ zwischen „Als Bearer-Token“ (Authorization: Bearer und der Token), „In einer eigenen Kopfzeile“ mit „Name der Kopfzeile“ (jeder Name, auch Authorization) und, falls nötig, „Text vor dem Token“ (steht unverändert direkt vor dem Token, samt Leerzeichen und Zeichen wie =) oder „Als Kennung mit Secret“ (Authorization: ein Wort, dann Kennung:Secret). Sag am Ende kurz, was ich wähle und eintrage: den Namen der Kopfzeile, den genauen Text vor dem Token, welcher Teil allein in das Token-Feld gehört und den ersten Aufruf. Erkennst du das Produkt nicht sicher, sag mir, dass ich Hersteller und Produkt im Feld eintragen und noch einmal fragen kann. Das System ist noch nicht eingetragen: Rufe es nicht auf und führe nichts aus. Nenne die gelesenen Seiten."
+    const asked = tr(web ? "Ich will ein System über seine Web-Schnittstelle erfassen. Erkläre mir aus der aktuellen Doku des Herstellers, wie ich dort einen Zugang nur zum Lesen anlege, wie er gesendet wird und welcher lesende Aufruf mit JSON-Antwort sich als erster eignet (Methode und Pfad). Im Dialog wähle ich unter „So wird der Token gesendet“ zwischen „Als Bearer-Token“ (Authorization: Bearer und der Token), „In einer eigenen Kopfzeile“ mit „Name der Kopfzeile“ (jeder Name, auch Authorization) und, falls nötig, „Text vor dem Token“ (steht unverändert direkt vor dem Token, samt Leerzeichen und Zeichen wie =), „Als Kennung mit Secret“ (Authorization: ein Wort, dann Kennung:Secret) oder „Anwendungs-ID + Geheimnis“ (OAuth 2.0 client credentials: Lumen holt vor dem Aufruf selbst ein Token bei der „Adresse der Anmeldung“, auf Wunsch mit einem „Umfang“, und sendet es als Bearer-Token). Sag am Ende kurz, was ich wähle und eintrage: den Namen der Kopfzeile, den genauen Text vor dem Token, welcher Teil allein in das Token-Feld gehört, bei einer Anmeldung deren Adresse und Umfang und den ersten Aufruf. Erkennst du das Produkt nicht sicher, sag mir, dass ich Hersteller und Produkt im Feld eintragen und noch einmal fragen kann. Das System ist noch nicht eingetragen: Rufe es nicht auf und führe nichts aus. Nenne die gelesenen Seiten."
       : "Ich will ein System über SSH erfassen und dafür Lumens öffentlichen Schlüssel dort eintragen. Der fertige Befehl für Unix-artige Systeme passt dort nicht. Erkläre mir aus der aktuellen Doku des Herstellers Schritt für Schritt, wo ich für den genannten Benutzer einen öffentlichen SSH-Schlüssel hinterlege, schreibe „<Schlüssel>“ dort, wo der Schlüssel hingehört, und sag, wie das System seinen Host-Schlüssel anzeigt. Erkennst du das Produkt nicht sicher, sag mir, dass ich Hersteller und Produkt im Feld eintragen und noch einmal fragen kann. Das System ist noch nicht eingetragen: Rufe es nicht auf und führe nichts aus. Nenne die gelesenen Seiten.");
     setHelped(await request<Task>("/tasks", { kind: "assistant", idempotency_key: crypto.randomUUID(), prompt: [asked, ...facts.filter(Boolean)].join("\n") }));
   });
-  // What Lumen found in the vendor's documentation, shown where it was asked. A run that waits for her Yes says so; the
-  // card for it stands in the conversation, which opens in a tab of its own so that nothing typed here is lost.
+  // What Lumen found in the vendor's documentation, shown where it was asked, with what waits for her there. The
+  // whole conversation opens in a tab of its own so that nothing typed here is lost.
   const told = helped && <>{answering && (helped.state === "waiting_approval" || waitsForProvider(helped) ? <p role="status">{tr(stateLabel(helped))}</p>
       : <p role="status" className="infra-working"><LumenHalo active size={18}/>{tr("Lumen arbeitet")} …</p>)}
     <p className="infra-bar"><a className="secondary" href={presentationLink(`/?app=conversations&task=${helped.id}`)} target="_blank" rel="noopener noreferrer">{tr("Gespräch öffnen")}</a></p>
     {helped.error && <p className="error" role="alert">{tr(helped.error)}</p>}
-    {helped.result && <Answer text={helped.result}/>}</>;
+    {helped.result && <Answer text={helped.result}/>}
+    <RunCards task={helped} writable={canCreate} navigation={false}/></>;
   const ask = (who: string) => canCreate && <><div className="infra-big"><input value={product} maxLength={120} aria-label={tr("Produkt, wenn du es kennst")} placeholder={tr("Produkt, wenn du es kennst")} onChange={e => setProduct(e.target.value)}/>
     <button type="button" className="secondary" disabled={busy || answering} onClick={() => help(who)}>{tr("Lumen fragen")}</button></div>
     {way?.detail && <p className="muted infra-sources">{tr(way.detail)}</p>}</>;
   // Only the name of a header of its own, without colon or value; the server refuses those the request sets itself.
   const headed = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(header.trim()), call = first.trim();
-  const tokenReady = token.length >= 8 && call.startsWith("/") && (sent !== "api_key" || headed && /^[ -~]*$/.test(lead)) && (sent !== "token_pair" || !!tokenId.trim());
+  const signsIn = sent === "client_credentials";
+  const loadTargets = async () => setTargets((await api<{ origin: string }[]>("/services/origins")).map(row => row.origin));
+  useEffect(() => { if (signsIn) void loadTargets().catch((e: Error) => setError(e.message)); }, [signsIn]);
+  // A sign-in on the system itself is allowed with the system, by the checkbox above.
+  const shut = signsIn ? missingSignIn(signInUrl, targets && (approve && share && way ? [...targets, way.origin] : targets)) : "";
+  const tokenReady = token.length >= 8 && call.startsWith("/") && (sent !== "api_key" || headed && /^[ -~]*$/.test(lead)) && (sent !== "token_pair" || !!tokenId.trim())
+    && (!signsIn || !!tokenId.trim() && !!signInAddress(signInUrl) && !shut);
   // What was entered about the key, as the service access takes it.
-  const keyed = () => ({ token_secret: token, auth: sent, ...(sent === "api_key" ? { header: header.trim(), lead } : {}), ...(sent === "token_pair" ? { prefix: prefix.trim(), token_id: tokenId.trim() } : {}) });
+  const keyed = () => ({ token_secret: token, auth: sent, ...(sent === "api_key" ? { header: header.trim(), lead } : {}), ...(sent === "token_pair" ? { prefix: prefix.trim(), token_id: tokenId.trim() } : {}),
+    ...(signsIn ? { token_id: tokenId.trim(), token_url: signInAddress(signInUrl), scope: scope.trim() } : {}) });
   // Asked when the system is added, and again where it did not accept the key; there nothing is required, since the
   // dialog's own button approves what Lumen drafted.
-  const keyFields = (first: boolean) => <>
-          <label>{tr("Zugangstoken einfügen")}<input type="password" value={token} maxLength={4000} required={first} autoFocus={first} autoComplete="off" placeholder={tr("Token des Lesekontos")} onChange={e => setToken(e.target.value)}/></label>
-          <p className="muted infra-sources">{tr("Lumen legt den Token verschlüsselt als Dienstzugang ab und zeigt ihn danach nie wieder an. Aufträge dürfen ihn benutzen. Ein Konto, das nur lesen darf, genügt.")}</p>
+  const keyFields = (first: boolean) => {
+    // A refused key is not kept on the page, and the dialog's button waits for it: said where it goes.
+    const again = !first && token.length < 8 && <p className="muted infra-sources">{tr(signsIn ? "Bitte das Geheimnis neu eingeben." : "Bitte den Token neu eingeben.")}</p>;
+    return <>
+          {!signsIn && <><label>{tr("Zugangstoken einfügen")}<input type="password" value={token} maxLength={4000} required={first} autoFocus={first && !switched.current} autoComplete="off" placeholder={tr("Token des Lesekontos")} onChange={e => setToken(e.target.value)}/></label>
+          {again}
+          <p className="muted infra-sources">{tr("Lumen legt den Token verschlüsselt als Dienstzugang ab und zeigt ihn danach nie wieder an. Aufträge dürfen ihn benutzen. Ein Konto, das nur lesen darf, genügt.")}</p></>}
           <div className="infra-fields">
-            <label>{tr("So wird der Token gesendet")}<select value={sent} onChange={e => setSent(e.target.value as typeof sent)}>
-              <option value="bearer">{tr("Als Bearer-Token (üblich)")}</option><option value="api_key">{tr("In einer eigenen Kopfzeile")}</option><option value="token_pair">{tr("Als Kennung mit Secret")}</option></select></label>
+            {/* The token field comes and goes with the choice: coming back it must not take the focus from the list. */}
+            <label>{tr("So wird der Token gesendet")}<select value={sent} onChange={e => { switched.current = true; setSent(e.target.value as typeof sent); }}>
+              <option value="bearer">{tr("Als Bearer-Token (üblich)")}</option><option value="api_key">{tr("In einer eigenen Kopfzeile")}</option><option value="token_pair">{tr("Als Kennung mit Secret")}</option>
+              <option value="client_credentials">{tr("Anwendungs-ID + Geheimnis")}</option></select></label>
             {sent === "api_key" && <label>{tr("Name der Kopfzeile")}<input value={header} maxLength={64} required={first} autoCapitalize="none" spellCheck={false} onChange={e => setHeader(e.target.value)}/></label>}
             {sent === "token_pair" && <label>{tr("Kennung")}<input value={tokenId} maxLength={200} required={first} autoCapitalize="none" spellCheck={false} autoComplete="off" onChange={e => setTokenId(e.target.value)}/></label>}
           </div>
@@ -2339,7 +2378,19 @@ function AddSystem({ state, canCreate, task, reload, adopt, close, dirty }: { st
             <code className="infra-cmd">{header.trim()}: {lead}••••••</code>
           </>}
           {sent === "token_pair" && <label>{tr("Wort vor Kennung und Secret")}<input value={prefix} maxLength={30} required={first} autoCapitalize="none" spellCheck={false} onChange={e => setPrefix(e.target.value)}/></label>}
-  </>;
+          {signsIn && <>
+            <div className="infra-fields">
+              <label>{tr("Anwendungs-ID")}<input value={tokenId} maxLength={4000} required={first} autoCapitalize="none" spellCheck={false} autoComplete="off" onChange={e => setTokenId(e.target.value)}/></label>
+              <div><label>{tr("Geheimnis")}<input type="password" value={token} maxLength={4000} required={first} autoComplete="off" onChange={e => setToken(e.target.value)}/></label>{again}</div>
+            </div>
+            <SignInFields url={signInUrl} setUrl={setSignInUrl} scope={scope} setScope={setScope} required={first}>
+              {/* In a box of its own, so that the dialog does not stretch the button to its whole width. */}
+              {shut && <div><AllowAddresses missing={[shut]} mayAllow={state.admin} busy={busy} allow={() => void act(async () => { await api("/services/origins", { origin: shut }); await loadTargets(); })} recheck={() => void act(loadTargets)}/></div>}
+            </SignInFields>
+            <p className="muted infra-sources">{tr("Lumen holt vor einem Aufruf mit ID und Geheimnis ein Token bei der Adresse der Anmeldung. Beides liegt verschlüsselt im Dienstzugang; das Geheimnis wird danach nie wieder angezeigt. Aufträge dürfen den Zugang benutzen. Eine Anwendung, die nur lesen darf, genügt.")}</p>
+          </>}
+    </>;
+  };
   const keyBlock = (key: string, who: string) => <>
     <p className="infra-text">{tr("Das machst du selbst, auf dem System: Melde dich dort an als")} <strong>{who}</strong>{tr(", füge diesen Befehl ein und bestätige ihn. Er trägt den Schlüssel in ~/.ssh/authorized_keys ein.")}</p>
     {install(key) && copyable(install(key), "install", "Befehl kopieren", true)}
@@ -2585,8 +2636,9 @@ function AddSystem({ state, canCreate, task, reload, adopt, close, dirty }: { st
   } else {
     const done = !!learned && terminal(learned.state), profile = system?.notes.find(note => note.kind === "profile"), parts = beneath(state.objects, entered);
     const progress = learned ? <><ToolActivity task={learned}/>
-      {!done && (waitsForProvider(learned) ? <p role="status">{tr(stateLabel(learned))}</p> : <p role="status" className="infra-working"><LumenHalo active size={18}/>{tr("Lumen arbeitet")} …</p>)}
-      {learned.error && <p className="error" role="alert">{tr(learned.error)}</p>}</>
+      {!done && (waitsForProvider(learned) || learned.state === "waiting_approval" ? <p role="status">{tr(stateLabel(learned))}</p> : <p role="status" className="infra-working"><LumenHalo active size={18}/>{tr("Lumen arbeitet")} …</p>)}
+      {learned.error && <p className="error" role="alert">{tr(learned.error)}</p>}
+      {!owner && <RunCards task={learned} writable={canCreate} navigation={false}/>}</>
       : <p role="status" className="muted">{tr("Lädt")} …</p>;
     // The newest call at this system says whether it let Lumen in. The server owns the wording of a refused key.
     const last = state.log.find(row => row.system_id === entered && row.name === "lumen_infrastructure_run");
@@ -2616,8 +2668,8 @@ function AddSystem({ state, canCreate, task, reload, adopt, close, dirty }: { st
           {keyBlock(refused.public_key, refused.user)}
           <p><button type="button" className="secondary" disabled={busy} onClick={again}>{tr("Eingetragen – erneut verbinden")}</button></p>
         </>}
-        {wrong > 0 && <>
-          <p className="error" role="alert">{tr("Das System hat den Schlüssel nicht angenommen")} (HTTP {wrong}). {tr("Prüfe den Schlüssel und wie er gesendet wird: als Bearer-Token, in einer eigenen Kopfzeile samt dem Text vor dem Token oder als Kennung mit Secret.")}</p>
+        {!!wrong && <>
+          <p className="error" role="alert">{typeof wrong === "string" ? tr(wrong) : <>{tr("Das System hat den Schlüssel nicht angenommen")} (HTTP {wrong}). {tr("Prüfe den Schlüssel und wie er gesendet wird: als Bearer-Token, in einer eigenen Kopfzeile samt dem Text vor dem Token, als Kennung mit Secret oder mit Anwendungs-ID und Geheimnis.")}</>}</p>
           {/* Enter in one of the fields connects again; it must not press the dialog's own button. */}
           {fixable && <div className="infra-fix" onKeyDown={e => { if (e.key === "Enter" && e.target instanceof HTMLInputElement) { e.preventDefault(); correct(); } }}>{keyFields(false)}</div>}
           {!fixable && <p className="infra-bar"><a className="secondary" href={`/?app=settings&section=connections&connection=${service}`}>{tr("Dienstzugang korrigieren")}</a>
@@ -2640,7 +2692,7 @@ function AddSystem({ state, canCreate, task, reload, adopt, close, dirty }: { st
                 <button type="button" className="secondary" disabled={busy || !product.trim() || !canCreate} onClick={again}>{tr("Produkt nennen")}</button></div></>}
         </>}
         {failed}</div></>;
-      footer = wrong > 0 && fixable ? <><button type="button" className="secondary" onClick={() => leave(entered)}>{tr("Schließen")}</button>
+      footer = wrong && fixable ? <><button type="button" className="secondary" onClick={() => leave(entered)}>{tr("Schließen")}</button>
           <button type="button" className="primary" disabled={busy || !tokenReady} onClick={correct}>{tr("Korrigiert – erneut verbinden")}</button></>
         : readOnly && !drafts.length ? <button type="button" className={done ? "primary" : "secondary"} onClick={() => leave(entered)}>{tr(done ? "Fertig" : "Später ansehen")}</button>
         : <><button type="button" className="secondary" onClick={() => leave(entered)}>{tr(done && !drafts.length ? "Schließen" : "Später ansehen")}</button>

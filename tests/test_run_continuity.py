@@ -15,6 +15,7 @@ import threading
 import time
 from uuid import uuid4
 
+from fastapi import HTTPException
 import pytest
 from psycopg import sql
 from psycopg.types.json import Jsonb
@@ -26,7 +27,7 @@ from test_rust_api import auth, rust_server as rust_server  # noqa: F401  (rust_
 from test_rust_mcp_watch import peer as peer  # noqa: F401  (fixture: a synthetic TLS MCP peer)
 from test_rust_service_calls import service
 from test_taskexec import submit
-from test_taskexec_tools import NOTICE, STOPPED, call, receipts, slow_notices, value
+from test_taskexec_tools import NOTICE, call, receipts, slow_notices, value
 
 
 # One peer and one server key: the server keeps the key it started with.
@@ -536,30 +537,56 @@ def test_the_end_of_an_older_generation_leaves_the_folder_of_the_next_one(monkey
     assert folder(tmp_path, user, identity).is_dir()
 
 
-def test_an_external_write_that_was_carried_out_is_not_made_again(isolated_database, rust_server):
+def test_a_carried_out_call_whose_result_was_lost_is_answered_once_and_then_made_again(isolated_database, rust_server):
     import tool_dispatch
 
     client, user = account()
-    marked, plain = native_worker.running_task(user), native_worker.running_task(user)
-    arguments = {"command": "synthetic"}
-    for task in (marked, plain):
-        with connection(user["id"]) as db:
-            db.execute("INSERT INTO assistant_tool_calls(id,task_id,data_owner,actor_id,name,arguments,result,state,finished) "
-                       "VALUES(%s,%s,%s,%s,'lumen_computer_run',%s,%s,'completed',now())",
-                       (uuid4(), task["id"], task["data_owner"], user["id"], Jsonb(arguments), Jsonb({"job": "x"})))
+    task = native_worker.running_task(user)
+    command, other = {"command": "synthetic"}, {"command": "other"}
+    mine = {"command": "synthetic", "computer": str(uuid4())}
+    # Oldest first: two that ran, a newer one that was refused, one with other arguments, one on her own computer.
+    calls = [(command, "completed", 0), (command, "completed", 3), (command, "failed", 4), (other, "completed", 0), (mine, "completed", 7)]
+    ids = [uuid4() for _ in calls]
+    with connection(user["id"]) as db:
+        for age, (identity, (arguments, state, code)) in enumerate(zip(ids, calls)):
+            db.execute("INSERT INTO assistant_tool_calls(id,task_id,data_owner,actor_id,name,arguments,result,state,created,finished) "
+                       "VALUES(%s,%s,%s,%s,'lumen_computer_run',%s,%s,%s,now()-make_interval(mins=>%s),now())",
+                       (identity, task["id"], task["data_owner"], user["id"], Jsonb(arguments),
+                        Jsonb({"id": identity.hex, "exit_code": code, "output": "OLD"}), state, len(calls) - age))
     with connection() as db:
-        receipt = db.execute("SELECT id FROM assistant_tool_calls WHERE task_id=%s", (marked["id"],)).fetchone()["id"]
-        db.execute("UPDATE tasks SET engine_trace=%s WHERE id=%s", (Jsonb({"resume": {"count": 1, "carried": [str(receipt)]}}), marked["id"]))
+        db.execute("UPDATE tasks SET engine_trace=%s WHERE id=%s",
+                   (Jsonb({"resume": {"count": 1, "carried": [str(identity) for identity in ids]}}), task["id"]))
 
-    def count(task):
-        return len(receipts(task["id"]))
+    def marks():
+        return settle(task["id"])["engine_trace"]["resume"]["carried"]
 
-    # The continuation carried that receipt over: the same call is refused and records nothing.
-    refused = tool_dispatch.call(marked, "lumen_computer_run", arguments, 7)
-    assert refused["isError"] and count(marked) == 1
-    # Without the mark the same call is the model's choice and is made: it leaves a receipt of its own.
-    tool_dispatch.call(plain, "lumen_computer_run", arguments, 7)
-    assert count(plain) == 2
+    told = tool_dispatch.call(task, "lumen_computer_run", command, 7)
+    text = told["content"][0]["text"]
+    # A short answer about the newest one that ran, with what names it and nothing of what it printed; nothing ran.
+    assert told["isError"] and len(receipts(task["id"])) == 5, told
+    assert "already_carried_out" in text and str(ids[1]) in text and ids[1].hex in text and "Exit-Code: 3" in text, text
+    assert not any(str(identity) in text for identity in (ids[0], ids[2], ids[3])) and "OLD" not in text, text
+    assert "Ändere die Angaben" not in text, text
+    # In the same step every mark of this call is used up, those of other calls stay: the same call once more is made.
+    assert marks() == [str(ids[3]), str(ids[4])]
+    tool_dispatch.call(task, "lumen_computer_run", command, 8)
+    assert len(receipts(task["id"])) == 6
+    # What her computer said is not told without her computer's yes.
+    told = tool_dispatch.call(task, "lumen_computer_run", mine, 9)
+    text = told["content"][0]["text"]
+    assert "already_carried_out" in text and str(ids[4]) in text and "Exit-Code" not in text, text
+    assert marks() == [str(ids[3])] and len(receipts(task["id"])) == 6
+    # An unclear one stays refused, also where the same number is written another way.
+    unclear = uuid4()
+    with connection(user["id"]) as db:
+        db.execute("INSERT INTO assistant_tool_calls(id,task_id,data_owner,actor_id,name,arguments,result,state,error,finished) "
+                   "VALUES(%s,%s,%s,%s,'lumen_computer_run',%s,%s,'failed','x',now())",
+                   (unclear, task["id"], task["data_owner"], user["id"], Jsonb({"command": "dim", "wait": 30}),
+                    Jsonb({"error": "x", "uncertain": True})))
+    with connection() as db:
+        db.execute("UPDATE tasks SET engine_trace=%s WHERE id=%s", (Jsonb({"resume": {"count": 1, "carried": [str(unclear)]}}), task["id"]))
+    told = tool_dispatch.call(task, "lumen_computer_run", {"command": "dim", "wait": 30.0}, 10)
+    assert told["isError"] and "outcome_unclear" in told["content"][0]["text"] and len(receipts(task["id"])) == 7, told
 
 
 # ---------------------------------------------------------------------------------------------
@@ -916,10 +943,15 @@ def test_a_killed_worker_is_continued_by_the_next_and_the_service_writes_once(is
     assert not folder(data, user, identity).exists()
 
 
-def killed_during(request, monkeypatch, tmp_path, name, arguments, stuck):
+def sleeping(*_):
+    with connection() as db:
+        return db.execute("SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event='PgSleep'").fetchone()
+
+
+def killed_during(request, monkeypatch, tmp_path, name, arguments, stuck, before_restart=lambda: None, then=("lumen_notes_search", {"query": "x"})):
     """The real worker process is killed with SIGKILL while its run is inside one tool call (`stuck` says when
     that call is under way), the next worker continues the run: its model closes the open step as the
-    continuation does, then asks a reading tool for something. Returns the task and what the model saw."""
+    continuation does, then calls `then`. Returns the task and what the model saw."""
     import tool_dispatch
     from threading import Event
 
@@ -938,7 +970,7 @@ def killed_during(request, monkeypatch, tmp_path, name, arguments, stuck):
             Event().wait()  # The model never goes on; the worker is killed during the call.
         (part,) = tool_dispatch._dispatch(task, "resume", messages=session(step("lumen_" + name, "running", **arguments)))
         seen["told"] = part["state"].get("output") or part["state"].get("error")
-        seen["after"] = call(task["_native"], "lumen_notes_search", {"query": "x"}, 2)
+        seen["after"] = call(task["_native"], *then, 3)
         return "Synthetic answer"
 
     monkeypatch.setattr(native_worker, "run", script)
@@ -956,6 +988,7 @@ def killed_during(request, monkeypatch, tmp_path, name, arguments, stuck):
             db.execute("SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
                        "WHERE datname=current_database() AND wait_event='PgSleep'")
             db.execute("UPDATE tasks SET lease_until=now()-interval '1 second' WHERE id=%s", (identity,))
+        before_restart()
         worker = start()
         wait_for(lambda: settle(identity)["state"] in ("completed", "failed", "interrupted"))
     finally:
@@ -981,20 +1014,66 @@ def test_a_killed_worker_during_a_read_call_is_continued_and_the_run_ends_normal
     assert (searched["name"], searched["state"]) == ("lumen_notes_search", "completed")
 
 
-def test_a_killed_worker_during_a_write_call_still_ends_the_tool_connection(isolated_database, tmp_path, monkeypatch, request):
-    """What may have written outward stays what it was: its outcome is unclear, it is not repeated, and no
-    tool call goes on after it."""
-    slow_notices(60)
+def sent():
+    with connection() as db:
+        return db.execute("SELECT count(*) AS n FROM notifications WHERE title=%s", (NOTICE["title"],)).fetchone()["n"]
 
-    def inside(identity):
+
+@pytest.mark.parametrize("stands", [False, True], ids=["before-the-commit", "after-the-commit"])
+def test_a_killed_worker_during_a_change_of_lumen_says_whether_it_stands(isolated_database, tmp_path, monkeypatch, request, stands):
+    """A change of Lumen's own is never unclear: its receipt keeps, in the transaction of the change, that it
+    stands. Before that commit nothing was changed and the model makes it; after it, it is not made again."""
+    # Either the change itself takes long, or closing its receipt afterwards does.
+    table = "assistant_tool_calls" if stands else "notifications"
+    when = ("BEFORE UPDATE OF state ON assistant_tool_calls FOR EACH ROW WHEN (OLD.state='started' AND OLD.name='lumen_notification_send')"
+            if stands else "BEFORE INSERT ON notifications FOR EACH ROW")
+    with connection() as db:
+        db.execute("CREATE FUNCTION slow_change() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(60); RETURN NEW; END $$")
+        db.execute(f"CREATE TRIGGER slow_change {when} EXECUTE FUNCTION slow_change()")
+
+    def quick():
         with connection() as db:
-            return db.execute("SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event='PgSleep'").fetchone()
+            db.execute(f"DROP TRIGGER slow_change ON {table}")
 
-    task, seen = killed_during(request, monkeypatch, tmp_path, "lumen_notification_send", NOTICE, inside)
-    assert "Outcome unclear" in seen["told"] and "Do not repeat" in seen["told"] and "Interrupted" not in seen["told"]
-    assert seen["after"]["isError"] and STOPPED in seen["after"]["content"][0]["text"]
-    (sent,) = receipts(task["id"])
-    assert (sent["name"], sent["state"], sent["finished"]) == ("lumen_notification_send", "started", None)
+    task, seen = killed_during(request, monkeypatch, tmp_path, "lumen_notification_send", NOTICE, sleeping, quick,
+                               ("lumen_notification_send", NOTICE))
+    assert task["state"] == "completed", task["error"]
+    first = receipts(task["id"])[0]
+    assert sent() == 1
+    if stands:
+        assert "WAS carried out" in seen["told"] and first["state"] == "completed", seen["told"]
+        assert seen["after"]["isError"] and "already_written" in seen["after"]["content"][0]["text"]
+    else:
+        assert "Not carried out" in seen["told"] and "again" in seen["told"], seen["told"]
+        assert (first["state"], first["result"]["interrupted"]) == ("failed", True)
+        assert value(seen["after"])
+
+
+def test_a_worker_that_only_hangs_cannot_commit_a_change_the_next_attempt_closed(isolated_database, rust_server):
+    """In the same generation, as a Code turn starts again: the next attempt closes the open receipt while the old
+    call still sits in its transaction. That commit then finds the receipt closed and takes the change back."""
+    import tool_dispatch
+
+    client, user = account()
+    task = native_worker.running_task(user, tools_enabled=True)
+    slow_notices(3)
+    seen = {}
+
+    def send():
+        try:
+            seen["sent"] = tool_dispatch.invoke(task, "lumen_notification_send", NOTICE)
+        except HTTPException as refused:
+            seen["sent"] = refused.status_code
+
+    sending = threading.Thread(target=send)
+    sending.start()
+    wait_for(sleeping)
+    (part,) = tool_dispatch._dispatch(task, "resume", messages=session(step("lumen_lumen_notification_send", "running", **NOTICE)))
+    sending.join(30)
+    assert "Not carried out" in part["state"]["error"], part
+    (closed,) = receipts(task["id"])
+    assert (closed["state"], closed["result"]["interrupted"]) == ("failed", True), (closed, seen)
+    assert sent() == 0, seen
 
 
 @pytest.fixture
@@ -1152,7 +1231,7 @@ def test_with_two_open_requests_one_expiring_the_run_waits_for_the_other(monkeyp
 
 def test_an_old_run_cannot_close_a_receipt_after_the_next_generation_took_over(monkeypatch, tmp_path, isolated_database, rust_server):
     """F2, internal way: the worker hangs inside a call, the next generation takes the task over, and the
-    old one comes back to close its receipt. The receipt stays as it is: begun, outcome not secured."""
+    old one comes back to close its receipt. The receipt stays as it is: begun, for the next attempt to look up."""
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     client, user = account()
     identity = submit(client, tools=True)
@@ -1171,7 +1250,7 @@ def test_an_old_run_cannot_close_a_receipt_after_the_next_generation_took_over(m
     native_worker.execute(identity)
     (receipt,) = receipts(identity)
     assert settle(identity)["generation"] == 2
-    assert receipt["state"] == "started" and receipt["result"] is None and receipt["finished"] is None
+    assert receipt["state"] == "started" and receipt["result"] == {"stands": False} and receipt["finished"] is None
     assert seen["answer"]["isError"]
 
 
@@ -1438,7 +1517,7 @@ def test_a_lost_write_with_an_unclear_outcome_is_named_as_unclear(isolated_datab
                    (identity, task["id"], task["data_owner"], user["id"], Jsonb({"title": "Synthetic doubt"})))
     told = tool_dispatch._dispatch(task, "unshown", messages=session())
     assert f"lumen_notes_create (receipt {identity}): outcome unclear" in told and "Synthetic doubt" not in told, told
-    assert "call no tool" in told and "): carried out." not in told
+    assert "call no tool" not in told and "): carried out." not in told
     assert trace(task["id"])["resume"]["carried"] == [str(identity)]
 
 

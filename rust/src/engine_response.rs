@@ -462,7 +462,7 @@ mod tests {
         stall: Duration::from_millis(2500),
         steps: 500,
         tokens: 5_000_000,
-        writes: 40,
+        writes: 500,
     };
 
     /// A question waits for this connection, so the engine is asked in short steps.

@@ -31,6 +31,7 @@ window.fetch=async(input,options={})=>{
   const data={items:removed?[]:items.map(p=>({...p})),next_cursor:null,processor_ready:mode!=='unavailable'};
   if(mode==='delay'&&reads.filter(r=>r.path===p).length>1)await new Promise(resolve=>held.push(resolve));
   if(mode==='revoked'&&reads.filter(r=>r.path===p).length>1)return Response.json({detail:'Access revoked'},{status:403});
+  if(mode==='gone'&&reads.filter(r=>r.path===p).length>1)return Response.json({detail:'No longer there'},{status:404});
   return Response.json(data);
  }
  const photo=items.find(f=>p===`/api/photos/${f.id}`);

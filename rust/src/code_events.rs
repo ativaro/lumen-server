@@ -6,6 +6,7 @@ use crate::{
     code_content::Principal,
     code_library::{Route, begin, bound, identity, locked},
     code_plan::config,
+    code_workflow::Lookup,
 };
 use axum::{
     Json,
@@ -734,9 +735,20 @@ async fn input(
         source["trigger"]["kind"].as_str(),
         Some("message" | "calendar" | "service")
     ) {
-        let snapshot =
-            crate::code_workflow::event_snapshot(db, &mut tx, source, &Value::Null, principal)
-                .await?;
+        let seen =
+            crate::code_workflow::event_lookup(&mut tx, source, &Value::Null, principal).await?;
+        let snapshot = match seen {
+            Lookup::Here(value) => value,
+            seen => {
+                // A mailbox or calendar is asked with nothing held; the database is asked again afterwards.
+                tx.commit().await?;
+                let value = seen.read(db).await?;
+                tx = reopen().await?;
+                crate::code_workflow::event_lookup(&mut tx, source, &Value::Null, principal)
+                    .await?;
+                value
+            }
+        };
         let now = jiff::ZonedDateTime::now().with_time_zone(jiff::tz::TimeZone::UTC);
         output = snapshot["data"].clone();
         output["weekday"] = json!(now.weekday().to_monday_zero_offset());
@@ -896,7 +908,13 @@ pub(crate) async fn test(
         .await
         .map_err(setup)?;
     let reopen = || open(&db, &headers, &method, &uri).boxed();
-    let (tx, mut data) = input(&db, tx, &reopen, &plan, &source, &proof, principal).await?;
+    let (mut tx, mut data) = input(&db, tx, &reopen, &plan, &source, &proof, principal).await?;
+    if bound(&mut tx).await?.1 != grant {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            crate::code_library::DEVICE_DENIED,
+        ));
+    }
     tx.commit().await?;
     for (key, value) in event.as_object().ok_or_else(invalid)? {
         data[key] = value.clone();
@@ -998,6 +1016,32 @@ pub(crate) async fn internal(
     if ticket.purpose != "code-event-check" {
         return Err(denied());
     }
+    let (tx, seen) = held_source(&db, &ticket).await?;
+    tx.commit().await?;
+    if let Some((seen, proof)) = seen {
+        let current = seen.read(&db).await?;
+        // The mailbox answered while nothing was held: run, device and source are proven again.
+        held_source(&db, &ticket).await?.0.commit().await?;
+        if current["proof"] != proof {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                if proof["message_id"].is_null() {
+                    "Die Ereignisquelle wurde geändert. Erneut auswählen und vollständig testen."
+                } else {
+                    "Die Ereignisquelle wurde geändert. Erneut prüfen."
+                },
+            ));
+        }
+    }
+    Ok(Json(json!({"checked":true})))
+}
+
+/// What the database says about a run's event source: the run, its device and what it names, and what is left to
+/// ask a mailbox or calendar.
+async fn held_source(
+    db: &Database,
+    ticket: &Fence,
+) -> Result<(RequestTransaction, Option<(Lookup, Value)>), ApiError> {
     let mut tx = db.mcp_actor(ticket.actor).await?;
     let run: Option<SqlJson<Value>> =
         sqlx::query_scalar("SELECT to_jsonb(r) FROM code_block_runs r WHERE id=$1 AND owner_id=$2")
@@ -1023,20 +1067,11 @@ pub(crate) async fn internal(
     let source = config(&value["plan"]["nodes"][0])?;
     checked(&mut tx, &source, principal).await?;
     let proof = &value["remote_proof"];
-    if !proof.is_null() {
-        let current =
-            crate::code_workflow::event_snapshot(&db, &mut tx, &source, proof, principal).await?;
-        if current["proof"] != *proof {
-            return Err(ApiError(
-                StatusCode::CONFLICT,
-                if proof["message_id"].is_null() {
-                    "Die Ereignisquelle wurde geändert. Erneut auswählen und vollständig testen."
-                } else {
-                    "Die Ereignisquelle wurde geändert. Erneut prüfen."
-                },
-            ));
-        }
-    }
-    tx.commit().await?;
-    Ok(Json(json!({"checked":true})))
+    let seen = if proof.is_null() {
+        None
+    } else {
+        let seen = crate::code_workflow::event_lookup(&mut tx, &source, proof, principal).await?;
+        Some((seen, proof.clone()))
+    };
+    Ok((tx, seen))
 }

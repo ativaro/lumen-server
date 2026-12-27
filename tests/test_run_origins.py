@@ -125,9 +125,12 @@ def test_the_desktop_application_is_watched_only_over_its_own_key_and_only_at_th
     # The sites that take the key: the task route (its input and its admission), the check of the task's model, and the
     # shared receiver of task decisions (a device session says yes only with her own key: `person_key`).
     # On desktop the profile shows the role only with the person's key and grants nothing on that basis.
+    # The desktop's line (`mcp_desktop`) looks the key up itself (`desktop_line`): only over her key does a desktop offer
+    # the model of its computer and answer the requests for it; it creates no task and decides nothing.
     code = lambda pattern: {name: n for name, n in counted(pattern).items() if name != "tests.rs"}  # the contract test is no route
     assert code(r"\bbegin_seat\(") == {"access.rs": 1, "notes.rs": 1, "provider_models.rs": 1,
                                            "task_approvals.rs": 1, "task_create.rs": 1}, "a route that takes the desktop key"
+    assert code(r"\bdesktop_line\(") == {"access.rs": 1, "mcp_desktop.rs": 1}, "a route that takes the desktop key"
     assert code(r"task_approvals::receiver\(") == {"proposal_api.rs": 3, "proposal_decision.rs": 1,
                                                    "service_decision.rs": 1, "tool_approval.rs": 1}
     assert code(r"\bperson_key\(") == {"access.rs": 1, "api.rs": 1, "auth_pairing.rs": 1, "task_approvals.rs": 1}
@@ -214,7 +217,7 @@ def test_only_a_person_in_a_signed_in_session_starts_a_watched_task(isolated_dat
 
 
 PRIVATE = {"lumen_inbox_search", "lumen_inbox_read", "lumen_notes_search", "lumen_notes_read", "lumen_files_search", "lumen_files_read",
-           "lumen_calendar_events", "lumen_tasks_list", "lumen_routines_list", "lumen_memory_list", "lumen_drive_search", "lumen_news_since"}
+           "lumen_calendar_events", "lumen_tasks_list", "lumen_routines_list", "lumen_memory_list", "lumen_news_since"}
 
 
 def test_a_member_who_asks_in_a_shared_bestand_gets_only_what_belongs_to_both(isolated_database):
@@ -234,7 +237,7 @@ def test_a_member_who_asks_in_a_shared_bestand_gets_only_what_belongs_to_both(is
     # collection of a registered system; everything else personal is out of reach.
     drafting = {"lumen_notes_create", "lumen_notes_read", "lumen_notes_propose_edit"}
     assert not (PRIVATE - drafting) & offered and not set(CHANGING) & offered - drafting
-    assert {"lumen_infrastructure_read", "lumen_infrastructure_record", "lumen_infrastructure_plan", "lumen_wait"} | drafting <= offered
+    assert {"lumen_infrastructure_read", "lumen_infrastructure_record", "lumen_wait"} | drafting <= offered
     # Not offered is not callable either, and nothing ran.
     for name in ("lumen_inbox_search", "lumen_notes_search", "lumen_files_read", "lumen_drive_edit", "lumen_inbox_organize"):
         status, text = refused(asked, name, {})

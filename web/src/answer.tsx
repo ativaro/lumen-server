@@ -1,4 +1,4 @@
-import { createElement, useEffect, useRef, useState, type ComponentProps } from "react";
+import { createContext, createElement, useContext, useEffect, useRef, useState, type ComponentProps } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import type { Root, RootContent } from "mdast";
@@ -67,8 +67,29 @@ function Link({ href, title, children }: ComponentProps<"a">) {
       openPage(route.page, route.jump);
     }}>{children}</a>;
 }
+// Only a preview of this Lumen is loaded as a picture: loading any other address would tell its server who reads the
+// answer, and whatever stands in the address. Everything else is a link. The tools hand out both addresses
+// (`drive::pictures`); tapping the picture opens the file.
+const PICTURE = /^\/api\/(files|photos)\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/(?:content(?:\?preview=true)?|preview)$/;
+const Linked = createContext(false);
+function Picture({ src, alt }: ComponentProps<"img">) {
+  const linked = useContext(Linked);
+  const [failed, setFailed] = useState<string>();
+  const address = typeof src === "string" ? src : "";
+  const [, store, id] = PICTURE.exec(address) ?? [];
+  const shown = store === "files" ? `/api/files/${id}/content?preview=true` : store === "photos" ? `/api/photos/${id}/preview` : "";
+  const open = store === "files" ? `/?app=reader&file=${id}` : store === "photos" ? `/?app=photos&photo=${id}` : address;
+  // Ours, but this view may not load it (a window of Lumen Desktop, a guest, a file that is gone) and it has no words:
+  // the name linked below it (`drive::pictures`) says it all.
+  if (shown && failed === shown && !alt && !linked) return null;
+  // Not ours, or not hers to see: its words, as a link where it has one and is not inside one already.
+  if (!shown || failed === shown) return linked || !open ? <>{alt || tr("Bild")}</> : <a href={open}>{alt || tr("Bild")}</a>;
+  const image = <img src={shown} alt={alt ?? ""} loading="lazy" onError={() => setFailed(shown)} />;
+  return linked ? image : <a href={open} aria-label={alt || tr("Bild")}>{image}</a>;
+}
 const components: Components = {
-  a: ({ href, title, children }) => <Link href={href} title={title}>{children}</Link>,
+  a: ({ href, title, children }) => <Linked.Provider value><Link href={href} title={title}>{children}</Link></Linked.Provider>,
+  img: ({ src, alt }) => <Picture src={src} alt={alt} />,
   ul: List,
   input: Check,
   table: ({ children }) => <section className="answer-card answer-table" aria-label={tr("Ergebnistabelle")}>
@@ -86,5 +107,5 @@ function headingsFrom(first: number): Components {
 }
 export function Answer({ text, headings = 1 }: { text: string; headings?: number }) {
   return <div className="answer answer-cards"><ReactMarkdown remarkPlugins={[remarkGfm, tableLabels]}
-    disallowedElements={["img"]} skipHtml components={headings > 1 ? headingsFrom(headings) : components}>{text}</ReactMarkdown></div>;
+    skipHtml components={headings > 1 ? headingsFrom(headings) : components}>{text}</ReactMarkdown></div>;
 }

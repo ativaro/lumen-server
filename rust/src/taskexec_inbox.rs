@@ -163,6 +163,15 @@ fn number(value: &Value) -> Result<u32, ApiError> {
         .ok_or_else(invalid)
 }
 
+/// Of `inbox_preferences p`: the sync filed new mail for her after the last pass of her notices began, so the next one
+/// does not wait out its minute.
+macro_rules! new_mail {
+    () => {
+        "EXISTS(SELECT 1 FROM inbox_account_processing q JOIN inbox_message_states m ON m.account_id=q.account_id AND m.folder='INBOX' AND m.validity=q.validity AND m.uid>q.latest_uid WHERE q.owner_id=p.owner_id AND m.created>p.processed_at)"
+    };
+}
+pub(crate) use new_mail;
+
 async fn monitor(
     db: &Database,
     actor: Uuid,
@@ -178,7 +187,7 @@ async fn monitor(
     // A mailbox a connection carries is not read here: the sync says what arrived, and asking costs Google nothing.
     let carried = crate::mail_google::carries(&mut tx, account).await?;
     let prior: Option<(Option<i64>, Option<i64>, bool)> = sqlx::query_as(
-        "SELECT latest_uid,validity,coalesce(monitored_at>$2::text::timestamptz-make_interval(mins=>$3::int),false) FROM inbox_account_processing WHERE account_id=$1",
+        "SELECT latest_uid,validity,coalesce(monitored_at>$2::text::timestamptz-make_interval(mins=>$3::int) AND NOT EXISTS(SELECT 1 FROM inbox_message_states m WHERE m.account_id=p.account_id AND m.folder='INBOX' AND m.validity=p.validity AND m.uid>p.latest_uid AND m.created>p.monitored_at),false) FROM inbox_account_processing p WHERE account_id=$1",
     )
     .bind(account)
     .bind(now.to_string())
@@ -262,6 +271,7 @@ async fn monitor(
         tx.commit().await?;
         (validity, std::mem::take(messages))
     };
+    let mut busy = false;
     for item in &messages {
         let reference = crate::drive_edit::id(item, "reference_id")?.ok_or_else(invalid)?;
         let mut tx = owner(db, actor).await?;
@@ -316,6 +326,7 @@ async fn monitor(
                 tx.commit().await?;
             }
             // Keep the cursor before this message so a busy queue cannot drop it.
+            busy = true;
             break;
         }
         if current.auto_analyze {
@@ -328,9 +339,11 @@ async fn monitor(
         tx.commit().await?;
     }
     let mut tx = db.mcp_actor(actor).await?;
-    sqlx::query("UPDATE inbox_account_processing SET monitored_at=$2::text::timestamptz,last_error='' WHERE account_id=$1")
+    // A busy queue waits out the interval: what this pass filed itself does not count as new mail (`new_mail!`).
+    sqlx::query("UPDATE inbox_account_processing SET monitored_at=CASE WHEN $3 THEN clock_timestamp() ELSE $2::text::timestamptz END,last_error='' WHERE account_id=$1")
         .bind(account)
         .bind(now.to_string())
+        .bind(busy)
         .execute(tx.connection())
         .await?;
     Ok(tx.commit().await?)
@@ -634,7 +647,7 @@ async fn account_owner(
 
 async fn notices(db: &Database, now: Timestamp) -> Result<(), ApiError> {
     let mut tx = db.worker_transaction().await?;
-    let users: Vec<(Uuid, SqlJson<Value>, i32)> = sqlx::query_as("SELECT p.owner_id,p.payload,p.revision FROM inbox_preferences p JOIN users u ON u.id=p.owner_id WHERE u.active AND (p.processed_at IS NULL OR p.processed_at<$1::text::timestamptz-interval '1 minute') AND (coalesce((p.payload->>'notify_mail')::boolean,false) OR coalesce((p.payload->>'notify_calendar')::boolean,false) OR coalesce((p.payload->>'notify_followup')::boolean,false) OR coalesce((p.payload->>'auto_analyze')::boolean,false)) ORDER BY p.processed_at NULLS FIRST,p.owner_id LIMIT 20")
+    let users: Vec<(Uuid, SqlJson<Value>, i32)> = sqlx::query_as(concat!("SELECT p.owner_id,p.payload,p.revision FROM inbox_preferences p JOIN users u ON u.id=p.owner_id WHERE u.active AND (p.processed_at IS NULL OR p.processed_at<$1::text::timestamptz-interval '1 minute' OR ", new_mail!(), ") AND (coalesce((p.payload->>'notify_mail')::boolean,false) OR coalesce((p.payload->>'notify_calendar')::boolean,false) OR coalesce((p.payload->>'notify_followup')::boolean,false) OR coalesce((p.payload->>'auto_analyze')::boolean,false)) ORDER BY p.processed_at NULLS FIRST,p.owner_id LIMIT 20"))
         .bind(now.to_string()).fetch_all(&mut *tx).await?;
     tx.commit().await?;
     for (actor, payload, revision) in users {

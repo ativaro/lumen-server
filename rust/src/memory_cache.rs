@@ -14,6 +14,17 @@ fn unavailable() -> ApiError {
 }
 
 pub(crate) async fn revoke(data: &Path) -> Result<(), ApiError> {
+    purge(data, None).await
+}
+
+/// Takes one document out of every account's index: it may no longer be searched by someone who could before. The
+/// rest of each index stays. A change that takes no right away needs neither: an index is scored only for entries
+/// authorized at that search whose revision and text it was made from.
+pub(crate) async fn forget(data: &Path, document: uuid::Uuid) -> Result<(), ApiError> {
+    purge(data, Some(document)).await
+}
+
+async fn purge(data: &Path, document: Option<uuid::Uuid>) -> Result<(), ApiError> {
     let _permit = tokio::time::timeout(Duration::from_secs(2), WRITER.acquire())
         .await
         .map_err(|_| unavailable())?
@@ -61,6 +72,25 @@ pub(crate) async fn revoke(data: &Path) -> Result<(), ApiError> {
             let mut db = SqliteConnection::connect_with(&options)
                 .await
                 .map_err(|_| unavailable())?;
+            if let Some(document) = document {
+                // Looked at first: an index that never held it is not locked for writing.
+                let held: bool =
+                    sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM records WHERE id=?)")
+                        .bind(document.to_string())
+                        .fetch_one(&mut db)
+                        .await
+                        .map_err(|_| unavailable())?;
+                if held {
+                    // The vectors go with their record.
+                    sqlx::query("DELETE FROM records WHERE id=?")
+                        .bind(document.to_string())
+                        .execute(&mut db)
+                        .await
+                        .map_err(|_| unavailable())?;
+                }
+                db.close().await.map_err(|_| unavailable())?;
+                continue;
+            }
             // Keep SQLite's own journals and writer locks; never unlink an open cache database.
             let mut tx = db
                 .begin_with("BEGIN IMMEDIATE")

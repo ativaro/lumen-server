@@ -130,8 +130,11 @@ async fn lock(tx: &mut RequestTransaction, name: String) -> Result<(), ApiError>
         .await?;
     Ok(())
 }
-async fn source(tx: &mut RequestTransaction, body: &Body) -> Result<(), ApiError> {
-    if let Some(id) = body.source_id {
+/// A mail that is named anew must be there; one that stays (`stored`) may have been deleted or moved since.
+async fn source(tx: &mut RequestTransaction, body: &Body, stored: &Value) -> Result<(), ApiError> {
+    if let Some(id) = body.source_id
+        && *stored != json!(id)
+    {
         crate::inbox_messages::reference(tx, id, false).await?;
     }
     Ok(())
@@ -163,17 +166,22 @@ async fn location(
 async fn target(tx: &mut RequestTransaction) -> Result<String, ApiError> {
     let target = tx.app_data_target().await?;
     let location = location(tx, &target, "inbox-preflight", false).await?;
-    if !location.checked || !matches!(location.kind.as_str(), "filesystem" | "s3") {
+    // Files of the apps may stay local (docs/storage.md), unless the server keeps all content elsewhere.
+    let external = crate::storage_admin::external_only();
+    if !location.checked
+        || !matches!(location.kind.as_str(), "local" | "filesystem" | "s3")
+        || external && location.kind == "local"
+    {
         return Err(ApiError(
             StatusCode::CONFLICT,
             "Bitte zuerst zusätzlichen geprüften Speicher einrichten.",
         ));
     }
     let config = crate::file_storage::config(location.config.as_deref())?;
-    if location.kind == "filesystem" {
-        crate::file_storage::local_target(&location, &config, true, true)?;
-    } else {
+    if location.kind == "s3" {
         crate::file_storage::s3_target(&location, &config)?;
+    } else {
+        crate::file_storage::local_target(&location, &config, external, true)?;
     }
     Ok(target)
 }
@@ -242,7 +250,7 @@ pub(crate) fn tool_body(mut value: Value, operation: Uuid) -> Result<Body, ApiEr
 pub(crate) async fn prepare(tx: &mut RequestTransaction, body: &Body) -> Result<Value, ApiError> {
     crate::inbox_metadata::lock(tx).await?;
     let signature = body.fingerprint(false)?;
-    source(tx, body).await?;
+    source(tx, body, &Value::Null).await?;
     let id = Uuid::new_v5(
         &tx.session.id,
         format!("inbox-task:{}", body.operation_id).as_bytes(),
@@ -323,16 +331,16 @@ async fn create_in(db: &Database, headers: &HeaderMap, body: Body) -> Result<Val
     Ok(metadata(current))
 }
 
-async fn edit_in(
-    db: &Database,
-    headers: &HeaderMap,
+/// A new text, first half: the edit and the object it goes to, which the collector takes unless the second half
+/// comes. Answers the task and the edit, or no edit where this one is published already.
+pub(crate) async fn stage(
+    tx: &mut RequestTransaction,
     id: Uuid,
-    body: Body,
-) -> Result<Value, ApiError> {
+    body: &Body,
+) -> Result<(Value, Option<Value>), ApiError> {
     let signature = body.fingerprint(true)?;
-    let mut tx = begin(db, headers, &Method::PUT).await?;
-    lock(&mut tx, format!("inbox-task-edit:{id}")).await?;
-    let current = row(&mut tx, id).await?;
+    lock(tx, format!("inbox-task-edit:{id}")).await?;
+    let current = row(tx, id).await?;
     let prior = sqlx::query_scalar::<_, SqlJson<Value>>(
         "SELECT to_jsonb(e) FROM inbox_task_edits e WHERE id=$1 FOR UPDATE",
     )
@@ -344,8 +352,7 @@ async fn edit_in(
             return Err(CHANGED);
         }
         if prior.0["state"] == "published" {
-            tx.commit().await?;
-            return Ok(metadata(current));
+            return Ok((current, None));
         }
         prior.0
     } else {
@@ -354,43 +361,62 @@ async fn edit_in(
         {
             return Err(CHANGED);
         }
-        source(&mut tx, &body).await?;
-        let target = target(&mut tx).await?;
+        source(tx, body, &current["source_id"]).await?;
+        let target = target(tx).await?;
         sqlx::query_scalar::<_,SqlJson<Value>>("INSERT INTO inbox_task_edits(id,owner_id,task_id,expected_revision,fingerprint,target_id,object_key,body_size,body_sha256) VALUES($1,lumen_uid(),$2,$3,$4,$5,$6,$7,$8) ON CONFLICT DO NOTHING RETURNING to_jsonb(inbox_task_edits)")
             .bind(body.operation_id).bind(id).bind(body.revision).bind(signature).bind(target).bind(format!("inbox-edit-{}",body.operation_id.simple())).bind(body.body.len() as i64).bind(digest(body.body.as_bytes())).fetch_optional(tx.connection()).await?.ok_or(CHANGED)?.0
     };
     if current["revision"].as_i64() != body.revision.map(i64::from) || current["state"] != "ready" {
         return Err(CHANGED);
     }
-    source(&mut tx, &body).await?;
-    let destination = prior["target_id"].as_str().ok_or(DAMAGED)?;
-    let key = prior["object_key"].as_str().ok_or(DAMAGED)?;
-    marker(&mut tx, destination, key, false).await?;
-    tx.commit().await?;
-    let slot = db.upload_slot().await?;
-    let mut tx = begin(db, headers, &Method::PUT).await?;
-    lock(&mut tx, format!("inbox-task-edit:{id}")).await?;
-    let current = row(&mut tx, id).await?;
+    source(tx, body, &current["source_id"]).await?;
+    marker(
+        tx,
+        prior["target_id"].as_str().ok_or(DAMAGED)?,
+        prior["object_key"].as_str().ok_or(DAMAGED)?,
+        false,
+    )
+    .await?;
+    Ok((current, Some(prior)))
+}
+
+/// Second half, in a transaction of its own and with a write slot: the object is written and the task points to it,
+/// with `done` when that is set too. `keep`: the replaced object is not handed to the collector, for the way back.
+/// Answers the task as it was and as it is.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn swap(
+    db: &Database,
+    tx: &mut RequestTransaction,
+    slot: tokio::sync::OwnedSemaphorePermit,
+    id: Uuid,
+    body: Body,
+    edit: &Value,
+    done: Option<bool>,
+    keep: bool,
+) -> Result<(Value, Value), ApiError> {
+    lock(tx, format!("inbox-task-edit:{id}")).await?;
+    let current = row(tx, id).await?;
     let state: String =
         sqlx::query_scalar("SELECT state FROM inbox_task_edits WHERE id=$1 FOR UPDATE")
             .bind(body.operation_id)
             .fetch_one(tx.connection())
             .await?;
     if state == "published" {
-        tx.commit().await?;
-        return Ok(metadata(current));
+        return Ok((current.clone(), current));
     }
     if current["revision"].as_i64() != body.revision.map(i64::from) {
         return Err(CHANGED);
     }
-    source(&mut tx, &body).await?;
-    marker(&mut tx, destination, key, true).await?;
+    source(tx, &body, &current["source_id"]).await?;
+    let destination = edit["target_id"].as_str().ok_or(DAMAGED)?;
+    let key = edit["object_key"].as_str().ok_or(DAMAGED)?;
+    marker(tx, destination, key, true).await?;
     sqlx::query("SET LOCAL idle_in_transaction_session_timeout='100s'")
         .execute(tx.connection())
         .await?;
     put(db, slot, destination.into(), key.into(), body.body).await?;
-    let saved=sqlx::query_scalar::<_,SqlJson<Value>>("UPDATE inbox_tasks SET title=$2,due=$3::text::date,source_id=$4,body_target=$5,body_key=$6,body_size=$7,body_sha256=$8,revision=revision+1,updated=now() WHERE id=$1 RETURNING to_jsonb(inbox_tasks)")
-        .bind(id).bind(body.title).bind(body.due).bind(body.source_id).bind(destination).bind(key).bind(prior["body_size"].as_i64().ok_or(DAMAGED)? as i32).bind(prior["body_sha256"].as_str().ok_or(DAMAGED)?).fetch_one(tx.connection()).await?.0;
+    let saved=sqlx::query_scalar::<_,SqlJson<Value>>("UPDATE inbox_tasks SET title=$2,due=$3::text::date,source_id=$4,body_target=$5,body_key=$6,body_size=$7,body_sha256=$8,done=coalesce($9,done),revision=revision+1,updated=now() WHERE id=$1 RETURNING to_jsonb(inbox_tasks)")
+        .bind(id).bind(body.title).bind(body.due).bind(body.source_id).bind(destination).bind(key).bind(edit["body_size"].as_i64().ok_or(DAMAGED)? as i32).bind(edit["body_sha256"].as_str().ok_or(DAMAGED)?).bind(done).fetch_one(tx.connection()).await?.0;
     sqlx::query("UPDATE inbox_task_edits SET state='published' WHERE id=$1")
         .bind(body.operation_id)
         .execute(tx.connection())
@@ -401,13 +427,38 @@ async fn edit_in(
         .bind(key)
         .execute(tx.connection())
         .await?;
-    marker(
-        &mut tx,
-        current["body_target"].as_str().ok_or(DAMAGED)?,
-        current["body_key"].as_str().ok_or(DAMAGED)?,
-        false,
-    )
-    .await?;
+    sqlx::query("SET LOCAL ROLE lumen_app")
+        .execute(tx.connection())
+        .await?;
+    // an object held for a way back nobody takes stays (at most 48 KB); the collector (`worker/storage.rs`)
+    // only asks `files`, so keeping it unmarked is what keeps it.
+    if !keep {
+        marker(
+            tx,
+            current["body_target"].as_str().ok_or(DAMAGED)?,
+            current["body_key"].as_str().ok_or(DAMAGED)?,
+            false,
+        )
+        .await?;
+    }
+    Ok((current, saved))
+}
+
+async fn edit_in(
+    db: &Database,
+    headers: &HeaderMap,
+    id: Uuid,
+    body: Body,
+) -> Result<Value, ApiError> {
+    let mut tx = begin(db, headers, &Method::PUT).await?;
+    let (current, edit) = stage(&mut tx, id, &body).await?;
+    tx.commit().await?;
+    let Some(edit) = edit else {
+        return Ok(metadata(current));
+    };
+    let slot = db.upload_slot().await?;
+    let mut tx = begin(db, headers, &Method::PUT).await?;
+    let (_, saved) = swap(db, &mut tx, slot, id, body, &edit, None, false).await?;
     tx.commit().await?;
     Ok(metadata(saved))
 }
@@ -494,7 +545,7 @@ pub(crate) async fn body_snapshot(
 }
 
 pub(crate) async fn read_body(current: &Value, location: Location) -> Result<String, ApiError> {
-    let mut object = Object::open(location, false).await.map_err(|_| DAMAGED)?;
+    let mut object = Object::open(location).await.map_err(|_| DAMAGED)?;
     let size = current["body_size"]
         .as_u64()
         .filter(|v| *v <= 48000)
@@ -527,14 +578,122 @@ pub(crate) async fn status(
         return Err(invalid());
     }
     crate::telemetry::owned_request(async move {
-        let _slot=slot;
-        let mut tx=begin(&db,&headers,&Method::PATCH).await?;
-        let current=row(&mut tx,id).await?;
-        if current["revision"]!=input.revision { return Err(CHANGED); }
-        if current["state"]!="ready" && input.done { return Err(INCOMPLETE); }
-        let row=sqlx::query_scalar::<_,SqlJson<Value>>("UPDATE inbox_tasks SET done=$2,trashed=$3,revision=revision+1,updated=now() WHERE id=$1 RETURNING to_jsonb(inbox_tasks)")
-            .bind(id).bind(input.done).bind(input.trashed).fetch_one(tx.connection()).await?;
+        let _slot = slot;
+        let mut tx = begin(&db, &headers, &Method::PATCH).await?;
+        let row = set_in(
+            &mut tx,
+            id,
+            input.revision.into(),
+            input.done,
+            input.trashed,
+        )
+        .await?;
         tx.commit().await?;
-        Ok(metadata(row.0))
-    }).await.map(Json)
+        Ok(metadata(row))
+    })
+    .await
+    .map(Json)
+}
+/// The task as it would read with these fields changed, judged like a saved one; what is not named stays.
+pub(crate) fn patched(
+    current: &Value,
+    fields: &serde_json::Map<String, Value>,
+    revision: i64,
+    operation: Uuid,
+) -> Result<(Body, bool), ApiError> {
+    let mut value = json!({"operation_id":operation,"title":current["title"],"due":current["due"],"source_id":current["source_id"],"revision":revision});
+    let mut done = current["done"].clone();
+    for (key, field) in fields {
+        match key.as_str() {
+            "done" => done = field.clone(),
+            _ => value[key] = field.clone(),
+        }
+    }
+    let body = serde_json::from_value::<Body>(value)
+        .map_err(|_| invalid())?
+        .check(true)?;
+    Ok((body, done.as_bool().ok_or_else(invalid)?))
+}
+
+/// Title, date, tick and mail of a task at the revision the caller saw, in one step; its text stays where it is.
+/// Answers what the task said before (`said`) and the task as it stands now.
+pub(crate) async fn change_in(
+    tx: &mut RequestTransaction,
+    id: Uuid,
+    revision: i64,
+    fields: &serde_json::Map<String, Value>,
+) -> Result<(Value, Value), ApiError> {
+    let current = row(tx, id).await?;
+    if current["revision"] != revision {
+        return Err(CHANGED);
+    }
+    if current["state"] != "ready" {
+        return Err(INCOMPLETE);
+    }
+    let (new, done) = patched(&current, fields, revision, Uuid::nil())?;
+    source(tx, &new, &current["source_id"]).await?;
+    let saved = sqlx::query_scalar::<_,SqlJson<Value>>("UPDATE inbox_tasks SET title=$2,due=$3::text::date,done=$4,source_id=$5,revision=revision+1,updated=now() WHERE id=$1 RETURNING to_jsonb(inbox_tasks)")
+        .bind(id).bind(new.title).bind(new.due).bind(done).bind(new.source_id).fetch_one(tx.connection()).await?.0;
+    Ok((said(&current), saved))
+}
+
+/// What a change may set, as a task says it now; the text by the object that holds it.
+pub(crate) fn said(row: &Value) -> Value {
+    json!({"title":row["title"],"due":row["due"],"done":row["done"],"source_id":row["source_id"],"text":text_object(row)})
+}
+/// The object that holds a task's text.
+pub(crate) fn text_object(row: &Value) -> Value {
+    json!({"body_target":row["body_target"],"body_key":row["body_key"],"body_size":row["body_size"],"body_sha256":row["body_sha256"]})
+}
+pub(crate) fn says(row: &Value, text: &str) -> bool {
+    row["body_sha256"] == digest(text.as_bytes())
+}
+/// Points a task back at the text a step replaced and held from the collector, which gets the one the step wrote.
+pub(crate) async fn restore_text(
+    tx: &mut RequestTransaction,
+    id: Uuid,
+    text: &Value,
+) -> Result<(), ApiError> {
+    let current = row(tx, id).await?;
+    sqlx::query(
+        "UPDATE inbox_tasks SET body_target=$2,body_key=$3,body_size=$4,body_sha256=$5 WHERE id=$1",
+    )
+    .bind(id)
+    .bind(text["body_target"].as_str())
+    .bind(text["body_key"].as_str())
+    .bind(text["body_size"].as_i64().ok_or(DAMAGED)? as i32)
+    .bind(text["body_sha256"].as_str())
+    .execute(tx.connection())
+    .await?;
+    // The collector takes a marked object at once: never the one the task now points to.
+    if current["body_key"] == text["body_key"] {
+        return Ok(());
+    }
+    marker(
+        tx,
+        current["body_target"].as_str().ok_or(DAMAGED)?,
+        current["body_key"].as_str().ok_or(DAMAGED)?,
+        false,
+    )
+    .await
+}
+
+/// Done and in the bin or not, at the revision the caller saw.
+pub(crate) async fn set_in(
+    tx: &mut RequestTransaction,
+    id: Uuid,
+    revision: i64,
+    done: bool,
+    trashed: bool,
+) -> Result<Value, ApiError> {
+    let current = row(tx, id).await?;
+    if current["revision"] != revision {
+        return Err(CHANGED);
+    }
+    if current["state"] != "ready" && done {
+        return Err(INCOMPLETE);
+    }
+    let row=sqlx::query_scalar::<_,SqlJson<Value>>("UPDATE inbox_tasks SET done=$2,trashed=$3,revision=revision+1,updated=now() WHERE id=$1 RETURNING to_jsonb(inbox_tasks)")
+        .bind(id).bind(done).bind(trashed).fetch_one(tx.connection()).await?;
+    Ok(row.0)
 }

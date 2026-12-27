@@ -9,7 +9,7 @@ use super::{
 use ring::rand::SystemRandom;
 use serde_json::{Value, json};
 use std::{
-    io::Read,
+    io::{Read, Write},
     process::{Command, Stdio},
     sync::mpsc,
     time::{Duration, Instant},
@@ -163,7 +163,8 @@ impl Registry {
     /// nothing is interpreted here. A changed host key, a refused key or a slow system ends the
     /// call with `failure`. A reading command is cut off once its output passes the bound. A
     /// changing one (`whole`) is never ended for its output: stopping it halfway would be worse
-    /// than a long answer, so only its beginning and its end are kept.
+    /// than a long answer, so only its beginning and its end are kept. With `input` the command reads
+    /// that text on its input, byte for byte.
     pub(crate) fn access_run(
         &self,
         owner: &str,
@@ -174,6 +175,7 @@ impl Registry {
         let address = checked(&request["address"])?;
         let command = request["command"].as_str().unwrap_or_default();
         let whole = request["whole"] == true;
+        let input = request["input"].as_str().unwrap_or_default().to_owned();
         let seconds = request["seconds"]
             .as_u64()
             .filter(|seconds| (1..=SECONDS).contains(seconds))
@@ -199,10 +201,18 @@ impl Registry {
                 ("HOME", "/nonexistent"),
                 ("LC_ALL", "C"),
             ])
-            .stdin(Stdio::null())
+            .stdin(if input.is_empty() {
+                Stdio::null()
+            } else {
+                Stdio::piped()
+            })
             .stdout(writer.try_clone()?)
             .stderr(writer)
             .spawn()?;
+        if let Some(mut stdin) = child.stdin.take() {
+            // A command that ends without reading all of it breaks the pipe: its exit status says how it ended.
+            std::thread::spawn(move || stdin.write_all(input.as_bytes()));
+        }
         let (parts, received) = mpsc::channel();
         std::thread::spawn(move || {
             let mut reader = reader;

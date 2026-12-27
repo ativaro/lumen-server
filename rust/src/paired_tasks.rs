@@ -67,7 +67,7 @@ pub(crate) async fn execute(
         Method::Submit => {
             let response = crate::task_create::create_by_program(db, caller, arguments).await?;
             let status = response.status();
-            let raw = to_bytes(response.into_body(), 2 * 1024 * 1024)
+            let raw = to_bytes(response.into_body(), usize::MAX)
                 .await
                 .map_err(|_| invalid())?;
             if status.is_success() {

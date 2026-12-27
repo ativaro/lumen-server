@@ -72,15 +72,6 @@ async (page, screenshot) => {
     finding("finding", "network", "notice", "Zertifikat für portal.beispiel.example läuft in 12 Tagen ab", "Die automatische Erneuerung ist zweimal gescheitert.", 6),
     ...Array.from({length: 24}, (_, n) => finding("fact", "network", "info", "Port " + (n + 1) + " an sw-kern-01", "1 Gbit, verbunden.", 7)),
   ];
-  const plans = [
-    {id: id("4", 1), area: "compute", title: "Virtualisierung 8.0.2 → 8.0.4", summary: "Behebt 2 Lücken, die deine Einrichtung betreffen.\nEine Einstellung heißt ab 8.0.4 anders.", duration: "40 Minuten", risk: "low",
-      rollback: "Sicherung aus Schritt 2 zurückspielen, etwa 15 Minuten.", system_id: id("1", 1), created: earlier,
-      sources: [source("Versionshinweise Virtualisierung 8.0.4", "virt-8.0.4"), source("Upgrade-Aufgabe", "virt-upgrade")],
-      steps: [{kind: "reads", title: "Vorprüfung", text: "Alle Hosts gesund, letzte Sicherung jünger als 24 Stunden."}, {kind: "changes", title: "Sicherung als Rückweg anlegen", text: ""},
-        {kind: "changes", title: "host-01 leeren, aktualisieren, prüfen", text: "Immer nur ein Host zugleich."}, {kind: "reads", title: "Nachprüfung", text: "Versionen stimmen, Anwendungen erreichbar."}]},
-    {id: id("4", 2), area: "storage", title: "Speichersystem 1.9.1 → 1.10.0", summary: "Vorher muss die Virtualisierung auf 8.0.3 oder neuer sein.", duration: "90 Minuten", risk: "medium",
-      rollback: "Schnappschuss der Einstellungen zurückspielen.", system_id: id("1", 3), created: earlier, sources: [], steps: [{kind: "reads", title: "Vorprüfung", text: ""}, {kind: "changes", title: "Aktualisieren", text: ""}]},
-  ];
   const log = [
     {id: id("5", 1), at: earlier, name: "remote_mcp." + id("2", 1) + ".list_hosts", state: "completed", refused: false, tool: "list_hosts", connection_id: id("2", 1)},
     {id: id("5", 2), at: earlier, name: "remote_mcp." + id("2", 3) + ".delete_snapshot", state: "failed", refused: true, tool: "delete_snapshot", connection_id: id("2", 3)},
@@ -98,7 +89,7 @@ async (page, screenshot) => {
   const proposals = [proposed(1, "nginx", "pending"), proposed(2, "archiv-02", "pending"),
     proposed(3, "druck-01", "completed", {detail: "beendet mit 0", decided_name: "Infra QA", decided: earlier, finished: earlier, result: {ended: 0, output: "<b>neu gestartet</b>", truncated: false, logged: true}}),
     proposed(4, "kamera-01", "declined", {detail: "Abgelehnt.", decided_name: "Infra QA", decided: earlier})];
-  const state = {access: "read_only", systems, findings, plans, log, proposals, metrics: [], thresholds: [], incidents: [], events: [], desired: [], desired_results: [], advisories: [], wishes: [], standing: [], wake_groups: [], stopped: false,
+  const state = {access: "read_only", systems, findings, log, proposals, metrics: [], thresholds: [], incidents: [], events: [], desired: [], desired_results: [], advisories: [], wishes: [], standing: [], wake_groups: [], stopped: false,
     intro, can_add_ssh: true, admin: false, ranges: [], objects: [], connections: [{id: id("2", 20), title: "Hypervisor Lager", origin: "https://lager.intern.example", usable: true}],
     services: [{id: id("6", 40), title: "Lesekonto Firewall", origin: "https://fw-02.intern.example", usable: true,
       intro: {title: "Kennenlernen", hash: "d".repeat(64), purpose: "Liest das System mit den lesenden Aufrufen, die im Dienstzugang festgelegt sind.", commands: [{kind: "reads", command: "GET /api/v1/system/status"}]}},
@@ -106,6 +97,8 @@ async (page, screenshot) => {
     checked: earlier, last_run: {task_id: id("7", 0), state: "completed", started: earlier}};
   // `holds`: the state the runs asked about stay in, „waiting_approval“ or „running“.
   const calls = [], tasks = new Map(); let entered = 0, holds = false;
+  // While set, a waiting run holds one change to a note: listed for it and allowed once, as the card of a conversation.
+  let noted = null, asking = false;
   await page.unroute("**/api/**");
   await page.route("**/api/**", async route => {
     const request = route.request(), url = new URL(request.url()), path = url.pathname.slice(4), method = request.method();
@@ -262,8 +255,8 @@ async (page, screenshot) => {
     if (path === "/routines" && method === "POST") return send({id: id("d", 1), revision: 1});
     if (path === "/routines/" + id("d", 1) && method === "PATCH") return send({id: id("d", 1), revision: 2});
     if (/^\/infrastructure\/systems\/[^/]+\/renew$/.test(path) && method === "POST") return send({id: path.split("/")[3]});
-    const removed = /^\/infrastructure\/(systems|plans|accesses)\/([^/]+)$/.exec(path);
-    if (removed && method === "DELETE") { const rows = removed[1] === "plans" ? plans : removed[1] === "systems" ? systems : []; rows.splice(rows.findIndex(row => row.id === removed[2]), 1); return send({ok: true}); }
+    const removed = /^\/infrastructure\/(systems|accesses)\/([^/]+)$/.exec(path);
+    if (removed && method === "DELETE") { const rows = removed[1] === "systems" ? systems : []; rows.splice(rows.findIndex(row => row.id === removed[2]), 1); return send({ok: true}); }
     // A task, of the app or an ordinary conversation: the fixture plays the engine, the page only shows what the server reports.
     if ((path === "/infrastructure/tasks" || path === "/tasks") && method === "POST") {
       const task = {id: id("7", tasks.size + 1), title: "Infrastruktur", prompt: input.prompt ?? "Zustandsprüfung", state: "running", result: null, error: null, revision: 1, created: now, kind: "assistant", can_write: true, polls: 0, check: input.order === "system-pruefen",
@@ -272,6 +265,14 @@ async (page, screenshot) => {
       if (task.check) state.last_run = {task_id: task.id, state: "running", started: now};
       return send(task);
     }
+    const asked = /^\/tasks\/([^/]+)\/proposals$/.exec(path);
+    if (asked && tasks.has(asked[1])) return send(noted ? [{id: "change", task_id: asked[1], document_id: id("8", 11), operation: "remember", title: "Storage", body: "- daten-02 prüfen",
+      before: {kind: "note", title: "Storage", body: "", revision: 1}, created: now, state: noted, expired: false, applied_automatically: false}] : []);
+    if (path === "/proposals/change/approve") { noted = "applied"; return send({}); }
+    if (path === "/acts") return send([]);
+    // What the run itself asks her: one step, allowed by the card of the conversation.
+    if (/^\/tasks\/[^/]+\/tool-approvals$/.test(path)) return send(asking ? [{id: "web", title: "Herstellerseite lesen", body: "https://vendor.example/handbuch", together: false}] : []);
+    if (/^\/tasks\/[^/]+\/approvals\/tool\/web$/.test(path)) { asking = false; return send({state: "queued"}); }
     const task = /^\/tasks\/([^/]+)(\/tools|\/cancel)?$/.exec(path);
     if (task && tasks.has(task[1])) {
       const row = tasks.get(task[1]), done = row.state === "completed";
@@ -378,19 +379,6 @@ async (page, screenshot) => {
   const record = await view.locator("section").first().innerText();
   assert(record.includes("Vorschläge und Änderungen") && record.includes("virt-hauptsitz: systemctl restart druck-01") && record.includes("ausgeführt · Infra QA")
     && record.includes("virt-hauptsitz: systemctl restart kamera-01") && record.includes("abgelehnt") && record.includes("wartet auf deine Erlaubnis"), "Proposals and what became of them are in the app's record: " + record.slice(0, 600));
-
-  // Part 4: a plan is shown, with what each step would do.
-  await tab("Heute").click();
-  await view.getByRole("button", {name: /Virtualisierung 8\.0\.2/}).click();
-  const card = view.locator(".infra-card");
-  await card.waitFor();
-  assert(await tab("Heute").getAttribute("aria-pressed") === "true" && await geometry() === frame, "A plan opens in place without moving a frame");
-  assert(await card.locator(".infra-steps li").count() === 4 && await card.locator(".infra-kind.changes").count() === 2 && (await card.innerText()).includes("liest nur"), "Each step says whether it reads or changes");
-  assert((await card.innerText()).includes("Ausgeführt wird nichts") && await card.getByRole("button").count() === 1, "The plan offers nothing to run");
-  await shot("plan");
-  await card.getByRole("button", {name: "Plan entfernen"}).click();
-  await card.waitFor({state: "detached"});
-  assert(calls.at(-1).method === "DELETE" && calls.at(-1).path === "/infrastructure/plans/" + id("4", 1), "Removing a plan is the only action on it");
 
   // Part 5: the systems. The list names access way, access entry and approved guides; a row opens the system.
   await tab("Bestand").click();
@@ -611,16 +599,49 @@ async (page, screenshot) => {
 
   // Part 5b: one dialog. The address, what answers there, the access, getting to know the system.
   const step = name => sheet.getByRole("heading", {name}).waitFor();
-  // „Lumen fragen“ whose run waits for her Yes: the dialog says that instead of showing Lumen at work, and leads to the
-  // conversation, where the card stands. It shows no card of its own.
+  // Her yes where she asked: the card stands there once, fits, is allowed by one tap and then says what came of it.
+  const allows = async (where, picture, once = "Einmal erlauben", done = "Übernommen", back = "Änderung zurücknehmen") => {
+    const yes = where.getByRole("button", {name: once, exact: true});
+    await yes.waitFor();
+    assert(await yes.count() === 1 && await page.evaluate(() => document.scrollingElement.scrollWidth <= innerWidth), "One card that fits: " + picture);
+    await yes.scrollIntoViewIfNeeded();
+    await shot(picture + "-karte");
+    const sent = calls.length;
+    await yes.click();
+    await where.getByText(done, {exact: true}).waitFor();
+    assert(await yes.count() === 0 && await where.getByRole("button", {name: back, exact: true}).count() === 1, "What came of it, with its way back: " + picture);
+    assert(calls.slice(sent).map(call => call.path).join() === "/proposals/change/approve", "Her yes is one call and submits nothing else: " + JSON.stringify(calls.slice(sent)));
+    await shot(picture + "-erlaubt");
+    // The fixture forgets it, so that the rest of this check finds the page as before.
+    noted = null;
+    await where.locator(".proposal-history").waitFor({state: "detached"});
+  };
+  // The same for a step the waiting run asks her: one call, and nothing else is submitted.
+  const permits = async (where, picture, once = "Erlauben", done = "Erlaubt. Der Auftrag geht weiter.") => {
+    const yes = where.getByRole("button", {name: once, exact: true});
+    await yes.waitFor();
+    await yes.scrollIntoViewIfNeeded();
+    await shot(picture + "-schritt");
+    // What she is asked about stands whole above the buttons, however little room the column has.
+    assert(await yes.evaluate(node => { const card = node.closest("article"); return card.scrollHeight <= card.clientHeight + 1; }), "The card of the step is squeezed: " + picture);
+    const sent = calls.length;
+    await yes.click();
+    await where.getByText(done, {exact: true}).waitFor();
+    assert(await yes.count() === 0 && calls.length === sent + 1 && calls[sent].path.endsWith("/approvals/tool/web") && calls[sent].input.allow === true,
+      "Her yes to the step is one call: " + JSON.stringify(calls.slice(sent)));
+  };
+  // „Lumen fragen“ whose run waits for her Yes: the dialog says that instead of showing Lumen at work, shows the card of
+  // what waits there and leads to the conversation too.
   const waitsForYes = async (ask, waiting, open, busy) => {
     holds = "waiting_approval";
+    noted = "pending";
+    asking = true;
     await sheet.getByRole("button", {name: ask}).click();
     await sheet.getByText(waiting, {exact: true}).waitFor();
     const link = sheet.getByRole("link", {name: open});
     assert(await link.getAttribute("href") === "/?app=conversations&task=" + [...tasks.keys()].at(-1) && await link.getAttribute("target") === "_blank",
       "The conversation of the run opens in a tab of its own");
-    assert(!(await sheet.innerText()).includes(busy) && await sheet.getByRole("button", {name: /^(Erlauben|Allow)/}).count() === 0, "A waiting run is not at work, and the dialog asks for no Yes itself");
+    assert(!(await sheet.innerText()).includes(busy), "A waiting run is not at work");
     await link.scrollIntoViewIfNeeded();
   };
   const ready = async name => { for (let n = 0; n < 200 && !(await sheet.getByRole("button", {name}).isEnabled()); n++) await page.waitForTimeout(50); assert(await sheet.getByRole("button", {name}).isEnabled(), name + " becomes possible"); };
@@ -670,8 +691,10 @@ async (page, screenshot) => {
   await waitsForYes("Lumen fragen", "Wartet auf Erlaubnis", "Gespräch öffnen", "Lumen arbeitet");
   assert(await sheet.getByLabel("Produkt, wenn du es kennst").inputValue() === "RouterOS 7", "The way to the conversation leaves what was typed in the dialog");
   await shot("hinzufuegen-wartet-auf-erlaubnis");
-  holds = false;
   const help = calls.at(-1).input;
+  await permits(sheet, "hinzufuegen");
+  await allows(sheet, "hinzufuegen");
+  holds = false;
   // What the system says of itself is foreign data: it is shown and never sent as the person's words.
   assert(JSON.stringify(Object.keys(help).sort()) === '["idempotency_key","kind","prompt"]' && help.kind === "assistant"
     && help.prompt.startsWith("Ich will ein System über SSH erfassen") && help.prompt.includes("Art: Speichersystem") && help.prompt.includes("Hersteller und Produkt: RouterOS 7")
@@ -1397,6 +1420,8 @@ async (page, screenshot) => {
   await sheet.locator("summary").filter({hasText: "How does this system take a token?"}).click();
   await waitsForYes("Ask Lumen", "Waiting for permission", "Open conversation", "Lumen is working");
   await shot("hinzufuegen-wartet-auf-erlaubnis-en");
+  await permits(sheet, "hinzufuegen-en", "Allow", "Allowed. The task continues.");
+  await allows(sheet, "hinzufuegen-en", "Allow once", "Copied", "Take back change");
   holds = false;
   await sheet.locator("details .answer").filter({hasText: "Zwei Dinge"}).waitFor();
   await sheet.getByRole("button", {name: "Cancel"}).click();
@@ -1417,6 +1442,8 @@ async (page, screenshot) => {
   await page.reload();
   const example = side.locator(".infra-rows .infra-row").first();
   const words = (await example.innerText()).trim();
+  noted = "pending";
+  asking = true;
   await example.click();
   await side.getByText("Wartet auf Erlaubnis", {exact: true}).waitFor();
   const begun = calls.findLast(call => call.path === "/tasks").input;
@@ -1426,6 +1453,14 @@ async (page, screenshot) => {
     && await side.getByRole("link", {name: "Gespräch öffnen"}).getAttribute("href") === "/?app=conversations&task=" + [...tasks.keys()].at(-1),
     "Her question as she asked it, and the way to her answer to the step");
   await shot("frage-wartet");
+  await permits(side, "frage");
+  await allows(side, "frage");
+  // And on the width of a phone, where the column is a sheet.
+  noted = "pending";
+  await page.setViewportSize({width: 390, height: 844});
+  await side.getByRole("button", {name: "Einmal erlauben", exact: true}).waitFor({timeout: 10000});
+  await allows(side, "frage-schmal");
+  await page.setViewportSize({width: 1440, height: 900});
   holds = false;
   await side.locator(".answer").filter({hasText: "47 Tagen"}).waitFor();
   // A run that ended may still hold a step that waits for her: her question keeps the way to it.
@@ -1457,8 +1492,10 @@ async (page, screenshot) => {
   await step("Zugang");
   await sheet.locator("summary").filter({hasText: "Wie nimmt dieses System einen Token?"}).click();
   await sheet.getByLabel("Produkt, wenn du es kennst").fill("RouterOS 7");
+  noted = "pending";
   await sheet.getByRole("button", {name: "Lumen fragen"}).click();
   await sheet.getByText("Wartet auf Erlaubnis", {exact: true}).waitFor();
+  await allows(sheet, "telefon-hinzufuegen");
   const questions = []; let discard = false;
   const answer = async question => { questions.push(question.message()); await (discard ? question.accept() : question.dismiss()); };
   page.on("dialog", answer);
@@ -1477,7 +1514,7 @@ async (page, screenshot) => {
   holds = false;
 
   // Part 8: nothing entered yet. The page says what to do and offers nothing that cannot work.
-  systems.length = findings.length = plans.length = log.length = state.connections.length = 0; state.checked = state.last_run = null; state.can_add_ssh = false; state.services.length = 0; proposals.length = 0;
+  systems.length = findings.length = log.length = state.connections.length = 0; state.checked = state.last_run = null; state.can_add_ssh = false; state.services.length = 0; proposals.length = 0;
   await page.setViewportSize({width: 1440, height: 900});
   await page.reload();
   await page.locator(".infra-empty").waitFor();

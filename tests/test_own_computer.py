@@ -7,6 +7,7 @@ import contextlib
 from datetime import datetime, timezone
 import fcntl
 import hashlib
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
@@ -14,6 +15,7 @@ import shutil
 import signal
 import socket
 import subprocess
+import threading
 import time
 from uuid import uuid4
 
@@ -33,6 +35,7 @@ from test_code_external_execution import AGENT, AGENTS
 from test_paired_computer import done, looked
 from test_rust_api import rust_server as rust_server
 from test_rust_subtask import part_of
+from test_run_continuity import session, step
 from test_taskexec_routine import due
 
 TOKEN = "synthetic-runtime-token-" * 2
@@ -48,14 +51,14 @@ def free_port():
 
 class Computer:
     def __init__(self, root, binary):
-        self.root, self.binary = root, binary
+        self.root, self.binary, self.extra = root, binary, {}
         self.port, self.runtime_port = free_port(), free_port()
         self.start()
 
     def start(self):
         env = dict(PATH=os.environ["PATH"], LUMEN_CODE_ROOT=str(self.root), LUMEN_CODE_RUNTIME_TOKEN=TOKEN,
                    LUMEN_CODE_RUNTIME_PORT=str(self.runtime_port), LUMEN_COMPUTER_PORT=str(self.port),
-                   LUMEN_CODE_AGENT_DIR=str(AGENTS), LUMEN_CODE_SSH_TARGETS=str(self.root.parent / "targets.json"))
+                   LUMEN_CODE_AGENT_DIR=str(AGENTS), LUMEN_CODE_SSH_TARGETS=str(self.root.parent / "targets.json")) | self.extra
         self.process = subprocess.Popen([self.binary, "code-runtime"], env=env)
         self.client = httpx.Client(base_url=f"http://127.0.0.1:{self.port}", timeout=60,
                                    headers={"Authorization": "Bearer " + TOKEN})
@@ -1108,3 +1111,372 @@ def test_unattended_project_command_uses_the_origin_of_the_note_it_read(computer
         assert ran["exit_code"] != 0 and "PermissionError" in ran["output"] and "ohne Netz" in ran["network"]
     else:
         assert ran["exit_code"] == 0 and ran["output"].endswith("network\n")
+
+
+# ---- a command whose run restarted ----
+
+class Between:
+    """Between the run and the computer: the first `path` is held before the computer gets it (`request`) or before its
+    answer goes back (`answer`), so the receipt of that call stays open, as with a worker that is gone."""
+
+    def __init__(self, computer, hold, monkeypatch, path="/run"):
+        self.reached, self.release, self.reply = threading.Event(), threading.Event(), None
+        between = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *_):
+                pass
+
+            def do_POST(self):
+                body = self.rfile.read(int(self.headers["content-length"]))
+                held = self.path == path and not between.reached.is_set()
+                if held and hold == "request":
+                    between.reached.set()
+                    between.release.wait(60)
+                reply = httpx.post(f"http://127.0.0.1:{computer.port}{self.path}", content=body, timeout=60,
+                                   headers={"Authorization": self.headers["authorization"], "content-type": "application/json"})
+                if held:
+                    between.reply = reply
+                    if hold == "answer":
+                        between.reached.set()
+                        between.release.wait(60)
+                try:
+                    self.send_response(reply.status_code)
+                    self.send_header("content-length", str(len(reply.content)))
+                    self.end_headers()
+                    self.wfile.write(reply.content)
+                except OSError:
+                    pass
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        monkeypatch.setenv("LUMEN_COMPUTER_URL", f"http://127.0.0.1:{self.server.server_address[1]}")
+
+
+@contextlib.contextmanager
+def cut_off(computer, task, name, arguments, hold, monkeypatch, path="/run"):
+    """A call of `name` whose worker hears no answer: it waits on the way to the computer until this ends."""
+    between = Between(computer, hold, monkeypatch, path)
+
+    def ask():
+        with contextlib.suppress(HTTPException):
+            tool_dispatch.invoke(task, name, arguments)
+
+    asking = threading.Thread(target=ask)
+    asking.start()
+    try:
+        assert between.reached.wait(60)
+        yield between
+    finally:
+        between.release.set()
+        asking.join(60)
+        between.server.shutdown()
+
+
+@contextlib.contextmanager
+def lost(computer, hold, monkeypatch, command):
+    """A run that asked for `command` and never heard of it again. Yields the run, its arguments, the way to the
+    computer, what a continuation tells of the call, and closes the call that still waits."""
+    client, user = account()
+    task = chat(user)
+    task["_client"] = client
+    arguments = {"command": command, "wait": 0}
+
+    def continued():
+        (part,) = tool_dispatch._dispatch(task, "resume", messages=session(step("lumen_lumen_computer_run", "running", **arguments)))
+        return part["state"].get("output") or part["state"]["error"]
+
+    with cut_off(computer, task, "lumen_computer_run", arguments, hold, monkeypatch) as between:
+        yield task, arguments, between, continued
+
+
+def kept_call(task):
+    with connection() as db:
+        return db.execute("SELECT id,state,result FROM assistant_tool_calls WHERE task_id=%s ORDER BY created LIMIT 1", (task["id"],)).fetchone()
+
+
+def its_desk(task):
+    return str(task["actor_id"]), str(task["conversation_id"])
+
+
+def test_a_command_that_still_runs_after_a_restart_is_told_with_its_name_and_followed(computer, isolated_database, monkeypatch):
+    with lost(computer, "answer", monkeypatch, "sleep 3; echo done") as (task, _, between, continued):
+        told = continued()
+        call = kept_call(task)
+        job = call["id"].hex
+        # The command is named after its call, and the computer was asked what became of it.
+        assert "was still running when Lumen looked" in told and job in told and "Do not start it again while it runs" in told, told
+        assert (call["state"], call["result"]["id"], call["result"]["running"]) == ("completed", job, True), call
+        # Asked for once more, it is told as one that may still run, so that nothing is started beside it.
+        again = tool_dispatch.call(task, "lumen_computer_run", {"command": "sleep 3; echo done", "wait": 0}, "rpc-2")
+        assert again["isError"] and "kann noch laufen" in again["content"][0]["text"] and job in again["content"][0]["text"], again
+        ended = computer.ask("status", its_desk(task), id=job, wait=30)
+        assert (ended["exit_code"], ended["output"]) == (0, "done\n"), ended
+
+
+@pytest.mark.parametrize("case", ["ended", "computer restarted"])
+def test_a_command_that_is_over_after_a_restart_is_told_as_it_ended(computer, isolated_database, monkeypatch, case):
+    command = "echo eins >> counter; exit 3" if case == "ended" else "echo eins >> counter; sleep 40"
+    with lost(computer, "answer", monkeypatch, command) as (task, arguments, between, continued):
+        if case == "computer restarted":
+            # The command has done its part before the computer goes.
+            computer.ask("status", its_desk(task), id=kept_call(task)["id"].hex, wait=2)
+            computer.stop()
+            computer.start()
+        else:
+            computer.ask("status", its_desk(task), id=kept_call(task)["id"].hex, wait=30)
+        told = continued()
+        job = kept_call(task)["id"].hex
+        assert job in told, told
+        if case == "ended":
+            assert "ended with exit code 3" in told, told
+        else:
+            assert "interrupted by a restart" in told and "Start it again if it is still needed" in told, told
+            # The job view does not show it as one that simply ran to its end.
+            row, = task["_client"].get(f"/api/tasks/{task['id']}/tools").json()
+            assert row["uncertain"] is True, row
+            # Nothing forbids that: the same command is no repeat of one that was carried out.
+            again = tool_dispatch.call(task, "lumen_computer_run", arguments, "rpc-2")
+            assert not again.get("isError"), again
+            computer.ask("status", its_desk(task), id=json.loads(again["content"][0]["text"])["id"], wait=2)
+        assert computer.run(its_desk(task), "cat counter")["output"] == ("eins\n" if case == "ended" else "eins\neins\n")
+
+
+RUN = "lumen_lumen_computer_run"
+
+
+def told_of(task, *steps):
+    """What a continuation tells of the open steps of a session with these steps, each in a message of its own, as the
+    engine writes one for each turn."""
+    messages = []
+    for number, one in enumerate(steps):
+        one["messageID"] = f"msg_22edc57a100{number}YUmlqLo3kVTbq1"
+        messages.append({"info": {"id": one["messageID"], "role": "assistant"}, "parts": [one]})
+    return [part["state"].get("output") or part["state"]["error"]
+            for part in tool_dispatch._dispatch(task, "resume", messages=messages)]
+
+
+@pytest.mark.parametrize("case", ["never started", "cut off"])
+def test_an_older_run_of_the_same_command_does_not_answer_for_the_one_a_restart_ended(
+        computer, isolated_database, monkeypatch, case):
+    _, user = account()
+    task = chat(user)
+    arguments = {"command": "echo x >> counter; if test -f slow; then sleep 60; fi", "wait": 5}
+    first = tool_dispatch.call(task, "lumen_computer_run", arguments, "rpc-1")
+    assert not first.get("isError"), first
+    if case == "cut off":
+        computer.run(its_desk(task), "touch slow")  # the work between the two runs
+    hold = "request" if case == "never started" else "answer"
+    with cut_off(computer, task, "lumen_computer_run", arguments, hold, monkeypatch):
+        if case == "cut off":
+            computer.stop()
+            computer.start()
+        told, = told_of(task, step(RUN, "completed", **arguments), step(RUN, "running", **arguments))
+        assert ("never started" if case == "never started" else "interrupted by a restart") in told, told
+        computer.run(its_desk(task), "rm -f slow")
+        again = tool_dispatch.call(task, "lumen_computer_run", arguments, "rpc-3")
+        assert not again.get("isError"), again
+    ran = "x\nx\n" if case == "never started" else "x\nx\nx\n"
+    assert computer.run(its_desk(task), "cat counter")["output"] == ran
+
+
+@pytest.mark.parametrize("case", ["never started", "cut off"])
+def test_after_the_short_answer_a_second_restart_still_knows_which_run_it_ended(computer, isolated_database, monkeypatch,
+                                                                                case):
+    """No step of this session is closed by a result of the command: the first stays open for good, the short answer
+    ran nothing, and the call made again is the one the second restart ends."""
+    _, user = account()
+    task = chat(user)
+    arguments = {"command": "echo x >> counter; if test -f slow; then sleep 60; fi", "wait": 5}
+    tool_dispatch.call(task, "lumen_computer_run", arguments, "rpc-1")
+    lost = step(RUN, "running", **arguments)
+    told_of(task, lost)
+    short = step(RUN, "error", **arguments)
+    short["state"]["error"] = tool_dispatch.call(task, "lumen_computer_run", arguments, "rpc-2")["content"][0]["text"]
+    assert "already_carried_out" in short["state"]["error"]
+    if case == "cut off":
+        computer.run(its_desk(task), "touch slow")
+    hold = "request" if case == "never started" else "answer"
+    with cut_off(computer, task, "lumen_computer_run", arguments, hold, monkeypatch):
+        if case == "cut off":
+            computer.stop()
+            computer.start()
+        first, second = told_of(task, lost, short, step(RUN, "running", **arguments))
+        assert "WAS carried out" in first, first
+        assert ("never started" if case == "never started" else "interrupted by a restart") in second, second
+        computer.run(its_desk(task), "rm -f slow")
+        again = tool_dispatch.call(task, "lumen_computer_run", arguments, "rpc-4")
+        assert not again.get("isError"), again
+    ran = "x\nx\n" if case == "never started" else "x\nx\nx\n"
+    assert computer.run(its_desk(task), "cat counter")["output"] == ran
+
+
+def test_a_second_restart_tells_each_open_step_of_its_own_call(computer, isolated_database, monkeypatch):
+    _, user = account()
+    task = chat(user)
+    arguments = {"command": "echo x >> counter", "wait": 30}
+    tool_dispatch.call(task, "lumen_computer_run", arguments, "rpc-1")
+    steps = [step(RUN, "completed", **arguments), step(RUN, "running", **arguments)]
+    with cut_off(computer, task, "lumen_computer_run", arguments, "request", monkeypatch):
+        told_of(task, *steps)
+        steps.append(step(RUN, "running", **arguments))
+        with cut_off(computer, task, "lumen_computer_run", arguments, "request", monkeypatch):
+            told = told_of(task, *steps)
+            assert len(told) == 2 and all("never started" in one for one in told), told
+            again = tool_dispatch.call(task, "lumen_computer_run", arguments, "rpc-4")
+            assert not again.get("isError"), again
+    assert computer.run(its_desk(task), "cat counter")["output"] == "x\nx\n"
+
+
+def test_a_session_without_steps_does_not_answer_with_the_older_run_either(computer, isolated_database, monkeypatch):
+    """A Code turn that starts again has no messages of the attempt before."""
+    _, user = account()
+    task = chat(user)
+    arguments = {"command": "echo x >> counter", "wait": 30}
+    tool_dispatch.call(task, "lumen_computer_run", arguments, "rpc-1")
+    with cut_off(computer, task, "lumen_computer_run", arguments, "request", monkeypatch):
+        tool_dispatch._dispatch(task, "unshown", messages=[])
+        again = tool_dispatch.call(task, "lumen_computer_run", arguments, "rpc-3")
+        assert not again.get("isError"), again
+    assert computer.run(its_desk(task), "cat counter")["output"] == "x\nx\n"
+
+
+def test_a_stop_that_a_restart_cut_off_can_be_made_again(computer, isolated_database, monkeypatch):
+    client, user = account()
+    task = chat(user)
+    run = {"command": "sleep 60", "wait": 0}
+    job = json.loads(tool_dispatch.call(task, "lumen_computer_run", run, "rpc-1")["content"][0]["text"])["id"]
+    stop = {"id": job}
+    with cut_off(computer, task, "lumen_computer_stop", stop, "request", monkeypatch, "/stop"):
+        told, = told_of(task, step(RUN, "completed", **run), step("lumen_lumen_computer_stop", "running", **stop))
+        assert "Do not repeat" not in told and "does no harm" in told, told
+        assert computer.ask("status", its_desk(task), id=job, wait=0)["running"]
+        # Nobody looked whether it reached the command: the job view says so.
+        stopped, = [row for row in client.get(f"/api/tasks/{task['id']}/tools").json() if row["name"] == "lumen_computer_stop"]
+        assert stopped["uncertain"] is True, stopped
+        again = tool_dispatch.call(task, "lumen_computer_stop", stop, "rpc-3")
+        assert not again.get("isError"), again
+        assert not computer.ask("status", its_desk(task), id=job, wait=10)["running"]
+
+
+def seeded(task, name, arguments, state="started", result=None):
+    """A receipt as an earlier attempt left it."""
+    call = uuid4()
+    with connection() as db:
+        db.execute("INSERT INTO assistant_tool_calls(id,task_id,data_owner,actor_id,name,arguments,state,result,delivered_foreign) "
+                   "SELECT %s,id,data_owner,actor_id,%s,%s,%s,%s,false FROM tasks WHERE id=%s",
+                   (call, name, Jsonb(arguments), state, Jsonb(result or {}), task["id"]))
+    return call
+
+
+def test_the_check_of_a_command_on_her_computer_names_that_computer(isolated_database):
+    _, user = account()
+    task = chat(user)
+    machine = str(uuid4())
+    arguments, ran = {"computer": machine, "command": "make"}, {"computer": machine, "command": "make again"}
+    call = seeded(task, "lumen_computer_run", arguments, result={"stands": False, "left": True})
+    told, = told_of(task, step(RUN, "running", **arguments))
+    assert f"lumen_computer_status with id {call.hex} (computer {machine})" in told, told
+    again = tool_dispatch.call(task, "lumen_computer_run", arguments, "rpc-2")["content"][0]["text"]
+    assert "outcome_unclear" in again and f"der Kennung {call.hex} (computer {machine})" in again, again
+    done = seeded(task, "lumen_computer_run", ran, "completed", {"unclear": "x"})
+    with connection() as db:
+        db.execute("UPDATE tasks SET engine_trace=jsonb_set(coalesce(engine_trace,'{}'),'{resume}',%s) WHERE id=%s",
+                   (Jsonb({"carried": [str(done)]}), task["id"]))
+    short = tool_dispatch.call(task, "lumen_computer_run", ran, "rpc-3")["content"][0]["text"]
+    assert "already_carried_out" in short and f"der Kennung {done.hex} (computer {machine})" in short, short
+
+
+def test_a_computer_that_starts_a_moment_after_the_worker_is_still_asked(computer, isolated_database, monkeypatch):
+    with lost(computer, "request", monkeypatch, "echo eins >> counter") as (_, _, _, continued):
+        monkeypatch.setenv("LUMEN_COMPUTER_URL", f"http://127.0.0.1:{computer.port}")
+        computer.stop()
+        later = threading.Timer(3, computer.start)
+        later.start()
+        told = continued()
+        later.join()
+        assert "never started" in told and "Call it again" in told, told
+
+
+def test_a_command_that_was_looked_up_goes_on_and_its_calls_repeat_nothing(computer, isolated_database, monkeypatch):
+    with lost(computer, "answer", monkeypatch, """lumen-tool lumen_drive_create_folder '{"name": "b"}'""") as (task, _, between, continued):
+        tool_dispatch.invoke(task, "lumen_drive_create_folder", {"name": "a"})
+        continued()
+        with connection() as db:
+            made = db.execute("SELECT id FROM assistant_tool_calls WHERE task_id=%s AND name='lumen_drive_create_folder'", (task["id"],)).fetchone()["id"]
+            # The task runs on after the lost worker: the folder it made itself counts as made before the restart.
+            again = db.execute("UPDATE tasks SET generation=2,engine_trace=coalesce(engine_trace,'{}'::jsonb)||%s WHERE id=%s RETURNING *",
+                               (Jsonb({"resume": {"before_restart": {str(made): True}}}), task["id"])).fetchone()
+        status = tool_dispatch.call(again, "lumen_computer_status", {"id": kept_call(task)["id"].hex, "wait": 30}, "rpc-2")
+        ran = json.loads(status["content"][0]["text"])
+        assert ran["exit_code"] == 0, ran
+        with connection() as db:
+            folders = db.execute("SELECT state FROM assistant_tool_calls WHERE task_id=%s AND name='lumen_drive_create_folder' ORDER BY created", (task["id"],)).fetchall()
+        assert [one["state"] for one in folders] == ["completed", "completed"], (ran, folders)
+
+
+def test_a_command_that_never_reached_the_computer_is_never_started_afterwards(computer, isolated_database, monkeypatch):
+    with lost(computer, "request", monkeypatch, "echo eins >> counter") as (task, _, between, continued):
+        told = continued()
+        call = kept_call(task)
+        assert "never started" in told and "Call it again" in told, told
+        assert (call["state"], call["result"]["interrupted"]) == ("failed", True), call
+        # The worker that only hung delivers its command now.
+        between.release.set()
+        deadline = time.monotonic() + 30
+        while between.reply is None:
+            assert time.monotonic() < deadline
+            time.sleep(0.05)
+        assert between.reply.status_code == 409, between.reply.text
+    assert computer.run(its_desk(task), "cat counter")["exit_code"] == 1
+
+
+def test_a_command_of_a_computer_that_does_not_answer_is_unclear_and_only_it_is_not_made_again(computer, isolated_database, monkeypatch):
+    with lost(computer, "request", monkeypatch, "echo eins >> counter") as (task, arguments, between, continued):
+        monkeypatch.setenv("LUMEN_COMPUTER_URL", f"http://127.0.0.1:{free_port()}")
+        told = continued()
+        job = kept_call(task)["id"].hex
+        assert "Outcome unclear" in told and job in told and "never started" not in told, told
+        again = tool_dispatch.call(task, "lumen_computer_run", arguments, "rpc-2")
+        assert again["isError"] and "outcome_unclear" in again["content"][0]["text"] and job in again["content"][0]["text"], again
+        other = tool_dispatch.call(task, "lumen_notes_search", {"query": "x"}, "rpc-3")
+        assert not other.get("isError"), other
+
+
+def test_a_command_asked_twice_starts_once_and_a_name_asked_about_stays_refused(computer):
+    mine, name = desk(), uuid4().hex
+    for _ in range(2):
+        computer.ask("run", mine, command="echo eins >> counter", job=name, wait=30, task=str(uuid4()), network=True)
+    assert computer.run(mine, "cat counter")["output"] == "eins\n"
+    assert computer.ask("lost", mine, id=name)["exit_code"] == 0
+    never, elsewhere = uuid4().hex, desk()
+    for where in (mine, elsewhere):
+        assert computer.ask("lost", where, id=never) == {"never": True}
+    computer.stop()
+    computer.start()
+    computer.ask("run", mine, status=409, command="echo zwei >> counter", job=never, wait=0, task=str(uuid4()), network=True)
+    assert computer.run(mine, "cat counter")["output"] == "eins\n"
+
+
+def test_a_command_whose_output_was_cleared_away_does_not_read_as_never_started(computer):
+    computer.stop()
+    computer.extra = {"LUMEN_CODE_LOG_BYTES": "65536"}
+    computer.start()
+    # The finished job with the first name is cleared away first.
+    mine, first = desk(), "0" * 32
+    computer.ask("run", mine, command="echo eins", job=first, wait=30, task=str(uuid4()), network=True)
+    for _ in range(4):
+        computer.run(mine, "head -c 30000 /dev/zero | tr '\\0' a")
+    computer.ask("status", mine, status=404, id=first)
+    assert computer.ask("lost", mine, id=first) == {"gone": True}
+
+
+def test_a_command_of_a_code_project_is_still_known_after_the_computer_restarts(computer):
+    project = CodeProject(computer)
+    job = uuid4().hex
+    project.ask("run", command="sleep 30", job=job, wait=0, task=str(uuid4()), network=True)
+    computer.stop()
+    computer.start()
+    heard = project.ask("lost", id=job)
+    assert heard["interrupted"] and not heard["running"], heard
+    assert project.ask("lost", id=uuid4().hex) == {"never": True}

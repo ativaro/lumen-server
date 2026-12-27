@@ -39,10 +39,10 @@ async fn read_project(call: &mut ToolCall, project: Uuid, offset: i64) -> Result
             .ok_or_else(invalid)?;
         let kind = source["kind"].as_str().ok_or_else(invalid)?.to_owned();
         match visible
-            .get(&(kind, id))
+            .get(&(kind.clone(), id))
             .filter(|_| source["eligible"] == true)
         {
-            Some(revision) if Some(i64::from(*revision)) != source["revision"].as_i64() => {
+            Some(_) if standing(&visible, &kind, id, &source["revision"]).is_none() => {
                 return Err(ApiError(
                     StatusCode::CONFLICT,
                     "Die ausgewählte Quellfassung stimmt nicht überein.",
@@ -82,11 +82,10 @@ struct Create {
 struct Edit {
     project_id: Uuid,
     revision: i64,
-    title: String,
-    #[serde(default)]
-    notes: String,
-    #[serde(default)]
-    archived: bool,
+    // What a call does not name stays.
+    title: Option<String>,
+    notes: Option<String>,
+    archived: Option<bool>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -150,10 +149,9 @@ struct Reminder {
     project_id: Uuid,
     item_id: Uuid,
     revision: i64,
-    #[serde(default)]
-    due: String,
-    #[serde(default)]
-    phone: bool,
+    // What a call does not name stays; an empty `due` cancels.
+    due: Option<String>,
+    phone: Option<bool>,
     #[serde(default)]
     reminder_revision: i64,
 }
@@ -205,8 +203,58 @@ pub(crate) async fn scope(
     Ok(())
 }
 
-pub(crate) async fn execute(
+/// Publishing a linked Code action and reading its result may ask a mailbox or calendar: the call is taken by value,
+/// so that it can end before that wait and be proven again after it (`tool::unlocked`).
+pub(crate) async fn linked(
     db: &crate::access::Database,
+    mut call: ToolCall,
+    operation: Option<Uuid>,
+    proof: &[u8],
+) -> Result<Value, ApiError> {
+    let result = if call.name == "lumen_project_task_action" {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Action {
+            project_id: Uuid,
+            item_id: Uuid,
+            revision: i64,
+        }
+        let args: Action = serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
+        scope(&mut call, Some(args.project_id), true, db.origin()).await?;
+        let operation = operation.ok_or_else(invalid)?;
+        let (next, result) = crate::project_code::start_value(
+            db,
+            call,
+            proof,
+            args.project_id,
+            args.item_id,
+            args.revision,
+            operation,
+        )
+        .await?;
+        call = next;
+        result
+    } else {
+        let args: ReadTask =
+            serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
+        scope(&mut call, Some(args.project_id), true, db.origin()).await?;
+        let (project, item) = (args.project_id, args.item_id);
+        let mut result =
+            crate::project_code::result_value(db, &mut call.request, project, item).await?;
+        if result["kind"] == "flow" {
+            let run = result["run"].take();
+            let (next, run) =
+                crate::project_code::shown_to_tool(db, call, proof, project, item, run).await?;
+            call = next;
+            result["run"] = run;
+        }
+        result
+    };
+    call.finish().await?;
+    Ok(result)
+}
+
+pub(crate) async fn execute(
     call: &mut ToolCall,
     operation: Option<Uuid>,
     origin: &str,
@@ -244,6 +292,7 @@ pub(crate) async fn execute(
                 &answer,
                 &[],
                 &Default::default(),
+                None,
             )
             .await?;
             answer["holds_foreign"] = json!(!own);
@@ -264,49 +313,42 @@ pub(crate) async fn execute(
         "lumen_project_update" => {
             let args: Edit =
                 serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
+            let mut set: serde_json::Map<String, Value> = [
+                ("title", json!(args.title)),
+                ("notes", json!(args.notes)),
+                ("archived", json!(args.archived)),
+            ]
+            .into_iter()
+            .filter(|(_, value)| !value.is_null())
+            .map(|(key, value)| (key.to_owned(), value))
+            .collect();
             if args.revision < 1 {
                 return Err(invalid());
             }
             scope(call, Some(args.project_id), false, origin).await?;
-            // On her yes: the project as the steps before it on the card left it, and what it did not set out to change
-            // (a field that says what the project said where the card began) is what stands now.
+            // On her yes: the project as the steps before it on the card left it, and what it did not name or set out to
+            // change is what stands now.
             let (revision, base) = crate::acts::chain(call, args.project_id, args.revision).await?;
-            let (mut title, mut notes, mut archived) = (args.title, args.notes, args.archived);
-            let was: Option<(String, String, bool)> = if call.allowed() {
-                sqlx::query_as("SELECT title,notes,archived FROM project_collections WHERE id=$1")
-                    .bind(args.project_id)
-                    .fetch_optional(call.request.connection())
-                    .await?
-            } else {
-                None
-            };
-            if let (Some(base), Some((now_title, now_notes, now_archived))) = (&base, &was) {
-                if title == base["title"].as_str().unwrap_or_default() {
-                    title.clone_from(now_title);
-                }
-                if notes == base["notes"].as_str().unwrap_or_default() {
-                    notes.clone_from(now_notes);
-                }
-                if archived == base["archived"].as_bool().unwrap_or_default() {
-                    archived = *now_archived;
-                }
+            if let Some(base) = &base {
+                crate::acts::meant(&mut set, |key, value| base.get(key) == Some(value));
             }
+            let was =
+                crate::project_collections::current(&mut call.request, args.project_id).await?;
+            let field = |key: &str| set.get(key).unwrap_or(&was[key]);
             let mut saved = crate::project_edit::apply(
                 &mut call.request,
                 args.project_id,
                 revision,
-                &title,
-                &notes,
-                archived,
+                field("title").as_str().ok_or_else(invalid)?,
+                field("notes").as_str().ok_or_else(invalid)?,
+                field("archived") == true,
             )
             .await?;
-            if let Some((old_title, old_notes, old_archived)) = was {
-                crate::acts::way_back(true, &mut saved, |saved| {
-                    json!({"op":"project_update","project":args.project_id,"revision":saved["revision"],
-                        "before":{"title":old_title,"notes":old_notes,"archived":old_archived},
-                        "target":args.project_id,"from":revision,"to":saved["revision"]})
-                });
-            }
+            crate::acts::way_back(call.allowed(), &mut saved, |saved| {
+                json!({"op":"project_update","project":args.project_id,"revision":saved["revision"],
+                    "before":{"title":was["title"],"notes":was["notes"],"archived":was["archived"]},
+                    "target":args.project_id,"from":revision,"to":saved["revision"]})
+            });
             Ok(saved)
         }
         "lumen_project_link" | "lumen_project_unlink" => {
@@ -415,7 +457,23 @@ pub(crate) async fn execute(
                 return Err(invalid());
             }
             scope(call, Some(args.project_id), false, origin).await?;
-            crate::project_reminders::apply(&mut call.request,args.project_id,args.item_id,json!({"revision":args.revision,"reminder_revision":args.reminder_revision,"phone":args.phone,"due":if args.due.is_empty(){Value::Null}else{json!(args.due)}})).await
+            // What stands is what the task shows (`project_tasks::values`): a snoozed time, and none once the notice is done.
+            let stands: Option<sqlx::types::Json<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('due',coalesce(n.snoozed_until,r.due),'phone',r.phone) FROM project_task_reminders r JOIN notifications n ON n.id=r.notification_id WHERE r.item_id=$1 AND r.user_id=lumen_uid() AND NOT n.resolved AND NOT n.archived")
+                .bind(args.item_id)
+                .fetch_optional(call.request.connection())
+                .await?;
+            let due = match args.due {
+                Some(due) if due.is_empty() => Value::Null,
+                Some(due) => json!(due),
+                None => stands.as_ref().map(|r| r.0["due"].clone()).ok_or(ApiError(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "Noch keine Erinnerung: Nenne due.",
+                ))?,
+            };
+            let phone = args
+                .phone
+                .unwrap_or_else(|| stands.is_some_and(|r| r.0["phone"] == true));
+            crate::project_reminders::apply(&mut call.request,args.project_id,args.item_id,json!({"revision":args.revision,"reminder_revision":args.reminder_revision,"phone":phone,"due":due})).await
         }
         "lumen_project_task_archive" => {
             let args: ArchiveTask =
@@ -487,34 +545,6 @@ pub(crate) async fn execute(
                 .collect::<Vec<_>>();
             Ok(json!({"items":items,"next_offset":next}))
         }
-        "lumen_project_task_action" => {
-            #[derive(Deserialize)]
-            #[serde(deny_unknown_fields)]
-            struct Action {
-                project_id: Uuid,
-                item_id: Uuid,
-                revision: i64,
-            }
-            let args: Action =
-                serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
-            scope(call, Some(args.project_id), true, origin).await?;
-            crate::project_code::start_value(
-                db,
-                &mut call.request,
-                args.project_id,
-                args.item_id,
-                args.revision,
-                operation.ok_or_else(invalid)?,
-            )
-            .await
-        }
-        "lumen_project_task_result" => {
-            let args: ReadTask =
-                serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
-            scope(call, Some(args.project_id), true, origin).await?;
-            crate::project_code::result_value(db, &mut call.request, args.project_id, args.item_id)
-                .await
-        }
         "lumen_project_task_read" => {
             let args: ReadTask =
                 serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
@@ -571,6 +601,21 @@ pub(crate) async fn execute(
         }
         _ => Err(invalid()),
     }
+}
+
+/// The version of a source of a project conversation as it stands, while the source still counts for it: a note
+/// whichever it is by now, a file or a turn only in the one the conversation was given (`proposal_sources::given`).
+/// The entry of the conversation, by which it is read and quoted, stays the one it began with.
+pub(crate) fn standing(
+    visible: &std::collections::HashMap<(String, Uuid), i32>,
+    kind: &str,
+    id: Uuid,
+    given: &Value,
+) -> Option<i32> {
+    visible
+        .get(&(kind.to_owned(), id))
+        .copied()
+        .filter(|now| kind == "note" || given == now)
 }
 
 pub(crate) async fn source_versions(
@@ -672,7 +717,7 @@ pub(crate) async fn source_ref(
             StatusCode::FORBIDDEN,
             "Diese Quelle gehört nicht zum freigegebenen Projektkontext.",
         ))?;
-    if source["revision"].as_i64() != Some(revision) {
+    if kind != "note" && source["revision"] != revision {
         return Err(ApiError(
             StatusCode::CONFLICT,
             "Die ausgewählte Quellfassung stimmt nicht überein.",
@@ -680,7 +725,7 @@ pub(crate) async fn source_ref(
     }
     if source["request_only"] == true {
         let request = user_request
-            .filter(|s| !s.trim().is_empty() && s.chars().count() <= 20000)
+            .filter(|s| !s.trim().is_empty())
             .ok_or(ApiError(
                 StatusCode::CONFLICT,
                 "Neue Projektdatei. Bitte zuerst fragen, ob sie gelesen werden soll.",
@@ -698,31 +743,27 @@ pub(crate) async fn source_ref(
             ));
         }
     }
-    let reference = json!({"id":id,"kind":kind,"revision":revision,"mode":"reference"});
+    let reference = json!({"id":id,"kind":kind,"revision":source["revision"],"mode":"reference"});
     let visible = source_versions(&mut call.request, project, std::slice::from_ref(source)).await?;
-    if visible
-        .get(&(kind.to_owned(), id))
-        .is_some_and(|v| i64::from(*v) != revision)
-    {
-        return Err(ApiError(
-            StatusCode::CONFLICT,
-            "Die ausgewählte Quellfassung stimmt nicht überein.",
-        ));
-    }
-    if visible.get(&(kind.to_owned(), id)) != Some(&(revision as i32)) {
-        return Err(ApiError(
-            StatusCode::FORBIDDEN,
-            "Die Projektquelle ist nicht mehr freigegeben.",
-        ));
+    if standing(&visible, kind, id, &source["revision"]).is_none() {
+        return Err(if visible.is_empty() {
+            ApiError(
+                StatusCode::FORBIDDEN,
+                "Die Projektquelle ist nicht mehr freigegeben.",
+            )
+        } else {
+            ApiError(
+                StatusCode::CONFLICT,
+                "Die ausgewählte Quellfassung stimmt nicht überein.",
+            )
+        });
     }
     call.request.lock_project_material(kind, id).await?;
     let visible = source_versions(&mut call.request, project, std::slice::from_ref(source)).await?;
-    if visible.get(&(kind.to_owned(), id)) != Some(&(revision as i32)) {
-        return Err(ApiError(
-            StatusCode::FORBIDDEN,
-            "Die Projektquelle ist nicht mehr freigegeben.",
-        ));
-    }
+    standing(&visible, kind, id, &source["revision"]).ok_or(ApiError(
+        StatusCode::FORBIDDEN,
+        "Die Projektquelle ist nicht mehr freigegeben.",
+    ))?;
     Ok((project, reference))
 }
 
@@ -731,18 +772,8 @@ pub(crate) fn source_result(
     project: Uuid,
     reference: Value,
 ) -> Result<Value, ApiError> {
-    use sha2::{Digest, Sha256};
-    let evidence = if let Some(evidence) = value.get("evidence") {
-        evidence.clone()
-    } else {
-        let sha = Sha256::digest(value["text"].as_str().ok_or_else(invalid)?.as_bytes())
-            .iter()
-            .map(|v| format!("{v:02x}"))
-            .collect::<String>();
-        json!({"revision":reference["revision"],"sha256":sha})
-    };
     value["source"] = reference;
-    value["provenance"] = evidence;
+    value["provenance"] = value.get("evidence").cloned().ok_or_else(invalid)?;
     value["project_id"] = json!(project);
     Ok(value)
 }

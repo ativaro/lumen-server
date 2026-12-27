@@ -183,6 +183,20 @@ def test_a_card_for_who_may_see_it_and_nothing_but_a_lock_for_the_rest(people):
         assert db.execute("SELECT count(*) AS n FROM chat_links").fetchone()["n"] == 0
 
 
+def test_what_wants_her_names_what_a_bare_message_carries(people):
+    anna, ben, _ = people
+    direct = ok(anna.client.post(CHATS, json=dict(person=ben.id)))["id"]
+    offer = drive(ben, "Angebot.txt", b"Dach")
+    share(ben, offer, anna)
+    ok(post(ben, direct, ref("file", offer)))
+    # The first unread one is the latest one too: both name it.
+    row = listed(anna)[direct]
+    assert row["call"]["link"]["title"] == row["last"]["link"]["title"] == "Angebot.txt"
+    ok(send(ben, direct, "Bis dann"))
+    row = listed(anna)[direct]
+    assert row["call"]["link"]["title"] == "Angebot.txt" and "link" not in row["last"]
+
+
 def test_every_kind_is_found_attached_and_shown(inbox_target, people):
     anna, ben, _ = people
     chat = group(anna, ben)

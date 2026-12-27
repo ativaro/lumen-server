@@ -3,6 +3,7 @@ use crate::{
     access::{Database, Device, RequestTransaction, Scope},
     api::{ApiError, invalid},
     file_upload::Owner,
+    task_create::PROMPT_BODY,
     task_read,
 };
 use axum::{
@@ -408,6 +409,9 @@ pub(crate) async fn change(
     Path(id): Path<String>,
     uri: Uri,
     headers: HeaderMap,
+    // Read although nothing in it counts: a server that closes with bytes unread resets the connection, and the answer,
+    // a task with all its words, is then cut off on its way.
+    _sent: axum::body::Bytes,
 ) -> Result<Json<Value>, ApiError> {
     let action = uri.path().rsplit('/').next().ok_or_else(invalid)?;
     if !["cancel", "pause", "dismiss"].contains(&action) {
@@ -495,6 +499,7 @@ pub(crate) async fn change_in(
         if changed {
             if action == "cancel" {
                 crate::notification_delivery::settle_approval(&mut tx, id).await?;
+                crate::acts::stopped(&mut tx, id).await?;
             }
             ran = action == "cancel"
                 && sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM assistant_tool_calls WHERE task_id IN (SELECT lumen_family($1)) AND name='lumen_computer_run')")
@@ -544,12 +549,9 @@ pub(crate) async fn say(
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
     let (headers, value, _slot) =
-        crate::notes::input(&db, request, 256 * 1024, Some(Scope::Profile), "tasks").await?;
+        crate::notes::input(&db, request, PROMPT_BODY, Some(Scope::Profile), "tasks").await?;
     let Say { text, key } = serde_json::from_value(value).map_err(|_| invalid())?;
-    if text.trim().is_empty()
-        || text.chars().count() > 20000
-        || !(1..=128).contains(&key.chars().count())
-    {
+    if text.trim().is_empty() || !(1..=128).contains(&key.chars().count()) {
         return Err(invalid());
     }
     let id: Uuid = id.parse().map_err(|_| invalid())?;

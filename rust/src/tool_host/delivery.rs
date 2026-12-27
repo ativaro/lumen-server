@@ -1,7 +1,7 @@
 //! Results requiring a fresh confirmation stay with the worker. Only a reference
 //! crosses MCP: the id of the call, whose receipt keeps the result. So a later
 //! listener of the engine session (after a wait, a restart or in a follow-up) finds it again (`restore`).
-use super::{ApiError, Bytes, CALL, ENDED, Host, Instant, Value, json};
+use super::{ApiError, Bytes, ENDED, Host, Value, json};
 use serde::Deserialize;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -225,7 +225,7 @@ impl Host {
         if !prepared.unknown.is_empty() {
             // Held by an earlier listener of this engine session. A lookup that fails fails the request: going
             // on without the result would change the history again with the next one.
-            let turn = self.turn(None, Instant::now() + CALL).await?;
+            let turn = self.turn(None).await;
             let kept = self.run(turn, "restore", json!(prepared.unknown)).await?;
             self.deliveries
                 .restore(serde_json::from_value(kept).map_err(|_| ENDED)?)?;
@@ -239,15 +239,14 @@ impl Host {
         if calls.is_empty() {
             return;
         }
-        if let Ok(turn) = self.turn(None, Instant::now() + CALL).await {
-            let _ = self
-                .run(
-                    turn,
-                    "settled",
-                    json!({"calls":calls,"delivered":delivered}),
-                )
-                .await;
-        }
+        let turn = self.turn(None).await;
+        let _ = self
+            .run(
+                turn,
+                "settled",
+                json!({"calls":calls,"delivered":delivered}),
+            )
+            .await;
     }
     pub(crate) async fn confirm_model(
         self: &Arc<Self>,
@@ -294,7 +293,7 @@ impl Host {
     }
     /// What these computers say together: `None` when there is no answer.
     async fn ask(self: &Arc<Self>, devices: &BTreeSet<Uuid>) -> Option<bool> {
-        let turn = self.turn(None, Instant::now() + CALL).await.ok()?;
+        let turn = self.turn(None).await;
         self.run(turn, "confirm", json!(devices))
             .await
             .ok()?

@@ -106,13 +106,14 @@ def test_typed_recording_upload_replay_range_content_and_isolation(audio):
 
 
 def test_recording_bound_before_bytes_and_publication(audio):
-    assert upload(audio, data=b'\0' * (64 * 1024**2 + 1)).status_code == 413
     assert upload(audio, data=b'').status_code == 422
     assert audio.client.post('/api/media/recordings', params={'name': 'Meeting.wav', 'request_id': str(uuid4())},
                              content=wav(), headers={'Content-Type': 'text/plain'}).status_code == 415
     assert upload(audio, name='../Meeting.wav').status_code == 422
     with connection() as db:
         assert not db.execute('SELECT 1 FROM files').fetchone()
+    # No size of its own: what the account may store bounds a recording.
+    assert upload(audio, data=b'\0' * (64 * 1024**2 + 1)).status_code == 200
     assert not list((audio.root / 'scratch').iterdir())
 
 
@@ -146,11 +147,26 @@ def test_a_script_of_the_audio_window_runs_with_the_sources_its_device_may_read(
     note = audio.owner.post('/api/documents', json={'kind': 'note', 'title': 'Chosen', 'body': 'Chosen note', 'ai_allowed': True}).json()
     task, _ = script(audio, attachments=[{'id': note['id'], 'kind': 'note', 'revision': note['revision'], 'mode': 'reference'}])
     prompts = []
-    monkeypatch.setattr(task_execution, 'respond', lambda row, context, *args: prompts.append(context) or 'Synthetic summary')
+
+    def typed_on(body):
+        with connection() as db:
+            db.execute('UPDATE documents SET body=%s,revision=revision+1 WHERE id=%s', (body, note['id']))
+
+    def respond(row, context, *args):
+        prompts.append(context)
+        typed_on('Chosen note, third version')
+        return 'Synthetic summary'
+
+    monkeypatch.setattr(task_execution, 'respond', respond)
+    typed_on('Chosen note, second version')
     task_execution.execute(task['id'])
     done = audio.client.get('/api/tasks/' + task['id']).json()
     assert done['state'] == 'completed' and done['result'] == 'Synthetic summary', done
+    # That somebody writes on in the note, before and while the job runs, takes neither the job nor its result away.
     assert 'Explicit note source, id ' + note['id'] in prompts[0]
+    with connection() as db:
+        db.execute('UPDATE documents SET ai_allowed=false,ai_override=false WHERE id=%s', (note['id'],))
+    assert audio.client.get('/api/tasks/' + task['id']).status_code in (403, 404, 409)
 
 
 @pytest.mark.parametrize('change', ['csrf', 'origin', 'grant', 'expired'])

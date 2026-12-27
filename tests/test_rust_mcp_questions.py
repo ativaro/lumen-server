@@ -120,8 +120,8 @@ class Engine:
     def post(self, body):
         return httpx.post(self.entry['url'], headers=self.headers, json=body, timeout=30)
 
-    def write(self, identity=4):
-        params = dict(name='write_state', arguments=ORDER)
+    def write(self, identity=4, arguments=ORDER):
+        params = dict(name='write_state', arguments=arguments)
         if self.peer['mode'] == 'modern':
             params['_meta'] = {'io.modelcontextprotocol/protocolVersion': '2026-07-28',
                                'io.modelcontextprotocol/clientCapabilities': ENGINE_CAN}
@@ -142,7 +142,7 @@ class Run:
         # The engine's session of the run: after her answer the run goes on in it and is told what she answered.
         keep(folder(tmp_path, user, self.identity))
 
-    def turn(self, generation=1, twice=False, fail=None):
+    def turn(self, generation=1, twice=False, fail=None, arguments=ORDER, then=None):
         """One generation of the run: the scripted model sends, then ends its step (or `fail` ends it)."""
         seen = {}
 
@@ -150,9 +150,11 @@ class Run:
             (_, entry), = task['_native']['remote_mcp'].items()
             seen['told'] = task['prompt']
             engine = Engine(self.peer, entry)
-            seen['sent'] = engine.write()
+            seen['sent'] = engine.write(arguments=arguments)
             if twice:
                 seen['twice'] = engine.write(5)
+            if then:
+                seen['then'] = engine.write(6, then)
             if fail:
                 raise fail
             return 'Ich habe gefragt.'
@@ -291,3 +293,47 @@ def test_no_password_goes_through_a_form(run, peer):
     seen = run.turn()
     assert 'no form may ask for' in seen['sent'].text, seen['sent'].text
     assert run.cards() == [] and run.stored()['state'] == 'completed' and not peer.get('writes')
+
+
+def unwatched(run):
+    with connection() as db:
+        db.execute('UPDATE tasks SET watched=false WHERE id=%s', (run.identity,))
+
+
+def test_a_change_nobody_watches_waits_for_her_and_then_goes_once_with_exactly_those_words(run, peer):
+    unwatched(run)
+    first = run.turn(twice=True)
+    assert first['sent'].status_code == 403 and 'Karte' in first['sent'].text, first['sent'].text
+    # While the card waits nothing goes out and no second card is made.
+    assert first['twice'].status_code == 409 and not peer.get('writes'), first['twice'].text
+    assert run.stored()['state'] == 'waiting_approval', run.stored()['error']
+    [card] = run.cards('')
+    assert card['title'] == 'Änderung bei „Synthetic MCP“ erlauben?' and json.loads(card['body']) == ORDER, card
+    assert card['lines'][0]['text'] == 'write_state' and card['code'] is True, card
+    said = run.reply(card, True)
+    assert said.status_code == 200 and said.json() == {'state': 'queued'} and not peer.get('writes'), said.text
+    # Her yes goes with the call she saw, not with other words.
+    other = run.turn(run.stored()['generation'], arguments=dict(ORDER, value=2))
+    assert other['sent'].status_code == 403 and 'Karte' in other['sent'].text and not peer.get('writes'), other['sent'].text
+    [new] = run.cards('')
+    assert new['id'] != card['id'] and json.loads(new['body'])['value'] == 2
+    assert run.reply(new, False).status_code == 200
+    # A step back in the same step waits on its own card and applies after her yes.
+    back = dict(ORDER, value=3)
+    last = run.turn(run.stored()['generation'], then=back)
+    assert 'Written' in last['sent'].text and 'Karte' in last['then'].text and peer['writes'] == [ORDER], last['then'].text
+    [card] = run.cards('')
+    assert run.reply(card, True).status_code == 200
+    applied = run.turn(run.stored()['generation'], arguments=back)
+    assert 'Written' in applied['sent'].text and peer['writes'] == [ORDER, back], applied['sent'].text
+    assert run.stored()['state'] == 'completed', run.stored()['error']
+
+
+def test_without_her_yes_nothing_goes_to_the_service(run, peer):
+    unwatched(run)
+    run.turn()
+    [card] = run.cards('')
+    assert run.reply(card, False).status_code == 200
+    again = run.turn(run.stored()['generation'])
+    assert again['sent'].status_code == 403 and 'abgelehnt' in again['sent'].text and not peer.get('writes'), again['sent'].text
+    assert run.stored()['state'] == 'completed'

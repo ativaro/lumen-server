@@ -22,9 +22,8 @@ branches. It is the sandbox of Lumen's computer (below); only the working copy
 the network is limited to HTTPS, DNS and the ports of the project (additional connection ports have no effect
 here). A command belongs to the project and runs until it ends, somebody stops it, the
 person cancels the task or the service restarts. If a project chooses an SSH target under
-**Build & Test**, the commands run there. OpenCode's own shell (`bash`)
-exists in a supervised run with an SSH target. Without a viewer, commands run through
-`lumen_computer_run`. The project folder belongs to the private context. As soon as the run
+**Build & Test**, the commands run there, through `lumen_computer_run` as well; the engine has no shell of
+its own. The project folder belongs to the private context. As soon as the run
 has read foreign content, every further command on Lumen's computer starts without network.
 On an SSH target, calls of the MCP programs approved there are then rejected too.
 Saved settings stay: “no target” means Lumen's computer. No data migration.
@@ -165,6 +164,13 @@ output of their computer); what comes from a mail attachment or from Lumen's com
 to Drive without asking in a conversation the person is watching, and in their own routines and wake-ups
 ([New items in Drive](../docs/acts.md#new-items-in-drive)).
 
+`lumen_drive_update` (same file) saves a file from Lumen's own computer as the new version of the Drive file
+the run read: the same name and folder, the version before stays. It takes the file's id and revision, the path
+on Lumen's computer, its SHA-256 sum and one sentence on what is different. It is a change (`effect: changes`),
+so it waits like every change; a file changed since, or other bytes than the named sum, are refused before the
+person is asked and again when she allows. A file of the person's own computer comes over with
+`lumen_files_transfer` first.
+
 ### On the person's computer
 
 With `computer` (the ID of a desktop from `lumen_devices_list`), the same three tools reach
@@ -203,7 +209,8 @@ web and changes in Lumen keep `outflow::foreign`. The contract states this for e
   on the receipt (`own:read`): their own storage without other members, written by them; nothing taken over from the
   Inbox (note, project task, link, saved attachment: recognised by the handover receipt
   or by the link back to the Inbox); no copied or transferred files; other runs only if they
-  have not read anything foreign themselves. Without this note the call is foreign, also for tools without
+  have not read anything foreign themselves; the task text of a routine only where it is theirs alone and carries no
+  mark of foreign content (`after_foreign`). Without this note the call is foreign, also for tools without
   `reads_foreign` that can show other people's text (project, memory, household, the answer of the house).
 
 Without any tool, these count: foreign or unclear content of an Infrastructure task, attachments, a handed-over mail or notification, the
@@ -225,7 +232,8 @@ docker build -f deploy/Dockerfile.code-runtime -t lumen-code-runtime:local .
 ```
 
 The build uses public Node/Python images pinned by digest and
-the same verified OpenCode build as the API image. The plugin dependencies
+the same verified OpenCode build as the API image (published images of both come without it; the running server
+downloads it from its makers). The plugin dependencies
 are installed from the existing lock file. An internal Lumen registry,
 a prebuilt API image and registry credentials are not needed for this.
 The Linux isolation is only needed when the engine starts; a successful
@@ -234,7 +242,7 @@ image build alone does not confirm it yet.
 ## External builds and tests over SSH
 
 A Code project can choose an approved SSH target under **Build & Test**.
-Normal OpenCode shell commands and the process view use the same target.
+The model's commands (`lumen_computer_run`) and the process view use the same target.
 The setup view checks an already approved target over real SSH: system,
 shell, owner/permissions of the build directory, free disk space and available tools.
 The check writes no project files and only changes the chosen target after you click

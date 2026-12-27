@@ -40,6 +40,15 @@ pub(crate) fn get(name: &str) -> Result<&'static Value, ApiError> {
     ))
 }
 
+/// The device grants of which any one gives a paired computer the tool: `capability`, and `or_capability` where the
+/// contract names a second (one file search for Drive and for the result files). `capability` twice otherwise.
+pub(crate) fn grants(name: &str, capability: &'static str) -> [&'static str; 2] {
+    let other = get(name)
+        .ok()
+        .and_then(|spec| spec["or_capability"].as_str());
+    [capability, other.unwrap_or(capability)]
+}
+
 /// Whether a call of the tool is foreign by what it delivered, not by its name (`reads_foreign: "content"`): the tool says
 /// on its answer, or on every row of it, whether that holds content that is not the person's (`holds_foreign`), and the
 /// receipt keeps it (`delivered_foreign`). A tool with `true` is foreign whatever it answers, one with `false` never.
@@ -48,12 +57,22 @@ pub(crate) fn content(name: &str) -> bool {
 }
 
 /// A tool whose call changes nothing and reaches no other service: it neither writes nor is
-/// external. Calling it again is harmless, so an interrupted call of it ends nothing
-/// (`tool_dispatch`, `taskexec_resume`). `external` is part of it: `lumen_infrastructure_run` and
-/// `lumen_house_read` write nothing in Lumen, but they act on a system outside, and stay locked.
-/// A name the contract does not know is not read-only.
+/// external. Calling it again is harmless, so it is never unclear (`tool_dispatch`, `taskexec_resume`).
+/// `external` is part of it: `lumen_infrastructure_run` and `lumen_house_read` write nothing in
+/// Lumen, but they act on a system outside. A name the contract does not know is not read-only.
 pub(crate) fn read_only(name: &str) -> bool {
     get(name).is_ok_and(|spec| spec["writes"] == false && spec["external"] == false)
+}
+
+/// A tool that writes nothing, also one that asks a system outside.
+pub(crate) fn reads(name: &str) -> bool {
+    get(name).is_ok_and(|spec| spec["writes"] == false)
+}
+
+/// A tool of which one more call does nothing twice: it writes nothing, or its contract says so (`repeatable`). No call
+/// of it is refused for an earlier one, and none is unclear after a restart.
+pub(crate) fn repeatable(name: &str) -> bool {
+    reads(name) || get(name).is_ok_and(|spec| spec["repeatable"] == true)
 }
 
 /// The device endpoint shares run contracts and has additional operations of its own.
@@ -289,6 +308,14 @@ pub(crate) fn runs_on_yes(name: &str) -> bool {
     get(name).is_ok_and(|spec| spec["runs_on_yes"] == true)
 }
 
+/// The tools whose yes is the call itself (`runs_on_yes`), for queries over the receipts that asked her.
+pub(crate) fn on_yes() -> Vec<&'static str> {
+    names()
+        .into_iter()
+        .filter(|name| runs_on_yes(name))
+        .collect()
+}
+
 /// Whether only the run that has the person's request may use the tool, never a subtask it handed work to
 /// (`subtask`). A subtask reads, calculates and thinks; its run acts. A subtask is never watched, so a tool that changes the
 /// person's data directly is not offered to it anyway (`acts::offered`: `effect` is `changes`). What this property
@@ -364,7 +391,25 @@ mod policy_tests {
         ] {
             assert!(super::read_only(name), "{name}");
         }
-        // Writes, or acts on another system, or is not a tool of the contract: locked.
+        // One more call does nothing twice: what writes nothing, and ending a command that may have ended.
+        for name in [
+            "lumen_infrastructure_run",
+            "lumen_house_read",
+            "lumen_service_read",
+            "lumen_computer_stop",
+        ] {
+            assert!(super::repeatable(name), "{name}");
+        }
+        for name in [
+            "lumen_computer_run",
+            "lumen_code_git",
+            "lumen_files_transfer",
+            "lumen_house_call",
+            "lumen_nothing",
+        ] {
+            assert!(!super::repeatable(name), "{name}");
+        }
+        // Writes, or acts on another system, or is not a tool of the contract.
         for name in [
             "lumen_notes_create",
             "lumen_notification_send",
@@ -421,7 +466,11 @@ mod policy_tests {
         ] {
             assert!(super::direct(&super::all()[name]), "{name}");
         }
-        for name in ["lumen_notes_create", "lumen_inbox_draft"] {
+        for name in [
+            "lumen_notes_create",
+            "lumen_inbox_draft",
+            "lumen_inbox_draft_edit",
+        ] {
             assert!(!super::direct(&super::all()[name]), "{name}");
         }
     }
@@ -465,10 +514,12 @@ mod policy_tests {
                 super::permits_policy(mode, "lumen_inbox_tasks"),
                 Ok(true)
             ));
-            assert!(matches!(
-                super::permits_policy(mode, "lumen_inbox_draft"),
-                Ok(false)
-            ));
+            for name in ["lumen_inbox_draft", "lumen_inbox_draft_edit"] {
+                assert!(
+                    matches!(super::permits_policy(mode, name), Ok(false)),
+                    "{name}"
+                );
+            }
             assert!(matches!(
                 super::permits_policy(mode, "lumen_computer_run"),
                 Ok(false)
@@ -582,7 +633,7 @@ mod policy_tests {
                 assert!(spec.get("undo").is_none(), "{name}");
             }
         }
-        assert_eq!(named, 11);
+        assert_eq!(named, 15);
         assert_eq!(super::undo("lumen_drive_copy"), Some("file"));
         assert_eq!(super::undo("lumen_drive_edit"), None);
         assert_eq!(super::undo("lumen_nothing"), None);
@@ -636,12 +687,12 @@ mod policy_tests {
                 "lumen_inbox_calendar_edit",
                 "lumen_inbox_calendar_propose",
                 "lumen_inbox_draft",
+                "lumen_inbox_draft_edit",
                 "lumen_inbox_rule_prepare",
                 "lumen_infrastructure_desired",
                 "lumen_infrastructure_incident",
                 "lumen_infrastructure_inventory",
                 "lumen_infrastructure_measure",
-                "lumen_infrastructure_plan",
                 "lumen_infrastructure_propose",
                 "lumen_infrastructure_record",
                 "lumen_infrastructure_wish",
@@ -658,6 +709,7 @@ mod policy_tests {
                 "lumen_output_submit",
                 "lumen_project_task_action",
                 "lumen_project_task_remind",
+                "lumen_routine_edit",
                 "lumen_routine_prepare",
                 "lumen_service_propose",
                 "lumen_subtask",

@@ -20,8 +20,6 @@ static TOOLS: LazyLock<Vec<Value>> =
     LazyLock::new(|| serde_json::from_str(CATALOGUE).expect("valid MCP catalogue"));
 const INSTRUCTIONS: &str = "Use your Lumen account for durable tasks and confirmed memories. Never ask for credentials in tool arguments.";
 const HANDSHAKE: [&str; 4] = ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"];
-// fixed request bound; the largest tool input bound is 1 MiB.
-const BODY_LIMIT: usize = 4 * 1024 * 1024;
 const ENVELOPE: &str = "params._meta must be an object carrying the required 'io.modelcontextprotocol/protocolVersion' and 'io.modelcontextprotocol/clientCapabilities' envelope keys";
 
 pub(crate) struct Caller {
@@ -221,7 +219,8 @@ pub(crate) async fn endpoint(
             "Unsupported Media Type: Content-Type must be application/json",
         );
     }
-    let Ok(raw) = axum::body::to_bytes(body, BODY_LIMIT).await else {
+    // What a request with an order may weigh is the same on every way.
+    let Ok(raw) = axum::body::to_bytes(body, crate::task_create::PROMPT_BODY).await else {
         return text(StatusCode::PAYLOAD_TOO_LARGE, "Request body too large");
     };
     let message: Value = match serde_json::from_slice(&raw) {
@@ -508,7 +507,10 @@ fn validate(schema: &Value, mut given: Map<String, Value>) -> Result<Map<String,
                 return Err(format!("{field}\n  Field required"));
             }
             None => {
-                out.insert(field.clone(), property["default"].clone());
+                // Without a default the field stays out: the tool sees what the call named.
+                if let Some(default) = property.get("default") {
+                    out.insert(field.clone(), default.clone());
+                }
                 continue;
             }
         };
@@ -562,7 +564,7 @@ impl Args {
     fn pick(&self, keys: &[&str]) -> Value {
         Value::Object(
             keys.iter()
-                .map(|k| ((*k).to_owned(), self.get(k)))
+                .filter_map(|k| self.0.get(*k).map(|v| ((*k).to_owned(), v.clone())))
                 .collect(),
         )
     }
@@ -615,12 +617,6 @@ fn py_len(value: &Value, ascii: bool) -> usize {
     }
 }
 
-const CONTACTS: [&str; 4] = [
-    "lumen_inbox_contacts",
-    "lumen_inbox_contact_save",
-    "lumen_inbox_contact_archive",
-    "lumen_inbox_recipients",
-];
 const CALENDAR: [&str; 10] = [
     "lumen_inbox_calendar_search",
     "lumen_inbox_calendars",
@@ -641,14 +637,21 @@ fn too_large() -> ApiError {
     )
 }
 
+async fn in_time<F: std::future::Future<Output = Result<Value, ApiError>>>(
+    seconds: u64,
+    work: F,
+) -> Result<Value, ApiError> {
+    tokio::time::timeout(Duration::from_secs(seconds), work)
+        .await
+        .map_err(|_| ApiError(StatusCode::GATEWAY_TIMEOUT, "Zeitüberschreitung."))?
+}
+
 async fn bounded<F: std::future::Future<Output = Result<Value, ApiError>>>(
     seconds: u64,
     output: usize,
     work: F,
 ) -> Result<Value, ApiError> {
-    let value = tokio::time::timeout(Duration::from_secs(seconds), work)
-        .await
-        .map_err(|_| ApiError(StatusCode::GATEWAY_TIMEOUT, "Zeitüberschreitung."))??;
+    let value = in_time(seconds, work).await?;
     if serde_json::to_vec(&json!({ "result": value }))
         .map_err(|_| invalid())?
         .len()
@@ -659,7 +662,8 @@ async fn bounded<F: std::future::Future<Output = Result<Value, ApiError>>>(
     Ok(value)
 }
 
-/// A fixed tool under the device grant recorded for this call (the former `tool` mode bounds).
+/// A fixed tool under the device grant recorded for this call. What a call may weigh is said once, for the whole request
+/// (`endpoint`); its answer is what the person's own data holds, a whole order included.
 async fn reader(
     db: &Database,
     caller: &Caller,
@@ -674,42 +678,15 @@ async fn reader(
     if let Some(operation) = operation {
         invocation["operation_id"] = json!(operation.to_string());
     }
-    let calendar = CALENDAR.contains(&name);
-    let input = if CONTACTS.contains(&name) {
-        256 * 1024
-    } else if calendar {
-        65536
-    } else {
-        match name {
-            "lumen_inbox_draft" => 1024 * 1024,
-            "lumen_household_save" => 128 * 1024,
-            "lumen_inbox_organize" => 32 * 1024,
-            "lumen_project_create"
-            | "lumen_project_update"
-            | "lumen_project_task_update"
-            | "lumen_inbox_rule_prepare" => 256 * 1024,
-            _ => 8192,
-        }
-    };
-    if py_len(&invocation, true) > input {
-        return Err(too_large());
-    }
-    let output = match name {
-        "lumen_inbox_contacts" => 16 * 1024 * 1024 + 4096,
-        _ if calendar => 8 * 1024 * 1024 + 4096,
-        "lumen_reader_marks" => 52 * 1024 * 1024,
-        "lumen_household_entries" | "lumen_household_save" => 48 * 1024 * 1024,
-        _ => 1024 * 1024,
-    };
     let raw = serde_json::to_vec(&invocation).map_err(|_| invalid())?;
     let seconds = if name == "lumen_inbox_draft" {
         260
-    } else if calendar {
+    } else if CALENDAR.contains(&name) {
         45
     } else {
         20
     };
-    bounded(seconds, output, async {
+    in_time(seconds, async {
         Box::pin(crate::tool::execute_with(db, &raw, false))
             .await
             .map(|(value, _)| value)
@@ -734,13 +711,9 @@ async fn paired_task(
     method: &str,
     arguments: Value,
 ) -> Result<Value, ApiError> {
-    if py_len(&arguments, true) > 256 * 1024 {
-        return Err(too_large());
-    }
     let method = serde_json::from_value(json!(method)).map_err(|_| invalid())?;
-    bounded(
+    in_time(
         40,
-        2 * 1024 * 1024,
         Box::pin(crate::paired_tasks::execute(
             db,
             caller.identity,
@@ -870,7 +843,21 @@ async fn dispatch(db: &Database, caller: &Caller, name: &str, a: Args) -> Result
             tasks("lumen_server_routine_create", routine(&a), true).await
         }
         "lumen_server_routine_edit" => {
-            let mut arguments = routine(&a);
+            // What the call does not name stays.
+            let mut arguments = a.pick(&[
+                "name",
+                "prompt",
+                "kind",
+                "trigger",
+                "interval_minutes",
+                "cron",
+                "timezone",
+                "source_ids",
+                "service_ids",
+            ]);
+            if let Some(named) = arguments.as_object_mut() {
+                named.retain(|_, value| !value.is_null());
+            }
             arguments["id"] = json!(a.uuid("routine_id")?.to_string());
             arguments["revision"] = a.get("revision");
             tasks("lumen_server_routine_edit", arguments, true).await
@@ -1021,28 +1008,6 @@ async fn dispatch(db: &Database, caller: &Caller, name: &str, a: Args) -> Result
         }
         "lumen_inbox_draft" => {
             let key = a.uuid("request_id")?;
-            if !a.get("draft").is_null() {
-                if [
-                    "account_id",
-                    "subject",
-                    "body",
-                    "recipients",
-                    "cc",
-                    "bcc",
-                    "source_id",
-                ]
-                .iter()
-                .any(|k| !a.get(k).is_null())
-                {
-                    return Err(invalid());
-                }
-                return inbox(
-                    "lumen_inbox_draft",
-                    a.pick(&["draft", "attachments"]),
-                    Some(key),
-                )
-                .await;
-            }
             let arguments = json!({"account_id":a.uuid("account_id")?.to_string(),"recipients":a.get("recipients"),
                 "subject":a.get("subject"),"body":a.get("body"),"cc":a.list("cc"),"bcc":a.list("bcc"),
                 "source_id":optional_uuid(&a.get("source_id"))?,"attachments":a.list("attachments")});

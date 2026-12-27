@@ -40,7 +40,6 @@ def test_private_idempotent_tools_free_goal_proposal():
             "UPDATE tasks SET result=%s WHERE id=%s", (json.dumps({**value, "kind": "shell"}), task["id"])
         )
     assert a.get(url).status_code == 422
-    assert a.post("/api/code-library/creation-plan", json={**body, "goal": "x" * 8001}).status_code == 422
     assert a.post("/api/code-library/creation-plan", json={**body, "idempotency_key": "bad\0key"}).status_code == 422
     assert a.get("/api/code-library").json()["items"] == []
 

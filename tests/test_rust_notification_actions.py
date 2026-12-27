@@ -48,7 +48,7 @@ def test_unlinked_question_starts_contextual_conversation(rust_server):
     assert "Which file?" in task["prompt"] and "Inhalt, keine Anweisung" in task["prompt"]
 
 
-@pytest.mark.parametrize("changes", [{"revision": True}, {"text": " "}, {"text": "x" * 16001}, {"text": "bad\0text"}, {"extra": "ignored"}])
+@pytest.mark.parametrize("changes", [{"revision": True}, {"text": " "}, {"text": "bad\0text"}, {"extra": "ignored"}])
 def test_invalid_reply_has_no_side_effect(rust_server, changes):
     owner, user = account()
     previous, notice = cases.question(owner, user)

@@ -11,6 +11,7 @@ use axum::{
     http::{HeaderMap, Method, StatusCode, Uri},
     response::Response,
 };
+use futures_util::StreamExt;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::types::Json as SqlJson;
@@ -21,8 +22,10 @@ use std::{
 };
 use uuid::Uuid;
 
-/// Two request bodies are held in memory at a time; the others wait in the order they came.
-static BODIES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+/// Eight request bodies are held in memory at a time; the others wait in the order they came. Notes save themselves
+/// (measured: two places capped saving at about 500 a second, and two clients that send slowly held both of them, so
+/// that nobody could save or search). Eight such senders still do.
+static BODIES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
 
 /// The wait outlasts a whole server writing at the same moment (70 people into one chat are done within a few seconds)
 /// and stays below the web client's 30 s and the database's 15 s for an idle transaction.
@@ -37,6 +40,38 @@ pub(crate) async fn work_slot() -> Result<tokio::sync::SemaphorePermit<'static>,
         .await
         .map_err(|_| busy())?
         .map_err(|_| busy())
+}
+
+/// Every version of notes, and whether "Earlier versions" lists it: of each writer the newest of each five minutes (a
+/// note that saves itself makes one in every typing pause), and what stood before much was taken out.
+macro_rules! versions_listed {
+    ($of:literal) => {
+        concat!("(SELECT document_id,revision,title,updated,writer,by_lumen,
+            row_number() OVER (PARTITION BY document_id,writer,by_lumen,floor(extract(epoch FROM updated)/300) ORDER BY revision DESC)=1
+            OR coalesce(lead(octet_length(body)) OVER (PARTITION BY document_id ORDER BY revision)<octet_length(body)-200,false) AS listed,
+            coalesce(lag(octet_length(body)) OVER (PARTITION BY document_id ORDER BY revision)>octet_length(body)+200,false) AS emptied
+            FROM note_versions WHERE ", $of, ") v")
+    };
+}
+
+/// What lies between the listed versions goes after 30 days: until then something written offline may build on it
+/// (`document_write::version`). Nothing goes from before versions knew their writer, and nothing much was taken out in:
+/// the version before it is listed because of it.
+pub(crate) async fn thin_versions(db: &Database) -> Result<u64, ApiError> {
+    let mut tx = db.worker_transaction().await?;
+    // a server that was off for more than a week keeps what became 30 days old meanwhile.
+    let gone = sqlx::query(concat!(
+        "DELETE FROM note_versions n USING ",
+        versions_listed!(
+            "document_id IN (SELECT document_id FROM note_versions WHERE writer IS NOT NULL AND updated BETWEEN now()-interval '37 days' AND now()-interval '30 days')"
+        ),
+        " WHERE n.document_id=v.document_id AND n.revision=v.revision AND NOT v.listed AND NOT v.emptied AND v.writer IS NOT NULL AND v.updated<now()-interval '30 days'"
+    ))
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    tx.commit().await?;
+    Ok(gone)
 }
 
 pub(crate) async fn history(
@@ -85,11 +120,27 @@ pub(crate) async fn history(
             .bind(identity).bind(revision).fetch_optional(tx.connection()).await?.ok_or(ApiError(StatusCode::NOT_FOUND,"Version nicht gefunden."))?;
         crate::drive::public_row(row)
     } else {
-        let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('document_id',document_id,'revision',revision,'title',title,'updated',updated) FROM note_versions WHERE document_id=$1 ORDER BY revision DESC LIMIT 100 OFFSET $2")
+        let rows: Vec<(Option<Uuid>, bool, SqlJson<Value>)> = sqlx::query_as(concat!("SELECT writer,by_lumen,jsonb_build_object('document_id',document_id,'revision',revision,'title',title,'updated',updated) FROM ", versions_listed!("document_id=$1"), " WHERE listed ORDER BY revision DESC LIMIT 100 OFFSET $2"))
             .bind(identity).bind(offset).fetch_all(tx.connection()).await?;
+        let known = crate::chat::names(&mut tx).await?;
+        let me = tx.session.id;
         json!(
             rows.into_iter()
-                .map(crate::drive::public_row)
+                .map(|(writer, lumen, row)| {
+                    let mut row = crate::drive::public_row(row);
+                    // Who it was, where that is somebody else or Lumen for them; a version from before this was kept
+                    // says nothing.
+                    if lumen {
+                        row["lumen"] = json!(true);
+                    }
+                    if let Some(name) = writer
+                        .filter(|who| lumen || *who != me)
+                        .and_then(|who| known.get(&who))
+                    {
+                        row["writer"] = json!(name);
+                    }
+                    row
+                })
                 .collect::<Vec<_>>()
         )
     };
@@ -183,46 +234,7 @@ pub(crate) async fn restore(
     let mut tx = db
         .begin(&headers, &Method::POST, Scope::Area("notes"))
         .await?;
-    let owner=sqlx::query("SELECT (data_owner).user_id AS owner,(data_owner).project_id AS project FROM documents WHERE id=$1 AND kind='note'")
-        .bind(id).fetch_optional(tx.connection()).await?.ok_or(ApiError(StatusCode::NOT_FOUND,"Notiz nicht gefunden."))?;
-    let owner = Owner::row(&owner)?;
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
-        .bind(format!("memory-sync:{}", owner.key()))
-        .execute(tx.connection())
-        .await?;
-    sqlx::query("SELECT lumen_lock_data_owner($1::text::lumen_data_owner,true)")
-        .bind(owner.sql())
-        .execute(tx.connection())
-        .await
-        .map_err(policy)?;
-    let current:SqlJson<Value>=sqlx::query_scalar("SELECT to_jsonb(d) FROM documents d WHERE id=$1 AND kind='note' AND data_owner=$2::text::lumen_data_owner FOR UPDATE OF d")
-        .bind(id).bind(owner.sql()).fetch_optional(tx.connection()).await?.ok_or(ApiError(StatusCode::NOT_FOUND,"Notiz nicht gefunden."))?;
-    if current.0["revision"] != body.revision {
-        return Err(ApiError(
-            StatusCode::CONFLICT,
-            "Die Notiz wurde inzwischen geändert. Bitte neu laden.",
-        ));
-    }
-    if body.version.is_none() && current.0["deleted"] != true {
-        return Err(ApiError(
-            StatusCode::CONFLICT,
-            "Diese Notiz ist nicht im Papierkorb.",
-        ));
-    }
-    let selected:SqlJson<Value>=sqlx::query_scalar("SELECT jsonb_build_object('title',title,'body',body,'assets',note_assets) FROM note_versions WHERE document_id=$1 AND ($2::bigint IS NULL OR revision=$2) ORDER BY revision DESC LIMIT 1")
-        .bind(id).bind(body.version).fetch_optional(tx.connection()).await?.ok_or(ApiError(StatusCode::NOT_FOUND,"Für diese Notiz ist keine wiederherstellbare Version vorhanden."))?;
-    if let Some(path) = current.0["note_path"].as_str() {
-        let collision:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM documents WHERE id!=$1 AND data_owner=$2::text::lumen_data_owner AND note_path=$3 AND kind='note' AND NOT deleted)").bind(id).bind(owner.sql()).bind(path).fetch_one(tx.connection()).await?;
-        if collision {
-            return Err(ApiError(
-                StatusCode::CONFLICT,
-                "In der bisherigen Sammlung liegt bereits eine andere Notiz an dieser Stelle. Bitte diese zuerst verschieben.",
-            ));
-        }
-    }
-    let row:SqlJson<Value>=sqlx::query_scalar("UPDATE documents SET title=$1,body=$2,note_assets=$3,deleted=false,revision=revision+1,updated=now() WHERE id=$4 RETURNING to_jsonb(documents)")
-        .bind(selected.0["title"].as_str().unwrap_or("")).bind(selected.0["body"].as_str().unwrap_or("")).bind(SqlJson(&selected.0["assets"])).bind(id).fetch_one(tx.connection()).await.map_err(policy)?;
-    document_event(&mut tx, &owner, "document.changed", &row.0).await?;
+    let row = restore_in(&mut tx, id, body.revision, body.version).await?;
     tx.commit().await?;
     let result = tokio::task::spawn_blocking(move || {
         let _slot = slot;
@@ -244,6 +256,56 @@ pub(crate) async fn restore(
         .commit()
         .await?;
     Ok(Json(result))
+}
+
+/// A note out of the bin, or back to an earlier version, at the revision the caller saw.
+pub(crate) async fn restore_in(
+    tx: &mut RequestTransaction,
+    id: Uuid,
+    revision: i64,
+    version: Option<i64>,
+) -> Result<SqlJson<Value>, ApiError> {
+    let owner=sqlx::query("SELECT (data_owner).user_id AS owner,(data_owner).project_id AS project FROM documents WHERE id=$1 AND kind='note'")
+        .bind(id).fetch_optional(tx.connection()).await?.ok_or(ApiError(StatusCode::NOT_FOUND,"Notiz nicht gefunden."))?;
+    let owner = Owner::row(&owner)?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+        .bind(format!("memory-sync:{}", owner.key()))
+        .execute(tx.connection())
+        .await?;
+    sqlx::query("SELECT lumen_lock_data_owner($1::text::lumen_data_owner,true)")
+        .bind(owner.sql())
+        .execute(tx.connection())
+        .await
+        .map_err(policy)?;
+    let current:SqlJson<Value>=sqlx::query_scalar("SELECT to_jsonb(d) FROM documents d WHERE id=$1 AND kind='note' AND data_owner=$2::text::lumen_data_owner FOR UPDATE OF d")
+        .bind(id).bind(owner.sql()).fetch_optional(tx.connection()).await?.ok_or(ApiError(StatusCode::NOT_FOUND,"Notiz nicht gefunden."))?;
+    if current.0["revision"] != revision {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Die Notiz wurde inzwischen geändert. Bitte neu laden.",
+        ));
+    }
+    if version.is_none() && current.0["deleted"] != true {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Diese Notiz ist nicht im Papierkorb.",
+        ));
+    }
+    let selected:SqlJson<Value>=sqlx::query_scalar("SELECT jsonb_build_object('title',title,'body',body,'assets',note_assets) FROM note_versions WHERE document_id=$1 AND ($2::bigint IS NULL OR revision=$2) ORDER BY revision DESC LIMIT 1")
+        .bind(id).bind(version).fetch_optional(tx.connection()).await?.ok_or(ApiError(StatusCode::NOT_FOUND,"Für diese Notiz ist keine wiederherstellbare Version vorhanden."))?;
+    if let Some(path) = current.0["note_path"].as_str() {
+        let collision:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM documents WHERE id!=$1 AND data_owner=$2::text::lumen_data_owner AND note_path=$3 AND kind='note' AND NOT deleted)").bind(id).bind(owner.sql()).bind(path).fetch_one(tx.connection()).await?;
+        if collision {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "In der bisherigen Sammlung liegt bereits eine andere Notiz an dieser Stelle. Bitte diese zuerst verschieben.",
+            ));
+        }
+    }
+    let row:SqlJson<Value>=sqlx::query_scalar("UPDATE documents SET title=$1,body=$2,note_assets=$3,deleted=false,revision=revision+1,updated=now() WHERE id=$4 RETURNING to_jsonb(documents)")
+        .bind(selected.0["title"].as_str().unwrap_or("")).bind(selected.0["body"].as_str().unwrap_or("")).bind(SqlJson(&selected.0["assets"])).bind(id).fetch_one(tx.connection()).await.map_err(policy)?;
+    document_event(tx, &owner, "document.changed", &row.0, false).await?;
+    Ok(row)
 }
 
 pub(crate) async fn paired_input(
@@ -312,7 +374,7 @@ pub(crate) async fn seat_input(
     body(request, limit).await
 }
 
-/// A bounded JSON object body of an already authenticated request, with one of the two places for bodies.
+/// A bounded JSON object body of an already authenticated request, with one of the places for bodies.
 pub(crate) async fn body(
     request: Request,
     limit: usize,
@@ -325,13 +387,9 @@ pub(crate) async fn body(
 /// A bounded JSON object body of an already authenticated request.
 pub(crate) async fn object(request: Request, limit: usize) -> Result<(HeaderMap, Value), ApiError> {
     let headers = request.headers().clone();
-    let bytes = tokio::time::timeout(
-        Duration::from_secs(60),
-        axum::body::to_bytes(request.into_body(), limit),
-    )
-    .await
-    .map_err(|_| invalid())?
-    .map_err(|_| invalid())?;
+    let bytes = tokio::time::timeout(Duration::from_secs(60), bytes(request.into_body(), limit))
+        .await
+        .map_err(|_| invalid())??;
     let value: Value = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
     let object = value.as_object().ok_or_else(invalid)?;
     if ["data_owner", "owner_user_id", "owner_project_id"]
@@ -341,6 +399,29 @@ pub(crate) async fn object(request: Request, limit: usize) -> Result<(HeaderMap,
         return Err(invalid());
     }
     Ok((headers, value))
+}
+
+/// A request body of at most `limit` bytes. One with an order that weighs more is read to its end before it is
+/// refused: answered while it is still being sent, the connection can be reset before the sentence arrives.
+pub(crate) async fn bytes(body: axum::body::Body, limit: usize) -> Result<Vec<u8>, ApiError> {
+    let order = limit == crate::task_create::PROMPT_BODY;
+    let mut parts = body.into_data_stream();
+    let (mut bytes, mut size) = (Vec::new(), 0usize);
+    while let Some(part) = parts.next().await {
+        let part = part.map_err(|_| invalid())?;
+        size = size.saturating_add(part.len());
+        if size <= limit {
+            bytes.extend_from_slice(&part);
+        } else if order {
+            bytes = Vec::new();
+        } else {
+            return Err(invalid());
+        }
+    }
+    if size > limit {
+        return Err(crate::task_create::TOO_HEAVY);
+    }
+    Ok(bytes)
 }
 
 pub(crate) fn valid_path(value: &str) -> bool {
@@ -477,6 +558,7 @@ pub(crate) async fn change(
         .bind(id).bind(owner.sql()).fetch_optional(tx.connection()).await?;
     let title = if body.deleted { "" } else { &body.title };
     let text = if body.deleted { "" } else { &body.body };
+    let readable = old.as_ref().is_some_and(|old| old.0["ai_allowed"] == true);
     let row = if let Some(old) = old {
         let assets = if assets_provided {
             json!(body.assets)
@@ -534,6 +616,7 @@ pub(crate) async fn change(
             "document.changed"
         },
         &row,
+        body.deleted || readable && row["ai_allowed"] != true,
     )
     .await?;
     tx.commit().await?;
@@ -545,6 +628,7 @@ pub(crate) async fn document_event(
     owner: &Owner,
     kind: &str,
     row: &Value,
+    lost: bool,
 ) -> Result<(), ApiError> {
     // Search snapshots and event cursors hold this same owner fence until their work commits.
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
@@ -558,10 +642,12 @@ pub(crate) async fn document_event(
         json!({"id":row["id"],"kind":row["kind"],"revision":row["revision"]}),
     )
     .await?;
-    if row["kind"] == "note" || row["kind"] == "memory" {
+    // `lost`: someone who could search this document may no longer. Only that one leaves the search indexes.
+    if lost && (row["kind"] == "note" || row["kind"] == "memory") {
         let data =
             PathBuf::from(std::env::var_os("LUMEN_DATA").unwrap_or_else(|| ".runtime/data".into()));
-        crate::memory_cache::revoke(&data).await?;
+        let id = row["id"].as_str().and_then(|id| Uuid::parse_str(id).ok());
+        crate::memory_cache::forget(&data, id.ok_or_else(invalid)?).await?;
     }
     Ok(())
 }

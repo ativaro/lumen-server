@@ -979,10 +979,12 @@ mod tests {
             "Der Buildrechner wurde inzwischen geändert."
         );
         let config = settings["config"].as_str().expect("config");
-        let before = std::fs::read_to_string(config).expect("config");
+        let file = |path| std::fs::metadata(path).map(|it| (it.dev(), it.ino()));
+        let before = file(config).expect("config");
         assert_eq!(registry.remove(identity, 1).expect("remove"), owner);
-        // Closed: the descriptor's path is gone or, reused by another thread meanwhile, names another file.
-        assert!(std::fs::read_to_string(config).map_or(true, |after| after != before));
+        // Closed: the descriptor's path is gone or, reused by another thread meanwhile, names another file. Looked at
+        // only: to read it would take what another test's Git just wrote into its pipe.
+        assert!(file(config).map_or(true, |after| after != before));
         assert!(matches!(registry.read(identity), Err(Failure::Missing)));
     }
 

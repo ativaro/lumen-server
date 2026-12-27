@@ -121,6 +121,30 @@ async page => {
  // Waiting says for what. The server keeps no last contact of the release computer; an order nobody took says it.
  const window_=start=>({phase:'scheduled',plan:{id:'w',start,end:start+3600}});
  const now=Math.floor(Date.now()/1000);
+ // Where the state carries a reason, the page says it in place of a guess. Where it carries none, nothing is
+ // guessed, and the technical details say where on the computer to look.
+ const facts=async()=>{await box.locator('summary',{hasText:'Technische Details'}).click();return box.innerText();};
+ check((await facts()).includes('updater/diagnostic.json'),'No place to look without a reason');
+ const reason={de:'In der Infrastruktur steht noch ein Rhythmus an einer Aufgabe. Nimm ihn dort weg und versuche es noch einmal.',
+  en:'A task in Infrastructure still has a schedule. Remove it there and try again.'};
+ const guess='Die neue Version wurde nicht installiert, weil sie nicht richtig gestartet ist.';
+ await failed('docker',{phase:'recovered',outcome:'recovered',held_sequence:2,downloaded:2,reason,message:'Die vorige Version läuft wieder. '+guess},
+  'Das Update hat nicht geklappt','Die vorige Version läuft wieder.',reason.de,'Deine Daten sind da.');
+ check(!(await hero.innerText()).includes(guess),'The guess stays beside the reason');
+ check(!(await facts()).includes('Mehr dazu'),'A place to look although the reason is said');
+ await failed('docker',{phase:'failed',message:'Vorgang nicht abgeschlossen: internal words',reason},'Das hat nicht geklappt',reason.de,'Lumen läuft weiter wie bisher.');
+ check(!(await hero.innerText()).includes('internal words'),'Another program speaks in the page');
+ await failed('docker',{phase:'recovery_failed',reason},'Das Update hat nicht geklappt',reason.de,'Deine Daten und die Sicherung bleiben erhalten.');
+ await failed('helm',{phase:'failed',reason},'Das Update hat nicht geklappt',reason.de,'muss das Update danach neu anbieten.');
+ await failed('helm',{phase:'failed'},'Das Update hat nicht geklappt','Lumen läuft mit der bisherigen Version.');
+ check((await facts()).includes('ship-*.log'),'No place to look without a reason');
+ await failed('helm',{phase:'missed',outcome:'missed',last_plan:{id:'w',start:1798100000,end:1798103600},reason},
+  'Das Update wurde nicht installiert',reason.de,'Lumen ist unverändert.');
+ check(!/Zeit ist vorbei|eingeschaltet/.test(await hero.innerText()),'A refused update is said to have run out of time');
+ check(/Letzter Termin[\s\S]*Nicht installiert/.test(await facts()),'The details call it a time that passed');
+ const busy={de:'Auf dem Server war noch nicht alles bereit.',en:'Not everything on the server was ready yet.',wait:true};
+ await failed('helm',{...window_(now-60),phase:'waiting',reason:busy},'Das Update wartet noch',busy.de,'Danach geht es von selbst weiter.');
+ await box.getByRole('button',{name:'Update abbrechen',exact:true}).waitFor();
  await failed('helm',window_(now-5),'Update beginnt gleich','Meist geht es innerhalb einer Minute los.','Der Rechner, der die Updates einspielt, muss dafür eingeschaltet sein.');
  // A cluster names one phase until its last check is through. What goes on moves, and once Lumen answers again the
  // page says that it is open: the new version answers, not the old one after a hitch before Lumen closed.
@@ -143,6 +167,10 @@ async page => {
  await page.addInitScript(()=>localStorage.setItem('lumen-language','en'));
  await page.goto(origin+'/tests/server-updates.html');
  await page.evaluate(()=>import('/src/i18n.tsx').then(module=>module.textsReady));
+ await mount({available:true,manager:'helm',planning:true,phase:'missed',offer:'pin',current:one,candidate:two,reason});
+ await says('The update was not installed',reason.en,'Lumen is unchanged.');
+ check(!(await hero.innerText()).includes('Infrastruktur'),'German on the English page');
+ await page.goto(origin+'/tests/server-updates.html');
  await mount(done);
  await box.getByRole('heading',{name:'What’s new',exact:true}).waitFor();
  await box.locator('summary',{hasText:'Earlier changes'}).waitFor();

@@ -81,7 +81,7 @@ fn metadata(value: Value, request: Uuid) -> Result<Value, ApiError> {
     let mut value = value.as_object().ok_or_else(invalid)?.clone();
     if value.keys().any(|k| {
         ![
-            "name", "size", "sha256", "mime", "folder", "replaces", "revision",
+            "name", "size", "sha256", "mime", "folder", "replaces", "revision", "numbered",
         ]
         .contains(&k.as_str())
     }) {
@@ -141,6 +141,13 @@ fn metadata(value: Value, request: Uuid) -> Result<Value, ApiError> {
     }
     if !value["replaces"].is_null() && value["revision"].is_null() {
         return Err(invalid());
+    }
+    // A taken name gets a number (`file_upload::free_name`). Only a yes is kept: a transfer begun without the field
+    // reads as it was stored.
+    if let Some(numbered) = value.remove("numbered")
+        && numbered.as_bool().ok_or_else(invalid)?
+    {
+        value.insert("numbered".into(), numbered);
     }
     value.insert("size".into(), json!(size));
     value.insert("request_id".into(), json!(request));
@@ -372,7 +379,7 @@ fn open_source(id: Uuid, size: i64) -> Result<std::fs::File, ApiError> {
     Ok(fd.into())
 }
 
-async fn check_staging(
+pub(crate) async fn check_staging(
     tx: &mut RequestTransaction,
     directory: &OwnedFd,
     additional: u64,
@@ -407,7 +414,12 @@ async fn check_staging(
     Ok(())
 }
 
-fn write_chunk(directory: OwnedFd, id: Uuid, offset: u64, data: &[u8]) -> Result<(), ApiError> {
+pub(crate) fn write_chunk(
+    directory: OwnedFd,
+    id: Uuid,
+    offset: u64,
+    data: &[u8],
+) -> Result<(), ApiError> {
     let io = |error: std::io::Error| {
         if matches!(error.raw_os_error(), Some(28 | 122)) {
             ApiError(StatusCode::INSUFFICIENT_STORAGE, "Zwischenspeicher voll.")

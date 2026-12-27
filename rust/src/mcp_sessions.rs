@@ -33,17 +33,21 @@ pub(crate) struct Active {
     grant: String,
 }
 
+pub(crate) const GONE: &str = "Die MCP-Sitzung ist nicht mehr verfügbar.";
 fn denied() -> ApiError {
-    ApiError(
-        StatusCode::CONFLICT,
-        "Die MCP-Sitzung ist nicht mehr verfügbar.",
-    )
+    ApiError(StatusCode::CONFLICT, GONE)
 }
-fn busy() -> ApiError {
-    ApiError(
-        StatusCode::TOO_MANY_REQUESTS,
-        "Zu viele aktive MCP-Sitzungen.",
-    )
+/// Beyond a limit goes the handle nobody used the longest, one of an event before one of a session.
+fn forget_oldest(entries: &mut Vec<Entry>, which: impl Fn(&Entry) -> bool) {
+    let oldest = entries
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| which(e))
+        .min_by_key(|(_, e)| (!e.event, e.expires))
+        .map(|(index, _)| index);
+    if let Some(index) = oldest {
+        entries.remove(index);
+    }
 }
 fn lock(state: &Shared) -> std::sync::MutexGuard<'_, Sessions> {
     state.lock().unwrap_or_else(|e| e.into_inner())
@@ -62,16 +66,14 @@ impl Drop for Active {
     }
 }
 
+/// An exchange of the connection begins. How many run at once is up to who calls (a run has four places,
+/// `tool_host`) and to the service.
 pub(crate) fn enter(state: &Shared, scope: &Scope) -> Result<Active, ApiError> {
     if !crate::mcp_frames::text(&scope.grant, 200) || !crate::mcp_frames::text(&scope.task, 200) {
         return Err(denied());
     }
     let mut value = lock(state);
-    let active = value.active.entry(scope.grant.clone()).or_default();
-    if *active >= 4 {
-        return Err(busy());
-    }
-    *active += 1;
+    *value.active.entry(scope.grant.clone()).or_default() += 1;
     Ok(Active {
         state: state.clone(),
         grant: scope.grant.clone(),
@@ -114,28 +116,13 @@ pub(crate) fn bind(
         entry.expires = Instant::now() + Duration::from_secs(3600);
         return Ok(entry.alias.clone());
     }
-    let related = value
-        .entries
-        .iter()
-        .filter(|e| e.scope.grant == scope.grant && e.event == event)
-        .count();
-    if event && related >= 128 {
-        let index = value
-            .entries
-            .iter()
-            .position(|e| e.scope.grant == scope.grant && e.event)
-            .ok_or_else(busy)?;
-        value.entries.remove(index);
-    } else if !event && related >= 16 {
-        return Err(busy());
+    // Per run and connection, so that a service cannot fill the memory; a person's other runs do not count here.
+    let mine = |e: &Entry| e.scope == *scope && e.event == event;
+    if value.entries.iter().filter(|e| mine(e)).count() >= if event { 128 } else { 16 } {
+        forget_oldest(&mut value.entries, mine);
     }
-    if value.entries.len() >= 512 {
-        let index = value
-            .entries
-            .iter()
-            .position(|e| e.event)
-            .ok_or_else(busy)?;
-        value.entries.remove(index);
+    if value.entries.len() >= 4096 {
+        forget_oldest(&mut value.entries, |_| true);
     }
     let mut bytes = [0; 32];
     ring::rand::SystemRandom::new()
@@ -224,17 +211,16 @@ mod tests {
         assert!(lock(&state).forgotten.is_empty());
     }
     #[test]
-    fn limits_preserve_sessions_and_evict_only_old_event_handles() {
+    fn a_limit_forgets_the_handle_unused_the_longest_and_refuses_nothing() {
         let state = Shared::default();
         let scope = Scope {
             grant: "grant".into(),
             task: "task".into(),
         };
-        let slots = (0..4)
+        let many = (0..100)
             .map(|_| enter(&state, &scope).unwrap_or_else(|_| panic!("slot")))
             .collect::<Vec<_>>();
-        assert!(enter(&state, &scope).is_err());
-        drop(slots);
+        drop(many);
         let session = bind(&state, &scope, "session", false).unwrap_or_else(|_| panic!("session"));
         let first = bind(&state, &scope, "first", true).unwrap_or_else(|_| panic!("event"));
         for n in 0..140 {
@@ -243,6 +229,34 @@ mod tests {
         assert_eq!(lock(&state).entries.len(), 129);
         assert!(resolve(&state, &scope, &first, true).is_err());
         assert!(resolve(&state, &scope, &session, false).is_ok());
+        // Twenty runs of hers at the same service, and one whose service hands out a new session every time.
+        for n in 0..20 {
+            let run = Scope {
+                grant: "grant".into(),
+                task: format!("run{n}"),
+            };
+            bind(&state, &run, "upstream", false).unwrap_or_else(|_| panic!("run {n}"));
+        }
+        for n in 0..40 {
+            assert!(resolve(&state, &scope, &session, false).is_ok());
+            bind(&state, &scope, &format!("new{n}"), false).unwrap_or_else(|_| panic!("new {n}"));
+        }
+        let kept = |task: &str, event: bool| {
+            let value = lock(&state);
+            let mine = |e: &&Entry| e.scope.task == task && e.event == event;
+            value.entries.iter().filter(mine).count()
+        };
+        assert_eq!(
+            (kept("task", false), kept("task", true), kept("run0", false)),
+            (16, 128, 1)
+        );
+        assert!(resolve(&state, &scope, &session, false).is_ok());
+        assert_eq!(task_keys(&state, "grant").len(), 21);
+        forget_tasks(
+            &state,
+            "grant",
+            &(0..20).map(|n| format!("run{n}")).collect(),
+        );
         assert_eq!(task_keys(&state, "grant"), HashSet::from(["task".into()]));
         forget_tasks(&state, "grant", &HashSet::from(["task".into()]));
         assert!(lock(&state).entries.is_empty());

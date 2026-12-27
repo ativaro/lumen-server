@@ -18,10 +18,10 @@ const ANSWER: usize = 12_000;
 pub(crate) fn listing(names: &[String]) -> [Value; 2] {
     [
         json!({"name":DESCRIBE,
-            "description":"Before first use, read the purpose and parameters of up to 8 tools named in lumen_tool_call.",
+            "description":"Before first use, read purpose and parameters of up to 8 tools of lumen_tool_call.",
             "inputSchema":{"type":"object","properties":{"names":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":NAMES}},"required":["names"],"additionalProperties":false}}),
         json!({"name":CALL,
-            "description":"Call a named tool with arguments from lumen_tool_describe. Its usual checks, receipt and result apply. Look here for a Lumen app tool before using the shell or web.",
+            "description":"Call a named tool with arguments from lumen_tool_describe; its checks and receipt apply. Look here for a Lumen app tool before the shell or web.",
             "inputSchema":{"type":"object","properties":{"name":{"type":"string","enum":names},"arguments":{"type":"object","additionalProperties":true}},"required":["name"],"additionalProperties":false}}),
     ]
 }

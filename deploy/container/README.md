@@ -28,6 +28,24 @@ On Kubernetes, the existing release management can provide verified versions
 and pick up the request. The setup is done by the operator.
 The web app needs no cluster permissions for this.
 
+## OpenCode
+
+The published images do not contain OpenCode, the program that carries out Lumen's model runs: Lumen downloads it
+itself from its makers on GitHub (about 130 MB), and their terms apply to it. During an update this happens before
+the switch. After a new installation or a restore, tasks wait until it is there and then start by themselves; Lumen
+says how far it is. An image you build yourself contains the program.
+
+Without internet access, copy `opencode-linux-x64-baseline.tar.gz` of the version named in
+[the third-party notices](../../THIRD_PARTY_NOTICES.md) unchanged into the engine folder as administrator, after the
+one-command installation:
+
+```sh
+sudo install -m 0644 opencode-linux-x64-baseline.tar.gz /srv/lumen/instance/app/code-runtime/engine/
+```
+
+Lumen creates the folder at its first start and picks the file up within five minutes. With another data folder, it
+is `app/code-runtime/engine/` in that one.
+
 ## Simple installation from the repository
 
 Requirements: Linux x86_64 with at least two processor cores, AVX2 and

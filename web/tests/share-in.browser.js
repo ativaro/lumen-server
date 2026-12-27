@@ -35,16 +35,24 @@ async page => {
     if (path === '/api/sync-preferences') return send({ profile: { language: 'de', appearance: 'graphite' }, enabled: false, revision: 0 });
     if (path === '/api/notifications/count') return send({ unread, next_change: null });
     if (path === '/api/web-push') return send({ key: '', enabled: false, any: false });
+    if (path === '/api/chats/people') return send({ people: [{ id: ben.id, name: 'Ben' }] });
+    if (path === '/api/chats' && method === 'POST') {
+      chats.push(chat('60000000-0000-4000-8000-000000000003', 'direct', '', '2026-12-21T10:00:00Z'));
+      return send({ id: '60000000-0000-4000-8000-000000000003' });
+    }
     if (path === '/api/chats') return send({ chats, names: { [anna.id]: 'Anna', [ben.id]: 'Ben' } });
     const found = chats.find(row => path === '/api/chats/' + row.id);
     if (found) return send({ ...found, admin: false, messages: [], marks: [], reactions: [], links: [], names: { [anna.id]: 'Anna', [ben.id]: 'Ben' }, pins: [], older: false, more: false, runs: [] });
     if (/^\/api\/chats\/[^/]+\/messages$/.test(path)) return send({ seq: 2 });
+    if (path === '/api/files') return send({ detail: 'Dieser Zugriff ist für diese Sitzung nicht freigegeben.' }, 403);
     const upload = path.match(/^\/api\/drive\/uploads\/([^/]+)(\/finish)?$/);
     if (upload) {
       if (full) return send({ detail: 'Zwischenspeicherreserve oder Budget erreicht. Übertragung kann später fortgesetzt werden.' }, 507);
       if (upload[2]) return send({ id: upload[1], version: 1, name: names.get(upload[1]) });
       if (method === 'PUT') return send({ id: upload[1], offset: sizes.get(upload[1]), size: sizes.get(upload[1]) });
       const body = request.postDataJSON();
+      // A device may send a file and not look into Drive: it asks for a free name, and never what is there.
+      if (body.numbered !== true) return send({ detail: 'Ohne Nummer.' }, 422);
       if (body.name === refused) return send({ detail: 'Zwischenspeicherreserve oder Budget erreicht.' }, 507);
       sizes.set(upload[1], body.size); names.set(upload[1], body.name);
       return send({ id: upload[1], offset: 0, size: body.size });
@@ -174,6 +182,25 @@ async page => {
   for (let turn = 0; turn < 100 && !writes.some(([, path]) => path === '/api/tasks'); turn++) await page.waitForTimeout(100);
   const task = JSON.parse(writes.find(([, path]) => path === '/api/tasks')[2]);
   assert(task.prompt === 'Was ist das?' && task.attachments.length === 1 && task.attachments[0].kind === 'file', 'Her send takes words and file');
+  await ask.fill('');
+
+  // Longer than one message holds: it goes along as a text file, and that is said before and after choosing.
+  await page.goto(origin + '/?app=chat');
+  await share({ text: 'Zeile 4711. '.repeat(800) });
+  await sheet.getByText('Der Text ist zu lang für eine Nachricht. Im Chat hängt er als Textdatei an.').waitFor({ timeout: 5000 });
+  assert(!await sheet.locator('.ch-shared').getByText('Der Text ist zu lang', { exact: false }).count(), 'Said at the end of the long words, out of sight');
+  await rows.filter({ hasText: 'Projekt Dach' }).click();
+  await page.locator('.ch-waiting').getByText(/Text .*\.txt/).waitFor();
+  assert(await field.inputValue() === '', 'The long text stands in the input: ' + (await field.inputValue()).length);
+  await page.getByRole('button', { name: 'Anhang entfernen' }).click();
+  // To Lumen: a question has no length of its own, the words go into it whole.
+  writes.length = 0;
+  await page.goto(origin + '/?app=chat');
+  await share({ text: 'Zeile 4711. '.repeat(25_000) });
+  await sheet.getByRole('button', { name: 'Lumen fragen' }).click();
+  await sheet.waitFor({ state: 'detached' });
+  await page.waitForFunction(() => document.querySelector('.conversation-composer textarea')?.value.length >= 299_000, null, { timeout: 5000 });
+  assert(!writes.some(([, path]) => path === '/api/tasks'), 'Lumen has not been asked yet');
   await ask.fill('');
 
   // „Später“ keeps it on the device, a second share comes after it, „Verwerfen“ takes it away.
@@ -340,6 +367,93 @@ async page => {
     assert(await page.evaluate(() => window.__prompted), 'The browser asks her');
   }
   await page.evaluate(() => { localStorage.setItem('lumen-language', 'de'); localStorage.setItem('lumen-appearance', 'graphite'); });
+
+  // In the chat window of Lumen Desktop (`share_in` of its server_app_window.py): the window calls the page's hook and
+  // sends one F24, and the page's chooser is answered with the files picked on the computer. Nothing is kept or sent.
+  assert(await page.evaluate(() => window.__lumenShare === undefined), 'A browser has no such hook');
+  person = { ...anna, desktop_app: 'chat', device_kind: 'desktop', capabilities: ['chat'] };
+  await page.setViewportSize(desk);
+  await page.addInitScript(() => { if (location.search.includes('presentation=desktop')) window.__lumenDesktopTheme = 'atelier'; });
+  await page.goto(origin + '/?app=chat&presentation=desktop');
+  await page.getByText('Projekt Dach').first().waitFor();
+  await page.waitForFunction(() => !!window.__lumenShare);
+  const cdp = await context.newCDPSession(page);
+  const f24 = async () => { for (const type of ['rawKeyDown', 'keyUp']) await cdp.send('Input.dispatchKeyEvent', { type, key: 'F24', code: 'F24', windowsVirtualKeyCode: 135, nativeVirtualKeyCode: 135 }); };
+  const pick = async files => {
+    assert(await page.evaluate(() => window.__lumenShare('', true)), 'The hook takes it');
+    const [chooser] = await Promise.all([page.waitForEvent('filechooser'), f24()]);
+    await chooser.setFiles(files.map(([name, mimeType, size]) => ({ name, mimeType, buffer: Buffer.alloc(size) })));
+  };
+  const asked = page.locator('dialog.ch-dialog').filter({ has: page.getByRole('heading', { name: 'In Chat teilen' }) });
+  const theirs = asked.locator('.ch-people').getByRole('button');
+  writes.length = 0;
+  await pick([photo, plan]);
+  await asked.getByText('Plan.pdf').waitFor();
+  await theirs.nth(1).waitFor();
+  // What comes while the question is open goes after it: here the words of an answer.
+  await page.evaluate(() => window.__lumenShare('Eine Antwort von Lumen', false));
+  await asked.getByText('Eine Antwort von Lumen').waitFor();
+  assert(await asked.getByRole('button', { name: /Lumen fragen|Verwerfen|Später/ }).count() === 0, 'Chats and „Abbrechen“ only');
+  assert((await kept()).length === 0 && !sent().length, 'Only in the page');
+  const chooser = page.waitForEvent('filechooser', { timeout: 1500 }).then(() => true, () => false);
+  await f24();
+  assert(!await chooser, 'The key opens a chooser once, when the window asked for it');
+  for (const theme of ['atelier', 'midnight', 'graphite']) {
+    await page.evaluate(theme => { window.__lumenDesktopTheme = theme; window.dispatchEvent(new Event('lumen-desktop-theme')); }, theme);
+    await page.waitForTimeout(300);
+    assert(await wide() <= 0, 'No sideways scroll in the window ' + theme);
+    await page.screenshot({ path: `${pictures}/desktop-auswahl-${theme}.png` });
+  }
+  await asked.getByRole('button', { name: 'Abbrechen' }).click();
+  await asked.waitFor({ state: 'detached' });
+  await page.reload();
+  await page.getByText('Projekt Dach').first().waitFor();
+  await page.waitForTimeout(800);
+  assert(await asked.count() === 0 && (await kept()).length === 0 && !sent().length, '„Abbrechen“ leaves no copy behind');
+  await page.waitForFunction(() => !!window.__lumenShare);
+  await pick([plan]);
+  await theirs.filter({ hasText: 'Projekt Dach' }).click();
+  await asked.waitFor({ state: 'detached' });
+  await page.getByText('Plan.pdf').first().waitFor();
+  await page.waitForTimeout(500);
+  assert(!sent().length, 'In the input, nothing sent');
+  await page.screenshot({ path: pictures + '/desktop-eingabe.png' });
+  await button('Senden').click();
+  for (let turn = 0; turn < 100 && !writes.some(([, path]) => path.endsWith('/messages')); turn++) await page.waitForTimeout(100);
+  assert(writes.some(([, path]) => path.endsWith('/messages')), 'Goes by her send');
+  person = anna;
+  await page.goto(origin + '/?app=chat');
+  await page.getByText('Projekt Dach').first().waitFor();
+
+  // Without a chat the sheet offers „Neuer Chat“, as „In Chat teilen“ of the other apps does: she picks the person,
+  // and what she shared waits in the new chat for her to send.
+  const before = chats.splice(0);
+  writes.length = 0;
+  await running();
+  await share({ text: 'Für den neuen Chat', files: [plan] });
+  await page.setViewportSize(phone);
+  await sheet.getByText('Noch kein Chat. Beginne einen in Chat & Meet.').waitFor();
+  assert(await wide() <= 0, 'No sideways scroll without a chat');
+  assert(!await sheet.getByText('Kein Chat gefunden.').count(), 'Not a search without a hit');
+  await page.screenshot({ path: pictures + '/ohne-chat.png' });
+  const picking = page.locator('dialog.ch-dialog').filter({ has: page.getByRole('heading', { name: 'Neuer Chat' }) });
+  await sheet.getByRole('button', { name: 'Neuer Chat' }).click();
+  await picking.getByRole('button', { name: 'Abbrechen' }).click();
+  await page.waitForTimeout(500);
+  assert((await kept()).length === 1 && !sent().length, 'Cancelled: it stays on the device: ' + JSON.stringify(await kept()));
+  // Offered again with the next visit; this time she picks somebody.
+  await page.reload();
+  await sheet.getByRole('button', { name: 'Neuer Chat' }).click();
+  await picking.getByRole('button', { name: 'Ben' }).click();
+  await page.waitForFunction(() => document.querySelector('.ch-input textarea')?.value === 'Für den neuen Chat');
+  await page.getByText('Plan.pdf').first().waitFor();
+  await page.waitForTimeout(500);
+  assert(!sent().length && (await kept()).length === 0, 'In the input of the new chat, nothing sent: ' + JSON.stringify([sent(), await kept()]));
+  await page.screenshot({ path: pictures + '/neuer-chat-eingabe.png' });
+  chats.splice(0, chats.length, ...before);
+  await page.setViewportSize(desk);
+  await page.goto(origin + '/?app=chat');
+  await page.getByText('Projekt Dach').first().waitFor();
 
   // Behind the web server: the manifest is complete, and without the service worker a share ends in a sentence.
   const built = await page.evaluate(async () => (await fetch('/app-assets.json', { cache: 'no-store' })).headers.get('content-type')?.includes('json'));

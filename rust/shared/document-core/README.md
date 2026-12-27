@@ -53,8 +53,9 @@ name; `<scratch>` is a private folder, the only place written to and empty again
 `<format>` is one of `text pdf image wav docx docm xlsx xlsm pptx pptm odt ods odp`. JSON lines are
 printed as they are known: `{"info": ...}` with the page count of a PDF or the header of a WAV file,
 `{"text", "location", "method"}` for a block of text, `{"blank": page}` for a PDF page without
-any and `{"unread": page, "detail": message}` for a page the core can neither read nor draw; the
-pages after it are still read. Text files are decoded as UTF-8, as UTF-16 with a byte-order mark, and as Windows-1252 where
+any and `{"unread": page, "detail": message}` for a page the core can neither read nor draw; a page whose
+recognition ran out of its time is said the same way with `"late": true`. The pages after either are
+still read. Text files are decoded as UTF-8, as UTF-16 with a byte-order mark, and as Windows-1252 where
 bytes are not UTF-8. PDF pages are read from `<first page>`, counted from 0; a page whose text layer
 is missing or unreliable, or that is a scan under a few words, is drawn and recognised by
 Tesseract. Office files give one line per paragraph, table row, cell or slide paragraph with its

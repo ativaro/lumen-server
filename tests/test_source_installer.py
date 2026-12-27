@@ -33,6 +33,11 @@ fixture=pathlib.Path(FIXTURE)
 args=sys.argv[1:]
 with (fixture/'calls.jsonl').open('a') as log:
     log.write(json.dumps(args)+'\n')
+broken=fixture/'broken-downloads'  # that many downloads in a row break off
+if 'pull' in args and broken.exists() and (left:=int(broken.read_text())):
+    broken.write_text(str(left-1)); print('EOF',file=sys.stderr); sys.exit(18)
+if args[:2]==['image','inspect'] and (fixture/'not-loaded').exists():
+    sys.exit(1)
 if args[:2]==['compose','version']:
     print('Docker Compose version v2.39.0')
 elif args[:2]==['context','inspect']:
@@ -411,6 +416,16 @@ class SourceInstallerTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual((removed, started), ([], []))
 
+    def test_updates_start_asks_again_when_the_download_of_the_new_image_breaks_off(self):
+        self.no_waiting()
+        script = self.updater(running=OLD)
+        (self.root / "not-loaded").touch()
+        (self.root / "broken-downloads").write_text("1")
+        result, removed, started = self.start_updates(script)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([c for c in self.calls() if c[0] == "pull"], [["pull", NEW]] * 2)
+        self.assertEqual((len(removed), started), (1, [NEW]))
+
     def test_package_image_wins_over_one_left_by_an_earlier_self_build(self):
         script = self.updater(running=OLD)
         (self.data / "updater.image").write_text(OLD + "\n")
@@ -513,7 +528,8 @@ class SourceInstallerTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse(marker.exists())
 
-    def test_fixed_release_package_still_works_and_rejects_source_build(self):
+    def release_package(self):
+        """A release package as it is unpacked, and the command that installs it."""
         package = self.root / "package"
         package.mkdir()
         for name in ("lumen", "compose.yaml"):
@@ -531,7 +547,28 @@ class SourceInstallerTests(unittest.TestCase):
             )
         )
         (package / "installed-release.json").write_text("signed release of this package")
-        base = ["sh", str(package / "lumen"), "install", "--directory", str(self.data), "--no-open"]
+        return package, ["sh", str(package / "lumen"), "install", "--directory", str(self.data), "--no-open"]
+
+    def no_waiting(self):
+        (self.bin / "sleep").write_text("#!/bin/sh\n")
+        (self.bin / "sleep").chmod(0o755)
+
+    def test_a_download_that_breaks_off_is_tried_again(self):
+        self.no_waiting()
+        _package, base = self.release_package()
+        (self.root / "not-loaded").touch()
+        for broken, code in ((3, 18), (2, 0)):
+            (self.root / "broken-downloads").write_text(str(broken))
+            (self.root / "calls.jsonl").unlink(missing_ok=True)
+            result = subprocess.run(base, env=self.env, capture_output=True, text=True, timeout=20)
+            self.assertEqual(result.returncode, code, result.stderr)
+            self.assertEqual(result.stdout.count("Neuer Versuch"), 2)
+            first = [c for c in self.calls() if "pull" in c][:3]
+            self.assertEqual([c[:1] for c in first], [["pull"]] * 3, "the same image three times")
+            self.assertEqual(len({c[-1] for c in first}), 1)
+
+    def test_fixed_release_package_still_works_and_rejects_source_build(self):
+        package, base = self.release_package()
         rejected = subprocess.run(
             base + ["--build"], env=self.env, capture_output=True, text=True, timeout=20
         )

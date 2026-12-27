@@ -36,6 +36,17 @@ pub(crate) async fn delete(
         tx.commit().await?;
         return Ok(Json(json!({"ok":true})));
     }
+    // An automation that stands at a step of this conversation goes on in it, also after a pause.
+    let held: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM code_block_runs WHERE owner_id=lumen_uid() AND state IN ('running','paused') AND value->'steps'->cursor->>'task_id'=$1::text)")
+        .bind(id)
+        .fetch_one(tx.connection())
+        .await?;
+    if held {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Eine Automation arbeitet noch mit diesem Gespräch. Bitte zuerst den Durchlauf abbrechen oder warten, bis er fertig ist.",
+        ));
+    }
     // Subtasks are steps of the conversation, even though each has its own context.
     let rows: Vec<SqlJson<Value>> = sqlx::query_scalar(
         "SELECT to_jsonb(t) FROM tasks t WHERE t.id IN (SELECT lumen_family($1)) ORDER BY t.id FOR UPDATE",

@@ -16,7 +16,7 @@ use sqlx::types::Json;
 use std::collections::HashMap;
 use uuid::Uuid;
 
-macro_rules! selection { ($value:literal) => { concat!("SELECT ", $value, "||jsonb_build_object('editor',CASE WHEN e.kind='automation' AND (coalesce(e.definition->>'editor','')='routine' OR nullif(e.definition->>'routine_id','') IS NOT NULL) THEN 'routine' ELSE NULL END,'task_state',t.state,'routine_enabled',r.enabled,'manual_blocks',coalesce((nullif(e.definition->>'flow','')::jsonb)->>'version','') IN ('2','3'),'block_state',(SELECT b.state FROM code_block_runs b WHERE b.entry_id=e.id ORDER BY b.created DESC LIMIT 1),'block_trigger_enabled',CASE WHEN (nullif(e.definition->>'flow','')::jsonb)->>'version'='3' AND ((e.definition->>'flow')::jsonb->'nodes'->0->>'config')::jsonb ? 'trigger' THEN bt.enabled ELSE NULL END,'has_content',(coalesce(e.definition->>'runtime'='native',false) OR (e.kind='code' AND EXISTS(SELECT 1 FROM code_native_projects np WHERE np.entry_id=e.id)) OR (length(coalesce(e.definition->>'prompt',''))+length(coalesce(e.definition->>'flow','')))>0)) FROM code_library e LEFT JOIN tasks t ON t.id=e.last_task LEFT JOIN routines r ON r.id::text=e.definition->>'routine_id' AND r.user_id=e.owner_id LEFT JOIN code_block_triggers bt ON bt.entry_id=e.id") }; }
+macro_rules! selection { ($value:literal) => { concat!("SELECT ", $value, "||jsonb_build_object('editor',CASE WHEN e.kind='automation' AND (coalesce(e.definition->>'editor','')='routine' OR nullif(e.definition->>'routine_id','') IS NOT NULL) THEN 'routine' ELSE NULL END,'task_state',t.state,'routine_enabled',r.enabled,'manual_blocks',coalesce((nullif(e.definition->>'flow','')::jsonb)->>'version','') IN ('2','3'),'block_state',(SELECT CASE WHEN b.state='running' AND b.value->'steps'->b.cursor->>'state'='waiting_approval' THEN 'waiting_approval' ELSE b.state END FROM code_block_runs b WHERE b.entry_id=e.id ORDER BY b.created DESC LIMIT 1),'block_trigger_enabled',CASE WHEN (nullif(e.definition->>'flow','')::jsonb)->>'version'='3' AND ((e.definition->>'flow')::jsonb->'nodes'->0->>'config')::jsonb ? 'trigger' THEN bt.enabled ELSE NULL END,'has_content',(coalesce(e.definition->>'runtime'='native',false) OR (e.kind='code' AND EXISTS(SELECT 1 FROM code_native_projects np WHERE np.entry_id=e.id)) OR (length(coalesce(e.definition->>'prompt',''))+length(coalesce(e.definition->>'flow','')))>0)) FROM code_library e LEFT JOIN tasks t ON t.id=e.last_task LEFT JOIN routines r ON r.id::text=e.definition->>'routine_id' AND r.user_id=e.owner_id LEFT JOIN code_block_triggers bt ON bt.entry_id=e.id") }; }
 
 pub(crate) async fn authority(tx: &mut RequestTransaction) -> Result<(), ApiError> {
     match tx.session.device {
@@ -98,6 +98,7 @@ pub(crate) async fn insert_automation(
     description: &str,
     plan: &Value,
     policy: &str,
+    foreign: bool,
 ) -> Result<Value, ApiError> {
     authority(tx).await?;
     if title.trim().is_empty()
@@ -153,7 +154,7 @@ pub(crate) async fn insert_automation(
                 != policy
             || old.0["definition"].as_object().is_none_or(|v| {
                 v.keys()
-                    .any(|k| !matches!(k.as_str(), "flow" | "assistant_policy"))
+                    .any(|k| !matches!(k.as_str(), "flow" | "assistant_policy" | "foreign_steps"))
             })
         {
             return Err(ApiError(
@@ -168,8 +169,11 @@ pub(crate) async fn insert_automation(
     if !policy.is_empty() {
         definition["assistant_policy"] = json!(policy);
     }
-    let row: Json<Value> = sqlx::query_scalar("INSERT INTO code_library(id,owner_id,kind,title,description,definition) VALUES($1,lumen_uid(),'automation',$2,$3,$4) RETURNING to_jsonb(code_library)-'owner_id'")
-        .bind(id).bind(title.trim()).bind(description.trim()).bind(Json(definition)).fetch_one(tx.connection()).await?;
+    if let Some(definition) = definition.as_object_mut() {
+        crate::code_writes::mark_foreign(&Value::Null, definition, foreign);
+    }
+    let row: Json<Value> = sqlx::query_scalar("INSERT INTO code_library(id,owner_id,kind,title,description,definition,surely_hers) VALUES($1,lumen_uid(),'automation',$2,$3,$4,$5) RETURNING to_jsonb(code_library)-'owner_id'")
+        .bind(id).bind(title.trim()).bind(description.trim()).bind(Json(definition)).bind(!foreign).fetch_one(tx.connection()).await?;
     sqlx::query("INSERT INTO code_block_triggers(entry_id,owner_id,entry_revision) VALUES($1,lumen_uid(),1)").bind(id).execute(tx.connection()).await?;
     Ok(crate::drive::public_row(row))
 }
@@ -286,6 +290,10 @@ struct ToolTicket {
     #[serde(default)]
     #[allow(dead_code)]
     runtime: Option<Value>,
+    /// code-writes: whether the run that writes has read what others wrote.
+    #[serde(default)]
+    #[allow(dead_code)]
+    foreign: bool,
 }
 
 /// Account-bound Code agent tools reach exactly one signed route as their own caller.
@@ -811,7 +819,7 @@ pub(crate) async fn template(
         let text = prompt
             .as_str()
             .ok_or(rejected("Ungültiges Definitionsfeld: prompt"))?;
-        if item["kind"] != "code" && text.chars().count() > 20000 || text.contains('\0') {
+        if text.contains('\0') {
             return Err(rejected("Ungültiges Definitionsfeld: prompt"));
         }
     }

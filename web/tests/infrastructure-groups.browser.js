@@ -34,7 +34,7 @@ async (page, screenshot) => {
       steps: lines.map((row, index) => ({...row, state: ["completed", "completed", "completed", "failed", "completed"][index]}))}),
     proposal(11, web1, "completed", {series: "t:plan-0", detail: "alle 5 Schritte ausgeführt", created: earlier, decided_name: "Infra QA", decided: earlier,
       steps: lines.map((row, index) => ({...row, state: index === 4 ? "skipped" : "completed"}))})];
-  const state = {access: "confirm", systems, findings: [], plans: [], log: [], proposals: [...open, ...ran], stopped: false, objects: [], connections: [], services: [],
+  const state = {access: "confirm", systems, findings: [], log: [], proposals: [...open, ...ran], stopped: false, objects: [], connections: [], services: [],
     intro: {title: "Kennenlernen", hash: "c".repeat(64), purpose: "", commands: []}, can_add_ssh: true, admin: false, ranges: [], checked: null, last_run: null, metrics: [], thresholds: [], incidents: [], events: [], desired: [], desired_results: [], advisories: [], wishes: [], standing: [], wake_groups: []};
   const task = {id: id("7", 1), title: "Infrastruktur", prompt: "", state: "running", result: null, error: null, revision: 1, created: now, kind: "assistant", can_write: true};
   const fetched = [];

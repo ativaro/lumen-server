@@ -15,10 +15,10 @@ async (page, screenshot) => {
   const words = {
     de: {add: "Konto hinzufügen", address: "E-Mail-Adresse", connect: "Google-Konto verbinden", allow: "Adressen erlauben", begin: "Anmeldung beginnen",
       next: "Erledigt, weiter", step: "Schritt 1 von 6", redirect: "Rücksprungadresse", id: "Kennung (Client-ID)", secret: "Geheimnis (Client-Secret), falls der Dienst eines ausgibt",
-      own: "Mit dieser Kennung anmelden", sign: "Jetzt anmelden", done: "Gmail-Postfach verbunden.", kind: "Gmail über einen Dienstzugang"},
+      own: "Mit dieser Kennung anmelden", sign: "Jetzt anmelden", done: "Gmail-Postfach verbunden.", kind: "Gmail über einen Dienstzugang", tools: "alle Werkzeuge"},
     en: {add: "Add account", address: "Email address", connect: "Connect Google account", allow: "Allow addresses", begin: "Start sign-in",
       next: "Done, next", step: "Step 1 of 6", redirect: "Redirect URI", id: "Client ID", secret: "Client secret, if the service issues one",
-      own: "Sign in with this client ID", sign: "Sign in now", done: "Gmail mailbox connected.", kind: "Gmail through a service connection"},
+      own: "Sign in with this client ID", sign: "Sign in now", done: "Gmail mailbox connected.", kind: "Gmail through a service connection", tools: "all tools"},
   };
   const redirect = "https://lumen.example/api/services/mcp/oauth/callback";
   const guide = () => page.locator(".service-setup");
@@ -43,6 +43,7 @@ async (page, screenshot) => {
     assert(await guide().locator("li").count() === 3, "the three targets are named");
     await shot(label + "-targets");
     await button(w.allow).click();
+    assert(!(await guide().textContent()).includes(w.tools), "an app's connection gives runs no tools, so the guide says nothing of it");
     await button(w.begin).click();
     await guide().getByText(w.step, {exact: true}).waitFor();
     const saved = await state(() => window.fixture.posted.find(p => p.path === "/services/mcp").body);
@@ -120,9 +121,9 @@ async (page, screenshot) => {
     await page.getByRole("button", {name: "Verbindung hinzufügen", exact: true}).click();
     const list = page.locator(".service-list");
     await list.getByText("Beispieldienst", {exact: true}).waitFor();
-    assert(await list.locator(".list-row").count() === 4, "every entry is listed");
+    assert(await list.locator(".list-row").count() === await state(() => window.fixture.total), "every entry is listed");
     await shot("de-" + theme + "-" + width + "-list");
-    await list.getByLabel("Dienst suchen", {exact: true}).fill("kalen");
+    await list.getByLabel("Dienst suchen", {exact: true}).fill("google kalen");
     assert(await list.locator(".list-row").count() === 1, "the search narrows the list");
     await list.getByLabel("Dienst suchen", {exact: true}).fill("gibt es nicht");
     await list.getByText("Kein Dienst mit diesem Namen.", {exact: true}).waitFor();
@@ -145,8 +146,167 @@ async (page, screenshot) => {
   await signInAndApprove(words.de);
   await page.getByText("Beispieldienst ist verbunden.", {exact: true}).waitFor();
   assert(await state(() => window.fixture.connections.length) === 1, "picked up, not made twice");
-  await page.getByText("Nur für deine Apps", {exact: false}).waitFor();
-  assert(await page.getByRole("button", {name: "Projektfreigaben", exact: true}).count() === 0, "no grants for a connection without tools");
+  assert(await state(() => window.fixture.connections[0].allow_tools) === true, "a connection for tasks");
+  await page.getByText("Werkzeugzugriff aktiviert", {exact: false}).waitFor();
+  assert(await page.getByRole("button", {name: "Projektfreigaben", exact: true}).count() === 1, "grants as for any connection with tools");
   await shot("de-atelier-390-settings-connected");
-  return "mail, calendar and contacts from empty to connected; list, search, other address, member, resume";
+  // The list says so and offers no second setup.
+  await page.getByRole("button", {name: "Verbindung hinzufügen", exact: true}).click();
+  const row = page.locator(".service-list .list-row").filter({hasText: "Beispieldienst"});
+  await row.getByText("Verbunden", {exact: true}).waitFor();
+  assert(await row.getByRole("button").count() === 0, "no second setup from the list");
+  await state(() => { document.documentElement.dataset.theme = "midnight"; });
+  await row.scrollIntoViewIfNeeded();
+  await shot("de-midnight-390-list-connected");
+
+  // Services for tasks: the note one of them wants read first, the consent, and an own client's steps.
+  for (const [theme, width] of [["glass", 1440], ["midnight", 390], ["midnight", 1440], ["glass", 390]]) {
+    await page.setViewportSize({width, height: 900});
+    await page.goto(base + "?view=settings&theme=" + theme);
+    await page.getByRole("button", {name: "Verbindung hinzufügen", exact: true}).click();
+    const list = page.locator(".service-list");
+    await list.getByText("Jira und Confluence", {exact: true}).waitFor();
+    await shot("de-" + theme + "-" + width + "-list");
+    await page.getByRole("button", {name: "Andere Adresse eintragen", exact: true}).scrollIntoViewIfNeeded();
+    await list.getByLabel("Dienst suchen", {exact: true}).fill("atlassian");
+    assert(await list.locator(".list-row").count() === 1, "found by the provider's name");
+    await list.getByRole("button", {name: "Jira und Confluence verbinden", exact: true}).click();
+    await button("Adressen erlauben").click();
+    await guide().getByText("Add domain", {exact: false}).waitFor();
+    assert(await guide().getByLabel("Rücksprungadresse", {exact: true}).inputValue() === redirect, "the address the note speaks of");
+    await guide().getByText("alle Werkzeuge dieses Dienstes", {exact: false}).waitFor();
+    await button("Anmeldung beginnen").scrollIntoViewIfNeeded();
+    await shot("de-" + theme + "-" + width + "-note");
+    await button("Abbrechen").click();
+    assert(await state(() => window.fixture.connections.length) === 0, "nothing saved before „Anmeldung beginnen“");
+
+    await page.getByRole("button", {name: "Verbindung hinzufügen", exact: true}).click();
+    await page.getByRole("button", {name: "Asana verbinden", exact: true}).click();
+    await button("Adressen erlauben").click();
+    await button("Anmeldung beginnen").click();
+    await guide().getByText("Schritt 1 von 5", {exact: true}).waitFor();
+    const saved = await state(() => window.fixture.posted.find(p => p.path === "/services/mcp").body);
+    assert(saved.allow_tools === true && !("scopes" in saved), "for tasks, and no rights where none are asked: " + JSON.stringify(saved));
+    await shot("de-" + theme + "-" + width + "-own-client");
+  }
+
+  // Services that ask for something first: the person's own address, a key instead of a sign-in, or both.
+  const open = async (title, theme, width, lang = "de") => {
+    await page.setViewportSize({width, height: 900});
+    await page.goto(base + "?view=settings&theme=" + theme + "&lang=" + lang);
+    await page.getByRole("button", {name: lang === "de" ? "Verbindung hinzufügen" : "Add connection", exact: true}).click();
+    await page.getByRole("button", {name: lang === "de" ? title + " verbinden" : "Connect " + title, exact: true}).click();
+  };
+  const again = async (title, address) => {
+    await button("Später weitermachen").click();
+    await page.getByRole("button", {name: "Verbindung hinzufügen", exact: true}).click();
+    await page.getByRole("button", {name: title + " verbinden", exact: true}).click();
+    assert(await guide().getByLabel(address, {exact: true}).inputValue() !== "", "the address is there again");
+  };
+  const connections = () => state(() => window.fixture.connections);
+  for (const [theme, width] of [["glass", 1440], ["midnight", 390]]) {
+    const label = "de-" + theme + "-" + width;
+    await open("Home Assistant", theme, width);
+    const address = guide().getByLabel("Adresse deines Home Assistant", {exact: true});
+    await address.fill("not an address");
+    await button("Weiter").click();
+    await guide().getByText("Das ist keine Adresse eines Dienstes.", {exact: false}).waitFor();
+    await shot(label + "-address");
+    // As copied from Home Assistant, without a scheme.
+    await address.fill(" ha.example.com:8123/api/mcp ");
+    await address.press("Enter");
+    await guide().getByText("https://ha.example.com:8123", {exact: true}).waitFor();
+    assert(await guide().locator("input").count() === 0, "the target is allowed before a key is asked for");
+    await button("Adressen erlauben").click();
+    const key = guide().getByLabel("Langlebiges Zugriffstoken", {exact: true});
+    await key.waitFor();
+    assert(await key.getAttribute("type") === "password", "the key is not shown");
+    await guide().getByText("alle Werkzeuge dieses Dienstes", {exact: false}).waitFor();
+    await shot(label + "-key");
+    await button("Adresse ändern").click();
+    await address.fill("https://ha.example.com:8123");
+    await button("Weiter").click();
+    await key.fill("  Bearer wrong-key ");
+    await button("Verbinden").click();
+    await guide().getByText("den Schlüssel nicht angenommen", {exact: false}).waitFor();
+    let saved = (await connections())[0];
+    assert(saved.url === "https://ha.example.com:8123/api/mcp" && saved.headers.Authorization === "Bearer wrong-key"
+      && saved.allow_tools === false && saved.oauth === false && saved.entry === "home-assistant", "saved without tools: " + JSON.stringify(saved));
+    assert(await key.inputValue() === "" && !await page.content().then(html => html.includes("wrong-key")), "the key stays nowhere on the page");
+    await guide().getByRole("alert").scrollIntoViewIfNeeded();
+    await shot(label + "-refused");
+    await again("Home Assistant", "Adresse deines Home Assistant");
+    await button("Weiter").click();
+    await key.fill("synthetic-key");
+    await key.press("Enter");
+    await page.getByText("Home Assistant ist verbunden.", {exact: true}).waitFor();
+    const all = await connections();
+    assert(all.length === 1 && all[0].allow_tools === true && all[0].revision === 3 && all[0].headers.Authorization === "Bearer synthetic-key"
+      && all[0].entry === "home-assistant", "the same connection, now with tools: " + JSON.stringify(all));
+    await page.getByRole("button", {name: "Verbindung hinzufügen", exact: true}).click();
+    await page.locator(".service-list .list-row").filter({hasText: "Home Assistant"}).getByText("Verbunden", {exact: true}).waitFor();
+  }
+
+  // Unencrypted in the own network: allowed by the administrator as such, and by the person before the key.
+  await open("n8n", "midnight", 1440);
+  await guide().getByLabel("Adresse deines n8n", {exact: true}).fill("http://192.0.2.7:5678/");
+  await button("Weiter").click();
+  await guide().getByText("Verbindungen sind unverschlüsselt", {exact: false}).waitFor();
+  await button("Adressen erlauben").click();
+  await guide().getByLabel("Persönliches Zugriffstoken", {exact: true}).fill("synthetic-key");
+  assert(await button("Verbinden").isDisabled(), "not without her yes to the unencrypted way");
+  await shot("de-midnight-1440-unencrypted");
+  await guide().getByRole("checkbox").check();
+  await button("Verbinden").click();
+  await page.getByText("n8n ist verbunden.", {exact: true}).waitFor();
+  const plainly = await state(() => ({saved: window.fixture.connections[0], origin: window.fixture.posted.find(p => p.path === "/services/origins").body}));
+  assert(plainly.saved.url === "http://192.0.2.7:5678/mcp-server/http" && plainly.saved.allow_plaintext === true
+    && plainly.origin.allow_plaintext === true, "kept as unencrypted: " + JSON.stringify(plainly));
+
+  // A fixed address that takes a key.
+  await open("Zapier", "glass", 390);
+  await button("Adressen erlauben").click();
+  await guide().getByLabel("API-Token", {exact: true}).fill("synthetic-key");
+  await shot("de-glass-390-zapier");
+  await button("Verbinden").click();
+  await page.getByText("Zapier ist verbunden.", {exact: true}).waitFor();
+  assert((await connections())[0].url === "https://mcp.zapier.com/api/v1/connect", "the entry's address");
+
+  // The own address with a sign-in: only https.
+  await open("GitLab auf eigenem Server", "glass", 1440);
+  const gitlab = guide().getByLabel("Adresse deines GitLab", {exact: true});
+  await gitlab.fill("http://gitlab.example");
+  await button("Weiter").click();
+  await guide().getByText("nur mit einer Adresse mit https", {exact: false}).waitFor();
+  await gitlab.fill("https://gitlab.example/");
+  await button("Weiter").click();
+  await button("Adressen erlauben").click();
+  await shot("de-glass-1440-own-gitlab");
+  await button("Anmeldung beginnen").click();
+  await signInAndApprove(words.de);
+  await page.getByText("GitLab auf eigenem Server ist verbunden.", {exact: true}).waitFor();
+  const own = (await connections())[0];
+  assert(own.url === "https://gitlab.example/api/v4/mcp" && own.entry === "gitlab-own" && own.allow_tools === true, JSON.stringify(own));
+
+  // GitHub: an own client, and how it hands over its secret comes from the entry.
+  await open("GitHub", "midnight", 390);
+  await button("Adressen erlauben").click();
+  await button("Anmeldung beginnen").click();
+  await guide().getByText("Schritt 1 von 2", {exact: true}).waitFor();
+  await shot("de-midnight-390-github");
+  await button("Erledigt, weiter").click();
+  await guide().getByLabel("Kennung (Client-ID)", {exact: true}).fill("synthetic-github-client");
+  await guide().getByLabel("Geheimnis (Client-Secret), falls der Dienst eines ausgibt", {exact: true}).fill("synthetic-client-secret");
+  await button("Mit dieser Kennung anmelden").click();
+  await signInAndApprove(words.de);
+  await page.getByText("GitHub ist verbunden.", {exact: true}).waitFor();
+  const started = await state(() => window.fixture.posted.filter(p => p.path.endsWith("/oauth")).at(-1).body);
+  assert(started.token_auth === "client_secret_post", "the entry's way goes with the client");
+
+  // The same in English.
+  await open("Outline", "glass", 390, "en");
+  await guide().getByLabel("Address of your Outline", {exact: true}).waitFor();
+  await shot("en-glass-390-address");
+  assert((await state(() => window.fixture.unknown)).length === 0, "unexpected requests: " + await state(() => window.fixture.unknown.join()));
+  return "mail, calendar and contacts from empty to connected; list, search, other address, member, resume, task services; own address and key";
 }

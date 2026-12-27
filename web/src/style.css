@@ -2134,6 +2134,43 @@ option {
   align-items: center;
   gap: 8px;
 }
+.own-model-guide {
+  font-size: 13px;
+}
+.own-model-guide summary {
+  cursor: pointer;
+  padding: 8px 0;
+}
+.own-model-guide summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.own-model-guide p,
+.own-model-guide ul {
+  margin: 0 0 8px;
+  color: var(--muted);
+}
+.own-model-guide ul {
+  padding-left: 18px;
+}
+.local-address-state > p {
+  margin: 8px 0 0;
+}
+/* "Modelle laden" or a refused check, what it answered and the approval under it. */
+.connection-load {
+  display: grid;
+  gap: 8px;
+}
+.connection-load > button {
+  justify-self: start;
+}
+.connection-load > p,
+.connection-load > .connection-note {
+  margin: 0;
+}
+.own-model-guide summary + p {
+  margin-top: 4px;
+}
 .connection-submit {
   display: flex;
   align-items: center;

@@ -382,6 +382,7 @@ impl Book<'_> {
         };
         let res = req
             .header("authorization", &self.client.authorization)
+            .watched()
             .send()
             .await
             .map_err(|_| UNCERTAIN)?;

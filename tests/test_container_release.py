@@ -280,6 +280,10 @@ def test_both_ways_make_their_package_from_the_same_export_with_the_revision_of_
     # Every one of them names the repository, so GitHub shows the package there.
     address = m.source_notice(original, head)[1]
     assert all(f"org.opencontainers.image.source={address}" in command for command in calls if command[1] == "build")
+    # The two images that would carry OpenCode are built without it, so that Lumen fetches it from its makers.
+    without = {command[command.index("-t") + 1].rsplit("/", 1)[1].split(":")[0] for command in calls
+               if command[1] == "build" and "LUMEN_ENGINE=fetched" in command}
+    assert without == {"lumen-server-api", "lumen-code-runtime"}
 
 
 def test_the_signing_way_refuses_an_unclean_tree_and_images_of_another_revision(tmp_path, monkeypatch, capsys):
@@ -400,8 +404,10 @@ def test_publication_check_reads_every_layer_nested_archive_and_the_build_histor
         low + "usr/share/doc/source.tar.gz!project-1/AGENTS.md: agent file",
         low + "usr/share/doc/source.tar.gz!project-1/.claude/a: agent folder",
         low + "app/notes.txt: build.example.internal",
-        # An unchanged foreign program may carry the agent words, never an internal name.
+        # OpenCode is not passed on: no published image holds it, in no layer.
+        low + "usr/local/bin/opencode: OpenCode, which is not passed on",
         low + "usr/local/bin/opencode: build.example.internal",
+        low + "usr/local/bin/opencode: co-authored-by:",
         low + "app/broken.gz: unreadable",
         low + "root/tasks/plan.md: agent folder",
         low + "app/build.example.internal-\udcff: build.example.internal",

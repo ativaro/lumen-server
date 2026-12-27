@@ -125,7 +125,7 @@ def test_native_slow_collection_upload_releases_db_and_rechecks_device(rust_serv
     body = json.dumps({'before': [], 'after': ['Must not save']}).encode()
     sockets = []
     try:
-        for _ in range(2):
+        for _ in range(8):  # all places for request bodies (`notes::BODIES`)
             stream = socket.create_connection((rust_server.base_url.host, rust_server.base_url.port), timeout=3)
             sockets.append(stream)
             stream.sendall((f'POST {path} HTTP/1.1\r\nHost: localhost\r\nAuthorization: {native.headers["Authorization"]}\r\nContent-Type: application/json\r\nContent-Length: {len(body)}\r\nExpect: 100-continue\r\nConnection: close\r\n\r\n').encode())

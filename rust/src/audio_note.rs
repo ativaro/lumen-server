@@ -173,13 +173,12 @@ pub(crate) async fn note(
         ));
     }
     let marks = body.marks && !record["recording"].is_null();
-    let text = compose(
-        id,
-        title,
-        record["created"].as_str().unwrap_or_default(),
-        &content,
-        marks,
-    );
+    let created = record["created"].as_str().unwrap_or_default();
+    let mut text = compose(id, title, created, &content, marks);
+    // A very long text with a link at every place would not fit a note: then it goes without them.
+    if marks && text.chars().count() > crate::audio_records::TEXT {
+        text = compose(id, title, created, &content, false);
+    }
     let english = crate::english::chosen(&mut tx).await?;
     let (name, text) = (
         crate::english::say(english, &name),
@@ -187,7 +186,7 @@ pub(crate) async fn note(
     );
     // The note is a copy the server makes of a transcript or of a summary of it: the request names the recording, not
     // the words, so they do not pass her eyes (what stands in a recording is not hers).
-    crate::outflow::stamp_foreign(tx.connection()).await?;
+    crate::outflow::stamp_foreign(tx.connection(), true).await?;
     let write = Write::parse(
         json!({"operation_id":Uuid::new_v5(&id, body.request_id.as_bytes()),"kind":"note","title":name,"body":text,"collection":body.collection}),
         true,

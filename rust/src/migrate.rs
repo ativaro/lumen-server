@@ -8,7 +8,9 @@ use std::{
 };
 
 use ring::hmac;
-use sqlx::Connection;
+use sqlx::{Connection, postgres::PgDatabaseError};
+
+use crate::update_window::Reason;
 
 const MIGRATIONS: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/migrations.rs"));
 /// Installations older than this were converted by the last Python release, never here.
@@ -39,7 +41,14 @@ pub async fn run(url: &str) -> Result<usize, Box<dyn Error>> {
         sqlx::raw_sql(*text)
             .execute(&mut *tx)
             .await
-            .map_err(|error| format!("migration {name} failed: {error}"))?;
+            .map_err(|error| {
+                // The update service and the release tool read this line from the log and show it on the page.
+                if let Ok(said) = serde_json::to_string(&refused(&error)) {
+                    println!("{}{said}", Reason::MARK);
+                }
+                // One line, so that nothing quoted from the data can pose as such a line.
+                format!("migration {name} failed: {error}").replace('\n', " ")
+            })?;
         sqlx::query("INSERT INTO schema_migrations VALUES ($1)")
             .bind(name)
             .execute(&mut *tx)
@@ -50,6 +59,22 @@ pub async fn run(url: &str) -> Result<usize, Box<dyn Error>> {
     crate::service_config::prepare_at_start(&mut connection).await?;
     connection.close().await?;
     Ok(count)
+}
+
+/// The page's sentence for a migration that refused: the one it gives itself (`RAISE … USING HINT`), else only that
+/// it refused. Hints of PostgreSQL's own errors are not Lumen's words, so only a RAISE is read.
+fn refused(error: &sqlx::Error) -> Reason {
+    error
+        .as_database_error()
+        .and_then(|e| e.try_downcast_ref::<PgDatabaseError>())
+        .filter(|e| e.code() == "P0001")
+        .and_then(|e| Reason::parse(e.hint()?))
+        .unwrap_or_else(|| {
+            Reason::new(
+                "Die neue Version konnte die Datenbank nicht umbauen, sie ist unverändert. Wer deinen Server betreut, muss nachsehen.",
+                "The new version could not convert the database, which is unchanged. Whoever looks after your server needs to check.",
+            )
+        })
 }
 
 /// The Code runtime's own capability, derived from the secret key and never the key itself.

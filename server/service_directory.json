@@ -18,6 +18,87 @@
         { "text": "Stimme der „Google API Services: User Data Policy“ zu und klicke auf „Continue“. Google richtet jetzt alles ein, das kann einen Moment dauern." },
         { "text": "Google zeigt dir jetzt „Client ID“ und „Client Secret“. Kopiere beides in die zwei Felder hier. Das „Client Secret“ zeigt Google nur dieses eine Mal." }
       ]
+    },
+    "asana": {
+      "targets": ["https://app.asana.com"],
+      "steps": [
+        {
+          "text": "Öffne die Entwicklerkonsole von Asana, melde dich an und klicke auf „Create new app“.",
+          "link": "https://app.asana.com/0/my-apps",
+          "label": "Asana-Seite öffnen"
+        },
+        { "text": "Gib einen Namen ein, zum Beispiel Lumen, wähle als Art „MCP app“ und klicke auf „Create app“." },
+        { "text": "Öffne „OAuth“ und trage bei „Redirect URL“ diese Adresse ein.", "copy": "redirect" },
+        { "text": "Wähle unter „Manage distribution“ entweder „Specific workspaces“ mit deinem Workspace oder „Any workspace“." },
+        { "text": "Kopiere „Client ID“ und „Client secret“ in die zwei Felder hier." }
+      ]
+    },
+    "slack": {
+      "https": true,
+      "targets": ["https://slack.com"],
+      "steps": [
+        {
+          "text": "Öffne diese Seite, melde dich an, wähle deinen Slack-Workspace und bestätige. Slack legt dann eine eigene App für Lumen an. Vielleicht muss eure Slack-Verwaltung sie erst erlauben.",
+          "link": "https://api.slack.com/apps?new_app=1&manifest_json=%7B%22display_information%22%3A%7B%22name%22%3A%22Lumen%22%7D%2C%22oauth_config%22%3A%7B%22scopes%22%3A%7B%22user%22%3A%5B%22search%3Aread.public%22%2C%22search%3Aread.private%22%2C%22search%3Aread.im%22%2C%22search%3Aread.mpim%22%2C%22search%3Aread.files%22%2C%22search%3Aread.users%22%2C%22channels%3Ahistory%22%2C%22groups%3Ahistory%22%2C%22im%3Ahistory%22%2C%22mpim%3Ahistory%22%2C%22channels%3Aread%22%2C%22groups%3Aread%22%2C%22im%3Aread%22%2C%22mpim%3Aread%22%2C%22files%3Aread%22%2C%22users%3Aread%22%2C%22users%3Aread.email%22%2C%22chat%3Awrite%22%5D%7D%7D%2C%22settings%22%3A%7B%22is_mcp_enabled%22%3Atrue%7D%7D",
+          "label": "Slack-Seite öffnen"
+        },
+        { "text": "Öffne „Agents“ und prüfe, dass „Model Context Protocol“ eingeschaltet ist." },
+        { "text": "Öffne „OAuth & Permissions“, trage unter „Redirect URLs“ diese Adresse ein und speichere.", "copy": "redirect" },
+        { "text": "Öffne „Basic Information“ und kopiere „Client ID“ und „Client Secret“ in die zwei Felder hier." }
+      ]
+    },
+    "canva": {
+      "targets": ["https://www.canva.com"],
+      "steps": [
+        {
+          "text": "Öffne das Developer Portal von Canva, melde dich an und lege eine neue App an. Wähle bei „Who can use your app“ den Punkt „Anyone on Canva“.",
+          "link": "https://www.canva.com/developers/apps",
+          "label": "Canva-Seite öffnen"
+        },
+        { "text": "Öffne „Outside Canva“, klicke auf „Start integrating“ und schalte unter „Configuration“ bei „Integration methods“ „Canva MCP“ ein." },
+        { "text": "Trage unter „Outside Canva“ bei „Redirect URLs“ diese Adresse ein.", "copy": "redirect" },
+        { "text": "Kopiere unter „Configuration“ bei „Credentials“ die „Client ID“, klicke auf „Generate secret“ und trage beides in die zwei Felder hier ein." }
+      ]
+    },
+    "box": {
+      "targets": ["https://api.box.com", "https://account.box.com"],
+      "steps": [
+        {
+          "text": "Dafür braucht ihr ein Box-Geschäftskonto und Verwaltungsrechte. Öffne die Box Admin Console und klicke links auf „Integrations“.",
+          "link": "https://app.box.com/master",
+          "label": "Box Admin Console öffnen"
+        },
+        { "text": "Suche „Box MCP server“, zeige mit der Maus darauf und klicke auf „Configure“." },
+        { "text": "Klicke unter „Additional Configuration“ auf „+ Add Integration Credentials“, gib als Namen Lumen ein und speichere." },
+        { "text": "Öffne den neuen Eintrag, trage bei „Redirect URI“ diese Adresse ein und wähle bei „Access Scopes“ „root_readwrite“.", "copy": "redirect" },
+        { "text": "Kopiere „Client ID“ und „Client Secret“ in die zwei Felder hier." }
+      ]
+    },
+    "hubspot": {
+      "steps": [
+        {
+          "text": "Öffne in HubSpot „Development“, dann „MCP Connectors“, und klicke oben rechts auf „Create MCP connector“.",
+          "link": "https://app.hubspot.com/l/mcp-auth-apps/",
+          "label": "HubSpot-Seite öffnen"
+        },
+        { "text": "Gib als „Name“ Lumen ein, trage bei „Redirect URL“ diese Adresse ein und klicke auf „Create“.", "copy": "redirect" },
+        { "text": "Kopiere „Client ID“ und „Client secret“ von der Seite des Connectors in die zwei Felder hier." }
+      ]
+    },
+    "github": {
+      "targets": ["https://github.com"],
+      "token_auth": "client_secret_post",
+      "steps": [
+        {
+          "text": "Lege in GitHub eine eigene OAuth-App an: als Name „Lumen“, als „Homepage URL“ die Adresse deines Lumen und als „Authorization callback URL“ diese Rücksprungadresse. Dann „Register application“.",
+          "link": "https://github.com/settings/applications/new",
+          "label": "Neue OAuth-App bei GitHub anlegen",
+          "copy": "redirect"
+        },
+        {
+          "text": "Erzeuge auf der Seite der neuen App ein Client Secret und trage Client-ID und Secret hier ein. Lumen bittet um deine Repositorys samt Issues und Pull Requests und um Benachrichtigungen. GitHubs Recht dafür ist weit: Wo du selbst darfst, reicht es auch zu Mitwirkenden und Webhooks, in Organisationen auch zu Projekten, Einladungen und Teams. Repositorys löschen kann Lumen damit nicht."
+        }
+      ]
     }
   },
   "entries": [
@@ -53,6 +134,278 @@
       "url": "https://people.googleapis.com/mcp/v1",
       "scopes": ["https://www.googleapis.com/auth/contacts.readonly"],
       "guide": "google"
+    },
+    {
+      "id": "google-drive",
+      "title": "Google Drive",
+      "about": "Dateien in deinem Google Drive suchen und lesen und neue anlegen.",
+      "url": "https://drivemcp.googleapis.com/mcp/v1",
+      "scopes": [
+        "https://www.googleapis.com/auth/drive.readonly",
+        "https://www.googleapis.com/auth/drive.file"
+      ],
+      "guide": "google"
+    },
+    {
+      "id": "notion",
+      "title": "Notion",
+      "about": "Seiten und Datenbanken in Notion suchen, lesen und bearbeiten.",
+      "url": "https://mcp.notion.com/mcp"
+    },
+    {
+      "id": "slack",
+      "title": "Slack",
+      "about": "Nachrichten und Kanäle in Slack durchsuchen und lesen und Nachrichten schreiben.",
+      "url": "https://mcp.slack.com/mcp",
+      "scopes": [
+        "search:read.public",
+        "search:read.private",
+        "search:read.im",
+        "search:read.mpim",
+        "search:read.files",
+        "search:read.users",
+        "channels:history",
+        "groups:history",
+        "im:history",
+        "mpim:history",
+        "channels:read",
+        "groups:read",
+        "im:read",
+        "mpim:read",
+        "files:read",
+        "users:read",
+        "users:read.email",
+        "chat:write"
+      ],
+      "guide": "slack"
+    },
+    {
+      "id": "atlassian",
+      "title": "Jira und Confluence",
+      "about": "Aufgaben und Seiten in Jira und Confluence von Atlassian lesen, anlegen und ändern.",
+      "url": "https://mcp.atlassian.com/v2/mcp",
+      "scopes": [
+        "read:me",
+        "read:account",
+        "offline_access",
+        "read:jira:agent-interface",
+        "write:jira:agent-interface",
+        "search:jira:agent-interface",
+        "read:confluence:agent-interface",
+        "write:confluence:agent-interface",
+        "search:confluence:agent-interface"
+      ],
+      "targets": ["https://auth.atlassian.com"],
+      "https": true,
+      "before": {
+        "text": "Zuerst muss die Verwaltung eurer Atlassian-Organisation dein Lumen zulassen: in der Atlassian Administration unter „Connectors“, „Atlassian MCP server“, „Add domain“ den Anfang dieser Adresse bis vor „/api“ eintragen und „/**“ anhängen.",
+        "link": "https://admin.atlassian.com",
+        "label": "Atlassian Administration öffnen",
+        "copy": "redirect"
+      }
+    },
+    {
+      "id": "todoist",
+      "title": "Todoist",
+      "about": "Aufgaben und Projekte in Todoist sehen, anlegen und abhaken.",
+      "url": "https://ai.todoist.net/mcp",
+      "scopes": ["data:read_write"],
+      "targets": ["https://todoist.com"],
+      "https": true
+    },
+    {
+      "id": "asana",
+      "title": "Asana",
+      "about": "Aufgaben und Projekte in Asana sehen, anlegen und ändern.",
+      "url": "https://mcp.asana.com/v2/mcp",
+      "guide": "asana"
+    },
+    {
+      "id": "monday",
+      "title": "monday.com",
+      "about": "Boards und Einträge in monday.com lesen, anlegen und ändern.",
+      "url": "https://mcp.monday.com/mcp",
+      "targets": ["https://auth.monday.com"]
+    },
+    {
+      "id": "linear",
+      "title": "Linear",
+      "about": "Tickets und Projekte in Linear lesen, anlegen und ändern.",
+      "url": "https://mcp.linear.app/mcp"
+    },
+    {
+      "id": "miro",
+      "title": "Miro",
+      "about": "Boards in Miro lesen und mit Inhalten ergänzen.",
+      "url": "https://mcp.miro.com/"
+    },
+    {
+      "id": "canva",
+      "title": "Canva",
+      "about": "Designs in Canva suchen, ansehen, anlegen und ändern.",
+      "url": "https://api.canva.com/connect/v1/mcp",
+      "scopes": [
+        "profile:read",
+        "design:meta:read",
+        "design:content:read",
+        "design:content:write",
+        "folder:read",
+        "folder:write",
+        "asset:read",
+        "asset:write",
+        "comment:read",
+        "comment:write"
+      ],
+      "guide": "canva"
+    },
+    {
+      "id": "box",
+      "title": "Box",
+      "about": "Dateien und Ordner in Box suchen, lesen und ablegen.",
+      "url": "https://mcp.box.com",
+      "scopes": ["root_readwrite"],
+      "guide": "box"
+    },
+    {
+      "id": "airtable",
+      "title": "Airtable",
+      "about": "Tabellen und Einträge in Airtable lesen und ändern.",
+      "url": "https://mcp.airtable.com/mcp",
+      "scopes": [
+        "data.records:read",
+        "data.records:write",
+        "data.recordComments:read",
+        "data.recordComments:write",
+        "schema.bases:read",
+        "workspacesAndBases:read"
+      ],
+      "targets": ["https://airtable.com"]
+    },
+    {
+      "id": "hubspot",
+      "title": "HubSpot",
+      "about": "Kontakte, Firmen, Deals und Tickets in HubSpot lesen und pflegen.",
+      "url": "https://mcp.hubspot.com",
+      "guide": "hubspot"
+    },
+    {
+      "id": "stripe",
+      "title": "Stripe",
+      "about": "Kunden, Rechnungen und Zahlungen in Stripe nachsehen und bearbeiten.",
+      "url": "https://mcp.stripe.com",
+      "targets": ["https://access.stripe.com"]
+    },
+    {
+      "id": "gitlab",
+      "title": "GitLab",
+      "about": "Projekte, Tickets und Merge Requests in GitLab lesen und bearbeiten.",
+      "url": "https://gitlab.com/api/v4/mcp"
+    },
+    {
+      "id": "sentry",
+      "title": "Sentry",
+      "about": "Fehlermeldungen deiner Programme in Sentry nachsehen und bearbeiten.",
+      "url": "https://mcp.sentry.dev/mcp",
+      "scopes": ["org:read", "event:write"]
+    },
+    {
+      "id": "cloudflare",
+      "title": "Cloudflare",
+      "about": "Domains und Dienste bei Cloudflare nachsehen und ändern.",
+      "url": "https://mcp.cloudflare.com/mcp"
+    },
+    {
+      "id": "github",
+      "title": "GitHub",
+      "about": "Code, Issues, Pull Requests und Benachrichtigungen in GitHub lesen und bearbeiten.",
+      "url": "https://api.githubcopilot.com/mcp/",
+      "scopes": ["repo", "notifications"],
+      "guide": "github"
+    },
+    {
+      "id": "attio",
+      "title": "Attio",
+      "about": "Kontakte, Firmen und Deals in Attio nachsehen und pflegen.",
+      "url": "https://mcp.attio.com/mcp",
+      "targets": ["https://app.attio.com"]
+    },
+    {
+      "id": "supabase",
+      "title": "Supabase",
+      "about": "Projekte und Datenbanken in Supabase nachsehen und ändern.",
+      "url": "https://mcp.supabase.com/mcp",
+      "targets": ["https://api.supabase.com"]
+    },
+    {
+      "id": "webflow",
+      "title": "Webflow",
+      "about": "Seiten und Inhalte deiner Webflow-Websites bearbeiten.",
+      "url": "https://mcp.webflow.com/mcp"
+    },
+    {
+      "id": "netlify",
+      "title": "Netlify",
+      "about": "Websites und Veröffentlichungen bei Netlify nachsehen und ändern.",
+      "url": "https://mcp.netlify.com/mcp",
+      "scopes": ["read", "write"]
+    },
+    {
+      "id": "grafana-cloud",
+      "title": "Grafana Cloud",
+      "about": "Dashboards, Messwerte und Alarme in Grafana Cloud nachsehen und bearbeiten.",
+      "url": "https://mcp.grafana.com/mcp"
+    },
+    {
+      "id": "home-assistant",
+      "title": "Home Assistant",
+      "about": "Geräte in deinem Zuhause über Home Assistant ansehen und schalten.",
+      "url": "{}/api/mcp",
+      "address": {"text": "Adresse deines Home Assistant", "example": "https://ha.example.com:8123"},
+      "key": {"text": "Langlebiges Zugriffstoken", "header": "Authorization", "prefix": "Bearer "},
+      "before": {"text": "Richte in Home Assistant unter Einstellungen → Geräte & Dienste die Integration „Model Context Protocol Server“ ein. Lege dann in deinem Profil unter „Sicherheit“ ein langlebiges Zugriffstoken an. Es hat die Rechte deines Kontos.", "link": "https://www.home-assistant.io/integrations/mcp_server/", "label": "Anleitung von Home Assistant"}
+    },
+    {
+      "id": "gitlab-own",
+      "title": "GitLab auf eigenem Server",
+      "about": "Projekte, Tickets und Merge Requests deines eigenen GitLab lesen und bearbeiten.",
+      "url": "{}/api/v4/mcp",
+      "address": {"text": "Adresse deines GitLab", "example": "https://gitlab.example.com"},
+      "before": {"text": "Die Verwaltung eures GitLab muss den MCP-Dienst erlauben; ab Werk ist er an.", "link": "https://docs.gitlab.com/user/model_context_protocol/mcp_server/", "label": "Anleitung von GitLab"}
+    },
+    {
+      "id": "nextcloud",
+      "title": "Nextcloud",
+      "about": "Dateien, Kalender und weitere Funktionen deiner Nextcloud nutzen.",
+      "url": "{}/index.php/apps/app_api/proxy/context_agent/mcp/",
+      "address": {"text": "Adresse deiner Nextcloud", "example": "https://cloud.example.com"},
+      "key": {"text": "App-Passwort", "header": "Authorization", "prefix": "Bearer "},
+      "before": {"text": "Die Verwaltung deiner Nextcloud muss die App „Context Agent“ installieren; sie braucht AppAPI. Lege dann in deinen persönlichen Einstellungen unter „Sicherheit“ ein App-Passwort an. Es hat die Rechte deines Kontos.", "link": "https://docs.nextcloud.com/server/stable/admin_manual/ai/app_context_agent.html", "label": "Anleitung von Nextcloud"}
+    },
+    {
+      "id": "n8n",
+      "title": "n8n",
+      "about": "Abläufe in deinem n8n ansehen und ausführen.",
+      "url": "{}/mcp-server/http",
+      "address": {"text": "Adresse deines n8n", "example": "https://n8n.example.com"},
+      "key": {"text": "Persönliches Zugriffstoken", "header": "Authorization", "prefix": "Bearer "},
+      "before": {"text": "Die Verwaltung schaltet in n8n unter Einstellungen → „Instance-level MCP“ den Zugriff ein. Dort steht unter „API key“ dein persönliches Zugriffstoken; n8n zeigt es nur einmal. Jeden Ablauf, den Lumen nutzen soll, gibst du dort für MCP frei.", "link": "https://docs.n8n.io/connect/connect-to-n8n-mcp-server", "label": "Anleitung von n8n"}
+    },
+    {
+      "id": "outline",
+      "title": "Outline",
+      "about": "Dokumente in Outline suchen, lesen und bearbeiten.",
+      "url": "{}/mcp",
+      "address": {"text": "Adresse deines Outline", "example": "https://team.getoutline.com"},
+      "key": {"text": "API-Schlüssel", "header": "Authorization", "prefix": "Bearer "},
+      "before": {"text": "Die Verwaltung deines Outline muss in den Einstellungen unter „AI“ MCP einschalten. Lege dann in deinen Einstellungen einen API-Schlüssel an.", "link": "https://docs.getoutline.com/s/guide/doc/mcp-6j9jtENNKL", "label": "Anleitung von Outline"}
+    },
+    {
+      "id": "zapier",
+      "title": "Zapier",
+      "about": "Aktionen in vielen anderen Apps über Zapier ausführen.",
+      "url": "https://mcp.zapier.com/api/v1/connect",
+      "key": {"text": "API-Token", "header": "Authorization", "prefix": "Bearer "},
+      "before": {"text": "Lege auf mcp.zapier.com mit „Add MCP server“ einen Server für „Other“ an und erzeuge im Reiter „Settings“ ein API-Token. Zapier zeigt es nur einmal.", "link": "https://docs.zapier.com/mcp/get-started/connect/other", "label": "Anleitung von Zapier"}
     }
   ]
 }

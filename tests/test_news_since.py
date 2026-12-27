@@ -64,12 +64,12 @@ def metric(db, user, system_id, name, value, read="number", before=None, breach=
                    (identity, user["id"], now - timedelta(hours=30), before, before, before))
 
 
-def plan(db, user, system_id, guide, expires, state="pending", started=None):
+def plan(db, user, system_id, guide, expires, state="pending", started=None, kind="changes"):
     """A plan of Lumen for one system, as the app stores it."""
     run = running_task(user)
-    db.execute("INSERT INTO infrastructure_proposals(id,user_id,system_id,task_id,note_id,hash,guide,command,line,reason,state,expires,started) "
-               "VALUES(%s,%s,%s,%s,%s,'',%s,'systemctl restart smbd','systemctl restart smbd','Der Dienst antwortet nicht.',%s,%s,%s)",
-               (uuid4(), user["id"], system_id, run["id"], uuid4(), guide, state, expires, started))
+    db.execute("INSERT INTO infrastructure_proposals(id,user_id,system_id,task_id,note_id,hash,guide,command,line,reason,state,expires,started,steps) "
+               "VALUES(%s,%s,%s,%s,%s,'',%s,'systemctl restart smbd','systemctl restart smbd','Der Dienst antwortet nicht.',%s,%s,%s,%s)",
+               (uuid4(), user["id"], system_id, run["id"], uuid4(), guide, state, expires, started, Jsonb([{"kind": kind}])))
 
 
 def act(db, user, title, state, asked):
@@ -200,6 +200,8 @@ def test_infrastructure_says_what_ran_what_waits_and_what_comes_to_its_owner_onl
             plan(db, person, fw, prefix + "Regel entfernen", now - timedelta(minutes=5))
             # The plan Lumen carried out on nas-01 explains the change of its state there.
             plan(db, person, nas, prefix + "Freigabe schließen", now - timedelta(hours=1), state="completed", started=now - timedelta(hours=2))
+            # A plan that only read on fw-01 explains nothing there.
+            plan(db, person, fw, prefix + "Protokoll ansehen", now - timedelta(hours=1), state="completed", started=now - timedelta(hours=2), kind="reads")
             # What the last check of nas-01 found; it holds until the next one.
             db.execute("INSERT INTO infrastructure_findings(id,user_id,system_id,task_id,kind,area,severity,title,body,created) VALUES(%s,%s,%s,%s,'finding','storage','important',%s,'Noch 7 %% frei',clock_timestamp())",
                        (uuid4(), person["id"], nas, single, prefix + "Speicher wird knapp"))
@@ -232,7 +234,7 @@ def test_infrastructure_says_what_ran_what_waits_and_what_comes_to_its_owner_onl
     assert (coming["Wartungsvertrag"]["kind"], coming["Wartungsvertrag"]["due"]) == ("due", (TODAY + timedelta(days=10)).isoformat())
     (finding,) = infra["items"]
     assert finding["title"] == "Speicher wird knapp" and finding["grade"] == "Wichtig"
-    assert infra["total"] == overview["count"] == 1 + 2 + 4 + 1 + 3 + 2 + 3
+    assert infra["total"] == overview["count"] == 1 + 2 + 4 + 1 + 4 + 2 + 3
     assert "fremd" not in json.dumps(infra).lower()
 
 
