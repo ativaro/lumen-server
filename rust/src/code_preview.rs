@@ -108,8 +108,22 @@ pub(crate) fn runtime_base() -> String {
         .unwrap_or_else(|| "http://127.0.0.1:8033".into())
 }
 
+/// The one place that builds a runtime address. The URL parser folds `.` and `..` away, so a decoded path with such a
+/// segment would name another project's address: it becomes one the runner does not have.
 pub(crate) fn runtime_url(path: &str) -> String {
-    runtime_base() + path
+    let route = path.split(['?', '#']).next().unwrap_or_default();
+    // It also drops tabs and line breaks before it reads the segments, so no control character passes, and spaces at the end.
+    let folded = route.bytes().any(|byte| byte.is_ascii_control())
+        || route.split(['/', '\\']).any(|part| {
+            matches!(
+                part.trim_end_matches(' ')
+                    .to_ascii_lowercase()
+                    .replace("%2e", ".")
+                    .as_str(),
+                "." | ".."
+            )
+        });
+    runtime_base() + if folded { "/refused" } else { path }
 }
 
 pub(crate) fn endpoint(owner: Uuid, entry: Uuid, path: &str) -> String {
@@ -1117,5 +1131,27 @@ mod tests {
             bridge_target("/bridge/code-library/x/runtime/preview/"),
             None
         );
+    }
+
+    #[test]
+    fn no_path_is_folded_into_another_project() {
+        for path in [
+            "/projects/a/b/preview/../file",
+            "/x/%2E%2e/y",
+            "/x/.\\/y",
+            "/x/./y",
+            "/x/.\t./y",
+            "/x/.\n%2e/y",
+            "/x/y/..#z",
+            "/x/y/.. ",
+        ] {
+            assert!(runtime_url(path).ends_with("/refused"), "{path}");
+        }
+        for path in [
+            "/projects/a/b/preview/.vite/x..y",
+            "/projects/a/b/file?path=../x",
+        ] {
+            assert!(runtime_url(path).ends_with(path), "{path}");
+        }
     }
 }

@@ -243,3 +243,16 @@ def test_bridge_preview_for_paired_code_devices(runner, rust_server):
     assert client.put(grant, json={"areas": ["code", "tasks"], "revision": client.get(grant).json()["revision"]}).status_code == 200
     denied = rust_server.get(base, headers=native)
     assert denied.status_code == 403 and denied.json()["detail"] == "Die Coding-Lesefreigabe oder Sitzung ist nicht mehr gültig."
+
+
+def test_a_path_cannot_leave_its_project(runner, rust_server):
+    """The address parser folds `..` away, so a decoded path never reaches the runner with one."""
+    calls, _ = runner
+    client, user, entry, host, browser, cookie = prepare(rust_server)
+    preview = {"Cookie": "__Host-lumen_preview=" + cookie}
+    root = "/projects/" + str(user["id"]) + "/" + entry["id"] + "/"
+    for path in ["/..%2ffile?path=secret", "/%2e%2e%2ffile", "/a%2f..%2f..%2f..%2f..%2fssh-targets"]:
+        browser.get(path, headers=preview)
+    rust_server.get("/api/code-library/" + entry["id"] + "/runtime/tree%2F..%2F..%2F..%2Fother", headers=auth(client))
+    left = [c["path"] for c in calls if c["path"] != "/refused" and not c["path"].startswith((root + "preview/", root + "tree/"))]
+    assert not left, left

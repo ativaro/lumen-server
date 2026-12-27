@@ -253,7 +253,7 @@ pub(crate) fn valid_path(value: &str) -> bool {
         && !decoded.starts_with("//")
         && !decoded.contains(['\\', '#'])
         && !decoded.chars().any(|c| c.is_whitespace() || c.is_control())
-        && !decoded.split('/').any(|s| matches!(s, "." | ".."))
+        && !decoded.split(['/', '?']).any(|s| matches!(s, "." | ".."))
 }
 impl Service {
     fn validate(&self) -> Result<(), ApiError> {
@@ -782,4 +782,24 @@ pub(crate) async fn revoke(
             .retain(|(value, _), _| *value != id);
     }
     Ok(Json(json!({"ok":true})))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_path_names_the_address_it_is_sent_to() {
+        for path in [
+            "/a/../b",
+            "/a/..?x=1",
+            "/a/%2E%2e?x=1",
+            "/a/.?x",
+            "//b",
+            "/a#b",
+        ] {
+            assert!(!super::valid_path(path), "{path}");
+        }
+        for path in ["/a/b?x=1", "/a..b/.well-known?next=/c", "/"] {
+            assert!(super::valid_path(path), "{path}");
+        }
+    }
 }
