@@ -32,7 +32,7 @@ The web app needs no cluster permissions for this.
 
 The published images do not contain OpenCode, the program that carries out Lumen's model runs: Lumen downloads it
 itself from its makers on GitHub (about 130 MB), and their terms apply to it. During an update this happens before
-the switch. After a new installation or a restore, tasks wait until it is there and then start by themselves; Lumen
+the switch; an update from 2026.12.7 or older downloads it after the start. After a new installation or a restore, tasks wait until it is there and then start by themselves; Lumen
 says how far it is. An image you build yourself contains the program.
 
 Without internet access, copy `opencode-linux-x64-baseline.tar.gz` of the version named in
