@@ -10,8 +10,11 @@ type Kept = { key: string; enabled: boolean; any?: boolean };
 
 // The native windows have their own Mitteilungen.
 const browser = () => !isDesktopPresentation() && !isMobilePresentation();
-// iPhone and iPad have the Lumen app.
+// iPhone and iPad have Web Push only for Lumen on the Home Screen (iOS 16.4); iPads also call themselves a Mac.
 const apple = () => /iPhone|iPad|iPod/.test(navigator.userAgent) || navigator.maxTouchPoints > 1 && /Macintosh/.test(navigator.userAgent);
+// The server leaves out an iPhone that says so for what the person's Lumen app is sent (`push_background.rs`). An iPad
+// cannot be told from a Mac there, so it is not left out.
+const iphone = () => /iPhone/.test(navigator.userAgent);
 const capable = () => window.isSecureContext && "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
 
 async function registration() { return await navigator.serviceWorker.getRegistration("/"); }
@@ -96,7 +99,7 @@ async function switchOn(key: string) {
 export function BrowserPush() {
   const [key, setKey] = useState(""), [on, setOn] = useState(false), [busy, setBusy] = useState(false), [failed, setFailed] = useState("");
   const [any, setAny] = useState(false), [stuck, setStuck] = useState("");
-  const usable = !apple() && capable();
+  const usable = capable();
   useEffect(() => {
     if (!browser()) return;
     void api<Kept>("/web-push").then(async kept => {
@@ -132,17 +135,18 @@ export function BrowserPush() {
   const everywhere = <button type="button" className="secondary" disabled={busy} onClick={() => void run(() => off(true))}>{tr("In allen Browsern ausschalten")}</button>;
   return <section className="browser-push" aria-labelledby="browser-push">
     <h4 id="browser-push">{tr("Dieser Browser")}</h4>
-    {!usable ? <p>{tr(apple() ? "Dafür gibt es die Lumen-App." : window.isSecureContext ? "Dieser Browser kann keine Mitteilungen im Hintergrund empfangen." : "Mitteilungen brauchen eine sichere Verbindung (HTTPS).")}</p>
+    {!usable ? <p>{tr(!window.isSecureContext ? "Mitteilungen brauchen eine sichere Verbindung (HTTPS)." : apple() ? "Dafür muss Lumen auf den Home-Bildschirm: in Safari „Teilen“ → „Zum Home-Bildschirm“, dann von dort öffnen (ab iOS 16.4)." : "Dieser Browser kann keine Mitteilungen im Hintergrund empfangen.")}</p>
       : denied ? <>
         <p role="status">{tr("Der Browser blockiert Mitteilungen für diese Seite.")}</p>
-        <p className="muted">{tr("Ändere das über das Symbol links neben der Adresse bei „Benachrichtigungen“ und lade die Seite neu.")}</p>
+        <p className="muted">{tr(apple() ? "Erlaube sie in den Einstellungen des Geräts unter „Mitteilungen“ → Lumen und öffne Lumen neu." : "Ändere das über das Symbol links neben der Adresse bei „Benachrichtigungen“ und lade die Seite neu.")}</p>
       </> : on ? <>
         <p role="status">{tr("Eingeschaltet in diesem Browser.")}</p>
         <div className="browser-push-acts">
           <button type="button" className="secondary" disabled={busy} onClick={() => void run(() => off(false))}>{tr("Hier ausschalten")}</button>
           {everywhere}
         </div>
-        <p className="muted">{tr("Ein ganz beendeter Browser am Rechner meldet erst beim nächsten Start. Mit Lumen Desktop auf diesem Rechner brauchst du das hier nicht: Desktop meldet selbst, mit beidem kommt jede Mitteilung zweimal.")}</p>
+        <p className="muted">{tr(iphone() ? "Was Lumen schon an die Lumen-App auf einem deiner Geräte schickt, kommt hier nicht noch einmal."
+          : apple() ? "Meldet auch die Lumen-App auf diesem Gerät, kommt jede Mitteilung zweimal." : "Ein ganz beendeter Browser am Rechner meldet erst beim nächsten Start. Mit Lumen Desktop auf diesem Rechner brauchst du das hier nicht: Desktop meldet selbst, mit beidem kommt jede Mitteilung zweimal.")}</p>
       </> : <>
         <p role={failed ? "alert" : undefined} className={failed ? "error" : undefined}>{failed ? tr("Das Einschalten hat nicht geklappt: {0}").replace("{0}", () => failed) : tr("Lumen meldet neue Nachrichten und Anrufe auch bei geschlossenem Tab.")}</p>
         {failed && "brave" in navigator && <p className="muted">{tr("In Brave ist der Push-Dienst ab Werk aus. Öffne brave://settings/privacy und schalte „Google-Dienste für Push-Nachrichten verwenden“ ein.")}</p>}
@@ -170,7 +174,7 @@ export function PushStrip() {
     return () => clearTimeout(timer);
   }, [said]);
   useEffect(() => {
-    if (!browser() || apple() || !capable() || Notification.permission !== "default" || localStorage.getItem(later)) return;
+    if (!browser() || !capable() || Notification.permission !== "default" || localStorage.getItem(later)) return;
     // Read before the click, so that the click asks at once.
     void api<Kept>("/web-push").then(kept => setKey(kept.enabled ? "" : kept.key), () => undefined);
   }, []);
@@ -187,7 +191,7 @@ export function PushStrip() {
   }
   return <div className="push-strip" role="group" aria-labelledby="push-strip">
     <span id="push-strip" role={failed ? "alert" : "status"}>{said === "on" ? tr("Eingeschaltet in diesem Browser.")
-      : said ? tr("Der Browser blockiert Mitteilungen für diese Seite.") + " " + tr("Ändere das über das Symbol links neben der Adresse bei „Benachrichtigungen“ und lade die Seite neu.")
+      : said ? tr("Der Browser blockiert Mitteilungen für diese Seite.") + " " + tr(apple() ? "Erlaube sie in den Einstellungen des Geräts unter „Mitteilungen“ → Lumen und öffne Lumen neu." : "Ändere das über das Symbol links neben der Adresse bei „Benachrichtigungen“ und lade die Seite neu.")
       : failed ? tr("Das Einschalten hat nicht geklappt: {0}").replace("{0}", () => failed) : tr("Nachrichten auch bei geschlossenem Tab?")}</span>
     <span className="browser-push-acts">
       {said ? <button type="button" className="secondary" onClick={() => setKey("")}>{tr("Schließen")}</button> : <>

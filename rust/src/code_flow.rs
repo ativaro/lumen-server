@@ -587,10 +587,7 @@ pub(crate) async fn perform(
         "read_file" => {
             let value = prepared.ok_or_else(invalid)??;
             if !value["next_offset"].is_null() {
-                return Err(ApiError(
-                    StatusCode::PAYLOAD_TOO_LARGE,
-                    "Dieser Textbaustein kann die Quelle nicht vollständig übernehmen. Für vollständiges Lesen die paginierten Lumen-Dateiwerkzeuge verwenden.",
-                ));
+                return Err(crate::code_context::TOO_HEAVY);
             }
             let mut text = value["text"].as_str().ok_or_else(invalid)?.to_owned();
             if text.contains('\0') {

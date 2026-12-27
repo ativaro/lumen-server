@@ -19,21 +19,70 @@ fn denied() -> ApiError {
         "Anbieterzugang abgelaufen oder widerrufen. Konto erneut verbinden.",
     )
 }
-pub(crate) fn registration(provider: &str) -> Result<(String, String, String), ApiError> {
-    if provider != "microsoft" {
-        return Err(invalid());
-    }
+/// Microsoft turns down what this server shows as the application: a secret that is wrong or has run out. It says
+/// nothing about the person's sign-in, which stays. 502, so that a released mail waits for the next secret.
+pub(crate) const APP_REFUSED: ApiError = ApiError(
+    StatusCode::BAD_GATEWAY,
+    "Microsoft nimmt die Angaben dieses Servers nicht an, etwa ein abgelaufenes Geheimnis. Die Serververwaltung prüft sie unter Einstellungen → „Outlook und Microsoft 365“.",
+);
+const UNREGISTERED: ApiError = ApiError(
+    StatusCode::SERVICE_UNAVAILABLE,
+    "Die Serververwaltung muss zuerst die Anbieter-Anwendung registrieren.",
+);
+/// Another application than the one she signed in with. Not 409: the mail sync reads that as a renumbered folder.
+const REPLACED: ApiError = ApiError(
+    StatusCode::FAILED_DEPENDENCY,
+    "Anbieter-Registrierung geändert. Konto erneut verbinden.",
+);
+
+/// What stays until the server administration or the person does something: said as it is, never as a passing
+/// trouble.
+pub(crate) fn lasting(error: &ApiError) -> bool {
+    [APP_REFUSED, UNREGISTERED, REPLACED]
+        .iter()
+        .any(|known| known.1 == error.1)
+}
+
+/// The server setting for the Microsoft application (client, secret), where it is complete.
+pub(crate) fn server_setting() -> Option<(String, String)> {
     let client = std::env::var("LUMEN_INBOX_MICROSOFT_CLIENT_ID")
         .unwrap_or_default()
         .trim()
         .to_owned();
     let secret = std::env::var("LUMEN_INBOX_MICROSOFT_CLIENT_SECRET").unwrap_or_default();
-    if client.is_empty() || secret.is_empty() {
-        return Err(ApiError(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "Die Serververwaltung muss zuerst die Anbieter-Anwendung registrieren.",
-        ));
+    (!client.is_empty() && !secret.is_empty()).then_some((client, secret))
+}
+
+/// What the server administration entered in Settings (client, secret).
+pub(crate) async fn entered(
+    db: &mut sqlx::PgConnection,
+    provider: &str,
+) -> Result<Option<(String, String)>, ApiError> {
+    let cipher: Option<String> =
+        sqlx::query_scalar("SELECT config_cipher FROM provider_apps WHERE provider=$1")
+            .bind(provider)
+            .fetch_optional(db)
+            .await?;
+    let Some(cipher) = cipher else {
+        return Ok(None);
+    };
+    let value = service_config::decrypt(&cipher)?;
+    let part = |name: &str| value[name].as_str().map(str::to_owned).ok_or_else(denied);
+    Ok(Some((part("client_id")?, part("client_secret")?)))
+}
+
+/// The application registered at the provider: client, secret, tenant. The server setting goes before Settings.
+pub(crate) async fn registration(
+    db: &mut sqlx::PgConnection,
+    provider: &str,
+) -> Result<(String, String, String), ApiError> {
+    if provider != "microsoft" {
+        return Err(invalid());
     }
+    let (client, secret) = match server_setting() {
+        Some(set) => set,
+        None => entered(db, provider).await?.ok_or(UNREGISTERED)?,
+    };
     let tenant = std::env::var("LUMEN_INBOX_MICROSOFT_TENANT").unwrap_or_else(|_| "common".into());
     let tenant = if matches!(tenant.as_str(), "common" | "consumers" | "organizations") {
         tenant
@@ -174,11 +223,11 @@ pub(crate) async fn provider_json(
         bytes.extend_from_slice(&chunk);
     }
     if status != reqwest::StatusCode::OK {
-        let refused = crate::mcp_frames::json(&bytes).is_ok_and(|v| v["error"] == "invalid_grant");
-        return Err(if renewing && refused {
-            account_sign_in::ENDED
-        } else {
-            failed()
+        let answer = crate::mcp_frames::json(&bytes).ok();
+        return Err(match answer.as_ref().and_then(|v| v["error"].as_str()) {
+            Some("invalid_client") => APP_REFUSED,
+            Some("invalid_grant") if renewing => account_sign_in::ENDED,
+            _ => failed(),
         });
     }
     let value = crate::mcp_frames::json(&bytes).map_err(|_| failed())?;
@@ -280,9 +329,10 @@ pub(crate) async fn renew(
     // A sign-in that ended is not asked about again.
     account_sign_in::check(&mut tx, store, account).await?;
     let actor = tx.session.id;
-    tx.commit().await?;
     let provider = cfg["provider"].as_str().unwrap_or_default().to_owned();
-    let (client, secret, tenant) = registration(&provider)?;
+    let app = registration(tx.connection(), &provider).await;
+    tx.commit().await?;
+    let (client, secret, tenant) = app?;
     if cfg["client_id"] != client {
         // The reader says that the account has to be connected again.
         return Ok(());
@@ -382,12 +432,9 @@ pub(crate) async fn access_token(
             "Ungültige Zuordnung des Anbieterzugangs.",
         ));
     }
-    let (client, _, _) = registration(provider)?;
+    let (client, _, _) = registration(tx.connection(), provider).await?;
     if cfg["client_id"] != client {
-        return Err(ApiError(
-            StatusCode::CONFLICT,
-            "Anbieter-Registrierung geändert. Konto erneut verbinden.",
-        ));
+        return Err(REPLACED);
     }
     if cfg["expires_at"].as_f64().ok_or_else(denied)?
         < jiff::Timestamp::now().as_millisecond() as f64 / 1000.0 + 90.0

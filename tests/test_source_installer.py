@@ -222,6 +222,24 @@ class SourceInstallerTests(unittest.TestCase):
         self.assertIn("„Dieses Gerät einrichten“", result.stdout)
         self.assertNotIn("lumen certificate", result.stdout)
 
+    def test_the_web_server_serves_the_random_windows_below_the_preview_address(self):
+        caddy = self.bin / "caddy"
+        caddy.write_text('#!/bin/sh\necho "$LUMEN_WEB_ADDRESS|${LUMEN_PREVIEW_HOST:-}"\n')
+        caddy.chmod(0o755)
+
+        def served(**settings):
+            env = dict(PATH=self.env["PATH"], LUMEN_ORIGIN="https://lumen.test:8443", **settings)
+            return subprocess.run(["sh", str(ROOT / "deploy/web-entrypoint.sh")], env=env, capture_output=True,
+                                  text=True, check=True, timeout=10).stdout.strip()
+
+        self.assertEqual(served(), "https://lumen.test:8443|")
+        self.assertEqual(served(LUMEN_CODE_PREVIEW_ORIGIN=""), "https://lumen.test:8443|")
+        self.assertEqual(served(LUMEN_CODE_PREVIEW_ORIGIN="https://preview.lumen.test:8443"),
+                         "https://lumen.test:8443, https://*.preview.lumen.test:8443|*.preview.lumen.test")
+        # A gateway with an address of its own (behind another proxy, or in Kubernetes) keeps exactly that one.
+        self.assertEqual(served(LUMEN_CODE_PREVIEW_ORIGIN="https://preview.lumen.test", LUMEN_WEB_ADDRESS="https://:8443"),
+                         "https://:8443|*.preview.lumen.test")
+
     @unittest.skipUnless(os.environ.get("LUMEN_CADDY_TEST_IMAGE"), "Explicit pinned gateway image required")
     def test_ip_web_address_answers_through_docker_port_forwarding(self):
         # Like a browser: no server name is sent for an IP, and Caddy's own address is another one.
@@ -315,6 +333,21 @@ class SourceInstallerTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual([verb for call in self.calls() if call[0] == "compose"
                               for verb in ("stop", "up", "down", "rm") if verb in call], steps, networks)
+
+    def test_password_link_runs_inside_the_api_of_this_installation(self):
+        self.assertEqual(self.run_installer("install", "--build").returncode, 0)
+        # The address may stand alone, as `lumen-backend password-link` takes it.
+        for options, account in (((), []), (("--email", "a@example.org"), ["a@example.org"]),
+                                 (("a@example.org",), ["a@example.org"])):
+            (self.root / "calls.jsonl").unlink()
+            result = self.run_installer("password-link", *options)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            call = next(c for c in self.calls() if "password-link" in c and "exec" in c)
+            self.assertEqual(call[call.index("exec"):], ["exec", "-T", "-e", "LUMEN_LANG=de", "api",
+                                                         "/usr/local/bin/lumen-backend", "password-link", *account])
+        for refused in (("password-link", "--nope"), ("password-link", "a@example.org", "b@example.org"),
+                        ("status", "a@example.org")):
+            self.assertNotEqual(self.run_installer(*refused).returncode, 0, refused)
 
     def test_own_lines_in_env_do_not_lock_the_launcher(self):
         self.assertEqual(self.run_installer("install", "--build").returncode, 0)

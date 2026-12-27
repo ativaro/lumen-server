@@ -103,6 +103,11 @@ nested folders, renaming and moving, recoverable trash,
 versions and properties are kept. Reader and Lumen context check
 the rights on the specific file. Received sources can feed personal
 Lumen answers. Conversations with additional readers do not inherit this share.
+A folder, or several selected files, download as one ZIP
+(`GET /api/files-zip?folder=<id>` or `?file=<id>&file=<id>`). The server writes it
+while sending it, stores nothing and sets no size limit; every file is read with
+the same rights as its single download. If one cannot be read, the download breaks
+off instead of ending with a file missing.
 Server directories remain a separate path.
 
 ## Technical compatibility

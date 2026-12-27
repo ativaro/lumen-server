@@ -62,8 +62,9 @@ async page => {
  // Two clicks: the button, then the one confirmation.
  await box.getByRole('button',{name:'Jetzt installieren',exact:true}).click();
  const dialog=box.getByRole('dialog');
- await dialog.getByText('Lumen ist dabei kurz nicht erreichbar. Vorher werden deine Daten gesichert.').waitFor();
- await dialog.getByText('Läuft noch ein Auftrag, wird das Update verschoben.').waitFor();
+ const backup='Lumen ist dabei kurz nicht erreichbar. Vorher sichert Lumen, was es für den Weg zurück braucht.';
+ await dialog.getByText(backup).waitFor();
+ await dialog.getByText('Läuft noch etwas, wird das Update verschoben.').waitFor();
  check(await dialog.getByRole('checkbox').count()===0,'A second confirmation stayed');
  await dialog.getByRole('button',{name:'Jetzt installieren',exact:true}).click();
  await box.locator('[aria-current="step"]',{hasText:'Sichern'}).waitFor();
@@ -107,6 +108,8 @@ async page => {
  };
  await failed('docker',{phase:'recovered',outcome:'recovered',held_sequence:2,message:'Die vorige Version läuft wieder. Die neue Version wurde nicht installiert, weil sie nicht richtig gestartet ist.'},
   'Das Update hat nicht geklappt','Die vorige Version läuft wieder. Die neue Version wurde nicht installiert, weil sie nicht richtig gestartet ist.','Deine Daten sind da.');
+ // A mended version may be out meanwhile: the search is there at once, not only with the service's next own check.
+ await box.getByRole('button',{name:'Nach Updates suchen',exact:true}).waitFor({timeout:5000});
  // A check that did not get through switched nothing: no word of a previous version.
  await failed('docker',{phase:'failed',candidate:one,message:'Vorgang nicht abgeschlossen: Versionskanal ist nicht erreichbar.'},'Das hat nicht geklappt');
  check(!(await hero.innerText()).includes('vorige'),'A failed check claims a way back');
@@ -159,8 +162,26 @@ async page => {
  await says('Lumen ist wieder offen','Du kannst weiterarbeiten. Die letzte Prüfung läuft noch.');
  await box.locator('[aria-current="step"]',{hasText:'Lumen wieder starten'}).waitFor();
  await failed('helm',window_(now-600),'Das Update hat noch nicht begonnen','ob der Rechner, der die Updates einspielt, eingeschaltet ist');
- await failed('helm',{...window_(now-600),phase:'waiting',active:2},'Lumen wartet auf laufende Aufträge','2 Aufträge laufen noch.');
+ await failed('helm',{...window_(now-600),phase:'waiting',active:2},'Lumen wartet, bis nichts mehr läuft','Es läuft noch etwas.');
  await failed('docker',window_(now-5),'Update beginnt gleich','Lumen fängt in wenigen Augenblicken an.');
+ // A cluster with the update service: the steps and buttons of Docker, and nothing that only holds there.
+ const onlyDocker=/sudo|\/srv\/lumen|wget|diagnostic\.json im Datenordner|Docker|eingeschaltet/;
+ await failed('kubernetes',window_(now-600),'Update beginnt gleich','Lumen fängt in wenigen Augenblicken an.');
+ check(!onlyDocker.test(await facts()),'Docker words while an update starts');
+ await failed('kubernetes',{phase:'failed',renews:false},'Das hat nicht geklappt');
+ const cluster=await facts();
+ check(cluster.includes('Cluster · Lumen-Updater')&&cluster.includes('updater/diagnostic.json auf dem Datenträger des Update-Dienstes')&&
+  !onlyDocker.test(cluster),'Wrong technical details in a cluster: '+cluster);
+ await box.getByRole('button',{name:'Nach Updates suchen',exact:true}).waitFor();
+ // Without a channel there is nothing to search: new versions are pushed to the service.
+ await failed('kubernetes',{phase:'ready',candidate:one,channel:false},
+  'Lumen ist aktuell','Neue Versionen erscheinen hier von selbst.','Letzte neue Version gemeldet');
+ check(await box.getByRole('button',{name:'Nach Updates suchen',exact:true}).count()===0,'A search without a channel');
+ await failed('kubernetes',{invalid:true,offer:null,channel:false},'Dieses Update lässt sich nicht installieren','Es ist abgelaufen.');
+ await page.goto(origin+'/tests/server-updates.html');
+ await mount({available:false,manager:'kubernetes'});
+ await page.getByText('Es liegt noch kein Update vor.').waitFor({timeout:6000});
+ check(!onlyDocker.test(await box.innerText())&&!(await box.innerText()).includes('einzurichten'),'Docker setup in a cluster');
  // Nothing new: said, with when Lumen last looked.
  await failed('docker',{phase:'ready',candidate:one},'Lumen ist aktuell','Zuletzt nachgesehen');
  // The English page says the same in English, with the date the way English writes it.
@@ -190,7 +211,7 @@ async page => {
  check(!/Lumen-News|Said in English/.test(await box.innerText()),'English lines on the German page');
  // The installed manager supplies a pin. The UI cannot change the target, claim the
  // booking, or silently fall back to an immediate install on a scheduling error.
- for (const manager of ['docker','helm']) {
+ for (const manager of ['docker','kubernetes','helm']) {
   await page.addInitScript(()=>localStorage.setItem('lumen-language','de'));
   await page.goto(origin+'/tests/server-updates.html');
   await page.waitForFunction(()=>!!window.__mount);
@@ -221,9 +242,16 @@ async page => {
   await box.locator('summary',{hasText:'Technische Details'}).click();
   await box.getByText('3.1 → 3.2',{exact:true}).waitFor();
   await box.getByText('1.0 → 1.1',{exact:true}).waitFor();
+  // A version that names the Proton services is chosen like any other, the automatic installation included.
+  if (manager!=='helm') {
+   await button('Ändern').click();
+   check(await dialog.locator('option[value=automatic]').count()===1,'No automatic choice beside Proton services');
+   await page.keyboard.press('Escape');
+  }
   await button('Jetzt installieren').click();
-  await dialog.getByText('Es wird keine E-Mail verschickt.',{exact:false}).waitFor();
-  await dialog.getByText('Ein Auftrag läuft noch.',{exact:false}).waitFor();
+  await dialog.getByText(backup).waitFor();
+  await dialog.getByText('Es läuft noch etwas.',{exact:false}).waitFor();
+  check(!/E-Mail/.test(await dialog.innerText()),'The mail check that no longer happens is still promised');
   await confirm('Jetzt installieren').click();
   await button('Update abbrechen').click();
   await button('Später').click();

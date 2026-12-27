@@ -1,9 +1,9 @@
 ---
 name: lumen-chat
-description: Write the minutes (Protokoll) of a meeting that ended in a Lumen Chat from what was said in it, when the person asks for them or a routine whose text names this skill does; or prepare a new group of Lumen Chat she asks for.
+description: Write the minutes (Protokoll) of a meeting that ended in a Lumen Chat from what was said in it, when the person asks for them or a routine whose text names this skill does; or prepare a new group of Lumen Chat or a meeting in a chat she asks for.
 ---
 
-# Lumen: Protokoll und neue Gruppe
+# Lumen: Protokoll, neue Gruppe und Besprechung
 
 When a meeting ends, Lumen leaves a note in the chat. The minutes are your answer to that
 note. The person asks for them in a conversation ("write me the minutes"), or a routine on
@@ -56,6 +56,12 @@ server) and `text` only if she wants a first message; no `chat`. Nobody is guess
 refusal says who each unclear name could be. Take the exact name where it is clear whom she
 means; otherwise ask her, and for two of one name pass the id the refusal gave. The group
 exists only once she allows the card; the outcome gives its chat id, and everything more
-there is a call of its own that she allows. Lumen adds no account to a group that exists, lends
-no notes and schedules no meetings for others; she does that in the chat.
+there is a call of its own that she allows. Lumen adds no account to a group that exists and lends
+no notes; she does that in the chat.
+
+## A meeting
+
+Call `lumen_chat_write` with `chat` and `meeting` instead of `text`: an optional `title` and `starts` with date,
+time and zone. Without `starts` it begins at once and rings the others, so leave it out only when she wants it now.
+It is set only once she allows the card.
 

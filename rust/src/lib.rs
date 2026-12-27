@@ -14,6 +14,7 @@ pub mod chart_init; // chart: the init container of the Helm chart
 pub mod container_install; // audio // audio
 mod held;
 pub mod http_probe; // health checks of the images and the chart test
+mod look;
 pub mod server_backup;
 mod update_window;
 
@@ -65,6 +66,7 @@ mod code_content_tasks;
 mod code_context;
 mod code_events; // code-events
 mod code_flow;
+mod code_git_access;
 mod code_library;
 mod code_mail;
 mod code_plan;
@@ -99,6 +101,7 @@ mod drive_edit;
 mod drive_listing;
 mod drive_share;
 mod drive_upload;
+mod drive_zip;
 mod engine_process;
 mod engine_response;
 mod engine_session;

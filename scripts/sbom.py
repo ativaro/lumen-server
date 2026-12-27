@@ -173,7 +173,7 @@ def main():
         backend.append(ref)
     web_ref = bom["metadata"]["component"]["bom-ref"]
     seen = {p["bom-ref"] for p in packages}
-    for path in (ROOT / "deploy/updater-tools").glob("*/build-info.txt"):
+    for path in sorted((ROOT / "deploy/updater-tools").glob("*/build-info.txt")):
         lines = path.read_text().splitlines()
         modules = [("stdlib", re.search(r"\bgo([0-9.]+)", lines[0])[1], None)]
         modules.extend((parts[1], parts[2], parts[3] if len(parts) > 3 else None)

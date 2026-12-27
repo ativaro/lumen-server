@@ -3,7 +3,7 @@ import {Loading} from "./loading";
 import { desktopSessionApp, isDesktopApp, isDesktopPresentation, isMobilePresentation, readAppRoute, useAppHistory, useDesktopReferenceNavigation, useDesktopShare, type AppRoute } from "./app-routes";
 import { refreshQueue } from "./refresh-queue";
 import { invitationToken } from "./invitation-link";
-import { setupToken } from "./setup-link";
+import { recoveryCode, setupToken } from "./setup-link";
 import { InstallationSetup } from "./installation-setup";
 import { DeviceSetup, DeviceSetupLink } from "./device-setup";
 import { AppIcon } from "./app-icon";
@@ -112,10 +112,12 @@ function idle(run: () => void, within = 3000) {
 function Logo() {
   return <AppIcon name="mark" size={32}/>;
 }
-function Auth({ done, token = "", setup = "", note }: { done: () => void; token?: string; setup?: string; note?: React.ReactNode }) {
+function Auth({ done, token = "", setup = "", recovery = "", note }: { done: () => void; token?: string; setup?: string; recovery?: string; note?: React.ReactNode }) {
   const [ready, setReady] = useState<boolean | null>(null),
     [invite, setInvite] = useState(Boolean(token)),
-    [recover, setRecover] = useState(false),
+    [recover, setRecover] = useState(Boolean(recovery)),
+    // The code of a password link, gone from the form once it is used or left.
+    [link, setLink] = useState(recovery),
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false);
   useEffect(() => {
@@ -149,12 +151,16 @@ function Auth({ done, token = "", setup = "", note }: { done: () => void; token?
             ? tr("Dein Administratorkonto")
             : invite
               ? tr("Schön, dass du da bist.")
-              : tr("Willkommen zurück.")}
+              : recover
+                ? tr("Neues Passwort festlegen")
+                : tr("Willkommen zurück.")}
         </h2>
         <p>
           {registering
             ? tr("Lege dein persönliches Lumen-Konto an.")
-            : tr("Melde dich an, um mit Lumen weiterzumachen.")}
+            : recover
+              ? tr("Danach wirst du überall abgemeldet, verbundene Geräte werden getrennt, zweiter Faktor und alte Codes verfallen; dein Tresor behält seine eigene Passphrase.")
+              : tr("Melde dich an, um mit Lumen weiterzumachen.")}
         </p>
         {note}
         <DeviceSetupLink />
@@ -176,11 +182,15 @@ function Auth({ done, token = "", setup = "", note }: { done: () => void; token?
                 fields,
               );
               if (recover) {
+                setLink("");
                 setRecover(false);
                 setError(tr("Passwort erneuert. Bitte neu anmelden."));
               } else done();
             } catch (e) {
-              setError((e as Error).message);
+              // The server refuses a mistyped address and a dead link alike; the link stays for a second try.
+              setError(recover && link && (e as { status?: number }).status === 403
+                ? tr("Stimmt die E-Mail-Adresse? Dann ist der Link abgelaufen oder schon benutzt; lass dir einen neuen erzeugen.")
+                : (e as Error).message);
             } finally {
               setBusy(false);
             }
@@ -224,11 +234,11 @@ function Auth({ done, token = "", setup = "", note }: { done: () => void; token?
               type="password"
               required
               minLength={registering || recover ? 14 : 1}
-              autoComplete={registering ? "new-password" : "current-password"}
+              autoComplete={registering || recover ? "new-password" : "current-password"}
             />
           </label>
-          {!registering && (
-            <label>
+          {recover && link ? <input type="hidden" name="code" value={link} /> : !registering && (
+            <label key={recover ? "code" : "factor"}>
               {recover
                 ? tr("Wiederherstellungscode")
                 : tr("Zweiter Faktor (falls aktiviert)")}
@@ -244,11 +254,12 @@ function Auth({ done, token = "", setup = "", note }: { done: () => void; token?
               />
             </label>
           )}
-          {registering && (
+          {(registering || recover) && (
             <small>
               {tr("Mindestens 14 Zeichen. Ein längerer Satz funktioniert gut.")}
             </small>
           )}
+          {recover && !link && <small>{tr("Kein Code? Wer deinen Server betreut, kann dir einen Link für ein neues Passwort erzeugen.")}</small>}
           {error && (
             <p role="alert" className="error">
               {error}
@@ -273,6 +284,7 @@ function Auth({ done, token = "", setup = "", note }: { done: () => void; token?
             onClick={() => {
               setInvite(!invite);
               setRecover(false);
+              setLink("");
             }}
           >
             {invite ? tr("Zur Anmeldung") : tr("Ich habe eine Einladung")}
@@ -281,6 +293,8 @@ function Auth({ done, token = "", setup = "", note }: { done: () => void; token?
         {ready !== false && <button
           className="text-button"
           onClick={() => {
+            // Leaving the form of a password link drops the link; who is signed in is back in her app.
+            if (recover && link) return done();
             setRecover(!recover);
             setInvite(false);
           }}
@@ -319,12 +333,16 @@ function App() {
     return () => window.removeEventListener("hashchange", captureSetup);
   }, [desktop]);
   const [pendingInvitation, setPendingInvitation] = useState(() => desktop ? "" : invitationToken(location.hash));
+  const [passwordLink, setPasswordLink] = useState(() => desktop ? "" : recoveryCode(location.hash));
   useEffect(() => {
     if (desktop) return;
     function captureInvitation() {
       const token = invitationToken(location.hash);
       if (token) setPendingInvitation(token);
-      if (new URLSearchParams(location.hash.slice(1)).has("invite")) {
+      const code = recoveryCode(location.hash);
+      if (code) setPasswordLink(code);
+      const fragment = new URLSearchParams(location.hash.slice(1));
+      if (fragment.has("invite") || fragment.has("recover")) {
         history.replaceState(history.state, "", location.pathname + location.search);
       }
     }
@@ -1048,7 +1066,7 @@ function App() {
             else if(origin.kind==='server_update'){if(go('settings'))setJump({id:'updates',kind:'settings'});}
             else if(origin.kind==='routine'){go('routines');}
             else if(origin.kind==='act'){if(go('home'))setJump({id:origin.id,kind:'act'});}
-            else if(origin.kind==='chat'){if(go('chat'))setJump({id:origin.id,kind:'chat',task:origin.item_id,meeting:origin.meeting});}
+            else if(origin.kind==='chat'){if(go('chat'))setJump({id:origin.id,kind:'chat',task:origin.new?'new':origin.item_id,meeting:origin.meeting});}
             else if(origin.kind==='infrastructure'){const url=new URL(location.href);if(typeof origin.owner==='string')url.searchParams.set('owner',origin.owner);else url.searchParams.delete('owner');history.replaceState(history.state,'',url);setInfraVisit(n=>n+1);go(origin.item_ref==='targets'?'settings':'infrastructure');}
             else if(origin.kind==='inbox_account'){if(go('inbox'))setJump({id:origin.id,kind:origin.kind,task:origin.item_ref});}
             else if(origin.kind==='inbox_task'){if(go('inbox'))setJump({id:origin.id,kind:'inbox_task'});}
@@ -1075,7 +1093,7 @@ function App() {
     <p role="alert">{tr(desktop && (!isDesktopApp(page) || profile) ? "Diese App ist nicht verfügbar." : "Anmeldung erforderlich.")}</p>
     {!profile && <button onClick={() => void load()}>{tr("Erneut laden")}</button>}{inboxOfflineFallback&&<a href="/inbox-offline.html">{tr("Eigene Offline-Inbox öffnen")}</a>}
   </section></main>;
-  if (!profile) return <><Auth key={pendingInvitation + ownerSetup} token={pendingInvitation} setup={ownerSetup} note={missedSaid} done={() => { setPendingInvitation(""); setOwnerSetup(""); void load(); }} />{inboxOfflineFallback&&<p className="li-offline-unlock"><a href="/inbox-offline.html">{tr("Eigene Offline-Inbox öffnen")}</a></p>}</>;
+  if (!profile || passwordLink) return <><Auth key={pendingInvitation + ownerSetup + passwordLink} token={pendingInvitation} setup={ownerSetup} recovery={passwordLink} note={missedSaid} done={() => { setPendingInvitation(""); setOwnerSetup(""); setPasswordLink(""); void load(); }} />{inboxOfflineFallback&&<p className="li-offline-unlock"><a href="/inbox-offline.html">{tr("Eigene Offline-Inbox öffnen")}</a></p>}</>;
   if (!desktop && profile.installation_pending) return <InstallationSetup done={() => void load()} />;
   if (pendingInvitation) return <main className="auth"><section className="auth-form">
     <Logo /><h1>{tr("Lumen Einladung")}</h1>

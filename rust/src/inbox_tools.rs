@@ -220,6 +220,7 @@ async fn attachment(db: &Database, call: ToolCall, proof: &[u8]) -> Result<Value
         None,
         &root,
         &mut place,
+        false,
     )
     .await
     .map_err(|code| crate::document_source::Error::reading(code).told().0)?;

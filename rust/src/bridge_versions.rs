@@ -32,6 +32,8 @@ impl Bridges {
     pub fn permits(current: Option<&Self>, next: Option<&Self>) -> bool {
         match (current, next) {
             (None, None) => true,
+            // The first version that names the services: nothing older to agree with.
+            (None, Some(b)) => b.valid(),
             (Some(a), Some(b)) => {
                 a.valid()
                     && b.valid()
@@ -63,7 +65,11 @@ mod tests {
         assert!(Bridges::permits(Some(&old), Some(&new)));
         assert!(Bridges::permits(Some(&new), Some(&old)));
         assert!(!Bridges::permits(Some(&old), None));
-        assert!(!Bridges::permits(None, Some(&old)));
+        // A server that names none yet gets them with a version whose contract is whole.
+        assert!(Bridges::permits(None, Some(&old)));
+        let mut unknown = old.clone();
+        unknown.proton_mail.protocol = 2;
+        assert!(!Bridges::permits(None, Some(&unknown)));
         new.proton_dav.storage = 2;
         assert!(!Bridges::permits(Some(&old), Some(&new)));
         new.proton_dav.storage = 1;

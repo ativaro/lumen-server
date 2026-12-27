@@ -278,7 +278,6 @@ mod tests {
             f["key"].as_str().unwrap(),
             fs::File::open(f["source"].as_str().unwrap()).unwrap(),
             f["encrypted"].as_bool().unwrap(),
-            false,
         )
         .await;
         let status = result.err().map(|error| error.0.as_u16()).unwrap_or(200);

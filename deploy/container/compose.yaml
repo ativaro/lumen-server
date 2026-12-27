@@ -11,6 +11,8 @@ x-app: &app
     LUMEN_SECRET_KEY: ${LUMEN_SECRET_KEY:?}
     LUMEN_SETUP_TOKEN: ${LUMEN_SETUP_TOKEN:?}
     LUMEN_ORIGIN: ${LUMEN_ORIGIN:-https://localhost:18443}
+    # A second address for the preview of apps with their own server; the server administrator sets it, install never does.
+    LUMEN_CODE_PREVIEW_ORIGIN: ${LUMEN_CODE_PREVIEW_ORIGIN:-}
     LUMEN_COOKIE_SECURE: ${LUMEN_COOKIE_SECURE:-true}
     LUMEN_GUIDED_SETUP: ${LUMEN_GUIDED_SETUP:-1}
     LUMEN_SERVICE_KEY_FILE: /service-keys/key
@@ -23,6 +25,7 @@ x-app: &app
     LUMEN_STORAGE_S3_ORIGINS: ${LUMEN_STORAGE_S3_ORIGINS:-}
     LUMEN_BACKUP_QUOTA_BYTES: ${LUMEN_BACKUP_QUOTA_BYTES:-107374182400}
     LUMEN_DRIVE_STAGE_BUDGET_BYTES: ${LUMEN_DRIVE_STAGE_BUDGET_BYTES:-10737418240}
+    # 10737418240 with 10 is no setting: a tenth of the disk stays free, at least 2 GiB and at most 10 GiB.
     LUMEN_DRIVE_STAGE_RESERVE_BYTES: ${LUMEN_DRIVE_STAGE_RESERVE_BYTES:-10737418240}
     LUMEN_DRIVE_STAGE_RESERVE_PERCENT: ${LUMEN_DRIVE_STAGE_RESERVE_PERCENT:-10}
     LUMEN_REST_URL: http://rest:8000
@@ -163,6 +166,7 @@ services:
     logging: *logs
     environment:
       LUMEN_ORIGIN: ${LUMEN_ORIGIN:-https://localhost:18443}
+      LUMEN_CODE_PREVIEW_ORIGIN: ${LUMEN_CODE_PREVIEW_ORIGIN:-}
       LUMEN_TLS: ${LUMEN_TLS:-internal}
       LUMEN_LIVEKIT_URL: ${LUMEN_LIVEKIT_URL:-}
       LUMEN_LIVEKIT_UPSTREAM: ${LUMEN_LIVEKIT_UPSTREAM:-lumen-meet:7880}

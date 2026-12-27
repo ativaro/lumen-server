@@ -1,6 +1,7 @@
 #[path = "../../rust/src/bridge_versions.rs"]
 mod bridge_versions;
 mod bridges;
+mod cluster;
 mod meetings;
 mod model;
 mod renewal;
@@ -16,16 +17,21 @@ use runtime::Runtime;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
+    collections::BTreeSet,
     fs,
     io::Read,
     os::unix::fs::{FileTypeExt, PermissionsExt, chown},
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 use tokio::{
-    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
-    net::{UnixListener, UnixStream},
+    io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader},
+    net::{TcpListener, UnixListener, UnixStream},
+    sync::OwnedMutexGuard,
 };
 
 #[derive(Deserialize, Serialize)]
@@ -45,6 +51,9 @@ enum Request {
     Cancel {
         id: String,
     },
+    Offer {
+        release: model::Envelope,
+    },
     Rollback {
         sequence: u64,
     },
@@ -54,8 +63,12 @@ enum Request {
     },
 }
 
-async fn perform(runtime: &Runtime, request: Request) -> Result<()> {
-    let lock = runtime.host_lock_synced()?;
+async fn perform(
+    runtime: &Runtime,
+    request: Request,
+    seen: Option<BTreeSet<String>>,
+) -> Result<()> {
+    let lock = runtime.host_lock_synced(seen.as_ref())?;
     if matches!(request, Request::Check) {
         // A check asks the channel and writes the service's own state only. It does not keep the host lock for the
         // network: the launcher waits for that lock, and a channel that does not answer would hold it for 30 s.
@@ -72,8 +85,9 @@ async fn perform(runtime: &Runtime, request: Request) -> Result<()> {
             runtime.schedule(&offer, start)
         }
         Request::Cancel { id } => runtime.cancel(&id),
-        Request::Download => runtime.download().await,
+        Request::Offer { release } => runtime.hand_in(release, seen.as_ref()),
         Request::Install { sequence } => runtime.install(sequence).await,
+        Request::Download => runtime.download().await,
         Request::Rollback { sequence } => runtime.rollback(sequence).await,
         Request::Policy { mode, hour } => {
             ensure!(hour < 24, "Ungültiges Wartungsfenster.");
@@ -89,6 +103,7 @@ async fn perform(runtime: &Runtime, request: Request) -> Result<()> {
 async fn failure(runtime: &Runtime, error: anyhow::Error) {
     // A sentence written here is one for the page. Anything put together at runtime stays on this computer.
     let own = error.downcast_ref::<&'static str>().copied();
+    let open = runtime.state.lock().unwrap().switch_pending();
     if let Some(own) = own {
         // During a switch it explains the way back; what the new version itself said comes first.
         let _ = runtime.change(|s| {
@@ -97,53 +112,52 @@ async fn failure(runtime: &Runtime, error: anyhow::Error) {
             }
         });
     }
-    if let Err(recovery_error) = runtime.recover(false).await {
-        let _ = runtime.recovery_failure(&recovery_error);
-    } else if runtime.state.lock().unwrap().phase != "recovered" {
+    let recovered = runtime.recover(false).await;
+    if !open {
         let _ = runtime.diagnose("error", &error);
         let unknown = format!("{} {error:#}", runtime::UNFINISHED);
         let _ = runtime.phase("failed", own.unwrap_or(&unknown));
     }
+    if let Err(recovery_error) = recovered {
+        let _ = runtime.recovery_failure(&recovery_error);
+    }
 }
 
-async fn connection(mut stream: UnixStream, runtime: Arc<Runtime>) -> Result<()> {
-    let peer = stream.peer_cred()?;
-    ensure!(
-        [0, 10001].contains(&peer.uid()),
-        "Unzulässiger lokaler Benutzer."
-    );
-    let (read, mut write) = stream.split();
-    let mut line = String::new();
-    use tokio::io::AsyncReadExt;
-    let n = tokio::time::timeout(
-        std::time::Duration::from_secs(10),
-        BufReader::new(read.take(65_537)).read_line(&mut line),
-    )
-    .await??;
-    ensure!(
-        n <= 65_536 && line.ends_with('\n'),
-        "Ungültige Anfragegröße."
-    );
-    let request: Request = serde_json::from_str(&line)?;
-    let reply = if matches!(request, Request::Status) {
+async fn answer(runtime: &Arc<Runtime>, request: Request) -> Value {
+    if matches!(request, Request::Status) {
         json!({"ok": true, "data": runtime.status()})
-    } else if matches!(
-        runtime.state.lock().unwrap().phase.as_str(),
-        "recovery_failed" | "opening_failed"
-    ) {
+    } else if runtime.state.lock().unwrap().phase == "recovery_failed" {
         json!({"ok": false, "error": "Zuerst die Wiederherstellung am Host abschließen."})
     } else if let Ok(guard) = runtime.operation.clone().try_lock_owned() {
-        if matches!(request, Request::Schedule { .. } | Request::Cancel { .. }) {
-            match perform(&runtime, request).await {
+        // The caller waits ten seconds. A way back it heard no answer about must not begin behind its back.
+        let look = tokio::time::timeout(runtime.minute / 8, runtime.observe()).await;
+        let late = look.is_err();
+        let seen = look.ok().flatten();
+        if runtime.pending() {
+            json!({"ok": false, "error": "Das letzte Update ist noch nicht abgeschlossen. Lumen versucht es von selbst weiter."})
+        } else if !matches!(request, Request::Schedule { .. } | Request::Cancel { .. })
+            && runtime.state.lock().unwrap().plan.is_some()
+        {
+            json!({"ok": false, "error":"Zuerst das geplante Update abbrechen."})
+        } else if late && matches!(request, Request::Download | Request::Rollback { .. }) {
+            json!({"ok": false, "error": "Updates sind gerade nicht erreichbar. Bitte später noch einmal versuchen."})
+        } else if matches!(request, Request::Download | Request::Rollback { .. })
+            && runtime.cluster_busy().is_some()
+        {
+            json!({"ok": false, "error":cluster::OCCUPIED})
+        } else if matches!(
+            request,
+            Request::Schedule { .. } | Request::Cancel { .. } | Request::Offer { .. }
+        ) {
+            // These end at once, and the caller learns why not.
+            match perform(runtime, request, seen).await {
                 Ok(()) => json!({"ok": true,"data":{"accepted":true}}),
                 Err(err) => json!({"ok":false,"error":err.to_string()}),
             }
-        } else if runtime.state.lock().unwrap().plan.is_some() {
-            json!({"ok": false, "error":"Zuerst das geplante Update abbrechen."})
         } else {
             let worker = runtime.clone();
             tokio::spawn(async move {
-                if let Err(error) = perform(&worker, request).await {
+                if let Err(error) = perform(&worker, request, seen).await {
                     failure(&worker, error).await;
                 }
                 drop(guard);
@@ -152,11 +166,139 @@ async fn connection(mut stream: UnixStream, runtime: Arc<Runtime>) -> Result<()>
         }
     } else {
         json!({"ok": false, "error": "Ein Updatevorgang läuft bereits."})
-    };
+    }
+}
+
+async fn connection(stream: UnixStream, runtime: Arc<Runtime>) -> Result<()> {
+    let peer = stream.peer_cred()?;
+    ensure!(
+        [0, 10001].contains(&peer.uid()),
+        "Unzulässiger lokaler Benutzer."
+    );
+    exchange(stream, runtime, None).await
+}
+
+async fn line(read: &mut (impl AsyncBufReadExt + Unpin)) -> Result<String> {
+    let mut line = String::new();
+    let n = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        read.take(65_537).read_line(&mut line),
+    )
+    .await??;
+    ensure!(
+        n <= 65_536 && line.ends_with('\n'),
+        "Ungültige Anfragegröße."
+    );
+    Ok(line)
+}
+
+/// One request and its answer. Over the network (`token`) the first line is the access word; a wrong one is closed
+/// without an answer.
+async fn exchange(
+    stream: impl AsyncRead + AsyncWrite,
+    runtime: Arc<Runtime>,
+    token: Option<&str>,
+) -> Result<()> {
+    let (read, mut write) = tokio::io::split(stream);
+    let mut read = BufReader::new(read);
+    if let Some(token) = token {
+        // Compared as sums, so that the time taken says nothing about the word.
+        let sum = |word: &str| ring::digest::digest(&ring::digest::SHA256, word.as_bytes());
+        ensure!(
+            sum(line(&mut read).await?.trim_end()).as_ref() == sum(token).as_ref(),
+            "Falsches Zugangswort."
+        );
+    }
+    let request: Request = serde_json::from_str(&line(&mut read).await?)?;
+    let reply = answer(&runtime, request).await;
     write
         .write_all((serde_json::to_string(&reply)? + "\n").as_bytes())
         .await?;
     Ok(())
+}
+
+/// While a switch keeps Lumen closed, the cluster's web service points here. The sentence is the application's own.
+const HELD: &str = "Lumen installiert gerade ein Update. Bitte gleich noch einmal versuchen.";
+const HELD_PAGE: &str = concat!(
+    "<!doctype html><meta charset=\"utf-8\"><meta http-equiv=\"refresh\" content=\"30\">",
+    "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>Lumen</title>",
+    "<body style=\"font-family: system-ui; max-width: 32rem; margin: 20vh auto; padding: 0 1rem\"><h1>Lumen</h1>"
+);
+
+/// The answer of the holding page to one path: what the page of the application tries again by itself for its API,
+/// a sentence for a person everywhere else. `/updater/ready` is the cluster's probe of this service.
+fn held(path: &str, ready: bool) -> String {
+    let (status, kind, body) = match path {
+        "/updater/ready" if ready => ("200 OK", "text/plain", "ready".into()),
+        _ if path.starts_with("/api/") => (
+            "503 Service Unavailable",
+            "application/json",
+            json!({"detail": HELD}).to_string(),
+        ),
+        _ => (
+            "503 Service Unavailable",
+            "text/html; charset=utf-8",
+            format!(
+                "{HELD_PAGE}<p>{HELD}</p><p lang=\"en\">Lumen is installing an update. Please try again in a moment.</p>"
+            ),
+        ),
+    };
+    format!(
+        "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nRetry-After: 30\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
+}
+
+async fn hold_one(mut stream: tokio::net::TcpStream, ready: bool) -> Result<()> {
+    let mut request = vec![];
+    let mut part = [0; 2048];
+    while !request.windows(4).any(|end| end == b"\r\n\r\n") {
+        ensure!(request.len() < 32_768, "Anfrage zu groß.");
+        let n = tokio::time::timeout(Duration::from_secs(10), stream.read(&mut part)).await??;
+        ensure!(n > 0, "Anfrage abgebrochen.");
+        request.extend_from_slice(&part[..n]);
+    }
+    let path = String::from_utf8_lossy(&request);
+    let path = path.split_whitespace().nth(1).unwrap_or("/");
+    stream.write_all(held(path, ready).as_bytes()).await?;
+    stream.shutdown().await?;
+    // What is still on its way is read: closing over it would take the answer with it.
+    let _ = tokio::time::timeout(Duration::from_secs(10), async {
+        while stream.read(&mut part).await.is_ok_and(|n| n > 0) {}
+    })
+    .await;
+    Ok(())
+}
+
+async fn hold(listener: TcpListener, ready: Arc<AtomicBool>) {
+    loop {
+        let Ok((stream, _)) = listener.accept().await else {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            continue;
+        };
+        let ready = ready.load(Ordering::Relaxed);
+        tokio::spawn(async move {
+            let _ = hold_one(stream, ready).await;
+        });
+    }
+}
+
+/// The application of a cluster asks over the network; it knows the access word.
+async fn network(listener: TcpListener, token: Arc<str>, runtime: Arc<Runtime>) {
+    loop {
+        let Ok((stream, _)) = listener.accept().await else {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            continue;
+        };
+        let (runtime, token) = (runtime.clone(), token.clone());
+        tokio::spawn(async move {
+            let _ = exchange(stream, runtime, Some(&token)).await;
+        });
+    }
+}
+
+fn setting(name: &str, fallback: &str) -> String {
+    std::env::var(name).unwrap_or_else(|_| fallback.to_owned())
 }
 
 /// A check of the channel that failed is tried again after this long, not every minute: without Internet (a LAN
@@ -168,7 +310,7 @@ fn retry_waits(failed: Option<tokio::time::Instant>, now: tokio::time::Instant) 
 }
 
 async fn scheduled(runtime: Arc<Runtime>) {
-    let mut interval = tokio::time::interval(std::time::Duration::from_secs(60));
+    let mut interval = tokio::time::interval(runtime.minute);
     let mut check_failed: Option<tokio::time::Instant> = None;
     loop {
         interval.tick().await;
@@ -176,16 +318,27 @@ async fn scheduled(runtime: Arc<Runtime>) {
             continue;
         };
         // First what is installed, so that the status can name it: the meeting service may be downloading for minutes.
-        let _ = runtime.host_lock_synced();
-        // Never a matter of the update page: meetings have their own note, and their own failures.
-        if let Err(error) = runtime.meetings().await {
-            eprintln!("Lumen Updater: {error:#}");
+        let seen = runtime.observe().await;
+        let _ = runtime.host_lock_synced(seen.as_ref());
+        // In a cluster the meeting service is the chart's, and `observe` saw the Proton services.
+        if runtime.cluster.is_none() {
+            // For the page and the choice below, before the meeting service, which may take minutes.
+            let _ = runtime.proton_services().await;
+            // Never a matter of the update page: meetings have their own note, and their own failures.
+            if let Err(error) = runtime.meetings().await {
+                eprintln!("Lumen Updater: {error:#}");
+            }
         }
-        let Ok(host) = runtime.host_lock_synced() else {
+        let Ok(host) = runtime.host_lock_synced(None) else {
             continue;
         };
         let state = runtime.state.lock().unwrap().clone();
-        if matches!(state.phase.as_str(), "recovery_failed" | "opening_failed") {
+        // What is open belongs to `finish`; a backup that cannot be read waits for a person.
+        if state.recovery.is_some() || runtime.pending() {
+            continue;
+        }
+        // A renewal that is still open in a cluster is `finish`'s: the booking waits for the new service.
+        if runtime.cluster.is_some() && state.renewal.is_some() {
             continue;
         }
         let now = Utc::now();
@@ -198,9 +351,10 @@ async fn scheduled(runtime: Arc<Runtime>) {
         }
         // The check does not keep the host lock for the network (see `perform`); `_guard` keeps the operation single.
         drop(host);
-        if state
-            .checked_at
-            .is_none_or(|t| now.timestamp() - t >= 21_600)
+        if !runtime.config.channel.is_empty()
+            && state
+                .checked_at
+                .is_none_or(|t| now.timestamp() - t >= 21_600)
         {
             if retry_waits(check_failed, tokio::time::Instant::now()) {
                 continue;
@@ -212,35 +366,43 @@ async fn scheduled(runtime: Arc<Runtime>) {
                 continue;
             }
         }
-        let Ok(_host) = runtime.host_lock_synced() else {
+        let Ok(_host) = runtime.host_lock_synced(None) else {
             continue;
         };
         let Ok(release) = runtime.candidate() else {
             continue;
         };
         let state = runtime.state.lock().unwrap().clone();
+        // Up to date, or not known what is installed: nothing to prepare by itself.
         if state
             .current
             .as_ref()
-            .is_some_and(|c| c.sequence == release.sequence)
+            .is_none_or(|c| c.sequence == release.sequence)
         {
             continue;
         }
         if state.held_sequence == Some(release.sequence)
-            || Runtime::bridge_contract(state.current.as_ref(), &release).is_err()
+            || runtime
+                .bridge_contract(state.current.as_ref(), &release)
+                .is_err()
         {
             continue;
         }
-        if state.mode != Mode::Notify
-            && state.downloaded != Some(release.sequence)
-            && let Err(e) = runtime.download().await
-        {
-            failure(&runtime, e).await;
-            continue;
+        if state.mode != Mode::Notify && state.downloaded != Some(release.sequence) {
+            // Only the loading: a booking made below waits by itself and says for whom.
+            if runtime.cluster_busy().is_some() {
+                continue;
+            }
+            if let Err(e) = runtime.download().await {
+                failure(&runtime, e).await;
+                continue;
+            }
+            if runtime.pending() {
+                continue;
+            }
         }
         let day = now.format("%Y-%m-%d").to_string();
         if state.mode == Mode::Automatic
-            && release.bridges.is_none()
             && now.hour() == u32::from(state.hour)
             && state.attempted_day != day
         {
@@ -254,26 +416,45 @@ async fn scheduled(runtime: Arc<Runtime>) {
     }
 }
 
-/// A renewal that is still open when the service starts: the new one finishes it, the old one tries again after a power
-/// cut. No other operation starts meanwhile.
-async fn finish_renewal(runtime: Arc<Runtime>) {
-    if runtime.state.lock().unwrap().renewal.is_none() {
-        return;
-    }
-    let guard = runtime.operation.clone().lock_owned().await;
-    tokio::spawn(async move {
-        let _guard = guard;
-        let host = loop {
-            match runtime.host_lock() {
-                Ok(lock) => break lock,
-                Err(_) => tokio::time::sleep(Duration::from_secs(1)).await,
-            }
+/// What did not get to its end is tried again while the service runs, further apart each time: a database, a registry
+/// or Docker itself may be later than this service after a power cut. The host lock is held for an attempt only.
+/// `held`: the operation, taken before anything could be asked, for a renewal that is open at the start and goes on at
+/// once (the new service finishes it, the old one tries again after a power cut).
+async fn finish(runtime: Arc<Runtime>, mut held: Option<OwnedMutexGuard<()>>) {
+    const FIRST: u32 = 10;
+    const LAST: u32 = 600;
+    let mut pause = if held.is_some() { 0 } else { FIRST };
+    loop {
+        tokio::time::sleep(runtime.tick * pause).await;
+        // A renewal is open too where the opening after its installation had to be tried again.
+        let open = || runtime.pending() || runtime.state.lock().unwrap().renewal.is_some();
+        if !open() {
+            (held, pause) = (None, FIRST);
+            continue;
+        }
+        let guard = match held.take() {
+            Some(guard) => guard,
+            None => runtime.operation.clone().lock_owned().await,
         };
+        let Ok(_host) = runtime.host_lock() else {
+            // Somebody has it for a moment; a pause of none would spin.
+            (held, pause) = (Some(guard), pause.max(1));
+            continue;
+        };
+        if !open() {
+            continue;
+        }
+        if let Err(error) = runtime.recover(false).await {
+            let _ = runtime.recovery_failure(&error);
+            pause = (pause * 2).min(LAST);
+            continue;
+        }
+        // A renewal of the service waited for this.
+        pause = FIRST;
         if let Err(error) = runtime.renew().await {
             failure(&runtime, error).await;
         }
-        drop(host);
-    });
+    }
 }
 
 fn package_option(mut args: impl Iterator<Item = String>) -> Result<Option<String>> {
@@ -282,6 +463,27 @@ fn package_option(mut args: impl Iterator<Item = String>) -> Result<Option<Strin
         Some(option) if option == "--package" => Ok(Some(args.next().context("Wert fehlt.")?)),
         Some(option) => bail!("Unbekannte Option: {option}"),
     }
+}
+
+fn socket_path() -> PathBuf {
+    PathBuf::from(
+        std::env::var("LUMEN_UPDATER_SOCKET")
+            .unwrap_or_else(|_| "/run/lumen-updater/control.sock".into()),
+    )
+}
+
+/// Asks the running service; its reply is printed, and a refusal is a failure.
+async fn call(request: &Request) -> Result<()> {
+    let mut stream = UnixStream::connect(socket_path()).await?;
+    stream
+        .write_all((serde_json::to_string(request)? + "\n").as_bytes())
+        .await?;
+    let mut reply = String::new();
+    BufReader::new(stream).read_line(&mut reply).await?;
+    print!("{reply}");
+    let parsed: Value = serde_json::from_str(&reply)?;
+    ensure!(parsed["ok"] == true, "Update-Anfrage wurde abgewiesen.");
+    Ok(())
 }
 
 #[tokio::main]
@@ -304,7 +506,15 @@ async fn run() -> Result<()> {
         "spawn" => {
             let mut value = || args.next().context("Wert fehlt.");
             let (root, name, image) = (value()?, value()?, value()?);
-            return renewal::spawn(&root, &name, &image, package_option(args)?.as_deref());
+            return renewal::spawn(&root, &name, &image, package_option(args)?.as_deref()).await;
+        }
+        "status" => return call(&Request::Status).await,
+        "offer" => {
+            let mut text = String::new();
+            std::io::stdin().take(65_537).read_to_string(&mut text)?;
+            let release = serde_json::from_str(&text)
+                .context("Das ist kein unterschriebener Versionstext.")?;
+            return call(&Request::Offer { release }).await;
         }
         "host-files" => {
             let mut value = || args.next().context("Wert fehlt.");
@@ -314,11 +524,11 @@ async fn run() -> Result<()> {
         _ => (),
     }
     let root = PathBuf::from(args.next().context("Installationsordner fehlt.")?);
-    let socket = PathBuf::from(
-        std::env::var("LUMEN_UPDATER_SOCKET")
-            .unwrap_or_else(|_| "/run/lumen-updater/control.sock".into()),
-    );
-    runtime::root_metadata(&root)?;
+    let socket = socket_path();
+    // `serve` checks the folder when it opens it; in a cluster it writes the proof itself on an empty volume.
+    if command != "serve" {
+        runtime::root_metadata(&root)?;
+    }
     match command.as_str() {
         "name" => println!(
             "{}",
@@ -351,19 +561,40 @@ async fn run() -> Result<()> {
             runtime::configure(&root, wanted)?;
         }
         "call" => {
-            let request: Request = serde_json::from_str(&args.next().context("Anfrage fehlt.")?)?;
-            let mut stream = UnixStream::connect(&socket).await?;
-            stream
-                .write_all((serde_json::to_string(&request)? + "\n").as_bytes())
-                .await?;
-            let mut reply = String::new();
-            BufReader::new(stream).read_line(&mut reply).await?;
-            print!("{reply}");
-            let parsed: Value = serde_json::from_str(&reply)?;
-            ensure!(parsed["ok"] == true, "Update-Anfrage wurde abgewiesen.");
+            call(&serde_json::from_str(
+                &args.next().context("Anfrage fehlt.")?,
+            )?)
+            .await?
         }
         "serve" => {
-            let runtime = Arc::new(renewal::take_over(&root, package_option(args)?).await?);
+            // The same detection as the server's.
+            let in_cluster = std::env::var_os("KUBERNETES_SERVICE_HOST").is_some();
+            let package = package_option(args)?;
+            let mut network_access = None;
+            let runtime = if in_cluster {
+                let token = setting("LUMEN_UPDATER_TOKEN", "");
+                ensure!(!token.trim().is_empty(), "LUMEN_UPDATER_TOKEN fehlt.");
+                // Kubernetes ends a pod with this signal; every step is one that can be taken again.
+                let mut end =
+                    tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+                tokio::spawn(async move {
+                    end.recv().await;
+                    std::process::exit(0);
+                });
+                // Answers before anything else: after a restart in the middle of a switch Lumen is still closed.
+                let ready = Arc::new(AtomicBool::new(false));
+                let page = TcpListener::bind(setting("LUMEN_UPDATER_HOLD", "0.0.0.0:8080")).await?;
+                tokio::spawn(hold(page, ready.clone()));
+                let runtime = cluster::take_over(&root, package, &ready).await?;
+                network_access = Some((
+                    TcpListener::bind("0.0.0.0:8097").await?,
+                    token.trim().to_owned(),
+                ));
+                runtime
+            } else {
+                renewal::take_over(&root, package).await?
+            };
+            let runtime = Arc::new(runtime);
             let recovery_lock = runtime.host_lock()?;
             if let Err(error) = runtime.recover(true).await {
                 runtime.recovery_failure(&error)?;
@@ -377,9 +608,18 @@ async fn run() -> Result<()> {
                 fs::remove_file(&socket)?;
             }
             let listener = UnixListener::bind(&socket)?;
-            chown(&socket, Some(0), Some(10001))?;
+            if !in_cluster {
+                chown(&socket, Some(0), Some(10001))?;
+            }
             fs::set_permissions(&socket, fs::Permissions::from_mode(0o660))?;
-            finish_renewal(runtime.clone()).await;
+            let renewing = runtime.state.lock().unwrap().renewal.is_some() && !runtime.pending();
+            let held = renewing
+                .then(|| runtime.operation.clone().try_lock_owned().ok())
+                .flatten();
+            if let Some((tcp, token)) = network_access {
+                tokio::spawn(network(tcp, token.into(), runtime.clone()));
+            }
+            tokio::spawn(finish(runtime.clone(), held));
             tokio::spawn(scheduled(runtime.clone()));
             loop {
                 let (stream, _) = tokio::select! {
@@ -506,7 +746,7 @@ mod tests {
         let (runtime, mut asked) = silent_channel("check-waits");
         let worker = {
             let runtime = runtime.clone();
-            tokio::spawn(async move { perform(&runtime, Request::Check).await })
+            tokio::spawn(async move { perform(&runtime, Request::Check, None).await })
         };
         let _connection = request_reached_the_channel(&mut asked).await;
         let began = std::time::Instant::now();
@@ -558,7 +798,7 @@ mod tests {
                 hour: 3,
             },
         ] {
-            assert!(perform(&runtime, request).await.is_err());
+            assert!(perform(&runtime, request, None).await.is_err());
         }
         let worker = tokio::spawn(scheduled(runtime.clone()));
         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
@@ -582,6 +822,239 @@ mod tests {
         let runtime = data_folder("unreachable", port);
         let error = runtime.check().await.unwrap_err();
         assert_eq!(format!("{error:#}"), "Versionskanal ist nicht erreichbar.");
+        fs::remove_dir_all(&runtime.root).unwrap();
+    }
+
+    /// A switch that a failure left open, on a stand-in installation: `docker` fails every `up` while the file
+    /// `up-fails` is there, and `restic check` fails with what the file `check-says` holds.
+    fn left_open(name: &str, state: Value) -> Arc<Runtime> {
+        let mut runtime = Arc::into_inner(data_folder(name, 1)).unwrap();
+        let root = runtime.root.clone();
+        fs::create_dir_all(root.join("bin")).unwrap();
+        fs::write(root.join("compose.yaml"), "new\n").unwrap();
+        for (program, script) in [
+            (
+                "docker",
+                r#"#!/bin/sh
+echo "$*" >> ROOT/calls
+case "$*" in
+ *"update-probe protocol"*) echo 1;;
+ *"config --format json") echo '{"services":{}}';;
+ inspect*) exit 1;;
+ *" ps --status running -q web") [ ! -e ROOT/web-runs ] || echo abc;;
+ *" up "*) [ ! -e ROOT/up-fails ];;
+esac
+"#,
+            ),
+            (
+                "restic",
+                r#"#!/bin/sh
+echo "restic $1" >> ROOT/calls
+if [ "$1" = check ] && [ -e ROOT/check-says ]; then cat ROOT/check-says >&2; exit 1; fi
+"#,
+            ),
+        ] {
+            let path = root.join("bin").join(program);
+            fs::write(&path, script.replace("ROOT", root.to_str().unwrap())).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        runtime.programs = format!("{}:/usr/bin:/bin", root.join("bin").display());
+        runtime.tick = Duration::from_millis(1);
+        runtime
+            .change(|s| *s = serde_json::from_value(state).unwrap())
+            .unwrap();
+        Arc::new(runtime)
+    }
+
+    /// The state an update leaves that failed after its backup, as every version of the service writes it.
+    fn after_the_backup() -> Value {
+        let images: model::Images = model::ROLES
+            .into_iter()
+            .map(|role| (role.into(), "example.test/lumen/image:old".into()))
+            .collect();
+        json!({"phase": "installing", "recovery": {"images": images, "settings": "old\n", "current": null,
+            "snapshot": "1".repeat(64), "changed": true, "target_sequence": 5}})
+    }
+
+    fn calls(runtime: &Runtime) -> String {
+        fs::read_to_string(runtime.root.join("calls")).unwrap_or_default()
+    }
+
+    async fn until(done: impl Fn() -> bool) {
+        tokio::time::timeout(Duration::from_secs(20), async {
+            while !done() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("it gets there");
+    }
+
+    async fn fails(runtime: &Runtime, interrupted: bool) {
+        let error = runtime.recover(interrupted).await.unwrap_err();
+        runtime.recovery_failure(&error).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_way_back_that_fails_is_tried_again_until_it_works() {
+        let runtime = left_open("again", after_the_backup());
+        fs::write(runtime.root.join("up-fails"), "").unwrap();
+        fails(&runtime, true).await;
+        assert_eq!(runtime.status()["phase"], "recovering");
+        assert_eq!(runtime.status()["busy"], true);
+        assert_eq!(answer(&runtime, Request::Check).await["ok"], false);
+        let worker = tokio::spawn(finish(runtime.clone(), None));
+        until(|| calls(&runtime).matches(" up ").count() >= 3).await;
+        fs::remove_file(runtime.root.join("up-fails")).unwrap();
+        until(|| runtime.status()["phase"] == "recovered").await;
+        worker.abort();
+        let calls = calls(&runtime);
+        // The backup came back once; only the start was tried again.
+        assert_eq!(calls.matches("restic restore").count(), 1, "{calls}");
+        assert_eq!(runtime.status()["busy"], false);
+        // Why it ended is what the first attempt knew.
+        assert!(
+            runtime.status()["message"]
+                .as_str()
+                .unwrap()
+                .ends_with("weil ein Neustart dazwischenkam.")
+        );
+        fs::remove_dir_all(&runtime.root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn only_a_backup_that_cannot_be_read_stops_the_way_back() {
+        let runtime = left_open("unreadable", after_the_backup());
+        fs::create_dir_all(runtime.root.join("db")).unwrap();
+        let says = |text: &str| fs::write(runtime.root.join("check-says"), text).unwrap();
+        says("Fatal: unable to create lock: no space left on device\n");
+        fails(&runtime, false).await;
+        assert_eq!(runtime.status()["phase"], "recovering");
+        // A damaged repository does not get better: nothing is deleted, and nothing is tried again.
+        says("Fatal: repository contains errors\n");
+        fails(&runtime, false).await;
+        assert_eq!(runtime.status()["phase"], "recovery_failed");
+        assert!(runtime.root.join("db").is_dir());
+        let worker = tokio::spawn(finish(runtime.clone(), None));
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        worker.abort();
+        assert_eq!(calls(&runtime).matches("restic check").count(), 2);
+        assert_eq!(answer(&runtime, Request::Check).await["ok"], false);
+        fs::remove_dir_all(&runtime.root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn opening_is_tried_again_and_a_web_that_runs_is_left_running() {
+        let runtime = left_open("opening", json!({"phase": "opening_failed"}));
+        for file in ["up-fails", "web-runs"] {
+            fs::write(runtime.root.join(file), "").unwrap();
+        }
+        fails(&runtime, false).await;
+        assert_eq!(runtime.status()["phase"], "opening");
+        let worker = tokio::spawn(finish(runtime.clone(), None));
+        until(|| calls(&runtime).matches(" up ").count() >= 3).await;
+        fs::remove_file(runtime.root.join("up-fails")).unwrap();
+        until(|| runtime.status()["phase"] == "complete").await;
+        worker.abort();
+        let said = calls(&runtime);
+        assert!(!said.contains(" stop ") && !said.contains(" rm "), "{said}");
+        // After a restart web and worker are made anew.
+        runtime.phase("opening", "").unwrap();
+        runtime.recover(true).await.unwrap();
+        assert!(calls(&runtime).contains(" rm --force worker web"));
+        fs::remove_dir_all(&runtime.root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_signed_text_handed_in_goes_the_way_of_a_fetched_one() {
+        use base64::{Engine, prelude::BASE64_STANDARD};
+        use ring::signature::{Ed25519KeyPair, KeyPair};
+        let mut runtime = Arc::into_inner(data_folder("offer", 1)).unwrap();
+        let random = ring::rand::SystemRandom::new();
+        let key =
+            Ed25519KeyPair::from_pkcs8(Ed25519KeyPair::generate_pkcs8(&random).unwrap().as_ref())
+                .unwrap();
+        runtime.config.public_key = BASE64_STANDARD.encode(key.public_key().as_ref());
+        // No channel: nothing is fetched.
+        runtime.config.channel.clear();
+        let runtime = Arc::new(runtime);
+        let signed = |sequence: u64, expires: i64| {
+            let release = model::Release {
+                bridges: None,
+                format: 2,
+                sequence,
+                version: format!("{sequence}"),
+                revision: "a".repeat(40),
+                expires,
+                schema: 1,
+                notes: String::new(),
+                images: model::ROLES
+                    .into_iter()
+                    .map(|role| {
+                        let digest = "b".repeat(64);
+                        (
+                            role.into(),
+                            format!("example.test/lumen/{role}@sha256:{digest}"),
+                        )
+                    })
+                    .collect(),
+            };
+            let bytes = serde_json::to_vec(&release).unwrap();
+            model::Envelope {
+                payload: BASE64_STANDARD.encode(&bytes),
+                signature: BASE64_STANDARD.encode(key.sign(&bytes).as_ref()),
+            }
+        };
+        let later = 4_000_000_000;
+        let hand_in = |release| answer(&runtime, Request::Offer { release });
+        assert_eq!(runtime.status()["manager"], "docker");
+        assert_eq!(runtime.status()["channel"], false);
+        let error = runtime.check().await.unwrap_err();
+        assert!(
+            error.to_string().contains("keinen Versionskanal"),
+            "{error}"
+        );
+
+        let text = signed(7, later);
+        let sum: String = ring::digest::digest(
+            &ring::digest::SHA256,
+            &BASE64_STANDARD.decode(&text.payload).unwrap(),
+        )
+        .as_ref()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+        assert_eq!(hand_in(text.clone()).await["ok"], true);
+        assert_eq!(runtime.status()["withheld"], 7);
+        assert_eq!(runtime.status()["candidate_sha256"], sum);
+        assert_eq!(runtime.status()["current_sha256"], Value::Null);
+
+        let mut forged = signed(8, later);
+        forged.payload = signed(9, later).payload;
+        for (release, reason) in [
+            (forged, "Die Signatur ist ungültig."),
+            (signed(8, 1), "Die Veröffentlichung ist abgelaufen."),
+            (
+                signed(6, later),
+                "Ein älterer Versionskanal wurde abgewiesen.",
+            ),
+            (
+                signed(7, later + 1),
+                "Dieselbe Versionsnummer wurde nachträglich verändert.",
+            ),
+        ] {
+            let reply = hand_in(release).await;
+            assert_eq!(reply, json!({"ok": false, "error": reason}));
+        }
+        // What was refused changed nothing.
+        assert_eq!(runtime.status()["candidate_sha256"], sum);
+        assert_eq!(runtime.status()["invalid"], false);
+        // The signed text of what runs: installed and offered are then the same bytes.
+        let installed: model::Release =
+            serde_json::from_slice(&BASE64_STANDARD.decode(&text.payload).unwrap()).unwrap();
+        model::write_images(&runtime.root.join("images.env"), &installed.images).unwrap();
+        runtime.reconcile_images(None, None).unwrap();
+        assert_eq!(runtime.status()["current_sha256"], sum);
         fs::remove_dir_all(&runtime.root).unwrap();
     }
 
@@ -613,5 +1086,66 @@ mod tests {
         runtime.phase("downloaded", "").unwrap();
         assert_eq!(runtime.status()["reason"]["de"], "Aus dem Update.");
         fs::remove_dir_all(&runtime.root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn over_the_network_only_the_access_word_gets_an_answer() {
+        let runtime = data_folder("network", 9);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(network(listener, "open sesame".into(), runtime));
+        for (word, answered) in [("wrong", false), ("", false), ("open sesame", true)] {
+            let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
+            let request = format!("{word}\n{{\"action\":\"status\"}}\n");
+            stream.write_all(request.as_bytes()).await.unwrap();
+            let mut reply = String::new();
+            let _ = stream.read_to_string(&mut reply).await;
+            assert_eq!(reply.starts_with("{\"data\""), answered, "{word}: {reply}");
+            assert_eq!(reply.is_empty(), !answered, "{word}: {reply}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_holding_page_answers_api_calls_so_that_the_page_tries_again() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let ready = Arc::new(AtomicBool::new(false));
+        tokio::spawn(hold(listener, ready.clone()));
+        let ask = async |request: String| {
+            let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
+            stream.write_all(request.as_bytes()).await.unwrap();
+            let mut reply = String::new();
+            stream.read_to_string(&mut reply).await.unwrap();
+            reply
+        };
+        // A body that is still on its way must not cost the answer.
+        let body = "x".repeat(200_000);
+        let api = ask(format!(
+            "POST /api/notes HTTP/1.1\r\nHost: x\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        ))
+        .await;
+        for part in [
+            "503 Service Unavailable",
+            "Retry-After: 30",
+            "application/json",
+            HELD,
+        ] {
+            assert!(api.contains(part), "{part}: {api}");
+        }
+        assert!(
+            api.ends_with(&format!("{{\"detail\":\"{HELD}\"}}")),
+            "{api}"
+        );
+        let page = ask("GET /notes HTTP/1.1\r\n\r\n".into()).await;
+        assert!(page.contains("503") && page.contains("text/html"), "{page}");
+        assert!(
+            page.contains(HELD) && page.contains("Lumen is installing an update."),
+            "{page}"
+        );
+        let probe = "GET /updater/ready HTTP/1.1\r\n\r\n";
+        assert!(ask(probe.into()).await.contains("503"));
+        ready.store(true, Ordering::Relaxed);
+        assert!(ask(probe.into()).await.starts_with("HTTP/1.1 200"));
     }
 }

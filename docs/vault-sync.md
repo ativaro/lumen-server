@@ -206,8 +206,8 @@ are not yet a shared native desktop vault.
 Passkeys and device PIN/Face ID: [operation and limits](vault-web.md).
 
 
-Storage update 061: new vault ciphertext requires explicitly configured additional
-storage; old database ciphertext remains readable until verified migration. Additional encryption of ordinary file objects is opt-in per storage target;
+Storage update 061: new vault ciphertext goes to the storage assigned to vaults (since update 478 the
+normal storage unless another target was chosen); old database ciphertext remains readable until verified migration. Additional encryption of ordinary file objects is opt-in per storage target;
 encrypted objects require the original server key. Recovery now requires the object
 catalogue, original LUMEN_SECRET_KEY and all external targets; external targets are
 not copied by the existing server recovery bundle. Do not roll back to pre-061

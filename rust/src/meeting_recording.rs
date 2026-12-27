@@ -98,6 +98,25 @@ fn all() -> Vec<(Uuid, Recording)> {
         .collect()
 }
 
+/// Whether the page of an unfinished recording is still there: a piece, or its start, came a moment ago.
+fn live(id: Uuid, folder: &std::path::Path) -> bool {
+    let bytes = folder.join(id.to_string());
+    let last = if bytes.exists() {
+        bytes
+    } else {
+        folder.join("meta.json")
+    };
+    still(&last).is_none_or(|quiet| quiet < GONE_AFTER)
+}
+
+/// The recordings pages are still handing in: a restart would cut them off (`update-probe active`).
+pub(crate) fn running() -> usize {
+    all()
+        .into_iter()
+        .filter(|(id, one)| !one.over && folder(*id).is_ok_and(|folder| live(*id, &folder)))
+        .count()
+}
+
 /// The meetings somebody records right now: said at the door, before a microphone opens.
 pub(crate) fn taping() -> HashSet<Uuid> {
     let running = all().into_iter().filter(|(_, one)| !one.over);
@@ -312,6 +331,8 @@ fn still(path: &std::path::Path) -> Option<Duration> {
 // one after another; side by side once a long one is felt to hold up the next.
 async fn pass(db: &Database) {
     for (id, mut recording) in all() {
+        // Before Lumen has opened after an update nothing is filed: a way back would lose it.
+        crate::server_updates::opened().await;
         let Ok(folder) = folder(id) else { continue };
         let meta = folder.join("meta.json");
         if recording.over {
@@ -319,9 +340,7 @@ async fn pass(db: &Database) {
                 continue;
             }
         } else {
-            let bytes = folder.join(id.to_string());
-            let last = if bytes.exists() { &bytes } else { &meta };
-            if still(last).is_none_or(|quiet| quiet < GONE_AFTER) {
+            if live(id, &folder) {
                 continue;
             }
             recording.over = true;

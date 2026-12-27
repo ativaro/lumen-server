@@ -153,18 +153,13 @@ async fn context(
             "{header}\n{}",
             value["text"].as_str().ok_or_else(invalid)?
         ));
-        if parts.iter().map(|s| s.chars().count()).sum::<usize>() > 60000 {
-            return Err(ApiError(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                "Der freigegebene Kontext überschreitet 60.000 Zeichen.",
-            )
-            .into());
-        }
+        crate::task_sources::weigh(parts.iter().map(String::len).sum())
+            .map_err(|_| crate::code_context::TOO_HEAVY)?;
     }
     let mut text = parts.join("\n\n");
     let ids: Vec<Uuid> =
         serde_json::from_value(task["context_ids"].clone()).map_err(|_| invalid())?;
-    let notes:Vec<SqlJson<Value>>=sqlx::query_scalar("SELECT jsonb_build_object('title',title,'text',left(body,60001)) FROM documents WHERE id=ANY($1) ORDER BY array_position($1,id)").bind(ids).fetch_all(tx.connection()).await?;
+    let notes:Vec<SqlJson<Value>>=sqlx::query_scalar("SELECT jsonb_build_object('title',title,'text',body) FROM documents WHERE id=ANY($1) ORDER BY array_position($1,id)").bind(ids).fetch_all(tx.connection()).await?;
     for note in notes {
         text.push_str(&format!(
             "\n\n{}\n{}",
@@ -172,13 +167,7 @@ async fn context(
             note.0["text"].as_str().ok_or_else(invalid)?
         ));
     }
-    if text.chars().count() > 60000 {
-        return Err(ApiError(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "Der freigegebene Kontext überschreitet 60.000 Zeichen.",
-        )
-        .into());
-    }
+    crate::task_sources::weigh(text.len()).map_err(|_| crate::code_context::TOO_HEAVY)?;
     Ok((tx, text))
 }
 
@@ -274,7 +263,7 @@ pub(crate) async fn claim(
         Err(_) => {
             return Err(ApiError(
                 StatusCode::GATEWAY_TIMEOUT,
-                "Das Lesen dieser Auswahl dauert zu lange. Bitte weniger Quellen auswählen.",
+                "Das Lesen dieser Auswahl dauert zu lange. Bitte weniger auswählen.",
             ));
         }
     };

@@ -967,6 +967,7 @@ pub(crate) async fn advance(
                     None,
                     &source,
                     false,
+                    true,
                 )
                 .await
             };

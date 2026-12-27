@@ -72,6 +72,8 @@ struct Input {
     purpose: String,
     operation: String,
     now: Option<String>,
+    /// The places runs have at the worker (`worker::jobs`): looks take as many at once.
+    places: Option<usize>,
 }
 
 pub(crate) async fn internal(
@@ -115,7 +117,8 @@ pub(crate) async fn internal(
             if input.operation == "polls" {
                 return Ok(json!({"polling":crate::code_block_triggers::polling()}));
             }
-            let queued = tick(&db, now).await?;
+            let places = input.places.unwrap_or_else(crate::worker::jobs::places);
+            let queued = tick(&db, now, places).await?;
             // Block triggers share this one clock; there is no second scheduler.
             crate::code_block_triggers::tick(&db, now).await?;
             Ok::<_, ApiError>(json!({"queued":queued}))
@@ -132,7 +135,7 @@ pub(crate) async fn internal(
     .map(ResponseJson)
 }
 
-async fn tick(db: &Database, now: Timestamp) -> Result<usize, ApiError> {
+async fn tick(db: &Database, now: Timestamp, places: usize) -> Result<usize, ApiError> {
     let Some(schedule) = db.routine_schedule(&now.to_string()).await? else {
         return Ok(0);
     };
@@ -155,6 +158,14 @@ async fn tick(db: &Database, now: Timestamp) -> Result<usize, ApiError> {
                 ),
             }
         }
+    }
+    // The looks under way are sent or asked after (`look`); nothing here waits for a command.
+    match crate::look::rounds(db, now, places).await {
+        Ok(started) => count += started,
+        Err(error) => eprintln!(
+            "{}",
+            json!({"event":"routine.look_failed","status":error.0.as_u16()})
+        ),
     }
     // Ended wakes stay two days for the budget of the last 24 hours, then they go.
     if let Err(error) = db.wake_purge().await {
@@ -274,7 +285,7 @@ async fn due(
     }
     // Seen for what the wake waited for then; a change in between waits for the next look.
     let happened = happened && row["awaits"] == seed["awaits"];
-    let queued = match ordinary(&mut tx, &row, now, happened, db.origin()).await {
+    let queued = match ordinary(&mut tx, &row, now, happened, db.origin(), None).await {
         // An unconfirmed wake must leave neither a task nor an outbox entry.
         // Pause only this occurrence after rollback. A concurrent edit, stop or
         // successful start takes precedence. Busy and transient errors can retry.
@@ -292,8 +303,7 @@ async fn due(
             .fetch_optional(retry.connection())
             .await?;
             if current.is_some() {
-                policy::pause(&mut retry, &row,
-                    "Lumen konnte die Berechtigung für dieses Wecken nicht mehr bestätigen. Prüfe den Auftrag und richte das Wecken bei Bedarf neu ein.").await?;
+                policy::pause(&mut retry, &row, UNCONFIRMED).await?;
             }
             retry.commit().await?;
             return Ok(0);
@@ -304,19 +314,23 @@ async fn due(
     Ok(usize::from(queued))
 }
 
-fn busy(error: &sqlx::Error) -> bool {
+pub(crate) const UNCONFIRMED: &str = "Lumen konnte die Berechtigung für dieses Wecken nicht mehr bestätigen. Prüfe den Auftrag und richte das Wecken bei Bedarf neu ein.";
+
+pub(crate) fn busy(error: &sqlx::Error) -> bool {
     error
         .as_database_error()
         .and_then(|e| e.code())
         .is_some_and(|code| code == "55P03")
 }
 
-async fn ordinary(
+/// `found`: what the look of a routine that looks first found (`look`).
+pub(crate) async fn ordinary(
     tx: &mut RequestTransaction,
     row: &Value,
     now: Timestamp,
     happened: bool,
     server: &str,
+    found: Option<&str>,
 ) -> Result<bool, ApiError> {
     let id = policy::id(row, "id")?;
     let trigger = row["trigger"].as_str().ok_or_else(invalid)?;
@@ -376,10 +390,11 @@ async fn ordinary(
     // „Nur wenn es Neues gibt“: a precondition of a start by the clock, without a model run and without anything of
     // the budget.
     let news = if row["only_new"] == true && matches!(trigger, "interval" | "schedule") {
-        let Some(news) = news(tx, row, now).await? else {
-            return Ok(false);
-        };
-        Some(news)
+        match news(tx, row, now).await? {
+            // What a look found starts its run also where nothing else is new by now.
+            None if found.is_none() => return Ok(false),
+            news => news,
+        }
     } else {
         None
     };
@@ -408,9 +423,19 @@ async fn ordinary(
     if !policy::admitted(tx, row).await? {
         return Ok(false);
     }
-    sqlx::query("UPDATE routines SET last_event=$2,project_error=CASE WHEN project_error=$3 THEN '' ELSE project_error END WHERE id=$1")
+    // „Erst nachsehen“: a precondition of a start by the clock, without a model run and without anything of the
+    // budget.
+    if found.is_none() && crate::look::wanted(row) {
+        crate::look::ask(tx, id, &row["next_run"], None).await?;
+        return Ok(false);
+    }
+    let input = input + found.unwrap_or_default();
+    sqlx::query("UPDATE routines SET last_event=greatest(last_event,$2),project_error=CASE WHEN project_error=$3 THEN '' ELSE project_error END WHERE id=$1")
         .bind(id).bind(latest).bind(policy::BURST).execute(tx.connection()).await?;
-    let occurrence = if awaiting {
+    let occurrence = if found.is_some() {
+        // Two looks can fall in the same local minute. Only a retry of the same look has the same id.
+        format!("look:{}", policy::id(&row["check_pending"], "id")?)
+    } else if awaiting {
         // One start per wake and per thing it waited for.
         row["awaits"]["since"]
             .as_str()
@@ -569,6 +594,103 @@ async fn stored(
     Ok(inserted)
 }
 
+const BY_HAND_BUSY: &str = "Diese Routine läuft gerade schon oder wartet auf deine Erlaubnis.";
+const BY_HAND_BUDGET: &str = "Das KI-Budget für automatische Läufe ist ausgeschöpft.";
+const BY_HAND_LOOP: &str =
+    "Aus diesem Lauf lässt sich die Routine nicht starten: Er gehört zu ihrer eigenen Kette.";
+
+/// One run of her own routine by hand, from its page or by Lumen: an ordinary run of its stored text with the same
+/// rights, also while it is paused. Its schedule, its pause and what it has seen stay as they are. Only a click
+/// has no `parent`: even an empty chain from a tool counts against the budget. The same `key` is the same run. A routine
+/// that looks first does so here as well (`look`), unless `seen` says what to start with: what the look found, or
+/// nothing where she starts it without looking.
+pub(crate) async fn by_hand(
+    tx: &mut RequestTransaction,
+    row: &Value,
+    key: Uuid,
+    parent: Option<&[String]>,
+    seen: Option<&str>,
+    server: &str,
+) -> Result<External, ApiError> {
+    let actor = tx.session.id;
+    let id = policy::id(row, "id")?;
+    let source = if parent.is_some() { "hand" } else { "click" };
+    let run_key = format!("{id}:{source}:{}", key.simple());
+    let known: Option<Uuid> =
+        sqlx::query_scalar("SELECT id FROM tasks WHERE actor_id=$1 AND idempotency_key=$2")
+            .bind(actor)
+            .bind(&run_key)
+            .fetch_optional(tx.connection())
+            .await?;
+    if let Some(task) = known {
+        return Ok(External::Started(task));
+    }
+    let binned: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM code_library WHERE owner_id=$1 AND definition->>'routine_id'=$2 AND archived)",
+    )
+    .bind(actor)
+    .bind(id.to_string())
+    .fetch_one(tx.connection())
+    .await?;
+    if binned {
+        return Ok(External::Closed);
+    }
+    let active: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM tasks WHERE routine_id=$1 AND state IN ('queued','running','waiting_approval'))",
+    )
+    .bind(id)
+    .fetch_one(tx.connection())
+    .await?;
+    if active {
+        return Ok(External::Deferred("busy", BY_HAND_BUSY));
+    }
+    let Ok(origin) = policy::origin(parent.unwrap_or_default(), actor, id) else {
+        return Ok(External::Deferred("loop", BY_HAND_LOOP));
+    };
+    if parent.is_some() && policy::full(tx).await?.is_some() {
+        return Ok(External::Deferred("budget", BY_HAND_BUDGET));
+    }
+    // An event routine is tried with the test event, wherever it is started from.
+    let event = row["trigger"] == "external";
+    let input = match seen {
+        None if crate::look::wanted(row) => {
+            crate::look::ask(tx, id, &Value::Null, Some((key, parent))).await?;
+            return Ok(External::Looking);
+        }
+        _ if event => crate::routine_events::sample()?,
+        seen => seen.unwrap_or_default().to_owned(),
+    };
+    let Some(task) = publish(tx, row, &run_key, &origin, &input, server).await? else {
+        return Ok(External::Duplicate);
+    };
+    // Started by hand: it goes on while the routine is paused (`access::task_authority`), and before Lumen's own.
+    sqlx::query("UPDATE tasks SET manual_run=true WHERE id=$1")
+        .bind(task)
+        .execute(tx.connection())
+        .await?;
+    let outcome = External::Started(task);
+    if event {
+        crate::routine_events::sampled(tx, id, &outcome).await?;
+    }
+    Ok(outcome)
+}
+
+/// The run of a start by hand, or why there is none. `None`: it looks first.
+pub(crate) fn run_of(outcome: External) -> Result<Option<Uuid>, ApiError> {
+    match outcome {
+        External::Started(task) => Ok(Some(task)),
+        External::Looking => Ok(None),
+        External::Deferred("budget", reason) => {
+            Err(ApiError(StatusCode::TOO_MANY_REQUESTS, reason))
+        }
+        External::Deferred(_, reason) => Err(ApiError(StatusCode::CONFLICT, reason)),
+        _ => Err(ApiError(
+            StatusCode::CONFLICT,
+            "Diese Routine lässt sich nicht starten.",
+        )),
+    }
+}
+
 /// What an authenticated external event did to its routine.
 pub(crate) enum External {
     Started(Uuid),
@@ -579,6 +701,8 @@ pub(crate) enum External {
     Deferred(&'static str, &'static str),
     /// Taken, and it starts its run after the quiet time of the person (a wake of Lumen's own).
     Later,
+    /// A start by hand of a routine that looks first: the look is under way.
+    Looking,
 }
 
 pub(crate) const EVENT_BUSY: &str = "Diese Routine läuft noch oder wartet auf deine Erlaubnis. Das Ereignis wurde nicht übernommen.";

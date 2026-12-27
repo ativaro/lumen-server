@@ -13,6 +13,23 @@ use std::{
 
 const ABORTED: &str = "Der Git-Vorgang wurde abgebrochen oder nicht abgeschlossen.";
 
+/// What lets Git sign in to exactly one host: a credential helper scoped to it, which reads the person's access from
+/// variables. Nothing of it goes into the arguments, the address or the project's configuration.
+pub(crate) fn sign_in(host: &str, username: &str, token: &str) -> Vec<(&'static str, String)> {
+    // A host that wants a token accepts any user name, but not an empty one.
+    let username = if username.is_empty() { "git" } else { username };
+    vec![
+        ("GIT_CONFIG_COUNT", "1".into()),
+        ("GIT_CONFIG_KEY_0", format!("credential.{host}.helper")),
+        (
+            "GIT_CONFIG_VALUE_0",
+            r#"!f() { test "$1" != get || printf 'username=%s\npassword=%s\n' "$LUMEN_GIT_USER" "$LUMEN_GIT_TOKEN"; }; f"#.into(),
+        ),
+        ("LUMEN_GIT_USER", username.into()),
+        ("LUMEN_GIT_TOKEN", token.into()),
+    ]
+}
+
 /// The Git children of every project, so one project's Git can be cancelled.
 pub(crate) struct Git {
     /// The folder that holds `<actor>/<project>`.
@@ -246,4 +263,54 @@ pub(crate) fn exec(args: &[String]) -> std::io::Error {
         return error.into();
     }
     Command::new(program).args(&args[2..]).exec()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        io::Write,
+        process::{Command, Stdio},
+    };
+
+    /// Real Git asks the helper for its own host, and for no other.
+    #[test]
+    fn git_gets_the_access_for_one_host_only() {
+        let env = super::sign_in("https://git.example.org:8443", "", "secret token $x");
+        let fill = |host: &str| {
+            let mut child = Command::new("git")
+                .args(["credential", "fill"])
+                .env_clear()
+                .envs([
+                    ("PATH", "/usr/local/bin:/usr/bin:/bin"),
+                    ("HOME", "/nonexistent"),
+                    ("GIT_CONFIG_NOSYSTEM", "1"),
+                    ("GIT_CONFIG_GLOBAL", "/dev/null"),
+                    ("GIT_TERMINAL_PROMPT", "0"),
+                ])
+                .envs(env.iter().map(|(name, value)| (*name, value.as_str())))
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .expect("git");
+            write!(
+                child.stdin.take().expect("stdin"),
+                "protocol=https\nhost={host}\n\n"
+            )
+            .expect("input");
+            String::from_utf8(child.wait_with_output().expect("output").stdout).expect("text")
+        };
+        let own = fill("git.example.org:8443");
+        assert!(
+            own.contains("username=git\n") && own.contains("password=secret token $x\n"),
+            "{own}"
+        );
+        for other in [
+            "git.example.org",
+            "git.example.org.evil.test:8443",
+            "other.example",
+        ] {
+            assert!(!fill(other).contains("secret"), "{other}");
+        }
+    }
 }

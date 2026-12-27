@@ -7,6 +7,15 @@ export type GitDraft={branch:string;base:string;message?:string;remote?:string;p
 type Operation='inspect'|'branch'|'review'|'commit'|'remote'|'prepare_push'|'push'|'pr_inspect'|'pr_create';
 type PullRequest={number:number;url:string;state:string;title:string;head:string;base:string;created:boolean;feedback:{author:string;body:string;state:string}[]};
 type Report={available:boolean;pull_request?:PullRequest|null;remote?:string;push_remote?:string;credentials_in_url?:boolean;head?:string;branch?:string;default_branch?:string;branches?:string[];dirty?:boolean;tree?:string;diff?:string;diff_truncated?:boolean;author_name?:string;author_email?:string;committed?:boolean;pushed?:boolean;already_pushed?:boolean;push?:{remote:string;branch:string;head:string;remote_head:string}};
+/** The saved accesses to private Git hosts; they are entered with a clone. */
+export function GitAccess(){
+ const [items,setItems]=useState<{origin:string;username:string|null}[]>([]),[error,setError]=useState('');
+ const load=()=>api<{items:typeof items}>('/code-git-access').then(value=>setItems(value.items??[])).catch(e=>setError((e as Error).message));
+ useEffect(()=>{void load();},[]);
+ if(!items.length&&!error)return null;
+ return <section className="cs-git-access"><h3>{tr('Gespeicherte Git-Zugänge')}</h3><p className="cs-note">{tr('Nur fürs Klonen: Push und Pull Request nutzen den Git-Zugang des Rechners, auf dem die Befehle laufen.')}</p>{items.map(item=><div key={item.origin}><span>{item.origin}{item.username?' · '+item.username:''}</span><button type="button" onClick={()=>{setError('');void api('/code-git-access',{origin:item.origin},'DELETE').then(load).catch(e=>setError((e as Error).message));}}>{tr('Entfernen')}</button></div>)}{error&&<p role="alert" className="error">{error}</p>}</section>;
+}
+
 export function CodeGit({base,active,enabled,busy,perform,setup,draft,change,context}:{base:string;active:boolean;enabled:boolean;busy:boolean;perform:(action:()=>Promise<void>)=>Promise<void>;setup:()=>void;draft:GitDraft;change:(value:GitDraft)=>void;context?:(value:{branch:string;remote:string;head:string})=>void}){
  const [report,setReport]=useState<Report|null>(null),[job,setJob]=useState(''),[error,setError]=useState('');
  const cancelled=useRef(false),inspected=useRef(false);
@@ -66,5 +75,6 @@ export function CodeGit({base,active,enabled,busy,perform,setup,draft,change,con
     </section>}
    </>}
   </>}
+  {active&&<GitAccess/>}
  </section>;
 }

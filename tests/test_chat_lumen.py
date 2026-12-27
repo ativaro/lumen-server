@@ -1277,3 +1277,95 @@ def test_what_a_subtask_read_is_a_source_of_the_answer_above_it(people, monkeypa
     with connection() as db:
         row = db.execute("SELECT state,error FROM tasks WHERE id=%s", (following,)).fetchone()
     assert row["state"] == "completed", row
+
+
+def test_questions_with_attachments_share_the_chat_write_places(people):
+    from test_chat_guests import held
+
+    anna, ben, _ = people
+    chat = group(anna, ben)
+    file = drive(anna, "Offer.txt", b"12000")
+    body = dict(key=str(uuid.uuid4()), prompt="How much?", attachments=[
+        dict(id=file["id"], kind="file", revision=file["version"], mode="reference")])
+    # Hold the chat while the same question arrives once more than there are places to write it.
+    places = 16
+    with ThreadPoolExecutor(places + 1) as pool, connection() as db:
+        held(db, chat)
+        questions = [pool.submit(anna.client.post, f"{CHATS}/{chat}/lumen", json=body) for _ in range(places + 1)]
+        # Release before the API's two-second lock timeout. Count only writers waiting on this chat.
+        deadline = time.monotonic() + 1
+        while True:
+            waiting = db.execute("SELECT count(*) n FROM pg_locks w JOIN pg_locks held "
+                                 "USING (locktype,database,classid,objid,objsubid) WHERE w.locktype='advisory' "
+                                 "AND NOT w.granted AND held.pid=pg_backend_pid()").fetchone()["n"]
+            if waiting > places or time.monotonic() >= deadline:
+                break
+            time.sleep(0.02)
+    assert waiting == places
+    assert len({ok(question.result())["task"] for question in questions}) == 1
+
+
+def test_her_question_to_herself_takes_what_she_attaches_and_it_stays_hers(people, monkeypatch, tmp_path):
+    monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
+    anna, ben, _ = people
+    chat = group(anna, ben)
+    offer = drive(anna, "Angebot.txt", b"Dach: 12000 Euro")
+    note = ok(anna.client.post("/api/documents", json=dict(
+        kind="note", title="Masse", body="Dach 80 Quadratmeter", ai_allowed=True, operation_id=str(uuid.uuid4()))))
+    things = [dict(id=offer["id"], kind="file", revision=offer["version"], mode="reference"),
+              dict(id=note["id"], kind="note", revision=note["revision"], mode="reference")]
+    body = dict(key=str(uuid.uuid4()), prompt="Was kostet das Dach?", attachments=things)
+    ask = lambda who, **more: who.client.post(f"{CHATS}/{chat}/lumen", json=body | more)
+    # A version that is not the current one is refused like a question in a conversation, and no run begins.
+    stale = [things[0] | dict(revision=offer["version"] + 1)]
+    assert ask(anna, attachments=stale).status_code == 409 and turns(anna) == []
+    # Somebody else in the chat cannot attach her file to his own question.
+    assert ask(ben).status_code == 404 and turns(ben) == []
+    first = ok(ask(anna))
+    task, = turns(anna)
+    assert [(row["id"], row["kind"]) for row in task["attachments"]] == [(offer["id"], "file"), (note["id"], "note")]
+    # The run is told of them as a run of a conversation is.
+    given = []
+    monkeypatch.setattr(native_worker, "respond", lambda task, context, *_: given.append(str(context)) or "Gut.")
+    execute(first["task"])
+    assert offer["id"] in given[0] and note["id"] in given[0], given
+    # Nothing of them is in the chat, and nobody there reads them through it.
+    seen = json.dumps(show(ben, chat), ensure_ascii=False)
+    assert "Angebot" not in seen and offer["id"] not in seen and "Masse" not in seen
+    assert ben.client.get(f"/api/files/{offer['id']}").status_code == 404
+    # Her next question goes on from that one, and the run still knows what she attached.
+    further = ok(ask(anna, key=str(uuid.uuid4()), prompt="Und die Masse?", after=first["task"], attachments=[]))
+    assert str(turns(anna)[-1]["parent_id"]) == first["task"]
+    execute(further["task"])
+    assert offer["id"] in given[-1], given[-1]
+    # Sent once more, the same question answers its run, also when the file is gone by now.
+    ok(anna.client.patch(f"/api/files/{offer['id']}", json=dict(name="Angebot.txt", revision=offer["revision"], trashed=True)))
+    assert ok(ask(anna)) == first
+    assert ask(anna, key=str(uuid.uuid4())).status_code >= 400
+
+
+def test_a_chat_window_of_a_desktop_attaches_nothing_and_still_asks(people):
+    from test_chat_devices import desktop_of
+    from test_desktop_app_scopes import app_client
+    _, user, device, native, carl = desktop_of("Carl", ["chat", "tasks", "drive"])
+    window = app_client(native, user, device, "chat")
+    chat = group(carl, people[1])
+    offer = drive(carl, "Angebot.txt", b"Dach: 12000 Euro")
+    body = dict(key=str(uuid.uuid4()), prompt="Was kostet das Dach?",
+                attachments=[dict(id=offer["id"], kind="file", revision=offer["version"], mode="reference")])
+    assert window.post(f"{CHATS}/{chat}/lumen", json=body).status_code == 403 and turns(carl) == []
+    ok(window.post(f"{CHATS}/{chat}/lumen", json=body | dict(attachments=[])))
+    assert len(turns(carl)) == 1
+
+
+def test_a_question_in_the_chat_reads_the_file_of_its_own_message(people):
+    anna, ben, _ = people
+    chat = group(anna, ben)
+    offer = drive(anna, "Angebot.txt", b"Dach: 12000 Euro")
+    ok(anna.client.post(f"{CHATS}/{chat}/messages", json=dict(
+        text="@Lumen was kostet das Dach?", reply_to=None, key=str(uuid.uuid4()), file=offer["id"], read=True,
+        lumen="@Lumen was kostet das Dach?\n\n(Gefragt im Chat.)")))
+    run = claimed(turns(anna)[-1]["id"])
+    (number, [reference]), = lent(run, chat)
+    said = tool_dispatch.invoke(run, "lumen_chat_read", dict(chat=chat, number=number, item=reference["item"]))
+    assert said["text"] == "Dach: 12000 Euro"

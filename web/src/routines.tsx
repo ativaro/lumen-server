@@ -29,7 +29,23 @@ export type Routine = {
   awaits?: { name: string } | null;
   /** Set after Lumen read content that is not the person's; `edited`: Lumen changed the text after setting it; `pending`: events waiting for the end of the quiet time. */
   after_foreign?: boolean; edited?: string | null; pending?: unknown[];
+  /** „Erst nachsehen“: the command that runs before a start by the clock, whether it runs now, whether what it found
+   *  waits for its start (budget, a run still under way), and what it last found. */
+  check_command?: string; looking?: boolean; waiting?: boolean;
+  check_last?: { at: string; outcome: "news" | "nothing" | "failed"; reason?: string } | null;
 };
+
+/** When Lumen last looked before a start, and what came of it; empty for a routine that does not. */
+export function lookText(routine: Routine): string {
+  if (routine.looking) return tr("Lumen sieht gerade nach …");
+  if (!routine.check_command) return "";
+  const last = routine.check_last;
+  if (!last) return tr("Noch nicht nachgesehen.");
+  const found = last.outcome === "failed" ? tr("Nachsehen ging nicht:") + " " + tr(last.reason)
+    : tr(last.outcome === "news" ? "Es gab etwas Neues." : "Nichts Neues.");
+  return tr("Zuletzt nachgesehen:") + " " + new Date(last.at).toLocaleString(locale()) + " · " + found
+    + (routine.waiting ? " " + tr("Der Lauf startet später.") : "");
+}
 
 /** What an event did, in the words of the status lines. */
 export const eventOutcomes: Record<string, string> = {
@@ -149,7 +165,7 @@ export function Routines({ canCreate, action, openCode, openConversation, ask, o
                     return (
                       <tr key={r.id}>
                         <th scope="row">{r.name}{r.project_error && <small role="status">{tr(r.project_error)}</small>}</th>
-                        <td>{start}<small>{detail}</small></td>
+                        <td>{start}<small>{detail}</small>{r.check_command && <small><code className="routine-wake-check">{r.check_command}</code></small>}</td>
                         <td>
                           {event ? tr(eventOutcomes[event.outcome] || event.outcome) : r.last_run ? tr(states[r.last_run.state] || r.last_run.state) : tr(isEvent(r) ? "Noch kein Ereignis" : "Noch kein Lauf")}
                           <small>{event ? new Date(event.at).toLocaleString(locale()) : r.last_run ? new Date(r.last_run.created).toLocaleString(locale())

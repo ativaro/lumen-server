@@ -612,6 +612,8 @@ pub(crate) struct Only {
     pub people: Option<Vec<Uuid>>,
     /// Cells of the Places view (`photo_places::CELL`).
     pub places: Option<Vec<String>>,
+    /// The photos an album holds, as its page counts them.
+    pub album: Option<Uuid>,
     /// Whether what Photos knows of a file counts (captions, the day taken); never for Drive's own search.
     pub photos: bool,
 }
@@ -661,6 +663,7 @@ pub(crate) async fn search_files(
           BETWEEN coalesce($12::date,'-infinity') AND coalesce($13::date,'infinity'))
         AND ($15::uuid[] IS NULL OR {library} AND {FACE}$15)))
         AND ($16::text[] IS NULL OR {library} AND EXISTS(SELECT 1 FROM photos p WHERE p.file_id=f.id AND {CELL}=ANY($16)))
+        AND ($17::uuid IS NULL OR {library} AND mime=ANY($18) AND EXISTS(SELECT 1 FROM photo_album_items m WHERE m.album_id=$17 AND m.family=f.family AND m.data_owner=f.data_owner))
         ORDER BY updated DESC,id LIMIT $7 OFFSET $3) page"
     );
     let rows: Vec<SqlJson<Value>> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
@@ -680,6 +683,8 @@ pub(crate) async fn search_files(
         .bind(only.zone)
         .bind(only.people)
         .bind(only.places)
+        .bind(only.album)
+        .bind(crate::photo_catalog::mimes())
         .fetch_all(request.connection())
         .await?;
     let mut items: Vec<Value> = rows.into_iter().map(public_row).collect();
@@ -733,6 +738,8 @@ struct Find {
     to: Option<String>,
     person: Option<String>,
     place: Option<Vec<String>>,
+    /// The photos of this album of hers.
+    album: Option<Uuid>,
 }
 
 /// Whether `asked` is the name or whole words of it: "anna" finds "Anna Berg", not "Johanna".
@@ -780,11 +787,18 @@ pub(crate) async fn find(call: &mut ToolCall) -> Result<Value, ApiError> {
     let session = &call.request.session;
     let photos = matches!(session.device, Device::Browser | Device::Worker)
         || session.capabilities.iter().any(|c| c == "photos");
-    if !photos && (args.person.is_some() || args.place.is_some()) {
+    // What an album holds the app shows no phone.
+    let phone = session.device.phone_like();
+    if !photos && (args.person.is_some() || args.place.is_some() || args.album.is_some())
+        || phone && args.album.is_some()
+    {
         return Err(ApiError(
             StatusCode::FORBIDDEN,
             "Photos ist für dieses Gerät nicht freigegeben.",
         ));
+    }
+    if let Some(album) = args.album {
+        crate::photo_albums::visible(call, album).await?;
     }
     let people = match &args.person {
         None => None,
@@ -845,6 +859,7 @@ pub(crate) async fn find(call: &mut ToolCall) -> Result<Value, ApiError> {
         people,
         places,
         photos,
+        album: args.album,
     };
     let mut found = search_files(
         &mut call.request,

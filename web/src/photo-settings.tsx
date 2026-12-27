@@ -73,7 +73,7 @@ export default function PhotoSettings({ library, changed, onDirty, onLibraryDirt
   return <section className="panel form-panel photo-settings">
     <h2>{tr("Photos-Verzeichnis")}{saved?.folder_id && folders.find(row => row.id === saved.folder_id) ? " · " + photoFolderPath(folders.find(row => row.id === saved.folder_id)!, folders) : ""}</h2>
     <p>{tr("Dieser Drive-Ordner und seine Unterordner bilden deine Fotobibliothek. Neue Fotos werden hier gespeichert. Bilder außerhalb öffnest du mit Lumen Reader.")}</p>
-    {admin && <p className="muted">{tr("Der Photos-Speicher für Originale und Vorschauen wird unter Einstellungen → Verwaltung → Speicherziele separat zugeordnet. Die Ordner bleiben in Drive sichtbar.")}</p>}
+    {admin && <p className="muted">{tr("Wo Originale und Vorschauen liegen, legt die Serververwaltung unter Einstellungen → Verwaltung → Speicherziele fest. Ohne eigenes Ziel ist es der normale Speicher des Servers. Die Ordner bleiben in Drive sichtbar.")}</p>}
     {!saved && !error && <p role="status">{tr("Wird geladen …")}</p>}
     {saved && <form onSubmit={async e => {
       e.preventDefault(); if (busy || !writable) return; setBusy(true); setError(""); setNotice("");

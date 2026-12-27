@@ -49,6 +49,8 @@ fn folder(path: &Path) -> Outcome<()> {
     Ok(std::fs::DirBuilder::new().mode(0o700).create(path)?)
 }
 
+const CLONE: &str = "Das Repository wurde nicht geklont. Prüfe die Adresse und bei einem privaten Repository Benutzername und Token.";
+
 pub(crate) struct Repository {
     pub(crate) root: PathBuf,
     pub(crate) saved: PathBuf,
@@ -116,11 +118,13 @@ impl Repository {
         Ok(String::from_utf8_lossy(&output).trim().to_owned())
     }
 
-    /// Create the project: empty, cloned from an HTTPS remote, or from an uploaded folder archive.
+    /// Create the project: empty, cloned from an HTTPS remote, or from an uploaded folder archive. `access` is the
+    /// person's user name and token for the remote's host; it is part of neither the project nor the import note.
     pub(crate) fn create(
         &self,
         remote: Option<&str>,
         archive: Option<&mut dyn Read>,
+        access: Option<(&str, &str)>,
     ) -> Outcome<String> {
         if let Some(remote) = remote {
             let valid = reqwest::Url::parse(remote).is_ok_and(|url| {
@@ -186,18 +190,37 @@ impl Repository {
             self.working.display().to_string(),
         );
         if let Some(remote) = remote {
-            self.execute(
-                &[
-                    "git",
-                    "-c",
-                    "core.hooksPath=/dev/null",
-                    "clone",
-                    "--",
-                    remote,
-                    &working,
-                ],
-                &self.root,
-            )?;
+            let sign_in = access
+                .and_then(|(username, token)| {
+                    let url = reqwest::Url::parse(remote).ok()?;
+                    let host = url.origin().ascii_serialization();
+                    Some(super::git::sign_in(&host, username, token))
+                })
+                .unwrap_or_default();
+            self.git
+                .execute(
+                    &[
+                        "git",
+                        "-c",
+                        "core.hooksPath=/dev/null",
+                        "clone",
+                        "--",
+                        remote,
+                        &working,
+                    ],
+                    &self.root,
+                    &sign_in,
+                )
+                .map_err(|_| {
+                    // Nothing was imported: a corrected address or another way to start stays possible. The note goes last.
+                    if [&self.working, &self.saved]
+                        .iter()
+                        .all(|path| std::fs::remove_dir_all(path).is_ok())
+                    {
+                        let _ = std::fs::remove_file(&intent);
+                    }
+                    Failure::http(409, CLONE)
+                })?;
         }
         if let Some(archive) = archive {
             self.unpack(archive)?;
@@ -619,7 +642,7 @@ mod tests {
             )
             .expect("link");
         let data = archive.into_inner().expect("tar");
-        repo.create(None, Some(&mut data.as_slice()))
+        repo.create(None, Some(&mut data.as_slice()), None)
             .expect("import");
         assert!(repo.working.join("empty").is_dir());
         assert_ne!(
@@ -657,7 +680,10 @@ mod tests {
             )
             .expect("file");
         let data = archive.into_inner().expect("tar");
-        assert_eq!(status(escape.create(None, Some(&mut data.as_slice()))), 409);
+        assert_eq!(
+            status(escape.create(None, Some(&mut data.as_slice()), None)),
+            409
+        );
         assert!(!outside.path().join("escape").exists());
         assert!(!escape.root.join(".ready").exists());
     }
@@ -665,7 +691,7 @@ mod tests {
     #[test]
     fn candidate_never_changes_the_saved_head_until_explicit_apply() {
         let (_root, repo) = project();
-        let initial = repo.create(None, None).expect("create");
+        let initial = repo.create(None, None, None).expect("create");
         write(&repo, "main.py", b"print(1)\n", None).expect("write");
         for index in 0..30 {
             write(
@@ -693,13 +719,13 @@ mod tests {
         assert_eq!(repo.head().expect("head"), previous);
         assert_eq!(repo.read("main.py").expect("read"), b"print(2)\n");
         // An identical initialisation retry keeps the files; a different one is refused.
-        assert_eq!(repo.create(None, None).expect("retry"), initial);
+        assert_eq!(repo.create(None, None, None).expect("retry"), initial);
         assert_eq!(
-            status(repo.create(Some("https://example.invalid/other.git"), None)),
+            status(repo.create(Some("https://example.invalid/other.git"), None, None)),
             409
         );
         assert_eq!(
-            status(repo.create(Some("https://user@example.invalid/x.git"), None)),
+            status(repo.create(Some("https://user@example.invalid/x.git"), None, None)),
             422
         );
         assert_eq!(repo.read("main.py").expect("kept"), b"print(2)\n");
@@ -718,7 +744,7 @@ mod tests {
             }
         }
         let (_root, repo) = project();
-        repo.create(None, None).expect("create");
+        repo.create(None, None, None).expect("create");
         write(&repo, "main.txt", b"original", None).expect("write");
         assert_eq!(
             status(write(&repo, "main.txt", b"wrong", Some(&"0".repeat(64)))),
@@ -760,7 +786,7 @@ mod tests {
     #[test]
     fn external_symlink_cannot_be_read_or_overwritten() {
         let (root, repo) = project();
-        repo.create(None, None).expect("create");
+        repo.create(None, None, None).expect("create");
         let outside = root.path().join("outside.txt");
         std::fs::write(&outside, "private").expect("outside");
         symlink(&outside, repo.working.join("outside")).expect("link");
@@ -773,7 +799,7 @@ mod tests {
     #[test]
     fn review_contains_untracked_files_and_rejects_a_changed_tree() {
         let (_root, repo) = project();
-        let head = repo.create(None, None).expect("create");
+        let head = repo.create(None, None, None).expect("create");
         write(&repo, "new.txt", b"reviewed\n", None).expect("write");
         let reviewed = repo.tree().expect("tree");
         assert!(
@@ -812,7 +838,7 @@ mod tests {
     #[test]
     fn database_owned_head_does_not_move_the_project_branch() {
         let (_root, repo) = project();
-        let initial = repo.create(None, None).expect("create");
+        let initial = repo.create(None, None, None).expect("create");
         write(&repo, "reviewed.txt", b"new source", None).expect("write");
         let request = Repository::new(&repo.root, repo.git.clone(), Some(initial.clone()));
         let result = request

@@ -49,7 +49,7 @@ async page => {
     }
     const spoken = number('at') !== null && one.spoken.includes(number('at'));
     return { id: one.id, kind: one.kind, name: one.name, icon: one.icon, admin: false, muted: false, members: one.members, messages,
-      reactions: [], links: [], marks: [], names, pins: [], threads: [], changed: [], runs: [],
+      reactions: [], links: [], marks: [], names, pins: [], threads: [], changed: [], runs: one.runs ?? [],
       ...older !== undefined && { older }, ...more !== undefined && { more }, ...spoken && { spoken: { meeting, line: number('at') } } };
   };
 
@@ -71,12 +71,16 @@ async page => {
       const body = request.postDataJSON();
       say(one, anna.id, body.text); one.messages.at(-1).key = body.key;
       one.members[0].read = one.number;
+      // As the server: a question to everyone starts a run under the message's own key, and every read answers it.
+      if (body.lumen) one.runs = [{ task: id(999), key: body.key, message: one.messages.at(-1).id, created: new Date().toISOString(), state: 'running', question: body.lumen }];
       return send({ seq: one.number });
     }
     if (one && method === 'GET') {
       opened.push([one.n, url.search]);
       if (down === one.n || deaf === one.n && url.searchParams.has('at')) return route.abort('connectionrefused');
       if (slow === one.n) await new Promise(done => setTimeout(done, 900));
+      const wanted = url.searchParams.get('around');
+      if (wanted && !one.messages.some(message => message.id === wanted)) return route.fulfill({ status: 404, json: { detail: 'Diese Nachricht gibt es nicht.' } });
       return send(show(one, url.searchParams));
     }
     if (path === '/api/meetings') return send({ on: false, meetings: [] });
@@ -107,6 +111,11 @@ async page => {
   };
   const text = (one, seq) => page.locator('.ch-stream article').getByText('Nachricht ' + seq + ' in ' + one.name, { exact: true });
   const readOf = one => reads.filter(([n]) => n === one.n).map(([, seq]) => seq);
+  /** Said as read up to here: at once on an idle machine, after 3 to 5 s on one four times slower, so it waits for it. */
+  const readTo = async (one, seq, what) => {
+    for (let i = 0; i < 100 && readOf(one).at(-1) !== seq; i++) await page.waitForTimeout(100);
+    assert(readOf(one).at(-1) === seq, what + ': ' + readOf(one));
+  };
   const around = one => opened.filter(([n, query]) => n === one.n && query.startsWith('?at='));
   const count = one => page.locator('.ch-rows li', { hasText: one.name }).locator('.ch-count');
   const fresh = (one, read) => { one.members[0].read = read; reads.length = 0; opened.length = 0; };
@@ -124,6 +133,7 @@ async page => {
   const pc = { width: 1440, height: 900 }, phone = { width: 390, height: 844 };
   const words = { de: { newest: 'Zu den neuesten', newer: 'Neuere Nachrichten laden' }, en: { newest: 'To the newest', newer: 'Load newer messages' } };
   const button = name => page.getByRole('button', { name, exact: true });
+  const unreachable = page.locator('.ch-composer [role=alert]');
   const picture = name => process.env.BILDER && page.screenshot({ path: 'output/playwright/fern-' + name + '.png' });
 
   for (const [language, label, size] of [['de', 'pc', pc], ['en', 'pc', pc], ['de', 'handy', phone], ['en', 'handy', phone]]) {
@@ -147,7 +157,7 @@ async page => {
             assert(readOf(one).at(-1) === ends[i - 1], 'Nachgeladenes schon gelesen: ' + readOf(one));
           }
           await toEnd();
-          assert(readOf(one).at(-1) === ends[i], 'gelesen bis ' + ends[i] + ' erwartet: ' + readOf(one));
+          await readTo(one, ends[i], 'gelesen bis ' + ends[i] + ' erwartet');
           if (wide && ends[i] < last) { await refresh(); await rest(); assert(await count(one).textContent() === String(last - ends[i]), 'Zahl nach dem Lesen bis ' + ends[i] + ': ' + await count(one).textContent()); }
         }
         await picture(one.n + '-ende-' + language + '-' + label);
@@ -172,13 +182,13 @@ async page => {
       const last = many.number;
       fresh(many, 40);
       await open(many); await atLine(many, 41); await toEnd();
-      assert(readOf(many).at(-1) === 65, 'erster Ausschnitt: ' + readOf(many));
+      await readTo(many, 65, 'erster Ausschnitt');
       reads.length = 0;
       await page.reload(); await atLine(many, 66);
       assert(!readOf(many).length, 'nach dem Neuladen gelesen: ' + readOf(many));
       await button(w.newest).click(); await text(many, last).waitFor(); await rest();
       assert(await gap() < 2, 'nicht am Ende: ' + await gap());
-      assert(readOf(many).at(-1) === last, 'am Ende nicht gelesen: ' + readOf(many));
+      await readTo(many, last, 'am Ende nicht gelesen');
       assert(!await button(w.newest).count(), '„' + w.newest + '“ bleibt');
     });
     await point('4 Neues während des Lesens ' + tag, language, size, async () => {
@@ -208,6 +218,7 @@ async page => {
       await page.locator('.ch-composer textarea').fill(said);
       await page.locator('.ch-composer .ch-send').click();
       await mine.locator('.ch-held').waitFor({ timeout: 8000 });
+      await unreachable.waitFor({ timeout: 8000 });
       await picture('ohne-netz-' + label);
       offline = false;
       await page.evaluate(() => dispatchEvent(new Event('online')));
@@ -216,6 +227,8 @@ async page => {
       assert(many.messages.filter(message => message.text === said).length === 1, 'nicht genau einmal gesendet');
       assert(await mine.count() === 1 && await mine.isVisible(), 'die eigenen Worte sind nicht zu sehen: ' + await mine.count());
       assert(!await mine.locator('.ch-held').count(), 'gesendet und noch als wartend gezeigt');
+      await picture('wieder-netz-' + label);
+      assert(!await unreachable.count(), 'wieder verbunden, und der Fehler vom Sprung bleibt: ' + await unreachable.allInnerTexts());
     });
     await point('6 Faden ' + tag, language, size, async () => {
       fresh(many, 40);
@@ -225,7 +238,7 @@ async page => {
       await page.goBack(); await page.locator('.ch-thread[data-thread="45"]').waitFor(); await rest();
       assert(!readOf(many).length, 'nach dem Faden gelesen: ' + readOf(many));
       await toEnd();
-      assert(readOf(many).at(-1) === 65, 'nach dem Faden bis 65: ' + readOf(many));
+      await readTo(many, 65, 'nach dem Faden bis 65');
     });
     await point('7 Sprung geht vor ' + tag, language, size, async () => {
       fresh(lots, 40);
@@ -286,6 +299,48 @@ async page => {
     await atLine(many, 41);
     assert(!readOf(many).length, 'gelesen: ' + readOf(many));
   });
+  // What the server answered about a jump stays said, also after the next read that works.
+  await point('11 Sprung ins Leere', 'de', pc, async () => {
+    fresh(few, 30);
+    await open(few, '&message=' + id(424242));
+    await rest(); await refresh(); await rest();
+    assert((await unreachable.allInnerTexts()).join() === 'Diese Nachricht gibt es nicht.', 'nicht gesagt: ' + await unreachable.allInnerTexts());
+  });
+  // From the middle, without a connection, „@Lumen“ to everyone: the stand-in card must not go on saying „Lumen arbeitet …“
+  // below the gap. Once the message is stored, its card is where the message is, as for every other one.
+  for (const [language, label, size] of [['de', 'pc', pc], ['en', 'handy', { width: 375, height: 812 }]]) {
+    await point('12 oben ohne Netz Lumen fragen ' + language + ' ' + label, language, size, async () => {
+      const w = words[language], said = '@Lumen wann geht es los, ' + label + '?';
+      const mine = page.locator('.ch-stream article', { hasText: said }), card = page.locator('.ch-stream .ch-lumen');
+      delete many.runs; fresh(many, 40);
+      await open(many); await atLine(many, 41);
+      await page.locator('.ch-composer textarea').fill(said);
+      // „Nur ich“ is remembered per chat: off for this question.
+      const alone = page.locator('.ch-asking button');
+      if (await alone.getAttribute('aria-pressed') === 'true') await alone.click();
+      assert(await alone.getAttribute('aria-pressed') === 'false', '„Nur ich“ noch an');
+      offline = true;
+      await page.locator('.ch-composer .ch-send').click();
+      await mine.locator('.ch-held').waitFor({ timeout: 8000 });
+      assert(!await card.count(), 'wartet auf die Verbindung, und Lumen arbeitet schon');
+      await picture('lumen-ohne-netz-' + label);
+      offline = false;
+      await page.evaluate(() => dispatchEvent(new Event('online')));
+      for (let i = 0; i < 40 && !many.runs; i++) await page.waitForTimeout(250);
+      // Lumen is done and its answer stands in the chat: no card says anything any more.
+      Object.assign(many.runs[0], { state: 'completed', sent: true });
+      await refresh(); await rest(); await toEnd();
+      assert(await button(w.newer).isVisible() && await mine.count() === 1, 'nicht mehr unter „' + w.newer + '“');
+      await picture('lumen-' + label);
+      assert(!await card.count(), 'Lumen ist fertig, und unten steht: ' + (await card.allInnerTexts()).join(' '));
+      // Still at work: the card shows where the message is, once it is on the page.
+      Object.assign(many.runs[0], { state: 'running', sent: false });
+      for (let i = 0; i < 5 && await button(w.newer).count(); i++) { await button(w.newer).click(); await rest(); }
+      await toEnd();
+      assert(await mine.count() === 1 && await card.count() === 1 && await card.locator('[role=status]').isVisible(), 'beim Nachladen nicht einmal mit Karte: ' + await mine.count() + '/' + await card.count());
+      await picture('lumen-geladen-' + label);
+    });
+  }
   assert(!errors.length, 'page errors: ' + errors);
   assert(!failed.length, 'ROT ' + failed.length + ' von ' + (failed.length + done.length) + ': ' + failed.join(' || '));
   return done.length + ' Schritte grün';

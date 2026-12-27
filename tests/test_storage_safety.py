@@ -167,7 +167,7 @@ def test_writer_session_lock_releases_after_success_and_object_failure(monkeypat
         assert value.read() == b'two'
 
 
-def test_vault_requires_storage_and_verified_legacy_migration(monkeypatch, tmp_path, isolated_database, request):
+def test_vault_starts_on_the_normal_storage_and_migrates_legacy_rows_verified(monkeypatch, tmp_path, isolated_database, request):
     import hashlib
     import json
     from uuid import uuid4
@@ -185,13 +185,11 @@ def test_vault_requires_storage_and_verified_legacy_migration(monkeypatch, tmp_p
     client, user = account()
     with connection() as db:
         db.execute("UPDATE users SET admin=true WHERE id=%s", (user["id"],))
-    assert not client.get("/api/vault/storage").json()["ready"]
+    assert client.get("/api/vault/storage").json()["ready"]
     data = bytes.fromhex("03d9a29a67fb4bb501000400") + b"synthetic-legacy"
     identity = str(uuid4())
     digest = hashlib.sha256(data).hexdigest()
     route = "/api/vault/personal/versions/"
-    assert client.post(route + str(uuid4()), content=data).status_code == 409
-    assert client.post("/api/vault/shared", json={"title": "blocked"}).status_code == 409
     with connection() as db:
         db.execute(
             "INSERT INTO vault_versions(id,user_id,current,sha256,data,size) VALUES(%s,%s,true,%s,%s,%s)",
@@ -203,13 +201,16 @@ def test_vault_requires_storage_and_verified_legacy_migration(monkeypatch, tmp_p
     )
     assert r.status_code == 200
     target_id = r.json()["id"]
-    # A different folder on the same physical filesystem must be rejected.
+    # A folder on the server's own filesystem: refused for backups, a choice for the vault.
     native_restart(request, tmp_path / "local")
-    rejected = client.put("/api/storage/classes/vault", json={"target_id": target_id})
+    rejected = client.put("/api/storage/classes/backup", json={"target_id": target_id})
     assert rejected.status_code == 409
     assert rejected.json()["detail"].startswith("Dieses Verzeichnis liegt auf der System-Datenpartition.")
-    native_restart(request, None)  # Server data on the checkout volume again.
     assert client.put("/api/storage/classes/vault", json={"target_id": target_id}).status_code == 200
+    own = client.post("/api/vault/shared", json={"title": "same disk"})
+    assert own.status_code == 200, own.text
+    assert client.get("/api/vault/storage").json()["ready"]
+    native_restart(request, None)  # Server data on the checkout volume again.
     migration = "/api/vault/storage/migrate/personal/" + identity
     assert client.post(migration, json={}).status_code == 200
     assert client.post(migration, json={}).json()["already"]

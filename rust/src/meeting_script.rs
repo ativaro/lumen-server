@@ -516,9 +516,10 @@ pub async fn closing() {
     }
 }
 
-/// The server has started: minutes of a meeting with a gap wait their minute from now (`meetings_resumed`).
+/// The server has started: minutes of a meeting with a gap wait their minute from now (`meetings_resumed`). Not before
+/// Lumen has opened after an update: the worker, which waits until then, does this before its first tick.
 pub async fn resumed(db: &Database) {
-    if db.meetings_resumed().await.is_err() {
+    if !crate::server_updates::maintenance() && db.meetings_resumed().await.is_err() {
         eprintln!("lumen-backend warning: the minutes of a meeting were not held back");
     }
 }

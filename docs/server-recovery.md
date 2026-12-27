@@ -129,8 +129,8 @@ Docker socket through it. The commands shown here are not an automatic restore
 of every arbitrary container/Kubernetes setup.
 
 
-Storage update 061: new vault ciphertext requires explicitly configured additional
-storage; old database ciphertext remains readable until verified migration. Opt-in encrypted file objects require the original server key. Recovery now requires the object
+Storage update 061: new vault ciphertext goes to the storage assigned to vaults (since update 478 the
+normal storage unless another target was chosen); old database ciphertext remains readable until verified migration. Opt-in encrypted file objects require the original server key. Recovery now requires the object
 catalogue, original LUMEN_SECRET_KEY and all external targets; external targets are
 not copied by the existing server recovery bundle. Do not roll back to pre-061
 images after new encrypted writes or migration. See [storage](storage.md).

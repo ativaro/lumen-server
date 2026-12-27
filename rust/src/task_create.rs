@@ -658,6 +658,10 @@ async fn submit_to(
         crate::project_chat::inherit(tx, id, project, &intent.attachments, origin, false).await?;
     }
     task_read::audio_sources(tx, id).await?;
+    // A closed run takes nothing of the conversation along, a Code turn names its materials only.
+    if intent.parent_id.is_some() && intent.quellen.is_none() && budgeted {
+        crate::conversation_context::weigh(tx, id).await?;
+    }
     if intent.target == "server" {
         sqlx::query("INSERT INTO outbox(task_id) VALUES($1)")
             .bind(id)
@@ -934,7 +938,7 @@ pub(crate) async fn inbox_chat(
         prompt,
         parent,
         key,
-        &json!([snapshot]),
+        (&[], &json!([snapshot])),
         origin,
         Start::Person,
     )
@@ -960,7 +964,7 @@ pub(crate) async fn infrastructure(
         (prompt, Some(said)),
         None,
         key,
-        &json!([]),
+        (&[], &json!([])),
         origin,
         start,
     )
@@ -972,11 +976,11 @@ pub(crate) async fn personal_turn(
     prompt: String,
     parent: Option<Uuid>,
     key: String,
-    attachments: &Value,
+    attached: (&[crate::task_sources::Source], &Value),
     origin: &str,
     start: Start,
 ) -> Result<Uuid, ApiError> {
-    turn(tx, (prompt, None), parent, key, attachments, origin, start).await
+    turn(tx, (prompt, None), parent, key, attached, origin, start).await
 }
 
 async fn turn(
@@ -984,7 +988,8 @@ async fn turn(
     (prompt, said): (String, Option<Value>),
     parent: Option<Uuid>,
     key: String,
-    attachments: &Value,
+    // What she attached: the references, checked again where the task is written, and what was read of them.
+    (references, attachments): (&[crate::task_sources::Source], &Value),
     origin: &str,
     start: Start,
 ) -> Result<Uuid, ApiError> {
@@ -992,6 +997,7 @@ async fn turn(
         serde_json::from_value(json!({"prompt":prompt,"parent_id":parent,"idempotency_key":key}))
             .map_err(|_| invalid())?;
     intent.said = said;
+    intent.attachments = references.to_vec();
     intent.validate()?;
     let owner = Owner(tx.session.id, None);
     submit_to(
@@ -1114,8 +1120,8 @@ pub(crate) async fn code_turn(
     .await
 }
 
-/// Source snapshots for a Code producer are read before its writer order is entered again.
-pub(crate) async fn code_attachments(
+/// Source snapshots for a Code turn or a question from a chat are read before the writer order is entered again.
+pub(crate) async fn read_attachments(
     db: &Database,
     mut tx: RequestTransaction,
     headers: &axum::http::HeaderMap,
@@ -1153,7 +1159,7 @@ pub(crate) async fn code_attachments(
         Ok(Err(error)) => crate::project_source::decoder(error).map(Err),
         Err(_) => Err(ApiError(
             StatusCode::GATEWAY_TIMEOUT,
-            "Das Lesen dieser Auswahl dauert zu lange. Bitte weniger Quellen auswählen.",
+            "Das Lesen dieser Auswahl dauert zu lange. Bitte weniger auswählen oder als Verknüpfung hinzufügen.",
         )),
     }
 }
@@ -1614,7 +1620,7 @@ pub(crate) async fn media_tool(
         .map_err(|_| {
             ApiError(
                 StatusCode::GATEWAY_TIMEOUT,
-                "Das Lesen dieser Auswahl dauert zu lange. Bitte weniger Quellen auswählen.",
+                "Das Lesen dieser Auswahl dauert zu lange. Bitte weniger auswählen oder als Verknüpfung hinzufügen.",
             )
         })?;
         let (prepared, attachments) = match prepared {
@@ -1791,7 +1797,7 @@ async fn admit(
             Err(_) => {
                 return Err(ApiError(
                     StatusCode::GATEWAY_TIMEOUT,
-                    "Das Lesen dieser Auswahl dauert zu lange. Bitte weniger Quellen auswählen.",
+                    "Das Lesen dieser Auswahl dauert zu lange. Bitte weniger auswählen oder als Verknüpfung hinzufügen.",
                 ));
             }
         };

@@ -11,7 +11,7 @@ use crate::{
     access::{Database, Device, Error, RequestTransaction},
     api::{ApiError, invalid},
     audio_records,
-    chat::{NO_MESSAGE, begin, input, managed, names, only, room},
+    chat::{BETWEEN, NO_MESSAGE, begin, input, managed, names, only, room},
     code_library, document_index, document_source, drive_share,
     file_storage::Location,
     inbox_messages, inbox_tasks,
@@ -422,9 +422,12 @@ macro_rules! stands {
         "m.withdrawn IS NULL AND EXISTS(SELECT 1 FROM chat_members s WHERE s.chat_id=m.chat_id AND s.user_id=m.sender_id AND s.since<m.seq)"
     };
 }
-/// A reference (`l`) of a message (`m`) that is let be read. Whether the thing still is theirs is asked as them
-/// (`theirs`, `lent`).
-const LENT: &str = concat!("l.how='shared' AND l.readable AND ", stands!());
+/// A reference (`l`) of a message (`m`) that is let be read; of one let be read later on an older message, only for
+/// who was in the chat then (`lumen_chat_back`). Whether the thing still is theirs is asked as them (`theirs`, `lent`).
+const LENT: &str = concat!(
+    "l.how='shared' AND l.readable AND (l.opened IS NULL OR m.seq>lumen_chat_since(m.chat_id) OR lumen_chat_back(m.chat_id,m.seq,l.opened)) AND ",
+    stands!()
+);
 /// A message (`m`) whose own file is let be read: its sender said so with it or later (`turn`), and it is no recording.
 const GIVEN: &str = concat!("m.file->'read'='true' AND m.voice IS NULL AND ", stands!());
 
@@ -568,14 +571,16 @@ pub(crate) async fn lent_in(
     tx: &mut RequestTransaction,
     chat: Uuid,
     numbers: &[i64],
+    along: Option<Uuid>,
 ) -> Result<HashMap<i64, Vec<Value>>, ApiError> {
     type Row = (i64, Uuid, i16, String, Uuid, Option<String>);
     let rows: Vec<Row> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT m.seq,m.sender_id,l.position,l.kind,l.resource_id,{UNTIL} FROM chat_links l JOIN chat_messages m ON m.id=l.message_id WHERE m.chat_id=$1 AND m.seq=ANY($2) AND {LENT} UNION ALL SELECT m.seq,m.sender_id,$3::smallint,'attachment',(m.file->>'id')::uuid,NULL FROM chat_messages m WHERE m.chat_id=$1 AND m.seq=ANY($2) AND {GIVEN} ORDER BY 1,3"
+        "SELECT m.seq,m.sender_id,l.position,l.kind,l.resource_id,{UNTIL} FROM chat_links l JOIN chat_messages m ON m.id=l.message_id WHERE m.chat_id=$1 AND m.seq=ANY($2) AND lumen_chat_all_saw($4,m.seq,l.opened) AND {LENT} UNION ALL SELECT m.seq,m.sender_id,$3::smallint,'attachment',(m.file->>'id')::uuid,NULL FROM chat_messages m WHERE m.chat_id=$1 AND m.seq=ANY($2) AND {GIVEN} ORDER BY 1,3"
     )))
     .bind(chat)
     .bind(numbers)
     .bind((ATTACHED - 1) as i16)
+    .bind(along)
     .fetch_all(tx.connection())
     .await?;
     let wanted: Vec<Sent> = rows
@@ -615,6 +620,10 @@ pub(crate) struct Inside<'a> {
     pub to: Option<&'a str>,
     /// Only messages after this number, and before `below`.
     pub after: i64,
+    /// Only these numbers (an `int8multirange`), for what is said where others read along, and that chat: of what
+    /// was let be read later, only what each of them was there for.
+    pub only: Option<&'a str>,
+    pub along: Option<Uuid>,
     pub below: Option<i64>,
     /// For Lumen the chat its run was asked from: what is closed to it opens there only. `None` for a person.
     pub lumen: Option<Option<Uuid>>,
@@ -649,7 +658,7 @@ pub(crate) async fn found(
     // The places that refer to something or carry a file holding the words, found past row security as
     // `lumen_chat_find` does (migration 450); what of them may be looked into is decided here, under it.
     let places: Vec<i64> = sqlx::query_scalar(
-        "SELECT lumen_chat_carrying($1,$2::text::timestamptz,$3::text::timestamptz,$4,$5,$6,$7,$8)",
+        "SELECT seq FROM lumen_chat_carrying($1,$2::text::timestamptz,$3::text::timestamptz,$4,$5,$6,$7,$8) AS carrying(seq) WHERE $9::int8multirange IS NULL OR seq<@$9::int8multirange",
     )
     .bind(asked.person)
     .bind(asked.from)
@@ -659,6 +668,7 @@ pub(crate) async fn found(
     .bind(asked.below)
     .bind(&patterns)
     .bind(asked.words)
+    .bind(asked.only)
     .fetch_all(tx.connection())
     .await?;
     if places.is_empty() {
@@ -677,11 +687,12 @@ pub(crate) async fn found(
         (left, step) = (later, step * 4);
         // The messages are read once, under row security, for both ways a message lets something be read.
         let rows: Vec<Row> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-            "WITH m AS MATERIALIZED (SELECT seq,id,chat_id,sender_id,file,voice,withdrawn,created,links FROM chat_messages WHERE seq=ANY($1)) SELECT m.seq,m.chat_id,m.sender_id,l.position,l.kind,l.resource_id,{UNTIL},to_jsonb(m.created)#>>'{{}}' FROM chat_links l JOIN m ON m.id=l.message_id AND m.links>0 WHERE l.kind=ANY($2) AND {LENT} UNION ALL SELECT m.seq,m.chat_id,m.sender_id,$3::smallint,'attachment',(m.file->>'id')::uuid,NULL,to_jsonb(m.created)#>>'{{}}' FROM m WHERE {GIVEN} ORDER BY 1 DESC,4"
+            "WITH m AS MATERIALIZED (SELECT seq,id,chat_id,sender_id,file,voice,withdrawn,created,links FROM chat_messages WHERE seq=ANY($1)) SELECT m.seq,m.chat_id,m.sender_id,l.position,l.kind,l.resource_id,{UNTIL},to_jsonb(m.created)#>>'{{}}' FROM chat_links l JOIN m ON m.id=l.message_id AND m.links>0 WHERE l.kind=ANY($2) AND lumen_chat_all_saw($4,m.seq,l.opened) AND {LENT} UNION ALL SELECT m.seq,m.chat_id,m.sender_id,$3::smallint,'attachment',(m.file->>'id')::uuid,NULL,to_jsonb(m.created)#>>'{{}}' FROM m WHERE {GIVEN} ORDER BY 1 DESC,4"
         )))
         .bind(now)
         .bind(SEARCHED.as_slice())
         .bind((ATTACHED - 1) as i16)
+        .bind(asked.along)
         .fetch_all(tx.connection())
         .await?;
         let mut groups: BTreeMap<Of, Vec<Uuid>> = BTreeMap::new();
@@ -914,17 +925,19 @@ async fn blind(
     if wanted.is_empty() {
         return Ok(out);
     }
-    let others: Vec<(Uuid, i64)> = sqlx::query_as("SELECT user_id,since FROM chat_members WHERE chat_id=$1 AND user_id<>lumen_uid() ORDER BY joined,user_id")
+    let numbers: Vec<i64> = wanted.iter().map(|row| row.0).collect();
+    let others: Vec<(Uuid, Vec<i64>)> = sqlx::query_as("SELECT m.user_id,array_agg(r.number) FROM lumen_chat_readers($1,$2) r JOIN chat_members m ON m.chat_id=$1 AND m.user_id=r.person WHERE m.user_id<>lumen_uid() GROUP BY m.user_id,m.joined ORDER BY m.joined,m.user_id")
         .bind(chat)
+        .bind(numbers)
         .fetch_all(tx.connection())
         .await?;
     let keys: Vec<Key> = wanted.iter().map(|row| row.1.clone()).collect();
     let me = tx.session.id;
-    for (person, since) in others.into_iter().filter(|row| known.contains_key(&row.0)) {
+    for (person, reads) in others.into_iter().filter(|row| known.contains_key(&row.0)) {
         act_as(tx, person).await?;
         let theirs = cards(tx, &keys).await?;
         for (without, (seq, key)) in out.iter_mut().zip(wanted) {
-            if since < *seq && !theirs.contains_key(key) {
+            if reads.contains(seq) && !theirs.contains_key(key) {
                 without.push(person);
             }
         }
@@ -955,8 +968,9 @@ pub(crate) async fn shown(
         Option<String>,
         bool,
         bool,
+        bool,
     );
-    let rows: Vec<Row> = sqlx::query_as(sqlx::AssertSqlSafe(format!("SELECT l.message_id,l.how,l.kind,l.resource_id,m.seq,m.sender_id=lumen_uid(),l.added_by=lumen_uid(),m.sender_id,coalesce({LENT},false),{UNTIL},l.ended,l.writable FROM chat_links l JOIN chat_messages m ON m.id=l.message_id WHERE m.chat_id=$1 AND m.seq>=$2 AND m.seq<=$3 AND (l.how<>'shared' OR m.withdrawn IS NULL) ORDER BY m.seq,l.created,l.position")))
+    let rows: Vec<Row> = sqlx::query_as(sqlx::AssertSqlSafe(format!("SELECT l.message_id,l.how,l.kind,l.resource_id,m.seq,m.sender_id=lumen_uid(),l.added_by=lumen_uid(),m.sender_id,coalesce({LENT},false),{UNTIL},l.ended,l.writable,m.seq>lumen_chat_since(m.chat_id) FROM {BETWEEN} JOIN chat_links l ON l.message_id=m.id WHERE l.how<>'shared' OR m.withdrawn IS NULL ORDER BY m.seq,l.created,l.position")))
         .bind(chat)
         .bind(from)
         .bind(upto)
@@ -968,8 +982,11 @@ pub(crate) async fn shown(
     let lent: Vec<Sent> = (0..rows.len()).filter(|&at| rows[at].8).map(sent).collect();
     let lent = theirs(tx, &lent).await?;
     let readable = |at: usize| rows[at].8.then(|| lent.get(&sent(at))).flatten();
+    // Of what she wrote before she was away, nothing is let be read again (`stands!`), so nothing is offered for it.
     let own: Vec<usize> = (0..rows.len())
-        .filter(|&at| rows[at].5 && rows[at].1 == "shared" && seen.contains_key(&keys[at]))
+        .filter(|&at| {
+            rows[at].5 && rows[at].12 && rows[at].1 == "shared" && seen.contains_key(&keys[at])
+        })
         .collect();
     let hidden: Vec<usize> = own
         .iter()
@@ -1227,7 +1244,8 @@ pub(crate) async fn linked(
     // @Lumen from in this conversation. Row security keeps the first two to the caller's chats and to what was
     // written since they joined; her runs stay hers after she left a chat, so the third asks whether she is in it.
     // the second part reads every message the caller may see; keep a column to index once chats grow large.
-    let places: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('chat',p.chat_id,'how',p.how,'message',p.message_id,'sender',m.sender_id,'text',left(lumen_chat_words(m),80),'created',coalesce(m.created,p.created)) || CASE WHEN p.readable AND $4 THEN jsonb_build_object('readable',true) ELSE '{}'::jsonb END FROM (SELECT chat_id,message_id,how,created,readable AND added_by=lumen_uid() AS readable FROM chat_links WHERE kind=$1 AND resource_id=ANY($2) AND ($1<>'vault_entry' OR added_by=lumen_uid()) UNION ALL SELECT chat_id,id,'shared',created,false FROM chat_messages WHERE $1='file' AND file->>'id'=ANY($3) UNION ALL SELECT r.chat_id,r.message_id,'asked',r.created,false FROM chat_runs r JOIN tasks t ON t.id=r.task_id WHERE $1='conversation' AND t.conversation_id=ANY($2) AND lumen_chat_since(r.chat_id) IS NOT NULL) p LEFT JOIN chat_messages m ON m.id=p.message_id WHERE p.how<>'shared' OR m.withdrawn IS NULL ORDER BY coalesce(m.created,p.created) DESC LIMIT 50")
+    // Her word stands only for what she wrote since she last joined (`stands!`).
+    let places: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('chat',p.chat_id,'how',p.how,'message',p.message_id,'sender',m.sender_id,'text',left(lumen_chat_words(m),80),'created',coalesce(m.created,p.created)) || CASE WHEN p.readable AND $4 AND m.seq>lumen_chat_since(m.chat_id) THEN jsonb_build_object('readable',true) ELSE '{}'::jsonb END FROM (SELECT chat_id,message_id,how,created,readable AND added_by=lumen_uid() AS readable FROM chat_links WHERE kind=$1 AND resource_id=ANY($2) AND ($1<>'vault_entry' OR added_by=lumen_uid()) UNION ALL SELECT chat_id,id,'shared',created,false FROM chat_messages WHERE $1='file' AND file->>'id'=ANY($3) UNION ALL SELECT r.chat_id,r.message_id,'asked',r.created,false FROM chat_runs r JOIN tasks t ON t.id=r.task_id WHERE $1='conversation' AND t.conversation_id=ANY($2) AND lumen_chat_since(r.chat_id) IS NOT NULL) p LEFT JOIN chat_messages m ON m.id=p.message_id WHERE p.how<>'shared' OR m.withdrawn IS NULL ORDER BY coalesce(m.created,p.created) DESC LIMIT 50")
         .bind(&key.0)
         .bind(&ids)
         .bind(ids.iter().map(Uuid::to_string).collect::<Vec<_>>())
@@ -1284,7 +1302,7 @@ pub(crate) async fn open_up(
     }
     // The page names what its card shows; the message may have been sent with an earlier version of that file.
     let ids = versions(&mut tx, &thing.kind, thing.id).await?;
-    let seq: i64 = sqlx::query_scalar("SELECT m.seq FROM chat_links l JOIN chat_messages m ON m.id=l.message_id WHERE m.chat_id=$1 AND m.id=$2 AND m.sender_id=lumen_uid() AND m.withdrawn IS NULL AND l.how='shared' AND l.kind=$3 AND l.resource_id=ANY($4)")
+    let seq: i64 = sqlx::query_scalar("SELECT m.seq FROM chat_links l JOIN chat_messages m ON m.id=l.message_id WHERE m.chat_id=$1 AND m.id=$2 AND m.sender_id=lumen_uid() AND m.seq>lumen_chat_since(m.chat_id) AND m.withdrawn IS NULL AND l.how='shared' AND l.kind=$3 AND l.resource_id=ANY($4)")
         .bind(chat)
         .bind(message)
         .bind(&thing.kind)

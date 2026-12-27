@@ -827,6 +827,6 @@ impl Database {
         key: &str,
         source: std::fs::File,
     ) -> Result<(), ApiError> {
-        crate::file_write::put(&self.storage_url, target, key, source, false, false).await
+        crate::file_write::put(&self.storage_url, target, key, source, false).await
     }
 }

@@ -1,13 +1,25 @@
 //! Optional services in the same signed cohort, Compose project and restic snapshot.
 //! Only the backend knows how to authenticate to a mailbox.
-use crate::{bridge_versions::Bridges, model::Release, runtime::Runtime};
+use crate::{
+    bridge_versions::Bridges,
+    model::{Images, Release, digest_of},
+    runtime::Runtime,
+};
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
-use std::{collections::BTreeMap, fs, path::Path};
+use std::{collections::BTreeMap, fs, path::Path, sync::atomic::Ordering};
 
 const LABEL: &str = "org.lumen.bridge";
 const ROLES: [&str; 2] = ["proton_mail", "proton_dav"];
 pub(crate) type Services = BTreeMap<String, String>;
+
+/// Whether the new version names another Proton image than the installed one. Only then does a cluster compare the
+/// running services with what the new version names.
+pub(crate) fn proton_changes(installed: &Images, next: &Images) -> bool {
+    ROLES
+        .iter()
+        .any(|role| installed.get(*role) != next.get(*role))
+}
 
 fn services(root: &Path, data: &Value, release: &Release) -> Result<Services> {
     let mut managed = Services::new();
@@ -54,17 +66,20 @@ fn services(root: &Path, data: &Value, release: &Release) -> Result<Services> {
         );
         managed.insert(name.clone(), role.to_owned());
     }
-    ensure!(
-        ROLES.iter().all(|r| managed.values().any(|v| v == r)),
-        "Bridge-Dienste unvollständig."
-    );
     Ok(managed)
 }
 
 impl Runtime {
-    pub(crate) fn bridge_contract(old: Option<&Release>, next: &Release) -> Result<()> {
+    /// Whether this installation has Proton services, by the last look: `proton_services` with Docker, `seen` in a
+    /// cluster. Before any look it counts as one that has them.
+    pub(crate) fn has_proton(&self) -> bool {
+        self.proton.load(Ordering::Relaxed)
+    }
+    /// Where there are no Proton services, there is no data of theirs to keep readable.
+    pub(crate) fn bridge_contract(&self, old: Option<&Release>, next: &Release) -> Result<()> {
         ensure!(
-            Bridges::permits(old.and_then(|a| a.bridges.as_ref()), next.bridges.as_ref()),
+            Bridges::permits(old.and_then(|a| a.bridges.as_ref()), next.bridges.as_ref())
+                || !self.has_proton(),
             "Die Bridge-Dienste benötigen eine getrennte Einrichtung oder Datenmigration."
         );
         Ok(())
@@ -79,84 +94,35 @@ impl Runtime {
             .await?;
         services(&self.root, &serde_json::from_str(&rendered)?, release)
     }
-    pub(crate) async fn check_bridges(
-        &self,
-        release: &Release,
-        expected: &Services,
-    ) -> Result<String> {
-        for (name, role) in expected {
-            let ids = self.compose(&["ps", "-q", name]).await?;
-            let mut iter = ids.split_whitespace();
-            let id = iter.next().context("Bridge nicht gestartet.")?;
-            ensure!(
-                iter.next().is_none() && id.bytes().all(|c| c.is_ascii_hexdigit()),
-                "Die Bridge-Version ist nicht eindeutig."
-            );
-            let actual = self
-                .docker(&[
-                    "inspect",
-                    "--format",
-                    r#"[{{json .Config.Image}},{{json .State.Health.Status}},{{json .Mounts}}]"#,
-                    id,
-                ])
-                .await?;
-            let actual: Value = serde_json::from_str(&actual)?;
-            ensure!(
-                actual[0] == release.images[role] && actual[1] == "healthy",
-                "Laufende Bridge stimmt nicht mit der geprüften Version überein."
-            );
-            let storage = self.root.join("bridges").join(name);
-            let mut mounts = actual[2]
-                .as_array()
-                .context("Bridge-Speicher unbekannt.")?
-                .iter()
-                .filter(|m| m["RW"] == true && m["Type"] != "tmpfs");
-            let state = mounts.next().context("Bridge-Daten fehlen.")?;
-            ensure!(
-                mounts.next().is_none()
-                    && state["Type"] == "bind"
-                    && state["Source"].as_str() == storage.to_str(),
-                "Laufende Bridge verwendet anderen Speicher."
-            );
-        }
-        let result = self
-            .compose(&[
-                "exec",
-                "-T",
-                "api",
-                "/usr/local/bin/lumen-backend",
-                "update-probe",
-                "bridges",
-            ])
-            .await
-            .context("Bridge-Prüfung fehlgeschlagen. Mail, Kalender und Kontakte prüfen.")?;
-        let proof = result.trim();
-        ensure!(
-            proof.len() == 64 && proof.bytes().all(|c| c.is_ascii_hexdigit()),
-            "Bridge-Prüfbeleg fehlt."
-        );
-        Ok(proof.into())
+    /// The Proton services in what one version renders with the operator's files, by Compose name, each with the image
+    /// it runs: its digest, else its whole name. Their label says which they are, whether or not a version names them.
+    pub(crate) async fn proton_of(&self, version: &Path) -> Result<Services> {
+        let rendered = self
+            .compose_of(version, &["config", "--format", "json"])
+            .await?;
+        let data: Value = serde_json::from_str(&rendered)?;
+        Ok(data["services"]
+            .as_object()
+            .context("Compose-Dienste fehlen.")?
+            .iter()
+            .filter(|(_, service)| service["labels"][LABEL].is_string())
+            .map(|(name, service)| {
+                let image = service["image"].as_str().unwrap_or_default();
+                (name.clone(), digest_of(image).unwrap_or(image).to_owned())
+            })
+            .collect())
     }
-    pub(crate) async fn confirm_bridges(
-        &self,
-        release: Option<&Release>,
-        before: Option<&str>,
-    ) -> Result<()> {
-        if let Some(r) = release.filter(|r| r.bridges.is_some()) {
-            let services = self.bridge_services(&self.root, r).await?;
-            let after = self.check_bridges(r, &services).await?;
-            ensure!(
-                Some(after.as_str()) == before,
-                "Die Zuordnung der Bridge-Konten hat sich geändert."
-            );
-        } else {
-            ensure!(before.is_none(), "Die Bridge-Version fehlt.")
-        }
-        Ok(())
+    /// The Proton services of the installed version with Docker; `has_proton` remembers whether there are any.
+    pub(crate) async fn proton_services(&self) -> Result<Services> {
+        let found = self.proton_of(&self.root).await?;
+        self.proton.store(!found.is_empty(), Ordering::Relaxed);
+        Ok(found)
     }
+
     /// A snapshot restore overlays files. Move the unsuccessful state aside
-    /// so new files never survive in an older service's directory.
-    pub(crate) fn quarantine_bridges(&self) -> Result<()> {
+    /// so new files never survive in an older service's directory. Once for one
+    /// backup: what a restore that was cut off left behind is a copy of it.
+    pub(crate) fn quarantine_bridges(&self, snapshot: &str) -> Result<()> {
         let dir = self.root.join("bridges");
         match fs::symlink_metadata(&dir) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -166,14 +132,14 @@ impl Runtime {
             ),
             Err(e) => return Err(e.into()),
         }
-        let saved = self.home.join(format!(
-            "bridges.failed-{}",
-            chrono::Utc::now()
-                .timestamp_nanos_opt()
-                .context("Keine Uhrzeit.")?
-        ));
-        ensure!(!saved.exists(), "Sicherungsziel belegt.");
-        fs::rename(dir, saved)?;
+        let saved = self
+            .home
+            .join(format!("bridges.failed-{}", &snapshot[..12]));
+        if saved.exists() {
+            fs::remove_dir_all(dir)?;
+        } else {
+            fs::rename(dir, saved)?;
+        }
         Ok(())
     }
 }

@@ -542,10 +542,20 @@ pub(crate) async fn create(
         entry_revision: i64,
         #[serde(default)]
         remote: Option<String>,
+        /// The access to a private repository, saved once the clone worked.
+        #[serde(default)]
+        access: Option<crate::code_git_access::Access>,
     }
     let id = identity(&id)?;
     let (headers, method, uri, value) = input(&db, request).await?;
     let body: Create = parse(value)?;
+    let host = body
+        .remote
+        .as_deref()
+        .and_then(crate::code_git_access::origin);
+    if let Some(access) = &body.access {
+        access.check()?;
+    }
     let r = Call {
         db: &db,
         headers: &headers,
@@ -564,10 +574,15 @@ pub(crate) async fn create(
         return Ok(Json(json!({"head":head})));
     }
     let owner = tx.session.id;
+    let saved = match (&body.access, &host) {
+        (None, Some(host)) => crate::code_git_access::saved(&mut tx, host).await?,
+        _ => None,
+    };
     r.finish(tx).await?;
     // With a Git address the runtime clones from a foreign server: the entry is free meanwhile. Asking twice is
     // harmless, the runtime keeps the folder it already made.
-    let body_remote = json!({"remote":body.remote});
+    let body_remote =
+        json!({"remote":body.remote, "access": body.access.as_ref().or(saved.as_ref())});
     let result = runtime(owner, id, Method::POST, "create", Some(body_remote), None).await?;
     let (mut tx, item) = r.authorized(true, false).await?;
     if item["revision"] != json!(body.entry_revision) {
@@ -586,6 +601,9 @@ pub(crate) async fn create(
     .bind(result["head"].as_str())
     .execute(tx.connection())
     .await?;
+    if let (Some(access), Some(host)) = (&body.access, &host) {
+        crate::code_git_access::save(&mut tx, host, access).await?;
+    }
     r.finish(tx).await?;
     Ok(Json(result))
 }
@@ -730,7 +748,9 @@ pub(crate) async fn execution_targets(
     let tx = r.check(true).await?;
     let owner = tx.session.id;
     r.finish(tx).await?;
-    let result = runtime(owner, r.id, Method::GET, "execution", None, None).await?;
+    let mut result = runtime(owner, r.id, Method::GET, "execution", None, None).await?;
+    // The server knows this, not the runner: whether previews open in a window of their own.
+    result["preview_window"] = crate::code_preview::configured(&db).is_some().into();
     let tx = r.check(true).await?;
     r.finish(tx).await?;
     Ok(Json(result))
@@ -829,7 +849,7 @@ pub(crate) async fn turns(
     let (mut tx, _) = r.authorized(true, false).await?;
     // Her words only where the conversation shows them from this list: waiting, or ended without an answer the engine
     // kept. The list is read every few seconds, and an order can be long.
-    let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('session_id',n.session_id,'mode',n.mode,'id',t.id,'state',t.state,'created',t.created,'prompt',CASE WHEN t.state IN ('queued','failed','interrupted') THEN t.prompt ELSE '' END,'model',t.model,'error',t.error) FROM code_native_turns n JOIN tasks t ON t.id=n.task_id WHERE n.entry_id=$1 ORDER BY n.created DESC LIMIT 51 OFFSET $2")
+    let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('session_id',n.session_id,'mode',n.mode,'id',t.id,'state',t.state,'created',t.created,'prompt',CASE WHEN t.state IN ('queued','failed','interrupted') THEN t.prompt ELSE '' END,'model',t.model,'error',t.error,'shortened',t.engine_trace->'shortened') FROM code_native_turns n JOIN tasks t ON t.id=n.task_id WHERE n.entry_id=$1 ORDER BY n.created DESC LIMIT 51 OFFSET $2")
         .bind(id).bind(offset).fetch_all(tx.connection()).await?;
     let next = (rows.len() > 50).then_some(offset + 50);
     let mut items: Vec<Value> = rows.into_iter().take(50).map(|r| r.0).collect();
@@ -1110,7 +1130,7 @@ pub(crate) async fn start_turn(
         }
         let destination = crate::file_upload::Owner(tx.session.id, None);
         let reopen = crate::task_sources::Reopen::Code(&headers, bridge);
-        match crate::task_sources::prepare_whole(&db, tx, reopen, &sources, &destination).await {
+        match crate::task_sources::prepare(&db, tx, reopen, &sources, &destination).await {
             Ok((prepared, snapshots)) => {
                 prepared.commit().await?;
                 snapshots

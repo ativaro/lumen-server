@@ -270,6 +270,13 @@ async (page, screenshot) => {
       await from(); await goTo(other); await end();
       await walk('other chat', 'Werkstatt', 'Gartenhaus', 'conversations');
     });
+    await trial(size + ', new messages in another chat', async () => {
+      await from(); await goTo(other, { task: 'new' });
+      await screenshot?.(size + '-neu-in-besprechung');
+      check(await page.locator('.ch-head h2', { hasText: 'Werkstatt' }).isVisible(), 'The notified chat is hidden');
+      check(!await page.evaluate(() => window.left), 'Opening the chat ended the meeting');
+      await end();
+    });
     await trial(size + ', thread before, left', async () => {
       await from(true); await leaveThread(); await end();
       await walk('thread before, left', 'Gartenhaus', 'conversations');

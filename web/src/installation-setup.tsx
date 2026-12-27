@@ -53,8 +53,8 @@ export function InstallationSetup({ done }: { done: () => void }) {
         {!progress ? <p role="status">{tr("Einrichtung wird geladen …")}</p> : <>
           <h2 ref={title} tabIndex={-1}>{tr(steps[progress.step])}</h2>
           {progress.step === 0 && <ProviderSetup admin onVerified={setVerified}/>}
-          {progress.step === 1 && <><p>{tr("Zusätzliche Laufwerke, NAS oder S3 verbinden. Ohne zusätzliches Speicherziel bleiben die Einstellungen erreichbar; Vault und Sicherungen benötigen dafür einen geprüften Speicher.")}</p><StorageSettings/></>}
-          {progress.step === 2 && <><p>{tr("Verbinde Lumen Desktop oder Lumen Mobile. Du prüfst und bestätigst die Rechte für jedes Gerät selbst.")}</p><Devices action={async fn => { try { await fn(); } catch (e) { setError((e as Error).message); } }}/></>}
+          {progress.step === 1 && <><p>{tr("Zusätzliche Laufwerke, NAS oder S3 verbinden. Das geht auch später: Ohne eigenes Ziel liegen Fotos und Tresore auf dem normalen Speicher des Servers. Nur Sicherungen brauchen ein zusätzliches Ziel.")}</p><StorageSettings/></>}
+          {progress.step === 2 && <><p>{tr("Optional: Lumen läuft auch ganz im Browser. Verbindest du Lumen Desktop oder Lumen Mobile, prüfst und bestätigst du die Rechte für jedes Gerät selbst.")}</p><Devices action={async fn => { try { await fn(); } catch (e) { setError((e as Error).message); } }}/></>}
           <footer>
             <button className="secondary" disabled={busy || progress.step === 0} onClick={() => void advance(progress.step - 1)}><ChevronLeft size={16}/>{tr("Zurück")}</button>
             <div>{progress.step < 2 && <button className="text-button" disabled={busy} onClick={() => void advance(progress.step + 1)}>{tr("Später einrichten")}</button>}

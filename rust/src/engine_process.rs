@@ -565,6 +565,11 @@ fn config(cfg: &Value, root: &Path, runtime: Option<&Runtime>) -> Result<Value, 
     };
     if !key.is_empty() && !provider.is_empty() {
         out["provider"] = json!({provider:{"options":{"apiKey":key}}});
+        // Debug builds only, as `taskexec_engine::endpoint`: no test asks a real provider.
+        #[cfg(debug_assertions)]
+        if let Ok(stand_in) = std::env::var("LUMEN_TEST_PROVIDER_ADDRESS") {
+            out["provider"][provider]["options"]["baseURL"] = json!(stand_in);
+        }
     }
     let id = model.strip_prefix(&format!("{provider}/")).unwrap_or(model);
     // A model the engine does not have is named to it, so that it knows it from its first question on, with what her

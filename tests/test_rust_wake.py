@@ -10,12 +10,14 @@ from uuid import uuid4
 import pytest
 from fastapi import HTTPException
 
+import native_tool
 from accounts import no_quiet, quiet_time
 from automation_policy_oracle import LEAST, RUN, spend
 from database import connection
 from native_worker import execute, routine_tick as tick
 from rust_tool_fixture import drive_tools as drive_tools, invoke, native_routines as native_routines, running
 from test_auth import account
+from test_own_computer import computer as computer
 from test_rust_api import rust_server as rust_server
 
 pytestmark = pytest.mark.usefixtures("isolated_database")
@@ -213,6 +215,45 @@ def test_a_wake_in_the_quiet_time_starts_after_it_but_the_routine_of_the_person_
     assert saved["ended"] is None and saved["next_run"] == end
     assert tick(end + timedelta(seconds=1)) == 1
     assert len(tasks_of(made["id"])) == 1
+
+
+@pytest.mark.parametrize("hold", ["quiet", "over", "archived", "busy"])
+def test_a_look_waiting_for_a_place_checks_the_wake_again_before_sending(computer, hold):
+    client, user = account()
+    turn = conversation(client, user)
+    due = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0) + timedelta(hours=2)
+    made = wake(turn, at=due.isoformat(), bis=stamp(30, due), check_command="true")
+    finish(turn["id"])
+    native_tool._run("routines", {"operation": "tick", "now": due.isoformat(), "places": 0}, mode="routine-jobs")
+    assert row(made["id"])["check_pending"]["id"]
+    if hold == "quiet":
+        quiet_time(user, due.hour, (due.hour + 1) % 24, "UTC")
+    elif hold in ("archived", "busy"):
+        project = uuid4()
+        with connection() as db:
+            db.execute("INSERT INTO code_library(id,owner_id,kind,title,archived) VALUES(%s,%s,'code','Old',%s)",
+                       (project, user["id"], hold == "archived"))
+            db.execute("""INSERT INTO code_native_turns(task_id,entry_id,owner_id,entry_revision,mode,session_id,contract_hash)
+                          VALUES(%s,%s,%s,1,'plan','ses_old',decode(repeat('00',32),'hex'))""",
+                       (turn["conversation_id"], project, user["id"]))
+        if hold == "busy":
+            with connection() as db:
+                db.execute("SELECT id FROM code_library WHERE id=%s FOR UPDATE", (project,))
+                assert tick(due + timedelta(minutes=1)) == 0
+            saved = row(made["id"])
+            assert saved["enabled"] and saved["check_pending"] and not saved["check_pending"].get("sent")
+            return
+    assert tick(due + timedelta(minutes=31 if hold == "over" else 1)) == 0
+    saved = row(made["id"])
+    assert saved["check_pending"] is None and tasks_of(made["id"]) == []
+    if hold == "archived":
+        assert not saved["enabled"] and "nicht mehr bestätigen" in saved["project_error"]
+    else:
+        assert not saved["check_last"]
+        if hold == "quiet":
+            assert saved["next_run"] == due + timedelta(hours=1)
+        else:
+            assert saved["ended"] is not None
 
 
 def test_the_answer_names_the_real_start_when_the_quiet_time_moves_it():
@@ -464,6 +505,18 @@ def test_an_external_event_starts_a_wake_as_a_turn_and_the_end_closes_it(monkeyp
     assert client.delete("/api/routines/" + made["id"]).status_code == 200
     finish(started[0]["id"])
     assert remote.post(path, json={**event, "id": "bell-3"}, headers=headers).status_code == 401
+
+
+def test_the_test_event_starts_no_wake_of_lumens(monkeypatch, tmp_path):
+    client, user = account()
+    _, made, *_ = external_wake(client, user, monkeypatch, tmp_path)
+    for ended in ("NULL", "now()"):
+        with connection() as db:
+            # As its own run ends it (`wake::end`): still switched on, only ended.
+            saved = db.execute(f"UPDATE routines SET ended={ended} WHERE id=%s RETURNING enabled,revision", (made["id"],)).fetchone()
+        assert saved["enabled"] is True
+        answer = client.post("/api/routines/" + made["id"] + "/event-test", json={"revision": saved["revision"]})
+        assert answer.status_code == 409 and tasks_of(made["id"]) == [], answer.text
 
 
 # --- Review of 01.12.2026 -------------------------------------------------------------------------

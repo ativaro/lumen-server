@@ -1,6 +1,6 @@
 # Storage safety on a small Lumen Server
 
-Approved scope: explicit additional storage for vault and backups; small local
+Approved scope: explicit additional storage for backups (recommended for vaults); small local
 control plane; reserve space before writes; protect stored files with encryption.
 No new daemon, queue, Redis, Docker socket or automatically provisioned disk.
 
@@ -12,9 +12,10 @@ No new daemon, queue, Redis, Docker socket or automatically provisioned disk.
   remain in PostgreSQL even when their optional report file cannot be written;
   required file/audio/routine outputs still fail. See [mount setup](storage.md).
 - Reuse storage targets and Objects. File, Photos, application, vault and backup placements
-  are explicit; vault starts unconfigured. Local-system targets are not valid Photos, vault
-  or new backup destinations. A filesystem vault/backup root must be a different
-  filesystem from LUMEN_DATA; S3 is allowed after a successful probe.
+  are explicit. Photos and vaults start on the target of user files, which may be the
+  server's own disk. Local-system targets are not valid new backup destinations. A
+  filesystem backup root must be a different filesystem from LUMEN_DATA; S3 is allowed
+  after a successful probe.
 - Existing database vault ciphertext remains readable/exportable until an admin
   explicitly migrates it. Copy, read back and hash-check each version, then switch
   the reference transactionally. Never remove source bytes before that check.
@@ -24,7 +25,7 @@ No new daemon, queue, Redis, Docker socket or automatically provisioned disk.
   filesystem using PostgreSQL advisory locks, so simultaneous workers cannot reuse
   the same free bytes. Refuse busy/full destinations rather than buffer unboundedly.
   S3 uses a configured byte budget; physical free space is unknown.
-- Minimum reserve defaults to max(10 GiB,10%); admin can adjust. Usage/warning/full
+- Minimum reserve defaults to a tenth of the disk, at least 2 GiB and at most 10 GiB; admin can adjust. Usage/warning/full
   state is visible with no recursive filesystem scan. Never fallback to local.
 - Encryption is opt-in per target, default off (migration 062). When enabled, encrypt
   new object payloads using existing cryptography AES-GCM and HKDF with

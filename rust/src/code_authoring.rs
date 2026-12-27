@@ -505,7 +505,7 @@ pub(crate) async fn run(
     let mut admitted = admit(&mut tx, id, &body, grant).await?;
     let mut attachments = json!([]);
     if !body.attachments.is_empty() {
-        match crate::task_create::code_attachments(&db, tx, &headers, admitted.intent.clone())
+        match crate::task_create::read_attachments(&db, tx, &headers, admitted.intent.clone())
             .await?
         {
             Ok(value) => attachments = value,

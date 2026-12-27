@@ -15,7 +15,7 @@ import native_worker
 from database import connection
 from test_auth import account
 from test_inbox import SECRET
-from test_inbox_oauth import provider as provider, begin, finish_callback
+from test_inbox_oauth import APP_REFUSED, provider as provider, begin, finish_callback
 from test_inbox_tasks import inbox_target as inbox_target
 from test_rust_api import auth, rust_server as rust_server
 from test_rust_smtp import smtp_server as smtp_server, imap_server as imap_server, configure
@@ -426,7 +426,12 @@ def test_she_takes_back_or_changes_a_waiting_mail_and_a_worker_that_died_repeats
     assert smtp_server["connections"] == tries and len(smtp_server["messages"]) == 1
 
 
-def test_a_provider_that_does_not_renew_for_now_keeps_the_mail_released(provider, request):
+@pytest.mark.parametrize("status,error,said", [
+    (503, "temporarily_unavailable", UNCONFIRMED),
+    # A secret Microsoft turns down is named, and the mail waits for the administration to enter another one.
+    (401, "invalid_client", APP_REFUSED),
+])
+def test_a_provider_that_does_not_renew_for_now_keeps_the_mail_released(provider, request, status, error, said):
     """The send ends at the renewal, before any connection: no mail server is reached. A token does come later only in
     real life, the server of a provider sign-in being the provider's own."""
     owner, user = account()
@@ -442,11 +447,11 @@ def test_a_provider_that_does_not_renew_for_now_keeps_the_mail_released(provider
     created = native.post("/api/inbox/drafts", headers=auth(owner), json=body)
     created.raise_for_status()
     value = approve(owner, user, created.json(), native)
-    provider["refused"] = (503, {"error": "temporarily_unavailable"})
+    provider["refused"] = (status, {"error": error})
     dispatch(user, value)
     waiting = stored(user, value)
     assert (waiting["state"], waiting["revision"], waiting["approved_revision"], waiting["detail"]) == (
-        "queued", value["revision"], value["revision"], UNCONFIRMED + WAITS), waiting
+        "queued", value["revision"], value["revision"], said + WAITS), waiting
     asked = len(provider["calls"])
     native_worker.step("inbox")
     assert len(provider["calls"]) == asked

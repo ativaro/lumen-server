@@ -490,6 +490,11 @@ def test_the_desktop_hears_how_a_chat_notice_goes_and_that_it_is_new_again():
     assert number() == 3
     ok(carl.client.post(f'{CHATS}/{direct}/read', json=dict(seq=seq)))
     assert number() == 1
+    # Nor what she has archived.
+    ok(carl.client.post(f'{CHATS}/{room}/archive', json=dict(archived=True)))
+    assert number() == 0
+    ok(carl.client.post(f'{CHATS}/{room}/archive', json=dict(archived=False)))
+    assert number() == 1
     ok(carl.client.post(f'{CHATS}/{room}/mute', json=dict(muted=True)))
     assert number() == 0
     rights(owner, device['id'], ['notifications'])

@@ -126,6 +126,9 @@ async (page, screenshot) => {
     await side.getByRole('alert').filter({ hasText: 'Gerade nicht möglich.' }).waitFor();
     assert(await field.inputValue() === 'Etwas anderes.', width + ': written over after a refusal: ' + await field.inputValue());
     assert(!await about.count(), width + ': her new words are hung on the minutes');
+    // The refused question stays above with its own words, until she discards it.
+    await side.locator('.ch-asked', { hasText: sentence }).last().waitFor();
+    await side.getByRole('button', { name: 'Verwerfen' }).click();
     // Emptied and put away, the reference goes with the sentence: no later words are about the minutes.
     await field.fill('');
     await shut();

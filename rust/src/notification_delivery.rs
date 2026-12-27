@@ -524,10 +524,13 @@ pub(crate) async fn publish_each(
     Ok(())
 }
 
+/// The most characters the text of a Mitteilung holds.
+pub(crate) const BODY: usize = 2000;
+
 fn check(title: &str, body: &str, key: &str, kind: &str) -> Result<(), ApiError> {
     if title.is_empty()
         || title.chars().count() > 300
-        || body.chars().count() > 2000
+        || body.chars().count() > BODY
         || key.is_empty()
         || key.chars().count() > 256
         || title.contains('\0')

@@ -42,12 +42,12 @@ pub(crate) struct Marking {
 }
 
 /// What she is asked to allow: this name on exactly these messages, shown with their words. `floor` as in
-/// `chat_tool`: where others read along, nothing from before the one who joined last. `english`: her language, for
+/// `chat_tool`: where others read along, only what every one of them can read. `english`: her language, for
 /// what the card says.
 pub(crate) async fn plan(
     tx: &mut RequestTransaction,
     chat: Uuid,
-    floor: i64,
+    (floor, seen): &(i64, String),
     marking: Marking,
     known: &HashMap<Uuid, String>,
     english: bool,
@@ -65,10 +65,11 @@ pub(crate) async fn plan(
         return Err(invalid());
     }
     type Row = (Uuid, Uuid, String, Option<String>, Option<String>);
-    let rows: Vec<Row> = sqlx::query_as("SELECT m.id,m.sender_id,CASE WHEN char_length(lumen_chat_words(m))>80 THEN left(lumen_chat_words(m),80)||'…' ELSE lumen_chat_words(m) END,m.file->>'name',k.label FROM chat_messages m LEFT JOIN chat_marks k ON k.message_id=m.id WHERE m.chat_id=$1 AND m.seq=ANY($2) AND m.seq>$3 AND m.note IS NULL AND m.withdrawn IS NULL ORDER BY m.seq")
+    let rows: Vec<Row> = sqlx::query_as("SELECT m.id,m.sender_id,CASE WHEN char_length(lumen_chat_words(m))>80 THEN left(lumen_chat_words(m),80)||'…' ELSE lumen_chat_words(m) END,m.file->>'name',k.label FROM chat_messages m LEFT JOIN chat_marks k ON k.message_id=m.id WHERE m.chat_id=$1 AND m.seq=ANY($2) AND m.seq>$3 AND m.seq<@$4::int8multirange AND m.note IS NULL AND m.withdrawn IS NULL ORDER BY m.seq")
         .bind(chat)
         .bind(&numbers)
         .bind(floor)
+        .bind(seen)
         .fetch_all(tx.connection())
         .await?;
     // A number that names no message she may mark is an error: the card shows exactly what is marked.
@@ -159,7 +160,7 @@ pub(crate) async fn shown(
     chat: Uuid,
     (from, upto): (i64, i64),
 ) -> Result<Vec<Value>, ApiError> {
-    let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('message',k.message_id,'label',k.label,'own',k.added_by=lumen_uid()) FROM chat_marks k JOIN chat_messages m ON m.id=k.message_id WHERE m.chat_id=$1 AND m.seq>=$2 AND m.seq<=$3 AND m.withdrawn IS NULL ORDER BY m.seq")
+    let rows: Vec<SqlJson<Value>> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT jsonb_build_object('message',k.message_id,'label',k.label,'own',k.added_by=lumen_uid()) FROM {} JOIN chat_marks k ON k.message_id=m.id WHERE m.withdrawn IS NULL ORDER BY m.seq", chat::BETWEEN)))
         .bind(chat)
         .bind(from)
         .bind(upto)

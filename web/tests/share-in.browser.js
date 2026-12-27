@@ -47,13 +47,13 @@ async page => {
     if (path === '/api/files') return send({ detail: 'Dieser Zugriff ist für diese Sitzung nicht freigegeben.' }, 403);
     const upload = path.match(/^\/api\/drive\/uploads\/([^/]+)(\/finish)?$/);
     if (upload) {
-      if (full) return send({ detail: 'Zwischenspeicherreserve oder Budget erreicht. Übertragung kann später fortgesetzt werden.' }, 507);
+      if (full) return send({ detail: 'Auf dem Server ist zu wenig Speicherplatz frei. Schaffe dort Platz oder bitte die Serververwaltung darum, dann lässt sich die Übertragung fortsetzen.' }, 507);
       if (upload[2]) return send({ id: upload[1], version: 1, name: names.get(upload[1]) });
       if (method === 'PUT') return send({ id: upload[1], offset: sizes.get(upload[1]), size: sizes.get(upload[1]) });
       const body = request.postDataJSON();
       // A device may send a file and not look into Drive: it asks for a free name, and never what is there.
       if (body.numbered !== true) return send({ detail: 'Ohne Nummer.' }, 422);
-      if (body.name === refused) return send({ detail: 'Zwischenspeicherreserve oder Budget erreicht.' }, 507);
+      if (body.name === refused) return send({ detail: 'Auf dem Server ist zu wenig Speicherplatz frei.' }, 507);
       sizes.set(upload[1], body.size); names.set(upload[1], body.name);
       return send({ id: upload[1], offset: 0, size: body.size });
     }
@@ -303,13 +303,13 @@ async page => {
   full = true;
   await share({ files: [['Film.mp4', 'video/mp4', 5_000_000]] });
   await sheet.getByRole('button', { name: 'Lumen fragen' }).click();
-  await sheet.getByRole('alert').getByText('Zwischenspeicherreserve', { exact: false }).waitFor();
+  await sheet.getByRole('alert').getByText('zu wenig Speicherplatz', { exact: false }).waitFor();
   assert((await kept()).length === 1, 'Refused: it stays');
   await page.screenshot({ path: pictures + '/zu-gross-lumen.png' });
   await rows.filter({ hasText: 'Projekt Dach' }).click();
   await page.getByText('Film.mp4').first().waitFor();
   await button('Senden').click();
-  await page.getByText('Nicht gesendet. Zwischenspeicherreserve', { exact: false }).waitFor();
+  await page.getByText('Nicht gesendet. Auf dem Server ist zu wenig Speicherplatz', { exact: false }).waitFor();
   await page.screenshot({ path: pictures + '/zu-gross-chat.png' });
   await button('Verwerfen').click();
   full = false;

@@ -99,6 +99,19 @@ capabilities:
 {{- end }}
 {{- end -}}
 
+{{- define "lumen.updaterEnv" -}}
+# Where Lumen asks the update service, and the folder on the data volume where it leaves word that Lumen holds new work.
+- name: LUMEN_UPDATER_SOCKET
+  value: /data/server-updates/control.sock
+- name: LUMEN_UPDATER_ADDRESS
+  value: {{ printf "%s-updater:8097" .Release.Name | quote }}
+- name: LUMEN_UPDATER_TOKEN
+  valueFrom:
+    secretKeyRef:
+      name: {{ required "updater.existingSecret is required" .Values.updater.existingSecret | quote }}
+      key: token
+{{- end -}}
+
 {{- define "lumen.secretName" -}}
 {{- default (printf "%s-secret" .Release.Name) .Values.secrets.existingSecret -}}
 {{- end -}}

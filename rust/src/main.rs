@@ -10,7 +10,7 @@ use tokio::{
     sync::oneshot,
 };
 
-const USAGE: &str = "Usage: lumen-backend api | migrate | worker [--once STEP|--health] | tool | isolate SPEC | tool-host | task-context | paired-tasks | note-create | photo-codec DIR PARENT MODE MIME | photo-raster DIR MIME MODE | speakers DIR MODEL RUNTIME | photo-publish | photo-import | pdf-codec DIR PARENT | pdf-export | text-transform | compose-pdf | memory-install DIR | engine-fetch | code-runtime [--health] | container-install ACTION | chart-init | probe URL --status CODE [--contains TEXT] | backup-device CONTROL_DIRECTORY DEVICE_NAME FULL_UNIT [DATABASE_UNIT] | update-probe protocol|health|active|managed|bridges|capacity | diagnostics init PRIVATE_DIR HTTPS_ORIGIN LUMEN_ORIGIN | diagnostics serve PRIVATE_DIR\nLUMEN_RUST_LISTEN defaults to 127.0.0.1:8090.\nAPI and internal worker modes require LUMEN_DATABASE_URL and LUMEN_ORIGIN. The worker owns the clock and every queue. Diagnostics uses its own private configuration, without app database or model initialization.";
+const USAGE: &str = "Usage: lumen-backend api | migrate | password-link [EMAIL] | worker [--once STEP|--health] | tool | isolate SPEC | tool-host | task-context | paired-tasks | note-create | photo-codec DIR PARENT MODE MIME | photo-raster DIR MIME MODE | speakers DIR MODEL RUNTIME | photo-publish | photo-import | pdf-codec DIR PARENT | pdf-export | text-transform | compose-pdf | memory-install DIR | engine-fetch | code-runtime [--health] | container-install ACTION | chart-init | probe URL --status CODE [--contains TEXT] | backup-device CONTROL_DIRECTORY DEVICE_NAME FULL_UNIT [DATABASE_UNIT] | update-probe protocol|health|active|managed|bridges|capacity | diagnostics init PRIVATE_DIR HTTPS_ORIGIN LUMEN_ORIGIN | diagnostics serve PRIVATE_DIR\nLUMEN_RUST_LISTEN defaults to 127.0.0.1:8090.\nAPI and internal worker modes require LUMEN_DATABASE_URL and LUMEN_ORIGIN. The worker owns the clock and every queue. Diagnostics uses its own private configuration, without app database or model initialization.";
 
 fn main() -> Result<(), Box<dyn Error>> {
     // chromium and lumen-tool: the browser of Lumen's computer and the way of its commands to the tools of
@@ -174,6 +174,23 @@ async fn serve(arguments: Vec<String>) -> Result<(), Box<dyn Error>> {
         let url = env::var("LUMEN_DATABASE_URL").map_err(|_| "LUMEN_DATABASE_URL is required")?;
         println!("{}", lumen_backend::migrate::run(&url).await?);
         lumen_backend::migrate::runtime_files()?;
+        return Ok(());
+    }
+    if let [mode, email @ ..] = arguments.as_slice()
+        && mode == "password-link"
+        && email.len() <= 1
+    {
+        let url = env::var("LUMEN_DATABASE_URL").map_err(|_| "LUMEN_DATABASE_URL is required")?;
+        let origin = env::var("LUMEN_ORIGIN").map_err(|_| "LUMEN_ORIGIN is required")?;
+        let english = env::var("LUMEN_LANG").as_deref() != Ok("de");
+        let email = email.first().map(String::as_str);
+        match lumen_backend::access::password_link(&url, &origin, email, english).await {
+            Ok(said) => println!("{said}"),
+            Err(why) => {
+                eprintln!("Lumen: {why}");
+                std::process::exit(1);
+            }
+        }
         return Ok(());
     }
     if arguments.first().is_some_and(|s| s == "worker") {

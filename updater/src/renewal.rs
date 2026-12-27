@@ -5,8 +5,8 @@
 //! compose.yaml that this service runs with access to Docker.
 
 use crate::{
-    model::{Release, atomic, replace},
-    runtime::{Runtime, root_metadata},
+    model::{Release, atomic, digest_of as digest, replace},
+    runtime::{Runtime, minutes, root_metadata, within},
 };
 use anyhow::{Context, Result, bail, ensure};
 use std::{
@@ -14,6 +14,7 @@ use std::{
     os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::Path,
     sync::Mutex,
+    time::Duration,
 };
 
 /// The role of the update service in a release.
@@ -38,10 +39,6 @@ pub struct Itself {
     pub image: String,
     /// The package folder at the host whose programs this service keeps up to date.
     pub package: Option<String>,
-}
-
-fn digest(image: &str) -> Option<&str> {
-    image.split_once("@sha256:").map(|(_, digest)| digest)
 }
 
 /// How the update service runs. The one place: `./lumen updates start` and the renewal both ask the image that is going
@@ -90,11 +87,15 @@ fn run_arguments(root: &str, name: &str, image: &str, package: Option<&str>) -> 
 }
 
 /// Starts the update service of this image; prints the id of its container.
-pub fn spawn(root: &str, name: &str, image: &str, package: Option<&str>) -> Result<()> {
-    let status = std::process::Command::new("docker")
-        .args(run_arguments(root, name, image, package))
+pub async fn spawn(root: &str, name: &str, image: &str, package: Option<&str>) -> Result<()> {
+    let arguments = run_arguments(root, name, image, package);
+    let mut command = tokio::process::Command::new("docker");
+    command
+        .args(&arguments)
         .env("DOCKER_HOST", "unix:///var/run/docker.sock")
-        .status()?;
+        .kill_on_drop(true);
+    let limit = Duration::from_secs(60) * minutes("docker", &["run"]);
+    let status = within(limit, command.status()).await?;
     ensure!(
         status.success(),
         "Der Update-Dienst ließ sich nicht starten."
@@ -122,7 +123,7 @@ pub fn host_files(folder: &Path, image: &str) -> Result<()> {
 }
 
 /// Held by the one update service of the installation for as long as it runs; waits for it.
-fn process_lock(root: &Path) -> Result<fs::File> {
+pub(crate) fn process_lock(root: &Path) -> Result<fs::File> {
     let file = fs::OpenOptions::new()
         .create(true)
         .truncate(false)
@@ -207,6 +208,9 @@ impl Runtime {
         let Some(image) = self.state.lock().unwrap().renewal.clone() else {
             return Ok(());
         };
+        if self.cluster.is_some() {
+            return self.cluster_renew(image).await;
+        }
         let Some(me) = self.itself.clone() else {
             return Ok(());
         };

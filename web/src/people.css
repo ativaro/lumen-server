@@ -56,7 +56,7 @@
 .people ul { margin: 0; padding: 0; list-style: none; }
 .people-row {
   display: grid;
-  grid-template-columns: minmax(0, 2fr) minmax(122px, 1fr) minmax(90px, .8fr) 204px;
+  grid-template-columns: minmax(0, 2fr) minmax(122px, 1fr) minmax(90px, .8fr) 340px;
   align-items: center;
   gap: 12px;
   padding: 12px 8px;
@@ -155,6 +155,7 @@ li.people-row:hover { background: color-mix(in srgb, var(--soft) 54%, transparen
 .people-confirm > p { margin-block: 16px; }
 .people-confirm > div { padding: 16px; background: var(--soft); border-radius: var(--radius); margin-bottom: 12px; }
 .people-confirm > div p { margin: 4px 0 0; }
+.people-confirm code { display: block; margin-block: 12px; user-select: all; font-size: 13px; }
 .people-confirm footer { display: flex; flex-wrap: wrap; justify-content: end; gap: 8px; margin-top: 24px; }
 @media (min-width: 761px) and (max-height: 880px) {
   .settings-inner:has(.settings-page:not([hidden]) .people) {
@@ -167,6 +168,10 @@ li.people-row:hover { background: color-mix(in srgb, var(--soft) 54%, transparen
   li.people-row { min-height: 5.5dvh; padding-block: 2px; }
   .people-identity > div { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 8px; }
   .people-identity > span { width: 32px; height: 32px; }
+}
+/* Where the three actions do not fit beside the names, they wrap. */
+@container (max-width: 860px) {
+  .people-row { grid-template-columns: minmax(0, 2fr) minmax(122px, 1fr) minmax(90px, .8fr) 204px; }
 }
 @container (max-width: 710px) {
   .people-actions { grid-column: 1 / -1; justify-content: space-between; padding-left: 40px; }

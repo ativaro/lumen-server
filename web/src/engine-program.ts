@@ -7,7 +7,7 @@ import { tr } from "./i18n";
 export type EngineProgram = { percent?: number; cause?: "network" | "github" | "space" | "folder" | "file"; version?: string };
 
 const causes = {
-  network: "Lumen erreicht das Internet nicht und kann OpenCode deshalb noch nicht herunterladen. Prüfe die Internetverbindung des Servers; Lumen versucht es weiter.",
+  network: "Lumen erreicht GitHub nicht und kann OpenCode deshalb noch nicht herunterladen. Prüfe, ob der Server ins Internet kommt und weder github.com noch githubusercontent.com gesperrt ist; Lumen versucht es weiter.",
   github: "OpenCode ließ sich nicht von GitHub herunterladen. Lumen versucht es weiter.",
   space: "Für OpenCode ist zu wenig Speicherplatz frei. Gib auf dem Server mindestens 500 MB frei; Lumen versucht es weiter.",
   folder: "Lumen kann OpenCode nicht in seinem Datenordner ablegen und starten. Die Serververwaltung muss prüfen, ob Lumen dort schreiben und Programme ausführen darf; Lumen versucht es weiter.",

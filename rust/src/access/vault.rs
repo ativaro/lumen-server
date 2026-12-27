@@ -52,7 +52,7 @@ impl Database {
         Ok(VaultSlot(tx))
     }
 
-    /// The configured, checked and separate Vault destination; never a local fallback.
+    /// The assigned Vault destination, by default the storage of user files; never a fallback.
     pub(crate) async fn vault_destination(&self) -> Result<Destination, ApiError> {
         let mut tx = self.transaction().await?;
         let id: String =
@@ -76,24 +76,39 @@ impl Database {
             reserve_percent: row.try_get("reserve_percent")?,
             id,
         };
-        if !matches!(target.kind.as_str(), "filesystem" | "s3")
-            || !row.try_get::<bool, _>("checked")?
-        {
+        let external = crate::storage_admin::external_only();
+        let usable = match target.kind.as_str() {
+            "local" => !external,
+            "filesystem" | "s3" => row.try_get("checked")?,
+            _ => false,
+        };
+        if !usable {
             return Err(ApiError(
                 StatusCode::CONFLICT,
-                "Bitte zuerst zusätzlichen geprüften Speicher für Vault und Sicherungen einrichten.",
+                "Bitte zuerst zusätzlichen geprüften Speicher einrichten.",
             ));
         }
         let cfg = config(target.config.as_deref())?;
         if target.kind == "filesystem" {
             let location = target.location("probe");
             tokio::task::spawn_blocking(move || {
-                local_target(&location, &cfg, true, true).map(|_| ())
+                local_target(&location, &cfg, external, true).map(|_| ())
             })
             .await
             .map_err(|_| UNAVAILABLE)??;
         }
         Ok(target)
+    }
+
+    /// Whether the Vault shares the storage of user files, so losing that one loses both.
+    pub(crate) async fn vault_beside_files(&self, target: &Destination) -> Result<bool, ApiError> {
+        let mut tx = self.transaction().await?;
+        let files: Option<String> =
+            sqlx::query_scalar("SELECT target_id FROM storage_classes WHERE name='data'")
+                .fetch_optional(&mut *tx)
+                .await?;
+        tx.rollback().await?;
+        Ok(files.as_deref() == Some(&target.id))
     }
 
     /// Only the `state` of the shared storage capacity rule; Vault status exposes nothing else.
@@ -106,7 +121,7 @@ impl Database {
             .bind(&target.id).fetch_one(&mut *tx).await?;
         tx.rollback().await?;
         let mut state = "ok";
-        if target.kind == "filesystem" {
+        if matches!(target.kind.as_str(), "local" | "filesystem") {
             let location = target.location("probe");
             let cfg = config(target.config.as_deref())?;
             let (free, total) = tokio::task::spawn_blocking(move || {
@@ -119,8 +134,11 @@ impl Database {
             })
             .await
             .map_err(|_| UNAVAILABLE)??;
-            let reserve = (target.reserve_bytes.max(0) as u64)
-                .max(total * target.reserve_percent.max(0) as u64 / 100);
+            let reserve = crate::file_storage::free_floor(
+                total,
+                target.reserve_bytes.max(0) as u64,
+                target.reserve_percent.max(0) as u64,
+            );
             if free <= reserve {
                 state = "full";
             } else if free < total / 5 {
@@ -157,7 +175,7 @@ impl Database {
         key: &str,
         source: std::fs::File,
     ) -> Result<(), ApiError> {
-        crate::file_write::put(&self.storage_url, target, key, source, false, true).await
+        crate::file_write::put(&self.storage_url, target, key, source, false).await
     }
 
     /// Administrator transaction for the explicit legacy migration; never used for an actor's data.

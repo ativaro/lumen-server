@@ -11,7 +11,7 @@ async page => {
   const people = Array.from({length: 201}, (_, i) => {
     const name = names[i] ?? (i === 69 ? names[0] : "Person " + (i + 1));
     const email = i < 8 ? name.toLowerCase().replace(" ", ".") : "p" + (i + 1);
-    return {id: String(i + 1), name, email: email + "@lumen.invalid", admin: [2, 5, 13, 50].includes(i), active: i !== 5, version: 0, actions: [5,13].includes(i) ? [] : ["role","disable"]};
+    return {id: String(i + 1), name, email: email + "@lumen.invalid", admin: [2, 5, 13, 50].includes(i), active: i !== 5, version: 0, actions: [5,13].includes(i) ? [] : ["role","disable","password"]};
   });
   let accounts = people.slice(0, 70), admin = true, status = 200, language = "de", hold;
   // Revoked with the next read of the list: what /me says turns with the refusal, not before it.

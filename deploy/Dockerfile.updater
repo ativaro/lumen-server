@@ -7,6 +7,7 @@ COPY rust/src/update_window.rs rust/src/bridge_versions.rs /rust/src/
 # The two programs of the package, which the service writes to the host when it renews itself, and the settings that the
 # tests read.
 COPY deploy/container/lumen deploy/container/updates deploy/container/compose.yaml /deploy/container/
+COPY deploy/charts/lumen-server/templates/updater.yaml /deploy/charts/lumen-server/templates/
 RUN cargo test --locked && cargo build --locked --release
 
 FROM golang:1.27.5-alpine@sha256:5f45016684b61f62471a0fb44e9f5db16a4583df2cd2897c8e601123415c124d AS docker
@@ -37,12 +38,24 @@ COPY deploy/updater-tools/compose/go.mod deploy/updater-tools/compose/go.sum ./
 RUN go mod download && go mod verify && go test ./pkg/api ./pkg/compose
 RUN go build -mod=readonly -trimpath -ldflags='-s -w -X github.com/docker/compose/v5/internal.Version=v5.7.0-lumen.4' -o /out/docker-compose ./cmd && go version -m /out/docker-compose > /out/build-info.txt
 
+# `kubectl` is the tool of the service in a Kubernetes cluster. It is built in the release's own workspace with the module
+# requirements of go.mod/go.sum instead of the copies the release vendors; only what the build needs is fetched.
+FROM golang:1.27.5-alpine@sha256:5f45016684b61f62471a0fb44e9f5db16a4583df2cd2897c8e601123415c124d AS kubectl
+ENV CGO_ENABLED=0 GOFLAGS=-mod=readonly
+ADD --checksum=sha256:ffbc46612cf32ad08a3b606de064b63afc350ae1dd1a691e99b5cd127d716c26 https://codeload.github.com/kubernetes/kubernetes/tar.gz/refs/tags/v1.36.2 /source.tar.gz
+WORKDIR /source
+RUN tar -xzf /source.tar.gz --strip-components=1
+COPY deploy/updater-tools/kubectl/go.mod deploy/updater-tools/kubectl/go.sum ./
+RUN go test ./staging/src/k8s.io/kubectl/pkg/cmd/exec ./staging/src/k8s.io/kubectl/pkg/cmd/patch
+RUN flags='-s -w' && for v in k8s.io/client-go/pkg/version k8s.io/component-base/version; do flags="$flags -X $v.gitVersion=v1.36.2-lumen.1 -X $v.gitMajor=1 -X $v.gitMinor=36 -X $v.gitTreeState=clean"; done && go build -trimpath -ldflags="$flags" -o /out/kubectl ./cmd/kubectl && go mod verify && go version -m /out/kubectl > /out/build-info.txt
+
 FROM scratch
-LABEL org.lumen.modified-tools="Docker CLI 29.9.3-lumen.3; restic 0.19.1-lumen.4; Compose v5.7.0-lumen.4; security dependency rebuilds"
+LABEL org.lumen.modified-tools="Docker CLI 29.9.3-lumen.3; restic 0.19.1-lumen.4; Compose v5.7.0-lumen.4; kubectl v1.36.2-lumen.1; security dependency rebuilds"
 COPY --from=docker /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --from=restic /out/restic /usr/local/bin/restic
 COPY --from=docker /out/docker /usr/local/bin/docker
 COPY --from=compose /out/docker-compose /usr/local/libexec/docker/cli-plugins/docker-compose
+COPY --from=kubectl /out/kubectl /usr/local/bin/kubectl
 COPY --from=build /build/target/release/lumen-updater /usr/local/bin/lumen-updater
 COPY licenses/updater /usr/share/doc/lumen-updater
 COPY licenses/updater-tools /usr/share/doc/lumen-updater/tool-notices
@@ -50,5 +63,6 @@ COPY LICENSE THIRD_PARTY_NOTICES.md licenses/SOURCE.txt licenses/SOURCE-OFFER.tx
 COPY deploy/Dockerfile.updater /usr/share/doc/lumen-updater/Dockerfile
 COPY --from=restic /out/build-info.txt /source/go.mod /source/go.sum /source/LICENSE /usr/share/doc/lumen-updater/restic/
 COPY --from=compose /out/build-info.txt /source/go.mod /source/go.sum /source/LICENSE /usr/share/doc/lumen-updater/compose/
+COPY --from=kubectl /out/build-info.txt /source/go.mod /source/go.sum /source/LICENSE /usr/share/doc/lumen-updater/kubectl/
 COPY --from=docker /out/build-info.txt /source/go.mod /source/go.sum /source/LICENSE /source/NOTICE /usr/share/doc/lumen-updater/docker/
 ENTRYPOINT ["lumen-updater"]

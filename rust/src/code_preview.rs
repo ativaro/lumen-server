@@ -327,39 +327,44 @@ pub(crate) async fn device(
 
 // ---- Preview origin ----
 
+/// A host name as it is compared here: in lower case, without the dot that may close a full name.
+fn named(name: &str) -> String {
+    name.trim_end_matches('.').to_ascii_lowercase()
+}
+
 fn host(value: &str) -> Option<(String, Option<u16>)> {
     let url = reqwest::Url::parse(&format!("https://{value}")).ok()?;
     if url.path() != "/" || !url.username().is_empty() || url.password().is_some() {
         return None;
     }
-    Some((url.host_str()?.to_ascii_lowercase(), url.port()))
+    Some((named(url.host_str()?), url.port()))
+}
+
+/// The account host, the server's own name.
+fn own(db: &Database) -> Option<String> {
+    let url = reqwest::Url::parse(db.origin()).ok()?;
+    url.host_str().map(named)
 }
 
 /// The operator's separate HTTPS preview origin; never the account host.
-fn configured(db: &Database) -> Result<(String, String, Option<u16>), ApiError> {
-    const MISSING: ApiError = ApiError(
-        StatusCode::CONFLICT,
-        "Für die Browser-Vorschau muss die Serververwaltung eine eigene HTTPS-Adresse einrichten.",
-    );
+pub(crate) fn configured(db: &Database) -> Option<(String, String, Option<u16>)> {
     let value = std::env::var("LUMEN_CODE_PREVIEW_ORIGIN").unwrap_or_default();
     let value = value.trim_end_matches('/');
-    let netloc = value.strip_prefix("https://").ok_or(MISSING)?;
+    let netloc = value.strip_prefix("https://")?;
     if netloc.is_empty() || netloc.contains(['/', '?', '#', '@']) {
-        return Err(MISSING);
+        return None;
     }
-    let (name, port) = host(netloc).ok_or(MISSING)?;
-    let main = reqwest::Url::parse(db.origin())
-        .ok()
-        .and_then(|u| u.host_str().map(str::to_ascii_lowercase));
-    if main.as_deref() == Some(name.as_str()) {
-        return Err(MISSING);
-    }
-    Ok((value.to_owned(), name, port))
+    let (name, port) = host(netloc)?;
+    (own(db).as_deref() != Some(name.as_str())).then(|| (value.to_owned(), name, port))
 }
+
+/// What an app with a server of its own is missing where no preview address is set up. A domain of its own is asked
+/// for: a page below the sign-in address could set cookies that reach the sign-in.
+const NO_ADDRESS: &str = "Für Apps mit eigenem Server fehlt hier die Vorschau-Adresse: Die Serververwaltung richtet dafür eine eigene Domain mit DNS-Eintrag und Zertifikat ein.";
 
 /// The request's Host when it is one random 32-hex window below the preview origin.
 fn window(db: &Database, headers: &HeaderMap) -> Option<String> {
-    let (_, base, port) = configured(db).ok()?;
+    let (_, base, port) = configured(db)?;
     let netloc = headers.get(header::HOST)?.to_str().ok()?;
     let (name, requested) = host(netloc)?;
     let prefix = name.strip_suffix(&format!(".{base}"))?;
@@ -371,6 +376,21 @@ fn window(db: &Database, headers: &HeaderMap) -> Option<String> {
         .then(|| netloc.to_owned())
 }
 
+/// A name of the preview zone, its base or anything below it: without a window there is nothing there. The server's
+/// own name is none of it, wherever it lies.
+fn zone(db: &Database, headers: &HeaderMap) -> bool {
+    let (Some((_, base, _)), Some((name, _))) = (
+        configured(db),
+        headers
+            .get(header::HOST)
+            .and_then(|value| value.to_str().ok())
+            .and_then(host),
+    ) else {
+        return false;
+    };
+    (name == base || name.ends_with(&format!(".{base}"))) && own(db).as_ref() != Some(&name)
+}
+
 #[derive(Clone)]
 pub(crate) struct Grant {
     pub(crate) user: Uuid,
@@ -378,14 +398,23 @@ pub(crate) struct Grant {
     pub(crate) server: bool,
 }
 
-/// Decrypts the window credential and rechecks its session, account and Code project.
-pub(crate) async fn grant(db: &Database, token: &str, expected: &str) -> Result<Grant, ApiError> {
+/// Decrypts a preview credential and rechecks its session, account and Code project. `window` names the address of a
+/// preview window; without it the credential must be one for a framed page, and neither opens the other.
+pub(crate) async fn grant(
+    db: &Database,
+    token: &str,
+    window: Option<&str>,
+) -> Result<Grant, ApiError> {
     let value = crate::service_config::ticket(token, 900).map_err(|_| EXPIRED)?;
-    let base = configured(db).map_err(|_| EXPIRED)?.0;
-    if !value["expires"].as_f64().is_some_and(|e| e > now())
-        || value["base"].as_str() != Some(base.as_str())
-        || value["origin"].as_str() != Some(expected)
-    {
+    let here = match window {
+        Some(window) => {
+            let base = configured(db).ok_or(EXPIRED)?.0;
+            value["base"].as_str() == Some(base.as_str())
+                && value["origin"].as_str() == Some(window)
+        }
+        None => value["frame"] == true,
+    };
+    if !here || !value["expires"].as_f64().is_some_and(|e| e > now()) {
         return Err(EXPIRED);
     }
     let user: Uuid = value["user"]
@@ -430,7 +459,10 @@ pub(crate) async fn issue(
         },
         _ => return Err(invalid()),
     };
-    let (base, _, _) = configured(&db)?;
+    let own = configured(&db);
+    if own.is_none() && server {
+        return Err(ApiError(StatusCode::CONFLICT, NO_ADDRESS));
+    }
     authorize(&mut tx, id, &["code", "app"], true, db.origin()).await?;
     if tx.session.csrf.is_empty() {
         return Err(ApiError(
@@ -438,10 +470,35 @@ pub(crate) async fn issue(
             "Die Vorschau benötigt eine aktuelle App-Sitzung.",
         ));
     }
+    // A project without a start page would open as the runner's bare refusal: say what is missing instead.
+    if !server {
+        let start = client(Some(Duration::from_secs(30)))?
+            .head(runtime_url(&endpoint(tx.session.id, id, "preview/")))
+            .bearer_auth(runtime_token())
+            .watched()
+            .send()
+            .await;
+        if start.is_ok_and(|answer| answer.status() == StatusCode::NOT_FOUND) {
+            return Err(ApiError(
+                StatusCode::NOT_FOUND,
+                "Im Hauptordner des Projekts fehlt index.html.",
+            ));
+        }
+    }
     let session = crate::access::session_hash(&headers)?;
+    let expires = now() + 900.0;
+    let Some((base, _, _)) = own else {
+        let token = crate::service_config::encrypt(&json!({
+            "session": session, "user": tx.session.id.to_string(), "entry": id.to_string(),
+            "frame": true, "expires": expires,
+        }))?;
+        tx.commit().await?;
+        return Ok(Json(
+            json!({"url": format!("{FRAMED}{token}/"), "expires": expires}),
+        ));
+    };
     let window: String = random(16)?.iter().map(|b| format!("{b:02x}")).collect();
     let address = format!("https://{window}.{}", &base["https://".len()..]);
-    let expires = now() + 900.0;
     let token = crate::service_config::encrypt(&json!({
         "session": session, "user": tx.session.id.to_string(), "entry": id.to_string(),
         "server": server, "expires": expires, "origin": address, "base": base,
@@ -560,6 +617,10 @@ fn rewritten_cookie(raw: &str) -> Option<String> {
 
 #[derive(Clone)]
 pub(crate) enum Check {
+    Frame {
+        db: Database,
+        token: String,
+    },
     Window {
         db: Database,
         token: String,
@@ -580,7 +641,8 @@ impl Check {
                 db,
                 token,
                 expected,
-            } => grant(db, token, expected).await.map(|_| ()),
+            } => grant(db, token, Some(expected)).await.map(|_| ()),
+            Check::Frame { db, token } => grant(db, token, None).await.map(|_| ()),
             Check::Device {
                 db,
                 headers,
@@ -779,7 +841,7 @@ async fn open(db: &Database, ticket: &str, expected: &str) -> Result<Response, A
             ));
         }
     };
-    grant(db, &token, expected).await?;
+    grant(db, &token, Some(expected)).await?;
     let value = crate::service_config::ticket(&token, 900).map_err(|_| EXPIRED)?;
     let age = ((value["expires"].as_f64().unwrap_or(0.0) - now()) as i64).max(1);
     let cookie =
@@ -807,7 +869,7 @@ async fn window_request(
         return open(&db, ticket, &expected).await;
     }
     let token = cookie(&parts.headers, COOKIE).unwrap_or("").to_owned();
-    let grant = grant(&db, &token, &expected).await?;
+    let grant = grant(&db, &token, Some(&expected)).await?;
     if !methods(&parts.method)
         && parts
             .headers
@@ -899,6 +961,7 @@ async fn window_request(
     let status = upstream.status();
     let mut response = Response::builder().status(status.as_u16());
     let source = upstream.headers().clone();
+    let page = opened(&parts.headers, &upstream);
     for name in [
         "content-type",
         "content-length",
@@ -907,7 +970,9 @@ async fn window_request(
         "etag",
         "location",
     ] {
-        if let Some(value) = source.get(name) {
+        if let Some(value) = source.get(name)
+            && !(page && name == "content-length")
+        {
             let text = value.to_str().unwrap_or("");
             if name == "location"
                 && (text.starts_with("http:")
@@ -934,8 +999,142 @@ async fn window_request(
         }
     }
     response
-        .body(Body::from_stream(download(upstream, check, false)))
+        .body(bridged(upstream, check, page.then(|| db.origin())))
         .map_err(|_| UNREACHABLE)
+}
+
+// ---- Static pages without a preview address ----
+
+/// A static page shown inside Lumen when the server has no preview address of its own: the policy below puts it into an
+/// origin of its own, whatever opens it, without cookies and without requests to anywhere else. WebRTC is the one way
+/// out no policy closes in today's browsers. The credential is in the address.
+const FRAMED: &str = "/api/code-preview/";
+
+fn frame_policy() -> String {
+    format!(
+        "{}; frame-ancestors 'self'",
+        crate::coderun::service::PREVIEW_POLICY
+    )
+}
+
+async fn framed(db: Database, request: Request) -> Result<Response, ApiError> {
+    let (parts, _) = request.into_parts();
+    if !matches!(parts.method, Method::GET | Method::HEAD) {
+        return Err(ApiError(
+            StatusCode::METHOD_NOT_ALLOWED,
+            "Diese Vorschau zeigt nur Dateien.",
+        ));
+    }
+    let (token, rest) = parts
+        .uri
+        .path()
+        .strip_prefix(FRAMED)
+        .and_then(|rest| rest.split_once('/'))
+        .ok_or(EXPIRED)?;
+    let grant = grant(&db, token, None).await?;
+    let mut path = endpoint(
+        grant.user,
+        grant.entry,
+        &("preview/".to_owned() + &decoded(rest, PATH)),
+    );
+    if let Some(query) = parts.uri.query().filter(|q| !q.is_empty()) {
+        path += &format!("?{query}");
+    }
+    let upstream = client(Some(Duration::from_secs(30)))?
+        .request(parts.method.clone(), runtime_url(&path))
+        .bearer_auth(runtime_token())
+        .watched()
+        .send()
+        .await
+        .map_err(|_| UNREACHABLE)?;
+    let check = Check::Frame {
+        db: db.clone(),
+        token: token.to_owned(),
+    };
+    check.run().await?;
+    let page = opened(&parts.headers, &upstream);
+    let mut response = Response::builder().status(upstream.status().as_u16());
+    for name in ["content-type", "content-length"] {
+        if let Some(value) = upstream.headers().get(name)
+            && !(page && name == "content-length")
+        {
+            response = response.header(name, value.as_bytes());
+        }
+    }
+    response
+        .body(bridged(upstream, check, page.then(|| db.origin())))
+        .map_err(|_| UNREACHABLE)
+}
+
+/// Every answer below `FRAMED`, refusals included. Module scripts and fonts of a sandboxed page ask across origins, and
+/// the credential in the address is what lets them read.
+fn sealed(mut response: Response) -> Response {
+    let headers = response.headers_mut();
+    for (name, value) in [
+        (header::CACHE_CONTROL, "no-store".to_owned()),
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_owned()),
+        (header::REFERRER_POLICY, "no-referrer".to_owned()),
+        (header::ACCESS_CONTROL_ALLOW_ORIGIN, "*".to_owned()),
+        (header::CONTENT_SECURITY_POLICY, frame_policy()),
+    ] {
+        if let Ok(value) = value.parse() {
+            headers.insert(name, value);
+        }
+    }
+    response
+}
+
+// ---- What an opened app may hand to Lumen ----
+
+/// A document the browser opens, as against anything the app fetches for itself.
+fn opened(request: &HeaderMap, upstream: &reqwest::Response) -> bool {
+    let holds = |headers: &HeaderMap, name| {
+        headers
+            .get(name)
+            .and_then(|v: &axum::http::HeaderValue| v.to_str().ok())
+            .is_some_and(|v| v.contains("text/html"))
+    };
+    upstream.status() == 200
+        && holds(request, header::ACCEPT)
+        && upstream
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.starts_with("text/html"))
+}
+
+/// `window.lumen.proposeNote` and `proposeTask` as Lumen Desktop gives them. The Lumen page hands over a port
+/// (`web/src/code-result-review.tsx`); the person confirms every offer there.
+fn bridge_script(origin: &str) -> String {
+    const SCRIPT: &str = "<script>window.lumen||(()=>{let port;const queued=[],offer=kind=>value=>{const message={kind,title:String(value?.title??''),body:String(value?.body??'')};port?port.postMessage(message):queued.push(message)};addEventListener('message',event=>{if(event.data?.lumen!=='connect'||!(event.origin===LUMEN||parent!==window&&event.source===parent))return;event.stopImmediatePropagation();port=event.ports[0];queued.splice(0).forEach(message=>port.postMessage(message))},true);Object.defineProperty(window,'lumen',{value:Object.freeze({proposeNote:offer('note'),proposeTask:offer('task')})});addEventListener('DOMContentLoaded',()=>setTimeout(()=>document.dispatchEvent(new Event('lumen-ready',{bubbles:true}))))})()</script>";
+    SCRIPT.replace("LUMEN", &Value::from(origin).to_string())
+}
+
+/// The script goes behind a leading doctype: in front of it the page would be shown in quirks mode.
+fn inject(chunk: &[u8], script: &str) -> Vec<u8> {
+    let start = chunk
+        .iter()
+        .position(|b| b.is_ascii() && !b.is_ascii_whitespace())
+        .unwrap_or(0);
+    let doctype = chunk[start..]
+        .get(..9)
+        .is_some_and(|head| head.eq_ignore_ascii_case(b"<!doctype"));
+    let at = match chunk[start..].iter().position(|b| *b == b'>') {
+        Some(end) if doctype => start + end + 1,
+        _ => start,
+    };
+    [&chunk[..at], script.as_bytes(), &chunk[at..]].concat()
+}
+
+/// The response body, with the bridge in front of a page the browser opens.
+fn bridged(upstream: reqwest::Response, check: Check, origin: Option<&str>) -> Body {
+    let mut script = origin.map(bridge_script);
+    Body::from_stream(download(upstream, check, false).map(move |chunk| {
+        chunk.map(|chunk| match script.take() {
+            Some(script) => Bytes::from(inject(&chunk, &script)),
+            None => chunk,
+        })
+    }))
 }
 
 // ---- Bridge preview for paired desktop clients ----
@@ -1082,6 +1281,13 @@ fn upgrade(headers: &HeaderMap) -> bool {
 /// Preview windows and the bridge preview carry their own CSP/frame rules, so they bypass the
 /// app's default response boundary.
 pub(crate) async fn boundary(State(db): State<Database>, request: Request, next: Next) -> Response {
+    if request.uri().path().starts_with(FRAMED) {
+        return sealed(
+            framed(db, request)
+                .await
+                .unwrap_or_else(IntoResponse::into_response),
+        );
+    }
     if let Some(netloc) = window(&db, request.headers()) {
         let result = if upgrade(request.headers()) {
             crate::code_preview_socket::handle(db, request, netloc).await
@@ -1089,6 +1295,9 @@ pub(crate) async fn boundary(State(db): State<Database>, request: Request, next:
             window_request(db, request, netloc).await
         };
         return result.unwrap_or_else(IntoResponse::into_response);
+    }
+    if zone(&db, request.headers()) {
+        return StatusCode::NOT_FOUND.into_response();
     }
     if bridge_target(request.uri().path()).is_some() {
         return bridge(db, request)
@@ -1117,6 +1326,17 @@ mod tests {
         );
         assert_eq!(rewritten_cookie("lumen_session=x; Path=/"), None);
         assert_eq!(rewritten_cookie("__Host-lumen_preview=x"), None);
+    }
+
+    #[test]
+    fn the_bridge_keeps_the_page_in_standards_mode() {
+        assert_eq!(inject(b"<!DocType html><p>", "S"), b"<!DocType html>S<p>");
+        assert_eq!(
+            inject(b"\xef\xbb\xbf\n <!doctype html>x", "S"),
+            b"\xef\xbb\xbf\n <!doctype html>Sx"
+        );
+        assert_eq!(inject(b"<h1>x</h1>", "S"), b"S<h1>x</h1>");
+        assert_eq!(inject(b"", "S"), b"S");
     }
 
     #[test]

@@ -833,7 +833,17 @@ const QUOTA: &str = "Das Kontingent beim Anbieter ist ausgeschöpft. Bitte prüf
 
 /// The request did not fit the chosen model (`long`). Lumen cuts nothing and asks no second time: what helps is the
 /// person's choice.
-const TOO_LONG: &str = "Das passt nicht in das gewählte Modell. Wähle ein Modell mit größerem Fenster, hänge lange Texte als Datei an (die liest Lumen in Teilen) oder beginne ein neues Gespräch.";
+const TOO_LONG: &str = "Das passt nicht in das gewählte Modell. Wähle ein Modell mit größerem Fenster, hänge lange Texte und Dateien als Verknüpfung an (die liest Lumen in Teilen) oder beginne ein neues Gespräch.";
+/// The same where nothing is read in parts and no conversation can be begun anew: a run without tools or with a closed
+/// selection, a routine, a step of an automation.
+const TOO_LONG_WHOLE: &str = "Das passt nicht in das gewählte Modell. Wähle ein Modell mit größerem Fenster oder gib weniger Inhalt mit.";
+
+pub(crate) fn given_whole(failure: Failure) -> Failure {
+    match failure {
+        Failure::Shown(text) if text == TOO_LONG => Failure::Shown(TOO_LONG_WHOLE.into()),
+        other => other,
+    }
+}
 
 /// The provider refused for a limit (HTTP 429), and the engine's own retries did not help or would
 /// wait too long. The provider's words stay apart in the trace (`provider`), for the owner's app only.
@@ -862,7 +872,7 @@ pub(crate) struct Limits {
 ///   services mostly charge it; where all is new a run ends after roughly 100 to 250 steps, a
 ///   multiple of what 180 s allowed.
 /// - 500 writes: what a run may change in Lumen itself, the same for every run. It ends a loop that
-///   keeps changing things (40 before, decision of 25.12.2026: long orders make hundreds of
+///   keeps changing things (40 before: long orders make hundreds of
 ///   changes). Against a run steered by foreign content stands `acts`, which holds what it changes
 ///   for her Erlaubnis, not this number.
 pub(crate) const LIMITS: Limits = Limits {
@@ -1018,6 +1028,33 @@ impl<G: Guard> Session<'_, G> {
         .await;
         if written.is_err() {
             crate::worker::log("engine.provider.failed", "");
+        }
+    }
+    /// The engine shortens a history that no longer fits (compaction). The result then says that details may have
+    /// been missed: a completed summary anywhere in this run's own session.
+    async fn shortened(&self) {
+        let (Some(generation), Some(sid), Some(slot)) =
+            (self.run.stored(), self.id.get(), self.engine.get())
+        else {
+            return;
+        };
+        let saved = slot.engine.export_session(sid).await;
+        if !saved
+            .and_then(|saved| saved.encode())
+            .is_ok_and(|saved| summarized(&saved, ""))
+        {
+            return;
+        }
+        let written = async {
+            let mut tx = self.db.mcp_actor(self.run.actor).await?;
+            sqlx::query("UPDATE tasks SET engine_trace=coalesce(engine_trace,'{}'::jsonb)||'{\"shortened\":true}' WHERE id=$1 AND generation=$2 AND state='running'")
+                .bind(self.run.task).bind(generation).execute(tx.connection()).await?;
+            tx.commit().await?;
+            Ok::<_, Failure>(())
+        }
+        .await;
+        if written.is_err() {
+            crate::worker::log("engine.shortened.failed", "");
         }
     }
     /// Only OpenCode retries. Each reply poll reports when it will try again.
@@ -1762,6 +1799,36 @@ impl<G: Guard> Observer for Session<'_, G> {
     }
 }
 
+/// Whether a completed summary of an exported session took something from the requests that were answered: it
+/// stands behind an answer (before the first one her words are sent again whole) and an answer follows it. With
+/// `after`, the message of one turn in a session that goes on, from the last answer before that turn on.
+pub(crate) fn summarized(export: &[u8], after: &str) -> bool {
+    let Ok(saved) = serde_json::from_slice::<Value>(export) else {
+        return false;
+    };
+    let rows = saved["messages"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let answer = |row: &Value| {
+        row["type"] == "assistant" && row["content"].as_array().is_some_and(|c| !c.is_empty())
+    };
+    let from = if after.is_empty() {
+        0
+    } else {
+        let Some(own) = rows.iter().position(|row| row["id"] == after) else {
+            return false;
+        };
+        rows[..own].iter().rposition(answer).map_or(0, |at| at + 1)
+    };
+    rows.iter().enumerate().skip(from).any(|(at, row)| {
+        row["type"] == "compaction"
+            && row["status"] == "completed"
+            && rows[..at].iter().any(answer)
+            && rows[at + 1..].iter().any(answer)
+    })
+}
+
 /// Only the closed set of categories survives conversion by the engine client.
 pub(crate) fn provider_reason(error: &Value) -> Option<&'static str> {
     match error["lumen_v2"].as_str() {
@@ -2195,6 +2262,7 @@ async fn exchange<G: Guard>(session: &Session<'_, G>) -> Result<String, Failure>
     };
     session.guard.check().await?;
     session.unchanged().await?;
+    session.shortened().await;
     let text = answer(&message);
     if let Err(Failure::Shown(reason)) = &text
         && matches!(reason.as_str(), LIMITED | QUOTA)
@@ -3127,6 +3195,53 @@ mod source_tests {
             "session",
             "source",
             "order"
+        ));
+    }
+
+    #[test]
+    fn a_summary_counts_where_an_answer_no_longer_had_what_it_replaced() {
+        let export = |rows: &[&str]| {
+            let messages: Vec<Value> = rows
+                .iter()
+                .enumerate()
+                .map(|(at, kind)| match *kind {
+                    "answer" => json!({"id":at.to_string(),"type":"assistant","content":[{"type":"text","text":"a"}]}),
+                    "failed" => json!({"id":at.to_string(),"type":"assistant","content":[]}),
+                    "summary" => json!({"id":at.to_string(),"type":"compaction","status":"completed"}),
+                    kind => json!({"id":at.to_string(),"type":kind}),
+                })
+                .collect();
+            serde_json::to_vec(&json!({ "messages": messages })).unwrap()
+        };
+        // Before her first answer her words are sent again whole, and after the last nothing reads the summary.
+        assert!(!summarized(&export(&["user", "summary", "answer"]), ""));
+        assert!(!summarized(
+            &export(&["user", "failed", "summary", "answer"]),
+            ""
+        ));
+        assert!(!summarized(&export(&["user", "answer", "summary"]), ""));
+        assert!(summarized(
+            &export(&["user", "answer", "summary", "answer"]),
+            ""
+        ));
+        // A turn in a session that goes on: what was summarized after the answer before is missing in its requests.
+        assert!(summarized(
+            &export(&["user", "answer", "summary", "user", "answer"]),
+            "3"
+        ));
+        assert!(!summarized(
+            &export(&[
+                "user", "answer", "summary", "user", "answer", "user", "answer"
+            ]),
+            "5"
+        ));
+        assert!(!summarized(
+            &export(&["user", "summary", "answer", "user", "answer"]),
+            "3"
+        ));
+        assert!(!summarized(
+            &export(&["user", "answer", "summary", "user", "answer"]),
+            "missing"
         ));
     }
 }

@@ -7,13 +7,13 @@ import "./people.css";
 type Action = "role" | "disable";
 type Person = {
   id: string; name: string; email: string; admin: boolean; active: boolean;
-  version: number; actions: Action[];
+  version: number; actions: (Action | "password")[];
 };
 type Props = { userId: string; invite: () => void };
 type Change = { person: Person; action: Action };
 type Entry = {
   id: number; created: string; actor_id: string; target_id: string | null;
-  kind: Action | "invite"; old_admin: boolean; new_admin: boolean;
+  kind: Action | "invite" | "password_link"; old_admin: boolean; new_admin: boolean;
 };
 const pageSize = 8;
 const roleName = (admin: boolean) => tr(admin ? "Verwalter" : "Mitglied");
@@ -41,6 +41,7 @@ export function People({ userId, invite }: Props) {
   const [notice, setNotice] = useState("");
   const [history, setHistory] = useState(false);
   const [change, setChange] = useState<Change | null>(null);
+  const [linkFor, setLinkFor] = useState<Person | null>(null);
   const [busy, setBusy] = useState(false);
   const [revision, setRevision] = useState(0);
   const search = useRef<HTMLInputElement>(null);
@@ -176,10 +177,14 @@ export function People({ userId, invite }: Props) {
               {person.id === userId ? tr("Dein Konto") : !person.active ? tr("Kein Zugang")
                 : person.admin && admins <= 1 ? tr("Letzter aktiver Verwalter")
                 : person.actions.map(action => {
-                  const title = tr(action === "role" ? "Rolle ändern" : "Sperren");
+                  const title = tr(action === "role" ? "Rolle ändern" : action === "password" ? "Link für neues Passwort" : "Sperren");
                   return <button key={action} className={action === "role" ? "secondary" : ""}
                     aria-label={title + " · " + person.name + " · " + person.email}
-                    onClick={event => { event.currentTarget.focus(); setChange({person, action}); }}>{title}</button>;
+                    onClick={event => {
+                      event.currentTarget.focus();
+                      if (action === "password") setLinkFor(person);
+                      else setChange({person, action});
+                    }}>{title}</button>;
                 })}
             </div>
           </li>)}
@@ -195,7 +200,58 @@ export function People({ userId, invite }: Props) {
     </>}
     </>}
     {change && <Confirmation change={change} busy={busy} cancel={() => setChange(null)} confirm={confirm}/>}
+    {linkFor && <PasswordLink person={linkFor} close={() => setLinkFor(null)}/>}
   </section>;
+}
+
+/** One sentence before, and the link once: the server keeps only its hash. */
+function PasswordLink({ person, close }: { person: Person; close: () => void }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [link, setLink] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [failure, setFailure] = useState("");
+  useLayoutEffect(() => {
+    const node = dialog.current!;
+    node.showModal();
+    return () => node.close();
+  }, []);
+  async function make() {
+    setBusy(true);
+    setFailure("");
+    try {
+      setLink((await api<{ link: string }>("/people/" + person.id + "/password-link", {})).link);
+    } catch (error) {
+      setFailure(tr((error as Error).message));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return <dialog className="people-confirm" ref={dialog} aria-labelledby="people-link-title"
+    onCancel={event => { event.preventDefault(); if (!busy) close(); }}>
+    <h2 id="people-link-title">{tr("Link für neues Passwort")}</h2>
+    <p><strong>{person.name}</strong><br/>{person.email}</p>
+    <div>
+      <strong>{tr("Wer den Link hat, kommt in dieses Konto. Gib ihn nur der Person selbst.")}</strong>
+      {link ? <>
+        <code>{link}</code>
+        <p>{tr("Er gilt eine Stunde und nur einmal und wird nur jetzt angezeigt. Die Person öffnet ihn und gibt ihre E-Mail-Adresse und ein neues Passwort ein.")}</p>
+      </> : <p>{tr("Mit dem neuen Passwort wird das Konto überall abgemeldet, verbundene Geräte werden getrennt, zweiter Faktor und alte Codes verfallen; der Tresor behält seine eigene Passphrase.")}</p>}
+    </div>
+    {!link && <small>{tr("Die Person bekommt eine Mitteilung und sieht, wer den Link erstellt hat.")}</small>}
+    {failure && <p role="alert">{failure}</p>}
+    <footer>
+      {link ? <>
+        {navigator.clipboard && <button className="secondary" onClick={() => void navigator.clipboard.writeText(link).then(() => setCopied(true))}>
+          {tr(copied ? "Link kopiert" : "Link kopieren")}</button>}
+        {/* It stands where „Link erstellen“ stood: the second click of a double click must not take the link away. */}
+        <button className="primary" autoFocus onClick={event => { if (event.detail < 2) close(); }}>{tr("Fertig")}</button>
+      </> : <>
+        <button className="secondary" disabled={busy} onClick={close}>{tr("Abbrechen")}</button>
+        <button className="primary" disabled={busy} onClick={() => void make()}>{tr("Link erstellen")}</button>
+      </>}
+    </footer>
+  </dialog>;
 }
 
 function Confirmation({ change, busy, cancel, confirm }: {
@@ -261,8 +317,8 @@ function History({ people }: { people: Person[] }) {
         return <li key={entry.id}>
           <div>{target ? <>{target.name}<small>{target.email}</small></> : entry.target_id || tr("Einladung")}</div>
           <div><strong>{entry.kind === "role" ? roleName(entry.old_admin) + " → " + roleName(entry.new_admin)
-            : tr(entry.kind === "invite" ? "Einladung erstellt" : "Konto gesperrt")}</strong>
-            <small>{tr("Geändert von")} {actor ? actor.name + " · " + actor.email : entry.actor_id}</small>
+            : tr(entry.kind === "invite" ? "Einladung erstellt" : entry.kind === "password_link" ? "Link für ein neues Passwort erstellt" : "Konto gesperrt")}</strong>
+            <small>{tr(entry.kind === "password_link" ? "Erstellt von" : "Geändert von")} {actor ? actor.name + " · " + actor.email : entry.actor_id}</small>
           </div>
           <time dateTime={entry.created}>{format.format(new Date(entry.created))}</time>
         </li>;

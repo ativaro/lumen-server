@@ -7,7 +7,7 @@ async page => {
   if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(origin)) throw Error('Synthetic loopback fixture required');
   await page.unrouteAll({ behavior: 'ignoreErrors' });
   const assert = (value, message) => { if (!value) throw Error(message); };
-  const errors = [], asked = [], reads = [], other = [];
+  const errors = [], asked = [], reads = [], other = [], keys = new Set();
   const person = (id, name) => ({ id: '40000000-0000-4000-8000-00000000000' + id, name, email: name.toLowerCase() + '@test.invalid', csrf: 'synthetic-' + id, admin: false });
   const anna = person(1, 'Anna'), ben = person(2, 'Ben'), cleo = person(3, 'Cleo');
   const direct = '60000000-0000-4000-8000-000000000001', canteen = '60000000-0000-4000-8000-000000000002';
@@ -34,6 +34,10 @@ async page => {
     if (room && method === 'GET') return send({ ...room, admin: false, messages: spoken[room.id], marks: [], reactions: [], links: [], names, pins: [], older: false, more: false, runs });
     if (path.endsWith('/lumen') && method === 'POST') {
       const body = request.postDataJSON();
+      // As the server does it: the same key again answers its task and asks nothing. A page that left before it knew
+      // the question had arrived sends it once more.
+      if (keys.has(body.key)) return send({ task });
+      keys.add(body.key);
       asked.push({ chat: path.split('/')[3], prompt: body.prompt });
       runs = [{ task, key: body.key, message: null, created: new Date().toISOString(), state: 'completed', question: body.prompt, result: 'Antwort von Lumen.' }];
       return send({ task });

@@ -104,6 +104,54 @@ class ChartTests(unittest.TestCase):
             {'apiGroups': [''], 'resources': ['secrets'], 'verbs': ['create']},
         ])
 
+    def test_the_update_service_is_off_by_default_and_works_in_its_own_namespace(self):
+        self.assertNotIn('updater', render(VALUES).stdout)
+        values = copy.deepcopy(VALUES)
+        values['updater'] = {
+            'enabled': True, 'existingSecret': 'lumen-word', 'registry': 'registry.example.invalid/lumen',
+            'image': 'registry.example.invalid/lumen/server-updater@sha256:' + 'a' * 64,
+            'publicKey': '-----BEGIN PUBLIC KEY-----\nexample\n-----END PUBLIC KEY-----\n'}
+        docs = self.documents(values)
+        named = {(d['kind'], d['metadata']['name']): d for d in docs}
+        # The built-in role for working in one namespace: a right a later version needs is there already, and nothing
+        # reaches beyond the namespace.
+        # Its own name: Kubernetes refuses to point an existing binding at another role, so `helm upgrade` of an
+        # installation that had the earlier one would fail on the same name.
+        binding = named[('RoleBinding', 'lumen-test-updater-edit')]
+        self.assertEqual(binding['roleRef'],
+                         {'apiGroup': 'rbac.authorization.k8s.io', 'kind': 'ClusterRole', 'name': 'edit'})
+        self.assertEqual(binding['subjects'],
+                         [{'kind': 'ServiceAccount', 'name': 'lumen-test-updater', 'namespace': 'default'}])
+        self.assertIn(('ServiceAccount', 'lumen-test-updater'), named)
+        self.assertNotIn(('Role', 'lumen-test-updater'), named)
+        self.assertFalse(any(d['kind'] in ('ClusterRole', 'ClusterRoleBinding') for d in docs))
+
+        deployment = named[('Deployment', 'lumen-test-updater')]['spec']
+        self.assertEqual(deployment['strategy']['rollingUpdate'], {'maxSurge': 1, 'maxUnavailable': 0})
+        pod = deployment['template']['spec']
+        self.assertTrue(pod['securityContext']['runAsNonRoot'])
+        container = pod['containers'][0]
+        self.assertTrue(container['securityContext']['readOnlyRootFilesystem'])
+        self.assertEqual(container['resources']['limits'], {'cpu': '200m', 'memory': '256Mi'})
+        self.assertIn('podAffinity', pod['affinity'])
+        # The holding page is behind the web Service once it points here: its port is the one that Service names.
+        web = named[('Service', 'lumen-test-web')]['spec']
+        self.assertIn(web['ports'][0]['targetPort'], [p['containerPort'] for p in container['ports']])
+        app = named[('StatefulSet', 'lumen-test-app')]['spec']
+        self.assertNotEqual(deployment['selector']['matchLabels'], app['selector']['matchLabels'])
+        self.assertEqual(web['selector'], app['selector']['matchLabels'])
+        told = {c['name'] for c in app['template']['spec']['containers']
+                if any(e['name'] == 'LUMEN_UPDATER_TOKEN' for e in c.get('env', []))}
+        self.assertEqual(told, {'api', 'worker'})
+
+        for missing in ('existingSecret', 'registry', 'publicKey'):
+            with self.subTest(missing=missing):
+                broken = copy.deepcopy(values)
+                broken['updater'][missing] = ''
+                result = render(broken)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(missing, result.stderr)
+
     def test_cookie_security_follows_origin_and_can_be_overridden(self):
         for override, expected in [(None, 'true'), (False, 'false')]:
             values = copy.deepcopy(VALUES)

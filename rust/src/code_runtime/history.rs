@@ -41,7 +41,10 @@ pub(crate) async fn lock(tx: &mut RequestTransaction, entry: Uuid) -> Result<()>
 
 /// Missing or archived projects cannot be woken. A competing lock remains a
 /// transient database error and must not cause the clock to pause the wake.
-pub(crate) async fn lock_existing(tx: &mut RequestTransaction, entry: Uuid) -> Result<bool> {
+pub(crate) async fn lock_existing(
+    tx: &mut RequestTransaction,
+    entry: Uuid,
+) -> std::result::Result<bool, sqlx::Error> {
     let held:Option<Uuid>=sqlx::query_scalar("SELECT id FROM code_library WHERE id=$1 AND owner_id=lumen_uid() AND kind='code' AND NOT archived FOR UPDATE NOWAIT")
         .bind(entry).fetch_optional(tx.connection()).await?;
     Ok(held.is_some())

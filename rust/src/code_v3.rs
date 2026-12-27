@@ -550,10 +550,13 @@ pub(crate) async fn advance(
                     crate::code_flow::Standing::Waits(turn)=>{run["value"]["steps"][cursor]["state"]=json!("waiting_approval");run["value"]["steps"][cursor]["waiting"]=json!(turn);return Ok(None);}
                     crate::code_flow::Standing::Over(turn)=>turn,
                 };
+                let mut shortened=task["engine_trace"]["shortened"]==true;
                 // The answer that followed hers is the result; `child` has checked the turn the step queued.
                 if turn!=first{task=sqlx::query_scalar::<_,sqlx::types::Json<Value>>("SELECT to_jsonb(t) FROM tasks t WHERE id=$1").bind(turn).fetch_one(tx.connection()).await?.0;}
                 if matches!(task["state"].as_str(),Some("failed"|"cancelled"|"interrupted")){return Err(stopped(&task,"Lumen-Schritt gestoppt. Verlauf prüfen; keine automatische Wiederholung."));}
                 if task["state"]!="completed"{return Ok(None);}
+                shortened|=task["engine_trace"]["shortened"]==true;
+                run["value"]["steps"][cursor]["shortened"]=json!(shortened);
                 let all=task["result"].as_str().unwrap_or("");
                 // Its last message; one from an earlier try of this run is not the end of what it wrote.
                 let text=task["engine_trace"]["answer"].as_str().filter(|text|!text.is_empty()&&all.ends_with(text)).unwrap_or(all);
@@ -776,10 +779,7 @@ pub(crate) async fn file_context(
 ) -> Result<Value, ApiError> {
     let data = prepared.ok_or_else(invalid)??;
     if !data["next_offset"].is_null() {
-        return Err(ApiError(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "Diese Quelle ist für einen einzelnen Ablaufbaustein zu groß. Bitte die paginierten Dateiwerkzeuge verwenden.",
-        ));
+        return Err(crate::code_context::TOO_HEAVY);
     }
     let text = data["text"]
         .as_str()

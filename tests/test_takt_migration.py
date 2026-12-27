@@ -77,7 +77,8 @@ def test_the_rows_of_before_stay_as_they_were_and_one_minute_is_stored_from_then
                     make(db, before, 1)
     migrate()
     with connection() as db:
-        assert db.execute("SELECT * FROM routines WHERE id=ANY(%s) ORDER BY id", (kept,)).fetchall() == old
+        now = db.execute("SELECT * FROM routines WHERE id=ANY(%s) ORDER BY id", (kept,)).fetchall()
+        assert [{name: row[name] for name in old[0]} for row in now] == old  # a later migration may add columns
         assert db.execute("SELECT * FROM device_schedules WHERE id=ANY(%s) ORDER BY id", (planned,)).fetchall() == old_planned
         assert db.execute("SELECT count(*) AS n FROM routines").fetchone()["n"] == 4
         assert db.execute("SELECT count(*) AS n FROM device_schedules").fetchone()["n"] == 4

@@ -101,8 +101,8 @@ def test_texts_and_status_codes_match_the_python_router(monkeypatch, tmp_path, i
     for category, target in (("data", "local-backup"), ("backup", "local-data")):
         assert put("/classes/" + category, {"target_id": target}) == (
             400, "Dieses lokale Ziel gehört zur anderen Speicherklasse.")
-    assert put("/classes/vault", {"target_id": "local-data"}) == (
-        409, "Bitte zuerst zusätzlichen geprüften Speicher für Vault und Sicherungen einrichten.")
+    for category in ("photos", "vault"):
+        assert client.put("/api/storage/classes/" + category, json={"target_id": "local-data"}).status_code == 200
     keys = {"access_key": "a", "secret_key": "b"}
     assert put("/targets/" + identity + "/credentials", keys) == (400, "Nur S3-Ziele verwenden diese Zugangsschlüssel.")
     assert put("/targets/" + identity + "/credentials", {"access_key": "a"}) == (422, INVALID)

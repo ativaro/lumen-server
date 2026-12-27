@@ -116,6 +116,7 @@ export function StorageSettings({
           </div>
           <h3>{tr("Hier speichert Lumen neue Daten")}</h3>
           <div className="storage-purpose-summary">{Object.entries({data:"Drive",photos:"Photos",app_data:"Anwendungsdaten",vault:"Tresore",backup:"Backups"}).map(([key,label]) => <div key={key}><span>{tr(label)}</span><strong>{storageName(state.targets.find(t=>t.id===state.classes[key])?.name ?? "") || tr("Noch nicht eingerichtet")}</strong></div>)}</div>
+          {state.classes.data && [state.classes.photos, state.classes.vault].includes(state.classes.data) && <p>{tr(state.classes.photos !== state.classes.data ? "Drive und Tresore liegen auf demselben Speicher. Ohne Sicherung gibt es keine zweite Kopie." : state.classes.vault !== state.classes.data ? "Drive und Photos liegen auf demselben Speicher. Ohne Sicherung gibt es keine zweite Kopie." : "Drive, Photos und Tresore liegen auf demselben Speicher. Ohne Sicherung gibt es keine zweite Kopie.")}</p>}
           <p className="muted">{tr("Vorhandene Dateien werden nicht verschoben. Bereits verbundene Geräte behalten ihr Backup-Ziel.")}</p>
           <details className="storage-management"><summary>{tr("Zuordnung ändern")}</summary>
               <div className="storage-classes">
@@ -154,14 +155,14 @@ export function StorageSettings({
                           ? tr(
                               "Uploads und bewusst in Drive gespeicherte Ergebnisse.",
                             )
-                          : category === "photos" ? tr("Originale, bearbeitete Fotos und Vorschauen. Separat vom Drive-Speicher zugeordnet.")
+                          : category === "photos" ? tr("Originale, bearbeitete Fotos und Vorschauen.")
                           : category === "app_data"
                             ? tr(
                                 "Neue Kontextdateien, Notizanhänge und Auftragsergebnisse. Gedächtnistexte bleiben in der Datenbank.",
                               )
                             : category === "vault"
                               ? tr(
-                                  "Verschlüsselte Tresorfassungen. Separater Speicher ist erforderlich.",
+                                  "Verschlüsselte Tresorfassungen. Ein eigener Speicher ist empfohlen.",
                                 )
                               : tr(
                                   "Sicherungen neu verbundener Geräte. Bestehende Geräte behalten ihr Ziel.",
@@ -194,7 +195,7 @@ export function StorageSettings({
                           </option>
                           {state.targets
                             .filter((t) =>
-                              state.external_only || category === "photos" || category === "vault" || category === "backup"
+                              state.external_only || category === "backup"
                                 ? t.capacity.dedicated || t.id === state.classes[category]
                                 : t.kind !== "rest",
                             )
@@ -336,6 +337,7 @@ export type VaultStorageState = {
   legacy: number;
   admin: boolean;
   message?: string;
+  one_storage?: boolean;
 };
 export function VaultStorageSetup({
   state,
@@ -370,7 +372,9 @@ export function VaultStorageSetup({
         {state.ready
           ? storageName(state.name ?? "")
           : tr(
-              "Verbinde ein Datenvolume, NAS oder S3. Die Systemplatte bleibt für Lumen frei. Bestehende Tresore kannst du weiterhin lesen und exportieren.",
+              state.state === "full" && !state.admin
+                ? "Bestehende Tresore kannst du weiterhin lesen und exportieren."
+                : "Verbinde ein Datenvolume, NAS oder S3. Bestehende Tresore kannst du weiterhin lesen und exportieren.",
             )}
       </p>
       {!state.ready && state.message && (
@@ -379,7 +383,9 @@ export function VaultStorageSetup({
       {!state.ready && !state.admin && (
         <p>
           {tr(
-            "Die Serververwaltung muss zuerst zusätzlichen Speicher einrichten.",
+            state.state === "full"
+              ? "Die Serververwaltung muss wieder Platz schaffen."
+              : "Die Serververwaltung muss zuerst zusätzlichen Speicher einrichten.",
           )}
         </p>
       )}

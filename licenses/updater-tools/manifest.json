@@ -283,6 +283,19 @@
       "status": "texts-collected"
     },
     {
+      "name": "github.com/MakeNowJust/heredoc",
+      "version": "v1.0.0",
+      "source": "https://codeload.github.com/kubernetes/kubernetes/tar.gz/refs/tags/v1.36.2",
+      "notices": [
+        {
+          "path": "vendor/github.com/MakeNowJust/heredoc/LICENSE",
+          "file": "3cf06d7751ecd37a2822b9fa6ca09510436c0abbfdf3c6261f59c0f0a7f92fe3.txt",
+          "sha256": "3cf06d7751ecd37a2822b9fa6ca09510436c0abbfdf3c6261f59c0f0a7f92fe3"
+        }
+      ],
+      "status": "texts-collected"
+    },
+    {
       "name": "github.com/acarl005/stripansi",
       "version": "v0.0.0-20180116102854-5a71ef0e047d",
       "notices": [
@@ -327,6 +340,19 @@
       ],
       "source": "https://proxy.golang.org/github.com/beorn7/perks/@v/v1.0.1.zip",
       "archive_sha256": "25bd9e2d94aca770e6dbc1f53725f84f6af4432f631d35dd2c46f96ef0512f1a",
+      "status": "texts-collected"
+    },
+    {
+      "name": "github.com/blang/semver/v4",
+      "version": "v4.0.0",
+      "source": "https://codeload.github.com/kubernetes/kubernetes/tar.gz/refs/tags/v1.36.2",
+      "notices": [
+        {
+          "path": "vendor/github.com/blang/semver/v4/LICENSE",
+          "file": "895d625d7bae6d50064367de0c9f283fbd4565da9cdeb103620fe357d80d52a1.txt",
+          "sha256": "895d625d7bae6d50064367de0c9f283fbd4565da9cdeb103620fe357d80d52a1"
+        }
+      ],
       "status": "texts-collected"
     },
     {
@@ -383,6 +409,19 @@
       ],
       "source": "https://proxy.golang.org/github.com/cespare/xxhash/v2/@v/v2.3.0.zip",
       "archive_sha256": "145a26cdc7c49db566017b807c4989ee7f7ddeb569423e9cb99f995fac3621d3",
+      "status": "texts-collected"
+    },
+    {
+      "name": "github.com/chai2010/gettext-go",
+      "version": "v1.0.2",
+      "source": "https://codeload.github.com/kubernetes/kubernetes/tar.gz/refs/tags/v1.36.2",
+      "notices": [
+        {
+          "path": "vendor/github.com/chai2010/gettext-go/LICENSE",
+          "file": "b989f3bb73d2e033aa1bf21c5d95818009719e770a506421112e2836fa9e1a14.txt",
+          "sha256": "b989f3bb73d2e033aa1bf21c5d95818009719e770a506421112e2836fa9e1a14"
+        }
+      ],
       "status": "texts-collected"
     },
     {
@@ -611,6 +650,19 @@
       "status": "texts-collected"
     },
     {
+      "name": "github.com/davecgh/go-spew",
+      "version": "v1.1.2-0.20180830191138-d8f796af33cc",
+      "source": "https://codeload.github.com/kubernetes/kubernetes/tar.gz/refs/tags/v1.36.2",
+      "notices": [
+        {
+          "path": "vendor/github.com/davecgh/go-spew/LICENSE",
+          "file": "1b93a317849ee09d3d7e4f1d20c2b78ddb230b4becb12d7c224c927b9d470251.txt",
+          "sha256": "1b93a317849ee09d3d7e4f1d20c2b78ddb230b4becb12d7c224c927b9d470251"
+        }
+      ],
+      "status": "texts-collected"
+    },
+    {
       "name": "github.com/distribution/reference",
       "version": "v0.6.0",
       "notices": [
@@ -822,6 +874,45 @@
       "status": "texts-collected"
     },
     {
+      "name": "github.com/emicklei/go-restful/v3",
+      "version": "v3.13.0",
+      "source": "https://codeload.github.com/kubernetes/kubernetes/tar.gz/refs/tags/v1.36.2",
+      "notices": [
+        {
+          "path": "vendor/github.com/emicklei/go-restful/v3/LICENSE",
+          "file": "bf4c2b4f64abc0b760f62c766f0dd5e735a8f1335d5cf2f83db5db65e01399ab.txt",
+          "sha256": "bf4c2b4f64abc0b760f62c766f0dd5e735a8f1335d5cf2f83db5db65e01399ab"
+        }
+      ],
+      "status": "texts-collected"
+    },
+    {
+      "name": "github.com/exponent-io/jsonpath",
+      "version": "v0.0.0-20210407135951-1de76d718b3f",
+      "source": "https://codeload.github.com/kubernetes/kubernetes/tar.gz/refs/tags/v1.36.2",
+      "notices": [
+        {
+          "path": "vendor/github.com/exponent-io/jsonpath/LICENSE",
+          "file": "2a2fc20c2cad52ae37954a7e8b552e04089b53fb8354f740b7ff183efb02278e.txt",
+          "sha256": "2a2fc20c2cad52ae37954a7e8b552e04089b53fb8354f740b7ff183efb02278e"
+        }
+      ],
+      "status": "texts-collected"
+    },
+    {
+      "name": "github.com/fatih/camelcase",
+      "version": "v1.0.0",
+      "source": "https://codeload.github.com/kubernetes/kubernetes/tar.gz/refs/tags/v1.36.2",
+      "notices": [
+        {
+          "path": "vendor/github.com/fatih/camelcase/LICENSE.md",
+          "file": "b2ffbe485b8e503f07853fbdfa79a51b0d2902f9d44e18d913666b6ddde83b57.txt",
+          "sha256": "b2ffbe485b8e503f07853fbdfa79a51b0d2902f9d44e18d913666b6ddde83b57"
+        }
+      ],
+      "status": "texts-collected"
+    },
+    {
       "name": "github.com/felixge/httpsnoop",
       "version": "v1.0.4",
       "notices": [
@@ -878,6 +969,32 @@
       "status": "texts-collected"
     },
     {
+      "name": "github.com/fxamacker/cbor/v2",
+      "version": "v2.9.0",
+      "source": "https://codeload.github.com/kubernetes/kubernetes/tar.gz/refs/tags/v1.36.2",
+      "notices": [
+        {
+          "path": "vendor/github.com/fxamacker/cbor/v2/LICENSE",
+          "file": "78cad457d5ea7318230f3d969d4cdf29cef45524a1fc8ca3a97646da1ad7a841.txt",
+          "sha256": "78cad457d5ea7318230f3d969d4cdf29cef45524a1fc8ca3a97646da1ad7a841"
+        }
+      ],
+      "status": "texts-collected"
+    },
+    {
+      "name": "github.com/go-errors/errors",
+      "version": "v1.4.2",
+      "source": "https://codeload.github.com/kubernetes/kubernetes/tar.gz/refs/tags/v1.36.2",
+      "notices": [
+        {
+          "path": "vendor/github.com/go-errors/errors/LICENSE.MIT",
+          "file": "4c1b2259f160d975ec6594b602be5db4e6c0c06afe312ca3cd7cff91b75c7c26.txt",
+          "sha256": "4c1b2259f160d975ec6594b602be5db4e6c0c06afe312ca3cd7cff91b75c7c26"
+        }
+      ],
+      "status": "texts-collected"
+    },
+    {
       "name": "github.com/go-ini/ini",
       "version": "v1.67.0",
       "notices": [
@@ -912,6 +1029,19 @@
     },
     {
       "name": "github.com/go-logr/logr",
+      "version": "v1.4.3",
+      "source": "https://codeload.github.com/kubernetes/kubernetes/tar.gz/refs/tags/v1.36.2",
+      "notices": [
+        {
+          "path": "vendor/github.com/go-logr/logr/LICENSE",
+          "file": "b40930bbcf80744c86c46a12bc9da056641d722716c378f5659b9e555ef833e1.txt",
+          "sha256": "b40930bbcf80744c86c46a12bc9da056641d722716c378f5659b9e555ef833e1"
+        }
+      ],
+      "status": "texts-collected"
+    },
+    {
+      "name": "github.com/go-logr/logr",
       "version": "v1.4.4",
       "notices": [
         {
@@ -936,6 +1066,45 @@
       ],
       "source": "https://proxy.golang.org/github.com/go-logr/stdr/@v/v1.2.2.zip",
       "archive_sha256": "9dd6893bf700198485ae699640b49bc1efbc6c73b37cb5792a0476e1fd8f7fef",
+      "status": "texts-collected"
+    },
+    {
+      "name": "github.com/go-openapi/jsonpointer",
+      "version": "v0.21.0",
+      "source": "https://codeload.github.com/kubernetes/kubernetes/tar.gz/refs/tags/v1.36.2",
+      "notices": [
+        {
+          "path": "vendor/github.com/go-openapi/jsonpointer/LICENSE",
+          "file": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30.txt",
+          "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+        }
+      ],
+      "status": "texts-collected"
+    },
+    {
+      "name": "github.com/go-openapi/jsonreference",
+      "version": "v0.20.2",
+      "source": "https://codeload.github.com/kubernetes/kubernetes/tar.gz/refs/tags/v1.36.2",
+      "notices": [
+        {
+          "path": "vendor/github.com/go-openapi/jsonreference/LICENSE",
+          "file": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30.txt",
+          "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+        }
+      ],
+      "status": "texts-collected"
+    },
+    {
+      "name": "github.com/go-openapi/swag",
+      "version": "v0.23.0",
+      "source": "https://codeload.github.com/kubernetes/kubernetes/tar.gz/refs/tags/v1.36.2",
+      "notices": [
+        {
+          "path": "vendor/github.com/go-openapi/swag/LICENSE",
+          "file": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30.txt",
+          "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+        }
+      ],
       "status": "texts-collected"
     },
     {
@@ -1006,6 +1175,32 @@
       ],
       "source": "https://proxy.golang.org/github.com/golang/protobuf/@v/v1.5.4.zip",
       "archive_sha256": "9a2f43d3eac8ceda506ebbeb4f229254b87235ce90346692a0e233614182190b",
+      "status": "texts-collected"
+    },
+    {
+      "name": "github.com/google/btree",
+      "version": "v1.1.3",
+      "source": "https://codeload.github.com/kubernetes/kubernetes/tar.gz/refs/tags/v1.36.2",
+      "notices": [
+        {
+          "path": "vendor/github.com/google/btree/LICENSE",
+          "file": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30.txt",
+          "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+        }
+      ],
+      "status": "texts-collected"
+    },
+    {
+      "name": "github.com/google/gnostic-models",
+      "version": "v0.7.0",
+      "source": "https://codeload.github.com/kubernetes/kubernetes/tar.gz/refs/tags/v1.36.2",
+      "notices": [
+        {
+          "path": "vendor/github.com/google/gnostic-models/LICENSE",
+          "file": "8c6db340475136df3c1201d458fa5755698eace76e510471ecc9d857d6083dac.txt",
+          "sha256": "8c6db340475136df3c1201d458fa5755698eace76e510471ecc9d857d6083dac"
+        }
+      ],
       "status": "texts-collected"
     },
     {
@@ -1107,6 +1302,19 @@
       "status": "texts-collected"
     },
     {
+      "name": "github.com/gorilla/websocket",
+      "version": "v1.5.4-0.20250319132907-e064f32e3674",
+      "source": "https://codeload.github.com/kubernetes/kubernetes/tar.gz/refs/tags/v1.36.2",
+      "notices": [
+        {
+          "path": "vendor/github.com/gorilla/websocket/LICENSE",
+          "file": "2be1b548b0387ca8948e1bb9434e709126904d15f622cc2d0d8e7f186e4d122d.txt",
+          "sha256": "2be1b548b0387ca8948e1bb9434e709126904d15f622cc2d0d8e7f186e4d122d"
+        }
+      ],
+      "status": "texts-collected"
+    },
+    {
       "name": "github.com/grpc-ecosystem/grpc-gateway/v2",
       "version": "v2.30.0",
       "notices": [
@@ -1203,6 +1411,45 @@
       ],
       "source": "https://proxy.golang.org/github.com/inhies/go-bytesize/@v/v0.0.0-20220417184213-4913239db9cf.zip",
       "archive_sha256": "58bdba8f721840cd401529022a3019d02e68e996da678a2a705919329f5ac232",
+      "status": "texts-collected"
+    },
+    {
+      "name": "github.com/jonboulle/clockwork",
+      "version": "v0.5.0",
+      "source": "https://codeload.github.com/kubernetes/kubernetes/tar.gz/refs/tags/v1.36.2",
+      "notices": [
+        {
+          "path": "vendor/github.com/jonboulle/clockwork/LICENSE",
+          "file": "a8ad31b1c3f40dca5a84119351b8fa8ddc868edd77fad8a8ebf6d8f2d16fa4ae.txt",
+          "sha256": "a8ad31b1c3f40dca5a84119351b8fa8ddc868edd77fad8a8ebf6d8f2d16fa4ae"
+        }
+      ],
+      "status": "texts-collected"
+    },
+    {
+      "name": "github.com/josharian/intern",
+      "version": "v1.0.0",
+      "source": "https://codeload.github.com/kubernetes/kubernetes/tar.gz/refs/tags/v1.36.2",
+      "notices": [
+        {
+          "path": "vendor/github.com/josharian/intern/license.md",
+          "file": "ad754e4f7d16f789dd0694828254cb4011928025b0d500339a5c4eded5a0c346.txt",
+          "sha256": "ad754e4f7d16f789dd0694828254cb4011928025b0d500339a5c4eded5a0c346"
+        }
+      ],
+      "status": "texts-collected"
+    },
+    {
+      "name": "github.com/json-iterator/go",
+      "version": "v1.1.12",
+      "source": "https://codeload.github.com/kubernetes/kubernetes/tar.gz/refs/tags/v1.36.2",
+      "notices": [
+        {
+          "path": "vendor/github.com/json-iterator/go/LICENSE",
+          "file": "3247931083f058b00760a3c32a9ca0962c05e4d562ad2ffcc1753451fa8d4486.txt",
+          "sha256": "3247931083f058b00760a3c32a9ca0962c05e4d562ad2ffcc1753451fa8d4486"
+        }
+      ],
       "status": "texts-collected"
     },
     {
@@ -1321,6 +1568,45 @@
       "status": "texts-collected"
     },
     {
+      "name": "github.com/liggitt/tabwriter",
+      "version": "v0.0.0-20181228230101-89fcab3d43de",
+      "source": "https://codeload.github.com/kubernetes/kubernetes/tar.gz/refs/tags/v1.36.2",
+      "notices": [
+        {
+          "path": "vendor/github.com/liggitt/tabwriter/LICENSE",
+          "file": "2d36597f7117c38b006835ae7f537487207d8ec407aa9d9980794b2030cbc067.txt",
+          "sha256": "2d36597f7117c38b006835ae7f537487207d8ec407aa9d9980794b2030cbc067"
+        }
+      ],
+      "status": "texts-collected"
+    },
+    {
+      "name": "github.com/lithammer/dedent",
+      "version": "v1.1.0",
+      "source": "https://codeload.github.com/kubernetes/kubernetes/tar.gz/refs/tags/v1.36.2",
+      "notices": [
+        {
+          "path": "vendor/github.com/lithammer/dedent/LICENSE",
+          "file": "5b957a313c4f1e5e20dea59ac595bacc1332f0f14eaa3bf41cbb712fee843363.txt",
+          "sha256": "5b957a313c4f1e5e20dea59ac595bacc1332f0f14eaa3bf41cbb712fee843363"
+        }
+      ],
+      "status": "texts-collected"
+    },
+    {
+      "name": "github.com/mailru/easyjson",
+      "version": "v0.7.7",
+      "source": "https://codeload.github.com/kubernetes/kubernetes/tar.gz/refs/tags/v1.36.2",
+      "notices": [
+        {
+          "path": "vendor/github.com/mailru/easyjson/LICENSE",
+          "file": "87baa92c3100cf37441761262d622db99492ee386a063460d4676143db49af57.txt",
+          "sha256": "87baa92c3100cf37441761262d622db99492ee386a063460d4676143db49af57"
+        }
+      ],
+      "status": "texts-collected"
+    },
+    {
       "name": "github.com/mattn/go-runewidth",
       "version": "v0.0.31",
       "notices": [
@@ -1398,6 +1684,19 @@
       ],
       "source": "https://proxy.golang.org/github.com/minio/minio-go/v7/@v/v7.1.0.zip",
       "archive_sha256": "81e0a8531a14762cee2d2406d727b8cfc46fb4e750399e61069aa44e257ca956",
+      "status": "texts-collected"
+    },
+    {
+      "name": "github.com/mitchellh/go-wordwrap",
+      "version": "v1.0.1",
+      "source": "https://codeload.github.com/kubernetes/kubernetes/tar.gz/refs/tags/v1.36.2",
+      "notices": [
+        {
+          "path": "vendor/github.com/mitchellh/go-wordwrap/LICENSE.md",
+          "file": "3c377fad2e5ae1d7081c7c2f16da867a87cca1d1f5f1aa7ed0b8a16bb553142a.txt",
+          "sha256": "3c377fad2e5ae1d7081c7c2f16da867a87cca1d1f5f1aa7ed0b8a16bb553142a"
+        }
+      ],
       "status": "texts-collected"
     },
     {
@@ -1501,6 +1800,29 @@
       ],
       "source": "https://proxy.golang.org/github.com/moby/patternmatcher/@v/v0.6.1.zip",
       "archive_sha256": "63143eefbfab2697750be63bc4be899b2607538b3b1fb8e862ced521f7f9545f",
+      "status": "texts-collected"
+    },
+    {
+      "name": "github.com/moby/spdystream",
+      "version": "v0.5.1",
+      "source": "https://codeload.github.com/kubernetes/kubernetes/tar.gz/refs/tags/v1.36.2",
+      "notices": [
+        {
+          "path": "vendor/github.com/moby/spdystream/LICENSE",
+          "file": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30.txt",
+          "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+        },
+        {
+          "path": "vendor/github.com/moby/spdystream/NOTICE",
+          "file": "45e765737ec9a50bedb8420d4d0cae61486d11ea8f5687edfa9b6dfdf57cc54a.txt",
+          "sha256": "45e765737ec9a50bedb8420d4d0cae61486d11ea8f5687edfa9b6dfdf57cc54a"
+        },
+        {
+          "path": "vendor/github.com/moby/spdystream/spdy/LICENSE",
+          "file": "2d36597f7117c38b006835ae7f537487207d8ec407aa9d9980794b2030cbc067.txt",
+          "sha256": "2d36597f7117c38b006835ae7f537487207d8ec407aa9d9980794b2030cbc067"
+        }
+      ],
       "status": "texts-collected"
     },
     {
@@ -1627,6 +1949,19 @@
     },
     {
       "name": "github.com/moby/term",
+      "version": "v0.5.0",
+      "source": "https://codeload.github.com/kubernetes/kubernetes/tar.gz/refs/tags/v1.36.2",
+      "notices": [
+        {
+          "path": "vendor/github.com/moby/term/LICENSE",
+          "file": "7c87873291f289713ac5df48b1f2010eb6963752bbd6b530416ab99fc37914a8.txt",
+          "sha256": "7c87873291f289713ac5df48b1f2010eb6963752bbd6b530416ab99fc37914a8"
+        }
+      ],
+      "status": "texts-collected"
+    },
+    {
+      "name": "github.com/moby/term",
       "version": "v0.5.2",
       "notices": [
         {
@@ -1637,6 +1972,45 @@
       ],
       "source": "https://proxy.golang.org/github.com/moby/term/@v/v0.5.2.zip",
       "archive_sha256": "f8d6e5c53992c640512ee45a9b6147a765bebe3d8d50e3bfe1e4ec3e052cd688",
+      "status": "texts-collected"
+    },
+    {
+      "name": "github.com/modern-go/concurrent",
+      "version": "v0.0.0-20180306012644-bacd9c7ef1dd",
+      "source": "https://codeload.github.com/kubernetes/kubernetes/tar.gz/refs/tags/v1.36.2",
+      "notices": [
+        {
+          "path": "vendor/github.com/modern-go/concurrent/LICENSE",
+          "file": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4.txt",
+          "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+        }
+      ],
+      "status": "texts-collected"
+    },
+    {
+      "name": "github.com/modern-go/reflect2",
+      "version": "v1.0.3-0.20250322232337-35a7c28c31ee",
+      "source": "https://codeload.github.com/kubernetes/kubernetes/tar.gz/refs/tags/v1.36.2",
+      "notices": [
+        {
+          "path": "vendor/github.com/modern-go/reflect2/LICENSE",
+          "file": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4.txt",
+          "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+        }
+      ],
+      "status": "texts-collected"
+    },
+    {
+      "name": "github.com/monochromegane/go-gitignore",
+      "version": "v0.0.0-20200626010858-205db1a8cc00",
+      "source": "https://codeload.github.com/kubernetes/kubernetes/tar.gz/refs/tags/v1.36.2",
+      "notices": [
+        {
+          "path": "vendor/github.com/monochromegane/go-gitignore/LICENSE",
+          "file": "5a1094b566b6363140fd907ec10aa99f1a5b435c318fa1f65ed52a5e80c67029.txt",
+          "sha256": "5a1094b566b6363140fd907ec10aa99f1a5b435c318fa1f65ed52a5e80c67029"
+        }
+      ],
       "status": "texts-collected"
     },
     {
@@ -1665,6 +2039,19 @@
       ],
       "source": "https://proxy.golang.org/github.com/munnerz/goautoneg/@v/v0.0.0-20191010083416-a7dc8b61c822.zip",
       "archive_sha256": "3d7ce17916779890be02ea6b3dd6345c3c30c1df502ad9d8b5b9b310e636afd9",
+      "status": "texts-collected"
+    },
+    {
+      "name": "github.com/mxk/go-flowrate",
+      "version": "v0.0.0-20140419014527-cca7078d478f",
+      "source": "https://codeload.github.com/kubernetes/kubernetes/tar.gz/refs/tags/v1.36.2",
+      "notices": [
+        {
+          "path": "vendor/github.com/mxk/go-flowrate/LICENSE",
+          "file": "4e52681a4fd97e49903bdf507822b494d91cf877cf3bf4b78d816da5ee4ce4ce.txt",
+          "sha256": "4e52681a4fd97e49903bdf507822b494d91cf877cf3bf4b78d816da5ee4ce4ce"
+        }
+      ],
       "status": "texts-collected"
     },
     {
@@ -1712,6 +2099,19 @@
       ],
       "source": "https://proxy.golang.org/github.com/opencontainers/image-spec/@v/v1.1.1.zip",
       "archive_sha256": "3a32eeb459719172947c20be78b5b7293c6ea84f4039184e846f6b676bc19574",
+      "status": "texts-collected"
+    },
+    {
+      "name": "github.com/peterbourgon/diskv",
+      "version": "v2.0.1+incompatible",
+      "source": "https://codeload.github.com/kubernetes/kubernetes/tar.gz/refs/tags/v1.36.2",
+      "notices": [
+        {
+          "path": "vendor/github.com/peterbourgon/diskv/LICENSE",
+          "file": "6c17dd7c73f04de74ede2ff155f26d8de642e30e14e33bf9ecdb1a7f1662acd9.txt",
+          "sha256": "6c17dd7c73f04de74ede2ff155f26d8de642e30e14e33bf9ecdb1a7f1662acd9"
+        }
+      ],
       "status": "texts-collected"
     },
     {
@@ -1818,6 +2218,19 @@
       "status": "texts-collected"
     },
     {
+      "name": "github.com/pmezard/go-difflib",
+      "version": "v1.0.1-0.20181226105442-5d4384ee4fb2",
+      "source": "https://codeload.github.com/kubernetes/kubernetes/tar.gz/refs/tags/v1.36.2",
+      "notices": [
+        {
+          "path": "vendor/github.com/pmezard/go-difflib/LICENSE",
+          "file": "2eb550be6801c1ea434feba53bf6d12e7c71c90253e0a9de4a4f46cf88b56477.txt",
+          "sha256": "2eb550be6801c1ea434feba53bf6d12e7c71c90253e0a9de4a4f46cf88b56477"
+        }
+      ],
+      "status": "texts-collected"
+    },
+    {
       "name": "github.com/prometheus/client_golang",
       "version": "v1.22.0",
       "notices": [
@@ -1842,6 +2255,29 @@
       "status": "texts-collected"
     },
     {
+      "name": "github.com/prometheus/client_golang",
+      "version": "v1.23.2",
+      "source": "https://codeload.github.com/kubernetes/kubernetes/tar.gz/refs/tags/v1.36.2",
+      "notices": [
+        {
+          "path": "vendor/github.com/prometheus/client_golang/LICENSE",
+          "file": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4.txt",
+          "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+        },
+        {
+          "path": "vendor/github.com/prometheus/client_golang/NOTICE",
+          "file": "8548bfb2bc1913396df38c548a6ec60b8dbcac3b0800485a40569c8bdd184471.txt",
+          "sha256": "8548bfb2bc1913396df38c548a6ec60b8dbcac3b0800485a40569c8bdd184471"
+        },
+        {
+          "path": "vendor/github.com/prometheus/client_golang/internal/github.com/golang/gddo/LICENSE",
+          "file": "dfffb9ec737eaba985243e95a549bd8c3a4d462032cfe603e2a6704c346427b6.txt",
+          "sha256": "dfffb9ec737eaba985243e95a549bd8c3a4d462032cfe603e2a6704c346427b6"
+        }
+      ],
+      "status": "texts-collected"
+    },
+    {
       "name": "github.com/prometheus/client_model",
       "version": "v0.6.1",
       "notices": [
@@ -1858,6 +2294,24 @@
       ],
       "source": "https://proxy.golang.org/github.com/prometheus/client_model/@v/v0.6.1.zip",
       "archive_sha256": "8cd4703b4f1ab7eaa4b925c06a174bc84c93514d0969ac2a20ba51120cd4cab7",
+      "status": "texts-collected"
+    },
+    {
+      "name": "github.com/prometheus/client_model",
+      "version": "v0.6.2",
+      "source": "https://codeload.github.com/kubernetes/kubernetes/tar.gz/refs/tags/v1.36.2",
+      "notices": [
+        {
+          "path": "vendor/github.com/prometheus/client_model/LICENSE",
+          "file": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4.txt",
+          "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+        },
+        {
+          "path": "vendor/github.com/prometheus/client_model/NOTICE",
+          "file": "6c79faa15168885fb88a316ae0df18f486deafddefdc16826cdc56dfbd421e24.txt",
+          "sha256": "6c79faa15168885fb88a316ae0df18f486deafddefdc16826cdc56dfbd421e24"
+        }
+      ],
       "status": "texts-collected"
     },
     {
@@ -1880,6 +2334,24 @@
       "status": "texts-collected"
     },
     {
+      "name": "github.com/prometheus/common",
+      "version": "v0.67.5",
+      "source": "https://codeload.github.com/kubernetes/kubernetes/tar.gz/refs/tags/v1.36.2",
+      "notices": [
+        {
+          "path": "vendor/github.com/prometheus/common/LICENSE",
+          "file": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4.txt",
+          "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+        },
+        {
+          "path": "vendor/github.com/prometheus/common/NOTICE",
+          "file": "600244c8052c8c1d307043fafacbc83b429c171dd8e08f5a537c0a54014585ee.txt",
+          "sha256": "600244c8052c8c1d307043fafacbc83b429c171dd8e08f5a537c0a54014585ee"
+        }
+      ],
+      "status": "texts-collected"
+    },
+    {
       "name": "github.com/prometheus/procfs",
       "version": "v0.15.1",
       "notices": [
@@ -1896,6 +2368,24 @@
       ],
       "source": "https://proxy.golang.org/github.com/prometheus/procfs/@v/v0.15.1.zip",
       "archive_sha256": "d31ad13f1ae121d842ff0f243d029c247e68710edab8a358d6366a67b7feaa6d",
+      "status": "texts-collected"
+    },
+    {
+      "name": "github.com/prometheus/procfs",
+      "version": "v0.19.2",
+      "source": "https://codeload.github.com/kubernetes/kubernetes/tar.gz/refs/tags/v1.36.2",
+      "notices": [
+        {
+          "path": "vendor/github.com/prometheus/procfs/LICENSE",
+          "file": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4.txt",
+          "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+        },
+        {
+          "path": "vendor/github.com/prometheus/procfs/NOTICE",
+          "file": "497fcdb9fae55924c12f55f05cbe83a096662e5c591d79b74e4a8f23bab5ffee.txt",
+          "sha256": "497fcdb9fae55924c12f55f05cbe83a096662e5c591d79b74e4a8f23bab5ffee"
+        }
+      ],
       "status": "texts-collected"
     },
     {
@@ -2039,6 +2529,19 @@
       "status": "texts-collected"
     },
     {
+      "name": "github.com/spf13/pflag",
+      "version": "v1.0.9",
+      "source": "https://codeload.github.com/kubernetes/kubernetes/tar.gz/refs/tags/v1.36.2",
+      "notices": [
+        {
+          "path": "vendor/github.com/spf13/pflag/LICENSE",
+          "file": "b8514c577c1c4b46cee454d5a882b15fa411e72c5bd7f801f241591789fce61a.txt",
+          "sha256": "b8514c577c1c4b46cee454d5a882b15fa411e72c5bd7f801f241591789fce61a"
+        }
+      ],
+      "status": "texts-collected"
+    },
+    {
       "name": "github.com/tilt-dev/fsnotify",
       "version": "v1.4.8-0.20220602155310-fff9c274a375",
       "notices": [
@@ -2137,6 +2640,19 @@
       "status": "texts-collected"
     },
     {
+      "name": "github.com/x448/float16",
+      "version": "v0.8.4",
+      "source": "https://codeload.github.com/kubernetes/kubernetes/tar.gz/refs/tags/v1.36.2",
+      "notices": [
+        {
+          "path": "vendor/github.com/x448/float16/LICENSE",
+          "file": "a555f1194fdac34da70fb416968f7e2217b02352c26c1eac2fa45fcb4290ae8d.txt",
+          "sha256": "a555f1194fdac34da70fb416968f7e2217b02352c26c1eac2fa45fcb4290ae8d"
+        }
+      ],
+      "status": "texts-collected"
+    },
+    {
       "name": "github.com/xhit/go-str2duration/v2",
       "version": "v2.1.0",
       "notices": [
@@ -2148,6 +2664,19 @@
       ],
       "source": "https://proxy.golang.org/github.com/xhit/go-str2duration/v2/@v/v2.1.0.zip",
       "archive_sha256": "907db1bdf362568191e659f82339c21a4031d433bc5ac52f36de23eeceb8cb26",
+      "status": "texts-collected"
+    },
+    {
+      "name": "github.com/xlab/treeprint",
+      "version": "v1.2.0",
+      "source": "https://codeload.github.com/kubernetes/kubernetes/tar.gz/refs/tags/v1.36.2",
+      "notices": [
+        {
+          "path": "vendor/github.com/xlab/treeprint/LICENSE",
+          "file": "52323e7c7c14ed38010ab5879499eb2afd4abcce543750d0c3faf28d83c8d862.txt",
+          "sha256": "52323e7c7c14ed38010ab5879499eb2afd4abcce543750d0c3faf28d83c8d862"
+        }
+      ],
       "status": "texts-collected"
     },
     {
@@ -2274,6 +2803,39 @@
       ],
       "source": "https://proxy.golang.org/go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp/@v/v0.71.0.zip",
       "archive_sha256": "f518d56b4e820f12904a4501b6c80c79a4d3955f39886b7ef43295f2361dc8e9",
+      "status": "texts-collected"
+    },
+    {
+      "name": "go.opentelemetry.io/otel",
+      "version": "v1.41.0",
+      "source": "https://codeload.github.com/kubernetes/kubernetes/tar.gz/refs/tags/v1.36.2",
+      "notices": [
+        {
+          "path": "vendor/go.opentelemetry.io/otel/LICENSE",
+          "file": "1ae07514be1d7bb33f0698f8d91fb51b8b9fe1463157ec1c72081a49b9bc6f40.txt",
+          "sha256": "1ae07514be1d7bb33f0698f8d91fb51b8b9fe1463157ec1c72081a49b9bc6f40"
+        },
+        {
+          "path": "vendor/go.opentelemetry.io/otel/exporters/otlp/otlptrace/LICENSE",
+          "file": "1ae07514be1d7bb33f0698f8d91fb51b8b9fe1463157ec1c72081a49b9bc6f40.txt",
+          "sha256": "1ae07514be1d7bb33f0698f8d91fb51b8b9fe1463157ec1c72081a49b9bc6f40"
+        },
+        {
+          "path": "vendor/go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc/LICENSE",
+          "file": "1ae07514be1d7bb33f0698f8d91fb51b8b9fe1463157ec1c72081a49b9bc6f40.txt",
+          "sha256": "1ae07514be1d7bb33f0698f8d91fb51b8b9fe1463157ec1c72081a49b9bc6f40"
+        },
+        {
+          "path": "vendor/go.opentelemetry.io/otel/metric/LICENSE",
+          "file": "1ae07514be1d7bb33f0698f8d91fb51b8b9fe1463157ec1c72081a49b9bc6f40.txt",
+          "sha256": "1ae07514be1d7bb33f0698f8d91fb51b8b9fe1463157ec1c72081a49b9bc6f40"
+        },
+        {
+          "path": "vendor/go.opentelemetry.io/otel/sdk/LICENSE",
+          "file": "1ae07514be1d7bb33f0698f8d91fb51b8b9fe1463157ec1c72081a49b9bc6f40.txt",
+          "sha256": "1ae07514be1d7bb33f0698f8d91fb51b8b9fe1463157ec1c72081a49b9bc6f40"
+        }
+      ],
       "status": "texts-collected"
     },
     {
@@ -2418,6 +2980,19 @@
     },
     {
       "name": "go.opentelemetry.io/otel/trace",
+      "version": "v1.41.0",
+      "source": "https://codeload.github.com/kubernetes/kubernetes/tar.gz/refs/tags/v1.36.2",
+      "notices": [
+        {
+          "path": "vendor/go.opentelemetry.io/otel/trace/LICENSE",
+          "file": "1ae07514be1d7bb33f0698f8d91fb51b8b9fe1463157ec1c72081a49b9bc6f40.txt",
+          "sha256": "1ae07514be1d7bb33f0698f8d91fb51b8b9fe1463157ec1c72081a49b9bc6f40"
+        }
+      ],
+      "status": "texts-collected"
+    },
+    {
+      "name": "go.opentelemetry.io/otel/trace",
       "version": "v1.47.0",
       "notices": [
         {
@@ -2470,6 +3045,47 @@
       ],
       "source": "https://proxy.golang.org/go.uber.org/mock/@v/v0.6.0.zip",
       "archive_sha256": "64e9c159c974cd05c09eae2e0fa1558e7f5eef0c85434208526b052785e1b90f",
+      "status": "texts-collected"
+    },
+    {
+      "name": "go.yaml.in/yaml/v2",
+      "version": "v2.4.3",
+      "source": "https://codeload.github.com/kubernetes/kubernetes/tar.gz/refs/tags/v1.36.2",
+      "notices": [
+        {
+          "path": "vendor/go.yaml.in/yaml/v2/LICENSE",
+          "file": "b40930bbcf80744c86c46a12bc9da056641d722716c378f5659b9e555ef833e1.txt",
+          "sha256": "b40930bbcf80744c86c46a12bc9da056641d722716c378f5659b9e555ef833e1"
+        },
+        {
+          "path": "vendor/go.yaml.in/yaml/v2/LICENSE.libyaml",
+          "file": "a94710b55e03b5285f77d048c5ba61bb9d6ee04a06c0eb90e68821e11b0c707a.txt",
+          "sha256": "a94710b55e03b5285f77d048c5ba61bb9d6ee04a06c0eb90e68821e11b0c707a"
+        },
+        {
+          "path": "vendor/go.yaml.in/yaml/v2/NOTICE",
+          "file": "f6c2dd3a67b576eafb89b80200b8b1627230bf3821a0c14cb99a22ac19107d00.txt",
+          "sha256": "f6c2dd3a67b576eafb89b80200b8b1627230bf3821a0c14cb99a22ac19107d00"
+        }
+      ],
+      "status": "texts-collected"
+    },
+    {
+      "name": "go.yaml.in/yaml/v3",
+      "version": "v3.0.4",
+      "source": "https://codeload.github.com/kubernetes/kubernetes/tar.gz/refs/tags/v1.36.2",
+      "notices": [
+        {
+          "path": "vendor/go.yaml.in/yaml/v3/LICENSE",
+          "file": "d18f6323b71b0b768bb5e9616e36da390fbd39369a81807cca352de4e4e6aa0b.txt",
+          "sha256": "d18f6323b71b0b768bb5e9616e36da390fbd39369a81807cca352de4e4e6aa0b"
+        },
+        {
+          "path": "vendor/go.yaml.in/yaml/v3/NOTICE",
+          "file": "f6c2dd3a67b576eafb89b80200b8b1627230bf3821a0c14cb99a22ac19107d00.txt",
+          "sha256": "f6c2dd3a67b576eafb89b80200b8b1627230bf3821a0c14cb99a22ac19107d00"
+        }
+      ],
       "status": "texts-collected"
     },
     {
@@ -2639,6 +3255,19 @@
       ],
       "source": "https://proxy.golang.org/golang.org/x/text/@v/v0.44.0.zip",
       "archive_sha256": "e51c60a7d121a493048b1638023983ce183bd5d70df1db495423ce1415663202",
+      "status": "texts-collected"
+    },
+    {
+      "name": "golang.org/x/time",
+      "version": "v0.14.0",
+      "source": "https://codeload.github.com/kubernetes/kubernetes/tar.gz/refs/tags/v1.36.2",
+      "notices": [
+        {
+          "path": "vendor/golang.org/x/time/LICENSE",
+          "file": "911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad.txt",
+          "sha256": "911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad"
+        }
+      ],
       "status": "texts-collected"
     },
     {
@@ -2825,6 +3454,45 @@
       "status": "texts-collected"
     },
     {
+      "name": "google.golang.org/protobuf",
+      "version": "v1.36.12-0.20260120151049-f2248ac996af",
+      "source": "https://codeload.github.com/kubernetes/kubernetes/tar.gz/refs/tags/v1.36.2",
+      "notices": [
+        {
+          "path": "vendor/google.golang.org/protobuf/LICENSE",
+          "file": "4835612df0098ca95f8e7d9e3bffcb02358d435dbb38057c844c99d7f725eb20.txt",
+          "sha256": "4835612df0098ca95f8e7d9e3bffcb02358d435dbb38057c844c99d7f725eb20"
+        }
+      ],
+      "status": "texts-collected"
+    },
+    {
+      "name": "gopkg.in/evanphx/json-patch.v4",
+      "version": "v4.13.0",
+      "source": "https://codeload.github.com/kubernetes/kubernetes/tar.gz/refs/tags/v1.36.2",
+      "notices": [
+        {
+          "path": "vendor/gopkg.in/evanphx/json-patch.v4/LICENSE",
+          "file": "9cb8ce7ebecf456a156e04c999c32b2eeafb3f7d7e05b9435ac8829d6e0bf734.txt",
+          "sha256": "9cb8ce7ebecf456a156e04c999c32b2eeafb3f7d7e05b9435ac8829d6e0bf734"
+        }
+      ],
+      "status": "texts-collected"
+    },
+    {
+      "name": "gopkg.in/inf.v0",
+      "version": "v0.9.1",
+      "source": "https://codeload.github.com/kubernetes/kubernetes/tar.gz/refs/tags/v1.36.2",
+      "notices": [
+        {
+          "path": "vendor/gopkg.in/inf.v0/LICENSE",
+          "file": "050855d9ceedf916a9e9f30d20c6f61a484448d2c2ed5810934bc8aef43861b4.txt",
+          "sha256": "050855d9ceedf916a9e9f30d20c6f61a484448d2c2ed5810934bc8aef43861b4"
+        }
+      ],
+      "status": "texts-collected"
+    },
+    {
       "name": "gopkg.in/ini.v1",
       "version": "v1.67.3",
       "notices": [
@@ -2836,6 +3504,24 @@
       ],
       "source": "https://proxy.golang.org/gopkg.in/ini.v1/@v/v1.67.3.zip",
       "archive_sha256": "20ab7e3150a9d0a098b5f642cc2a1ba1886da48ae0ec4080240bf33f7a7086c2",
+      "status": "texts-collected"
+    },
+    {
+      "name": "gopkg.in/yaml.v3",
+      "version": "v3.0.1",
+      "source": "https://codeload.github.com/kubernetes/kubernetes/tar.gz/refs/tags/v1.36.2",
+      "notices": [
+        {
+          "path": "vendor/gopkg.in/yaml.v3/LICENSE",
+          "file": "d18f6323b71b0b768bb5e9616e36da390fbd39369a81807cca352de4e4e6aa0b.txt",
+          "sha256": "d18f6323b71b0b768bb5e9616e36da390fbd39369a81807cca352de4e4e6aa0b"
+        },
+        {
+          "path": "vendor/gopkg.in/yaml.v3/NOTICE",
+          "file": "f6c2dd3a67b576eafb89b80200b8b1627230bf3821a0c14cb99a22ac19107d00.txt",
+          "sha256": "f6c2dd3a67b576eafb89b80200b8b1627230bf3821a0c14cb99a22ac19107d00"
+        }
+      ],
       "status": "texts-collected"
     },
     {
@@ -2855,6 +3541,313 @@
       ],
       "source": "https://proxy.golang.org/gotest.tools/v3/@v/v3.5.2.zip",
       "archive_sha256": "d7c40ae135e4a34dee9ca4847ad18208f138847721e693647b897259287a1d4b",
+      "status": "texts-collected"
+    },
+    {
+      "name": "k8s.io/api",
+      "version": "(devel)",
+      "source": "https://codeload.github.com/kubernetes/kubernetes/tar.gz/refs/tags/v1.36.2",
+      "notices": [
+        {
+          "path": "LICENSE",
+          "file": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30.txt",
+          "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+        }
+      ],
+      "status": "texts-collected"
+    },
+    {
+      "name": "k8s.io/apimachinery",
+      "version": "(devel)",
+      "source": "https://codeload.github.com/kubernetes/kubernetes/tar.gz/refs/tags/v1.36.2",
+      "notices": [
+        {
+          "path": "LICENSE",
+          "file": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30.txt",
+          "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+        }
+      ],
+      "status": "texts-collected"
+    },
+    {
+      "name": "k8s.io/cli-runtime",
+      "version": "(devel)",
+      "source": "https://codeload.github.com/kubernetes/kubernetes/tar.gz/refs/tags/v1.36.2",
+      "notices": [
+        {
+          "path": "LICENSE",
+          "file": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30.txt",
+          "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+        }
+      ],
+      "status": "texts-collected"
+    },
+    {
+      "name": "k8s.io/client-go",
+      "version": "(devel)",
+      "source": "https://codeload.github.com/kubernetes/kubernetes/tar.gz/refs/tags/v1.36.2",
+      "notices": [
+        {
+          "path": "LICENSE",
+          "file": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30.txt",
+          "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+        }
+      ],
+      "status": "texts-collected"
+    },
+    {
+      "name": "k8s.io/component-base",
+      "version": "(devel)",
+      "source": "https://codeload.github.com/kubernetes/kubernetes/tar.gz/refs/tags/v1.36.2",
+      "notices": [
+        {
+          "path": "LICENSE",
+          "file": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30.txt",
+          "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+        }
+      ],
+      "status": "texts-collected"
+    },
+    {
+      "name": "k8s.io/component-helpers",
+      "version": "(devel)",
+      "source": "https://codeload.github.com/kubernetes/kubernetes/tar.gz/refs/tags/v1.36.2",
+      "notices": [
+        {
+          "path": "LICENSE",
+          "file": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30.txt",
+          "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+        }
+      ],
+      "status": "texts-collected"
+    },
+    {
+      "name": "k8s.io/klog/v2",
+      "version": "v2.140.0",
+      "source": "https://codeload.github.com/kubernetes/kubernetes/tar.gz/refs/tags/v1.36.2",
+      "notices": [
+        {
+          "path": "vendor/k8s.io/klog/v2/LICENSE",
+          "file": "73ba74dfaa520b49a401b5d21459a8523a146f3b7518a833eea5efa85130bf68.txt",
+          "sha256": "73ba74dfaa520b49a401b5d21459a8523a146f3b7518a833eea5efa85130bf68"
+        }
+      ],
+      "status": "texts-collected"
+    },
+    {
+      "name": "k8s.io/kube-openapi",
+      "version": "v0.0.0-20260317180543-43fb72c5454a",
+      "source": "https://codeload.github.com/kubernetes/kubernetes/tar.gz/refs/tags/v1.36.2",
+      "notices": [
+        {
+          "path": "vendor/k8s.io/kube-openapi/LICENSE",
+          "file": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30.txt",
+          "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+        },
+        {
+          "path": "vendor/k8s.io/kube-openapi/pkg/internal/third_party/go-json-experiment/json/LICENSE",
+          "file": "14a34c4db2d21bf9cf80d028b802cd22fed9bf597a6c2db7ce30ee6ffd04967a.txt",
+          "sha256": "14a34c4db2d21bf9cf80d028b802cd22fed9bf597a6c2db7ce30ee6ffd04967a"
+        },
+        {
+          "path": "vendor/k8s.io/kube-openapi/pkg/internal/third_party/govalidator/LICENSE",
+          "file": "012d0f6caf604aedba723982c0d8a28f664ecd957de5131bc22c87a0d36b7115.txt",
+          "sha256": "012d0f6caf604aedba723982c0d8a28f664ecd957de5131bc22c87a0d36b7115"
+        },
+        {
+          "path": "vendor/k8s.io/kube-openapi/pkg/validation/errors/LICENSE",
+          "file": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30.txt",
+          "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+        },
+        {
+          "path": "vendor/k8s.io/kube-openapi/pkg/validation/spec/LICENSE",
+          "file": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30.txt",
+          "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+        },
+        {
+          "path": "vendor/k8s.io/kube-openapi/pkg/validation/spec/license.go",
+          "file": "bd0d24eb9e8f26613377e396ba59d9713630d9a020ac9258b783b751b7a1289b.txt",
+          "sha256": "bd0d24eb9e8f26613377e396ba59d9713630d9a020ac9258b783b751b7a1289b"
+        },
+        {
+          "path": "vendor/k8s.io/kube-openapi/pkg/validation/strfmt/LICENSE",
+          "file": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30.txt",
+          "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+        },
+        {
+          "path": "vendor/k8s.io/kube-openapi/pkg/validation/validate/LICENSE",
+          "file": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30.txt",
+          "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+        }
+      ],
+      "status": "texts-collected"
+    },
+    {
+      "name": "k8s.io/kubectl",
+      "version": "(devel)",
+      "source": "https://codeload.github.com/kubernetes/kubernetes/tar.gz/refs/tags/v1.36.2",
+      "notices": [
+        {
+          "path": "LICENSE",
+          "file": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30.txt",
+          "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+        }
+      ],
+      "status": "texts-collected"
+    },
+    {
+      "name": "k8s.io/metrics",
+      "version": "(devel)",
+      "source": "https://codeload.github.com/kubernetes/kubernetes/tar.gz/refs/tags/v1.36.2",
+      "notices": [
+        {
+          "path": "LICENSE",
+          "file": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30.txt",
+          "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+        }
+      ],
+      "status": "texts-collected"
+    },
+    {
+      "name": "k8s.io/streaming",
+      "version": "(devel)",
+      "source": "https://codeload.github.com/kubernetes/kubernetes/tar.gz/refs/tags/v1.36.2",
+      "notices": [
+        {
+          "path": "LICENSE",
+          "file": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30.txt",
+          "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+        }
+      ],
+      "status": "texts-collected"
+    },
+    {
+      "name": "k8s.io/utils",
+      "version": "v0.0.0-20260210185600-b8788abfbbc2",
+      "source": "https://codeload.github.com/kubernetes/kubernetes/tar.gz/refs/tags/v1.36.2",
+      "notices": [
+        {
+          "path": "vendor/k8s.io/utils/LICENSE",
+          "file": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30.txt",
+          "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+        },
+        {
+          "path": "vendor/k8s.io/utils/inotify/LICENSE",
+          "file": "2d36597f7117c38b006835ae7f537487207d8ec407aa9d9980794b2030cbc067.txt",
+          "sha256": "2d36597f7117c38b006835ae7f537487207d8ec407aa9d9980794b2030cbc067"
+        },
+        {
+          "path": "vendor/k8s.io/utils/internal/third_party/forked/golang/LICENSE",
+          "file": "dd26a7abddd02e2d0aba97805b31f248ef7835d9e10da289b22e3b8ab78b324d.txt",
+          "sha256": "dd26a7abddd02e2d0aba97805b31f248ef7835d9e10da289b22e3b8ab78b324d"
+        },
+        {
+          "path": "vendor/k8s.io/utils/third_party/forked/golang/LICENSE",
+          "file": "dd26a7abddd02e2d0aba97805b31f248ef7835d9e10da289b22e3b8ab78b324d.txt",
+          "sha256": "dd26a7abddd02e2d0aba97805b31f248ef7835d9e10da289b22e3b8ab78b324d"
+        },
+        {
+          "path": "vendor/k8s.io/utils/third_party/forked/golang/btree/LICENSE",
+          "file": "58d1e17ffe5109a7ae296caafcadfdbe6a7d176f0bc4ab01e12a689b0499d8bd.txt",
+          "sha256": "58d1e17ffe5109a7ae296caafcadfdbe6a7d176f0bc4ab01e12a689b0499d8bd"
+        }
+      ],
+      "status": "texts-collected"
+    },
+    {
+      "name": "sigs.k8s.io/json",
+      "version": "v0.0.0-20250730193827-2d320260d730",
+      "source": "https://codeload.github.com/kubernetes/kubernetes/tar.gz/refs/tags/v1.36.2",
+      "notices": [
+        {
+          "path": "vendor/sigs.k8s.io/json/LICENSE",
+          "file": "ef523ecf6292d4b80e02e6003dcbaf386e774efe70e8607ad762b1437d1f383b.txt",
+          "sha256": "ef523ecf6292d4b80e02e6003dcbaf386e774efe70e8607ad762b1437d1f383b"
+        }
+      ],
+      "status": "texts-collected"
+    },
+    {
+      "name": "sigs.k8s.io/kustomize/api",
+      "version": "v0.21.1",
+      "source": "https://codeload.github.com/kubernetes/kubernetes/tar.gz/refs/tags/v1.36.2",
+      "notices": [
+        {
+          "path": "vendor/sigs.k8s.io/kustomize/api/LICENSE",
+          "file": "b40930bbcf80744c86c46a12bc9da056641d722716c378f5659b9e555ef833e1.txt",
+          "sha256": "b40930bbcf80744c86c46a12bc9da056641d722716c378f5659b9e555ef833e1"
+        }
+      ],
+      "status": "texts-collected"
+    },
+    {
+      "name": "sigs.k8s.io/kustomize/kustomize/v5",
+      "version": "v5.8.1",
+      "source": "https://codeload.github.com/kubernetes/kubernetes/tar.gz/refs/tags/v1.36.2",
+      "notices": [
+        {
+          "path": "vendor/sigs.k8s.io/kustomize/kustomize/v5/LICENSE",
+          "file": "b40930bbcf80744c86c46a12bc9da056641d722716c378f5659b9e555ef833e1.txt",
+          "sha256": "b40930bbcf80744c86c46a12bc9da056641d722716c378f5659b9e555ef833e1"
+        }
+      ],
+      "status": "texts-collected"
+    },
+    {
+      "name": "sigs.k8s.io/kustomize/kyaml",
+      "version": "v0.21.1",
+      "source": "https://codeload.github.com/kubernetes/kubernetes/tar.gz/refs/tags/v1.36.2",
+      "notices": [
+        {
+          "path": "vendor/sigs.k8s.io/kustomize/kyaml/LICENSE",
+          "file": "b40930bbcf80744c86c46a12bc9da056641d722716c378f5659b9e555ef833e1.txt",
+          "sha256": "b40930bbcf80744c86c46a12bc9da056641d722716c378f5659b9e555ef833e1"
+        }
+      ],
+      "status": "texts-collected"
+    },
+    {
+      "name": "sigs.k8s.io/randfill",
+      "version": "v1.0.0",
+      "source": "https://codeload.github.com/kubernetes/kubernetes/tar.gz/refs/tags/v1.36.2",
+      "notices": [
+        {
+          "path": "vendor/sigs.k8s.io/randfill/LICENSE",
+          "file": "fafd604c0c068855ab2ec82d6d962d21fb0d08e13085f01ac4a8463053fa1138.txt",
+          "sha256": "fafd604c0c068855ab2ec82d6d962d21fb0d08e13085f01ac4a8463053fa1138"
+        },
+        {
+          "path": "vendor/sigs.k8s.io/randfill/NOTICE",
+          "file": "69b2d8ca988fc62b41cd6217562c7804aed88826c393f40512e22e4aaa5ea38f.txt",
+          "sha256": "69b2d8ca988fc62b41cd6217562c7804aed88826c393f40512e22e4aaa5ea38f"
+        }
+      ],
+      "status": "texts-collected"
+    },
+    {
+      "name": "sigs.k8s.io/structured-merge-diff/v6",
+      "version": "v6.3.2",
+      "source": "https://codeload.github.com/kubernetes/kubernetes/tar.gz/refs/tags/v1.36.2",
+      "notices": [
+        {
+          "path": "vendor/sigs.k8s.io/structured-merge-diff/v6/LICENSE",
+          "file": "b40930bbcf80744c86c46a12bc9da056641d722716c378f5659b9e555ef833e1.txt",
+          "sha256": "b40930bbcf80744c86c46a12bc9da056641d722716c378f5659b9e555ef833e1"
+        }
+      ],
+      "status": "texts-collected"
+    },
+    {
+      "name": "sigs.k8s.io/yaml",
+      "version": "v1.6.0",
+      "source": "https://codeload.github.com/kubernetes/kubernetes/tar.gz/refs/tags/v1.36.2",
+      "notices": [
+        {
+          "path": "vendor/sigs.k8s.io/yaml/LICENSE",
+          "file": "5dc79da695aea39a47245008a168e3f7d461b686da8bec299fd55fee0393cbcc.txt",
+          "sha256": "5dc79da695aea39a47245008a168e3f7d461b686da8bec299fd55fee0393cbcc"
+        }
+      ],
       "status": "texts-collected"
     },
     {

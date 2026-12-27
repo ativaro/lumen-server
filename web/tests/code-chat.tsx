@@ -21,6 +21,9 @@ let openFailures=new URLSearchParams(location.search).has('open-failure')?1:0;
 let delayedUser:CodeMessage|null=null;
 Object.assign(window,{codeWrites:0,modelReads:0});
 let uploadFixture:any=null,uploadCount=0;
+// `?fresh`: a project without a folder yet. Saved Git accesses and file writes are recorded for the checks.
+let folderCreated=!new URLSearchParams(location.search).has('fresh'),gitAccess:{origin:string;username:string}[]=[];
+Object.assign(window,{createBody:null,fileWrites:[]});
 const streams=new Set<ReadableStreamDefaultController<Uint8Array>>();
 function emit(type:string,id?:string){for(const stream of streams)stream.enqueue(new TextEncoder().encode('data: '+JSON.stringify({type,properties:{sessionID:session.id,messageID:id}})+'\n\n'));}
 if(new URLSearchParams(location.search).has('wake')){
@@ -64,7 +67,8 @@ if(lost!==null){
   {info:{id:id+'-answer',role:'assistant',parentID:id,time:{created:Date.parse(row.created)+100}},parts:[{id:'prt_answer'+i,type:'text',text:'Fertig.'}]},
  ];});
 }
-const execution=()=>({target:activeTarget,available:!!activeTarget,items:configured?[{id:'qa-builder',title:'Prüfrechner (synthetisch)',kind:'ssh'}]:[]});
+const framed=new URLSearchParams(location.search).has('framed');
+const execution=()=>({preview_window:!framed,target:activeTarget,available:framed||!!activeTarget,items:configured?[{id:'qa-builder',title:'Prüfrechner (synthetisch)',kind:'ssh'}]:[]});
 const fetchOriginal=window.fetch.bind(window);
 // The parts of an upload go by XMLHttpRequest (only it tells the progress): here they reach the stubbed fetch too.
 (window as any).XMLHttpRequest=class{
@@ -87,7 +91,8 @@ window.fetch=async(input,init={})=>{
  if(path==='/api/context/capability')return Response.json({...JSON.parse(String(init.body)),title:'Bild aus Drive.png',supported:true,inspectable:true});
  if(path==='/api/context/preview')return Response.json({detail:'This image has no text layer.'},{status:422});
  if(path.startsWith('/api/drive/uploads/')){
-  if(method==='POST'&&!path.endsWith('/finish')){uploadFixture={...JSON.parse(String(init.body)),id:'fixture-upload-'+(++uploadCount)};return Response.json({id:uploadFixture.id,offset:0,size:uploadFixture.size});}
+  // The Drive of this fixture has a file of that name already: refused, unless the page asks for a numbered one.
+  if(method==='POST'&&!path.endsWith('/finish')){uploadFixture={...JSON.parse(String(init.body)),id:'fixture-upload-'+(++uploadCount)};if(uploadFixture.name==='Bild aus Drive.png'){if(!uploadFixture.numbered)return Response.json({detail:'Dieser Name ist bereits vergeben.'},{status:409});uploadFixture.name='Bild aus Drive (2).png';}return Response.json({id:uploadFixture.id,offset:0,size:uploadFixture.size});}
   if(method==='PUT')return Response.json({id:uploadFixture.id,offset:uploadFixture.size,size:uploadFixture.size});
   if(path.endsWith('/finish'))return Response.json({id:uploadFixture.id,version:1,name:uploadFixture.name});
  }
@@ -101,8 +106,13 @@ window.fetch=async(input,init={})=>{
  if(path.endsWith('/runtime/status'))return Response.json({head:'a'.repeat(40),changes:false,preview_port:null,mode:'build',execution:execution()});
  if(path.endsWith('/runtime/execution/check'))return probeCase==='host'?Response.json({detail:'Hostschlüssel nicht bestätigt'},{status:409}):Response.json({target:'qa-builder',ready:probeCase==='ready',checks:{system:probeCase==='ready',shell:true,directory:true,owner:true,private:true,writable:true},free_bytes:32*1024**3,tools:['git','python3']});
  if(path.endsWith('/runtime/execution')){if(method==='POST')activeTarget=JSON.parse(String(init.body)).target;return Response.json(execution());}
+ if(path.endsWith('/runtime/open')&&!folderCreated)return Response.json({detail:'Bitte zuerst einen Projektordner anlegen oder importieren.'},{status:409});
+ if(path.endsWith('/runtime/create')){const body=JSON.parse(String(init.body));(window as any).createBody=body;folderCreated=true;if(body.access)gitAccess.push({origin:new URL(body.remote).origin,username:body.access.username});return Response.json({head:'a'.repeat(64)});}
+ if(path==='/api/code-git-access'){if(method==='DELETE')gitAccess=gitAccess.filter(item=>item.origin!==JSON.parse(String(init.body)).origin);return Response.json({items:gitAccess});}
  if(path.endsWith('/runtime/open'))return openFailures-->0?new Response('upstream disconnected',{status:502}):Response.json({ready:true});
- if(path.endsWith('/runtime/preview'))return Response.json({url:location.origin+'/tests/code-chat.html?preview-content'});
+ // `?framed`: a server without a preview address of its own shows the static page inside Lumen.
+ if(path.endsWith('/runtime/preview'))return Response.json(framed?{url:'/__framed-app'}:{url:location.origin+'/tests/code-chat.html?preview-content'});
+ if(path.endsWith('/runtime/app-result'))return Response.json({kind:JSON.parse(String(init.body)).kind,item:{id:'fixture-result'}});
  if(lost!==null){
   if(path.endsWith('/runtime/turns')){
    if(method==='GET')return Response.json({items:lostTurns});
@@ -140,6 +150,7 @@ window.fetch=async(input,init={})=>{
  if(path==='/api/tasks/task_fixture/cancel'){task.state='cancelled';return Response.json(task);}
  if(path.endsWith('/runtime/diff'))return denied?Response.json({detail:'Zugriff entzogen'},{status:403}):Response.json({head:'a'.repeat(40),tree:(changed?'c':'b').repeat(40),output:'diff --git a/index.html b/index.html\n--- a/index.html\n+++ b/index.html\n@@ -1 +1,2 @@\n-<title>Spiel</title>\n+<title>Vier gewinnt</title>\n+<main>Spielbrett</main>\ndiff --git a/bild.png b/bild.png\nBinary files a/bild.png and b/bild.png differ\n'});
  if(path.endsWith('/runtime/tree'))return Response.json({items:[{name:'index.html',directory:false,size:100}]});
+ if(path.endsWith('/runtime/file')&&method==='PUT'){const name=url.searchParams.get('path'),match=new Headers(init.headers).get('If-Match');(window as any).fileWrites.push([name,match?'replace':'new']);return name==='index.html'&&!match?Response.json({detail:'Die Datei wurde inzwischen geändert.'},{status:409}):Response.json({sha256:'c'.repeat(64)});}
  if(path.endsWith('/runtime/file'))return new Response('<!doctype html><title>Vier gewinnt</title>',{headers:{ETag:'b'.repeat(64)}});
  if(path.endsWith('/applications'))return Response.json({items:[]});
  if(path.endsWith('/runtime/mode'))return Response.json({mode:'build'});

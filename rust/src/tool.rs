@@ -118,6 +118,26 @@ struct Edit {
     folder_id: Option<Uuid>,
 }
 
+/// A rename or move of a file or folder, as far as its arguments alone say whether it can be made.
+fn drive_change(arguments: &Value) -> Result<Edit, ApiError> {
+    let args: Edit = serde_json::from_value(arguments.clone()).map_err(|_| {
+        ApiError(
+            axum::http::StatusCode::UNPROCESSABLE_ENTITY,
+            "Dateien und Ordner ändern braucht id und revision und als action rename oder move. create, add, remove und files gibt es nur mit kind album.",
+        )
+    })?;
+    if args.revision < 1 {
+        return Err(invalid());
+    }
+    if matches!(args.action, Action::Rename) && args.name.is_none() {
+        return Err(ApiError(
+            axum::http::StatusCode::UNPROCESSABLE_ENTITY,
+            "Der neue Name fehlt.",
+        ));
+    }
+    Ok(args)
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Copy {
@@ -300,6 +320,29 @@ async fn run_one(
     if call.name == crate::inbox_draft_tool::EDIT {
         crate::inbox_draft_tool::check(&call.arguments)?;
     }
+    if call.name == "lumen_code_control" {
+        if !call.arguments["task"].is_null() {
+            crate::task_control::check_stop(&mut call).await?;
+        } else if !call.arguments["step"].is_null() {
+            crate::acts::check_undo(&mut call).await?;
+        } else if ["entry_id", "run_id", "revision"]
+            .iter()
+            .any(|field| call.arguments[field].is_null())
+            || !matches!(
+                call.arguments["action"].as_str(),
+                Some("pause" | "resume" | "cancel")
+            )
+        {
+            return Err(ApiError(
+                axum::http::StatusCode::UNPROCESSABLE_ENTITY,
+                "Ein Lauf einer Automation braucht entry_id, run_id, revision und als action pause, resume oder cancel. Ein Auftrag braucht task und cancel, ein früherer Schritt step und undo.",
+            ));
+        }
+    }
+    // An album's own changes are tried out before they are held (`routines::rehearse`).
+    if call.name == "lumen_drive_edit" && call.arguments["kind"] != "album" {
+        drive_change(&call.arguments)?;
+    }
     if call.name == "lumen_drive_update" {
         return crate::file_transfer::update(database, call, operation.ok_or_else(invalid)?, input)
             .await
@@ -402,6 +445,16 @@ async fn run_one(
             | "lumen_speak"
     ) {
         return crate::media_tools::execute(database, call, operation, input)
+            .await
+            .map(|value| (value, limit));
+    }
+    if call.name == "lumen_code_control" && !call.arguments["step"].is_null() {
+        return crate::acts::undo_by_run(database, call)
+            .await
+            .map(|value| (value, limit));
+    }
+    if call.name == "lumen_code_control" && !call.arguments["task"].is_null() {
+        return crate::task_control::stop_by_run(database, call)
             .await
             .map(|value| (value, limit));
     }
@@ -552,9 +605,14 @@ async fn run_one(
         let free = async { Ok(database.copying_place(crate::waiting::RUN_WAIT).await?) };
         (call, place) = unlocked_reading(database, call, input, free).await?;
     }
-    let result = in_transaction(database, &mut call, operation, place).await?;
-    call.finish().await?;
-    Ok((result, limit))
+    let result = in_transaction(database, &mut call, operation, place).await;
+    if result.is_ok() {
+        call.finish().await?;
+    } else if call.was_asked_again() {
+        // A tool that asked her refuses its call (`asked_again`): the question stays, and the call changed nothing.
+        call.pause().await?;
+    }
+    Ok((result?, limit))
 }
 
 /// Her yes to a call that waited for it (`tool_approval::reply`, the contract's `runs_on_yes`): the tool itself, made once
@@ -728,6 +786,9 @@ async fn in_transaction(
             crate::reader_marks::rows(&mut call.request, args.file_id).await?
         }
         "lumen_files_search" => crate::drive::find(call).await?,
+        "lumen_drive_folders" if call.arguments["albums"] == true => {
+            crate::photo_albums::listing(call).await?
+        }
         "lumen_drive_folders" => {
             empty(&call.arguments)?;
             let owners = call.file_owners().await?;
@@ -785,18 +846,11 @@ async fn in_transaction(
                 value
             }
         }
+        "lumen_drive_edit" if call.arguments["kind"] == "album" => {
+            crate::photo_albums::change(call).await?
+        }
         "lumen_drive_edit" => {
-            let args: Edit =
-                serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
-            if args.revision < 1 {
-                return Err(invalid());
-            }
-            if matches!(args.action, Action::Rename) && args.name.is_none() {
-                return Err(ApiError(
-                    axum::http::StatusCode::UNPROCESSABLE_ENTITY,
-                    "Der neue Name fehlt.",
-                ));
-            }
+            let args = drive_change(&call.arguments)?;
             // On her yes: the thing as the steps before it on the card left it, a file under the id of a new version too.
             // Beside what the action is about, a field that still says what stood when the card began stays as it is now,
             // unless the call says nothing else: then it takes an earlier step of the card back (`acts::meant`).

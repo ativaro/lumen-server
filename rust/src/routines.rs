@@ -51,6 +51,10 @@ struct Routine {
     /// „Nur beim nächsten Mal“: a start on news that ends with its first run. Set when the routine is made.
     #[serde(skip_serializing_if = "Option::is_none")]
     once: Option<bool>,
+    /// „Erst nachsehen“ (`look`): the command that says whether a start by the clock has anything to do. Without the
+    /// field a saved routine keeps its command; an empty one takes it away.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    check_command: Option<String>,
 }
 impl Default for Routine {
     fn default() -> Self {
@@ -71,10 +75,26 @@ impl Default for Routine {
             chat_id: None,
             words: None,
             once: None,
+            check_command: None,
         }
     }
 }
 
+/// The command of „Erst nachsehen“ (`look`) for a start `trigger`, as it is stored: blank is none.
+pub(crate) fn check_command(mut command: String, trigger: &str) -> Result<String, ApiError> {
+    // As long as a run may send one to Lumen's computer (`lumen_computer_run`).
+    if command.trim().is_empty() {
+        command.clear();
+    } else if !matches!(trigger, "interval" | "schedule") {
+        return Err(ApiError(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "Vorher nachsehen geht nur bei einem Start nach der Uhr.",
+        ));
+    } else if command.chars().count() > 100_000 {
+        return Err(invalid());
+    }
+    Ok(command)
+}
 /// So many pieces of the sender line a start on mail may name, and so long each may be.
 const SENDERS: usize = 10;
 const SENDER: usize = 100;
@@ -172,6 +192,11 @@ impl Routine {
         {
             return Err(invalid());
         }
+        body.check_command = body
+            .check_command
+            .take()
+            .map(|command| check_command(command, &body.trigger))
+            .transpose()?;
         if body.name.is_empty()
             || body.name.chars().count() > 100
             || body.kind != "assistant"
@@ -446,12 +471,12 @@ async fn save_value(
     };
     let (sql, id) = if let Some(id) = id {
         (
-            "UPDATE routines SET once=once AND $18,name=$4,kind=$5,prompt=$6,trigger=$7,interval_minutes=$8,cron=$9,timezone=$10,source_ids=$11,service_refs=$12,revision=revision+1,enabled=false,only_new=coalesce($13,only_new),senders=CASE WHEN $7 NOT IN ('mail.received','chat.message') THEN '{}'::text[] WHEN $7<>trigger THEN coalesce($14,'{}'::text[]) ELSE coalesce($14,senders) END,chat_id=$15,words=CASE WHEN $7<>'chat.message' THEN '{}'::text[] ELSE coalesce($16,words) END,mail_account=$17,after_foreign=CASE WHEN coalesce(nullif($6,''),$4)=coalesce(nullif(prompt,''),name) THEN after_foreign ELSE $19::boolean IS NOT NULL AND (after_foreign OR $19) END WHERE id=$1 AND lumen_uid()=$2 AND data_owner=$3::text::lumen_data_owner RETURNING to_jsonb(routines)",
+            "UPDATE routines SET once=once AND $18,name=$4,kind=$5,prompt=$6,trigger=$7,interval_minutes=$8,cron=$9,timezone=$10,source_ids=$11,service_refs=$12,revision=revision+1,enabled=false,only_new=coalesce($13,only_new),senders=CASE WHEN $7 NOT IN ('mail.received','chat.message') THEN '{}'::text[] WHEN $7<>trigger THEN coalesce($14,'{}'::text[]) ELSE coalesce($14,senders) END,chat_id=$15,words=CASE WHEN $7<>'chat.message' THEN '{}'::text[] ELSE coalesce($16,words) END,mail_account=$17,after_foreign=CASE WHEN coalesce(nullif($6,''),$4)=coalesce(nullif(prompt,''),name) AND coalesce($20,check_command)=check_command THEN after_foreign ELSE $19::boolean IS NOT NULL AND (after_foreign OR $19) END,check_command=CASE WHEN $7 IN ('interval','schedule') THEN coalesce($20,check_command) ELSE '' END,check_last=CASE WHEN coalesce($20,check_command)=check_command THEN check_last END WHERE id=$1 AND lumen_uid()=$2 AND data_owner=$3::text::lumen_data_owner RETURNING to_jsonb(routines)",
             id,
         )
     } else {
         (
-            "INSERT INTO routines(id,user_id,data_owner,name,kind,prompt,trigger,interval_minutes,cron,timezone,source_ids,service_refs,only_new,senders,chat_id,words,mail_account,once,after_foreign) VALUES($1,$2,$3::text::lumen_data_owner,$4,$5,$6,$7,$8,$9,$10,$11,$12,coalesce($13,false),coalesce($14,'{}'::text[]),$15,coalesce($16,'{}'::text[]),$17,coalesce($18,false),coalesce($19,false)) RETURNING to_jsonb(routines)",
+            "INSERT INTO routines(id,user_id,data_owner,name,kind,prompt,trigger,interval_minutes,cron,timezone,source_ids,service_refs,only_new,senders,chat_id,words,mail_account,once,after_foreign,check_command) VALUES($1,$2,$3::text::lumen_data_owner,$4,$5,$6,$7,$8,$9,$10,$11,$12,coalesce($13,false),coalesce($14,'{}'::text[]),$15,coalesce($16,'{}'::text[]),$17,coalesce($18,false),coalesce($19,false),coalesce($20,'')) RETURNING to_jsonb(routines)",
             creation.unwrap_or_else(Uuid::new_v4),
         )
     };
@@ -475,9 +500,17 @@ async fn save_value(
         .bind(mail)
         .bind(once)
         .bind(writer)
+        .bind(&body.check_command)
         .fetch_optional(tx.connection())
         .await?
         .ok_or_else(changed)?;
+    // Its command runs for her alone, on Lumen's computer, without a watcher.
+    if row.0["check_command"] != ""
+        && !crate::own_computer::hers_unwatched(tx, crate::automation_policy::id(&row.0, "id")?)
+            .await?
+    {
+        return Err(ApiError(StatusCode::FORBIDDEN, crate::look::NOT_ALLOWED));
+    }
     let mut row = public(row.0);
     row["can_write"] = json!(true);
     Ok(row)
@@ -611,6 +644,9 @@ fn source_config(row: &Value) -> Result<Routine, ApiError> {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ManualRun {
+    /// Start it without looking first: it looked, there was nothing, and she wants the run anyway.
+    #[serde(default)]
+    anyway: bool,
     revision: i32,
     idempotency_key: Uuid,
 }
@@ -629,10 +665,41 @@ pub(crate) async fn manual_run(
     let mut tx = db
         .begin(&headers, &Method::POST, Scope::Area("code"))
         .await?;
-    let device = crate::task_read::device(&tx).ok_or(ApiError(
-        StatusCode::FORBIDDEN,
-        "Die ursprüngliche Code-Gerätefreigabe ist nicht mehr gültig.",
-    ))?;
+    // The person's own sign-in without a device: an ordinary run of the routine (`routine_jobs::by_hand`). A paired
+    // device asks for its own Code run, bound to it, below.
+    let Some(device) = crate::task_read::device(&tx) else {
+        let (row, _) = writable(&mut tx, id).await?;
+        if row["user_id"] != json!(tx.session.id) {
+            return Err(missing());
+        }
+        if row["revision"] != body.revision {
+            return Err(changed());
+        }
+        crate::wake::not_here(&row)?;
+        let seen = body.anyway.then_some("");
+        let outcome = crate::routine_jobs::by_hand(
+            &mut tx,
+            &row,
+            body.idempotency_key,
+            None,
+            seen,
+            db.origin(),
+        )
+        .await?;
+        let result = match crate::routine_jobs::run_of(outcome)? {
+            Some(task) => {
+                let task: SqlJson<Value> =
+                    sqlx::query_scalar("SELECT to_jsonb(t) FROM tasks t WHERE id=$1")
+                        .bind(task)
+                        .fetch_one(tx.connection())
+                        .await?;
+                crate::task_api::public(task.0, db.origin())
+            }
+            None => json!({"looking":true}),
+        };
+        tx.commit().await?;
+        return Ok(Json(result));
+    };
     let version: i32 = sqlx::query_scalar("SELECT lumen_lock_code_workflow_device($1,NULL)")
         .bind(device)
         .fetch_one(tx.connection())
@@ -750,7 +817,8 @@ async fn enable_value(
         }
     }
     let next = crate::routine_clock::next(&row, Timestamp::now())?;
-    sqlx::query("UPDATE routines SET enabled=$2,next_run=$3::text::timestamptz,project_error='',revision=revision+1,last_event=COALESCE($4,(SELECT max(id) FROM events),0) WHERE id=$1")
+    // Switched on again, the failures of its looks count anew.
+    sqlx::query("UPDATE routines SET enabled=$2,check_last=CASE WHEN enabled THEN check_last ELSE check_last-'failures' END,next_run=$3::text::timestamptz,project_error='',revision=revision+1,last_event=COALESCE($4,(SELECT max(id) FROM events),0) WHERE id=$1")
         .bind(id).bind(body.enabled).bind(next.map(|v|v.to_string())).bind(seen).execute(tx.connection()).await?;
     Ok(json!({"ok":true}))
 }
@@ -762,15 +830,23 @@ pub(crate) async fn delete(
 ) -> Result<Json<Value>, ApiError> {
     let mut tx = begin(&db, &headers, &Method::DELETE).await?;
     let (row, _) = writable(&mut tx, id).await?;
+    let mut look = None;
     if row["origin"] == "lumen" {
         crate::wake::stop(&mut tx, id).await?;
     } else {
-        sqlx::query("DELETE FROM routines WHERE id=$1")
-            .bind(id)
-            .execute(tx.connection())
-            .await?;
+        // A look under way ends with its routine; the clock can no longer find it.
+        look = sqlx::query_scalar::<_, Option<SqlJson<Value>>>(
+            "DELETE FROM routines WHERE id=$1 RETURNING check_pending",
+        )
+        .bind(id)
+        .fetch_optional(tx.connection())
+        .await?
+        .flatten();
     }
     tx.commit().await?;
+    if let Some(look) = look {
+        crate::look::called_off(&row, &look.0).await;
+    }
     Ok(Json(json!({"ok":true})))
 }
 
@@ -806,7 +882,11 @@ fn order(row: &Value) -> &Value {
         _ => &row["prompt"],
     }
 }
-/// What a call switches on without saying it: the stored routine or wake of a call with `enabled` true. Her card shows
+/// Whether a call starts what stands in the routine: switches it on or runs it once.
+fn starts(call: &Value) -> bool {
+    call["enabled"] == true || call["run"] == true
+}
+/// What a call switches on without saying it: the stored routine or wake of a call with `enabled` or `run` true. Her card shows
 /// all of it that starts as it stays (`acts::named`): the task text, whole, the start and what it waits for, and what
 /// the run is handed. Left out: what is empty and what this start does not look at. `None` also where the call names
 /// another version than the stored one.
@@ -815,7 +895,7 @@ pub(crate) async fn switched_on(
     call: &Value,
 ) -> Result<Option<(Uuid, serde_json::Map<String, Value>)>, ApiError> {
     let id = call["id"].as_str().and_then(|v| v.parse::<Uuid>().ok());
-    let (Some(named), Some(id), true) = (call.as_object(), id, call["enabled"] == true) else {
+    let (Some(named), Some(id), true) = (call.as_object(), id, starts(call)) else {
         return Ok(None);
     };
     let row: Option<SqlJson<Value>> =
@@ -848,7 +928,7 @@ pub(crate) async fn switched_on(
     let trigger = row["trigger"].as_str().unwrap_or_default();
     let looked_at = |key: &str| match key {
         "trigger" => !no_start,
-        "only_new" => matches!(trigger, "interval" | "schedule"),
+        "only_new" | "check_command" => matches!(trigger, "interval" | "schedule"),
         "senders" => !moved && matches!(trigger, "mail.received" | "chat.message"),
         "words" => trigger == "chat.message",
         "chat_id" => of_a_chat(trigger),
@@ -869,11 +949,13 @@ pub(crate) async fn switched_on(
         "mail_account",
         "source_ids",
         "service_refs",
+        "check_command",
     ]
     .into_iter()
     .filter(|key| (bare && *key == "prompt" || !named.contains_key(*key)) && looked_at(key))
     .filter_map(|key| {
         let value = match &row[key] {
+            Value::String(text) if text.is_empty() && key == "check_command" => return None,
             Value::String(text) => json!(text),
             Value::Number(number) => json!(number.to_string()),
             Value::Bool(true) => json!("true"),
@@ -889,11 +971,11 @@ pub(crate) async fn switched_on(
     .collect();
     Ok(Some((id, stays)))
 }
-/// Whether a call switches on a routine of the person that is off and carries the mark: its text was written after what
+/// Whether a call switches on or runs a routine of the person that is off and carries the mark: its text was written after what
 /// is not hers (`routines.after_foreign`). That asks her, whatever the run has read.
 pub(crate) async fn marked(tx: &mut RequestTransaction, call: &Value) -> Result<bool, ApiError> {
     let id = call["id"].as_str().and_then(|v| v.parse::<Uuid>().ok());
-    let (Some(id), true) = (id, call["enabled"] == true) else {
+    let (Some(id), true) = (id, starts(call)) else {
         return Ok(false);
     };
     Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM routines WHERE id=$1 AND origin='person' AND after_foreign AND NOT enabled)")
@@ -901,16 +983,21 @@ pub(crate) async fn marked(tx: &mut RequestTransaction, call: &Value) -> Result<
         .fetch_one(tx.connection())
         .await?)
 }
-/// Makes a change of `lumen_routine_edit` as it would run and takes it back: what the tool refuses is refused before
-/// her card, not after her yes.
-pub(crate) async fn rehearse(call: &mut ToolCall) -> Result<(), ApiError> {
-    if call.name != "lumen_routine_edit" {
+/// Makes a change of `lumen_routine_edit` or of a photo album as it would run and takes it back: what the tool refuses
+/// is refused before her card, not after her yes.
+pub(crate) async fn rehearse(db: &Database, call: &mut ToolCall) -> Result<(), ApiError> {
+    let album = call.name == "lumen_drive_edit" && call.arguments["kind"] == "album";
+    if call.name != "lumen_routine_edit" && !album {
         return Ok(());
     }
     sqlx::query("SAVEPOINT rehearsal")
         .execute(call.request.connection())
         .await?;
-    let tried = change(call).await;
+    let tried = if album {
+        crate::photo_albums::change(call).await
+    } else {
+        change(call, db.origin()).await
+    };
     sqlx::query("ROLLBACK TO SAVEPOINT rehearsal")
         .execute(call.request.connection())
         .await?;
@@ -932,14 +1019,20 @@ fn public(mut value: Value) -> Value {
         }
     }
     if let Some(object) = value.as_object_mut() {
-        for key in ["data_owner", "owner_user_id", "owner_project_id", "chain"] {
+        for key in [
+            "data_owner",
+            "owner_user_id",
+            "owner_project_id",
+            "chain",
+            "check_pending",
+        ] {
             object.remove(key);
         }
     }
     value
 }
 pub(crate) async fn list_value(tx: &mut RequestTransaction) -> Result<Value, ApiError> {
-    let rows:Vec<SqlJson<Value>>=sqlx::query_scalar("SELECT to_jsonb(r)||jsonb_build_object('can_write',lumen_data_role(r.data_owner) IN ('manager','editor'),'code_entry_id',(SELECT e.id FROM code_library e WHERE e.definition->>'routine_id'=r.id::text AND NOT e.archived ORDER BY e.updated DESC LIMIT 1),'event_key',EXISTS(SELECT 1 FROM routine_event_inputs i WHERE i.routine_id=r.id),'event_last',(SELECT jsonb_build_object('at',i.last_at,'event',i.last_event,'outcome',i.last_outcome) FROM routine_event_inputs i WHERE i.routine_id=r.id AND i.last_at IS NOT NULL),'last_run',(SELECT jsonb_build_object('state',t.state,'created',t.created) FROM tasks t WHERE t.routine_id=r.id ORDER BY t.created DESC,t.id DESC LIMIT 1))||CASE WHEN r.chat_id IS NOT NULL AND r.user_id=lumen_uid() AND lumen_chat_since(r.chat_id) IS NULL THEN jsonb_build_object('project_error','Chat nicht mehr erreichbar') ELSE '{}'::jsonb END FROM routines r WHERE ended IS NULL ORDER BY created,id")
+    let rows:Vec<SqlJson<Value>>=sqlx::query_scalar("SELECT to_jsonb(r)||jsonb_build_object('can_write',lumen_data_role(r.data_owner) IN ('manager','editor'),'looking',r.check_pending IS NOT NULL AND NOT jsonb_exists(r.check_pending,'after'),'waiting',coalesce(jsonb_exists(r.check_pending,'after'),false),'code_entry_id',(SELECT e.id FROM code_library e WHERE e.definition->>'routine_id'=r.id::text AND NOT e.archived ORDER BY e.updated DESC LIMIT 1),'event_key',EXISTS(SELECT 1 FROM routine_event_inputs i WHERE i.routine_id=r.id),'event_last',(SELECT jsonb_build_object('at',i.last_at,'event',i.last_event,'outcome',i.last_outcome) FROM routine_event_inputs i WHERE i.routine_id=r.id AND i.last_at IS NOT NULL),'last_run',(SELECT jsonb_build_object('state',t.state,'created',t.created) FROM tasks t WHERE t.routine_id=r.id ORDER BY t.created DESC,t.id DESC LIMIT 1))||CASE WHEN r.chat_id IS NOT NULL AND r.user_id=lumen_uid() AND lumen_chat_since(r.chat_id) IS NULL THEN jsonb_build_object('project_error','Chat nicht mehr erreichbar') ELSE '{}'::jsonb END FROM routines r WHERE ended IS NULL ORDER BY created,id")
         .fetch_all(tx.connection()).await?;
     Ok(json!(
         rows.into_iter()
@@ -972,7 +1065,7 @@ pub(crate) async fn history_value(
         return Err(ApiError(StatusCode::NOT_FOUND, "Routine nicht gefunden."));
     }
     // The answer of a run is its result; a longer one stays whole in the file (`artifact_id`).
-    let rows:Vec<SqlJson<Value>>=sqlx::query_scalar("SELECT jsonb_build_object('id',id,'state',state,'error',error,'created',created,'artifact_id',artifact_id,'result',left(result,$2),'result_cut',char_length(result)>$2) FROM tasks WHERE routine_id=$1 ORDER BY created DESC,id DESC LIMIT 30")
+    let rows:Vec<SqlJson<Value>>=sqlx::query_scalar("SELECT jsonb_build_object('id',id,'state',state,'error',error,'created',created,'artifact_id',artifact_id,'result',left(result,$2),'result_cut',char_length(result)>$2)||CASE WHEN engine_trace->>'shortened'='true' THEN jsonb_build_object('engine_trace',jsonb_build_object('shortened',true)) ELSE '{}'::jsonb END FROM tasks WHERE routine_id=$1 ORDER BY created DESC,id DESC LIMIT 30")
         .bind(id).bind(ANSWER_SHOWN).fetch_all(tx.connection()).await?;
     let mut runs = json!(rows.into_iter().map(|v| public(v.0)).collect::<Vec<_>>());
     withhold(tx, &mut runs).await?;
@@ -1028,7 +1121,7 @@ pub(crate) async fn tool(db: &Database, call: &mut ToolCall) -> Result<Value, Ap
     let owners = call.file_owners().await?;
     if call.name == "lumen_routines_list" {
         crate::code_source::fields(&call.arguments, &[])?;
-        let rows:Vec<SqlJson<Value>>=sqlx::query_scalar("SELECT jsonb_build_object('id',id,'name',name,'kind',kind,'trigger',trigger,'enabled',enabled,'next_run',next_run,'revision',revision,'origin',origin,'conversation_id',wake_conversation,'cron',cron,'timezone',timezone,'interval_minutes',interval_minutes,'once',once,'source_ids',source_ids,'only_new',only_new,'senders',senders,'words',words)||CASE WHEN awaits IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('awaits',awaits) END||CASE WHEN mail_account IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('mail_account',mail_account) END||CASE WHEN chat_id IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('chat_id',chat_id) END||coalesce((SELECT jsonb_build_object('quiet',jsonb_build_object('until',a.step->>'until','through',a.step->'except','allowed',a.state='done')) FROM acts a WHERE a.user_id=lumen_uid() AND a.kind='quiet' AND a.state IN ('done','proposed') AND a.step->>'wake'=routines.id::text ORDER BY a.created DESC LIMIT 1),'{}'::jsonb) FROM routines WHERE ended IS NULL AND ($1::text[] IS NULL OR data_owner::text=ANY($1)) ORDER BY created,id LIMIT 100")
+        let rows:Vec<SqlJson<Value>>=sqlx::query_scalar("SELECT jsonb_build_object('id',id,'name',name,'kind',kind,'trigger',trigger,'enabled',enabled,'next_run',next_run,'revision',revision,'origin',origin,'conversation_id',wake_conversation,'cron',cron,'timezone',timezone,'interval_minutes',interval_minutes,'once',once,'source_ids',source_ids,'only_new',only_new,'senders',senders,'words',words)||CASE WHEN awaits IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('awaits',awaits) END||CASE WHEN mail_account IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('mail_account',mail_account) END||CASE WHEN chat_id IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('chat_id',chat_id) END||CASE WHEN check_command='' OR after_foreign THEN '{}'::jsonb ELSE jsonb_build_object('check_command',check_command) END||CASE WHEN check_last IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('check_last',check_last-'since') END||coalesce((SELECT jsonb_build_object('quiet',jsonb_build_object('until',a.step->>'until','through',a.step->'except','allowed',a.state='done')) FROM acts a WHERE a.user_id=lumen_uid() AND a.kind='quiet' AND a.state IN ('done','proposed') AND a.step->>'wake'=routines.id::text ORDER BY a.created DESC LIMIT 1),'{}'::jsonb) FROM routines WHERE ended IS NULL AND ($1::text[] IS NULL OR data_owner::text=ANY($1)) ORDER BY created,id LIMIT 100")
             .bind(owners).fetch_all(call.request.connection()).await?;
         return Ok(json!(
             rows.into_iter()
@@ -1070,11 +1163,15 @@ pub(crate) async fn tool(db: &Database, call: &mut ToolCall) -> Result<Value, Ap
     let mut answer = json!({"runs": runs});
     // A run has the text of its own routine as its order. Naming one asks for that text too: an edit replaces it whole.
     if call.arguments["id"].is_string() {
-        let prompt: String = sqlx::query_scalar("SELECT prompt FROM routines WHERE id=$1")
-            .bind(id)
-            .fetch_one(call.request.connection())
-            .await?;
+        let (prompt, command): (String, String) =
+            sqlx::query_as("SELECT prompt,check_command FROM routines WHERE id=$1")
+                .bind(id)
+                .fetch_one(call.request.connection())
+                .await?;
         answer["prompt"] = json!(prompt);
+        if !command.is_empty() {
+            answer["check_command"] = json!(command);
+        }
     }
     Ok(answer)
 }
@@ -1112,7 +1209,7 @@ pub(crate) async fn control_tool(
 ) -> Result<Value, ApiError> {
     call.workflow(db).await?;
     if call.name == "lumen_routine_edit" {
-        return change(call).await;
+        return change(call, db.origin()).await;
     }
     let mut value = call.arguments.clone();
     if call.name == "lumen_server_routine_enable" {
@@ -1167,6 +1264,7 @@ pub(crate) async fn control_tool(
                     "words",
                     "mail_account",
                     "mail_folder",
+                    "check_command",
                 ]
             } else {
                 &["name", "prompt", "cron", "timezone"]
@@ -1288,7 +1386,7 @@ async fn standing(
 /// behind `lumen_server_routine_edit` and `…_enable` do it, in the one transaction of the call: saving switches a routine
 /// off, so one that was on is switched on again, with its next start counted anew and every check of switching on.
 /// A wake of Lumen's, from any conversation, it only ends or lets go on, as the person can in her list.
-async fn change(call: &mut ToolCall) -> Result<Value, ApiError> {
+async fn change(call: &mut ToolCall, server: &str) -> Result<Value, ApiError> {
     let mut named = call.arguments.as_object().cloned().ok_or_else(invalid)?;
     let id: Uuid = named
         .remove("id")
@@ -1300,12 +1398,23 @@ async fn change(call: &mut ToolCall) -> Result<Value, ApiError> {
         .ok_or_else(invalid)?;
     let enabled = named.remove("enabled").and_then(|v| v.as_bool());
     let end = named.remove("end").and_then(|v| v.as_bool()) == Some(true);
+    let run = named.remove("run").and_then(|v| v.as_bool()) == Some(true);
+    let anyway = named.remove("anyway").and_then(|v| v.as_bool()) == Some(true);
+    if (run || anyway) && (!run || enabled.is_some() || end || !named.is_empty()) {
+        return Err(ApiError(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "run startet die Routine einmal und steht allein.",
+        ));
+    }
     // As the list: a run others read reaches only what they may see too.
     let owners = call.file_owners().await?;
     let task = call.task_id();
+    // The same call is one start by hand.
+    let key = call.receipt().unwrap_or_else(Uuid::new_v4);
     let (foreign, allowed) = (writes_foreign(call).await?, call.allowed());
-    // Her card showed it: switched on, or written anew.
-    let mut seen = enabled == Some(true);
+    // Her card showed it: switched on, run once, or written anew.
+    let mut seen = enabled == Some(true) || run;
+    let (mut started, mut looking) = (None, false);
     let tx = &mut call.request;
     let (row, owner) = writable(tx, id).await?;
     if owners.is_some_and(|owners| !owners.contains(&owner)) {
@@ -1325,6 +1434,21 @@ async fn change(call: &mut ToolCall) -> Result<Value, ApiError> {
             ));
         }
         crate::wake::stop(tx, id).await?;
+    } else if run {
+        crate::wake::not_here(&row)?;
+        // From inside its own chain a routine does not start itself again.
+        let parent: Option<SqlJson<Vec<String>>> = sqlx::query_scalar(
+            "SELECT coalesce(engine_trace->'automation_origin','[]') FROM tasks WHERE id=$1",
+        )
+        .bind(task)
+        .fetch_optional(tx.connection())
+        .await?;
+        let parent = parent.map_or_else(Vec::new, |value| value.0);
+        let seen = anyway.then_some("");
+        let outcome =
+            crate::routine_jobs::by_hand(tx, &row, key, Some(&parent), seen, server).await?;
+        started = crate::routine_jobs::run_of(outcome)?;
+        looking = started.is_none();
     } else if named.is_empty() {
         // Nothing to save: only on or off, and pausing asks for no source.
         let enabled = enabled.ok_or(ApiError(
@@ -1372,7 +1496,12 @@ async fn change(call: &mut ToolCall) -> Result<Value, ApiError> {
         // Her card shows a new order as the call says it: a new text, or the new name of a routine without one. A text
         // taken away leaves the name to run, which such a card does not show as the task.
         let bare = saved["prompt"].as_str().is_none_or(str::is_empty);
-        seen |= order(&saved) != order(&row) && !(bare && call.arguments.get("prompt").is_some());
+        let text =
+            order(&saved) != order(&row) && !(bare && call.arguments.get("prompt").is_some());
+        // The command of a look is part of the text: what was unseen of either stays unseen until both were shown.
+        let command = saved["check_command"] != row["check_command"];
+        seen |= (text || command)
+            && (row["after_foreign"] != true || text && (command || saved["check_command"] == ""));
         if enabled.unwrap_or(row["enabled"] == true) {
             let revision = saved["revision"].as_i64().ok_or_else(invalid)?;
             let on = Enabled {
@@ -1425,6 +1554,12 @@ async fn change(call: &mut ToolCall) -> Result<Value, ApiError> {
     }
     if end {
         answer["ended"] = json!(true);
+    }
+    if let Some(started) = started {
+        answer["run"] = json!(started);
+    }
+    if looking {
+        answer["looking"] = json!(true);
     }
     Ok(start_only(answer))
 }
@@ -1483,7 +1618,9 @@ pub(crate) async fn change_budget(
     if body.limit > before["limit"].as_i64().ok_or_else(invalid)? {
         sqlx::query("UPDATE code_block_runs SET value=value-'model_wait_until',revision=revision+1,updated=now() WHERE id IN (SELECT id FROM code_block_runs WHERE owner_id=lumen_uid() AND value ? 'model_wait_until' FOR UPDATE SKIP LOCKED)")
             .execute(tx.connection()).await?;
-        sqlx::query("UPDATE routines SET next_run=now() WHERE id IN (SELECT id FROM routines WHERE user_id=lumen_uid() AND enabled AND next_run=$1::text::timestamptz FOR UPDATE SKIP LOCKED)")
+        // And whatever a look has already found (`look::begin`), wherever the budget's time has moved since: what still
+        // has to wait for something else is put back by that.
+        sqlx::query("UPDATE routines SET next_run=now(),check_pending=check_pending||CASE WHEN jsonb_exists(check_pending,'after') THEN jsonb_build_object('after',now()) ELSE '{}'::jsonb END WHERE id IN (SELECT id FROM routines WHERE user_id=lumen_uid() AND enabled AND (next_run=$1::text::timestamptz OR next_run IS NOT NULL AND jsonb_exists(check_pending,'after')) FOR UPDATE SKIP LOCKED)")
             .bind(before["resumes_at"].as_str())
             .execute(tx.connection()).await?;
     }

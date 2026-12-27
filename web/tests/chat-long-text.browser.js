@@ -33,6 +33,8 @@ async (page, screenshot) => {
     if (path === '/chats/' + gone) return held.then(() => route.fulfill({ status: 404, json: { detail: 'Diesen Chat gibt es nicht.' } }));
     if (path === '/chats/' + room) return send({ ...head, admin: false, messages: [own], reactions: [], links: [], names, pins: [], older: false, more: false,
       runs: [{ task, key: 'k', message: null, created: own.created, state: 'completed', question: 'Schreib das aus.', result: long },
+        // Its steps are done: nothing to take over, so the one „Übernehmen“ stays the long answer's.
+        { task: '90000000-0000-4000-8000-00000000000d', key: 'm', message: null, created: own.created, state: 'completed', question: 'Trag es ein.', result: 'Erledigt, so wie du es erlaubt hast.', done: true },
         { task: again, key: 'l', message: null, created: own.created, state: 'failed', question: 'Und das?', revision: 1 }] });
     if (path === `/tasks/${again}/rerun`) return route.fulfill({ status: 409, json: { detail: 'Gerade nicht möglich.' } });
     if (path === `/chats/${room}/messages` && method === 'POST') { posted.push(request.postDataJSON()); return send({ seq: 1 + posted.length }); }
@@ -134,11 +136,13 @@ async (page, screenshot) => {
     check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), name + ': sideways');
     await screenshot?.(name + '-datei');
 
-    // „@Lumen“ for her alone leaves the file where it is, and says so.
+    // „@Lumen“ for her alone takes the file with her question: nobody in the chat is said to read it then.
     await field.fill('@Lumen fass das zusammen');
-    await main.getByText('Der Anhang geht nicht mit.', { exact: false }).waitFor({ timeout: 5000 });
+    const composer = main.locator('.ch-composer'), readers = composer.getByText('Alle im Chat und ihr Lumen können das lesen.', { exact: false });
+    await composer.getByText('Nur du siehst die Frage und die Antwort.').waitFor({ timeout: 5000 });
+    check(!await readers.count() && !await composer.getByText('Der Anhang geht nicht mit.', { exact: false }).count(), name + ': said under a file for her own question');
     await main.getByRole('button', { name: 'Nur ich' }).click();
-    check(!await main.getByText('Der Anhang geht nicht mit.', { exact: false }).count(), name + ': said although all in the chat go along');
+    await readers.waitFor({ timeout: 5000 });
     await main.getByRole('button', { name: 'Nur ich' }).click();
 
     // Dropped onto the input: the same as pasted.

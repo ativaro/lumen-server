@@ -245,6 +245,8 @@ fn page(notice: &Value) -> String {
         {
             let at = if let Some(meeting) = id(&origin["meeting"]) {
                 format!("&meeting={meeting}")
+            } else if origin["new"] == true {
+                "&message=new".into()
             } else {
                 origin["item_ref"]
                     .as_str()
@@ -523,6 +525,11 @@ impl Browsers {
                 let Some(subscription) = Subscription::opened(&cipher) else {
                     continue;
                 };
+                // Lumen's app on a phone took this one or is still owed it: her iPhone would say it a second time.
+                // Where the app's token is gone, nothing else tells the iPhone.
+                if (accepted || deferred) && subscription.iphone {
+                    continue;
+                }
                 let Some(host) = subscription.host() else {
                     continue;
                 };

@@ -8,9 +8,10 @@ import type { Waiting } from "./chat";
 // entry waits and goes by itself once there is one; where it is known why it waits, `held` is that sentence. The list outlives the Chat page (another app does not stop a
 // sending) and a change of account in this tab; what has not left is also kept on the device, so a reload forgets none.
 // So is what has not been sent at all (words, what goes with them, a picked file); "Abmelden" takes all of it away.
-export type Outgoing = { key: string; owner: string; chat: string; seq?: number; error?: string; held?: boolean | string };
+export type Outgoing = { key: string; owner: string; chat: string; seq?: number; error?: string; held?: boolean | string;
+  /** A line of its own within its chat: it waits behind nothing and holds nothing back. */ lane?: string };
 // Nobody waits behind what another account wrote here: that one cannot see it, so could neither send nor discard it.
-const line = (entry: Outgoing) => entry.owner + "/" + entry.chat;
+const line = (entry: Outgoing) => entry.owner + "/" + entry.chat + (entry.lane ? "/" + entry.lane : "");
 
 /** Where the device keeps what has not left; `left` hands over what pages that are gone kept, oldest first. */
 export type Kept<T> = { put(entry: T): unknown; delete(key: string): unknown; left(owner: string): Promise<T[]> };

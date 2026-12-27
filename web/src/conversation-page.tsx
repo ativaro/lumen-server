@@ -6,7 +6,7 @@ import { isDesktopPresentation, isMobilePresentation, replaceRoute } from "./app
 import { tr, order } from "./i18n";
 import { InChat } from "./chat-links";
 import { PageTitle, Empty } from "./ui";
-import { ConversationMessages, ConversationHistory, useRerun, WakeStatus } from "./conversations";
+import { ConversationMessages, ConversationHistory, Unread, useRerun, WakeStatus } from "./conversations";
 import { MemorySources } from "./memory-sources";
 import { ToolActivity } from "./tool-activity";
 import { RunSteps, useWoken } from "./run-cards";
@@ -154,7 +154,7 @@ export function ConversationPage({ selected, select, diagnose, writable, canCrea
     <summary><FileText size={15}/>{tr("Quellen")}</summary>
     {selected.inbox_context&&<p><a href={selected.inbox_context.url}>{selected.inbox_context.title} · {tr("In Lumen Inbox öffnen")}</a></p>}
     {!!selected.attachments?.length && <section><h3>{tr("Verwendeter Kontext")}</h3>
-      {selected.attachments.map((a, i) => <p key={i}>{a.title}<small>{tr("Version")} {a.revision} · {tr(a.mode === "copy" ? "Kopie" : "Verknüpfung")}</small></p>)}
+      {selected.attachments.map((a, i) => <p key={i}>{a.title}<small>{tr("Version")} {a.revision} · {tr(a.mode === "copy" ? "Kopie" : "Verknüpfung")}<Unread pages={a.evidence?.pages_unreadable}/></small></p>)}
     </section>}
   </>;
   // The steps and what waits for her yes stand below the question they answer; in a woken turn they are the turn's

@@ -16,6 +16,7 @@ from gateway_app import app
 from database import connection
 from service_keys import service_config as credentials
 from test_auth import account
+from test_rust_service_origins import administrator
 
 
 @pytest.fixture
@@ -70,6 +71,9 @@ def provider(monkeypatch, isolated_database):
                 # What the provider answers a renewal with instead: (status, body).
                 if data and data.get("grant_type") == "refresh_token" and state.get("refused"):
                     status, body = state["refused"]
+                # A secret that is wrong or has run out: no token request gets through.
+                if data and state.get("wrong_secret"):
+                    status, body = 401, {"error": "invalid_client"}
             except Exception:
                 body, status = {}, 400
             body = json.dumps(body).encode()
@@ -96,8 +100,8 @@ def provider(monkeypatch, isolated_database):
     server.server_close()
 
 
-def begin(client, state, name="microsoft", account_id=None):
-    result = client.post("/api/inbox/oauth/" + name + "/start", json={"account_id": account_id})
+def begin(client, state, name="microsoft", account_id=None, purpose="mail"):
+    result = client.post("/api/inbox/oauth/" + name + "/start", json={"account_id": account_id, "purpose": purpose})
     assert result.status_code == 200, result.text
     flow = result.json()
     browser = TestClient(app)
@@ -208,6 +212,89 @@ def test_unconfigured_and_invalid_provider_never_begin(provider, monkeypatch):
     assert client.post("/api/inbox/oauth/evil/start", json={}).status_code == 422
     assert client.get("/api/inbox/oauth/launch/" + uuid4().hex).status_code == 404
 
+
+
+APP = "/api/inbox/oauth/providers/microsoft"
+ENTERED = {"client_id": "synthetic-client", "client_secret": "synthetic-client-secret"}
+
+
+def without_server_setting(monkeypatch):
+    for name in ("CLIENT_ID", "CLIENT_SECRET"):
+        monkeypatch.delenv("LUMEN_INBOX_MICROSOFT_" + name)
+
+
+def test_the_administration_registers_in_settings_and_it_counts_at_once(provider, monkeypatch):
+    without_server_setting(monkeypatch)
+    boss, _ = administrator()
+    person, _ = account()
+    assert person.put(APP, json=ENTERED).status_code == 403
+    assert person.delete(APP).status_code == 403
+    assert person.post("/api/inbox/oauth/microsoft/start", json={}).status_code == 503
+    assert boss.put(APP, json=ENTERED).status_code == 200
+    # Only the administration is told what is entered, and nobody is told the secret.
+    told = boss.get("/api/inbox/oauth/providers")
+    assert told.json()[0]["client_id"] == "synthetic-client" and told.json()[0]["server_setting"] is False
+    seen = person.get("/api/inbox/oauth/providers")
+    assert seen.json()[0]["configured"] and "synthetic-client" not in seen.text and "server_setting" not in seen.text
+    assert "synthetic-client-secret" not in told.text
+    with connection() as db:
+        cipher = db.execute("SELECT config_cipher FROM provider_apps").fetchone()["config_cipher"]
+    assert "synthetic-client" not in cipher
+    # A person connects with it.
+    flow, browser, params = begin(person, provider)
+    assert params["client_id"] == ["synthetic-client"]
+    assert finish_callback(browser, params).status_code == 303
+    assert provider["calls"][0][1]["client_secret"] == "synthetic-client-secret"
+    confirmed = person.post("/api/inbox/oauth/flows/" + flow["id"] + "/confirm",
+                            json={"title": "Alex", "store_credentials": True})
+    assert confirmed.status_code == 200, confirmed.text
+    # The calendar signs in with it as well.
+    flow, browser, params = begin(person, provider, purpose="calendar")
+    assert params["client_id"] == ["synthetic-client"] and finish_callback(browser, params).status_code == 303
+    confirmed = person.post("/api/inbox/oauth/flows/" + flow["id"] + "/confirm",
+                            json={"title": "Kalender", "store_credentials": True})
+    assert confirmed.status_code == 200, confirmed.text
+    # A complete server setting goes before what is entered.
+    monkeypatch.setenv("LUMEN_INBOX_MICROSOFT_CLIENT_ID", "from-the-server")
+    monkeypatch.setenv("LUMEN_INBOX_MICROSOFT_CLIENT_SECRET", "server-secret")
+    assert boss.get("/api/inbox/oauth/providers").json()[0]["server_setting"] is True
+    assert begin(person, provider)[2]["client_id"] == ["from-the-server"]
+    # Removed again: nothing is left to begin with.
+    without_server_setting(monkeypatch)
+    assert boss.delete(APP).status_code == 200
+    assert person.post("/api/inbox/oauth/microsoft/start", json={}).status_code == 503
+
+
+@pytest.mark.parametrize("body", [
+    {"client_id": "", "client_secret": "x"},
+    {"client_id": "x", "client_secret": "  "},
+    {"client_id": "x"},
+    {"client_id": "x", "client_secret": "y", "tenant": "common"},
+])
+def test_half_a_registration_is_not_kept(provider, monkeypatch, body):
+    without_server_setting(monkeypatch)
+    boss, _ = administrator()
+    assert boss.put(APP, json=body).status_code == 422
+    assert boss.put("/api/inbox/oauth/providers/google", json=ENTERED).status_code == 422
+    assert not boss.get("/api/inbox/oauth/providers").json()[0]["configured"]
+
+
+APP_REFUSED = ("Microsoft nimmt die Angaben dieses Servers nicht an, etwa ein abgelaufenes Geheimnis. Die "
+               "Serververwaltung prüft sie unter Einstellungen → „Outlook und Microsoft 365“.")
+
+
+@pytest.mark.parametrize("language,words", [
+    ("de", APP_REFUSED),
+    ("en", "The server administration checks them under Settings → “Outlook and Microsoft 365”."),
+])
+def test_a_secret_microsoft_turns_down_is_named_on_the_return_page(provider, language, words):
+    client, _ = account()
+    _, browser, params = begin(client, provider)
+    provider["wrong_secret"] = True
+    browser.headers["cookie"] = "lumen-language=" + language  # the test gateway forwards only the session of the jar
+    page = finish_callback(browser, params)
+    assert page.status_code == 200 and words in page.text, page.text
+    assert client.get("/api/inbox/oauth/ready").json() == []
 
 
 def test_ready_return_is_private_to_starting_session_until_confirmation(provider):

@@ -1,9 +1,9 @@
 //! One restic protocol for an installation and for an individual mounted volume.
 //! The caller owns quiescing writers, selecting the mounts and publishing the result.
-use crate::runtime::Runtime;
+use crate::runtime::{Runtime, minutes, within};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::Value;
-use std::{fs, path::Path};
+use std::{fs, path::Path, time::Duration};
 use tokio::process::Command;
 
 pub(crate) fn validate_id(id: &str) -> Result<()> {
@@ -64,16 +64,17 @@ impl Repository for Runtime {
 struct Volume;
 impl Repository for Volume {
     async fn restic(&self, args: &[&str]) -> Result<String> {
-        let output = Command::new("/usr/local/bin/restic")
+        let mut command = Command::new("/usr/local/bin/restic");
+        command
             .env_clear()
             .env("HOME", "/tmp")
             .env("RESTIC_REPOSITORY", "/storage/backups")
             .env("RESTIC_PASSWORD_FILE", "/key/password")
             .args(args)
             .arg("--no-cache")
-            .kill_on_drop(true)
-            .output()
-            .await?;
+            .kill_on_drop(true);
+        let limit = Duration::from_secs(60) * minutes("restic", args);
+        let output = within(limit, command.output()).await?;
         ensure!(
             output.status.success(),
             "Restic konnte {} nicht abschließen.",

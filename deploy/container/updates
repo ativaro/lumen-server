@@ -158,7 +158,7 @@ configure_service() {
 }
 # An update or a restore that was left open: it is marked as such, or the service gave up on it.
 unfinished() {
- [ -e "$directory/updater-api/maintenance" ] || grep -Eqs '"phase":"(recovery|opening)_failed"' "$directory/updater/state.json"
+ [ -e "$directory/updater-api/maintenance" ] || grep -Eqs '"phase":"(recovering|recovery_failed|opening|opening_failed)"' "$directory/updater/state.json"
 }
 case "$action" in
  configure)

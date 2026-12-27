@@ -22,6 +22,15 @@ use zeroize::Zeroizing;
 const DUMMY: &str = "$argon2id$v=19$m=65536,t=3,p=4$mzMb/n0fv5+8WRsVtKn3ew$dqDIihM27K46jcUjryJ9mQ+EhLoIQ7osdd1nMpgq6Cc";
 const LOGIN_FAILED: ApiError = ApiError(StatusCode::UNAUTHORIZED, "Anmeldung fehlgeschlagen.");
 const ADMIN: ApiError = ApiError(StatusCode::FORBIDDEN, "Nur für die Serververwaltung.");
+const OWN_ACCOUNT: ApiError = ApiError(
+    StatusCode::BAD_REQUEST,
+    "Du kannst dein eigenes Konto hier weder ändern noch sperren.",
+);
+const NO_ACCOUNT: ApiError = ApiError(StatusCode::NOT_FOUND, "Konto nicht gefunden.");
+const CHANGED: ApiError = ApiError(
+    StatusCode::CONFLICT,
+    "Das Konto hat sich geändert. Bitte lade die Liste neu.",
+);
 const SHORT: &str = "Bitte eine Passphrase mit mindestens 14 Zeichen verwenden.";
 
 /// Which paired-session kinds may use a lifecycle route; browser sessions always may.
@@ -156,11 +165,17 @@ pub(super) async fn give_back(
     Ok(())
 }
 
-/// A complete sign-in (password and second factor) clears the failed attempts of this peer and account,
-/// and takes its own attempt back from the peer: what an address may try is used up by failures only.
+/// A complete sign-in (password and second factor) or a recovery clears the failed sign-ins of this peer and
+/// account, and takes its own attempt back from the peer: what an address may try is used up by failures only.
 /// Only within the window that counted it, so that it never gives back a failure of a later one.
-/// A locked account never gets here: `limit` refuses it before the password is checked.
-async fn forgive(db: &Database, peer: &str, subject: &str, window: &str) -> Result<(), ApiError> {
+/// A locked account never signs in: `limit` refuses it before the password is checked. A recovery has a
+/// count of its own and so lifts that lock.
+pub(super) async fn forgive(
+    db: &Database,
+    peer: &str,
+    subject: &str,
+    window: &str,
+) -> Result<(), ApiError> {
     sqlx::query("WITH cleared AS (DELETE FROM login_limits WHERE key=$1) UPDATE login_limits SET attempts=attempts-1 WHERE key=$2 AND until=$3::text::timestamptz")
         .bind(digest(&account_key(peer, subject)))
         .bind(digest(&format!("ip:{peer}")))
@@ -429,7 +444,7 @@ pub(super) async fn note(
     Ok(())
 }
 
-async fn second_factor(
+pub(super) async fn second_factor(
     tx: &mut Transaction<'static, Postgres>,
     user: Uuid,
     cipher: Option<String>,
@@ -471,8 +486,9 @@ async fn second_factor(
             return Ok(accepted);
         }
     }
+    // Only a code she keeps: the one inside a password link sets a password and is no second factor.
     let row = sqlx::query(
-        "DELETE FROM recovery_codes WHERE user_id=$1 AND code_hash=$2 RETURNING user_id",
+        "DELETE FROM recovery_codes WHERE user_id=$1 AND code_hash=$2 AND expires IS NULL RETURNING user_id",
     )
     .bind(user)
     .bind(digest(&code.trim().to_uppercase()))
@@ -516,16 +532,17 @@ async fn sign_in_run(db: &Database, request: Request) -> Result<(Uuid, String, S
         Some(row) => row.try_get::<String, _>("password_hash")?,
         None => DUMMY.to_owned(),
     };
-    let valid = crate::passwords::verify(turn, encoded, body.password).await?;
+    let valid = crate::passwords::verify(turn, encoded.clone(), body.password).await?;
     let Some(user) = user.filter(|row| valid && row.get::<bool, _>("active")) else {
         return Err(LOGIN_FAILED);
     };
     let id: Uuid = user.try_get("id")?;
+    let cipher: Option<String> = user.try_get("totp_cipher")?;
     let mut tx = db.transaction().await?;
     if !second_factor(
         &mut tx,
         id,
-        user.try_get("totp_cipher")?,
+        cipher.clone(),
         user.try_get("totp_counter")?,
         &body.code,
     )
@@ -537,6 +554,19 @@ async fn sign_in_run(db: &Database, request: Request) -> Result<(Uuid, String, S
             StatusCode::UNAUTHORIZED,
             "Zweiten Faktor oder Wiederherstellungscode prüfen.",
         ));
+    }
+    // The check above held nothing. A new password, a recovery and a lock of the account end her sign-ins: one that
+    // ran since is seen here, one that runs now waits for this session and ends it with the others. Shared, so what
+    // her running requests hold on the account does not stand in the way.
+    if sqlx::query("SELECT 1 FROM users WHERE id=$1 AND password_hash=$2 AND totp_cipher IS NOT DISTINCT FROM $3 AND active FOR SHARE")
+        .bind(id)
+        .bind(encoded)
+        .bind(cipher)
+        .fetch_optional(&mut *tx)
+        .await?
+        .is_none()
+    {
+        return Err(LOGIN_FAILED);
     }
     let (token, csrf) = new_session(&mut tx, id).await?;
     tx.commit().await?;
@@ -751,8 +781,8 @@ pub(crate) async fn people(
     let rows: Value = sqlx::query_scalar(
         "SELECT coalesce(jsonb_agg(to_jsonb(p) ORDER BY name,id),'[]') FROM (
             SELECT id,name,email,admin,active,created,
-              coalesce((SELECT max(h.id) FROM people_history h WHERE h.target_id=u.id),0) AS version,
-              CASE WHEN active AND id<>$1 THEN ARRAY['role','disable'] ELSE ARRAY[]::text[] END AS actions
+              coalesce((SELECT max(h.id) FROM people_history h WHERE h.target_id=u.id AND h.kind<>'password_link'),0) AS version,
+              CASE WHEN active AND id<>$1 THEN ARRAY['role','disable','password'] ELSE ARRAY[]::text[] END AS actions
             FROM users u WHERE $2::uuid IS NULL OR (name,id) > (SELECT name,id FROM users WHERE id=$2)
             ORDER BY name,id LIMIT 200
         ) p")
@@ -811,6 +841,56 @@ pub(crate) async fn invite(
     ))
 }
 
+/// „Link für neues Passwort“: the link of `password-link`, made by the administration for another person. It is only
+/// in this answer; with no caller to receive it none is made (`telemetry::with_the_page`). The person is told, and her
+/// sign-in protocol and the change log name who made it.
+pub(crate) async fn password_link_for(
+    State(db): State<Database>,
+    Path(person): Path<String>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    crate::telemetry::with_the_page(password_link_run(db, person, headers)).await
+}
+
+async fn password_link_run(
+    db: Database,
+    person: String,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let mut tx = admin(&db, &headers, &Method::POST).await?;
+    let person = path_id(&person)?;
+    let (owner, name) = (tx.session.id, tx.session.name.clone());
+    if person == owner {
+        return Err(OWN_ACCOUNT);
+    }
+    let active: bool = sqlx::query_scalar("SELECT active FROM users WHERE id=$1 FOR UPDATE")
+        .bind(person)
+        .fetch_optional(tx.connection())
+        .await?
+        .ok_or(NO_ACCOUNT)?;
+    if !active {
+        return Err(CHANGED);
+    }
+    let link = super::auth_security::new_link(tx.connection(), person, &db.origin).await?;
+    let made: i64 = sqlx::query_scalar("INSERT INTO people_history(actor_id,target_id,kind) VALUES ($1,$2,'password_link') RETURNING id")
+        .bind(owner)
+        .bind(person)
+        .fetch_one(tx.connection())
+        .await?;
+    // Last: it leaves the transaction in the app role.
+    let notice = crate::notification_delivery::Each {
+        user: person,
+        title: "Link für ein neues Passwort erstellt",
+        body: &format!(
+            "{name} aus der Serververwaltung hat einen Link erstellt, mit dem man für dein Konto ein neues Passwort setzen kann. Er gilt eine Stunde und nur einmal. Hast du nicht darum gebeten, ändere dein Passwort unter „Anmeldung und Sicherheit“: Damit verfällt der Link."
+        ),
+        key: &format!("password-link:{made}"),
+    };
+    crate::notification_delivery::publish_each(&mut tx, "message", json!({}), &[notice]).await?;
+    tx.commit().await?;
+    Ok(reply(StatusCode::OK, json!({"link":link}), None))
+}
+
 fn require_active_admin(count: i64) -> Result<(), ApiError> {
     if count < 1 {
         return Err(ApiError(
@@ -850,29 +930,24 @@ async fn change(
     let person = path_id(&person)?;
     let owner = tx.session.id;
     if person == owner {
-        return Err(ApiError(
-            StatusCode::BAD_REQUEST,
-            "Du kannst dein eigenes Konto hier weder ändern noch sperren.",
-        ));
+        return Err(OWN_ACCOUNT);
     }
+    // A password link changes nothing about the account: the version an open list holds stays.
     let (active, was_admin, version): (bool, bool, i64) = sqlx::query_as(
-        "SELECT active,admin,coalesce((SELECT max(id) FROM people_history WHERE target_id=$1),0)
+        "SELECT active,admin,coalesce((SELECT max(id) FROM people_history WHERE target_id=$1 AND kind<>'password_link'),0)
          FROM users WHERE id=$1 FOR UPDATE",
     )
     .bind(person)
     .fetch_optional(tx.connection())
     .await?
-    .ok_or(ApiError(StatusCode::NOT_FOUND, "Konto nicht gefunden."))?;
+    .ok_or(NO_ACCOUNT)?;
     let expected = match body.get("version") {
         None if disable => version,
         Some(value) => value.as_i64().filter(|v| *v >= 0).ok_or_else(invalid)?,
         None => return Err(invalid()),
     };
     if !active || version != expected {
-        return Err(ApiError(
-            StatusCode::CONFLICT,
-            "Das Konto hat sich geändert. Bitte lade die Liste neu.",
-        ));
+        return Err(CHANGED);
     }
     if disable {
         sqlx::query("UPDATE users SET active=false WHERE id=$1")
@@ -907,6 +982,13 @@ async fn change(
             .await?;
         sqlx::query("INSERT INTO people_history(actor_id,target_id,kind,old_admin,new_admin) VALUES ($1,$2,'role',$3,$4)")
             .bind(owner).bind(person).bind(was_admin).bind(promote).execute(tx.connection()).await?;
+    }
+    // Who loses the administration takes the links she made and that are still open with her.
+    if was_admin {
+        sqlx::query(super::auth_security::END_HER_LINKS)
+            .bind(person)
+            .execute(tx.connection())
+            .await?;
     }
     require_active_admin(
         sqlx::query_scalar("SELECT count(*) FROM users WHERE active AND admin")

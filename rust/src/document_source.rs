@@ -1,6 +1,6 @@
 //! Pure source extraction is cached; callers recheck live source authority before every result.
 use crate::{
-    access::Database,
+    access::{Database, RequestTransaction},
     api::ApiError,
     file_storage::{Location, Object},
 };
@@ -270,7 +270,150 @@ pub(crate) fn result(
     value["title"] = row["name"].clone();
     value["revision"] = row["version"].clone();
     value["evidence"] = json!({"file_id":row["id"],"version":row["version"],"sha256":row["sha256"],"format":format,"offset":offset,"end_offset":end});
+    if let Some(pages) = value["coverage"]["pages_unreadable"]
+        .as_array()
+        .filter(|pages| !pages.is_empty())
+    {
+        value["evidence"]["pages_unreadable"] = json!(pages);
+    }
     Ok(value)
+}
+
+/// What of a file is held from its start: the sections of the prepared index and portions read before.
+pub(crate) struct Whole {
+    value: Option<Value>,
+    /// Where the rest begins, and the reader's bookmark for it.
+    from: u64,
+    resume: Option<Value>,
+    complete: bool,
+}
+
+impl Whole {
+    fn add(&mut self, part: Value) {
+        let Some(whole) = self.value.as_mut() else {
+            self.value = Some(part);
+            return;
+        };
+        if let (Some(Value::String(text)), Some(more)) =
+            (whole.get_mut("text"), part["text"].as_str())
+        {
+            text.push_str(more);
+        }
+        if let (Some(blocks), Some(more)) = (
+            whole.get_mut("blocks").and_then(Value::as_array_mut),
+            part["blocks"].as_array(),
+        ) {
+            blocks.extend(more.iter().cloned());
+        }
+        // The pages an earlier portion named stay named.
+        for list in ["pages_without_text", "pages_unreadable", "pages_late"] {
+            if let Some(more) = part["coverage"][list].as_array() {
+                let mut pages = whole["coverage"][list]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default();
+                pages.extend(
+                    more.iter()
+                        .filter(|page| !pages.contains(page))
+                        .cloned()
+                        .collect::<Vec<_>>(),
+                );
+                whole["coverage"][list] = json!(pages);
+            }
+        }
+        whole["next_offset"] = part["next_offset"].clone();
+        whole["truncated"] = part["truncated"].clone();
+    }
+
+    /// `Some` where nothing is left to read.
+    pub(crate) fn take(&mut self) -> Option<Value> {
+        let mut value = self.value.take_if(|_| self.complete)?;
+        mark_unread(&mut value);
+        Some(value)
+    }
+}
+
+/// A page that could not be read must not be missing without a word: the text says so where it stood.
+fn mark_unread(value: &mut Value) {
+    let mut pages: Vec<u64> = value["coverage"]["pages_unreadable"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_u64)
+        .collect();
+    if pages.is_empty() {
+        return;
+    }
+    pages.sort_unstable();
+    let mut text: Vec<char> = value["text"].as_str().unwrap_or("").chars().collect();
+    let Some(blocks) = value["blocks"].as_array_mut() else {
+        return;
+    };
+    for page in pages {
+        let next = blocks
+            .iter()
+            .position(|block| block["location"]["page"].as_u64().is_some_and(|p| p > page))
+            .unwrap_or(blocks.len());
+        let at = blocks
+            .get(next)
+            .and_then(|block| block["start"].as_u64())
+            .map_or(text.len(), |at| (at as usize).min(text.len()));
+        let note: Vec<char> = format!("[Page {page} could not be read.]\n")
+            .chars()
+            .collect();
+        let length = note.len() as u64;
+        text.splice(at..at, note);
+        for block in &mut blocks[next..] {
+            for edge in ["start", "end"] {
+                if let Some(value) = block[edge].as_u64() {
+                    block[edge] = json!(value + length);
+                }
+            }
+        }
+        // A block of its own: what rebuilds a PDF from its pages keeps it.
+        blocks.insert(
+            next,
+            json!({"location":{"page":page},"method":"unread","start":at,"end":at as u64 + length}),
+        );
+    }
+    value["text"] = json!(text.into_iter().collect::<String>());
+}
+
+pub(crate) async fn held(
+    tx: &mut RequestTransaction,
+    row: &Value,
+    format: &str,
+) -> Result<Whole, ApiError> {
+    let mut whole = Whole {
+        value: None,
+        from: 0,
+        resume: None,
+        complete: false,
+    };
+    loop {
+        let prepared = crate::document_index::prepared(tx, row, format, whole.from).await?;
+        let (cached, resume) = cached(row, format, whole.from, None);
+        let Some(part) = prepared.or(cached) else {
+            whole.resume = match resume {
+                None if whole.from > 0 => {
+                    crate::document_index::bookmark(tx, row, format, whole.from).await?
+                }
+                resume => resume,
+            };
+            return Ok(whole);
+        };
+        let next = part["next_offset"].as_u64();
+        whole.add(part);
+        match next {
+            None => whole.complete = true,
+            Some(next) if next > whole.from => {
+                whole.from = next;
+                continue;
+            }
+            Some(_) => return Err(crate::file_storage::DAMAGED),
+        }
+        return Ok(whole);
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -283,6 +426,40 @@ pub(crate) async fn extract(
     page: Option<u32>,
     resume: Option<Value>,
     wait: Duration,
+) -> Result<Value, Error> {
+    read(
+        db, location, row, reading, offset, page, resume, wait, false,
+    )
+    .await
+}
+
+/// The whole text: what is `held` of it, and the rest in one reading (`document_read::decode`).
+pub(crate) async fn extract_whole(
+    db: &Database,
+    location: Location,
+    row: &Value,
+    reading: &Reading,
+    mut held: Whole,
+    wait: Duration,
+) -> Result<Value, Error> {
+    let (from, resume) = (held.from, held.resume.take());
+    let rest = read(db, location, row, reading, from, None, resume, wait, true).await?;
+    held.add(rest);
+    held.complete = true;
+    Ok(held.take().ok_or(crate::file_storage::DAMAGED)?)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn read(
+    db: &Database,
+    location: Location,
+    row: &Value,
+    reading: &Reading,
+    offset: u64,
+    page: Option<u32>,
+    resume: Option<Value>,
+    wait: Duration,
+    whole: bool,
 ) -> Result<Value, Error> {
     if row["size"].as_u64().is_none_or(|v| v > 512 * 1024 * 1024) {
         return Err(Error::Decoder("resource_limit"));
@@ -308,10 +485,14 @@ pub(crate) async fn extract(
         resume,
         &root,
         &mut place,
+        whole,
     )
     .await
     .map_err(Error::reading)?;
-    remember(row, reading.format, offset, page, &value);
+    // The cache holds portions: a whole reading is none.
+    if !whole {
+        remember(row, reading.format, offset, page, &value);
+    }
     Ok(value)
 }
 
@@ -330,5 +511,45 @@ mod tests {
         );
         assert_eq!(cached(&row("ben"), "pdf", 0, None), (None, None));
         assert_eq!(cached(&row("ben"), "pdf", 5, None), (None, None));
+    }
+
+    #[test]
+    fn portions_join_and_a_page_not_read_is_named_where_it_stood() {
+        let portion = |page: u64, start: u64, unread: Value, next: Value| {
+            json!({"text":format!("p{page}\n"),
+                "blocks":[{"location":{"page":page},"start":start,"end":start + 3}],
+                "coverage":{"pages_unreadable":unread},"next_offset":next,"truncated":false})
+        };
+        let mut held = Whole {
+            value: None,
+            from: 0,
+            resume: None,
+            complete: false,
+        };
+        held.add(portion(1, 0, json!([]), json!(3)));
+        // The gap lies in the second portion, another behind the last page.
+        held.add(portion(3, 3, json!([2, 4]), Value::Null));
+        assert!(held.take().is_none(), "not whole yet");
+        held.complete = true;
+        let value = held.take().unwrap();
+        let text: Vec<char> = value["text"].as_str().unwrap().chars().collect();
+        let parts: Vec<String> = value["blocks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|block| {
+                let edge = |name: &str| block[name].as_u64().unwrap() as usize;
+                text[edge("start")..edge("end")].iter().collect()
+            })
+            .collect();
+        assert_eq!(
+            parts,
+            [
+                "p1\n",
+                "[Page 2 could not be read.]\n",
+                "p3\n",
+                "[Page 4 could not be read.]\n"
+            ]
+        );
     }
 }

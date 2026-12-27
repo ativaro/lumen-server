@@ -139,6 +139,8 @@ export function VaultPage({
             onUnlockChange={onUnlockChange}
             persistentUnlock={persistentUnlock}
             storageReady={!!storage?.ready}
+            oneStorage={storage?.one_storage}
+            storageFull={storage?.state === "full"}
             onDirty={changeDraft}
             key={scope}
             userId={userId}
@@ -155,6 +157,8 @@ export function VaultBrowser({
   scope,
   shared,
   storageReady,
+  oneStorage,
+  storageFull,
   onDirty,
   persistentUnlock,
   requestId,
@@ -165,6 +169,8 @@ export function VaultBrowser({
   scope: string;
   shared?: SharedVault;
   storageReady: boolean;
+  oneStorage?: boolean;
+  storageFull?: boolean;
   onDirty: (value: boolean) => void;
   persistentUnlock: boolean;
   requestId?: string;
@@ -674,7 +680,7 @@ export function VaultBrowser({
             )}
           </p>
           {!versions.length && !storageReady && ready ? (
-            <p>{tr("Richte zuerst den zusätzlichen Speicher ein.")}</p>
+            <p>{tr(storageFull ? "Speicher voll – Schreiben pausiert" : "Richte zuerst den Speicher für Tresore ein.")}</p>
           ) : !ready ? (
             <button
               disabled={busy}
@@ -770,13 +776,10 @@ export function VaultBrowser({
               "Face ID, Fingerabdruck oder Geräte-PIN kannst du nach dem ersten Entsperren einrichten.",
             )}
           </small>}
-          {!versions.some((v) => v.current) && (
-            <small>
-              {tr(
-                "Vorhandener Desktop-Tresor? Aktiviere dort den Serverabgleich, bevor du hier einen neuen anlegst.",
-              )}
-            </small>
-          )}
+          {!versions.some((v) => v.current) && <>
+            {oneStorage && <small>{tr("Dein Tresor liegt auf demselben Speicher wie deine Dateien. Ohne Sicherung gibt es keine zweite Kopie.")}</small>}
+            <small>{tr("Hast du schon einen Tresor in Lumen Desktop? Dann aktiviere dort den Serverabgleich, bevor du hier einen neuen anlegst.")}</small>
+          </>}
         </div>
       ) : !requestId ? (
         <>

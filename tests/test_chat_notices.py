@@ -56,6 +56,28 @@ def test_a_muted_group_tells_only_her_name_and_her_own_choice_holds():
     assert told(ben, chat) == {False: AT_ONCE, True: AT_ONCE}
 
 
+def test_news_with_unread_messages_before_it_opens_at_the_new_line_a_name_at_its_message():
+    """`origin.new`: the browser and the app open the chat at „Neu ab hier“ instead of at the newest message."""
+    anna, ben = person("Anna"), person("Ben")
+    chat = group(anna, ben)
+
+    def origins():
+        with connection() as db:
+            return {row["source_key"].endswith(":mention"): row["origin"] for row in db.execute(
+                "SELECT source_key,origin FROM notifications WHERE user_id=%s AND origin->>'id'=%s", (ben.id, chat))}
+
+    ok(send(anna, chat, "Erstens"))
+    assert "new" not in origins()[False], "nothing unread before it: at the message"
+    ok(send(anna, chat, "Zweitens"))
+    last = show(ben, chat)["messages"][-1]
+    assert origins()[False] == dict(kind="chat", id=chat, item_ref=str(last["seq"]), item_id=last["id"], new=True)
+    ok(send(anna, chat, "@Ben drittens"))
+    assert "new" not in origins()[True], "a name leads to its message"
+    ok(ben.client.post(f"{CHATS}/{chat}/read", json=dict(seq=10**12)))
+    ok(send(anna, chat, "Viertens"))
+    assert "new" not in origins()[False]
+
+
 def test_reading_part_of_a_chat_keeps_what_still_waits():
     """A chat that opens at „Neu ab hier“ is read piece by piece: the notices stay for what lies further down."""
     anna, ben = person("Anna"), person("Ben")

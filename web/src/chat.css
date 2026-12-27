@@ -32,6 +32,9 @@
 .ch-rows { flex: 1; min-height: 0; margin: 0; padding: 0; overflow: auto; list-style: none; }
 .panorama .ch-rows button { display: grid; grid-template-columns: 44px minmax(0, 1fr); justify-content: stretch; gap: 12px; width: 100%; padding: 10px 12px; border: 0; border-bottom: 1px solid color-mix(in srgb, var(--line) 40%, transparent); border-radius: 0; background: transparent; color: var(--text); text-align: left; }
 .panorama .ch-rows button:hover, .panorama .ch-rows button[aria-current] { background: var(--soft); }
+/* „Archiviert“: the entry at the end of the list, with its icon where a chat has its picture. */
+.ch-rows .ch-shelf > span:first-child { display: grid; place-items: center; width: 44px; height: 44px; color: var(--muted); }
+.ch-rows .ch-shelf .ch-row { justify-content: center; }
 .ch-row, .ch-row > span { display: flex; min-width: 0; }
 .ch-row { flex-direction: column; }
 .ch-row > span { align-items: center; gap: 6px; }
@@ -59,8 +62,8 @@
 .ch-pins[open] summary > svg:last-child { transform: rotate(180deg); }
 .ch-pins ul { max-height: min(260px, 40dvh); margin: 0; padding: 0 8px 8px; overflow: auto; list-style: none; }
 .ch-pins li { display: flex; align-items: center; gap: 4px; border-top: 1px solid color-mix(in srgb, var(--line) 60%, transparent); }
-.panorama .ch-page .ch-pins .ch-pin { display: flex; flex: 1; flex-direction: column; align-items: flex-start; gap: 0; min-width: 0; padding: 4px 8px; border: 0; background: transparent; color: var(--text); font-weight: 400; text-align: left; }
-.panorama .ch-page .ch-pins .ch-pin:hover { background: var(--soft); }
+.panorama .ch-page .ch-pins .ch-pin, .panorama.ch-guest .ch-pins .ch-pin, .panorama .ch-dialog .ch-pins .ch-pin { display: flex; flex: 1; flex-direction: column; align-items: flex-start; gap: 0; min-width: 0; padding: 4px 8px; border: 0; background: transparent; color: var(--text); font-weight: 400; text-align: left; }
+.panorama .ch-page .ch-pins .ch-pin:hover, .panorama.ch-guest .ch-pins .ch-pin:hover, .panorama .ch-dialog .ch-pins .ch-pin:hover { background: var(--soft); }
 .ch-pin b { color: var(--muted); font-size: 12px; font-weight: 600; }
 .ch-pin span { max-width: 100%; overflow-wrap: anywhere; }
 
@@ -277,6 +280,10 @@
 .ch-sentences { display: flex; flex-wrap: wrap; gap: 4px; }
 .panorama .ch-page .ch-sentences button { min-height: 32px; padding: 0 12px; border: 1px solid var(--line); border-radius: 16px; background: transparent; color: var(--text); font-size: 13px; }
 .ch-talkline { display: flex; align-items: flex-end; gap: 8px; }
+/* Beside the clip the field is narrower: it grows further, so a sentence that was set there stands whole. */
+.panorama .ch-page .ch-talkline textarea { max-height: 200px; }
+.panorama .ch-page .ch-talkline .composer-tool { position: relative; width: 44px; min-height: 44px; flex-shrink: 0; padding: 0; border: 0; border-radius: 50%; background: transparent; color: var(--muted); }
+.ch-talkline .composer-tool small { position: absolute; top: 4px; right: 4px; min-width: 16px; border-radius: 8px; background: var(--accent); color: var(--on-accent); font-size: 11px; line-height: 16px; }
 .ch-page .ch-backlumen { align-self: center; margin-bottom: 8px; }
 .ch-name { margin: 0; font-size: 18px; text-align: center; overflow-wrap: anywhere; }
 .ch-rename { display: flex; gap: 8px; }

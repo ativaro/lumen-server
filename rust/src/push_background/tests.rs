@@ -506,7 +506,12 @@ async fn browsers_contract() {
     )
     .await
     .unwrap();
-    let status = if case == "phone_busy" { 503 } else { 200 };
+    let status = match case.as_str() {
+        "phone_busy" => 503,
+        // The app was deleted from the phone: Apple says that its token is gone.
+        "app_deleted" => 410,
+        _ => 200,
+    };
     let alert = env::var("LUMEN_TEST_PUSH_ALERT")
         .unwrap_or_else(|_| "Lumen: Neue Mitteilungen warten auf dich.".into());
     let (transport, mut captured, server) =
@@ -535,13 +540,13 @@ async fn browsers_contract() {
     tx.commit().await.unwrap();
     match case.as_str() {
         // Somebody has it: it is done, and a failed browser does not ring the phone again.
-        "both" | "browser_fails" => assert_eq!((phone, pending), (1, false)),
+        "both" | "browser_fails" | "app_deleted" => assert_eq!((phone, pending), (1, false)),
         // The phone is still owed the notice (and now left alone for a while); the browser has it.
         "phone_busy" => assert_eq!((phone, pending), (1, true)),
         "browser_alone_fails" => assert_eq!((phone, pending), (0, true)),
         // What a run tells about her question goes back to the kind of device she asked it on.
         "phone_asked" | "chosen" => assert_eq!((phone, pending), (1, false)),
-        "browser_asked" => assert_eq!((phone, pending), (0, false)),
+        "browser_asked" | "no_app" => assert_eq!((phone, pending), (0, false)),
         other => panic!("{other}"),
     }
     server.abort();

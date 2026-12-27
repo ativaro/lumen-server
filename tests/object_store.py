@@ -250,7 +250,7 @@ class RawObjects:
 def dedicated(row):
     if row["kind"] not in ("filesystem", "s3") or not row.get("checked_at"):
         raise HTTPException(
-            409, "Bitte zuerst zusätzlichen geprüften Speicher für Vault und Sicherungen einrichten."
+            409, "Bitte zuerst zusätzlichen geprüften Speicher einrichten."
         )
     if row["kind"] == "filesystem":
         with RawObjects(row).directory() as fd:
@@ -288,7 +288,11 @@ def capacity(row):
         with storage_errors(), RawObjects(row).directory() as fd:
             stat = os.fstatvfs(fd)
             result.update(free=stat.f_bavail * stat.f_frsize, total=stat.f_blocks * stat.f_frsize)
-            result["reserve"] = max(row["reserve_bytes"], result["total"] * row["reserve_percent"] // 100)
+            # The server's rule (`free_floor`): 10 GiB with 10 percent is no setting.
+            if (row["reserve_bytes"], row["reserve_percent"]) == (10 << 30, 10):
+                result["reserve"] = min(max(result["total"] // 10, 2 << 30), 10 << 30)
+            else:
+                result["reserve"] = max(row["reserve_bytes"], result["total"] * row["reserve_percent"] // 100)
             if result["free"] <= result["reserve"]:
                 result["state"] = "full"
             elif result["free"] < result["total"] // 5:
@@ -383,11 +387,13 @@ class Objects(RawObjects):
                 else (header(size) if row["encryption_enabled"] or encrypt else None)
             )
             needed = encoded_size(size) if raw is not None else size
-            if (not item and status["used"] + needed > row["budget_bytes"]) or (
-                status["free"] is not None and status["free"] - needed < status["reserve"]
-            ):
+            if not item and status["used"] + needed > row["budget_bytes"]:
                 raise HTTPException(
-                    507, "Speicherreserve oder Speicherbudget erreicht. Neue Schreibvorgänge sind pausiert."
+                    507, "Das Speicherbudget dieses Speicherziels ist aufgebraucht. Die Serververwaltung kann es unter „Speicherziele“ erhöhen."
+                )
+            if status["free"] is not None and status["free"] - needed < status["reserve"]:
+                raise HTTPException(
+                    507, "Auf dem Speicher ist zu wenig Platz frei. Schaffe dort Platz oder bitte die Serververwaltung darum, dann klappt das Speichern wieder."
                 )
             if not item:
                 db.execute(

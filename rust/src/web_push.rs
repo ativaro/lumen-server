@@ -12,7 +12,7 @@ use crate::{
 use axum::{
     Json,
     extract::{Request, State},
-    http::{HeaderMap, Method, StatusCode},
+    http::{HeaderMap, Method, StatusCode, header},
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use ring::{
@@ -48,6 +48,10 @@ pub(crate) struct Subscription {
     endpoint: String,
     p256dh: String,
     auth: String,
+    /// Lumen on the Home Screen of an iPhone, by what it said of itself when it was switched on. The push host does
+    /// not tell: Safari on a Mac has the same.
+    #[serde(default)]
+    pub(crate) iphone: bool,
 }
 
 /// Its parts, checked.
@@ -440,6 +444,10 @@ pub(crate) async fn register(
         endpoint: body.endpoint,
         p256dh: body.p256dh,
         auth: body.auth,
+        iphone: headers
+            .get(header::USER_AGENT)
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|agent| agent.contains("iPhone")),
     };
     subscription.parts().ok_or(ADDRESS)?;
     let mut tx = db.begin(&headers, &Method::PUT, Scope::Profile).await?;

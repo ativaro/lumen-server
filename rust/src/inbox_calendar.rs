@@ -43,7 +43,7 @@ pub(crate) fn provider_url(url: String) -> String {
     url
 }
 
-fn admin(tx: &RequestTransaction) -> Result<(), ApiError> {
+pub(crate) fn admin(tx: &RequestTransaction) -> Result<(), ApiError> {
     if !tx.session.admin {
         return Err(ApiError(
             StatusCode::FORBIDDEN,

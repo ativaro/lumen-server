@@ -37,7 +37,7 @@ pub(crate) const OPEN: &str =
 /// Whether the caller invited to `m` or manages the group `c` it belongs to.
 const HOST: &str = "(m.created_by=lumen_uid() OR (c.kind='group' AND lumen_chat_admin(m.chat_id)))";
 /// The longest title (the column of migration 293 holds the same) and guest name.
-const TITLE: usize = 120;
+pub(crate) const TITLE: usize = 120;
 const NAME: usize = 60;
 /// How many seconds a meeting that begins at once rings.
 const RING: i64 = 45;
@@ -55,7 +55,7 @@ const HOSTS: ApiError = ApiError(
     StatusCode::FORBIDDEN,
     "Das kann nur, wer eingeladen hat oder die Gruppe verwaltet.",
 );
-const PAST: ApiError = ApiError(
+pub(crate) const PAST: ApiError = ApiError(
     StatusCode::BAD_REQUEST,
     "Der Zeitpunkt liegt in der Vergangenheit.",
 );
@@ -79,7 +79,7 @@ impl From<Missed> for ApiError {
 }
 
 /// One line without control characters, at most `most` characters.
-fn line(value: &str, most: usize) -> Result<String, ApiError> {
+pub(crate) fn line(value: &str, most: usize) -> Result<String, ApiError> {
     let plain = value.replace(char::is_control, " ");
     let text = plain.split_whitespace().collect::<Vec<_>>().join(" ");
     if text.chars().count() > most {
@@ -178,6 +178,34 @@ pub(crate) async fn start(
         .transpose()?;
     let mut tx = chat::begin(&db, &headers, Method::POST).await?;
     livekit::load().ok_or(OFF)?;
+    let (id, _) = open(&mut tx, chat, &title, starts, body.key).await?;
+    tx.commit().await?;
+    Ok(Json(json!({"id": id})))
+}
+
+/// The meeting of this chat that began at once and is still on.
+pub(crate) async fn running(
+    tx: &mut RequestTransaction,
+    chat: Uuid,
+) -> Result<Option<Uuid>, ApiError> {
+    Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT m.id FROM chat_meetings m WHERE m.chat_id=$1 AND m.starts IS NULL AND {OPEN} LIMIT 1"
+    )))
+    .bind(chat)
+    .fetch_optional(tx.connection())
+    .await?)
+}
+
+/// Sets a meeting in a chat the person is in for `starts`, or begins one now (`None`), which rings the others. `key`
+/// names one that is meant: the same again finds it. Answers the meeting that is meant and whether that is another one,
+/// already on, so that this one was not made.
+pub(crate) async fn open(
+    tx: &mut RequestTransaction,
+    chat: Uuid,
+    title: &str,
+    starts: Option<jiff::Timestamp>,
+    key: Option<Uuid>,
+) -> Result<(Uuid, bool), ApiError> {
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('lumen-meeting:'||$1,0))")
         .bind(chat.to_string())
         .execute(tx.connection())
@@ -193,39 +221,31 @@ pub(crate) async fn start(
         "SELECT id FROM chat_meetings WHERE chat_id=$1 AND created_by=lumen_uid() AND client_key=$2",
     )
     .bind(chat)
-    .bind(body.key)
+    .bind(key)
     .fetch_optional(tx.connection())
     .await?;
     if let Some(id) = sent {
-        tx.commit().await?;
-        return Ok(Json(json!({"id": id})));
+        return Ok((id, false));
     }
     if starts.is_some_and(|time| time <= jiff::Timestamp::now()) {
         return Err(PAST);
     }
-    if starts.is_none() {
-        let running: Option<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-            "SELECT m.id FROM chat_meetings m WHERE m.chat_id=$1 AND m.starts IS NULL AND {OPEN} LIMIT 1"
-        )))
-        .bind(chat)
-        .fetch_optional(tx.connection())
-        .await?;
-        if let Some(id) = running {
-            tx.commit().await?;
-            return Ok(Json(json!({"id": id})));
-        }
+    if starts.is_none()
+        && let Some(id) = running(tx, chat).await?
+    {
+        return Ok((id, true));
     }
     let id = Uuid::new_v4();
     sqlx::query("INSERT INTO chat_meetings(id,chat_id,created_by,title,starts,client_key) VALUES($1,$2,lumen_uid(),$3,$4::text::timestamptz,$5)")
         .bind(id)
         .bind(chat)
-        .bind(&title)
+        .bind(title)
         .bind(starts.map(|time| time.to_string()))
-        .bind(body.key)
+        .bind(key)
         .execute(tx.connection())
         .await?;
     invite(
-        &mut tx,
+        tx,
         chat,
         id,
         group.then_some(name.as_str()),
@@ -234,16 +254,15 @@ pub(crate) async fn start(
     .await?;
     if let Some(time) = starts {
         dates::set(
-            &mut tx,
+            tx,
             (chat, id),
-            (&title, group.then_some(name.as_str())),
+            (title, group.then_some(name.as_str())),
             time,
         )
         .await?;
     }
     tx.chat_announce(chat, None).await?;
-    tx.commit().await?;
-    Ok(Json(json!({"id": id})))
+    Ok((id, false))
 }
 
 /// A Mitteilung to everyone else who has not muted the chat; it is settled when they join or the meeting ends.

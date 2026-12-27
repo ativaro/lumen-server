@@ -796,9 +796,10 @@ async fn input(
             kind: reference["kind"].as_str().ok_or_else(invalid)?.into(),
             revision: reference["revision"].clone(),
         };
-        let (next, value) = crate::project_source::content(db, tx, reopen, None, &selected, false)
-            .await
-            .map_err(read)?;
+        let (next, value) =
+            crate::project_source::content(db, tx, reopen, None, &selected, false, true)
+                .await
+                .map_err(read)?;
         tx = next;
         let file = crate::code_v3::file_context(&mut tx, reference, Some(Ok(value))).await?;
         for (key, value) in file.as_object().ok_or_else(invalid)? {

@@ -98,10 +98,19 @@ macro_rules! automatic {
         "(r.routine_id IS NOT NULL AND r.kind='assistant' OR r.idempotency_key LIKE 'infrastructure-schedule:%' OR r.idempotency_key LIKE 'infrastructure-metric:%' OR r.idempotency_key LIKE 'infrastructure-event:%' OR r.idempotency_key LIKE 'block:%' AND EXISTS(SELECT 1 FROM code_block_runs b WHERE b.owner_id=r.actor_id AND NOT b.testing AND b.id=CASE WHEN split_part(r.idempotency_key,':',2) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN split_part(r.idempotency_key,':',2)::uuid END AND b.value->'event'->>'background'='true'))"
     };
 }
+/// A click costs no automatic budget. A tool starting a routine keeps the counted `:hand:` key
+/// (`routine_jobs::by_hand`), even when its own chain was empty.
+macro_rules! counts {
+    () => {
+        "(NOT r.manual_run OR r.idempotency_key LIKE r.routine_id::text||':hand:%')"
+    };
+}
 /// Whether the budget counts this task: a run Lumen began by itself, or a subtask of one.
 pub(crate) async fn counted(tx: &mut RequestTransaction, task: Uuid) -> Result<bool, ApiError> {
     Ok(sqlx::query_scalar(concat!(
-        "SELECT EXISTS(SELECT 1 FROM tasks r WHERE r.id=lumen_root($1) AND NOT r.manual_run AND ",
+        "SELECT EXISTS(SELECT 1 FROM tasks r WHERE r.id=lumen_root($1) AND ",
+        counts!(),
+        " AND ",
         automatic!(),
         ")"
     ))
@@ -144,7 +153,9 @@ async fn charges(tx: &mut RequestTransaction, user: Uuid) -> Result<Vec<Charge>,
     let sql = concat!(
         "SELECT to_jsonb(t.created)#>>'{}',greatest(x.s,$2),CASE WHEN t.state=ANY($4) THEN 0 ELSE greatest($3-greatest(x.s,$2),0) END FROM tasks t JOIN tasks r ON r.id=lumen_root(t.id) CROSS JOIN LATERAL (SELECT ",
         spent!(),
-        " AS s) x WHERE t.actor_id=$1 AND t.created>now()-interval '24 hours' AND NOT r.manual_run AND ",
+        " AS s) x WHERE t.actor_id=$1 AND t.created>now()-interval '24 hours' AND ",
+        counts!(),
+        " AND ",
         automatic!(),
         " ORDER BY t.created DESC"
     );
@@ -185,7 +196,7 @@ fn frees(rows: &[Charge], limit: i64) -> Result<Option<Timestamp>, ApiError> {
 
 /// The account's rolling budget: the tokens that the automatically started model runs of the last 24 hours used (and an
 /// unfinished one still may use) against the person's limit. A subtask is a run of its own and counts by its own tokens.
-/// Manual runs, plain reminders and model-free routine reports take nothing. A run starts only while `remaining` is above
+/// Manual runs (but a routine run once by hand), plain reminders and model-free routine reports take nothing. A run starts only while `remaining` is above
 /// zero; every producer of automatic runs asks this one place.
 pub(crate) async fn budget(tx: &mut RequestTransaction) -> Result<Value, ApiError> {
     let max = crate::photo_submit::limit("LUMEN_AUTOMATIC_MODEL_TOKENS_MAX", MAX)?;
@@ -216,7 +227,9 @@ pub(crate) async fn budget(tx: &mut RequestTransaction) -> Result<Value, ApiErro
         json!({"limit":total,"used":used,"remaining":(total-used-held).max(0),"resumes_at":resumes,"max_limit":max,"revision":revision}),
     )
 }
-pub(crate) async fn admitted(tx: &mut RequestTransaction, row: &Value) -> Result<bool, ApiError> {
+/// Whether the budget of automatic runs is used up; `Some` says when it has room again. Under the lock that every
+/// producer of automatic runs takes.
+pub(crate) async fn full(tx: &mut RequestTransaction) -> Result<Option<Timestamp>, ApiError> {
     let actor = tx.session.id;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
         .bind(format!("task-user:{actor}"))
@@ -224,9 +237,15 @@ pub(crate) async fn admitted(tx: &mut RequestTransaction, row: &Value) -> Result
         .await?;
     let budget = budget(tx).await?;
     if budget["remaining"].as_i64().ok_or_else(invalid)? > 0 {
-        return Ok(true);
+        return Ok(None);
     }
-    let resume = time(&budget, "resumes_at")?.ok_or_else(invalid)?;
+    time(&budget, "resumes_at")?.ok_or_else(invalid).map(Some)
+}
+/// A start of the clock or of an event: with no room in the budget the routine waits until there is.
+pub(crate) async fn admitted(tx: &mut RequestTransaction, row: &Value) -> Result<bool, ApiError> {
+    let Some(resume) = full(tx).await? else {
+        return Ok(true);
+    };
     sqlx::query("UPDATE routines SET next_run=$2::text::timestamptz WHERE id=$1")
         .bind(id(row, "id")?)
         .bind(resume.to_string())

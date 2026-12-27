@@ -2,12 +2,13 @@ import { useEffect, useState } from "react";
 import { ArrowLeft, Copy, Trash2 } from "lucide-react";
 import { api, states } from "./api";
 import { Answer } from "./answer";
+import { Shortened } from "./conversations";
 import { usedText } from "./automation-budget";
 import { tr, locale } from "./i18n";
-import { eventOutcomes, isEvent, onNews, startLabel, type Action, type Routine } from "./routines";
+import { eventOutcomes, isEvent, lookText, onNews, startLabel, type Action, type Routine } from "./routines";
 
 type Event = { id: number; at: string; event: string; outcome: string; data: unknown; task_state: string | null; task_error: string | null };
-type Run = { id: string; state: string; error: string | null; created: string; artifact_id: string | null; result: string; result_cut: boolean };
+type Run = { id: string; state: string; error: string | null; created: string; artifact_id: string | null; result: string; result_cut: boolean; engine_trace?: { shortened?: boolean } };
 const ran = (event: Event) => event.outcome === "started" || event.outcome === "duplicate";
 
 /** One routine: what it received and did, its instruction, and for an event routine its connection. */
@@ -23,6 +24,8 @@ export function RoutineDetail({ routine, action, reload, onBack, onEdit }: {
   const [confirming, setConfirming] = useState<"" | "renew" | "revoke" | "delete">("");
   const [secret, setSecret] = useState("");
   const [copied, setCopied] = useState(false);
+  /** She asked for a run and Lumen looks first: what came of it is said until she leaves. */
+  const [asked, setAsked] = useState(false);
   const base = "/routines/" + routine.id;
   const address = `${location.origin}/api/routine-events/${routine.id}`;
   const refresh = async () => {
@@ -31,13 +34,27 @@ export function RoutineDetail({ routine, action, reload, onBack, onEdit }: {
     ]);
     setRuns(history); setEvents(received);
   };
+  const working = runs.some(run => run.state === "queued" || run.state === "running");
   useEffect(() => {
     void action(refresh);
     api<{ used: number; limit: number }>("/automation-budget").then(setBudget, () => setBudget(null));
-    if (!event) return;
+    if (!event && !working) return;
     const timer = setInterval(() => void refresh().catch(() => undefined), 5000);
     return () => clearInterval(timer);
-  }, [routine.id]);
+  }, [routine.id, working]);
+  // A look takes as long as its command, and what she asked for by hand may still wait for its start: the routine is
+  // read again until both are over.
+  const pending = !!routine.looking || (asked && !!routine.waiting);
+  useEffect(() => {
+    if (!pending) return;
+    const timer = setInterval(() => void reload().catch(() => undefined), 5000);
+    return () => clearInterval(timer);
+  }, [routine.id, pending]);
+  useEffect(() => { if (asked && !pending) void refresh().catch(() => undefined); }, [asked, pending]);
+  const run = (anyway: boolean) => mutate(async () => {
+    const answer = await api<{ looking?: boolean }>(base + "/runs", { revision: routine.revision, idempotency_key: crypto.randomUUID(), anyway }, "POST");
+    setAsked(!!answer.looking);
+  });
 
   const [start, startDetail] = startLabel(routine);
   const waiting = event && !routine.event_key;
@@ -55,13 +72,16 @@ export function RoutineDetail({ routine, action, reload, onBack, onEdit }: {
               : event ? "Aktiv · wartet auf das nächste Ereignis" : "Aktiv")}</span>
             {!event && !onNews(routine) && routine.enabled && routine.next_run ? " · " + tr("Nächster Lauf: ") + new Date(routine.next_run).toLocaleString(locale()) : ""}</p>
           {routine.project_error && <p role="status">{tr(routine.project_error)}</p>}
+          {lookText(routine) && <p role="status">{lookText(routine)}</p>}
         </div>
         <div className="routine-detail-actions">
           <button type="button" className="secondary" disabled={!routine.can_write}
             onClick={() => mutate(() => api(base, { enabled: !routine.enabled, revision: routine.revision }, "PATCH"))}>{tr(routine.enabled ? "Pausieren" : "Aktivieren")}</button>
           <button type="button" className="secondary" disabled={!routine.can_write} onClick={onEdit}>{tr("Bearbeiten")}</button>
-          {event && <button type="button" className="primary" disabled={!routine.can_write || !routine.enabled}
-            onClick={() => mutate(() => api(base + "/event-test", { revision: routine.revision }, "POST"))}>{tr("Routine jetzt einmal ausführen")}</button>}
+          {asked && !routine.looking && !routine.waiting && routine.check_last && routine.check_last.outcome !== "news" &&
+            <button type="button" className="secondary" disabled={!routine.can_write || working} onClick={() => run(true)}>{tr("Trotzdem starten")}</button>}
+          <button type="button" className="primary" disabled={!routine.can_write || working || routine.looking}
+            onClick={() => run(false)}>{tr("Routine jetzt einmal ausführen")}</button>
         </div>
       </header>
 
@@ -108,7 +128,7 @@ export function RoutineDetail({ routine, action, reload, onBack, onEdit }: {
                   <span><strong>{tr(states[run.state] || run.state)}</strong>{run.error && <small>{tr(run.error)}</small>}</span>
                   {run.artifact_id && <a href={"/api/files/" + run.artifact_id + "/content"}>{tr("Ergebnis")}</a>}
                 </div>
-                {run.result && <section className="routine-answer"><Answer headings={3} text={run.result_cut ? run.result + " …" : run.result} /></section>}
+                {run.result && <section className="routine-answer"><Answer headings={3} text={run.result_cut ? run.result + " …" : run.result} /><Shortened task={run} /></section>}
                 </article>
               ))}
               {runs.length === 0 && <p role="status" className="muted">{tr("Noch keine Ausführung.")}</p>}
@@ -122,6 +142,14 @@ export function RoutineDetail({ routine, action, reload, onBack, onEdit }: {
             <p>{routine.prompt || routine.name}</p>
             <p className="muted">{start} · {startDetail}.</p>
           </section>
+
+          {routine.check_command && (
+            <section aria-labelledby="routine-check-title">
+              <h2 id="routine-check-title" className="eyebrow">{tr("VORHER NACHSEHEN")}</h2>
+              <pre>{routine.check_command}</pre>
+              <p className="muted">{tr("Vor jedem Start läuft dieser Befehl auf Lumens Rechner, ohne KI. Nur wenn er etwas ausgibt, startet ein Lauf.")}</p>
+            </section>
+          )}
 
           {event && (
             <section aria-labelledby="routine-link-title">

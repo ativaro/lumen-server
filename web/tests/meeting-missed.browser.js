@@ -146,6 +146,9 @@ async (page, screenshot) => {
 
     // „Übernehmen“ shows the input it put the words into.
     await button.click();
+    // The refused question stays on the device until it is discarded, over a reload too.
+    await column.getByRole('button', { name: 'Verwerfen' }).click();
+    await column.getByRole('alert').waitFor({ state: 'detached' });
     await column.getByRole('button', { name: 'Übernehmen' }).first().click();
     const input = page.getByRole('textbox', { name: 'Nachricht', exact: true });
     await input.waitFor({ timeout: 5000 });

@@ -8,13 +8,17 @@ import pytest
 
 from database import connection
 from test_auth import account
-from test_inbox_oauth import provider as provider, begin, finish_callback
+from test_inbox_oauth import provider as provider, begin, finish_callback, without_server_setting, APP, ENTERED
 from test_rust_access import rust_test_database_url
+from test_rust_service_origins import administrator
 
 
-@pytest.mark.parametrize('name', ['microsoft'])
-def test_original_oauth_envelope_and_target_binding(provider, monkeypatch, tmp_path, name):
+@pytest.mark.parametrize('name,registered', [('microsoft', 'server'), ('microsoft', 'settings')])
+def test_original_oauth_envelope_and_target_binding(provider, monkeypatch, tmp_path, name, registered):
     monkeypatch.setenv('LUMEN_SERVICE_KEY_FILE', str(tmp_path / 'key'))
+    if registered == 'settings':  # entered by the administration: the renewal below uses it too
+        without_server_setting(monkeypatch)
+        assert administrator()[0].put(APP, json=ENTERED).status_code == 200
     owner, _ = account()
     other, _ = account()
     flow, browser, params = begin(owner, provider, name)

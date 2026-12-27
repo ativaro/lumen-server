@@ -5,7 +5,15 @@ import { AppIcon } from "./app-icon";
 import { locale, tr } from "./i18n";
 import "./chat-face.css";
 
-export const clock = (value: string) => new Date(value).toLocaleTimeString(locale(), { hour: "2-digit", minute: "2-digit" });
+// A chat draws hundreds of times at once, and making the format costs more than using it. Kept per language and offset
+// from UTC, so that another time zone gets its own.
+const formats = new Map<string, Intl.DateTimeFormat>();
+export function clock(value: string) {
+  const at = new Date(value), key = locale() + at.getTimezoneOffset();
+  const format = formats.get(key) ?? new Intl.DateTimeFormat(locale(), { hour: "2-digit", minute: "2-digit" });
+  formats.set(key, format);
+  return format.format(at);
+}
 // Whole days between a time and today, by the calendar of this device.
 export const ago = (value: string) => Math.round((new Date().setHours(0, 0, 0, 0) - new Date(value).setHours(0, 0, 0, 0)) / 86400000);
 export function stamp(value: string) {

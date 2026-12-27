@@ -206,6 +206,28 @@ pub(crate) async fn load(tx: &mut RequestTransaction, task: &Value) -> Result<Se
     select(rows, calls)
 }
 
+/// What a turn takes along of its conversation, the copies and the notes, goes into its request: within what
+/// that takes. Asked when the turn is sent, so that one that cannot run is not taken up.
+pub(crate) async fn weigh(tx: &mut RequestTransaction, task: Uuid) -> Result<(), ApiError> {
+    let row: Json<Value> = sqlx::query_scalar("SELECT to_jsonb(t) FROM tasks t WHERE id=$1")
+        .bind(task)
+        .fetch_one(tx.connection())
+        .await?;
+    let carried = load(tx, &row.0).await?;
+    let copies: usize = carried
+        .attachments
+        .iter()
+        .filter_map(|reference| reference["text"].as_str())
+        .map(str::len)
+        .sum();
+    let notes: i64 = sqlx::query_scalar("SELECT coalesce(sum(octet_length(body)),0)::bigint FROM documents WHERE id=ANY($1) AND NOT deleted")
+        .bind(&carried.ids)
+        .fetch_one(tx.connection())
+        .await?;
+    crate::task_sources::weigh(copies + notes as usize)
+        .map_err(|_| crate::task_sources::CARRIED_TOO_HEAVY)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

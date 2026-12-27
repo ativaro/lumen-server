@@ -95,20 +95,14 @@ pub(crate) async fn create(
 ) -> Result<Json<Value>, ApiError> {
     let id = id.parse::<Uuid>().map_err(|_| invalid())?;
     // The write place is free again as soon as the body is read: the file store may take long.
-    let (headers, value, _) = crate::notes::input(&db, request, 512 * 1024, None, "tasks").await?;
+    let (headers, value, _) =
+        crate::notes::input(&db, request, crate::task_create::PROMPT_BODY, None, "tasks").await?;
     let body: Text = serde_json::from_value(value).map_err(|_| invalid())?;
     if body.name.is_empty()
         || body.name.chars().count() > 180
         || body.name.chars().any(|c| c < ' ' || c == '/' || c == '\\')
-        || body.text.chars().count() > 60000
     {
         return Err(invalid());
-    }
-    if body.text.len() > 60000 {
-        return Err(ApiError(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "Kontextdateien dürfen höchstens 60 KB groß sein.",
-        ));
     }
     let mut tx = begin(&db, &headers, false).await?;
     let owner = Owner(tx.session.id, None);
@@ -150,9 +144,17 @@ pub(crate) async fn create(
         let storage = tx.file_storage(id).await?;
         tx.commit().await?;
         let mut file = crate::file_storage::Object::open(storage).await?;
-        if file.size != body.text.len() as u64 || file.read(0, 60001).await? != body.text.as_bytes()
-        {
+        if file.size != body.text.len() as u64 {
             return Err(conflict());
+        }
+        // One read hands out a part only.
+        let mut at = 0;
+        while at < body.text.len() {
+            let part = file.read(at as u64, body.text.len() - at).await?;
+            if part.is_empty() || !body.text.as_bytes()[at..].starts_with(&part) {
+                return Err(conflict());
+            }
+            at += part.len();
         }
         tx = begin(&db, &headers, false).await?;
         let again: Option<SqlJson<Value>> =

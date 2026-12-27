@@ -1,7 +1,7 @@
 // Guests of a group (rust/src/chat_guests.rs): somebody without an account who reads from the day of the invitation
 // on. Their page (/gast#key), the same view for the members, and the invitation.
 import { Fragment, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
-import { Download, FileText, SendHorizontal, Video } from "lucide-react";
+import { ChevronDown, Download, FileText, Pin, SendHorizontal, Video } from "lucide-react";
 import { api } from "./api";
 import { ago, clock, SaidText, tint } from "./chat-face";
 import { MESSAGE, overflow } from "./chat-files";
@@ -22,7 +22,8 @@ type Shown = {
   said?: string;
 };
 /** What a guest sees, and no more: the answer of the one server function behind their page and behind "So sieht … es". */
-type View = { name: string; by: string; you: string; meeting: boolean; script: boolean; recording?: boolean; messages: Shown[] };
+type Pinned = { id: string; from: string; lumen?: boolean; text: string; file?: string };
+type View = { name: string; by: string; you: string; meeting: boolean; script: boolean; recording?: boolean; messages: Shown[]; pins?: Pinned[] };
 export type ChatGuest = { id: string; name: string; key?: string };
 
 const say = (text: string, ...values: string[]) => tr(text).replace(/\{(\d)\}/g, (_, at) => values[Number(at)] ?? "");
@@ -31,6 +32,26 @@ export const guestLink = (key: string) => `${location.origin}/gast#${key}`;
 function day(value: string) {
   const days = ago(value);
   return days === 0 ? tr("Heute") : days === 1 ? tr("Gestern") : new Date(value).toLocaleDateString(locale(), { weekday: "long", day: "numeric", month: "long" });
+}
+
+/** What is pinned, as far as this guest reads it: seen, never changed. A tap goes to the message where it is loaded. */
+function Pins({ view }: { view: View }) {
+  const pins = view.pins;
+  if (!pins?.length) return null;
+  return <details className="ch-pins">
+    <summary>
+      <Pin size={16} aria-hidden="true" />
+      <span><b>{tr("Angeheftet")}</b> {pins[0].text || pins[0].file}</span>
+      {pins.length > 1 && <small>{pins.length}</small>}
+      <ChevronDown size={16} aria-hidden="true" />
+    </summary>
+    <ul>{pins.map(pin => <li key={pin.id}>
+      <button type="button" className="ch-pin" onClick={event => {
+        const list = event.currentTarget.closest("details")!, found = list.parentElement!.querySelector(`[data-id="${pin.id}"]`);
+        if (found) { list.open = false; found.scrollIntoView({ block: "center" }); }
+      }}><b>{pin.lumen ? "Lumen" : pin.from}</b><span>{pin.text || pin.file}</span></button>
+    </li>)}</ul>
+  </details>;
 }
 
 /** The messages as the guest has them. Without `take` (a member looking) a file is only named. */
@@ -45,7 +66,7 @@ function Lines({ view, take }: { view: View; take?: (message: Shown) => void }) 
         <span><b>{message.file.name}</b><small>{bytes(message.file.size)}</small></span></>;
       return <Fragment key={message.id}>
         {first && <p className="ch-day">{day(message.created)}</p>}
-        <article className={"ch-message" + (message.own ? " own" : "") + (same ? " same" : "") + (message.lumen ? " lumen" : "")}
+        <article data-id={message.id} className={"ch-message" + (message.own ? " own" : "") + (same ? " same" : "") + (message.lumen ? " lumen" : "")}
           aria-label={`${message.lumen ? "Lumen" : message.own ? tr("Du") : message.from}, ${clock(message.created)}`}>
           <div className="ch-line"><div className="ch-bubble">
             {message.lumen ? <span className="ch-sender ch-by">Lumen<small>{say("auf Bitte von {0}", message.from)}</small></span>
@@ -145,6 +166,7 @@ export function GuestChat({ guestKey }: { guestKey: string }) {
       <span className="ch-title"><h2>{view.name}</h2><small>{tr("Du bist als Gast hier, ohne Konto")}</small></span>
       {view.meeting && <button className="primary" onClick={() => setMeeting(true)}><Video size={18} aria-hidden="true" />{tr("Besprechung")}</button>}
     </header>
+    <Pins view={view} />
     <div className="ch-stream" ref={stream} role="log" aria-label={tr("Nachrichten")} tabIndex={0}
       onScroll={event => { const list = event.currentTarget; atEnd.current = list.scrollHeight - list.scrollTop - list.clientHeight < 80; }}>
       <Lines view={view} take={message => void take(message)} />
@@ -167,7 +189,7 @@ export function GuestSees({ chat, guest, close }: { chat: string; guest: ChatGue
   useEffect(() => { void api<View>(`/chats/${chat}/guests/${guest.id}/view`).then(setView, e => setError((e as Error).message)); }, [chat, guest.id]);
   return <Modal title={say("So sieht {0} es", guest.name)} done={tr("Schließen")} close={close}>
     {error && <p className="error" role="alert">{error}</p>}
-    {!view ? !error && <Loading /> : <div className="ch-stream ch-seen" tabIndex={0} aria-label={tr("Nachrichten")}><Lines view={view} /></div>}
+    {!view ? !error && <Loading /> : <><Pins view={view} /><div className="ch-stream ch-seen" tabIndex={0} aria-label={tr("Nachrichten")}><Lines view={view} /></div></>}
   </Modal>;
 }
 
@@ -215,6 +237,7 @@ export function InviteGuest({ chat, changed, close }: { chat: string; changed: (
         {files > 0 && <li>{say("Dateien: {0}", String(files))}</li>}
         <li className="muted">{tr("Nicht zu sehen: Früheres, andere Chats, Aufgaben, Kalender, Drive")}</li>
       </ul>
+      <Pins view={preview.view} />
       <div className="ch-stream ch-seen" tabIndex={0} aria-label={tr("Nachrichten")}><Lines view={preview.view} /></div>
       {error && <p className="error" role="alert">{error}</p>}
     </Modal>;

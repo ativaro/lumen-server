@@ -515,6 +515,12 @@ impl Body {
             task["context_ids"] = json!(selected.ids);
             selection = Some(selected);
         }
+        // Too much of a conversation is said with the way out.
+        let heavy = if previous.is_empty() {
+            crate::code_context::TOO_HEAVY.1
+        } else {
+            crate::task_sources::CARRIED_TOO_HEAVY.1
+        };
         context::inherit(&mut tx, &mut task, &previous)
             .await
             .map_err(hidden)?;
@@ -592,8 +598,18 @@ impl Body {
             context::attachments(&self.db, self.actor, &refs, &self.owner, tooled, closed)
                 .await
                 .map_err(|error| {
-                    if closed && error.0.is_client_error() {
-                        engine::shown(error)
+                    // What weighs or takes too much is hers to change, in every run.
+                    if closed && error.0.is_client_error()
+                        || matches!(
+                            error.0,
+                            StatusCode::PAYLOAD_TOO_LARGE | StatusCode::GATEWAY_TIMEOUT
+                        )
+                    {
+                        if error.1 == crate::code_context::TOO_HEAVY.1 {
+                            shown(heavy)
+                        } else {
+                            engine::shown(error)
+                        }
                     } else {
                         hidden(error)
                     }
@@ -603,16 +619,10 @@ impl Body {
             .map(project_instruction)
             .or(infrastructure)
             .unwrap_or_default();
-        let mut length = text.chars().count();
+        let mut chosen = attachments.len();
         let mut delivered = vec![];
         let mut items = Vec::new();
         for row in &rows {
-            if length >= 60000 {
-                if closed {
-                    return Err(shown("Die gewählten Inhalte überschreiten 60.000 Zeichen."));
-                }
-                break;
-            }
             let key = if connected && ids.iter().any(|id| json!(id) == row["id"]) {
                 format!(
                     "Source key {}\n",
@@ -622,15 +632,14 @@ impl Body {
                 String::new()
             };
             let section = format!("\n\n{key}{}", context::section(row));
-            if closed && section.chars().count() > 60000 - length {
-                return Err(shown("Die gewählten Inhalte überschreiten 60.000 Zeichen."));
-            }
-            let part = head(&section, 60000 - length);
-            length += part.chars().count();
-            text += part;
+            chosen += section.len();
+            crate::task_sources::weigh(chosen).map_err(|_| shown(heavy))?;
+            text += &section;
             delivered.push(json!({"id":row["id"],"revision":row["revision"]}));
-            items.push(json!({"kind":"context","id":row["id"],"revision":row["revision"],
-                "delivery":if part.len()<section.len() || row.get("excerpt").is_some() {"excerpt"} else {"text"}}));
+            items.push(
+                json!({"kind":"context","id":row["id"],"revision":row["revision"],
+                "delivery":if row.get("excerpt").is_some() {"excerpt"} else {"text"}}),
+            );
         }
         if assistant {
             if continued {
@@ -846,10 +855,22 @@ impl Body {
                     text
                 };
                 let answer = if tools {
-                    self.tooled(run, &text).await?
+                    self.tooled(run, &text).await
                 } else {
-                    engine::respond(&self.db, &run, &text, &**self).await?
+                    engine::respond(&self.db, &run, &text, &**self).await
                 };
+                // What helps where it did not fit depends on the run.
+                let parts = tools
+                    && task["quellen"].is_null()
+                    && task["routine_id"].is_null()
+                    && step_of(&task).is_none();
+                let answer = answer.map_err(|failure| {
+                    if parts {
+                        failure
+                    } else {
+                        engine::given_whole(failure)
+                    }
+                })?;
                 // A run that waits for the person's answer has no result to repair: its
                 // work resumes when the answer is in.
                 if self.waiting.load(Ordering::Acquire) {

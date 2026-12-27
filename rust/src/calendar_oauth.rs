@@ -38,7 +38,7 @@ pub(crate) async fn access_token(
         return Err(crate::account_sign_in::MOVED);
     }
     scope(provider)?;
-    let (client, _, _) = crate::mail_oauth::registration(provider)?;
+    let (client, _, _) = crate::mail_oauth::registration(tx.connection(), provider).await?;
     if cfg["id"] != account["id"]
         || cfg["user_id"] != json!(tx.session.id)
         || cfg["provider"] != account["provider"]

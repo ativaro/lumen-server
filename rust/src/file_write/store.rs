@@ -23,9 +23,13 @@ const EXISTS: ApiError = ApiError(
     StatusCode::CONFLICT,
     "Dieses Speicherobjekt existiert bereits mit anderem Inhalt.",
 );
+const BUDGET: ApiError = ApiError(
+    StatusCode::INSUFFICIENT_STORAGE,
+    "Das Speicherbudget dieses Speicherziels ist aufgebraucht. Die Serververwaltung kann es unter „Speicherziele“ erhöhen.",
+);
 const RESERVE: ApiError = ApiError(
     StatusCode::INSUFFICIENT_STORAGE,
-    "Speicherreserve oder Speicherbudget erreicht. Neue Schreibvorgänge sind pausiert.",
+    "Auf dem Speicher ist zu wenig Platz frei. Schaffe dort Platz oder bitte die Serververwaltung darum, dann klappt das Speichern wieder.",
 );
 
 async fn verify(location: &Location, size: u64, digest: &str) -> Result<(), ApiError> {
@@ -72,7 +76,6 @@ pub async fn put(
     key: &str,
     source: std::fs::File,
     encrypt: bool,
-    dedicated: bool,
 ) -> Result<(), ApiError> {
     let mut phase = std::time::Instant::now();
     if !valid_key(key) {
@@ -108,8 +111,7 @@ pub async fn put(
     if !matches!(location.kind.as_str(), "local" | "filesystem" | "s3") {
         return Err(UNAVAILABLE);
     }
-    let dedicated =
-        dedicated || std::env::var("LUMEN_EXTERNAL_CONTENT_ONLY").as_deref() == Ok("true");
+    let dedicated = crate::storage_admin::external_only();
     if dedicated && (!location.checked || location.kind == "local") {
         return Err(ApiError(
             StatusCode::CONFLICT,
@@ -195,13 +197,14 @@ pub async fn put(
     if item.is_none()
         && (used as u64).saturating_add(needed) > row.try_get::<i64, _>("budget_bytes")? as u64
     {
-        return Err(RESERVE);
+        return Err(BUDGET);
     }
     if let Some((dir, _)) = &local {
         let stats = rustix::fs::fstatvfs(dir).map_err(|_| UNAVAILABLE)?;
-        let reserve = (row.try_get::<i64, _>("reserve_bytes")? as u64).max(
-            stats.f_blocks * stats.f_frsize * row.try_get::<i32, _>("reserve_percent")? as u64
-                / 100,
+        let reserve = crate::file_storage::free_floor(
+            stats.f_blocks * stats.f_frsize,
+            row.try_get::<i64, _>("reserve_bytes")? as u64,
+            row.try_get::<i32, _>("reserve_percent")? as u64,
         );
         if stats.f_bavail * stats.f_frsize < needed.saturating_add(reserve) {
             return Err(RESERVE);
@@ -500,7 +503,6 @@ async fn a_writer_waits_for_its_place_before_it_takes_a_connection() {
         "target",
         &key,
         file,
-        false,
         false,
     );
     let waited = tokio::time::timeout(Duration::from_millis(500), writing).await;

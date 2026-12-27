@@ -242,6 +242,8 @@ async fn messages(
             to: asked.to.as_deref(),
             // Nothing older than a full page can still be on it.
             after: both.iter().rev().nth(most - 1).map_or(0, |seq| seq - 1),
+            only: None,
+            along: None,
             below: asked.before,
             lumen: None,
         };

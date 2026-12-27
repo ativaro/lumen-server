@@ -1,13 +1,16 @@
 """The native owner's bridge to the update service: admin only, a fixed socket contract, the shared
 maintenance marker for writes and the worker, and one notice per release for active administrators."""
 import json
+import os
 from pathlib import Path
 import re
 import socket
 import subprocess
 import threading
 import time
+import uuid
 
+from psycopg.types.json import Jsonb
 import pytest
 
 from database import connection
@@ -20,13 +23,19 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class Updater:
-    """A synthetic update service on the control socket; it records every request line."""
+    """A synthetic update service on the control socket, or with `word` on a TCP port as in a cluster; it records
+    every request line."""
 
-    def __init__(self, folder, answer):
-        self.path = folder / "control.sock"
+    def __init__(self, folder, answer, word=None):
+        self.word = word
         self.seen = []
-        self.server = socket.socket(socket.AF_UNIX)
-        self.server.bind(str(self.path))
+        if word is None:
+            self.server = socket.socket(socket.AF_UNIX)
+            self.server.bind(str(folder / "control.sock"))
+        else:
+            self.server = socket.socket()
+            self.server.bind(("127.0.0.1", 0))
+            self.address = "127.0.0.1:%d" % self.server.getsockname()[1]
         self.server.listen()
         self.answer = answer
         threading.Thread(target=self.serve, daemon=True).start()
@@ -38,6 +47,8 @@ class Updater:
             except OSError:
                 return
             with peer, peer.makefile("rwb") as stream:
+                if self.word is not None and stream.readline() != self.word.encode() + b"\n":
+                    continue  # the wrong word: closed without an answer
                 request = json.loads(stream.readline())
                 self.seen.append(request)
                 stream.write(json.dumps(self.answer(request)).encode() + b"\n")
@@ -116,6 +127,171 @@ def test_refusals_carry_the_service_text_and_a_missing_service_is_unavailable(co
         503, "Updates sind gerade nicht erreichbar. Bitte später noch einmal versuchen.")
 
 
+def test_a_service_at_an_address_is_asked_over_tcp_after_its_word(control, monkeypatch, isolated_database):
+    # In a cluster the service listens on the network. The way offers were pushed into a cluster is then off.
+    monkeypatch.setenv("KUBERNETES_SERVICE_HOST", "10.0.0.1")
+    monkeypatch.setenv("LUMEN_UPDATER_TOKEN", "synthetic-word")
+    shown = {"available": True, "manager": "kubernetes", "channel": False}
+    updater = Updater(control, lambda request: {"ok": True, "data": shown}, word="synthetic-word")
+    monkeypatch.setenv("LUMEN_UPDATER_ADDRESS", updater.address)
+    try:
+        client, _ = admin()
+        assert client.get("/api/server-updates").json() == shown
+        assert client.post("/api/server-updates", json={"action": "install", "sequence": 42}).status_code == 200
+        assert client.put("/api/server-updates/policy", json={"mode": "automatic", "hour": 3}).status_code == 200
+        assert updater.seen == [{"action": "status"}, {"action": "install", "sequence": 42},
+                                {"action": "policy", "mode": "automatic", "hour": 3}]
+        monkeypatch.setenv("LUMEN_UPDATER_TOKEN", "another-word")
+        response = client.get("/api/server-updates")
+        assert (response.status_code, response.json()["detail"]) == (
+            503, "Updates sind gerade nicht erreichbar. Bitte später noch einmal versuchen.")
+        assert len(updater.seen) == 3
+    finally:
+        updater.close()
+
+
+def quiet():
+    """What `update-probe active` tells the update service a switch would cut off."""
+    run = subprocess.run([binary(), "update-probe", "active"], env=environment(), capture_output=True, text=True,
+                         check=True)
+    return int(run.stdout)
+
+
+def add(statement, *values):
+    with connection() as db:
+        db.execute(statement, values)
+
+
+def test_an_update_waits_only_for_a_look_still_running(isolated_database):
+    from test_rust_routine_tools import made
+
+    with connection() as db:
+        apply_schema(db)
+    client, _ = admin()
+    row = made(client, check_command="true")
+    add("UPDATE routines SET check_pending=jsonb_build_object('since',now()) WHERE id=%s", row["id"])
+    assert quiet() == 0
+    add("UPDATE routines SET check_pending=jsonb_build_object('sent',now()) WHERE id=%s", row["id"])
+    assert quiet() == 1
+    add("UPDATE routines SET check_pending=check_pending||jsonb_build_object('after',now()) WHERE id=%s", row["id"])
+    assert quiet() == 0
+    add("UPDATE routines SET check_pending=jsonb_build_object('sent',now()-interval '11 minutes') WHERE id=%s", row["id"])
+    assert quiet() == 0
+
+
+def test_quiet_counts_what_a_restart_would_cut_off_and_nothing_that_waits(control, isolated_database, monkeypatch,
+                                                                        tmp_path):
+    monkeypatch.setenv("LUMEN_DATA", str(tmp_path / "data"))
+    with connection() as db:
+        apply_schema(db)
+    client, user = admin()
+    who, owner = user["id"], user["data_owner"]
+
+    def task(state):
+        identity = uuid.uuid4()
+        add("INSERT INTO tasks(id,data_owner,actor_id,conversation_id,title,prompt,idempotency_key,request_hash,state,"
+            "generation) VALUES(%s,%s,%s,%s,'Synthetic','Synthetic',%s,'synthetic',%s,1)",
+            identity, owner, who, identity, str(identity), state)
+        return identity
+
+    def handoff():
+        identity = task("waiting_device")
+        add("UPDATE tasks SET expires=now()+interval '1 hour' WHERE id=%s", identity)
+        add("INSERT INTO handoffs(id,task_id,data_owner,generation,source,target,checkpoint,idempotency_key,request_hash)"
+            " VALUES(%s,%s,%s,1,'server','desktop','',%s,'synthetic')", uuid.uuid4(), identity, owner, str(identity))
+
+    entry, service, system = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    add("INSERT INTO code_library(id,owner_id,kind,title,definition) VALUES(%s,%s,'tool','Synthetic','{}')", entry, who)
+    add("INSERT INTO service_access(id,user_id,title,origin,config_cipher,data_owner) "
+        "VALUES(%s,%s,'Synthetic','https://service.test.invalid','-',%s)", service, who, owner)
+    add("INSERT INTO infrastructure_systems(id,user_id,ssh,name,kind) VALUES(%s,%s,%s,'Synthetic','server')",
+        system, who, Jsonb({"hostname": "system.test.invalid"}))
+    add("INSERT INTO vault_catalogues(user_id,scope,version_id,entries) VALUES(%s,'personal',%s,'[]')", who, uuid.uuid4())
+
+    def code_run(value, state="running"):
+        add("INSERT INTO code_block_runs(id,owner_id,entry_id,entry_revision,idempotency_key,testing,state,value) "
+            "VALUES(%s,%s,%s,1,%s,false,%s,%s)", uuid.uuid4(), who, entry, uuid.uuid4().hex, state,
+            Jsonb({"plan": {"version": 3, "nodes": []}, "steps": [{}], **value}))
+
+    def upload(age, completed=False):
+        identity = uuid.uuid4()
+        add("INSERT INTO drive_uploads(id,user_id,device_id,data_owner,size,received,completed,metadata,updated) "
+            "VALUES(%s,%s,%s,%s,9,1,%s,'{}',now()-make_interval(mins=>%s))", identity, who, identity, owner, completed, age)
+
+    def backup(age):
+        add("INSERT INTO devices(id,user_id,name,token_hash,backup_state,backup_seen) "
+            "VALUES(%s,%s,'Synthetic',%s,'running',now()-make_interval(mins=>%s))", uuid.uuid4(), who,
+            uuid.uuid4().hex, age)
+
+    def proposal(state):
+        add("INSERT INTO infrastructure_proposals(id,user_id,system_id,task_id,note_id,hash,guide,command,line,reason,"
+            "state,started) VALUES(%s,%s,%s,%s,%s,%s,'x','x','x','x',%s,now())", uuid.uuid4(), who, system,
+            task("completed"), uuid.uuid4(), "a" * 64, state)
+
+    def act(state):
+        add("INSERT INTO acts(id,user_id,kind,area,title,why,step,asked,state,decided) "
+            "VALUES(%s,%s,'tool','files','Synthetic','[]','{}',true,%s,now())", uuid.uuid4(), who, state)
+
+    def call(state, age=0):
+        add("INSERT INTO service_calls(id,service_id,user_id,data_owner,service_revision,operation,body,state,started) "
+            "VALUES(%s,%s,%s,%s,1,'read','{}',%s,now()-make_interval(mins=>%s))", uuid.uuid4(), service, who, owner,
+            state, age)
+
+    def vault(state):
+        add("INSERT INTO vault_use_requests(id,user_id,scope,version_id,entry_id,title,origin,action,reason,state,started)"
+            " VALUES(%s,%s,'personal',%s,'x','x','x','{}','x',%s,now())", uuid.uuid4(), who, uuid.uuid4(), state)
+
+    def job(status):
+        add("INSERT INTO procrastinate_jobs(queue_name,task_name,args,status) VALUES('synthetic','synthetic','{}',%s)",
+            status)
+
+    def recording(age, over=False):
+        identity = uuid.uuid4()
+        folder = tmp_path / "data" / "meeting-recordings" / str(identity)
+        folder.mkdir(parents=True)
+        (folder / "meta.json").write_text(json.dumps(dict(
+            user=str(who), meeting=str(uuid.uuid4()), chat=str(uuid.uuid4()), name="x.webm", kind="video/webm",
+            over=over)))
+        (folder / str(identity)).write_bytes(b"x")
+        os.utime(folder / str(identity), (time.time() - age,) * 2)
+
+    # What waits for someone, has stopped, failed or was left behind long ago holds no update.
+    for state in ("queued", "waiting_approval", "paused", "failed", "completed", "waiting_device"):
+        task(state)
+    handoff()  # to a computer that may be off: it can still take it over after the restart
+    job("todo")
+    code_run({"steps": [{"task_id": str(uuid.uuid4()), "waiting": str(uuid.uuid4()), "state": "waiting_approval"}]})
+    code_run({"model_wait_until": "2999-01-01T00:00:00Z"})
+    code_run({"steps": [{"until": time.time() + 3600}]})
+    code_run({"plan": {"version": 1}})
+    code_run({}, "waiting_approval")
+    code_run({}, "paused")
+    upload(60)
+    upload(0, completed=True)
+    backup(60)
+    proposal("pending")
+    act("proposed")
+    call("pending")
+    call("executing", age=60)
+    vault("pending")
+    recording(120)
+    recording(0, over=True)
+    assert quiet() == 0
+    for number, start in enumerate([
+            lambda: task("running"), lambda: task("device_running"), lambda: task("pause_requested"),
+            lambda: job("doing"), lambda: code_run({}), lambda: upload(0),
+            lambda: backup(0), lambda: proposal("executing"), lambda: act("executing"), lambda: call("executing"),
+            lambda: vault("executing"), lambda: recording(0)], start=1):
+        start()
+        assert quiet() == number, number
+    # The page says the same number as the update service is told.
+    updater = Updater(control, lambda request: {"ok": True, "data": {"available": True, "planning": True}})
+    try:
+        assert client.get("/api/server-updates").json()["active"] == 12
+    finally:
+        updater.close()
+
+
 def test_maintenance_holds_writes_but_not_reads_or_the_update_controls(control, isolated_database):
     client, _ = admin()
     (control / "maintenance").write_text("update\n")
@@ -192,6 +368,39 @@ def test_a_failed_check_never_reports_the_installed_version(control, isolated_da
                               ).fetchall() == []
     finally:
         updater.close()
+
+
+def test_a_notice_ends_with_its_offer_where_nobody_brings_a_new_one(control, isolated_database):
+    # A service without a channel gets its offers handed in: one that ran out is gone. With a channel the next check
+    # brings it again, and the notice stays.
+    release = {"sequence": 12, "version": "1.5"}
+    status = {"manager": "kubernetes", "channel": True, "candidate": release, "current": None}
+    updater = Updater(control, lambda request: {"ok": True, "data": status})
+
+    def waiting():
+        step("updates", {"LUMEN_UPDATER_SOCKET": str(control / "control.sock")})
+        with connection() as db:
+            return len(db.execute("SELECT 1 FROM notifications WHERE source_key='server-update:12' AND NOT resolved"
+                                  ).fetchall())
+
+    try:
+        admin()
+        assert waiting() == 1
+        status["candidate"] = None
+        assert waiting() == 1
+        status["channel"] = False
+        assert waiting() == 0
+    finally:
+        updater.close()
+
+
+def test_why_an_update_waits_names_no_kind_of_work():
+    # More than tasks holds an update: uploads, device backups, recordings.
+    said = "".join((ROOT / name).read_text() for name in
+                   ("updater/src/runtime.rs", "rust/src/update_window.rs", "web/src/en.json", "docs/server-updates.md"))
+    for old in ("noch Aufgaben. Die Installation", "liefen noch Aufträge", "Tasks were still running",
+                "Tasks are still running", "because tasks are still running"):
+        assert old not in said, old
 
 
 def alive():  # what `worker --health` asks

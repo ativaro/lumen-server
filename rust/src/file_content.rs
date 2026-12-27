@@ -33,7 +33,7 @@ const PDF_BUSY: ApiError = ApiError(
     StatusCode::SERVICE_UNAVAILABLE,
     "Die PDF-Vorschau ist beschäftigt. Bitte erneut versuchen.",
 );
-const QUOTE: &AsciiSet = &NON_ALPHANUMERIC
+pub(crate) const QUOTE: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'-')
     .remove(b'_')
     .remove(b'.')
@@ -741,6 +741,32 @@ pub(crate) async fn locked_photo(
         false,
     )
     .await
+}
+
+/// The whole file as a single download sends it, for the archive (`drive_zip`): same rights, rechecked per chunk.
+pub(crate) async fn whole(
+    database: Database,
+    mut headers: HeaderMap,
+    identity: Uuid,
+) -> Result<Response, ApiError> {
+    headers.remove("range");
+    headers.remove("if-range");
+    let reader = Reader {
+        database,
+        headers,
+        identity,
+        bridge: false,
+        photo: None,
+        locked_header: None,
+        pdf: None,
+        note_asset: None,
+        inbox_attachment: None,
+        recording: false,
+        artifact: false,
+        project_output: None,
+        chat: None,
+    };
+    serve(reader, false).await
 }
 
 async fn serve(reader: Reader, preview: bool) -> Result<Response, ApiError> {

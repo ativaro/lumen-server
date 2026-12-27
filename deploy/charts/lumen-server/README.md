@@ -2,9 +2,11 @@
 
 > The path “with the ready-made images from the registry” requires access to a private registry (account and access token, see below); it is not open to everyone. The public images under `ghcr.io/ativaro` belong to the [one-command path for a single server](../../../README.md#install-with-one-command); the example values of this chart do not name them. For everyone else, “build it yourself” applies (sections 1 and 2 below).
 
-Server updates stay with Helm or with the existing GitOps manager.
-The Lumen administration shows this mode of operation; the chart does not install a
-Docker updater and grants no additional cluster rights. The private
+By default server updates stay with Helm or with the existing GitOps manager, and the chart grants the update
+service no cluster rights. With `updater.enabled` the chart adds the update service with one click install and
+automatic way back; it gets the built-in role `edit` in its own namespace. So far it has only been tested with
+stand-ins, not on a real cluster: try it on a test cluster first. Setup, rights and limits:
+[Cluster with the update service](../../../docs/server-updates.md#cluster-with-the-update-service). The private
 Forgejo registry can be used through the existing `imagePullSecrets`.
 
 The chart starts with its default values if the four self-built
@@ -72,14 +74,20 @@ docker build -f deploy/Dockerfile.code-runtime -t lumen-code-runtime:local .
 docker build -t lumen-rest-server:local deploy/rest-server
 ```
 
+Only with `updater.enabled`: `docker build -f deploy/Dockerfile.updater -t lumen-server-updater:local .`
+
 These names match the chart defaults exactly. Kubernetes needs the images
 in its own container runtime. A Docker build on your workstation does not put
 them on other nodes automatically. With a local Kind cluster:
 
 ```sh
 kind load docker-image lumen-server-api:local lumen-server-web:local lumen-code-runtime:local lumen-rest-server:local
+# Only with updater.enabled
+kind load docker-image lumen-server-updater:local
 ```
 
+With `updater.enabled`, pin all images including `updater.image` by digest as described in
+[Cluster with the update service](../../../docs/server-updates.md#cluster-with-the-update-service).
 For a Kind cluster with another name, also pass `--name YOUR-CLUSTER`.
 For other Kubernetes installations, provide the images on every suitable node
 following their import procedure, or use your own registry as described

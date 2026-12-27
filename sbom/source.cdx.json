@@ -2,10 +2,10 @@
   "$schema": "http://cyclonedx.org/schema/bom-1.5.schema.json",
   "bomFormat": "CycloneDX",
   "specVersion": "1.5",
-  "serialNumber": "urn:uuid:1fd74597-b91e-4631-9e6f-aea0abaf5cdb",
+  "serialNumber": "urn:uuid:ab988728-448c-4e1d-9ec0-ff3eda9a320a",
   "version": 1,
   "metadata": {
-    "timestamp": "2026-12-17T08:42:16.244Z",
+    "timestamp": "2026-12-27T18:52:27.113Z",
     "lifecycles": [
       {
         "phase": "pre-build"
@@ -5626,6 +5626,23 @@
     },
     {
       "type": "container",
+      "bom-ref": "container:/livekit-server:v1.13.11@sha256:25cd902de7cacbd5f1f779f6a6ac1eae20ba8f56b0935934ce6b0ab80d1e3d20",
+      "name": "/livekit-server:v1.13.11",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "25cd902de7cacbd5f1f779f6a6ac1eae20ba8f56b0935934ce6b0ab80d1e3d20"
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "base image; OS package inventory generated at release"
+        }
+      ]
+    },
+    {
+      "type": "container",
       "bom-ref": "container:rust:1.100.0-slim-bookworm@sha256:bb875b0f8ce726053e259034848c471840e96bfe591fd52556178ae9a05e6126",
       "name": "rust:1.100.0-slim-bookworm",
       "hashes": [
@@ -9312,6 +9329,1602 @@
     },
     {
       "type": "library",
+      "bom-ref": "pkg:golang/github.com/MakeNowJust/heredoc@v1.0.0",
+      "name": "github.com/MakeNowJust/heredoc",
+      "version": "v1.0.0",
+      "purl": "pkg:golang/github.com/MakeNowJust/heredoc@v1.0.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied updater-tools module notices"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "isolated updater tool: kubectl"
+        },
+        {
+          "name": "lumen:go-module-integrity",
+          "value": "h1:cXCdzVdstXyiTqTvfqk9SDHpKNjxuom+DOlyEeQ4pzQ="
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/github.com/blang/semver/v4@v4.0.0",
+      "name": "github.com/blang/semver/v4",
+      "version": "v4.0.0",
+      "purl": "pkg:golang/github.com/blang/semver/v4@v4.0.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied updater-tools module notices"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "isolated updater tool: kubectl"
+        },
+        {
+          "name": "lumen:go-module-integrity",
+          "value": "h1:1PFHFE6yCCTv8C1TeyNNarDzntLi7wMI5i/pzqYIsAM="
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/github.com/chai2010/gettext-go@v1.0.2",
+      "name": "github.com/chai2010/gettext-go",
+      "version": "v1.0.2",
+      "purl": "pkg:golang/github.com/chai2010/gettext-go@v1.0.2",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied updater-tools module notices"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "isolated updater tool: kubectl"
+        },
+        {
+          "name": "lumen:go-module-integrity",
+          "value": "h1:1Lwwip6Q2QGsAdl/ZKPCwTe9fe0CjlUbqj5bFNSjIRk="
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/github.com/davecgh/go-spew@v1.1.2-0.20180830191138-d8f796af33cc",
+      "name": "github.com/davecgh/go-spew",
+      "version": "v1.1.2-0.20180830191138-d8f796af33cc",
+      "purl": "pkg:golang/github.com/davecgh/go-spew@v1.1.2-0.20180830191138-d8f796af33cc",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied updater-tools module notices"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "isolated updater tool: kubectl"
+        },
+        {
+          "name": "lumen:go-module-integrity",
+          "value": "h1:U9qPSI2PIWSS1VwoXQT9A3Wy9MM3WgvqSxFWenqJduM="
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/github.com/emicklei/go-restful/v3@v3.13.0",
+      "name": "github.com/emicklei/go-restful/v3",
+      "version": "v3.13.0",
+      "purl": "pkg:golang/github.com/emicklei/go-restful/v3@v3.13.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied updater-tools module notices"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "isolated updater tool: kubectl"
+        },
+        {
+          "name": "lumen:go-module-integrity",
+          "value": "h1:C4Bl2xDndpU6nJ4bc1jXd+uTmYPVUwkD6bFY/oTyCes="
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/github.com/exponent-io/jsonpath@v0.0.0-20210407135951-1de76d718b3f",
+      "name": "github.com/exponent-io/jsonpath",
+      "version": "v0.0.0-20210407135951-1de76d718b3f",
+      "purl": "pkg:golang/github.com/exponent-io/jsonpath@v0.0.0-20210407135951-1de76d718b3f",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied updater-tools module notices"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "isolated updater tool: kubectl"
+        },
+        {
+          "name": "lumen:go-module-integrity",
+          "value": "h1:Wl78ApPPB2Wvf/TIe2xdyJxTlb6obmF18d8QdkxNDu4="
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/github.com/fatih/camelcase@v1.0.0",
+      "name": "github.com/fatih/camelcase",
+      "version": "v1.0.0",
+      "purl": "pkg:golang/github.com/fatih/camelcase@v1.0.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied updater-tools module notices"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "isolated updater tool: kubectl"
+        },
+        {
+          "name": "lumen:go-module-integrity",
+          "value": "h1:hxNvNX/xYBp0ovncs8WyWZrOrpBNub/JfaMvbURyft8="
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/github.com/fxamacker/cbor/v2@v2.9.0",
+      "name": "github.com/fxamacker/cbor/v2",
+      "version": "v2.9.0",
+      "purl": "pkg:golang/github.com/fxamacker/cbor/v2@v2.9.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied updater-tools module notices"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "isolated updater tool: kubectl"
+        },
+        {
+          "name": "lumen:go-module-integrity",
+          "value": "h1:NpKPmjDBgUfBms6tr6JZkTHtfFGcMKsw3eGcmD/sapM="
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/github.com/go-errors/errors@v1.4.2",
+      "name": "github.com/go-errors/errors",
+      "version": "v1.4.2",
+      "purl": "pkg:golang/github.com/go-errors/errors@v1.4.2",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied updater-tools module notices"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "isolated updater tool: kubectl"
+        },
+        {
+          "name": "lumen:go-module-integrity",
+          "value": "h1:J6MZopCL4uSllY1OfXM374weqZFFItUbrImctkmUxIA="
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/github.com/go-logr/logr@v1.4.3",
+      "name": "github.com/go-logr/logr",
+      "version": "v1.4.3",
+      "purl": "pkg:golang/github.com/go-logr/logr@v1.4.3",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied updater-tools module notices"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "isolated updater tool: kubectl"
+        },
+        {
+          "name": "lumen:go-module-integrity",
+          "value": "h1:CjnDlHq8ikf6E492q6eKboGOC0T8CDaOvkHCIg8idEI="
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/github.com/go-openapi/jsonpointer@v0.21.0",
+      "name": "github.com/go-openapi/jsonpointer",
+      "version": "v0.21.0",
+      "purl": "pkg:golang/github.com/go-openapi/jsonpointer@v0.21.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied updater-tools module notices"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "isolated updater tool: kubectl"
+        },
+        {
+          "name": "lumen:go-module-integrity",
+          "value": "h1:YgdVicSA9vH5RiHs9TZW5oyafXZFc6+2Vc1rr/O9oNQ="
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/github.com/go-openapi/jsonreference@v0.20.2",
+      "name": "github.com/go-openapi/jsonreference",
+      "version": "v0.20.2",
+      "purl": "pkg:golang/github.com/go-openapi/jsonreference@v0.20.2",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied updater-tools module notices"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "isolated updater tool: kubectl"
+        },
+        {
+          "name": "lumen:go-module-integrity",
+          "value": "h1:3sVjiK66+uXK/6oQ8xgcRKcFgQ5KXa2KvnJRumpMGbE="
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/github.com/go-openapi/swag@v0.23.0",
+      "name": "github.com/go-openapi/swag",
+      "version": "v0.23.0",
+      "purl": "pkg:golang/github.com/go-openapi/swag@v0.23.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied updater-tools module notices"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "isolated updater tool: kubectl"
+        },
+        {
+          "name": "lumen:go-module-integrity",
+          "value": "h1:vsEVJDUo2hPJ2tu0/Xc+4noaxyEffXNIs3cOULZ+GrE="
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/github.com/google/btree@v1.1.3",
+      "name": "github.com/google/btree",
+      "version": "v1.1.3",
+      "purl": "pkg:golang/github.com/google/btree@v1.1.3",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied updater-tools module notices"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "isolated updater tool: kubectl"
+        },
+        {
+          "name": "lumen:go-module-integrity",
+          "value": "h1:CVpQJjYgC4VbzxeGVHfvZrv1ctoYCAI8vbl07Fcxlyg="
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/github.com/google/gnostic-models@v0.7.0",
+      "name": "github.com/google/gnostic-models",
+      "version": "v0.7.0",
+      "purl": "pkg:golang/github.com/google/gnostic-models@v0.7.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied updater-tools module notices"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "isolated updater tool: kubectl"
+        },
+        {
+          "name": "lumen:go-module-integrity",
+          "value": "h1:qwTtogB15McXDaNqTZdzPJRHvaVJlAl+HVQnLmJEJxo="
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/github.com/gorilla/websocket@v1.5.4-0.20250319132907-e064f32e3674",
+      "name": "github.com/gorilla/websocket",
+      "version": "v1.5.4-0.20250319132907-e064f32e3674",
+      "purl": "pkg:golang/github.com/gorilla/websocket@v1.5.4-0.20250319132907-e064f32e3674",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied updater-tools module notices"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "isolated updater tool: kubectl"
+        },
+        {
+          "name": "lumen:go-module-integrity",
+          "value": "h1:JeSE6pjso5THxAzdVpqr6/geYxZytqFMBCOtn/ujyeo="
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/github.com/jonboulle/clockwork@v0.5.0",
+      "name": "github.com/jonboulle/clockwork",
+      "version": "v0.5.0",
+      "purl": "pkg:golang/github.com/jonboulle/clockwork@v0.5.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied updater-tools module notices"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "isolated updater tool: kubectl"
+        },
+        {
+          "name": "lumen:go-module-integrity",
+          "value": "h1:Hyh9A8u51kptdkR+cqRpT1EebBwTn1oK9YfGYbdFz6I="
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/github.com/josharian/intern@v1.0.0",
+      "name": "github.com/josharian/intern",
+      "version": "v1.0.0",
+      "purl": "pkg:golang/github.com/josharian/intern@v1.0.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied updater-tools module notices"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "isolated updater tool: kubectl"
+        },
+        {
+          "name": "lumen:go-module-integrity",
+          "value": "h1:vlS4z54oSdjm0bgjRigI+G1HpF+tI+9rE5LLzOg8HmY="
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/github.com/json-iterator/go@v1.1.12",
+      "name": "github.com/json-iterator/go",
+      "version": "v1.1.12",
+      "purl": "pkg:golang/github.com/json-iterator/go@v1.1.12",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied updater-tools module notices"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "isolated updater tool: kubectl"
+        },
+        {
+          "name": "lumen:go-module-integrity",
+          "value": "h1:PV8peI4a0ysnczrg+LtxykD8LfKY9ML6u2jnxaEnrnM="
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/github.com/liggitt/tabwriter@v0.0.0-20181228230101-89fcab3d43de",
+      "name": "github.com/liggitt/tabwriter",
+      "version": "v0.0.0-20181228230101-89fcab3d43de",
+      "purl": "pkg:golang/github.com/liggitt/tabwriter@v0.0.0-20181228230101-89fcab3d43de",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied updater-tools module notices"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "isolated updater tool: kubectl"
+        },
+        {
+          "name": "lumen:go-module-integrity",
+          "value": "h1:9TO3cAIGXtEhnIaL+V+BEER86oLrvS+kWobKpbJuye0="
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/github.com/lithammer/dedent@v1.1.0",
+      "name": "github.com/lithammer/dedent",
+      "version": "v1.1.0",
+      "purl": "pkg:golang/github.com/lithammer/dedent@v1.1.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied updater-tools module notices"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "isolated updater tool: kubectl"
+        },
+        {
+          "name": "lumen:go-module-integrity",
+          "value": "h1:VNzHMVCBNG1j0fh3OrsFRkVUwStdDArbgBWoPAffktY="
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/github.com/mailru/easyjson@v0.7.7",
+      "name": "github.com/mailru/easyjson",
+      "version": "v0.7.7",
+      "purl": "pkg:golang/github.com/mailru/easyjson@v0.7.7",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied updater-tools module notices"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "isolated updater tool: kubectl"
+        },
+        {
+          "name": "lumen:go-module-integrity",
+          "value": "h1:UGYAvKxe3sBsEDzO8ZeWOSlIQfWFlxbzLZe7hwFURr0="
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/github.com/mitchellh/go-wordwrap@v1.0.1",
+      "name": "github.com/mitchellh/go-wordwrap",
+      "version": "v1.0.1",
+      "purl": "pkg:golang/github.com/mitchellh/go-wordwrap@v1.0.1",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied updater-tools module notices"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "isolated updater tool: kubectl"
+        },
+        {
+          "name": "lumen:go-module-integrity",
+          "value": "h1:TLuKupo69TCn6TQSyGxwI1EblZZEsQ0vMlAFQflz0v0="
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/github.com/moby/spdystream@v0.5.1",
+      "name": "github.com/moby/spdystream",
+      "version": "v0.5.1",
+      "purl": "pkg:golang/github.com/moby/spdystream@v0.5.1",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied updater-tools module notices"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "isolated updater tool: kubectl"
+        },
+        {
+          "name": "lumen:go-module-integrity",
+          "value": "h1:9sNYeYZUcci9R6/w7KDaFWEWeV4LStVG78Mpyq/Zm/Y="
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/github.com/moby/term@v0.5.0",
+      "name": "github.com/moby/term",
+      "version": "v0.5.0",
+      "purl": "pkg:golang/github.com/moby/term@v0.5.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied updater-tools module notices"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "isolated updater tool: kubectl"
+        },
+        {
+          "name": "lumen:go-module-integrity",
+          "value": "h1:xt8Q1nalod/v7BqbG21f8mQPqH+xAaC9C3N3wfWbVP0="
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/github.com/modern-go/concurrent@v0.0.0-20180306012644-bacd9c7ef1dd",
+      "name": "github.com/modern-go/concurrent",
+      "version": "v0.0.0-20180306012644-bacd9c7ef1dd",
+      "purl": "pkg:golang/github.com/modern-go/concurrent@v0.0.0-20180306012644-bacd9c7ef1dd",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied updater-tools module notices"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "isolated updater tool: kubectl"
+        },
+        {
+          "name": "lumen:go-module-integrity",
+          "value": "h1:TRLaZ9cD/w8PVh93nsPXa1VrQ6jlwL5oN8l14QlcNfg="
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/github.com/modern-go/reflect2@v1.0.3-0.20250322232337-35a7c28c31ee",
+      "name": "github.com/modern-go/reflect2",
+      "version": "v1.0.3-0.20250322232337-35a7c28c31ee",
+      "purl": "pkg:golang/github.com/modern-go/reflect2@v1.0.3-0.20250322232337-35a7c28c31ee",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied updater-tools module notices"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "isolated updater tool: kubectl"
+        },
+        {
+          "name": "lumen:go-module-integrity",
+          "value": "h1:W5t00kpgFdJifH4BDsTlE89Zl93FEloxaWZfGcifgq8="
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/github.com/monochromegane/go-gitignore@v0.0.0-20200626010858-205db1a8cc00",
+      "name": "github.com/monochromegane/go-gitignore",
+      "version": "v0.0.0-20200626010858-205db1a8cc00",
+      "purl": "pkg:golang/github.com/monochromegane/go-gitignore@v0.0.0-20200626010858-205db1a8cc00",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied updater-tools module notices"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "isolated updater tool: kubectl"
+        },
+        {
+          "name": "lumen:go-module-integrity",
+          "value": "h1:n6/2gBQ3RWajuToeY6ZtZTIKv2v7ThUy5KKusIT0yc0="
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/github.com/mxk/go-flowrate@v0.0.0-20140419014527-cca7078d478f",
+      "name": "github.com/mxk/go-flowrate",
+      "version": "v0.0.0-20140419014527-cca7078d478f",
+      "purl": "pkg:golang/github.com/mxk/go-flowrate@v0.0.0-20140419014527-cca7078d478f",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied updater-tools module notices"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "isolated updater tool: kubectl"
+        },
+        {
+          "name": "lumen:go-module-integrity",
+          "value": "h1:y5//uYreIhSUg3J1GEMiLbxo1LJaP8RfCpH6pymGZus="
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/github.com/peterbourgon/diskv@v2.0.1+incompatible",
+      "name": "github.com/peterbourgon/diskv",
+      "version": "v2.0.1+incompatible",
+      "purl": "pkg:golang/github.com/peterbourgon/diskv@v2.0.1+incompatible",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied updater-tools module notices"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "isolated updater tool: kubectl"
+        },
+        {
+          "name": "lumen:go-module-integrity",
+          "value": "h1:UBdAOUP5p4RWqPBg048CAvpKN+vxiaj6gdUUzhl4XmI="
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/github.com/pmezard/go-difflib@v1.0.1-0.20181226105442-5d4384ee4fb2",
+      "name": "github.com/pmezard/go-difflib",
+      "version": "v1.0.1-0.20181226105442-5d4384ee4fb2",
+      "purl": "pkg:golang/github.com/pmezard/go-difflib@v1.0.1-0.20181226105442-5d4384ee4fb2",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied updater-tools module notices"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "isolated updater tool: kubectl"
+        },
+        {
+          "name": "lumen:go-module-integrity",
+          "value": "h1:Jamvg5psRIccs7FGNTlIRMkT8wgtp5eCXdBlqhYGL6U="
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/github.com/prometheus/client_golang@v1.23.2",
+      "name": "github.com/prometheus/client_golang",
+      "version": "v1.23.2",
+      "purl": "pkg:golang/github.com/prometheus/client_golang@v1.23.2",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied updater-tools module notices"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "isolated updater tool: kubectl"
+        },
+        {
+          "name": "lumen:go-module-integrity",
+          "value": "h1:Je96obch5RDVy3FDMndoUsjAhG5Edi49h0RJWRi/o0o="
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/github.com/prometheus/client_model@v0.6.2",
+      "name": "github.com/prometheus/client_model",
+      "version": "v0.6.2",
+      "purl": "pkg:golang/github.com/prometheus/client_model@v0.6.2",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied updater-tools module notices"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "isolated updater tool: kubectl"
+        },
+        {
+          "name": "lumen:go-module-integrity",
+          "value": "h1:oBsgwpGs7iVziMvrGhE53c/GrLUsZdHnqNwqPLxwZyk="
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/github.com/prometheus/common@v0.67.5",
+      "name": "github.com/prometheus/common",
+      "version": "v0.67.5",
+      "purl": "pkg:golang/github.com/prometheus/common@v0.67.5",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied updater-tools module notices"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "isolated updater tool: kubectl"
+        },
+        {
+          "name": "lumen:go-module-integrity",
+          "value": "h1:pIgK94WWlQt1WLwAC5j2ynLaBRDiinoAb86HZHTUGI4="
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/github.com/prometheus/procfs@v0.19.2",
+      "name": "github.com/prometheus/procfs",
+      "version": "v0.19.2",
+      "purl": "pkg:golang/github.com/prometheus/procfs@v0.19.2",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied updater-tools module notices"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "isolated updater tool: kubectl"
+        },
+        {
+          "name": "lumen:go-module-integrity",
+          "value": "h1:zUMhqEW66Ex7OXIiDkll3tl9a1ZdilUOd/F6ZXw4Vws="
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/github.com/russross/blackfriday/v2@v2.1.0",
+      "name": "github.com/russross/blackfriday/v2",
+      "version": "v2.1.0",
+      "purl": "pkg:golang/github.com/russross/blackfriday/v2@v2.1.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied updater-tools module notices"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "isolated updater tool: kubectl"
+        },
+        {
+          "name": "lumen:go-module-integrity",
+          "value": "h1:JIOH55/0cWyOuilr9/qlrm0BSXldqnqwMsf35Ld67mk="
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/github.com/spf13/pflag@v1.0.9",
+      "name": "github.com/spf13/pflag",
+      "version": "v1.0.9",
+      "purl": "pkg:golang/github.com/spf13/pflag@v1.0.9",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied updater-tools module notices"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "isolated updater tool: kubectl"
+        },
+        {
+          "name": "lumen:go-module-integrity",
+          "value": "h1:9exaQaMOCwffKiiiYk6/BndUBv+iRViNW+4lEMi0PvY="
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/github.com/x448/float16@v0.8.4",
+      "name": "github.com/x448/float16",
+      "version": "v0.8.4",
+      "purl": "pkg:golang/github.com/x448/float16@v0.8.4",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied updater-tools module notices"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "isolated updater tool: kubectl"
+        },
+        {
+          "name": "lumen:go-module-integrity",
+          "value": "h1:qLwI1I70+NjRFUR3zs1JPUCgaCXSh3SW62uAKT1mSBM="
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/github.com/xlab/treeprint@v1.2.0",
+      "name": "github.com/xlab/treeprint",
+      "version": "v1.2.0",
+      "purl": "pkg:golang/github.com/xlab/treeprint@v1.2.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied updater-tools module notices"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "isolated updater tool: kubectl"
+        },
+        {
+          "name": "lumen:go-module-integrity",
+          "value": "h1:HzHnuAF1plUN2zGlAFHbSQP2qJ0ZAD3XF5XD7OesXRQ="
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/go.opentelemetry.io/otel@v1.41.0",
+      "name": "go.opentelemetry.io/otel",
+      "version": "v1.41.0",
+      "purl": "pkg:golang/go.opentelemetry.io/otel@v1.41.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied updater-tools module notices"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "isolated updater tool: kubectl"
+        },
+        {
+          "name": "lumen:go-module-integrity",
+          "value": "h1:YlEwVsGAlCvczDILpUXpIpPSL/VPugt7zHThEMLce1c="
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/go.opentelemetry.io/otel/trace@v1.41.0",
+      "name": "go.opentelemetry.io/otel/trace",
+      "version": "v1.41.0",
+      "purl": "pkg:golang/go.opentelemetry.io/otel/trace@v1.41.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied updater-tools module notices"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "isolated updater tool: kubectl"
+        },
+        {
+          "name": "lumen:go-module-integrity",
+          "value": "h1:Vbk2co6bhj8L59ZJ6/xFTskY+tGAbOnCtQGVVa9TIN0="
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/go.yaml.in/yaml/v2@v2.4.3",
+      "name": "go.yaml.in/yaml/v2",
+      "version": "v2.4.3",
+      "purl": "pkg:golang/go.yaml.in/yaml/v2@v2.4.3",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied updater-tools module notices"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "isolated updater tool: kubectl"
+        },
+        {
+          "name": "lumen:go-module-integrity",
+          "value": "h1:6gvOSjQoTB3vt1l+CU+tSyi/HOjfOjRLJ4YwYZGwRO0="
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/go.yaml.in/yaml/v3@v3.0.4",
+      "name": "go.yaml.in/yaml/v3",
+      "version": "v3.0.4",
+      "purl": "pkg:golang/go.yaml.in/yaml/v3@v3.0.4",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied updater-tools module notices"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "isolated updater tool: kubectl"
+        },
+        {
+          "name": "lumen:go-module-integrity",
+          "value": "h1:tfq32ie2Jv2UxXFdLJdh3jXuOzWiL1fo0bu/FbuKpbc="
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/golang.org/x/oauth2@v0.36.0",
+      "name": "golang.org/x/oauth2",
+      "version": "v0.36.0",
+      "purl": "pkg:golang/golang.org/x/oauth2@v0.36.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied updater-tools module notices"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "isolated updater tool: kubectl"
+        },
+        {
+          "name": "lumen:go-module-integrity",
+          "value": "h1:peZ/1z27fi9hUOFCAZaHyrpWG5lwe0RJEEEeH0ThlIs="
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/golang.org/x/time@v0.14.0",
+      "name": "golang.org/x/time",
+      "version": "v0.14.0",
+      "purl": "pkg:golang/golang.org/x/time@v0.14.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied updater-tools module notices"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "isolated updater tool: kubectl"
+        },
+        {
+          "name": "lumen:go-module-integrity",
+          "value": "h1:MRx4UaLrDotUKUdCIqzPC48t1Y9hANFKIRpNx+Te8PI="
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/google.golang.org/protobuf@v1.36.12-0.20260120151049-f2248ac996af",
+      "name": "google.golang.org/protobuf",
+      "version": "v1.36.12-0.20260120151049-f2248ac996af",
+      "purl": "pkg:golang/google.golang.org/protobuf@v1.36.12-0.20260120151049-f2248ac996af",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied updater-tools module notices"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "isolated updater tool: kubectl"
+        },
+        {
+          "name": "lumen:go-module-integrity",
+          "value": "h1:+5/Sw3GsDNlEmu7TfklWKPdQ0Ykja5VEmq2i817+jbI="
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/gopkg.in/evanphx/json-patch.v4@v4.13.0",
+      "name": "gopkg.in/evanphx/json-patch.v4",
+      "version": "v4.13.0",
+      "purl": "pkg:golang/gopkg.in/evanphx/json-patch.v4@v4.13.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied updater-tools module notices"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "isolated updater tool: kubectl"
+        },
+        {
+          "name": "lumen:go-module-integrity",
+          "value": "h1:czT3CmqEaQ1aanPc5SdlgQrrEIb8w/wwCvWWnfEbYzo="
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/gopkg.in/inf.v0@v0.9.1",
+      "name": "gopkg.in/inf.v0",
+      "version": "v0.9.1",
+      "purl": "pkg:golang/gopkg.in/inf.v0@v0.9.1",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied updater-tools module notices"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "isolated updater tool: kubectl"
+        },
+        {
+          "name": "lumen:go-module-integrity",
+          "value": "h1:73M5CoZyi3ZLMOyDlQh031Cx6N9NDJ2Vvfl76EDAgDc="
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/gopkg.in/yaml.v3@v3.0.1",
+      "name": "gopkg.in/yaml.v3",
+      "version": "v3.0.1",
+      "purl": "pkg:golang/gopkg.in/yaml.v3@v3.0.1",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied updater-tools module notices"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "isolated updater tool: kubectl"
+        },
+        {
+          "name": "lumen:go-module-integrity",
+          "value": "h1:fxVm/GzAzEWqLHuvctI91KS9hhNmmWOoWu0XTYJS7CA="
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/k8s.io/api@(devel)",
+      "name": "k8s.io/api",
+      "version": "(devel)",
+      "purl": "pkg:golang/k8s.io/api@(devel)",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied updater-tools module notices"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "isolated updater tool: kubectl"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/k8s.io/apimachinery@(devel)",
+      "name": "k8s.io/apimachinery",
+      "version": "(devel)",
+      "purl": "pkg:golang/k8s.io/apimachinery@(devel)",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied updater-tools module notices"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "isolated updater tool: kubectl"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/k8s.io/cli-runtime@(devel)",
+      "name": "k8s.io/cli-runtime",
+      "version": "(devel)",
+      "purl": "pkg:golang/k8s.io/cli-runtime@(devel)",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied updater-tools module notices"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "isolated updater tool: kubectl"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/k8s.io/client-go@(devel)",
+      "name": "k8s.io/client-go",
+      "version": "(devel)",
+      "purl": "pkg:golang/k8s.io/client-go@(devel)",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied updater-tools module notices"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "isolated updater tool: kubectl"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/k8s.io/component-base@(devel)",
+      "name": "k8s.io/component-base",
+      "version": "(devel)",
+      "purl": "pkg:golang/k8s.io/component-base@(devel)",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied updater-tools module notices"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "isolated updater tool: kubectl"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/k8s.io/component-helpers@(devel)",
+      "name": "k8s.io/component-helpers",
+      "version": "(devel)",
+      "purl": "pkg:golang/k8s.io/component-helpers@(devel)",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied updater-tools module notices"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "isolated updater tool: kubectl"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/k8s.io/klog/v2@v2.140.0",
+      "name": "k8s.io/klog/v2",
+      "version": "v2.140.0",
+      "purl": "pkg:golang/k8s.io/klog/v2@v2.140.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied updater-tools module notices"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "isolated updater tool: kubectl"
+        },
+        {
+          "name": "lumen:go-module-integrity",
+          "value": "h1:Tf+J3AH7xnUzZyVVXhTgGhEKnFqye14aadWv7bzXdzc="
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/k8s.io/kube-openapi@v0.0.0-20260317180543-43fb72c5454a",
+      "name": "k8s.io/kube-openapi",
+      "version": "v0.0.0-20260317180543-43fb72c5454a",
+      "purl": "pkg:golang/k8s.io/kube-openapi@v0.0.0-20260317180543-43fb72c5454a",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied updater-tools module notices"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "isolated updater tool: kubectl"
+        },
+        {
+          "name": "lumen:go-module-integrity",
+          "value": "h1:xCeOEAOoGYl2jnJoHkC3hkbPJgdATINPMAxaynU2Ovg="
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/k8s.io/kubectl@(devel)",
+      "name": "k8s.io/kubectl",
+      "version": "(devel)",
+      "purl": "pkg:golang/k8s.io/kubectl@(devel)",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied updater-tools module notices"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "isolated updater tool: kubectl"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/k8s.io/metrics@(devel)",
+      "name": "k8s.io/metrics",
+      "version": "(devel)",
+      "purl": "pkg:golang/k8s.io/metrics@(devel)",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied updater-tools module notices"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "isolated updater tool: kubectl"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/k8s.io/streaming@(devel)",
+      "name": "k8s.io/streaming",
+      "version": "(devel)",
+      "purl": "pkg:golang/k8s.io/streaming@(devel)",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied updater-tools module notices"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "isolated updater tool: kubectl"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/k8s.io/utils@v0.0.0-20260210185600-b8788abfbbc2",
+      "name": "k8s.io/utils",
+      "version": "v0.0.0-20260210185600-b8788abfbbc2",
+      "purl": "pkg:golang/k8s.io/utils@v0.0.0-20260210185600-b8788abfbbc2",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied updater-tools module notices"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "isolated updater tool: kubectl"
+        },
+        {
+          "name": "lumen:go-module-integrity",
+          "value": "h1:AZYQSJemyQB5eRxqcPky+/7EdBj0xi3g0ZcxxJ7vbWU="
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/sigs.k8s.io/json@v0.0.0-20250730193827-2d320260d730",
+      "name": "sigs.k8s.io/json",
+      "version": "v0.0.0-20250730193827-2d320260d730",
+      "purl": "pkg:golang/sigs.k8s.io/json@v0.0.0-20250730193827-2d320260d730",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied updater-tools module notices"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "isolated updater tool: kubectl"
+        },
+        {
+          "name": "lumen:go-module-integrity",
+          "value": "h1:IpInykpT6ceI+QxKBbEflcR5EXP7sU1kvOlxwZh5txg="
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/sigs.k8s.io/kustomize/api@v0.21.1",
+      "name": "sigs.k8s.io/kustomize/api",
+      "version": "v0.21.1",
+      "purl": "pkg:golang/sigs.k8s.io/kustomize/api@v0.21.1",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied updater-tools module notices"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "isolated updater tool: kubectl"
+        },
+        {
+          "name": "lumen:go-module-integrity",
+          "value": "h1:lzqbzvz2CSvsjIUZUBNFKtIMsEw7hVLJp0JeSIVmuJs="
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/sigs.k8s.io/kustomize/kustomize/v5@v5.8.1",
+      "name": "sigs.k8s.io/kustomize/kustomize/v5",
+      "version": "v5.8.1",
+      "purl": "pkg:golang/sigs.k8s.io/kustomize/kustomize/v5@v5.8.1",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied updater-tools module notices"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "isolated updater tool: kubectl"
+        },
+        {
+          "name": "lumen:go-module-integrity",
+          "value": "h1:Pgsg5psubpVEy7Nf6S89PARg5VmmWUC1l9dC6Dl4PG0="
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/sigs.k8s.io/kustomize/kyaml@v0.21.1",
+      "name": "sigs.k8s.io/kustomize/kyaml",
+      "version": "v0.21.1",
+      "purl": "pkg:golang/sigs.k8s.io/kustomize/kyaml@v0.21.1",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied updater-tools module notices"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "isolated updater tool: kubectl"
+        },
+        {
+          "name": "lumen:go-module-integrity",
+          "value": "h1:IVlbmhC076nf6foyL6Taw4BkrLuEsXUXNpsE+ScX7fI="
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/sigs.k8s.io/randfill@v1.0.0",
+      "name": "sigs.k8s.io/randfill",
+      "version": "v1.0.0",
+      "purl": "pkg:golang/sigs.k8s.io/randfill@v1.0.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied updater-tools module notices"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "isolated updater tool: kubectl"
+        },
+        {
+          "name": "lumen:go-module-integrity",
+          "value": "h1:JfjMILfT8A6RbawdsK2JXGBR5AQVfd+9TbzrlneTyrU="
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/sigs.k8s.io/structured-merge-diff/v6@v6.3.2",
+      "name": "sigs.k8s.io/structured-merge-diff/v6",
+      "version": "v6.3.2",
+      "purl": "pkg:golang/sigs.k8s.io/structured-merge-diff/v6@v6.3.2",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied updater-tools module notices"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "isolated updater tool: kubectl"
+        },
+        {
+          "name": "lumen:go-module-integrity",
+          "value": "h1:kwVWMx5yS1CrnFWA/2QHyRVJ8jM6dBA80uLmm0wJkk8="
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/sigs.k8s.io/yaml@v1.6.0",
+      "name": "sigs.k8s.io/yaml",
+      "version": "v1.6.0",
+      "purl": "pkg:golang/sigs.k8s.io/yaml@v1.6.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied updater-tools module notices"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "isolated updater tool: kubectl"
+        },
+        {
+          "name": "lumen:go-module-integrity",
+          "value": "h1:G8fkbMSAFqgEFgh4b1wmtzDnioxFCUgTZhlbj5P9QYs="
+        }
+      ]
+    },
+    {
+      "type": "library",
       "bom-ref": "pkg:golang/cloud.google.com/go@v0.123.0",
       "name": "cloud.google.com/go",
       "version": "v0.123.0",
@@ -10296,30 +11909,6 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:golang/github.com/russross/blackfriday/v2@v2.1.0",
-      "name": "github.com/russross/blackfriday/v2",
-      "version": "v2.1.0",
-      "purl": "pkg:golang/github.com/russross/blackfriday/v2@v2.1.0",
-      "licenses": [
-        {
-          "license": {
-            "name": "See supplied updater-tools module notices"
-          }
-        }
-      ],
-      "properties": [
-        {
-          "name": "lumen:scope",
-          "value": "isolated updater tool: restic"
-        },
-        {
-          "name": "lumen:go-module-integrity",
-          "value": "h1:JIOH55/0cWyOuilr9/qlrm0BSXldqnqwMsf35Ld67mk="
-        }
-      ]
-    },
-    {
-      "type": "library",
       "bom-ref": "pkg:golang/github.com/tinylib/msgp@v1.6.1",
       "name": "github.com/tinylib/msgp",
       "version": "v1.6.1",
@@ -10459,30 +12048,6 @@
         {
           "name": "lumen:go-module-integrity",
           "value": "h1:O3y2/QNTOdbF+e/dpXNNW7Rx2hZ4sTIPyybbxyNqTUs="
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:golang/golang.org/x/oauth2@v0.36.0",
-      "name": "golang.org/x/oauth2",
-      "version": "v0.36.0",
-      "purl": "pkg:golang/golang.org/x/oauth2@v0.36.0",
-      "licenses": [
-        {
-          "license": {
-            "name": "See supplied updater-tools module notices"
-          }
-        }
-      ],
-      "properties": [
-        {
-          "name": "lumen:scope",
-          "value": "isolated updater tool: restic"
-        },
-        {
-          "name": "lumen:go-module-integrity",
-          "value": "h1:peZ/1z27fi9hUOFCAZaHyrpWG5lwe0RJEEEeH0ThlIs="
         }
       ]
     },
@@ -14441,6 +16006,7 @@
       "dependsOn": [
         "lumen-server-web@0.1.0",
         "container:postgres:18.7-bookworm@sha256:1757c628698dd1ca67ff7a5fc386bfd91040afc62a45484c346c788b0cbe5402",
+        "container:/livekit-server:v1.13.11@sha256:25cd902de7cacbd5f1f779f6a6ac1eae20ba8f56b0935934ce6b0ab80d1e3d20",
         "container:rust:1.100.0-slim-bookworm@sha256:bb875b0f8ce726053e259034848c471840e96bfe591fd52556178ae9a05e6126",
         "container:python:3.14.10-slim-bookworm@sha256:e60ad028afdcdd14772a3d46decf0eaf616720f9102aeb4397a2045ff6718c3d",
         "container:golang:1.27.5-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f",
@@ -14596,6 +16162,74 @@
         "pkg:golang/go.yaml.in/yaml/v3@v3.0.6",
         "pkg:golang/golang.org/x/term@v0.48.0",
         "pkg:golang/google.golang.org/grpc@v1.83.2",
+        "pkg:golang/github.com/MakeNowJust/heredoc@v1.0.0",
+        "pkg:golang/github.com/blang/semver/v4@v4.0.0",
+        "pkg:golang/github.com/chai2010/gettext-go@v1.0.2",
+        "pkg:golang/github.com/davecgh/go-spew@v1.1.2-0.20180830191138-d8f796af33cc",
+        "pkg:golang/github.com/emicklei/go-restful/v3@v3.13.0",
+        "pkg:golang/github.com/exponent-io/jsonpath@v0.0.0-20210407135951-1de76d718b3f",
+        "pkg:golang/github.com/fatih/camelcase@v1.0.0",
+        "pkg:golang/github.com/fxamacker/cbor/v2@v2.9.0",
+        "pkg:golang/github.com/go-errors/errors@v1.4.2",
+        "pkg:golang/github.com/go-logr/logr@v1.4.3",
+        "pkg:golang/github.com/go-openapi/jsonpointer@v0.21.0",
+        "pkg:golang/github.com/go-openapi/jsonreference@v0.20.2",
+        "pkg:golang/github.com/go-openapi/swag@v0.23.0",
+        "pkg:golang/github.com/google/btree@v1.1.3",
+        "pkg:golang/github.com/google/gnostic-models@v0.7.0",
+        "pkg:golang/github.com/gorilla/websocket@v1.5.4-0.20250319132907-e064f32e3674",
+        "pkg:golang/github.com/jonboulle/clockwork@v0.5.0",
+        "pkg:golang/github.com/josharian/intern@v1.0.0",
+        "pkg:golang/github.com/json-iterator/go@v1.1.12",
+        "pkg:golang/github.com/liggitt/tabwriter@v0.0.0-20181228230101-89fcab3d43de",
+        "pkg:golang/github.com/lithammer/dedent@v1.1.0",
+        "pkg:golang/github.com/mailru/easyjson@v0.7.7",
+        "pkg:golang/github.com/mitchellh/go-wordwrap@v1.0.1",
+        "pkg:golang/github.com/moby/spdystream@v0.5.1",
+        "pkg:golang/github.com/moby/term@v0.5.0",
+        "pkg:golang/github.com/modern-go/concurrent@v0.0.0-20180306012644-bacd9c7ef1dd",
+        "pkg:golang/github.com/modern-go/reflect2@v1.0.3-0.20250322232337-35a7c28c31ee",
+        "pkg:golang/github.com/monochromegane/go-gitignore@v0.0.0-20200626010858-205db1a8cc00",
+        "pkg:golang/github.com/mxk/go-flowrate@v0.0.0-20140419014527-cca7078d478f",
+        "pkg:golang/github.com/peterbourgon/diskv@v2.0.1+incompatible",
+        "pkg:golang/github.com/pmezard/go-difflib@v1.0.1-0.20181226105442-5d4384ee4fb2",
+        "pkg:golang/github.com/prometheus/client_golang@v1.23.2",
+        "pkg:golang/github.com/prometheus/client_model@v0.6.2",
+        "pkg:golang/github.com/prometheus/common@v0.67.5",
+        "pkg:golang/github.com/prometheus/procfs@v0.19.2",
+        "pkg:golang/github.com/russross/blackfriday/v2@v2.1.0",
+        "pkg:golang/github.com/spf13/pflag@v1.0.9",
+        "pkg:golang/github.com/x448/float16@v0.8.4",
+        "pkg:golang/github.com/xlab/treeprint@v1.2.0",
+        "pkg:golang/go.opentelemetry.io/otel@v1.41.0",
+        "pkg:golang/go.opentelemetry.io/otel/trace@v1.41.0",
+        "pkg:golang/go.yaml.in/yaml/v2@v2.4.3",
+        "pkg:golang/go.yaml.in/yaml/v3@v3.0.4",
+        "pkg:golang/golang.org/x/oauth2@v0.36.0",
+        "pkg:golang/golang.org/x/time@v0.14.0",
+        "pkg:golang/google.golang.org/protobuf@v1.36.12-0.20260120151049-f2248ac996af",
+        "pkg:golang/gopkg.in/evanphx/json-patch.v4@v4.13.0",
+        "pkg:golang/gopkg.in/inf.v0@v0.9.1",
+        "pkg:golang/gopkg.in/yaml.v3@v3.0.1",
+        "pkg:golang/k8s.io/api@(devel)",
+        "pkg:golang/k8s.io/apimachinery@(devel)",
+        "pkg:golang/k8s.io/cli-runtime@(devel)",
+        "pkg:golang/k8s.io/client-go@(devel)",
+        "pkg:golang/k8s.io/component-base@(devel)",
+        "pkg:golang/k8s.io/component-helpers@(devel)",
+        "pkg:golang/k8s.io/klog/v2@v2.140.0",
+        "pkg:golang/k8s.io/kube-openapi@v0.0.0-20260317180543-43fb72c5454a",
+        "pkg:golang/k8s.io/kubectl@(devel)",
+        "pkg:golang/k8s.io/metrics@(devel)",
+        "pkg:golang/k8s.io/streaming@(devel)",
+        "pkg:golang/k8s.io/utils@v0.0.0-20260210185600-b8788abfbbc2",
+        "pkg:golang/sigs.k8s.io/json@v0.0.0-20250730193827-2d320260d730",
+        "pkg:golang/sigs.k8s.io/kustomize/api@v0.21.1",
+        "pkg:golang/sigs.k8s.io/kustomize/kustomize/v5@v5.8.1",
+        "pkg:golang/sigs.k8s.io/kustomize/kyaml@v0.21.1",
+        "pkg:golang/sigs.k8s.io/randfill@v1.0.0",
+        "pkg:golang/sigs.k8s.io/structured-merge-diff/v6@v6.3.2",
+        "pkg:golang/sigs.k8s.io/yaml@v1.6.0",
         "pkg:golang/cloud.google.com/go@v0.123.0",
         "pkg:golang/cloud.google.com/go/auth@v0.20.0",
         "pkg:golang/cloud.google.com/go/auth/oauth2adapt@v0.2.8",
@@ -14637,14 +16271,12 @@
         "pkg:golang/github.com/pkg/xattr@v0.4.12",
         "pkg:golang/github.com/restic/chunker@v0.4.0",
         "pkg:golang/github.com/rs/xid@v1.6.0",
-        "pkg:golang/github.com/russross/blackfriday/v2@v2.1.0",
         "pkg:golang/github.com/tinylib/msgp@v1.6.1",
         "pkg:golang/github.com/zeebo/xxh3@v1.1.0",
         "pkg:golang/go.opentelemetry.io/contrib/detectors/gcp@v1.44.0",
         "pkg:golang/go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc@v0.67.0",
         "pkg:golang/go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp@v0.67.0",
         "pkg:golang/go.uber.org/automaxprocs@v1.6.0",
-        "pkg:golang/golang.org/x/oauth2@v0.36.0",
         "pkg:golang/golang.org/x/time@v0.15.0",
         "pkg:golang/google.golang.org/api@v0.282.0",
         "pkg:golang/google.golang.org/genproto@v0.0.0-20260319201613-d00831a3d3e7",

@@ -174,6 +174,21 @@ pub(crate) async fn prepared(
     Ok(value.map(|v| v.0))
 }
 
+/// The reader's bookmark where the prepared sections of a file end at `offset`.
+pub(crate) async fn bookmark(
+    tx: &mut RequestTransaction,
+    row: &Value,
+    format: &str,
+    offset: u64,
+) -> Result<Option<Value>, ApiError> {
+    let id = crate::drive_edit::id(row, "id")?.ok_or_else(invalid)?;
+    let version = row["version"].as_i64().ok_or_else(invalid)?;
+    let value: Option<Option<SqlJson<Value>>> =
+        sqlx::query_scalar("SELECT resume->'bookmark' FROM document_preparations WHERE resume->>'format'=$6 AND file_id=$1 AND next_offset=$2 AND reader=$3 AND version=$4 AND sha256 IS NOT DISTINCT FROM $5")
+            .bind(id).bind(i32::try_from(offset).map_err(|_| invalid())?).bind(VERSION).bind(version as i32).bind(row["sha256"].as_str()).bind(format).fetch_optional(tx.connection()).await?;
+    Ok(value.flatten().map(|v| v.0).filter(|v| !v.is_null()))
+}
+
 pub(crate) async fn content(
     State(db): State<Database>,
     Path(identity): Path<String>,

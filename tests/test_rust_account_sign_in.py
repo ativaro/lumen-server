@@ -9,12 +9,13 @@ from accounts import no_quiet
 from database import connection
 import native_worker
 from test_auth import account
-from test_inbox_oauth import provider as provider
+from test_inbox_oauth import APP, APP_REFUSED, ENTERED, provider as provider, without_server_setting
 from test_rust_api import auth, rust_server as rust_server
 from test_rust_calendar_remote import calendar_account as calendar_account, dav_server as dav_server
 from test_rust_inbox_oauth import expiring_mailbox, prepare_flow
 from test_rust_mail_folders import imap_server as imap_server, mailbox
 from test_rust_mail_messages import messages
+from test_rust_service_origins import administrator
 
 
 @pytest.fixture(autouse=True)
@@ -94,6 +95,36 @@ def test_a_provider_that_only_fails_for_now_is_waited_out_in_growing_steps(reque
         run('UPDATE inbox_sync_state SET next_due=now() WHERE account_id=%s', box)
         assert native_worker.mail_sync(box) is True
         assert low < pause(box) <= high
+    assert notices() == [] and value('SELECT ended FROM account_sign_ins') is None
+
+
+@pytest.mark.parametrize('case,said', [
+    ('secret', APP_REFUSED),
+    ('another', 'Anbieter-Registrierung geändert. Konto erneut verbinden.'),
+    ('removed', 'Die Serververwaltung muss zuerst die Anbieter-Anwendung registrieren.'),
+])
+def test_what_only_the_administration_can_mend_is_said_at_the_mailbox(request, provider, monkeypatch, case, said):
+    """No passing trouble, no ended sign-in, and what is known of a folder stays."""
+    without_server_setting(monkeypatch)
+    boss, _ = administrator()
+    boss.put(APP, json=ENTERED).raise_for_status()
+    native = request.getfixturevalue('rust_server')
+    owner, person = account()
+    box = expiring_mailbox(owner, native, provider, 'box')
+    sync = '/api/inbox/accounts/' + box + '/sync'
+    native.post(sync, headers=auth(owner)).raise_for_status()
+    run("UPDATE inbox_sync_state SET discovered=now(),folders=%s WHERE account_id=%s", Jsonb([{'id': 'INBOX'}]), box)
+    run("INSERT INTO inbox_sync_folders(account_id,user_id,folder,validity,uids) VALUES(%s,%s,'INBOX',7,%s)",
+        box, person['id'], Jsonb({'2': True}))
+    if case == 'secret':
+        provider['wrong_secret'] = True
+    elif case == 'another':
+        boss.put(APP, json={**ENTERED, 'client_id': 'another-application'}).raise_for_status()
+    else:
+        boss.delete(APP).raise_for_status()
+    assert native_worker.mail_sync(box) is True
+    assert value('SELECT uids FROM inbox_sync_folders') == {'2': True}
+    assert native.get(sync, headers=auth(owner)).json()['error'] == said
     assert notices() == [] and value('SELECT ended FROM account_sign_ins') is None
 
 

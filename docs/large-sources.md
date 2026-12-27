@@ -10,9 +10,10 @@ Further sections are reached with `offset=next_offset`. For Drive files that are
 not attached, the returned `revision` must also be passed.
 A changed source requires a restart at section zero. Each section
 checks access, conversation audience and version again. An excerpt must not be
-presented as a complete summary. Large sources are attached as a
-reference; an incomplete excerpt is not silently stored in the task as a complete
-copy. The context preview marks the first section.
+presented as a complete summary. A copy attached to a task keeps the whole text,
+up to the 8 MB a request to the server takes; an incomplete excerpt is not silently
+stored as a complete copy. A reference is read in parts. The context preview shows
+the first section.
 
 Originals are copied in 1 MiB buffers to temporary storage and checked against size
 and SHA-256. The shared document reader limits parallel processing;

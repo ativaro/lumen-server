@@ -169,6 +169,7 @@
 .panorama .routine-wake-list article > div > span { flex: 1 1 280px; }
 .panorama .routine-wake-text { margin: 0; color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere; }
 .panorama .routine-wake-list small { color: var(--muted); font-size: 12px; }
+.panorama .routine-wake-check, .panorama .routine-detail aside pre { margin: 0; font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .panorama .routine-wake-list .routine-wake-mark { color: var(--text); }
 .panorama .routine-wake-list .routine-wake-mark strong { font-weight: 600; }
 .panorama .routine-wake-list .routine-wake-mark::before { content: "!"; display: inline-block; width: 14px; height: 14px; margin-right: 6px; border: 1px solid var(--text); border-radius: 50%; font-size: 10px; line-height: 12px; text-align: center; }

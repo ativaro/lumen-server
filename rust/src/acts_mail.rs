@@ -18,6 +18,7 @@ const CHANGED: ApiError = ApiError(
     "Der Schritt ist inzwischen anders entschieden worden.",
 );
 
+pub(crate) const UNCLEAR: &str = "Das Postfach hat nicht eindeutig geantwortet. Ob sich etwas geändert hat, ist unklar; Lumen versucht es nicht noch einmal.";
 /// The mailbox did not let us in: the steps of the same mailbox need not be tried (`acts::undo_card`).
 pub(crate) const UNREACHED: &str = "Das Postfach war nicht erreichbar; nichts wurde geändert.";
 
@@ -76,12 +77,7 @@ pub(crate) async fn undo(db: &Database, who: Who, id: Uuid) -> Result<Value, Api
             why = crate::acts::refused(error.1);
             ("done", None, why.to_owned())
         }
-        _ => (
-            "undo_failed",
-            None,
-            "Das Postfach hat nicht eindeutig geantwortet. Ob sich etwas geändert hat, ist unklar; Lumen versucht es nicht noch einmal."
-                .to_owned(),
-        ),
+        _ => ("undo_failed", None, UNCLEAR.to_owned()),
     };
     let value =
         crate::acts::settle_outside(db, &who, id, state, &row["result"], undo.as_ref(), &error)

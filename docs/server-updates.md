@@ -17,16 +17,19 @@ view shows the installed and intended versions of Mail and of the
 experimental calendar and contacts service. After the setup, the
 operator can also update only one of the two images. Every update
 always contains both fixed references. The normal channel without these services stays
-unchanged. The automatic preparation runs according to the chosen
-setting. You always install an update with bridge services yourself, now or later,
-even with daily installation switched on earlier.
+unchanged. A server without them installs such a version like any other, with the automatic
+installation too. Update services through 2026.12.9 reject the first release that adds
+these images. Upgrade the update service first with a release that still omits both.
+Where the services run, a version without them is
+refused, and so is the way back to one.
 
-A differing data format blocks the direct update. With a missing or
+Where the services run, a differing data format blocks the direct update, and the first
+version that names them has to name the images they already run. With a missing or
 invalid signature, unknown protocol or incomplete update there is
-no usable offer. Reachability is checked during installation.
-At least one active linked account is required. For all
-active assignments Lumen checks the sign-in, the mail folders, calendar and the address book.
-No message is sent and no event or contact is written.
+no usable offer. The update service signs in to no mailbox. When a version brings
+another image of a service, it waits until the services are ready (their
+healthchecks); an update that leaves both images alone does not wait for them, so
+a service that is not ready does not hold it up.
 
 - **Docker** checks, before the interruption, the previous installation, the
   future Compose configuration and the storage locations. Before the switch,
@@ -34,8 +37,8 @@ No message is sent and no event or contact is written.
   opening, Lumen restores the previous version. After a successful
   update, with a compatible data format, the normal way back to the previous
   version with current data remains possible.
-- **Cluster** requires an update checked in staging and independently
-  confirmed. Release management stops the affected services and lets
+- **Cluster under Helm or GitOps** (without the update service below) requires an update
+  checked in staging and independently confirmed. Release management stops the affected services and lets
   the Lumen updater back up every volume encrypted with restic and
   read it completely. The duration depends on the amount of data. Only then
   does it install the new services with access closed. On an error it tries to put
@@ -55,8 +58,10 @@ No message is sent and no event or contact is written.
    browser). Every yes applies exactly once to this version. With Docker it replaces a
    previously chosen daily installation with automatic preparation. That stays
    so even when cancelled.
-4. Lumen waits up to one hour from the chosen start until no more tasks are
-   running. The whole window must lie within the validity period of the offer. Until the
+4. Lumen waits up to one hour from the chosen start for running tasks, meeting recordings
+   and active Drive uploads. An unrecorded call can be interrupted, as can direct uploads
+   to Photos or the Vault, mail and note attachments and files uploaded directly to a Code project.
+   The whole window must lie within the validity period of the offer. Until the
    installation starts, **Cancel update** works. If the hour has passed, you choose
    again. A started installation or restore continues to a safe
    end.
@@ -65,7 +70,7 @@ No message is sent and no event or contact is written.
    and what now applies. Versions, identifiers, the last scheduled time and the backup are
    under **Technical details**.
 
-With the cluster, a computer of the operator picks up the order. The server does not remember
+With a cluster under Helm or GitOps, a computer of the operator picks up the order. The server does not remember
 when that computer last reported; if the installation does not begin five minutes after
 the chosen time, the page says that this computer must be on.
 
@@ -94,7 +99,7 @@ apply. The notification leads directly to the Server updates page. If an update
 does not work, the same notification is amended.
 If a time window is missed, Lumen reminds once per plan to decide
 again. After a deliberate return to the previous version, no notification stays open for the
-version left.
+version left. Where the service has no channel, the notification also ends when the offer handed in has run out.
 
 With every kind of installation, including Helm or without a set-up update service, the
 same page shows under “What’s new” the change list that the installed
@@ -105,6 +110,13 @@ The Rust service `updater/` is independent of the application process and its re
 Only this service gets Docker access. The native Lumen service (`lumen-backend api`)
 translates the authenticated administration calls to a local Unix socket. It
 gets no registry credentials, no signing key and no Docker socket.
+Where `LUMEN_UPDATER_ADDRESS` (`host:port`) is set, as in a cluster, it reaches the service there over TCP
+instead: the first line it sends is the word in `LUMEN_UPDATER_TOKEN`, the second the request. API and worker
+both need the two variables, and `LUMEN_UPDATER_SOCKET` naming a file in a folder they share on the data volume,
+such as `/data/server-updates/control.sock`: nothing listens there, but the maintenance mark is looked for beside
+it. With the default under `/run/lumen-updater` a mark on the data volume holds neither writes nor the worker.
+Without a channel the service reports `channel: false`; the page then offers no search and says that new versions
+appear by themselves.
 In the API container, the updater checks only through `lumen-backend update-probe`
 (maintenance protocol, status response, running work); Python is not used for this.
 
@@ -126,7 +138,10 @@ names channel, registry and key themselves and signs in only then (below).
 3. Read the `compose.yaml` of the version from its API image and check it with the new
    images, `.env` and `compose.override.yaml`. If they do not fit together,
    the process ends here without an outage.
-4. With a scheduled update, first check running work. With the
+4. With a scheduled update, first check running work: runs and jobs, code runs at work,
+   unfinished Drive uploads updated in the last 30 minutes, active device backups,
+   changes being carried out and meeting recordings being handed in. What waits for a person or for a computer to take it
+   over, is paused or has failed does not count. With the
    maintenance mark set, check again and, if work is running, leave access
    open. Only then close web access and stop the services. In doing so,
    Lumen waits for its own services without a time limit. For further services,
@@ -150,14 +165,23 @@ succeed. After a
 failed candidate, the checked backup is restored with access closed.
 In doing so, the containers
 of this installation are created anew, so that aborted Compose intermediate states and
-old directory mounts are not taken over. After a successful installation,
+old directory mounts are not taken over. Once the backup is back, a later attempt starts and checks
+the previous version and does not bring the backup back again. After a successful installation,
 no backup is automatically written over new user data. A later
 way back to the previous version is permitted only with an identical data contract number and identical
 PostgreSQL image; otherwise an explicitly planned restore
 is required. After an abort during opening, the service creates only web and worker
-anew and starts the services; the data already accepted remains. A failed
-resumption, too, can be continued by a restart after the cause has been fixed.
+anew (a web service that runs is left running) and starts the services; the data already accepted
+remains.
 Backups are not deleted automatically.
+
+A way back or an opening that fails is tried again by the running service, after 10 seconds and then
+with twice the pause each time, at most every 10 minutes: after a power failure the database, the
+registry or Docker may be ready later than the update service. Until then the status stays
+`recovering` or `opening`, and other requests are refused. The service gives up (`recovery_failed`)
+only where trying again cannot change anything: the backup cannot be read (none is recorded, the
+repository is missing or its key does not fit, or `restic check` reports it as damaged). Nothing has
+been deleted at that point. A restart of the update service tries once more.
 After a failed update or a deliberate return, the
 affected version stays stopped for automatic installation. Only a new
 version or an explicit manual attempt lifts this limit.
@@ -168,6 +192,25 @@ Whoever replaces images on the host by hand voids the release proof previously s
 and switches automatic installation off. The images are not silently treated
 as an earlier signed version; the operator chooses the behavior anew.
 
+While the service does not know which release is installed (images built from a source tree or
+changed by hand, or a package from before releases named themselves), it offers none: what the channel
+names could be older than what runs. The page says so, and the status names the held-back version as
+`withheld`. A signed release whose images are exactly the installed ones, from the package or the
+channel, is recognised, and offers resume. Otherwise install the withheld release manually.
+After each step, repeat `updates status` until `busy` is `false`. Replace `NUMBER` with the
+sequence in `downloaded` only if it matches the one you checked in `withheld`.
+
+```sh
+sudo /srv/lumen/lumen updates check
+sudo /srv/lumen/lumen updates status
+sudo /srv/lumen/lumen updates download
+sudo /srv/lumen/lumen updates status
+sudo /srv/lumen/lumen updates install --sequence NUMBER
+sudo /srv/lumen/lumen updates status
+```
+
+That switch has no way back to a release, only the automatic one to the previous images if it fails.
+
 ### Why an update did not happen
 
 The page names a reason where the part that failed can say it, and never guesses one.
@@ -177,7 +220,7 @@ The page names a reason where the part that failed can say it, and never guesses
   update service reads that line from the new API's log before the way back removes the container, the
   release tool from the log of the `migrate` init container.
 - Otherwise the update service shows its own fixed sentences, for example that the new version did not
-  start healthy. Where a time window passes because tasks are still running, it says that.
+  start healthy. Where a time window passes because something is still running, it says that.
 - The release tool sends its sentence with `report`. Before the claim, quota, node, settings and a
   version that does not fit end the booking, and the same offer can be booked again; running tasks, a
   server that is not ready and the bridge services keep it for another try within its window, as does
@@ -200,6 +243,11 @@ shortened diagnosis under `updater/diagnostic.json` (readable only on the host, 
 command that failed during a switch, later ones below it, and the end of the new API's log.
 Registry tokens, Basic sign-in and installation secrets are removed in the process.
 
+Every call of `docker` and `restic` has a time limit, so that one that hangs cannot hold the service
+and a closed Lumen for ever: 15 minutes for questions and small steps, 2 hours to start or stop
+services, 12 hours for downloads, 48 hours for the backup, its check and the restore. A call that runs
+into it counts as failed with an unknown outcome; whatever goes on afterwards reads the state first.
+
 A signed release determines the settings of the installation: services,
 commands, mounts, rights and values are in the `compose.yaml` of its version,
 and the privileged service executes them. Whoever gets hold of the signing key and the
@@ -208,9 +256,94 @@ update service checks signature and digest, not the content of the file. That it
 takes its own successor from the same release therefore gives the key
 nothing it does not already have. Before an update it checks that the installed API supports the maintenance
 protocol. Candidates are checked in the same way before the worker starts. The persistent
-maintenance mark blocks write access and workers even after a host reboot.
+maintenance mark blocks write access and workers even after a host reboot. What the API
+would file on its own waits too: meeting recordings are filed and voice messages get their
+text once Lumen has opened.
+
+### Cluster with the update service
+
+The chart carries the same update service as a Deployment of its own (`updater.enabled`, off by default). In the
+cluster it works with `kubectl` where the Docker host has Compose and the data folder. So far it has only been tested
+with stand-ins, not on a real cluster: try it on a test cluster first.
+
+Its rights are the built-in Kubernetes role `edit`, bound for its namespace only. That is broad on purpose: a later
+version finds the rights it needs already there, which the service could never give itself. Be clear about what it
+means: inside the namespace it can read and change workloads, Services, Secrets, ConfigMaps and volume claims, run
+pods there (also as another ServiceAccount of that namespace), run commands in them and read their logs. It has
+nothing outside the namespace and cannot change roles or quotas. So give Lumen a namespace of its own. Where the
+namespace has a quota, leave room for a CPU limit of 0.4 and a memory limit of 512 MiB (the service, twice while it
+renews itself), for the pod that loads new images (CPU 0.3, memory 1 GiB), for three more pods, and for one volume of
+1 GiB.
+
+Set it up:
+
+1. Make a Secret with the access word between Lumen and the service:
+   `kubectl create secret generic lumen-updater --from-literal=token="$(openssl rand -hex 32)"`
+2. Pin every image of the installed version by its digest (`images.api`, `images.web`, `images.code`,
+   `images.database`, `images.backups`, `updater.image`). The service knows the installed version by these digests.
+3. Set `updater.enabled: true`, `updater.existingSecret`, `updater.registry`, `updater.publicKey` and, if releases
+   are fetched, `updater.channel`, then `helm upgrade`.
+4. Hand in the signed text of the installed release once:
+   `kubectl exec -i deploy/<release>-updater -- lumen-updater offer < release.json`, then
+   `kubectl exec deploy/<release>-updater -- lumen-updater status`. Until then Lumen says that it does not know which
+   version runs and offers nothing. This also works where the channel already names a newer version, and after the
+   text has expired.
+
+An install then goes like this. The new images are loaded on the application's node while Lumen stays open. If the
+release brings a new update service, that one takes over first. Only then is Lumen closed: the web Service points to
+a holding page of the update service (503 with `Retry-After`; API calls are tried again by the open page), the
+application stops, the database is copied inside the same Postgres, and the images are swapped by digest in every
+workload that uses them. If the new version does not start or does not pass the check, every changed workload gets its
+pod template of before back as a whole, old images included, and the copy becomes the database again. Every workload
+whose image was changed has to get ready, also the backup and diagnostics services. After a success "Return to …" works
+as with Docker.
+
+The update service claims the application's StatefulSet with the `org.lumen.busy` annotation before making changes.
+It keeps the claim through any rollback. A booked update waits for another writer and shows who is working and
+since when. Direct requests to download or roll back are declined while the server is busy.
+
+Other writers, including backup tools that stop the application, must claim it the same way. Use a distinct owner
+and a fresh ID for each operation. The owner `<release>-updater` is reserved for the update service across restarts.
+A backup tool could use the following annotation value.
+
+```json
+{"owner":"backup","operation":"snapshot","since":"2026-12-27T09:30:00Z","id":"7261ac8d-2f5f-4c20-811d-a4d19c877df0"}
+```
+
+Set the annotation only if absent, conditional on the resource version you read. Remove only your own value.
+If a tool left a claim behind, set `release` to the Helm release name. Read the resource version and claim together
+in the installation's namespace. Confirm the identified operation has ended, then set `version` to the first line.
+If the object changed, read and check both lines again.
+
+```sh
+kubectl get "statefulset/${release}-app" -o jsonpath='{.metadata.resourceVersion}{"\n"}{.metadata.annotations.org\.lumen\.busy}{"\n"}'
+kubectl annotate "statefulset/${release}-app" org.lumen.busy- --resource-version="${version:?}"
+```
+
+What differs from Docker:
+
+- Only images change. New settings, services or variables of a version do not arrive; the chart stays with whoever
+  operates it. A version with a part that runs in no workload is refused.
+- The backup before an install is the database copy, not a restic snapshot. It needs free space of twice the database
+  plus 1 GiB on the database volume and protects against a failed install, not against losing the volume: keep your
+  own backups. The volumes of the application are not copied. Database roles are not part of the copy.
+- The copy `lumen_update_<id>_before` stays until the next update. The data of a version that failed
+  (`lumen_update_<id>_failed`) is removed right after the way back, as it can be what filled the disk.
+- Workloads whose label `app.kubernetes.io/instance` (of their pods, else of the object) names another release are
+  left alone; without the label they count as this installation's.
+- The service swaps no image of a Proton service (a set with the label `org.lumen.bridge`). A version that names
+  another image than such a service runs is refused; install it the previous way. Where no such service runs, or they
+  run exactly the named images, it installs like any other. A version that brings a new update service is judged by
+  that one, after it has taken over. “Return to …” leaves these services as they run.
+- `helm upgrade` with older `images.*` values puts older images over an installed version. Keep the values equal to
+  what runs, or let Helm or GitOps leave the image fields alone. GitOps that heals by itself must also leave
+  `spec.replicas` of the application and the database and the selector of the web Service alone: the service changes
+  them while it installs.
+- The meeting service stays with whoever operates the chart; the update service does not install or renew it.
+
 ### Cluster under Helm or GitOps
 
+This applies to a cluster without the update service, that is without `LUMEN_UPDATER_ADDRESS`.
 The existing release management checks the staging acceptance and the independent,
 signed decision for the target version. It provides the offer through
 `lumen-backend update-probe managed` in the API container, picks up a
@@ -331,8 +464,8 @@ From a release package, one command is enough, without a question and without si
 It sets up the update service with the channel, registry and verification key of the package and
 starts it. A published container package also contains the fixed image reference
 of the service; in the source repository the image is built when needed, there nothing brings
-a channel with it, and everything is named as below (`--channel`, `--registry`,
-`--public-key`). After that the separate container `<installation name>-updater` runs with a
+a channel with it: registry and verification key are named as below (`--registry`,
+`--public-key`), a channel only if there is one (`--channel`). After that the separate container `<installation name>-updater` runs with a
 restart rule. Its configuration is private under `<data folder>/updater`, the
 socket under `<data folder>/updater-api`. The short socket path inside the containers
 is `/run/lumen-updater/control.sock`; long installation paths also work.
@@ -366,20 +499,57 @@ The local encrypted repository is a rollback path for the update process, not a
 substitute for a backup on another volume. Backups are not
 cleaned up: their storage use and retention deliberately stay with the operator.
 
-Host commands in case the web interface is unreachable:
+If the web interface is unreachable, run these host commands one at a time.
+After the check and again after the download, repeat `updates status` until
+`busy` is `false` and check that the step succeeded. Replace `NUMBER` with the
+sequence in `downloaded` for the version you want.
 
 ```sh
 ./lumen updates check --directory /srv/lumen
+./lumen updates status --directory /srv/lumen
 ./lumen updates download --directory /srv/lumen
-./lumen updates install --sequence 42 --directory /srv/lumen
-./lumen updates rollback --sequence 41 --directory /srv/lumen
+./lumen updates status --directory /srv/lumen
+./lumen updates install --sequence NUMBER --directory /srv/lumen
+./lumen updates status --directory /srv/lumen
 ```
 
-The installation first answers with acceptance of the order; `updates status`
-reports the actual completion. Interrupted transactions are resumed on
-restart of the updater container. On `recovery_failed`, do not force any
-manual release of web access: check the backup, free storage and
-container errors on the host and then restart the updater.
+The installation first confirms acceptance. Repeat `updates status` to check completion.
+For a separate rollback, use `./lumen updates rollback --sequence NUMBER --directory /srv/lumen`
+with the sequence of the previous version. Interrupted transactions are resumed on
+restart of the updater container and then tried again by themselves. On `recovery_failed`, do not
+force any manual release of web access: check the backup on the host (the cause is in
+`updater/diagnostic.json`) and then restart the updater.
+
+### Without a channel, and without Internet
+
+The release channel is voluntary. A package that names none, or `--channel none` when setting up,
+leaves the update service without one (`"channel": false` in the status): it fetches nothing by
+itself, and everything else works as before. Whoever operates the server hands the signed release
+list in, in the same form as the public channel serves it:
+
+```sh
+sudo docker exec -i lumen-updater lumen-updater offer < release.json   # container: <installation name>-updater
+```
+
+The text goes the same way as a fetched one: signature, registry, expiry, format and the version
+number (nothing older, and the same number never with other content). A refusal prints the reason and
+ends with an error; it changes nothing. The text of the release that is installed is always taken, however old it is:
+it tells a service that does not know which version runs. A server without Internet should also be set up with
+`--channel none`: while a channel cannot be reached, its failing check shows as an error, and nothing
+is downloaded or installed by itself.
+
+The status names the SHA-256 of the signed bytes of the installed and of the offered release
+(`current_sha256`, `candidate_sha256`). For a file of the channel the same sum is
+
+```sh
+jq -r .payload release.json | base64 -d | sha256sum
+```
+
+The images still come from the registry that the signed list names. One that is already on the server
+is not requested again. For an offline Docker update, load the images locally first.
+If the API image omits OpenCode and the required version is not already cached, also place
+the matching `opencode-linux-x64-baseline.tar.gz` in `app/code-runtime/engine/` under the
+data folder before `updates download`. The new release pins the archive in `deploy/engine/upstream.json`.
 
 ### Create releases
 

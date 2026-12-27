@@ -216,10 +216,54 @@ pub(crate) async fn public_row(
     selected_row(tx, id, bound, Columns::Full).await
 }
 
+/// The entries of a stored list, each with the beginning of its words only; `$row` names the entry in the query.
+macro_rules! begun {
+    ($list:literal, $row:literal, $key:literal) => {
+        concat!(
+            "(CASE WHEN jsonb_typeof(",
+            $list,
+            ")='array' THEN (SELECT coalesce(jsonb_agg(CASE WHEN jsonb_typeof(",
+            $row,
+            ".e->'",
+            $key,
+            "')='string' THEN jsonb_set(",
+            $row,
+            ".e,'{",
+            $key,
+            "}',to_jsonb(left(",
+            $row,
+            ".e->>'",
+            $key,
+            "',2000))) ELSE ",
+            $row,
+            ".e END ORDER BY ",
+            $row,
+            ".n),'[]'::jsonb) FROM jsonb_array_elements(",
+            $list,
+            ") WITH ORDINALITY AS ",
+            $row,
+            "(e,n)) ELSE ",
+            $list,
+            " END)"
+        )
+    };
+}
+
+/// What the reader of a task gets of its row. The provider's own words on a refused run, and whether her
+/// replacement model stood in, are for the run's owner only.
+macro_rules! own_row {
+    () => {
+        "CASE WHEN t.actor_id=lumen_uid() THEN to_jsonb(t)-'quellen' ELSE (to_jsonb(t)-'quellen')#-'{engine_trace,provider}'#-'{engine_trace,fallback}'#-'{engine_trace,stood_in}' END"
+    };
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Columns {
     Id,
     Full,
+    /// The full row for a list: of what a person wrote or gave to read the beginning only, the task has it whole.
+    /// Cut here, so that the long rows never reach the server's memory.
+    Listed,
     List,
     Conversation,
 }
@@ -258,11 +302,17 @@ pub(crate) async fn selected_rows(
                 .map(|id| (id, serde_json::json!({"id":id})))
                 .collect());
         }
-        // The provider's own words on a refused run, and whether her replacement model stood in, are for the run's
-        // owner only.
-        Columns::Full => {
-            "CASE WHEN t.actor_id=lumen_uid() THEN to_jsonb(t)-'quellen' ELSE (to_jsonb(t)-'quellen')#-'{engine_trace,provider}'#-'{engine_trace,fallback}'#-'{engine_trace,stood_in}' END"
-        }
+        Columns::Full => own_row!(),
+        Columns::Listed => concat!(
+            own_row!(),
+            "||jsonb_build_object('prompt',left(t.prompt,2000),'checkpoint',left(t.checkpoint,2000),'attachments',",
+            begun!("t.attachments", "a", "text"),
+            ",'said',",
+            begun!("t.said", "s", "text"),
+            ",'history_snapshot',(CASE WHEN jsonb_typeof(t.history_snapshot)='array' THEN (SELECT coalesce(jsonb_agg(h.e||CASE WHEN jsonb_typeof(h.e->'prompt')='string' THEN jsonb_build_object('prompt',left(h.e->>'prompt',2000)) ELSE '{}'::jsonb END||CASE WHEN jsonb_typeof(h.e->'said')='array' THEN jsonb_build_object('said',",
+            begun!("h.e->'said'", "w", "text"),
+            ") ELSE '{}'::jsonb END ORDER BY h.n),'[]'::jsonb) FROM jsonb_array_elements(t.history_snapshot) WITH ORDINALITY AS h(e,n)) ELSE t.history_snapshot END))"
+        ),
         Columns::List => {
             "jsonb_build_object('id',t.id,'title',t.title,'state',t.state,'kind',t.kind,'revision',t.revision,'conversation_id',t.conversation_id,'created',t.created)"
         }
@@ -271,7 +321,7 @@ pub(crate) async fn selected_rows(
         }
     };
     // The subtasks a run handed work to (title, state, id), on its full row: the person sees them as steps of the run.
-    let parts = if columns == Columns::Full {
+    let parts = if matches!(columns, Columns::Full | Columns::Listed) {
         concat!(
             ",'parts',(SELECT coalesce(jsonb_agg(jsonb_build_object('id',x.id,'title',x.title,'state',x.state)||",
             provider_note!("x"),
@@ -302,7 +352,7 @@ pub(crate) async fn selected_rows(
         .bind(bound)
         .fetch_all(tx.connection())
         .await?;
-    if columns == Columns::Full {
+    if matches!(columns, Columns::Full | Columns::Listed) {
         let mut turns = Vec::new();
         for (_, Json(row)) in &mut rows {
             if !row["parent_id"].is_null() {

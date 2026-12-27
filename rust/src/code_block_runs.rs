@@ -660,7 +660,7 @@ pub(crate) async fn step(
                     kind: reference["kind"].as_str().ok_or_else(invalid)?.into(),
                     revision: reference["revision"].clone(),
                 };
-                crate::project_source::content(&db, tx, &again, None, &source, false).await
+                crate::project_source::content(&db, tx, &again, None, &source, false, true).await
             };
             let value = match read {
                 Ok((done, value)) => {

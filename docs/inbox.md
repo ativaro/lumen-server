@@ -386,20 +386,24 @@ desktop Bridge is not exposed automatically.
 ### Registering a Microsoft application
 
 The server administration registers a confidential **web application** with the respective
-provider. Inbox shows the exact redirect addresses under “Server setup”:
-`<LUMEN_ORIGIN>/api/inbox/oauth/callback/microsoft`.
-Production and staging each need their exact registered HTTPS address.
-Client ID and client secret belong in the protected server configuration, never
-in web or mobile bundles or Git. Compose passes the following values on to API and worker;
-with Kubernetes they are bound in from a protected Secret as environment variables:
+provider, once for the server. Settings → “Outlook and Microsoft 365” shows every step and the exact
+redirect address, `<LUMEN_ORIGIN>/api/inbox/oauth/callback/microsoft` (each server needs its own registered
+HTTPS address), and takes the application (client) ID and the client secret. Both are sealed with the service
+key (table `provider_apps`, `PUT`/`DELETE /api/inbox/oauth/providers/microsoft`, administration only) and
+apply at once; the secret is never shown again. A secret Microsoft does not accept (`invalid_client`) is named at
+the mailbox, on the sign-in's return page and on a mail that waits to be sent; no sign-in ends for it.
+
+A server setting still works and goes first where both values are set:
 
 * `LUMEN_INBOX_MICROSOFT_CLIENT_ID`, `LUMEN_INBOX_MICROSOFT_CLIENT_SECRET`
 * `LUMEN_INBOX_MICROSOFT_TENANT`: `common` (default), `organizations`, `consumers`
-  or the concrete tenant UUID.
+  or the concrete tenant UUID. An application registered for one organization only needs this one.
+
+The secret belongs nowhere else, never in web or mobile bundles or Git.
 
 Microsoft needs, delegated, `openid email profile offline_access`,
 `https://outlook.office.com/IMAP.AccessAsUser.All` and
-`https://outlook.office.com/SMTP.Send`. IMAP and SMTP AUTH must be allowed for the mailbox
+`https://outlook.office.com/SMTP.Send`, for calendars `Calendars.ReadWrite`. IMAP and SMTP AUTH must be allowed for the mailbox
 and the tenant. A successful OAuth login does not replace these provider permissions.
 Lumen checks explicitly returned mail permissions on code exchange and
 token renewal. Pure identity permissions are rejected before account confirmation;

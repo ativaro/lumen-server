@@ -165,6 +165,8 @@ export type Task = {
     fallback?: { active: boolean; failed?: boolean; why: "limit" | "down" | "quota"; model: string; from: string };
     /** Her replacement model really answered in this run: it did stand in, whatever `fallback` says now. */
     stood_in?: { why: "limit" | "down" | "quota"; model: string; from: string };
+    /** The engine summarized this run's history (compaction): details may have been missed. */
+    shortened?: boolean;
     /** Lumen started this turn itself (a wake); the server says it here for a conversation, and as `woken` on a Code turn. */
     woken?: boolean } | null;
   inbox_context?: {title:string;url:string};
@@ -202,7 +204,7 @@ export type Task = {
   target?: string;
   revision: number;
   generation?: number;
-  attachments?: { title: string; mode: string; revision: number }[];
+  attachments?: { title: string; mode: string; revision: number; evidence?: { pages_unreadable?: number[] } }[];
   kind?: string;
   media_file?: string | null;
   conversation_id?: string;

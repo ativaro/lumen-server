@@ -1,6 +1,6 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
 import { flushSync } from "react-dom";
-import { BellOff, Check, CheckCheck, ChevronDown, ChevronLeft, Clock, Download, FileText, Forward, Mic, MoreHorizontal, PanelRight, Pause, Pin, Play, Plus, SendHorizontal, UserPlus, X } from "lucide-react";
+import { Archive, BellOff, Check, CheckCheck, ChevronDown, ChevronLeft, Clock, Download, FileText, Forward, Mic, MoreHorizontal, PanelRight, Pause, Pin, Play, Plus, SendHorizontal, UserPlus, X } from "lucide-react";
 import { api, csrf, whyWaiting } from "./api";
 import { AppIcon } from "./app-icon";
 import { recordAudio } from "./audio";
@@ -12,6 +12,7 @@ import { ForwardDialog, type Target } from "./chat-forward";
 import { guestLink, GuestSees, InviteGuest, type ChatGuest } from "./chat-guests";
 import { MakeDialog, Modal } from "./chat-make";
 import { useMeetings } from "./chat-meetings";
+import { MOST, type Attachment } from "./context-picker";
 import { goBack, tellShown } from "./meeting-keys";
 import { appKeeps, attachmentStore, back, chatStore, createOutbox, deviceStore, forgetShared, leave, read, takeFromApp, write as keepOn, type Outgoing } from "./chat-outbox";
 import { AppSign, attachedSaid, bytes, cardLabel, cardTitle, forLumen, FromLumen, LinkCard, MadeChip, offered, Readable, readersSaid, SharedList, Unseen, UnseenList, writersSaid, type Card } from "./chat-links";
@@ -24,7 +25,7 @@ import { NextAppointment, nextSentences } from "./chat-next";
 import { parts, signs } from "./chat-script";
 import { ChatRead } from "./chat-read";
 import { ChatScript } from "./chat-script-view";
-import { LumenPanel } from "./chat-panel";
+import { LumenPanel, type Unasked } from "./chat-panel";
 import { DECIDED, endQuiet, QuietNote } from "./task-steps";
 import { forYou } from "./for-you";
 import { plain, wordsOf } from "./chat-words";
@@ -74,9 +75,9 @@ type Message = Carried & {
 type Thread = { thread: number; count: number; first: Message | null };
 /** A reference of a message, as this person sees the thing. */
 type Link = Card & { message: string; how: "shared" | "made"; blind?: string[]; share?: boolean };
-type Row = { id: string; kind: "direct" | "group"; name: string; icon: string; /** Somebody without an account reads along. */ guests?: boolean; muted: boolean; pinned?: boolean; unread: number; mentioned?: boolean; /** The first unread words that are for the reader. */ call?: (Carried & { sender: string; lumen: boolean; text: string; link?: Card }) | null; /** The end of her quiet time while it holds this chat's notices. */ quiet_until?: string | null; members: Member[]; last: Message | null };
+type Row = { id: string; kind: "direct" | "group"; name: string; icon: string; /** Somebody without an account reads along. */ guests?: boolean; muted: boolean; pinned?: boolean; archived?: boolean; unread: number; mentioned?: boolean; /** The first unread words that are for the reader. */ call?: (Carried & { sender: string; lumen: boolean; text: string; link?: Card }) | null; /** The end of her quiet time while it holds this chat's notices. */ quiet_until?: string | null; members: Member[]; last: Message | null };
 type Room = {
-  id: string; kind: "direct" | "group"; name: string; icon: string; admin: boolean; muted: boolean; pinned?: boolean; members: Member[]; messages: Message[];
+  id: string; kind: "direct" | "group"; name: string; icon: string; admin: boolean; muted: boolean; pinned?: boolean; archived?: boolean; members: Member[]; messages: Message[];
   reactions: { message: string; sign: string; who: string[] }[]; links: Link[]; marks?: Mark[]; project?: Card | null; older?: boolean; more?: boolean; names: Record<string, string>;
   /** Who reads along without an account. */
   guests?: ChatGuest[];
@@ -170,7 +171,12 @@ type Sending = Outgoing & {
   lost?: boolean;
   /** Its words also ask Lumen: the text of that task. */
   ask?: string;
+  /** No message: a question to Lumen for herself alone, kept until the server has it. */
+  alone?: Question;
 };
+/** All of a question stands here and nothing in the fields of a message, so that no page, also one from before, puts a
+ *  word or a file of it into the chat. `files` are those that are not in the Drive yet, `things` what is there. */
+type Question = { prompt: string; words: string; files: File[]; things: Attachment[]; after?: string; to?: { task: string; job?: string | null }; about?: number };
 /** Words being changed in the input: of a message in the chat, or of one that did not go. `bare`: it may have none. */
 type Editing = { text: string; bare: boolean; message?: Message; entry?: Sending };
 /** A change of a sent message that is on its way (`said` empty) or did not save. */
@@ -179,6 +185,8 @@ type Unsaved = { key: string; chat: string; attempt: Editing; said: string };
 // had one comes back refused with its words, and goes into the empty input like one whose reference is gone.
 const withoutFile = (entry: Sending): Sending => entry.attached
   ? { ...entry, attached: null, gone: true, lost: true, progress: undefined, error: say("Nicht gesendet. Die Datei ist nach dem Neustart nicht mehr da. Bitte erneut anhängen.") }
+  : entry.alone?.files.length
+  ? { ...entry, alone: { ...entry.alone, files: [] }, lost: true, error: tr("Die Datei ist nach dem Neustart nicht mehr da. Bitte erneut anhängen.") }
   : entry;
 const device = deviceStore<Sending>("lumen-chat-unsent", withoutFile), pickedFiles = attachmentStore();
 // The device's copy, so that Chat also opens without a connection: the list (under "") and each chat's latest messages.
@@ -211,6 +219,7 @@ const sending = createOutbox<Sending>(
   async entry => {
     // Only under the sign-in it was written in: after a change nothing goes out by itself.
     if (entry.session !== csrf) throw new Error("");
+    if (entry.alone) return ask(entry, entry.alone);
     if (entry.attached) {
       const stop = new AbortController();
       if (!entry.attached.upload) uploading.set(entry.key, stop);
@@ -233,6 +242,7 @@ const sending = createOutbox<Sending>(
     return sent.seq;
   },
   async (error, entry) => {
+    if (entry.alone) return { error: (error as Error).message };
     const gone = (error as { status?: number }).status === 404 ? await unavailable(entry.links) : [];
     return gone.length
       ? { gone: true, error: say("Nicht gesendet. Nicht mehr verfügbar: {0}. Bitte aus der Nachricht entfernen und erneut senden.", new Intl.ListFormat(locale()).format(gone)) }
@@ -251,6 +261,31 @@ const sending = createOutbox<Sending>(
   },
   device,
 );
+/** Puts the files of a question into the Drive, one after the other, then asks; the same key again answers the same
+ *  task. */
+async function ask(entry: Sending, question: Question) {
+  while (question.files.length) {
+    const [file, ...files] = question.files;
+    const made = await upload(file, entry.owner, () => {}, new AbortController().signal);
+    // Kept with the entry: after a reload the file is not put there a second time.
+    question = { ...question, files, things: [...question.things, { id: made.id, kind: "file", revision: made.version, title: made.name, mode: "reference" }] };
+    sending.patch(entry.key, { alone: question });
+  }
+  const attachments = question.things.map(({ id, kind, revision, mode }) => ({ id, kind, revision, mode }));
+  await api(`/chats/${entry.chat}/lumen`, { key: entry.key, prompt: question.prompt, after: question.after, about: question.about,
+    // Only when it is so: a server from before does not know the field.
+    ...attachments.length ? { attachments } : undefined });
+  return 0;
+}
+/** The entry once it is stored or refused; nothing once it is gone. */
+const outcome = (key: string) => new Promise<Sending | undefined>(done => {
+  const stop = sending.subscribe(() => {
+    const row = sending.all().find(row => row.key === key);
+    if (row && row.seq === undefined && row.error === undefined) return;
+    stop();
+    done(row);
+  });
+});
 /** Sends what this person wrote in a page that is gone and that did not leave it, and takes up the device's copy. */
 export const resume = (owner: string) => { back(owner); pickedFiles.clean(); void fromDevice(owner); return sending.restore(owner); };
 /** The app around the page (Lumen Desktop, the iPhone app) kept words and what had not left over its restart: they come
@@ -322,9 +357,9 @@ const keeping = refreshQueue(async () => { if (toKeep) await keepList(...toKeep)
 function keep(...next: Parameters<typeof keepList>) { toKeep = next; keeping.request(); tally(next[1]); }
 /** Her quiet time holds the notices of this chat: it waits. */
 const onHold = (chat: Row) => !!chat.quiet_until && Date.parse(chat.quiet_until) > Date.now();
-/** The unread messages of chats that are not muted and do not wait, for the count at "Chat & Meet" (`app-navigation`). */
+/** The unread messages of chats that are not muted or archived and do not wait, for the count at "Chat & Meet" (`app-navigation`). */
 function tally(page: List) {
-  if (Array.isArray(page.chats)) dispatchEvent(new CustomEvent("lumen-unread", { detail: page.chats.reduce((sum, chat) => sum + (chat.muted || onHold(chat) ? 0 : chat.unread), 0) }));
+  if (Array.isArray(page.chats)) dispatchEvent(new CustomEvent("lumen-unread", { detail: page.chats.reduce((sum, chat) => sum + (chat.muted || chat.archived || onHold(chat) ? 0 : chat.unread), 0) }));
 }
 /** Reads the list while another app is open: that tells the others their messages arrived, and keeps the copy. */
 export const receive = (owner: string) => api<List>("/chats").then(page => keep(owner, page, ""));
@@ -431,6 +466,7 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
   const [open, setOpen] = useState("");
   const [room, setRoom] = useState<Room | null>(null);
   const [filter, setFilter] = useState<"all" | "groups">("all");
+  const [shelf, setShelf] = useState<boolean>();
   const [side, setSide] = useState<"" | "add" | "info" | "lumen" | "script" | "read">("");
   // What the reading view shows: one reference of a message of this chat, and who sent it.
   const [thing, setThing] = useState<{ message: string; kind: string; id: string; from: string; write?: boolean }>();
@@ -475,7 +511,6 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
   const [caret, setCaret] = useState(0), [typing, setTyping] = useState(false), [choice, setChoice] = useState(0), [shut, setShut] = useState(-1);
   // "@Lumen": in which chats she asks only for herself, and what she asked so that has not been read back yet.
   const [alone, setAlone] = useState<Record<string, boolean>>(() => read<Record<string, boolean>>("alone", me) ?? {});
-  const [asking, setAsking] = useState<{ chat: string; key: string; created: string; question: string }[]>([]);
   // A sentence for Lumen about a chat that may not stand yet: „Warum?“ on the card at the top of the list, „Was hab
   // ich verpasst?“ in a meeting.
   // `fresh`: the sentence is about what is new for her, from the first message she had not read.
@@ -535,6 +570,12 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
   current.current = open;
   shown.current = room;
 
+  // A chat opened without this device's copy (`choose`, `fresh`): where reading it fails, the copy shows after all.
+  const copyInstead = useCallback((id: string) => {
+    const copy = kept.rooms.get(id);
+    if (shown.current || !copy) return;
+    shown.current = copy; place.current = "end"; setRoom(copy);
+  }, []);
   const failed = useCallback((e: unknown) => setError((e as Error).message), []);
   // A read that works again takes back only what a failed read said, never why sending or sharing did not work.
   const unread = useRef("");
@@ -569,8 +610,9 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
     try {
       const next = await api<Room>(address(id, have?.thread, last ? newerThan(have!) + (have!.detached ? `&to=${last}` : "") : ""));
       if (current.current !== id || turn.current !== at) return;
-      // Removed and added again meanwhile: what the page still holds from before the new joining goes.
-      if (have && have.messages[0]?.seq <= (next.members.find(member => member.id === me)?.since ?? 0)) {
+      // Removed and added again meanwhile: what the page holds goes, and it reads what she can read now.
+      const joinedAt = (room: Room) => room.members.find(member => member.id === me)?.since;
+      if (have && joinedAt(have) !== joinedAt(next)) {
         kept.rooms.delete(id); void copies.put(me, id, null); shown.current = null; setRoom(null); queue.current?.request();
         return;
       }
@@ -597,7 +639,7 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
         const left = have?.name ?? kept.chats?.find(chat => chat.id === id)?.name;
         setOpen(""); setRoom(null); setSide(""); setDialog(""); setEditing(null); setStatus(left ? say("Du gehörst nicht mehr zu „{0}“.", left) : tr("Du gehörst nicht mehr zu diesem Chat."));
         forget(id);
-      } else behind(e);
+      } else { copyInstead(id); behind(e); }
     }
   }, [named, behind, drawLine]);
 
@@ -646,7 +688,7 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
     }
     // Words under a message that did not go, a reaction, a card that came: whoever was at the end stays there.
     keepEnd();
-  }, [room, open, queued, asking, side, line]);
+  }, [room, open, queued, side, line]);
 
   // Read is what she has really had in front of her: the chat on a visible page, the end of its history in view, nothing
   // lying over it. Scrolled up, behind Lumen's sheet of a phone, a dialog or a meeting: not yet.
@@ -753,15 +795,16 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
   }
   function forget(id: string) {
     if (take.current?.chat === id) stopRecording("drop");
-    keepOn("draft", me, id, ""); keepOn("with", me, id, null); keepOn("panel", me, id, ""); keepOn("panel-about", me, id, null); keepOn("panel-answer", me, id, null); pick(id, null); kept.rooms.delete(id); void copies.put(me, id, null);
+    keepOn("draft", me, id, ""); keepOn("with", me, id, null); keepOn("panel", me, id, ""); keepOn("panel-about", me, id, null); keepOn("panel-answer", me, id, null); keepOn("panel-with", me, id, null); pick(id, null); kept.rooms.delete(id); void copies.put(me, id, null);
     sending.drop(entry => entry.chat === id); keepUnsaved(old => old.filter(row => row.chat !== id));
   }
-  /** `at`: the message this chat is opened at, wherever it stands. */
-  function choose(id: string, at?: string) {
+  /** `at`: the message this chat is opened at, wherever it stands. `fresh`: it is opened at „Neu ab hier“ (a Mitteilung
+      about new messages); what this device remembers of it ends before that and does not show first. */
+  function choose(id: string, at?: string, fresh?: boolean) {
     stopRecording("keep");
     const more = read<{ links?: Card[]; reply?: Message | null; editing?: Editing | null }>("with", me, id);
     setText(read("draft", me, id) ?? ""); setPending(more?.links ?? []); setEditing(more?.editing ?? null); setCaret(0); setShut(-1);
-    const known = at ? null : kept.rooms.get(id) ?? null;
+    const known = at || fresh ? null : kept.rooms.get(id) ?? null;
     current.current = id; shown.current = known; place.current = "end";
     turn.current++; seeking.current = false;
     setForwarding(null); setSelected(null);
@@ -810,7 +853,8 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
     } catch (e) {
       if (current.current !== chat || turn.current !== at) return;
       // On the way to her unread ones the next usual read tries again: one at once would go round and round.
-      if (read !== undefined) { again = false; behind(e); } else { setWanted(""); failed(e); }
+      // Without an answer it is a read like any other, taken back once one works; what the server said stays.
+      if (read !== undefined) { again = false; copyInstead(chat); behind(e); } else { setWanted(""); (noAnswer(e) ? readFailed : failed)(e); }
     } finally {
       // Whatever came of it: from here on the usual reads again.
       if (turn.current === at) { seeking.current = false; if (again) queue.current?.request(); }
@@ -978,14 +1022,15 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
   // A Mitteilung opens its chat; the way back from another app opens it at a message or with a thing to send.
   useEffect(() => {
     if (!jump) return;
-    // „lumen“ is no message: her own window beside the chat, where a run that works for it stands.
-    const panel = jump.task === "lumen", at = panel ? undefined : jump.task;
+    // „lumen“ is no message: her own window beside the chat, where a run that works for it stands. Nor is „new“: the
+    // chat from „Neu ab hier“ on, also where it is open already.
+    const panel = jump.task === "lumen", fresh = jump.task === "new", at = panel || fresh ? undefined : jump.task;
     if (jump.id && jump.id === open) sameRoute();
     const goTo = () => {
-      if (jump.id !== current.current) choose(jump.id, at);
+      if (jump.id !== current.current || fresh) choose(jump.id, at, fresh);
       else if (at && side === "lumen" && (meet.mode || matchMedia("(max-width: 760px)").matches)) { setSide(""); setBack(true); }
       // In a meeting the message shows in the chat beside it.
-      if (at && meet.mode) meet.talking();
+      if ((at || fresh) && meet.mode) meet.talking();
       setWanted(at ?? "");
       if (panel) setSide("lumen");
     };
@@ -1049,10 +1094,14 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
     // What she says now stands at the end: the page goes there.
     if (shown.current?.id === id && shown.current.detached) void seek(id);
     const now = Date.now(), entry = () => ({ key: crypto.randomUUID(), chat: id, owner: me, session: csrf });
-    sending.add({ ...entry(), created: new Date(now).toISOString(), text: value, reply: answers, links: things, attached: attached && { ...attached, more: undefined, said: true }, ask });
+    // Words that ask Lumen about several files go after them, with all of them there when the run begins.
+    const files = attached ? each(attached) : [], late = !!ask && files.length > 1;
+    const words = (at: number) => sending.add({ ...entry(), created: new Date(at).toISOString(), text: value, reply: answers, links: things, attached: attached && !late ? { ...attached, more: undefined, said: true } : null, ask });
+    if (!late) words(now);
     // Each further file is a message of its own; a later time each keeps their order over a reload. Only in a thread they
     // answer what the first one does: they belong there with it.
-    attached?.more?.forEach((file, at) => sending.add({ ...entry(), created: new Date(now + at + 1).toISOString(), text: "", reply: answers?.thread ? answers : null, links: [], attached: { file, said: true } }));
+    files.slice(late ? 0 : 1).forEach((row, at) => sending.add({ ...entry(), created: new Date(now + at + 1).toISOString(), text: "", reply: answers?.thread ? answers : null, links: [], attached: { ...row, said: true } }));
+    if (late) words(now + files.length + 1);
     // Only once the outbox has it.
     if (attached) pick(id, null);
     field.current?.focus();
@@ -1063,33 +1112,42 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
     if (!open || busy || looked !== open || !text.trim() && !waiting && !pending.length) return;
     // A voice message that waits goes alone: its words and references stay where they are.
     if (waiting?.voice) return post(open, "", waiting);
-    if (asksLumen(text) && alone[open] !== false) return void askAlone(open, text, answers?.seq, undefined, true);
+    if (asksLumen(text) && alone[open] !== false) {
+      // Her question to herself takes her files along as its attachments; the chat window of her desktop opens none.
+      const along = isDesktopPresentation() ? null : waiting;
+      // As many as a request to Lumen takes: said before anything leaves the input.
+      if (along && each(along).length > MOST) return setError(tr("Zu viele Anhänge. Bitte zuerst einen Anhang entfernen."));
+      return void askAlone(open, text, answers?.seq, undefined, true, { along });
+    }
     post(open, text, waiting, pending, asked(text, answers?.seq, answers?.thread));
   }
   /** The task her words make if they ask Lumen. */
   const asked = (words: string, quoted?: number, thread?: number | null) => asksLumen(words) ? lumenPrompt(words.trim(), titleOf(head!), open, false, quoted, undefined, undefined, thread) : undefined;
-  /** „Nur ich“: nothing goes into the chat. Question and answer show in the panel, to her alone. `composed`: her
-      words stood in the chat's input, which they leave and, if nothing was sent, come back to. `meeting`: the meeting
-      she asks about. `bare`: the words are not about this chat (her next appointment), so Lumen is told nothing of it. */
-  async function askAlone(chat: string, words: string, quoted?: number, since?: number, composed = false, { meeting, bare, after }: { meeting?: string; bare?: boolean; after?: string } = {}) {
-    const key = crypto.randomUUID(), question = bare ? words : lumenPrompt(words.trim(), titleOf(head!), chat, true, quoted, since, meeting, chat === open ? view?.thread ?? (composed ? answers?.thread ?? undefined : undefined) : undefined);
+  /** „Nur ich“: nothing goes into the chat. Question and answer show in the panel, to her alone; until the server has
+      it, the question is kept as a message is, with what goes with it. `composed`: her words stood in the chat's input,
+      which they leave, and `along` the files that waited there. `back` puts a refused question where it was written, if
+      that place is still free; else it stays in the column. `meeting`: the meeting she asks about. `bare`: the words are
+      not about this chat (her next appointment), so Lumen is told nothing of it. */
+  async function askAlone(chat: string, words: string, quoted?: number, since?: number, composed = false, { meeting, bare, to, things = [], along, back }: { meeting?: string; bare?: boolean; to?: Question["to"]; things?: Attachment[]; along?: Waiting | null; back?: () => boolean } = {}) {
+    const key = crypto.randomUUID(), prompt = bare ? words : lumenPrompt(words.trim(), titleOf(head!), chat, true, quoted, since, meeting, chat === open ? view?.thread ?? (composed ? answers?.thread ?? undefined : undefined) : undefined);
     // Her next question goes on from her own last turn here; a job standing in the window is answered only on purpose.
     const last = privateRuns.filter(run => !run.aside).at(-1);
-    if (composed) { keepOn("draft", me, chat, ""); setText(""); setReply(null); }
     setError(""); setRefused(""); setSide("lumen");
-    setAsking(old => [...old, { chat, key, question, created: new Date().toISOString() }]);
-    try {
-      await api(`/chats/${chat}/lumen`, { key, prompt: question, after: after ?? (last && !active(last) ? last.task : undefined), about: quoted });
-      queue.current?.request();
+    sending.add({ key, lane: key, chat, owner: me, session: csrf, created: new Date().toISOString(), text: "", reply: null, links: [], attached: null,
+      alone: { prompt, words, files: along ? each(along).map(row => row.file) : [], things, to, after: to?.task ?? (last && !active(last) ? last.task : undefined), about: quoted } });
+    // Only once the outbox has it.
+    if (composed) { keepOn("draft", me, chat, ""); setText(""); setReply(null); }
+    if (along) pick(chat, null);
+    const row = await outcome(key);
+    // What stands in the chat's input goes to everyone: there only words come back, into one that holds nothing new.
+    const put = back ?? (composed && !along ? () => {
+      if (!field.current || current.current !== chat || field.current.value || files.current.get(chat)) return false;
+      setText(words);
       return true;
-    } catch (e) {
-      setAsking(old => old.filter(row => row.key !== key));
-      // The words come back, unless new ones are there by now.
-      if (current.current !== chat) { if (composed && !read("draft", me, chat)) keepOn("draft", me, chat, words); return false; }
-      if (composed) setText(old => old || words);
-      setRefused((e as Error).message);
-      return false;
-    }
+    } : undefined);
+    if (row?.error === undefined || !put?.()) return;
+    sending.drop(old => old.key === key);
+    setRefused(row.error);
   }
   // Lumen's field takes the cursor once it stands.
   const lumenNext = useRef(false);
@@ -1132,7 +1190,7 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
     const input = field.current; input?.focus(); input?.setSelectionRange(input.value.length, input.value.length);
   }
   // What Lumen wrote, and what others said, is not hers to reword under their name; she can take it back.
-  const changeable = (message: Message) => message.sender === me && !message.note && !message.withdrawn && !message.voice && !message.lumen && !message.forwarded;
+  const changeable = (message: Message) => message.sender === me && message.seq > joined && !message.note && !message.withdrawn && !message.voice && !message.lumen && !message.forwarded;
   const editSent = (message: Message) => edit({ message, text: message.text, bare: !!message.file || linked(message.id).length > 0 });
   const editUnsent = (entry: Sending) => edit({ entry, text: entry.text, bare: !!entry.attached || entry.links.length > 0 });
   function save() {
@@ -1285,6 +1343,9 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
   const face = (chat: Row | Room, large?: boolean) => <Face group={chat.kind === "group"} icon={chat.icon} person={partner(chat.members)} name={titleOf(chat)} large={large} />;
 
   const listed = useMemo(() => (chats ?? []).filter(chat => filter === "all" || chat.kind === "group"), [chats, filter]);
+  // What she archived stands behind one entry at the end, open where the chat shown is one of those.
+  const inList = listed.filter(chat => !chat.archived), shelved = listed.filter(chat => chat.archived);
+  const shelfOpen = shelf ?? shelved.some(chat => chat.id === open);
   const view = room?.id === open ? room : null;
   const row = chats?.find(chat => chat.id === open);
   const head = view ?? row;
@@ -1342,7 +1403,13 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
     const who = from.lumen ? "Lumen" : from.sender === me ? tr("dir") : nameOf(from.sender), place = chats?.find(row => row.id === from.chat);
     return place?.kind === "group" ? say("Weitergeleitet von {0} aus „{1}“", who, place.name) : say("Weitergeleitet von {0}", who);
   };
-  const outgoing = queued.filter(entry => entry.owner === me);
+  const outgoing = queued.filter(entry => entry.owner === me && !entry.alone);
+  // Her questions to Lumen that wait in the same outbox; they are no messages of the chat.
+  const questions = queued.filter(entry => entry.owner === me && entry.alone);
+  // One the server has: the chat is read, and its run stands for it.
+  const delivered = questions.filter(entry => entry.chat === open && entry.seq !== undefined).map(entry => entry.key).join();
+  useEffect(() => { if (delivered) queue.current?.request(); }, [delivered]);
+  useEffect(() => { sending.drop(row => !!row.alone && row.chat === view?.id && !!view.runs?.some(run => run.key === row.key)); }, [queued, view]);
   const stored = new Set(messages.map(message => message.key));
   // An entry leaves once the chat itself shows its message.
   const shownNow = (entry: Sending) => !!view && entry.chat === open && (stored.has(entry.key) || !!entry.seq && newest >= entry.seq);
@@ -1505,16 +1572,30 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
   // that was repeated stays only while it still asks her something.
   const stands = (run: Run) => !run.retried || asksStill(run);
   const boxes = runs.filter(run => run.message && stands(run) && !settled(run));
+  const here = questions.filter(row => row.chat === open && !runs.some(run => run.key === row.key));
   const privateRuns = [
     ...runs.filter(run => !run.message && stands(run)),
     // What she just asked for herself shows at once, before the server has it.
-    ...asking.filter(row => row.chat === open && !runs.some(run => run.key === row.key))
-      .map((row): Run => ({ task: "", key: row.key, message: null, created: row.created, state: "queued", question: row.question })),
+    ...here.filter(row => row.error === undefined && !row.held)
+      .map((row): Run => ({ task: "", key: row.key, message: null, created: row.created, state: "queued", question: row.alone!.prompt })),
   ];
+  // Refused, or waiting for a connection: it stands in the column with what goes with it.
+  const unasked = here.filter(row => row.error !== undefined || row.held).map((row): Unasked => {
+    const question = row.alone!, failed = row.error !== undefined;
+    return {
+      key: row.key, words: question.words, names: [...question.things.map(thing => thing.title), ...question.files.map(file => file.name)], failed,
+      said: failed ? say("Nicht gefragt. {0}", row.error!).trim()
+        : typeof row.held === "string" ? say("Noch nicht gesendet. {0} Lumen versucht es von selbst weiter.", row.held) : tr("Wartet auf die Verbindung und geht dann von selbst raus."),
+      again: failed && !row.lost ? () => sending.again(row.key, { session: csrf }) : undefined,
+      // The column attaches what is in the Drive: with a file that is not there yet it cannot be changed.
+      change: failed && !question.files.length ? { words: question.words, to: question.to, about: question.about, things: question.things } : undefined,
+      drop: () => sending.drop(old => old.key === row.key),
+    };
+  });
   // The sign at Lumen's button: something in the window waits for her.
-  const due = privateRuns.some(awaitsHer), lumenSaid = due ? tr("Lumen öffnen, etwas wartet auf dich") : tr("Lumen öffnen");
+  const due = privateRuns.some(awaitsHer) || unasked.some(row => row.failed), lumenSaid = due ? tr("Lumen öffnen, etwas wartet auf dich") : tr("Lumen öffnen");
   // What her quiet time holds waits, also a message to her: it is not offered here until the quiet time ends.
-  const mine = forYou((chats ?? []).filter(chat => !onHold(chat)));
+  const mine = forYou((chats ?? []).filter(chat => !onHold(chat) && !chat.archived));
   /** A sentence about a chat on a card of „Was braucht mich?“: the chat opens beside Lumen's answer, with what is new for her. */
   const needs = (chat: Row, words: string) => { choose(chat.id); setToAsk({ chat: chat.id, words, fresh: true }); };
   /** „Was ist passiert?“, at the line „Neu ab hier“ and in the panel: from the first message she had not read, else since yesterday. */
@@ -1547,6 +1628,31 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
   }
   const lumenAt = (index: number) => spots.get(index)?.map(run => <LumenRun key={run.key} run={run} newest={run === boxes.at(-1)}
     take={editing ? undefined : adopt} unmark={unmark} changed={() => queue.current?.request()} failed={failed} />);
+
+  /** One chat of the list; `group`: the heading above it. */
+  function chatRow(chat: Row, group?: string | false) {
+    const last = chat.last;
+    // What of hers has not left this chat: a message on its way, or words still standing in its input.
+    const leaves = outgoing.find(entry => entry.chat === chat.id && entry.seq === undefined);
+    const draft = chat.id !== open && read("draft", me, chat.id)?.trim();
+    return <Fragment key={chat.id}>{group && <li className="ch-group">{group}</li>}<li><button aria-current={chat.id === open ? "true" : undefined} onClick={() => choose(chat.id)}>
+      {face(chat)}
+      <span className="ch-row">
+        <span><b>{titleOf(chat)}</b>{last && <small>{stamp(last.created)}</small>}</span>
+        <span>
+          <small className="ch-preview">
+            {outgoing.some(entry => entry.chat === chat.id && entry.error) ? <span className="ch-unsent">{tr("Nicht gesendet")}</span> : questions.some(entry => entry.chat === chat.id && entry.error !== undefined) ? <span className="ch-unsent">{tr("Nicht gefragt")}</span> : leaves ? (leaves.held ? tr("Noch ohne Verbindung") : leaves.progress ? say("Lädt hoch · {0}", leaves.progress) : tr("Wird gesendet")) : meet.running(chat.id) ? <span className="ch-live">{tr("Besprechung läuft")}</span> : draft ? <><b>{tr("Entwurf:")}</b> {draft}</> : !last ? tr("Noch keine Nachricht") : last.note ? sentence(last, chat.name) : <>
+              {last.lumen && !last.withdrawn ? "Lumen: " : last.sender === me ? !last.withdrawn && <Ticks state={arrival(last, chat.members, names, me)} /> : chat.kind === "group" ? nameOf(last.sender) + ": " : ""}
+              {" "}{snippet(last, last.link)}</>}
+          </small>
+          {chat.muted && <span className="ch-muted" role="img" aria-label={tr("stumm")} title={tr("stumm")}><BellOff size={15} aria-hidden="true" /></span>}
+          {chat.mentioned && !onHold(chat) && <span className="ch-at" role="img" aria-label={tr("Du wurdest erwähnt")} title={tr("Du wurdest erwähnt")}>@</span>}
+          {onHold(chat) ? <small className="ch-asleep">{tr("wartet")}</small>
+            : chat.unread > 0 && <span className={"ch-count" + (chat.muted ? " muted" : "")} aria-label={say("{0} ungelesen", String(chat.unread))}>{chat.unread}</span>}
+        </span>
+      </span>
+    </button></li></Fragment>;
+  }
 
   return <div className="ch-page" data-open={!!open} data-side={side === "lumen" || side === "read" ? "talk" : !!side} data-meeting={meet.mode}>
     <nav className="ch-list" aria-label={tr("Chats")}>
@@ -1593,30 +1699,12 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
       <p className="ch-status" role="status">{status}</p>
       {error && !open && !dialog && <p className="error ch-status" role="alert">{error}</p>}
       <ul className="ch-rows">
-        {listed.map((chat, at) => {
-          const last = chat.last;
-          const group = chat.pinned ? at === 0 && tr("Angeheftet") : listed[at - 1]?.pinned && tr("Weitere");
-          // What of hers has not left this chat: a message on its way, or words still standing in its input.
-          const leaves = outgoing.find(entry => entry.chat === chat.id && entry.seq === undefined);
-          const draft = chat.id !== open && read("draft", me, chat.id)?.trim();
-          return <Fragment key={chat.id}>{group && <li className="ch-group">{group}</li>}<li><button aria-current={chat.id === open ? "true" : undefined} onClick={() => choose(chat.id)}>
-            {face(chat)}
-            <span className="ch-row">
-              <span><b>{titleOf(chat)}</b>{last && <small>{stamp(last.created)}</small>}</span>
-              <span>
-                <small className="ch-preview">
-                  {outgoing.some(entry => entry.chat === chat.id && entry.error) ? <span className="ch-unsent">{tr("Nicht gesendet")}</span> : leaves ? (leaves.held ? tr("Noch ohne Verbindung") : leaves.progress ? say("Lädt hoch · {0}", leaves.progress) : tr("Wird gesendet")) : meet.running(chat.id) ? <span className="ch-live">{tr("Besprechung läuft")}</span> : draft ? <><b>{tr("Entwurf:")}</b> {draft}</> : !last ? tr("Noch keine Nachricht") : last.note ? sentence(last, chat.name) : <>
-                    {last.lumen && !last.withdrawn ? "Lumen: " : last.sender === me ? !last.withdrawn && <Ticks state={arrival(last, chat.members, names, me)} /> : chat.kind === "group" ? nameOf(last.sender) + ": " : ""}
-                    {" "}{snippet(last, last.link)}</>}
-                </small>
-                {chat.muted && <span className="ch-muted" role="img" aria-label={tr("stumm")} title={tr("stumm")}><BellOff size={15} aria-hidden="true" /></span>}
-                {chat.mentioned && !onHold(chat) && <span className="ch-at" role="img" aria-label={tr("Du wurdest erwähnt")} title={tr("Du wurdest erwähnt")}>@</span>}
-                {onHold(chat) ? <small className="ch-asleep">{tr("wartet")}</small>
-                  : chat.unread > 0 && <span className={"ch-count" + (chat.muted ? " muted" : "")} aria-label={say("{0} ungelesen", String(chat.unread))}>{chat.unread}</span>}
-              </span>
-            </span>
-          </button></li></Fragment>;
-        })}
+        {inList.map((chat, at) => chatRow(chat, chat.pinned ? at === 0 && tr("Angeheftet") : inList[at - 1]?.pinned && tr("Weitere")))}
+        {!!shelved.length && <li><button className="ch-shelf" aria-expanded={shelfOpen} onClick={() => setShelf(!shelfOpen)}>
+          <span><Archive size={20} aria-hidden="true" /></span>
+          <span className="ch-row"><span><b>{tr("Archiviert")}</b><small>{shelved.length}</small></span></span>
+        </button></li>}
+        {shelfOpen && shelved.map(chat => chatRow(chat))}
       </ul>
       {chats && !listed.length && <p className="ch-empty">{filter === "groups" ? tr("Noch keine Gruppe.") : tr("Noch keine Chats. Schreib jemandem auf diesem Server mit „Neuer Chat“.")}</p>}
     </nav>
@@ -1803,9 +1891,9 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
                     <button className="ch-quiet" disabled={busy} onClick={() => { setMenu(""); pin(message.id!, !pinned); }}>{pinned ? tr("Lösen") : tr("Anheften")}</button>
                     {markOf(message.id)?.own && <button className="ch-quiet" disabled={busy} onClick={() => { setMenu(""); void unmark([{ chat: open, message: message.id! }]); }}>{say("Markierung „{0}“ entfernen", markOf(message.id)!.label)}</button>}
                     {changeable(message) && recording === null && <button className="ch-quiet" onClick={() => editSent(message)}>{tr("Ändern")}</button>}
-                    {own && message.file && !message.voice && <button className="ch-quiet" disabled={busy} onClick={() => { setMenu(""); void change(`/messages/${message.id}/access`, { kind: "attachment", id: message.id }, message.file!.read ? "DELETE" : "POST"); }}>{message.file.read ? tr("Lumen nicht mehr lesen lassen") : tr("Lumen lesen lassen")}</button>}
-                    {own && <button className="ch-quiet" onClick={() => { setWithdrawing(message); setMenu(""); setDialog("withdraw"); }}>{tr("Zurücknehmen")}</button>}
-                    {own && message.file && !message.voice && !message.file.read && <small>{tr("Lumen lesen lassen") + ": " + attachedSaid(false)}</small>}
+                    {own && message.file && !message.voice && message.seq > joined && <button className="ch-quiet" disabled={busy} onClick={() => { setMenu(""); void change(`/messages/${message.id}/access`, { kind: "attachment", id: message.id }, message.file!.read ? "DELETE" : "POST"); }}>{message.file.read ? tr("Lumen nicht mehr lesen lassen") : tr("Lumen lesen lassen")}</button>}
+                    {own && message.seq > joined && <button className="ch-quiet" onClick={() => { setWithdrawing(message); setMenu(""); setDialog("withdraw"); }}>{tr("Zurücknehmen")}</button>}
+                    {own && message.file && !message.voice && message.seq > joined && !message.file.read && <small>{tr("Lumen lesen lassen") + ": " + attachedSaid(false)}</small>}
                   </div>}
                 </article>}
               {inside === message.seq && <hr className="ch-rule" />}
@@ -1850,7 +1938,9 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
                   {!calling(entry) && <button className="ch-quiet" onClick={() => sending.drop(row => row.key === entry.key)}>{tr("Verwerfen")}</button>}
                 </div>}
               </article>
-              {entry.ask && !entry.error && !entry.held && !waits(index) && <LumenRun run={{ task: "", key: entry.key, message: entry.key, created: entry.created, state: "queued" }} newest />}
+              {/* It stands in for the run until the chat shows the message. Stored below a gap, that may be long after Lumen
+                  is done: then no card stands here, as for every message that is not on the page. */}
+              {entry.ask && !entry.error && !entry.held && !waits(index) && !(entry.seq && view?.detached) && <LumenRun run={{ task: "", key: entry.key, message: entry.key, created: entry.created, state: "queued" }} newest />}
             </Fragment>;
           })}
         </div>
@@ -1871,7 +1961,7 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
           </div>}
           {!editing && waiting && <WaitingFiles waiting={waiting} busy={busy} change={next => pick(open, next)} />}
           {!editing && waiting && each(waiting).some(row => tooLong.current.has(row.file)) && <div className="ch-pending"><small role="status">{tr("Der Text ist zu lang für eine Nachricht. Er hängt als Textdatei an.")}</small></div>}
-          {!editing && waiting && (!waiting.voice || !!waiting.more?.length) && <div className="ch-pending"><small role="status">{attachedSaid(guests.length > 0)}</small></div>}
+          {!editing && waiting && (!waiting.voice || !!waiting.more?.length) && !(calls && alone[open] !== false && !isDesktopPresentation()) && <div className="ch-pending"><small role="status">{attachedSaid(guests.length > 0)}</small></div>}
           {!editing && pending.length > 0 && <div className="ch-pending" role="group" aria-label={tr("Wird mitgeschickt")}>
             {pending.map(card => <button type="button" key={card.kind! + card.id} disabled={busy} aria-label={say("{0} entfernen", cardTitle(card))}
               onClick={() => setPending(old => old.filter(row => row !== card))}>
@@ -1891,7 +1981,7 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
           </div>}
           {calls && <div className="ch-asking">
             <LumenHalo size={18} />
-            <span role="status">{tr(alone[open] !== false ? "Nur du siehst die Frage und die Antwort." : "Alle im Chat sehen deine Frage. Lumen sendet erst mit deiner Erlaubnis.")}{alone[open] !== false && (waiting || pending.length > 0) && " " + tr("Der Anhang geht nicht mit.")}</span>
+            <span role="status">{tr(alone[open] !== false ? "Nur du siehst die Frage und die Antwort." : "Alle im Chat sehen deine Frage. Lumen sendet erst mit deiner Erlaubnis.")}{alone[open] !== false && <>{waiting && " " + tr(isDesktopPresentation() ? "Der Anhang geht nicht mit." : "Der Anhang geht mit zu Lumen und liegt in deinem Drive.")}{pending.length > 0 && " " + tr("Verweise gehen nicht mit.")}</>}</span>
             <button type="button" aria-pressed={alone[open] !== false} onClick={() => { setAlone(old => ({ ...old, [open]: old[open] === false })); field.current?.focus(); }}>{tr("Nur ich")}</button>
           </div>}
           {/* Outside the input row: that row gives way to the recording, and a file is picked then, too. */}
@@ -1947,8 +2037,8 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
     </section>
 
     {side === "lumen" && view && <LumenPanel key={open + filled} me={me} chat={open} refused={refused} context={inside ? tr("Zu diesem Faden") : say("Zu {0}", titleOf(view))}
-      runs={privateRuns}
-      say={(words, after, about) => askAlone(open, words, about || undefined, undefined, false, { meeting: meet.written, after, bare: about === 0 })}
+      runs={privateRuns} unasked={unasked}
+      say={(words, to, about, things, back) => void askAlone(open, words, about || undefined, undefined, false, { meeting: meet.written, to, bare: about === 0, things, back })}
       unmark={marked => void unmark(marked, e => setRefused((e as Error).message))}
       follow={follow?.chat === open && (!follow.mark || view.marks?.some(mark => mark.label === follow.mark && !ticked(mark.message)))
         ? { label: follow.label, go: () => void askAlone(open, follow.words, undefined, undefined, false, follow) } : undefined}
@@ -1990,6 +2080,8 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
         {/* Here too what a narrow header has no room for. */}
         <button className="secondary" disabled={busy} onClick={() => void change("/pin", { pinned: !view.pinned })}><Pin size={18} aria-hidden="true" />{view.pinned ? tr("Chat lösen") : tr("Chat anheften")}</button>
         {meet.schedule}
+        <button className="secondary" disabled={busy} onClick={() => void change("/archive", { archived: !view.archived })}><Archive size={18} aria-hidden="true" />{view.archived ? tr("Aus dem Archiv holen") : tr("Archivieren")}</button>
+        <small>{view.archived ? tr("Steht bei dir unter „Archiviert“.") : tr("Räumt den Chat nur aus deiner Liste. Nichts wird gelöscht, niemand merkt es.")} {!view.muted ? tr("Eine neue Nachricht holt ihn zurück.") : group ? tr("Weil er stumm ist, holt ihn nur eine Nachricht zurück, die dich mit @ erwähnt.") : tr("Weil er stumm ist, bleibt er dort.")}</small>
         <button className="secondary" disabled={busy} onClick={() => void change("/mute", { muted: !view.muted })}>{view.muted ? tr("Stummschaltung aufheben") : tr("Stumm schalten")}</button>
         <small>{!view.muted ? <>{tr("Jede neue Nachricht meldet sich.")} <a href="/?app=settings&section=notifications" {...isDesktopPresentation() ? { target: "_blank", rel: "noopener noreferrer" } : {}}>{tr("Wie und wann, stellst du bei den Mitteilungen ein.")}</a></> : group ? tr("Stumm: Mitteilung nur, wenn dich jemand mit @ erwähnt.") : tr("Stumm: keine Mitteilungen aus diesem Chat.")}</small>
         {watch && <>
@@ -2013,7 +2105,7 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
           </li>)}
         </ul>
         {view.admin && <button className="secondary" onClick={() => void show("add")}>{tr("Person dazu")}</button>}
-        <small>{tr("Wer verwaltet: Name, Bild, Projekt, Personen dazu und raus, weitere Verwalter. Alle: schreiben, reagieren, stumm schalten und gehen. Wer neu dazukommt, liest ab seinem Beitritt.")}</small>
+        <small>{tr("Wer verwaltet: Name, Bild, Projekt, Personen dazu und raus, weitere Verwalter. Alle: schreiben, reagieren, stumm schalten und gehen. Wer neu dazukommt, liest ab seinem Beitritt, wer wiederkommt auch den Verlauf von früher.")}</small>
         <h3>{tr("Gäste")}</h3>
         {!guests.length && <small>{tr("Niemand ohne Konto liest hier mit.")}</small>}
         <ul className="ch-members">
@@ -2080,7 +2172,7 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
       <ul className="ch-people">{absent.map(person => <li key={person.id}><button disabled={busy} onClick={async () => { if (await change("/members", { people: [person.id] })) setDialog(""); }}>
         <Face group={false} person={person.id} name={person.name} /><span>{person.name}</span>
       </button></li>)}</ul>
-      <p className="muted">{tr("Wer neu dazukommt, liest ab seinem Beitritt.")}</p>
+      <p className="muted">{tr("Wer neu dazukommt, liest ab seinem Beitritt, wer wiederkommt auch den Verlauf von früher.")}</p>
       {error && <p className="error" role="alert">{error}</p>}
     </Modal>}
     {dialog === "withdraw" && withdrawing && <Modal title={tr("Nachricht zurücknehmen?")} close={() => setDialog("")}

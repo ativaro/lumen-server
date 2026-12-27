@@ -14,7 +14,7 @@ import {
 import { tr, locale, order } from "./i18n";
 import { api, isWoken, states, stateLabel, waitsForPart, waitsForProvider, type Task, mayRerun } from "./api";
 import { PageTitle, Empty } from "./ui";
-import { Answer, ConversationHistory, ProviderNote, WakeStatus } from "./conversations";
+import { Answer, ConversationHistory, ProviderNote, Unread, WakeStatus } from "./conversations";
 import { TaskHandoff } from "./handoffs";
 import { ToolApprovals } from "./tool-approval";
 import { TaskChanges } from "./proposals";
@@ -487,6 +487,7 @@ export function TaskCenter({
                 <p key={i} className="muted">
                   {a.title} · {tr(a.mode === "copy" ? "Kopie" : "Verknüpfung")}{" "}
                   · {tr("Version")} {a.revision}
+                  <Unread pages={a.evidence?.pages_unreadable} />
                 </p>
               ))}
             </details>

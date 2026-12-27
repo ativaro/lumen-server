@@ -85,11 +85,35 @@ def collect(module, destination):
     return result
 
 
+def vendored(module, destination, source, origin, modules):
+    """The same from the unpacked source archive of a program that was built with the modules it vendors."""
+    name, version = module
+    result = dict(name=name, version=version, source=origin, notices=[])
+    # A module that is part of the source tree itself ("(devel)") comes under its license.
+    folder = source if version == "(devel)" else source / "vendor" / name
+    inner = [source / "vendor" / other for other, _ in modules if other.startswith(name + "/")]
+    for path in sorted(folder.glob("*") if version == "(devel)" else folder.rglob("*")):
+        if not path.name.lower().startswith(("license", "licence", "copying", "notice")) or path.is_symlink():
+            continue
+        if not path.is_file() or any(path.is_relative_to(other) for other in inner):
+            continue
+        content = path.read_bytes()
+        checksum = hashlib.sha256(content).hexdigest()
+        target = destination / (checksum + ".txt")
+        target.write_bytes(content)
+        member = path.relative_to(source).as_posix()
+        result["notices"].append(dict(path=member, file=target.name, sha256=checksum))
+    result["status"] = "texts-collected" if result["notices"] else "no-notice-found"
+    return result
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--inventory", type=Path, default=Path(".runtime/image-sbom"))
     parser.add_argument("--output", type=Path, default=Path(".runtime/go-notices"))
     parser.add_argument("--build-info", type=Path, action="append", default=[], help="go version -m output for a built binary")
+    parser.add_argument("--vendor", type=Path, help="Unpacked source archive with a vendor folder; nothing is downloaded, and only modules the manifest lacks are added")
+    parser.add_argument("--vendor-origin", default="", help="Where that archive came from")
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
     modules = set()
@@ -105,8 +129,14 @@ def main():
         for item in json.loads(path.read_text())["artifacts"]:
             if item["type"] == "go-module":
                 modules.add((item["name"], item["version"]))
-    with ThreadPoolExecutor(max_workers=4) as pool:
-        results = list(pool.map(lambda item: collect(item, args.output), sorted(modules)))
+    if args.vendor:
+        known = json.loads((args.output / "manifest.json").read_bytes())["modules"]
+        seen = {(r["name"], r["version"]) for r in known}
+        results = sorted(known + [vendored(m, args.output, args.vendor, args.vendor_origin, modules)
+                                  for m in modules - seen], key=lambda r: (r["name"], r["version"]))
+    else:
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            results = list(pool.map(lambda item: collect(item, args.output), sorted(modules)))
     manifest = dict(
         scope="License evidence for inventoried Go modules; not legal clearance or an exact-source assertion for dirty binaries.",
         modules=results,

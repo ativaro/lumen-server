@@ -8,6 +8,8 @@
 .service-setup h4 { margin: 0; font-size: 16px; font-weight: 500; }
 .service-setup p { margin: 0; line-height: 1.55; overflow-wrap: anywhere; }
 .service-setup ul { margin: 0; padding-left: 20px; }
+.service-setup ol { display: grid; gap: 14px; margin: 0; padding-left: 20px; }
+.service-setup li > * + * { margin-top: 8px; }
 .service-setup code { overflow-wrap: anywhere; }
 .service-setup label { display: grid; gap: 6px; justify-self: stretch; margin: 0; }
 .service-setup input { width: 100%; min-width: 0; }

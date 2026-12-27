@@ -101,11 +101,10 @@ pub(crate) async fn capacity(
     if location.kind != "s3" {
         let (dir, _) = crate::file_storage::local_target(&location, &cfg, external, true)?;
         let stat = rustix::fs::fstatvfs(&dir).map_err(|_| SPACE)?;
-        let reserve = (row.try_get::<i64, _>("reserve_bytes")? as u64).max(
-            stat.f_blocks
-                .saturating_mul(stat.f_frsize)
-                .saturating_mul(row.try_get::<i32, _>("reserve_percent")? as u64)
-                / 100,
+        let reserve = crate::file_storage::free_floor(
+            stat.f_blocks.saturating_mul(stat.f_frsize),
+            row.try_get::<i64, _>("reserve_bytes")? as u64,
+            row.try_get::<i32, _>("reserve_percent")? as u64,
         );
         if stat.f_bavail.saturating_mul(stat.f_frsize) < needed.saturating_add(reserve) {
             return Err(SPACE);

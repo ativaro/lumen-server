@@ -16,8 +16,8 @@ done
 text() { # key [value ...]
  fmt="[$lang.$1]"
  case $lang.$1 in
-  de.help) fmt='Lumen: install [--build] | start | stop | status | logs | link | certificate | check\nOptionen: --directory PFAD --origin URL --bind IP --name NAME --email ADRESSE --no-open\nKubernetes: --kubernetes --context NAME --namespace NAME [--registry HOST/PFAD] [--values DATEI]\nUpdates: updates start | updates status | updates check | updates configure [--login | --channel URL --registry HOST/PFAD --public-key DATEI]';;
-  en.help) fmt='Lumen: install [--build] | start | stop | status | logs | link | certificate | check\nOptions: --directory PATH --origin URL --bind IP --name NAME --email ADDRESS --no-open\nKubernetes: --kubernetes --context NAME --namespace NAME [--registry HOST/PATH] [--values FILE]\nUpdates: updates start | updates status | updates check | updates configure [--login | --channel URL --registry HOST/PATH --public-key FILE]';;
+  de.help) fmt='Lumen: install [--build] | start | stop | status | logs | link | password-link [ADRESSE] | certificate | check\nOptionen: --directory PFAD --origin URL --bind IP --name NAME --email ADRESSE --no-open\nKubernetes: --kubernetes --context NAME --namespace NAME [--registry HOST/PFAD] [--values DATEI]\nUpdates: updates start | updates status | updates check | updates configure [--login | --channel URL --registry HOST/PFAD --public-key DATEI]';;
+  en.help) fmt='Lumen: install [--build] | start | stop | status | logs | link | password-link [ADDRESS] | certificate | check\nOptions: --directory PATH --origin URL --bind IP --name NAME --email ADDRESS --no-open\nKubernetes: --kubernetes --context NAME --namespace NAME [--registry HOST/PATH] [--values FILE]\nUpdates: updates start | updates status | updates check | updates configure [--login | --channel URL --registry HOST/PATH --public-key FILE]';;
   de.unknown_command) fmt='Unbekannter Befehl. Hilfe: %s --help';;
   en.unknown_command) fmt='Unknown command. Help: %s --help';;
   de.option_value) fmt='Wert fehlt für %s.';;
@@ -116,6 +116,8 @@ text() { # key [value ...]
   en.ready) fmt='Lumen Server is ready: %s\nData folder: %s';;
   de.setup_link) fmt='Privater Einrichtungslink (im Browser öffnen, nicht weitergeben): %s';;
   en.setup_link) fmt='Private setup link (open it in the browser, do not share it): %s';;
+  de.engine_loading) fmt='Beim ersten Start lädt Lumen noch das Programm OpenCode von GitHub herunter; bis dahin warten Aufträge, den Stand siehst du in Lumen unter „KI und Modelle“, sobald du ein KI-Modell verbindest.';;
+  en.engine_loading) fmt='On its first start Lumen still downloads the program OpenCode from GitHub; tasks wait until it is there, and you see how far it is in Lumen under "AI and models" once you connect an AI model.';;
   de.certificate_steps) fmt='So geht es weiter:\n1. Öffne diese Adresse im Browser (nur für dich bestimmt):\n   %s\n2. Der Browser warnt, weil Lumen sein Zertifikat selbst ausstellt. Klicke auf „Erweitert“ und dann auf „Weiter“.\n3. Klicke auf der Seite auf „Dieses Gerät einrichten“. Danach warnt er nicht mehr.';;
   en.certificate_steps) fmt='Next steps:\n1. Open this address in your browser (it is meant for you only):\n   %s\n2. The browser warns because Lumen issues its certificate itself. Click "Advanced" and then "Proceed".\n3. On the page, choose English at the top and click "Set up this device". After that the warning is gone.';;
   de.certificate_fingerprint) fmt='Fingerabdruck des Zertifikats (SHA-256), zum Vergleichen:\n%s';;
@@ -174,7 +176,7 @@ case "$action" in
  help|-h|--help)
   say help
   exit 0;;
- install|start|stop|status|logs|link|certificate|check) ;;
+ install|start|stop|status|logs|link|password-link|certificate|check) ;;
  *) fail unknown_command "$self";;
 esac
 directory="$package/instance"
@@ -216,7 +218,9 @@ while [ "$#" -gt 0 ]; do
     --values) values=$2;kube_option=true;;
    esac
    shift 2;;
-  *) fail option_unknown "$1";;
+  # The address of password-link may stand alone, as the program inside takes it.
+  *) [ "$action" = password-link ] && [ -z "$email" ] && [ "${1#-}" = "$1" ] || fail option_unknown "$1"
+   email=$1;shift;;
  esac
 done
 [ "$kube_option" = false ] || [ "$kubernetes" = true ] || fail kube_options
@@ -484,6 +488,8 @@ case "$action" in
   compose up -d --wait --wait-timeout 180 || fail start_failed "$self" "$directory"
   probe
   say ready "$origin" "$directory"
+  # The published images come without OpenCode, so only an installation of those says it (engine_program.rs).
+  [ "$action" != install ] || [ "$pull" != true ] || say engine_loading
   # install.sh ends with these steps itself.
   if [ "$action" = install ] && [ -z "${LUMEN_INSTALL_SH:-}" ]; then
    link=$(helper link)
@@ -504,5 +510,7 @@ case "$action" in
  status) compose --profile meet ps;;
  logs) compose --profile meet logs --tail=80 api worker code-runtime web $(compose --profile meet config --services | grep -x lumen-meet);;
  link) helper link;;
+ # For a forgotten password: inside the running server, which alone knows its database.
+ password-link) compose exec -T -e "LUMEN_LANG=$lang" api /usr/local/bin/lumen-backend password-link ${email:+"$email"};;
  certificate) certificate;;
 esac

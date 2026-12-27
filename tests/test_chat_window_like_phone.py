@@ -89,6 +89,7 @@ POST /api/code-library/{id}/runtime/mode
 GET /api/code-library/{id}/runtime/models
 POST /api/code-library/{id}/runtime/open
 GET /api/code-library/{id}/runtime/parallel
+POST /api/code-library/{id}/runtime/preview
 GET /api/code-library/{id}/runtime/turns
 POST /api/code-library/{id}/runtime/turns
 POST /api/code-library/{id}/runtime/turns/stop

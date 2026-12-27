@@ -371,6 +371,7 @@ def test_without_apns_a_chat_message_reaches_the_browser_with_the_name_and_never
     assert message["title"] == "Lumen: Neue Nachricht von Anna"
     assert message["tag"] == f"lumen-chat-{chat}" and message["ring"] is False and message["always"] is False
     assert message["url"].startswith(f"/?app=chat&chat={chat}&message=")
+    assert not message["url"].endswith("=new"), "nothing unread before it: at the message"
     assert "Wortlaut" not in json.dumps(message)
     identity = notice((chat, ben_user["id"]))["id"]
     assert len(first[1]["topic"]) == 32 and first[1]["topic"] != f"lumen-notification-{identity}"
@@ -380,7 +381,10 @@ def test_without_apns_a_chat_message_reaches_the_browser_with_the_name_and_never
     until(lambda: not notice((chat, ben_user["id"]))["push_pending"], "the notice stays open")
 
     write(api, anna, chat, "Noch eine")
-    assert browser.read(service.wait(browser, 3)[2])["tag"] == f"lumen-chat-{chat}"
+    second = browser.read(service.wait(browser, 3)[2])
+    assert second["tag"] == f"lumen-chat-{chat}"
+    # The first is still unread: the tap opens the chat at „Neu ab hier“.
+    assert second["url"] == f"/?app=chat&chat={chat}&message=new"
 
 
 def test_a_gone_browser_is_deleted_a_busy_one_is_kept_and_a_signed_out_one_gets_nothing(server):
@@ -443,6 +447,36 @@ def test_phones_and_browsers_get_one_notice_once(push_service, push_api, case):
     assert browser.read(sent)["title"] == "Lumen: Neue Mitteilungen warten auf dich."
     assert browser.read(sent)["url"] == "/?app=notifications"
     assert "Private" not in json.dumps(browser.read(sent))
+
+
+IPHONE = ("Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) "
+          "Version/18.1 Mobile/15E148 Safari/604.1")
+MAC = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) "
+       "Version/18.1 Safari/605.1.15")
+
+
+@pytest.mark.parametrize("app", ["connected", "deleted", "none"])
+def test_an_iphone_whose_app_is_connected_is_not_told_twice(push_service, push_api, app):
+    """Lumen on the Home Screen of an iPhone takes Web Push as well. Apple's push host says nothing about the device
+    (Safari on a Mac has it too): the iPhone is known by what it said it is when it was switched on."""
+    api, _ = push_api
+    owner, user = account()
+    if app != "none":
+        phone = mobile(user)
+        assert api.put("/api/mobile/push", headers=auth(phone), json={"token": TOKEN, "revision": 0}).status_code == 200
+    iphone, mac = Browser("web.push.apple.com", "/"), Browser("web.push.apple.com", "/")
+    assert switch_on(api, {**auth(owner), "User-Agent": IPHONE}, iphone).status_code == 200
+    assert switch_on(api, {**another_session(user), "User-Agent": MAC}, mac).status_code == 200
+    with connection() as db:
+        identity = db.execute(
+            "INSERT INTO notifications(user_id,data_owner,title,body,kind,push_pending,push_after,push_mode) "
+            "VALUES(%s,%s,'Subject','Message','result',true,now()-interval '1 second','immediate') RETURNING id",
+            (user["id"], user["data_owner"])).fetchone()["id"]
+    case = {"connected": "both", "deleted": "app_deleted", "none": "no_app"}[app]
+    run_native("browsers_contract", user=user["id"], notice=identity, case=case)
+    # One message of switching on, and one for the notice where no app takes it.
+    assert len(push_service.of(mac)) == 2
+    assert len(push_service.of(iphone)) == (1 if app == "connected" else 2)
 
 
 QUESTION = "Wann fährt der letzte Zug?"

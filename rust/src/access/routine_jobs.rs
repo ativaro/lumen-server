@@ -83,6 +83,14 @@ impl Database {
             .rows_affected())
     }
 
+    /// The looks under way (`look`), the oldest first. Read under the clock's lock, which `routine_schedule` holds.
+    pub(crate) async fn routine_looks(&self) -> Result<Vec<Value>, crate::api::ApiError> {
+        let rows: Vec<Json<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',id,'user_id',user_id,'pending',check_pending) FROM routines r WHERE check_pending IS NOT NULL AND EXISTS(SELECT 1 FROM users u WHERE u.id=r.user_id AND u.active) ORDER BY check_pending->>'since'")
+            .fetch_all(&self.pool)
+            .await?;
+        Ok(rows.into_iter().map(|row| row.0).collect())
+    }
+
     pub(crate) async fn routine_schedule(
         &self,
         now: &str,
@@ -234,26 +242,46 @@ impl super::ToolCall {
 }
 
 impl RequestTransaction {
+    /// Before either a look or its turn, lock the Code project of the conversation, if any.
+    pub(crate) async fn woken_project(
+        &mut self,
+        conversation: Uuid,
+    ) -> Result<Option<(Uuid, String)>, crate::api::ApiError> {
+        let project: Option<(Uuid, String)> =
+            sqlx::query_as("SELECT entry_id,session_id FROM code_native_turns WHERE task_id=$1")
+                .bind(conversation)
+                .fetch_optional(self.connection())
+                .await?;
+        let Some((project, session)) = project else {
+            return Ok(None);
+        };
+        if self.session.device != Device::Worker {
+            return Err(Error::Scope.into());
+        }
+        match crate::code_runtime::history::lock_existing(self, project).await {
+            Ok(true) => Ok(Some((project, session))),
+            Ok(false) => Err(Error::Scope.into()),
+            Err(error) if crate::routine_jobs::busy(&error) => Err(crate::api::ApiError(
+                axum::http::StatusCode::CONFLICT,
+                "Das Projekt ist noch beschäftigt.",
+            )),
+            Err(error) => Err(error.into()),
+        }
+    }
+
     /// The ordinary clock already holds the occurrence. Only that transaction
     /// can bind its new turn, before the outbox makes the task dispatchable.
     pub(crate) async fn bind_woken_turn(
         &mut self,
         task: Uuid,
+        conversation: Uuid,
         parent: Uuid,
         due: Option<&str>,
         server: &str,
     ) -> Result<(), crate::api::ApiError> {
-        let project:Option<(Uuid,String)>=sqlx::query_as("SELECT n.entry_id,n.session_id FROM code_native_turns n JOIN tasks t ON t.id=$1 WHERE n.task_id=t.conversation_id")
-            .bind(task).fetch_optional(self.connection()).await?;
-        let Some((project, session)) = project else {
+        let Some((project, session)) = self.woken_project(conversation).await? else {
             return Ok(());
         };
-        if self.session.device != Device::Worker {
-            return Err(Error::Scope.into());
-        }
-        if !crate::code_runtime::history::lock_existing(self, project).await? {
-            return Err(Error::Scope.into());
-        }
         crate::code_runtime::capacity(self, project).await?;
         let prior =
             crate::code_runtime::history::History::load(self, project, &session, None).await?;

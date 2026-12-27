@@ -1169,6 +1169,11 @@ impl Body {
                 let wait = (!ids.is_empty() || later.is_some()).then(||json!({"generation":self.generation,"head":turn.head,"model":ordered,"parts":ids}));
                 // Judged before the task's row is locked: a turn without an answer leaves what it did (below).
                 let result = match (&wait, &reply) { (None, Some(reply)) => answer(reply)?, _ => String::new() };
+                // The engine summarized the conversation in this turn: its result says so.
+                // Any attempt of the turn may be the one that asked: an earlier one whose history was not kept is not in it.
+                let shortened = snapshot.encode().is_ok_and(|saved| {
+                    (1..=self.generation).any(|attempt| engine::summarized(&saved, &history::prompt_id(self.id, attempt)))
+                });
                 let (prior, write, wait) = tokio::task::spawn_blocking(move || {
                     prior.stage(previous, &snapshot, wait.as_ref()).map(|w| (prior, w,wait))
                 }).await.map_err(|_| Failure::Other)?.map_err(hidden)?;
@@ -1222,11 +1227,12 @@ impl Body {
                 let changed: Option<Uuid> = sqlx::query_scalar(
                     "UPDATE tasks SET state='completed',result=$1,
                      engine_trace=jsonb_set(coalesce(engine_trace,'{}'::jsonb)-'code_wait'-'code_left'-'provider','{code_snapshot}',to_jsonb($4::uuid))
-                       ||CASE WHEN $5::jsonb IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('stood_in',$5::jsonb) END,
+                       ||CASE WHEN $5::jsonb IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('stood_in',$5::jsonb) END
+                       ||CASE WHEN $6 THEN '{\"shortened\":true}'::jsonb ELSE '{}'::jsonb END,
                      lease_until=NULL,revision=revision+1,updated=now()
                      WHERE id=$2 AND generation=$3 AND state='running'
                        AND engine_trace->>'code_snapshot' IS NULL AND lease_until>clock_timestamp() RETURNING id")
-                    .bind(&result).bind(self.id).bind(self.generation).bind(write).bind(stood_in)
+                    .bind(&result).bind(self.id).bind(self.generation).bind(write).bind(stood_in).bind(shortened)
                     .fetch_optional(tx.connection()).await?;
                 if changed.is_none() {
                     return Err(shown("Der Code-Auftrag wurde inzwischen beendet."));

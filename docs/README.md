@@ -15,6 +15,7 @@ time; it does not promise that a server running today has the same version.
 | know what Lumen can do | [Get to know Lumen Server](../README.md), [features and limits](../CAPABILITIES.md) |
 | install your own instance | [Build it yourself with `./lumen install --build`](../README.md#build-from-source); [with one command, without building](../README.md#install-with-one-command) |
 | use an existing server | get the server address and a personal invitation from the operator |
+| change or recover your password | [Keeping access to your account](account-access.md) |
 | operate an instance | [Container operation](../deploy/container/README.md), [source code path and operation](../deploy/README.md) |
 | connect a device | [Mobile](mobile-access.md), [devices and data shares](device-data-access.md) |
 | understand which data is shared | [Accounts and resources](account-resources.md), [security limits](../SECURITY.md) |

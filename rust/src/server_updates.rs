@@ -1,6 +1,7 @@
-//! Admin-only bridge to the isolated update service (`updater/`) over its local Unix socket.
-//! The backend holds no registry credentials, signing key or Docker socket. The service's
-//! persistent maintenance marker blocks writes here and holds the worker before it starts jobs.
+//! Admin-only bridge to the isolated update service (`updater/`): over its local Unix socket, or over TCP where
+//! `LUMEN_UPDATER_ADDRESS` names it (a cluster). The backend holds no registry credentials, signing key or Docker
+//! socket. The service's persistent maintenance marker blocks writes here and holds everything that would write on
+//! its own: the worker, the push sender and what the API files or catches up by itself (`opened`).
 
 mod managed;
 use crate::held::Watched as _;
@@ -15,7 +16,7 @@ use axum::http::{HeaderMap, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 
 use crate::access::Database;
 use crate::api::{ApiError, carried};
@@ -40,6 +41,14 @@ pub(crate) fn maintenance() -> bool {
     socket().with_file_name("maintenance").exists()
 }
 
+/// Waits until Lumen has opened after an update or a recovery. What writes on its own in the API waits here, as the
+/// worker and the push sender do, so that a way back loses nothing.
+pub(crate) async fn opened() {
+    while maintenance() {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+}
+
 /// The 503 every write gets while an update or a recovery runs; reads stay available.
 pub(crate) fn held(method: &Method, path: &str) -> Option<Response> {
     if !maintenance()
@@ -56,19 +65,41 @@ pub(crate) fn held(method: &Method, path: &str) -> Option<Response> {
     Some(response)
 }
 
+/// Where the update service of a cluster listens; without an address it is reached on its socket.
+fn service_address() -> Option<String> {
+    std::env::var("LUMEN_UPDATER_ADDRESS")
+        .ok()
+        .filter(|address| !address.is_empty())
+}
+
+/// What is sent to the update service and its one line of answer.
+async fn ask(mut stream: impl AsyncRead + AsyncWrite + Unpin, request: &[u8]) -> Option<Value> {
+    stream.write_all(request).await.ok()?;
+    let mut answer = Vec::new();
+    BufReader::new(stream.take(262_144))
+        .read_until(b'\n', &mut answer)
+        .await
+        .ok()?;
+    serde_json::from_slice(&answer).ok()
+}
+
 async fn exchange(body: Value) -> Result<Value, ApiError> {
     let answer = tokio::time::timeout(Duration::from_secs(10), async {
-        let stream = tokio::net::UnixStream::connect(socket()).await.ok()?;
-        let (read, mut write) = stream.into_split();
         let mut line = serde_json::to_vec(&body).ok()?;
         line.push(b'\n');
-        write.write_all(&line).await.ok()?;
-        let mut answer = Vec::new();
-        BufReader::new(read.take(262_144))
-            .read_until(b'\n', &mut answer)
-            .await
-            .ok()?;
-        serde_json::from_slice::<Value>(&answer).ok()
+        match service_address() {
+            // Over the network the service asks who calls: its word first, on a line of its own.
+            Some(address) => {
+                let word = std::env::var("LUMEN_UPDATER_TOKEN").ok()?;
+                let request = [format!("{}\n", word.trim()).into_bytes(), line].concat();
+                ask(
+                    tokio::net::TcpStream::connect(address).await.ok()?,
+                    &request,
+                )
+                .await
+            }
+            None => ask(tokio::net::UnixStream::connect(socket()).await.ok()?, &line).await,
+        }
     })
     .await
     .ok()
@@ -93,11 +124,7 @@ pub(crate) async fn status(
     name_build(&mut value, running());
     if value["planning"] == true {
         let mut tx = db.worker_transaction().await?;
-        value["active"] = json!(
-            sqlx::query_scalar::<_, i64>(ACTIVE)
-                .fetch_one(&mut *tx)
-                .await?
-        );
+        value["active"] = json!(active(&mut tx).await?);
         // Only the administrator's own paired computers, never other users' names or inventory.
         value["devices"]=json!(sqlx::query_scalar::<_,sqlx::types::Json<Value>>("SELECT jsonb_build_object('name',name,'version',inventory->>'lumen','seen',inventory_seen) FROM devices WHERE user_id=$1 AND kind='desktop' AND NOT removed AND NOT revoked AND disconnected_at IS NULL ORDER BY name")
             .bind(owner).fetch_all(&mut *tx).await?);
@@ -113,18 +140,20 @@ pub(crate) fn name_build(answer: &mut Value, revision: Option<&str>) {
     }
 }
 
+/// A cluster whose offers are pushed in (`managed`): one without the update service.
 fn managed_installation() -> bool {
-    manager(
-        std::env::var("LUMEN_DEPLOYMENT_MANAGER").ok(),
-        std::env::var_os("KUBERNETES_SERVICE_HOST").is_some(),
-    ) == "helm"
+    service_address().is_none()
+        && manager(
+            std::env::var("LUMEN_DEPLOYMENT_MANAGER").ok(),
+            std::env::var_os("KUBERNETES_SERVICE_HOST").is_some(),
+        ) == "helm"
 }
 
 async fn read_status() -> Result<Value, ApiError> {
     if managed_installation() {
         return managed::request(None).await;
     }
-    if !socket().exists() {
+    if service_address().is_none() && !socket().exists() {
         return Ok(json!({"available":false,"manager":"docker"}));
     }
     exchange(json!({"action":"status"})).await
@@ -234,8 +263,9 @@ pub(crate) async fn notify_administrators(db: &Database) -> Result<(), ApiError>
         return Ok(());
     };
     let candidate = status.get("candidate").filter(|c| c.is_object());
-    // A cluster without a candidate has no offer left (way back, install from elsewhere): settle its notices.
-    if candidate.is_none() && status["manager"] != "helm" {
+    // A cluster without the update service has no offer left (way back, install from elsewhere), and neither has a
+    // service without a channel once the offer handed in has run out: nobody brings a new one. Settle their notices.
+    if candidate.is_none() && status["manager"] != "helm" && status["channel"] != false {
         return Ok(());
     }
     let sequence = match candidate {
@@ -334,7 +364,34 @@ pub(crate) async fn notify_administrators(db: &Database) -> Result<(), ApiError>
     Ok(())
 }
 
-const ACTIVE: &str = "SELECT (SELECT count(*) FROM tasks WHERE state IN ('running','device_running','pause_requested')) + (SELECT count(*) FROM procrastinate_jobs WHERE status='doing')";
+/// What runs right now and a restart would cut off. What waits for a person or for a computer to take it over, is paused
+/// or has failed does not count, and a state that a crash could leave behind counts only while it is fresh, so that no
+/// stale row holds an update for good. A step of a code run with a model call is a task; a delay waits in the database.
+const ACTIVE: &str = "SELECT \
+    (SELECT count(*) FROM tasks WHERE state IN ('running','device_running','pause_requested')) \
+  + (SELECT count(*) FROM procrastinate_jobs WHERE status='doing') \
+  + (SELECT count(*) FROM routines WHERE check_pending->>'after' IS NULL \
+        AND (check_pending->>'sent')::timestamptz>=clock_timestamp()-make_interval(secs=>$1)) \
+  + (SELECT count(*) FROM code_block_runs b JOIN users u ON u.id=b.owner_id WHERE u.active AND b.state='running' \
+        AND b.value->'plan'->>'version'='3' AND b.value->'steps'->b.cursor->>'task_id' IS NULL \
+        AND b.value->'steps'->b.cursor->>'until' IS NULL \
+        AND coalesce((b.value->>'model_wait_until')::timestamptz<=clock_timestamp(),true) \
+        AND b.updated>clock_timestamp()-interval '15 minutes') \
+  + (SELECT count(*) FROM drive_uploads WHERE NOT completed AND updated>clock_timestamp()-interval '30 minutes') \
+  + (SELECT count(*) FROM devices WHERE NOT revoked AND backup_state='running' AND backup_seen>clock_timestamp()-interval '15 minutes') \
+  + (SELECT count(*) FROM infrastructure_proposals WHERE state='executing' AND started>clock_timestamp()-interval '12 minutes') \
+  + (SELECT count(*) FROM acts WHERE state IN ('executing','undoing') AND coalesce(decided,created)>clock_timestamp()-interval '8 minutes') \
+  + (SELECT count(*) FROM service_calls WHERE state='executing' AND started>clock_timestamp()-interval '2 minutes') \
+  + (SELECT count(*) FROM vault_use_requests WHERE state='executing' AND started>clock_timestamp()-interval '2 minutes')";
+
+/// The number the update service waits for, and the page shows: `ACTIVE` and the meeting recordings still handed in.
+async fn active(connection: &mut sqlx::PgConnection) -> Result<i64, sqlx::Error> {
+    let stored: i64 = sqlx::query_scalar(ACTIVE)
+        .bind(crate::look::standstill().as_secs_f64())
+        .fetch_one(connection)
+        .await?;
+    Ok(stored + crate::meeting_recording::running() as i64)
+}
 
 async fn probe_active() -> Result<i64, Box<dyn std::error::Error>> {
     let url = std::env::var("LUMEN_DATABASE_URL")?;
@@ -346,7 +403,7 @@ async fn probe_active() -> Result<i64, Box<dyn std::error::Error>> {
         .worker_transaction()
         .await
         .map_err(|_| "Database transaction failed")?;
-    let running: i64 = sqlx::query_scalar(ACTIVE).fetch_one(&mut *tx).await?;
+    let running = active(&mut tx).await?;
     tx.commit().await?;
     db.close().await;
     Ok(running)
@@ -354,7 +411,7 @@ async fn probe_active() -> Result<i64, Box<dyn std::error::Error>> {
 
 /// `lumen-backend update-probe protocol|health|active`, run by the update service inside the
 /// API container: the maintenance protocol, the native API's own status answer, and the number
-/// of running tasks and jobs that must finish before a switch.
+/// of things running that must finish before a switch.
 pub async fn probe(arguments: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     match arguments {
         [what] if what == "protocol" => println!("{PROTOCOL}"),

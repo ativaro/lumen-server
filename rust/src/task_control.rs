@@ -1,6 +1,6 @@
 //! Task state transitions remain fenced by current and originating authorities.
 use crate::{
-    access::{Database, Device, RequestTransaction, Scope},
+    access::{Database, Device, RequestTransaction, Scope, ToolCall},
     api::{ApiError, invalid},
     file_upload::Owner,
     task_create::PROMPT_BODY,
@@ -527,6 +527,80 @@ pub(crate) async fn change_in(
         crate::own_computer::cancelled(uuid(&task["actor_id"])?, id).await;
     }
     Ok(Json(output))
+}
+
+/// What stops with a run of hers: the cards that wait for her (also those of its subtasks, which end with it), the wakes
+/// her permissions left in its conversation and whether it started commands on a computer.
+pub(crate) async fn ends(
+    tx: &mut RequestTransaction,
+    id: Uuid,
+) -> Result<(i64, i64, bool), ApiError> {
+    let wakes = crate::wake::left_behind(tx, id).await?;
+    Ok(sqlx::query_as("SELECT (SELECT count(*) FROM acts WHERE user_id=lumen_uid() AND state='proposed' AND expires>clock_timestamp() AND (task_id=$1 OR lumen_root(task_id)=$1))+(SELECT count(*) FROM assistant_tool_calls WHERE actor_id=lumen_uid() AND decision_state='pending' AND decision_expires>clock_timestamp() AND (task_id=$1 OR lumen_root(task_id)=$1)),(SELECT count(*) FROM routines WHERE id=ANY($2) AND ended IS NULL),EXISTS(SELECT 1 FROM assistant_tool_calls WHERE task_id IN (SELECT lumen_family($1)) AND name='lumen_computer_run')")
+        .bind(id)
+        .bind(wakes)
+        .fetch_one(tx.connection())
+        .await?)
+}
+
+/// Before any card: a run stops only a task of hers that is in her list, still runs and is not the asking run itself
+/// or a part of it. Returns that task.
+pub(crate) async fn check_stop(call: &mut ToolCall) -> Result<Uuid, ApiError> {
+    // Only a run stops here: a paired program has its own cancel, and no run of its own to leave out.
+    let own = call.task_id().ok_or_else(denied)?;
+    let id = call.arguments["task"]
+        .as_str()
+        .and_then(|v| v.parse().ok())
+        .ok_or_else(invalid)?;
+    if call.arguments["action"] != "cancel"
+        || ["entry_id", "run_id", "revision", "step"]
+            .iter()
+            .any(|field| !call.arguments[*field].is_null())
+    {
+        return Err(ApiError(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "Mit task geht nur action cancel, ohne andere Angaben.",
+        ));
+    }
+    let found: Option<(bool, bool)> = sqlx::query_as(concat!("SELECT state NOT IN ('completed','cancelled','failed','interrupted'),id IN (SELECT lumen_family(lumen_root($2))) FROM tasks WHERE id=$1 AND actor_id=lumen_uid() AND NOT dismissed AND ", task_read::listed!("tasks"), " AND data_owner IN ", task_read::shown_to!("$3")))
+        .bind(id)
+        .bind(own)
+        .bind(&call.destination)
+        .fetch_optional(call.request.connection())
+        .await?;
+    match found {
+        None => Err(ApiError(StatusCode::NOT_FOUND, "Auftrag nicht gefunden.")),
+        Some((_, true)) => Err(ApiError(
+            StatusCode::CONFLICT,
+            "Das ist dieser Auftrag selbst. Lumen stoppt nicht seinen eigenen Lauf.",
+        )),
+        Some((false, _)) => Err(ApiError(
+            StatusCode::CONFLICT,
+            "Der Auftrag läuft nicht mehr. Es gibt nichts zu stoppen.",
+        )),
+        Some(_) => Ok(id),
+    }
+}
+
+/// `lumen_code_control` with a `task`: the app's stop button, from a run.
+pub(crate) async fn stop_by_run(db: &Database, mut call: ToolCall) -> Result<Value, ApiError> {
+    let id = check_stop(&mut call).await?;
+    let (waiting, wakes, commands) = ends(&mut call.request, id).await?;
+    call.note(json!({"stands":true})).await?;
+    if let Some(task) = call.task_id().filter(|_| !call.allowed()) {
+        crate::access::leased(&mut call.request, task).await?;
+    }
+    let Json(task) = change_in(db, call.into_request(), id, "cancel").await?;
+    // It ended by itself between the check and the stop. As with the stop button its wakes are ended all the same.
+    if task["state"] != "cancelled" {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Der Auftrag war schon zu Ende, bevor er gestoppt wurde. Wecker, die er hinterlassen hatte, sind trotzdem beendet.",
+        ));
+    }
+    Ok(
+        json!({"stopped":id,"ended":{"waiting_cards":waiting,"wakes":wakes,"computer_commands":commands}}),
+    )
 }
 
 #[derive(Deserialize)]

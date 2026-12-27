@@ -36,11 +36,15 @@ async page=>{
  await page.keyboard.press('Tab');
  const open=page.getByRole('button',{name:'Vorschau öffnen',exact:true});
  assert(await open.evaluate(node=>node===document.activeElement),'Open preview keyboard order');
+ await page.evaluate(()=>{const clear=window.clearInterval.bind(window);window.cleared=0;window.clearInterval=id=>{window.cleared++;clear(id);};});
  const popupPromise=page.waitForEvent('popup');await open.press('Enter');
  const popup=await popupPromise;
  await popup.getByRole('heading',{name:'Synthetische App-Vorschau',exact:true}).waitFor();
  assert(await popup.evaluate(()=>window.opener===null),'Preview must not retain opener');
+ const before=await page.evaluate(()=>window.cleared);
  await popup.close();
+ // Nothing keeps calling a window that is gone.
+ await page.waitForFunction(count=>window.cleared>count,before,{timeout:5000});
  assert(errors.length===0,errors.join('\n'));
  return {passed:true,samples,keyboard:true,previewOpened:true,openerIsolated:true,errors};
 }

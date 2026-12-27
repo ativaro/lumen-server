@@ -24,6 +24,10 @@ const STAGE: ApiError = ApiError(
     StatusCode::SERVICE_UNAVAILABLE,
     "Zwischenspeicher ist nicht verfügbar. Bitte erneut versuchen.",
 );
+const FULL: ApiError = ApiError(
+    StatusCode::INSUFFICIENT_STORAGE,
+    "Auf dem Server ist zu wenig Speicherplatz frei. Schaffe dort Platz oder bitte die Serververwaltung darum, dann lässt sich die Übertragung fortsetzen.",
+);
 const OFFSET: ApiError = ApiError(StatusCode::CONFLICT, "Übertragungsstand neu abfragen.");
 
 pub(crate) struct Transfer {
@@ -404,11 +408,14 @@ pub(crate) async fn check_staging(
     let free = stats.f_bavail.saturating_mul(stats.f_frsize);
     let needed = (remaining as u64)
         .saturating_add(additional)
-        .saturating_add(reserve.max(total.saturating_mul(percent) / 100));
-    if (reserved as u64).saturating_add(additional) > budget || free < needed {
+        .saturating_add(crate::file_storage::free_floor(total, reserve, percent));
+    if free < needed {
+        return Err(FULL);
+    }
+    if (reserved as u64).saturating_add(additional) > budget {
         return Err(ApiError(
             StatusCode::INSUFFICIENT_STORAGE,
-            "Zwischenspeicherreserve oder Budget erreicht. Übertragung kann später fortgesetzt werden.",
+            "Es sind zu viele oder zu große Übertragungen zugleich offen. Warte, bis eine fertig ist, brich eine ab oder bitte die Serververwaltung um Hilfe.",
         ));
     }
     Ok(())
@@ -422,7 +429,7 @@ pub(crate) fn write_chunk(
 ) -> Result<(), ApiError> {
     let io = |error: std::io::Error| {
         if matches!(error.raw_os_error(), Some(28 | 122)) {
-            ApiError(StatusCode::INSUFFICIENT_STORAGE, "Zwischenspeicher voll.")
+            FULL
         } else {
             STAGE
         }

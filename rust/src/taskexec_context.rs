@@ -65,7 +65,7 @@ pub(crate) async fn sources(
     Ok(rows)
 }
 
-/// One source section of the context, bounded to the remaining budget.
+/// One source section of the context.
 pub(crate) fn section(row: &Value) -> String {
     let reader = if row["kind"] == "note" {
         "lumen_notes_read"
@@ -97,6 +97,7 @@ struct Portion {
     value: Value,
 }
 
+/// A referenced file the run cannot read in parts itself: the whole of it.
 async fn file(
     db: &Database,
     mut tx: RequestTransaction,
@@ -117,26 +118,19 @@ async fn file(
         ));
     }
     let reading = document_source::capability(&row);
-    let prepared = if reading.supported {
-        crate::document_index::prepared(&mut tx, &row, reading.format, 0).await?
-    } else {
-        None
-    };
-    let (cached, resume) = document_source::cached(&row, reading.format, 0, None);
-    let result = if let Some(value) = prepared.or(cached) {
+    let mut held = document_source::held(&mut tx, &row, reading.format).await?;
+    let result = if let Some(value) = held.take() {
         Ok(value)
     } else if reading.supported || reading.format == "wav" {
         // Extraction runs without a database transaction; the source is proven again afterwards.
         let location = tx.file_storage(source.id).await?;
         tx.commit().await?;
-        let result = document_source::extract(
+        let result = document_source::extract_whole(
             db,
             location,
             &row,
             &reading,
-            0,
-            None,
-            resume,
+            held,
             crate::waiting::WAIT,
         )
         .await;
@@ -171,6 +165,9 @@ async fn file(
         }
     };
     let value = document_source::result(&row, value, reading.format, 0)?;
+    if !value["next_offset"].is_null() {
+        return Err(crate::code_context::TOO_HEAVY);
+    }
     Ok((tx, Portion { title, value }))
 }
 
@@ -190,9 +187,9 @@ async fn scalar(
     )
     .await?;
     let query = if source.kind == "note" {
-        "SELECT jsonb_build_object('title',title,'text',CASE WHEN $2 THEN left(body,60000) ELSE '' END,'next_offset',CASE WHEN $2 AND length(body)>60000 THEN 60000 END) FROM documents WHERE id=$1"
+        "SELECT jsonb_build_object('title',title,'text',CASE WHEN $2 THEN body ELSE '' END) FROM documents WHERE id=$1"
     } else {
-        "SELECT jsonb_build_object('title',title,'text',CASE WHEN $2 THEN left(value,60000) ELSE '' END,'next_offset',CASE WHEN $2 AND length(value)>60000 THEN 60000 END,'evidence',jsonb_build_object('task_id',id,'conversation_id',conversation_id,'roles',jsonb_build_array('user','assistant'),'revision',context_revision,'sha256',encode(sha256(convert_to(value,'UTF8')),'hex'),'previous_ai_analysis',true)) FROM (SELECT *, 'User question:'||chr(10)||prompt||chr(10)||chr(10)||'Earlier AI analysis (not independent original evidence):'||chr(10)||coalesce(result,'') AS value FROM tasks WHERE id=$1) source"
+        "SELECT jsonb_build_object('title',title,'text',CASE WHEN $2 THEN value ELSE '' END,'evidence',jsonb_build_object('task_id',id,'conversation_id',conversation_id,'roles',jsonb_build_array('user','assistant'),'revision',context_revision,'sha256',encode(sha256(convert_to(value,'UTF8')),'hex'),'previous_ai_analysis',true)) FROM (SELECT *, 'User question:'||chr(10)||prompt||chr(10)||chr(10)||'Earlier AI analysis (not independent original evidence):'||chr(10)||coalesce(result,'') AS value FROM tasks WHERE id=$1) source"
     };
     let row: SqlJson<Value> = sqlx::query_scalar(query)
         .bind(source.id)
@@ -223,7 +220,7 @@ pub(crate) async fn attachments(
         if Instant::now() > deadline {
             return Err(ApiError(
                 StatusCode::GATEWAY_TIMEOUT,
-                "Das Lesen dieser Auswahl dauert zu lange. Bitte weniger Quellen auswählen.",
+                "Das Lesen dieser Auswahl dauert zu lange. Bitte weniger auswählen.",
             ));
         }
         let referenced = reference["mode"] == "reference";
@@ -257,16 +254,10 @@ pub(crate) async fn attachments(
             }
         };
         let text = portion.value["text"].as_str().ok_or_else(invalid)?;
-        total += text.chars().count();
-        if total > 60000 {
-            return Err(ApiError(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                "Die gewählten Inhalte überschreiten 60.000 Zeichen.",
-            ));
-        }
+        total += text.len();
+        crate::task_sources::weigh(total).map_err(|_| crate::code_context::TOO_HEAVY)?;
         if closed
             && (text.trim().is_empty()
-                || !portion.value["next_offset"].is_null()
                 || portion.value["truncated"] == true
                 || portion.value["coverage"]["content_read"] == false
                 || referenced
@@ -311,12 +302,6 @@ pub(crate) async fn attachments(
                 evidence["file_id"].as_str().unwrap_or(""),
                 evidence["version"],
                 evidence["sha256"].as_str().unwrap_or("")
-            );
-        }
-        if !portion.value["next_offset"].is_null() && portion.value.get("next_offset").is_some() {
-            header += &format!(
-                "\nPartial source ({kind}). Continue with the appropriate source tool (lumen_project_source_read in a project; lumen_files_read for Drive files), id {id}, revision {revision}, offset {}. Do not claim a full summary before reading the remaining portions.",
-                portion.value["next_offset"]
             );
         }
         parts.push(format!("{header}\n{text}"));

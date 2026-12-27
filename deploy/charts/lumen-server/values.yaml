@@ -19,6 +19,20 @@ diagnostics:
   ingressAnnotations: {}
   tlsSecretName: ""
 
+# The update service: one click in Lumen installs a signed version and a failed one goes back by itself
+# (docs/server-updates.md). Off by default. It recognises the installed version only by digest-pinned images, and a
+# later `helm upgrade` must not put older images back over an installed one.
+updater:
+  enabled: false
+  image: lumen-server-updater:local
+  # HTTPS address of the signed release. Empty: it is handed in with `lumen-updater offer`.
+  channel: ""
+  # Where the Lumen images of a release live, and the Ed25519 public key (PEM) releases are signed with.
+  registry: ""
+  publicKey: ""
+  # Secret with the key `token`: the access word between Lumen and the service.
+  existingSecret: ""
+
 server:
   origin: http://localhost:18080
   # Separate HTTPS origin for private Code previews, e.g. https://preview.example.org.

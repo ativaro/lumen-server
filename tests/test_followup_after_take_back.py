@@ -140,8 +140,8 @@ def withdrawn(client, source):
 def test_a_note_she_takes_away_by_hand_ends_the_conversation_and_one_she_changes_does_not(reads, by_hand, goes_on, isolated_database, rust_server, monkeypatch):
     """(c) No card, no wake: an answer links a note, she puts it in the bin, changes it or withdraws it from Lumen by hand. A note a run read
     with a tool and may no longer read ends the conversation there (a note it only linked is none): the turn fails, but with a text that says
-    what happened and what she can do, in the words of the memory, naming neither note nor id. A note that only changed ends nothing (the
-    owner's decision of 25.12.2026)."""
+    what happened and what she can do, in the words of the memory, naming neither note nor id. A note that only changed ends nothing: it is
+    read as it stands."""
     client, _ = account()
     source = note(client, TITLE, "Testnotiz", ai_allowed=True)
     monkeypatch.setattr(native_worker, "respond", answering(f"Die [Notiz „{TITLE}“](https://example.test/?note=1) liegt vor.", (lambda: source["id"]) if reads else None))

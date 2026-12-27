@@ -62,8 +62,8 @@ impl Reason {
     /// The booked time ran out while work was still running.
     pub fn busy() -> Self {
         Self::new(
-            "Bis zum Ende der gewählten Zeit liefen noch Aufträge.",
-            "Tasks were still running until the chosen time ended.",
+            "Bis zum Ende der gewählten Zeit lief noch etwas.",
+            "Something was still running until the chosen time ended.",
         )
     }
 

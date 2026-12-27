@@ -1,5 +1,5 @@
 import native_worker
-"""A source chosen again: a note is read as it stands and the conversation goes on (the owner's decision of 25.12.2026); a text confirmed
+"""A source chosen again: a note is read as it stands and the conversation goes on, so that writing in it ends nothing; a text confirmed
 as a copy drops the stale model context, without rewriting history or granting other sources."""
 
 import json

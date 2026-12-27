@@ -140,7 +140,9 @@ pub(crate) async fn process(
             ephemeral: true,
             ..Default::default()
         };
-        let answer = engine::respond(db, &run, "", &Quiet(guard)).await?;
+        let answer = engine::respond(db, &run, "", &Quiet(guard))
+            .await
+            .map_err(engine::given_whole)?;
         translations.extend(parse(&answer, batch).ok_or(Failure::Other)?);
     }
     guard.check().await?;

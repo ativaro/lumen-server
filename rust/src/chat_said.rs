@@ -37,7 +37,11 @@ pub async fn run(db: Database, mut stopped: oneshot::Receiver<()>) {
     loop {
         let found = tokio::select! {
             _ = &mut stopped => break,
-            found = next(&db, &mut places) => found,
+            // Not before Lumen has opened after an update: `next` writes already.
+            found = async {
+                crate::server_updates::opened().await;
+                next(&db, &mut places).await
+            } => found,
         };
         if let Some(one) = found {
             tokio::select! {

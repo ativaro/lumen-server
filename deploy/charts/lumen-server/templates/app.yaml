@@ -85,6 +85,9 @@ spec:
             {{- include "lumen.env" $ | nindent 12 }}
             - name: LUMEN_DEPLOYMENT_MANAGER
               value: helm
+            {{- if $.Values.updater.enabled }}
+            {{- include "lumen.updaterEnv" $ | nindent 12 }}
+            {{- end }}
             {{- if eq $role "api" }}
             # Probes reach the pod address; the web container uses 127.0.0.1.
             - name: LUMEN_RUST_LISTEN

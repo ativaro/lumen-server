@@ -38,7 +38,7 @@ const BESIDE: u64 = 2560 * MIB;
 pub(super) const MOST: usize = 32;
 
 /// Runs at once: what the worker's memory carries. `LUMEN_JOB_CONCURRENCY` names another number.
-pub(super) fn places() -> usize {
+pub(crate) fn places() -> usize {
     static PLACES: LazyLock<usize> = LazyLock::new(|| {
         std::env::var("LUMEN_JOB_CONCURRENCY")
             .ok()
@@ -82,7 +82,7 @@ fn memory() -> u64 {
 
 /// The places one person's runs hold at once: all but a quarter, so that whoever asks next finds one free. Below four
 /// places nothing is held back: the next free place still goes to whoever has fewer waiting (`clock::enqueue`).
-pub(super) fn share(places: usize) -> usize {
+pub(crate) fn share(places: usize) -> usize {
     (places - places / 4).max(1)
 }
 

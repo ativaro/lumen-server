@@ -1266,6 +1266,10 @@ impl Computer {
                     identity("own").unwrap_or(conversation),
                 );
                 let name = identity("job").ok().map(|id| id.simple().to_string());
+                // A folder only looks write into (`look`): nobody reads their old output, one per look.
+                if body["sweep"] == true {
+                    desk.jobs.prune(crate::coderun::projects::cutoff());
+                }
                 let network = body["network"] == true;
                 let (job, port) =
                     self.start(&desk, started_by, command, network, name.as_deref())?;
@@ -1529,6 +1533,39 @@ pub(crate) fn receipt(proof: &[u8]) -> Result<Uuid, ApiError> {
         .ok_or_else(invalid)
 }
 
+/// No turn of the conversation `of` (an SQL expression) is that of an automation's step, and none of `family` was
+/// asked by a program while nobody watched, beside what she confirmed since (`confirmed`, $3).
+fn unprompted(of: &str, family: &str) -> String {
+    format!(
+        "NOT EXISTS(SELECT 1 FROM tasks c WHERE c.id={of} AND starts_with(c.idempotency_key,'block:'))
+             AND NOT EXISTS(SELECT 1 FROM tasks u WHERE {family} AND u.asked AND NOT u.watched AND NOT coalesce(u.device_confirmation_expired AND u.tool_device_id=ANY($3),false))"
+    )
+}
+
+/// `her_run` for the run a routine would start without a watcher, before there is one: its look runs only then
+/// (`look`). The routine is hers alone, and a wake's conversation no other than its runs may use her computer in.
+pub(crate) async fn hers_unwatched(
+    tx: &mut RequestTransaction,
+    routine: Uuid,
+) -> Result<bool, ApiError> {
+    let user = tx.session.id;
+    let confirmed = crate::task_create::confirmed_desktops(tx).await?;
+    let sql = format!(
+        "SELECT EXISTS(SELECT 1 FROM routines r WHERE r.id=$1 AND r.user_id=$2 AND {hers} AND {unprompted})",
+        hers = crate::outflow::hers("r.data_owner"),
+        unprompted = unprompted(
+            "r.wake_conversation",
+            "u.id IN (SELECT lumen_family(c.id) FROM (SELECT id FROM tasks WHERE conversation_id=r.wake_conversation LIMIT 1) c)"
+        ),
+    );
+    Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+        .bind(routine)
+        .bind(user)
+        .bind(confirmed)
+        .fetch_one(tx.connection())
+        .await?)
+}
+
 /// Whether the person watches this run, whether the run is hers to act for her with (her own conversation while she
 /// watches, her own routines and wakes otherwise, never a subtask or for a member), and its conversation. The one
 /// rule for what a run does for her without a watcher: her computer (`admit`) and new files and folders in her Drive
@@ -1549,10 +1586,10 @@ pub(crate) async fn her_run(
         "SELECT t.watched,t.actor_id=$2 AND coalesce(t.initiator_id,t.actor_id)=t.actor_id AND CASE WHEN t.watched THEN t.routine_id IS NULL
            ELSE NOT lumen_awaited(t)
              AND EXISTS(SELECT 1 FROM routines r WHERE r.id=t.routine_id AND r.user_id=$2 AND {hers})
-             AND NOT EXISTS(SELECT 1 FROM tasks c WHERE c.id=t.conversation_id AND starts_with(c.idempotency_key,'block:'))
-             AND NOT EXISTS(SELECT 1 FROM tasks u WHERE u.id IN (SELECT lumen_family(t.id)) AND u.asked AND NOT u.watched AND NOT coalesce(u.device_confirmation_expired AND u.tool_device_id=ANY($3),false))
+             AND {unprompted}
            END,t.conversation_id FROM tasks t WHERE t.id=$1",
         hers = crate::outflow::hers("r.data_owner"),
+        unprompted = unprompted("t.conversation_id", "u.id IN (SELECT lumen_family(t.id))"),
     );
     Ok(sqlx::query_as(sqlx::AssertSqlSafe(sql))
         .bind(task)

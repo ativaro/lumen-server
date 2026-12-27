@@ -4,7 +4,7 @@ import { useEffect, useRef, type RefObject } from "react";
 import { api, stateLabel, waitsForProvider, type Task } from "./api";
 import { useEngine } from "./engine-program";
 import { Answer } from "./answer";
-import { AgainButton, useRerun } from "./conversations";
+import { AgainButton, Shortened, useRerun } from "./conversations";
 import { Way } from "./chat-links";
 import { tr } from "./i18n";
 import { LumenHalo } from "./lumen-halo";
@@ -28,6 +28,8 @@ export type Run = {
   /** The messages the yes of this run marked and that still carry that mark, each with its chat: not always the one
       the question stands in. */
   marked?: Marked[] | null;
+  /** A step of this run, or of the one her permission continued into it, is done and was not taken back. */
+  done?: boolean | null;
   /** Set where this run failed or was stopped and may be repeated from here („Erneut versuchen“); `retried`: it was,
       and the new one stands in its place. */
   revision?: number | null; retried?: boolean;
@@ -102,6 +104,7 @@ export function LumenRun({ run, newest, turn, again, answer, take, unmark, chang
     {run.job ? <p className="muted">{fill("Auftrag „{0}“", run.job)}</p> : run.woken && <p className="muted">{tr("Automatisch fortgesetzt")}</p>}
     {works(run) && <p role="status">{engine || tr(waitsForProvider(run) ? "Wartet auf das Modell" : "Lumen arbeitet …")}</p>}
     {run.result && <Answer text={run.result} headings={3} />}
+    <Shortened task={run}/>
     {run.marked && unmark && <p className="ch-marked">{tr("Markiert.")} <button type="button" className="secondary" onClick={() => unmark(run.marked!)}>{tr("Zurücknehmen")}</button></p>}
     {run.steps ? <TaskSteps task={run.task} state={run.waits_for_part ? "running" : waitsForProvider(run) ? "waiting_provider" : run.state} waiting={run.waiting}>{approvals}</TaskSteps>
       : approvals}
@@ -116,7 +119,7 @@ export function LumenRun({ run, newest, turn, again, answer, take, unmark, chang
       {active(run) && <button type="button" className="ch-quiet" onClick={() => void api(`/tasks/${run.task}/cancel`, {}).then(changed, failed)}>{tr("Stoppen")}</button>}
       {answer && <button type="button" className="secondary" onClick={answer}>{tr("Antworten")}</button>}
       {/* Sent or done already, there is nothing to take over into the chat. */}
-      {run.result && take && !run.sent && !run.cards?.some(card => card.state === "done") && <button type="button" className="secondary" onClick={() => take(run.result!.replace(/!\[([^\]]*)\]\(\/api\/[^)\s]*\)/g, "$1"))}>{tr("Übernehmen")}</button>}
+      {run.result && take && !run.sent && !run.done && !run.cards?.some(card => card.state === "done") && <button type="button" className="secondary" onClick={() => take(run.result!.replace(/!\[([^\]]*)\]\(\/api\/[^)\s]*\)/g, "$1"))}>{tr("Übernehmen")}</button>}
       <Way card={{ kind: "conversation", id: run.task }} className="ch-quiet">{tr("Gespräch öffnen")}</Way>
     </div>}
   </>;

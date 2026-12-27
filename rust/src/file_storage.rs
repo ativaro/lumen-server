@@ -28,6 +28,42 @@ pub(crate) const UNAVAILABLE: ApiError = ApiError(
 );
 const MISSING: ApiError = ApiError(StatusCode::NOT_FOUND, "Datei nicht erreichbar.");
 
+/// What stays free on a disk of `total` bytes, for everything that writes: a tenth, at least 2 GiB and at most
+/// 10 GiB. What the administration set holds instead: bytes and percent, the larger of the two. 10 GiB with 10 percent
+/// is what every storage destination (migration 061) and deployment starts with and is no setting; a fixed 10 GiB is
+/// `10 GiB, 0`, a fixed share of ten percent `0, 10`.
+pub(crate) fn free_floor(total: u64, bytes: u64, percent: u64) -> u64 {
+    const GIB: u64 = 1 << 30;
+    if (bytes, percent) == (10 * GIB, 10) {
+        (total / 10).clamp(2 * GIB, 10 * GIB)
+    } else {
+        bytes.max(total.saturating_mul(percent) / 100)
+    }
+}
+
+#[cfg(test)]
+mod floor_tests {
+    #[test]
+    fn without_a_setting_a_disk_keeps_a_tenth_free_between_2_and_10_gib() {
+        const GIB: u64 = 1 << 30;
+        let floor = super::free_floor;
+        // 10 GiB with 10 percent is what every storage destination and the deployment start with.
+        for (total, kept) in [
+            (20_000_000_000, 2 * GIB),
+            (50 * GIB, 5 * GIB),
+            (4_000_000_000_000, 10 * GIB),
+        ] {
+            assert_eq!(floor(total, 10 * GIB, 10), kept, "{total}");
+        }
+        // What the administration set holds, the larger of the two.
+        assert_eq!(floor(20_000_000_000, 4 * GIB, 0), 4 * GIB);
+        assert_eq!(floor(20_000_000_000, 10 * GIB, 0), 10 * GIB);
+        assert_eq!(floor(4_000_000_000_000, 4 * GIB, 10), 400_000_000_000);
+        assert_eq!(floor(4_000_000_000_000, 10 * GIB, 5), 200_000_000_000);
+        assert_eq!(floor(20_000_000_000, 0, 0), 0);
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct Connector(pub(crate) reqwest::Client);
 impl object_store::client::HttpConnector for Connector {
@@ -137,7 +173,7 @@ pub(crate) fn local_target(
         if dedicated {
             return Err(ApiError(
                 StatusCode::CONFLICT,
-                "Bitte zuerst zusätzlichen geprüften Speicher für Vault und Sicherungen einrichten.",
+                "Bitte zuerst zusätzlichen geprüften Speicher einrichten.",
             ));
         }
         if create {

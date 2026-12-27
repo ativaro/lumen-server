@@ -356,12 +356,26 @@ Subscriptions sind in dieser Brücke nicht freigegeben; sie werden nicht vorget�
 
 ## Private Browser-Vorschau
 
-Die Serververwaltung setzt `LUMEN_CODE_PREVIEW_ORIGIN=https://preview.example.invalid`
-auf API/Worker. Für `*.preview.example.invalid` sind DNS, ein gültiges TLS-Zertifikat
-und ein ausschließlich zum nativen Lumen-Backend (`lumen-proxy-api:8090`) leitender
-Reverse Proxy erforderlich; er reicht den `Host` und WebSocket-Upgrades unverändert durch.
-Diese Adresse darf nicht die Anmeldeadresse sein. Sie wird nicht zur Lumen-Webseite
-weitergeleitet. Idealerweise verwendet die Vorschau eine eigene registrierte Domain.
+**Fertige Seiten brauchen keine Einrichtung.** Ohne Vorschau-Adresse öffnen sich `index.html`
+und ihre relativen Dateien in Lumen, in einem Rahmen, den der Server selbst abschottet:
+keine Anmelde-Cookies, kein Browserspeicher und keine Seiten, Dateien oder Anfragen von außen.
+WebRTC lässt sich im Browser nicht sperren. Öffne deshalb nur Apps, denen du vertraust.
+Verwende relative Pfade (`assets/…`, nicht `/assets/…`).
+
+**Eine App mit eigenem Server** braucht eine Vorschau-Adresse. Die Serververwaltung setzt
+`LUMEN_CODE_PREVIEW_ORIGIN=https://preview.example.invalid` auf API/Worker. Für
+`*.preview.example.invalid` sind DNS, ein gültiges TLS-Zertifikat und ein ausschließlich zum
+nativen Lumen-Backend (`lumen-proxy-api:8090`) leitender Reverse Proxy erforderlich; er
+reicht den `Host` und WebSocket-Upgrades unverändert durch. Mit Docker Compose kommt die
+Zeile in die `.env` der Installation (danach `lumen start`): Der Webserver der Installation
+übernimmt diese Namen dann selbst, mit Lumens eigenem Zertifikat; ein öffentliches
+Platzhalter-Zertifikat braucht eine DNS-Prüfung in einem eigenen Reverse Proxy.
+
+Diese Adresse darf nicht die Anmeldeadresse sein. **Nimm eine eigene Domain**: Eine App auf
+einem Namen unterhalb der Anmeldeadresse (`preview.lumen.example` zu `lumen.example`) kann
+Cookies für die Anmeldeadresse setzen. Das meldet Personen ab oder lässt sie nach dem
+Abmelden als jemand anderes angemeldet erscheinen. Deshalb richtet das
+Installationsprogramm keine Vorschau-Adresse selbst ein.
 
 Jedes geöffnete Vorschaufenster bekommt einen zufälligen eigenen Hostnamen. Deshalb
 teilen zwei Projekte weder Origin noch Cookies. Ein einmaliger Startlink gilt 60
@@ -380,8 +394,8 @@ sie prüfen Rechte bei jeder Nachricht und im Leerlauf jede Sekunde. Text, Binä
 und ausgehandelte Unterprotokolle bleiben erhalten. Pro API-Prozess sind höchstens
 32 Verbindungen und Nachrichten bis 1 MiB zulässig; Warteschlangen sind begrenzt.
 Externe CDN-Ressourcen bleiben durch die Vorschau-CSP gesperrt.
-Ohne diese Betreiber-Einrichtung zeigt die Oberfläche die fehlende Voraussetzung;
-sie verwendet keinen unsicheren Ersatz auf der Lumen-Anmeldeadresse.
+Ohne diese Betreiber-Einrichtung nennt die Oberfläche für Apps mit eigenem Server die
+fehlende Voraussetzung; eine solche App läuft nie auf der Lumen-Anmeldeadresse.
 
 
 ## Erhaltene Veröffentlichungen

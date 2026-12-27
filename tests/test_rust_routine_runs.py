@@ -81,7 +81,10 @@ def test_native_manual_sources_require_live_consent(case, rust_server, channel, 
 
 def test_native_manual_requires_device_and_does_not_expand_generic_creation(case, rust_server):
     client, _, _, path, args = setup(case, "desktop")
-    assert rust_server.post(path, headers=auth(case[0]), json=args).status_code == 403
+    # A session without a device gets an ordinary run of the routine by hand, never a device's Code run.
+    own = rust_server.post(path, headers=auth(case[0]), json=args)
+    assert own.status_code == 200, own.text
+    assert own.json()["tool_device_id"] is None and not own.json()["idempotency_key"].startswith("cr:"), own.text
     generic = rust_server.post("/api/tasks", headers=auth(client), json={"kind": "assistant", "prompt": "Not a routine", "idempotency_key": "cr:" + str(uuid4())})
     assert generic.status_code == 403, generic.text
 

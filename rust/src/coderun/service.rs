@@ -26,7 +26,7 @@ use std::{
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
-const PREVIEW_POLICY: &str = "sandbox allow-scripts; default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; font-src 'self' data:; connect-src 'none'; form-action 'none'; base-uri 'none'";
+pub(crate) const PREVIEW_POLICY: &str = "sandbox allow-scripts allow-forms allow-modals; default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; font-src 'self' data:; connect-src 'none'; form-action 'none'; base-uri 'none'";
 use crate::code_runtime::transfer;
 
 #[derive(Clone)]
@@ -736,8 +736,13 @@ async fn project(
         }
         "import" if post => {
             let (mut archive, interrupted) = upload(body);
-            let created = work!(move |_: &Arc<Projects>, repo: &Arc<Repository>| repo
-                .create(None, Some(&mut archive)));
+            let created = work!(
+                move |_: &Arc<Projects>, repo: &Arc<Repository>| repo.create(
+                    None,
+                    Some(&mut archive),
+                    None
+                )
+            );
             if interrupted.load(Ordering::SeqCst) {
                 return Err(http(400, "Die Dateiübertragung wurde unterbrochen."));
             }
@@ -814,12 +819,13 @@ async fn project(
         "create" if post => {
             let request = payload(body, Some(json!({}))).await?;
             let created = work!(move |_: &Arc<Projects>, repo: &Arc<Repository>| {
-                repo.create(
-                    request["remote"]
-                        .as_str()
-                        .filter(|remote| !remote.is_empty()),
-                    None,
-                )
+                let remote = request["remote"]
+                    .as_str()
+                    .filter(|remote| !remote.is_empty());
+                let access = request["access"]["token"]
+                    .as_str()
+                    .map(|token| (request["access"]["username"].as_str().unwrap_or(""), token));
+                repo.create(remote, None, access)
             })?;
             Ok(reply(200, &json!({"head":created})))
         }

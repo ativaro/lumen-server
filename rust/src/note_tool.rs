@@ -20,16 +20,28 @@ struct Read {
     id: Uuid,
     #[serde(default)]
     offset: usize,
+    /// Which earlier versions there are, instead of the text.
+    #[serde(default)]
+    versions: bool,
 }
 
 const TARGET_DENIED: &str =
     "Das Ziel des Vorschlags ist für das ursprüngliche Code-Gerät nicht freigegeben.";
+const VERSION_ALONE: &str = "version steht allein: ohne title, body, replace und append.";
+const CHANGED: ApiError = ApiError(
+    StatusCode::CONFLICT,
+    "Notiz inzwischen geändert. Aktuelle Fassung laden.",
+);
+const PICTURES_GONE: &str = "Diese Fassung hat Bilder oder Anhänge, die die Notiz nicht mehr hat. Sie lässt sich nur in der Notiz selbst zurückholen.";
 const NOT_ONCE: &str = "Die Stelle steht nicht genau einmal in der Notiz. Lies die Notiz neu und nimm eine längere Stelle, die nur einmal vorkommt.";
 
 pub(crate) async fn read(call: &mut ToolCall) -> Result<Value, ApiError> {
     let args: Read = serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
     crate::infrastructure_guides::note_read_scope(call, args.id).await?;
     let mut note = read_note(call, args.id).await?;
+    if args.versions {
+        return versions(call, &note, args.offset).await;
+    }
     let body = note["body"].as_str().unwrap_or("");
     let length = body.chars().count();
     let part: String = body.chars().skip(args.offset).take(READ_PAGE).collect();
@@ -41,6 +53,26 @@ pub(crate) async fn read(call: &mut ToolCall) -> Result<Value, ApiError> {
             .filter(|end| *end < length)
     );
     Ok(note)
+}
+/// The earlier versions of a note that is hers to read: what a chat only lends has none.
+async fn versions(call: &mut ToolCall, note: &Value, offset: usize) -> Result<Value, ApiError> {
+    let id: Uuid = note["id"]
+        .as_str()
+        .and_then(|id| id.parse().ok())
+        .ok_or_else(invalid)?;
+    let readable: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM documents WHERE id=$1 AND kind='note' AND ai_allowed AND NOT deleted)")
+        .bind(id)
+        .fetch_one(call.request.connection())
+        .await?;
+    if !readable || crate::chat_note::others_read(call).await? {
+        return Err(crate::chat_note::NOT_OPEN);
+    }
+    let offset = i64::try_from(offset).map_err(|_| invalid())?;
+    let rows = crate::notes::earlier(&mut call.request, id, offset).await?;
+    let rows: Vec<Value> = rows.into_iter().map(|row| row.0).collect();
+    Ok(
+        json!({"id": id, "revision": note["revision"], "holds_foreign": note["holds_foreign"], "versions": rows}),
+    )
 }
 async fn read_note(call: &mut ToolCall, id: Uuid) -> Result<Value, ApiError> {
     if crate::chat_note::others_read(call).await? {
@@ -85,6 +117,8 @@ struct Edit {
     body: Option<String>,
     replace: Option<Replace>,
     append: Option<String>,
+    /// Instead of the three above: the title and text of this earlier version.
+    version: Option<i64>,
     #[serde(default)]
     reason: String,
     #[serde(default)]
@@ -143,10 +177,7 @@ fn current(note: &Value, read: i64) -> Result<i64, ApiError> {
     note["revision"]
         .as_i64()
         .filter(|now| (1..=*now).contains(&read))
-        .ok_or(ApiError(
-            StatusCode::CONFLICT,
-            "Notiz inzwischen geändert. Aktuelle Fassung laden.",
-        ))
+        .ok_or(CHANGED)
 }
 
 /// What a call asks of one note: the text it is to have afterwards.
@@ -220,6 +251,15 @@ pub(crate) async fn propose(call: &mut ToolCall) -> Result<Value, ApiError> {
         )
     } else {
         let args: Edit = serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
+        // Beside other words one of the two would be dropped without a word.
+        if args.version.is_some()
+            && (args.title.is_some()
+                || args.body.is_some()
+                || args.replace.is_some()
+                || args.append.is_some())
+        {
+            return Err(ApiError(StatusCode::UNPROCESSABLE_ENTITY, VERSION_ALONE));
+        }
         // Before the note's text is looked at: whether a passage stands in it is its content.
         crate::infrastructure_guides::note_scope(call, None, Some(args.id)).await?;
         // A note only the chat lets her change: the text alone, proposed to her and saved there.
@@ -247,6 +287,26 @@ pub(crate) async fn propose(call: &mut ToolCall) -> Result<Value, ApiError> {
             return crate::chat_note::propose(call, &note, body, &args.reason).await;
         }
         let (revision, title, body, composed) = match (args.body, args.replace, args.append) {
+            // An earlier version again. Nobody typed its text, so its length asks no read of the whole.
+            (None, None, None) if args.version.is_some() => {
+                let note = read_note(call, args.id).await?;
+                if note["revision"] != args.revision {
+                    return Err(CHANGED);
+                }
+                let (title, body, whole): (String, String, bool) = sqlx::query_as(
+                    "SELECT v.title,v.body,d.note_assets@>v.note_assets FROM note_versions v JOIN documents d ON d.id=v.document_id WHERE v.document_id=$1 AND v.revision=$2",
+                )
+                .bind(args.id)
+                .bind(args.version)
+                .fetch_optional(call.request.connection())
+                .await?
+                .ok_or(ApiError(StatusCode::NOT_FOUND, "Version nicht gefunden."))?;
+                // A proposal carries title and text; pictures the note no longer has would stay missing.
+                if !whole {
+                    return Err(ApiError(StatusCode::CONFLICT, PICTURES_GONE));
+                }
+                (args.revision, title, body, true)
+            }
             (Some(body), None, None) => {
                 (args.revision, args.title.ok_or_else(invalid)?, body, false)
             }

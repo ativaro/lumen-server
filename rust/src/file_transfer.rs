@@ -77,6 +77,14 @@ const CHANGED_SINCE: ApiError = ApiError(
     StatusCode::CONFLICT,
     "Die Datei auf Lumens Rechner wurde seit dem Vorschlag geändert. Nichts wurde gespeichert.",
 );
+const NOT_BOTH: ApiError = ApiError(
+    StatusCode::UNPROCESSABLE_ENTITY,
+    "Eine neue Fassung braucht path, sha256 und changes, eine frühere nur version.",
+);
+const NOT_EARLIER: ApiError = ApiError(
+    StatusCode::NOT_FOUND,
+    "Das ist keine frühere Fassung dieser Datei.",
+);
 const NOT_WRITABLE: ApiError = ApiError(
     StatusCode::FORBIDDEN,
     "Dieser Inhalt ist nicht zum Bearbeiten freigegeben.",
@@ -591,6 +599,57 @@ struct Update {
     sha256: String,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Earlier {
+    id: Uuid,
+    revision: i64,
+    version: Uuid,
+}
+
+/// `lumen_drive_update` with `version`: an earlier version of the file is the file again, as „Als neue Fassung“ does in
+/// the app. What stands now stays a version, and the way back brings it up again.
+async fn restore(
+    database: &Database,
+    mut call: ToolCall,
+    operation: Uuid,
+) -> Result<Value, ApiError> {
+    let Earlier {
+        id,
+        revision,
+        version,
+    } = serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
+    let (id, revision, _) = crate::acts::chain_file(&mut call, id, revision).await?;
+    replaceable(database, &mut call, id, revision).await?;
+    let sha256: String = sqlx::query_scalar("SELECT o.sha256 FROM files o JOIN files c ON c.id=$2 AND c.data_owner=o.data_owner AND c.family=o.family WHERE o.id=$1 AND o.id<>c.id")
+        .bind(version)
+        .bind(id)
+        .fetch_optional(call.request.connection())
+        .await?
+        .ok_or(NOT_EARLIER)?;
+    let mut call = match crate::acts::hold(database, call, Some(operation)).await? {
+        crate::acts::Hold::Goes(call) => call,
+        crate::acts::Hold::Taken(waits) => return Ok(waits),
+    };
+    let _slot = database
+        .upload_slot_now()
+        .map_err(|error| ApiError(StatusCode::CONFLICT, error.1))?;
+    let mut saved = crate::file_copy::restore_in(database, &mut call.request, version, id).await?;
+    let new = saved["id"].clone();
+    saved["open_url"] = json!(format!(
+        "/?app=reader&file={}",
+        new.as_str().unwrap_or_default()
+    ));
+    crate::drive::pictures(call.request.connection(), &mut saved).await?;
+    crate::acts::way_back(
+        call.allowed(),
+        &mut saved,
+        |saved| json!({"op":"version","file":new,"previous":id,"at":revision,"now":saved["revision"],"sha256":sha256}),
+    );
+    call.finish().await?;
+    Ok(saved)
+}
+
 /// The Drive file `id` as it can take a new version now: hers to change, still the file, as it was at `revision`.
 async fn replaceable(
     database: &Database,
@@ -628,6 +687,16 @@ pub(crate) async fn update(
         StatusCode::FORBIDDEN,
         "Dateien überträgt Lumen nur innerhalb eines Auftrags.",
     ))?;
+    if !call.arguments["version"].is_null() {
+        return restore(database, call, operation).await;
+    }
+    // She reads `changes` before she allows; the contract cannot require it beside `version`.
+    if ["path", "sha256", "changes"]
+        .iter()
+        .any(|field| call.arguments[*field].is_null())
+    {
+        return Err(NOT_BOTH);
+    }
     let Update {
         id,
         revision,

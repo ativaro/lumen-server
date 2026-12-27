@@ -33,6 +33,8 @@ type Status = {
   /** The running build, also where no release manager offers anything. */
   revision?: string;
   manager: string;
+  /** False where an update service has no channel to look into: new versions are pushed to it. */
+  channel?: boolean;
   renews?: boolean;
   current?: Release;
   previous?: Release;
@@ -239,14 +241,18 @@ export function ServerUpdates({ active: visible = true, before }: {
     }
   }
   const s = status,
-    cluster = s?.manager === "helm";
-  const role = tr(cluster ? "Cluster · Release-Verwaltung" : "Docker · Lumen-Updater");
+    // "helm": offers are pushed into a cluster and its release computer installs them. The update service says
+    // "docker" or "kubernetes": the same steps and buttons, and only Docker has commands for its server.
+    cluster = s?.manager === "helm",
+    docker = s?.manager === "docker",
+    pushed = cluster || s?.channel === false;
+  const role = tr(cluster ? "Cluster · Release-Verwaltung" : docker ? "Docker · Lumen-Updater" : "Cluster · Lumen-Updater");
   const phase = s?.phase ?? "",
     plan = s?.plan;
   const candidate = s?.candidate?.sequence !== s?.current?.sequence ? s?.candidate : undefined;
   const bridges = candidate?.bridges ?? s?.current?.bridges;
   const blocked = !!s?.bridge_blocked;
-  const automatic = s?.mode === "automatic" && !bridges;
+  const automatic = s?.mode === "automatic";
   const versions = (key: keyof BridgeVersions) =>
     [...new Set([s?.current?.bridges?.[key].version, candidate?.bridges?.[key].version].filter(Boolean))].join(" → ");
   const ready = !!candidate && candidate.sequence === s?.downloaded,
@@ -279,22 +285,20 @@ export function ServerUpdates({ active: visible = true, before }: {
     ? tr("Ältere Version auf") + " " + affected.map((d) => "„" + d.name + "“").join(", ")
     : "";
   const deviceDetail = impact ?? tr("Empfohlenes Minimum") + " · Lumen Desktop " + minimum;
-  const active = s?.active,
-    activity =
-      active == null
-        ? tr("Läuft noch ein Auftrag, wartet Lumen, bis er fertig ist.")
-        : active === 0
-          ? tr("Gerade läuft kein Auftrag.")
-          : active === 1
-            ? tr("Ein Auftrag läuft noch. Lumen wartet, bis er fertig ist.")
-            : tr("{0} Aufträge laufen noch. Lumen wartet, bis sie fertig sind.").replace("{0}", String(active));
+  // What a restart would cut off is more than tasks (uploads, recordings …): the sentences name no kind.
+  const activity =
+    s?.active == null
+      ? tr("Läuft noch etwas, wartet Lumen, bis es fertig ist.")
+      : s.active === 0
+        ? tr("Gerade läuft nichts, worauf Lumen warten muss.")
+        : tr("Es läuft noch etwas. Lumen wartet, bis es fertig ist.");
   const consequences = JSON.stringify([deviceRisk, s?.mode, s?.returnable]);
   // After a way back the page is older than the sentence, so it brings its English along. One without is the
   // update service's own, whose English is in the catalogue.
   const why = s?.reason ? (s.reason.en && !locale().startsWith("de") ? s.reason.en : tr(s.reason.de)) : "";
   function open(panel: Panel, target = candidate) {
     setDialog({ panel, target, offer: s?.offer, impact: consequences });
-    setMode(bridges && s?.mode === "automatic" ? "download" : (s?.mode ?? "notify"));
+    setMode(s?.mode ?? "notify");
     setHour(s?.hour ?? 3);
   }
 
@@ -316,7 +320,7 @@ export function ServerUpdates({ active: visible = true, before }: {
       return [failedTitle, tr("Die vorige Version wird wiederhergestellt. Diese Seite macht von selbst weiter.")];
     if (running) {
       if (phase === "waiting")
-        return [why ? tr("Das Update wartet noch") : tr("Lumen wartet auf laufende Aufträge"), why || activity, tr("Danach geht es von selbst weiter.")];
+        return [why ? tr("Das Update wartet noch") : tr("Lumen wartet, bis nichts mehr läuft"), why || activity, tr("Danach geht es von selbst weiter.")];
       if (phase === "downloading") return [tr("Update wird geladen"), tr("Du kannst weiterarbeiten.")];
       if (phase === "scheduled") {
         if (!cluster) return [tr("Update beginnt gleich"), tr("Lumen fängt in wenigen Augenblicken an.")];
@@ -351,7 +355,7 @@ export function ServerUpdates({ active: visible = true, before }: {
       return [
         impossible,
         tr(
-          cluster
+          pushed
             ? "Es ist abgelaufen. Lumen meldet sich, sobald es wieder bereitliegt."
             : "Die Prüfung ist fehlgeschlagen. Lumen bleibt, wie es ist. Suche später noch einmal.",
         ),
@@ -395,9 +399,9 @@ export function ServerUpdates({ active: visible = true, before }: {
   // A tick reads as done: a version that waits has the download sign.
   const Mark = running || offline ? LoaderCircle : wrong ? CircleAlert : candidate ? ArrowDownToLine : CircleCheck;
   const version = named(s?.current);
-  // A cluster has no look of its own: its time says when the last new version was reported.
+  // Without a channel nothing looks: the time says when the last new version was reported.
   const checked = s?.checked_at
-    ? tr(cluster ? "Letzte neue Version gemeldet" : "Zuletzt nachgesehen") + ": " + stamp(s.checked_at)
+    ? tr(pushed ? "Letzte neue Version gemeldet" : "Zuletzt nachgesehen") + ": " + stamp(s.checked_at)
     : "";
 
   const panel = dialog?.panel,
@@ -413,14 +417,14 @@ export function ServerUpdates({ active: visible = true, before }: {
   // What the one confirmation says, for now and for later alike.
   const effects = (
     <>
-      <p>{tr("Lumen ist dabei kurz nicht erreichbar. Vorher werden deine Daten gesichert.")}</p>
+      <p>{tr("Lumen ist dabei kurz nicht erreichbar. Vorher sichert Lumen, was es für den Weg zurück braucht.")}</p>
       <p>
         {scheduling ? (
           <>
             {activity} {tr("Dauert das länger als eine Stunde, wird nichts installiert.")}
           </>
         ) : (
-          tr("Läuft noch ein Auftrag, wird das Update verschoben.")
+          tr("Läuft noch etwas, wird das Update verschoben.")
         )}
       </p>
       {deviceRisk && (
@@ -431,7 +435,6 @@ export function ServerUpdates({ active: visible = true, before }: {
       {panel !== "rollback" && s?.returnable === false && (
         <p>{tr("Zurück geht es danach nur aus einer Sicherung. Neuere Änderungen können dabei verloren gehen.")}</p>
       )}
-      {bridges && <p>{tr("Lumen prüft dabei Mail, Kalender und Kontakte. Es wird keine E-Mail verschickt.")}</p>}
       {scheduling && automatic && (
         <p>{tr("Danach installiert Lumen neue Versionen nicht mehr von selbst, sondern lädt sie nur.")}</p>
       )}
@@ -462,13 +465,13 @@ export function ServerUpdates({ active: visible = true, before }: {
       {!s && !error && <p role="status">{tr("Update-Dienst wird geladen …")}</p>}
       {s && !s.available && (
         <div className="su-setup">
-          <p>{tr(cluster ? "Es liegt noch kein Update vor." : "Updates sind noch nicht eingerichtet. Einmalig am Server starten:")}</p>
-          {!cluster && <code>sudo /srv/lumen/lumen updates start</code>}
-          {(s.revision || !cluster) && (
+          <p>{tr(docker ? "Updates sind noch nicht eingerichtet. Einmalig am Server starten:" : "Es liegt noch kein Update vor.")}</p>
+          {docker && <code>sudo /srv/lumen/lumen updates start</code>}
+          {(s.revision || docker) && (
             <details className="su-tech">
               <summary>{tr("Technische Details")}</summary>
               {s.revision && <dl>{fact("Installierte Version", s.revision.slice(0, 9))}</dl>}
-              {!cluster && (
+              {docker && (
                 <p>
                   {tr(
                     "Ein eigener oder privater Kanal wird am Server mit sudo /srv/lumen/lumen updates configure eingerichtet. Zugangsdaten gehören ausschließlich dorthin.",
@@ -481,7 +484,7 @@ export function ServerUpdates({ active: visible = true, before }: {
       )}
       {s?.available && (
         <>
-          {!s.renews && !cluster && (
+          {!s.renews && docker && (
             <>
               <p>
                 {tr(
@@ -553,12 +556,15 @@ export function ServerUpdates({ active: visible = true, before }: {
                       )}
                     </>
                   ) : null}
-                  {!cluster && (!candidate || s.invalid || phase === "failed") && (
-                    <button className="secondary" disabled={busy} onClick={() => void send({ action: "check" })}>
-                      <RefreshCw size={16} />
-                      {tr("Nach Updates suchen")}
-                    </button>
-                  )}
+                  {!cluster && (!candidate || s.invalid || phase === "failed" || phase === "recovered") &&
+                    (pushed ? (
+                      <p>{tr("Neue Versionen erscheinen hier von selbst.")}</p>
+                    ) : (
+                      <button className="secondary" disabled={busy} onClick={() => void send({ action: "check" })}>
+                        <RefreshCw size={16} />
+                        {tr("Nach Updates suchen")}
+                      </button>
+                    ))}
                 </>
               ) : null}
             </div>
@@ -648,7 +654,9 @@ export function ServerUpdates({ active: visible = true, before }: {
                   tr(
                     cluster
                       ? "Die Dateien ship-*.log auf dem Rechner, der die Updates einspielt"
-                      : "updater/diagnostic.json im Datenordner von Lumen auf dem Server",
+                      : docker
+                        ? "updater/diagnostic.json im Datenordner von Lumen auf dem Server"
+                        : "updater/diagnostic.json auf dem Datenträger des Update-Dienstes",
                   ),
               )}
               {fact("Sicherung", s.snapshot)}
@@ -724,7 +732,7 @@ export function ServerUpdates({ active: visible = true, before }: {
                 <select value={mode} onChange={(e) => setMode(e.target.value)}>
                   <option value="notify">{tr("Nur Bescheid sagen")}</option>
                   <option value="download">{tr("Herunterladen, ich installiere selbst")}</option>
-                  {!bridges && <option value="automatic">{tr("Jeden Tag von selbst installieren")}</option>}
+                  <option value="automatic">{tr("Jeden Tag von selbst installieren")}</option>
                 </select>
               </label>
               {mode === "automatic" && (

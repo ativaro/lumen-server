@@ -10,7 +10,7 @@ import pytest
 import tool_dispatch
 from database import connection
 from test_chat import CHATS, group, ok, send, show
-from test_chat_lumen import claimed, decide as decide_card, parked, people, person, turns, waiting  # noqa: F401
+from test_chat_lumen import asks_alone, claimed, decide as decide_card, finished, parked, people, person, turns, waiting  # noqa: F401
 from test_chat_made import asks_about
 from test_held_changes import decide, steps
 from test_inbox import setup
@@ -148,6 +148,30 @@ def test_a_message_sent_and_a_mark_set_by_her_yes_are_lines_under_the_message(pe
     assert show(ben, chat)["runs"] == []
     with connection(ben.id) as db:
         assert db.execute("SELECT count(*) n FROM chat_runs").fetchone()["n"] == 0
+
+
+def test_a_run_whose_steps_are_done_says_so_also_where_her_yes_continued_it(people):
+    """`done`: its answer reports what was done, so there is nothing to take over into the chat (`chat-lumen.tsx`)."""
+    anna, ben, _ = people
+    chat = group(anna, ben)
+    ok(send(ben, chat, "Das Angebot brauche ich bis Freitag."))
+    ok(asks_alone(anna, chat, "Erinnere mich in drei Tagen ans Angebot."))
+    task = claimed(turns(anna)[-1]["id"])
+    tool_dispatch.invoke(task, "lumen_chat_read", dict(chat=chat))
+    due = (datetime.now(timezone.utc) + timedelta(days=3)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    tool_dispatch.invoke(task, "lumen_notification_remind", dict(title="Angebot prüfen", due=due))
+
+    def done():
+        return {row["task"]: row["done"] for row in show(anna, chat)["runs"]}
+
+    assert done() == {str(task["id"]): False}  # it waits for her
+    finished(task["id"])
+    step, = steps(anna, task)
+    assert decide(anna, step)["state"] == "done"
+    runs = done()
+    assert len(runs) == 2 and all(runs.values()), runs  # the turn her yes continued only reports it
+    ok(anna.client.post(f"/api/acts/{step['id']}/undo", json={}))
+    assert not any(done().values())
 
 
 def test_a_draft_and_an_event_of_a_run_lead_back_to_the_message(monkeypatch, tmp_path):

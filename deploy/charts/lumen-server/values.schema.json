@@ -50,6 +50,18 @@
       }
     },
     "networkPolicy": {"type": "object", "properties": {"enabled": {"type": "boolean"}}},
+    "updater": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "image": {"type": "string", "minLength": 1},
+        "channel": {"type": "string", "pattern": "^(https://[^\\s]+)?$"},
+        "registry": {"type": "string"},
+        "publicKey": {"type": "string"},
+        "existingSecret": {"type": "string"}
+      }
+    },
     "jobConcurrency": {"type": ["integer", "null"], "minimum": 1, "maximum": 64},
     "extraEnv": {"type": "array"},
     "extraVolumes": {"type": "array"},

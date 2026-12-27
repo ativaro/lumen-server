@@ -15,19 +15,20 @@ import { openQuestion } from "./service-question";
 
 export type Notice = { id:number; task_id:string|null; title:string; body:string; source_key?:string|null;
   created:string; updated?:string; kind?:string; /** Of a reminder: the key it was made under, which names it in "In Chat & Meet". */ reminder_key?:string|null; origin?:NoticeOrigin;source_current?:boolean; resolved?:boolean; read:boolean; archived:boolean; snoozed_until:string|null; state_revision:number; attention:boolean; proactive:boolean };
-export type NoticeOrigin = { kind: 'server_update'|'task'|'service_call'|'project'|'code_run'|'file'|'note'|'inbox_message'|'inbox_draft'|'calendar_event'|'inbox_task'|'infrastructure'|'routine'|'act'|'chat'|'inbox_account'|'service_question'; id:string; item_id?:string;item_ref?:string;meeting?:string;occurrence?:string;due?:string;starts_at?:string;event_revision?:number;
+export type NoticeOrigin = { kind: 'server_update'|'task'|'service_call'|'project'|'code_run'|'file'|'note'|'inbox_message'|'inbox_draft'|'calendar_event'|'inbox_task'|'infrastructure'|'routine'|'act'|'chat'|'inbox_account'|'service_question'; id:string; item_id?:string;item_ref?:string;/** A chat with unread messages before the newest: opens at „Neu ab hier“. */new?:boolean;meeting?:string;occurrence?:string;due?:string;starts_at?:string;event_revision?:number;
   // A Mitteilung of a Bestand someone shares with the person: whose it is.
   owner?:string;
   // A Mitteilung of a run of a chat: it is told there, at her question's message or in her own window beside the chat.
   chat?:string;chat_message?:number };
 // What the server words itself, told apart by the key it gave the notice. What the person or the model wrote stays.
-const ownTitle=/^(infrastructure|meeting-recording:|inbox-send:|inbox:(?!mail:)|meeting:|chat:|code-approval:|server-update:|task-approval:|task-problem:|routine\.schedule:|wake\.|act:|account-sign-in:|service-question:)/;
-const ownBody=/^(infrastructure|meeting-recording:|inbox-send:|inbox:(notice-problem|reply):|code-approval:|server-update:|task-approval:|task-problem:|task-result:|routine\.schedule:|wake\.|act:|account-sign-in:|service-question:)/;
+const ownTitle=/^(infrastructure|meeting-recording:|inbox-send:|inbox:(?!mail:)|meeting:|chat:|code-approval:|server-update:|task-approval:|task-problem:|routine\.schedule:|routine\.check|wake\.|act:|account-sign-in:|service-question:|password-link:)/;
+const ownBody=/^(infrastructure|meeting-recording:|inbox-send:|inbox:(notice-problem|reply):|code-approval:|server-update:|task-approval:|task-problem:|task-result:|routine\.schedule:|wake\.|act:|account-sign-in:|service-question:|password-link:)/;
 const titleSaid=(row:Notice)=>ownTitle.test(row.source_key??'')||['Neue Nachricht','Dein Auftrag'].includes(row.title)&&/^(inbox|task-result):/.test(row.source_key??'')?tr(row.title):row.title;
 // A chat's or meeting's body is „Von <name>“: too short for a pattern, so only its word is translated.
+// A look that fails (`routine.check`): the reason, and below it what the command printed, which stays as printed.
 // Update notices and waiting recordings name no thing; their key says that they lead to the updates page or to Drive.
 const leads=(row:Notice):Notice['origin']=>/^server-update:/.test(row.source_key??'')?{kind:'server_update',id:''}:/^meeting-recording:/.test(row.source_key??'')?{kind:'file',id:''}:row.origin;
-const bodySaid=(row:Notice)=>/^(chat|meeting):/.test(row.source_key??'')?row.body.replace(/^Von(?= )/,()=>tr('Von')):ownBody.test(row.source_key??'')?tr(row.body):row.body;
+const bodySaid=(row:Notice)=>/^(chat|meeting):/.test(row.source_key??'')?row.body.replace(/^Von(?= )/,()=>tr('Von')):/^routine\.check/.test(row.source_key??'')?row.body.replace(/^.*/,line=>tr(line)):ownBody.test(row.source_key??'')?tr(row.body):row.body;
 export type NoticeDraft = { prompt:string; parent_id:string|null; origin:NoticeOrigin|Record<string,never> };
 type Inbox = { items:Notice[]; next:number|null; unread:number };
 export function NotificationPreferences() {

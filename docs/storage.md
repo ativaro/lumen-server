@@ -3,13 +3,14 @@
 Under **Settings → Administration → Storage locations**, the server administration manages storage targets and five classes:
 
 - **User files** (`data`): new Drive uploads, new file versions and deliberately saved copies.
-- **Photos** (`photos`): new photo originals and previews; its own explicitly
-  assigned storage, independent of the logical Drive library folder.
+- **Photos** (`photos`): new photo originals and previews; its own assignment,
+  independent of the logical Drive library folder. It starts on the same target as
+  user files.
 - **App data** (`app_data`): new conversation context files, note attachments and generated reports/audio files. Memory and note texts stay in PostgreSQL.
-- **Vaults** (`vault`): encrypted KDBX versions; active only after a separate checked target has been set up.
+- **Vaults** (`vault`): encrypted KDBX versions. Like Photos they start on the same target as user files; a target of their own is recommended.
 - **Backups**: restic repositories of newly connected devices. Already connected devices keep their target, also when restored onto another device.
 
-The PostgreSQL database, note texts and temporary processing stay local. This is not a moving of the whole server data directory. User/app files may stay local. New Photos targets, vaults and backups explicitly need additional storage; the previous local restic service stays readable for restores. Existing files are linked with `local-data`, existing devices with `local-backup`. A new default moves no data. Older versions also stay readable at their original target.
+The PostgreSQL database, note texts and temporary processing stay local. This is not a moving of the whole server data directory. User files, Photos, vaults and app files may stay on the server's own disk; without a backup there is then no second copy if that disk fails. Backups need additional storage (and so does every class with `LUMEN_EXTERNAL_CONTENT_ONLY=true`); the previous local restic service stays readable for restores. Existing files are linked with `local-data`, existing devices with `local-backup`. A new default moves no data. Older versions also stay readable at their original target.
 
 ## Large device backups
 
@@ -161,9 +162,11 @@ Version `6b9f60a`: 169 tests passed, 6 optional tests skipped; NAS/S3 and restic
 
 ## Storage requirement and encryption (migration 061)
 
-**Vault → Set up storage** guides you through selecting, checking and activating an
-additional volume, NAS or S3 target. A second folder on the same
-file system partition as `LUMEN_DATA` is refused for vaults and backups.
+A vault works on the normal storage right away. To give vaults a storage of their
+own, choose the target under **Settings → Administration → Storage locations**.
+Backups still need an additional volume, NAS or S3 target; a second folder on the
+same file system partition as `LUMEN_DATA` is refused for them. Migration 478 only
+adds the assignments that are missing; a target chosen before stays, and no file is moved.
 Device repositories that have not been initialized can switch to the
 new default target at the next restic init, after the previous target has safely confirmed
 with 404. Local repositories that already exist stay readable; moving them is not
@@ -192,7 +195,8 @@ Old Drive objects are marked for deletion only after a successful switch;
 database vault bytes are removed in the same transaction. Old database pages
 can continue to take up space until PostgreSQL cleanup.
 
-Per target: 100 GiB budget and max(10 GiB, 10 %) free reserve as the default, adjustable in
+Per target: 100 GiB budget and, as the default free reserve, a tenth of the disk, at least 2 GiB and at most 10 GiB.
+Both are adjustable in
 the UI. Warning from 80 % of budget; when the limits are reached, writing pauses. Data already
 readable stays reachable. S3 offers only budget control, no assured
 physical free space measurement. Failing targets never get a local replacement.
@@ -221,12 +225,15 @@ file system**. Admission and write operations are serialized per server/file sys
 Independent third-party programs can still consume free space.
 
 - `LUMEN_DRIVE_STAGE_BUDGET_BYTES`: at most 10 GiB of active transfers in total.
-- `LUMEN_DRIVE_STAGE_RESERVE_BYTES`: leave at least 10 GiB free.
-- `LUMEN_DRIVE_STAGE_RESERVE_PERCENT`: leave at least 10 percent of the actual
-  file system capacity free; the larger of the two reserves applies.
+- `LUMEN_DRIVE_STAGE_RESERVE_BYTES` and `LUMEN_DRIVE_STAGE_RESERVE_PERCENT`: what
+  stays free, in bytes and in percent of the actual file system capacity; the larger
+  of the two applies.
 
-These deployment values must explicitly be adapted to the size of the data volume;
-on small dedicated PVCs the default otherwise blocks new transfers.
+Without a setting, a tenth of the file system stays free, at least 2 GiB and at most
+10 GiB. The same rule applies to every storage destination. `10737418240` bytes with
+`10` percent is what destinations and deployments start with and counts as no
+setting; a fixed 10 GiB is `10737418240` with `0` percent, a fixed share of 10 percent
+is `0` bytes with `10` percent.
 The reserve also protects database/engine/logs, provided they use the same file system.
 It is independent of the free space of the external target and of its
 budget. If there is too little space, the confirmed offset stays unchanged (507);

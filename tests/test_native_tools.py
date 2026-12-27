@@ -92,6 +92,40 @@ def memory(client, user, body="Prefer the bus", confirmed=True):
 
 
 
+def test_restoring_a_note_requires_the_revision_read_even_with_automatic_edits(monkeypatch, isolated_database):
+    import native_worker
+    from test_taskexec import note, submit
+    from test_taskexec_tools import call, value
+
+    client, _ = account()
+    client.put("/api/knowledge-permissions", json=dict(collection="Work", allowed=True, edit_notes=True,
+                                                       revision=0)).raise_for_status()
+    doc = note(client, "Plan", "Montag", collection="Work")
+    path = "/api/documents/" + doc["id"]
+    client.patch(path, json=dict(revision=1, title="Plan", body="Dienstag")).raise_for_status()
+    replies = []
+
+    def respond(task, *_):
+        native = task["_native"]
+        read = value(call(native, "lumen_notes_read", dict(id=doc["id"], versions=True), 2))
+        if not replies:
+            client.patch(path, json=dict(revision=2, title="Plan", body="Mittwoch")).raise_for_status()
+        replies.append(call(native, "lumen_notes_propose_edit",
+                            dict(id=doc["id"], revision=read["revision"], version=1), 3))
+        return "Geprüft."
+
+    monkeypatch.setattr(native_worker, "respond", respond)
+    native_worker.execute(submit(client, tools=True))
+    assert client.get(path).json()["body"] == "Mittwoch"
+    assert replies[0].get("isError")
+    assert "Notiz inzwischen geändert. Aktuelle Fassung laden." in replies[0]["content"][0]["text"]
+    # Once read anew the same request is applied without asking.
+    retry = submit(client, tools=True)
+    native_worker.execute(retry)
+    assert not replies[1].get("isError") and client.get(path).json()["body"] == "Montag"
+    assert client.get(f"/api/tasks/{retry}/proposals").json()[0]["applied_automatically"]
+
+
 def test_tool_history_keeps_a_changed_memory_and_rejects_disabled_memory(isolated_database):
     client,user=account();old=memory(client,user);task=running(client,user)
     assistant_tools.execute(task,'lumen_memory_read',dict(id=old['id']),uuid4(),lambda:None)

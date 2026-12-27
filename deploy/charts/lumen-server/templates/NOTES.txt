@@ -18,4 +18,9 @@ Read the initial setup token locally:
 
 Keep this Secret and the PVCs for restores. helm uninstall retains these data.
 
+{{- if .Values.updater.enabled }}
+Updates: give the update service the signed text of the installed version once (docs/server-updates.md):
+  kubectl --namespace {{ .Release.Namespace }} exec -i deploy/{{ .Release.Name }}-updater -- lumen-updater offer < release.json
+
+{{- end }}
 Run: helm test {{ .Release.Name }} --namespace {{ .Release.Namespace }}

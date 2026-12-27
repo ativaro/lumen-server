@@ -460,6 +460,7 @@ async fn failure(
     }
     let detail = if error.1 == "Der Ordner übersteigt die Abgleichgrenze von 100000 Nachrichten."
         || account_sign_in::is_ended(error)
+        || crate::mail_oauth::lasting(error)
     {
         error.1
     } else {

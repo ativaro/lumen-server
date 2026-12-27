@@ -567,7 +567,7 @@ pub(crate) async fn dedicated(target: &Target) -> Result<(), ApiError> {
     if !matches!(target.kind.as_str(), "filesystem" | "s3") || !target.checked {
         return Err(ApiError(
             StatusCode::CONFLICT,
-            "Bitte zuerst zusätzlichen geprüften Speicher für Vault und Sicherungen einrichten.",
+            "Bitte zuerst zusätzlichen geprüften Speicher einrichten.",
         ));
     }
     if target.kind == "filesystem" {

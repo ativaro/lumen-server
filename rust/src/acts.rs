@@ -767,7 +767,7 @@ fn tool_step(tool: &str, arguments: &Value) -> Option<(String, Value)> {
     arguments.as_object()?;
     Some((
         "Änderung von Lumen".to_owned(),
-        json!({"kind":"tool","tool":tool,"arguments":arguments,"back":crate::tool_contract::undo(tool).map_or(json!(false), |way| json!(way))}),
+        json!({"kind":"tool","tool":tool,"arguments":arguments,"back":crate::tool_contract::undo(tool, arguments).map_or(json!(false), |way| json!(way))}),
     ))
 }
 
@@ -873,7 +873,7 @@ pub(crate) async fn hold(
             Level::Read => return Err(ApiError(StatusCode::FORBIDDEN, AREA_READS)),
             Level::Confirm => wait = Wait::Level,
             Level::Unasked if foreign => {}
-            Level::Unasked if crate::tool_contract::undo(&call.name).is_none() => {
+            Level::Unasked if crate::tool_contract::undo(&call.name, &call.arguments).is_none() => {
                 wait = Wait::NoWayBack;
             }
             // Like pausing it: taking it back does not switch it on again.
@@ -888,7 +888,7 @@ pub(crate) async fn hold(
     // What the tool itself refuses, holding it does not allow: the rule of conversations others read.
     call.workflow(db).await?;
     if !run {
-        crate::routines::rehearse(&mut call).await?;
+        crate::routines::rehearse(db, &mut call).await?;
     }
     // The step is stored as the program writes it; every list says it in the language of whoever reads it (the web's
     // `tr`, for the app `english::for_the_app`), so a change of language is followed by the steps she already has.
@@ -1767,10 +1767,52 @@ pub(crate) async fn list(
 /// stays as it was. A step of another kind, or of a tool this program no longer has, says none: it keeps the title it was
 /// stored with.
 fn label_of(row: &Value) -> Option<String> {
+    // The control of automation runs also takes a step back and stops a task.
+    if row["step"]["tool"] == "lumen_code_control" && !row["step"]["arguments"]["step"].is_null() {
+        return Some("Schritt zurücknehmen".into());
+    }
+    if row["step"]["tool"] == "lumen_code_control" && !row["step"]["arguments"]["task"].is_null() {
+        return Some("Auftrag stoppen".into());
+    }
+    // Saving a new version also brings an earlier one back.
+    if row["step"]["tool"] == "lumen_drive_update" && !row["step"]["arguments"]["version"].is_null()
+    {
+        return Some("Frühere Fassung zurückholen".into());
+    }
+    // The one tool changes files, folders and photo albums: a card about an album says so.
+    if row["step"]["tool"] == "lumen_drive_edit" && row["step"]["arguments"]["kind"] == "album" {
+        return Some("Fotoalbum ändern".into());
+    }
     (row["step"]["kind"] == "tool")
         .then(|| row["step"]["tool"].as_str())
         .flatten()
         .and_then(crate::tool_contract::named)
+}
+
+/// What a step is about, as its card heads it: the title or name of its call, else the stored name of what it points at.
+fn subject(row: &Value) -> Option<String> {
+    let call = &row["step"]["arguments"];
+    let call = if call["entry"].is_object() {
+        &call["entry"]
+    } else {
+        call
+    };
+    ["title", "name"]
+        .iter()
+        .find_map(|key| call[*key].as_str().filter(|value| !value.trim().is_empty()))
+        .or_else(|| {
+            ["resource_id", "message_id", "id", "project_id", "task"]
+                .iter()
+                .find_map(|key| row["names"][call[*key].as_str()?].as_str())
+        })
+        .map(str::to_owned)
+        // A call over several things (`items`, the bin) is about all of them.
+        .or_else(|| {
+            let names: Vec<&str> = (call["items"].as_array()?.iter())
+                .filter_map(|item| row["names"][item["id"].as_str()?].as_str())
+                .collect();
+            (!names.is_empty()).then(|| names.join(", "))
+        })
 }
 
 /// The names a step points at, as they are while she decides it or it runs without asking: the history says them as they
@@ -1817,6 +1859,8 @@ async fn named(tx: &mut RequestTransaction, rows: &mut [Value]) -> Result<(), Ap
         let added = step["attachments"]
             .as_array()
             .map_or(&[][..], Vec::as_slice);
+        // The photos of an album change.
+        let photos = step["files"].as_array().map_or(&[][..], Vec::as_slice);
         // The sources of a PDF export are files; a contact is named by its own id or inside the one to be saved.
         let sources = step["plan"]["sources"]
             .as_array()
@@ -1842,6 +1886,7 @@ async fn named(tx: &mut RequestTransaction, rows: &mut [Value]) -> Result<(), Ap
             ("household", &step["entry"]["id"]),
         ]
         .into_iter()
+        .chain(photos.iter().map(|id| ("file", id)))
         .chain(sources.iter().map(|source| ("file", &source["id"])))
         .chain(added.iter().map(|source| ("file", &source["id"])))
         .chain(added.iter().map(|source| ("mail", &source["message_id"])))
@@ -1895,6 +1940,7 @@ async fn named(tx: &mut RequestTransaction, rows: &mut [Value]) -> Result<(), Ap
                 "inbox_task" | "mail_draft" => has("inbox"),
                 "chat" => has("chat"),
                 "household" => has("household"),
+                "task" => has("tasks"),
                 "service" => has("services"),
                 _ => false,
             }
@@ -2023,6 +2069,88 @@ async fn named(tx: &mut RequestTransaction, rows: &mut [Value]) -> Result<(), Ap
                 .iter()
                 .map(|(id, title)| (id.to_string(), json!(title))),
         );
+        // A stop of a scheduled mail says when it would have gone: once stopped, nothing else does.
+        let given = &row["step"]["arguments"];
+        if row["step"]["tool"] == crate::inbox_draft_tool::EDIT
+            && given["action"] == "unschedule"
+            && sees("mail_draft")
+            && let Some(draft) = given["id"].as_str().and_then(|id| id.parse::<Uuid>().ok())
+            && let Some(at) = sqlx::query_scalar::<_, Option<String>>(
+                "SELECT to_jsonb(d)->>'scheduled_at' FROM mail_drafts d WHERE id=$1",
+            )
+            .bind(draft)
+            .fetch_optional(tx.connection())
+            .await?
+            .flatten()
+        {
+            names.insert(format!("{draft}:send_at"), json!(at));
+        }
+        // A step to take back goes by what it was, what it is about and when it was made.
+        if row["step"]["tool"] == "lumen_code_control"
+            && let Some(id) = given["step"]
+                .as_str()
+                .and_then(|id| id.parse::<Uuid>().ok())
+            && let Some(target) = act(tx, id, false).await?
+        {
+            let label = label_of(&target).or_else(|| target["title"].as_str().map(str::to_owned));
+            names.insert(format!("{id}:undone_step"), json!(label));
+            names.insert(format!("{id}:made"), target["created"].clone());
+            if let Some(subject) = subject(&target) {
+                names.insert(id.to_string(), json!(subject));
+            }
+        }
+        // A task to stop goes by its title, with what ends with it.
+        if row["step"]["tool"] == "lumen_code_control"
+            && sees("task")
+            && let Some(id) = given["task"]
+                .as_str()
+                .and_then(|id| id.parse::<Uuid>().ok())
+            && let Some(title) =
+                sqlx::query_scalar::<_, String>("SELECT title FROM tasks WHERE id=$1")
+                    .bind(id)
+                    .fetch_optional(tx.connection())
+                    .await?
+        {
+            names.insert(id.to_string(), json!(title));
+            let (waiting, wakes, commands) = crate::task_control::ends(tx, id).await?;
+            for (key, count) in [("waiting_cards", waiting), ("wakes", wakes)] {
+                if count > 0 {
+                    names.insert(format!("{id}:{key}"), json!(count.to_string()));
+                }
+            }
+            if commands {
+                names.insert(format!("{id}:computer_commands"), json!("true"));
+            }
+        }
+        // An album goes by its title.
+        if row["step"]["tool"] == "lumen_drive_edit"
+            && given["kind"] == "album"
+            && sees("file")
+            && let Some(id) = given["id"].as_str().and_then(|id| id.parse::<Uuid>().ok())
+            && let Some(title) =
+                sqlx::query_scalar::<_, String>("SELECT title FROM photo_albums WHERE id=$1")
+                    .bind(id)
+                    .fetch_optional(tx.connection())
+                    .await?
+        {
+            names.insert(id.to_string(), json!(title));
+        }
+        // An earlier version that is the file again goes by the day it was saved.
+        if row["step"]["tool"] == "lumen_drive_update"
+            && sees("file")
+            && let Some(version) = given["version"]
+                .as_str()
+                .and_then(|id| id.parse::<Uuid>().ok())
+            && let Some(at) = sqlx::query_scalar::<_, Option<String>>(
+                "SELECT to_jsonb(f)->>'created' FROM files f WHERE id=$1",
+            )
+            .bind(version)
+            .fetch_optional(tx.connection())
+            .await?
+            .flatten()
+        {
+            names.insert(version.to_string(), json!(at));
+        }
         if let Some((routine, stays)) = stays {
             for (key, value) in stays {
                 // A list stands as one line, by name where its parts have one.
@@ -2270,30 +2398,40 @@ async fn mailbox(db: &Database, headers: &HeaderMap, id: Uuid) -> Result<Option<
     Ok(account)
 }
 
-async fn take_back(db: &Database, headers: &HeaderMap, id: Uuid) -> Result<Json<Value>, ApiError> {
-    let mut tx = begin(db, headers, &Method::POST).await?;
-    let row = act(&mut tx, id, true).await?.ok_or_else(missing)?;
+/// What takes a done step back, if anything does: the operation its tool handed over; a quiet time ends with its wake.
+/// A step of a tool that handed over none has no way back.
+fn way_of(row: &Value) -> Result<String, ApiError> {
     if row["state"] != "done" {
         return Err(ApiError(
             StatusCode::CONFLICT,
             "Dieser Schritt lässt sich nicht mehr zurücknehmen.",
         ));
     }
-    // What takes it back: the operation its tool handed over; a quiet time ends with its wake. A step of a tool that
-    // handed over none has no way back.
-    let way = match (row["undo"]["op"].as_str(), row["kind"].as_str()) {
-        (Some(op), _) => op,
-        (None, Some("quiet")) => "quiet",
-        _ => return Err(ApiError(StatusCode::CONFLICT, NO_WAY_BACK)),
-    };
+    match (row["undo"]["op"].as_str(), row["kind"].as_str()) {
+        (Some(op), _) => Ok(op.to_owned()),
+        (None, Some("quiet")) => Ok("quiet".to_owned()),
+        _ => Err(ApiError(StatusCode::CONFLICT, NO_WAY_BACK)),
+    }
+}
+
+/// The mailbox is outside the transaction: the step is marked first, and `acts_mail::undo` writes what became of it.
+async fn undoing(tx: &mut RequestTransaction, id: Uuid) -> Result<(), ApiError> {
+    sqlx::query("UPDATE acts SET state='undoing' WHERE id=$1")
+        .bind(id)
+        .execute(tx.connection())
+        .await?;
+    Ok(())
+}
+
+async fn take_back(db: &Database, headers: &HeaderMap, id: Uuid) -> Result<Json<Value>, ApiError> {
+    let mut tx = begin(db, headers, &Method::POST).await?;
+    let row = act(&mut tx, id, true).await?.ok_or_else(missing)?;
+    let way = way_of(&row)?;
     // The mailbox is outside the transaction: its receipt commits first, and an unclear answer stays unclear.
     if way == "mail_change" {
         // Held until the outcome is written: a step that is `undoing` without it was cut off (`tidy`).
         let _working = db.step_lock(id).await?.ok_or_else(invalid)?;
-        sqlx::query("UPDATE acts SET state='undoing' WHERE id=$1")
-            .bind(id)
-            .execute(tx.connection())
-            .await?;
+        undoing(&mut tx, id).await?;
         tx.commit().await?;
         let value = crate::acts_mail::undo(
             db,
@@ -2304,46 +2442,130 @@ async fn take_back(db: &Database, headers: &HeaderMap, id: Uuid) -> Result<Json<
         seen(db, headers, id).await?;
         return Ok(Json(public(value)));
     }
+    let taken = back_in(db, &mut tx, &row, &way).await?;
+    if taken.is_ok() {
+        read(&mut tx, id).await?;
+    }
+    // A refusal too is answered after the commit: the step stays, and the person learns why.
+    tx.commit().await?;
+    Ok(Json(public(taken?)))
+}
+
+/// Before any card: only a step of hers that was made and has a way back, and in a run nobody watches only where the
+/// area of that step may change (`hold` asks the level of the tool that takes it back).
+pub(crate) async fn check_undo(call: &mut ToolCall) -> Result<Uuid, ApiError> {
+    // Only a run takes a step back here; her button is the app's.
+    call.task_id().ok_or_else(invalid)?;
+    let id: Uuid = call.arguments["step"]
+        .as_str()
+        .and_then(|v| v.parse().ok())
+        .ok_or_else(invalid)?;
+    if call.arguments["action"] != "undo"
+        || ["task", "entry_id", "run_id", "revision"]
+            .iter()
+            .any(|field| !call.arguments[*field].is_null())
+    {
+        return Err(ApiError(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "Mit step geht nur action undo, ohne andere Angaben.",
+        ));
+    }
+    let row = act(&mut call.request, id, false)
+        .await?
+        .ok_or_else(missing)?;
+    way_of(&row)?;
+    // The rights of the step's own tool count, as if the run made that change itself.
+    if row["kind"] != "quiet"
+        && !row["step"]["tool"]
+            .as_str()
+            .is_some_and(|tool| call.allows(tool))
+    {
+        return Err(crate::access::Error::DeviceCapability.into());
+    }
+    let area = row["area"].as_str().unwrap_or_default();
+    if !call.watched()
+        && AREAS.contains(&area)
+        && level(&mut call.request, area).await? == Level::Read
+    {
+        return Err(ApiError(StatusCode::FORBIDDEN, AREA_READS));
+    }
+    Ok(id)
+}
+
+/// `lumen_code_control` with a `step`: the card's „Zurücknehmen“ from a run, with the same check that nobody changed the
+/// thing since. It is a change of the run and never her click: nothing of the step counts as read.
+pub(crate) async fn undo_by_run(db: &Database, mut call: ToolCall) -> Result<Value, ApiError> {
+    let id = check_undo(&mut call).await?;
+    let row = act(&mut call.request, id, true)
+        .await?
+        .ok_or_else(missing)?;
+    let way = way_of(&row)?;
+    let value = if way == "mail_change" {
+        let actor = call.request.session.id;
+        let _working = db.step_lock(id).await?.ok_or_else(invalid)?;
+        undoing(&mut call.request, id).await?;
+        call.release().await?;
+        let value =
+            crate::acts_mail::undo(db, crate::acts_house::Principal::Actor(actor), id).await?;
+        // Only an unclear mailbox ends otherwise: the step of this run is unclear too, never done.
+        if value["state"] != "undone" {
+            return Err(ApiError(StatusCode::BAD_GATEWAY, crate::acts_mail::UNCLEAR));
+        }
+        value
+    } else {
+        let value = back_in(db, &mut call.request, &row, &way).await??;
+        call.finish().await?;
+        value
+    };
+    Ok(json!({"act":id,"state":value["state"],"error":value["error"]}))
+}
+
+/// The way back of a done step outside a mailbox, in the transaction at hand, for her button and for a run alike. A
+/// refusal (inner) has undone its own writes and leaves the step as it was; any other error ends the transaction.
+async fn back_in(
+    db: &Database,
+    tx: &mut RequestTransaction,
+    row: &Value,
+    way: &str,
+) -> Result<Result<Value, ApiError>, ApiError> {
+    let id = identity(&row["id"])?;
     // A step of a tool that moved a project or mail on (`chain`): where that stands now, and where it must stand for
     // the way back to be the next one in the chain.
     let chained = match (row["undo"]["target"].as_str(), row["undo"]["to"].as_i64()) {
         (Some(target), Some(to)) => Some((
-            revision_of(&mut tx, target).await?,
-            chain_back(&mut tx, &row, to).await?,
+            revision_of(tx, target).await?,
+            chain_back(tx, row, to).await?,
         )),
         _ => None,
     };
     sqlx::query("SAVEPOINT act_undo")
         .execute(tx.connection())
         .await?;
-    let mut kept = match reverse(db, &mut tx, &row, way).await {
+    let mut kept = match reverse(db, tx, row, way).await {
         Ok(kept) => kept,
         Err(error) if error.0.is_client_error() => {
             // The step stays, and the person learns why. A conflict, so a card goes on with its other steps.
             sqlx::query("ROLLBACK TO SAVEPOINT act_undo")
                 .execute(tx.connection())
                 .await?;
-            tx.commit().await?;
-            return Err(ApiError(StatusCode::CONFLICT, refused(error.1)));
+            return Ok(Err(ApiError(StatusCode::CONFLICT, refused(error.1))));
         }
         Err(error) => return Err(error),
     };
     // What the step made no longer leads back to a message.
-    crate::chat_links::unmake(&mut tx, &row["undo"]["made"]).await?;
+    crate::chat_links::unmake(tx, &row["undo"]["made"]).await?;
     // Only a way back made while the target stood where the chain says (no change of anybody else since) is passed on to
     // the steps before it.
     if let (Some((now, expected)), Some(target)) = (chained, row["undo"]["target"].as_str())
         && now == Some(expected)
-        && let Some(after) = revision_of(&mut tx, target).await?
+        && let Some(after) = revision_of(tx, target).await?
     {
         let mut undo = row["undo"].clone();
         undo["after"] = json!(after);
         kept = Some(undo);
     }
-    let result = settle(&mut tx, id, "undone", &json!({}), kept.as_ref(), "").await?;
-    read(&mut tx, id).await?;
-    tx.commit().await?;
-    Ok(Json(public(result)))
+    let result = settle(tx, id, "undone", &json!({}), kept.as_ref(), "").await?;
+    Ok(Ok(result))
 }
 
 /// The way back of one step in Lumen's own areas: the operation (`WAYS`) its tool handed over.

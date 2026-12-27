@@ -471,6 +471,18 @@ def test_her_answer_to_a_job_never_begins_a_conversation_that_knows_nothing_of_i
     assert "Nimm den Bezug mit dem X weg" in response.json()["detail"]
 
 
+def test_the_same_answer_to_a_job_sent_again_answers_its_run(clock, people):
+    """Her page asks again with the same key where no answer of the Server reached it (a reload on the way). While her
+    first try still works, that is no second answer to the job and none that comes too late."""
+    anna, ben, _ = people
+    chat = group(anna, ben)
+    one = woken_by_writing(clock, watching_from_elsewhere(anna, chat), ben, chat, 1)
+    body = dict(key=str(uuid.uuid4()), prompt="Antworte Ben darauf.", after=one)
+    first = ok(anna.client.post(f"{CHATS}/{chat}/lumen", json=body))
+    before = len(turns(anna))
+    assert ok(anna.client.post(f"{CHATS}/{chat}/lumen", json=body)) == first and len(turns(anna)) == before
+
+
 def test_a_watch_she_answered_once_never_holds_her_input(clock, people):
     anna, ben, _ = people
     chat = group(anna, ben)

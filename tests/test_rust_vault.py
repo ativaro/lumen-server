@@ -118,7 +118,7 @@ def test_corrupt_legacy_source_is_not_migrated(encrypted):
 def test_status_reports_destination_without_paths_or_secrets(vault_storage):
     owner, _ = account()
     status = owner.get('/api/vault/storage').json()
-    assert status == {'ready': True, 'configured': True, 'state': 'ok', 'name': 'Fixture', 'legacy': 0, 'admin': False}
+    assert status == {'ready': True, 'configured': True, 'state': 'ok', 'name': 'Fixture', 'legacy': 0, 'admin': False, 'one_storage': False}
     with connection() as db:
         db.execute("UPDATE storage_targets SET checked_at=NULL WHERE id=%s", (vault_storage,))
     status = owner.get('/api/vault/storage').json()

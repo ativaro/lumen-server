@@ -19,7 +19,7 @@ pub(crate) mod clock;
 pub(crate) use jobs::queue_connections;
 mod devices;
 mod encoder;
-mod jobs;
+pub(crate) mod jobs;
 mod mail_watch;
 mod storage;
 #[cfg(test)]
@@ -142,6 +142,8 @@ pub async fn run(arguments: &[String]) -> Result<(), Box<dyn Error>> {
             _ = interrupt.recv() => return Ok(()),
         }
     }
+    // Before the first tick. The API leaves this to the worker while Lumen has not opened after an update.
+    crate::meeting_script::resumed(&db).await;
     let (stop, stopped) = watch::channel(false);
     let shared = Arc::new(Shared {
         db,

@@ -28,6 +28,7 @@ import { ServerBackup } from "./server-backup";
 import { ServerUpdates } from "./server-updates";
 import { DiagnosticsSettings } from "./diagnostics";
 import { TokenUsage } from "./token-usage";
+import { MicrosoftSetup } from "./inbox-oauth";
 
 type Props = {
   selection: {kind: string; id: string} | null;
@@ -67,6 +68,7 @@ const icons: Record<string, string> = {
   "server-backup": "backups",
   "updates": "updater",
   "code-build": "code",
+  "microsoft": "inbox",
 };
 type Section = (typeof about.settings.sections)[number];
 type Entry = Section | (typeof about.settings.links)[number];
@@ -233,6 +235,7 @@ export function SettingsPage(props: Props) {
     switch (id) {
       case "extensions": return <EngineExtensions services={()=>open(available.find(item=>item.id==="connections")!)}/>;
       case "code-build": return <CodeBuildTargets owner={profile.user.id} dirty={buildDirty}/>;
+      case "microsoft": return <MicrosoftSetup />;
       case "general":
         return (
           <>

@@ -98,3 +98,23 @@ def test_a_mobile_sign_in_whose_page_has_gone_while_its_device_is_bound_leaves_n
     kept = rust_server.post(path, json=credentials, headers=ORIGIN)
     assert kept.status_code == 200 and kept.json()["revoke_token"]
     assert state() == (devices + 1, sessions + 1)
+
+
+def test_a_password_link_is_not_made_for_an_administrator_whose_page_has_gone(rust_server):
+    client, boss = account()
+    _, person = account()
+    with connection() as db:
+        db.execute("UPDATE users SET admin=true WHERE id=%s", (boss["id"],))
+    path = f"/api/people/{person['id']}/password-link"
+    slow_inserts("people_history", SLOW)
+
+    def state():
+        with connection() as db:
+            return [db.execute(f"SELECT count(*) AS n FROM {table} WHERE {column}=%s", (person["id"],)).fetchone()["n"]
+                    for table, column in (("recovery_codes", "user_id"), ("people_history", "target_id"), ("notifications", "user_id"))]
+
+    leaves(rust_server, path, b"", auth(client))
+    assert state() == [0, 0, 0], "a link nobody received was made, logged or announced"
+    kept = rust_server.post(path, headers=auth(client))
+    assert kept.status_code == 200 and kept.json()["link"]
+    assert state() == [1, 1, 1]

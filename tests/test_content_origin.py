@@ -393,8 +393,8 @@ CONTENT = {
     "lumen_project_read": "projects and documents", "lumen_projects_list": "projects",
     # Notes, files and folders by whose they are (`outflow::her_document`, `her_file`, `hers`); tasks and recordings are always foreign.
     "lumen_trash_list": "documents and files",
-    # The mark of the entry (464) and whose its receipts are (`outflow::her_entry`): the owner's decision of 26.12.2026:
-    # exactly this one more trigger and this one more tool.
+    # The mark of the entry (464) and whose its receipts are (`outflow::her_entry`): an entry can hold what somebody
+    # else wrote, so it has exactly this one more trigger and this one more tool.
     "lumen_household_list": "household and files",
 }
 # What shows the titles of runs and the answers of routines is foreign whatever it delivers, until the texts of routines carry a mark.
@@ -785,7 +785,8 @@ def test_the_origin_of_what_is_written_is_declared_in_a_few_named_places_and_rea
     """Origin per content (stage 1): whoever writes notes or memory declares themselves with `lumen.origin` (`person` or `foreign`); whoever says
     nothing counts as foreign. This is a guardrail in the tool and run path, the same for every run, and no kind of run. It is declared in a few
     named places and read only by triggers: that of the notes (migration 318), the two of the projects (354) and that of the entries of Devices & contracts
-    (464; the owner's decision of 26.12.2026: exactly this one more trigger and this one more tool). Whoever would have to add a place stops and asks the user."""
+    (464: an entry can hold what somebody else wrote, hence exactly this one more trigger and this one more tool). The places below are all
+    there are: a further one makes this test fail."""
     from test_one_run_path import HINT, RUST, production
     sources = {str(path.relative_to(RUST)): production(str(path.relative_to(RUST))) for path in sorted(RUST.rglob("*.rs"))}
     declared = {name: len(re.findall(r"set_config\('lumen\.origin'", text)) for name, text in sources.items()}
@@ -796,7 +797,7 @@ def test_the_origin_of_what_is_written_is_declared_in_a_few_named_places_and_rea
     # (the server copies transcript or summary) and the step "save note" of a Code flow (text from read sources).
     # These two places came after the review of 02.12.2026, before shipping: the guardrail got stricter, no list of special ways longer.
     # Likewise the taking over of material into a project and the task from a Code or app result (copied text into a project, 354).
-    # And what somebody else writes into a note let be written in a chat (the owner's decision of 25.12.2026: exactly this one more place).
+    # And what somebody else writes into a note let be written in a chat: other people's words go into her note, at exactly this one more place.
     callers = {name: len(re.findall(r"outflow::stamp(?:_foreign)?\(", text)) for name, text in sources.items()}
     assert {name: count for name, count in callers.items() if count} == {
         "access/tool.rs": 1, "acts.rs": 2, "audio_note.rs": 1, "chat_note.rs": 1, "code_flow.rs": 1, "code_preview_results.rs": 1, "inbox_chat.rs": 1,

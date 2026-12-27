@@ -100,6 +100,8 @@ WAKE_ANSWER = [
     "{0} Es startet so nicht, weil es vor dem Ende der Ruhezeit endet. Setze das Enddatum später oder wähle eine andere Zeit.",
     "{0} Lumen meldet sich wieder am {1} ({2}), {3}.",
     "{0} Lumen meldet sich wieder, {1}.",
+    "{0} Lumen sieht am {1} ({2}) wieder nach, {3}, und meldet sich nur, wenn es etwas Neues gibt.",
+    "{0} Lumen sieht wieder nach, {1}, und meldet sich nur, wenn es etwas Neues gibt.",
     "Gewünscht war der {0} ({1}). Das liegt in der Ruhezeit der Person ({2} bis {3} Uhr), die den Start auf deren Ende verschiebt.",
     "Das Wecken endet am {0} ({1}).",
     "Adresse und Schlüssel für das Ereignis richtet die Person unter Routinen → Von Lumen gesetzt ein; bis dahin kommt kein Ereignis an.",

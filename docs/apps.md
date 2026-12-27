@@ -430,7 +430,8 @@ the wording), even with the group muted, and sees an “@” in the chat list. T
 290, `POST /api/chats/{chat}/messages/{id}/pin` with `on`). Whoever is in the chat pins and unpins, also what others
 have pinned. The line shows the most recently pinned; expanded, all are there, and tapping leads to the
 message, even far back. A taken-back message loses its place. Whoever joins later does not see
-pinned items from the time before they joined.
+pinned items from the time before they joined. Guests see the pinned messages they can read themselves (migration
+475), on their page and in the preview of a member; they pin and unpin nothing.
 
 “typing …”: under the name of the open chat stands “Anna is typing …” (two: “Anna and Ben are typing …”, three and
 more: “3 people are typing …”; in a one-to-one chat “typing …”) as long as someone is writing. The page reports it, with text in the
@@ -478,11 +479,27 @@ Without a choice of your own every message goes out promptly, from a group as fr
 a thread. A group is made quiet with “Mute”: it then only speaks up when someone names the person with
 “@Name” (`tests/test_chat_notices.py`).
 
+Tapping the notification about new messages opens the chat at “New from here” when unread messages stand before the
+newest one (`origin.new`, `message=new`); a mention and a notification about a Lumen answer lead to their message.
+
+**Archive.** “Archive” in the info of a chat takes it out of one person's list, like “Mute” a switch of their own
+(`POST /api/chats/{chat}/archive`, migration 474): nothing is deleted and nobody else notices. Archived chats stand
+behind “Archived” at the end of the list, count for no badge (archiving settles the chat's notifications, unread messages
+or not), are still found by the search and open from links and notifications. A new message brings the chat back; a muted
+one only when the message names the person. A changed message brings it back when it names them for the first time.
+
 Every active account sees name and identifier of the other active accounts, no mail address (`GET /api/chats/people`).
 
 Membership is the only right (row-level security, migrations 282 and 283): a member reads the chat and what has been written since they
-joined; a quote from before stays empty. Whoever is removed or leaves sees nothing any more, not the earlier things even after
-being added again. Whoever manages a group changes name and picture, brings in and removes
+joined; a quote from before stays empty. Whoever is removed or leaves sees nothing any more. Whoever is added again (or
+comes back after leaving) reads what they had read until then, and what has been written since they are back; what was
+written in between stays hidden everywhere: history, search, quotes, threads, files, meeting transcripts, Lumen in the
+chat, notifications and bridges (migration 473; `lumen_chat_spans` decides). An older message that was changed while
+they were away stays hidden from them as a whole, since there are no older versions. What was put on an older message
+in between is not theirs either: reactions, pins, marks, records of what was made from it, and letting a thing sent
+with it be read (the sender ends that and lets it be read again for them to have it). A question asked openly in the chat
+is answered from what everyone there can read (`lumen_chat_common`). Removals before that migration are not
+remembered. Old shares of the person who was away stay ended, and they can attach a new one. Whoever manages a group changes name and picture, brings in and removes
 people and appoints further administrators. If the last one leaves, the oldest member with an active account takes over. Everyone
 may write and leave. Changes to the group stand as a line in the history.
 

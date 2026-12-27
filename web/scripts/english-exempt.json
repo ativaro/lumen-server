@@ -361,7 +361,8 @@
    "{0} Deine Antwort bleibt deshalb beim Auftrag: ",
    "{0} Es startet so nicht",
    "{0} Es trägt nur die Ruhe",
-   "{0} Lumen meldet sich wieder"
+   "{0} Lumen meldet sich wieder",
+   "{0} Lumen sieht "
   ],
   "rust/src/web_tools.rs": [
    "<html><head><title>Stand-in</title></head><body>",

@@ -107,7 +107,7 @@ pub(crate) async fn confirm(
         // Only a mail sign-in may replace a mailbox's tokens.
         if cfg["purpose"].as_str().is_some_and(|purpose|purpose!="mail") {return Err(conflict());}
         let provider=flow["provider"].as_str().ok_or_else(invalid)?;
-        if cfg["client_id"]!=crate::mail_oauth::registration(provider)?.0 {return Err(conflict());}
+        if cfg["client_id"]!=crate::mail_oauth::registration(tx.connection(),provider).await?.0 {return Err(conflict());}
         let old_id=flow["account_id"].as_str().map(|s|s.parse::<Uuid>().map_err(|_|invalid())).transpose()?;
         let account_id=old_id.unwrap_or_else(Uuid::new_v4);
         lock(&mut tx,format!("mail-account-edit:{account_id}")).await?;
@@ -166,7 +166,11 @@ async fn calendar(
     let provider = flow["provider"].as_str().ok_or_else(invalid)?;
     // A calendar sign-in Lumen no longer has, begun before an update.
     crate::calendar_oauth::scope(provider)?;
-    if cfg["client_id"] != crate::mail_oauth::registration(provider)?.0 {
+    if cfg["client_id"]
+        != crate::mail_oauth::registration(tx.connection(), provider)
+            .await?
+            .0
+    {
         return Err(conflict());
     }
     let actor = tx.session.id;

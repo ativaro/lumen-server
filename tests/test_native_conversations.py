@@ -68,7 +68,7 @@ def test_native_context_receipts_limits_and_model_scope(isolated_database, monke
     )
     assert (
         native.post(
-            "/bridge/context-files/" + str(uuid4()), json=dict(name="large", text="ä" * 40000)
+            "/bridge/context-files/" + str(uuid4()), json=dict(name="large", text="x" * (8 * 1024 * 1024))
         ).status_code
         == 413
     )

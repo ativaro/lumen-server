@@ -213,9 +213,10 @@ def test_a_group_is_managed_a_newcomer_reads_from_joining_and_the_removed_sees_n
     assert ben.id not in {m["id"] for m in show(anna, chat)["members"]}
     assert anna.client.delete(f"{CHATS}/{chat}/members/{ben.id}").status_code == 404
 
-    # Added again, he reads from now on, not what he had or missed.
+    # Added again, he reads what he had and what comes from now on, not what he missed (`test_chat_return.py`).
     ok(anna.client.post(f"{CHATS}/{chat}/members", json=dict(people=[ben.id])))
-    assert texts(ben, chat) == [] and notes(ben, chat) == [("added", ben.id)]
+    assert texts(ben, chat) == ["Vor Cleo", "Dazu noch"] and notes(ben, chat)[-1] == ("added", ben.id)
+    assert "removed" not in [what for what, _ in notes(ben, chat)]
 
     ok(anna.client.post(f"{CHATS}/{chat}/members/{cleo.id}/admin", json={}))
     assert show(cleo, chat)["admin"] and notes(anna, chat)[-1] == ("admin", cleo.id)

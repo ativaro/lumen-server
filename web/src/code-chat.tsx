@@ -1,6 +1,6 @@
 import {useEffect,useRef,useState,type ReactNode} from 'react';
 import {ArrowDown,Check,Code2,Copy,MessageCircle,Terminal} from 'lucide-react';
-import {WakeStatus} from './conversations';
+import {Shortened,WakeStatus} from './conversations';
 import {Answer} from './answer';
 import {LumenHalo} from './lumen-halo';
 import {locale,tr} from './i18n';
@@ -67,7 +67,7 @@ function WorkSteps({parts,active,status}:{parts:Part[];active:boolean;status:str
  </details>;
 }
 
-export function CodeChat({messages,sent,working,waiting,children,state,connection,error,approval=false,queued=0,followup}:{messages:CodeMessage[];sent:SentMessage|null;working:boolean;waiting:boolean;children:ReactNode;state?:string;connection?:string;error?:string|null;approval?:boolean;queued?:number;followup?:(text:string)=>void}){
+export function CodeChat({messages,sent,working,waiting,children,state,connection,error,approval=false,queued=0,followup,shortened}:{messages:CodeMessage[];sent:SentMessage|null;working:boolean;waiting:boolean;children:ReactNode;state?:string;connection?:string;error?:string|null;approval?:boolean;queued?:number;followup?:(text:string)=>void;shortened?:Set<string>}){
  const view=useRef<HTMLDivElement>(null),content=useRef<HTMLDivElement>(null),following=useRef(true);
  const [below,setBelow]=useState(false),[copied,setCopied]=useState(''),[copyError,setCopyError]=useState(''),[selection,setSelection]=useState<{id:string;text:string}|null>(null);
  function rememberSelection(node:HTMLElement){const selected=window.getSelection();if(selected&&!selected.isCollapsed&&node.contains(selected.anchorNode)&&node.contains(selected.focusNode))setSelection({id:node.dataset.message||'',text:selected.toString()});}
@@ -110,6 +110,7 @@ export function CodeChat({messages,sent,working,waiting,children,state,connectio
        {active&&!blocks.length&&<p className="cs-note" role="status">{runStatus}</p>}
        {!active&&blocks.at(-1)?.[0].type!=='text'&&parts.some(part=>part.type==='tool'||part.type==='reasoning')&&!group.some(message=>message.info.error)&&<p className="cs-no-answer">{tr('Keine abschließende Antwort vorhanden. Bisherige Dateiänderungen bleiben im Projekt sichtbar.')}</p>}
        {group.map(m=>m.info.error&&<p key={m.info.id} role="alert" className="error">{tr(m.info.error.data?.message||m.info.error.name)}</p>)}
+       {shortened?.has(first.info.parentID||'')&&<Shortened task={{state:'completed',engine_trace:{shortened:true}}}/>}
       </>}
       {text&&<div className="cs-message-actions"><button type="button" aria-label={tr(copied===first.info.id?'Kopiert':'Nachricht kopieren')} onClick={async()=>{try{await navigator.clipboard.writeText(text);setCopied(first.info.id);setCopyError('');}catch{setCopyError(tr('Kopieren nicht verfügbar. Bitte den Text markieren und kopieren.'));}}}>{copied===first.info.id?<Check size={14}/>:<Copy size={14}/>}</button>{followup&&selection?.id===first.info.id&&<button type="button" onClick={()=>{followup(selection.text);setSelection(null);}}><MessageCircle size={14}/>{tr('Auswahl im Gespräch verwenden')}</button>}</div>}
      </article>;

@@ -13,7 +13,7 @@ network address and let the program listen on it.
 
 ## Through Lumen Desktop, without opening the program
 
-On a computer with Lumen Desktop the program may stay on `127.0.0.1`. Open
+This needs Lumen Desktop 1.2.0-278 or newer. On such a computer the program may stay on `127.0.0.1`. Open
 **Commands on this computer** in Lumen Desktop and tick **Lumen may use this
 computer’s AI model**. In Lumen, choose **Local model** and then the computer.
 No administrator approval is needed and no port is opened: Lumen Desktop asks
@@ -21,10 +21,12 @@ the server for requests and sends the answers back.
 
 Only your own paired computer can be chosen, and only your runs use it.
 Removing the tick or disconnecting the device stops it at once, also in the
-middle of an answer. While the computer is off or asleep, your replacement model
-takes over where you chose one; without one the task waits and goes on when the
-computer is back. The table below is for the other way, where the Lumen server
-reaches the program over the network.
+middle of an answer. When the model on that computer gives Lumen no answer, for
+example because the computer is off or asleep, your AI program is not running
+there or you removed the tick, your replacement model takes over where you chose
+one, and your text then goes to its provider. Without one the task waits and goes
+on once the model answers again. The table below is for the other way, where the
+Lumen server reaches the program over the network.
 
 ## Make the program reachable
 

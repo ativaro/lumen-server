@@ -54,6 +54,19 @@ macro_rules! versions_listed {
     };
 }
 
+/// The earlier versions of a note as the app lists them, newest first: which revision, and when. No word of theirs.
+pub(crate) async fn earlier(
+    tx: &mut RequestTransaction,
+    id: Uuid,
+    offset: i64,
+) -> Result<Vec<SqlJson<Value>>, sqlx::Error> {
+    sqlx::query_scalar(concat!("SELECT jsonb_build_object('revision',v.revision,'updated',v.updated) FROM ", versions_listed!("document_id=$1"), " WHERE listed AND v.revision<(SELECT revision FROM documents WHERE id=$1) ORDER BY v.revision DESC LIMIT 100 OFFSET $2"))
+        .bind(id)
+        .bind(offset)
+        .fetch_all(tx.connection())
+        .await
+}
+
 /// What lies between the listed versions goes after 30 days: until then something written offline may build on it
 /// (`document_write::version`). Nothing goes from before versions knew their writer, and nothing much was taken out in:
 /// the version before it is listed because of it.

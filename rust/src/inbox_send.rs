@@ -334,6 +334,10 @@ pub(crate) async fn dispatch(
             crate::mail_oauth::renew(db, person, store, account_id)
                 .await
                 .map_err(|error| match error.0 {
+                    // It waits for the next secret, and its note says why.
+                    StatusCode::BAD_GATEWAY if crate::mail_oauth::lasting(&error) => {
+                        crate::mail_smtp::DeliveryError::Unreached(error.1)
+                    }
                     // No answer, or none that says yes or no. An ended or refused sign-in answers otherwise.
                     StatusCode::BAD_GATEWAY => crate::mail_smtp::DeliveryError::Unreached(
                         "Der Anbieter bestätigt die Anmeldung gerade nicht.",

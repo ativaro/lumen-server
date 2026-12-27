@@ -107,6 +107,7 @@ fn subscription(endpoint: &str, p256dh: &str, auth: &str) -> Subscription {
         endpoint: endpoint.into(),
         p256dh: p256dh.into(),
         auth: auth.into(),
+        iphone: false,
     }
 }
 

@@ -45,6 +45,11 @@ pub struct Release {
     pub bridges: Option<Bridges>,
 }
 
+/// The digest an image is pinned to.
+pub fn digest_of(image: &str) -> Option<&str> {
+    image.split_once("@sha256:").map(|(_, digest)| digest)
+}
+
 pub fn digest_image(image: &str) -> bool {
     let Some((repository, digest)) = image.split_once("@sha256:") else {
         return false;
@@ -128,15 +133,25 @@ pub enum Mode {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Recovery {
     pub images: Images,
-    /// The `compose.yaml` that ran with these images.
+    /// The `compose.yaml` that ran with these images. In a cluster: the pod templates of the workloads the switch
+    /// changes, as they were, in JSON by object.
     pub settings: String,
     pub current: Option<Release>,
     pub snapshot: Option<String>,
     pub changed: bool,
     #[serde(default)]
     pub target_sequence: u64,
+    /// The backup is back: a later attempt goes on from there instead of bringing it back once more.
     #[serde(default)]
-    pub bridge_proof: Option<String>,
+    pub restored: bool,
+    /// Whether the first attempt found a switch that a restart had cut off; it decides what the page says at the end.
+    #[serde(default)]
+    pub interrupted: Option<bool>,
+    /// In a cluster: the images the switch changes, and the name of its copy of the database.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub swaps: Vec<crate::cluster::Swap>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub booking: String,
 }
 
 /// Unknown fields are skipped: an update service that took over and failed may have written some.
@@ -168,6 +183,28 @@ pub struct State {
     /// The new image of the update service, while it still has to take over.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub renewal: Option<String>,
+    /// Exact value of the service's claim, kept until its conditional removal.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cluster_claim: Option<String>,
+    /// The sum of each signed text this installation took, by its version number.
+    pub texts: BTreeMap<u64, String>,
+}
+
+impl State {
+    /// Until the way back or the opening finishes, a restart still has work on the installation.
+    pub fn switch_pending(&self) -> bool {
+        self.recovery.is_some() || matches!(self.phase.as_str(), "opening" | "opening_failed")
+    }
+}
+
+/// The sum that shows two places hold the same signed text: SHA-256 of the signed bytes.
+pub fn text_sum(envelope: &Envelope) -> Result<String> {
+    let bytes = BASE64_STANDARD.decode(&envelope.payload)?;
+    Ok(ring::digest::digest(&ring::digest::SHA256, &bytes)
+        .as_ref()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect())
 }
 
 pub fn atomic(path: &Path, data: &[u8]) -> Result<()> {

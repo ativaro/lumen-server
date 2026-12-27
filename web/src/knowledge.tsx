@@ -736,13 +736,13 @@ export function Documents({
             icon={BookOpen}
             title={
               kind === "memory"
-                ? tr("Gedächtnis-Einträge, die mitkommen")
+                ? tr("Was Lumen über dich wissen darf")
                 : tr("Ein guter Platz für deine Gedanken")
             }
             text={
               kind === "memory"
                 ? tr(
-                    "Freigegebene Gedächtnis-Einträge werden an deine gekoppelten Geräte übertragen.",
+                    "Freigegebene Einträge nutzt Lumen in deinen Gesprächen. Gekoppelte Geräte bekommen sie auch.",
                   )
                 : tr("Wähle eine Notiz oder halte einen neuen Gedanken fest.")
             }

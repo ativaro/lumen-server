@@ -38,7 +38,11 @@ supplied upstream license texts are inventoried in
 retain their upstream licenses. The updater image also carries these texts under
 `/usr/share/doc/lumen-updater`.
 
-Its operational tools are security rebuilds of Docker CLI 29.9.3 and Compose
+In a Kubernetes cluster it works with `kubectl` 1.36.2 (Apache-2.0), a security rebuild with the suffix `lumen.1` from
+the source archive of https://github.com/kubernetes/kubernetes with newer `golang.org/x` modules; it is not an unmodified
+upstream binary.
+
+Its operational tools for Docker are security rebuilds of Docker CLI 29.9.3 and Compose
 5.7.0 (Apache-2.0), and restic 0.19.1 (BSD-2-Clause), using Go 1.27.5. The final
 image uses `scratch` and carries no Debian userspace, only the root certificate list of
 Mozilla's CA programme (MPL-2.0, as packaged by Alpine; notice and text in `licenses/updater/ca-certificates/`). Exact amended locks and

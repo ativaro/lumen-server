@@ -194,7 +194,7 @@ fn and_joined(list: &str) -> String {
 /// A date the program wrote as TT.MM.JJJJ, optionally followed by „um HH:MM“ or, as the time a request lapses is written
 /// (`taskexec.rs`), „, HH:MM“, as English writes it (the web interface does the same, `dated` in `web/src/i18n.tsx`);
 /// anything else as it is.
-fn dated(text: &str) -> String {
+pub(crate) fn dated(text: &str) -> String {
     let (day, time) = match text.split_once(" um ").or_else(|| text.split_once(", ")) {
         Some((day, time)) => (day, Some(time)),
         None => (text, None),

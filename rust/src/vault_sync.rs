@@ -597,11 +597,12 @@ pub(crate) async fn status(
     let ready = async {
         let target = db.vault_destination().await?;
         let state = db.vault_capacity(&target).await?;
-        Ok::<_, ApiError>((target.name, state))
+        let one = db.vault_beside_files(&target).await?;
+        Ok::<_, ApiError>((target.name, state, one))
     };
     Ok(Json(match ready.await {
-        Ok((name, state)) => {
-            json!({"ready": state != "full", "configured": true, "state": state, "name": name, "legacy": legacy, "admin": admin})
+        Ok((name, state, one_storage)) => {
+            json!({"ready": state != "full", "configured": true, "state": state, "name": name, "legacy": legacy, "admin": admin, "one_storage": one_storage})
         }
         Err(ApiError(_, message)) => {
             json!({"ready": false, "configured": false, "state": "setup", "message": message, "legacy": legacy, "admin": admin})

@@ -218,6 +218,18 @@ pub(crate) struct Projects {
     cleaned: Mutex<Option<Instant>>,
 }
 
+/// Process output older than this (seconds since the epoch) is dropped.
+pub(crate) fn cutoff() -> f64 {
+    let days = std::env::var("LUMEN_CODE_LOG_RETENTION_DAYS")
+        .ok()
+        .and_then(|days| days.parse::<f64>().ok())
+        .unwrap_or(7.0);
+    let now = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0.0, |time| time.as_secs_f64());
+    now - days * 86400.0
+}
+
 impl Projects {
     pub(crate) fn new(root: &Path, token: &str, runtime: tokio::runtime::Handle) -> Arc<Self> {
         let registry = Arc::new(Registry::new(Some(root), token));
@@ -1066,7 +1078,7 @@ impl Projects {
             let mut hash = Sha256::new();
             super::hash_from(&mut archive, &mut hash)?;
             archive.rewind()?;
-            let head = target.create(None, Some(&mut archive))?;
+            let head = target.create(None, Some(&mut archive), None)?;
             if hex(&hash.finalize()) != sha256 {
                 return Err(http(
                     409,
@@ -1123,14 +1135,7 @@ impl Projects {
             return;
         }
         *cleaned = Some(Instant::now());
-        let days = std::env::var("LUMEN_CODE_LOG_RETENTION_DAYS")
-            .ok()
-            .and_then(|days| days.parse::<f64>().ok())
-            .unwrap_or(7.0);
-        let now = SystemTime::now()
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .map_or(0.0, |time| time.as_secs_f64());
-        let cutoff = now - days * 86400.0;
+        let cutoff = cutoff();
         let state = self.state();
         let live = state
             .brokers
@@ -1262,7 +1267,7 @@ impl Projects {
                     ));
                 }
                 archive.rewind()?;
-                target.create(None, Some(&mut archive as &mut dyn Read))?;
+                target.create(None, Some(&mut archive as &mut dyn Read), None)?;
                 let proof = json!({"request":signature,"base":before,"ready":false});
                 std::fs::write(&receipt, super::python(&proof))?;
                 self.execution(target, settings["target"].as_str(), settings.get("mcp"))?;

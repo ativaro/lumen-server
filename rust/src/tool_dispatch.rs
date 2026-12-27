@@ -1201,7 +1201,8 @@ impl Tools {
             }
             revisions.extend(current);
         }
-        if let Some(kind) = resource(name) {
+        // The albums are no folders.
+        if let Some(kind) = resource(name).filter(|_| arguments["albums"] != true) {
             let single = matches!(
                 name,
                 "lumen_files_read"

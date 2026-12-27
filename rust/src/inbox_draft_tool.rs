@@ -121,7 +121,51 @@ fn edit_of(mut args: Value) -> Result<(Edit, Vec<crate::inbox_draft_files::Sourc
 
 /// What a change says wrong by itself, refused before it is held.
 pub(crate) fn check(arguments: &Value) -> Result<(), ApiError> {
-    edit_of(arguments.clone()).map(drop)
+    if arguments["action"].is_null() {
+        edit_of(arguments.clone()).map(drop)
+    } else {
+        stop_of(arguments).map(drop)
+    }
+}
+
+/// The draft and the state of it a stop names, and nothing else.
+fn stop_of(arguments: &Value) -> Result<(Uuid, i64), ApiError> {
+    crate::code_source::fields(arguments, &["id", "revision", "action"])?;
+    let id = arguments["id"].as_str().and_then(|id| id.parse().ok());
+    let revision = arguments["revision"].as_i64().filter(|at| *at >= 1);
+    match (id, revision) {
+        (Some(id), Some(revision)) if arguments["action"] == "unschedule" => Ok((id, revision)),
+        _ => Err(invalid()),
+    }
+}
+
+/// Only a mail that still waits can be stopped. One that went out, or goes out now, is said so, whatever revision the
+/// call names: nothing is asked of her then.
+fn waiting(row: &Value, revision: i64) -> Result<(), ApiError> {
+    let gone = match row["state"].as_str() {
+        Some("queued" | "scheduled") => {
+            return (row["revision"] == revision).then_some(()).ok_or(CHANGED);
+        }
+        Some("sending") => "Diese Mail wird gerade gesendet; anhalten geht nicht mehr.",
+        Some("accepted") => "Diese Mail ist schon gesendet; anhalten geht nicht mehr.",
+        Some("uncertain") => "Ob diese Mail gesendet wurde, ist offen; anhalten geht nicht mehr.",
+        _ => "Diese Mail ist nicht geplant; es gibt nichts anzuhalten.",
+    };
+    Err(ApiError(axum::http::StatusCode::CONFLICT, gone))
+}
+
+/// „Versand anhalten“, as the app's own cancel does it: the mail is a draft again, and only she releases it anew.
+async fn stop(db: &Database, mut call: ToolCall) -> Result<Value, ApiError> {
+    let (id, revision) = stop_of(&call.arguments)?;
+    call.workflow(db).await?;
+    crate::inbox_metadata::lock(&mut call.request).await?;
+    let row = crate::inbox_drafts::record(&mut call.request, id, true).await?;
+    waiting(&row, revision)?;
+    let mut value =
+        crate::inbox_drafts::transition_in(&mut call.request, id, revision, false, true).await?;
+    value["was_scheduled_at"] = row["scheduled_at"].clone();
+    call.finish().await?;
+    Ok(value)
 }
 
 /// Whether the last write on the draft was a run's: it keeps the revision it left (`details.own_revision`), and every
@@ -146,6 +190,10 @@ pub(crate) async fn untouched(
         .and_then(|id| id.parse().ok())
         .ok_or_else(invalid)?;
     let row = crate::inbox_drafts::record(tx, id, false).await?;
+    if !arguments["action"].is_null() {
+        waiting(&row, stop_of(arguments)?.1)?;
+        return Ok(false);
+    }
     // A call that was made already: the tool answers with what is there.
     if !row["details"]["attachment_calls"][operation.to_string()].is_null() {
         return Ok(true);
@@ -288,6 +336,9 @@ pub(crate) async fn create(
     use crate::inbox_draft_files::{self as files, Source};
     use sqlx::types::Json;
 
+    if call.name == EDIT && !call.arguments["action"].is_null() {
+        return stop(db, call).await;
+    }
     let mut args = call.arguments.clone();
     let (mut edit, mut sources, forward) = if call.name == EDIT {
         let (edit, sources) = edit_of(args.take())?;

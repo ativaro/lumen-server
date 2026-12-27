@@ -18,3 +18,13 @@ export function useApplicationResults(identity:string){
  useEffect(()=>{const event=(raw:Event)=>{const value=(raw as CustomEvent<{entry:string;status:string;offer:ApplicationOffer}>).detail;if(value?.entry===identity&&value.status==='result_offer'&&value.offer&&['note','task'].includes(value.offer.kind))setOffers(old=>[...old,value.offer]);};window.addEventListener('lumen-code-host',event);return()=>window.removeEventListener('lumen-code-host',event);},[identity]);
  return offers;
 }
+
+/** Gives an opened app the `window.lumen` Lumen Desktop gives it: a port for its offers, renewed so that a page the app
+ *  loads next has one too. What arrives only becomes a card the person saves or not. */
+export function connectApp(app:Window,origin:string,entry:string,arrived:()=>void){
+ const timer=window.setInterval(()=>{if(app.closed){window.clearInterval(timer);return;}const channel=new MessageChannel();channel.port1.onmessage=({data})=>{const {kind,title,body}=data??{};
+  if((kind!=='note'&&kind!=='task')||typeof title!=='string'||!title.trim()||typeof body!=='string')return;
+  window.dispatchEvent(new CustomEvent('lumen-code-host',{detail:{entry,status:'result_offer',offer:{id:crypto.randomUUID(),kind,title,body}}}));arrived();};
+  app.postMessage({lumen:'connect'},origin,[channel.port2]);},500);
+ return()=>window.clearInterval(timer);
+}

@@ -198,8 +198,9 @@ def test_nothing_from_before_the_invitation_or_from_elsewhere_reaches_the_guest(
         ("Stimmt das noch?", None), ("", "plan.txt")]
     whole = json.dumps(seen)
     for no in ("4711", "geheim.txt", "anderswo", "Versehen", "weg.txt", "Geheim", "quote", "👍", anna.id, ben.id, chat,
-               "reactions", "links", "pins", "mentions"):
+               "reactions", "links", "mentions"):
         assert no not in whole, no
+    assert seen["pins"] == []  # nothing is pinned; what a guest sees of pins has its own test below
     got = fetch(guest["key"], new_file)
     assert got.status_code == 200 and got.content == b"Der Plan", got.text
     for message in (early, old_file, other_file, withdrawn, taken, str(uuid.uuid4())):
@@ -539,7 +540,7 @@ def test_lumen_invites_with_her_yes_and_never_learns_the_link(people):
 def test_the_contract_says_what_the_error_says_one_call_carries_one_thing():
     """The description of lumen_chat_write and the error of a call that mixes them use the same words (exactly one, separately)."""
     tool = json.loads(CONTRACT.read_text())["tools"]["lumen_chat_write"]
-    assert "A call carries exactly one of text, mark, guest or group" in tool["description"], tool["description"]
+    assert "A call carries exactly one of text, mark, guest, group or meeting" in tool["description"], tool["description"]
     assert "make the calls separately" in tool["description"], tool["description"]
     assert "required" not in tool["inputSchema"] and tool["inputSchema"]["additionalProperties"] is False  # chat: all but a group
 
@@ -994,3 +995,41 @@ def test_a_guest_sees_and_sets_no_mark_note_or_appointment(people):
     assert "mark" not in hit
     # "Nur ich" is hers alone.
     assert found(anna, "Terrasse")[number] == "Terrasse"
+
+
+def test_a_guest_sees_what_is_pinned_as_far_as_they_read_it_and_pins_nothing(people):
+    anna, ben, _ = people
+    chat = group(anna, ben)
+
+    def pinned(text):
+        ok(send(anna, chat, text))
+        message = last(anna, chat)
+        ok(anna.client.post(f"{CHATS}/{chat}/messages/{message}/pin", json=dict(on=True)))
+        return message
+
+    early = pinned("Schlüssel von früher")
+    yesterday(early)
+    today = pinned("Türcode heute")
+    guest = invite(anna, chat)
+
+    def seen():
+        return [row["text"] for row in ok(look(guest["key"]))["pins"]]
+
+    assert seen() == ["Türcode heute"]
+    assert [row["text"] for row in ok(preview(anna, chat, "Herr Neu"))["view"]["pins"]] == ["Türcode heute"], "she sees the same"
+    later = pinned("Treffpunkt Tor")
+    assert seen() == ["Treffpunkt Tor", "Türcode heute"], "a new pin reaches the open page"
+    assert ok(look(guest["key"]))["pins"][0]["from"] == "Anna"
+    # However many messages follow, a pinned one stays in the list.
+    with connection() as db:
+        db.execute("INSERT INTO chat_messages(chat_id,sender_id,body) SELECT %s,%s,'Zeile '||g "
+                   "FROM generate_series(1,205) AS g", (chat, anna.id))
+    assert seen() == ["Treffpunkt Tor", "Türcode heute"]
+    assert "Türcode heute" not in read_by_guest(guest["key"])
+    # A guest pins nothing, and taking back or unpinning takes it from their page.
+    for response in (stranger().post(f"{CHATS}/{chat}/messages/{later}/pin", json=dict(on=False)),
+                     stranger().post(f"{GUEST}/pin", json=dict(key=guest["key"], message=later))):
+        assert response.status_code in (401, 403, 404, 405), response.text
+    ok(anna.client.post(f"{CHATS}/{chat}/messages/{later}/pin", json=dict(on=False)))
+    ok(anna.client.delete(f"{CHATS}/{chat}/messages/{today}"))
+    assert seen() == []

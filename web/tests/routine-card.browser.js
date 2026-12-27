@@ -19,7 +19,9 @@ async (page, screenshot) => {
     return {...step, id:'50000000-0000-4000-8000-00000000001' + number, step:{kind:'tool', tool:'lumen_routine_edit', arguments:{id:target, revision:1, ...args, enabled:true}},
       names:{[target]:name, ...Object.fromEntries(Object.entries(stored).map(([key, value]) => [target + ':' + key, value]))}};
   };
-  const stored = on(0, 'Wochenschluss', {prompt, trigger:'schedule', cron:'0 16 * * 5', timezone:'Europe/Zurich'});
+  // A command that looks first stands word for word.
+  const command = 'curl -fsS https://example.org/preise | grep -c "9 CHF" | tee ~/.lumen-keep/preise';
+  const stored = on(0, 'Wochenschluss', {prompt, trigger:'schedule', cron:'0 16 * * 5', timezone:'Europe/Zurich', check_command:command});
   // Starts in words: days of the week or of the month at one time of day; anything else stands as written.
   const starts = [['30 7 * * 1,3,5', 'Montags, Mittwochs, Freitags, 07:30'], ['0 10 * * 6-7', 'Samstags, Sonntags, 10:00'],
     ['0 9 1,15 * *', 'Monatlich am Tag 1, 15, 09:00'], ['*/15 * * * *', '*/15 * * * *'], ['0 9 1 * 1', '0 9 1 * 1']];
@@ -74,7 +76,7 @@ async (page, screenshot) => {
       assert(text.includes(line), width + ': the card misses “' + line.slice(0, 60) + '” in ' + text);
     assert(!text.includes(routine) && !text.includes(note), width + ': the card shows a number: ' + text);
     const whole = texts.find(t => t.includes('Wochenschluss')) || '';
-    for (const line of ['Routine: Wochenschluss', 'Auftrag: ' + prompt, 'Auslöser: Zeitplan', 'Zeitplan: Freitags, 16:00', 'Zeitzone: Europe/Zurich', 'Eingeschaltet: ja'])
+    for (const line of ['Routine: Wochenschluss', 'Auftrag: ' + prompt, 'Auslöser: Zeitplan', 'Zeitplan: Freitags, 16:00', 'Zeitzone: Europe/Zurich', 'Vorher nachsehen: ' + command, 'Eingeschaltet: ja'])
       assert(whole.includes(line), width + ': the card that switches on misses “' + line.slice(0, 60) + '” in ' + whole);
     const rules = [['Neue Rechnung', ['Auslöser: Bei neuer Mail', 'Absender: @firma.example, Anna', 'Postfach: Privatpost', 'Quellen: Wochenplan', 'Dienste: Haus', 'Auftrag: Lege sie ab.']],
       ['Gartenfrage', ['Auslöser: Wenn in einem Chat geschrieben wird', 'Nur beim nächsten Mal: ja', 'Nur wenn es Neues gibt: ja', 'Stichworte: Schlauch, Regen', 'Chat: Garten', 'Auftrag: Antworte.']]];

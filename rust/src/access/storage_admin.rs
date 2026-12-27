@@ -30,6 +30,6 @@ impl Database {
         source: std::fs::File,
         encrypt: bool,
     ) -> Result<(), ApiError> {
-        crate::file_write::put(&self.storage_url, target, key, source, encrypt, false).await
+        crate::file_write::put(&self.storage_url, target, key, source, encrypt).await
     }
 }

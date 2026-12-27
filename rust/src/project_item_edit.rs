@@ -261,7 +261,7 @@ pub(crate) async fn edit(
         let mut attachments=original["attachments"].clone();
         if changed {
             let values=match prepare(&db,tx,(&headers,&method,&uri),&body.attachments).await {
-                Ok((next,mut values))=>{tx=next;for value in &mut values {value.as_object_mut().ok_or_else(invalid)?.remove("text");} values},
+                Ok((next,values))=>{tx=next;values},
                 Err(error)=>return project_source::decoder(error),
             };
             attachments=json!(values);
@@ -297,12 +297,11 @@ pub(crate) async fn prepare(
 ) -> Result<(RequestTransaction, Vec<Value>), crate::document_source::Error> {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(14);
     let mut values = vec![];
-    let mut total = 0usize;
     for material in materials {
         if std::time::Instant::now() > deadline {
             return Err(ApiError(
                 StatusCode::GATEWAY_TIMEOUT,
-                "Das Lesen dieser Auswahl dauert zu lange. Bitte weniger Quellen auswählen.",
+                "Das Lesen dieser Auswahl dauert zu lange. Bitte weniger auswählen.",
             )
             .into());
         }
@@ -316,31 +315,18 @@ pub(crate) async fn prepare(
                 None,
                 &material.source(),
                 material.mode == "reference",
+                // A copy is read whole, so that its evidence names what was read; a material keeps no text.
+                material.mode == "copy",
             )
             .await?;
             tx = next;
-            if material.mode == "copy" && content["truncated"] == true {
-                return Err(ApiError(StatusCode::UNPROCESSABLE_ENTITY,"Diese Quelle wird abschnittsweise gelesen. Bitte als Verweis hinzufügen, damit weitere Abschnitte erreichbar bleiben.").into());
-            }
-            total += content["text"]
-                .as_str()
-                .ok_or_else(invalid)?
-                .chars()
-                .count();
-            if total > 60000 {
-                return Err(ApiError(
-                    StatusCode::PAYLOAD_TOO_LARGE,
-                    "Die gewählten Inhalte überschreiten 60.000 Zeichen.",
-                )
-                .into());
+            if material.mode == "copy" && !content["next_offset"].is_null() {
+                return Err(crate::task_sources::TOO_HEAVY.into());
             }
             let mut value = material.normalized()?;
             value["title"] = content["title"].clone();
             if let Some(evidence) = content.get("evidence") {
                 value["evidence"] = evidence.clone();
-            }
-            if material.mode == "copy" {
-                value["text"] = content["text"].clone();
             }
             value
         };

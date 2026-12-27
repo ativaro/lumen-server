@@ -34,9 +34,9 @@ const ROWS: i64 = 100;
 /// other than `lumen_wake`; a failure counts as empty. A wake that waits for an event (`ARRIVALS`,
 /// `external`) does not count: it runs only when something came, and staying quiet is then mostly right
 /// (twelve mails that are no invoice).
-const IDLE: usize = 12;
+pub(crate) const IDLE: usize = 12;
 /// While a turn of the conversation still runs, the clock asks again after a minute.
-const BUSY: SignedDuration = SignedDuration::from_secs(60);
+pub(crate) const BUSY: SignedDuration = SignedDuration::from_secs(60);
 /// This far ahead a one-time wake may lie.
 const AHEAD: SignedDuration = SignedDuration::from_secs(366 * 24 * 3600);
 /// What the note after her answer, and the notification about a wake set after foreign content, hold of a text. The
@@ -110,8 +110,13 @@ pub(crate) async fn resume(
             "Ein Wecken beendest du; ein angehaltenes lässt du weiterlaufen.",
         ));
     }
-    let next = crate::routine_clock::next(row, Timestamp::now())?;
-    sqlx::query("UPDATE routines SET enabled=true,resumed=now(),project_error='',revision=revision+1,next_run=$2::text::timestamptz,last_event=(SELECT COALESCE(max(id),0) FROM events) WHERE id=$1")
+    let now = Timestamp::now();
+    let mut next = crate::routine_clock::next(row, now)?;
+    // „Nur beim nächsten Mal“ by the clock has no next time: the one it still has, else at once.
+    if row["once"] == true && matches!(row["trigger"].as_str(), Some("interval" | "schedule")) {
+        next = Some(policy::time(row, "next_run")?.unwrap_or(now));
+    }
+    sqlx::query("UPDATE routines SET enabled=true,resumed=now(),check_last=check_last-'failures',project_error='',revision=revision+1,next_run=$2::text::timestamptz,last_event=(SELECT COALESCE(max(id),0) FROM events) WHERE id=$1")
         .bind(policy::id(row, "id")?)
         .bind(next.map(|v| v.to_string()))
         .execute(tx.connection())
@@ -400,7 +405,7 @@ pub(crate) async fn happened(row: &Value) -> bool {
     })
 }
 
-fn local(at: Timestamp, zone: &str) -> String {
+pub(crate) fn local(at: Timestamp, zone: &str) -> String {
     let zone = TimeZone::get(zone).unwrap_or(TimeZone::UTC);
     at.to_zoned_datetime(zone)
         .strftime("%d.%m.%Y um %H:%M")
@@ -408,7 +413,7 @@ fn local(at: Timestamp, zone: &str) -> String {
 }
 
 /// When and why a wake starts, in words for the person and the model.
-fn when(row: &Value) -> String {
+pub(crate) fn when(row: &Value) -> String {
     let minutes = row["interval_minutes"].as_i64().unwrap_or(0);
     let computer = row["awaits"]["name"]
         .as_str()
@@ -579,6 +584,23 @@ pub(crate) fn allowed_wake(user: Uuid, turn: Uuid) -> Uuid {
 /// „Antwort stoppen“ means stop: what her permission still had waiting to wake in the conversation of this turn is over,
 /// also where the turn had just ended. A wake Lumen set itself (`lumen_wake`) stays: it is in her list, where she ends it.
 pub(crate) async fn stopped(tx: &mut RequestTransaction, task: Uuid) -> Result<(), ApiError> {
+    let wakes = left_behind(tx, task).await?;
+    let open: Vec<Uuid> =
+        sqlx::query_scalar("SELECT id FROM routines WHERE id=ANY($1) AND ended IS NULL FOR UPDATE")
+            .bind(wakes)
+            .fetch_all(tx.connection())
+            .await?;
+    for wake in open {
+        end(tx, wake).await?;
+    }
+    Ok(())
+}
+
+/// The wakes her permissions may have left in the conversation of this turn, which stopping it ends.
+pub(crate) async fn left_behind(
+    tx: &mut RequestTransaction,
+    task: Uuid,
+) -> Result<Vec<Uuid>, ApiError> {
     let turns: Vec<Uuid> = sqlx::query_scalar(
         "SELECT t.id FROM tasks t JOIN tasks s ON s.conversation_id=t.conversation_id WHERE s.id=$1",
     )
@@ -601,15 +623,7 @@ pub(crate) async fn stopped(tx: &mut RequestTransaction, task: Uuid) -> Result<(
         .filter(|turn| !kept.contains(turn))
         .map(|turn| allowed_wake(user, turn))
         .collect();
-    let open: Vec<Uuid> =
-        sqlx::query_scalar("SELECT id FROM routines WHERE id=ANY($1) AND ended IS NULL FOR UPDATE")
-            .bind(wakes)
-            .fetch_all(tx.connection())
-            .await?;
-    for wake in open {
-        end(tx, wake).await?;
-    }
-    Ok(())
+    Ok(wakes)
 }
 
 /// Where the report of this wake is told: the wake of her permission (`allowed`) for a turn she asked, or for such a
@@ -645,7 +659,8 @@ pub(crate) async fn publish(
     server: &str,
 ) -> Result<Option<Uuid>, ApiError> {
     let id = policy::id(row, "id")?;
-    let Tail::Free(parent) = tail(tx, id, policy::id(row, "wake_conversation")?).await? else {
+    let conversation = policy::id(row, "wake_conversation")?;
+    let Tail::Free(parent) = tail(tx, id, conversation).await? else {
         return Ok(None);
     };
     let reports = asked_on(tx, row).await?;
@@ -667,7 +682,7 @@ pub(crate) async fn publish(
             .bind(Json(trace))
             .execute(tx.connection())
             .await?;
-        tx.bind_woken_turn(task, parent, row["next_run"].as_str(), server)
+        tx.bind_woken_turn(task, conversation, parent, row["next_run"].as_str(), server)
             .await?;
         if let Some(Ok(question)) = follows {
             // Under her question, where the others read along: from here on the run is limited as the question was
@@ -919,6 +934,8 @@ struct Input {
     /// For `on` chat.message: the one chat to watch (one the person is in), and words of the message it is narrowed to.
     chat_id: Option<Uuid>,
     words: Option<Vec<String>>,
+    /// „Erst nachsehen“ (`look`), only for a start by the clock: an empty one takes it away.
+    check_command: Option<String>,
     computer: Option<String>,
     command_id: Option<String>,
     /// With `set` and `bis`: a quiet time until `bis`, and the chats whose messages still come through.
@@ -936,6 +953,14 @@ struct Start {
     cron: String,
     once: bool,
     next: Option<Timestamp>,
+}
+
+impl Start {
+    /// The clock fields as on a stored wake, before the person allows the change.
+    fn clock(&self, zone: &str) -> Value {
+        json!({"trigger":self.trigger,"interval_minutes":self.interval_minutes,"cron":self.cron,
+            "once":self.once,"next_run":self.next.map(|at| at.to_string()),"timezone":zone})
+    }
 }
 
 fn aware(text: &str) -> Result<Timestamp, ApiError> {
@@ -1212,6 +1237,16 @@ fn answer(row: &Value, prefs: &Delivery, headline: &str, carrier: bool) -> Resul
         (None, Some(_)) if never => format!(
             "{headline} Es startet so nicht, weil es vor dem Ende der Ruhezeit endet. Setze das Enddatum später oder wähle eine andere Zeit."
         ),
+        // It only looks then: a report comes when there is something.
+        (None, Some(next)) if crate::look::wanted(row) => format!(
+            "{headline} Lumen sieht am {} ({zone}) wieder nach, {}, und meldet sich nur, wenn es etwas Neues gibt.",
+            local(next, zone),
+            when(row)
+        ),
+        (None, None) if crate::look::wanted(row) => format!(
+            "{headline} Lumen sieht wieder nach, {}, und meldet sich nur, wenn es etwas Neues gibt.",
+            when(row)
+        ),
         (None, Some(next)) => format!(
             "{headline} Lumen meldet sich wieder am {} ({zone}), {}.",
             local(next, zone),
@@ -1311,6 +1346,68 @@ fn only_there(there: Option<Uuid>, trigger: &str, chat: Option<Uuid>) -> Result<
         ));
     }
     Ok(())
+}
+
+/// The command of „Erst nachsehen“ of a wake, as `routines::check_command` takes it: in a conversation of hers alone,
+/// and nothing on her card that hides what it does.
+fn looked(command: String, trigger: &str, there: Option<Uuid>) -> Result<String, ApiError> {
+    let command = crate::routines::check_command(command, trigger)?;
+    if command.chars().any(hidden) {
+        return Err(refuse(
+            "Der Befehl enthält unsichtbare Zeichen oder Steuerzeichen.",
+        ));
+    }
+    if !command.is_empty() && there.is_some() {
+        return Err(refuse(
+            "Wo andere mitlesen, sieht ein Wecken nicht mit einem Befehl nach.",
+        ));
+    }
+    Ok(command)
+}
+
+/// The order as her notice quotes it, with the command that runs before it.
+fn with_command(text: &str, command: &str) -> String {
+    if command.is_empty() {
+        text.to_owned()
+    } else {
+        format!("{text}\n\n$ {command}")
+    }
+}
+
+/// What the model hears while she is asked about the command of a look.
+const ASKING: &str = "Nothing is set up or changed yet: nobody watches and this run has no network, so she is asked to allow exactly this command, and the run waits. Once she allows it, make the same call again.";
+
+/// Where she has to be asked first (`tool_approval::look`), she is, now, and the call ends refused: it wrote nothing,
+/// so the same call may be made once she allows it.
+async fn ask_first(
+    call: &mut ToolCall,
+    operation: Option<Uuid>,
+    task: Uuid,
+    name: &str,
+    command: &str,
+    clock: &Value,
+    until: Option<Timestamp>,
+) -> Result<(), ApiError> {
+    if command.is_empty()
+        || call.watched()
+        || !crate::acts::exposed(&mut call.request, task).await?
+    {
+        return Ok(());
+    }
+    let receipt = operation.ok_or_else(invalid)?;
+    if crate::tool_approval::look(call, receipt, name, command, clock, until).await? {
+        return Ok(());
+    }
+    call.asked_again();
+    Err(ApiError(StatusCode::FORBIDDEN, ASKING))
+}
+
+/// She alone may have it run without a watcher, on Lumen's computer.
+async fn may_look(tx: &mut RequestTransaction, id: Uuid) -> Result<(), ApiError> {
+    if crate::own_computer::hers_unwatched(tx, id).await? {
+        return Ok(());
+    }
+    Err(ApiError(StatusCode::FORBIDDEN, crate::look::NOT_ALLOWED))
 }
 
 pub(crate) async fn tool(
@@ -1452,19 +1549,35 @@ pub(crate) async fn tool(
                     "Das KI-Budget der Person ist kleiner, als ein Lauf mindestens braucht. Sie kann es unter Routinen erhöhen.",
                 ));
             }
+            let command = input.check_command.clone().unwrap_or_default();
+            let command = looked(command, trigger, there)?;
+            ask_first(
+                call,
+                operation,
+                task,
+                name.trim(),
+                &command,
+                &start.clock(&zone),
+                until.flatten(),
+            )
+            .await?;
             let foreign = crate::outflow::foreign(&mut call.request, task).await?;
-            let row: Json<Value> = sqlx::query_scalar("INSERT INTO routines(id,user_id,data_owner,name,kind,prompt,trigger,interval_minutes,cron,timezone,enabled,next_run,last_event,source_ids,service_refs,origin,wake_conversation,once,until,chain,after_foreign,awaits,senders,chat_id,words,mail_account) VALUES($1,$2,$3::text::lumen_data_owner,$4,'assistant',$5,$6,$7,$8,$9,true,$10::text::timestamptz,(SELECT COALESCE(max(id),0) FROM events),'[]'::jsonb,(SELECT service_refs FROM tasks WHERE id=$21),'lumen',$11,$12,$13::text::timestamptz,$14,$15,$16,$17,$18,$19,$20) RETURNING to_jsonb(routines)")
+            let row: Json<Value> = sqlx::query_scalar("INSERT INTO routines(id,user_id,data_owner,name,kind,prompt,trigger,interval_minutes,cron,timezone,enabled,next_run,last_event,source_ids,service_refs,origin,wake_conversation,once,until,chain,after_foreign,awaits,senders,chat_id,words,mail_account,check_command) VALUES($1,$2,$3::text::lumen_data_owner,$4,'assistant',$5,$6,$7,$8,$9,true,$10::text::timestamptz,(SELECT COALESCE(max(id),0) FROM events),'[]'::jsonb,(SELECT service_refs FROM tasks WHERE id=$21),'lumen',$11,$12,$13::text::timestamptz,$14,$15,$16,$17,$18,$19,$20,$22) RETURNING to_jsonb(routines)")
                 .bind(id).bind(user).bind(&call.destination).bind(name.trim()).bind(text)
                 .bind(start.trigger).bind(start.interval_minutes).bind(&start.cron).bind(&zone)
                 .bind(start.next.map(|v| v.to_string())).bind(conversation).bind(start.once)
                 .bind(until.flatten().map(|v| v.to_string()))
                 .bind(Json(&chain.0)).bind(foreign).bind(awaits.map(Json)).bind(&senders)
-                .bind(chat).bind(&words).bind(mail).bind(task)
+                .bind(chat).bind(&words).bind(mail).bind(task).bind(&command)
                 .fetch_one(call.request.connection()).await?;
+            if !command.is_empty() {
+                may_look(&mut call.request, id).await?;
+            }
             call.bind_wake_source(db, id, operation.ok_or_else(invalid)?)
                 .await?;
             if foreign {
-                foreign_notice(&mut call.request, task, id, text, now).await?;
+                let text = with_command(text, &command);
+                foreign_notice(&mut call.request, task, id, &text, now).await?;
             }
             let mut told = answer(&row.0, &prefs, "Das Wecken ist gesetzt.", quiet)?;
             if let (Some(except), Some(Some(until))) = (&input.ruhe_durch, until) {
@@ -1559,12 +1672,43 @@ pub(crate) async fn tool(
             {
                 return Err(refuse("Das Enddatum liegt vor dem nächsten Start."));
             }
-            // A new text read after foreign content is marked for good and told to the person again.
-            let foreign = match &input.auftrag {
-                Some(_) => crate::outflow::foreign(&mut call.request, task).await?,
-                None => false,
-            };
-            let changed: Json<Value> = sqlx::query_scalar("UPDATE routines SET prompt=coalesce($2,prompt),name=coalesce($3,name),trigger=coalesce($4,trigger),interval_minutes=coalesce($5,interval_minutes),cron=coalesce($6,cron),once=coalesce($7,once),next_run=$8::text::timestamptz,until=$9::text::timestamptz,after_foreign=after_foreign OR $10,edited=CASE WHEN $2::text IS NULL THEN edited ELSE now() END,last_event=CASE WHEN $4::text IS NULL AND $13::uuid IS NOT DISTINCT FROM chat_id AND $15::uuid IS NOT DISTINCT FROM mail_account THEN last_event ELSE (SELECT COALESCE(max(id),0) FROM events) END,pending=CASE WHEN $4::text IS NULL THEN pending ELSE '[]'::jsonb END,awaits=CASE WHEN $4::text IS NULL THEN awaits ELSE $11 END,senders=CASE WHEN $4::text IS NOT NULL AND $4::text NOT IN ('mail.received','chat.message') THEN '{}'::text[] WHEN $4::text IS NOT NULL AND $4::text<>trigger THEN coalesce($12::text[],'{}'::text[]) ELSE coalesce($12::text[],senders) END,chat_id=$13::uuid,words=CASE WHEN $4::text IS NOT NULL AND $4::text<>'chat.message' THEN '{}'::text[] ELSE coalesce($14::text[],words) END,mail_account=$15,timezone=coalesce($16,timezone),service_refs=CASE WHEN $2::text IS NULL THEN service_refs ELSE (SELECT service_refs FROM tasks WHERE id=$17) END WHERE id=$1 RETURNING to_jsonb(routines)")
+            let command = input
+                .check_command
+                .clone()
+                .map(|command| looked(command, trigger, there))
+                .transpose()?;
+            let added = command
+                .as_deref()
+                .filter(|command| !command.is_empty() && row["check_command"] != **command);
+            // A change can keep the command but give it another name, schedule or end date.
+            if matches!(trigger, "interval" | "schedule")
+                && (added.is_some() || input.titel.is_some() || start.is_some() || until.is_some())
+            {
+                let name = input
+                    .titel
+                    .as_deref()
+                    .or(row["name"].as_str())
+                    .unwrap_or("");
+                let command = command
+                    .as_deref()
+                    .or(row["check_command"].as_str())
+                    .unwrap_or("");
+                let clock = start.as_ref().map(|s| s.clock(&zone));
+                ask_first(
+                    call,
+                    operation,
+                    task,
+                    name.trim(),
+                    command,
+                    clock.as_ref().unwrap_or(&row),
+                    until_now,
+                )
+                .await?;
+            }
+            // A new text or command read after foreign content is marked for good and told to the person again.
+            let foreign = (input.auftrag.is_some() || added.is_some())
+                && crate::outflow::foreign(&mut call.request, task).await?;
+            let changed: Json<Value> = sqlx::query_scalar("UPDATE routines SET prompt=coalesce($2,prompt),name=coalesce($3,name),trigger=coalesce($4,trigger),interval_minutes=coalesce($5,interval_minutes),cron=coalesce($6,cron),once=coalesce($7,once),next_run=$8::text::timestamptz,until=$9::text::timestamptz,after_foreign=after_foreign OR $10,edited=CASE WHEN $2::text IS NULL AND coalesce($18,check_command)=check_command THEN edited ELSE now() END,check_command=CASE WHEN coalesce($4,trigger) IN ('interval','schedule') THEN coalesce($18,check_command) ELSE '' END,check_last=CASE WHEN coalesce($18,check_command)=check_command THEN check_last END,check_pending=check_pending||CASE WHEN coalesce($18,check_command)=check_command AND $4::text IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('revision',0) END,last_event=CASE WHEN $4::text IS NULL AND $13::uuid IS NOT DISTINCT FROM chat_id AND $15::uuid IS NOT DISTINCT FROM mail_account THEN last_event ELSE (SELECT COALESCE(max(id),0) FROM events) END,pending=CASE WHEN $4::text IS NULL THEN pending ELSE '[]'::jsonb END,awaits=CASE WHEN $4::text IS NULL THEN awaits ELSE $11 END,senders=CASE WHEN $4::text IS NOT NULL AND $4::text NOT IN ('mail.received','chat.message') THEN '{}'::text[] WHEN $4::text IS NOT NULL AND $4::text<>trigger THEN coalesce($12::text[],'{}'::text[]) ELSE coalesce($12::text[],senders) END,chat_id=$13::uuid,words=CASE WHEN $4::text IS NOT NULL AND $4::text<>'chat.message' THEN '{}'::text[] ELSE coalesce($14::text[],words) END,mail_account=$15,timezone=coalesce($16,timezone),service_refs=CASE WHEN $2::text IS NULL THEN service_refs ELSE (SELECT service_refs FROM tasks WHERE id=$17) END WHERE id=$1 RETURNING to_jsonb(routines)")
                 .bind(id)
                 .bind(input.auftrag.as_deref())
                 .bind(input.titel.as_deref().map(str::trim))
@@ -1583,11 +1727,17 @@ pub(crate) async fn tool(
                 // A new start was computed in her zone of now: the clock keeps reading it there.
                 .bind(start.as_ref().map(|_| zone.as_str()))
                 .bind(task)
+                .bind(command.as_deref())
                 .fetch_one(call.request.connection()).await?;
+            if added.is_some() {
+                may_look(&mut call.request, id).await?;
+            }
             call.bind_wake_source(db, id, operation.ok_or_else(invalid)?)
                 .await?;
-            if let (true, Some(text)) = (foreign, &input.auftrag) {
-                foreign_notice(&mut call.request, task, id, text, now).await?;
+            if foreign {
+                let text = input.auftrag.as_deref().or(row["prompt"].as_str());
+                let text = with_command(text.unwrap_or(""), added.unwrap_or(""));
+                foreign_notice(&mut call.request, task, id, &text, now).await?;
             }
             let mut told = answer(
                 &changed.0,

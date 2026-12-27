@@ -187,6 +187,8 @@ struct Portion {
     offset: u64,
     skipped: u64,
     used: u64,
+    /// The characters it takes: one portion, or for a whole reading what a request to the server takes.
+    budget: u64,
     text: String,
     blocks: Vec<Value>,
 }
@@ -197,6 +199,7 @@ impl Portion {
             offset,
             skipped: base,
             used: 0,
+            budget: MAX_TEXT as u64,
             text: String::new(),
             blocks: Vec::new(),
         }
@@ -225,7 +228,7 @@ impl Portion {
             .nth(from)
             .map_or(part.len(), |(at, _)| at);
         let part = &part[start..];
-        let (length, available) = (length - from as u64, MAX_TEXT as u64 - self.used);
+        let (length, available) = (length - from as u64, self.budget - self.used);
         let taken = length.min(available);
         let end = part
             .char_indices()
@@ -343,7 +346,9 @@ fn view(folder: &Path, page: u32, size: &Value) -> Result<Value, &'static str> {
 /// Reads with `lumen-document`, the document core shared with the desktop, behind `isolate`: no
 /// network, no credentials, only its own folder writable. Its blocks arrive as JSON lines; the
 /// portion protocol (offset, budget, bookmark) stays here. Between two pages of a PDF it lends its `place` to whoever
-/// waits for one and goes on at the next page: the caller sees one reading.
+/// waits for one and goes on at the next page: the caller sees one reading. `whole`: not one portion but the whole text,
+/// as far as a request to the server takes it (`next_offset` says that there is more).
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn decode(
     mut source: File,
     format: &str,
@@ -352,6 +357,7 @@ pub(crate) async fn decode(
     resume: Option<Value>,
     root: &Path,
     place: &mut DocumentPlace,
+    whole: bool,
 ) -> Result<Value, &'static str> {
     if page.is_some_and(|p| p == 0 || offset != 0 || !matches!(format, "pdf" | "image")) {
         return Err("parse_failed");
@@ -388,6 +394,9 @@ pub(crate) async fn decode(
     let mut overrun = "resource_limit";
     let mut coverage = json!({"text_extraction_performed": page.is_none() && format != "wav"});
     let mut portion = Portion::new(offset, base);
+    if whole {
+        portion.budget = crate::task_create::PROMPT_BODY as u64;
+    }
     let (mut size, mut cut, mut failure) = (Value::Null, None, None);
     let mut line = Vec::new();
     // One reader for each time the place is held.
@@ -499,7 +508,7 @@ pub(crate) async fn decode(
                 && coverage["pages"].as_u64().is_some_and(|pages| at < pages)
             {
                 // A long PDF is read in slices of time: the bookmark continues with the next page.
-                if portion.used > 0 && started.elapsed() >= SLICE {
+                if !whole && portion.used > 0 && started.elapsed() >= SLICE {
                     cut = Some(Some(json!({"page": at, "base": portion.next()})));
                     break;
                 }
@@ -532,13 +541,13 @@ pub(crate) async fn decode(
         drop(group);
         child.kill().await.map_err(unavailable)?;
         // With something to hand back, wait only for the rest of the slice; else as long as the call may take.
-        let wait = if portion.used > 0 {
+        let wait = if portion.used > 0 && !whole {
             SLICE.saturating_sub(started.elapsed())
         } else {
             deadline.saturating_duration_since(tokio::time::Instant::now())
         };
         if !place.lend(wait).await {
-            if portion.used == 0 {
+            if portion.used == 0 || whole {
                 return Err("busy");
             }
             cut = Some(Some(json!({"page": at, "base": portion.next()})));
@@ -649,7 +658,17 @@ pub(crate) async fn read(
             "Der Verarbeitungsbereich ist nicht erreichbar.",
         )
     })?);
-    let parsed = decode(source, &format, input.offset, None, None, &root, &mut place).await;
+    let parsed = decode(
+        source,
+        &format,
+        input.offset,
+        None,
+        None,
+        &root,
+        &mut place,
+        false,
+    )
+    .await;
     drop(place);
     database
         .begin_device(&headers, "drive")

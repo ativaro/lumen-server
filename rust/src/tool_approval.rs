@@ -184,6 +184,95 @@ pub(crate) async fn computer(
     Ok(Some(ASKED))
 }
 
+/// A run that reaches no network (`acts::exposed`, nobody watching) gets none through a look either: her yes to
+/// exactly this command and wake. A refusal still applies to the command, whatever the schedule.
+pub(crate) async fn look(
+    call: &mut ToolCall,
+    receipt: Uuid,
+    name: &str,
+    command: &str,
+    clock: &Value,
+    until: Option<jiff::Timestamp>,
+) -> Result<bool, ApiError> {
+    let task = call.run().ok_or(crate::access::Error::Scope)?.0;
+    let zone = clock["timezone"].as_str().ok_or_else(invalid)?;
+    // An interval starts relative to the call. Only a one-time wake has a fixed start.
+    let at = if clock["once"] == true {
+        crate::automation_policy::time(clock, "next_run")?.or(crate::automation_policy::time(
+            &clock["check_pending"],
+            "due",
+        )?)
+    } else {
+        None
+    };
+    let when = crate::wake::when(clock);
+    let values = |english: bool| {
+        let date = |at| {
+            let local = crate::wake::local(at, zone);
+            let text = if english {
+                crate::english::dated(&local)
+            } else {
+                local
+            };
+            format!("{text} ({zone})")
+        };
+        let mut timing = crate::english::say(english, &when);
+        if let Some(at) = at {
+            timing += &format!(", {}", date(at));
+        }
+        let mut values = vec![name.to_owned(), timing];
+        if let Some(until) = until {
+            values.push(date(until));
+        }
+        values
+    };
+    // A change can inherit a different name or clock even with unchanged arguments. Match the
+    // values she saw in either language, never the labels. Different calls can make separate wakes.
+    let (de, en) = (values(false), values(true));
+    let states: Vec<String> = sqlx::query_scalar(
+        "SELECT decision_state FROM assistant_tool_calls
+         WHERE task_id=$1 AND actor_id=lumen_uid() AND name='lumen_wake'
+           AND confirmation->>'body'=$2 AND decision_state IS NOT NULL
+           AND (decision_state<>'queued' OR (arguments=$3
+                AND jsonb_path_query_array(confirmation->'lines', '$[*].text') IN ($4, $5)))",
+    )
+    .bind(task)
+    .bind(command)
+    .bind(SqlJson(&call.arguments))
+    .bind(SqlJson(&de))
+    .bind(SqlJson(&en))
+    .fetch_all(call.request.connection())
+    .await?;
+    let any = |wanted: &str| states.iter().any(|state| state == wanted);
+    if any("queued") {
+        return Ok(true);
+    }
+    if any("declined") || any("expired") {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "Nicht eingerichtet: Die Person hat diesen Befehl nicht erlaubt (abgelehnt oder nicht beantwortet). Frage nicht erneut und sag ihr, dass es nicht getan wurde.",
+        ));
+    }
+    if !any("pending") {
+        let english = crate::english::chosen(&mut call.request).await?;
+        let say = |german: &str| crate::english::say(english, german);
+        let lines: Vec<_> = ["Wecken", "Wann", "Bis"]
+            .into_iter()
+            .zip(if english { en } else { de })
+            .map(|(label, text)| json!({"label":say(label),"text":text}))
+            .collect();
+        let plan = json!({"title": say("Nachsehen mit Internet erlauben?"), "body": command, "code": true,
+            "lines": lines,
+            "note": say("Niemand schaut zu, und Lumen hat Privates und Fremdes gelesen. Mit deiner Erlaubnis läuft genau dieser Befehl vor jedem Start mit Internet auf Lumens Rechner, bis das Wecken endet."),
+            "notice": {"title": "Ein Wecken wartet auf deine Erlaubnis", "body": format!("Lumen möchte mit „{name}“ regelmäßig auf Lumens Rechner nachsehen. Offen bis {until}; ohne deine Erlaubnis wird nichts eingerichtet. Sieh dir den Befehl im Auftrag an.", until = "{until}")},
+            "outcome": {"allowed": "she allowed exactly this command. Nothing is set up yet: make the same lumen_wake call again",
+                "declined": "she declined; the wake was not set or changed. Say so",
+                "expired": "no answer arrived within seven days; the wake was not set or changed. Say so"}});
+        ask(call, receipt, &plan).await?;
+    }
+    Ok(false)
+}
+
 /// Records on the call's own receipt that it asks the person: `plan` is what she is shown. The run then waits.
 pub(crate) async fn ask(call: &mut ToolCall, receipt: Uuid, plan: &Value) -> Result<(), ApiError> {
     let (task, generation) = call.run().ok_or(crate::access::Error::Scope)?;
@@ -405,9 +494,9 @@ pub(crate) async fn reply(
                     }
                     return Err(error);
                 }
-            } else {
-                let target =
-                    serde_json::from_value(plan.0["device"].clone()).map_err(|_| invalid())?;
+            } else if let Some(device) = plan.0.get("device") {
+                // Only a card of a computer names one; a look (`look`) asks for a command of Lumen's own computer.
+                let target = serde_json::from_value(device.clone()).map_err(|_| invalid())?;
                 crate::ops_tools::permitted_target(&source, target)?;
                 crate::ops_tools::permitted_target(&tx.session, target)?;
             }

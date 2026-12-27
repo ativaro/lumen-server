@@ -32,7 +32,7 @@ const MISSING: ApiError = ApiError(
 );
 const NOT_DEDICATED: ApiError = ApiError(
     StatusCode::CONFLICT,
-    "Bitte zuerst zusätzlichen geprüften Speicher für Vault und Sicherungen einrichten.",
+    "Bitte zuerst zusätzlichen geprüften Speicher einrichten.",
 );
 const NAME: ApiError = ApiError(StatusCode::BAD_REQUEST, "Ein Name ist erforderlich.");
 const S3_ONLY: ApiError = ApiError(
@@ -202,8 +202,11 @@ async fn capacity(tx: &mut PgConnection, row: &Target) -> Result<Value, ApiError
             ))
         })
         .await?;
-        let reserve =
-            (row.reserve_bytes.max(0) as u64).max(total * row.reserve_percent.max(0) as u64 / 100);
+        let reserve = crate::file_storage::free_floor(
+            total,
+            row.reserve_bytes.max(0) as u64,
+            row.reserve_percent.max(0) as u64,
+        );
         result["free"] = json!(free);
         result["total"] = json!(total);
         result["reserve"] = json!(reserve);
@@ -637,7 +640,7 @@ pub(crate) async fn assign(
             "Dieses lokale Ziel gehört zur anderen Speicherklasse.",
         ));
     }
-    if matches!(category.as_str(), "photos" | "vault" | "backup") || external_only() {
+    if category == "backup" || external_only() {
         dedicated(&row).await?;
     }
     probe(&row.id, &row.kind, &row.config).await?;

@@ -36,8 +36,8 @@ WHOLE = "ü" * LONG
 HEAVY = "x" * (9 * 1024 * 1024)
 TOO_HEAVY = ("Das ist zu groß für eine Anfrage an den Server (höchstens 8 MB). "
              "Teile den Text oder hänge ihn als Datei an.")
-TOO_LONG = ("Das passt nicht in das gewählte Modell. Wähle ein Modell mit größerem Fenster, hänge lange Texte als Datei an "
-            "(die liest Lumen in Teilen) oder beginne ein neues Gespräch.")
+TOO_LONG = ("Das passt nicht in das gewählte Modell. Wähle ein Modell mit größerem Fenster, hänge lange Texte und Dateien "
+            "als Verknüpfung an (die liest Lumen in Teilen) oder beginne ein neues Gespräch.")
 # The sentence needs the shared engine to hand on the kind `long`; `ENGINE.diff` of this change adds it.
 TOLD = '"long"' in (Path(__file__).parents[1] / "rust/shared/engine/src/response.rs").read_text()
 

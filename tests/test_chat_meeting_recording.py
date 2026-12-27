@@ -18,6 +18,7 @@ from database import connection
 from test_chat import CHATS, group, ok, person, show
 from test_chat_guests import fetch, invite, look
 from test_chat_meetings import MEETINGS, invited, livekit, meetings, people, start  # noqa: F401  (fixtures)
+from test_rust_api import rust_server as rust_server  # noqa: F401  (fixture)
 
 WEBM = "video/webm;codecs=vp8,opus"
 MP4 = "video/mp4;codecs=avc1.4d002a,opus"
@@ -163,6 +164,27 @@ def test_it_survives_the_end_of_the_meeting_and_a_page_that_is_gone(livekit, peo
     assert 1 < seconds < 2.6, "two thirds of three seconds"
     assert gone(recording)
     assert part(ben, meeting, recording, cut, data[cut:]).status_code == 404
+
+
+def test_nothing_is_filed_before_lumen_has_opened(livekit, people, monkeypatch, tmp_path, rust_server):
+    marker = tmp_path / "server-updates" / "maintenance"
+    marker.parent.mkdir()
+    monkeypatch.setenv("LUMEN_UPDATER_SOCKET", str(marker.with_name("control.sock")))
+    anna, ben, _ = people
+    chat = group(anna, ben)
+    meeting = ok(start(anna, chat))["id"]
+    recording, started = record(ben, meeting)
+    ok(started)
+    ok(part(ben, meeting, recording, 0, film(WEBM)))
+    # An update: its page cannot hand in any more, and the new version starts while the marker still lies.
+    marker.write_text("")
+    past = time.time() - 120
+    os.utime(held(recording) / recording, (past, past))
+    rust_server.rust_restart()
+    time.sleep(3)
+    assert held(recording).exists() and not [row for row in show(anna, chat)["messages"] if row["file"]]
+    marker.unlink()
+    assert filed(anna, chat)[-1]["sender"] == ben.id
 
 
 def test_two_who_record_the_same_name_and_what_ffmpeg_cannot_read(livekit, people):

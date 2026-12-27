@@ -102,10 +102,68 @@ pub(crate) async fn providers(
     State(db): State<Database>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    let tx = begin(&db, &headers, &Method::GET).await?;
-    let items=["microsoft"].into_iter().map(|provider|json!({"id":provider,"configured":crate::mail_oauth::registration(provider).is_ok(),"redirect_uri":callback(&db,provider)})).collect::<Vec<_>>();
+    let mut tx = begin(&db, &headers, &Method::GET).await?;
+    let provider = "microsoft";
+    let configured = crate::mail_oauth::registration(tx.connection(), provider)
+        .await
+        .is_ok();
+    let mut item =
+        json!({"id":provider,"configured":configured,"redirect_uri":callback(&db,provider)});
+    if tx.session.admin {
+        let entered = crate::mail_oauth::entered(tx.connection(), provider).await?;
+        item["server_setting"] = json!(crate::mail_oauth::server_setting().is_some());
+        item["client_id"] = json!(entered.map(|(client, _)| client));
+    }
     tx.commit().await?;
-    Ok(Json(json!(items)))
+    Ok(Json(json!([item])))
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Registration {
+    client_id: String,
+    client_secret: String,
+}
+
+/// The application the server administration registered at the provider, entered in Settings (PUT) or removed
+/// (DELETE). The secret is never given out again.
+pub(crate) async fn register(
+    State(db): State<Database>,
+    Path(provider): Path<String>,
+    request: Request,
+) -> Result<Json<Value>, ApiError> {
+    let (headers, value, _slot) =
+        crate::notes::input(&db, request, 16384, Some(Scope::Area("inbox")), "inbox").await?;
+    let body: Registration = serde_json::from_value(value).map_err(|_| invalid())?;
+    let (client, secret) = (body.client_id.trim(), body.client_secret.trim());
+    if provider != "microsoft" || client.is_empty() || secret.is_empty() {
+        return Err(invalid());
+    }
+    let mut tx = begin(&db, &headers, &Method::PUT).await?;
+    crate::inbox_calendar::admin(&tx)?;
+    crate::service_config::prepare(&mut tx).await?;
+    let cipher =
+        crate::service_config::encrypt(&json!({"client_id":client,"client_secret":secret}))?;
+    sqlx::query("RESET ROLE").execute(tx.connection()).await?;
+    sqlx::query("INSERT INTO provider_apps(provider,config_cipher) VALUES($1,$2) ON CONFLICT(provider) DO UPDATE SET config_cipher=excluded.config_cipher")
+        .bind(&provider).bind(cipher).execute(tx.connection()).await?;
+    tx.commit().await?;
+    Ok(Json(json!({})))
+}
+
+pub(crate) async fn unregister(
+    State(db): State<Database>,
+    Path(provider): Path<String>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    let mut tx = begin(&db, &headers, &Method::DELETE).await?;
+    crate::inbox_calendar::admin(&tx)?;
+    sqlx::query("RESET ROLE").execute(tx.connection()).await?;
+    sqlx::query("DELETE FROM provider_apps WHERE provider=$1")
+        .bind(&provider)
+        .execute(tx.connection())
+        .await?;
+    tx.commit().await?;
+    Ok(Json(json!({})))
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -138,7 +196,7 @@ pub(crate) fn english(headers: &HeaderMap) -> bool {
                 .any(|part| part.trim() == "lumen-language=en")
         })
 }
-const IN_ENGLISH: [(&str, &str); 5] = [
+const IN_ENGLISH: [(&str, &str); 6] = [
     (
         "Der Anbieter hat die Anmeldung bestätigt. Schließe diesen Browser-Tab. In deiner Lumen-App steht unter Konten die Bestätigung für die erkannte Adresse bereit.",
         "The provider has confirmed the sign-in. Close this browser tab. In your Lumen app, the confirmation for the recognised address is waiting under Accounts.",
@@ -158,6 +216,10 @@ const IN_ENGLISH: [(&str, &str); 5] = [
     (
         NO_MAIL,
         "Mailbox access is missing. Start the sign-in in Lumen Inbox again and allow the provider to give access to your email.",
+    ),
+    (
+        crate::mail_oauth::APP_REFUSED.1,
+        "Microsoft does not accept this server’s details, for example an expired secret. The server administration checks them under Settings → “Outlook and Microsoft 365”.",
     ),
 ];
 const FAILED: &str =
@@ -210,7 +272,7 @@ pub(crate) async fn launch(
         ))?;
     let provider = row["provider"].as_str().ok_or_else(invalid)?;
     let cfg = crate::service_config::decrypt(row["config_cipher"].as_str().ok_or_else(invalid)?)?;
-    let (client, _, tenant) = crate::mail_oauth::registration(provider)?;
+    let (client, _, tenant) = crate::mail_oauth::registration(tx.connection(), provider).await?;
     if cfg["client_id"] != client {
         return Err(ApiError(
             StatusCode::CONFLICT,
@@ -264,7 +326,12 @@ pub(crate) async fn launch(
         .into_response())
 }
 
-async fn finish(db: &Database, row: &Value, query: &[(String, String)]) -> Result<Value, ApiError> {
+async fn finish(
+    db: &Database,
+    connection: &mut sqlx::PgConnection,
+    row: &Value,
+    query: &[(String, String)],
+) -> Result<Value, ApiError> {
     let get = |name: &str| {
         query
             .iter()
@@ -282,7 +349,7 @@ async fn finish(db: &Database, row: &Value, query: &[(String, String)]) -> Resul
     }
     let provider = row["provider"].as_str().ok_or_else(invalid)?;
     let cfg = crate::service_config::decrypt(row["config_cipher"].as_str().ok_or_else(invalid)?)?;
-    let (client, secret, tenant) = crate::mail_oauth::registration(provider)?;
+    let (client, secret, tenant) = crate::mail_oauth::registration(connection, provider).await?;
     if cfg["client_id"] != client {
         return Err(invalid());
     }
@@ -363,7 +430,7 @@ async fn callback_with(
     let Some(id) = id else {
         return page(english, failure);
     };
-    match finish(db, &row, query).await {
+    match finish(db, tx.connection(), &row, query).await {
         Ok(result) => {
             let Ok(cipher) = crate::service_config::encrypt(&result["credentials"]) else {
                 return page(english, failure);
@@ -406,6 +473,8 @@ async fn callback_with(
                     Some("calendar") => NO_CALENDAR,
                     _ => NO_MAIL,
                 }
+            } else if error.1 == crate::mail_oauth::APP_REFUSED.1 {
+                error.1
             } else {
                 failure
             };
@@ -437,7 +506,6 @@ pub(crate) async fn start(
     {
         return Err(invalid());
     }
-    let (client, _, _) = crate::mail_oauth::registration(&provider)?;
     let id = Uuid::new_v4();
     let state = random(32)?;
     let verifier = random(48)?;
@@ -446,6 +514,7 @@ pub(crate) async fn start(
         let _slot=slot;
         let mut tx=begin(&db,&headers,&Method::POST).await?;
         let actor=tx.session.id;
+        let (client,_,_)=crate::mail_oauth::registration(tx.connection(),&provider).await?;
         sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))").bind(format!("mail-oauth:{actor}")).execute(tx.connection()).await?;
         sqlx::query("DELETE FROM inbox_oauth_flows WHERE expires<now()").execute(tx.connection()).await?;
         let count:i64=sqlx::query_scalar("SELECT count(*) FROM inbox_oauth_flows").fetch_one(tx.connection()).await?;

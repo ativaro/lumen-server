@@ -357,12 +357,24 @@ subscriptions are not enabled in this bridge; they are not faked.
 
 ## Private browser preview
 
-The server administrator sets `LUMEN_CODE_PREVIEW_ORIGIN=https://preview.example.invalid`
-on the API/worker. For `*.preview.example.invalid` you need DNS, a valid TLS certificate
-and a reverse proxy that forwards only to the native Lumen backend (`lumen-proxy-api:8090`);
-it passes the `Host` and WebSocket upgrades through unchanged.
-This address must not be the sign-in address. It is not forwarded to the Lumen web
-page. Ideally the preview uses its own registered domain.
+**Static pages need no setup.** Without a preview address `index.html` and its relative
+assets open inside Lumen, in a frame the server itself sandboxes: no sign-in cookies, no
+browser storage, and no pages, files or requests from elsewhere. Browsers offer no way to block WebRTC, so open only
+apps you trust. Use relative paths (`assets/…`, not `/assets/…`).
+
+**An app with a server of its own** needs a preview address. The server administrator sets
+`LUMEN_CODE_PREVIEW_ORIGIN=https://preview.example.invalid` on the API/worker. For
+`*.preview.example.invalid` you need DNS, a valid TLS certificate and a reverse proxy that
+forwards only to the native Lumen backend (`lumen-proxy-api:8090`); it passes the `Host`
+and WebSocket upgrades through unchanged. With Docker Compose the line goes into the
+installation's `.env` (then `lumen start`): the web server of the installation takes these
+names itself, with Lumen's own certificate; a public wildcard certificate needs DNS
+validation in a reverse proxy of your own.
+
+This address must not be the sign-in address. **Use a domain of its own**: an app on a name
+below the sign-in host (`preview.lumen.example` for `lumen.example`) can set cookies for the
+sign-in host, which signs people out, or leaves them signed in as somebody else after they
+sign out. For that reason the installer does not set a preview address by itself.
 
 Every opened preview window gets its own random host name. This way
 two projects share neither an origin nor cookies. A one-time start link is valid for 60
@@ -381,8 +393,8 @@ they check permissions on every message and once per second while idle. Text, bi
 and negotiated subprotocols are preserved. Each API process allows at most
 32 connections and messages up to 1 MiB; queues are limited.
 External CDN resources stay blocked by the preview CSP.
-Without this operator setup, the interface shows the missing requirement;
-it does not use an insecure fallback on the Lumen sign-in address.
+Without this operator setup, the interface names the missing requirement for apps with a
+server of their own; such an app never runs on the Lumen sign-in address.
 
 
 ## Existing publications

@@ -87,6 +87,11 @@ fn ordered(value: &Value, keys: &[&str]) -> Result<String, ApiError> {
             .join(", ")
     ))
 }
+pub(crate) const TOO_HEAVY: ApiError = ApiError(
+    StatusCode::PAYLOAD_TOO_LARGE,
+    "Die Auswahl ist größer als 8 MB. Bitte weniger Inhalte auswählen.",
+);
+
 pub(crate) async fn read(
     db: &Database,
     mut tx: RequestTransaction,
@@ -117,18 +122,13 @@ pub(crate) async fn read(
         .collect::<HashMap<_, _>>();
     let mut texts = Vec::new();
     let mut size = 0usize;
-    // `chosen`: content picked from what is stored. What the person typed for Lumen has no length of its own.
+    // `chosen`: content picked from what is stored; together it takes no more than a request to the server.
     let mut push = |text: String, chosen: bool| -> Result<(), ApiError> {
-        size += if chosen {
-            text.chars().count() + if texts.is_empty() { 0 } else { 7 }
-        } else {
-            0
-        };
-        if size > 120000 {
-            return Err(ApiError(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                "Die Auswahl überschreitet 120.000 Zeichen. Bitte weniger Inhalte auswählen.",
-            ));
+        if chosen {
+            size += text.len();
+        }
+        if size > crate::task_create::PROMPT_BODY {
+            return Err(TOO_HEAVY);
         }
         texts.push(text);
         Ok(())
@@ -195,11 +195,11 @@ pub(crate) async fn read(
                         revision: item["revision"].clone(),
                     };
                     let (after, data) =
-                        crate::project_source::content(db, tx, reopen, None, &source, false)
+                        crate::project_source::content(db, tx, reopen, None, &source, false, true)
                             .await?;
                     tx = after;
-                    if data["truncated"] == true || !data["next_offset"].is_null() {
-                        return Err(ApiError(StatusCode::PAYLOAD_TOO_LARGE,"Die Quelle ist zu groß für einen einzelnen Automation-Kontext. Bitte einen kleineren Inhalt auswählen.").into());
+                    if !data["next_offset"].is_null() {
+                        return Err(TOO_HEAVY.into());
                     }
                     push(
                         format!(

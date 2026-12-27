@@ -18,6 +18,7 @@ from test_rust_api import auth
 
 pytestmark = pytest.mark.usefixtures("isolated_database")
 HEAD = "a" * 40
+EMPTY = set()  # projects without an index.html
 CSP = ("default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; "
        "media-src 'self' blob:; connect-src 'self' wss://{}; object-src 'none'; frame-src 'none'; frame-ancestors 'none'; "
        "base-uri 'self'; form-action 'self'")
@@ -63,6 +64,14 @@ def runner(monkeypatch):
                 if self.path.endswith("/preview-socket"):
                     payload = json.dumps({"port": echo_port}).encode()
                     self.send_response(200)
+                    self.send_header("content-type", "application/json")
+                elif self.path.endswith("/execution"):
+                    payload = json.dumps({"target": "", "available": True, "mcp": [], "items": []}).encode()
+                    self.send_response(200)
+                    self.send_header("content-type", "application/json")
+                elif self.path.endswith("/preview/") and self.path.split("/")[3] in EMPTY:
+                    payload = b'{"detail":"Projektdatei noch nicht vorhanden."}'
+                    self.send_response(404)
                     self.send_header("content-type", "application/json")
                 else:
                     payload = b"<h1>Private preview</h1>" + body
@@ -111,13 +120,33 @@ def prepare(rust_server, server=False):
     return client, user, entry, host, browser, cookie.split(";")[0].split("=", 1)[1]
 
 
+def test_a_name_of_the_preview_zone_that_is_no_window_gets_nothing(runner, rust_server):
+    def status(host):
+        return httpx.get(str(rust_server.base_url) + "/api/status", headers={"Host": host}).status_code
+
+    assert status("testserver") == 200
+    for host in ("preview.testserver", "other.preview.testserver", "a.b.preview.testserver",
+                 "a" * 32 + ".preview.testserver:8443", "preview.testserver."):
+        assert status(host) == 404, host
+    # A server whose own name lies in the preview zone keeps it.
+    rust_server.rust_env.update(LUMEN_ORIGIN="http://lumen.example.org", LUMEN_CODE_PREVIEW_ORIGIN="https://example.org")
+    rust_server.rust_restart()
+    assert status("lumen.example.org") == 200
+    assert status("other.example.org") == 404
+
+
 def test_preview_window_ticket_csp_cookies_and_revocation(runner, rust_server):
     calls, _ = runner
     client, user, entry, host, browser, cookie = prepare(rust_server)
+    execution = "/api/code-library/" + entry["id"] + "/runtime/execution"
+    assert rust_server.get(execution, headers=auth(client)).json()["preview_window"] is True
     assert browser.get("/").status_code == 403
     preview = {"Cookie": "__Host-lumen_preview=" + cookie + "; lumen_session=never-forward-this; app=kept"}
     result = browser.get("/", headers=preview)
-    assert result.status_code == 200 and "Private preview" in result.text
+    assert result.status_code == 200 and result.text == "<h1>Private preview</h1>"
+    page = browser.get("/", headers={**preview, "Accept": "text/html,*/*"})
+    assert page.text.startswith("<script>") and "proposeNote" in page.text and page.text.endswith("<h1>Private preview</h1>")
+    assert rust_server.get("/api/code-preview/" + cookie + "/").status_code == 403, "a window credential opens no frame"
     forwarded = calls[-1]
     assert forwarded["path"] == "/projects/" + str(user["id"]) + "/" + entry["id"] + "/preview/"
     assert forwarded["headers"]["authorization"] == "Bearer " + "t" * 40
@@ -151,8 +180,89 @@ def account_host_preview(monkeypatch):
 def test_preview_origin_must_be_separate(runner, account_host_preview, rust_server):
     client, _ = account()
     entry = client.post("/api/code-library", json=dict(kind="code", title="Same host")).json()
-    response = rust_server.post("/api/code-library/" + entry["id"] + "/runtime/preview", headers=auth(client), json={})
-    assert response.status_code == 409 and "eigene HTTPS-Adresse" in response.json()["detail"]
+    base = "/api/code-library/" + entry["id"] + "/runtime/preview"
+    execution = base.replace("/preview", "/execution")
+    assert rust_server.get(execution, headers=auth(client)).json()["preview_window"] is False, "the account host is no own address"
+    response = rust_server.post(base, headers=auth(client), json={"server": True})
+    assert response.status_code == 409 and "eigene Domain" in response.json()["detail"]
+
+
+def test_a_path_cannot_leave_its_project(runner, rust_server):
+    """The address parser folds `..` away, so a decoded path never reaches the runner with one."""
+    calls, _ = runner
+    client, user, entry, host, browser, cookie = prepare(rust_server)
+    preview = {"Cookie": "__Host-lumen_preview=" + cookie}
+    root = "/projects/" + str(user["id"]) + "/" + entry["id"] + "/"
+    for path in ["/..%2ffile?path=secret", "/%2e%2e%2ffile", "/a%2f..%2f..%2f..%2f..%2fssh-targets"]:
+        browser.get(path, headers=preview)
+    rust_server.get("/api/code-library/" + entry["id"] + "/runtime/tree%2F..%2F..%2F..%2Fother", headers=auth(client))
+    left = [c["path"] for c in calls if c["path"] != "/refused" and not c["path"].startswith((root + "preview/", root + "tree/"))]
+    assert not left, left
+
+
+@pytest.fixture(params=[None, ""], ids=["unset", "empty"])
+def no_preview_address(request, monkeypatch):
+    if request.param is None:
+        monkeypatch.delenv("LUMEN_CODE_PREVIEW_ORIGIN", raising=False)
+    else:  # a default container installation passes the variable on empty
+        monkeypatch.setenv("LUMEN_CODE_PREVIEW_ORIGIN", request.param)
+
+
+FRAME = ("sandbox allow-scripts allow-forms allow-modals; default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "
+         "img-src 'self' data: blob:; media-src 'self' blob:; font-src 'self' data:; connect-src 'none'; form-action 'none'; "
+         "base-uri 'none'; frame-ancestors 'self'")
+
+
+def test_static_pages_open_without_a_preview_address(runner, no_preview_address, rust_server):
+    calls, _ = runner
+    client, user = account()
+    entry = client.post("/api/code-library", json=dict(kind="code", title="Framed preview")).json()
+    with connection() as db:
+        db.execute("INSERT INTO code_native_projects(entry_id,owner_id,head) VALUES(%s,%s,%s)", (entry["id"], user["id"], HEAD))
+    base = "/api/code-library/" + entry["id"] + "/runtime/preview"
+    assert rust_server.get(base.replace("/preview", "/execution"), headers=auth(client)).json()["preview_window"] is False
+    assert rust_server.get(base, headers=auth(client)).status_code == 405, "the address has no question of its own"
+    response = rust_server.post(base, headers=auth(client), json={})
+    assert response.status_code == 200, response.text
+    url = response.json()["url"]
+    assert url.startswith("/api/code-preview/") and url.endswith("/"), url
+    stranger, _ = account()
+    assert rust_server.post(base, headers=auth(stranger), json={}).status_code == 404
+    # The frame has an opaque origin: it brings no cookie, so the address itself is the access.
+    browser = httpx.Client(base_url=str(rust_server.base_url), timeout=5)
+    page = browser.get(url, headers={"Accept": "text/html", "Cookie": "lumen_session=never-forward-this"})
+    assert page.status_code == 200 and page.text.startswith("<script>") and "proposeTask" in page.text
+    assert page.headers["content-security-policy"] == FRAME
+    assert page.headers["access-control-allow-origin"] == "*" and page.headers["referrer-policy"] == "no-referrer"
+    assert page.headers["cache-control"] == "no-store" and page.headers["x-content-type-options"] == "nosniff"
+    assert "set-cookie" not in page.headers and "x-frame-options" not in page.headers
+    assert calls[-1]["path"] == "/projects/" + str(user["id"]) + "/" + entry["id"] + "/preview/"
+    assert calls[-1]["headers"]["authorization"] == "Bearer " + "t" * 40 and "cookie" not in calls[-1]["headers"]
+    nested = browser.get(url + "sub/app.js?v=1")
+    assert nested.status_code == 200 and nested.text == "<h1>Private preview</h1>"
+    assert calls[-1]["path"].endswith("/preview/sub/app.js?v=1")
+    before = len(calls)
+    assert browser.post(url, content=b"x").status_code == 405
+    assert browser.get(url.replace("/code-preview/", "/code-preview/x")).status_code == 403
+    assert len(calls) == before
+    client.post("/api/auth/logout").raise_for_status()
+    denied = browser.get(url)
+    assert denied.status_code == 403 and denied.json()["detail"].startswith("Diese Vorschau ist abgelaufen")
+    assert denied.headers["content-security-policy"] == FRAME
+
+
+@pytest.mark.parametrize("own", [True, False], ids=["window", "frame"])
+def test_a_project_without_a_start_page_says_so(runner, monkeypatch, request, own):
+    if not own:
+        monkeypatch.delenv("LUMEN_CODE_PREVIEW_ORIGIN")
+    rust_server = request.getfixturevalue("rust_server")
+    client, _ = account()
+    entry = client.post("/api/code-library", json=dict(kind="code", title="No start page")).json()
+    EMPTY.add(entry["id"])
+    base = "/api/code-library/" + entry["id"] + "/runtime/preview"
+    response = rust_server.post(base, headers=auth(client), json={})
+    assert response.status_code == 404, response.text
+    assert response.json()["detail"] == "Im Hauptordner des Projekts fehlt index.html."
 
 
 def socket_to(rust_server, host, path, headers, **kwargs):
@@ -243,16 +353,3 @@ def test_bridge_preview_for_paired_code_devices(runner, rust_server):
     assert client.put(grant, json={"areas": ["code", "tasks"], "revision": client.get(grant).json()["revision"]}).status_code == 200
     denied = rust_server.get(base, headers=native)
     assert denied.status_code == 403 and denied.json()["detail"] == "Die Coding-Lesefreigabe oder Sitzung ist nicht mehr gültig."
-
-
-def test_a_path_cannot_leave_its_project(runner, rust_server):
-    """The address parser folds `..` away, so a decoded path never reaches the runner with one."""
-    calls, _ = runner
-    client, user, entry, host, browser, cookie = prepare(rust_server)
-    preview = {"Cookie": "__Host-lumen_preview=" + cookie}
-    root = "/projects/" + str(user["id"]) + "/" + entry["id"] + "/"
-    for path in ["/..%2ffile?path=secret", "/%2e%2e%2ffile", "/a%2f..%2f..%2f..%2f..%2fssh-targets"]:
-        browser.get(path, headers=preview)
-    rust_server.get("/api/code-library/" + entry["id"] + "/runtime/tree%2F..%2F..%2F..%2Fother", headers=auth(client))
-    left = [c["path"] for c in calls if c["path"] != "/refused" and not c["path"].startswith((root + "preview/", root + "tree/"))]
-    assert not left, left

@@ -59,7 +59,7 @@ def test_change_checks_browser_rights_and_current_version(server):
     assert server.get("/api/me", headers=member).json()["user"]["admin"]
     rows = {p["id"]: p for p in server.get("/api/people", headers=admin).json()}
     assert rows[a]["actions"] == rows[inactive]["actions"] == []
-    assert set(rows[b]["actions"]) == {"role", "disable"} and rows[b]["version"] > 0
+    assert set(rows[b]["actions"]) == {"role", "disable", "password"} and rows[b]["version"] > 0
     assert change(server, admin, b, "member", rows[b]["version"]).status_code == 200
     assert not server.get("/api/me", headers=member).json()["user"]["admin"]
     assert server.get("/api/people/history", headers=member).status_code == 403

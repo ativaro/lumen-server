@@ -228,9 +228,10 @@ operating system reset or automatic repetition on an unclear result.
 - Personal note synchronization can, after renewed explicit activation, run through
   the connection service even while Knowledge is closed.
 - Native server conversations load further conversation pages and older messages.
-  Explicitly selected UTF-8 text files of up to 60 KB together are passed as
-  immutable server files; local paths stay local. Binary formats
-  and screenshots are not yet connected as conversation context.
+  Explicitly selected UTF-8 text files are passed as immutable server files; local
+  paths stay local. The server takes what one request holds (8 MB together, as for
+  any chosen contents); the desktop program itself still stops at 60 KB. Binary
+  formats and screenshots are not yet connected as conversation context.
 - The model choice applies per task and changes no server credentials. The additional
   capability `approvals`, switched off by default, permits native confirmation
   of concrete note suggestions; service approvals additionally require `services`.

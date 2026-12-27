@@ -96,7 +96,12 @@ does not clean up other people's images, containers, caches or volumes.
 ./lumen stop
 ./lumen start
 ./lumen link
+./lumen password-link
 ```
+
+`password-link` prints a link with which a person who forgot the password sets a new one
+(`password-link name@example.org`; without an address for the only administrator). See
+[Keeping access to your account](../../docs/account-access.md), also for Kubernetes.
 
 With a different data folder, add `--directory /srv/lumen` every time.
 Start and stop delete no data and build no images. If a service was stopped or

@@ -63,7 +63,7 @@ def test_native_context_file_receipt_and_task_roundtrip(rust_server):
     "body,status",
     [
         ({"name": "../escape", "text": "No"}, 422),
-        ({"name": "a", "text": "ä" * 40000}, 413),
+        ({"name": "a", "text": "x" * (8 * 1024 * 1024)}, 413),
         ({"name": "a", "text": "x", "extra": True}, 422),
     ],
 )
@@ -73,6 +73,20 @@ def test_native_context_file_limits(rust_server, body, status):
     assert result.status_code == status, result.text
     with connection() as db:
         assert not db.execute("SELECT 1 FROM files WHERE author_id=%s", (user["id"],)).fetchone()
+
+
+def test_a_context_file_has_no_length_of_its_own(rust_server):
+    _, user, _, headers = setup(["tasks", "artifacts"])
+    path = "/bridge/context-files/" + str(uuid4())
+    body = {"name": "lang.md", "text": "Zeile mit Umlaut ä\n" * 20000}
+    saved = rust_server.post(path, headers=headers, json=body)
+    assert saved.status_code == 200, saved.text[:500]
+    assert saved.json()["size"] == len(body["text"].encode())
+    # Sent again it is the same file; other words under the same name are refused.
+    again = rust_server.post(path, headers=headers, json=body)
+    assert (again.status_code, again.json()["id"]) == (200, saved.json()["id"]), again.text[:500]
+    other = {**body, "text": body["text"][:-2] + "!\n"}
+    assert rust_server.post(path, headers=headers, json=other).status_code == 409
 
 
 def test_native_context_capability_requires_drive_and_current_source(rust_server):

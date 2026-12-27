@@ -120,7 +120,7 @@ export async function record(room: Room, meeting: string, title: string, over: (
         if (response.ok) { offset += piece.size; return; }
         // What the server will not take now, it will not take later.
         if (response.status < 500 && response.status !== 429) refused = (await response.json().catch(() => ({}))).detail ?? "";
-        if (response.status === 507) refused ||= "Zwischenspeicher voll.";
+        if (response.status === 507) refused ||= "Der Server kann gerade nicht mehr speichern, die Aufnahme ist beendet. Was bis dahin da war, wird gesichert.";
       } catch { /* no connection: tried again */ }
       if (refused || Date.now() > until) { lost = true; stop(tr(refused || "Die Aufnahme ließ sich nicht weiter hochladen. Was bis dahin da war, wird gesichert.")); return; }
       await new Promise(next => setTimeout(next, 2000));

@@ -255,7 +255,7 @@ async fn plain_rows(
         "meeting_summary",
         "compose_pdf",
     ];
-    let found: Vec<Meta> = sqlx::query_as("SELECT t.id,t.kind,t.attachments,t.conversation_id,r.attachments,r.conversation_id,r.data_owner=t.data_owner,t.kind=ANY($2) OR coalesce(r.kind=ANY($2),false) OR EXISTS(SELECT 1 FROM code_native_turns n WHERE n.task_id=t.id OR n.task_id=r.id) FROM tasks t LEFT JOIN tasks r ON r.id=t.conversation_id WHERE t.id=ANY($1)")
+    let found: Vec<Meta> = sqlx::query_as("SELECT t.id,t.kind,(SELECT coalesce(jsonb_agg(CASE WHEN jsonb_typeof(e)='object' THEN e-'text' ELSE e END),'[]'::jsonb) FROM jsonb_array_elements(t.attachments) e),t.conversation_id,CASE WHEN r.id IS NOT NULL THEN (SELECT coalesce(jsonb_agg(CASE WHEN jsonb_typeof(e)='object' THEN e-'text' ELSE e END),'[]'::jsonb) FROM jsonb_array_elements(r.attachments) e) END,r.conversation_id,r.data_owner=t.data_owner,t.kind=ANY($2) OR coalesce(r.kind=ANY($2),false) OR EXISTS(SELECT 1 FROM code_native_turns n WHERE n.task_id=t.id OR n.task_id=r.id) FROM tasks t LEFT JOIN tasks r ON r.id=t.conversation_id WHERE t.id=ANY($1)")
         .bind(ids)
         .bind(BOUND.as_slice())
         .fetch_all(tx.connection())
@@ -360,26 +360,6 @@ pub(crate) async fn details(
     Ok(Json(row))
 }
 
-/// No list shows what a person wrote to Lumen and it may be long: a row carries the beginning of the order, of what
-/// followed it, of a handed-over state and of the turns a repeat keeps; the task itself has them whole.
-fn beginnings(value: &mut Value) {
-    if let Value::Array(rows) = value {
-        rows.iter_mut().for_each(beginnings);
-    } else if let Value::Object(fields) = value {
-        for (key, value) in fields {
-            match (key.as_str(), value) {
-                ("prompt" | "checkpoint" | "text", Value::String(words)) => {
-                    if let Some((end, _)) = words.char_indices().nth(2000) {
-                        words.truncate(end);
-                    }
-                }
-                ("said" | "history_snapshot", value) => beginnings(value),
-                _ => {}
-            }
-        }
-    }
-}
-
 pub(crate) async fn list(
     State(db): State<Database>,
     uri: Uri,
@@ -420,14 +400,13 @@ pub(crate) async fn list(
         let columns = if mobile {
             task_read::Columns::List
         } else {
-            task_read::Columns::Full
+            task_read::Columns::Listed
         };
         let ids = rows.iter().map(|(id, _, _)| *id).collect::<Vec<_>>();
         let found = page(&mut tx, &ids, db.origin(), columns).await?;
         for ((id, active, created), row) in rows.into_iter().zip(found) {
             cursor = Some((active, created, id));
-            if let Some(mut row) = row {
-                beginnings(&mut row);
+            if let Some(row) = row {
                 result.push(row);
             }
             if result.len() == limit as usize {
@@ -581,7 +560,7 @@ pub(crate) async fn history_values(
             "Gesprächsverlauf inzwischen geändert. Bitte neu laden.",
         ));
     }
-    let mut rows:Vec<SqlJson<Value>>=sqlx::query_scalar("WITH RECURSIVE chain AS (SELECT id,parent_id,prompt,result,state,history_snapshot,said,nullif(jsonb_strip_nulls(jsonb_build_object('woken',CASE WHEN jsonb_exists(engine_trace,'woken') THEN true END,'fallback',CASE WHEN actor_id=lumen_uid() THEN engine_trace->'fallback' END,'stood_in',CASE WHEN actor_id=lumen_uid() THEN engine_trace->'stood_in' END)),'{}') AS engine_trace,1 AS depth FROM tasks WHERE id=$1 UNION ALL SELECT t.id,t.parent_id,t.prompt,t.result,t.state,t.history_snapshot,t.said,nullif(jsonb_strip_nulls(jsonb_build_object('woken',CASE WHEN jsonb_exists(t.engine_trace,'woken') THEN true END,'fallback',CASE WHEN t.actor_id=lumen_uid() THEN t.engine_trace->'fallback' END,'stood_in',CASE WHEN t.actor_id=lumen_uid() THEN t.engine_trace->'stood_in' END)),'{}'),c.depth+1 FROM tasks t JOIN chain c ON t.id=c.parent_id WHERE c.depth<10) SELECT to_jsonb(chain)-'depth' FROM chain ORDER BY depth DESC")
+    let mut rows:Vec<SqlJson<Value>>=sqlx::query_scalar("WITH RECURSIVE chain AS (SELECT id,parent_id,prompt,result,state,history_snapshot,said,nullif(jsonb_strip_nulls(jsonb_build_object('woken',CASE WHEN jsonb_exists(engine_trace,'woken') THEN true END,'shortened',engine_trace->'shortened','fallback',CASE WHEN actor_id=lumen_uid() THEN engine_trace->'fallback' END,'stood_in',CASE WHEN actor_id=lumen_uid() THEN engine_trace->'stood_in' END)),'{}') AS engine_trace,1 AS depth FROM tasks WHERE id=$1 UNION ALL SELECT t.id,t.parent_id,t.prompt,t.result,t.state,t.history_snapshot,t.said,nullif(jsonb_strip_nulls(jsonb_build_object('woken',CASE WHEN jsonb_exists(t.engine_trace,'woken') THEN true END,'shortened',t.engine_trace->'shortened','fallback',CASE WHEN t.actor_id=lumen_uid() THEN t.engine_trace->'fallback' END,'stood_in',CASE WHEN t.actor_id=lumen_uid() THEN t.engine_trace->'stood_in' END)),'{}'),c.depth+1 FROM tasks t JOIN chain c ON t.id=c.parent_id WHERE c.depth<10) SELECT to_jsonb(chain)-'depth' FROM chain ORDER BY depth DESC")
         .bind(id).fetch_all(tx.connection()).await?;
     let mut values = rows
         .first()

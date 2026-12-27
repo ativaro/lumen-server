@@ -2,9 +2,14 @@ use std::{
     io::{Read, Write},
     net::{TcpListener, TcpStream},
     process::{Child, Command, Stdio},
+    sync::{Mutex, PoisonError},
     thread,
     time::{Duration, Instant},
 };
+
+/// One test at a time. A program that another test is just starting holds this test's closed listener open until it
+/// runs: a connection then reaches that listener and is reset, although the API has not even started.
+static ALONE: Mutex<()> = Mutex::new(());
 
 struct Running(Child);
 impl Drop for Running {
@@ -92,6 +97,7 @@ fn get(mut stream: TcpStream, path: &str, timeout: Duration) -> String {
 
 #[test]
 fn api_is_ready_and_signals_release_the_listener() {
+    let _alone = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
     let Some(database) = database() else { return };
     {
         for signal in ["-TERM", "-INT"] {
@@ -124,6 +130,7 @@ fn api_is_ready_and_signals_release_the_listener() {
 
 #[test]
 fn invalid_mode_or_listen_address_fails_without_starting() {
+    let _alone = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
     for (mode, address) in [("other", "127.0.0.1:8090"), ("api", "invalid")] {
         let output = Command::new(env!("CARGO_BIN_EXE_lumen-backend"))
             .arg(mode)
@@ -144,6 +151,7 @@ fn invalid_mode_or_listen_address_fails_without_starting() {
 
 #[test]
 fn incomplete_http_request_cannot_keep_the_process_alive() {
+    let _alone = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
     let Some(database) = database() else { return };
     let (mut process, address) = start(&database);
     let mut slow = TcpStream::connect(&address).unwrap();

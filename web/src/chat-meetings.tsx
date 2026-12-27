@@ -1,11 +1,13 @@
 // Meetings inside a chat: start, set a time, the bar of what is on, the guest link. The meeting itself (and with it
 // LiveKit's library) is loaded only when somebody opens one. Where the server has no meetings, none of this shows.
 import { Suspense, useCallback, useEffect, useRef, useState, type FormEvent } from "react";
-import { CalendarCheck, CalendarClock, Link2, Video } from "lucide-react";
+import { CalendarCheck, CalendarClock, Link2, Mail, Video } from "lucide-react";
 import { api } from "./api";
 import { isDesktopPresentation } from "./app-routes";
 import { calendarInput } from "./calendar-layout";
 import { openPage } from "./chat-links";
+import type { InboxAccount } from "./inbox-accounts";
+import { movedAway } from "./inbox-provider-settings";
 import { Modal } from "./chat-make";
 import { locale, tr } from "./i18n";
 import { liveRefresh } from "./live-refresh";
@@ -43,7 +45,7 @@ export function useMeetings(chat: string, title: string, me: string, nameOf: (id
   if (title) named.current[chat] = title;
   const [talk, setTalk] = useState(false);
   const [dialog, setDialog] = useState<"plan" | Meeting | null>(null);
-  const [error, setError] = useState(""), [said, setSaid] = useState(""), [busy, setBusy] = useState(false);
+  const [error, setError] = useState(""), [said, setSaid] = useState<{ id: string; text: string }>(), [busy, setBusy] = useState(false);
 
   // Who may not use this chat (no right "chat") is refused here and so sees no meeting controls.
   const load = useCallback(() => api<{ on: boolean; hears?: boolean; meetings: Meeting[] }>("/meetings").then(page => { setOn(page.on); setHears(page.hears !== false); setMeetings(page.meetings); },
@@ -56,7 +58,7 @@ export function useMeetings(chat: string, title: string, me: string, nameOf: (id
     const stop = liveRefresh(updates.request, 60000, kind => kind.startsWith("chat."));
     return () => { stop(); updates.dispose(); };
   }, [on, load]);
-  useEffect(() => { setError(""); setSaid(""); }, [chat]);
+  useEffect(() => { setError(""); setSaid(undefined); }, [chat]);
   // A meeting covers the whole window: what lies behind it is out of reach of the keyboard too. A dialog is never behind
   // it: it opens in front, like the search (Ctrl+K).
   const inside = !!joined;
@@ -70,6 +72,23 @@ export function useMeetings(chat: string, title: string, me: string, nameOf: (id
 
   const here = meetings.filter(row => row.chat === chat);
   const running = here.find(row => !row.starts);
+
+  // The mail account a new draft of hers starts from, as in the Inbox; without one (`null`: none connected, or this window
+  // has no Inbox) she copies the invitation instead. Read before she asks for it: a copy needs her tap.
+  const [account, setAccount] = useState<InboxAccount | null>();
+  const invites = on && here.some(row => row.starts);
+  // A read that failed is made again with the next load of the meetings; a refusal (a window without an Inbox) stands.
+  const unread = useRef(false), [again, setAgain] = useState(0);
+  useEffect(() => { if (unread.current) { unread.current = false; setAgain(count => count + 1); } }, [meetings]);
+  useEffect(() => {
+    if (!invites) return;
+    let gone = false;
+    void Promise.all([api<InboxAccount[]>("/inbox/accounts"), api<{ default_account?: string }>("/inbox/preferences").catch(() => null)]).then(([rows, preferred]) => {
+      const usable = rows.filter(row => !movedAway(row));
+      if (!gone) setAccount(usable.find(row => row.id === preferred?.default_account) ?? usable[0] ?? null);
+    }, (refused: { status?: number }) => { if (!gone) { setAccount(null); unread.current = refused.status !== 403; } });
+    return () => { gone = true; };
+  }, [invites, chat, again]);
 
   async function act(work: () => Promise<unknown>) {
     setBusy(true); setError("");
@@ -93,8 +112,34 @@ export function useMeetings(chat: string, title: string, me: string, nameOf: (id
   }
   async function copy(meeting: Meeting) {
     setError("");
-    try { await navigator.clipboard.writeText(guestLink(meeting.key)); setSaid(meeting.id); }
+    try { await navigator.clipboard.writeText(guestLink(meeting.key)); setSaid({ id: meeting.id, text: tr("Gastlink kopiert. Wer ihn hat, kommt ohne Konto in diese Besprechung.") }); }
     catch { setError(say("Kopieren ging nicht. Der Gastlink: {0}", guestLink(meeting.key))); }
+  }
+  // A draft in the Inbox, hers to address and to send; asked again with the same words it is the same draft.
+  const drafted = useRef<{ what: string; id: string }>(undefined);
+  async function invite(meeting: Meeting) {
+    const subject = say("Einladung: {0}", meeting.title || tr("Besprechung"));
+    const at = new Date(meeting.starts!).toLocaleString(locale(), { weekday: "long", day: "numeric", month: "long", year: "numeric", hour: "2-digit", minute: "2-digit", timeZoneName: "short" });
+    const body = `${subject}\n\n${say("Wann: {0}", at)}\n${say("Teilnehmen, ohne Konto: {0}", guestLink(meeting.key))}\n`;
+    setError(""); setSaid(undefined);
+    if (!account) {
+      try { await navigator.clipboard.writeText(body); setSaid({ id: meeting.id, text: tr("Einladung kopiert.") }); }
+      catch { setError(say("Kopieren ging nicht. Die Einladung: {0}", body)); }
+      return;
+    }
+    setBusy(true);
+    try {
+      // As under any new mail of hers: her signature, and of an account with several senders the usual one.
+      const { signed } = await import("./inbox-composer");
+      const draft = { account_id: account.id, subject, body: signed(body, account.preferences.signature ?? ""), from_address: account.preferences.bridge?.default };
+      const what = JSON.stringify(draft);
+      if (drafted.current?.what !== what) drafted.current = { what, id: crypto.randomUUID() };
+      const { id } = drafted.current;
+      await api("/inbox/drafts", { id, ...draft });
+      drafted.current = undefined;
+      openPage("inbox", { kind: "inbox_draft", id });
+    } catch (e) { setError((e as Error).message); }
+    finally { setBusy(false); }
   }
   /** The entrance of a meeting of `of`; without one, of a meeting that is yet to be started. */
   const enter = (of: string, meeting?: string, title = "") => { entering(); setTalk(false); setJoined({ visit: Date.now(), chat: of, meeting, title }); };
@@ -128,10 +173,11 @@ export function useMeetings(chat: string, title: string, me: string, nameOf: (id
         <b>{meeting.starts ? meeting.title || tr("Besprechung") : tr("Besprechung läuft")}</b>
         {" · "}{meeting.starts ? when(meeting.starts) : meeting.by === me ? tr("von dir gestartet") : say("von {0} gestartet", nameOf(meeting.by))}
         {meeting.date && <TermLink date={meeting.date} />}
-        {said === meeting.id && <small role="status">{tr("Gastlink kopiert. Wer ihn hat, kommt ohne Konto in diese Besprechung.")}</small>}
+        {said?.id === meeting.id && <small role="status">{said.text}</small>}
       </span>
       {meeting.script && <button className="secondary" onClick={() => reading(meeting.id)}>{tr("Mitschrift lesen")}</button>}
       <button className="secondary" onClick={() => void copy(meeting)}><Link2 size={18} aria-hidden="true" />{tr("Gastlink kopieren")}</button>
+      {meeting.starts && account !== undefined && <button className="secondary" disabled={busy} onClick={() => void invite(meeting)}><Mail size={18} aria-hidden="true" />{account ? tr("Per Mail einladen") : tr("Einladung kopieren")}</button>}
       {meeting.starts && meeting.host && <button className="ch-quiet" onClick={() => { setError(""); setDialog(meeting); }}>{tr("Absagen")}</button>}
       <button className={meeting.starts ? "secondary" : "primary"} onClick={() => open(meeting)}>{tr("Beitreten")}</button>
     </div>)}

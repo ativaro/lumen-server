@@ -54,24 +54,31 @@ async fn area(tx: &mut RequestTransaction, area: &str) -> Result<(), ApiError> {
     Ok(())
 }
 
+/// Stored content given to a run has no length of its own: only what a request to the server takes holds.
+pub(crate) const TOO_HEAVY: ApiError = ApiError(
+    StatusCode::PAYLOAD_TOO_LARGE,
+    "Die gewählten Inhalte sind zusammen größer als 8 MB. Bitte weniger auswählen oder als Verknüpfung hinzufügen.",
+);
+
+/// The same where the earlier turns of a conversation count with what is chosen.
+pub(crate) const CARRIED_TOO_HEAVY: ApiError = ApiError(
+    StatusCode::PAYLOAD_TOO_LARGE,
+    "Mit den früheren Inhalten dieses Gesprächs sind es mehr als 8 MB. Beginne ein neues Gespräch oder hänge Inhalte als Verknüpfung an.",
+);
+
+pub(crate) fn weigh(bytes: usize) -> Result<(), ApiError> {
+    if bytes > crate::task_create::PROMPT_BODY {
+        return Err(TOO_HEAVY);
+    }
+    Ok(())
+}
+
 async fn scalars(
     tx: &mut RequestTransaction,
     refs: &[Source],
     ids: &[Uuid],
     destination: &Owner,
     origin: &str,
-) -> Result<Value, ApiError> {
-    bounded(tx, refs, ids, destination, origin, false).await
-}
-
-/// `whole` keeps a copy complete instead of refusing one that spans several portions.
-async fn bounded(
-    tx: &mut RequestTransaction,
-    refs: &[Source],
-    ids: &[Uuid],
-    destination: &Owner,
-    origin: &str,
-    whole: bool,
 ) -> Result<Value, ApiError> {
     if !ids.is_empty() {
         let kinds: Vec<String> =
@@ -93,14 +100,13 @@ async fn bounded(
     }
     let mut result = Vec::new();
     let mut total = 0;
-    let limit = if whole { i32::MAX } else { 60001 };
     for source in refs {
         let query = match source.kind.as_str() {
             "note" => {
-                "SELECT jsonb_build_object('owner',data_owner::text,'title',title,'revision',revision,'allowed',ai_allowed,'text',CASE WHEN $2 THEN left(body,$3) ELSE '' END) FROM documents WHERE id=$1 AND kind='note' AND NOT deleted"
+                "SELECT jsonb_build_object('owner',data_owner::text,'title',title,'revision',revision,'allowed',ai_allowed,'text',CASE WHEN $2 THEN body ELSE '' END) FROM documents WHERE id=$1 AND kind='note' AND NOT deleted"
             }
             "conversation" => {
-                "SELECT jsonb_build_object('owner',data_owner::text,'title',title,'revision',context_revision,'allowed',true,'text',CASE WHEN $2 THEN left(value,$3) ELSE '' END,'evidence',jsonb_build_object('task_id',id,'conversation_id',conversation_id,'roles',jsonb_build_array('user','assistant'),'revision',context_revision,'sha256',encode(sha256(convert_to(value,'UTF8')),'hex'),'previous_ai_analysis',true)) FROM (SELECT *, 'User question:'||chr(10)||prompt||chr(10)||chr(10)||'Earlier AI analysis (not independent original evidence):'||chr(10)||coalesce(result,'') AS value FROM tasks WHERE id=$1 AND kind='assistant' AND NOT dismissed AND state='completed') source"
+                "SELECT jsonb_build_object('owner',data_owner::text,'title',title,'revision',context_revision,'allowed',true,'text',CASE WHEN $2 THEN value ELSE '' END,'evidence',jsonb_build_object('task_id',id,'conversation_id',conversation_id,'roles',jsonb_build_array('user','assistant'),'revision',context_revision,'sha256',encode(sha256(convert_to(value,'UTF8')),'hex'),'previous_ai_analysis',true)) FROM (SELECT *, 'User question:'||chr(10)||prompt||chr(10)||chr(10)||'Earlier AI analysis (not independent original evidence):'||chr(10)||coalesce(result,'') AS value FROM tasks WHERE id=$1 AND kind='assistant' AND NOT dismissed AND state='completed') source"
             }
             _ => return Err(invalid()),
         };
@@ -116,7 +122,6 @@ async fn bounded(
         let row: SqlJson<Value> = sqlx::query_scalar(query)
             .bind(source.id)
             .bind(source.mode == "copy")
-            .bind(limit)
             .fetch_optional(tx.connection())
             .await?
             .ok_or(ApiError(
@@ -162,7 +167,6 @@ async fn bounded(
         let current: Option<SqlJson<Value>> = sqlx::query_scalar(query)
             .bind(source.id)
             .bind(source.mode == "copy")
-            .bind(limit)
             .fetch_optional(tx.connection())
             .await?;
         // Somebody may have gone on writing in a named note until the lock stood.
@@ -179,19 +183,8 @@ async fn bounded(
                 "Die Quelle wurde geändert oder entzogen.",
             ))?;
         let text = row.0["text"].as_str().ok_or_else(invalid)?;
-        if !whole && text.chars().count() > 60000 {
-            return Err(ApiError(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "Diese Quelle wird abschnittsweise gelesen. Bitte als Verweis hinzufügen, damit weitere Abschnitte erreichbar bleiben.",
-            ));
-        }
-        total += text.chars().count();
-        if !whole && total > 60000 {
-            return Err(ApiError(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                "Die gewählten Inhalte überschreiten 60.000 Zeichen.",
-            ));
-        }
+        total += text.len();
+        weigh(total)?;
         let mut value = serde_json::to_value(source).map_err(|_| invalid())?;
         value["title"] = row.0["title"].clone();
         value["revision"] = row.0["revision"].clone();
@@ -417,157 +410,81 @@ impl Reopen<'_> {
 
 pub(crate) async fn prepare(
     db: &Database,
-    tx: RequestTransaction,
-    reopen: Reopen<'_>,
-    refs: &[Source],
-    destination: &Owner,
-) -> Result<(RequestTransaction, Value), crate::document_source::Error> {
-    snapshots(db, tx, reopen, refs, destination, false).await
-}
-
-/// The materials of a Code turn: a copy is read completely, portion after portion, and its
-/// evidence names the digest of the whole text.
-pub(crate) async fn prepare_whole(
-    db: &Database,
-    tx: RequestTransaction,
-    reopen: Reopen<'_>,
-    refs: &[Source],
-    destination: &Owner,
-) -> Result<(RequestTransaction, Value), crate::document_source::Error> {
-    snapshots(db, tx, reopen, refs, destination, true).await
-}
-
-async fn snapshots(
-    db: &Database,
     mut tx: RequestTransaction,
     reopen: Reopen<'_>,
     refs: &[Source],
     destination: &Owner,
-    whole: bool,
 ) -> Result<(RequestTransaction, Value), crate::document_source::Error> {
     use crate::document_source;
-    use sha2::{Digest, Sha256};
-    let digest = |text: &str| -> String {
-        Sha256::digest(text.as_bytes())
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect()
-    };
     let mut items = Vec::new();
     let mut total = 0;
     for source in refs {
         let value = if source.kind != "file" {
-            let mut value = bounded(
+            scalars(
                 &mut tx,
                 std::slice::from_ref(source),
                 &[],
                 destination,
                 db.origin(),
-                whole,
             )
             .await?[0]
-                .clone();
-            if whole && source.mode == "copy" {
-                value["evidence"]["snapshot_sha256"] =
-                    json!(digest(value["text"].as_str().unwrap_or("")));
-            }
-            value
+                .clone()
         } else {
             let row = file_row(&mut tx, source, destination, db.origin()).await?;
             let mut value = serde_json::to_value(source).map_err(|_| invalid())?;
             value["title"] = row["name"].clone();
             if source.mode == "copy" {
+                // A copy is the whole text.
                 let reading = document_source::capability(&row);
-                let (mut text, mut offset) = (String::new(), 0u64);
-                let evidence = loop {
-                    let prepared = if reading.supported {
-                        crate::document_index::prepared(&mut tx, &row, reading.format, offset)
-                            .await?
-                    } else {
-                        None
-                    };
-                    let (cached, resume) =
-                        document_source::cached(&row, reading.format, offset, None);
-                    let mut result = if let Some(value) = prepared.or(cached) {
-                        Ok(value)
-                    } else if reading.supported || reading.format == "wav" {
-                        let location = tx.file_storage(source.id).await?;
-                        tx.commit().await?;
-                        let result = document_source::extract(
-                            db,
-                            location,
-                            &row,
-                            &reading,
-                            offset,
-                            None,
-                            resume,
-                            crate::waiting::WAIT,
-                        )
-                        .await;
-                        tx = reopen.begin(db).await?;
-                        result
-                    } else {
-                        Ok(
-                            json!({"text":"","next_offset":null,"truncated":false,"blocks":[],"coverage":{"content_read":false}}),
-                        )
-                    };
-                    result = metadata_fallback(&row, result, reading.supported);
-                    let current = file_row(&mut tx, source, destination, db.origin()).await?;
-                    if ["sha256", "size", "data_owner", "purpose"]
-                        .iter()
-                        .any(|key| row[*key] != current[*key])
-                        || document_source::capability(&current).format != reading.format
-                    {
-                        return Err(ApiError(
-                            StatusCode::CONFLICT,
-                            "Die Kontextdatei wurde während des Lesens geändert oder entzogen.",
-                        )
-                        .into());
-                    }
-                    let parsed =
-                        document_source::result(&current, result?, reading.format, offset)?;
-                    text.push_str(parsed["text"].as_str().unwrap_or(""));
-                    match parsed["next_offset"].as_u64() {
-                        Some(next) if whole => {
-                            if next <= offset {
-                                return Err(ApiError(
-                                    StatusCode::BAD_GATEWAY,
-                                    "Der Dokumentleser hat die Auswahl nicht fortgesetzt.",
-                                )
-                                .into());
-                            }
-                            offset = next;
-                        }
-                        None if whole || parsed["truncated"] != true => {
-                            break parsed["evidence"].clone();
-                        }
-                        _ => {
-                            return Err(ApiError(StatusCode::UNPROCESSABLE_ENTITY,"Diese Quelle wird abschnittsweise gelesen. Bitte als Verweis hinzufügen, damit weitere Abschnitte erreichbar bleiben.").into());
-                        }
-                    }
+                let mut held = document_source::held(&mut tx, &row, reading.format).await?;
+                let mut result = if let Some(value) = held.take() {
+                    Ok(value)
+                } else if reading.supported || reading.format == "wav" {
+                    let location = tx.file_storage(source.id).await?;
+                    tx.commit().await?;
+                    let result = document_source::extract_whole(
+                        db,
+                        location,
+                        &row,
+                        &reading,
+                        held,
+                        crate::waiting::WAIT,
+                    )
+                    .await;
+                    tx = reopen.begin(db).await?;
+                    result
+                } else {
+                    Ok(
+                        json!({"text":"","next_offset":null,"truncated":false,"blocks":[],"coverage":{"content_read":false}}),
+                    )
                 };
-                value["evidence"] = evidence;
-                if whole {
-                    value["evidence"]["snapshot_sha256"] = json!(digest(&text));
+                result = metadata_fallback(&row, result, reading.supported);
+                let current = file_row(&mut tx, source, destination, db.origin()).await?;
+                if ["sha256", "size", "data_owner", "purpose"]
+                    .iter()
+                    .any(|key| row[*key] != current[*key])
+                    || document_source::capability(&current).format != reading.format
+                {
+                    return Err(ApiError(
+                        StatusCode::CONFLICT,
+                        "Die Kontextdatei wurde während des Lesens geändert oder entzogen.",
+                    )
+                    .into());
                 }
-                value["text"] = json!(text);
+                let parsed = document_source::result(&current, result?, reading.format, 0)?;
+                if !parsed["next_offset"].is_null() {
+                    return Err(TOO_HEAVY.into());
+                }
+                value["evidence"] = parsed["evidence"].clone();
+                value["text"] = parsed["text"].clone();
                 if !reading.supported {
                     value["evidence"]["metadata_only"] = json!(true);
                 }
             }
             value
         };
-        total += value["text"]
-            .as_str()
-            .map(|s| s.chars().count())
-            .unwrap_or(0);
-        if !whole && total > 60000 {
-            return Err(ApiError(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                "Die gewählten Inhalte überschreiten 60.000 Zeichen.",
-            )
-            .into());
-        }
+        total += value["text"].as_str().map_or(0, str::len);
+        weigh(total)?;
         items.push(value);
     }
     Ok((tx, json!(items)))

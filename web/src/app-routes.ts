@@ -79,7 +79,7 @@ export function readAppRoute(url = new URL(location.href)): AppRoute {
     const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
     // `meeting` opens the entrance of a meeting of that chat.
     if (chat && uuid.test(chat))
-      return {page, jump:{kind:"chat", id:chat, ...(message && (message === "lumen" || chatMessage.test(message)) ? {task:message} : {}), ...(meeting && uuid.test(meeting) ? {meeting} : {})}};
+      return {page, jump:{kind:"chat", id:chat, ...(message && (message === "lumen" || message === "new" || chatMessage.test(message)) ? {task:message} : {}), ...(meeting && uuid.test(meeting) ? {meeting} : {})}};
   }
   const id = query.get("file");
   const position: {page?:number;offset?:number}={};

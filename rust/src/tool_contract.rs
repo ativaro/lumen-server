@@ -350,8 +350,14 @@ pub(crate) fn direct(spec: &Value) -> bool {
 /// operation takes it back. A property of every tool that `changes` something, and this is the one place that reads it.
 /// The step says it before she allows it (`acts::tool_step`), and the tool hands over what the way back needs when it
 /// runs on her yes (`acts::way_back`).
-pub(crate) fn undo(name: &str) -> Option<&'static str> {
-    get(name).ok()?["undo"].as_str()
+pub(crate) fn undo(name: &str, arguments: &Value) -> Option<&'static str> {
+    let spec = get(name).ok()?;
+    // A call that names one of these arguments does what nothing takes back, whatever the tool's other calls do.
+    let one_way = spec["one_way"].as_array().is_some_and(|keys| {
+        keys.iter()
+            .any(|key| key.as_str().is_some_and(|key| !arguments[key].is_null()))
+    });
+    spec["undo"].as_str().filter(|_| !one_way)
 }
 
 pub(crate) fn permits_policy(policy: &str, name: &str) -> Result<bool, ApiError> {
@@ -634,9 +640,15 @@ mod policy_tests {
             }
         }
         assert_eq!(named, 15);
-        assert_eq!(super::undo("lumen_drive_copy"), Some("file"));
-        assert_eq!(super::undo("lumen_drive_edit"), None);
-        assert_eq!(super::undo("lumen_nothing"), None);
+        let nothing = serde_json::json!({});
+        assert_eq!(super::undo("lumen_drive_copy", &nothing), Some("file"));
+        assert_eq!(super::undo("lumen_drive_edit", &nothing), None);
+        assert_eq!(super::undo("lumen_nothing", &nothing), None);
+        // A draft that is changed comes back; a mail whose sending is stopped does not go on by itself again.
+        let draft = "lumen_inbox_draft_edit";
+        assert_eq!(super::undo(draft, &nothing), Some("draft_change"));
+        let stop = serde_json::json!({"action":"unschedule"});
+        assert_eq!(super::undo(draft, &stop), None);
     }
 
     #[test]

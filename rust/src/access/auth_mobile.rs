@@ -117,7 +117,7 @@ async fn bind(
             .bind(identity).bind(owner).bind(format!("mobile-session:{identity}")).bind(AREAS).execute(&mut *db).await?;
     }
     let revoke = token(32)?;
-    sqlx::query(
+    let bound = sqlx::query(
         "UPDATE sessions SET device_id=$1,mobile_id=$2,revoke_hash=$3 WHERE user_id=$4 AND csrf=$5",
     )
     .bind(device)
@@ -127,6 +127,10 @@ async fn bind(
     .bind(csrf)
     .execute(&mut *db)
     .await?;
+    // A password sign-in commits its session before this transaction: ended since, and no phone stays.
+    if bound.rows_affected() == 0 {
+        return Err(ENDED);
+    }
     Ok(revoke)
 }
 

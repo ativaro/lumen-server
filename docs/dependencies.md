@@ -38,11 +38,11 @@ This source inventory does not replace them.
 ## Rust updater and bundled tools
 
 `updater/Cargo.lock` binds the Rust dependencies. The updater runs statically
-built in a scratch image. Docker CLI, Compose and restic are rebuilt from
+built in a scratch image. Docker CLI, Compose, restic and `kubectl` are rebuilt from
 sources bound by SHA-256, with the verified module states in
-`deploy/updater-tools/`; build information, source archives and
-licence texts are included in the image. The changed tool versions carry
-the suffix `lumen.1` (Docker) or `lumen.2` (Compose and restic). Details and known scan findings are in
+`deploy/updater-tools/`; build information, the build recipe with the addresses
+of the source archives and licence texts are included in the image. The changed tool versions carry
+the suffix `lumen.1` (`kubectl`), `lumen.3` (Docker) or `lumen.4` (Compose and restic). Details and known scan findings are in
 [deploy/updater-tools/README.md](../deploy/updater-tools/README.md).
 
 `scripts/notices.py` adds the Rust licence texts under `licenses/updater/`.

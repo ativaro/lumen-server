@@ -19,8 +19,9 @@
    header_up X-Forwarded-Proto https
   }
  }
+ # A static app page shown without an address of its own (/api/code-preview) is sandboxed by the server itself.
  @standard {
-  not path /bridge/code-library/*/preview/* /inbox-message.html
+  not path /bridge/code-library/*/preview/* /api/code-preview/* /inbox-message.html
   not host {$LUMEN_PREVIEW_HOST:preview-not-configured.invalid}
  }
  header @standard {

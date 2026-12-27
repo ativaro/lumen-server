@@ -879,8 +879,13 @@ async fn pending(shared: &Shared) {
     report("housekeeping", housekeeping(db).await);
 }
 
+/// The clock's order for the routines: with the places runs have here, which looks share (`look`).
+fn tick_order() -> Value {
+    json!({"operation":"tick","places":super::jobs::places()})
+}
+
 async fn routines() {
-    if let Err(status) = routine_job(json!({"operation":"tick"}), 275).await {
+    if let Err(status) = routine_job(tick_order(), 275).await {
         log("routine_clock_unavailable", &status.to_string());
     }
 }
@@ -1099,7 +1104,7 @@ pub(crate) async fn once(shared: &Shared, step: &str) -> Result<Value, Box<dyn s
         }
         "reconcile" => json!({"stopped": reconcile(db).await.map_err(failed)?}),
         "stalled" => json!({"recovered": stalled(db).await.map_err(failed)?}),
-        "routines" => match routine_job(json!({"operation":"tick"}), 275).await {
+        "routines" => match routine_job(tick_order(), 275).await {
             Ok(value) => value,
             Err(status) => return Err(format!("routines failed: {status}").into()),
         },

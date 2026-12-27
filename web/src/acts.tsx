@@ -43,7 +43,7 @@ function folderName(id: string) {
 // What a step stores, in the order a card shows it.
 const FIELDS: Record<string, string> = {
   title: "Titel", name: "Name der Kopie", id: "Datei", project_id: "Projekt", resource_kind: "Art", resource_id: "Gegenstand",
-  message_id: "Mail", source_id: "Mail", tool: "Werkzeug", arguments: "Angaben", folder: "Ordner", folder_id: "Zielordner",
+  message_id: "Mail", source_id: "Mail", send_at: "Geplant für", version: "Fassung vom", tool: "Werkzeug", arguments: "Angaben", folder: "Ordner", folder_id: "Zielordner",
   due: "Fällig", labels: "Labels", followup_at: "Nachfassen am", snoozed_until: "Zurückgestellt bis",
   wait_for_reply: "Wartet auf Antwort", collection: "Sammlung", archived: "Archiviert", body: "Text", notes: "Notizen",
 };
@@ -56,7 +56,7 @@ const WHAT: Record<string, string> = {
 const KINDS: Record<string, string> = {
   note: "Notiz", file: "Datei", folder: "Ordner", mail: "E-Mail", project_task: "Aufgabe", inbox_task: "Aufgabe",
   event: "Termin", conversation: "Gespräch", recording: "Aufnahme", code: "Code-Projekt", bookmark: "Lesezeichen auf der Startseite",
-  mail_draft: "Mail-Entwurf", automation: "Automation", tool: "Werkzeug",
+  mail_draft: "Mail-Entwurf", automation: "Automation", tool: "Werkzeug", album: "Album",
 };
 // What the call of a general step (`kind: "tool"`) holds, in the words of the person. The fields of the tools stand in one
 // list: where a word means two things in two tools, the tool's own entry (`TOOL_FIELD`) says which.
@@ -66,16 +66,16 @@ const CALL: Record<string, string> = {
   resource_id: "Gegenstand", due: "Fällig", done: "Erledigt", archived: "Archiviert", trash: "Im Papierkorb", trashed: "Im Papierkorb",
   enabled: "Eingeschaltet", testing: "Zur Probe", identity: "Mitteilung", read: "Gelesen", resolved: "Erledigt", snoozed_until: "Zurückgestellt bis",
   prompt: "Auftrag", trigger: "Auslöser", cron: "Zeitplan", timezone: "Zeitzone", interval_minutes: "Abstand in Minuten",
-  source_ids: "Quellen", only_new: "Nur wenn es Neues gibt", senders: "Absender", words: "Stichworte", mail_account: "Postfach",
-  mail_folder: "Mail-Ordner", chat_id: "Chat", once: "Nur beim nächsten Mal", service_refs: "Dienste",
+  source_ids: "Quellen", only_new: "Nur wenn es Neues gibt", check_command: "Vorher nachsehen", anyway: "Ohne Nachsehen", senders: "Absender", words: "Stichworte", mail_account: "Postfach",
+  mail_folder: "Mail-Ordner", task: "Auftrag", step: "Betrifft", undone_step: "Schritt", made: "Vom", chat_id: "Chat", files: "Fotos", waiting_cards: "Wartende Karten, die mit enden", wakes: "Wecker, die mit enden", computer_commands: "Befehle auf dem Rechner enden mit", once: "Nur beim nächsten Mal", service_refs: "Dienste",
   contact_id: "Kontakt", contact: "Kontakt", email: "E-Mail", organization: "Organisation", phone: "Telefon", note: "Notiz", favorite: "Favorit",
   entry: "Angaben zum Eintrag", provider: "Anbieter", reference: "Vertrags- / Seriennummer", starts: "Beginn", remind_days: "Vorlauf in Tagen", file_ids: "Belege",
-  plan: "Plan", sources: "Quellen", pages: "Seiten", source: "Quelle", page: "Seite", rotation: "Drehung", boxes: "Bereiche", ocr: "Texterkennung",
+  plan: "Plan", version: "Fassung vom", sources: "Quellen", pages: "Seiten", source: "Quelle", page: "Seite", rotation: "Drehung", boxes: "Bereiche", ocr: "Texterkennung",
   dpi: "Auflösung (dpi)", tiles: "Lesezeichen", items: "Dinge", url: "Adresse", group: "Gruppe", position: "Position", changes: "Änderungen", code_entry_id: "Automation",
 };
 const TOOL_FIELD: Record<string, Record<string, string>> = {
   lumen_drive_edit: { name: "Neuer Name" }, lumen_drive_update: { path: "Neue Fassung aus" }, lumen_drive_copy: { name: "Name der Kopie" }, lumen_project_task_remind: { phone: "Aufs Handy" },
-  lumen_routine_edit: { id: "Routine", name: "Neuer Name", end: "Wecken beenden" },
+  lumen_routine_edit: { id: "Routine", name: "Neuer Name", end: "Wecken beenden", run: "Jetzt einmal ausführen" },
   // Inside the call this id is a file of the export (the server names it).
   lumen_drive_pdf_export: { id: "Datei" }, lumen_inbox_task_create: { id: "Aufgabe" },
   lumen_inbox_draft_edit: { id: "Mail-Entwurf", recipients: "An", cc: "CC", bcc: "BCC", subject: "Betreff", attachments: "Anhänge dazu", remove_attachments: "Anhänge weg" },
@@ -83,11 +83,11 @@ const TOOL_FIELD: Record<string, Record<string, string>> = {
 // The words of a thing that stands whole in the call, under the name it has there: its fields, and its kinds.
 const INSIDE: Record<string, Record<string, string>> = { entry: { due: "Frist / Termin", contract: "Vertrag", device: "Gerät", event: "Ereignis" } };
 const CALL_VALUES: Record<string, string> = {
-  rename: "Umbenennen", move: "Verschieben", trash: "In den Papierkorb legen", restore: "Wiederherstellen", pause: "Anhalten", resume: "Fortsetzen", cancel: "Abbrechen",
+  rename: "Umbenennen", undo: "Zurücknehmen", move: "Verschieben", create: "Anlegen", add: "Hinzufügen", remove: "Entfernen", unschedule: "Versand anhalten", trash: "In den Papierkorb legen", restore: "Wiederherstellen", pause: "Anhalten", resume: "Fortsetzen", cancel: "Abbrechen",
   read: WHAT.read, unread: WHAT.unread, star: WHAT.star, unstar: WHAT.unstar,
 };
 // What the server says of the routine a call switches on, where the call does not (`routines::switched_on`).
-const STORED = ["trigger", "cron", "timezone", "interval_minutes", "once", "only_new", "senders", "words", "chat_id", "mail_account", "source_ids", "service_refs", "prompt"];
+const STORED = ["undone_step", "made", "waiting_cards", "wakes", "computer_commands", "send_at", "trigger", "cron", "timezone", "interval_minutes", "once", "only_new", "senders", "words", "chat_id", "mail_account", "source_ids", "service_refs", "prompt", "check_command"];
 const STARTS: Record<string, string> = {
   schedule: "Zeitplan", interval: "In festem Abstand", external: "Externes Ereignis", "document.changed": "Bei einer geänderten Notiz",
   "file.created": "Bei einer neuen Datei", "mail.received": "Bei neuer Mail", "chat.message": "Wenn in einem Chat geschrieben wird",
@@ -100,7 +100,9 @@ const spoken = (key: string) => key.replace(/_/g, " ").replace(/^./, c => c.toUp
 /** A rename or move in Drive as it goes: a move without a folder goes to the root, and neither an empty name nor an
  *  empty folder beside a rename changes anything. */
 function driveCall({ name, folder_id, ...call }: Record<string, unknown>): Record<string, unknown> {
-  return { ...call, ...name ? { name } : {}, ...call.action === "move" || folder_id ? { folder_id: folder_id ?? tr("Ohne Ordner") } : {} };
+  // A new album's name is its title; a rename says „Neuer Name“ beside the title the album has.
+  const named = name ? call.action === "create" ? { title: name } : { name } : {};
+  return { ...call, ...named, ...call.action === "move" || folder_id ? { folder_id: folder_id ?? tr("Ohne Ordner") } : {} };
 }
 
 /** A change of a mail draft as it goes: each file it adds stands by what it comes from (the file, the mail or the chat it
@@ -134,6 +136,8 @@ function callText(tool: string, call: Record<string, unknown>, show: (key: strin
       if (!depth && key === "kind" && what) continue;
       // After a rename the file's own name is the new one, and a contact saved under its own name: it stands once.
       if (key === "id" && names[String(v)] !== undefined && names[String(v)] === fields.name) continue;
+      // A step that is about nothing with a name says what it was in the line below.
+      if (key === "step" && names[String(v)] === undefined) continue;
       // A new thing brings an id the run made up: no name stands for it, and the name beside it already says what it is.
       if (depth && key === "id" && names[String(v)] === undefined && (fields.name || fields.title)) continue;
       // An id that the server named stands as the name of what it points at (before the change, where a new name is beside
@@ -173,7 +177,7 @@ export function stepSubject({ step, names = {} }: Pick<Step, "step" | "names">) 
     const value = call?.[key];
     if (typeof value === "string" && value.trim()) return value.trim();
   }
-  return ["resource_id", "message_id", "id", "project_id"].map(key => names[String(call?.[key])]).find(Boolean) ?? "";
+  return ["resource_id", "message_id", "id", "project_id", "task", "step"].map(key => names[String(call?.[key])]).find(Boolean) ?? "";
 }
 
 /** What exactly a step does, complete: the preview of a proposal and the record of a step. Nothing the server holds of
@@ -192,7 +196,11 @@ export function stepText(step: Record<string, unknown>, names: Record<string, st
     if (key === "resource_kind") return tr(KINDS[String(v)] ?? String(v));
     if (key === "kind" && KINDS[String(v)]) return tr(KINDS[String(v)]);
     if (["due", "starts"].includes(key) && String(v).length === 10) return new Date(v + "T00:00").toLocaleDateString(locale());
-    if (["due", "followup_at", "snoozed_until"].includes(key)) return new Date(String(v)).toLocaleString(locale(), { dateStyle: "medium", timeStyle: "short" });
+    // The step to take back stands by its name, which the server says in its own words.
+    if (key === "undone_step") return tr(String(v));
+    if (["due", "followup_at", "snoozed_until", "send_at", "made"].includes(key)) return new Date(String(v)).toLocaleString(locale(), { dateStyle: "medium", timeStyle: "short" });
+    // An earlier version stands by the day it was saved, which the server says with the step.
+    if (key === "version" && names[String(v)]) return new Date(names[String(v)]).toLocaleString(locale(), { dateStyle: "medium", timeStyle: "short" });
     if (key === "trigger") return tr(STARTS[String(v)] ?? String(v));
     if (key === "cron") return cronText(String(v));
     if (Array.isArray(v)) return v.map(x => names[String(x)] ?? x).join(", ");
@@ -203,14 +211,15 @@ export function stepText(step: Record<string, unknown>, names: Record<string, st
   if (kind === "tool") {
     const call = (given.arguments ?? {}) as Record<string, unknown>;
     const way = given.back ? putsAwayAutomation(call) ? WHAT.toolOff : WHAT.toolBack : WHAT.tool;
-    const { id, ...rest } = call;
+    // A task to stop is what such a call names, as `id` names the thing of the others.
+    const at = call.id ?? call.task ?? call.step;
     // The short facts first: a long task text must not push the start out of the card.
     const stays = STORED.flatMap(key => {
-      const kept = names[`${id}:${key}`];
+      const kept = names[`${at}:${key}`];
       // A yes-or-no arrives as a word like every name.
-      return kept === undefined ? [] : [[key, kept === "true" && (key === "once" || key === "only_new") || kept]];
+      return kept === undefined ? [] : [[key, kept === "true" && (key === "once" || key === "only_new" || key === "computer_commands") || kept]];
     });
-    const said = stays.length ? { id, ...rest, ...Object.fromEntries(stays) } : call;
+    const said = stays.length ? { ...call, ...Object.fromEntries(stays) } : call;
     return [...saysWay ? [tr(way)] : [], ...callText(String(given.tool), said, value, names)].join("\n");
   }
   // A step of a kind Lumen no longer makes only waits for its expiry; its title says what it was.

@@ -174,10 +174,11 @@ def test_native_item_file_copy_preserves_evidence_and_failed_root_edit_is_atomic
     assert 'Explicit file contents' not in actual.text
     empty=collection(owner)['id']
     root=owner.get('/api/projects/'+empty).json()['project']
-    long=immutable_file(uuid4(),user['data_owner'],user,'Long.txt',b'x'*60001,'text/plain')
+    # More than a request to the server takes; a length of its own the copy has not.
+    long=immutable_file(uuid4(),user['data_owner'],user,'Long.txt',b'x'*(9*1024*1024),'text/plain')
     ref={'kind':'file','id':str(long['id']),'revision':long['version'],'mode':'copy'}
     rejected=rust.put('/api/projects/'+empty+'/items/'+empty,headers=auth(owner),json={**root,'attachments':[ref]})
-    assert rejected.status_code==422,rejected.text
+    assert rejected.status_code==413,rejected.text
     with connection() as db:
         assert db.execute('SELECT count(*) AS n FROM project_items WHERE project_id=%s',(empty,)).fetchone()['n']==0
     assert owner.get('/api/projects/'+empty).json()['project']==root

@@ -7,6 +7,7 @@ from fastapi.testclient import TestClient
 from gateway_app import app
 from database import connection
 from test_auth import account
+from test_rust_api import auth
 
 pytestmark = pytest.mark.usefixtures("isolated_database")
 HEAD = "a" * 40
@@ -265,3 +266,46 @@ def test_paired_folder_import_is_revision_bound_and_never_replaces(code_runtime)
     again = native.post(url + "?revision=1", content=archive)
     assert again.status_code == 409 and "bereits angelegt" in again.json()["detail"]
     assert client.post("/api/code-library/" + entry["id"] + "/runtime/import?revision=1", content=archive).status_code in (404, 405)
+
+
+def test_a_private_git_access_is_saved_after_the_clone_and_shows_up_nowhere(code_runtime, rust_server, tmp_path):
+    person, other = account()[0], account()[0]
+    token, remote = "glpat-" + uuid4().hex, "https://git.example.org/team/app.git"
+    access = {"username": "kai", "token": token}
+
+    def clone(client, **body):
+        entry = rust_server.post("/api/code-library", headers=auth(client), json={"kind": "code", "title": "Private"}).json()
+        return rust_server.post(f"/api/code-library/{entry['id']}/runtime/create", headers=auth(client),
+                                json={"entry_revision": 1, "remote": remote, **body})
+
+    def saved(client):
+        return rust_server.get("/api/code-git-access", headers=auth(client)).json()["items"]
+
+    def sent():
+        return code_runtime.calls[-1]["body"]
+
+    assert clone(person, access={"username": "kai", "token": "two\nlines"}).status_code == 400
+    assert code_runtime.calls == []
+    # Nothing is saved for a clone that did not work.
+    code_runtime.reply = lambda method, path, body: (409, {"detail": "Das Repository wurde nicht geklont."})
+    failed = clone(person, access=access)
+    assert failed.status_code == 409 and token not in failed.text and saved(person) == []
+    code_runtime.reply = lambda method, path, body: (200, {"head": HEAD})
+    done = clone(person, access=access)
+    assert done.status_code == 200 and token not in done.text, done.text
+    assert sent() == {"remote": remote, "access": access}
+    listed = rust_server.get("/api/code-git-access", headers=auth(person))
+    assert listed.json() == {"items": [{"origin": "https://git.example.org", "username": "kai"}]} and token not in listed.text
+    with connection() as db:
+        rows = db.execute("SELECT config_cipher FROM code_git_access").fetchall()
+    assert len(rows) == 1 and token not in rows[0]["config_cipher"]
+    # The next clone from that host uses it; another person and another host get nothing.
+    assert clone(person).status_code == 200 and sent()["access"] == access
+    assert clone(other).status_code == 200 and sent()["access"] is None and saved(other) == []
+    assert clone(person, remote="https://git.example.net/team/app.git").status_code == 200 and sent()["access"] is None
+    host = {"origin": "https://git.example.org"}
+    assert rust_server.request("DELETE", "/api/code-git-access", headers=auth(other), json=host).status_code == 200
+    assert len(saved(person)) == 1
+    assert rust_server.request("DELETE", "/api/code-git-access", headers=auth(person), json=host).json() == {"ok": True}
+    assert saved(person) == [] and clone(person).status_code == 200 and sent()["access"] is None
+    assert token not in (tmp_path / "rust.log").read_text()

@@ -71,6 +71,7 @@ export function RoutineEditor({ action, routine, ask, onDirty, onClose, chats, c
     custom: !!routine && !simple, other: false, cron: routine?.cron ?? "0 9 * * *",
     timezone: routine?.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
     only_new: routine?.only_new ?? false,
+    check_command: routine?.check_command ?? "",
     senders: (routine?.senders ?? []).join(", "),
     mail_account: routine?.mail_account ?? "",
     chat: routine?.chat_id ?? chat ?? "", words: (routine?.words ?? []).join(", "),
@@ -154,6 +155,7 @@ export function RoutineEditor({ action, routine, ask, onDirty, onClose, chats, c
       name: form.name.trim(), prompt: form.prompt.trim(), trigger: form.trigger,
       interval_minutes: Number(form.interval), cron: form.custom ? form.cron : `${minute} ${hour} * * ${form.days}`,
       timezone: form.timezone, only_new: form.only_new, senders,
+      check_command: clock ? form.check_command : "",
       mail_account: mail ? form.mail_account : undefined,
       mail_folder: mail && form.mail_account ? "INBOX" : undefined,
       chat_id: chatted ? form.chat || undefined : undefined, words: talk ? words : undefined,
@@ -333,6 +335,12 @@ export function RoutineEditor({ action, routine, ask, onDirty, onClose, chats, c
               <label className="routine-flow-choice">
                 <input type="checkbox" checked={form.only_new} onChange={event => set({ only_new: event.target.checked })} />
                 <span><strong>{tr("Nur wenn es Neues gibt")}</strong><small>{tr("Der erste Start eines Tages läuft immer. Danach nur, wenn seit dem letzten Lauf etwas Neues kam: in Projekten, Notizen, Dateien, Kalender oder Mail.")}</small></span>
+              </label>
+            )}
+            {clock && (
+              <label>{tr("Vorher nachsehen (freiwillig)")}
+                <textarea value={form.check_command} rows={2} spellCheck={false} onChange={event => set({ check_command: event.target.value })} />
+                <small className="muted">{tr("Ein Befehl für Lumens Rechner, der vor jedem Start ohne KI läuft. Gibt er nichts aus, passiert nichts. Gibt er etwas aus, auch eine Warnung, startet die Routine und bekommt die Ausgabe. Auch wenn es nichts Neues gibt, muss er ohne Fehler enden (grep ohne Treffer endet mit einem Fehler). Scheitert der Abruf, soll er mit Fehler enden: also nicht einfach „|| true“ anhängen. Was er schon gesehen hat, merkt er sich selbst in ~/.lumen-keep/.")}</small>
               </label>
             )}
 

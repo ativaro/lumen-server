@@ -175,12 +175,13 @@ def test_native_conversation_copy_marks_previous_ai_analysis(rust_server):
     assert "Previous generated answer" in item["text"]
 
 
-def test_native_copy_limit_rejects_partial_snapshot(rust_server):
+def test_native_copy_is_whole_and_a_wrong_one_is_refused(rust_server):
     owner,_=account()
     note=owner.post("/api/documents",json={"kind":"note","title":"Long","body":"a"*60001,"ai_allowed":True}).json()
     ref={"kind":"note","id":note["id"],"revision":note["revision"],"mode":"copy"}
     response=rust_server.post("/api/tasks",headers=auth(owner),json=body(attachments=[ref]))
-    assert response.status_code==422,response.text
+    assert response.status_code==200,response.text
+    assert response.json()["attachments"][0]["text"]=="a"*60001
     refs=[{**ref,"revision":0},{**ref,"kind":"folder"},{**ref,"mode":"invented"}]
     for ref in refs:
         assert rust_server.post("/api/tasks",headers=auth(owner),json=body(attachments=[ref])).status_code==422
@@ -196,13 +197,15 @@ def test_native_selected_note_ids_keep_hash_and_live_access(rust_server):
     assert response.json()["request_hash"]==jobs.request_fingerprint(jobs.NewTask(**request,data_owner=DataOwner(user["id"],None)))
 
 
-def test_native_copy_budget_applies_to_sum_but_references_stay_light(rust_server):
+def test_native_copies_carry_their_text_and_references_stay_light(rust_server):
     owner,_=account()
     refs=[]
     for title in ("First","Second"):
         note=owner.post("/api/documents",json={"kind":"note","title":title,"body":"a"*40000,"ai_allowed":True}).json()
         refs.append({"kind":"note","id":note["id"],"revision":note["revision"],"mode":"copy"})
-    assert rust_server.post("/api/tasks",headers=auth(owner),json=body(attachments=refs)).status_code==413
+    response=rust_server.post("/api/tasks",headers=auth(owner),json=body(attachments=refs))
+    assert response.status_code==200,response.text
+    assert [len(r["text"]) for r in response.json()["attachments"]]==[40000,40000]
     for ref in refs:
         ref["mode"]="reference"
     response=rust_server.post("/api/tasks",headers=auth(owner),json=body(attachments=refs))

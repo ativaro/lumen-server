@@ -239,12 +239,12 @@ mod tests {
             ("Daten und Sicherung", "usage photos apps"),
             (
                 "Verwaltung",
-                "administration people storage server-backup updates code-build",
+                "administration people microsoft storage server-backup updates code-build",
             ),
         ] {
             expected.extend(ids.split_whitespace().map(|id| (group, id)));
         }
-        for (admin, count) in [(false, 18), (true, 24)] {
+        for (admin, count) in [(false, 18), (true, 25)] {
             let result = settings(admin);
             let links = result["links"].as_array().unwrap();
             assert_eq!(links.len(), 3);
@@ -268,7 +268,7 @@ mod tests {
                 );
             }
         }
-        assert_eq!(ABOUT["settings"]["sections"].as_array().unwrap().len(), 24);
+        assert_eq!(ABOUT["settings"]["sections"].as_array().unwrap().len(), 25);
     }
 
     #[test]

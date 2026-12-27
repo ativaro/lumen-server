@@ -2,9 +2,12 @@ import { useEffect, useRef, useState } from "react";
 import { ExternalLink, KeyRound } from "lucide-react";
 import { api } from "./api";
 import { tr } from "./i18n";
+import { RedirectAddress } from "./mcp-login";
+import "./service-setup.css";
 import type { InboxAccount } from "./inbox-accounts";
 
-export type InboxProvider = { id: "microsoft"; configured: boolean; redirect_uri: string };
+// `server_setting` and `client_id` (what was entered in Settings) are told the server administration only.
+export type InboxProvider = { id: "microsoft"; configured: boolean; redirect_uri: string; server_setting?: boolean; client_id?: string | null };
 export type Flow = { id: string; provider: string; state: string; address: string; account_id: string | null;calendar_id?:string|null;purpose?:string };
 const savedFlowPrefix = "lumen-inbox-oauth-flow";
 
@@ -69,7 +72,7 @@ export function InboxOAuth({ account, onConnected, admin, provider, availablePro
     {!identity ? <div className="inline-actions">{providers.filter(p => (!account || p.id === account.auth_provider)&&(!provider||p.id===provider)).map(p => <div key={p.id}>
       <button type="button" className="primary" disabled={busy || !p.configured} onClick={() => void run(() => begin(p.id))}>{tr("Mit Microsoft anmelden")}</button>
       {!p.configured && <p className="muted">{tr(admin ? "Die direkte Anmeldung ist auf diesem Server noch nicht aktiviert. Richte sie einmal für alle Nutzer ein." : "Die Serververwaltung muss die direkte Anmeldung einmal für alle Nutzer aktivieren.")}</p>}
-      {admin && !p.configured && <details><summary>{tr("Direkte Anmeldung einrichten")}</summary><p>{tr("Web-Anwendung beim Anbieter registrieren. Client-ID und Client-Secret in der geschützten Serverkonfiguration hinterlegen.")}</p><a className="button secondary" href="https://entra.microsoft.com/" target="_blank" rel="noopener noreferrer"><ExternalLink size={16}/>{tr("Microsoft-Einrichtung öffnen")}</a><p><code>LUMEN_INBOX_{p.id.toUpperCase()}_CLIENT_ID</code><br /><code>LUMEN_INBOX_{p.id.toUpperCase()}_CLIENT_SECRET</code></p><p>{tr("Rücksprungadresse")}: <code>{p.redirect_uri}</code></p></details>}
+      {admin && !p.configured && <a className="button secondary" href="/?app=settings&section=microsoft">{tr("In den Einstellungen einrichten")}</a>}
     </div>)}</div> : <div className="li-notice">
       {(!flow || ["pending", "launched"].includes(flow.state)) && <><p role="status">{tr("Warte auf die Anmeldung beim Anbieter. Danach hier fortfahren.")}</p>{launch && flow?.state !== "launched" && <a className="button secondary" href={launch} target={native ? undefined : "_blank"} rel="noopener noreferrer"><ExternalLink size={16} />{tr("Anmeldung im Browser öffnen")}</a>}{!launch && flow?.state === "pending" && <p>{tr("Der Browser-Link ist nicht mehr verfügbar. Diese Anmeldung abbrechen und erneut beginnen.")}</p>}</>}
       {flow?.state === "ready" && !matching && <p>{tr("Diese Anmeldung gehört zu einem anderen Konto. Öffne dessen Einstellungen oder brich diese Anmeldung ab.")}</p>}
@@ -112,4 +115,48 @@ export function OAuthConfirmation({flow,accountTitle,onConnected,onCancel}:{flow
     <div className="inline-actions"><button className="primary" disabled={busy||!title.trim()||(calendar&&!!flow.calendar_id&&!accountTitle)}>{tr(existing?"Verbindung erneuern":calendar?"Kalender verbinden":"Konto verbinden")}</button>
     <button type="button" disabled={busy} onClick={()=>void cancel()}>{tr("Anmeldung abbrechen")}</button></div>
   </form>;
+}
+
+/** Settings → „Outlook und Microsoft 365“: the one application of this server at Microsoft, for its administration. */
+export function MicrosoftSetup() {
+  const [app,setApp]=useState<InboxProvider>(),[busy,setBusy]=useState(false),[error,setError]=useState(""),[saved,setSaved]=useState("");
+  async function load(){setApp((await api<InboxProvider[]>("/inbox/oauth/providers"))[0]);}
+  useEffect(()=>{void load().catch(e=>setError(e.message));},[]);
+  async function change(method:"PUT"|"DELETE",body:object,done:string) {
+    setBusy(true);setError("");setSaved("");
+    try{await api("/inbox/oauth/providers/microsoft",body,method);await load();setSaved(done);return true;}
+    catch(e){setError((e as Error).message);return false;}
+    finally{setBusy(false);}
+  }
+  if(!app)return error?<p className="error" role="alert">{error}</p>:null;
+  return <section className="panel form-panel service-setup">
+    <p>{tr(app.server_setting?"Die Angaben stehen in der Servereinstellung. Ändern kannst du sie nur dort."
+      :app.configured?"Angaben gespeichert. Ob sie stimmen, siehst du, wenn du selbst in Inbox dein Postfach oder deinen Kalender verbindest."
+      :"Noch nicht eingerichtet. Du machst das einmal, danach kann jede Person ihr Postfach und ihren Kalender verbinden.")}</p>
+    <ol>
+      <li><p>{tr("Öffne die Microsoft-Verwaltung, dort „App-Registrierungen“ → „Neue Registrierung“. Den Namen wählst du frei, zum Beispiel „Lumen“.")}</p>
+        <a className="button secondary" href="https://entra.microsoft.com/" target="_blank" rel="noopener noreferrer">{tr("Microsoft-Einrichtung öffnen")} ↗</a></li>
+      <li><p>{tr("Bei „Unterstützte Kontotypen“ wählst du Konten in beliebigen Organisationsverzeichnissen und persönliche Microsoft-Konten.")}</p></li>
+      <li><p>{tr("Bei „Umleitungs-URI“ wählst du die Plattform „Web“ und trägst diese Adresse ein:")}</p>
+        <RedirectAddress address={app.redirect_uri}/></li>
+      <li><p>{tr("Unter „API-Berechtigungen“ → „Berechtigung hinzufügen“ → „Microsoft Graph“ → „Delegierte Berechtigungen“ fügst du diese hinzu:")}</p>
+        <ul>{["openid","email","profile","offline_access","IMAP.AccessAsUser.All","SMTP.Send","Calendars.ReadWrite"].map(right=><li key={right}><code>{right}</code></li>)}</ul></li>
+      <li><p>{tr("Unter „Zertifikate & Geheimnisse“ → „Neuer geheimer Clientschlüssel“ kopierst du den „Wert“, nicht die „Geheime ID“. Microsoft zeigt ihn nur einmal, und er läuft ab.")}{" "}
+        {tr(app.server_setting?"Dann gehört ein neuer in die Servereinstellung.":"Dann trägst du hier einen neuen ein.")}</p></li>
+      <li><p>{tr(app.server_setting?"Die „Anwendungs-ID (Client)“ und der Wert stehen bei dir in der Servereinstellung."
+        :"Trag hier die „Anwendungs-ID (Client)“ von der Übersichtsseite und den Wert ein.")}</p></li>
+    </ol>
+    {!app.server_setting&&<form className="service-client" key={app.client_id??""} onSubmit={e=>{e.preventDefault();const form=e.currentTarget;
+      void change("PUT",Object.fromEntries(new FormData(form)),tr("Gespeichert.")).then(ok=>{if(ok)form.reset();});}}>
+      <label>{tr("Anwendungs-ID (Client)")}<input name="client_id" required maxLength={200} autoComplete="off" spellCheck={false} defaultValue={app.client_id??""}/></label>
+      <label>{tr("Geheimer Clientschlüssel (Wert)")}<input name="client_secret" type="password" required maxLength={1000} autoComplete="new-password" placeholder={app.client_id?tr("Gespeichert. Zum Ändern neu eintragen."):""}/></label>
+      <div className="service-steps">
+        <button className="primary" disabled={busy}>{tr("Speichern")}</button>
+        {app.client_id&&<button type="button" className="secondary" disabled={busy} onClick={()=>{if(window.confirm(tr("Angaben entfernen? Lumen kann Microsoft-Konten erst wieder abrufen, wenn dieselbe Anwendungs-ID eingetragen ist.")))void change("DELETE",{},tr("Entfernt."));}}>{tr("Entfernen")}</button>}
+      </div>
+    </form>}
+    <p className="muted">{tr("Postfächer in Microsoft 365 brauchen dort außerdem IMAP und authentifiziertes SMTP. Eine andere Anwendungs-ID beendet bestehende Anmeldungen. Danach muss jede Person ihr Konto neu verbinden.")}</p>
+    {saved&&<p role="status">{saved}</p>}
+    {error&&<p className="error" role="alert">{error}</p>}
+  </section>;
 }

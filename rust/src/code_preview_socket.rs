@@ -111,7 +111,7 @@ pub(crate) async fn handle(
     let token = code_preview::cookie(&headers, COOKIE)
         .unwrap_or("")
         .to_owned();
-    let grant = code_preview::grant(&db, &token, &expected).await?;
+    let grant = code_preview::grant(&db, &token, Some(&expected)).await?;
     if !grant.server {
         return Err(ApiError(
             StatusCode::FORBIDDEN,

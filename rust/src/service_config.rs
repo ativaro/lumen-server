@@ -88,7 +88,7 @@ fn initialize(path: &Path) -> Result<(), ApiError> {
 }
 
 /// Whether any ciphertext of the service key is saved.
-const SAVED: &str = "SELECT EXISTS(SELECT 1 FROM service_access WHERE config_cipher<>'') OR EXISTS(SELECT 1 FROM mail_accounts WHERE config_cipher<>'') OR EXISTS(SELECT 1 FROM calendar_accounts WHERE config_cipher<>'') OR EXISTS(SELECT 1 FROM inbox_oauth_flows WHERE config_cipher<>'') OR EXISTS(SELECT 1 FROM inbox_oauth_tokens WHERE config_cipher<>'') OR EXISTS(SELECT 1 FROM calendar_oauth_tokens WHERE config_cipher<>'') OR EXISTS(SELECT 1 FROM inbox_contact_sources WHERE config_cipher<>'') OR EXISTS(SELECT 1 FROM calendar_external_ranges WHERE config_cipher<>'')";
+const SAVED: &str = "SELECT EXISTS(SELECT 1 FROM service_access WHERE config_cipher<>'') OR EXISTS(SELECT 1 FROM mail_accounts WHERE config_cipher<>'') OR EXISTS(SELECT 1 FROM calendar_accounts WHERE config_cipher<>'') OR EXISTS(SELECT 1 FROM inbox_oauth_flows WHERE config_cipher<>'') OR EXISTS(SELECT 1 FROM inbox_oauth_tokens WHERE config_cipher<>'') OR EXISTS(SELECT 1 FROM calendar_oauth_tokens WHERE config_cipher<>'') OR EXISTS(SELECT 1 FROM inbox_contact_sources WHERE config_cipher<>'') OR EXISTS(SELECT 1 FROM calendar_external_ranges WHERE config_cipher<>'') OR EXISTS(SELECT 1 FROM code_git_access) OR EXISTS(SELECT 1 FROM provider_apps WHERE config_cipher<>'')";
 
 /// A new installation gets its service key before the first request; a missing key next to
 /// saved ciphertext stays missing, because that is a recovery and never a new installation.

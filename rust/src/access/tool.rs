@@ -86,7 +86,8 @@ pub(crate) struct ToolCall {
     allowed: bool,
     /// Her yes to the plan this call asked with (`on_yes`): the call is made once more, as the tool, in her answer.
     yes: Option<Yes>,
-    /// Whether the tool asked her again instead (`asked_again`): her answer then commits what it wrote and is refused.
+    /// Whether the tool asked her instead of carrying out the call (`asked_again`): the call, or her answer, then commits
+    /// what it wrote and is refused.
     asked_again: bool,
 }
 

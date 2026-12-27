@@ -4,7 +4,7 @@ import { api as request, states, stateLabel, waitsForProvider, type Task } from 
 import { isMobilePresentation, presentationLink } from "./app-routes";
 import { calendarDay } from "./calendar-layout";
 import { Answer } from "./answer";
-import { ProviderNote } from "./conversations";
+import { ProviderNote, Shortened } from "./conversations";
 import { locale, tr } from "./i18n";
 import { InChat } from "./chat-links";
 import { connectionPlace } from "./remote-mcp";
@@ -2337,6 +2337,7 @@ function AddSystem({ state, canCreate, task, reload, adopt, close, dirty }: { st
     <p className="infra-bar"><a className="secondary" href={presentationLink(`/?app=conversations&task=${helped.id}`)} target="_blank" rel="noopener noreferrer">{tr("Gespräch öffnen")}</a></p>
     {helped.error && <p className="error" role="alert">{tr(helped.error)}</p>}
     {helped.result && <Answer text={helped.result}/>}
+    <Shortened task={helped}/>
     <RunCards task={helped} writable={canCreate} navigation={false}/></>;
   const ask = (who: string) => canCreate && <><div className="infra-big"><input value={product} maxLength={120} aria-label={tr("Produkt, wenn du es kennst")} placeholder={tr("Produkt, wenn du es kennst")} onChange={e => setProduct(e.target.value)}/>
     <button type="button" className="secondary" disabled={busy || answering} onClick={() => help(who)}>{tr("Lumen fragen")}</button></div>

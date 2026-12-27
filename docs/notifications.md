@@ -275,7 +275,14 @@ once through the strip in Chat & Meet). Loading the page never asks for permissi
   buttons, a call has “Accept” (like the click) and “Later”: the latter ends the ringing and opens nothing.
 - **Open tab** (`web-push.tsx`, `notifications.tsx`): it removes what has been read, done and archived from the
   screen and puts the number of unread ones in front of the tab title, also in the background.
-- A fully closed browser on a computer only reports at its next start. iPhone and iPad get the Lumen app.
+- A fully closed browser on a computer only reports at its next start.
+- **iPhone and iPad** (iOS 16.4) have Web Push only for Lumen on the Home Screen; in a Safari tab the block says
+  so. A subscription made on an iPhone (its `User-Agent`, noted in the sealed subscription) is left out of a
+  notification that Lumen's app on a phone takes or is still owed, so the iPhone does not say it twice. Without APNs
+  no phone is a recipient, and where Apple says an app's token is gone the app took nothing: then the web app
+  notifies. This goes by the person, not the device: a second iPhone without the app then hears nothing from the web
+  app either. An iPad calls itself a Mac and is not told apart, so with the app on the same iPad both notify (the
+  block says so there); leaving iPads out as well would silence them where the app is only on the iPhone.
 
 If a browser fails, the notification stays open only if no device has accepted it yet; no phone
 rings a second time because of it. A call is also attempted on a browser that is currently being left alone,

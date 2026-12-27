@@ -59,8 +59,8 @@ export function SyncedPreferences() {
   }
   return <section className="panel form-panel">
     <h2>{tr('Server & Synchronisation')}</h2>
-    <p>{tr('Sprache und Desktop-Design für dein Konto. Geräte-, Sicherheits- und KI-Einstellungen bleiben lokal.')}</p>
-    <p>{tr('Datenbereiche steuerst du am Desktop unter Server & Synchronisation; Geräteberechtigungen unter Geräte.')}</p>
+    <p>{tr('Sprache für dein Konto, dazu das Design für Lumen Desktop, falls du es nutzt. Geräte-, Sicherheits- und KI-Einstellungen werden dabei nicht abgeglichen.')}</p>
+    <p>{tr('Nutzt du Lumen Desktop, wählst du dort unter Server & Synchronisation, welche Daten abgeglichen werden. Die Rechte jedes Geräts stehen unter Geräte.')}</p>
     {state && <fieldset className="sync-preferences-fields" disabled={busy}>
       <label className="check"><input type="checkbox" checked={state.enabled} onChange={e => setState({...state, enabled: e.target.checked})}/>{tr('Persönliche Einstellungen synchronisieren')}</label>
       <label className="settings-row"><span><strong>{tr('Sprache')}</strong></span><select aria-label={tr("Sprache")} value={state.profile.language} onChange={e => setState({...state, profile: {...state.profile, language: e.target.value as 'de' | 'en'}})}><option value="de">Deutsch</option><option value="en">English</option></select></label>

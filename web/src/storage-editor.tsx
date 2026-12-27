@@ -57,6 +57,7 @@ export function StorageEditor({ target, storage, close, changed }: {
           <h3>{tr("Speichergrenzen")}</h3>
           {field("budget", "Speicherbudget in GiB", target.budget_bytes / 1024 ** 3, 0.001, 8388607, "any")}
           {target.kind !== "s3" && <div className="storage-two-fields">{field("reserve", "Mindestens frei halten in GiB", target.reserve_bytes / 1024 ** 3, 0, 8388607, "any")}{field("percent", "Mindestens frei halten in Prozent", target.reserve_percent, 0, 90, "1")}</div>}
+          {target.kind !== "s3" && <p className="muted">{tr("10 GiB und 10 % sind die Vorgabe: Dann bleibt ein Zehntel des Datenträgers frei, mindestens 2 und höchstens 10 GiB. Bei anderen Werten gilt der größere der beiden.")}</p>}
           <p className="muted">{tr("Das Budget begrenzt neue Schreibvorgänge. Vorhandene Daten werden auch bei einem kleineren Budget nicht gelöscht.")}</p>
           <label className="storage-check"><input name="encryption" type="checkbox" defaultChecked={target.encryption_enabled}/><span>{tr("Zusätzliche Dateiverschlüsselung")}</span></label>
           <p className="muted">{tr("Standardmäßig aus. Gilt für neue Dateien auf diesem Ziel. Bereits verschlüsselte Dateien bleiben geschützt. Tresore und Restic-Backups behalten ihre eigene Verschlüsselung.")}</p>

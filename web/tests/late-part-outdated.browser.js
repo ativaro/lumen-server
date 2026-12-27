@@ -84,8 +84,9 @@ async page => {
   await page.goto(origin + '/?app=translate');
   const text = page.getByRole('textbox', { name: 'Text', exact: true });
   await text.fill('Guten Morgen, die Quitten sind reif.');
-  await page.getByRole('button', { name: 'PDF-Dokument', exact: true }).click();
+  // Before the click: the page may open the one document by itself, and would fetch the part right away.
   updated = true;
+  await page.getByRole('button', { name: 'PDF-Dokument', exact: true }).click();
   await page.getByLabel('Dokumentauftrag auswählen').selectOption(job.id);
   await note.first().waitFor();
   await page.getByRole('button', { name: 'Text', exact: true }).click();

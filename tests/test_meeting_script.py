@@ -6,6 +6,7 @@ import base64
 import json
 import os
 import signal
+import subprocess
 import threading
 import time
 import uuid
@@ -18,7 +19,7 @@ import pytest
 import native_worker
 import tool_dispatch
 from database import connection
-from native_worker import execute, running_task
+from native_worker import binary, environment, execute, running_task
 from test_chat import CHATS, group, ok, send, texts
 from test_chat_lumen import asks_alone, claimed, decide, person, refused, waiting
 from test_chat_meetings import MEETINGS, act, enter, guest, livekit as livekit, meetings, report, start
@@ -424,6 +425,41 @@ def test_after_a_start_the_minutes_of_a_meeting_with_a_gap_wait_their_minute_aga
     assert tick() == 0
     aged()
     assert tick() == 1
+
+
+def test_the_minutes_are_held_back_only_once_lumen_has_opened(hearing, people, monkeypatch, tmp_path, rust_server):
+    marker = tmp_path / "server-updates" / "maintenance"
+    marker.parent.mkdir()
+    monkeypatch.setenv("LUMEN_UPDATER_SOCKET", str(marker.with_name("control.sock")))
+    anna, ben, _ = people
+    chat = group(anna, ben)
+    ready(anna.client, prompt="Schreib das Protokoll.", trigger="meeting.ended", chat_id=chat, once=True)
+    meeting = ok(start(anna, chat))["id"]
+    ok(act(anna, meeting, "script", on=True))
+    mine = ok(act(anna, meeting, "join"))
+    ok(hand(rust_server, mine, began=1, lost=True))
+    ok(act(anna, meeting, "end"))
+
+    def fresh():
+        with connection() as db:
+            return db.execute("SELECT created>now()-interval '1 minute' AS new FROM events WHERE kind='meeting.ended'"
+                              ).fetchone()["new"]
+
+    with connection() as db:
+        db.execute("UPDATE events SET created=created-interval '2 minutes' WHERE kind='meeting.ended'")
+    # The new version starts while the marker still lies: nothing is changed, so a way back loses nothing.
+    marker.write_text("")
+    rust_server.rust_restart()
+    time.sleep(2)
+    assert not fresh()
+    marker.unlink()
+    # The API leaves it to the worker, which need not have seen the mark: a repeated opening makes the worker anew.
+    worker = subprocess.Popen([str(binary()), "worker"], env=environment())
+    try:
+        until(fresh)
+    finally:
+        worker.terminate()
+        worker.wait(timeout=60)
 
 
 def test_any_member_switches_the_transcript_and_everyone_is_told(hearing, people):

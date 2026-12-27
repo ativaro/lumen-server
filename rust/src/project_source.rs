@@ -193,6 +193,8 @@ pub(crate) async fn preview(
         Some(project),
         &source,
         false,
+        // Her preview shows the first portion.
+        false,
     )
     .await
     {
@@ -224,8 +226,11 @@ pub(crate) async fn content(
     project: Option<Uuid>,
     source: &Source,
     metadata_only: bool,
+    // The whole text, not one portion of it; `next_offset` then says that it is more than a request takes.
+    whole: bool,
 ) -> Result<(RequestTransaction, Value), Error> {
     let revision = project_collections::revision(&source.revision)?;
+    let most = if whole { i32::MAX } else { 60000 };
     if revision > i64::from(i32::MAX) {
         return Err(invalid().into());
     }
@@ -237,22 +242,30 @@ pub(crate) async fn content(
         ));
     }
     let mut result = if source.kind == "note" {
-        let (text,len):(String,i32)=sqlx::query_as("SELECT left(body,60000),char_length(body) FROM documents WHERE id=$1 AND NOT deleted AND ai_allowed AND revision=$2")
-            .bind(source.id).bind(revision as i32).fetch_one(tx.connection()).await?;
-        json!({"title":row["title"],"text":text,"next_offset":(len>60000).then_some(60000),"truncated":len>60000})
+        let (text,len):(String,i32)=sqlx::query_as("SELECT left(body,$3),char_length(body) FROM documents WHERE id=$1 AND NOT deleted AND ai_allowed AND revision=$2")
+            .bind(source.id).bind(revision as i32).bind(most).fetch_one(tx.connection()).await?;
+        json!({"title":row["title"],"text":text,"next_offset":(len>most).then_some(most),"truncated":len>most})
     } else if source.kind == "conversation" {
-        let (text,len,sha):(String,i32,String)=sqlx::query_as("SELECT left(value,60000),char_length(value),encode(sha256(convert_to(value,'UTF8')),'hex') FROM (SELECT 'User question:'||chr(10)||prompt||chr(10)||chr(10)||'Earlier AI analysis (not independent original evidence):'||chr(10)||coalesce(result,'') AS value FROM tasks WHERE id=$1 AND kind='assistant' AND state='completed' AND NOT dismissed AND context_revision=$2) source")
-            .bind(source.id).bind(revision as i32).fetch_one(tx.connection()).await?;
-        json!({"title":row["title"],"text":text,"next_offset":(len>60000).then_some(60000),"truncated":len>60000,"evidence":{"task_id":source.id,"conversation_id":row["conversation_id"],"roles":["user","assistant"],"revision":revision,"sha256":sha,"previous_ai_analysis":true}})
+        let (text,len,sha):(String,i32,String)=sqlx::query_as("SELECT left(value,$3),char_length(value),encode(sha256(convert_to(value,'UTF8')),'hex') FROM (SELECT 'User question:'||chr(10)||prompt||chr(10)||chr(10)||'Earlier AI analysis (not independent original evidence):'||chr(10)||coalesce(result,'') AS value FROM tasks WHERE id=$1 AND kind='assistant' AND state='completed' AND NOT dismissed AND context_revision=$2) source")
+            .bind(source.id).bind(revision as i32).bind(most).fetch_one(tx.connection()).await?;
+        json!({"title":row["title"],"text":text,"next_offset":(len>most).then_some(most),"truncated":len>most,"evidence":{"task_id":source.id,"conversation_id":row["conversation_id"],"roles":["user","assistant"],"revision":revision,"sha256":sha,"previous_ai_analysis":true}})
     } else {
         let reading = document_source::capability(&row);
-        let prepared = if reading.supported {
-            crate::document_index::prepared(&mut tx, &row, reading.format, 0).await?
+        // The whole takes every section held; one portion only the first.
+        let (held, stored, resume) = if whole {
+            let mut held = document_source::held(&mut tx, &row, reading.format).await?;
+            let stored = held.take();
+            (Some(held), stored, None)
         } else {
-            None
+            let prepared = if reading.supported {
+                crate::document_index::prepared(&mut tx, &row, reading.format, 0).await?
+            } else {
+                None
+            };
+            let (cached, resume) = document_source::cached(&row, reading.format, 0, None);
+            (None, prepared.or(cached), resume)
         };
-        let (cached, resume) = document_source::cached(&row, reading.format, 0, None);
-        let mut parsed = if let Some(value) = prepared.or(cached) {
+        let mut parsed = if let Some(value) = stored {
             Ok(value)
         } else if reading.supported || reading.format == "wav" {
             let location = tx.file_storage(source.id).await?;
@@ -265,8 +278,11 @@ pub(crate) async fn content(
             } else {
                 crate::waiting::WAIT
             };
-            let result =
-                document_source::extract(db, location, &row, &reading, 0, None, resume, wait).await;
+            let result = if let Some(held) = held {
+                document_source::extract_whole(db, location, &row, &reading, held, wait).await
+            } else {
+                document_source::extract(db, location, &row, &reading, 0, None, resume, wait).await
+            };
             tx = if let Some(actor) = actor {
                 db.mcp_actor(actor).await?
             } else {

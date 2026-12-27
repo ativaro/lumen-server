@@ -106,24 +106,41 @@ function replacement(task: Task) {
   return text.replace("{0}", () => mark.model).replace("{1}", () => mark.from);
 }
 
+/** Said at the result of every run whose history the engine shortened (`engine_trace.shortened`), the same everywhere. */
+function shortened(task: Pick<Task, "state" | "engine_trace">) {
+  return task.state === "completed" && task.engine_trace?.shortened
+    ? tr("Das war für das gewählte Modell zu viel auf einmal. Lumen hat einen Teil zusammengefasst und kann dabei Einzelheiten übersehen haben.") : null;
+}
+export function Shortened({ task }: { task: Pick<Task, "state" | "engine_trace"> }) {
+  const said = shortened(task);
+  return said ? <p className="muted">{said}</p> : null;
+}
+
+/** A page the reader could not read is missing in a copy: said where the copy is listed. */
+export function Unread({ pages }: { pages?: number[] }) {
+  return pages?.length ? <> · {tr("Nicht gelesen, Seite:")} {pages.join(", ")}</> : null;
+}
+
 /** What a limit of the model provider means for the run: Lumen waits for the next attempt, or
  * the refusal stands. The provider's own words only as plain text, marked as theirs. */
 export function ProviderNote({ task }: { task: Task }) {
-  const replaced = replacement(task);
+  const replaced = replacement(task), summarized = shortened(task);
   const note = task.engine_trace?.provider;
   const active = !["completed", "failed", "cancelled", "interrupted"].includes(task.state);
   // A queued run on the server that needs the engine: it may be waiting for Lumen to have loaded it.
   const engine = useEngine(task.state === "queued" && task.target === "server" && ["assistant", "text_transform", "compose_pdf"].includes(task.kind ?? ""));
-  if (!note || note.state === "waiting" && !active) return (replaced || engine) && <div className="provider-note" role="status">{replaced && <p>{replaced}</p>}{engine && <p>{engine}</p>}</div>;
+  if (!note || note.state === "waiting" && !active) return (replaced || engine || summarized) && <div className="provider-note" role="status">{summarized && <p>{summarized}</p>}{replaced && <p>{replaced}</p>}{engine && <p>{engine}</p>}</div>;
   const until = note.until ? new Date(note.until) : null;
   const known = until && !Number.isNaN(until.getTime());
   const day = known ? until.toDateString() === new Date().toDateString() ? until.toLocaleTimeString(locale(), { hour: "2-digit", minute: "2-digit" })
     : until.toLocaleString(locale(), { dateStyle: "short", timeStyle: "short" }) : "";
   if (note.lumen) return <div className="provider-note" role="status">
+    {summarized && <p>{summarized}</p>}
     {replaced && <p>{replaced}</p>}
     <p>{tr(note.lumen)}{note.state === "waiting" && day && <> {tr("Nächster Versuch:")} {day}</>}</p>
   </div>;
   return <div className="provider-note" role="status">
+    {summarized && <p>{summarized}</p>}
     {replaced && <p>{replaced}</p>}
     {engine && <p>{engine}</p>}
     {note.state === "waiting" ? <p>{day ? <>{tr("Wartet auf das Modell. Nächster Versuch:")} {day}</> : tr("Wartet auf das Modell")}</p>

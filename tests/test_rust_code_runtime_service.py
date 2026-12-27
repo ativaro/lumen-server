@@ -192,6 +192,23 @@ def test_identical_initialization_retry_does_not_replace_existing_files(runtime)
     assert runtime.get(base + "/file", params={"path": "keep.txt"}).content == b"my new work"
 
 
+def test_a_failed_private_clone_keeps_the_token_out_of_the_project_and_the_answer(runtime):
+    base, token = f"/projects/{uuid4()}/{uuid4()}", "secret-" + uuid4().hex
+    body = {"remote": "https://git.invalid/private.git", "access": {"username": "kai", "token": token}}
+    answer = runtime.post(base + "/create", json=body)
+    assert answer.status_code == 409 and "Das Repository wurde nicht geklont." in answer.json()["detail"], answer.text
+    assert token not in answer.text
+    files = [path for path in runtime.root.rglob("*") if path.is_file()]
+    assert files and all(token.encode() not in path.read_bytes() for path in files)
+    # The retry with another token is the same import: the access is not part of it.
+    again = runtime.post(base + "/create", json={**body, "access": {"username": "", "token": "other-" + token}})
+    assert "Das Repository wurde nicht geklont." in again.json()["detail"], again.text
+    # A failed clone imports nothing: the address can be corrected, or the project starts without one.
+    corrected = runtime.post(base + "/create", json={"remote": "https://git.invalid/corrected.git"})
+    assert "Das Repository wurde nicht geklont." in corrected.json()["detail"], corrected.text
+    assert runtime.post(base + "/create", json={"remote": None}).status_code == 200
+
+
 def test_archives_cross_python_tarfile_in_both_directions(runtime):
     base, _ = project(runtime)
     long_name = "deep/" + "n" * 120 + "/ünïcode-" + "x" * 80 + ".txt"
@@ -246,6 +263,9 @@ def test_app_folder_is_saved_once_for_the_reviewed_content(runtime):
     assert runtime.post(target + "/launch", json={}).json() == {"ready": True}
     preview = runtime.get(target + "/preview/index.html")
     assert preview.headers["content-type"] == "text/html" and "sandbox" in preview.headers["content-security-policy"]
+    # Lumen asks this way whether a project has a start page: the published app has one, the project's root has none.
+    assert runtime.head(target + "/preview/").status_code == 200
+    assert runtime.head(base + "/preview/").status_code == 404
 
 
 def test_ports_execution_and_jobs_without_a_build_target(runtime):

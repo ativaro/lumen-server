@@ -88,18 +88,29 @@ for additional services. Additional outbound TCP ports, such as an external data
 port, can be enabled under Processes or with lumen_code_ports(connect=[5432]).
 Internal Lumen ports and ports leased to private projects cannot be granted.
 New project processes receive the grant immediately; an already running OpenCode
-engine receives it on its next turn. The private browser preview supports HTML/JS/CSS,
-assets, HTTP and WebSocket on the app server's main $PORT. It requires the
-operator-configured preview domain and opens a separate random origin for each launch.
-Live development updates use the same expiring, revocable preview grant as HTTP.
-Static previews do not open WebSockets. Network access is confined by the preview
-CSP; external CDNs are not enabled. Lumen cookies, general account APIs, model keys
-and the editing host channel are absent. See [execution setup](../deploy/code-execution.md#private-browser-preview).
+engine receives it on its next turn. The private browser preview shows static pages
+(HTML/JS/CSS and relative assets) on every installation: without a preview address they open
+inside Lumen, sandboxed, without cookies or browser storage; the preview blocks pages, files and
+requests from elsewhere, but browsers offer no way to block WebRTC, so open only apps you trust. An app with a
+server of its own (HTTP and WebSocket on its main $PORT) needs the operator-configured
+preview domain, which opens a separate random origin for each launch. Live development
+updates use the same expiring, revocable preview grant as HTTP. Static previews do not open
+WebSockets. Network access is confined by the preview CSP; external CDNs are not enabled.
+Lumen cookies, general account APIs, model keys and the editing host channel are absent. See
+[execution setup](../deploy/code-execution.md#private-browser-preview).
+
+Files and folders can be added to an existing project in the file list; an existing file is
+replaced only after a confirmation, and `.git` folders are left out. A private repository is
+cloned with a user name and access token: Lumen stores them encrypted per person and Git
+host, hands them to that clone only, and lists and removes them in the Git tab. Push and
+pull requests do not use this access.
 
 The Lumen panel reads explicitly selected material through the current source
 readers. A file result can be reviewed as a Note or project task. A running app
 can offer text with window.lumen.proposeNote({title,body}) or proposeTask;
-wait for the lumen-ready event. Every offer opens a human review in Lumen Code.
+wait for the lumen-ready event. For a separate preview window, results reach Lumen Code
+only if the preview button opened the window. The fallback link cannot return results.
+Every received offer opens a human review in Lumen Code.
 Nothing is saved automatically. Confirmed Notes start with AI access disabled;
 operation identities make retries idempotent. The destination's actual storage
 constraints are reported explicitly; the complete source file stays in Code.
@@ -228,6 +239,49 @@ list as “Task last changed on …, by Lumen”; it produces no further notific
 
 A wake-up with `on: external` needs an address and a key; the person sets them up in the list
 (**Set up key**). Until then, no event arrives.
+
+## Looking first, without a model, and running once by hand (2026-12-27)
+
+A routine or wake-up that starts by the clock (`interval`, `schedule`; `at`, `every`) may carry `routines.check_command`
+(migration 472): the field “Look first” in the editor, `check_command` of `lumen_routine_prepare`, `lumen_routine_edit`
+and `lumen_wake`. When the start is due, the server runs exactly this command on Lumen's computer (`rust/src/look.rs`),
+without a model or AI budget. With “Only when there is something new”, the clock skips even this command
+if there are no new events, except before the first automatic run of the day or after a failed or interrupted run.
+With exit 0, empty output means no run. Any nonblank output counts as a finding, even the same warning
+every time. The run receives it as foreign content, like an event. So a
+command ends with 0 also when there is nothing new (`grep` without a match ends with 1), and with an error when fetching
+failed (no blanket `|| true`). What
+the command saw last it keeps itself in `~/.lumen-keep/`; the server compares nothing. The end of what a
+look printed (at most 12,000 bytes) it keeps as the input of the run it starts; of a failed look, in the one notice.
+
+* **It is an ordinary command** of the person: the same computer, `~/.lumen-keep/`, network and run time (ten minutes) as
+  a command of a run, in a folder of the routine, at most as many at once as runs have places. Only for routines and
+  wake-ups whose runs without a viewer may use Lumen's computer (`own_computer::hers_unwatched`). A run that is offline
+  because it read private and foreign content gets no network through this: `lumen_wake` asks the person for exactly this
+  command (the call of `lumen_wake` ends refused and is made again once she allows it), and `lumen_routine_edit` holds it for
+  her like every change.
+* **The clock never waits.** It sends the command and asks after it at later ticks (`check_pending`); one look per
+  routine at a time. Pausing, ending, deleting or changing the routine ends a look under way; a wake-up for one time only
+  keeps its time through that. A restart that leaves the outcome unclear drops that look; the next comes at its time.
+* **Found, but the start has to wait** (budget, quiet time, a busy conversation): the lists say what was found and that
+  the run starts later (`waiting`, not `looking`); running it by hand tries at once.
+* **Nobody believes a look happens that does not.** `check_last` says when it last looked and what came of it; the
+  routine page, the list of wake-ups and `lumen_routines_list` show it. A command that fails, runs too long or finds no
+  computer is told once with its reason; after twelve failures in a row the routine stops (the same count as for empty
+  wake-ups). That one notice ends with the end of what the command printed; `check_last` holds the reason alone. Switching
+  the routine on again starts the count anew. A wake-up for one time only starts its run instead and is told why. A start that stays refused for ten
+  minutes counts as such a failure; a wake-up whose permission cannot be confirmed stops at once and says so.
+* **The command is part of the text.** It stands where the text stands, and a change of it marks the routine as a change
+  of the text does (`after_foreign`).
+
+**Run once now.** Every routine of the person runs once by hand, from its page or with `lumen_routine_edit` `run: true`:
+an ordinary run with the same rights and history; the next planned start stays, also for a paused one. A click on the
+page does not count against the budget for automatic runs, a start by the tool does. A routine that looks first looks
+first here too; if there is nothing, the page says so and offers to run it anyway (`anyway: true`).
+
+**Way back** to a version before migration 472: it ignores `check_command` and starts a full run with a model at every due
+time of such a routine. So before rolling back, note the ones that would (`SELECT id FROM routines WHERE enabled AND
+ended IS NULL AND check_command<>''`), pause exactly these, and switch exactly these on again after the next update.
 
 ## New things wake Lumen (2026-12-08)
 

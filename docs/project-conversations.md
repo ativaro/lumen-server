@@ -45,8 +45,9 @@ attachments may exclusively be revocable `reference` links; `copy` is rejected
 with 403. Normal chats keep their previous copy semantics. Evidence is stored
 with source type, ID, version and provenance and is checked again before reuse in
 the history. Earlier AI answers are analyses, not independent original evidence.
-Read source text is limited to 60,000 characters per message, including sources
-already read; the existing tool call frame stays.
+Read source text has no character limit of its own; the existing tool call frame stays.
+When the engine had to summarize a run's history, its result says that details may
+have been missed (`engine_trace.shortened`), in every place a result is shown.
 Earlier direct reference attachments without a tool receipt are also checked
 before the answer that came from them reaches the model again. This removes no
 stored answers. An identical question keeps its task ID on an error or detail

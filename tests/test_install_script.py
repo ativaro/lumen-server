@@ -649,11 +649,14 @@ esac
             self.assertEqual(code, 0, output)
             self.assertTrue(output.endswith(steps + "\n" + fingerprint + "\n"), output)
             self.assertNotIn("certificate --directory", output)
+            # The published images come without OpenCode: both ways of installing say that it is still on its way.
+            self.assertIn(messages["engine_loading"], output)
             # Called by install.sh, which says all of this once at its own end.
             code, output = self.run_launcher(self.package / "lumen", "install", language=locale, LUMEN_INSTALL_SH="1")
             self.assertEqual(code, 0, output)
             self.assertNotIn(link, output)
             self.assertNotIn(FINGERPRINT, output)
+            self.assertIn(messages["engine_loading"], output)
             # With a public certificate there is only the link.
             (self.instance / ".env").write_text('LUMEN_TLS="me@example.org"\n')
             code, output = self.run_launcher(self.package / "lumen", "install", language=locale)

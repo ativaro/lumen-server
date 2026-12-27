@@ -40,7 +40,7 @@ async page => {
     if(found&&found.origin==='lumen'&&path==='/api/routines/'+found.id&&method==='PATCH'){resumes.push(request.postDataJSON());found.enabled=true;found.project_error='';return send({ok:true});}
     if(found&&path==='/api/routines/'+found.id&&method==='PATCH'){const body=request.postDataJSON();patches.push(body);Object.assign(found,{enabled:body.enabled,revision:found.revision+1,next_run:body.enabled&&found.trigger==='schedule'?stamp():null});return send(found);}
     if(found&&path.endsWith('/event-key')){found.event_key=true;found.revision++;return send({url:origin+'/api/routine-events/'+found.id,token:'synthetic-token'});}
-    if(found&&path.endsWith('/event-test')){tests.push(path);return send({outcome:'started'});}
+    if(found&&path.endsWith('/runs')&&method==='POST'){tests.push(request.postDataJSON());return send({id:'90000000-0000-4000-8000-000000000009',state:'queued'});}
     if(found&&path.endsWith('/history'))return send(runs);
     if(found&&path.endsWith('/events'))return send([]);
     if(path==='/api/inbox/accounts'&&method==='GET')return accounts===null?route.fulfill({status:503,json:{detail:'Test'}}):send(accounts);
@@ -124,7 +124,7 @@ async page => {
   assert(puts.length===1&&puts[0].prompt.endsWith('was offen ist.')&&puts[0].revision===2&&puts[0].service_ids.length===0,'Change sent with its revision: '+JSON.stringify(puts));
   assert(!('kind' in puts[0])&&!('template' in puts[0]),'No kind and no template on change');
 
-  // Run once: a routine started by an event.
+  // Run once: here a routine started by an event, the same button as for every routine.
   await main.getByRole('button',{name:'Zurück zu den Routinen'}).click();
   await main.getByRole('button',{name:'Neue Routine'}).click();
   await main.getByRole('button',{name:/Wenn jemand klingelt/}).click();
@@ -132,7 +132,7 @@ async page => {
   await main.getByRole('button',{name:'Fertig, zur Routine'}).click();
   await main.getByRole('button',{name:'Routine jetzt einmal ausführen'}).click();
   await noted(()=>tests.length>=1);
-  assert(tests.length===1,'Run once asked the server once');
+  assert(tests.length===1&&tests[0].revision>=1&&!!tests[0].idempotency_key,'Run once asked the server once: '+JSON.stringify(tests));
   assert(posts.length===2&&posts[1].trigger==='external','Event start sent');
 
   // The editor offers no kind, no ready-made report and no overview card.

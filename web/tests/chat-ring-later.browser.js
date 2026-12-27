@@ -51,9 +51,9 @@ async page => {
   });
   const wide = () => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
   const words = {
-    de: { accept: 'Annehmen', later: 'Später', lumen: 'Später, Lumen sagt Bescheid', start: 'Ich komme später. Sag mir Bescheid, wenn in dieser Besprechung mein Name fällt oder etwas entschieden wird, das mich betrifft.',
+    de: { accept: 'Annehmen', later: 'Später', discard: 'Verwerfen', away: 'Noch nicht gesendet. Lumen ist gerade nicht erreichbar.', lumen: 'Später, Lumen sagt Bescheid', start: 'Ich komme später. Sag mir Bescheid, wenn in dieser Besprechung mein Name fällt oder etwas entschieden wird, das mich betrifft.',
       asked: 'Gefragt im Chat „Umzug Büro“ (Chat-Kennung ' + moving + ').', meeting: 'In diesem Chat läuft gerade eine Besprechung.', spoken: 'gesprochenen Zeilen (spoken)', alone: 'Die Antwort sehe nur ich.' },
-    en: { accept: 'Accept', later: 'Later', lumen: 'Later, Lumen lets me know', start: "I'll come later. Let me know when my name comes up in this meeting or something is decided that concerns me.",
+    en: { accept: 'Accept', later: 'Later', discard: 'Discard', away: 'Not sent yet. Lumen ist gerade nicht erreichbar.', lumen: 'Later, Lumen lets me know', start: "I'll come later. Let me know when my name comes up in this meeting or something is decided that concerns me.",
       asked: 'Asked in the chat “Umzug Büro” (chat ID ' + moving + ').', meeting: 'A meeting is going on in this chat.', spoken: 'spoken lines (spoken)', alone: 'Only I see the answer.' },
   };
   const results = {};
@@ -122,10 +122,14 @@ async page => {
       refuse = true;
       await ring.getByRole('button', { name: w.lumen, exact: true }).click();
       await ring.waitFor({ state: 'detached' });
-      await page.locator('[role=alert]').filter({ hasText: /Lumen/ }).first().waitFor({ timeout: 8000 });
+      // A Server that is only away for a moment: the question waits in the column and goes by itself.
+      const held = page.locator('.ch-side .ch-turn').filter({ hasText: w.start });
+      await held.getByText(w.away).waitFor({ timeout: 8000 });
       if (process.env.BILDER) await page.screenshot({ path: process.env.BILDER + '/' + (process.env.THEME || 'glass') + '-klingeln-fehler-' + language + '-' + label + '.png' });
       assert(!asked.length, 'nothing was taken: ' + asked);
       one.refused = true;
+      await held.getByRole('button', { name: w.discard, exact: true }).click();
+      await held.waitFor({ state: 'detached' });
     }
   }
   assert(!other.length, 'no other write: ' + other);

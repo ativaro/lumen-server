@@ -57,6 +57,13 @@ await settle();
 add("h", "1", "du");
 await settle();
 assert.equal(calls.at(-1), "h", "another account in this tab does not wait behind what it cannot see");
+box.add({ key: "i", owner: "du", chat: "1", lane: "i" });
+await settle();
+assert.equal(calls.at(-1), "i", "a line of its own waits behind nothing");
+box.add({ key: "j", owner: "du", chat: "1" });
+answer(new Error("weg"));
+await settle();
+assert.equal(calls.at(-1), "i", "and what waits in the chat still waits for its own");
 
 // Without a connection nothing is refused: the entry waits, goes by itself, and what follows keeps its place. The
 // device holds exactly what has not left.

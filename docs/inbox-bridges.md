@@ -77,9 +77,11 @@ used through the compatible protocol access. The
 operator then updates the service. Each person does their own sign-in.
 A package from the channel does not add any accounts or services.
 
-For the management, the compatible updater, the server with
-`update-probe bridges` and the signed starting version with both
-image roles must already be installed. Use a signed channel of its own for this.
+For the management, the update service and the server must already be installed, and the first signed version that
+names both image roles has to name the images the services already run; the update service refuses it where
+they differ. Use a separate signed channel. Public releases omit these images because update services
+through 2026.12.9 reject the first release that adds them. First upgrade those installations
+to a newer update service with a release that still omits both images.
 Separate services with their own storage are required per person. Do not allow
 independent self-updates in the service. Include the key ring and all
 persistent service files in the backup. Mount existing, separately
@@ -131,11 +133,12 @@ with a separately kept password. The cluster guide describes the
 setup and the restore onto an empty volume. The switch
 does not require a snapshot function of any particular storage provider.
 
-Before and after the switch, Lumen compares a non-public check value
-of the active accounts, stored senders and target identifiers. The
-overall test of the connections has 180 seconds. If it fails after the
-switch, Docker keeps the new data directory separately under
-`updater/bridges.failed-*` before restoring.
+The update service signs in to no mailbox. When a switch changes one of the two images, it waits until the services
+are ready (their healthchecks); a switch that leaves both alone does not wait for them. A cluster operator's own release
+tooling can still compare the check value of `lumen-backend update-probe bridges` (active accounts, stored senders and
+target identifiers, 180 seconds) before and after.
+Whenever Docker restores the backup, it first keeps the newer data directory separately under
+`updater/bridges.failed-*`.
 It may contain sign-in information. Treat access and retention period like
 those of the original service files. If access stays closed,
 check the stored assignments, reachability, storage and backup.

@@ -266,6 +266,25 @@ def test_what_waits_is_written_after_a_restart(speech, people, rust_server):
     assert written(ben, chat, message) == dict(text="Nach dem Neustart")
 
 
+def test_no_text_is_written_before_lumen_has_opened(speech, people, monkeypatch, rust_server):
+    marker = speech / "server-updates" / "maintenance"
+    marker.parent.mkdir()
+    monkeypatch.setenv("LUMEN_UPDATER_SOCKET", str(marker.with_name("control.sock")))
+    anna, ben, _ = people
+    chat = group(anna, ben)
+    recognizer("echo $$ > child.pid\nexec /bin/sleep 60")
+    message, _ = speak(anna, chat)
+    until(lambda: list((speech / "scratch").glob("lumen-said-*/child.pid")))
+    # An update: the old version ends, and the new one starts while the marker still lies.
+    marker.write_text("")
+    recognizer(writes("Nach dem Update"))
+    rust_server.rust_restart(signal.SIGTERM)
+    time.sleep(3)
+    assert stored(message)["said_tries"] == 0 and said(ben, chat, message) == dict(waiting=True)
+    marker.unlink()
+    assert written(ben, chat, message) == dict(text="Nach dem Update")
+
+
 def long_sound(seconds):
     """Loud all through, with half a second of quiet at 27 s of every 30: where the recording is cut."""
     data = io.BytesIO()

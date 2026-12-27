@@ -39,6 +39,14 @@ async page => {
       write({ subscribed: true });
       return made();
     };
+    // An iPhone: `tab` is Safari, which has no push there; `home` is Lumen on the Home Screen (iOS 16.4).
+    // `pad`: an iPad, which calls itself a Mac and has touch.
+    const device = localStorage.getItem('test-device');
+    if (device) Object.defineProperty(Navigator.prototype, 'userAgent', { configurable: true,
+      get: () => device === 'pad' ? 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Safari/605.1.15'
+        : 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148' });
+    if (device === 'pad') Object.defineProperty(Navigator.prototype, 'maxTouchPoints', { configurable: true, get: () => 5 });
+    if (device === 'tab') delete window.PushManager;
   }, key);
   await page.route('**/api/**', async route => {
     const request = route.request(), path = new URL(request.url()).pathname, method = request.method();
@@ -226,6 +234,54 @@ async page => {
   await page.screenshot({ path: pictures + '/streifen-blockiert-handy.png' });
   await button('Schließen').click();
   await strip.waitFor({ state: 'detached' });
+  kept = true;
+  await state({ permission: 'granted', subscribed: true });
+
+  // An iPhone in a Safari tab: one sentence with the way, no button and no strip.
+  const device = kind => page.evaluate(value => {
+    if (value) localStorage.setItem('test-device', value); else localStorage.removeItem('test-device');
+    localStorage.removeItem('lumen:web-push-later');
+  }, kind);
+  const home = 'Dafür muss Lumen auf den Home-Bildschirm';
+  kept = false;
+  await state({});
+  await device('tab');
+  await page.goto(settings);
+  await block.getByText(home, { exact: false }).waitFor();
+  assert(await block.getByRole('button').count() === 0, 'An iPhone tab offers no button');
+  await block.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: pictures + '/iphone-tab.png' });
+  await page.goto(origin + '/?app=chat&chat=' + chat);
+  await page.getByRole('heading', { name: 'Projekt Dach' }).waitFor();
+  await page.waitForTimeout(500);
+  assert(await strip.count() === 0, 'No strip in an iPhone tab');
+  // From the Home Screen it switches on like any browser, and says that the app goes first.
+  await device('home');
+  await page.reload();
+  await strip.getByRole('button', { name: 'Einschalten' }).waitFor();
+  await page.goto(settings);
+  writes.length = 0;
+  await button('Hier einschalten').click();
+  await block.getByText('Was Lumen schon an die Lumen-App auf einem deiner Geräte schickt, kommt hier nicht noch einmal.').waitFor();
+  assert(writes.length === 1 && writes[0][0] === 'PUT' && !writes[0][1].renew, 'The iPhone subscription goes to the server');
+  assert(await block.getByText('Lumen Desktop', { exact: false }).count() === 0 && await block.getByText(home, { exact: false }).count() === 0, 'Nothing about desktops on an iPhone');
+  assert(await wide() <= 0, 'No sideways scroll on the iPhone');
+  await block.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: pictures + '/iphone-home.png' });
+  // An iPad is not told apart by the server: with the app on it both notify, and nothing speaks of a computer.
+  await device('pad');
+  await page.setViewportSize({ width: 820, height: 1180 });
+  await page.reload();
+  await block.getByText('Meldet auch die Lumen-App auf diesem Gerät, kommt jede Mitteilung zweimal.').waitFor();
+  assert(await block.getByText('Lumen Desktop', { exact: false }).count() === 0, 'Nothing about desktops on an iPad');
+  await block.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: pictures + '/ipad.png' });
+  await device('home');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await state({ permission: 'denied' });
+  await page.reload();
+  await block.getByText('Erlaube sie in den Einstellungen des Geräts', { exact: false }).waitFor();
+  await device('');
   kept = true;
   await state({ permission: 'granted', subscribed: true });
 

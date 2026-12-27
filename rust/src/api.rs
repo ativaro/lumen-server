@@ -154,6 +154,10 @@ pub fn router(database: Database) -> Router {
             axum::routing::post(crate::access::auth_sessions::disable),
         )
         .route(
+            "/api/people/{person}/password-link",
+            axum::routing::post(crate::access::auth_sessions::password_link_for),
+        )
+        .route(
             "/api/mobile/catalog",
             get(crate::access::auth_sessions::catalog).head(not_allowed),
         )
@@ -261,6 +265,14 @@ pub fn router(database: Database) -> Router {
         .route(
             "/api/security/totp/activate",
             axum::routing::post(crate::access::auth_security::activate),
+        )
+        .route(
+            "/api/security/password",
+            axum::routing::post(crate::access::auth_security::change_password),
+        )
+        .route(
+            "/api/security/recovery-codes",
+            axum::routing::post(crate::access::auth_security::add_code),
         )
         .route(
             "/api/auth/recover",
@@ -391,6 +403,13 @@ pub fn router(database: Database) -> Router {
         .route(
             "/api/code-library/{id}/block-runs/{run}",
             axum::routing::post(crate::code_block_runs::advance),
+        )
+        // The person's saved access to private Git hosts (entered with a clone, `code_runtime::create`).
+        .route(
+            "/api/code-git-access",
+            get(crate::code_git_access::list)
+                .delete(crate::code_git_access::remove)
+                .head(not_allowed),
         )
         // code-preview
         .route(
@@ -996,6 +1015,10 @@ pub fn router(database: Database) -> Router {
         .route(
             "/api/chats/{chat}/mute",
             axum::routing::post(crate::chat::mute),
+        )
+        .route(
+            "/api/chats/{chat}/archive",
+            axum::routing::post(crate::chat::archive),
         )
         .route(
             "/api/chats/{chat}/typing",
@@ -1942,6 +1965,10 @@ pub fn router(database: Database) -> Router {
             get(crate::inbox_oauth::providers).head(not_allowed),
         )
         .route(
+            "/api/inbox/oauth/providers/{provider}",
+            axum::routing::put(crate::inbox_oauth::register).delete(crate::inbox_oauth::unregister),
+        )
+        .route(
             "/api/inbox/oauth/ready",
             get(crate::inbox_oauth::ready).head(not_allowed),
         )
@@ -2789,6 +2816,10 @@ pub fn router(database: Database) -> Router {
         .route(
             "/api/files/{identity}/content",
             get(crate::file_content::download).head(not_allowed),
+        )
+        .route(
+            "/api/files-zip",
+            get(crate::drive_zip::download).head(not_allowed),
         )
         .route(
             "/bridge/drive/files/{identity}/content",
