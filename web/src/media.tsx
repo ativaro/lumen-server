@@ -1,10 +1,11 @@
+import { accountFetch } from "./account-request.ts";
 import { useEffect, useState, useRef } from "react";
 import { Headphones, Upload, RefreshCw, Plus, Save, Trash2, RotateCcw, Mic, SlidersHorizontal, FileText, ArrowRight, ArrowLeft, Check } from "lucide-react";
 import { api, csrf, states, type Task } from "./api";
 import { ProviderNote } from "./conversations";
 import { ContextPicker, type Attachment } from "./context-picker";
 import { Recorder } from "./recorder";
-import { locale, tr } from "./i18n";
+import { locale, uiLanguage, tr } from "./i18n";
 import { Empty, PageTitle } from "./ui";
 import { CodeTaskDetails } from "./code-task-details";
 import { audioImport } from "./media-import";
@@ -60,9 +61,7 @@ export function Media({
       ready: false,
       resources: false,
     }),
-    [voiceLanguage, setVoiceLanguage] = useState(
-      locale().startsWith("de") ? "de" : "en",
-    ),
+    [voiceLanguage, setVoiceLanguage] = useState<string>(uiLanguage),
     [busy, setBusy] = useState(false),
     [sent, setSent] = useState<number | null>(null),
     [error, setError] = useState("");
@@ -85,16 +84,15 @@ export function Media({
   useEffect(()=>{if(!recordingOpen)return;const opener=document.activeElement;const dialog=recordingDialog.current;dialog?.showModal();return()=>{dialog?.close();if(opener instanceof HTMLElement&&opener.isConnected)opener.focus();};},[recordingOpen]);
   async function uploadRecording(blob: Blob, name: string) {
     if (!embedded) {
-      // A large recording goes up in parts, as a file of Drive does: one request could not carry it.
-      if (blob.size > 64 * 1024 ** 2) return uploadDrive<Recording>(new File([blob], name, {type: blob.type}), account, null, undefined,
-        (done, total) => setSent(done / total)).finally(() => setSent(null));
-      const form = new FormData(); form.set("file", blob, name); return api("/files", form);
+      // The update service sees a Drive upload in progress, even for a single part.
+      return uploadDrive<Recording>(new File([blob], name, {type: blob.type}), account, null, undefined,
+        (done, total) => setSent(done / total), undefined, true).finally(() => setSent(null));
     }
     // Through the apps a recording is one request, and the server's web entrance takes 130 MB.
     if (blob.size > 128e6) throw Error(tr("Über diese App gehen höchstens 128 MB. Lade eine größere Aufnahme im Browser hoch."));
     if (uploadAttempt.current?.blob !== blob || uploadAttempt.current.name !== name)
       uploadAttempt.current = {blob, name, key: crypto.randomUUID()};
-    const response = await fetch("/api/media/recordings?" + new URLSearchParams({name, request_id: uploadAttempt.current.key}), {
+    const response = await accountFetch("/api/media/recordings?" + new URLSearchParams({name, request_id: uploadAttempt.current.key}), {
       method: "POST", headers: {"Content-Type": blob.type || "application/octet-stream", "X-Lumen-CSRF": csrf}, body: blob,
     });
     const result = await response.json();
@@ -172,7 +170,7 @@ export function Media({
       try {
         if (payload.recording) {
           recording = await api<Recording>("/media/recordings/" + payload.recording, undefined, undefined, controller.signal);
-          const response = await fetch(contentPath(payload.recording), {signal: controller.signal});
+          const response = await accountFetch(contentPath(payload.recording), {signal: controller.signal});
           if (!response.ok) throw Error(tr("Die Aufnahme konnte nicht geladen werden."));
           blob = await response.blob();
         }
@@ -244,7 +242,7 @@ export function Media({
     let recording: Recording | null = null, url = "";
     if (row.recording) {
       recording = await api<Recording>("/media/recordings/" + row.recording, undefined, undefined, controller.signal);
-      const response = await fetch(contentPath(row.recording), {signal: controller.signal});
+      const response = await accountFetch(contentPath(row.recording), {signal: controller.signal});
       if (!response.ok) throw Error(tr("Die Aufnahme konnte nicht geladen werden."));
       const blob = await response.blob();
       if (!controller.signal.aborted) url = URL.createObjectURL(new Blob([blob], {type: recording.mime}));
@@ -278,7 +276,7 @@ export function Media({
   }
   const jobOf=(value:Recording)=>jobs.find(task=>task.kind==="transcription"&&task.media_file===value.id);
   async function openFile(value: Recording) {
-    const response = await fetch(contentPath(value.id));
+    const response = await accountFetch(contentPath(value.id));
     if (!response.ok) throw Error(tr("Die Aufnahme konnte nicht geladen werden."));
     return URL.createObjectURL(new Blob([await response.blob()], {type: value.mime}));
   }

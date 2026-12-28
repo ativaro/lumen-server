@@ -27,6 +27,23 @@ pub(crate) async fn preview(
     let labels = crate::code_plan::labels(tx, &plan, proof).await?;
     Ok(json!({"labels":labels,"writes":false}))
 }
+/// Check before asking, and under the owner's lock at the actual start.
+pub(crate) async fn room(tx: &mut RequestTransaction) -> Result<(), ApiError> {
+    // A run that waits for her holds nothing up: it is not one of the ten, or ten cards would lock every other one.
+    let count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM code_block_runs WHERE state NOT IN ('completed','cancelled','waiting_approval') AND (state<>'running' OR value->'steps'->cursor->>'state' IS DISTINCT FROM 'waiting_approval')",
+    )
+    .fetch_one(tx.connection())
+    .await?;
+    if count >= 10 {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Bitte zuerst offene Durchläufe abschließen oder abbrechen.",
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) async fn start(
     tx: &mut RequestTransaction,
     code: &Value,
@@ -67,18 +84,7 @@ pub(crate) async fn start(
         .bind(format!("code-runs:{}", tx.session.id))
         .execute(tx.connection())
         .await?;
-    // A run that waits for her holds nothing up: it is not one of the ten, or ten cards would lock every other one.
-    let count: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM code_block_runs WHERE state NOT IN ('completed','cancelled','waiting_approval') AND (state<>'running' OR value->'steps'->cursor->>'state' IS DISTINCT FROM 'waiting_approval')",
-    )
-    .fetch_one(tx.connection())
-    .await?;
-    if count >= 10 {
-        return Err(ApiError(
-            StatusCode::CONFLICT,
-            "Bitte zuerst offene Durchläufe abschließen oder abbrechen.",
-        ));
-    }
+    room(tx).await?;
     let steps=plan["nodes"].as_array().ok_or_else(invalid)?.iter().map(|_|json!({"state":"pending","input":"","output":"","error":"","task_id":null,"attempt":0})).collect::<Vec<_>>();
     let mut value = if plan["version"] == 3 {
         crate::code_v3::initial(&plan, input)?

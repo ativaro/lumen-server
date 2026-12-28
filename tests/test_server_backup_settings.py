@@ -1,102 +1,187 @@
-"""A real admin session and the separate device adapter. systemctl only sees synthetic units."""
-import json
+"""Two disjoint browser authorities, sharing only the local Docker updater."""
+
+from concurrent.futures import ThreadPoolExecutor
 import os
-import subprocess
-import time
+from threading import Event
 from pathlib import Path
-from uuid import uuid4
+import tempfile
+import time
 
 import pytest
-
-from accounts import create_user, new_session
 from database import connection
+from test_auth import account
+from test_mobile_scopes import paired_mobile
+from test_rust_api import auth
+from test_rust_server_updates import Updater, admin
+from native_worker import step
+
+ADMIN = "/api/server-backup"
+RESTORE = "/api/auth/restore"
+ORIGIN = {"Origin": "http://testserver"}
+ACTIONS = ["check", "add", "inspect", "credentials", "reconnect", "sheet", "run", "policy", "confirm", "remove"]
+SETUP = ["availability", "list", "details", "restore"]
 
 
 @pytest.fixture
-def backup_control(tmp_path, monkeypatch):
-    root = tmp_path / "control"
-    (root / "requests").mkdir(parents=True)
-    monkeypatch.setenv("LUMEN_SERVER_BACKUP_CONTROL", str(root))
-    return root
+def service(monkeypatch):
+    with tempfile.TemporaryDirectory() as root:
+        folder = Path(root)
+        monkeypatch.setenv("LUMEN_UPDATER_SOCKET", str(folder / "control.sock"))
+
+        def answer(req):
+            assert req["action"] == "backup"
+            action = req["request"]["action"]
+            if action == "restore":
+                (folder / "setup-restore").write_text("running")
+            return {
+                "ok": True,
+                "data": {"key": "only-for-print"} if action == "sheet" else {"available": True},
+            }
+
+        fake = Updater(folder, answer)
+        try:
+            yield fake
+        finally:
+            fake.close()
 
 
-def test_admin_starts_existing_full_service_once(backup_control, rust_server, tmp_path):
-    route = "/api/server-backup"
-    def session(admin):
-        with connection() as db:
-            person = create_user(f"{uuid4()}@test.invalid", "Test", "something synthetic", admin=admin, db=db)
-            token, csrf = new_session(db, person["id"])
-        return {"Cookie": f"lumen_session={token}", "Origin": "http://testserver", "X-Lumen-CSRF": csrf}
+def test_listing_releases_setup_while_waiting_for_storage(isolated_database, service, rust_server):
+    entered, finish = Event(), Event()
+    answer = service.answer
 
-    admin, guest = session(True), session(False)
-    assert rust_server.get(route).status_code == 401
-    assert rust_server.get(route, headers=guest).status_code == 403
-    assert rust_server.get(route, headers=admin).status_code == 503
-    systemctl = tmp_path / "systemctl"
-    systemctl.write_text("""#!/bin/sh
-case "$*" in
-  '--user show '*'daily.timer'|'--user show '*'full.timer')
-    printf 'LoadState=loaded\nActiveState=active\nNextElapseUSecRealtime=@1900000000\n' ;;
-  '--user show '*'daily.service')
-    printf 'LoadState=loaded\nType=oneshot\nActiveState=inactive\nResult=success\nExecMainExitTimestamp=@1800000000\n' ;;
-  '--user show '*'full.service')
-    printf 'LoadState=loaded\nType=oneshot\n'
-    if test -f "$HOME/started"; then
-      printf 'ActiveState=failed\nResult=exit-code\nExecMainExitTimestamp=@1800000002\n'
-    else
-      printf 'ActiveState=inactive\nResult=success\nExecMainExitTimestamp=@1800000001\n'
-    fi ;;
-  '--user --no-block start -- full.service') echo start >> "$HOME/started" ;;
-  *) exit 1 ;;
-esac
-""")
-    systemctl.chmod(0o700)
-    binary = Path("/proc", str(rust_server.rust_pid()), "exe").resolve()
-    report = backup_control / "status.json"
-    marker = backup_control / "requests/start"
-    def observe_once(done):
-        with subprocess.Popen([binary, "backup-device", backup_control, "Testgerät", "full", "daily"],
-                              env={**os.environ, "PATH": str(tmp_path), "HOME": str(tmp_path)}) as device:
-            try:
-                until = time.monotonic() + 5
-                while not done():
-                    assert device.poll() is None
-                    assert time.monotonic() < until
-                    time.sleep(.02)
-            finally:
-                device.terminate()
+    def slow(req):
+        entered.set()
+        finish.wait(25)
+        return answer(req)
 
-    observe_once(report.exists)
-    status = rust_server.get(route, headers=admin).json()
-    assert status["online"] and status["report"]["device"] == "Testgerät"
-    assert status["report"]["database"]["last_success"] == 1800000000
-    assert status["report"]["full"]["next"] == 1900000000
-    start = {"generation": status["report"]["generation"]}
-    assert rust_server.post(route, json=start, headers=guest).status_code == 403
-    assert rust_server.post(route, json=start, headers={**admin, "X-Lumen-CSRF": ""}).status_code == 403
-    assert rust_server.post(route, json=start, headers={**admin, "Origin": "https://foreign.invalid"}).status_code == 403
-    assert not marker.exists()
-    for _ in range(2):
-        response = rust_server.post(route, json=start, headers=admin)
-        assert response.status_code == 200 and response.json()["requested"]
-    observe_once(lambda: not marker.exists() and not (backup_control / "starting").exists())
-    after = rust_server.get(route, headers=admin).json()
-    assert after["report"]["full"]["failed"]
-    assert after["report"]["full"]["last_success"] == 1800000001
-    assert (tmp_path / "started").read_text().splitlines() == ["start"]
-    assert rust_server.post(route, json=start, headers=admin).status_code == 409
-    data = after["report"]
-    data["observed"] -= 200
-    report.write_text(json.dumps(data))
-    assert not rust_server.get(route, headers=admin).json()["online"]
-    assert rust_server.post(route, json={"generation": data["generation"]}, headers=admin).status_code == 503
-    assert not marker.exists()
-    data.update(observed=int(time.time()))
-    data["full"]["running"] = True
-    report.write_text(json.dumps(data))
-    assert rust_server.post(route, json={"generation": data["generation"]}, headers=admin).status_code == 409
-    assert not marker.exists()
-    rust_server.rust_env.pop("LUMEN_SERVER_BACKUP_CONTROL")
+    service.answer = slow
+    with ThreadPoolExecutor() as pool:
+        body = dict(token=os.environ["LUMEN_SETUP_TOKEN"], action="list")
+        pending = pool.submit(rust_server.post, RESTORE, json=body, headers=ORIGIN)
+        try:
+            assert entered.wait(10)
+            with connection() as db:
+                assert db.execute("SELECT pg_try_advisory_xact_lock(86249002) AS free").fetchone()["free"]
+                assert not db.execute(
+                    "SELECT 1 FROM pg_stat_activity WHERE datname=current_database() "
+                    "AND state='idle in transaction' AND query LIKE '%EXISTS(SELECT FROM users)%'"
+                ).fetchone()
+        finally:
+            finish.set()
+        assert pending.result().status_code == 200
+
+
+def test_setup_requires_the_unused_link_and_holds_off_account_creation(
+    isolated_database, service, rust_server
+):
+    token = os.environ["LUMEN_SETUP_TOKEN"]
+    for action in SETUP:
+        body = dict(token=token, action=action)
+        assert rust_server.post(RESTORE, json=body).status_code == 403
+        assert rust_server.post(RESTORE, json={**body, "token": "wrong"}, headers=ORIGIN).status_code == 403
+        assert (
+            rust_server.post(
+                RESTORE, json=body, headers={**ORIGIN, "Authorization": "Bearer device"}
+            ).status_code
+            == 403
+        )
+    for action in ACTIONS:
+        assert (
+            rust_server.post(RESTORE, json=dict(token=token, action=action), headers=ORIGIN).status_code
+            == 422
+        )
+    assert not service.seen
+    for action in SETUP:
+        response = rust_server.post(RESTORE, json=dict(token=token, action=action), headers=ORIGIN)
+        assert response.status_code == 200 and response.headers["cache-control"] == "no-store"
+        assert service.seen[-1]["request"] == {"action": action}
+
+
+def test_account_creation_waits_for_actual_restore_acceptance(isolated_database, service, rust_server):
+    token = os.environ["LUMEN_SETUP_TOKEN"]
+    setup = dict(token=token, email="owner@local.invalid", name="Owner", password="test user passphrase only")
+    entered, finish = Event(), Event()
+    answer = service.answer
+
+    def accepting(req):
+        entered.set()
+        finish.wait(20)
+        return answer(req)
+
+    service.answer = accepting
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        restore = pool.submit(rust_server.post, RESTORE, json=dict(token=token, action="restore"), headers=ORIGIN)
+        try:
+            assert entered.wait(10)
+            owner = pool.submit(rust_server.post, "/api/auth/setup", json=setup, headers=ORIGIN)
+            with connection() as db:
+                deadline = time.monotonic() + 10
+                while not db.execute(
+                    "SELECT 1 FROM pg_locks WHERE locktype='advisory' AND objid=86249002 AND NOT granted "
+                    "AND database=(SELECT oid FROM pg_database WHERE datname=current_database())"
+                ).fetchone():
+                    assert not owner.done() and time.monotonic() < deadline
+                    time.sleep(0.02)
+        finally:
+            finish.set()
+        assert restore.result().status_code == 200
+        assert owner.result().status_code == 409
+    with connection() as db:
+        assert not db.execute("SELECT 1 FROM users").fetchone()
+
+
+def test_only_browser_admin_can_manage_and_only_post_returns_sheet(isolated_database, service, rust_server):
+    admin, person, device, _ = paired_mobile()
+    ordinary, _ = account()
+    with connection() as db:
+        db.execute("UPDATE users SET admin=true WHERE id=%s", (person["id"],))
+    token = os.environ["LUMEN_SETUP_TOKEN"]
+    for action in SETUP:
+        body = dict(action=action, token=token)
+        assert rust_server.post(RESTORE, json=body, headers=ORIGIN).status_code == 409
+        for client in [admin, ordinary, device]:
+            assert rust_server.post(RESTORE, json=body, headers=auth(client)).status_code == 403
+        assert rust_server.post(ADMIN, json=body, headers=auth(admin)).status_code == 422
+    for headers, expected in [(ORIGIN, 401), (auth(ordinary), 403), (auth(device), 403)]:
+        assert rust_server.get(ADMIN, headers=headers).status_code == expected
+        for action in ACTIONS:
+            assert rust_server.post(ADMIN, json=dict(action=action), headers=headers).status_code == expected
+    for action in ACTIONS:
+        for change in [{"Origin": "https://foreign.invalid"}, {"X-Lumen-CSRF": ""}]:
+            assert (
+                rust_server.post(
+                    ADMIN, json=dict(action=action), headers={**auth(admin), **change}
+                ).status_code
+                == 403
+            )
+    assert not service.seen
+    result = rust_server.get(ADMIN + "?action=sheet", headers=auth(admin))
+    assert result.json() == {"available": True} and service.seen[-1]["request"] == {"action": "status"}
+    for action in ACTIONS:
+        response = rust_server.post(ADMIN, json=dict(action=action), headers=auth(admin))
+        assert response.status_code == 200 and response.headers["cache-control"] == "no-store"
+        assert ("only-for-print" in response.text) == (action == "sheet")
+    # A Docker installation whose update service is down: the page says so instead of "not yet".
+    rust_server.rust_env["LUMEN_UPDATER_SOCKET"] += ".absent"
     rust_server.rust_restart()
-    assert rust_server.get(route, headers=admin).json() == {"configured": False}
-    assert rust_server.post(route, json=start, headers=admin).status_code == 503
+    assert rust_server.get(ADMIN, headers=auth(admin)).json() == {"available": False, "waiting": True}
+    assert rust_server.post(ADMIN, json={"action": "sheet"}, headers=auth(admin)).status_code == 503
+    rust_server.rust_env["LUMEN_DEPLOYMENT_MANAGER"] = "helm"
+    rust_server.rust_restart()
+    assert rust_server.get(ADMIN, headers=auth(admin)).json() == {"available": False}
+    assert rust_server.post(ADMIN, json={"action": "sheet"}, headers=auth(admin)).status_code == 503
+
+
+def test_removing_the_last_destination_resolves_its_notice(isolated_database, tmp_path):
+    admin()
+    env = {"LUMEN_UPDATER_SOCKET": str(tmp_path / "control.sock")}
+    notice = tmp_path / ("backup-" + "a" * 64 + ".json")
+    notice.write_text('{"name":"test","enabled":true,"failed":true}')
+    query = "SELECT 1 FROM notifications WHERE source_key LIKE 'server-backup:%' AND NOT resolved"
+    step("updates", env)
+    with connection() as db:
+        assert db.execute(query).fetchone()
+    notice.unlink()
+    step("updates", env)
+    with connection() as db:
+        assert not db.execute(query).fetchone()

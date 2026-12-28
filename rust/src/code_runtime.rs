@@ -1253,7 +1253,7 @@ pub(crate) async fn start_turn(
         .fetch_one(tx.connection())
         .await?;
     r.finish(tx).await?;
-    Ok(Json(crate::task_api::public(row.0, db.origin())).into_response())
+    Ok(Json(crate::task_api::public(row.0)).into_response())
 }
 
 /// The reader of one Code project, for its model catalogue.

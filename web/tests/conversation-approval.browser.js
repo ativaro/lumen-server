@@ -9,6 +9,7 @@ async (page, screenshot) => {
   const decision = {id:'request-1', title:'Befehl auf deinem Rechner erlauben?', code:true, lines:[{label:'Rechner', text:'Prüfrechner'}], note:'Niemand schaut zu, und Lumen hat Fremdes gelesen. Deine Erlaubnis gilt für alle weiteren Befehle und Dateiübertragungen dieses Auftrags, auch auf anderen deiner Rechner.', device:'test-device', device_name:'Prüfrechner', body:Array.from({length:60}, (_, i) => 'echo Zeile ' + i).join('\n')};
   let approvals = [decision];
   let posted;
+  const notice = "Die Einladung ist im Chat angekommen. Bei Ben hat der Kalendereintrag nicht geklappt.";
   const repeat = "30000000-0000-4000-8000-000000000004";
   let task = {id, conversation_id:id, title:'Langer Auftrag. '.repeat(7), kind:'assistant', can_write:true,
     state:'waiting_approval', result:'', prompt:'Langer Auftrag. '.repeat(250), created:'2026-12-02T12:00:00Z', revision:1, attachments:[]};
@@ -16,6 +17,11 @@ async (page, screenshot) => {
   await page.addInitScript(() => localStorage.setItem('lumen-language','de'));
   await page.route('**/api/**', route => {
     const pathname = new URL(route.request().url()).pathname;
+    if (pathname.endsWith('/approvals/tool/meeting') && route.request().method() === 'POST') {
+      assert(route.request().postDataJSON().allow === true, 'The meeting needs her explicit permission');
+      approvals = [];
+      return route.fulfill({json: {state: "queued", notice}});
+    }
     if (pathname.endsWith('/approvals/tool/request-2') && route.request().method() === 'POST') {
       posted = route.request().postDataJSON();
       approvals = [];
@@ -23,7 +29,7 @@ async (page, screenshot) => {
     }
     if (route.request().method() !== 'GET') throw Error('Display of a pending approval must be read-only');
     let json = {items:[],sources:[],changes:[]};
-    if (['/api/documents','/api/files','/api/services','/api/vault/assistant/requests','/api/vault/assistant/catalogue','/api/translate/pdf'].includes(pathname)
+    if (['/api/acts','/api/documents','/api/files','/api/services','/api/vault/assistant/requests','/api/vault/assistant/catalogue','/api/translate/pdf'].includes(pathname)
         || ['/tools','/history','/proposals'].some(s => pathname.endsWith(s))) json = [];
     if (pathname === '/api/notifications') json = {items:[],next:null,unread:0};
     if (pathname === '/api/health') json = {worker:true};
@@ -75,6 +81,11 @@ async (page, screenshot) => {
   await yes.click();
   await page.getByRole("status").filter({hasText:"Erlaubt."}).waitFor();
   assert(posted?.allow === true && posted.repeat === repeat, "Approval must identify the earlier receipt");
+  approvals = [{id:'meeting', tool:'lumen_chat_write', title:'Besprechung in „Umzug“ ansetzen?', window:true,
+    body:'Lumen versucht, den Termin für alle mit Konto einzutragen.', note:'Mit deiner Erlaubnis steht die Besprechung in deinem Namen im Chat.'}];
+  await page.reload();
+  await yes.click();
+  await page.getByRole("status").filter({hasText:notice}).waitFor({timeout:3000});
   // A new group Lumen prepared: who is in it, two of one name told apart, and the first message stand whole.
   const group = 'Mit dir in der Gruppe:\nBen\nDora Weber (Familie, Chat zu zweit)\nDora Weber (kein gemeinsamer Chat)\n\nErste Nachricht:\nHallo zusammen, wir treffen uns am Samstag um zehn am Bahnhof. Bringt bitte etwas zu trinken mit.';
   approvals = [{id:'request-3', tool:'lumen_chat_write', title:'Gruppe „Urlaub“ anlegen?', body:group, window:true,

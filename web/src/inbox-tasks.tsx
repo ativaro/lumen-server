@@ -1,13 +1,14 @@
 import { useEffect, useRef, useState, Suspense } from 'react';
 import {ArrowLeft,ListTodo,Plus,RefreshCw,Workflow} from 'lucide-react';
 import {api} from './api';
-import {tr} from './i18n';
+import {locale,tr} from './i18n';
 import { InChat } from "./chat-links";
 import { Empty, later } from './ui';
 import type {InboxScope} from './inbox-chat';
 import type {InboxMessage} from './inbox-mail';
 const InboxTaskAutomation=later(()=>import('./inbox-task-automation').then(m=>({default:m.InboxTaskAutomation})));
 type InboxTask = {id:string;operation_id:string;title:string;due:string|null;done:boolean;trashed:boolean;state:'pending'|'ready';revision:number;source_id:string|null};
+const dueDate = (day:string) => new Date(day+'T00:00:00Z').toLocaleDateString(locale(),{dateStyle:'medium',timeZone:'UTC'});
 const emptyTask = () => ({operation_id:crypto.randomUUID(),title:'',body:'',due:'',source_id:null as string|null});
 
 export function InboxTasks({initialId,canCreate,onDirty,onContext,source}:{initialId?:string|null;canCreate:boolean;onDirty:(value:boolean)=>void;onContext:(scope:InboxScope)=>void;source?:InboxMessage}) {
@@ -106,7 +107,7 @@ export function InboxTasks({initialId,canCreate,onDirty,onContext,source}:{initi
         {loading&&<p role="status">{tr('Aufgaben werden aktualisiert …')}</p>}
         {visibleRows.map(t=><div className={'li-task-row'+(selected?.id===t.id?' active':'')} key={t.id}>
           {!trash&&<input type="checkbox" aria-label={tr('Erledigt')+': '+t.title} checked={t.done} disabled={!canCreate||t.state!=='ready'||mutating.includes(t.id)} onChange={()=>void change({done:!t.done},t)}/>}
-          <button className="inbox-message" aria-pressed={selected?.id===t.id} onClick={e=>{lastTaskButton.current=e.currentTarget;setSelected(t);setDetail(true);}}><strong>{t.title}</strong><span>{tr(t.state==='pending'?'Anlage unvollständig':t.done?'Erledigt':'Offen')}{t.due?' · '+t.due:''}</span></button>
+          <button className="inbox-message" aria-pressed={selected?.id===t.id} onClick={e=>{lastTaskButton.current=e.currentTarget;setSelected(t);setDetail(true);}}><strong>{t.title}</strong><span>{tr(t.state==='pending'?'Anlage unvollständig':t.done?'Erledigt':'Offen')}{t.due?' · '+dueDate(t.due):''}</span></button>
         </div>)}
         {next!==null&&<button disabled={busy} onClick={()=>void act(()=>load(trash,next))}>{tr('Mehr laden')}</button>}
 
@@ -115,7 +116,7 @@ export function InboxTasks({initialId,canCreate,onDirty,onContext,source}:{initi
         {selected&&<button className="li-mobile-back" onClick={()=>setDetail(false)}><ArrowLeft size={16}/>{tr('Zur Aufgabenliste')}</button>}
         {selected?<><h2>{selected.title}</h2><p role="status">{tr(selected.trashed?'Im Papierkorb':selected.state==='pending'?'Anlage unvollständig':selected.done?'Erledigt':'Offen')}</p>
           {selected.source_id&&<p className="li-notice">{tr('Aus einer Mail erstellt. Der Text ist eine Kopie.')} <a href={'/?app=inbox&mail='+selected.source_id}>{tr('Originalmail öffnen')}</a></p>}
-          {selected.due&&<p>{tr('Fällig am')}: {selected.due}</p>}
+          {selected.due&&<p>{tr('Fällig am')}: {dueDate(selected.due)}</p>}
           {selected.state==='pending'&&<p>{tr('Die Anlage wurde noch nicht abgeschlossen. Wiederhole den ursprünglichen Speichervorgang mit unveränderten Eingaben. Die Kennung bleibt reserviert.')}</p>}
           {bodyError?<p className="error" role="alert">{tr(bodyError)} <button onClick={()=>setReload(v=>v+1)}>{tr('Erneut laden')}</button></p>:reading||selected.state==='ready'&&!hasBody?<p role="status">{tr('Aufgabeninhalt wird geladen …')}</p>:selected.state==='ready'&&<div className="inbox-body">{cache.current.get(selected.id+':'+selected.revision)||tr('Ohne weiteren Inhalt.')}</div>}
           {selected.state==='ready'&&!selected.trashed&&<section className="li-task-automation-start"><div><h3><Workflow size={17}/>{tr('Von Lumen begleiten lassen')}</h3><p className="muted">{tr('Einmal einrichten. Danach arbeitet Lumen nach deinem Zeitplan.')}</p></div><button disabled={!canCreate||busy||reading||!hasBody||!!bodyError} onClick={()=>{setTemplate('');setAutomating(true);}}>{tr('Automatisieren')}</button></section>}

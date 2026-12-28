@@ -124,13 +124,18 @@ pub fn host_files(folder: &Path, image: &str) -> Result<()> {
 
 /// Held by the one update service of the installation for as long as it runs; waits for it.
 pub(crate) fn process_lock(root: &Path) -> Result<fs::File> {
+    let file = process_file(root)?;
+    file.lock()?;
+    Ok(file)
+}
+
+pub(crate) fn process_file(root: &Path) -> Result<fs::File> {
     let file = fs::OpenOptions::new()
         .create(true)
         .truncate(false)
         .write(true)
         .mode(0o600)
         .open(root.join("updater/process.lock"))?;
-    file.lock()?;
     Ok(file)
 }
 

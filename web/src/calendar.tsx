@@ -4,7 +4,7 @@ import { ArrowLeft, CalendarDays, ChevronLeft, ChevronRight, Plus, RefreshCw, Sh
 import { api } from "./api";
 import { tr, locale } from "./i18n";
 import { InChat } from "./chat-links";
-import { CalendarProposalReview,calendarProposalScope,calendarProposalState,type CalendarProposal } from "./calendar-proposal";
+import { CalendarProposalReview,meetingMoves,calendarProposalScope,calendarProposalState,type CalendarProposal } from "./calendar-proposal";
 import {CalendarInvitation,CalendarImport,CalendarAttendees} from "./calendar-invitations";
 import type {MailDraft} from "./inbox-composer";
 import {calendarEventBody as eventBody} from './calendar-write';
@@ -22,10 +22,19 @@ import type { InboxScope } from "./inbox-chat";
 import { CalendarSharing, type CalendarInfo } from "./calendar-sharing";
 import "./inbox.css";
 
-export type Appointment = { id: string; calendar_id: string; title: string; start: string; end: string; description: string; location: string; revision: number; source_id?: string | null; meeting?: { chat: string; id: string }; repeat?: "none" | "daily" | "weekly" | "monthly" | "yearly"; recurrence?:Recurrence; occurrence_key?:string; series_remaining?:number|null; is_exception?:boolean; series_closed?:boolean; series_parent?:string; timezone?: string; reminder_minutes?: number; attendees?: string[]; series_start?: string; series_end?: string;external?:{account_id:string;collection:string;path:string;etag:string;readonly?:boolean}; can_invite?:boolean;responses?:{email:string;status:string}[];invitation?:{uid:string;organizer:string;sequence:number;method:string} };
+export type Appointment = { id: string; calendar_id: string; title: string; start: string; end: string; description: string; location: string; revision: number; source_id?: string | null; meeting?: { chat: string; id: string }; can_move_meeting?: boolean; repeat?: "none" | "daily" | "weekly" | "monthly" | "yearly"; recurrence?:Recurrence; occurrence_key?:string; series_remaining?:number|null; is_exception?:boolean; series_closed?:boolean; series_parent?:string; timezone?: string; reminder_minutes?: number; attendees?: string[]; series_start?: string; series_end?: string;external?:{account_id:string;collection:string;path:string;etag:string;readonly?:boolean}; can_invite?:boolean;responses?:{email:string;status:string}[];invitation?:{uid:string;organizer:string;sequence:number;method:string} };
 import { CalendarMonth,calendarDay as day,shiftCalendarDay as shiftDay,calendarInput as inputTime,calendarOverlaps as overlaps,calendarTime as displayTime,calendarDateTime } from "./calendar-month";
 type CalendarPreferences = { view: "month" | "week" | "day" | "agenda"; visible: string[] | null; colors: Record<string,string>;event_styles:Record<string,EventStyle> };
 const timeZones=[...new Set(["UTC",Intl.DateTimeFormat().resolvedOptions().timeZone,...(typeof Intl.supportedValuesOf==="function"?Intl.supportedValuesOf("timeZone"):[])])];
+function movesMeeting(previous: string, {start, timezone}: Appointment) {
+  try {
+    return start !== inputTime(previous, timezone) && start > inputTime(new Date().toISOString(), timezone);
+  } catch (error) {
+    // The free-text zone may still be incomplete. Keep the draft and wait to show the hint.
+    if (error instanceof RangeError) return false;
+    throw error;
+  }
+}
 
 
 const eventDay=(e:Appointment)=>e.start.length===10?e.start:day(new Date(e.start));
@@ -126,13 +135,17 @@ export function CalendarView({ protonAccounts, canCreate, onDirty, onContext, so
   },[cache,selectedKey,periodKey,ready,reload]);
   function close(force=false) {if(!force&&dirty&&!confirm(tr("Ungespeicherte Eingaben verwerfen?")))return;setComparison(undefined);setPane(null);setEditing(null);setPendingStyle(null);setConfirmDelete(false);setOriginal(null);setSeriesBase(null);setInstance(null);}
   async function save(event:Appointment,before:Appointment|null){
-    const saved=await api<Appointment>("/calendar/local/"+event.calendar_id+"/events"+(event.revision?"/"+event.id:""),eventBody(event),event.revision?"PUT":"POST");
+    const saved=await api<Appointment & {meeting_moved?: boolean}>("/calendar/local/"+event.calendar_id+"/events"+(event.revision?"/"+event.id:""),eventBody(event),event.revision?"PUT":"POST");
     setUndo({before,after:saved});return saved;
   }
   function moveEvent(event:Appointment,key:string,minutes:number){
     const start=new Date(key+"T00:00");start.setMinutes(minutes);
     const moved={...event,start:start.toISOString(),end:new Date(+start+(+new Date(event.end)-+new Date(event.start))).toISOString()};
-    void run(async()=>{await save(moved,event);refreshEvents();setNotice(tr("Termin verschoben."));});
+    void run(async()=>{
+      const saved=await save(moved,event);
+      refreshEvents();
+      setNotice(saved.meeting_moved ? tr("Die Besprechung im Chat wurde für alle verschoben.") : tr("Termin verschoben."));
+    });
   }
   function createAt(key:string,minutes=540,duration=30){if(!canCreate||!calendars.some(writeable)||busy)return;selectDate(key);editEvent(undefined,key,minutes,duration);}
   function canEdit(event:Appointment){return !busy&&canCreate&&writeable(calendars.find(c=>c.id===event.calendar_id))&&!event.external&&(!event.repeat||event.repeat==="none");}
@@ -249,7 +262,8 @@ export function CalendarView({ protonAccounts, canCreate, onDirty, onContext, so
         {instance&&<label>{tr("Änderungen gelten für")}<select value={editScope} disabled={busy} onChange={e=>scope(e.target.value as typeof editScope)}><option value="one">{tr("Nur diesen Termin")}</option><option value="following">{tr("Diesen und folgende Termine")}</option><option value="all">{tr("Die gesamte Serie")}</option></select></label>}
         {!instance&&editing.revision>0&&editing.repeat!=="none"&&!editing.series_closed&&<p className="li-notice">{tr("Du bearbeitest die gesamte Serie.")}</p>}
         {editing.series_closed&&<p className="li-notice">{tr("Diese ursprüngliche Serie wurde aufgeteilt. Ihr Inhalt und ihre Originalquelle bleiben hier erhalten.")}</p>}
-        {editing.meeting && <p className="li-notice">{tr("Dieser Termin gehört zu einer Besprechung im Chat.")} <a href={"/?app=chat&chat="+editing.meeting.chat+"&meeting="+editing.meeting.id}>{tr("Besprechung öffnen")}</a></p>}
+        {editing.meeting && <p className="li-notice">{tr("Dieser Termin gehört zu einer Besprechung im Chat.")} {original?.can_move_meeting && !confirmDelete && !allDay && editing.repeat === "none"
+          && movesMeeting(original.start, editing) && meetingMoves()} <a href={"/?app=chat&chat="+editing.meeting.chat+"&meeting="+editing.meeting.id}>{tr("Besprechung öffnen")}</a></p>}
         {editing.source_id && <p className="li-notice">{tr("Inhalt aus der Mail kopiert. In einem geteilten Kalender können andere diesen Text sehen.")} <a href={"/?app=inbox&mail="+editing.source_id}>{tr("Originalmail öffnen")}</a></p>}
         <div className="li-event-layout"><fieldset className="li-event-main" disabled={busy || !writeable(calendar) || !canCreate || editing.series_closed || editing.external?.readonly}>
           <label className="li-event-title">{tr("Titel")}<input placeholder={tr("Worum geht es?")} required maxLength={foreign?500:200} value={editing.title} onChange={e => setEditing({ ...editing, title: e.target.value })} /></label>

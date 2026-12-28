@@ -30,6 +30,8 @@ async page => {
   await page.getByRole('button',{name:'Gerät hinzufügen',exact:true}).click();
   await page.getByRole('button',{name:'Lumen Desktop Computer verbinden',exact:true}).click();
   const dialog=page.getByRole('dialog');
+  assert(/Arch Linux.*CachyOS.*KDE Plasma.*Browser/.test(await dialog.innerText())&&
+    await dialog.locator('a[href="https://github.com/ativaro/lumen"]').count()===1,'Desktop requirements and installation source');
   for(const label of ['Lumen Code','Lumen Compose','Lumen Audio Studio']){
     const checkbox=dialog.getByRole('checkbox',{name:label,exact:true});await checkbox.waitFor();assert(!await checkbox.isChecked(),'Pairing widened the explicit default');await checkbox.check();
   }

@@ -1,3 +1,4 @@
+import { desktopRequirements } from "./desktop-requirements";
 import { useEffect, useRef, useState } from "react";
 import { Cable, Plus } from "lucide-react";
 import { api } from "./api";
@@ -239,7 +240,7 @@ export function RemoteMCP({ action, refreshKey = 0 }: { action: Action; refreshK
           <option value="">{current?.program ? current.program.name + " · " + (current.program.device_name ?? tr("Rechner nicht mehr verbunden")) : tr(computers ? "Bitte wählen" : "Wird geladen …")}</option>
           {computers?.flatMap(computer => computer.programs.map(row => <option key={computer.device + row.id} value={computer.device + " " + row.id}>{row.name} · {computer.device_name}{computer.connected ? "" : " · " + tr("nicht verbunden")}</option>))}
         </select></label>
-        {computers && !computers.length && <p className="muted" role="status">{tr("Noch kein Programm. Trage es in Lumen Desktop unter Serververbindung → „Programme für Lumen…“ ein; es erscheint hier, solange der Rechner verbunden ist.")}</p>}
+        {computers && !computers.length && <p className="muted" role="status">{desktopRequirements()}{" "}{tr("Noch kein Programm. Trage es in Lumen Desktop unter Serververbindung → „Programme für Lumen…“ ein; es erscheint hier, solange der Rechner verbunden ist.")}</p>}
         <p className="muted">{tr("Das Programm läuft auf deinem Rechner mit deinen Rechten, ohne Abschottung. In einem Gespräch, dem du zuschaust, nutzt Lumen seine Werkzeuge ohne „Einmal erlauben“.")}</p>
       </> : <>
       <label>{tr("Geheimer Endpunkt")}<input name="endpoint" type="password" required={!kept} maxLength={4096} autoComplete="new-password" spellCheck={false} disabled={busy}

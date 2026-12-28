@@ -1,3 +1,4 @@
+import { accountFetch } from "./account-request.ts";
 // The meeting itself: entrance, tiles, shared screen, people and controls. It brings LiveKit's library along and is
 // loaded only when somebody opens a meeting. A guest and a member see the same, minus what needs an account.
 import { useEffect, useReducer, useRef, useState, type FormEvent } from "react";
@@ -202,7 +203,7 @@ export function MeetingRoom({ title, invite, enter, back, talk, setTalk, link, c
       const post: Post = async (kind, receipt) => {
         // Joined again after a restart, she hands in under her ticket of now; what was taken keeps its own.
         const now = !receipt && entry.current.meeting === meeting ? entry.current.ticket! : ticket!;
-        const answer = await fetch(`/api/meetings/${meeting}/speech?age_ms=${Math.round(Date.now() - began)}&began=${began}${receipt ? `&receipt=${receipt}` : ""}${kind === "sound" ? "" : `&${kind}=true`}`,
+        const answer = await accountFetch(`/api/meetings/${meeting}/speech?age_ms=${Math.round(Date.now() - began)}&began=${began}${receipt ? `&receipt=${receipt}` : ""}${kind === "sound" ? "" : `&${kind}=true`}`,
           { method: "POST", headers: { "Content-Type": "audio/wav", "X-Lumen-Speak": now }, body: kind === "sound" ? wav : undefined, keepalive: kind === "lost", signal: AbortSignal.timeout(100_000) });
         // „Not in the room“ while it is not back yet after a restart means later.
         return answer.status === 404 && !left.current && ++away < 20 ? new Response(null, { status: 503 }) : answer;

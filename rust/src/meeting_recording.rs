@@ -61,6 +61,8 @@ struct Recording {
     /// The type the browser records in, with its codecs.
     kind: String,
     over: bool,
+    #[serde(default)]
+    recovered: bool,
 }
 
 fn root() -> Result<PathBuf, ApiError> {
@@ -191,6 +193,7 @@ pub(crate) async fn start(
             name: file_upload::filename(&body.name)?,
             kind: body.kind,
             over: false,
+            recovered: false,
         })
     };
     tx.commit().await?;
@@ -512,9 +515,14 @@ async fn file(db: &Database, id: Uuid, recording: &Recording) -> Result<(), ApiE
             saved => saved?,
         };
         let stored = saved["id"].as_str().and_then(|v| v.parse().ok());
-        send(db, id, recording, stored.ok_or(UNSAVED)?).await?;
+        // A restored recording may have been sent after the dump. It remains
+        // a private Drive file until the owner chooses to share it.
+        if !recording.recovered {
+            send(db, id, recording, stored.ok_or(UNSAVED)?).await?;
+        }
         settle(db, id, recording.user).await?;
     }
+    let _hold = crate::storage_hold::deletion().ok_or(UNSAVED)?;
     std::fs::remove_dir_all(&folder).map_err(|_| UNSAVED)
 }
 

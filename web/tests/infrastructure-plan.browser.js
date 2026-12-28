@@ -48,7 +48,7 @@ async (page, screenshot) => {
   // A question from the column whose run waits with the first plan.
   const question = {...task, id: id("7", 2), prompt: "?", state: "waiting_approval", infrastructure_plans: [open.id]};
   await page.unroute("**/api/**");
-  await page.route("**/api/**", async route => {
+  const serve = async route => {
     const request = route.request(), url = new URL(request.url()), path = url.pathname.slice(4), method = request.method();
     const send = (json, status = 200) => route.fulfill({status, json});
     const input = method === "GET" || method === "DELETE" ? null : request.postDataJSON();
@@ -75,7 +75,20 @@ async (page, screenshot) => {
     if (path === "/tasks" && method === "POST" || path === "/tasks/" + question.id) return send(question);
     if (path === "/acts" || [task, question].some(row => path.startsWith("/tasks/" + row.id + "/"))) return send([]);
     return route.fulfill({status: 403, json: {detail: "No other fixture data"}});
-  });
+  };
+  const context = await page.context().browser().newContext({locale:"en-US", timezoneId:"America/New_York"});
+  try {
+    const local = await context.newPage();
+    await local.route("**/api/**", serve);
+    for (const language of ["en", "de"]) {
+      await local.route("**/api/sync-preferences", r => r.fulfill({json:{revision:1,enabled:false,profile:{language}}}));
+      await local.goto(origin + "/?app=infrastructure");
+      const text = await local.locator(".infra-rows li").filter({hasText:long}).first().innerText();
+      const date = await local.evaluate(iso => new Date(iso).toLocaleDateString(undefined, {dateStyle:"short"}), open.created);
+      assert(text.includes(date) && text.includes(language === "de" ? "vor 3 Tagen" : "3 days ago"), "Mixed date and language: " + text.slice(0,160));
+    }
+  } finally { await context.close(); }
+  await page.route("**/api/**", serve);
   const view = page.locator(".infra-view"), dialog = page.locator("dialog.infra-dialog");
 
   await page.setViewportSize({width: 1440, height: 900});

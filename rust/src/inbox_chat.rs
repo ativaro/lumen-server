@@ -696,6 +696,7 @@ pub(crate) async fn save(
     {
         return Err(invalid());
     }
+    let origin = db.request_address(&headers).await?;
     let mut tx = reader(&db, &headers, &Method::POST).await?;
     let (task, proof) = guard(&mut tx, identity).await?.ok_or(ApiError(
         StatusCode::NOT_FOUND,
@@ -707,8 +708,7 @@ pub(crate) async fn save(
             "Bitte die fertige Antwort abwarten.",
         ));
     }
-    let origin = db.origin().trim_end_matches('/');
-    let url = source_url(origin, &stored(&proof)?);
+    let url = source_url(&origin, &stored(&proof)?);
     let operation = Uuid::new_v5(&identity, body.operation_id.to_string().as_bytes());
     let result = if body.target == "note" {
         grant(&mut tx, "notes").await?;

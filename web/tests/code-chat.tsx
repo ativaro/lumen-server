@@ -4,6 +4,7 @@ import {CodeProject,type CodeDraft,type CodeModels} from '../src/code-project';
 import {CodeChat,type CodeMessage} from '../src/code-chat';
 import {PublishedCodeApp} from '../src/code-app-use';
 import type {Entry} from '../src/code-library';
+import {changeAccount} from '../src/account-request';
 import {LanguageSwitch,useLanguage} from '../src/i18n';
 import '@fontsource/dm-sans/latin.css';
 import '../src/style.css';
@@ -11,6 +12,7 @@ import '../src/appearance.css';
 import '../src/panorama.css';
 
 if(!/^http:\/\/127\.0\.0\.1:\d+$/.test(location.origin))throw Error('Local synthetic fixture only');
+changeAccount('fixture-user');
 const entry={id:'11111111-1111-4111-8111-111111111111',kind:'code',title:'Vier gewinnt weiterentwickeln',description:'Synthetische Chatprüfung',definition:{},revision:1} as Entry;
 const second={...entry,id:'22222222-2222-4222-8222-222222222222',title:'Notiz-App weiterentwickeln'};
 const session={id:'ses_fixture',title:'Eine Idee wird zur App',time:{created:Date.now(),updated:Date.now()}};

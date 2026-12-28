@@ -61,12 +61,12 @@ FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad
 ARG LUMEN_SOURCE_REVISION
 LABEL org.opencontainers.image.revision=$LUMEN_SOURCE_REVISION
 WORKDIR /app
+# No versions, as in deploy/Dockerfile: Debian removes a version from its archive with every security update. Only
+# avifdec stays at the version whose output `photo_raster.rs` expects.
 RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends \
-    ca-certificates netbase tzdata libseccomp2=2.5.4-1+deb12u1 tesseract-ocr=5.3.0-2 \
-    tesseract-ocr-deu=1:4.1.0-2 tesseract-ocr-eng=1:4.1.0-2 \
-    imagemagick=8:6.9.11.60+dfsg-1.6+deb12u16 libjxl-tools=0.7.0-10+deb12u1 \
-    libavif-bin=0.11.1-1+deb12u1 \
-    fonts-liberation2=2.1.5-1 fonts-dejavu-core=2.37-6 fonts-noto-core=20201225-1 && rm -rf /var/lib/apt/lists/*
+    ca-certificates netbase tzdata libseccomp2 tesseract-ocr tesseract-ocr-deu tesseract-ocr-eng \
+    imagemagick libjxl-tools libavif-bin=0.11.1-1+deb12u1 \
+    fonts-liberation2 fonts-dejavu-core fonts-noto-core && rm -rf /var/lib/apt/lists/*
 COPY server/skills /app/server/skills
 COPY --from=photos-build /lumen-media /usr/local/bin/lumen-media
 # photo_raster.rs starts the image's codec programs by these paths, next to ImageMagick's convert.

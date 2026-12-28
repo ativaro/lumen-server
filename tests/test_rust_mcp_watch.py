@@ -201,7 +201,7 @@ def peer(request, monkeypatch, tmp_path):
                 return
             if self.path=='/register' and state.get('oauth'):
                 body=json.loads(self.rfile.read(int(self.headers['Content-Length'])))
-                assert body['redirect_uris']==['http://testserver/api/services/mcp/oauth/callback']
+                assert body['redirect_uris']==[state.get('callback', 'http://testserver/api/services/mcp/oauth/callback')]
                 assert not self.headers.get('Authorization')
                 state['registrations']=state.get('registrations',0)+1
                 self.reply(201,{**body,'client_id':'synthetic-client','issuer':'https://injected.invalid'})
@@ -213,7 +213,7 @@ def peer(request, monkeypatch, tmp_path):
                     import hashlib
                     import base64
                     assert body['code']==['synthetic-code']
-                    assert body['redirect_uri']==['http://testserver/api/services/mcp/oauth/callback']
+                    assert body['redirect_uri']==[state.get('callback', 'http://testserver/api/services/mcp/oauth/callback')]
                     assert base64.urlsafe_b64encode(hashlib.sha256(body['code_verifier'][0].encode()).digest()).decode().rstrip('=')==state['challenge']
                     state['code_exchanges']=state.get('code_exchanges',0)+1
                     self.reply(400 if state.get('reject_code') else 200,{'error':'invalid_grant'} if state.get('reject_code') else dict(access_token='synthetic-mcp-secret',token_type='Bearer',refresh_token='synthetic-refresh',expires_in=3600))

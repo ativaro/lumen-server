@@ -165,7 +165,7 @@ async page => {
     await answer();
     await shut();
     await page.locator('.ch-mytasks').click();
-    await side.getByText('Zu dieser Nachricht').waitFor({ timeout: 3000 });
+    await side.getByText('Zum Protokoll · Nachricht 4').waitFor({ timeout: 3000 });
     assert(!await answering.count(), 'The prepared sentence stands as an answer to the job');
     await side.getByRole('button', { name: 'An Lumen senden' }).click();
     assert((await sent(4)).after !== job, 'The prepared sentence went to the job: ' + JSON.stringify(asked));

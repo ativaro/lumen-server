@@ -39,11 +39,13 @@ def generated(raw):
 def capabilities():
     """The shared Code capability contract (server/code_capabilities.json) with today's example date."""
     import json
-    from datetime import date
+    from datetime import datetime, timezone
     from pathlib import Path
     contract = json.loads((Path(__file__).resolve().parents[1] / 'server/code_capabilities.json').read_text(encoding='utf-8'))
-    today = date.today().isoformat()
+    today = datetime.now(timezone.utc).date().isoformat()
+    contract['triggers']['clock']['timezone'] = 'UTC'
     contract['triggers']['clock']['clock']['date'] = today
     for start in contract['start_config_examples']['clock']:
+        start['trigger']['timezone'] = 'UTC'
         start['trigger']['clock']['date'] = today
     return contract

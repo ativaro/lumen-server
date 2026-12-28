@@ -115,7 +115,7 @@ def test_a_row_without_a_zone_gets_the_one_key_and_nothing_else_changes(rust_ser
     owner.put("/api/notifications/preferences", json={"revision": 0, "proactive_push": True}).raise_for_status()
     assert stored(user) == (1, True, {}) and missing(rust_server, owner)
     say(rust_server, owner, "Europe/Berlin").raise_for_status()
-    assert stored(user) == (1, True, {"timezone": "Europe/Berlin"})
+    assert stored(user) == (2, True, {"timezone": "Europe/Berlin"})
 
 
 def test_a_page_that_read_before_the_zone_was_said_is_told_once_and_saves_after_reading_again(rust_server):
@@ -157,3 +157,75 @@ def test_a_phone_without_the_right_to_notifications_says_it_too(rust_server):
     answer = say(rust_server, mobile, "Europe/Berlin")
     assert answer.status_code == 200, answer.text
     assert stored(user) == (1, False, {"timezone": "Europe/Berlin"})
+
+
+@pytest.mark.parametrize("path", ["task-templates?identity=task_day", "task-templates?identity=task_due",
+                                  "rule-templates?identity=meeting_brief"])
+def test_templates_follow_the_account_clock(rust_server, path):
+    import json
+    owner, _ = account()
+    zone = "America/New_York"
+    say(rust_server, owner, zone).raise_for_status()
+    before = datetime.now(ZoneInfo(zone)).date()
+    result = owner.get("/api/inbox/" + path)
+    result.raise_for_status()
+    trigger = json.loads(result.json()["plan"]["nodes"][0]["config"])["trigger"]
+    assert trigger["timezone"] == zone
+    if path.startswith("task-"):
+        assert trigger["clock"]["time"] == "08:00"
+        assert trigger["clock"]["date"] in {str(before), str(datetime.now(ZoneInfo(zone)).date())}
+
+
+def test_code_catalog_and_profile_use_the_same_zone(rust_server):
+    owner, _ = account()
+    zone = "America/New_York"
+    say(rust_server, owner, zone).raise_for_status()
+    assert owner.get("/api/me").json().get("time_zone") == zone
+    catalog = owner.get("/api/code-library/capabilities").json()
+    template = catalog["triggers"]["clock"]
+    assert template["timezone"] == zone
+    assert all(item["trigger"] == template for item in catalog["start_config_examples"]["clock"])
+
+
+def test_clock_preview_defaults_to_the_person_and_keeps_explicit_zones(rust_server):
+    owner, _ = account()
+    zone = "America/New_York"
+    say(rust_server, owner, zone).raise_for_status()
+    clock = dict(kind="daily", time="08:00", days=[], minutes=60, month_day=1, date="2027-01-01")
+    for explicit in (None, "Asia/Tokyo"):
+        body = {"clock": clock}
+        if explicit:
+            body["timezone"] = explicit
+        result = owner.post("/api/code-library/clock-preview", json=body)
+        result.raise_for_status()
+        dates = result.json()["next_runs"]
+        assert dates and all(datetime.fromisoformat(date).astimezone(ZoneInfo(explicit or zone)).strftime("%H:%M") == "08:00"
+                             for date in dates)
+
+def test_two_first_visits_share_the_first_zone_and_language_and_fence_an_open_form(rust_server):
+    from concurrent.futures import ThreadPoolExecutor
+    owner, user, mobile, _ = paired_mobile()
+    owner.put("/api/notifications/preferences", json={"revision": 0, "proactive_push": True}).raise_for_status()
+    stale = owner.get(DELIVERY).json()
+    reports = [dict(timezone="America/New_York", language="en"), dict(timezone="Europe/Berlin", language="de")]
+    devices = [owner, mobile]
+    for device in devices:
+        profile = rust_server.get("/api/me", headers=auth(device)).json()
+        assert profile["time_zone_missing"] and profile["language_missing"]
+    with ThreadPoolExecutor(2) as pool:
+        responses = [pool.submit(rust_server.put, "/api/me/timezone", headers=auth(device), json=report)
+                     for device, report in zip(devices, reports)]
+    revision, proactive, first = stored(user)
+    assert (revision, proactive) == (2, True)
+    assert first == {"timezone": first["timezone"]}
+    language = next(r["language"] for r in reports if r["timezone"] == first["timezone"])
+    for response in responses:
+        assert response.result().raise_for_status().json() == {"timezone": first["timezone"]}
+    assert owner.put(DELIVERY, json=dict(stale, quiet_from=20)).status_code == 409
+    fresh = owner.get(DELIVERY).json()
+    assert "language" not in fresh and "language_missing" not in owner.get("/api/me").json()
+    owner.put(DELIVERY, json=dict(fresh, quiet_from=20)).raise_for_status()
+    # The previous release deserializes this document with deny_unknown_fields, even for chat.
+    assert set(stored(user)[2]) == {"modes", "timezone", "quiet_from", "quiet_until", "digest_hour"}
+    with connection(user["id"]) as db:
+        assert db.execute("SELECT language FROM notification_preferences").fetchone()["language"] == language

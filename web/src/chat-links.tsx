@@ -5,7 +5,7 @@ import { FileText, Lock, Plus } from "lucide-react";
 import { api } from "./api";
 import { AppIcon } from "./app-icon";
 import { isDesktopPresentation, isMobilePresentation } from "./app-routes";
-import { locale, tr } from "./i18n";
+import { locale, uiLanguage, tr } from "./i18n";
 import { Loading } from "./loading";
 import "./chat-links.css";
 
@@ -382,7 +382,7 @@ const elsewhere: Partial<Record<Kind, string>> = {
 export function UnseenList({ links, nameOf, children }: { links: { blind?: string[] }[]; nameOf: (id: string) => string; children: ReactNode }) {
   const blocked = links.filter(link => link.blind);
   if (blocked.length < 3) return <>{children}</>;
-  const who = new Intl.ListFormat(locale()).format([...new Set(blocked.flatMap(link => link.blind!))].map(nameOf));
+  const who = new Intl.ListFormat(uiLanguage()).format([...new Set(blocked.flatMap(link => link.blind!))].map(nameOf));
   return <details className="lk-many">
     <summary>{tr("{1} Verweise ohne Zugang für {0}").replace("{0}", () => who).replace("{1}", () => String(blocked.length))}</summary>
     {children}
@@ -392,7 +392,7 @@ export function UnseenList({ links, nameOf, children }: { links: { blind?: strin
 /** Who does not see what was sent by this reference (`title` where there are several): the same file may reach them
  *  another way, so the sentence speaks of the reference only. */
 const unseenSaid = (who: string[], title?: string) => tr(who.length > 1 ? "{0} sehen über {1} nichts." : "{0} sieht über {1} nichts.")
-  .replace("{0}", () => new Intl.ListFormat(locale()).format(who))
+  .replace("{0}", () => new Intl.ListFormat(uiLanguage()).format(who))
   .replace("{1}", () => title === undefined ? tr("diesen Verweis") : tr("den Verweis „{0}“").replace("{0}", () => title));
 
 /** Somebody without an account reads along there, and reads nothing that is let be read. */
@@ -404,7 +404,7 @@ export const guestsSaid = () => tr("Gäste sehen es nicht.");
 export const readersSaid = (guests: boolean, cards: { own?: boolean; title?: string; kind?: Kind }[]) => {
   const lent = cards.filter(card => card.own), talks = lent.filter(card => card.kind === "conversation").length;
   const named = lent.length < cards.length ? lent.map(card => tr("„{0}“").replace("{0}", () => card.title!)) : [];
-  return (named.length ? new Intl.ListFormat(locale()).format(named) + ": " : "")
+  return (named.length ? new Intl.ListFormat(uiLanguage()).format(named) + ": " : "")
     + tr(!talks ? "Alle im Chat und ihr Lumen können das lesen, auch spätere Änderungen."
       : talks === lent.length ? "Alle im Chat und ihr Lumen können das lesen: Fragen bis zum Schicken, spätere nicht."
       : "Alle im Chat und ihr Lumen können das lesen, auch spätere Änderungen; von einem Gespräch nur die Fragen bis zum Schicken.")

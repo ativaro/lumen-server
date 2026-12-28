@@ -91,22 +91,34 @@ impl Version<'_> {
     }
 
     pub fn read_bound(&self, dir: &Path, edge: &mut [u8]) -> io::Result<SessionSnapshot> {
-        let mut binding = self.binding()?;
         use rustix::fs::{Mode, OFlags, open};
-        let mut file = File::from(open(
+        let file = File::from(open(
             self.path(dir),
             OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
             Mode::empty(),
         )?);
         let meta = file.metadata()?;
-        if !meta.is_file() || meta.len() > MAX + edge.len() as u64 {
+        if !meta.is_file() {
+            return Err(damaged());
+        }
+        self.read_stream(file, meta.len(), edge)
+    }
+
+    pub(crate) fn read_stream(
+        &self,
+        mut file: impl Read,
+        length: u64,
+        edge: &mut [u8],
+    ) -> io::Result<SessionSnapshot> {
+        let mut binding = self.binding()?;
+        if length > MAX + edge.len() as u64 || length <= edge.len() as u64 {
             return Err(damaged());
         }
         file.read_exact(edge)?;
         binding.extend_from_slice(edge);
-        let mut text = String::with_capacity(meta.len() as usize - edge.len());
+        let mut text = String::with_capacity(length as usize - edge.len());
         file.take(MAX + 1).read_to_string(&mut text)?;
-        if (text.len() + edge.len()) as u64 != meta.len() {
+        if (text.len() + edge.len()) as u64 != length {
             return Err(damaged());
         }
         let plain = decrypt_secret(&text).map_err(|_| damaged())?;

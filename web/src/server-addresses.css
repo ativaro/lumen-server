@@ -1,0 +1,32 @@
+.server-addresses {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  max-width: 760px;
+  overflow-wrap: anywhere;
+}
+.server-addresses p, .server-addresses .inline-actions { margin: 0; }
+.server-addresses ul { padding: 0; list-style: none; margin: 0; }
+.server-addresses li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 0;
+  border-bottom: 1px solid var(--line);
+}
+.server-addresses .inline-actions, .address-labels, .address-labels span {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.address-labels { color: var(--muted); font-size: 12px; margin-top: 4px; }
+.address-labels span + span::before { content: "·"; }
+.address-labels:empty { display: none; }
+.server-addresses form.inline-actions { flex-direction: row; align-items: end; }
+.server-addresses form label { flex: 1 1 280px; min-width: 0; }
+.server-addresses input { width: 100%; min-width: 0; }
+.server-addresses summary { cursor: pointer; font-weight: 500; }
+.server-addresses details > *, .address-confirm .inline-actions, .server-addresses .panel button { margin-top: 12px; }

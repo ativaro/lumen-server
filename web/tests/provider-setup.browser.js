@@ -26,6 +26,24 @@ async page => {
   assert(await form.getByLabel('API-Schlüssel',{exact:true}).evaluate(node=>getComputedStyle(node).outlineStyle!=='none'),'Keyboard focus remains visible');
   await setup.screenshot({animations:'disabled',path:'output/playwright/provider-setup/new-account.png'});
 
+  const pick=form.getByRole('combobox',{name:'Anbieter',exact:true});
+  for(const [id,host] of Object.entries({openai:'platform.openai.com',anthropic:'platform.claude.com',google:'aistudio.google.com',ollama:'ollama.com',openrouter:'openrouter.ai',opencode:'opencode.ai'})){
+    await pick.selectOption(id);
+    const link=form.getByRole('link',{name:/API-Schlüssel/});
+    assert(await link.count()===1&&new URL(await link.getAttribute('href')).hostname===host&&await link.getAttribute('rel')==='noopener noreferrer',id+' key link');
+    assert((await form.innerText()).includes('Chat-Abo')&&(await form.innerText()).includes('extra'),id+' billing');
+  }
+  await form.locator('.connection-advanced summary').click();
+  const endpoint=form.getByLabel('Eigene API-Adresse · optional',{exact:true});
+  await endpoint.fill('https://different.example/v1');
+  const keyLink=form.getByRole('link',{name:/API-Schlüssel/});
+  assert(!await keyLink.count()&&(await form.innerText()).includes('Chat-Abo'),'A custom address hides the provider link and keeps the cost notice');
+  assert((await form.innerText()).includes('kurze Testanfragen'),'A check can send multiple requests');
+  await endpoint.fill('');
+  assert(await keyLink.count()===1,'Restoring the default restores the key link');
+  await form.locator('.connection-advanced summary').click();
+  await pick.selectOption('local');
+  assert(!await form.getByRole('link',{name:/API-Schlüssel/}).count(),'No provider link for a local model');
   await select('legacy');
   assert(await setup.locator('.connection-badge').innerText()==='Nicht verbunden','Historical verification cannot mark an anonymous saved provider as connected');
   assert((await state()).verified.every(value=>value===false)&&(await state()).calls.length===1,'Anonymous saved configuration is not previewed and reports disconnected');

@@ -10,6 +10,28 @@ use sqlx::types::Json;
 use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
 
+/// Defaults for new plans and previews only.
+pub(crate) async fn zone_name(
+    tx: &mut RequestTransaction,
+    named: Option<&str>,
+) -> Result<String, ApiError> {
+    match named {
+        Some(zone) => Ok(zone.to_owned()),
+        None => Ok(crate::notification_delivery::settings(tx)
+            .await?
+            .zone()
+            .to_owned()),
+    }
+}
+/// Use the same local day for a template and for examples offered by the catalog.
+pub(crate) async fn account_today(
+    tx: &mut RequestTransaction,
+) -> Result<(String, jiff::civil::Date), ApiError> {
+    let name = zone_name(tx, None).await?;
+    let zone = jiff::tz::TimeZone::get(&name).map_err(|_| invalid())?;
+    Ok((name, jiff::Timestamp::now().to_zoned_datetime(zone).date()))
+}
+
 fn changed() -> ApiError {
     code_content::changed()
 }

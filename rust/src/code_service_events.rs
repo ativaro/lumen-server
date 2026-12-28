@@ -218,10 +218,8 @@ pub(crate) async fn receive(
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
     let shaped = id.len() == 36 && id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-');
-    if !(shaped && authorization.starts_with("Bearer "))
-        && headers.get("origin").and_then(|v| v.to_str().ok()) != Some(db.origin())
-    {
-        return Err(Error::Origin.into());
+    if !(shaped && authorization.starts_with("Bearer ")) {
+        db.check_origin(&headers).await?;
     }
     let id = identity(&id)?;
     let body: Event = serde_json::from_slice(&body).map_err(|_| invalid())?;

@@ -12,18 +12,19 @@ use crate::{
     file_storage::{DAMAGED, object_cipher},
 };
 
-const CHUNK: usize = 65536;
+use crate::object_format::{self, HEADER, TAG};
+const CHUNK: usize = object_format::CHUNK as usize;
 const CHANGED: ApiError = ApiError(StatusCode::CONFLICT, "Übertragungsprüfung fehlgeschlagen.");
 
 mod store;
 pub use store::put;
 
-pub fn header(size: u64) -> Result<[u8; 48], ApiError> {
+pub fn header(size: u64) -> Result<[u8; HEADER as usize], ApiError> {
     if size > i64::MAX as u64 {
         return Err(CHANGED);
     }
-    let mut bytes = [0; 48];
-    bytes[..8].copy_from_slice(b"LUMOBJ01");
+    let mut bytes = [0; HEADER as usize];
+    bytes[..8].copy_from_slice(object_format::MAGIC);
     bytes[8..16].copy_from_slice(&size.to_be_bytes());
     SystemRandom::new()
         .fill(&mut bytes[16..])
@@ -90,19 +91,18 @@ impl<'a> Prepared<'a> {
         }
         let key = if let Some(raw) = raw {
             let key = object_cipher(raw, context)?;
-            if u64::from_be_bytes(raw[8..16].try_into().map_err(|_| DAMAGED)?) != plain_size {
+            if object_format::size(raw) != Some(plain_size) {
                 return Err(CHANGED);
             }
             Some(key)
         } else {
             None
         };
-        let size = plain_size
-            + if raw.is_some() {
-                48 + plain_size.div_ceil(CHUNK as u64).max(1) * 16
-            } else {
-                0
-            };
+        let size = if raw.is_some() {
+            object_format::stored(plain_size)
+        } else {
+            plain_size
+        };
         Ok(Self {
             source,
             raw,
@@ -131,19 +131,16 @@ impl<'a> Prepared<'a> {
         };
         let mut at = start;
         while output.len() < count {
-            if at < 48 {
-                let take = (count - output.len()).min(48 - at as usize);
+            if at < HEADER {
+                let take = (count - output.len()).min(HEADER as usize - at as usize);
                 output.extend_from_slice(&raw[at as usize..at as usize + take]);
                 at += take as u64;
                 continue;
             }
-            let index = (at - 48) / (CHUNK as u64 + 16);
-            let offset = ((at - 48) % (CHUNK as u64 + 16)) as usize;
+            let index = (at - HEADER) / (CHUNK as u64 + TAG);
+            let offset = ((at - HEADER) % (CHUNK as u64 + TAG)) as usize;
             if self.cached.as_ref().map(|(cached, _)| *cached) != Some(index) {
-                let length = self
-                    .plain_size
-                    .saturating_sub(index * CHUNK as u64)
-                    .min(CHUNK as u64) as usize;
+                let length = object_format::length(self.plain_size, index);
                 let mut record = vec![0; length];
                 self.source
                     .seek(std::io::SeekFrom::Start(index * CHUNK as u64))
@@ -153,17 +150,11 @@ impl<'a> Prepared<'a> {
                     .read_exact(&mut record)
                     .await
                     .map_err(|_| CHANGED)?;
-                let mut nonce = [0; 12];
-                nonce[4..].copy_from_slice(&index.to_be_bytes());
-                let aad = [self.context, raw, &nonce].concat();
+                let (nonce, aad) = object_format::binding(raw, self.context, index);
                 self.key
                     .as_ref()
                     .ok_or(DAMAGED)?
-                    .seal_in_place_append_tag(
-                        aead::Nonce::assume_unique_for_key(nonce),
-                        aead::Aad::from(aad),
-                        &mut record,
-                    )
+                    .seal_in_place_append_tag(nonce, aad, &mut record)
                     .map_err(|_| DAMAGED)?;
                 self.cached = Some((index, record));
             }

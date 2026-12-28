@@ -77,7 +77,9 @@ def test_every_entry_of_the_directory_is_complete(peer):
             complete_step(step)
         # The service has to be told where to send the person back.
         assert any(step.get("copy") == "redirect" for step in guide["steps"])
-        assert set(guide) <= {"https", "targets", "steps", "token_auth"}
+        assert set(guide) <= {"https", "targets", "steps", "token_auth", "notice"}
+        if "notice" in guide:
+            assert guide["notice"].strip()
         assert guide.get("token_auth") in (None, "client_secret_post")
         assert all(target == origin(target) and target.startswith("https://") for target in guide.get("targets", []))
 
@@ -91,7 +93,10 @@ def test_the_directory_names_missing_targets_and_the_unfinished_connection(peer,
     assert list(entries) == [entry["id"] for entry in DIRECTORY["entries"]]
     mail = entries["google-mail"]
     google = DIRECTORY["guides"]["google"]
+    assert "sieben Tagen" in mail["notice"] and "IP-Adresse" in mail["notice"]
+    assert "External" in mail["notice"] and "Gemini" in mail["notice"]
     for raw in DIRECTORY["entries"]:
+        assert entries[raw["id"]].get("notice") == DIRECTORY["guides"].get(raw.get("guide"), {}).get("notice")
         said, guide = entries[raw["id"]], DIRECTORY["guides"].get(raw.get("guide"), {})
         assert said["https"] is bool(raw.get("https") or guide.get("https")), raw["id"]
         assert said.get("before") == raw.get("before") and said["steps"] == guide.get("steps"), raw["id"]

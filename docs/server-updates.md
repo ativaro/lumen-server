@@ -8,7 +8,9 @@ cluster. The Docker service prepares new installations automatically by default.
 For this it checks the channel every six hours and downloads signed images.
 Existing settings are kept. Under **Automatic updates → Change** there is
 still the pure notification and the daily automatic installation at
-a fixed hour (stored in UTC, shown in the browser's time).
+a fixed hour (stored in UTC, shown in the browser's time). The service checks the time again
+after downloading and just before maintenance. A daily booking ends on the hour.
+Cancelling it uses up that day's attempt. A new manual booking requires a fresh confirmation.
 
 ### Managed Proton services
 
@@ -55,12 +57,17 @@ a service that is not ready does not hold it up.
    is briefly unreachable, that a backup is made first and what happens to running
    tasks.
 3. Whoever does not want it now chooses **Later** and a time today (time zone of the
-   browser). Every yes applies exactly once to this version. With Docker it replaces a
-   previously chosen daily installation with automatic preparation. That stays
-   so even when cancelled.
-4. Lumen waits up to one hour from the chosen start for running tasks, meeting recordings
-   and active Drive uploads. An unrecorded call can be interrupted, as can direct uploads
-   to Photos or the Vault, mail and note attachments and files uploaded directly to a Code project.
+   browser). Each confirmation applies once to this version. If daily installation is on,
+   the update service switches to automatic download when it saves the booking. Both
+   changes succeed or fail together. Cancelling the booking leaves automatic download on.
+4. Lumen waits up to one hour from the chosen start for running tasks, active Drive
+   uploads, meeting recordings and calls with at least two people connected, including
+   guests. Audio Studio in the browser uses Drive uploads even for short recordings.
+   An empty meeting or a person waiting alone does not hold up an update.
+   If the meeting service still does not respond after retries (at most five seconds
+   in total), Lumen stops waiting for it and the update can proceed. Direct uploads
+   to Photos or the Vault, mail and note attachments and files uploaded directly to
+   a Code project can be interrupted.
    The whole window must lie within the validity period of the offer. Until the
    installation starts, **Cancel update** works. If the hour has passed, you choose
    again. A started installation or restore continues to a safe
@@ -140,15 +147,16 @@ names channel, registry and key themselves and signs in only then (below).
    the process ends here without an outage.
 4. With a scheduled update, first check running work: runs and jobs, code runs at work,
    unfinished Drive uploads updated in the last 30 minutes, active device backups,
-   changes being carried out and meeting recordings being handed in. What waits for a person or for a computer to take it
+   changes being carried out, calls with at least two people connected and meeting
+   recordings being handed in. What waits for a person or for a computer to take it
    over, is paused or has failed does not count. With the
    maintenance mark set, check again and, if work is running, leave access
    open. Only then close web access and stop the services. In doing so,
    Lumen waits for its own services without a time limit. For further services,
    their `stop_grace_period` applies.
 5. Back up data, database, TLS state, configuration and keys encrypted with restic
-   and check the backup. No update without a successful backup. The downloaded OpenCode is left out; after a restore
-   Lumen downloads it again.
+   and check the backup. No update without a successful backup. The downloaded OpenCode
+   engine is excluded from the backup and kept locally if available.
 6. Atomically replace `compose.yaml` and image references, start all services except the
    public web access and check their healthchecks as well as the actual
    HTTP application.
@@ -161,9 +169,13 @@ names channel, registry and key themselves and signs in only then (below).
 An abort before successful completion leads, on restart, to resuming
 the previous version, with its `compose.yaml` and images. The page then states the
 reason: interrupted by a restart, did not start healthy, or backup did not
-succeed. After a
-failed candidate, the checked backup is restored with access closed.
-In doing so, the containers
+succeed. Before replacing settings or removing any data, the service reads the backup
+with `restic check --read-data` and requires exactly one snapshot matching the full saved ID.
+If that snapshot is missing, Lumen keeps the existing files, checks the present installation
+and reopens it if healthy. It reports the missing backup and stops trying to restore it.
+A restore already interrupted may have left incomplete data. In that case access stays
+closed if the snapshot is missing. With a verified backup the service restores in place
+while access stays closed. The containers
 of this installation are created anew, so that aborted Compose intermediate states and
 old directory mounts are not taken over. Once the backup is back, a later attempt starts and checks
 the previous version and does not bring the backup back again. After a successful installation,
@@ -179,12 +191,13 @@ A way back or an opening that fails is tried again by the running service, after
 with twice the pause each time, at most every 10 minutes: after a power failure the database, the
 registry or Docker may be ready later than the update service. Until then the status stays
 `recovering` or `opening`, and other requests are refused. The service gives up (`recovery_failed`)
-only where trying again cannot change anything: the backup cannot be read (none is recorded, the
-repository is missing or its key does not fit, or `restic check` reports it as damaged). Nothing has
-been deleted at that point. A restart of the update service tries once more.
-After a failed update or a deliberate return, the
-affected version stays stopped for automatic installation. Only a new
-version or an explicit manual attempt lifts this limit.
+if the backup cannot be read and the existing installation cannot safely reopen. This includes
+a missing repository, an incorrect key or a failed integrity check. A restart of the update
+service tries once more.
+If a booked installation fails, the service stops automatic attempts for that release.
+A direct Docker host install that fails before maintenance has no booking and sets no hold.
+A deliberate return holds the version you left unless a newer failed release is already on hold.
+You can still retry manually.
 If the version left is still downloaded after a return, the
 page shows only “Install now” for it. If the server does not answer during an update,
 no step is marked, because nobody reports it then.
@@ -196,7 +209,10 @@ While the service does not know which release is installed (images built from a 
 changed by hand, or a package from before releases named themselves), it offers none: what the channel
 names could be older than what runs. The page says so, and the status names the held-back version as
 `withheld`. A signed release whose images are exactly the installed ones, from the package or the
-channel, is recognised, and offers resume. Otherwise install the withheld release manually.
+channel, is recognised, and offers resume. The service discards any older offer and its
+download status as soon as it identifies the installed release. Only a higher sequence
+can be an update. Use **Return to …** to go back to a compatible previous version.
+If the installed release remains unknown on Docker, the operator can install it manually.
 After each step, repeat `updates status` until `busy` is `false`. Replace `NUMBER` with the
 sequence in `downloaded` only if it matches the one you checked in `withheld`.
 
@@ -262,9 +278,9 @@ text once Lumen has opened.
 
 ### Cluster with the update service
 
-The chart carries the same update service as a Deployment of its own (`updater.enabled`, off by default). In the
-cluster it works with `kubectl` where the Docker host has Compose and the data folder. So far it has only been tested
-with stand-ins, not on a real cluster: try it on a test cluster first.
+The Kubernetes updater has not yet been tested on a real cluster. Try it on a test cluster first.
+The chart carries the update service as a Deployment of its own (`updater.enabled`, off by default).
+It works with `kubectl` where the Docker host has Compose and the data folder.
 
 Its rights are the built-in Kubernetes role `edit`, bound for its namespace only. That is broad on purpose: a later
 version finds the rights it needs already there, which the service could never give itself. Be clear about what it
@@ -324,11 +340,20 @@ What differs from Docker:
 
 - Only images change. New settings, services or variables of a version do not arrive; the chart stays with whoever
   operates it. A version with a part that runs in no workload is refused.
-- The backup before an install is the database copy, not a restic snapshot. It needs free space of twice the database
-  plus 1 GiB on the database volume and protects against a failed install, not against losing the volume: keep your
-  own backups. The volumes of the application are not copied. Database roles are not part of the copy.
-- The copy `lumen_update_<id>_before` stays until the next update. The data of a version that failed
-  (`lumen_update_<id>_failed`) is removed right after the way back, as it can be what filled the disk.
+- The service copies the database on the same PostgreSQL server. The copy excludes application files and
+  database roles. Keep separate backups in case the volume is lost. The preflight needs twice the database
+  size plus 1 GiB free. If space is short, Lumen stays open and the service stops automatic attempts for
+  this version. You can try again manually after making room.
+- The first change to the update service itself also needs a valid booking. A rollout
+  already started can finish after the hour ends. A failed rollout ends its booking.
+  The service keeps both image references and retries a failed return before accepting another release.
+- If a running database backup prevents the copy, the service saves the booking and the reason before
+  reopening Lumen. A restart before the copy is confirmed also preserves the booking. The service retries
+  within the original hour. Once it expires you choose again.
+- The next preflight removes the previous copy `lumen_update_<id>_before` even if the new update has to
+  wait or fails the space check. The service clears its name from the page before deleting it or using it
+  as the live database during a restore. It removes the failed version's data (`lumen_update_<id>_failed`)
+  as soon as the restore succeeds to free disk space.
 - Workloads whose label `app.kubernetes.io/instance` (of their pods, else of the object) names another release are
   left alone; without the label they count as this installation's.
 - The service swaps no image of a Proton service (a set with the label `org.lumen.bridge`). A version that names
@@ -385,9 +410,9 @@ ran. `./lumen` uses the same file, even from an older package.
 if an update service is running, a package takes over neither images nor settings.
 
 Do not change the `compose.yaml` in the data folder by hand: the next update replaces
-it. Your own things belong in `.env` and `compose.override.yaml`; the
-update service never writes either, and both apply at every start. The service adds no values
-to `.env`: a new variable in the `compose.yaml` needs a default value there.
+it. Keep your own settings in `.env` and `compose.override.yaml`. Both apply at every start.
+A release leaves these files alone. A restore can bring back the copies in the snapshot.
+New variables in `compose.yaml` need defaults there.
 
 ### The update service renews itself
 
@@ -498,6 +523,9 @@ Back up `updater/backup.key` together with the protected configuration separatel
 The local encrypted repository is a rollback path for the update process, not a
 substitute for a backup on another volume. Backups are not
 cleaned up: their storage use and retention deliberately stay with the operator.
+Keep free space on the Docker data volume. The size of the next incremental restic backup
+is unknown before the services stop. If the disk fills up during backup, Lumen may stay
+closed until there is room to write again.
 
 If the web interface is unreachable, run these host commands one at a time.
 After the check and again after the download, repeat `updates status` until
@@ -607,10 +635,7 @@ its own file list and checksums. Sign only after container, function
 and restore checks. Whoever maintains the channel page needs
 write permissions there, no reader and no update service.
 
-The old source archive updater together with its separate host web interface has been replaced by this
-path. The standalone export/restore of older installations through
-`deploy/recovery.py` remains separate; no old data is automatically
-taken over or deleted.
+If you roll back to an app version that predates [server backups](server-recovery.md), scheduled backups stop and the app cannot show settings or warnings. Arrange an independent backup before rolling back and keep it running until you have verified a new scheduled snapshot.
 
 Sources: `updater/src/` (Rust runtime), `deploy/container/compose.yaml`
 (settings; `deploy/Dockerfile` puts them into the API image),

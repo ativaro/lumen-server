@@ -1,8 +1,8 @@
 # Lumen Backups
 
 The backup view manages the encrypted device backups of the signed-in account that are
-stored on Lumen Server. A full backup of the server operation
-is a different process: see [server recovery](server-recovery.md).
+stored on Lumen Server. To protect the server itself, set up a separate
+[server backup](server-recovery.md).
 
 ## Finding and restoring snapshots
 

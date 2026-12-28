@@ -208,6 +208,45 @@ def expire(user, identity):
                    (service_keys.service_cipher().encrypt(json.dumps(cfg).encode()).decode(), identity))
 
 
+@pytest.mark.parametrize("manual", [False, True])
+def test_sign_in_after_main_address_change(peer, rust_server, manual):
+    owner, user, identity = setup(peer)
+    path = "/api/services/mcp/" + identity + "/oauth"
+    details = {}
+    if manual:
+        own = peer["own"] = dict(id="own-client.apps.example", secret="own-secret")
+        details = dict(client_id=own["id"], client_secret=own["secret"])
+    rust_server.post(path, headers=auth(owner), json=details).raise_for_status()
+    approve(rust_server, owner, peer, identity)
+    row, cfg = stored(user, identity)
+    # Exercise both a required sign-in and an explicit sign-in while the old token still works.
+    if peer["mode"] == "handshake":
+        from test_rust_mcp_watch import OAuthFixture
+        cfg["oauth_data"].pop("tokens")
+        OAuthFixture(identity, user, row["revision"]).write(cfg["oauth_data"])
+    main = "https://main.invalid"
+    with connection() as db:
+        db.execute("INSERT INTO server_addresses(address,main) VALUES (%s,true)", (main,))
+    callback = "/api/services/mcp/oauth/callback"
+    peer["callback"] = main + callback
+    headers = {**auth(owner), "Host": "main.invalid", "Origin": main}
+    rust_server.post(path, headers=headers).raise_for_status()
+    flow = wait(rust_server, owner, identity, "waiting")
+    values = parse_qs(urlsplit(flow["url"]).query)
+    assert values["redirect_uri"] == [peer["callback"]]
+    if manual:
+        assert values["client_id"] == [own["id"]] and flow["redirect"] == peer["callback"]
+    assert peer.get("registrations", 0) == (0 if manual else 2)
+    assert stored(user, identity)[1]["oauth_data"]["client"]["redirect_uris"] == [CALLBACK]
+    peer["challenge"] = values["code_challenge"][0]
+    params = dict(code="synthetic-code", state=values["state"][0], iss=peer["origin"])
+    rust_server.get(callback, headers=headers, params=params).raise_for_status()
+    wait(rust_server, owner, identity, "ready")
+    client = stored(user, identity)[1]["oauth_data"]["client"]
+    assert client["redirect_uris"] == [peer["callback"]] and bool(client.get("own")) == manual
+    assert peer["code_exchanges"] == 2
+
+
 def test_token_requests_ask_for_json(peer, rust_server):
     """GitHub's token endpoint answers as form data unless the request accepts JSON, on renewal too."""
     peer["form_unless_asked"] = True

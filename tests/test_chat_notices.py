@@ -4,7 +4,7 @@ Where it goes is the one rule for chat messages (`Delivery::for_her`): at once u
 account. The push itself is the background path every notice takes.
 """
 from database import connection
-from test_chat import CHATS, group, mute, ok, person, send, show
+from test_chat import CHATS, group, listed, mitteilungen, mute, ok, person, send, show
 
 AT_ONCE, QUIET = (True, "immediate"), (False, "inbox")
 
@@ -68,6 +68,8 @@ def test_news_with_unread_messages_before_it_opens_at_the_new_line_a_name_at_its
 
     ok(send(anna, chat, "Erstens"))
     assert "new" not in origins()[False], "nothing unread before it: at the message"
+    ok(send(ben, chat, "Meine Antwort"))
+    ok(send(ben, chat, "Noch eine"))
     ok(send(anna, chat, "Zweitens"))
     last = show(ben, chat)["messages"][-1]
     assert origins()[False] == dict(kind="chat", id=chat, item_ref=str(last["seq"]), item_id=last["id"], new=True)
@@ -92,3 +94,22 @@ def test_reading_part_of_a_chat_keeps_what_still_waits():
     assert told(ben, chat) == {False: AT_ONCE, True: (False, "immediate")}
     read(last)
     assert told(ben, chat) == {False: (False, "immediate"), True: (False, "immediate")}
+
+
+def test_replying_in_a_thread_and_from_the_phone_preserves_unread_words_elsewhere():
+    anna, ben = person("Anna"), person("Ben")
+    chat = group(anna, ben)
+    root = ok(send(anna, chat, "Samstag?"))["seq"]
+    question = show(ben, chat)["messages"][-1]
+    ok(ben.client.post(f"{CHATS}/{chat}/read", json=dict(seq=root)))
+    ok(send(anna, chat, "Noch offen"))
+    ok(send(anna, chat, "@Ben bitte"))
+    notices = mitteilungen(ben)
+    assert len(notices) == 2
+    for n, extra in enumerate((dict(reply_to=question["id"], in_thread=True), dict(ask_alone=True)), 1):
+        ok(ben.client.post(f"{CHATS}/{chat}/messages", json=dict(
+            text="Bin dabei", key=f"70000000-0000-4000-8000-0000000000a{n}", **extra)))
+        row = listed(ben)[chat]
+        assert next(m["read"] for m in row["members"] if m["id"] == ben.id) == root
+        assert row["unread"] == 2 and row["mentioned"] and row["call"]["text"] == "@Ben bitte"
+        assert mitteilungen(ben) == notices

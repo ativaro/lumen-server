@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from uuid import UUID, uuid4, uuid5
 
 import pytest
+from fastapi import HTTPException
 from psycopg.types.json import Jsonb
 
 import tool_dispatch
@@ -449,6 +450,51 @@ def folder_names(who):
         return sorted(row["name"] for row in db.execute("SELECT name FROM file_folders"))
 
 
+def test_the_write_is_rolled_back_before_the_step_is_stored_and_not_repeated_for_a_duplicate(people):
+    anna, ben, _ = people
+    task = others_words_read(anna, ben)
+    # A sequence sees even rolled-back attempts. Check the lock while the outer transaction is still open.
+    with connection() as db:
+        db.execute("CREATE SEQUENCE folder_attempts")
+        db.execute("""CREATE FUNCTION folder_attempt() RETURNS trigger SECURITY DEFINER LANGUAGE plpgsql AS $$
+            BEGIN
+                PERFORM nextval('folder_attempts');
+                PERFORM pg_advisory_xact_lock(314,159);
+                PERFORM pg_notify('folder_attempt',NEW.name);
+                RETURN NEW;
+            END $$""")
+        db.execute("CREATE TRIGGER attempt BEFORE INSERT ON file_folders FOR EACH ROW EXECUTE FUNCTION folder_attempt()")
+        db.execute("""CREATE FUNCTION folder_released() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN
+                IF EXISTS(SELECT FROM pg_locks WHERE pid=pg_backend_pid() AND locktype='advisory'
+                          AND classid=314 AND objid=159 AND objsubid=2) THEN
+                    RAISE EXCEPTION 'lock held past rehearsal';
+                END IF;
+                RETURN NEW;
+            END $$""")
+        db.execute("CREATE TRIGGER released BEFORE INSERT ON acts FOR EACH ROW EXECUTE FUNCTION folder_released()")
+
+    with connection() as ear:
+        ear.execute("LISTEN folder_attempt")
+        ear.commit()
+        args = dict(name="Ablage")
+        held = tool_dispatch.invoke(task, "lumen_drive_create_folder", args)
+        assert tool_dispatch.invoke(task, "lumen_drive_create_folder", args)["act"] == held["act"]
+        step, = steps(anna, task)
+        assert folder_names(anna) == []
+        assert ear.execute("SELECT last_value, is_called FROM folder_attempts").fetchone() == dict(last_value=1, is_called=True)
+        assert ear.execute("SELECT pg_try_advisory_xact_lock(314,159) AS free").fetchone()["free"]
+        # A committed marker on the same channel follows any leaked notification.
+        ear.execute("SELECT pg_notify('folder_attempt','marker')")
+        ear.commit()
+        assert next(ear.notifies(timeout=1, stop_after=1)).payload == "marker"
+        ended(task)
+        assert decide(anna, step)["state"] == "done"
+        assert next(ear.notifies(timeout=1, stop_after=1)).payload == "Ablage"
+        assert ear.execute("SELECT last_value FROM folder_attempts").fetchone()["last_value"] == 2
+        assert folder_names(anna) == ["Ablage"]
+
+
 def tiles(who):
     return sorted(tile["name"] for tile in ok(who.client.get("/api/bookmarks"))["tiles"])
 
@@ -525,6 +571,41 @@ def test_every_other_change_waits_for_one_yes_after_others_words_and_cannot_be_t
 def revision_of(project):
     with connection() as db:
         return db.execute("SELECT revision FROM project_collections WHERE id=%s", (project,)).fetchone()["revision"]
+
+
+@pytest.mark.parametrize("name", ["lumen_drive_edit", "lumen_project_update"])
+def test_a_refusal_before_the_question_is_the_tools_own_and_the_run_can_correct_it(people, name):
+    anna, ben, _ = people
+    if name == "lumen_drive_edit":
+        file = stored_file(anna.account, "Alt.txt")
+        right = dict(id=str(file["id"]), revision=file["revision"], action="rename", name="Neu.txt")
+        wrong = dict(right, id=str(uuid4()))
+    else:
+        project = collection(anna.client, "Haus")["id"]
+        wrong = dict(project_id=project, revision=revision_of(project), title="Haus und Hof")
+        ok(anna.client.put(f"/api/project-collections/{project}",
+                           json=dict(revision=wrong["revision"], title="Hof", notes="", archived=False)))
+        right = dict(wrong, revision=revision_of(project))
+
+    def notices():
+        with connection() as db:
+            return [row["source_key"] for row in db.execute(
+                "SELECT source_key FROM notifications WHERE user_id=%s AND source_key LIKE 'act:%%'", (anna.id,))]
+
+    with pytest.raises(HTTPException) as direct:
+        tool_dispatch.invoke(running_task(anna.account, tools_enabled=True), name, wrong)
+    assert direct.value.status_code == (404 if name == "lumen_drive_edit" else 409)
+    task = others_words_read(anna, ben)
+    with pytest.raises(HTTPException) as refused:
+        tool_dispatch.invoke(task, name, wrong)
+    assert (refused.value.status_code, refused.value.detail) == (direct.value.status_code, direct.value.detail)
+    assert steps(anna, task) == [] and notices() == []
+    held = tool_dispatch.invoke(task, name, right)
+    step, = steps(anna, task)
+    assert step["id"] == held["act"] and step["state"] == "proposed"
+    assert notices() == [f"act:{step['id']}"]
+    ended(task)
+    assert decide(anna, step)["state"] == "done"
 
 
 def linked(project, kind, resource):
@@ -734,8 +815,10 @@ def test_two_changes_of_one_mail_in_one_card_go_through_and_the_mailbox_takes_bo
     task = running_task(user, tools_enabled=True)
     tool_dispatch.invoke(task, "lumen_chat_read", dict(chat=chat))
     rev = revision()
+    commands = list(imap_server["verbs"])
     for action in ("read", "unstar", "star"):
         assert tool_dispatch.invoke(task, "lumen_inbox_change", dict(message_id=mail, revision=rev, action=action))["done"] is False
+    assert imap_server["verbs"] == commands
     made = steps(her, task)
     assert [(row["kind"], row["step"]["back"]) for row in made] == [("tool", "mail_change")] * 3 and imap_server.get("changes", 0) == 0
     assert [decide(her, row)["state"] for row in made] == ["done"] * 3
@@ -816,28 +899,43 @@ def test_a_bookmark_and_a_task_after_a_message_wait_in_one_card_and_the_bookmark
 
 def test_a_refused_or_declined_general_step_changes_nothing(people):
     anna, ben, _ = people
+    file = stored_file(anna.account, "Alt.txt")
     task = others_words_read(anna, ben)
-    gone = dict(id=str(uuid4()), revision=1, action="rename", name="neu.txt")
-    assert tool_dispatch.invoke(task, "lumen_drive_edit", gone)["done"] is False
+    rename = dict(id=str(file["id"]), revision=file["revision"], action="rename", name="neu.txt")
+    assert tool_dispatch.invoke(task, "lumen_drive_edit", rename)["done"] is False
     assert tool_dispatch.invoke(task, "lumen_drive_create_folder", dict(name="Nein"))["done"] is False
     edit, folder = steps(anna, task)
     ended(task)
-    # The tool itself refuses what is no longer there: the step failed, nothing happened.
+    # Her change after the question still wins.
+    ok(anna.client.patch(f"/api/files/{file['id']}", json=dict(revision=file["revision"], name="Eigen.txt", folder_id=None, trashed=False)))
     refused = decide(anna, edit)
     assert refused["state"] == "failed" and refused["error"]
+    with connection() as db:
+        assert db.execute("SELECT name FROM files WHERE id=%s", (file["id"],)).fetchone()["name"] == "Eigen.txt"
     assert decide(anna, folder, False)["state"] == "declined" and folder_names(anna) == []
 
 
-def test_a_pdf_export_after_others_words_waits_for_her_yes_too(people):
+def test_a_pdf_export_after_others_words_waits_for_her_yes_too(people, tmp_path):
+    from database import DataOwner
+    from file_fixtures import immutable_file
+    from test_pdf_workshop import document
+
     anna, ben, _ = people
     task = others_words_read(anna, ben)
-    plan = dict(name="Zusammen.pdf", sources=[dict(id=str(uuid4()), revision=1)], pages=[dict(source=0, page=1)])
+    pdf = tmp_path / "Brief.pdf"
+    document(pdf, text=b"Brief", pages=1)
+    source = immutable_file(uuid4(), DataOwner(anna.account["id"]), anna.account, pdf.name, pdf.read_bytes(), mime="application/pdf")
+    assert source["mime"] == "application/pdf"
+    plan = dict(name="Zusammen.pdf", sources=[dict(id=str(source["id"]), revision=source["revision"])], pages=[dict(source=0, page=1)])
     assert tool_dispatch.invoke(task, "lumen_drive_pdf_export", dict(plan=plan))["done"] is False
     step, = steps(anna, task)
     assert (step["kind"], step["step"]["tool"], step["area"]) == ("tool", "lumen_drive_pdf_export", "files")
     ended(task)
-    # Her yes runs the export itself: a source that is not there is refused, nothing is made.
-    assert decide(anna, step)["state"] == "failed"
+    # A source that changed while she was thinking must be refused on her yes.
+    ok(anna.client.patch(f"/api/files/{source['id']}", json=dict(
+        revision=source["revision"], name="Anders.pdf", folder_id=None, trashed=False)))
+    refused = decide(anna, step)
+    assert refused["state"] == "failed" and refused["error"] == "Bitte aktuelle PDF-Originale auswählen."
     with connection() as db:
         assert db.execute("SELECT count(*) n FROM files WHERE name='Zusammen.pdf'").fetchone()["n"] == 0
 
@@ -926,7 +1024,11 @@ def test_taking_back_a_copy_she_has_binned_says_so(people, copies_to):
     anna, ben, _ = people
     file = stored_file(anna.account, "Angebot.txt")
     task = others_words_read(anna, ben)
-    assert tool_dispatch.invoke(task, "lumen_drive_copy", dict(id=str(file["id"]), revision=file["revision"], name="Kopie.txt"))["done"] is False
+    from file_fixtures import storage
+    from test_rehearsal_boundaries import untouched_files
+
+    with untouched_files(storage()):
+        assert tool_dispatch.invoke(task, "lumen_drive_copy", dict(id=str(file["id"]), revision=file["revision"], name="Kopie.txt"))["done"] is False
     step, = steps(anna, task)
     ended(task)
     assert decide(anna, step)["state"] == "done"

@@ -1,6 +1,6 @@
 //! Paired desktop app sessions: native device proof issues a ticket, the app window exchanges it.
 use super::auth_sessions::{
-    anonymous, cookie, new_session, object, pattern, reply, text, token, urlsafe, uuid,
+    anonymous, cookie, new_session, object, pattern, reply, secure_flag, text, token, urlsafe, uuid,
 };
 use super::{Database, Error, desktop_area, digest, single_header};
 use crate::api::{ApiError, invalid};
@@ -161,7 +161,8 @@ pub(crate) async fn exchange(
 }
 
 async fn exchange_run(db: Database, request: Request) -> Result<Response, ApiError> {
-    anonymous(&db, &request)?;
+    let secure = secure_flag(request.headers());
+    anonymous(&db, &request).await?;
     let signed_in = has_session_cookie(request.headers());
     let body = object(request, false).await?;
     only(
@@ -226,7 +227,7 @@ async fn exchange_run(db: Database, request: Request) -> Result<Response, ApiErr
     Ok(reply(
         StatusCode::OK,
         json!({"csrf":csrf,"user_id":user,"device_id":device,"app":app,"access":access,"expires":expires}),
-        Some(cookie(&session, 900)),
+        Some(cookie(&session, 900, secure)),
     ))
 }
 

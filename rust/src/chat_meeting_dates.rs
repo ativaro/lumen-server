@@ -54,13 +54,13 @@ fn termin(
 }
 
 /// A Termin for each member of the chat who has an account, the one who set the meeting too. Not for a guest, who has
-/// no calendar, nor for anyone outside the chat.
+/// no calendar, nor for anyone outside the chat. Report only the names whose calendar write failed.
 pub(crate) async fn set(
     tx: &mut RequestTransaction,
     (chat, meeting): (Uuid, Uuid),
     (title, group): (&str, Option<&str>),
     starts: Timestamp,
-) -> Result<(), ApiError> {
+) -> Result<Vec<String>, ApiError> {
     let known = chat::names(tx).await?;
     let me = tx.session.id;
     let sender = known.get(&me).cloned().unwrap_or_default();
@@ -74,7 +74,11 @@ pub(crate) async fn set(
             .fetch_all(tx.connection())
             .await?;
     // one round per member inside the request, like the Mitteilungen of the same request.
-    for person in people.into_iter().filter(|id| known.contains_key(id)) {
+    let mut failed = Vec::new();
+    for person in people {
+        let Some(name) = known.get(&person) else {
+            continue;
+        };
         act_as(tx, person).await?;
         sqlx::query("SAVEPOINT meeting_date")
             .execute(tx.connection())
@@ -83,6 +87,7 @@ pub(crate) async fn set(
             sqlx::query("ROLLBACK TO SAVEPOINT meeting_date")
                 .execute(tx.connection())
                 .await?;
+            failed.push(name.clone());
             eprintln!(
                 "lumen-backend warning: a Termin of a meeting could not be made ({}): {}",
                 error.0, error.1
@@ -92,7 +97,8 @@ pub(crate) async fn set(
             .execute(tx.connection())
             .await?;
     }
-    act_as(tx, me).await
+    act_as(tx, me).await?;
+    Ok(failed)
 }
 
 /// One person's Termin, in the first calendar they made that is still shown, or in one made now.
@@ -144,6 +150,116 @@ async fn write(
         crate::events::account(tx, "calendar.changed", json!({"id": calendar})).await?;
     }
     Ok(())
+}
+
+fn single(payload: &Value) -> bool {
+    payload["repeat"] == "none" && payload["start"].as_str().is_some_and(|s| s.len() > 10)
+}
+
+fn may_move(tx: &RequestTransaction) -> bool {
+    matches!(
+        tx.session.device,
+        crate::access::Device::Browser | crate::access::Device::Worker
+    ) || tx.session.capabilities.iter().any(|right| right == "chat")
+}
+
+/// Mark only the organizer's original appointments. Check the current meetings also for
+/// proposals made earlier, without recording a permission in a proposal or calendar.
+pub(crate) async fn show_moves<'a>(
+    tx: &mut RequestTransaction,
+    events: impl Iterator<Item = &'a mut Value>,
+) -> Result<(), ApiError> {
+    if !may_move(tx) {
+        return Ok(());
+    }
+    let me = tx.session.id;
+    let candidates: Vec<_> = events
+        .filter_map(|event| {
+            let meeting = event["meeting"]["id"].as_str()?.parse().ok()?;
+            (single(event) && event["can_invite"] == true && event["id"] == json!(id(meeting, me)))
+                .then_some((meeting, event))
+        })
+        .collect();
+    if candidates.is_empty() {
+        return Ok(());
+    }
+    let scheduled: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM chat_meetings WHERE id=ANY($1) AND created_by=lumen_uid() AND ended IS NULL AND starts>clock_timestamp()")
+        .bind(candidates.iter().map(|(meeting, _)| *meeting).collect::<Vec<_>>())
+        .fetch_all(tx.connection()).await?;
+    for (meeting, event) in candidates {
+        if scheduled.contains(&meeting) {
+            event["can_move_meeting"] = json!(true);
+        }
+    }
+    Ok(())
+}
+
+/// Only moving the organizer's timed single appointment moves the meeting. Calendar
+/// deletion is personal. Copies still at the old start follow it and keep their own duration.
+pub(crate) async fn follow(
+    tx: &mut RequestTransaction,
+    old: &Value,
+    saved: &Value,
+) -> Result<bool, ApiError> {
+    let payload = &saved["payload"];
+    let Some(meeting) = payload["_meeting"]["id"]
+        .as_str()
+        .and_then(|s| s.parse().ok())
+    else {
+        return Ok(false);
+    };
+    let me = tx.session.id;
+    if !may_move(tx)
+        || !single(&old["payload"])
+        || !single(payload)
+        || saved["id"] != json!(id(meeting, me))
+        || saved["creator_id"] != json!(me)
+    {
+        return Ok(false);
+    }
+    let start = saved["starts_at"].as_str().ok_or_else(invalid)?;
+    let old_start = old["starts_at"].as_str().ok_or_else(invalid)?;
+    let Some((chat, previous)) = tx.move_meeting(meeting, old_start, start).await? else {
+        return Ok(false);
+    };
+    let people: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT user_id FROM chat_members WHERE chat_id=$1 AND user_id<>lumen_uid() ORDER BY user_id",
+    ).bind(chat).fetch_all(tx.connection()).await?;
+    for person in people {
+        act_as(tx, person).await?;
+        // Add the copy's elapsed time in UTC, even across a change of daylight saving time.
+        let calendar: Option<Uuid> = sqlx::query_scalar(
+            "UPDATE inbox_calendar_events
+             SET (starts_at,ends_at,payload) = (
+                 SELECT begins,finishes,payload||jsonb_build_object('start',begins,'end',finishes)
+                 FROM (SELECT $2::text::timestamptz AS begins,
+                      (($2::text::timestamptz AT TIME ZONE 'UTC')+(ends_at-starts_at)) AT TIME ZONE 'UTC' AS finishes) moved
+             ), revision=revision+1,updated=now()
+             WHERE id=$1 AND creator_id=lumen_uid() AND payload->'_meeting'=$3
+             AND starts_at=$4::text::timestamptz AND payload->>'repeat'='none'
+             AND length(payload->>'start')>10 AND payload->>'_trashed' IS DISTINCT FROM 'true'
+             RETURNING calendar_id",
+        )
+        .bind(id(meeting, person))
+        .bind(start)
+        .bind(SqlJson(&payload["_meeting"]))
+        .bind(&previous)
+        .fetch_optional(tx.connection())
+        .await?;
+        if let Some(calendar) = calendar {
+            crate::events::account(tx, "calendar.changed", json!({"id": calendar})).await?;
+        }
+    }
+    act_as(tx, me).await?;
+    let (group, name): (bool, String) =
+        sqlx::query_as("SELECT kind='group',name FROM chats WHERE id=$1")
+            .bind(chat)
+            .fetch_one(tx.connection())
+            .await?;
+    let group = group.then_some(name.as_str());
+    crate::chat_meetings::invite(tx, chat, meeting, group, "verschoben", Some(start)).await?;
+    tx.chat_announce(chat, None).await?;
+    Ok(true)
 }
 
 /// Takes the Termine of these meetings out of the calendar of the person the transaction acts for.

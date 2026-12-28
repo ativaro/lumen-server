@@ -38,7 +38,7 @@ async (page, screenshot, theme) => {
   await section.getByRole("heading", {name: "Tokenverbrauch"}).waitFor();
   await section.getByText("claude-fixture").first().waitFor();
   // Firefox and Chromium use different apostrophes for the de-CH grouping separator.
-  const [current, previous] = await page.evaluate(() => [1234567, 3456789].map(n => n.toLocaleString("de-CH")));
+  const [current, previous] = await page.evaluate(() => [1234567, 3456789].map(n => n.toLocaleString()));
   let said = await section.innerText();
   assert(said.includes("kein Kontostand und kein Preis") && said.includes("weiß nur dein Modellanbieter"), "The honest sentence is missing: " + said);
   assert(said.includes("Mio.") && !said.includes(current), "This month is not short: " + said);

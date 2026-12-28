@@ -17,7 +17,7 @@ from test_chat_lumen import people  # noqa: F401
 from test_code_folder_triggers import folder, source, upload
 from test_code_runtime_v3 import entry
 from test_code_triggers_v3 import enable, test_saved
-from test_held_changes import decide, ended, others_words_read, steps
+from test_held_changes import decide, ended, others_words_read, steps, stored_file
 from test_project_checklist import task
 from test_rust_task_audio import configured  # noqa: F401
 from test_projects import collection
@@ -172,9 +172,7 @@ def test_her_yes_queues_the_transcription_of_her_recording_once(people, configur
                  lambda: count("SELECT count(*) n FROM tasks WHERE actor_id=%s AND kind='transcription'", anna.account["id"]))
 
 
-def test_her_yes_reaches_a_tool_that_refuses_by_itself_and_says_its_words(people, configured):
-    """The transcription of a recording of another person is refused by the tool itself, held or not ("Datei nicht gefunden.",
-    `recording_owner`). Her yes carries that call to the tool, and the step says what the tool said."""
+def test_a_foreign_recording_is_refused_before_asking_in_the_tools_own_words(people, configured):
     from fastapi import HTTPException
 
     from native_worker import running_task
@@ -185,28 +183,34 @@ def test_her_yes_reaches_a_tool_that_refuses_by_itself_and_says_its_words(people
         tool_dispatch.invoke(running_task(anna.account, tools_enabled=True), "lumen_media_transcribe", arguments)
     assert (refused.value.status_code, refused.value.detail) == (404, "Datei nicht gefunden.")
     run = others_words_read(anna, ben)
-    assert tool_dispatch.invoke(run, "lumen_media_transcribe", arguments)["done"] is False
-    step, = steps(anna, run)
-    ended(run)
-    done = decide(anna, step)
-    assert (done["state"], done["error"]) == ("failed", refused.value.detail), done
+    def counts():
+        return (count("SELECT count(*) n FROM notifications WHERE user_id=%s", anna.id),
+                count("SELECT count(*) n FROM tasks WHERE actor_id=%s AND kind='transcription'", anna.id))
+
+    before = counts()
+    with pytest.raises(HTTPException) as held:
+        tool_dispatch.invoke(run, "lumen_media_transcribe", arguments)
+    assert (held.value.status_code, held.value.detail) == (404, refused.value.detail)
+    assert not steps(anna, run) and counts() == before
 
 
 def test_the_notice_of_a_held_change_names_the_tool_as_the_person_reads_it_in_any_state_and_language(people):
     """The bell (and what the app shows of the push) says the tool as the card does, its `label`, never `lumen_...`, whether the
     change waits, was made, was declined, was refused by the tool or was taken back, in German and on a phone in English."""
     anna, ben, _ = people
+    file = stored_file(anna.account, "Alt.txt")
     run = others_words_read(anna, ben)
     for name, arguments in (
         ("lumen_drive_create_folder", dict(name="Wartet")),
         ("lumen_drive_create_folder", dict(name="Gemacht")),
         ("lumen_drive_create_folder", dict(name="Nein")),
-        ("lumen_drive_edit", dict(id=str(uuid4()), revision=1, action="rename", name="neu.txt")),
+        ("lumen_drive_edit", dict(id=str(file["id"]), revision=file["revision"], action="rename", name="neu.txt")),
         ("lumen_notes_create", dict(title="Zurück", body="x")),
     ):
         assert tool_dispatch.invoke(run, name, arguments)["done"] is False
     waits, made, declined, refused, note = steps(anna, run)
     ended(run)
+    anna.client.patch(f"/api/files/{file['id']}", json=dict(revision=file["revision"], name="Eigen.txt", folder_id=None, trashed=False)).raise_for_status()
     assert decide(anna, made)["state"] == "done" and decide(anna, declined, False)["state"] == "declined"
     assert decide(anna, refused)["state"] == "failed" and decide(anna, note)["state"] == "done"
     assert anna.client.post(f"/api/acts/{note['id']}/undo", json={}).json()["state"] == "undone"

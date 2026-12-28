@@ -103,11 +103,14 @@ impl Plan {
     }
 }
 
-enum Actor {
-    Http(RequestTransaction),
-    Tool(ToolCall),
+enum Access<H, T> {
+    Http(H),
+    Tool(T),
 }
-impl Actor {
+type Actor = Access<RequestTransaction, ToolCall>;
+type Reader<'a> = Access<&'a mut RequestTransaction, &'a mut ToolCall>;
+
+impl Reader<'_> {
     fn tx(&mut self) -> &mut RequestTransaction {
         match self {
             Self::Http(tx) => tx,
@@ -127,6 +130,21 @@ impl Actor {
                 }
                 Ok(call.file(id, origin).await?.0)
             }
+        }
+    }
+}
+
+impl Actor {
+    fn reader(&mut self) -> Reader<'_> {
+        match self {
+            Self::Http(tx) => Reader::Http(tx),
+            Self::Tool(call) => Reader::Tool(call),
+        }
+    }
+    fn tx(&mut self) -> &mut RequestTransaction {
+        match self {
+            Self::Http(tx) => tx,
+            Self::Tool(call) => &mut call.request,
         }
     }
     async fn finish(self) -> Result<(), ApiError> {
@@ -173,7 +191,7 @@ impl Proof {
     async fn check(&self, db: &Database, plan: &Plan, expected: &[Value]) -> Result<(), ApiError> {
         let mut actor = self.begin(db).await?;
         for (source, old) in plan.sources.iter().zip(expected) {
-            let row = actor.file(source.id, db.origin()).await?;
+            let row = actor.reader().file(source.id, db.origin()).await?;
             if FIELDS.iter().any(|k| row[*k] != old[*k]) {
                 return Err(CHANGED);
             }
@@ -183,7 +201,7 @@ impl Proof {
 }
 
 async fn replay(
-    actor: &mut Actor,
+    actor: &mut Reader<'_>,
     operation: Uuid,
     fingerprint: &str,
     origin: &str,
@@ -209,29 +227,33 @@ async fn replay(
     ))
 }
 
-async fn export(
-    db: &Database,
-    proof: Proof,
-    plan: Plan,
+enum Selection {
+    Previous(Value),
+    Sources {
+        fingerprint: String,
+        originals: Vec<Value>,
+        locations: Vec<crate::file_storage::Location>,
+        total: u64,
+    },
+}
+
+async fn select(
+    mut actor: Reader<'_>,
+    plan: &Plan,
     operation: Uuid,
-) -> Result<Value, ApiError> {
+    origin: &str,
+) -> Result<Selection, ApiError> {
     let fingerprint = crate::file_upload::python_digest(&crate::file_upload::python_json(
-        &serde_json::to_value(&plan).map_err(|_| invalid())?,
+        &serde_json::to_value(plan).map_err(|_| invalid())?,
     ));
-    let mut actor = proof.begin(db).await?;
-    if let Some(value) = replay(&mut actor, operation, &fingerprint, db.origin()).await? {
-        actor.finish().await?;
-        return Ok(value);
+    if let Some(value) = replay(&mut actor, operation, &fingerprint, origin).await? {
+        return Ok(Selection::Previous(value));
     }
-    let _slot = db.pdf_processing_slot().await?.ok_or(ApiError(
-        StatusCode::SERVICE_UNAVAILABLE,
-        "Ein PDF-Auftrag läuft bereits. Bitte später erneut versuchen.",
-    ))?;
     let mut originals = Vec::new();
     let mut locations = Vec::new();
     let mut total = 0;
     for source in &plan.sources {
-        let row = actor.file(source.id, db.origin()).await?;
+        let row = actor.file(source.id, origin).await?;
         if row["current"] != true
             || row["trashed"] != false
             || row["purpose"] != "user"
@@ -250,6 +272,38 @@ async fn export(
             "Die PDF-Auswahl ist auf insgesamt 64 MiB begrenzt.",
         ));
     }
+    Ok(Selection::Sources {
+        fingerprint,
+        originals,
+        locations,
+        total,
+    })
+}
+
+async fn export(
+    db: &Database,
+    proof: Proof,
+    actor: Actor,
+    plan: Plan,
+    operation: Uuid,
+    selection: Selection,
+) -> Result<Value, ApiError> {
+    let (fingerprint, originals, locations, total) = match selection {
+        Selection::Previous(value) => {
+            actor.finish().await?;
+            return Ok(value);
+        }
+        Selection::Sources {
+            fingerprint,
+            originals,
+            locations,
+            total,
+        } => (fingerprint, originals, locations, total),
+    };
+    let _slot = db.pdf_processing_slot().await?.ok_or(ApiError(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "Ein PDF-Auftrag läuft bereits. Bitte später erneut versuchen.",
+    ))?;
     actor.pause().await?;
     let probe = tokio::task::spawn_blocking(crate::file_content::scratch_file)
         .await
@@ -348,7 +402,7 @@ async fn export(
     let mut ordered = plan.sources.clone();
     ordered.sort_by_key(|s| s.id);
     for source in &ordered {
-        let row = actor.file(source.id, db.origin()).await?;
+        let row = actor.reader().file(source.id, db.origin()).await?;
         let old = originals
             .iter()
             .find(|v| v["id"] == source.id.to_string())
@@ -391,8 +445,11 @@ async fn create_run(db: Database, request: Request) -> Result<Json<Value>, ApiEr
     let mut plan: Plan = serde_json::from_slice(&raw).map_err(|_| invalid())?;
     plan.validate()?;
     let operation = plan.operation_id.ok_or_else(invalid)?;
+    let proof = Proof::Http(headers);
+    let mut actor = proof.begin(&db).await?;
+    let selection = select(actor.reader(), &plan, operation, db.origin()).await?;
     Ok(Json(
-        export(&db, Proof::Http(headers), plan, operation).await?,
+        export(&db, proof, actor, plan, operation, selection).await?,
     ))
 }
 
@@ -407,37 +464,43 @@ pub(crate) async fn tool(
     if call.name != "lumen_drive_pdf_export" {
         return Err(invalid());
     }
-    let call = match crate::acts::hold(db, call, operation).await? {
-        crate::acts::Hold::Goes(call) => call,
-        crate::acts::Hold::Taken(held) => return Ok(held),
-    };
-    let arguments = call.arguments.clone();
-    let object = arguments.as_object().ok_or_else(invalid)?;
-    if object.len() != 1 || !object.contains_key("plan") {
-        return Err(invalid());
-    }
-    let mut plan: Plan =
-        serde_json::from_value(arguments["plan"].clone()).map_err(|_| invalid())?;
-    if plan.operation_id.is_some() {
-        return Err(invalid());
-    }
-    plan.validate()?;
-    call.pause().await?;
-    let mut value = export(
+    let operation = operation.ok_or_else(invalid)?;
+    crate::acts::staged(
         db,
-        Proof::Tool {
-            invocation,
-            arguments,
+        call,
+        Some(operation),
+        |db, call| {
+            Box::pin(async move {
+                let arguments = call.arguments.clone();
+                let object = arguments.as_object().ok_or_else(invalid)?;
+                if object.len() != 1 || !object.contains_key("plan") {
+                    return Err(invalid());
+                }
+                let mut plan: Plan =
+                    serde_json::from_value(arguments["plan"].clone()).map_err(|_| invalid())?;
+                if plan.operation_id.is_some() {
+                    return Err(invalid());
+                }
+                plan.validate()?;
+                let selection = select(Reader::Tool(call), &plan, operation, db.origin()).await?;
+                Ok((plan, selection))
+            })
         },
-        plan,
-        operation.ok_or_else(invalid)?,
+        |call, (plan, selection)| async move {
+            let proof = Proof::Tool {
+                invocation,
+                arguments: call.arguments.clone(),
+            };
+            let mut value =
+                export(db, proof, Actor::Tool(call), plan, operation, selection).await?;
+            value["open_url"] = json!(format!(
+                "/?app=reader&file={}",
+                value["file"]["id"].as_str().unwrap_or("")
+            ));
+            Ok(value)
+        },
     )
-    .await?;
-    value["open_url"] = json!(format!(
-        "/?app=reader&file={}",
-        value["file"]["id"].as_str().unwrap_or("")
-    ));
-    Ok(value)
+    .await
 }
 
 pub async fn run() -> Result<(), Box<dyn std::error::Error>> {

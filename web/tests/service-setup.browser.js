@@ -40,6 +40,9 @@ async (page, screenshot) => {
     const section = page.locator(".li-form-section").filter({hasText: w.kind});
     await section.getByRole("button", {name: w.connect, exact: true}).click();
     await guide().getByText("https://gmailmcp.googleapis.com", {exact: true}).waitFor();
+    const notice = await guide().innerText();
+    assert(notice.includes("External") && notice.includes("Gemini"), "Only external Google accounts in testing, not Gemini API keys");
+    assert(lang === "de" ? /IP-Adresse.*Heimnetz.*sieben Tagen/s.test(notice) : /IP address.*home network.*seven days/s.test(notice), "Google prerequisites before granting access");
     assert(await guide().locator("li").count() === 3, "the three targets are named");
     await shot(label + "-targets");
     await button(w.allow).click();

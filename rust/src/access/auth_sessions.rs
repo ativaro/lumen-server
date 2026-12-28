@@ -95,13 +95,19 @@ fn forwarded(headers: &HeaderMap) -> Option<IpAddr> {
 }
 
 /// Unauthenticated API writes keep the release origin boundary of the browser API.
-pub(super) fn anonymous(db: &Database, request: &Request) -> Result<String, ApiError> {
-    if request.uri().path().starts_with("/api/")
-        && single_header(request.headers(), "origin") != Some(db.origin.as_str())
-    {
-        return Err(Error::Origin.into());
+pub(super) fn anonymous<'a>(
+    db: &'a Database,
+    request: &'a Request,
+) -> impl Future<Output = Result<String, ApiError>> + 'a {
+    let api = request.uri().path().starts_with("/api/");
+    let headers = request.headers();
+    let peer = peer(request);
+    async move {
+        if api {
+            db.check_origin(headers).await?;
+        }
+        Ok(peer)
     }
-    Ok(peer(request))
 }
 
 fn account_key(peer: &str, subject: &str) -> String {
@@ -193,11 +199,6 @@ pub(super) async fn user(
     mobile: Mobile,
     desktop: bool,
 ) -> Result<RequestTransaction, ApiError> {
-    if !matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS)
-        && single_header(headers, "origin") != Some(db.origin.as_str())
-    {
-        return Err(Error::Origin.into());
-    }
     let mut tx = db.begin(headers, method, Scope::Profile).await?;
     match (&tx.session.device, mobile) {
         (Device::Browser, _) | (Device::Mobile(_), Mobile::Any) => {}
@@ -299,12 +300,20 @@ pub(super) fn path_id(value: &str) -> Result<Uuid, ApiError> {
     value.parse().map_err(|_| invalid())
 }
 
-pub(super) fn cookie(token: &str, max_age: u32) -> String {
-    let secure = std::env::var("LUMEN_COOKIE_SECURE").map_or(true, |value| value == "true");
-    format!(
-        "lumen_session={token}; HttpOnly; Max-Age={max_age}; Path=/; SameSite=strict{}",
-        if secure { "; Secure" } else { "" }
-    )
+// Session writes require a checked Origin. A proxy can only add Secure, never remove it.
+pub(super) fn secure_flag(headers: &HeaderMap) -> &'static str {
+    if single_header(headers, "origin").is_some_and(|origin| origin.starts_with("https://"))
+        || single_header(headers, "x-forwarded-proto") == Some("https")
+        || std::env::var("LUMEN_COOKIE_SECURE").map_or(true, |value| value == "true")
+    {
+        "; Secure"
+    } else {
+        ""
+    }
+}
+
+pub(super) fn cookie(token: &str, max_age: u32, secure: &str) -> String {
+    format!("lumen_session={token}; HttpOnly; Max-Age={max_age}; Path=/; SameSite=strict{secure}")
 }
 
 pub(super) fn reply(status: StatusCode, value: Value, cookie: Option<String>) -> Response {
@@ -517,7 +526,7 @@ pub(super) async fn sign_in(
 }
 
 async fn sign_in_run(db: &Database, request: Request) -> Result<(Uuid, String, String), ApiError> {
-    let peer = anonymous(db, &request)?;
+    let peer = anonymous(db, &request).await?;
     let body = credentials(&object(request, false).await?)?;
     let [window, _] = limit(db, &peer, &body.email).await?;
     // Waited for before the account is read: the check meets the password as it stands then.
@@ -578,11 +587,12 @@ pub(crate) async fn login(
     State(db): State<Database>,
     request: Request,
 ) -> Result<Response, ApiError> {
+    let secure = secure_flag(request.headers());
     let (_, token, csrf) = sign_in(&db, request).await?;
     Ok(reply(
         StatusCode::OK,
         json!({"csrf":csrf}),
-        Some(cookie(&token, 604800)),
+        Some(cookie(&token, 604800, secure)),
     ))
 }
 
@@ -600,21 +610,19 @@ fn registration(body: &Map<String, Value>) -> Result<Registration, ApiError> {
     })
 }
 
-pub(crate) async fn setup(
-    State(db): State<Database>,
-    request: Request,
-) -> Result<Response, ApiError> {
-    let peer = anonymous(&db, &request)?;
-    let body = registration(&object(request, false).await?)?;
-    limit(&db, &peer, "setup").await?;
+async fn verify_setup(db: &Database, peer: &str, value: &str) -> Result<(), ApiError> {
+    let windows = limit(db, peer, "setup").await?;
     let expected = Zeroizing::new(std::env::var("LUMEN_SETUP_TOKEN").unwrap_or_default());
-    if expected.is_empty() || !bool::from(body.token.as_bytes().ct_eq(expected.as_bytes())) {
+    if expected.is_empty() || !bool::from(value.as_bytes().ct_eq(expected.as_bytes())) {
         return Err(ApiError(
             StatusCode::FORBIDDEN,
             "Der Einrichtungscode stimmt nicht.",
         ));
     }
-    let turn = crate::passwords::turn().await?;
+    give_back(db, peer, Some("setup"), &windows).await
+}
+
+async fn setup_lock(db: &Database) -> Result<Transaction<'static, Postgres>, ApiError> {
     let mut tx = db.transaction().await?;
     sqlx::query("SELECT pg_advisory_xact_lock(86249002)")
         .execute(&mut *tx)
@@ -627,6 +635,82 @@ pub(crate) async fn setup(
         return Err(ApiError(
             StatusCode::CONFLICT,
             "Die Einrichtung ist bereits abgeschlossen.",
+        ));
+    }
+    Ok(tx)
+}
+
+pub(crate) async fn restore(
+    State(db): State<Database>,
+    request: Request,
+) -> Result<Response, ApiError> {
+    let peer = anonymous(&db, &request).await?;
+    if request.headers().contains_key(header::AUTHORIZATION)
+        || session_hash(request.headers()).is_ok()
+    {
+        return Err(Error::Scope.into());
+    }
+    let mut body = object(request, false).await?;
+    let token = body.remove("token").ok_or_else(invalid)?;
+    verify_setup(&db, &peer, token.as_str().ok_or_else(invalid)?).await?;
+    let action = body
+        .get("action")
+        .and_then(Value::as_str)
+        .ok_or_else(invalid)?;
+    if !matches!(action, "availability" | "list" | "details" | "restore") {
+        return Err(invalid());
+    }
+    // Serialize acceptance with first account creation. The updater writes
+    // the running marker before it acknowledges the selection.
+    let accepting = action == "restore";
+    let mut tx = if accepting {
+        let mut lock = setup_lock(&db).await?;
+        // The local handover can outlast the regular 15-second idle limit.
+        sqlx::query("SET LOCAL idle_in_transaction_session_timeout = '125s'")
+            .execute(&mut *lock)
+            .await?;
+        lock
+    } else {
+        db.transaction().await?
+    };
+    if sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT FROM users)")
+        .fetch_one(&mut *tx)
+        .await?
+    {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Die Einrichtung ist bereits abgeschlossen.",
+        ));
+    }
+    // Only local acceptance needs the lock. Listing can take several
+    // minutes and acceptance independently checks the empty installation.
+    let lock = if accepting {
+        Some(tx)
+    } else {
+        tx.commit().await?;
+        None
+    };
+    let result = crate::server_backup::request(Value::Object(body)).await?;
+    if let Some(lock) = lock {
+        lock.commit().await?;
+    }
+    Ok(reply(StatusCode::OK, result, None))
+}
+
+pub(crate) async fn setup(
+    State(db): State<Database>,
+    request: Request,
+) -> Result<Response, ApiError> {
+    let secure = secure_flag(request.headers());
+    let peer = anonymous(&db, &request).await?;
+    let body = registration(&object(request, false).await?)?;
+    verify_setup(&db, &peer, &body.token).await?;
+    let turn = crate::passwords::turn().await?;
+    let mut tx = setup_lock(&db).await?;
+    if crate::server_updates::restoring() {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Lumen holt die Sicherung gerade zurück.",
         ));
     }
     let id = match create_user(
@@ -654,7 +738,7 @@ pub(crate) async fn setup(
     Ok(reply(
         StatusCode::OK,
         json!({"csrf":csrf}),
-        Some(cookie(&token, 604800)),
+        Some(cookie(&token, 604800, secure)),
     ))
 }
 
@@ -662,7 +746,8 @@ pub(crate) async fn accept(
     State(db): State<Database>,
     request: Request,
 ) -> Result<Response, ApiError> {
-    let peer = anonymous(&db, &request)?;
+    let secure = secure_flag(request.headers());
+    let peer = anonymous(&db, &request).await?;
     let body = registration(&object(request, false).await?)?;
     let windows = limit(&db, &peer, "invite").await?;
     let turn = crate::passwords::turn().await?;
@@ -699,7 +784,7 @@ pub(crate) async fn accept(
     Ok(reply(
         StatusCode::OK,
         json!({"csrf":csrf}),
-        Some(cookie(&token, 604800)),
+        Some(cookie(&token, 604800, secure)),
     ))
 }
 
@@ -721,34 +806,29 @@ pub(crate) async fn logout(
     Ok(reply(
         StatusCode::OK,
         json!({"ok":true}),
-        Some("lumen_session=\"\"; expires=Thu, 01 Jan 1970 00:00:00 GMT; Max-Age=0; Path=/; SameSite=lax".into()),
+        Some(format!(
+            "lumen_session=\"\"; expires=Thu, 01 Jan 1970 00:00:00 GMT; Max-Age=0; Path=/; SameSite=lax{}",
+            secure_flag(&headers)
+        )),
     ))
 }
 
 // Take the setup/administration lock BEFORE session_transaction locks the actor.
 // Otherwise two administrators could each hold the other's target FOR SHARE.
-async fn admin(
+pub(super) async fn admin(
     db: &Database,
     headers: &HeaderMap,
     method: &Method,
 ) -> Result<RequestTransaction, ApiError> {
     let tx = if method == Method::POST {
-        if single_header(headers, "origin") != Some(db.origin.as_str()) {
-            return Err(Error::Origin.into());
-        }
+        db.check_origin(headers).await?;
         let hash = session_hash(headers)?;
         let mut tx = db.transaction().await?;
         sqlx::query("SELECT pg_advisory_xact_lock(86249002)")
             .execute(&mut *tx)
             .await?;
         let mut request = db
-            .session_transaction(
-                tx,
-                &hash,
-                Some(single_header(headers, "x-lumen-csrf").unwrap_or("")),
-                Scope::Profile,
-                true,
-            )
+            .session_transaction(tx, &hash, Some((headers, true)), Scope::Profile, true)
             .await?;
         sqlx::query("RESET ROLE")
             .execute(request.connection())
@@ -822,6 +902,7 @@ pub(crate) async fn invite(
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     let mut tx = admin(&db, &headers, &Method::POST).await?;
+    let main = Database::main_on(tx.connection(), db.origin()).await?;
     let token = token(32)?;
     let owner = tx.session.id;
     sqlx::query("INSERT INTO invitations VALUES ($1,$2,clock_timestamp()+interval '2 days',false)")
@@ -836,7 +917,7 @@ pub(crate) async fn invite(
     tx.commit().await?;
     Ok(reply(
         StatusCode::OK,
-        json!({"token":token,"expires_hours":48}),
+        json!({"token":token,"expires_hours":48,"main_address":main}),
         None,
     ))
 }
@@ -871,7 +952,8 @@ async fn password_link_run(
     if !active {
         return Err(CHANGED);
     }
-    let link = super::auth_security::new_link(tx.connection(), person, &db.origin).await?;
+    let main = Database::main_on(tx.connection(), db.origin()).await?;
+    let link = super::auth_security::new_link(tx.connection(), person, &main).await?;
     let made: i64 = sqlx::query_scalar("INSERT INTO people_history(actor_id,target_id,kind) VALUES ($1,$2,'password_link') RETURNING id")
         .bind(owner)
         .bind(person)

@@ -1,3 +1,4 @@
+import { desktopRequirements } from "./desktop-requirements";
 import { useEffect, useRef, useState } from "react";
 import { Check, Link, Monitor, Plus, ShieldCheck, X } from "lucide-react";
 import { api } from "./api";
@@ -84,6 +85,9 @@ export function DevicePairing({
           <X size={22} />
         </button>
       </div>
+      <p className="muted">{desktopRequirements()}{" "}
+        <a href="https://github.com/ativaro/lumen" target="_blank" rel="noopener noreferrer">{tr("Lumen Desktop und Installationsanleitung auf GitHub")}</a>
+      </p>
       <p className="muted">
         {tr(
           "Verbinde deinen Desktop und bestätige Server, Konto und Fähigkeiten einmal in Lumen.",

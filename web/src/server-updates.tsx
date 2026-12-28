@@ -11,7 +11,7 @@ import {
 } from "lucide-react";
 import { AppIcon } from "./app-icon";
 import { api } from "./api";
-import { tr, locale } from "./i18n";
+import { tr, locale, uiLanguage } from "./i18n";
 import about from "../../server/lumen_about.json";
 import { News } from "./news-list";
 import "./server-updates.css";
@@ -276,7 +276,7 @@ export function ServerUpdates({ active: visible = true, before }: {
   const translated = /^Lumen-News-(\w+): (.+)$/gm;
   const minimum = notes.match(metadata)?.[1],
     impact = notes.match(impactLine)?.[1],
-    own = [...notes.matchAll(translated)].filter((line) => locale().startsWith(line[1])).map((line) => line[2]),
+    own = [...notes.matchAll(translated)].filter((line) => uiLanguage() === line[1]).map((line) => line[2]),
     plain = notes.replace(metadata, "").replace(impactLine, "").replace(translated, ""),
     changes = own.length ? own : plain.split("\n").filter((line) => line.trim());
   const devices = s?.devices ?? [],
@@ -295,7 +295,7 @@ export function ServerUpdates({ active: visible = true, before }: {
   const consequences = JSON.stringify([deviceRisk, s?.mode, s?.returnable]);
   // After a way back the page is older than the sentence, so it brings its English along. One without is the
   // update service's own, whose English is in the catalogue.
-  const why = s?.reason ? (s.reason.en && !locale().startsWith("de") ? s.reason.en : tr(s.reason.de)) : "";
+  const why = s?.reason ? (s.reason.en && uiLanguage() === "en" ? s.reason.en : tr(s.reason.de)) : "";
   function open(panel: Panel, target = candidate) {
     setDialog({ panel, target, offer: s?.offer, impact: consequences });
     setMode(s?.mode ?? "notify");
@@ -312,7 +312,7 @@ export function ServerUpdates({ active: visible = true, before }: {
       return [
         failedTitle,
         ...(why ? [why] : []),
-        tr("Lumen bleibt vorerst geschlossen. Jemand muss am Server nachsehen. Deine Daten und die Sicherung bleiben erhalten."),
+        tr("Lumen bleibt vorerst geschlossen. Jemand muss am Server nachsehen."),
       ];
     if (phase === "opening_failed")
       return [tr("Lumen ist noch nicht wieder offen"), tr("Jemand muss am Server nachsehen. Deine Daten bleiben erhalten.")];
@@ -414,10 +414,15 @@ export function ServerUpdates({ active: visible = true, before }: {
       {tr("Abbrechen")}
     </button>
   );
+  const backup = tr("Lumen ist dabei kurz nicht erreichbar. Vorher sichert Lumen, was es für den Weg zurück braucht.");
   // What the one confirmation says, for now and for later alike.
+  const databaseCopy = s?.manager === "kubernetes" && (
+    <p>{tr("Lumen kopiert die Datenbank auf demselben Datenbankserver. Dateien werden nicht mitgesichert.")}</p>
+  );
   const effects = (
     <>
-      <p>{tr("Lumen ist dabei kurz nicht erreichbar. Vorher sichert Lumen, was es für den Weg zurück braucht.")}</p>
+      <p>{backup}</p>
+      {databaseCopy}
       <p>
         {scheduling ? (
           <>
@@ -747,7 +752,8 @@ export function ServerUpdates({ active: visible = true, before }: {
                   </select>
                 </label>
               )}
-              <p>{tr("Vor jedem Update wird die neue Version geprüft und deine Daten gesichert.")}</p>
+              <p>{tr("Vor jedem Update prüft Lumen die neue Version.")} {backup}</p>
+              {databaseCopy}
               <footer>
                 {cancel}
                 <button

@@ -99,6 +99,7 @@ pub(crate) async fn register(
     {
         return Err(invalid());
     }
+    let address = db.request_address(&headers).await?;
     let (mut tx, who) = actor(&db, &headers, &Method::PUT).await?;
     lock(&mut tx, who.device).await?;
     if setting(&mut tx, &who).await?.0 != body.revision {
@@ -112,8 +113,8 @@ pub(crate) async fn register(
     }
     let cipher = sealed(&body.token)?;
     let voip = body.voip_token.as_deref().map(sealed).transpose()?;
-    let revision:i64=sqlx::query_scalar("INSERT INTO mobile_push_tokens(device_id,user_id,session_hash,permissions_revision,token_cipher,voip_cipher,revision) VALUES($1,$2,$3,$4,$5,$6,1) ON CONFLICT(device_id) DO UPDATE SET session_hash=excluded.session_hash,permissions_revision=excluded.permissions_revision,token_cipher=excluded.token_cipher,voip_cipher=excluded.voip_cipher,revision=mobile_push_tokens.revision+1,updated=clock_timestamp() RETURNING revision")
-        .bind(who.device).bind(tx.session.id).bind(who.proof).bind(who.permissions).bind(cipher).bind(voip).fetch_one(tx.connection()).await?;
+    let revision:i64=sqlx::query_scalar("INSERT INTO mobile_push_tokens(device_id,user_id,session_hash,permissions_revision,token_cipher,voip_cipher,revision,server_address) VALUES($1,$2,$3,$4,$5,$6,1,$7) ON CONFLICT(device_id) DO UPDATE SET session_hash=excluded.session_hash,permissions_revision=excluded.permissions_revision,token_cipher=excluded.token_cipher,voip_cipher=excluded.voip_cipher,server_address=excluded.server_address,revision=mobile_push_tokens.revision+1,updated=clock_timestamp() RETURNING revision")
+        .bind(who.device).bind(tx.session.id).bind(who.proof).bind(who.permissions).bind(cipher).bind(voip).bind(address).fetch_one(tx.connection()).await?;
     tx.commit().await?;
     Ok(Json(
         json!({"available":true,"enabled":true,"revision":revision}),
@@ -125,7 +126,7 @@ pub(crate) async fn unregister(
 ) -> Result<Json<Value>, ApiError> {
     let (mut tx, who) = actor(&db, &headers, &Method::DELETE).await?;
     lock(&mut tx, who.device).await?;
-    let revision:i64=sqlx::query_scalar("INSERT INTO mobile_push_tokens(device_id,user_id,session_hash,permissions_revision,token_cipher,revision) VALUES($1,$2,$3,$4,NULL,1) ON CONFLICT(device_id) DO UPDATE SET token_cipher=NULL,voip_cipher=NULL,revision=mobile_push_tokens.revision+1,updated=clock_timestamp() RETURNING revision")
+    let revision:i64=sqlx::query_scalar("INSERT INTO mobile_push_tokens(device_id,user_id,session_hash,permissions_revision,token_cipher,revision) VALUES($1,$2,$3,$4,NULL,1) ON CONFLICT(device_id) DO UPDATE SET token_cipher=NULL,voip_cipher=NULL,server_address='',revision=mobile_push_tokens.revision+1,updated=clock_timestamp() RETURNING revision")
         .bind(who.device).bind(tx.session.id).bind(who.proof).bind(who.permissions).fetch_one(tx.connection()).await?;
     tx.commit().await?;
     Ok(Json(

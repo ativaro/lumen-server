@@ -1,3 +1,4 @@
+import { accountFetch } from "./account-request.ts";
 import { useEffect, useRef, useState } from "react";
 import type {PDFDocumentProxy} from "pdfjs-dist";
 import { getDocument } from "./pdf-runtime";
@@ -30,7 +31,7 @@ export default function PDFWorkshop({files,initial,close,saved}:{files:File[];in
     if(choices.length+sources.length>20||choices.reduce((n,f)=>n+f.size,0)+sources.reduce((n,f)=>n+f.size,0)>64*1024**2)throw Error(tr("Bitte bis zu 20 PDFs mit insgesamt 64 MiB auswählen."));
     for(const f of choices){if(nextSources.some(s=>s.id===f.id))continue;
       const metadata=await api<File>("/files/"+f.id,undefined,undefined,signal);if(metadata.revision!==f.revision)throw Error(tr("Die Quelldatei wurde geändert. Bitte neu auswählen."));
-      const response=await fetch(`/api/files/${f.id}/content`,{signal});if(!response.ok)throw Error(tr("PDF konnte nicht geladen werden."));
+      const response=await accountFetch(`/api/files/${f.id}/content`,{signal});if(!response.ok)throw Error(tr("PDF konnte nicht geladen werden."));
       const bytes=await response.arrayBuffer();if(bytes.byteLength>64*1024**2)throw Error(tr("Die PDF ist zu groß."));
       const task=getDocument({data:bytes,enableXfa:false,useSystemFonts:false,cMapUrl:"/pdfjs/cmaps/",cMapPacked:true,standardFontDataUrl:"/pdfjs/standard_fonts/"});loadingTasks.current.add(task);const doc=await task.promise;
       if(doc.numPages+pages.length+added.length>2000){await task.destroy();throw Error(tr("Maximal 2.000 Ausgabeseiten."));}

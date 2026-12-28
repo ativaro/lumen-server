@@ -1,10 +1,11 @@
+import { accountZone } from "./account-zone.ts";
 import { useEffect, useRef, useState } from "react";
 import { Check, Copy } from "lucide-react";
 import { api } from "./api";
-import { tr, locale } from "./i18n";
+import { tr, locale, wallTime } from "./i18n";
 import { connectionPlace } from "./remote-mcp";
 import { eventOutcomes, type Action, type Routine } from "./routines";
-import { daytime } from "./routine-words";
+import { daytime, daytimeLabel, routineTime } from "./routine-words";
 import { chatTitles, type ChatChoice } from "./routine-chat";
 import type { InboxAccount } from "./inbox-accounts";
 
@@ -14,8 +15,8 @@ const inboxName = (account: InboxAccount) => account.title && account.title !== 
 
 const clocks: Record<string, [string, string]> = { morning: ["07:00", "*"], workday: ["08:00", "1-5"], evening: ["21:00", "*"], sunday: ["18:00", "0"] };
 const starts = [
-  ["morning", "Jeden Morgen · 7 Uhr"], ["workday", "Werktags · 8 Uhr"], ["evening", "Jeden Abend · 21 Uhr"], ["sunday", "Sonntagabend · 18 Uhr"],
-  ["daytime", "Stündlich · 8 bis 21 Uhr"],
+  ["morning", "Jeden Morgen · {0}"], ["workday", "Werktags · {0}"], ["evening", "Jeden Abend · {0}"], ["sunday", "Sonntagabend · {0}"],
+  ["daytime", "Stündlich · {0} bis {1}"],
   ["external", "Wenn mein Haus etwas meldet"], ["document.changed", "Wenn sich eine Notiz ändert"], ["file.created", "Wenn eine neue Datei kommt"], ["mail.received", "Wenn neue Mail kommt"],
   ["chat.message", "Wenn in einem Chat geschrieben wird"], ["meeting.ended", "Wenn eine Besprechung mit Mitschrift endet"],
   ["other", "Andere Zeit …"],
@@ -69,7 +70,7 @@ export function RoutineEditor({ action, routine, ask, onDirty, onClose, chats, c
     trigger: routine?.trigger ?? (watch ? "chat.message" : "schedule"), interval: String(routine?.interval_minutes ?? 1440),
     at: simple ? cron[1].padStart(2, "0") + ":" + cron[0].padStart(2, "0") : "09:00", days: simple ? cron[4] : "*",
     custom: !!routine && !simple, other: false, cron: routine?.cron ?? "0 9 * * *",
-    timezone: routine?.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
+    timezone: routine?.timezone ?? accountZone(),
     only_new: routine?.only_new ?? false,
     check_command: routine?.check_command ?? "",
     senders: (routine?.senders ?? []).join(", "),
@@ -86,6 +87,7 @@ export function RoutineEditor({ action, routine, ask, onDirty, onClose, chats, c
   const [chosen, setChosen] = useState<Set<string>>(new Set());
   const [consent, setConsent] = useState(false);
   const [preview, setPreview] = useState<string[]>([]);
+  const previewRequest = useRef(0);
   const [busy, setBusy] = useState(false);
   const [saved, setSaved] = useState<Routine | null>(null);
   const [secret, setSecret] = useState<{ url: string; token: string } | null>(null);
@@ -93,7 +95,12 @@ export function RoutineEditor({ action, routine, ask, onDirty, onClose, chats, c
   const [tested, setTested] = useState("");
   const [copied, setCopied] = useState("");
   const created = useRef(routine?.id ?? "");
-  const set = (patch: Partial<typeof form>) => { setForm(old => ({ ...old, ...patch })); onDirty(true); };
+  const set = (patch: Partial<typeof form>) => {
+    previewRequest.current++;
+    setPreview([]);
+    setForm(old => ({ ...old, ...patch }));
+    onDirty(true);
+  };
 
   useEffect(() => {
     api<Choice[]>("/documents?kind=note&ai_only=true").then(setNotes, () => setNotes([]));
@@ -162,6 +169,16 @@ export function RoutineEditor({ action, routine, ask, onDirty, onClose, chats, c
       source_ids: [...sources], service_ids: [...serviceIds],
     };
   };
+  const checkTimes = () => action(async () => {
+    const request = ++previewRequest.current;
+    setPreview([]);
+    try {
+      const result = await api<{ next_runs: string[] }>("/routines/preview", body());
+      if (request === previewRequest.current) setPreview(result.next_runs);
+    } catch (error) {
+      if (request === previewRequest.current) throw error;
+    }
+  });
   const missing = [
     form.name.trim() === "" && "ein Name",
     form.prompt.trim() === "" && "die Anweisung",
@@ -178,8 +195,8 @@ export function RoutineEditor({ action, routine, ask, onDirty, onClose, chats, c
     : Object.keys(clocks).find(id => clocks[id][0] === form.at && clocks[id][1] === form.days) ?? "other";
   const startText = form.trigger === "interval" ? every(form.interval)
     : form.trigger !== "schedule" ? tr(label(starts, form.trigger))
-    : start === "daytime" ? tr(label(starts, start))
-    : form.custom ? form.cron : tr(label(days, form.days)) + ", " + form.at;
+    : start === "daytime" ? daytimeLabel()
+    : form.custom ? form.cron : tr(label(days, form.days)) + ", " + wallTime(form.at);
   const where = mail ? inboxText : chatted && form.chat ? chats?.find(row => row.id === form.chat)?.title ?? chatTitles[form.chat] ?? "" : "";
   const skips = clock && form.only_new ? " · " + tr("nur wenn es Neues gibt")
     : (where ? " · " + where : "") + (senders.length ? " · " + tr("nur von {0}").replace("{0}", senders.join(", ")) : "") + (words.length ? " · " + tr("mit {0}").replace("{0}", words.join(", ")) : "");
@@ -234,9 +251,11 @@ export function RoutineEditor({ action, routine, ask, onDirty, onClose, chats, c
     }).finally(() => setBusy(false));
   };
 
-  const chips = (name: string, options: string[][], current: string, pick: (id: string) => void) => (
+  const startLabel = (id: string, text: string) => id === "daytime" ? daytimeLabel()
+    : clocks[id] ? tr(text).replace("{0}", wallTime(clocks[id][0])) : tr(text);
+  const chips = (name: string, options: string[][], current: string, pick: (id: string) => void, show = (_: string, text: string) => tr(text)) => (
     <div className="routine-chips" role="group" aria-label={tr(name)}>
-      {options.map(([id, text]) => <button key={id} type="button" aria-pressed={current === id} onClick={() => pick(id)}>{tr(text)}</button>)}
+      {options.map(([id, text]) => <button key={id} type="button" aria-pressed={current === id} onClick={() => pick(id)}>{show(id, text)}</button>)}
     </div>
   );
   if (!picked) return (
@@ -289,7 +308,7 @@ export function RoutineEditor({ action, routine, ask, onDirty, onClose, chats, c
             </label>
 
             <h2>{tr("Wann soll sie starten?")}</h2>
-            {chips("Start", starts, start, id => set(id === "other" ? { trigger: form.trigger === "interval" ? "interval" : "schedule", other: true } : startPatch(id)))}
+            {chips("Start", starts, start, id => set(id === "other" ? { trigger: form.trigger === "interval" ? "interval" : "schedule", other: true } : startPatch(id)), startLabel)}
             {start === "other" && (
               <div className="routine-flow-fields">
                 {chips("Art des Zeitplans", [["schedule", "Feste Uhrzeit"], ["interval", "In festem Abstand"]], form.trigger, id => set({ trigger: id, other: true }))}
@@ -326,9 +345,8 @@ export function RoutineEditor({ action, routine, ask, onDirty, onClose, chats, c
               : (
               <div className="routine-flow-check">
                 <div><span><strong>{tr("Nächste Termine")}</strong><small>{tr("So würde die Routine mit diesen Angaben starten.")}</small></span>
-                  <button type="button" className="secondary" disabled={busy} onClick={() => action(async () =>
-                    setPreview((await api<{ next_runs: string[] }>("/routines/preview", body())).next_runs))}>{tr("Termine prüfen")}</button></div>
-                {preview.length > 0 && <p role="status">{preview.map(time => new Date(time).toLocaleString(locale())).join(" · ")}</p>}
+                  <button type="button" className="secondary" disabled={busy} onClick={checkTimes}>{tr("Termine prüfen")}</button></div>
+                {preview.length > 0 && <p role="status">{preview.map(time => routineTime(time, form.timezone)).join(" · ")}</p>}
               </div>
               )}
             {clock && (
@@ -471,7 +489,7 @@ export function RoutineEditor({ action, routine, ask, onDirty, onClose, chats, c
         {saved && (
           <div className="routine-flow-step">
             <h2>{tr(external ? "Mit deinem Haus verbinden" : "Gespeichert")}</h2>
-            {!external && <p role="status">{tr(saved.enabled && saved.schedule_invalid ? "Zeitplan ungültig – bitte korrigieren. Die Routine startet erst wieder mit einem neuen Zeitplan." : saved.enabled ? "Die Routine ist aktiv." : "Die Routine ist gespeichert und pausiert.")} {saved.enabled && !saved.schedule_invalid && saved.next_run ? tr("Nächster Lauf: ") + new Date(saved.next_run).toLocaleString(locale()) : ""}</p>}
+            {!external && <p role="status">{tr(saved.enabled && saved.schedule_invalid ? "Zeitplan ungültig – bitte korrigieren. Die Routine startet erst wieder mit einem neuen Zeitplan." : saved.enabled ? "Die Routine ist aktiv." : "Die Routine ist gespeichert und pausiert.")} {saved.enabled && !saved.schedule_invalid && saved.next_run ? tr("Nächster Lauf: ") + routineTime(saved.next_run, saved.timezone) + " · " + saved.timezone : ""}</p>}
             {external && (
               <>
                 <div className="routine-flow-secrets">
@@ -532,7 +550,7 @@ export function RoutineEditor({ action, routine, ask, onDirty, onClose, chats, c
       <aside className="routine-flow-summary" aria-label={tr("Zusammenfassung")}>
         <p className="eyebrow">{tr("SO LÄUFT ES AB")}</p>
         <dl>
-          <dt>{tr("Start")}</dt><dd>{startText}{skips}</dd>
+          <dt>{tr("Start")}</dt><dd>{startText}{clock && " · " + form.timezone}{skips}</dd>
           <dt>{tr("Routine")}</dt><dd><strong>{form.name || tr("Noch ohne Namen")}</strong><span className="muted">{form.prompt}</span></dd>
           <dt>{tr("Darf benutzen")}</dt><dd>{used.length ? used.map(c => c.title).join(", ") : tr("Keinen Dienst im Hintergrund")}</dd>
           <dt>{tr("Ruhezeit")}</dt><dd>{quietText(quiet, external)}</dd>

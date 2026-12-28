@@ -154,11 +154,23 @@ fn shown(row: &Value, area: &str) -> Level {
 
 /// The level that holds for one area right now.
 pub(crate) async fn level(tx: &mut RequestTransaction, area: &str) -> Result<Level, ApiError> {
+    strictest(tx, &[area]).await
+}
+
+async fn strictest(tx: &mut RequestTransaction, areas: &[&str]) -> Result<Level, ApiError> {
+    if areas.is_empty() {
+        return Err(invalid());
+    }
     let row = stored(tx).await?;
-    let level = row[area]
-        .as_str()
-        .and_then(Level::parse)
-        .ok_or_else(invalid)?;
+    let mut level = Level::Unasked;
+    for &area in areas {
+        level = level.min(
+            row[area]
+                .as_str()
+                .and_then(Level::parse)
+                .ok_or_else(invalid)?,
+        );
+    }
     Ok(effective(level, row["autonomous"] == true))
 }
 
@@ -779,6 +791,38 @@ pub(crate) enum Hold {
     Taken(Value),
 }
 
+pub(crate) async fn hold(
+    db: &Database,
+    call: ToolCall,
+    operation: Option<Uuid>,
+) -> Result<Hold, ApiError> {
+    hold_with(db, call, operation, |db, step| {
+        Box::pin(crate::tool::in_transaction(db, step, operation, None))
+    })
+    .await
+}
+
+/// A borrowed call can only prepare the change. Only the owner can commit,
+/// release locks, reserve a place, or ask a service to carry it out.
+pub(crate) async fn staged<T, F: Future<Output = Result<Value, ApiError>>>(
+    db: &Database,
+    call: ToolCall,
+    operation: Option<Uuid>,
+    prepare: impl for<'a> Fn(
+        &'a Database,
+        &'a mut ToolCall,
+    ) -> futures_util::future::BoxFuture<'a, Result<T, ApiError>>,
+    finish: impl FnOnce(ToolCall, T) -> F,
+) -> Result<Value, ApiError> {
+    match hold_with(db, call, operation, &prepare).await? {
+        Hold::Taken(answer) => Ok(answer),
+        Hold::Goes(mut call) => {
+            let prepared = prepare(db, &mut call).await?;
+            finish(call, prepared).await
+        }
+    }
+}
+
 /// A change waits for her yes where she has not given it before (`offered`, `Wait`), and runs with its way back where
 /// she has: after the call of a run that has read what is not hers, in every kind of run alike. A run she watches
 /// changes at once until it reads foreign content. A run nobody watches follows the level of the tool's area (the
@@ -787,10 +831,14 @@ pub(crate) enum Hold {
 /// tool brings, but only where one exists and nothing foreign was read: a change that cannot be taken back is never made
 /// without her yes. The step is the receipt; it commits before the tool is reached, and the tool then runs as itself
 /// (`acts_tool`). What the tool refuses by itself it refuses here too.
-pub(crate) async fn hold(
+async fn hold_with<T>(
     db: &Database,
     mut call: ToolCall,
     operation: Option<Uuid>,
+    prepare: impl for<'a> FnOnce(
+        &'a Database,
+        &'a mut ToolCall,
+    ) -> futures_util::future::BoxFuture<'a, Result<T, ApiError>>,
 ) -> Result<Hold, ApiError> {
     let (Some(task), Some(operation)) = (call.task_id(), operation) else {
         return Ok(Hold::Goes(call));
@@ -861,15 +909,8 @@ pub(crate) async fn hold(
             return Ok(Hold::Goes(call));
         }
         // A call over several areas is judged by the strictest of them.
-        let mut strictest = Level::Unasked;
         let areas = held_areas(spec, Some(&call.arguments));
-        if areas.is_empty() {
-            return Err(invalid());
-        }
-        for area in areas {
-            strictest = strictest.min(level(&mut call.request, area).await?);
-        }
-        match strictest {
+        match strictest(&mut call.request, &areas).await? {
             Level::Read => return Err(ApiError(StatusCode::FORBIDDEN, AREA_READS)),
             Level::Confirm => wait = Wait::Level,
             Level::Unasked if foreign => {}
@@ -886,10 +927,7 @@ pub(crate) async fn hold(
         }
     }
     // What the tool itself refuses, holding it does not allow: the rule of conversations others read.
-    call.workflow(db).await?;
-    if !run {
-        crate::routines::rehearse(db, &mut call).await?;
-    }
+    call.check_step_workflow(db).await?;
     // The step is stored as the program writes it; every list says it in the language of whoever reads it (the web's
     // `tr`, for the app `english::for_the_app`), so a change of language is followed by the steps she already has.
     let input = Input {
@@ -907,39 +945,82 @@ pub(crate) async fn hold(
         .bind(task)
         .fetch_one(call.request.connection())
         .await?;
-    if run {
-        // The same call twice is one step: a retry gets what the first one left, and is never made again.
-        if let Some(known) = act(&mut call.request, operation, false).await? {
+    if !run && let Some(known) = same_proposal(&mut call.request, turn, &input.step).await? {
+        // No mark on the receipt: nothing was made, and an answer that gets lost must not read as done.
+        call.pause().await?;
+        return Ok(Hold::Taken(
+            json!({"done": false, "act": known, "status": wait.told()}),
+        ));
+    }
+    if let Some(known) = act(&mut call.request, operation, false).await? {
+        // A retry gets what the first call left, without trying or making it again.
+        if run {
             call.finish().await?;
             return Ok(Hold::Taken(ran(&known)));
         }
+    } else {
+        // A waiting change may depend on a step that still needs her permission.
+        // A change made now must stand on its own, even when another step waits.
+        if let Some(reason) =
+            crate::tool::rehearse(&mut call, async |step| prepare(db, step).await).await?
+            && (run || !has_waiting_step(&mut call.request, turn).await?)
+        {
+            return Err(reason);
+        }
         // Locked before it is stored as being made (`tidy`).
-        let working = db.step_lock(operation).await?.ok_or_else(invalid)?;
+        let working = if run {
+            Some(db.step_lock(operation).await?.ok_or_else(invalid)?)
+        } else {
+            None
+        };
         propose(
             &mut call.request,
             operation,
             turn,
             ("tool", area),
             &input,
-            false,
+            !run,
         )
         .await?;
-        remember(&mut call.request, operation).await?;
-        let actor = call.request.session.id;
-        // The step is stored as being made: what it comes to is its own to say.
-        call.note(json!({"stands":false,"left":true})).await?;
-        call.into_request().commit().await?;
-        let who = crate::acts_house::Principal::Actor(actor);
-        // The tool runs as itself with nothing of this call held: it may sign in at a mail server.
-        let row = crate::acts_tool::run(db, who, operation, working).await?;
-        // As `finish`: a run that has ended meanwhile is told so.
-        let mut after = db.mcp_actor(actor).await?;
-        crate::access::leased(&mut after, task).await?;
-        after.commit().await?;
-        return Ok(Hold::Taken(ran(&row)));
+        if let Some(working) = working {
+            remember(&mut call.request, operation).await?;
+            let actor = call.request.session.id;
+            // The step is stored as being made: what it comes to is its own to say.
+            call.note(json!({"stands":false,"left":true})).await?;
+            call.into_request().commit().await?;
+            let who = crate::acts_house::Principal::Actor(actor);
+            // The tool runs as itself with nothing of this call held: it may sign in at a mail server.
+            let row = crate::acts_tool::run(db, who, operation, working).await?;
+            // As `finish`: a run that has ended meanwhile is told so.
+            let mut after = db.mcp_actor(actor).await?;
+            crate::access::leased(&mut after, task).await?;
+            after.commit().await?;
+            return Ok(Hold::Taken(ran(&row)));
+        }
     }
-    // The same change asked for twice waits once, as long as the first can still be allowed.
-    let mut runs: Vec<Uuid> = crate::taskexec_resume::earlier_runs(&mut call.request, turn)
+    // All this commit does is ask her, also for a tool that goes elsewhere.
+    call.note(json!({"asked":true})).await?;
+    call.finish().await?;
+    Ok(Hold::Taken(
+        json!({"done": false, "act": operation, "status": wait.told()}),
+    ))
+}
+
+/// As in `task_control::ends`, count the steps on this turn and all its parts.
+async fn has_waiting_step(tx: &mut RequestTransaction, turn: Uuid) -> Result<bool, ApiError> {
+    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM acts a JOIN tasks t ON t.id=a.task_id WHERE a.user_id=lumen_uid() AND a.state='proposed' AND a.expires>clock_timestamp() AND t.state<>'cancelled' AND (a.task_id=$1 OR lumen_root(a.task_id)=$1))")
+        .bind(turn)
+        .fetch_one(tx.connection())
+        .await?)
+}
+
+/// The same change asked for twice waits once, as long as the first can still be allowed.
+async fn same_proposal(
+    tx: &mut RequestTransaction,
+    turn: Uuid,
+    step: &Value,
+) -> Result<Option<Uuid>, ApiError> {
+    let mut runs: Vec<Uuid> = crate::taskexec_resume::earlier_runs(tx, turn)
         .await?
         .into_iter()
         .map(|run| run.0)
@@ -947,37 +1028,19 @@ pub(crate) async fn hold(
     runs.push(turn);
     let known: Option<(Uuid, Uuid, bool)> = sqlx::query_as("SELECT a.id,a.task_id,t.state IN ('completed','failed','interrupted','paused') FROM acts a JOIN tasks t ON t.id=a.task_id WHERE a.user_id=lumen_uid() AND a.task_id=ANY($1) AND t.state<>'cancelled' AND a.kind='tool' AND a.state='proposed' AND a.step=$2 AND a.expires>clock_timestamp() ORDER BY a.task_id=$3 DESC LIMIT 1")
         .bind(runs)
-        .bind(SqlJson(&input.step))
+        .bind(SqlJson(step))
         .bind(turn)
-        .fetch_optional(call.request.connection())
+        .fetch_optional(tx.connection())
         .await?;
     if let Some((known, stood, ended)) = known {
         // The step stands on the run that asks last, so that this one says that something waits; a run still at work
         // keeps its own.
         if ended && stood != turn {
-            moved(&mut call.request, known, stood, turn).await?;
+            moved(tx, known, stood, turn).await?;
         }
-        // No mark on the receipt: nothing was made, and an answer that gets lost must not read as done.
-        call.pause().await?;
-        return Ok(Hold::Taken(
-            json!({"done": false, "act": known, "status": wait.told()}),
-        ));
+        return Ok(Some(known));
     }
-    propose(
-        &mut call.request,
-        operation,
-        turn,
-        ("tool", area),
-        &input,
-        true,
-    )
-    .await?;
-    // All this commit does is ask her, also for a tool that goes elsewhere.
-    call.note(json!({"asked":true})).await?;
-    call.finish().await?;
-    Ok(Hold::Taken(
-        json!({"done": false, "act": operation, "status": wait.told()}),
-    ))
+    Ok(None)
 }
 
 /// A step that still waits goes over from the ended run `from` to `to`, which asked for the same change again: its
@@ -1018,9 +1081,6 @@ async fn propose(
     input: &Input,
     asked: bool,
 ) -> Result<(), ApiError> {
-    if act(tx, id, false).await?.is_some() {
-        return Ok(());
-    }
     sqlx::query("INSERT INTO acts(id,user_id,task_id,kind,area,title,why,step,asked,state) VALUES($1,lumen_uid(),$2,$3,$4,$5,$6,$7,$8,$9)")
         .bind(id)
         .bind(task)
@@ -1057,6 +1117,9 @@ pub(crate) async fn quiet(
             .collect(),
         step,
     };
+    if act(tx, id, false).await?.is_some() {
+        return Ok(());
+    }
     propose(tx, id, task, ("quiet", "tasks"), &input, true).await
 }
 
@@ -2453,7 +2516,10 @@ async fn take_back(db: &Database, headers: &HeaderMap, id: Uuid) -> Result<Json<
 
 /// Before any card: only a step of hers that was made and has a way back, and in a run nobody watches only where the
 /// area of that step may change (`hold` asks the level of the tool that takes it back).
-pub(crate) async fn check_undo(call: &mut ToolCall) -> Result<Uuid, ApiError> {
+async fn authorize_undo(
+    call: &mut ToolCall,
+    origin: &str,
+) -> Result<(Uuid, Value, String), ApiError> {
     // Only a run takes a step back here; her button is the app's.
     call.task_id().ok_or_else(invalid)?;
     let id: Uuid = call.arguments["step"]
@@ -2470,10 +2536,10 @@ pub(crate) async fn check_undo(call: &mut ToolCall) -> Result<Uuid, ApiError> {
             "Mit step geht nur action undo, ohne andere Angaben.",
         ));
     }
-    let row = act(&mut call.request, id, false)
+    let row = act(&mut call.request, id, true)
         .await?
         .ok_or_else(missing)?;
-    way_of(&row)?;
+    let way = way_of(&row)?;
     // The rights of the step's own tool count, as if the run made that change itself.
     if row["kind"] != "quiet"
         && !row["step"]["tool"]
@@ -2482,42 +2548,121 @@ pub(crate) async fn check_undo(call: &mut ToolCall) -> Result<Uuid, ApiError> {
     {
         return Err(crate::access::Error::DeviceCapability.into());
     }
-    let area = row["area"].as_str().unwrap_or_default();
-    if !call.watched()
-        && AREAS.contains(&area)
-        && level(&mut call.request, area).await? == Level::Read
-    {
-        return Err(ApiError(StatusCode::FORBIDDEN, AREA_READS));
+    let undo = &row["undo"];
+    if way == "bin" {
+        // A partial success only reverses the items it moved. The card names just its first area.
+        for item in undo["items"].as_array().ok_or_else(invalid)? {
+            let kind = item["kind"].as_str().ok_or_else(invalid)?;
+            crate::trash_tool::authorize(call, origin, kind, identity(&item["id"])?).await?;
+        }
+    } else if way == "version" {
+        crate::file_transfer::version_source(call, identity(&undo["file"])?, origin).await?;
     }
-    Ok(id)
+    if !call.watched() {
+        let read_only = if way == "bin" {
+            let spec = crate::tool_contract::get("lumen_trash")?;
+            strictest(&mut call.request, &held_areas(spec, Some(undo))).await? == Level::Read
+        } else {
+            let area = row["area"].as_str().unwrap_or_default();
+            AREAS.contains(&area) && level(&mut call.request, area).await? == Level::Read
+        };
+        if read_only {
+            return Err(ApiError(StatusCode::FORBIDDEN, AREA_READS));
+        }
+    }
+    Ok((id, row, way))
 }
 
 /// `lumen_code_control` with a `step`: the card's „Zurücknehmen“ from a run, with the same check that nobody changed the
 /// thing since. It is a change of the run and never her click: nothing of the step counts as read.
-pub(crate) async fn undo_by_run(db: &Database, mut call: ToolCall) -> Result<Value, ApiError> {
-    let id = check_undo(&mut call).await?;
-    let row = act(&mut call.request, id, true)
-        .await?
-        .ok_or_else(missing)?;
-    let way = way_of(&row)?;
-    let value = if way == "mail_change" {
-        let actor = call.request.session.id;
-        let _working = db.step_lock(id).await?.ok_or_else(invalid)?;
-        undoing(&mut call.request, id).await?;
-        call.release().await?;
-        let value =
-            crate::acts_mail::undo(db, crate::acts_house::Principal::Actor(actor), id).await?;
-        // Only an unclear mailbox ends otherwise: the step of this run is unclear too, never done.
-        if value["state"] != "undone" {
-            return Err(ApiError(StatusCode::BAD_GATEWAY, crate::acts_mail::UNCLEAR));
-        }
-        value
+pub(crate) async fn undo_by_run(
+    db: &Database,
+    mut call: ToolCall,
+    operation: Option<Uuid>,
+) -> Result<Value, ApiError> {
+    // An outstanding permission cannot give the run someone else's step, a right
+    // it lacks, or a way back for a step that has not happened.
+    let (id, row, way) = authorize_undo(&mut call, db.origin()).await?;
+    if way == "mail_change" {
+        return staged(
+            db,
+            call,
+            operation,
+            |_, call| {
+                let row = row.clone();
+                Box::pin(async move {
+                    let action = crate::acts_mail::inverse(&mut call.request, &row, id)
+                        .await
+                        .map_err(back_error)?;
+                    let prepared = crate::mail_actions::prepare(&mut call.request, &action)
+                        .await
+                        .map_err(back_error)?;
+                    Ok((action, prepared))
+                })
+            },
+            |mut call, (action, prepared)| async {
+                // Only the actual change opens the account and commits the reservation before delivery.
+                let actor = call.request.session.id;
+                let _working = db.step_lock(id).await?.ok_or_else(invalid)?;
+                prepared.accounts(&mut call.request).await?;
+                undoing(&mut call.request, id).await?;
+                call.release().await?;
+                let outcome = crate::mail_actions::deliver(
+                    db,
+                    crate::mail_folders::Principal::Actor(actor),
+                    action,
+                    prepared,
+                )
+                .await;
+                let value = crate::acts_mail::settle(
+                    db,
+                    &crate::acts_house::Principal::Actor(actor),
+                    id,
+                    &row,
+                    outcome,
+                )
+                .await?;
+                if value["state"] != "undone" {
+                    return Err(ApiError(StatusCode::BAD_GATEWAY, crate::acts_mail::UNCLEAR));
+                }
+                Ok(undo_result(id, value))
+            },
+        )
+        .await;
+    }
+    staged(
+        db,
+        call,
+        operation,
+        |db, call| {
+            let (row, way) = (row.clone(), way.clone());
+            Box::pin(async move {
+                prepare_back(&mut call.request, &row, &way, db.origin())
+                    .await
+                    .map_err(back_error)
+            })
+        },
+        |mut call, plan| async {
+            let value = finish_back(db, &mut call.request, &row, plan)
+                .await
+                .map_err(back_error)?;
+            call.finish().await?;
+            Ok(undo_result(id, value))
+        },
+    )
+    .await
+}
+
+fn undo_result(id: Uuid, value: Value) -> Value {
+    json!({"act":id,"state":value["state"],"error":value["error"]})
+}
+
+fn back_error(error: ApiError) -> ApiError {
+    if error.0.is_client_error() {
+        ApiError(StatusCode::CONFLICT, refused(error.1))
     } else {
-        let value = back_in(db, &mut call.request, &row, &way).await??;
-        call.finish().await?;
-        value
-    };
-    Ok(json!({"act":id,"state":value["state"],"error":value["error"]}))
+        error
+    }
 }
 
 /// The way back of a done step outside a mailbox, in the transaction at hand, for her button and for a run alike. A
@@ -2528,7 +2673,41 @@ async fn back_in(
     row: &Value,
     way: &str,
 ) -> Result<Result<Value, ApiError>, ApiError> {
-    let id = identity(&row["id"])?;
+    sqlx::query("SAVEPOINT act_undo")
+        .execute(tx.connection())
+        .await?;
+    let taken = async {
+        let plan = prepare_back(tx, row, way, db.origin()).await?;
+        finish_back(db, tx, row, plan).await
+    }
+    .await;
+    match taken {
+        Ok(value) => Ok(Ok(value)),
+        Err(error) if error.0.is_client_error() => {
+            sqlx::query("ROLLBACK TO SAVEPOINT act_undo")
+                .execute(tx.connection())
+                .await?;
+            Ok(Err(back_error(error)))
+        }
+        Err(error) => Err(error),
+    }
+}
+
+struct PreparedUndo {
+    chained: Option<(Option<i64>, i64)>,
+    reversal: Reversal,
+}
+enum Reversal {
+    Local(Option<Value>),
+    Version(crate::file_copy::Restore),
+}
+
+async fn prepare_back(
+    tx: &mut RequestTransaction,
+    row: &Value,
+    way: &str,
+    origin: &str,
+) -> Result<PreparedUndo, ApiError> {
     // A step of a tool that moved a project or mail on (`chain`): where that stands now, and where it must stand for
     // the way back to be the next one in the chain.
     let chained = match (row["undo"]["target"].as_str(), row["undo"]["to"].as_i64()) {
@@ -2538,19 +2717,25 @@ async fn back_in(
         )),
         _ => None,
     };
-    sqlx::query("SAVEPOINT act_undo")
-        .execute(tx.connection())
-        .await?;
-    let mut kept = match reverse(db, tx, row, way).await {
-        Ok(kept) => kept,
-        Err(error) if error.0.is_client_error() => {
-            // The step stays, and the person learns why. A conflict, so a card goes on with its other steps.
-            sqlx::query("ROLLBACK TO SAVEPOINT act_undo")
-                .execute(tx.connection())
-                .await?;
-            return Ok(Err(ApiError(StatusCode::CONFLICT, refused(error.1))));
+    let reversal = reverse(origin, tx, row, way).await?;
+    Ok(PreparedUndo { chained, reversal })
+}
+
+async fn finish_back(
+    db: &Database,
+    tx: &mut RequestTransaction,
+    row: &Value,
+    plan: PreparedUndo,
+) -> Result<Value, ApiError> {
+    let id = identity(&row["id"])?;
+    let PreparedUndo { chained, reversal } = plan;
+    let mut kept = match reversal {
+        Reversal::Local(kept) => kept,
+        Reversal::Version(restore) => {
+            let _slot = db.upload_slot_now()?;
+            crate::file_copy::publish_restore(db, tx, restore).await?;
+            None
         }
-        Err(error) => return Err(error),
     };
     // What the step made no longer leads back to a message.
     crate::chat_links::unmake(tx, &row["undo"]["made"]).await?;
@@ -2564,17 +2749,16 @@ async fn back_in(
         undo["after"] = json!(after);
         kept = Some(undo);
     }
-    let result = settle(tx, id, "undone", &json!({}), kept.as_ref(), "").await?;
-    Ok(Ok(result))
+    settle(tx, id, "undone", &json!({}), kept.as_ref(), "").await
 }
 
 /// The way back of one step in Lumen's own areas: the operation (`WAYS`) its tool handed over.
 async fn reverse(
-    db: &Database,
+    origin: &str,
     tx: &mut RequestTransaction,
     row: &Value,
     way: &str,
-) -> Result<Option<Value>, ApiError> {
+) -> Result<Reversal, ApiError> {
     let undo = &row["undo"];
     let revision = |undo: &Value| undo["revision"].as_i64().ok_or_else(invalid);
     match way {
@@ -2588,13 +2772,13 @@ async fn reverse(
                 // Where the steps made after it on the card were taken back again, it stands at what they left.
                 let step = json!({"task_id":row["task_id"],"undo":item});
                 let at = chain_back(tx, &step, revision(item)?).await?;
-                let (_, next) = crate::trash_tool::put(tx, db.origin(), &kind, id, at, bin).await?;
+                let (_, next) = crate::trash_tool::put(tx, origin, &kind, id, at, bin).await?;
                 done.push(json!({"kind":kind,"id":id,"revision":next}));
                 // It stood where the card says, or the line above had refused: the steps before it count from here.
                 item["after"] = json!(next);
             }
             crate::trash_tool::remember(tx, identity(&row["task_id"])?, &done).await?;
-            return Ok(Some(kept));
+            return Ok(Reversal::Local(Some(kept)));
         }
         "note" => {
             let note = identity(&undo["note"])?;
@@ -2679,7 +2863,7 @@ async fn reverse(
                 identity(&undo["resource_id"])?,
                 at,
                 undo["restore"] != true,
-                db.origin(),
+                origin,
             )
             .await
             .map(|_| ())
@@ -2721,7 +2905,7 @@ async fn reverse(
         }
         "file" => {
             let file = identity(&undo["file"])?;
-            crate::trash_tool::put(tx, db.origin(), "file", file, revision(undo)?, true)
+            crate::trash_tool::put(tx, origin, "file", file, revision(undo)?, true)
                 .await
                 .map(drop)
         }
@@ -2743,16 +2927,14 @@ async fn reverse(
                 // Deleted for good, or not shared with her any more.
                 None => return Err(ApiError(StatusCode::NOT_FOUND, "Datei nicht gefunden.")),
             };
-            let _slot = db.upload_slot_now()?;
-            crate::file_copy::restore_in(db, tx, previous, now)
-                .await
-                .map(|_| ())
+            let plan = crate::file_copy::prepare_restore(tx, previous, now, origin).await?;
+            return Ok(Reversal::Version(plan));
         }
         // The wake that ends the quiet time stops with it (`wake::stop`, as when she ends the wake in the list).
         "quiet" => crate::wake::stop(tx, identity(&row["step"]["wake"])?).await,
         _ => Err(invalid()),
     }?;
-    Ok(None)
+    Ok(Reversal::Local(None))
 }
 
 /// An Aufgabe she has put into the bin since: that it lies there is why it stays, not a newer state.
@@ -2827,6 +3009,39 @@ mod tests {
             .filter(|(_, spec)| held_area(spec).is_some())
             .map(|(name, _)| name.as_str())
             .collect()
+    }
+
+    /// Every fixture here must actually write its table through hold and roll it
+    /// back (`test_step_rehearsal.py`). Only tools outside the transaction are exempt.
+    #[test]
+    fn every_held_tool_is_tried_or_has_a_reason_to_wait() {
+        let mut tried: std::collections::BTreeMap<String, String> =
+            serde_json::from_str(include_str!("../../tests/fixtures/step_rehearsals.json"))
+                .unwrap();
+        let mut outside = std::collections::BTreeMap::from([
+            ("lumen_inbox_task_create", "body storage"),
+            ("lumen_inbox_draft_edit", "mail attachments"),
+            ("lumen_inbox_change", "mailbox"),
+            ("lumen_house_call", "house service"),
+            ("lumen_drive_copy", "requires a copying place"),
+            ("lumen_drive_update", "computer or stored version"),
+            ("lumen_drive_pdf_export", "PDF writer"),
+            ("lumen_code_activation", "Code router"),
+            ("lumen_code_control", "Code router, stop or undo"),
+            ("lumen_code_start", "Code router"),
+            ("lumen_project_task_action", "mail or calendar source"),
+        ]);
+        for name in held() {
+            match (tried.remove(name), outside.remove(name)) {
+                (Some(table), None) => assert!(!table.is_empty(), "{name}"),
+                (None, Some(reason)) => assert!(!reason.is_empty(), "{name}"),
+                _ => panic!("{name} needs exactly one write fixture or reason to wait"),
+            }
+        }
+        assert!(
+            tried.is_empty() && outside.is_empty(),
+            "{tried:?} {outside:?}"
+        );
     }
 
     #[test]

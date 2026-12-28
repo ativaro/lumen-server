@@ -1,3 +1,4 @@
+import { desktopRequirements } from "./desktop-requirements";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Activity,
@@ -441,9 +442,7 @@ export function Devices({
         <Empty
           icon={Monitor}
           title={tr("Noch kein Gerät verbunden")}
-          text={tr(
-            "Verbinde Lumen Desktop oder Lumen Mobile mit deinem Konto.",
-          )}
+          text={desktopRequirements()}
         />
       ) : (
         <div className={"dw-split" + (actionPanel?.device === id ? " has-service-panel" : "")}>
@@ -907,6 +906,7 @@ export function Devices({
             <option value="" disabled>{tr("Gerät auswählen …")}</option>
             {rows.map(d => <option key={d.id} value={d.id}>{d.name} · {d.kind === 'mobile' ? 'Mobile' : 'Desktop'} · {stamp(d.created)} · {d.id.slice(0, 8)}</option>)}
           </select></label></div>}
+        <p className="muted">{desktopRequirements()}</p>
         <div className="dw-add-options">
           <button className="dw-action" onClick={() => setModal("pair")}><Monitor size={24}/><span><strong>Lumen Desktop</strong><small>{tr("Computer verbinden")}</small></span></button>
           <button className="dw-action" onClick={() => setModal("mobile")}><Smartphone size={24}/><span><strong>Lumen Mobile</strong><small>{tr("Mit QR-Code anmelden")}</small></span></button>

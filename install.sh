@@ -34,8 +34,8 @@ done
 text() { # key [value ...]
     local fmt="[$lang.$1]"
     case $lang.$1 in
-        de.usage) fmt='Lumen Server installieren (Ubuntu 26.04 LTS oder Debian 13):\n  wget -nv -O- <Adresse von install.sh> | bash\n  wget -nv -O- <Adresse von install.sh> | bash -s -- --origin https://lumen.example.org --email ich@example.org\nOptionen: --origin URL (Webadresse, Voreinstellung: https://<IP-Adresse dieses Servers>)\n          --email ADRESSE (nur mit eigener Domain, für das öffentliche Zertifikat)\n          --directory ORDNER (absolut; Paket und Daten, Voreinstellung: /srv/lumen)\n          --package-url ORDNER (https:// oder file://, mit SHA256SUMS und dem Paket darin; für Spiegel und Proben)' ;;
-        en.usage) fmt='Install Lumen Server (Ubuntu 26.04 LTS or Debian 13):\n  wget -nv -O- <address of install.sh> | bash\n  wget -nv -O- <address of install.sh> | bash -s -- --origin https://lumen.example.org --email me@example.org\nOptions:  --origin URL (web address, default: https://<IP address of this server>)\n          --email ADDRESS (only with your own domain, for the public certificate)\n          --directory FOLDER (absolute; package and data, default: /srv/lumen)\n          --package-url FOLDER (https:// or file://, with SHA256SUMS and the package in it; for mirrors and tests)' ;;
+        de.usage) fmt='Lumen Server installieren (Linux x86_64, zum Beispiel Ubuntu 26.04 LTS oder Debian 13):\n  wget -nv -O- <Adresse von install.sh> | bash\n  wget -nv -O- <Adresse von install.sh> | bash -s -- --origin https://lumen.example.org --email ich@example.org\nOptionen: --origin URL (Webadresse, Voreinstellung: https://<IP-Adresse dieses Servers>)\n          --email ADRESSE (nur mit eigener Domain, für das öffentliche Zertifikat)\n          --directory ORDNER (absolut; Paket und Daten, Voreinstellung: /srv/lumen)\n          --package-url ORDNER (https:// oder file://, mit SHA256SUMS und dem Paket darin; für Spiegel und Proben)' ;;
+        en.usage) fmt='Install Lumen Server (Linux x86_64, for example Ubuntu 26.04 LTS or Debian 13):\n  wget -nv -O- <address of install.sh> | bash\n  wget -nv -O- <address of install.sh> | bash -s -- --origin https://lumen.example.org --email me@example.org\nOptions:  --origin URL (web address, default: https://<IP address of this server>)\n          --email ADDRESS (only with your own domain, for the public certificate)\n          --directory FOLDER (absolute; package and data, default: /srv/lumen)\n          --package-url FOLDER (https:// or file://, with SHA256SUMS and the package in it; for mirrors and tests)' ;;
         de.fetch_failed) fmt='%s ließ sich nicht laden. Internetverbindung prüfen und denselben Befehl noch einmal ausführen.' ;;
         en.fetch_failed) fmt='%s could not be downloaded. Check the internet connection and run the same command again.' ;;
         de.option_value) fmt='Wert für %s fehlt.' ;;
@@ -46,6 +46,8 @@ text() { # key [value ...]
         en.directory_absolute) fmt='--directory needs an absolute path that starts with /.' ;;
         de.url_scheme) fmt='--package-url braucht eine Adresse mit https:// oder file://.' ;;
         en.url_scheme) fmt='--package-url needs an address that starts with https:// or file://.' ;;
+        de.linux_only) fmt='Lumen läuft nur auf Linux. Unter Windows und macOS geht es nicht. Den Befehl auf dem Linux-Server ausführen.' ;;
+        en.linux_only) fmt='Lumen runs on Linux only. It does not run on Windows or macOS. Run the command on the Linux server.' ;;
         de.need_root) fmt='Dafür sind Administratorrechte nötig, und hier lässt sich nicht danach fragen. Als Administrator (root) anmelden und denselben Befehl noch einmal ausführen.' ;;
         en.need_root) fmt='Administrator rights are needed, and they cannot be asked for here. Sign in as administrator (root) and run the same command again.' ;;
         de.sudo_password) fmt='Lumen braucht Administratorrechte. Tippe dein Passwort ein und drücke die Eingabetaste.\nBeim Tippen erscheint nichts, das ist richtig so.' ;;
@@ -66,22 +68,30 @@ text() { # key [value ...]
         en.sum_wrong) fmt='The checksum of the package does not match. Nothing was installed; run the command again later.' ;;
         de.unpack_failed) fmt='Das Paket ließ sich nicht auspacken. Meist ist die Festplatte voll (df -h): mindestens 10 GB frei machen und denselben Befehl noch einmal ausführen.' ;;
         en.unpack_failed) fmt='The package could not be unpacked. Usually the disk is full (df -h): free at least 10 GB and run the same command again.' ;;
-        de.no_apt) fmt='Docker und Docker Compose fehlen, und sie lassen sich hier nicht selbst installieren (kein apt-get). Beide installieren, dann denselben Befehl noch einmal.' ;;
-        en.no_apt) fmt='Docker and Docker Compose are missing, and they cannot be installed here automatically (no apt-get). Install both, then run the same command again.' ;;
+        de.no_apt) fmt='Docker und Docker Compose fehlen, und sie lassen sich hier nicht selbst installieren (kein apt-get).%s Beide installieren, dann denselben Befehl noch einmal.' ;;
+        en.no_apt) fmt='Docker and Docker Compose are missing, and they cannot be installed here automatically (no apt-get).%s Install both, then run the same command again.' ;;
+        de.arch_packages) fmt=' Die Pakete heißen docker und docker-compose.' ;;
+        en.arch_packages) fmt=' The packages are docker and docker-compose.' ;;
         de.docker_installing) fmt='Lumen: Docker wird aus den Paketquellen dieses Systems installiert …' ;;
         en.docker_installing) fmt='Lumen: Installing Docker from the package sources of this system …' ;;
         de.docker_failed) fmt='Docker ließ sich nicht installieren (die Meldung steht darüber). Internetverbindung prüfen und denselben Befehl noch einmal ausführen.' ;;
         en.docker_failed) fmt='Docker could not be installed (the message is above). Check the internet connection and run the same command again.' ;;
+        de.compose_required) fmt='Docker Compose fehlt. Das alte docker-compose reicht nicht. Lumen braucht docker compose. Auf Debian 12 das Paket docker-compose-plugin aus Dockers eigener Paketquelle für Debian installieren. Danach denselben Befehl noch einmal.' ;;
+        en.compose_required) fmt='Docker Compose is missing. The old docker-compose is not enough. Lumen needs docker compose. On Debian 12 install docker-compose-plugin from the official Docker repository for Debian. Then run the same command again.' ;;
+        de.origin_differs) fmt='Diese Installation hat schon eine andere Webadresse. Den Befehl ohne --origin ausführen. Eine weitere Adresse trägst du in Lumen ein: Einstellungen → Verwaltung → Serveradressen.' ;;
+        en.origin_differs) fmt='This installation already has a different web address. Run the command without --origin. Add another address in Lumen: Settings → Administration → Server addresses.' ;;
         de.no_address) fmt='Die Netzwerkadresse dieses Servers ließ sich nicht erkennen. Sie mit --origin angeben, zum Beispiel --origin https://192.168.1.20' ;;
         en.no_address) fmt='The network address of this server could not be detected. Give it with --origin, for example --origin https://192.168.1.20' ;;
+        de.reserve_ip) fmt='Die IP-Adresse %s muss gleich bleiben, sonst findest du Lumen nach einem Neustart nicht mehr. Zu Hause vergibst du sie im Router fest.' ;;
+        en.reserve_ip) fmt='The IP address %s must stay the same, or you will not find Lumen after a restart. At home, reserve it in your router.' ;;
         de.setup_running) fmt='Lumen: Die Einrichtung läuft (%s) …' ;;
         en.setup_running) fmt='Lumen: Setup is running (%s) …' ;;
         de.setup_aborted) fmt='Die Einrichtung ist abgebrochen. Die Meldung darüber nennt den Grund; deine Daten bleiben erhalten. Steht dort no space left on device, ist die Festplatte voll: mindestens 10 GB frei machen. Nach der Behebung denselben Befehl noch einmal ausführen.' ;;
         en.setup_aborted) fmt='The setup was aborted. The message above gives the reason; your data is kept. If it says no space left on device, the disk is full: free at least 10 GB. After fixing it, run the same command again.' ;;
         de.updates_starting) fmt='Lumen: Der Update-Dienst wird eingeschaltet …' ;;
         en.updates_starting) fmt='Lumen: Turning on the update service …' ;;
-        de.link_unreadable) fmt='Der Einrichtungslink ließ sich nicht lesen. Ihn zeigt: sudo %s/lumen link' ;;
-        en.link_unreadable) fmt='The setup link could not be read. It is shown by: sudo %s/lumen link' ;;
+        de.link_unreadable) fmt='Der Einrichtungslink ließ sich nicht lesen. Ihn zeigt: %s link' ;;
+        en.link_unreadable) fmt='The setup link could not be read. It is shown by: %s link' ;;
         de.running) fmt='Lumen läuft. Hier einrichten: %s' ;;
         en.running) fmt='Lumen is running. Set it up here: %s' ;;
         de.running_again) fmt='Lumen läuft. Anmelden: %s' ;;
@@ -100,10 +110,12 @@ text() { # key [value ...]
         en.step_warning) fmt='2. The browser warns because Lumen issues its certificate itself. Click "Advanced" and then "Proceed".\n3. On the page, choose English at the top and click "Set up this device". After that the warning is gone.' ;;
         de.fingerprint) fmt='Fingerabdruck des Zertifikats (SHA-256), zum Vergleichen:\n%s' ;;
         en.fingerprint) fmt='Fingerprint of the certificate (SHA-256), to compare:\n%s' ;;
-        de.manage) fmt='Verwalten: sudo %s/lumen status | logs | stop | start' ;;
-        en.manage) fmt='Manage: sudo %s/lumen status | logs | stop | start' ;;
-        de.updates_failed) fmt='Der Update-Dienst ließ sich nicht einschalten (Meldung weiter oben). Später nachholen: sudo %s/lumen updates start' ;;
-        en.updates_failed) fmt='The update service could not be turned on (message above). Do it later: sudo %s/lumen updates start' ;;
+        de.root_command) fmt='Als Administrator (root) anmelden, dann %s/lumen' ;;
+        en.root_command) fmt='Sign in as administrator (root), then run %s/lumen' ;;
+        de.manage) fmt='Verwalten: %s status | logs | stop | start' ;;
+        en.manage) fmt='Manage: %s status | logs | stop | start' ;;
+        de.updates_failed) fmt='Der Update-Dienst ließ sich nicht einschalten (Meldung weiter oben). Später nachholen: %s updates start' ;;
+        en.updates_failed) fmt='The update service could not be turned on (message above). Do it later: %s updates start' ;;
     esac
     shift
     printf -- "$fmt" "$@"
@@ -142,14 +154,14 @@ main \"\$@\" </dev/null"
         sudo bash -c "$code" bash "$@"
     elif command -v su >/dev/null; then
         say root_password
-        su -s /bin/bash -c "$code" -- root bash "$@" </dev/tty
+        su -s /bin/bash -c "via_su=true; $code" -- root bash "$@" </dev/tty
     else
         fail need_root
     fi
 }
 
 main() {
-    local origin= email= address line sum name options updates link fingerprint compose again=false
+    local origin= saved email= address reserve_ip= line sum name options updates link fingerprint compose admin again=false
     local arguments=("$@")
     while (($#)); do
         case $1 in
@@ -163,6 +175,7 @@ main() {
     done
     [[ $directory == /* ]] || fail directory_absolute
     [[ $package_url == https://* || $package_url == file://* ]] || fail url_scheme
+    [[ $(uname -s) == Linux ]] || fail linux_only
     if [[ $(id -u) != 0 ]]; then
         as_root "${arguments[@]}"
         return
@@ -173,9 +186,10 @@ main() {
         say curl_installing
         apt_get update && apt_get install -y curl ca-certificates || fail fetch_failed curl
     fi
-    for tool in curl tar sha256sum; do
+    for tool in curl tar; do
         command -v "$tool" >/dev/null || fail tool_missing "$tool" "$tool"
     done
+    command -v sha256sum >/dev/null || fail tool_missing sha256sum coreutils
     if [[ -e $directory && ! -e $directory/lumen && -n $(ls -A "$directory") ]]; then
         fail folder_taken "$directory"
     fi
@@ -202,24 +216,47 @@ main() {
     "$directory/lumen" check
 
     if ! docker compose version >/dev/null 2>&1; then
-        command -v apt-get >/dev/null || fail no_apt
+        if ! command -v apt-get >/dev/null; then
+            if grep -Eq "^ID=[\"']?(arch|cachyos)[\"']?$" /etc/os-release 2>/dev/null; then
+                fail no_apt "$(text arch_packages)"
+            fi
+            command -v docker-compose >/dev/null && fail compose_required
+            fail no_apt ""
+        fi
         say docker_installing
         apt_get update || fail docker_failed
-        # Ubuntu calls the package of Docker Compose docker-compose-v2, Debian docker-compose.
+        # Debian 12 and 13 use the same package name for the standalone command and the plugin.
         compose=docker-compose-v2
-        [[ -n $(apt-cache show "$compose" 2>/dev/null) ]] || compose=docker-compose
+        if [[ -z $(apt-cache show "$compose" 2>/dev/null) ]]; then
+            compose=docker-compose
+            if [[ $(apt-cache show "$compose" 2>/dev/null | sed -n 's/^Version: //p' | head -n 1) =~ ^([0-9]+:)?1\. ]]; then
+                fail compose_required
+            fi
+        fi
         apt_get install -y docker.io "$compose" || fail docker_failed
+        docker compose version >/dev/null 2>&1 || fail compose_required
         if command -v systemctl >/dev/null; then systemctl enable --now docker >/dev/null 2>&1 || true; fi
     fi
 
-    # An installation keeps its address: without --origin the one it has counts (its own domain, or the IP of back then).
-    if [[ -z $origin && -f $directory/instance/.env ]]; then
-        origin=$(sed -n 's/^LUMEN_ORIGIN="\(.*\)"$/\1/p' "$directory/instance/.env")
+    # Reject a conflicting address before recommending it to the user.
+    if [[ -f $directory/instance/.env ]]; then
+        saved=$(sed -n 's/^LUMEN_ORIGIN="\(.*\)"$/\1/p' "$directory/instance/.env")
+        if [[ -n $saved ]]; then
+            [[ -z $origin || ${origin%/} == "$saved" ]] || fail origin_differs
+            origin=$saved
+        fi
     fi
     if [[ -z $origin ]]; then
-        address=$(ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([0-9][0-9.]*\).*/\1/p' | head -n 1)
+        address=$(ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([0-9][0-9.]*\).*/\1/p' | head -n 1) || fail no_address
         [[ -n $address ]] || fail no_address
         origin=https://$address
+    fi
+    # A domain can follow a changed address. The internal address of WSL2 is not assigned by the router.
+    if [[ $origin =~ ^https://(([0-9]+\.){3}[0-9]+)(:[0-9]+)?/?$ && $origin != https://127.* ]]; then
+        case $(uname -r) in
+            *[Ww][Ss][Ll]2*|*microsoft-standard*) ;;
+            *) reserve_ip=${BASH_REMATCH[1]}; say reserve_ip "$reserve_ip" ;;
+        esac
     fi
     options=(--origin "$origin" --no-open)
     [[ -z $email ]] || options+=(--email "$email")
@@ -232,7 +269,12 @@ main() {
     updates=ok
     say updates_starting
     (cd "$directory" && ./lumen updates start) || updates=failed
-    link=$(cd "$directory" && ./lumen link) || fail link_unreadable "$directory"
+    if [[ -z ${via_su:-} ]] && command -v sudo >/dev/null; then
+        admin="sudo $directory/lumen"
+    else
+        admin=$(text root_command "$directory")
+    fi
+    link=$(cd "$directory" && ./lumen link) || fail link_unreadable "$admin"
 
     printf '\n'
     # Without an own domain Lumen issues the certificate itself, and the browser warns.
@@ -255,9 +297,10 @@ main() {
         say running "$link"
     fi
     say link_private
-    say manage "$directory"
+    [[ -z $reserve_ip ]] || say reserve_ip "$reserve_ip"
+    say manage "$admin"
     if [[ $updates == failed ]]; then
-        say updates_failed "$directory" >&2
+        say updates_failed "$admin" >&2
         return 1
     fi
 }

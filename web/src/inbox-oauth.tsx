@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { ExternalLink, KeyRound } from "lucide-react";
 import { api } from "./api";
 import { tr } from "./i18n";
-import { RedirectAddress } from "./mcp-login";
+import { MainAddress, RedirectAddress } from "./mcp-login";
 import "./service-setup.css";
 import type { InboxAccount } from "./inbox-accounts";
 
@@ -16,6 +16,7 @@ export function InboxOAuth({ account, onConnected, admin, provider, availablePro
   const connected=useRef(onConnected);connected.current=onConnected;
   const [providers, setProviders] = useState<InboxProvider[]>([]);
   const [identity, setIdentity] = useState<string | null>(() => sessionStorage.getItem(savedFlow));
+  const [main, setMain] = useState('');
   const [flow, setFlow] = useState<Flow | null>(null), [launch, setLaunch] = useState("");
   const [busy, setBusy] = useState(false), [error, setError] = useState("");
   useEffect(() => { if(availableProviders){setProviders(availableProviders);return;} const abort = new AbortController(); void api<InboxProvider[]>("/inbox/oauth/providers", undefined, undefined, abort.signal).then(setProviders).catch(e => { if (!abort.signal.aborted) setError(e.message); }); return () => abort.abort(); }, [availableProviders]);
@@ -55,7 +56,8 @@ export function InboxOAuth({ account, onConnected, admin, provider, availablePro
     const popup=native ? null : window.open("about:blank","_blank");
     if(popup)popup.opener=null;
     try {
-      const result = await api<{ id: string; launch_url: string }>("/inbox/oauth/" + provider + "/start", calendar?{purpose:"calendar",calendar_id:account?.id||null}:{ account_id: account?.id || null });
+      const result = await api<{ id: string; launch_url: string } | { main_address: string }>("/inbox/oauth/" + provider + "/start", calendar?{purpose:"calendar",calendar_id:account?.id||null}:{ account_id: account?.id || null });
+      if ("main_address" in result) {popup?.close();setMain(result.main_address);return;}
       const launchURL=new URL(result.launch_url,location.origin);
       if(launchURL.origin!==location.origin||!launchURL.pathname.startsWith("/api/inbox/oauth/"))throw Error(tr("Ungültige Rücksprungadresse."));
       sessionStorage.setItem(savedFlow, result.id); setLaunch(result.launch_url); setIdentity(result.id);
@@ -69,7 +71,7 @@ export function InboxOAuth({ account, onConnected, admin, provider, availablePro
     <h3><KeyRound size={18} /> {tr(calendar?account?"Kalenderzugang erneuern":"Kalender verbinden":account ? "Anbieterzugang erneuern" : "Direkt beim Anbieter anmelden")}</h3>
     <p className="muted">{tr(calendar?"Verbinde deinen Kalender direkt beim Anbieter. Du gibst Kalenderzugriff zum Lesen und Ändern von Terminen frei; E-Mail-Rechte gehören nicht zu dieser Anmeldung.":"Melde dich beim Anbieter an und erlaube den Zugriff auf dein Postfach. Dein Passwort bleibt beim Anbieter. Anschließend bestätigst du das erkannte Konto hier in Inbox.")}</p>
     {error && <p className="error" role="alert">{error}</p>}
-    {!identity ? <div className="inline-actions">{providers.filter(p => (!account || p.id === account.auth_provider)&&(!provider||p.id===provider)).map(p => <div key={p.id}>
+    {main ? <MainAddress address={main}/> : !identity ? <div className="inline-actions">{providers.filter(p => (!account || p.id === account.auth_provider)&&(!provider||p.id===provider)).map(p => <div key={p.id}>
       <button type="button" className="primary" disabled={busy || !p.configured} onClick={() => void run(() => begin(p.id))}>{tr("Mit Microsoft anmelden")}</button>
       {!p.configured && <p className="muted">{tr(admin ? "Die direkte Anmeldung ist auf diesem Server noch nicht aktiviert. Richte sie einmal für alle Nutzer ein." : "Die Serververwaltung muss die direkte Anmeldung einmal für alle Nutzer aktivieren.")}</p>}
       {admin && !p.configured && <a className="button secondary" href="/?app=settings&section=microsoft">{tr("In den Einstellungen einrichten")}</a>}

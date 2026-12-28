@@ -1,3 +1,4 @@
+import { accountFetch } from "./account-request.ts";
 import { useEffect, useRef, useState } from "react";
 import { LockKeyhole, KeyRound, Plus, X, Trash2 } from "lucide-react";
 import { createSHA256 } from "hash-wasm";
@@ -66,7 +67,7 @@ export default function LockedPhotos({ user, writable=false, incoming=[], moved,
       // One preview at a time keeps decoded buffers bounded; each page has at most 30.
       try {
         for(const asset of page.items) {
-          const response=await fetch(`/api${path}/assets/${asset.id}/header`,{signal:c.signal});
+          const response=await accountFetch(`/api${path}/assets/${asset.id}/header`,{signal:c.signal});
           if(!response.ok)throw Error(tr("Geschütztes Foto konnte nicht geladen werden."));
           const opened=await decryptHeader(currentKey,config.id,asset.id,await response.arrayBuffer(),privateKey.current??undefined);
           c.signal.throwIfAborted();if(version!==generation.current)return;
@@ -149,7 +150,7 @@ export default function LockedPhotos({ user, writable=false, incoming=[], moved,
         const preview=await photoPreview(file), id=crypto.randomUUID();
         const encrypted=await encryptPhoto(currentKey,config.id,id,file,{name:file.name,type:file.type,size:file.size,modified:file.lastModified},preview,signal,await depositPublic(config.deposit!));
         signal.throwIfAborted();
-        const response=await fetch(`/api${path}/assets/${id}`,{method:"PUT",signal,headers:{"Content-Type":"application/octet-stream","X-Lumen-CSRF":csrf},body:encrypted});
+        const response=await accountFetch(`/api${path}/assets/${id}`,{method:"PUT",signal,headers:{"Content-Type":"application/octet-stream","X-Lumen-CSRF":csrf},body:encrypted});
         if(!response.ok){const detail=await response.json().catch(()=>null);throw Error(tr(typeof detail?.detail==="string" ? detail.detail : "Geschütztes Foto konnte nicht gespeichert werden."));}
         done++;
       }
@@ -166,7 +167,7 @@ export default function LockedPhotos({ user, writable=false, incoming=[], moved,
     return hash.digest("hex");
   }
   async function contentBlob(url:string,signal:AbortSignal) {
-    const response=await fetch(url,{signal,cache:"no-store"});
+    const response=await accountFetch(url,{signal,cache:"no-store"});
     if(!response.ok){const detail=await response.json().catch(()=>null);throw Error(tr(typeof detail?.detail==="string"?detail.detail:"Foto konnte nicht geladen werden."));}
     return response.blob();
   }
@@ -188,7 +189,7 @@ export default function LockedPhotos({ user, writable=false, incoming=[], moved,
           const encrypted=await encryptPhoto(null,config.id,id,image,{name:image.name,type:image.type,size:image.size,modified:image.lastModified},preview,signal,await depositPublic(config.deposit!));
           transfer={id,encrypted,sha256:file.sha256};transfers.current.set(photo.id,transfer);
         }
-        const response=await fetch(`/api${path}/assets/${transfer.id}`,{method:"PUT",signal,headers:{"Content-Type":"application/octet-stream","X-Lumen-CSRF":csrf},body:transfer.encrypted});
+        const response=await accountFetch(`/api${path}/assets/${transfer.id}`,{method:"PUT",signal,headers:{"Content-Type":"application/octet-stream","X-Lumen-CSRF":csrf},body:transfer.encrypted});
         if(!response.ok){const detail=await response.json().catch(()=>null);throw Error(tr(typeof detail?.detail==="string"?detail.detail:"Geschütztes Foto konnte nicht gespeichert werden."));}
         const stored=await contentBlob(`/api${path}/assets/${transfer.id}/content`,signal);
         if(await digest(stored)!==await digest(transfer.encrypted))throw Error(tr("Übertragungsprüfung fehlgeschlagen."));
@@ -222,7 +223,7 @@ export default function LockedPhotos({ user, writable=false, incoming=[], moved,
   async function open(card:Card) {
     if(!config||!key.current)return;const currentKey=key.current;
     await run(async(signal,version)=>{
-      const response=await fetch(`/api${path}/assets/${card.id}/content`,{signal});
+      const response=await accountFetch(`/api${path}/assets/${card.id}/content`,{signal});
       if(!response.ok)throw Error(tr("Geschütztes Foto konnte nicht geladen werden."));
       const result=await decryptPhoto(currentKey,config.id,card.id,await response.arrayBuffer(),signal,privateKey.current??undefined);
       if(version===generation.current)setOpened({meta:result.meta,url:makeURL(result.blob)});

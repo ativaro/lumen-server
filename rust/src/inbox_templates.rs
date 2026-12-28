@@ -37,7 +37,7 @@ impl Default for Selection {
     }
 }
 
-pub(crate) fn selected(selection: &Selection) -> Result<Value, ApiError> {
+async fn selected(tx: &mut RequestTransaction, selection: &Selection) -> Result<Value, ApiError> {
     if !matches!(selection.mode.as_str(), "suggest" | "tasks")
         || !matches!(selection.area.as_str(), "rules" | "tasks")
     {
@@ -80,8 +80,15 @@ pub(crate) fn selected(selection: &Selection) -> Result<Value, ApiError> {
         .as_str()
         .ok_or_else(invalid)?;
     let mut source: Value = serde_json::from_str(raw).map_err(|_| invalid())?;
-    if source["trigger"]["kind"] == "clock" {
-        source["trigger"]["clock"]["date"] = json!(jiff::ZonedDateTime::now().date().to_string());
+    if matches!(
+        source["trigger"]["kind"].as_str(),
+        Some("calendar" | "clock")
+    ) {
+        let (zone, today) = crate::code_workflow::account_today(tx).await?;
+        source["trigger"]["timezone"] = json!(zone);
+        if source["trigger"]["kind"] == "clock" {
+            source["trigger"]["clock"]["date"] = json!(today.to_string());
+        }
         result["plan"]["nodes"][0]["config"] = json!(crate::file_upload::python_json(&source));
     }
     Ok(result)
@@ -95,7 +102,11 @@ pub(crate) async fn tool(tx: &mut RequestTransaction, arguments: Value) -> Resul
         return Err(invalid());
     }
     crate::code_library::authority(tx).await?;
-    selected(&serde_json::from_value(arguments).map_err(|_| invalid())?)
+    selected(
+        tx,
+        &serde_json::from_value(arguments).map_err(|_| invalid())?,
+    )
+    .await
 }
 pub(crate) async fn rules(
     State(db): State<Database>,
@@ -103,8 +114,8 @@ pub(crate) async fn rules(
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
     query.area = "rules".into();
-    let tx = crate::inbox_rules::begin(&db, &headers, &Method::GET).await?;
-    let value = selected(&query)?;
+    let mut tx = crate::inbox_rules::begin(&db, &headers, &Method::GET).await?;
+    let value = selected(&mut tx, &query).await?;
     tx.commit().await?;
     Ok(Json(value))
 }
@@ -114,8 +125,8 @@ pub(crate) async fn tasks(
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
     query.area = "tasks".into();
-    let tx = crate::inbox_rules::begin(&db, &headers, &Method::GET).await?;
-    let value = selected(&query)?;
+    let mut tx = crate::inbox_rules::begin(&db, &headers, &Method::GET).await?;
+    let value = selected(&mut tx, &query).await?;
     tx.commit().await?;
     Ok(Json(value))
 }

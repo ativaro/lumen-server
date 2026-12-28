@@ -22,6 +22,8 @@ ROOT = Path(__file__).resolve().parents[1]
 INSTALL = ROOT / "install.sh"
 LAUNCHER = ROOT / "deploy/container/lumen"
 LINK = "https://10.9.8.7/#setup=0123abcd"
+TEST_IMAGES = "".join(f"LUMEN_{role}_IMAGE=registry.test/x@sha256:{'a' * 64}\n"
+                      for role in ("API", "WEB", "CODE_RUNTIME", "DB", "REST"))
 # A stand-in for the certificate of Lumen's own authority, and its fingerprint as both programs print it.
 DER = bytes(range(256)) * 2
 PEM = "-----BEGIN CERTIFICATE-----\n" + base64.encodebytes(DER).decode() + "-----END CERTIFICATE-----\n"
@@ -29,6 +31,11 @@ FINGERPRINT = ":".join(f"{byte:02X}" for byte in hashlib.sha256(DER).digest())
 
 UPDATES = ROOT / "deploy/container/updates"
 GERMAN, ENGLISH = "de_DE.UTF-8", "C"
+RAM_GB = 4  # Expected capacity in both guides and at the boundary of the machine check.
+RESERVE_IP = {
+    "de": "Die IP-Adresse %s muss gleich bleiben, sonst findest du Lumen nach einem Neustart nicht mehr. Zu Hause vergibst du sie im Router fest.",
+    "en": "The IP address %s must stay the same, or you will not find Lumen after a restart. At home, reserve it in your router.",
+}
 # The three programs a beginner reads, with the files whose messages belong to each table.
 PROGRAMS = {"install.sh": (INSTALL,), "lumen": (LAUNCHER, ROOT / "deploy/container/kubernetes.sh"), "updates": (UPDATES,)}
 TABLE_LINE = re.compile(r"^\s+(de|en)\.([a-z0-9_]+)\) fmt='([^']*)'\s*;;\s*$")
@@ -80,8 +87,9 @@ REAL = ("bash", "sh", "curl", "tar", "gzip", "sha256sum", "mktemp", "rm", "ls", 
 
 # One line per call goes to $FIXTURE_LOG, with the folder the call ran in.
 STUBS = {
+    "uname": 'case $1 in -m) echo x86_64 ;; -s) echo "${FIXTURE_SYSTEM:-Linux}" ;; -r) echo "${FIXTURE_KERNEL:-6.12.0}" ;; esac',
     "id": 'case $1 in -u) echo "${FIXTURE_UID:-0}" ;; -nG) echo "${FIXTURE_GROUPS:-users}" ;; esac',
-    "ip": '[ -n "${FIXTURE_NO_ROUTE:-}" ] || echo "1.1.1.1 via 10.9.8.1 dev eth0 src 10.9.8.7 uid 0"',
+    "ip": '[ -z "${FIXTURE_NO_ROUTE:-}" ] || exit 2; echo "1.1.1.1 via 10.9.8.1 dev eth0 src 10.9.8.7 uid 0"',
     "docker": 'echo "docker $*" >> "$FIXTURE_LOG"; [ "$1 $2" = "compose version" ] && [ -e "$FIXTURE_DOCKER" ]',
     "apt-get": 'echo "apt-get $*" >> "$FIXTURE_LOG"; [ -z "${FIXTURE_APT_FAIL:-}" ] || exit 1; '
                'case "$*" in *docker.io*) touch "$FIXTURE_DOCKER" ;; *"install -y curl"*) ln -s "$FIXTURE_CURL" "${0%/*}/curl" ;; esac',
@@ -104,11 +112,12 @@ case "$1" in
   [ -z "${FIXTURE_CHECK_FAIL:-}" ] || { echo 'Lumen: Dem Prozessor fehlt AVX2, das Lumen braucht.' >&2; exit 1; } ;;
  install) cat >/dev/null; mkdir -p instance; [ -z "${FIXTURE_INSTALL_FAIL:-}" ] || { echo 'Lumen: Ein Dienst ist nicht gestartet.' >&2; exit 1; }
   case "$*" in *--email*) tls=me@example.org ;; *) tls=internal ;; esac
-  echo "LUMEN_TLS=\"$tls\"" > instance/.env
+  printf 'LUMEN_TLS="%s"\nLUMEN_ORIGIN="%s"\n' "$tls" "${3%/}" > instance/.env
   echo "closing steps left to install.sh: ${LUMEN_INSTALL_SH:-no}" >> "$FIXTURE_LOG" ;;
  certificate) cat certificate.pem ;;
  updates) [ -z "${FIXTURE_UPDATES_FAIL:-}" ] || { echo 'Lumen Updates: kein Zugriff auf die Registry.' >&2; exit 1; } ;;
- link) echo "https://10.9.8.7/#setup=0123abcd" ;;
+ link) [ -z "${FIXTURE_LINK_FAIL:-}" ] || exit 1
+  sed -n 's|^LUMEN_ORIGIN="\(.*\)"$|\1/#setup=0123abcd|p' instance/.env ;;
 esac
 '''
 
@@ -124,6 +133,11 @@ def package(files=None):
             info.mode = 0o755 if name == "lumen" else 0o644
             archive.addfile(info, io.BytesIO(data))
     return stream.getvalue()
+
+
+def with_machine_files(script, root):
+    """Redirect only fixed system file names in the disposable copy, never the real machine."""
+    return script.read_text().replace("/etc/os-release", str(root / "os-release")).replace("/proc/meminfo", str(root / "meminfo"))
 
 
 class InstallScriptTests(unittest.TestCase):
@@ -143,6 +157,8 @@ class InstallScriptTests(unittest.TestCase):
         self.release = self.root / "release"
         self.release.mkdir()
         self.directory = self.root / "srv-lumen"
+        self.install = self.root / "install.sh"
+        self.install.write_text(with_machine_files(INSTALL, self.root))
         self.publish(package())
 
     def stub(self, name, body):
@@ -165,9 +181,9 @@ class InstallScriptTests(unittest.TestCase):
             (self.root / "docker-installed").touch()
         options = ["--package-url", "file://" + str(self.release), "--directory", str(self.directory), *arguments]
         if piped:
-            command, data = ["bash", "-s", "--", *options], INSTALL.read_bytes() + b"\necho SENTINEL-AFTER-THE-SCRIPT\n"
+            command, data = ["bash", "-s", "--", *options], self.install.read_bytes() + b"\necho SENTINEL-AFTER-THE-SCRIPT\n"
         else:
-            command, data = ["bash", str(INSTALL), *options], None
+            command, data = ["bash", str(self.install), *options], None
         # Without a pipe nothing is there to read: a child that waits for input must not hang the test.
         open_terminal = None
         if terminal:
@@ -176,7 +192,8 @@ class InstallScriptTests(unittest.TestCase):
             self.addCleanup(os.close, slave)
             name = os.ttyname(slave)
             # The first terminal a new session opens becomes its own (/dev/tty).
-            open_terminal = lambda: os.close(os.open(name, os.O_RDWR))
+            def open_terminal():
+                os.close(os.open(name, os.O_RDWR))
         return subprocess.run(command, input=data, stdin=None if data else subprocess.DEVNULL, env=env, capture_output=True, text=False,
                               timeout=60, start_new_session=True, preexec_fn=open_terminal)
 
@@ -194,6 +211,7 @@ class InstallScriptTests(unittest.TestCase):
             subprocess.run([command, "-n", str(path)], check=True)
 
     def test_one_command_installs_checks_first_and_prints_the_link_last(self):
+        self.stub("sudo", SUDO)
         result = self.run_script()
         output = self.text(result)
         self.assertEqual(result.returncode, 0, output)
@@ -221,6 +239,7 @@ class InstallScriptTests(unittest.TestCase):
             "Fingerabdruck des Zertifikats (SHA-256), zum Vergleichen:",
             FINGERPRINT,
             "Der Link ist nur für dich bestimmt.",
+            RESERVE_IP["de"] % "10.9.8.7",
             f"Verwalten: sudo {self.directory}/lumen status | logs | stop | start"])
         self.assertNotIn("lumen certificate", output)
         self.assertTrue((self.directory / "instance").is_dir() and (self.directory / "images.env").is_file())
@@ -233,8 +252,8 @@ class InstallScriptTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, output)
         self.assertIn("lumen install --origin https://lumen.example.org --no-open --email me@example.org", "\n".join(self.calls()))
         self.assertNotIn("apt-get", "\n".join(self.calls()), "Docker is there: nothing is installed")
-        self.assertIn("Lumen läuft. Hier einrichten: " + LINK, output)
-        for gone in ("Zertifikat", "Fingerabdruck", "Dieses Gerät einrichten"):
+        self.assertIn("Lumen läuft. Hier einrichten: https://lumen.example.org/#setup=0123abcd", output)
+        for gone in ("Zertifikat", "Fingerabdruck", "Dieses Gerät einrichten", "Router"):
             self.assertNotIn(gone, output)
         self.assertNotIn("lumen certificate", "\n".join(self.calls()))
 
@@ -248,6 +267,66 @@ class InstallScriptTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, output)
         self.assertIn("lumen install --origin https://lumen.example.org --no-open (in", "\n".join(self.calls()))
         self.assertIn("1. Öffne diese Adresse im Browser:\n   https://lumen.example.org\n", output)
+        self.assertNotIn("Router", output)
+
+    def test_reserve_the_actual_ip_before_setup_and_again_at_the_end(self):
+        for lang, locale in (("de", GERMAN), ("en", ENGLISH)):
+            for args, ip in (((), "10.9.8.7"), (("--origin", "https://192.0.2.8:9443/"), "192.0.2.8")):
+                with self.subTest(lang=lang, ip=ip):
+                    self.directory = self.root / f"{lang}-{ip}"
+                    result = self.run_script(*args, piped=True, docker=True, language=locale)
+                    output = self.text(result, lang)
+                    self.assertEqual(result.returncode, 0, output)
+                    link = (args[1].rstrip("/") if args else "https://10.9.8.7") + "/#setup=0123abcd"
+                    self.assertIn(link, output)
+                    hint = RESERVE_IP[lang] % ip
+                    self.assertEqual(output.count(hint), 2, output)
+                    self.assertLess(output.index(hint), output.index(merged("install.sh")[lang]["setup_running"].split("%s")[0]))
+                    self.assertGreater(output.rindex(hint), output.index(link))
+
+    def test_repeated_setup_names_the_saved_ip_not_the_current_route(self):
+        (self.directory / "instance").mkdir(parents=True)
+        (self.directory / "lumen").touch()
+        (self.directory / "instance/.env").write_text('LUMEN_ORIGIN="https://192.0.2.9"\n')
+        result = self.run_script(docker=True, extra={"FIXTURE_NO_ROUTE": "1"})
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(self.text(result).count(RESERVE_IP["de"] % "192.0.2.9"), 2)
+        self.assertIn("https://192.0.2.9/#setup=0123abcd", self.text(result))
+
+    def test_a_conflicting_address_never_gets_a_reservation_hint(self):
+        self.assertEqual(self.run_script("--origin", "https://192.0.2.10", docker=True).returncode, 0)
+        saved = self.directory / "instance/.env"
+        before = saved.read_text()
+        result = self.run_script("--origin", "https://192.0.2.20", docker=True)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("ohne --origin", self.text(result))
+        self.assertNotIn("192.0.2.20", self.text(result))
+        self.assertEqual(saved.read_text(), before)
+
+    def test_piped_installer_and_real_launcher_warn_once_and_finish_on_wsl2(self):
+        # Real check, install and link. Only Docker, the update service and the host are synthetic.
+        for name in ("cp", "mv"):
+            (self.bin / name).symlink_to(shutil.which(name))
+        self.stub("nproc", "echo 2")
+        (self.bin / "grep").unlink()
+        self.stub("grep", f'[ "$*" = "-qw avx2 /proc/cpuinfo" ] && exit 0\nexec {shutil.which("grep")} "$@"')
+        self.stub("docker", PackageHintTests.DOCKER.replace("@STATE@", str(self.root)))
+        (self.root / "meminfo").write_text("MemTotal: 2097152 kB\n")
+        self.publish(package({
+            "lumen": with_machine_files(LAUNCHER, self.root).encode(),
+            "images.env": TEST_IMAGES.encode(), "compose.yaml": b"", "updates": b"exit 0\n",
+        }))
+        (self.root / "root.crt").write_text(PEM)
+        result = self.run_script(piped=True, extra={"FIXTURE_KERNEL": "6.18.0-microsoft-standard-WSL2"})
+        output = self.text(result)
+        self.assertTrue((self.root / "origin").exists(), "prepare must receive the address on a fresh installation")
+        self.assertEqual((self.root / "origin").read_text().strip(), "https://10.9.8.7")
+        self.assertEqual(result.returncode, 0, output)
+        self.assertEqual(output.count("WSL2"), 1, output)
+        self.assertEqual(output.count(f"{RAM_GB} GB Arbeitsspeicher"), 1, output)
+        self.assertNotIn("Router", output)
+        self.assertLess(output.index("WSL2"), output.index("Die Einrichtung läuft"))
+        self.assertIn(LINK, output)
 
     def test_piped_like_curl_nothing_the_script_starts_reads_the_rest_of_it(self):
         result = self.run_script(piped=True, docker=True)
@@ -277,7 +356,7 @@ class InstallScriptTests(unittest.TestCase):
                                  piped=True, docker=True)
         output = self.text(result)
         self.assertEqual(result.returncode, 0, output)
-        self.assertIn("Lumen läuft. Hier einrichten: " + LINK, output)
+        self.assertIn("Lumen läuft. Hier einrichten: https://lumen.example.org/#setup=0123abcd", output)
         self.assertIn(f"lumen install --origin https://lumen.example.org --no-open --email me@example.org (in {self.directory})", self.calls())
         self.assertEqual([c for c in self.calls() if c.startswith("sudo")], ["sudo -n", "sudo bash"])
         self.assertNotIn("Passwort", output, "sudo asks for none here")
@@ -291,6 +370,8 @@ class InstallScriptTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, output)
         self.assertIn("Passwort für „root“", output)
         self.assertIn("su -s /bin/bash -c -- root", self.calls())
+        self.assertIn(f"Verwalten: Als Administrator (root) anmelden, dann {self.directory}/lumen status", output)
+        self.assertNotIn("sudo ", output)
         self.assertEqual((self.root / "calls.log.language").read_text().strip(), GERMAN, "./lumen speaks the language of the user")
         self.assertIn("1. Öffne diese Adresse im Browser:\n   " + LINK, output)
         # sudo is there, but this user may not use it.
@@ -299,6 +380,7 @@ class InstallScriptTests(unittest.TestCase):
         result = self.run_script(extra=asked, docker=True, terminal=True)
         self.assertEqual(result.returncode, 0, self.text(result))
         self.assertIn("su -s /bin/bash -c -- root", self.calls())
+        self.assertNotIn("Verwalten: sudo", self.text(result))
         # Ubuntu Desktop: the user types the own password.
         self.log.write_text("")
         result = self.run_script(extra={**asked, "FIXTURE_GROUPS": "anna adm sudo users"}, docker=True, terminal=True)
@@ -316,9 +398,55 @@ class InstallScriptTests(unittest.TestCase):
                                             "apt-get -o DPkg::Lock::Timeout=300 -qq install -y curl ca-certificates"])
 
     def test_debian_gets_docker_compose_under_its_name_there(self):
-        result = self.run_script(extra={"FIXTURE_DEBIAN": "1"})
+        (self.root / "os-release").write_text('ID=debian\nVERSION_ID="13"\n')
+        self.stub("apt-cache", '[ "$2" != docker-compose ] || echo "Version: 2.26.1-1"')
+        result = self.run_script()
         self.assertEqual(result.returncode, 0, self.text(result))
         self.assertIn("apt-get -o DPkg::Lock::Timeout=300 -qq install -y docker.io docker-compose", self.calls())
+
+    def test_debian_legacy_compose_is_not_the_docker_plugin(self):
+        (self.root / "os-release").write_text('ID=debian\nVERSION_ID="12"\n')
+        self.stub("docker-compose", "echo docker-compose version 1.29.2")
+        self.stub("docker", 'echo "docker $*" >> "$FIXTURE_LOG"; exit 1')
+        for lang, locale, source in (("de", GERMAN, "Paketquelle"), ("en", ENGLISH, "repository")):
+            with self.subTest(lang=lang):
+                result = self.run_script(language=locale, extra={"FIXTURE_DEBIAN": "1"})
+                output = self.text(result, lang)
+                self.assertEqual(result.returncode, 1, output)
+                for part in ("docker compose", "docker-compose", "docker-compose-plugin", source, "Debian"):
+                    self.assertIn(part, output)
+                self.assertNotIn("lumen install", "\n".join(self.calls()))
+
+    def test_apt_does_not_install_the_standalone_compose_package(self):
+        (self.root / "os-release").write_text('ID=debian\nVERSION_ID="12"\n')
+        self.stub("apt-cache", '[ "$2" != docker-compose ] || echo "Version: 1.29.2-3"')
+        result = self.run_script()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("docker-compose-plugin", self.text(result))
+        self.assertNotIn("install -y docker.io", "\n".join(self.calls()))
+
+    def test_arch_with_only_the_compose_executable_still_names_the_arch_packages(self):
+        (self.bin / "apt-get").unlink()
+        (self.bin / "docker").unlink()
+        self.stub("docker-compose", "exit 0")
+        (self.root / "os-release").write_text("ID=arch\n")
+        result = self.run_script()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Die Pakete heißen docker und docker-compose.", self.text(result))
+        self.assertNotIn("Debian", self.text(result))
+
+    def test_no_sudo_in_the_closing_commands_even_if_the_update_service_fails(self):
+        result = self.run_script(language=ENGLISH, docker=True, extra={"FIXTURE_UPDATES_FAIL": "1"})
+        self.assertEqual(result.returncode, 1)
+        output = self.text(result, "en")
+        self.assertNotIn("sudo ", output)
+        self.assertIn("Sign in as administrator (root)", output)
+        self.assertIn(f"{self.directory}/lumen updates start", output)
+
+    def test_no_sudo_in_the_command_for_a_missing_link(self):
+        result = self.run_script(docker=True, extra={"FIXTURE_LINK_FAIL": "1"})
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(f"Als Administrator (root) anmelden, dann {self.directory}/lumen link", self.text(result))
 
     def test_a_wrong_checksum_installs_nothing(self):
         self.publish(package(), sums="0" * 64 + "  lumen-server-0123456789ab.tar.gz\n")
@@ -351,6 +479,16 @@ class InstallScriptTests(unittest.TestCase):
         self.assertIn("fehlt AVX2", self.text(result))
         self.assertEqual([c.split(" (in ")[0] for c in self.calls()], ["lumen check"])
 
+    def test_windows_and_mac_are_explained_before_asking_for_a_password_or_downloading(self):
+        for system in ("Darwin", "MINGW64_NT-10.0", "CYGWIN_NT-10.0"):
+            for lang, locale in (("de", GERMAN), ("en", ENGLISH)):
+                with self.subTest(system=system, lang=lang):
+                    result = self.run_script(extra={"FIXTURE_SYSTEM": system, "FIXTURE_UID": "1000"}, language=locale, piped=True)
+                    self.assertEqual(result.returncode, 1)
+                    self.assertEqual(self.text(result, lang), "Lumen: " + merged("lumen")[lang]["linux_only"] + "\n")
+                    self.assertEqual(self.calls(), [])
+                    self.assertFalse(self.directory.exists())
+
     def test_docker_that_cannot_be_installed_is_reported_and_nothing_is_set_up(self):
         result = self.run_script(extra={"FIXTURE_APT_FAIL": "1"})
         self.assertEqual(result.returncode, 1)
@@ -363,11 +501,36 @@ class InstallScriptTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("kein apt-get", self.text(result))
 
+    def test_without_apt_it_names_known_packages_and_never_guesses_a_command(self):
+        (self.bin / "apt-get").unlink()
+        for system in ("arch", "cachyos", "unknown"):
+            (self.root / "os-release").write_text(f'ID="{system}"\n')
+            for lang, locale in (("de", GERMAN), ("en", ENGLISH)):
+                with self.subTest(system=system, lang=lang):
+                    result = self.run_script(language=locale)
+                    output = self.text(result, lang)
+                    self.assertEqual(result.returncode, 1)
+                    self.assertIn("Docker und Docker Compose fehlen" if lang == "de" else "Docker and Docker Compose are missing", output)
+                    self.assertEqual("docker-compose" in output, system != "unknown", output)
+                    self.assertNotIn("sudo", output)
+                    self.assertNotIn("lumen install", "\n".join(self.calls()))
+
+    def test_missing_checksum_tool_does_not_suggest_an_ubuntu_package_named_sha256sum(self):
+        (self.bin / "sha256sum").unlink()
+        (self.root / "os-release").write_text("ID=ubuntu\n")
+        result = self.run_script()
+        output = self.text(result)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("sha256sum fehlt. Auf Ubuntu: sudo apt install coreutils", output)
+
     def test_an_address_that_cannot_be_found_asks_for_origin(self):
         result = self.run_script(extra={"FIXTURE_NO_ROUTE": "1"}, docker=True)
         self.assertEqual(result.returncode, 1)
         self.assertIn("--origin", self.text(result))
         self.assertNotIn("lumen install", "\n".join(self.calls()))
+        result = self.run_script("--origin", "https://192.0.2.20", extra={"FIXTURE_NO_ROUTE": "1"}, docker=True)
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("https://192.0.2.20/#setup=0123abcd", self.text(result))
 
     def test_a_failed_setup_keeps_the_data_and_says_how_to_go_on(self):
         result = self.run_script(extra={"FIXTURE_INSTALL_FAIL": "1"}, docker=True)
@@ -377,6 +540,7 @@ class InstallScriptTests(unittest.TestCase):
         self.assertNotIn("updates start", "\n".join(self.calls()))
 
     def test_a_failing_update_service_does_not_hide_the_working_lumen(self):
+        self.stub("sudo", SUDO)
         result = self.run_script(extra={"FIXTURE_UPDATES_FAIL": "1"}, docker=True)
         self.assertEqual(result.returncode, 1)
         output = self.text(result)
@@ -410,6 +574,7 @@ class InstallScriptTests(unittest.TestCase):
                 self.assertIn(expected, output)
 
     def test_the_command_in_english_on_a_system_that_is_not_german(self):
+        self.stub("sudo", SUDO)
         result = self.run_script(language=ENGLISH)
         output = self.text(result, "en")
         self.assertEqual(result.returncode, 0, output)
@@ -422,6 +587,7 @@ class InstallScriptTests(unittest.TestCase):
             "Fingerprint of the certificate (SHA-256), to compare:",
             FINGERPRINT,
             "The link is meant for you only.",
+            RESERVE_IP["en"] % "10.9.8.7",
             f"Manage: sudo {self.directory}/lumen status | logs | stop | start"])
         for sentence in ("Lumen: Downloading the checked installation package …", "Lumen: Installing Docker from the package sources of this system …",
                          "Lumen: Setup is running (https://10.9.8.7) …", "Lumen: Turning on the update service …"):
@@ -464,6 +630,7 @@ class InstallScriptTests(unittest.TestCase):
         helped = subprocess.run(["bash", str(INSTALL), "--help"], env={"PATH": str(self.bin), "LANG": GERMAN}, capture_output=True)
         self.assertEqual(helped.returncode, 0)
         self.assertIn("--origin", helped.stdout.decode())
+        self.assertIn("Linux x86_64", helped.stdout.decode())
 
     def test_the_address_of_the_package_is_written_once_and_the_readme_names_the_same_command(self):
         text = INSTALL.read_text()
@@ -477,6 +644,34 @@ class InstallScriptTests(unittest.TestCase):
         self.assertNotIn("ativaro/lumen-install", text + (ROOT / "README.md").read_text())
         for gone in ("--auth-file", "Forgejo", "git.", "read -r"):
             self.assertNotIn(gone, text)
+
+    def test_the_installation_guides_match_the_messages_before_the_command(self):
+        # The public tree replaces the German introduction with an English summary linking to the full guide.
+        readme = (ROOT / "README.md").read_text().split("wget -nv", 1)[0]
+        for requirement in (f"{RAM_GB} GB", "6.12", "AVX2"):
+            self.assertIn(requirement, readme)
+        guides = [("en", ROOT / "docs/README.md")]
+        if "### Install with one command" in readme:
+            self.assertIn("](docs/README.md)", readme)
+        else:
+            guides.append(("de", ROOT / "README.md"))
+        for lang, path in guides:
+            with self.subTest(lang=lang):
+                document = " ".join(path.read_text().replace("`", "").split())
+                guide = document.split("wget -nv", 1)[0].casefold()
+                self.assertIn("docker-compose-plugin", guide)
+                self.assertIn(render(merged("install.sh")[lang]["root_command"], "/srv/lumen") + " status", document)
+                messages = merged("lumen")[lang]
+                for key in ("linux_only", "kernel_ubuntu", "kernel_debian", "wsl", "low_memory", "reserve_ip"):
+                    sentence = render(messages[key], "192.168.1.20" if key == "reserve_ip" else str(RAM_GB))
+                    self.assertIn(sentence.casefold(), guide, key)
+        for lang in ("de", "en"):
+            self.assertEqual(merged("install.sh")[lang]["reserve_ip"], merged("lumen")[lang]["reserve_ip"])
+
+    def test_packaged_instructions_link_to_the_public_installation_guide(self):
+        readme = (ROOT / "deploy/container/README.md").read_text()
+        self.assertIn("https://github.com/ativaro/lumen-server/blob/main/docs/README.md#install-with-one-command", readme)
+        self.assertNotIn("../../docs/README.md", readme)
 
     def test_the_old_private_way_is_gone_from_the_documents(self):
         self.assertFalse((ROOT / "docs/private-install.md").exists())
@@ -499,20 +694,20 @@ class MachineCheckTests(unittest.TestCase):
         self.root = Path(temporary.name)
         self.bin = self.root / "bin"
         self.bin.mkdir()
-        for name in ("sh", "dirname", "cat"):
+        for name in ("sh", "dirname", "cat", "sed"):
             (self.bin / name).symlink_to(shutil.which(name))
-        (self.bin / "uname").write_text('#!/bin/sh\ncase "$1" in -s) echo Linux;; -m) echo "$FIXTURE_ARCH";; -r) echo "$FIXTURE_KERNEL";; esac\n')
+        (self.bin / "uname").write_text('#!/bin/sh\ncase "$1" in -s) echo "$FIXTURE_SYSTEM";; -m) echo "$FIXTURE_ARCH";; -r) echo "$FIXTURE_KERNEL";; esac\n')
         (self.bin / "nproc").write_text('#!/bin/sh\necho "$FIXTURE_CORES"\n')
         (self.bin / "grep").write_text('#!/bin/sh\n[ "$*" = "-qw avx2 /proc/cpuinfo" ] && [ -n "$FIXTURE_NO_AVX2" ] && exit 1\nexit 0\n')
         for name in ("uname", "nproc", "grep"):
             (self.bin / name).chmod(0o755)
         self.package = self.root / "package"
         self.package.mkdir()
-        shutil.copy(LAUNCHER, self.package / "lumen")
+        (self.package / "lumen").write_text(with_machine_files(LAUNCHER, self.root))
 
-    def check(self, arch="x86_64", cores="2", kernel="6.12.0", avx2=True, language=GERMAN):
+    def check(self, arch="x86_64", cores="2", kernel="6.12.0", avx2=True, language=GERMAN, system="Linux"):
         env = {"PATH": str(self.bin), "HOME": str(self.root), "LANG": language, "FIXTURE_ARCH": arch, "FIXTURE_CORES": cores,
-               "FIXTURE_KERNEL": kernel, "FIXTURE_NO_AVX2": "" if avx2 else "1"}
+               "FIXTURE_KERNEL": kernel, "FIXTURE_NO_AVX2": "" if avx2 else "1", "FIXTURE_SYSTEM": system}
         result = subprocess.run(["sh", str(self.package / "lumen"), "check"], env=env, capture_output=True, text=True)
         return result.returncode, result.stdout + result.stderr
 
@@ -521,22 +716,92 @@ class MachineCheckTests(unittest.TestCase):
             self.assertEqual(self.check(kernel=kernel), (0, ""), kernel)
         self.assertEqual(self.check(arch="amd64", cores="64"), (0, ""))
 
-    def test_each_failing_rule_gets_one_clear_sentence(self):
+    def test_low_total_memory_warns_without_stopping_at_the_documented_boundary(self):
+        # Linux reports KiB, the installation guide uses decimal GB. Free memory is not the total.
+        threshold = RAM_GB * 10**9 // 1024
+        for lang, locale, phrase in (("de", GERMAN, f"{RAM_GB} GB Arbeitsspeicher"), ("en", ENGLISH, f"{RAM_GB} GB of RAM")):
+            with self.subTest(lang=lang):
+                for total in (threshold - 1, threshold, threshold * 2, "unknown"):
+                    (self.root / "meminfo").write_text(f"MemTotal:       {total} kB\nMemFree: 128 kB\n")
+                    code, output = self.check(language=locale)
+                    self.assertEqual(code, 0, output)
+                    if total == threshold - 1:
+                        self.assertIn(phrase, output)
+                        self.assertEqual(foreign("lumen", output, lang), [])
+                    else:
+                        self.assertEqual(output, "", total)
+
+    def test_wsl2_warns_about_other_devices_and_still_allows_setup(self):
+        for lang, locale, phrase in (("de", GERMAN, "andere Geräte"), ("en", ENGLISH, "other devices")):
+            for kernel in ("6.18.0-microsoft-standard-WSL2", "6.12.0-microsoft-standard"):
+                with self.subTest(lang=lang, kernel=kernel):
+                    code, output = self.check(kernel=kernel, language=locale)
+                    self.assertEqual(code, 0, output)
+                    self.assertIn("WSL2", output)
+                    self.assertIn(phrase, output)
+                    self.assertEqual(foreign("lumen", output, lang), [])
+
+    def test_old_wsl2_kernel_is_not_the_ubuntu_kernel(self):
+        (self.root / "os-release").write_text('ID=ubuntu\nVERSION_ID="24.04"\n')
+        code, output = self.check(kernel="5.15.0-microsoft-standard-WSL2")
+        self.assertEqual(code, 1)
+        self.assertIn("Linux 6.12", output)
+        self.assertNotIn("apt install", output)
+        self.assertIn("andere Geräte", output)
+
+    def test_each_failing_rule_explains_what_to_do(self):
         for arguments, sentence in (
-            ({"cores": "1"}, "nur einen Prozessorkern, Lumen braucht mindestens zwei"),
-            ({"avx2": False}, "Dem Prozessor fehlt AVX2"),
+            ({"cores": "1"}, "beim Anbieter einen zweiten Kern zuteilen, dann denselben Befehl noch einmal."),
+            ({"avx2": False}, "sonst einen neueren Rechner verwenden. Danach denselben Befehl noch einmal."),
             ({"kernel": "6.8.0-45-generic"}, "Linux-Kern dieses Rechners (6.8.0-45-generic) ist zu alt"),
             ({"kernel": "5.15.0"}, "Ubuntu Server 26.04 LTS"),
-            ({"arch": "aarch64"}, "x86_64"),
+            ({"arch": "aarch64"}, "Intel- oder AMD-Prozessor (x86_64). ARM geht noch nicht."),
         ):
-            code, text = self.check(**arguments)
-            self.assertEqual(code, 1, arguments)
-            self.assertIn(sentence, text)
-            self.assertTrue(text.startswith("Lumen: ") and text.count("\n") == 1, text)
+            with self.subTest(arguments=arguments):
+                code, text = self.check(**arguments)
+                self.assertEqual(code, 1, arguments)
+                self.assertIn(sentence, text)
+                self.assertTrue(text.startswith("Lumen: ") and text.count("\n") == 1, text)
 
     def test_the_first_failing_rule_is_the_one_reported(self):
         self.assertIn("Prozessorkern", self.check(cores="1", avx2=False, kernel="5.4.0")[1])
         self.assertIn("AVX2", self.check(avx2=False, kernel="5.4.0")[1])
+
+    def test_non_linux_hosts_need_a_linux_server(self):
+        for system in ("Darwin", "MSYS_NT-10.0"):
+            for locale in (GERMAN, ENGLISH):
+                with self.subTest(system=system, locale=locale):
+                    code, output = self.check(system=system, language=locale)
+                    self.assertEqual(code, 1)
+                    for word in ("Windows", "macOS", "Lumen läuft nur auf Linux." if locale == GERMAN else "Lumen runs on Linux only."):
+                        self.assertIn(word, output)
+
+    def test_old_kernel_names_the_way_forward_only_for_the_matching_system(self):
+        for release, remedy in (
+            ('VERSION_ID="24.04"\nID=ubuntu', "sudo apt install linux-generic-hwe-24.04"),
+            ("ID='debian'\nVERSION_ID=12", "linux-image-amd64"),
+            ("ID=arch", "linux"),
+            ("ID=cachyos", "linux-cachyos"),
+            ('ID=other\nID_LIKE=ubuntu\nVERSION_ID="24.04"', "Ubuntu Server 26.04 LTS"),
+            ('ID=ubuntu\nVERSION_ID="22.04"', "Ubuntu Server 26.04 LTS"),
+            ('ID=debian\nVERSION_ID="13"', "Ubuntu Server 26.04 LTS"),
+        ):
+            (self.root / "os-release").write_text(release + f'\nOTHER=$(: > {self.root}/executed)\n')
+            for lang, locale, restart in (("de", GERMAN, "neu starten"), ("en", ENGLISH, "reboot")):
+                with self.subTest(release=release, lang=lang):
+                    code, output = self.check(kernel="6.1.0-test", language=locale)
+                    self.assertEqual(code, 1)
+                    self.assertEqual(output.count("\n"), 1, output)
+                    self.assertIn("6.1.0-test", output)
+                    self.assertIn("Linux 6.12", output)
+                    self.assertIn(remedy, output)
+                    self.assertNotIn(" – ", output)
+                    self.assertEqual("sudo apt" in output, remedy.startswith("sudo apt"), output)
+                    self.assertEqual("bookworm-backports" in output, remedy == "linux-image-amd64", output)
+                    if remedy != "Ubuntu Server 26.04 LTS":
+                        self.assertIn(restart, output)
+                    self.assertEqual(foreign("lumen", output, lang), [], output)
+                    self.assertFalse((self.root / "executed").exists())
 
     def test_the_same_sentences_in_english_for_a_system_that_is_not_german(self):
         for arguments, sentence in (
@@ -547,11 +812,13 @@ class MachineCheckTests(unittest.TestCase):
             ({"arch": "aarch64"}, "x86_64"),
         ):
             for language in (ENGLISH, "en_US.UTF-8", ""):
-                code, text = self.check(language=language, **arguments)
-                self.assertEqual(code, 1, arguments)
-                self.assertIn(sentence, text)
-                self.assertTrue(text.startswith("Lumen: ") and text.count("\n") == 1, text)
-                self.assertEqual(foreign("lumen", text, "en"), [], text)
+                with self.subTest(arguments=arguments, language=language):
+                    code, text = self.check(language=language, **arguments)
+                    self.assertEqual(code, 1, arguments)
+                    self.assertIn(sentence, text)
+                    self.assertTrue(text.startswith("Lumen: ") and text.count("\n") == 1, text)
+                    self.assertEqual(foreign("lumen", text, "en"), [], text)
+                    self.assertNotIn(" – ", text)
         code, text = self.check(cores="1")
         self.assertEqual(foreign("lumen", text, "de"), [], text)
 
@@ -568,6 +835,13 @@ case "$*" in
  "info --format {{.Architecture}}") echo x86_64;;
  "info --format {{.NCPU}}") echo 4;;
  "info --format {{.KernelVersion}}") echo 6.17.0-1-generic;;
+ *"container-install prepare "*)
+  while [ "$#" -gt 0 ]; do
+   case "$1" in --host-dir) folder=$2;; --origin) origin=${2%/};; esac
+   shift
+  done
+  printf '%s\n' "$origin" > @STATE@/origin
+  printf 'LUMEN_TLS="internal"\nLUMEN_ORIGIN="%s"\n' "$origin" > "$folder/.env";;
  *"container-install info --field name") echo lumen-server;;
  *"container-install info --field origin") cat @STATE@/origin;;
  *"container-install link") echo "$(cat @STATE@/origin)/#setup=0123abcd";;
@@ -596,9 +870,9 @@ esac
         for name, body in stubs.items():
             (self.bin / name).write_text(body)
             (self.bin / name).chmod(0o755)
-        for program in ("lumen", "updates"):
-            shutil.copy(ROOT / "deploy/container" / program, self.package / program)
-        (self.package / "images.env").write_text("".join(f"LUMEN_{role}_IMAGE=registry.test/x@sha256:{'a' * 64}\n" for role in ("API", "WEB", "CODE_RUNTIME", "DB", "REST")))
+        (self.package / "lumen").write_text(with_machine_files(LAUNCHER, self.root))
+        shutil.copy(UPDATES, self.package / "updates")
+        (self.package / "images.env").write_text(TEST_IMAGES)
         (self.package / "updater.image").write_text("registry.test/updater@sha256:" + "b" * 64 + "\n")
         (self.package / "compose.yaml").touch()
         (self.state / "origin").write_text("https://localhost:18443")
@@ -637,6 +911,87 @@ esac
 
     def test_an_unknown_command_names_the_help_of_the_package(self):
         self.hint("unknown_command", "nope")
+
+    def test_install_checks_the_kernel_docker_reports_before_loading_images(self):
+        (self.root / "os-release").write_text('ID=debian\nVERSION_ID="12"\n')
+        docker = self.bin / "docker"
+        docker.write_text(docker.read_text().replace("6.17.0-1-generic", "6.1.0-amd64"))
+        code, output = self.run_launcher(self.package / "lumen", "install")
+        self.assertEqual(code, 1)
+        self.assertIn("6.1.0-amd64", output)
+        self.assertIn("bookworm-backports", output)
+        self.assertFalse(self.instance.exists())
+
+    def test_manual_install_warns_once_and_the_one_command_install_already_warned_at_check(self):
+        (self.root / "meminfo").write_text("MemTotal: 2097152 kB\n")
+        docker = self.bin / "docker"
+        docker.write_text(docker.read_text().replace("6.17.0-1-generic", "6.18.0-microsoft-standard-WSL2"))
+        for flag, expected in (("", 1), ("1", 0)):
+            code, output = self.run_launcher(self.package / "lumen", "install", LUMEN_INSTALL_SH=flag)
+            self.assertEqual(code, 0, output)
+            self.assertIn("Lumen Server is ready", output)
+            for warning in (f"{RAM_GB} GB of RAM", "WSL2"):
+                self.assertEqual(output.count(warning), expected, output)
+                if expected:
+                    self.assertLess(output.index(warning), output.index("1/2"))
+
+    def test_manual_install_reserves_only_a_network_ip_before_preparing_and_after_the_link(self):
+        for i, origin in enumerate(("https://192.0.2.8:9443", "https://lumen.example.org", "https://127.0.0.1:9443")):
+            code, output = self.run_launcher(self.package / "lumen", "install", "--origin", origin, "--directory", str(self.data / str(i)))
+            self.assertEqual(code, 0, output)
+            if "192.0.2.8" in origin:
+                hint = RESERVE_IP["en"] % "192.0.2.8"
+                self.assertEqual(output.count(hint), 2, output)
+                self.assertLess(output.index(hint), output.index("1/2"))
+                self.assertGreater(output.rindex(hint), output.index("#setup"))
+            else:
+                self.assertNotIn("router", output)
+
+    def test_existing_package_never_recommends_the_rejected_address(self):
+        self.instance.mkdir()
+        (self.instance / ".env").write_text('LUMEN_ORIGIN="https://192.0.2.10"\n')
+        (self.state / "origin").write_text("https://192.0.2.10")
+        code, output = self.run_launcher(self.package / "lumen", "install", "--origin", "https://192.0.2.20")
+        self.assertEqual(code, 1, output)
+        self.assertIn("without --origin", output)
+        self.assertNotIn("192.0.2.20", output)
+
+    def test_manual_install_recalls_the_saved_address_before_setup(self):
+        self.instance.mkdir()
+        (self.instance / ".env").write_text('LUMEN_ORIGIN="https://192.0.2.10"\n')
+        (self.state / "origin").write_text("https://192.0.2.10")
+        code, output = self.run_launcher(self.package / "lumen", "install")
+        self.assertEqual(code, 0, output)
+        self.assertEqual(output.count(RESERVE_IP["en"] % "192.0.2.10"), 2, output)
+
+    def test_missing_docker_or_compose_on_arch_names_the_local_packages(self):
+        (self.root / "os-release").write_text("ID=arch\n")
+        docker = self.bin / "docker"
+        docker.write_text("#!/bin/sh\nexit 1\n")
+        for missing in ("compose", "docker"):
+            if missing == "docker":
+                docker.unlink()
+            with self.subTest(missing=missing):
+                code, output = self.run_launcher(self.package / "lumen", "install")
+                self.assertEqual(code, 1)
+                self.assertIn("docker and docker-compose", output)
+                self.assertNotIn("apt install", output)
+
+    def test_missing_docker_and_missing_compose_have_distinct_remedies(self):
+        docker = self.bin / "docker"
+        docker.write_text("#!/bin/sh\nexit 1\n")
+        for package, expected in (("Docker Compose", "docker-compose-v2 (bei Docker"), ("Docker", "docker.io docker-compose-v2 docker-buildx")):
+            if package == "Docker":
+                docker.unlink()
+            for system, version, remedy in (("ubuntu", "24.04", expected), ("debian", "12", "docker-compose-plugin"),
+                                            ("debian", "13", "docker.io und docker-compose")):
+                (self.root / "os-release").write_text(f'ID={system}\nVERSION_ID="{version}"\n')
+                with self.subTest(package=package, system=system, version=version):
+                    code, output = self.run_launcher(self.package / "lumen", "install", language=GERMAN)
+                    self.assertEqual(code, 1)
+                    self.assertIn(f"Lumen: {package} fehlt.", output)
+                    self.assertIn(remedy, output)
+                    self.assertIn("Danach denselben Befehl noch einmal.", output)
 
     def test_install_by_hand_ends_with_the_steps_in_the_browser_only_where_lumen_issued_the_certificate(self):
         self.instance.mkdir()

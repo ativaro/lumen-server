@@ -1,9 +1,14 @@
 import { useSyncExternalStore } from "react";
 type Language = "de" | "en";
-let language: Language = "de";
+export const browserLanguage = /^de(?:-|$)/i.test(navigator.language) ? "de" : "en";
+let language: Language = browserLanguage;
+let deviceOwner = "";
 try {
-  language = localStorage.getItem("lumen-language") === "en" ? "en" : "de";
+  const saved = localStorage.getItem("lumen-language");
+  if (saved === "de" || saved === "en") language = saved;
+  deviceOwner = localStorage.getItem("lumen-language-owner") || "";
 } catch {}
+let deviceLanguage = language;
 // The English texts are a file of their own, fetched only when English is wanted.
 let english: Record<string, string> | undefined;
 async function loadEnglish() {
@@ -13,11 +18,13 @@ async function loadEnglish() {
 }
 // What the switch shows; the texts follow as soon as they are there.
 let chosen = language;
+// Losing a translation file can change the text we can show, never the account preference.
+export const preferredLanguage = () => chosen;
 // Pages draw after this, so no German flashes up first. A tr() at import time would run too early and stay German.
 export const textsReady =
   language === "en"
     ? loadEnglish().then(() => {
-        if (!english) document.documentElement.lang = language = chosen = "de";
+        if (!english) document.documentElement.lang = language = "de";
       })
     : Promise.resolve();
 const listeners = new Set<() => void>();
@@ -27,17 +34,21 @@ function subscribe(callback: () => void) {
     listeners.delete(callback);
   };
 }
+export const uiLanguage = () => language;
 export function useLanguage() {
-  return useSyncExternalStore(subscribe, () => language);
+  return useSyncExternalStore(subscribe, uiLanguage);
 }
 export function locale() {
-  return language === "de" ? "de-CH" : "en-GB";
+  return navigator.language;
+}
+export function decimal(value: number, digits: number) {
+  return value.toLocaleString(locale(), { minimumFractionDigits: digits, maximumFractionDigits: digits });
 }
 export function tr(text: string | undefined): string {
   if (!text) return "";
-  if (language === "de") return text;
+  if (language === "de" && !/\d{2}\.\d{2}\.\d{4}/.test(text)) return text;
   const key = text.trim();
-  const translated = english?.[key] || filled(key);
+  const translated = (language === "en" && english?.[key]) || filled(key);
   // A function, so that "$" in a name or an amount stays what it is.
   return translated ? text.replace(key, () => translated) : text;
 }
@@ -54,7 +65,9 @@ export const storageName = (name: string) => (name === "Lokaler Dateispeicher" |
 // list of such texts, {o0} the person's own words joined by „oder“, {u0} names the program joined with „und“ (also cut
 // short, „a, b und 22 weitere“) and {d0} a date as the program writes it (TT.MM.JJJJ, with „um HH:MM“ after it or not)
 // in the way of this language. The server reads them the same way (english.rs).
-let patterns: { fixed: string[]; parts: string[]; value: string; weak: boolean; weight: number }[] | undefined;
+declare const __LUMEN_REGIONAL__: Record<string, string>;
+type Pattern = { fixed: string[]; parts: string[]; value: string; weak: boolean; weight: number };
+const patterns: Partial<Record<Language, Pattern[]>> = {};
 /** What stands in the gaps, if the key has the pattern's fixed parts in their order (`gaps` in english.rs). Each part is
  *  looked for once: a regular expression would go back through a long text again and again for a part it does not have,
  *  and hold the page for as long. */
@@ -74,8 +87,9 @@ function gaps(fixed: string[], key: string) {
   return found;
 }
 function filled(key: string) {
-  if (!english) return;
-  patterns ??= Object.entries(english)
+  const templates = language === "en" ? english : typeof __LUMEN_REGIONAL__ === "undefined" ? undefined : __LUMEN_REGIONAL__;
+  if (!templates) return;
+  const entries = patterns[language] ??= Object.entries(templates)
     .filter(([german]) => /\{\d+\}/.test(german))
     .map(([german, value]) => {
       const pieces = german.split(/\{(\d+)\}/);
@@ -89,7 +103,7 @@ function filled(key: string) {
       };
     })
     .sort((a, b) => b.weight - a.weight);
-  for (const { fixed, parts, value, weak } of patterns) {
+  for (const { fixed, parts, value, weak } of entries) {
     const found = gaps(fixed, key);
     if (!found) continue;
     const part = (number: string) => found[parts.indexOf(number)];
@@ -104,37 +118,83 @@ function filled(key: string) {
       : how === "o" ? part(number).replaceAll(" oder ", " or ")
       : how === "u" ? part(number).replace(/ und (?:(\d+) weitere$|(?![\s\S]* und ))/, (_, more) => (more ? ` and ${more} more` : " and "))
       : how === "d" ? dated(part(number))
+      : fixed[parts.indexOf(number)] === " um " ? wallTime(part(number))
       : part(number));
   }
 }
-/** A date the program wrote as TT.MM.JJJJ, optionally followed by „um HH:MM“ or „, HH:MM“ (the time a request lapses), as this
- *  language writes dates; anything else as it is. */
+// A clock value already expressed in the person's zone must not undergo a second conversion.
+export function wallTime(time: string) {
+  if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) return time;
+  return new Date("1970-01-01T" + time + "Z").toLocaleTimeString(locale(), { timeStyle: "short", timeZone: "UTC" });
+}
+/** A date the program wrote as TT.MM.JJJJ, optionally followed by „um HH:MM“ or „, HH:MM“ (the time a request lapses), as the
+ *  browser region writes dates; anything else as it is. */
 export function dated(text: string) {
   const [, day, month, year, time] = /^(\d{2})\.(\d{2})\.(\d{4})(?:(?: um |, )(\d{2}:\d{2}))?$/.exec(text) ?? [];
   const at = new Date(Date.UTC(+year, +month - 1, +day));
   if (!year || at.getUTCDate() !== +day) return text;
-  return at.toLocaleDateString(locale(), { dateStyle: "medium", timeZone: "UTC" }) + (time ? " at " + time : "");
+  const date = at.toLocaleDateString(locale(), { dateStyle: "medium", timeZone: "UTC" });
+  if (!time) return date;
+  return date + (language === "de" ? " um " : " at ") + wallTime(time);
 }
 // Pages the server writes itself (the return from a sign-in elsewhere) read the choice from this cookie.
 function remember(value: Language) {
   document.cookie = `lumen-language=${value}; path=/; max-age=31536000; samesite=lax`;
 }
-export async function choose(value: Language, publish = true) {
-  chosen = value;
+// Only a turn of the switch is waiting for confirmation. A preference read from the account
+// never becomes a local default for the next person using this browser.
+const pendingKey = (user: string) => "lumen-language-pending:" + user;
+let owner = "";
+let pending: Language | undefined;
+export function languageUser(user: string) {
+  if (user === owner) return;
+  const guest = !owner && pending;
+  owner = user;
+  pending = undefined;
+  try {
+    const before = user && (guest || sessionStorage.getItem(pendingKey("")));
+    const saved = before || sessionStorage.getItem(pendingKey(user));
+    if (saved === "de" || saved === "en") pending = saved;
+    if (before && pending) {
+      sessionStorage.setItem(pendingKey(user), pending);
+      sessionStorage.removeItem(pendingKey(""));
+    }
+  } catch { if (guest) pending = guest; }
+  const shown = pending || (deviceOwner && user && deviceOwner !== user ? browserLanguage : deviceLanguage);
+  if (chosen !== shown) void choose(shown, false);
+}
+export const pendingLanguage = () => pending;
+function keepLanguage(value: Language) {
+  deviceLanguage = value;
+  deviceOwner = owner;
   try {
     localStorage.setItem("lumen-language", value);
-    remember(value);
+    localStorage.setItem("lumen-language-owner", owner);
   } catch {}
+}
+export function confirmedLanguage(value: Language) {
+  if (pending && pending !== value) return;
+  keepLanguage(value);
+  pending = undefined;
+  try { sessionStorage.removeItem(pendingKey(owner)); } catch {}
+}
+export async function choose(value: Language, publish = true) {
+  chosen = value;
+  if (publish) {
+    pending = value;
+    try { sessionStorage.setItem(pendingKey(owner), value); } catch {}
+    if (!owner) keepLanguage(value);
+  }
+  try { remember(value); } catch {}
   for (const notify of listeners) notify();
   if (publish) window.dispatchEvent(new CustomEvent("lumen-language-change", { detail: value }));
   if (value === "en") await loadEnglish();
   if (chosen !== value) return; // chosen anew while loading
-  if (value === "en" && !english) chosen = language;
-  else document.documentElement.lang = language = value;
+  if (value === "de" || english) document.documentElement.lang = language = value;
   for (const notify of listeners) notify();
 }
 export function LanguageSwitch() {
-  const value = useSyncExternalStore(subscribe, () => chosen);
+  const value = useSyncExternalStore(subscribe, preferredLanguage);
   return (
     <select
       className="language-switch"
@@ -148,7 +208,4 @@ export function LanguageSwitch() {
   );
 }
 document.documentElement.lang = language;
-if (language === "en")
-  try {
-    remember(language);
-  } catch {}
+try { remember(language); } catch {}

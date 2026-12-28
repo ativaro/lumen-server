@@ -185,7 +185,7 @@ fn proof(
 pub(crate) struct Vapid {
     key: EcdsaKeyPair,
     public: String,
-    subject: String,
+    pub(crate) subject: String,
     proofs: Mutex<HashMap<String, (String, Instant)>>,
 }
 
@@ -211,7 +211,7 @@ impl Vapid {
         Ok(Self {
             key,
             public,
-            subject: db.origin().trim_end_matches('/').to_owned(),
+            subject: db.main_address().await?,
             proofs: Mutex::default(),
         })
     }

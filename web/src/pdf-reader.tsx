@@ -1,3 +1,4 @@
+import { accountFetch } from "./account-request.ts";
 import { useEffect, useRef, useState } from "react";
 import {
   BookOpen,
@@ -86,14 +87,14 @@ export default function Reader({
           : await api<FileRow>("/files/" + selected, undefined, undefined, controller.signal);
         if (!alive) return;
         setChosen(metadata);
-        let response = await fetch(source?.url ?? "/api/files/" + selected + "/content", {
+        let response = await accountFetch(source?.url ?? "/api/files/" + selected + "/content", {
           signal: controller.signal,
         });
         for (let attempt = 0; source && response.status === 503 && attempt < 2; attempt++) {
           await response.body?.cancel();
           await new Promise(resolve => setTimeout(resolve, (attempt + 1) * 500));
           if (!alive) return;
-          response = await fetch(source.url, { signal: controller.signal });
+          response = await accountFetch(source.url, { signal: controller.signal });
         }
         if (!response.ok) throw Error(tr("PDF konnte nicht geladen werden."));
         const bytes = new Uint8Array(await response.arrayBuffer());

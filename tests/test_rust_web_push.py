@@ -4,22 +4,22 @@ No real push service: the debug build sends to a stand-in on localhost (LUMEN_TE
 body it would have sent. This file is the browser in it: it decrypts the body (RFC 8291) and checks the server's proof
 (RFC 8292) on its own.
 """
-import base64
 import json
-import os
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
+from urllib.parse import urljoin, urlsplit
 from uuid import uuid4
 
 import pytest
-from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.asymmetric.utils import encode_dss_signature
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
+from push_browser import Browser, b64, point, unb64
 import native_worker
 from accounts import new_session, no_quiet
 from database import connection
@@ -37,18 +37,6 @@ from test_taskexec_tools import call, value
 from test_vault_remote_unlock import mobile
 
 PATH = "/api/web-push"
-
-
-def b64(value):
-    return base64.urlsafe_b64encode(value).rstrip(b"=").decode()
-
-
-def unb64(value):
-    return base64.urlsafe_b64decode(value + "=" * (-len(value) % 4))
-
-
-def point(key):
-    return key.public_bytes(serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)
 
 
 class PushService:
@@ -106,36 +94,7 @@ class PushService:
         return self.of(browser)
 
 
-class Browser:
-    def __init__(self, host="fcm.googleapis.com", path="/fcm/send/"):
-        self.key = ec.generate_private_key(ec.SECP256R1())
-        self.secret = os.urandom(16)
-        tail = path + uuid4().hex + ":APA91b-x_y"
-        self.endpoint = f"https://{host}{tail}"
-        self.path = f"/{host}{tail}"
-
-    def registration(self, **more):
-        return {"endpoint": self.endpoint, "p256dh": b64(point(self.key.public_key())), "auth": b64(self.secret),
-                **more}
-
-    def read(self, request):
-        """The message as the browser's service worker gets it (RFC 8291, `aes128gcm`)."""
-        _, headers, body = request
-        assert headers["content-encoding"] == "aes128gcm"
-        salt, size, length = body[:16], int.from_bytes(body[16:20], "big"), body[20]
-        sender, sealed = body[21:21 + length], body[21 + length:]
-        assert (size, length) == (4096, 65) and len(sealed) <= size
-        shared = self.key.exchange(ec.ECDH(), ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), sender))
-        info = b"WebPush: info\0" + point(self.key.public_key()) + sender
-        input_key = HKDF(hashes.SHA256(), 32, self.secret, info).derive(shared)
-        key = HKDF(hashes.SHA256(), 16, salt, b"Content-Encoding: aes128gcm\0").derive(input_key)
-        nonce = HKDF(hashes.SHA256(), 12, salt, b"Content-Encoding: nonce\0").derive(input_key)
-        plain = AESGCM(key).decrypt(nonce, sealed, None)
-        assert plain.endswith(b"\x02")
-        return json.loads(plain[:-1])
-
-
-def proof(request, audience):
+def proof(request, audience, subject="http://testserver"):
     """RFC 8292: the server signed for this push service with the key it names. Returns that key."""
     header = request[1]["authorization"]
     assert header.startswith("vapid t=")
@@ -148,7 +107,7 @@ def proof(request, audience):
         signed.encode(), ec.ECDSA(hashes.SHA256()))
     head, claims = (json.loads(unb64(part)) for part in signed.split("."))
     assert head == {"typ": "JWT", "alg": "ES256"}
-    assert claims["aud"] == audience and claims["sub"] == "http://testserver"
+    assert claims["aud"] == audience and claims["sub"] == subject
     assert time.time() < claims["exp"] <= time.time() + 86400
     return key
 
@@ -588,6 +547,14 @@ def test_a_visible_window_has_seen_the_answer_to_a_question_from_the_browser(pus
     (notice,) = notices(user)
     assert pushed(notice) == ("immediate", True, False)
     look({**auth(owner), "X-Lumen-Visible": "1"})
+    if seen == "chat":
+        # A visible chat also fetches other chats, closed panels and runs outside the viewport.
+        assert pushed(notices(user)[0]) == ("immediate", True, False)
+        for room, state in ((joined(user, "Anderer Chat"), "completed"), (chat, "waiting_approval"), (chat, "completed")):
+            assert pushed(notices(user)[0]) == ("immediate", True, False)
+            reply = api.post(f"/api/chats/{room}/read", headers={**auth(owner), "X-Lumen-Visible": "1"},
+                             json={"shown": {"task": identity, "state": state}})
+            assert reply.status_code == 200, reply.text
     assert pushed(notices(user)[0]) == ("immediate", False, True)
 
 
@@ -691,6 +658,22 @@ def pending(user, count=1, seconds=1, mode="immediate", origin="{}", kind="resul
             "SELECT %s,%s,'x','x',%s,%s,true,date_trunc('second',now())-make_interval(secs=>%s),%s "
             "FROM generate_series(1,%s) RETURNING id",
             (user["id"], user["data_owner"], kind, origin, seconds, mode, count)).fetchall()]
+
+
+def test_notification_after_adopting_a_new_ip(server):
+    from test_server_address_admin import IP, administrator, post
+
+    api, service = server
+    admin, user = administrator()
+    assert post(api, admin, "add", "http://192.0.2.11").status_code == 200
+    assert post(api, admin, "main", IP, IP).status_code == 200
+    browser = Browser()
+    headers = {**auth(admin), "Origin": IP, "Host": urlsplit(IP).netloc}
+    assert switch_on(api, headers, browser).status_code == 200
+    pending(user)
+    sent = service.wait(browser, 2)[1]
+    proof(sent, "https://fcm.googleapis.com", subject=IP)
+    assert urljoin(IP, browser.read(sent)["url"]) == IP + "/?app=notifications"
 
 
 def still_pending(user):

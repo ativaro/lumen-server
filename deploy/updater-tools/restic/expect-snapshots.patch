@@ -1,0 +1,49 @@
+prune --expect-snapshots: a storage that lists fewer snapshots than there are makes their data look unused, and
+prune deletes it. With the number the caller knows of, it removes nothing instead.
+
+--- a/cmd/restic/cmd_prune.go
++++ b/cmd/restic/cmd_prune.go
+@@ -54,6 +54,7 @@
+ type PruneOptions struct {
+ 	DryRun                bool
+ 	UnsafeNoSpaceRecovery string
++	ExpectSnapshots       uint
+ 
+ 	unsafeRecovery bool
+ 
+@@ -74,6 +75,7 @@
+ 	opts.AddLimitedFlags(f)
+ 	f.BoolVarP(&opts.DryRun, "dry-run", "n", false, "do not modify the repository, just print what would be done")
+ 	f.StringVarP(&opts.UnsafeNoSpaceRecovery, "unsafe-recover-no-free-space", "", "", "UNSAFE, READ THE DOCUMENTATION BEFORE USING! Try to recover a repository stuck with no free space. Do not use without trying out 'prune --max-repack-size 0' first.")
++	f.UintVar(&opts.ExpectSnapshots, "expect-snapshots", 0, "remove nothing when the storage lists fewer than `n` snapshots")
+ }
+ 
+ func (opts *PruneOptions) AddLimitedFlags(f *pflag.FlagSet) {
+@@ -217,7 +219,7 @@
+ 	}
+ 
+ 	plan, err := repository.PlanPrune(ctx, popts, repo, func(ctx context.Context, repo restic.Repository, usedBlobs restic.FindBlobSet) error {
+-		return getUsedBlobs(ctx, repo, usedBlobs, ignoreSnapshots, printer)
++		return getUsedBlobs(ctx, repo, usedBlobs, ignoreSnapshots, opts.ExpectSnapshots, printer)
+ 	}, printer)
+ 	if err != nil {
+ 		return err
+@@ -283,7 +285,7 @@
+ 	return nil
+ }
+ 
+-func getUsedBlobs(ctx context.Context, repo restic.Repository, usedBlobs restic.FindBlobSet, ignoreSnapshots restic.IDSet, printer progress.Printer) error {
++func getUsedBlobs(ctx context.Context, repo restic.Repository, usedBlobs restic.FindBlobSet, ignoreSnapshots restic.IDSet, expected uint, printer progress.Printer) error {
+ 	var snapshotTrees restic.IDs
+ 	printer.P("loading all snapshots...")
+ 	err := data.ForAllSnapshots(ctx, repo, repo, ignoreSnapshots,
+@@ -299,6 +301,9 @@
+ 	if err != nil {
+ 		return errors.Fatalf("failed loading snapshot: %v", err)
+ 	}
++	if uint(len(snapshotTrees)) < expected {
++		return errors.Fatalf("the storage lists %d snapshots instead of %d, nothing was removed", len(snapshotTrees), expected)
++	}
+ 
+ 	printer.P("finding data that is still in use for %d snapshots", len(snapshotTrees))
+ 

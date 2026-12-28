@@ -12,7 +12,7 @@ use axum::{
 };
 use ring::rand::{SecureRandom, SystemRandom};
 use serde_json::json;
-use sqlx::{Connection, Postgres, Row, Transaction, postgres::PgRow};
+use sqlx::{Postgres, Row, Transaction, postgres::PgRow};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
@@ -334,7 +334,7 @@ pub(crate) async fn recover(
     State(db): State<Database>,
     request: Request,
 ) -> Result<Response, ApiError> {
-    let peer = anonymous(&db, &request)?;
+    let peer = anonymous(&db, &request).await?;
     let body = object(request, false).await?;
     let email = text(&body, "email", 3, 254, None)?;
     let code = Zeroizing::new(text(&body, "code", 16, 80, None)?);
@@ -412,8 +412,10 @@ pub async fn password_link(
     english: bool,
 ) -> Result<String, Box<dyn std::error::Error>> {
     let say = |german| crate::english::say(english, german);
-    let mut connection = sqlx::PgConnection::connect(url).await?;
-    let mut tx = connection.begin().await?;
+    let db = Database::connect(url, origin)
+        .await
+        .map_err(|e| say(e.response().1))?;
+    let mut tx = db.pool.begin().await?;
     let accounts: Vec<(Uuid, String)> = sqlx::query_as(
         "SELECT id,email FROM users WHERE active AND CASE WHEN $1::text IS NULL THEN admin ELSE email=$1 END ORDER BY email FOR UPDATE",
     )
@@ -430,7 +432,8 @@ pub async fn password_link(
         }
         .into());
     };
-    let link = new_link(&mut tx, *id, origin)
+    let main = Database::main_on(&mut *tx, origin).await?;
+    let link = new_link(&mut tx, *id, &main)
         .await
         .map_err(|refused| say(refused.1))?;
     tx.commit().await?;

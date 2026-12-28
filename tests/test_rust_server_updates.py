@@ -16,6 +16,7 @@ import pytest
 from database import connection
 from native_worker import apply_schema, binary, environment, step
 from test_auth import account
+from test_chat_meetings import livekit as livekit
 from test_rust_api import rust_server as rust_server
 from test_rust_mobile_push import push_settings as push_settings
 
@@ -91,6 +92,17 @@ def test_unconfigured_manager_is_reported_without_a_fake_update(control, monkeyp
     assert client.get("/api/server-updates").json() == {"available": False, "manager": "helm"}
 
 
+def test_a_planning_service_requires_confirmation_even_for_an_admin(control, isolated_database):
+    updater = Updater(control, lambda req: {"ok": True, "data": {"planning": True, "withheld": 42}})
+    try:
+        client, _ = admin()
+        response = client.post("/api/server-updates", json={"action": "install", "sequence": 42})
+        assert response.status_code == 409
+        assert updater.seen == [{"action": "status"}]
+    finally:
+        updater.close()
+
+
 def test_the_socket_contract_is_fixed_and_unbound_operations_are_refused(control, isolated_database):
     updater = Updater(control, lambda request: {"ok": True, "data": {"accepted": True}})
     try:
@@ -106,7 +118,7 @@ def test_the_socket_contract_is_fixed_and_unbound_operations_are_refused(control
         assert client.post("/api/server-updates", json={"action": "install", "sequence": 42}).json() == {"accepted": True}
         assert client.put("/api/server-updates/policy", json={"mode": "automatic", "hour": 3}).status_code == 200
         assert client.get("/api/server-updates").status_code == 200
-        assert updater.seen == [{"action": "install", "sequence": 42},
+        assert updater.seen == [{"action": "status"}, {"action": "install", "sequence": 42},
                                 {"action": "policy", "mode": "automatic", "hour": 3}, {"action": "status"}]
     finally:
         updater.close()
@@ -139,13 +151,13 @@ def test_a_service_at_an_address_is_asked_over_tcp_after_its_word(control, monke
         assert client.get("/api/server-updates").json() == shown
         assert client.post("/api/server-updates", json={"action": "install", "sequence": 42}).status_code == 200
         assert client.put("/api/server-updates/policy", json={"mode": "automatic", "hour": 3}).status_code == 200
-        assert updater.seen == [{"action": "status"}, {"action": "install", "sequence": 42},
+        assert updater.seen == [{"action": "status"}, {"action": "status"}, {"action": "install", "sequence": 42},
                                 {"action": "policy", "mode": "automatic", "hour": 3}]
         monkeypatch.setenv("LUMEN_UPDATER_TOKEN", "another-word")
         response = client.get("/api/server-updates")
         assert (response.status_code, response.json()["detail"]) == (
             503, "Updates sind gerade nicht erreichbar. Bitte später noch einmal versuchen.")
-        assert len(updater.seen) == 3
+        assert len(updater.seen) == 4
     finally:
         updater.close()
 
@@ -170,6 +182,10 @@ def test_an_update_waits_only_for_a_look_still_running(isolated_database):
     client, _ = admin()
     row = made(client, check_command="true")
     add("UPDATE routines SET check_pending=jsonb_build_object('since',now()) WHERE id=%s", row["id"])
+    assert quiet() == 0
+    add("UPDATE routines SET check_pending=jsonb_build_object('attempted',now()) WHERE id=%s", row["id"])
+    assert quiet() == 1
+    add("UPDATE routines SET check_pending=jsonb_build_object('attempted',now()-interval '11 minutes') WHERE id=%s", row["id"])
     assert quiet() == 0
     add("UPDATE routines SET check_pending=jsonb_build_object('sent',now()) WHERE id=%s", row["id"])
     assert quiet() == 1
@@ -348,6 +364,21 @@ def test_a_chosen_way_back_is_not_reported_as_a_disturbance(control, isolated_da
             rows = db.execute("SELECT title,kind,resolved FROM notifications "
                               "WHERE source_key='server-update:10'").fetchall()
         assert [(r["title"], r["kind"], r["resolved"]) for r in rows] == [("Neue Lumen-Version: 1.3", "message", True)]
+    finally:
+        updater.close()
+
+
+def test_a_failed_check_does_not_promise_to_stop_an_unheld_release(control, isolated_database):
+    status = {"manager": "docker", "phase": "failed", "candidate": {"sequence": 11, "version": "1.4"},
+              "current": {"sequence": 10}, "held_sequence": None}
+    updater = Updater(control, lambda request: {"ok": True, "data": status})
+    try:
+        admin()
+        step("updates", {"LUMEN_UPDATER_SOCKET": str(control / "control.sock")})
+        with connection() as db:
+            row = db.execute("SELECT title,body FROM notifications WHERE source_key='server-update:11'").fetchone()
+        assert "nicht von selbst" not in row["body"]
+        assert "angehalten" not in row["title"]
     finally:
         updater.close()
 
@@ -609,6 +640,9 @@ def test_a_cluster_offer_that_no_longer_applies_takes_its_notice_along(control, 
         socket_env = {"LUMEN_UPDATER_SOCKET": str(control / "control.sock")}
         step("updates", socket_env)
         assert notices() == [("Neue Lumen-Version: 1.4", False)]
+        with connection() as db:
+            body = db.execute("SELECT body FROM notifications WHERE source_key='server-update:11'").fetchone()["body"]
+        assert body.endswith("Vorher sichert Lumen, was es für den Weg zurück braucht.")
         # A failed check stays a problem, also while the new version is the one that runs.
         status.update(phase="failed", current={"sequence": 11})
         step("updates", socket_env)
@@ -641,8 +675,11 @@ def test_the_release_build_tells_the_program_its_commit():
     assert build.index("ARG LUMEN_SOURCE_REVISION") < build.index("cargo build")
 
 
-def test_expired_window_calls_for_one_new_decision(control, isolated_database):
-    status = {"candidate": {"sequence": 3, "version": "3"}, "phase": "missed", "last_plan": {"id": "first"}}
+@pytest.mark.parametrize("mode, said", [("download", ("Update nicht installiert: 3", True)),
+                                        # Installed daily, Lumen tries again by itself.
+                                        ("automatic", ("Neue Lumen-Version: 3", False))])
+def test_expired_window_calls_for_one_new_decision(control, isolated_database, mode, said):
+    status = {"candidate": {"sequence": 3, "version": "3"}, "phase": "missed", "last_plan": {"id": "first"}, "mode": mode}
     updater = Updater(control, lambda request: {"ok": True, "data": status})
     try:
         _, chief = admin()
@@ -652,6 +689,49 @@ def test_expired_window_calls_for_one_new_decision(control, isolated_database):
         with connection() as db:
             rows = db.execute("SELECT title, attention FROM notifications WHERE user_id=%s AND NOT resolved",
                               (chief["id"],)).fetchall()
-            assert [(r["title"], r["attention"]) for r in rows] == [("Update nicht installiert: 3", True)]
+            assert [(r["title"], r["attention"]) for r in rows] == [said]
     finally:
         updater.close()
+
+
+def test_a_call_holds_an_update_only_while_people_are_connected(control, isolated_database, livekit):
+    from test_chat import group, ok, person
+    from test_chat_meetings import start
+    with connection() as db:
+        apply_schema(db)
+    anna, ben = person("Anna"), person("Ben")
+    chat = group(anna, ben)
+    meeting = ok(start(anna, chat))["id"]
+    room = "lumen-" + uuid.UUID(meeting).hex
+    assert quiet() == 0  # An open meeting does not mean anyone connected.
+    members = [dict(identity=anna.id, state="ACTIVE")]
+    livekit.answers = {"ListRooms": {"rooms": [{"name": room}]}, "ListParticipants": {"participants": members}}
+    assert quiet() == 0
+    members.append(dict(identity="guest:" + str(uuid.uuid4()), state="JOINING"))
+    assert quiet() == 0
+    members[1]["state"] = "ACTIVE"
+    assert quiet() == 1
+    assert livekit.calls[-2:] == [
+        ("ListRooms", {}, {"roomList": True}),
+        ("ListParticipants", {"room": room}, {"room": room, "roomAdmin": True}),
+    ]
+    livekit.calls.clear()
+    livekit.hang_once = "ListParticipants"
+    began = time.monotonic()
+    assert quiet() == 1
+    assert time.monotonic() - began < 5
+    assert [method for method, *_ in livekit.calls].count("ListParticipants") == 2
+    members.append(dict(identity=ben.id, state=2))  # Protobuf's numeric ACTIVE
+    assert quiet() == 1
+    members[1]["state"] = "DISCONNECTED"
+    assert quiet() == 1
+    client, _ = admin()
+    updater = Updater(control, lambda request: {"ok": True, "data": {"available": True, "planning": True}})
+    try:
+        assert client.get("/api/server-updates").json()["active"] == 1
+    finally:
+        updater.close()
+    members.pop()
+    assert quiet() == 0
+    members.clear()
+    assert quiet() == 0

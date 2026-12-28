@@ -422,7 +422,7 @@ pub(crate) async fn link(
     .collect::<String>();
     let url = format!(
         "{}/?app=inbox&mail={resource}",
-        origin.trim_end_matches('/')
+        crate::access::Database::main_on(tx.connection(), origin).await?
     );
     save_web_link(tx, id, link, revision, &title, &url).await
 }

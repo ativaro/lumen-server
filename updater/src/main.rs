@@ -4,6 +4,8 @@ mod bridges;
 mod cluster;
 mod meetings;
 mod model;
+#[path = "../../rust/src/object_format.rs"]
+mod object_format;
 mod renewal;
 mod runtime;
 mod snapshot;
@@ -11,7 +13,7 @@ mod snapshot;
 mod update_window;
 
 use anyhow::{Context, Result, bail, ensure};
-use chrono::{Timelike, Utc};
+use chrono::Utc;
 use model::Mode;
 use runtime::Runtime;
 use serde::{Deserialize, Serialize};
@@ -38,6 +40,10 @@ use tokio::{
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 enum Request {
     Status,
+    PauseBackups,
+    Backup {
+        request: Value,
+    },
     Check,
     Download,
     Install {
@@ -69,6 +75,9 @@ async fn perform(
     seen: Option<BTreeSet<String>>,
 ) -> Result<()> {
     let lock = runtime.host_lock_synced(seen.as_ref())?;
+    if matches!(request, Request::Install { .. } | Request::Rollback { .. }) {
+        runtime.stop_backups().await?;
+    }
     if matches!(request, Request::Check) {
         // A check asks the channel and writes the service's own state only. It does not keep the host lock for the
         // network: the launcher waits for that lock, and a channel that does not answer would hold it for 30 s.
@@ -82,7 +91,15 @@ async fn perform(
             confirmed,
         } => {
             ensure!(confirmed, "Bitte das Update bestätigen.");
-            runtime.schedule(&offer, start)
+            runtime.schedule(&offer, start)?;
+            // Persistence is the acknowledgement. The tick retries draining
+            // children before entering the window, independent of cleanup.
+            if start.is_none_or(|at| at <= Utc::now().timestamp())
+                && runtime.stop_backups().await.is_err()
+            {
+                eprintln!("Serversicherung konnte noch nicht angehalten werden.");
+            }
+            Ok(())
         }
         Request::Cancel { id } => runtime.cancel(&id),
         Request::Offer { release } => runtime.hand_in(release, seen.as_ref()),
@@ -96,11 +113,16 @@ async fn perform(
                 s.hour = hour;
             })
         }
-        Request::Status | Request::Check => Ok(()),
+        Request::Status | Request::Check | Request::PauseBackups | Request::Backup { .. } => Ok(()),
     }
 }
 
 async fn failure(runtime: &Runtime, error: anyhow::Error) {
+    // A retry of the Deployment patch must not overwrite the rollout's own result.
+    if runtime.cluster.is_some() && runtime.state.lock().unwrap().renewal.is_some() {
+        let _ = runtime.diagnose("renewal_error", &error);
+        return;
+    }
     // A sentence written here is one for the page. Anything put together at runtime stays on this computer.
     let own = error.downcast_ref::<&'static str>().copied();
     let open = runtime.state.lock().unwrap().switch_pending();
@@ -147,7 +169,10 @@ async fn answer(runtime: &Arc<Runtime>, request: Request) -> Value {
             json!({"ok": false, "error":cluster::OCCUPIED})
         } else if matches!(
             request,
-            Request::Schedule { .. } | Request::Cancel { .. } | Request::Offer { .. }
+            Request::Schedule { .. }
+                | Request::Cancel { .. }
+                | Request::Offer { .. }
+                | Request::Policy { .. }
         ) {
             // These end at once, and the caller learns why not.
             match perform(runtime, request, seen).await {
@@ -175,7 +200,7 @@ async fn connection(stream: UnixStream, runtime: Arc<Runtime>) -> Result<()> {
         [0, 10001].contains(&peer.uid()),
         "Unzulässiger lokaler Benutzer."
     );
-    exchange(stream, runtime, None).await
+    exchange(stream, runtime, None, peer.uid() == 0).await
 }
 
 async fn line(read: &mut (impl AsyncBufReadExt + Unpin)) -> Result<String> {
@@ -198,6 +223,7 @@ async fn exchange(
     stream: impl AsyncRead + AsyncWrite,
     runtime: Arc<Runtime>,
     token: Option<&str>,
+    host: bool,
 ) -> Result<()> {
     let (read, mut write) = tokio::io::split(stream);
     let mut read = BufReader::new(read);
@@ -210,7 +236,20 @@ async fn exchange(
         );
     }
     let request: Request = serde_json::from_str(&line(&mut read).await?)?;
-    let reply = answer(&runtime, request).await;
+    let reply = if let Request::Backup { request } = request {
+        ensure!(
+            token.is_none() && runtime.cluster.is_none(),
+            "Nur im lokalen Docker-Paket."
+        );
+        runtime.browser_backup(request).await
+    } else if matches!(request, Request::PauseBackups) {
+        // The host launcher holds operation.lock until compose is done.
+        json!({"ok":host && runtime.cluster.is_none() && runtime.stop_backups().await.is_ok()})
+    } else if !host && matches!(request, Request::Install { .. }) {
+        json!({"ok":false,"error":"Bitte das Update bestätigen."})
+    } else {
+        answer(&runtime, request).await
+    };
     write
         .write_all((serde_json::to_string(&reply)? + "\n").as_bytes())
         .await?;
@@ -292,7 +331,7 @@ async fn network(listener: TcpListener, token: Arc<str>, runtime: Arc<Runtime>) 
         };
         let (runtime, token) = (runtime.clone(), token.clone());
         tokio::spawn(async move {
-            let _ = exchange(stream, runtime, Some(&token)).await;
+            let _ = exchange(stream, runtime, Some(&token), false).await;
         });
     }
 }
@@ -307,6 +346,24 @@ const CHECK_RETRY: std::time::Duration = std::time::Duration::from_secs(900);
 
 fn retry_waits(failed: Option<tokio::time::Instant>, now: tokio::time::Instant) -> bool {
     failed.is_some_and(|at| now.duration_since(at) < CHECK_RETRY)
+}
+
+async fn execute_booking(runtime: &Runtime, plan: &update_window::Window, observed: bool) {
+    let now = Utc::now().timestamp();
+    if plan.open(now) && runtime.stop_backups().await.is_err() {
+        return;
+    }
+    // Expiry needs only the clock. The data contract needs a complete view of this installation.
+    if plan.open(now) && runtime.cluster.is_some() && !observed {
+        return;
+    }
+    if let Err(err) = Box::pin(runtime.run_plan(plan, now)).await {
+        // An unfinished renewal has a durable continuation of its own.
+        if runtime.state.lock().unwrap().renewal.is_none() {
+            let _ = runtime.finish_plan("failed");
+        }
+        failure(runtime, err).await;
+    }
 }
 
 async fn scheduled(runtime: Arc<Runtime>) {
@@ -326,7 +383,7 @@ async fn scheduled(runtime: Arc<Runtime>) {
             let _ = runtime.proton_services().await;
             // Never a matter of the update page: meetings have their own note, and their own failures.
             if let Err(error) = runtime.meetings().await {
-                eprintln!("Lumen Updater: {error:#}");
+                eprintln!("Lumen Updater: {error}");
             }
         }
         let Ok(host) = runtime.host_lock_synced(None) else {
@@ -337,16 +394,17 @@ async fn scheduled(runtime: Arc<Runtime>) {
         if state.recovery.is_some() || runtime.pending() {
             continue;
         }
-        // A renewal that is still open in a cluster is `finish`'s: the booking waits for the new service.
-        if runtime.cluster.is_some() && state.renewal.is_some() {
+        let now = Utc::now();
+        if let Some(plan) = &state.plan
+            && now.timestamp() >= plan.start
+        {
+            execute_booking(&runtime, plan, seen.is_some()).await;
             continue;
         }
-        let now = Utc::now();
-        if let Some(plan) = state.plan {
-            if let Err(err) = runtime.run_plan(&plan, now.timestamp()).await {
-                let _ = runtime.finish_plan("failed");
-                failure(&runtime, err).await;
-            }
+        if runtime.backup_tick(now.timestamp()).await.is_err() {
+            eprintln!("Serversicherung konnte nicht gestartet werden.");
+        }
+        if state.plan.is_some() {
             continue;
         }
         // The check does not keep the host lock for the network (see `perform`); `_guard` keeps the operation single.
@@ -373,12 +431,8 @@ async fn scheduled(runtime: Arc<Runtime>) {
             continue;
         };
         let state = runtime.state.lock().unwrap().clone();
-        // Up to date, or not known what is installed: nothing to prepare by itself.
-        if state
-            .current
-            .as_ref()
-            .is_none_or(|c| c.sequence == release.sequence)
-        {
+        // Only a person on the host may proceed when the installed release is unknown.
+        if state.current.is_none() {
             continue;
         }
         if state.held_sequence == Some(release.sequence)
@@ -401,17 +455,11 @@ async fn scheduled(runtime: Arc<Runtime>) {
                 continue;
             }
         }
-        let day = now.format("%Y-%m-%d").to_string();
-        if state.mode == Mode::Automatic
-            && now.hour() == u32::from(state.hour)
-            && state.attempted_day != day
-        {
-            if runtime.change(|s| s.attempted_day = day).is_err() {
-                continue;
-            }
-            if let Err(e) = runtime.install(release.sequence).await {
-                failure(&runtime, e).await;
-            }
+        // The channel check or the download may have taken hours.
+        match runtime.daily(release.sequence, Utc::now()) {
+            Ok(Some(plan)) => execute_booking(&runtime, &plan, seen.is_some()).await,
+            Ok(None) => (),
+            Err(e) => failure(&runtime, e).await,
         }
     }
 }
@@ -474,6 +522,10 @@ fn socket_path() -> PathBuf {
 
 /// Asks the running service; its reply is printed, and a refusal is a failure.
 async fn call(request: &Request) -> Result<()> {
+    ensure!(
+        !matches!(request, Request::Backup { .. }),
+        "Nur über den Browser."
+    );
     let mut stream = UnixStream::connect(socket_path()).await?;
     stream
         .write_all((serde_json::to_string(request)? + "\n").as_bytes())
@@ -530,6 +582,13 @@ async fn run() -> Result<()> {
         runtime::root_metadata(&root)?;
     }
     match command.as_str() {
+        // Private, one-shot operation under the same process and host locks as serve.
+        "server-backup" => {
+            let mut input = Vec::new();
+            std::io::stdin().read_to_end(&mut input)?;
+            let result = runtime::server_backup::run(root, &input).await?;
+            println!("{result}");
+        }
         "name" => println!(
             "{}",
             runtime::root_metadata(&root)?["name"].as_str().unwrap()
@@ -596,6 +655,10 @@ async fn run() -> Result<()> {
             };
             let runtime = Arc::new(runtime);
             let recovery_lock = runtime.host_lock()?;
+            if runtime.cluster.is_none() {
+                runtime.resume_opening().await?;
+            }
+            runtime.adopt()?;
             if let Err(error) = runtime.recover(true).await {
                 runtime.recovery_failure(&error)?;
             }
@@ -612,7 +675,10 @@ async fn run() -> Result<()> {
                 chown(&socket, Some(0), Some(10001))?;
             }
             fs::set_permissions(&socket, fs::Permissions::from_mode(0o660))?;
-            let renewing = runtime.state.lock().unwrap().renewal.is_some() && !runtime.pending();
+            let renewing = {
+                let state = runtime.state.lock().unwrap();
+                state.renewal.is_some() && !state.switch_pending()
+            };
             let held = renewing
                 .then(|| runtime.operation.clone().try_lock_owned().ok())
                 .flatten();
@@ -621,9 +687,12 @@ async fn run() -> Result<()> {
             }
             tokio::spawn(finish(runtime.clone(), held));
             tokio::spawn(scheduled(runtime.clone()));
+            let mut end =
+                tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
             loop {
                 let (stream, _) = tokio::select! {
                     accepted = listener.accept() => accepted?,
+                    _=end.recv(), if !in_cluster=>{runtime.stop_backups().await?;return Ok(());},
                     _ = runtime.restart.notified() => bail!("Neustart nach abgebrochener Erneuerung."),
                 };
                 let runtime = runtime.clone();
@@ -664,7 +733,7 @@ mod tests {
     }
 
     /// A data folder as the installer leaves it, with its channel on this port of this computer.
-    fn data_folder(name: &str, port: u16) -> Arc<Runtime> {
+    pub(crate) fn data_folder(name: &str, port: u16) -> Arc<Runtime> {
         use base64::{Engine, prelude::BASE64_STANDARD};
         let _ = rustls::crypto::ring::default_provider().install_default();
         let root = std::env::temp_dir().join(format!("lumen-update-{name}-{}", std::process::id()));
@@ -694,6 +763,148 @@ mod tests {
         )
         .unwrap();
         Arc::new(Runtime::open(root).unwrap())
+    }
+
+    #[test]
+    fn two_targets_keep_one_server_identity_even_after_restart() {
+        let rt = data_folder("night-identity", 1);
+        let identity = rt.backup_identity().unwrap();
+        let reopened = Runtime::open(rt.root.clone()).unwrap();
+        assert!(identity == reopened.backup_identity().unwrap());
+        fs::remove_dir_all(&rt.root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn update_drains_a_live_backup_child_and_releases_the_directory() {
+        let runtime = data_folder("yield-night", 1);
+        let app = runtime.root.join("app");
+        fs::create_dir(&app).unwrap();
+        let writer = fs::File::open(&app).unwrap();
+        let (ready, started) = tokio::sync::oneshot::channel();
+        let rt = runtime.clone();
+        let task = tokio::spawn(async move {
+            let hold = fs::File::open(app).unwrap();
+            hold.lock_shared().unwrap();
+            let mut command = tokio::process::Command::new("/bin/sleep");
+            command.arg("3");
+            let mut child = runtime::server_backup::child::launch(&rt, &mut command).unwrap();
+            ready.send(child.id().unwrap()).unwrap();
+            let _ = child.wait().await;
+        });
+        runtime
+            .backups
+            .lock()
+            .await
+            .insert(runtime.home.join("test"), task);
+        let pid = started.await.unwrap();
+        assert!(writer.try_lock().is_err());
+        assert!(runtime.operation.try_lock().is_ok());
+        assert!(runtime.host_lock().is_ok());
+        let now = Utc::now().timestamp();
+        let plan = update_window::Window::new(
+            "future".into(),
+            "signed".into(),
+            Some(now + 300),
+            now,
+            now + 7200,
+        )
+        .unwrap();
+        runtime.change(|s| s.plan = Some(plan.clone())).unwrap();
+        execute_booking(&runtime, &plan, true).await;
+        assert_eq!(
+            Runtime::open(runtime.root.clone())
+                .unwrap()
+                .state
+                .lock()
+                .unwrap()
+                .plan,
+            Some(plan)
+        );
+        assert!(writer.try_lock().is_err());
+        assert!(Path::new(&format!("/proc/{pid}")).exists());
+        let current =
+            update_window::Window::new("now".into(), "signed".into(), None, now, now + 7200)
+                .unwrap();
+        runtime.change(|s| s.plan = Some(current.clone())).unwrap();
+        execute_booking(&runtime, &current, true).await;
+        assert!(writer.try_lock().is_ok());
+        assert!(!Path::new(&format!("/proc/{pid}")).exists());
+        fs::remove_dir_all(&runtime.root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_policy_change_only_succeeds_after_the_write() {
+        let runtime = data_folder("policy-write", 1);
+        fs::create_dir(runtime.home.join("state.new")).unwrap();
+        let policy = || Request::Policy {
+            mode: Mode::Download,
+            hour: 4,
+        };
+        assert_eq!(answer(&runtime, policy()).await["ok"], false);
+        fs::remove_dir(runtime.home.join("state.new")).unwrap();
+        assert_eq!(answer(&runtime, policy()).await["ok"], true);
+        assert_eq!(
+            Runtime::open(runtime.root.clone()).unwrap().status()["mode"],
+            "download"
+        );
+        fs::remove_dir_all(&runtime.root).unwrap();
+    }
+
+    #[test]
+    fn rename_commits_the_booking_even_when_the_directory_sync_fails() {
+        let runtime = data_folder("directory-sync", 1);
+        runtime.change(|s| s.mode = Mode::Automatic).unwrap();
+        model::FAIL_DIRECTORY_SYNC.set(true);
+        runtime
+            .change(|s| {
+                s.mode = Mode::Download;
+                s.plan = update_window::Window::new("p".into(), "offer".into(), None, 1, 4000);
+            })
+            .unwrap();
+        let reopened = Runtime::open(runtime.root.clone()).unwrap();
+        for status in [runtime.status(), reopened.status()] {
+            assert_eq!(status["plan"]["id"], "p");
+            assert_eq!(status["mode"], "download");
+        }
+        fs::remove_dir_all(&runtime.root).unwrap();
+    }
+
+    #[test]
+    fn a_shipped_docker_booking_cannot_leave_daily_installation_on() {
+        let runtime = data_folder("old-daily", 1);
+        let path = runtime.home.join("state.json");
+        let state = json!({"plan":{"id":"booked","offer":"pin","start":1,"end":3601},
+            "phase":"scheduled","mode":"automatic","hour":5});
+        fs::write(&path, state.to_string()).unwrap();
+        let service = Runtime::open(runtime.root.clone()).unwrap();
+        service.adopt().unwrap();
+        let saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved["mode"], "download");
+        service.cancel("booked").unwrap();
+        assert_eq!(
+            Runtime::open(runtime.root.clone()).unwrap().status()["mode"],
+            "download"
+        );
+        fs::remove_dir_all(&runtime.root).unwrap();
+    }
+
+    #[test]
+    fn a_failed_docker_preflight_holds_the_download_too() {
+        let runtime = data_folder("docker-hold", 1);
+        runtime
+            .change(|s| {
+                s.plan = Some(
+                    update_window::Window::new("p".into(), "pin".into(), None, 1, 4000).unwrap(),
+                );
+                s.downloaded = Some(8);
+            })
+            .unwrap();
+        runtime.finish_plan("failed").unwrap();
+        assert_eq!(
+            Runtime::open(runtime.root.clone()).unwrap().status()["held_sequence"],
+            8
+        );
+        fs::remove_dir_all(&runtime.root).unwrap();
     }
 
     /// A data folder whose channel takes the connection and never answers: a check hangs in its request. The
@@ -849,7 +1060,10 @@ esac
             (
                 "restic",
                 r#"#!/bin/sh
-echo "restic $1" >> ROOT/calls
+echo "restic $*" >> ROOT/calls
+if [ "$1" = snapshots ]; then
+  if [ -e ROOT/list ]; then cat ROOT/list; else printf '[{"id":"%s"}]\n' "$3"; fi
+fi
 if [ "$1" = check ] && [ -e ROOT/check-says ]; then cat ROOT/check-says >&2; exit 1; fi
 "#,
             ),
@@ -896,6 +1110,115 @@ if [ "$1" = check ] && [ -e ROOT/check-says ]; then cat ROOT/check-says >&2; exi
     }
 
     #[tokio::test]
+    async fn only_the_exact_snapshot_allows_a_restore() {
+        let id = "1".repeat(64);
+        for (name, list) in [
+            ("missing", json!([])),
+            ("different", json!([{"id": "2".repeat(64)}])),
+            ("several", json!([{"id":id},{"id":id}])),
+        ] {
+            let runtime = left_open(name, after_the_backup());
+            // The switch did not reach the image file yet.
+            let before = runtime
+                .state
+                .lock()
+                .unwrap()
+                .recovery
+                .clone()
+                .unwrap()
+                .images;
+            model::write_images(&runtime.root.join("images.env"), &before).unwrap();
+            let root = &runtime.root;
+            let marker = root.join("updater-api/maintenance");
+            let data = root.join("db/data");
+            fs::write(root.join("list"), list.to_string()).unwrap();
+            fs::write(&marker, "").unwrap();
+            fs::create_dir(root.join("db")).unwrap();
+            fs::write(&data, "original").unwrap();
+            runtime.recover(true).await.unwrap();
+            let log = calls(&runtime);
+            assert!(log.contains(&format!("restic snapshots --json {id}")));
+            assert!(!log.contains("restic restore") && !log.contains(" down "));
+            assert_eq!(fs::read_to_string(data).unwrap(), "original");
+            assert_eq!(
+                fs::read_to_string(root.join("compose.yaml")).unwrap(),
+                "old\n"
+            );
+            assert!(log.contains(" up ") && !marker.exists());
+            let saved = Runtime::open(root.clone()).unwrap();
+            assert!(!saved.pending());
+            let status = saved.status();
+            assert!(
+                status["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Sicherung fehlt")
+            );
+            assert_eq!(status["held_sequence"], 5);
+            fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn changed_images_and_a_missing_backup_keep_the_installation_closed_in_both_directions() {
+        for (current, target) in [(3, 2), (2, 3)] {
+            let mut state = after_the_backup();
+            let release = json!({"format":2,"sequence":current,"version":current.to_string(),
+                "revision":"a".repeat(40),"expires":1,"schema":1,"notes":"",
+                "images":state["recovery"]["images"]});
+            state["current"] = release.clone();
+            state["recovery"]["current"] = release;
+            state["recovery"]["target_sequence"] = json!(target);
+            let runtime = left_open("switched-missing", state);
+            let marker = runtime.root.join("updater-api/maintenance");
+            fs::write(&marker, "").unwrap();
+            fs::write(runtime.root.join("list"), "[]").unwrap();
+            fails(&runtime, true).await;
+            assert_eq!(runtime.status()["phase"], "recovery_failed");
+            assert!(marker.exists() && !calls(&runtime).contains(" up "));
+            assert!(
+                Runtime::open(runtime.root.clone())
+                    .unwrap()
+                    .state
+                    .lock()
+                    .unwrap()
+                    .recovery
+                    .is_some()
+            );
+            fs::remove_dir_all(&runtime.root).unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn a_temporary_backup_check_failure_preserves_the_restart_reason() {
+        let runtime = left_open("check-after-restart", after_the_backup());
+        let error = runtime.root.join("check-says");
+        fs::write(&error, "try later").unwrap();
+        fails(&runtime, true).await;
+        fs::remove_file(error).unwrap();
+        runtime.recover(false).await.unwrap();
+        assert!(
+            runtime.status()["message"]
+                .as_str()
+                .unwrap()
+                .contains("Neustart")
+        );
+        fs::remove_dir_all(&runtime.root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_lost_snapshot_during_a_partial_restore_never_opens_incomplete_data() {
+        let mut state = after_the_backup();
+        state["recovery"]["interrupted"] = json!(false);
+        let runtime = left_open("partial-restore", state);
+        fs::write(runtime.root.join("list"), "[]").unwrap();
+        fails(&runtime, true).await;
+        assert_eq!(runtime.status()["phase"], "recovery_failed");
+        assert!(!calls(&runtime).contains(" up "));
+        fs::remove_dir_all(&runtime.root).unwrap();
+    }
+
+    #[tokio::test]
     async fn a_way_back_that_fails_is_tried_again_until_it_works() {
         let runtime = left_open("again", after_the_backup());
         fs::write(runtime.root.join("up-fails"), "").unwrap();
@@ -911,6 +1234,9 @@ if [ "$1" = check ] && [ -e ROOT/check-says ]; then cat ROOT/check-says >&2; exi
         let calls = calls(&runtime);
         // The backup came back once; only the start was tried again.
         assert_eq!(calls.matches("restic restore").count(), 1, "{calls}");
+        assert!(
+            calls.find("restic check --read-data").unwrap() < calls.find("restic restore").unwrap()
+        );
         assert_eq!(runtime.status()["busy"], false);
         // Why it ended is what the first attempt knew.
         assert!(
@@ -1103,6 +1429,22 @@ if [ "$1" = check ] && [ -e ROOT/check-says ]; then cat ROOT/check-says >&2; exi
             assert_eq!(reply.starts_with("{\"data\""), answered, "{word}: {reply}");
             assert_eq!(reply.is_empty(), !answered, "{word}: {reply}");
         }
+    }
+
+    #[tokio::test]
+    async fn the_network_cannot_install_without_a_confirmation() {
+        let runtime = data_folder("confirmation", 9);
+        let (mut client, server) = tokio::io::duplex(1024);
+        let worker =
+            tokio::spawn(async move { exchange(server, runtime, Some("test"), false).await });
+        client
+            .write_all(b"test\n{\"action\":\"install\",\"sequence\":1}\n")
+            .await
+            .unwrap();
+        let mut reply = String::new();
+        client.read_to_string(&mut reply).await.unwrap();
+        worker.await.unwrap().unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&reply).unwrap()["ok"], false);
     }
 
     #[tokio::test]

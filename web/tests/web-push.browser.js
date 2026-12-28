@@ -285,14 +285,14 @@ async page => {
   kept = true;
   await state({ permission: 'granted', subscribed: true });
 
-  // A window says with its requests that it can be seen, on the pages that show runs and nowhere else.
+  // Fetching a chat never says the answers are visible: even a visible chat reads others in the background.
   const ask = state => page.evaluate(async ([id, value]) => {
     Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => value });
     const { api } = await import('/src/api.ts');
     await api('/chats/' + id + '?probe=' + value);
     delete document.visibilityState;
   }, [chat, state]);
-  for (const [address, state, expected, label] of [['/?app=chat&chat=' + chat, 'visible', '1', 'read'],
+  for (const [address, state, expected, label] of [['/?app=chat&chat=' + chat, 'visible', '', 'read'],
     ['/?app=chat&chat=' + chat, 'hidden', '', 'behind'], [settings.slice(origin.length), 'visible', '', 'elsewhere']]) {
     await page.goto(origin + address);
     await page.locator('#main-content').waitFor();

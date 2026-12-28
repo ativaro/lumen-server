@@ -1,7 +1,8 @@
+import { accountZone } from "./account-zone.ts";
 import {useEffect,useRef,useState} from 'react';
 import {ArrowDown,ArrowUp,ArrowRight,ChevronDown,Clock3,Layers,ListFilter,ChevronRight,GitBranch,MousePointer2,Plus,Repeat2,Trash2,X} from 'lucide-react';
 import {api} from './api';
-import {tr,useLanguage} from './i18n';
+import {tr,useLanguage,wallTime} from './i18n';
 import {ClockEditor,clockLabel,defaultClock} from './code-clock-editor';
 import {newFlow,type Flow} from './code-flow-editor';
 import {sourceCapability,type SourceCapability} from './context-source';
@@ -118,7 +119,7 @@ function SourceEditor({value,change,projects,onPending,catalog,triggerOnly=false
  const flow:Flow={...newFlow(),clock,timezone:trigger?.timezone||'Europe/Zurich'};
 
  const patch=(p:Record<string,any>)=>change({...latest.current,...p});
- return <><label>{tr('Auslöser')}<select autoFocus disabled={!catalog} value={trigger?.kind||(automaticOnly?'':'manual')} onChange={e=>{onPending(false);change(sourceWithTrigger(value,e.target.value==='manual'?null:e.target.value==='clock'?{kind:'clock',clock:defaultClock(),timezone:Intl.DateTimeFormat().resolvedOptions().timeZone}:e.target.value==='folder'?{kind:'folder',folder_id:'',revision:0}:{kind:e.target.value}));}}>{automaticOnly&&<option value="" disabled>{tr('Automatischen Auslöser wählen')}</option>}{Object.entries({manual:'Auf Knopfdruck',clock:'Zu einem Zeitpunkt',file:'Bei Dateiänderung',project:'Bei Projektänderung',folder:'Drive-Ordner beobachten',message:'Wenn eine neue Mail eintrifft',calendar:'Wenn ein Termin ansteht',note:'Bei einem Notizereignis',service:'Wenn ein Dienst etwas meldet'}).filter(([k])=>(!automaticOnly||k!=='manual')&&(!catalog||k in catalog.triggers)).map(([k,t])=><option key={k} value={k} disabled={embedded&&['project','folder'].includes(k)}>{tr(t)}</option>)}</select></label>{embedded&&<p className="muted">{tr(sourceLimit)}</p>}
+ return <><label>{tr('Auslöser')}<select autoFocus disabled={!catalog} value={trigger?.kind||(automaticOnly?'':'manual')} onChange={e=>{onPending(false);change(sourceWithTrigger(value,e.target.value==='manual'?null:e.target.value==='clock'?{kind:'clock',clock:defaultClock(),timezone:accountZone()}:e.target.value==='folder'?{kind:'folder',folder_id:'',revision:0}:{kind:e.target.value}));}}>{automaticOnly&&<option value="" disabled>{tr('Automatischen Auslöser wählen')}</option>}{Object.entries({manual:'Auf Knopfdruck',clock:'Zu einem Zeitpunkt',file:'Bei Dateiänderung',project:'Bei Projektänderung',folder:'Drive-Ordner beobachten',message:'Wenn eine neue Mail eintrifft',calendar:'Wenn ein Termin ansteht',note:'Bei einem Notizereignis',service:'Wenn ein Dienst etwas meldet'}).filter(([k])=>(!automaticOnly||k!=='manual')&&(!catalog||k in catalog.triggers)).map(([k,t])=><option key={k} value={k} disabled={embedded&&['project','folder'].includes(k)}>{tr(t)}</option>)}</select></label>{embedded&&<p className="muted">{tr(sourceLimit)}</p>}
  {eventChoices[trigger?.kind]&&<label>{tr('Ereignis')}<select value={trigger.event||(trigger.kind==='note'?'changed':'any')} onChange={e=>patch({trigger:{...trigger,event:e.target.value}})}>{Object.entries(eventChoices[trigger.kind]).map(([k,t])=><option key={k} value={k}>{tr(t)}</option>)}</select></label>}
  {trigger?.kind==='folder'&&<label className="ls-check"><input type="checkbox" checked={!!trigger.recursive} onChange={e=>patch({trigger:{...trigger,recursive:e.target.checked}})}/>{tr('Unterordner einbeziehen')}</label>}
  {['note','service'].includes(trigger?.kind)&&<EventChoice value={value} change={change} onPending={onPending}/>}
@@ -188,7 +189,7 @@ export function SentenceBuilder({value,change,projects,disabled=false,routine=fa
  const start=items[0],startValue=start?object(start):{},blocks:ContentBlock[]=startValue.blocks||(startValue.kind==='text'&&startValue.text?[{kind:'text',text:startValue.text}]:[]);
  const firstAction=items.findIndex((n,i)=>i>0&&n.kind!=='condition'),gates=items.slice(1,firstAction<0?items.length:firstAction);
  const daily=startValue.trigger?.kind==='clock'&&startValue.trigger.clock?.kind==='daily';
- const when=living&&daily?tr('Jeden Tag um')+' '+startValue.trigger.clock.time:triggerLabel(startValue.trigger,automaticOnly);
+ const when=living&&daily?tr('Jeden Tag um')+' '+wallTime(startValue.trigger.clock.time):triggerLabel(startValue.trigger,automaticOnly);
  function setContents(next:ContentBlock[]){if(!start)return;const source:Record<string,any>=next.length&&!['file','folder','project'].includes(startValue.trigger?.kind)?{kind:'text',text:'',...(startValue.trigger?{trigger:startValue.trigger}:{})}:{...startValue};if(next.length)source.blocks=next;else delete source.blocks;if(source.kind==='text')source.text='';publish(patchTree(items,start.id,n=>({...n,config:JSON.stringify(source)})));}
  const projectName=startValue.kind==='project'&&projects.find(p=>p.id===startValue.project_id)?.title;
  const inputLabel=startValue.trigger?.kind==='calendar'?tr('den auslösenden Termin')

@@ -5,15 +5,14 @@ import { api } from "./api";
 import { locale, tr } from "./i18n";
 type Action = (fn: () => Promise<unknown>) => Promise<void>;
 export function AccountInvitations({ action }: { action: Action }) {
-  const [invite, setInvite] = useState("");
+  const [invite, setInvite] = useState<{token: string; main_address?: string}>();
   return <section className="panel form-panel">
     <h2>{tr("Menschen einladen")}</h2>
     <p>{tr("Jede Person erhält ein eigenes Konto. Einladungen gelten 48 Stunden und können einmal verwendet werden.")}</p>
     <button className="secondary" onClick={() => action(async () => {
-      const invitation = await api<{ token: string }>("/people/invitations", {});
-      setInvite(invitation.token);
+      setInvite(await api("/people/invitations", {}));
     })}><KeyRound size={16} />{tr("Einladung erstellen")}</button>
-    {invite && <Invitation key={invite} token={invite} action={action} />}
+    {invite && <Invitation key={invite.token} token={invite.token} address={invite.main_address} action={action} />}
   </section>;
 }
 

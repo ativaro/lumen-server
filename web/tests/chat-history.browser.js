@@ -44,7 +44,8 @@ async page => {
     const found = path.match(/^\/api\/chats\/([^/]+)(\/read)?$/), one = found && chats.get(found[1]);
     if (one && found[2]) {
       const { seq } = request.postDataJSON();
-      reads.push([one.n, seq]); one.members[0].read = Math.max(one.members[0].read, seq);
+      // A run that was shown says so on the same address (`shown`); that reads no message.
+      if (seq !== undefined) { reads.push([one.n, seq]); one.members[0].read = Math.max(one.members[0].read, seq); }
       return send({ id: one.id });
     }
     if (one) {

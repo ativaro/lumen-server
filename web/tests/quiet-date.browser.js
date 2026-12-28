@@ -1,6 +1,6 @@
 async page => {
   // The title of a quiet time is stored with a German date ("Ruhe bis 20.12.2026 um 08:00", the server has no date rule). The page says date
-  // and hour the way the language of the person writes them: in the step list and in the notice of a step taken back, in German and in English,
+  // and hour in the region of the browser: in the step list and in the notice of a step taken back, in German and in English,
   // on a wide and a narrow screen. A date that is no date stays as it is. Mocked API, no server.
   const origin = new URL(page.url()).origin;
   if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(origin)) throw Error('Synthetic loopback fixture required');
@@ -11,11 +11,13 @@ async page => {
   const base = { asked: true, error: '', created: '2026-12-19T10:00:00Z', names: {}, area: 'tasks', state: 'done', can_undo: true, why: ['Alle Mitteilungen warten bis dahin.'] };
   // One title per way a date is written: two digits, a day with a zero in front, a month that has a special short form in English, the turn of the year,
   // a late hour, and a date that does not exist.
+  const dates = await page.evaluate(() => ['2026-12-20','2027-01-05','2027-09-03','2026-12-31'].map(date =>
+    new Date(date + 'T12:00').toLocaleDateString(undefined, {dateStyle:'medium'})));
   const cases = [
-    ['Ruhe bis 20.12.2026 um 08:00', 'Quiet until 20 Dec 2026 at 08:00'],
-    ['Ruhe bis 05.01.2027 um 22:30', 'Quiet until 5 Jan 2027 at 22:30'],
-    ['Ruhe bis 03.09.2027 um 07:05', 'Quiet until 3 Sept 2027 at 07:05'],
-    ['Ruhe bis 31.12.2026 um 23:59', 'Quiet until 31 Dec 2026 at 23:59'],
+    ['Ruhe bis 20.12.2026 um 08:00', 'Quiet until ' + dates[0] + ' at 08:00'],
+    ['Ruhe bis 05.01.2027 um 22:30', 'Quiet until ' + dates[1] + ' at 22:30'],
+    ['Ruhe bis 03.09.2027 um 07:05', 'Quiet until ' + dates[2] + ' at 07:05'],
+    ['Ruhe bis 31.12.2026 um 23:59', 'Quiet until ' + dates[3] + ' at 23:59'],
     ['Ruhe bis 31.02.2026 um 08:00', 'Quiet until 31.02.2026 at 08:00'],
   ];
   const steps = cases.map(([title], index) => ({ ...base, id: 'q' + index, title, step: { kind: 'quiet', until: '2026-12-20T07:00:00Z', except: [], wake: 'w' + index } }));
@@ -49,17 +51,17 @@ async page => {
     await page.goto(origin + '/?app=home');
     await page.getByRole('button', { name: language === 'en' ? 'Lumen is following up' : 'Lumen bleibt dran' }).click();
     const main = page.locator('#main-content');
-    const headings = i => (language === 'en' ? cases[i][1] : cases[i][0]);
+    const headings = i => language === 'en' ? cases[i][1] : cases[i][0].replace(/\d{2}\.\d{2}\.\d{4}/, date => dates[i] || date);
     for (let index = 0; index < cases.length; index += 1) await main.getByRole('heading', { name: headings(index), exact: true }).waitFor({ timeout: 8000 });
     const text = await main.innerText();
-    if (language === 'en') for (const [german] of cases.slice(0, 4)) assert(!text.includes(german.replace('Ruhe bis ', '')), label + ': a German date stays in the English list: ' + german);
+    for (const date of dates) assert(text.includes(date), label + ': missing regional date ' + date);
     seen[label] = (await main.getByRole('heading', { name: /Quiet until|Ruhe bis/ }).allTextContents());
     assert(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth) <= 0, label + ': no sideways scroll');
     await main.getByRole('heading', { name: headings(0), exact: true }).scrollIntoViewIfNeeded();
     if (process.env.LUMEN_PROOF) await page.screenshot({ path: process.env.LUMEN_PROOF + '/datum-' + label + '.png' });
     // The notice of the step taken back: the title in the language, with the date.
     await page.goto(origin + '/?app=notifications');
-    const notice = language === 'en' ? 'Taken back: Quiet until 20 Dec 2026 at 08:00' : 'Zurückgenommen: Ruhe bis 20.12.2026 um 08:00';
+    const notice = language === 'en' ? 'Taken back: Quiet until ' + dates[0] + ' at 08:00' : 'Zurückgenommen: ' + headings(0);
     await page.locator('#main-content').getByRole('heading', { name: notice, exact: true }).waitFor({ timeout: 8000 });
   }
   assert(!errors.length, 'page errors: ' + errors.join(' | '));

@@ -250,7 +250,7 @@ struct Confirmation {
 }
 
 async fn confirmation(db: &Database, request: Request) -> Result<Confirmation, ApiError> {
-    anonymous(db, &request)?;
+    anonymous(db, &request).await?;
     let body = object(request, false).await?;
     let seat = match body.get("seat") {
         None => false,
@@ -280,9 +280,9 @@ async fn pending(db: &mut PgConnection, body: &Confirmation) -> Result<PgRow, Ap
         .ok_or(ApiError(StatusCode::GONE, "Diese Anfrage ist abgelaufen oder bereits abgeschlossen. Bitte im Server erneut starten."))
 }
 
-fn offer(db: &Database, row: &PgRow, rights: &[String]) -> Result<Value, ApiError> {
+fn offer(address: &str, row: &PgRow, rights: &[String]) -> Result<Value, ApiError> {
     Ok(json!({
-        "server": db.origin,
+        "server": address,
         "name": row.try_get::<String, _>("name")?,
         "capabilities": rights,
         "protocol": 1,
@@ -296,12 +296,13 @@ pub(crate) async fn preview(
     State(db): State<Database>,
     request: Request,
 ) -> Result<Response, ApiError> {
+    let address = db.request_address(request.headers()).await?;
     let body = confirmation(&db, request).await?;
     let mut tx = db.transaction().await?;
     let row = pending(&mut tx, &body).await?;
     tx.commit().await?;
     let rights: Vec<String> = row.try_get("capabilities")?;
-    Ok(reply(StatusCode::OK, offer(&db, &row, &rights)?, None))
+    Ok(reply(StatusCode::OK, offer(&address, &row, &rights)?, None))
 }
 
 /// Issues or reconnects the desktop credential pair, and with `seat` the person's own key of its conversation;
@@ -366,6 +367,7 @@ pub(crate) async fn approve(
     State(db): State<Database>,
     request: Request,
 ) -> Result<Response, ApiError> {
+    let address = db.request_address(request.headers()).await?;
     let body = confirmation(&db, request).await?;
     let mut tx = db.transaction().await?;
     let row = pending(&mut tx, &body).await?;
@@ -407,7 +409,7 @@ pub(crate) async fn approve(
         None
     };
     tx.commit().await?;
-    let mut value = offer(&db, &row, &rights)?;
+    let mut value = offer(&address, &row, &rights)?;
     value["device_id"] = json!(device);
     value["token"] = json!(token);
     value["backup_token"] = json!(backup);

@@ -255,7 +255,7 @@ async fn messages(
     let found: Vec<i64> = both.into_iter().rev().take(most).collect();
     // Read under row security: whatever the search found, only what the person may read comes out.
     let query = format!(
-        "SELECT jsonb_build_object('id',m.id,'chat',m.chat_id,'seq',m.seq,'sender',m.sender_id,'lumen',m.lumen,'text',{},'file',m.file-'id','voice',m.voice,'links',m.links,'created',m.created,{}) FROM chat_messages m JOIN chats c ON c.id=m.chat_id WHERE m.seq=ANY($2) ORDER BY m.seq DESC",
+        "SELECT jsonb_build_object('id',m.id,'chat',m.chat_id,'seq',m.seq,'sender',m.sender_id,'lumen',m.lumen,'text',{},'file',m.file-'id'-'opened','voice',m.voice,'links',m.links,'created',m.created,{}) FROM chat_messages m JOIN chats c ON c.id=m.chat_id WHERE m.seq=ANY($2) ORDER BY m.seq DESC",
         AROUND.replace("{text}", "lumen_chat_words(m)"),
         CHAT_OF
     );

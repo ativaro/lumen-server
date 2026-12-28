@@ -42,7 +42,7 @@ async page => {
     if(room&&method==='GET')return send({...heads[room],admin:false,messages:messages[room],reactions:[],links:[],names,pins:[],older:false,more:false,runs:[]});
     if(Object.keys(heads).some(id=>path==='/api/chats/'+id+'/read'))return send({});
     if(path==='/api/meetings')return send({on:false,meetings:[]});
-    if(path==='/api/automation-budget')return send({used:3000000,remaining:477000000,limit:480000000});
+    if(path==='/api/automation-budget')return send({used:3000000,remaining:477000000,limit:480000000,max_limit:480000000,revision:1});
     if(path==='/api/notifications/delivery')return send({quiet_from:22,quiet_until:7,timezone:'Europe/Zurich'});
     if(path==='/api/me')return send({user:anna,can_create:true});
     if(path==='/api/status')return send({ready:true});

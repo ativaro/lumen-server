@@ -287,7 +287,8 @@ pub(crate) async fn perform(
                 .chars()
                 .take(200)
                 .collect::<String>();
-            let url = format!("{}/?app=inbox&mail={id}", db.origin().trim_end_matches('/'));
+            let main = crate::access::Database::main_on(tx.connection(), db.origin()).await?;
+            let url = format!("{main}/?app=inbox&mail={id}");
             let current =
                 crate::project_links::save_web_link(tx, project, link, revision, &title, &url)
                     .await?;
@@ -295,7 +296,7 @@ pub(crate) async fn perform(
                 run["value"]["project_revisions"] = json!({});
             }
             run["value"]["project_revisions"][project.to_string()] = current["revision"].clone();
-            json!({"id":project,"mode":"link","url":format!("{}/?app=projects&project={project}",db.origin().trim_end_matches('/'))})
+            json!({"id":project,"mode":"link","url":format!("{}/?app=projects&project={project}",main)})
         }
         "reply" => {
             let body = crate::inbox_draft_write::signed(

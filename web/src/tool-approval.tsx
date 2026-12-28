@@ -125,9 +125,9 @@ export function ToolApprovals({ task, writable, service, plans, ended }: { task:
   async function answer(id: string, allow: boolean, repeat?: string, renewed?: string, values?: Values) {
     setBusy(true); setError(""); setMessage("");
     try {
-      const result = await api<{ state: string }>("/tasks/" + task + "/approvals/tool/" + id, { allow, repeat, renewed, values });
+      const result = await api<{ state: string; notice?: string }>("/tasks/" + task + "/approvals/tool/" + id, { allow, repeat, renewed, values });
       setRows(current => (current ?? []).filter(row => row.id !== id));
-      setMessage(tr(result.state !== "queued" ? "Abgelehnt." : ended ? "Erlaubt." : values ? "Antwort gesendet. Der Auftrag geht weiter." : "Erlaubt. Der Auftrag geht weiter."));
+      setMessage(result.notice ?? tr(result.state !== "queued" ? "Abgelehnt." : ended ? "Erlaubt." : values ? "Antwort gesendet. Der Auftrag geht weiter." : "Erlaubt. Der Auftrag geht weiter."));
     } catch (e) { setError((e as Error).message); }
     finally { setBusy(false); setRefresh(value => value + 1); }
   }

@@ -3,7 +3,7 @@
 import {useCallback,useEffect,useRef,useState,type KeyboardEvent,type ReactNode} from 'react';
 import {api} from './api';
 import {tr} from './i18n';
-import {ClientFields,RedirectAddress,useSignIn} from './mcp-login';
+import {ClientFields,MainAddress,RedirectAddress,useSignIn} from './mcp-login';
 import './service-setup.css';
 
 type Step={text:string;link?:string;label?:string;copy?:'redirect'};
@@ -11,7 +11,7 @@ type Step={text:string;link?:string;label?:string;copy?:'redirect'};
 type Saved={id:string;revision:number;origin:string};
 /** `address`: the service runs under the person's own address, which fills `{}` in `url`. `key`: it takes a key in
  * one header instead of a sign-in. */
-export type ServiceEntry={id:string;title:string;about:string;app?:string;connect?:string;url:string;scopes?:string[];before?:Step;https:boolean;steps:Step[]|null;missing:string[];unfinished:string|null;connected:boolean;
+export type ServiceEntry={id:string;title:string;about:string;notice?:string|null;app?:string;connect?:string;url:string;scopes?:string[];before?:Step;https:boolean;steps:Step[]|null;missing:string[];unfinished:string|null;connected:boolean;
   address?:{text:string;example:string};key?:{text:string;header:string;prefix:string};saved?:Saved|null;token_auth?:string|null};
 type Directory={redirect:string;may_allow:boolean;entries:ServiceEntry[]};
 export type Connected={id:string;title:string};
@@ -151,6 +151,7 @@ export function ServiceSetup({entry,directory,reload,onReady,onClose}:{entry:Ser
   return <section className="service-setup" aria-label={title}>
     <h4>{title}</h4>
     <p className="muted">{tr(entry.about)}</p>
+    {entry.notice&&<p>{tr(entry.notice)}</p>}
     {entry.https&&!directory.redirect.startsWith('https://')&&<p className="error" role="alert">{tr('Dieser Dienst nimmt nur eine Adresse mit https an. Diese Lumen-Adresse beginnt nicht so: Bitte deine Serververwaltung, https einzurichten.')}</p>}
     {editing?<>
       <label>{tr(entry.address!.text)}<input key={saved?.origin} ref={addressField} defaultValue={target||saved?.origin} placeholder={entry.address!.example} inputMode="url" autoComplete="off" spellCheck={false} maxLength={2000} onKeyDown={onEnter(()=>void address())}/></label>
@@ -204,6 +205,7 @@ function GuidedSignIn({identity,steps,redirect,tokenAuth,onReady}:{identity:stri
     inputs.forEach(input=>{input.value='';});
     setOwn(false);void start({client_id,client_secret,token_auth:tokenAuth});
   }
+  if(flow?.main_address)return <MainAddress address={flow.main_address}/>;
   return <div className="service-sign-in">
     {!entering&&<>
       {flow?.url&&<a className="button primary" href={flow.url} target="_blank" rel="noopener noreferrer">{tr('Jetzt anmelden')} ↗</a>}

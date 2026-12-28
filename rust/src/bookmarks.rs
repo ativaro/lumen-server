@@ -718,44 +718,45 @@ pub(crate) async fn check(
     Ok(Json(json!({"tiles": tiles})))
 }
 
-/// `lumen_bookmarks_read` and `lumen_bookmarks_save`, in every run by the person's rights.
-pub(crate) async fn tool(
+/// Saving never asks the sites. Only a read can add a title from the web.
+pub(crate) async fn save_tool(database: &Database, call: &mut ToolCall) -> Result<Value, ApiError> {
+    call.workflow(database).await?;
+    let changes = changes(call.arguments.clone())?;
+    // A run nobody watches records what it saw and changes nothing else.
+    let sentences = changes.iter().all(|change| {
+        matches!(
+            change,
+            Change {
+                id: Some(_),
+                note: Some(_),
+                url: None,
+                name: None,
+                group: None,
+                position: None,
+                trashed: None,
+                system: None,
+            }
+        )
+    });
+    if !call.watched() && !sentences {
+        return Err(SENTENCES);
+    }
+    let mut tiles = apply(&mut call.request, changes, false).await?;
+    // This answer carries no web text: what a page calls itself comes only from a read.
+    for tile in &mut tiles {
+        if let Some(tile) = tile.as_object_mut() {
+            tile.remove("title");
+        }
+    }
+    Ok(json!({"tiles": tiles}))
+}
+
+pub(crate) async fn read_tool(
     database: &Database,
     mut call: ToolCall,
     proof: &[u8],
 ) -> Result<Value, ApiError> {
     call.workflow(database).await?;
-    if call.name == "lumen_bookmarks_save" {
-        let changes = changes(call.arguments.clone())?;
-        // A run nobody watches records what it saw and changes nothing else.
-        let sentences = changes.iter().all(|change| {
-            matches!(
-                change,
-                Change {
-                    id: Some(_),
-                    note: Some(_),
-                    url: None,
-                    name: None,
-                    group: None,
-                    position: None,
-                    trashed: None,
-                    system: None,
-                }
-            )
-        });
-        if !call.watched() && !sentences {
-            return Err(SENTENCES);
-        }
-        let mut tiles = apply(&mut call.request, changes, false).await?;
-        call.finish().await?;
-        // This answer carries no web text: what a page calls itself comes only from a read.
-        for tile in &mut tiles {
-            if let Some(tile) = tile.as_object_mut() {
-                tile.remove("title");
-            }
-        }
-        return Ok(json!({"tiles": tiles}));
-    }
     let Reading { trashed } =
         serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
     if !trashed {

@@ -1,7 +1,18 @@
-import { tr } from "./i18n";
+import { locale, tr, wallTime } from "./i18n";
+
+export function routineTime(time: string, timeZone: string) {
+  try { return new Date(time).toLocaleString(locale(), {timeZone}); }
+  catch { return time; }
+}
+
+export function routineZone(zone: string) {
+  return zone && zone !== Intl.DateTimeFormat().resolvedOptions().timeZone ? " · " + zone : "";
+}
 
 /** The start of the Herzschlag template: every hour from 8 to 21. */
 export const daytime = "0 8-21 * * *";
+export const daytimeLabel = () => tr("Stündlich · {0} bis {1}")
+  .replace("{0}", wallTime("08:00")).replace("{1}", wallTime("21:00"));
 
 const WEEKDAYS = ["Sonntags", "Montags", "Dienstags", "Mittwochs", "Donnerstags", "Freitags", "Samstags"];
 const SHORT = ["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"];
@@ -20,10 +31,10 @@ function weekdays(field: string) {
 
 /** A cron plan in words where it names one time of day, on weekdays or on days of the month, else as written. */
 export function cronText(cron: string) {
-  if (cron === daytime) return tr("Stündlich · 8 bis 21 Uhr");
+  if (cron === daytime) return daytimeLabel();
   const [minute, hour, day, month, weekday, more] = cron.trim().split(/\s+/);
   if (!/^\d+$/.test(minute) || !/^\d+$/.test(hour) || month !== "*" || !weekday || more) return cron;
-  const at = ", " + hour.padStart(2, "0") + ":" + minute.padStart(2, "0");
+  const at = ", " + wallTime(hour.padStart(2, "0") + ":" + minute.padStart(2, "0"));
   if (weekday === "*") {
     if (day === "*") return tr("Täglich") + at;
     return /^\d+(,\d+)*$/.test(day) ? tr("Monatlich am Tag {0}").replace("{0}", day.replace(/,/g, ", ")) + at : cron;

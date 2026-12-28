@@ -167,7 +167,7 @@ async fn viewer(
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Start {
+pub(crate) struct Start {
     revision: i64,
     #[serde(default = "testing")]
     testing: bool,
@@ -179,7 +179,7 @@ fn testing() -> bool {
     true
 }
 /// The row of an earlier run with this key, as saved: the caller shows it through `code_flow::public`.
-async fn replay(
+pub(crate) async fn replay(
     tx: &mut RequestTransaction,
     id: Uuid,
     body: &Start,
@@ -205,7 +205,7 @@ async fn replay(
     }
     Ok(Some(old))
 }
-fn admitted(item: &Value, body: &Start) -> Result<Option<Value>, ApiError> {
+pub(crate) fn admitted(item: &Value, body: &Start) -> Result<Option<Value>, ApiError> {
     automation(item, body.revision)?;
     if version(item) == Some(3) && !body.input.is_empty() {
         return Err(ApiError(
@@ -367,6 +367,24 @@ impl Caller<'_> {
         }
     }
 }
+pub(crate) async fn selected_run(
+    tx: &mut RequestTransaction,
+    id: Uuid,
+    run: Uuid,
+) -> Result<Value, ApiError> {
+    let row: Option<SqlJson<Value>> = sqlx::query_scalar(
+        "SELECT to_jsonb(r) FROM code_block_runs r WHERE id=$1 AND entry_id=$2 FOR UPDATE",
+    )
+    .bind(run)
+    .bind(id)
+    .fetch_optional(tx.connection())
+    .await?;
+    let run = row
+        .ok_or(ApiError(StatusCode::NOT_FOUND, "Durchlauf nicht gefunden."))?
+        .0;
+    Ok(run)
+}
+
 async fn load(
     tx: &mut RequestTransaction,
     id: Uuid,
@@ -378,16 +396,7 @@ async fn load(
         Caller::Clock(..) => None,
     };
     let item = locked(tx, id).await?;
-    let row: Option<SqlJson<Value>> = sqlx::query_scalar(
-        "SELECT to_jsonb(r) FROM code_block_runs r WHERE id=$1 AND entry_id=$2 FOR UPDATE",
-    )
-    .bind(run)
-    .bind(id)
-    .fetch_optional(tx.connection())
-    .await?;
-    let run = row
-        .ok_or(ApiError(StatusCode::NOT_FOUND, "Durchlauf nicht gefunden."))?
-        .0;
+    let run = selected_run(tx, id, run).await?;
     if matches!(caller, Caller::Clock(..))
         && let Some(revision) = run["value"].get("desktop_code_revision")
     {
@@ -466,6 +475,32 @@ pub(crate) async fn advance(
     .await
 }
 
+pub(crate) async fn check_transition(
+    tx: &mut RequestTransaction,
+    item: &Value,
+    run: &Value,
+    revision: i64,
+    action: &str,
+) -> Result<(), ApiError> {
+    if run["revision"] != revision {
+        return Err(STALE);
+    }
+    if action == "approve" {
+        approver(tx, run).await?;
+    }
+    let terminal = matches!(run["state"].as_str(), Some("completed" | "cancelled"));
+    if !terminal
+        && !matches!(action, "pause" | "cancel")
+        && (item["archived"] == true || item["revision"] != run["entry_revision"])
+    {
+        return Err(EDITED);
+    }
+    if !terminal && action == "resume" && run["value"]["plan"]["version"] == 3 {
+        crate::code_v3::resumable(run)?;
+    }
+    Ok(())
+}
+
 /// One persisted transition; provider and source reads happen between its transactions.
 pub(crate) async fn step(
     db: &Database,
@@ -482,19 +517,7 @@ pub(crate) async fn step(
             maintained()?;
         }
         let (item, mut run, mut proof) = load(&mut tx, id, run_id, caller).await?;
-        if run["revision"] != revision {
-            return Err(STALE);
-        }
-        if action == "approve" {
-            approver(&mut tx, &run).await?;
-        }
-        let terminal = matches!(run["state"].as_str(), Some("completed" | "cancelled"));
-        if !terminal
-            && !matches!(action, "pause" | "cancel")
-            && (item["archived"] == true || item["revision"] != run["entry_revision"])
-        {
-            return Err(EDITED);
-        }
+        check_transition(&mut tx, &item, &run, revision, action).await?;
         let live = action == "next" && run["state"] == "running";
         let testing = run["testing"] == true;
         let reopen = |before: (Value, Value, CodeTask), run: &Value, proof: &CodeTask| {
@@ -735,7 +758,7 @@ fn compact(text: &str) -> String {
 }
 const EXAMPLE: &str = r#"{"version":3,"nodes":[{"id":"00000000000000000000000000000001","kind":"manual","title":"Start","config":"{\"kind\":\"text\",\"text\":\"\"}"},{"id":"00000000000000000000000000000002","kind":"notify","title":"Mich informieren","config":""}]}"#;
 const TYPED: &str = "Erstelle einen bearbeitbaren Lumen-Ablauf. ";
-fn typed_prompt(request: &str) -> String {
+fn typed_prompt(request: &str, catalog: &str) -> String {
     format!(
         "{TYPED}Antworte nur mit JSON. Formatbeispiel: {EXAMPLE}. \
 Das Beispiel zeigt nur das Format: keine zusätzliche Melde- oder Schreibaktion ergänzen, wenn sie nicht gewünscht ist. Jede Baustein-ID hat genau 32 eindeutige kleine Hexzeichen. \
@@ -748,7 +771,7 @@ Bedingungen sind typisiert mit all/any/not oder field/op/value. choose hat cases
 for_each hat nodes:[IDs] und end:ID; sein end_each hat config=Loop-ID. Flache Reihenfolge entspricht exakt den verschachtelten Wegen, Schleifen und Enden, keine Zyklen; höchstens drei Steuerungsebenen. \
 Bedingungsfelder müssen an der jeweiligen Stelle aus Eingabe oder vorherigen Schritten verfügbar sein. Keine Felder anhand von Sprache oder PDF-Beispielen erfinden. \
 Verwende nur diesen gemeinsamen Katalog:\n{}\nBeschreibung:\n{request}",
-        compact(&crate::code_library::capabilities_text())
+        compact(catalog)
     )
 }
 const LEGACY: &str = "Erstelle einen manuellen Lumen-Ablauf ";
@@ -769,7 +792,6 @@ async fn previous(tx: &mut RequestTransaction, key: &str) -> Result<Option<Value
 }
 /// Bind a tools-free draft task to the current Code device grant and return its public row.
 async fn published(
-    db: &Database,
     tx: &mut RequestTransaction,
     task: Uuid,
     grant: Option<(Uuid, i32)>,
@@ -792,16 +814,16 @@ async fn published(
         .bind(task)
         .fetch_one(tx.connection())
         .await?;
-    Ok(crate::task_api::public(row.0, db.origin()))
+    Ok(crate::task_api::public(row.0))
 }
 async fn typed_task(
     tx: &mut RequestTransaction,
-    prompt: &str,
     key: &str,
     description: &str,
 ) -> Result<Uuid, ApiError> {
     let old = previous(tx, key).await?;
-    let mut prompt = prompt;
+    let prepared;
+    let prompt;
     if let Some(old) = &old {
         let stored = old["prompt"].as_str().unwrap_or("");
         if old["kind"] != "text_transform"
@@ -828,6 +850,12 @@ async fn typed_task(
                 Err(error) => return Err(error),
             }
         }
+    } else {
+        prepared = typed_prompt(
+            description,
+            &crate::code_library::capabilities_text(tx).await?,
+        );
+        prompt = prepared.as_str();
     }
     let envelope = format!("Lumen Ablaufvorschlag {}", digest(prompt));
     let (id, _) = crate::translate::enqueue(
@@ -861,8 +889,8 @@ pub(crate) async fn first_proposal(
     let key = format!("block-proposal:new:{}", digest(&body.idempotency_key));
     let mut tx = begin(&db, &headers, &Method::POST, &uri, Route::PlanCreate).await?;
     let (_, grant) = bound(&mut tx).await?;
-    let task = typed_task(&mut tx, &typed_prompt(&body.request), &key, &body.request).await?;
-    let value = published(&db, &mut tx, task, grant).await?;
+    let task = typed_task(&mut tx, &key, &body.request).await?;
+    let value = published(&mut tx, task, grant).await?;
     tx.commit().await?;
     Ok(Json(value))
 }
@@ -889,7 +917,7 @@ pub(crate) async fn proposal(
             item["revision"],
             digest(&body.idempotency_key)
         );
-        typed_task(&mut tx, &typed_prompt(&body.request), &key, &body.request).await?
+        typed_task(&mut tx, &key, &body.request).await?
     } else {
         let key = format!("block-proposal:{id}:{}", body.idempotency_key);
         let mut prompt = legacy_prompt(&body.request);
@@ -918,7 +946,7 @@ pub(crate) async fn proposal(
         .bind(id)
         .execute(tx.connection())
         .await?;
-    let value = published(&db, &mut tx, task, grant).await?;
+    let value = published(&mut tx, task, grant).await?;
     tx.commit().await?;
     Ok(Json(value))
 }

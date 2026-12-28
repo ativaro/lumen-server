@@ -649,12 +649,14 @@ pub(crate) async fn list(
     sqlx::query("UPDATE calendar_proposals SET state='uncertain' WHERE user_id=lumen_uid() AND state='sending' AND started<now()-interval '2 minutes'")
         .execute(tx.connection()).await?;
     let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT to_jsonb(p) FROM calendar_proposals p WHERE user_id=lumen_uid() ORDER BY created DESC LIMIT 100").fetch_all(tx.connection()).await?;
+    let mut proposals: Vec<_> = rows.into_iter().map(|row| public(row.0)).collect();
+    crate::chat_meeting_dates::show_moves(
+        &mut tx,
+        proposals.iter_mut().filter_map(|p| p.get_mut("before")),
+    )
+    .await?;
     tx.commit().await?;
-    Ok(Json(json!(
-        rows.into_iter()
-            .map(|row| public(row.0))
-            .collect::<Vec<_>>()
-    )))
+    Ok(Json(json!(proposals)))
 }
 pub(crate) async fn decline(
     State(db): State<Database>,

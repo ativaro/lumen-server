@@ -46,6 +46,21 @@ def matching_steps(secret, code, before):
     return [offset for offset in (-1, 0, 1, 2) if pyotp.TOTP(secret).at(before, counter_offset=offset) == code]
 
 
+@pytest.mark.parametrize("method", ["GET", "POST"])
+def test_a_page_must_still_speak_for_the_account_it_opened(rust_server, method):
+    migrate()
+    user = create_user(uuid.uuid4().hex + "@test.invalid", "Page", PHRASE)
+    with connection() as db:
+        headers = browser(rust_server, *new_session(db, user["id"]))
+    path = "/api/me" if method == "GET" else "/api/auth/logout"
+    for wrong in (str(uuid.uuid4()), "", "invalid"):
+        assert rust_server.request(method, path, headers=headers | {"X-Lumen-Account": wrong}).status_code == 412
+    same = headers | {"X-Lumen-Account": str(user["id"])}
+    assert rust_server.get("/api/me", headers=headers).status_code == 200
+    assert rust_server.post("/api/auth/logout", headers=same | {"X-Lumen-CSRF": ""}).status_code == 403
+    assert rust_server.request(method, path, headers=same).status_code == 200
+
+
 def test_existing_sessions_stay_valid_and_revocation_is_immediate(rust_server):
     migrate()
     user = create_user(uuid.uuid4().hex + "@test.invalid", "Old", PHRASE)

@@ -70,7 +70,8 @@ async page => {
     if (one && found[2]) {
       const body = request.postDataJSON();
       say(one, anna.id, body.text); one.messages.at(-1).key = body.key;
-      one.members[0].read = one.number;
+      if (body.in_thread) one.messages.at(-1).thread = one.messages.find(m => m.id === body.reply_to).seq;
+      if (!row(one).unread) one.members[0].read = one.number;
       // As the server: a question to everyone starts a run under the message's own key, and every read answers it.
       if (body.lumen) one.runs = [{ task: id(999), key: body.key, message: one.messages.at(-1).id, created: new Date().toISOString(), state: 'running', question: body.lumen }];
       return send({ seq: one.number });
@@ -188,7 +189,7 @@ async page => {
       assert(!readOf(many).length, 'nach dem Neuladen gelesen: ' + readOf(many));
       await button(w.newest).click(); await text(many, last).waitFor(); await rest();
       assert(await gap() < 2, 'nicht am Ende: ' + await gap());
-      await readTo(many, last, 'am Ende nicht gelesen');
+      assert(!readOf(many).length, 'beim Sprung übersprungene Nachrichten gelesen: ' + readOf(many));
       assert(!await button(w.newest).count(), '„' + w.newest + '“ bleibt');
     });
     await point('4 Neues während des Lesens ' + tag, language, size, async () => {
@@ -200,7 +201,7 @@ async page => {
       assert(await top() === before, 'verschoben: ' + before + ' -> ' + await top());
       assert(!readOf(many).length, 'gelesen: ' + readOf(many));
       assert(!await text(many, seq).count(), 'die neue Nachricht hängt hinter der Mitte');
-      if (label === 'pc') assert(await count(many).textContent() === String(seq - 40), 'Zahl: ' + await count(many).textContent());
+      if (label === 'pc') assert(await count(many).textContent() === String(row(many).unread), 'Zahl: ' + await count(many).textContent());
     });
     await point('5 oben senden ' + tag, language, size, async () => {
       fresh(many, 40);
@@ -208,7 +209,8 @@ async page => {
       await page.locator('.ch-composer textarea').fill('Ich komme, ' + tag);
       await page.locator('.ch-composer .ch-send').click();
       await page.locator('.ch-stream article', { hasText: 'Ich komme, ' + tag }).waitFor(); await rest();
-      assert(await gap() < 2, 'nicht am Ende: ' + await gap());
+      assert(await gap() < 2, 'die eigenen Worte stehen nicht im Bild: ' + await gap());
+      assert(!readOf(many).length && many.members[0].read === 40, 'Schreiben hat den Rest gelesen: ' + readOf(many));
     });
     await point('5b oben ohne Netz senden ' + tag, language, size, async () => {
       const said = 'Ohne Netz, ' + tag, mine = page.locator('.ch-stream article', { hasText: said });
@@ -218,7 +220,8 @@ async page => {
       await page.locator('.ch-composer textarea').fill(said);
       await page.locator('.ch-composer .ch-send').click();
       await mine.locator('.ch-held').waitFor({ timeout: 8000 });
-      await unreachable.waitFor({ timeout: 8000 });
+      assert(await gap() < 2, 'die wartenden Worte stehen nicht im Bild: ' + await gap());
+      assert(!readOf(many).length, 'beim Senden gelesen');
       await picture('ohne-netz-' + label);
       offline = false;
       await page.evaluate(() => dispatchEvent(new Event('online')));
@@ -227,6 +230,7 @@ async page => {
       assert(many.messages.filter(message => message.text === said).length === 1, 'nicht genau einmal gesendet');
       assert(await mine.count() === 1 && await mine.isVisible(), 'die eigenen Worte sind nicht zu sehen: ' + await mine.count());
       assert(!await mine.locator('.ch-held').count(), 'gesendet und noch als wartend gezeigt');
+      assert(!readOf(many).length && many.members[0].read === 40, 'beim Verbinden gelesen');
       await picture('wieder-netz-' + label);
       assert(!await unreachable.count(), 'wieder verbunden, und der Fehler vom Sprung bleibt: ' + await unreachable.allInnerTexts());
     });
@@ -235,6 +239,11 @@ async page => {
       await open(many); await atLine(many, 41);
       await page.locator('.ch-thread[data-thread="45"]').click(); await text(many, 50).waitFor(); await rest();
       assert(!readOf(many).length, 'im Faden gelesen, obwohl mehr wartet: ' + readOf(many));
+      await page.locator('.ch-composer textarea').fill('Im Faden ' + tag);
+      await page.locator('.ch-composer .ch-send').click();
+      await page.locator('.ch-stream article', { hasText: 'Im Faden ' + tag }).waitFor();
+      await rest();
+      assert(!readOf(many).length && many.members[0].read === 40, 'im Faden beim Antworten gelesen');
       await page.goBack(); await page.locator('.ch-thread[data-thread="45"]').waitFor(); await rest();
       assert(!readOf(many).length, 'nach dem Faden gelesen: ' + readOf(many));
       await toEnd();

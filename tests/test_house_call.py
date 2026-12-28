@@ -72,9 +72,32 @@ def test_the_house_is_offered_for_a_change_only_in_a_run_nobody_watches_and_at_a
     assert not house["calls"]
 
 
+def test_invalid_house_arguments_do_not_ask_or_contact_the_house(house, rust_server):
+    from types import SimpleNamespace
+    from test_rehearsal_boundaries import notices, steps
+
+    client, user, _, run = house_run(house)
+    who = SimpleNamespace(client=client, id=user["id"])
+    before, requests = notices(who), house["requests"]
+    # A persisted call reaches the tool directly. The dispatcher's schema guard
+    # would refuse this input before the tool could even try it.
+    from fastapi import HTTPException
+    from native_tool import _run
+    from rust_tool_fixture import receipt
+
+    call_id = receipt(run, "lumen_house_call", dict(tool=COLD["tool"], arguments=["Bad"]))
+    with pytest.raises(HTTPException) as error:
+        _run("lumen_house_call", dict(task=str(run["id"]), call=str(call_id), generation=run["generation"]))
+    assert error.value.status_code == 422
+    assert not steps(who, run) and notices(who) == before and not house["calls"]
+    assert house["requests"] == requests
+
+
 def test_a_house_call_waits_for_her_yes_and_after_it_calls_exactly_that_tool(house, rust_server):
     client, user, home, run = house_run(house)
+    requests = house["requests"]
     held = hold(run)
+    assert house["requests"] == requests
     assert "waits until she allows it" in held["status"] and not house["calls"]
     step = step_of(client, held["act"])
     assert (step["kind"], step["state"], step["asked"], step["area"]) == ("tool", "proposed", True, "household")

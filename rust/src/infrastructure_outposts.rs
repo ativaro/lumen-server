@@ -343,6 +343,7 @@ async fn create_run(db: Database, request: Request) -> Result<Response, ApiError
     if !(1..=80).contains(&name.chars().count()) || name.chars().any(char::is_control) {
         return Err(invalid());
     }
+    let origin = db.request_address(&headers).await?;
     let mut tx = db
         .begin(&headers, &Method::POST, Scope::Area("services"))
         .await?;
@@ -379,7 +380,7 @@ async fn create_run(db: Database, request: Request) -> Result<Response, ApiError
     tx.commit().await?;
     Ok((
         [("cache-control", "no-store")],
-        Json(json!({"id":id,"name":name,"token":token,"config":{"server":db.origin(),"id":id}})),
+        Json(json!({"id":id,"name":name,"token":token,"config":{"server":origin,"id":id}})),
     )
         .into_response())
 }

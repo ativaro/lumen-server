@@ -118,6 +118,10 @@ pub fn router(database: Database) -> Router {
             get(crate::diagnostics::app::report).head(not_allowed),
         )
         .route(
+            "/api/auth/restore",
+            axum::routing::post(crate::access::auth_sessions::restore),
+        )
+        .route(
             "/api/auth/setup",
             axum::routing::post(crate::access::auth_sessions::setup),
         )
@@ -1532,6 +1536,14 @@ pub fn router(database: Database) -> Router {
             axum::routing::any(crate::own_model::proxy),
         )
         .route(
+            "/api/internal/server-addresses/certificate",
+            get(crate::access::server_addresses::certificate).head(not_allowed),
+        )
+        .route(
+            "/api/internal/server-addresses/ip",
+            get(crate::access::server_addresses::default_ip).head(not_allowed),
+        )
+        .route(
             "/api/internal/meeting-gate",
             axum::routing::get(crate::chat_meetings::gate),
         )
@@ -2034,6 +2046,10 @@ pub fn router(database: Database) -> Router {
             get(crate::inbox_accounts::targets)
                 .post(crate::inbox_calendar::allow_target)
                 .head(not_allowed),
+        )
+        .route(
+            "/api/inbox/targets/discover",
+            axum::routing::post(crate::inbox_calendar::discover),
         )
         .route(
             "/api/inbox/targets/{identity}",
@@ -3013,6 +3029,12 @@ pub fn router(database: Database) -> Router {
                 .head(not_allowed),
         )
         .route(
+            "/api/server-addresses",
+            get(crate::access::server_addresses::list)
+                .post(crate::access::server_addresses::edit)
+                .head(not_allowed),
+        )
+        .route(
             "/api/server-updates",
             get(crate::server_updates::status)
                 .post(crate::server_updates::action)
@@ -3477,7 +3499,9 @@ async fn profile(database: &Database, headers: &HeaderMap) -> Result<Value, Erro
         "SELECT lumen_data_role(ROW($1,NULL)::lumen_data_owner) IN ('manager','editor') AS can_create,
                 $2 AND EXISTS(SELECT 1 FROM installation_setup WHERE user_id=$1 AND NOT completed) AS pending,
                 CASE WHEN $3 AND lumen_uid()=$1 THEN lumen_admin() END AS account_admin,
-                NOT EXISTS(SELECT 1 FROM notification_preferences WHERE user_id=$1 AND delivery ? 'timezone') AS no_zone",
+                (SELECT delivery->>'timezone' FROM notification_preferences WHERE user_id=$1) AS time_zone,
+                NOT EXISTS(SELECT 1 FROM sync_preferences WHERE user_id=$1 AND profile ? 'language')
+                AND NOT EXISTS(SELECT 1 FROM notification_preferences WHERE user_id=$1 AND language IS NOT NULL) AS language_missing",
     )
     .bind(id)
     .bind(admin)
@@ -3507,8 +3531,13 @@ async fn profile(database: &Database, headers: &HeaderMap) -> Result<Value, Erro
     let mut value = json!({"user":user,"can_create":row.try_get::<Option<bool>,_>("can_create")?.unwrap_or(false),"installation_pending":row.try_get::<bool,_>("pending")?});
     // Which version runs here, for everyone who uses it (licenses/SOURCE.txt): „Über Lumen“ shows it.
     crate::server_updates::name_build(&mut value, crate::server_updates::running());
-    // Only while she has none: her device then says it (`PUT /api/me/timezone`).
-    if row.try_get("no_zone")? {
+    if row.try_get("language_missing")? {
+        value["language_missing"] = json!(true);
+    }
+    // Editors start on her clock. Only while she has none does the device supply it.
+    if let Some(zone) = row.try_get::<Option<String>, _>("time_zone")? {
+        value["time_zone"] = json!(zone);
+    } else {
         value["time_zone_missing"] = json!(true);
     }
     request.commit().await?;

@@ -14,6 +14,22 @@ def stage(key):
     return root / str(key)
 
 
+def test_numbered_recording_shortens_the_name_and_uses_the_next_free_number(isolated_database, tmp_path, monkeypatch):
+    monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
+    owner, _ = account()
+    name = "ü" * 196 + ".wav"
+    for expected in (name, "ü" * 145 + " (2).wav"):
+        data = b"RIFF0000WAVE"
+        body = dict(name=name + "extra", size=len(data), sha256=hashlib.sha256(data).hexdigest(),
+                    mime="audio/wav", numbered=True)
+        start = owner.post("/api/drive/uploads/" + str(uuid4()), json=body)
+        assert start.status_code == 200, start.text
+        path = "/api/drive/uploads/" + start.json()["id"]
+        assert owner.put(path, params={"offset": 0}, content=data).status_code == 200
+        saved = owner.post(path + "/finish")
+        assert saved.status_code == 200 and saved.json()["name"] == expected, saved.text
+
+
 def test_resumable_large_encrypted_upload_and_ranges(isolated_database, tmp_path, monkeypatch):
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     owner, user = account()

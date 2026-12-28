@@ -3,11 +3,11 @@ async tab=>{
  const samples=[];
  {
   await tab.goto('http://127.0.0.1:18670/tests/inbox-tasks.html?delay=200');
-  await p.getByRole('button',{name:'Angebot prüfen Offen · 2026-11-06',exact:true}).waitFor({state:'visible'});
+  await p.getByRole('button',{name:'Angebot prüfen Offen · 06.11.2026',exact:true}).waitFor({state:'visible'});
   const times=[];
   for(let i=0;i<6;i++){
    const title=i%2?'Unterlagen vorbereiten':'Angebot prüfen',body=i%2?'Nutze den neuen Plan.':'Die Rückmeldung ist bis Freitag nötig.';
-   const start=Date.now();await p.getByRole('button',{name:title+' Offen · 2026-11-06',exact:true}).click();
+   const start=Date.now();await p.getByRole('button',{name:title+' Offen · 06.11.2026',exact:true}).click();
    await p.getByText(body,{exact:true}).waitFor({state:'visible'});times.push(Date.now()-start);
   }
   const log=await p.evaluate(()=>JSON.parse(document.getElementById('fixture-log').textContent));
@@ -19,7 +19,7 @@ async tab=>{
  assert(median(samples[0].paints.slice(2))<100,'Cached DOM update exceeds100ms: '+JSON.stringify(samples));
  const checkbox=p.getByRole('checkbox',{name:'Erledigt: Angebot prüfen',exact:true});
  await checkbox.click();
- assert(await p.getByRole('button',{name:'Unterlagen vorbereiten Offen · 2026-11-06',exact:true}).isEnabled(),'One pending save blocks unrelated task');
+ assert(await p.getByRole('button',{name:'Unterlagen vorbereiten Offen · 06.11.2026',exact:true}).isEnabled(),'One pending save blocks unrelated task');
  await p.getByRole('button',{name:'Meinen Tag planen Lumen ordnet offene Aufgaben und schlägt nächste Schritte vor.',exact:true}).click();
  await p.getByRole('heading',{name:'Aufgaben automatisch begleiten',exact:true}).waitFor({state:'visible'});
  await p.locator('input[value="Meinen Tag planen"]').waitFor({state:'visible'});
@@ -32,7 +32,7 @@ async tab=>{
  assert(JSON.parse(saved.body.plan.nodes[0].config).blocks[0].kind==='inbox_tasks','Source is not live');
  assert(!log.some(r=>r.method==='POST'&&r.path.endsWith('/block-runs')),'Saving ran automation');
  await tab.goto('http://127.0.0.1:18670/tests/inbox-tasks.html?delay=200&fail=1');
- await p.getByRole('button',{name:'Angebot prüfen Offen · 2026-11-06',exact:true}).waitFor({state:'visible'});
+ await p.getByRole('button',{name:'Angebot prüfen Offen · 06.11.2026',exact:true}).waitFor({state:'visible'});
  await p.getByRole('checkbox',{name:'Erledigt: Angebot prüfen',exact:true}).click();
  await p.getByRole('alert').waitFor({state:'visible'});
  assert(!(await p.getByRole('checkbox',{name:'Erledigt: Angebot prüfen',exact:true}).evaluate(e=>e.checked)),'Conflict did not restore checkbox');

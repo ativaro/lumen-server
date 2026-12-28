@@ -11,7 +11,7 @@ import pytest
 import tool_dispatch
 from database import connection
 from native_worker import running_task
-from test_chat import CHATS, group, ok, send, show, withdraw
+from test_chat import CHATS, group, listed, mitteilungen, ok, send, show, withdraw
 from test_chat_guests import invite, look, say
 from test_chat_lumen import claimed, decide, parked, person, refused, turns, waiting
 
@@ -235,14 +235,18 @@ def test_what_lumen_sends_goes_where_she_was_asked_unless_it_says_otherwise(peop
         return asked_in_thread(anna, chat, words, to)
 
     # Asked in a thread and nothing said about it: there, answering the question. The card says so.
+    notices = mitteilungen(anna)
     task = asked()
     mine = show(anna, chat)["messages"][-1]
     card, row = sent(anna, chat, task)
     assert card == [("Im Faden zu", color), ("Antwort auf", "Anna: @Lumen fass zusammen")]
     assert (row["reply"], row["thread"]) == (mine["id"], n)
+    assert listed(anna)[chat]["unread"] == 2 and mitteilungen(anna) == notices
+    ok(anna.client.post(f"{CHATS}/{chat}/read", json=dict(seq=row["seq"])))
     # Also when it names the first message of that thread.
     card, row = sent(anna, chat, asked(), answers_number=n)
     assert card == [("Im Faden zu", color), ("Antwort auf", color)] and (row["reply"], row["thread"]) == (question["id"], n)
+    assert next(m["read"] for m in listed(anna)[chat]["members"] if m["id"] == anna.id) == row["seq"]
     # Another message of the chat is quoted in the chat, unless its thread is asked for.
     card, row = sent(anna, chat, asked(), answers_number=other["seq"])
     assert card == [("Wohin", "In den Chat"), ("Antwort auf", "Ben: Grün?")]

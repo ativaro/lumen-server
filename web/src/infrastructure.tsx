@@ -1,3 +1,4 @@
+import { accountZone } from "./account-zone.ts";
 import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
 import { ArrowLeft, Plus, X } from "lucide-react";
 import { api as request, states, stateLabel, waitsForProvider, type Task } from "./api";
@@ -5,7 +6,7 @@ import { isMobilePresentation, presentationLink } from "./app-routes";
 import { calendarDay } from "./calendar-layout";
 import { Answer } from "./answer";
 import { ProviderNote, Shortened } from "./conversations";
-import { locale, tr } from "./i18n";
+import { locale, uiLanguage, tr } from "./i18n";
 import { InChat } from "./chat-links";
 import { connectionPlace } from "./remote-mcp";
 import { AllowAddresses, missingSignIn, signInAddress, SignInFields } from "./service-setup";
@@ -378,7 +379,7 @@ const symbols = { ok: "✓", warn: "!", bad: "✕", info: "i" };
 const terminal = (state: string) => ["completed", "failed", "cancelled", "interrupted"].includes(state);
 const when = (value: string) => new Date(value).toLocaleString(locale(), { dateStyle: "short", timeStyle: "short" });
 // How long ago, in calendar days: „heute“, „gestern“, „vor 3 Tagen“.
-const age = (value: string) => new Intl.RelativeTimeFormat(locale(), { numeric: "auto" }).format(Math.round((new Date(value).setHours(0, 0, 0, 0) - new Date().setHours(0, 0, 0, 0)) / 86400000), "day");
+const age = (value: string) => new Intl.RelativeTimeFormat(uiLanguage(), { numeric: "auto" }).format(Math.round((new Date(value).setHours(0, 0, 0, 0) - new Date().setHours(0, 0, 0, 0)) / 86400000), "day");
 // When Lumen made a proposal that waits: its day, its time and how long it has waited.
 const madeAt = (row: Proposal) => `${tr("Vorschlag von Lumen")} ${when(row.created)} · ${age(row.created)}`;
 
@@ -826,7 +827,7 @@ export function Infrastructure({ canCreate, openNote, jump, onDirty }: { canCrea
     await run(async () => {
       const prompt = tr("Lade zuerst die Anleitung lumen-infrastructure. Führe dann die freigegebene Aufgabe (Notiz {0}) nur auf {1} aus, auf keinem anderen System, so wie die Anleitung unter „Running an approved task“ es beschreibt.")
         .replace("{0}", () => note).replace("{1}", () => on.map(row => tr("„{0}“").replace("{0}", () => row.name)).join(", "));
-      const row = await api<{ id: string; revision: number }>("/routines", { name: name.slice(0, 100), prompt, trigger: "schedule", cron: rhythms[every][2], timezone: Intl.DateTimeFormat().resolvedOptions().timeZone });
+      const row = await api<{ id: string; revision: number }>("/routines", { name: name.slice(0, 100), prompt, trigger: "schedule", cron: rhythms[every][2], timezone: accountZone() });
       await api(`/routines/${row.id}`, { enabled: true, revision: row.revision }, "PATCH");
       made = true;
     });

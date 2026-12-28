@@ -28,7 +28,13 @@ def test_native_target_writes_are_admin_only_and_reject_internal_addresses(rust_
     assert rust_server.delete('/api/inbox/targets/' + row['id'], headers=auth(other)).status_code == 403
     assert rust_server.delete('/api/inbox/targets/' + row['id'], headers=auth(owner)).json() == {'ok': True}
     assert all(t['id'] != row['id'] for t in rust_server.get('/api/inbox/targets', headers=auth(owner)).json())
-    assert rust_server.post('/api/inbox/targets', headers=auth(owner), json=body).json()['revoked'] is False
+    blocked = rust_server.post('/api/inbox/targets', headers=auth(owner), json=body)
+    assert blocked.status_code == 403 and 'Dieses Mailziel ist nicht freigegeben.' in blocked.text
+    assert all(t['id'] != row['id'] for t in rust_server.get('/api/inbox/targets', headers=auth(owner)).json())
+    approval = dict(body, reapprove=True)
+    assert rust_server.post('/api/inbox/targets', headers=auth(other), json=approval).status_code == 403
+    assert rust_server.post('/api/inbox/targets', headers=auth(owner), json=approval).json()['revoked'] is False
+    assert rust_server.post('/api/inbox/targets', headers=auth(owner), json=body).json()['id'] == row['id']
 
 
 def test_native_analysis_is_text_only_idempotent_and_fenced_by_device(imap_server, request, monkeypatch, tmp_path):
@@ -72,3 +78,16 @@ def test_inbox_chat_and_analyses_prove_the_session_before_judging_the_request(ru
                          ("DELETE", "/api/inbox/targets/not-an-id")):
         response = rust_server.request(method, path, headers={"Origin": "http://testserver"}, json={})
         assert response.status_code == 401, (method, path, response.text)
+
+
+def test_mail_discovery_requires_target_rights_and_only_a_domain(rust_server):
+    owner, user = account()
+    path = '/api/inbox/targets/discover'
+    assert rust_server.post(path, headers=auth(owner), json={'domain': 'mail.example'}).status_code == 403
+    with connection() as db:
+        db.execute('UPDATE users SET admin=true WHERE id=%s', (user['id'],))
+    for domain in ('127.0.0.1', 'localhost', 'mail.local', '192.168.1.2', 'user@mail.example',
+                   'mail.example/path', 'example.org:80', '127.1', 'host..example'):
+        assert rust_server.post(path, headers=auth(owner), json={'domain': domain}).status_code == 422
+    assert rust_server.post(path, headers=auth(owner),
+                            json={'domain': 'mail.example', 'password': 'fixture'}).status_code == 422

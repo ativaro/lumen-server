@@ -272,6 +272,28 @@ async fn own_changes(
     Ok(())
 }
 
+pub(crate) fn resumable(run: &Value) -> Result<(), ApiError> {
+    let cursor = run["cursor"].as_u64().ok_or_else(invalid)? as usize;
+    let node = &run["value"]["plan"]["nodes"][cursor];
+    let waits = run["value"]["steps"][cursor]["state"] == "waiting_approval";
+    if matches!(node["kind"].as_str(), Some("agent" | "tool"))
+        && !run["value"]["steps"][cursor]["task_id"].is_null()
+        && !waits
+    {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Der Werkzeugschritt kann bereits Aktionen ausgeführt haben. Prüfe seinen Verlauf und starte bei Bedarf bewusst einen neuen Durchlauf.",
+        ));
+    }
+    if !matches!(run["state"].as_str(), Some("paused" | "failed")) {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Dieser Durchlauf wartet nicht auf Fortsetzen.",
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) async fn advance(
     db: &Database,
     tx: &mut RequestTransaction,
@@ -326,21 +348,7 @@ pub(crate) async fn advance(
         guard(tx, &run, proof).await?;
     }
     if command == "resume" {
-        if matches!(node["kind"].as_str(), Some("agent" | "tool"))
-            && !run["value"]["steps"][cursor]["task_id"].is_null()
-            && !waits
-        {
-            return Err(ApiError(
-                StatusCode::CONFLICT,
-                "Der Werkzeugschritt kann bereits Aktionen ausgeführt haben. Prüfe seinen Verlauf und starte bei Bedarf bewusst einen neuen Durchlauf.",
-            ));
-        }
-        if !matches!(run["state"].as_str(), Some("paused" | "failed")) {
-            return Err(ApiError(
-                StatusCode::CONFLICT,
-                "Dieser Durchlauf wartet nicht auf Fortsetzen.",
-            ));
-        }
+        resumable(&run)?;
         if run["value"]["steps"][cursor]["state"] == "failed" {
             let step = &mut run["value"]["steps"][cursor];
             step["state"] = json!("pending");

@@ -1,7 +1,7 @@
 //! Browser-approved Mobile sign-in, receipt revocation and lost-acknowledgement-safe renewal.
 use super::auth_sessions::{
     Mobile, anonymous, cookie, give_back, hash, limit, mobile_device, new_session, object, path_id,
-    pattern, reply, sign_in, text, token, urlsafe, user, uuid,
+    pattern, reply, secure_flag, sign_in, text, token, urlsafe, user, uuid,
 };
 use super::{AREAS, Database, session_hash};
 use crate::api::{ApiError, invalid};
@@ -148,6 +148,7 @@ pub(crate) async fn password(
     State(db): State<Database>,
     request: Request,
 ) -> Result<Response, ApiError> {
+    let secure = secure_flag(request.headers());
     let (owner, session, csrf) = sign_in(&db, request).await?;
     let mut tx = db.transaction().await?;
     // The device is only in the answer, like the session: a page that has gone leaves neither (the error takes the session back).
@@ -170,7 +171,7 @@ pub(crate) async fn password(
     Ok(reply(
         StatusCode::OK,
         json!({"csrf":csrf,"revoke_token":revoke}),
-        Some(cookie(&session, 604800)),
+        Some(cookie(&session, 604800, secure)),
     ))
 }
 
@@ -197,7 +198,7 @@ pub(crate) async fn revoke(
     State(db): State<Database>,
     request: Request,
 ) -> Result<Response, ApiError> {
-    let peer = anonymous(&db, &request)?;
+    let peer = anonymous(&db, &request).await?;
     let body = object(request, false).await?;
     let receipt = text(&body, "token", 0, 64, None)?;
     pattern(&receipt, 43, urlsafe)?;
@@ -269,7 +270,7 @@ pub(crate) async fn create(
 ) -> Result<Response, ApiError> {
     let headers = request.headers().clone();
     let mut tx = user(&db, &headers, &Method::POST, Mobile::Deny, false).await?;
-    let peer = anonymous(&db, &request)?;
+    let peer = super::auth_sessions::peer(&request);
     let parent = session_hash(request.headers())?;
     let target = uuid(&object(request, true).await?, "target_device_id")?;
     let owner = tx.session.id;
@@ -327,7 +328,7 @@ pub(crate) async fn claim(
     State(db): State<Database>,
     request: Request,
 ) -> Result<Response, ApiError> {
-    let peer = anonymous(&db, &request)?;
+    let peer = anonymous(&db, &request).await?;
     let body = claim_body(&object(request, false).await?)?;
     let windows = limit(&db, &peer, "mobile-claim").await?;
     let mut tx = db.transaction().await?;
@@ -369,7 +370,8 @@ pub(crate) async fn exchange(
 }
 
 async fn exchange_run(db: Database, request: Request) -> Result<Response, ApiError> {
-    anonymous(&db, &request)?;
+    let secure = secure_flag(request.headers());
+    anonymous(&db, &request).await?;
     let body = claim_body(&object(request, false).await?)?;
     let mut tx = db.transaction().await?;
     let row = pending(&mut tx, &hash(&body.token)).await?;
@@ -402,7 +404,7 @@ async fn exchange_run(db: Database, request: Request) -> Result<Response, ApiErr
     Ok(reply(
         StatusCode::OK,
         json!({"csrf":csrf,"revoke_token":revoke}),
-        Some(cookie(&session, 604800)),
+        Some(cookie(&session, 604800, secure)),
     ))
 }
 
@@ -576,7 +578,8 @@ pub(crate) async fn renew(
     State(db): State<Database>,
     request: Request,
 ) -> Result<Response, ApiError> {
-    let peer = anonymous(&db, &request)?;
+    let secure = secure_flag(request.headers());
+    let peer = anonymous(&db, &request).await?;
     let body = object(request, false).await?;
     let (current, next) = (
         text(&body, "token", 0, 64, None)?,
@@ -624,7 +627,7 @@ pub(crate) async fn renew(
             return Ok(reply(
                 StatusCode::OK,
                 json!({"csrf":csrf}),
-                Some(cookie(token, 604800)),
+                Some(cookie(token, 604800, secure)),
             ));
         }
     } else if saved != proof {
@@ -664,6 +667,6 @@ pub(crate) async fn renew(
     Ok(reply(
         StatusCode::OK,
         json!({"csrf":csrf}),
-        Some(cookie(&token, 604800)),
+        Some(cookie(&token, 604800, secure)),
     ))
 }

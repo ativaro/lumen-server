@@ -491,6 +491,51 @@ async fn submit_to(
     admission: Admission,
     start: Start,
 ) -> Result<Uuid, ApiError> {
+    let (id, inserted) = queue_in(
+        tx,
+        intent,
+        origin,
+        attachments,
+        owner,
+        retained,
+        admission,
+        start,
+    )
+    .await?;
+    if inserted {
+        media_ready(&intent.kind)?;
+    }
+    Ok(id)
+}
+
+// Model files and the local machine are checked only for a real new job, before commit.
+pub(crate) fn media_ready(kind: &str) -> Result<(), ApiError> {
+    if kind == "transcription" && !crate::media_catalog::speech_ready() {
+        return Err(ApiError(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Die lokale Spracherkennung ist noch nicht eingerichtet.",
+        ));
+    }
+    if kind == "speech" && !crate::media_catalog::voice_ready() {
+        return Err(ApiError(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Die lokale Sprachausgabe ist noch nicht bereit.",
+        ));
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn queue_in(
+    tx: &mut RequestTransaction,
+    intent: &Intent,
+    origin: &str,
+    attachments: &Value,
+    owner: Owner,
+    retained: bool,
+    admission: Admission,
+    start: Start,
+) -> Result<(Uuid, bool), ApiError> {
     let actor = tx.session.id;
     let budgeted = !matches!(admission, Admission::Turn);
     let project = match admission {
@@ -522,7 +567,7 @@ async fn submit_to(
     }
     if let Some(id) = replay(tx, intent, &owner).await? {
         task_read::result_area(tx, id, origin, "tasks").await?;
-        return Ok(id);
+        return Ok((id, false));
     }
     if let Some(import) = intent.photo_import_id {
         let active:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM tasks WHERE photo_import_id=$1 AND state IN ('queued','running'))").bind(import).fetch_one(tx.connection()).await?;
@@ -568,18 +613,6 @@ async fn submit_to(
                 "Bitte eine Aufnahme wählen.",
             ));
         }
-        if !crate::media_catalog::speech_ready() {
-            return Err(ApiError(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "Die lokale Spracherkennung ist noch nicht eingerichtet.",
-            ));
-        }
-    }
-    if intent.kind == "speech" && !crate::media_catalog::voice_ready() {
-        return Err(ApiError(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "Die lokale Sprachausgabe ist noch nicht bereit.",
-        ));
     }
     let services = services(tx, &intent.service_ids, &owner).await?;
     let id = Uuid::new_v4();
@@ -675,7 +708,7 @@ async fn submit_to(
     }
     mark(tx, id, start).await?;
     crate::drive_edit::event(tx, &owner, "task.created", json!({"id":id})).await?;
-    Ok(id)
+    Ok((id, true))
 }
 
 /// A subtask: an ordinary task of the same person that the run `main` (in its `generation`) hands a bounded piece of
@@ -1563,19 +1596,16 @@ async fn audio_bind(
 /// paired device; `device` is a task's desktop tool device, the new task's original Audio
 /// device. A bearer caller submits under its device capabilities alone, as before.
 pub(crate) async fn media_tool(
-    db: &Database,
-    mut tx: RequestTransaction,
-    proof: &[u8],
+    tx: &mut RequestTransaction,
+    origin: &str,
     value: Value,
     device: Option<Uuid>,
-    receipt: Option<Uuid>,
-) -> Result<Value, ApiError> {
+) -> Result<(Value, bool), ApiError> {
     let mut intent: Intent = serde_json::from_value(value).map_err(|_| invalid())?;
     intent.validate()?;
     if !intent.audio() {
         return Err(invalid());
     }
-    let origin = db.origin();
     let revision = async |tx: &mut RequestTransaction, device: Uuid, held: Option<i32>| {
         sqlx::query_scalar::<_, i32>("SELECT lumen_audio_device($1,$2)")
             .bind(device)
@@ -1591,95 +1621,37 @@ pub(crate) async fn media_tool(
     };
     let mut audio = None;
     if let Some(device) = device {
-        audio = Some((device, revision(&mut tx, device, None).await?));
-        audio_sources(&mut tx, device, &intent).await?;
+        audio = Some((device, revision(tx, device, None).await?));
+        audio_sources(tx, device, &intent).await?;
     }
-    let attachments = if intent.attachments.is_empty() {
-        json!([])
-    } else {
-        let destination = owner(&mut tx, &intent, origin).await?;
-        sqlx::query("SELECT lumen_lock_data_owner($1::text::lumen_data_owner,true)")
-            .bind(destination.sql())
-            .execute(tx.connection())
-            .await
-            .map_err(|e| {
-                task_read::policy(e, "Dieser Inhalt ist nicht zum Bearbeiten freigegeben.")
-            })?;
-        crate::translate::limits(&mut tx, &destination).await?;
-        let prepared = tokio::time::timeout(
-            std::time::Duration::from_secs(14),
-            crate::task_sources::prepare(
-                db,
-                tx,
-                crate::task_sources::Reopen::Tool(proof),
-                &intent.attachments,
-                &destination,
-            ),
-        )
-        .await
-        .map_err(|_| {
-            ApiError(
-                StatusCode::GATEWAY_TIMEOUT,
-                "Das Lesen dieser Auswahl dauert zu lange. Bitte weniger auswählen oder als Verknüpfung hinzufügen.",
-            )
-        })?;
-        let (prepared, attachments) = match prepared {
-            Ok(value) => value,
-            Err(crate::document_source::Error::Access(error)) => return Err(error),
-            Err(crate::document_source::Error::Decoder(code)) => {
-                return Err(ApiError(
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    crate::document_read::detail(code),
-                ));
-            }
-        };
-        // Snapshotting is read-only; release its locks before entering the common writer order.
-        prepared.commit().await?;
-        tx = crate::mail_folders::Principal::Tool(proof)
-            .begin(db)
-            .await?;
-        if let Some((device, _)) = audio {
-            audio_sources(&mut tx, device, &intent).await?;
-        }
-        attachments
-    };
+    // Intent::validate excludes attachments for both audio kinds.
     let owner = match (&tx.session.device, intent.media_file) {
         // A task's Audio device holds its recording's area (`audio_sources`); a bearer caller
         // proved its artifacts grant before the call.
-        (Device::Paired(_), Some(recording)) => recording_owner(&mut tx, recording, origin).await?,
-        _ => owner(&mut tx, &intent, origin).await?,
+        (Device::Paired(_), Some(recording)) => recording_owner(tx, recording, origin).await?,
+        _ => owner(tx, &intent, origin).await?,
     };
-    let id = submit_to(
-        &mut tx,
+    let (id, inserted) = queue_in(
+        tx,
         &intent,
         origin,
-        &attachments,
+        &json!([]),
         owner,
         false,
         Admission::Admitted,
         Start::Clock,
     )
     .await?;
-    audio_bind(&mut tx, id, audio, &intent).await?;
+    audio_bind(tx, id, audio, &intent).await?;
     if let Some((device, held)) = audio {
-        revision(&mut tx, device, Some(held)).await?;
+        revision(tx, device, Some(held)).await?;
     }
     let row: sqlx::types::Json<Value> =
         sqlx::query_scalar("SELECT to_jsonb(t) FROM tasks t WHERE id=$1")
             .bind(id)
             .fetch_one(tx.connection())
             .await?;
-    // As `ToolCall::finish`: the job stands, and a receipt that is closed already takes it back.
-    if let Some(receipt) = receipt
-        && !crate::access::mark(&mut tx, receipt, serde_json::json!({"stands":true})).await?
-    {
-        return Err(ApiError(
-            StatusCode::CONFLICT,
-            "Der zugehörige Dienstauftrag ist nicht mehr aktiv.",
-        ));
-    }
-    tx.commit().await?;
-    Ok(row.0)
+    Ok((row.0, inserted))
 }
 // audio: end.
 

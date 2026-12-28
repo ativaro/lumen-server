@@ -116,13 +116,10 @@ def test_a_foreign_recording_waits_for_no_yes_that_would_open_it(isolated_databa
     anna, ben = person("Anna"), person("Ben")
     foreign = recording(ben.client, wav())
     run = running_task(anna.account, watched=False)
-    assert tool_dispatch.invoke(run, NAME, dict(file_id=foreign))["done"] is False
-    step, = steps(anna, run)
-    # Her card does not name a recording of Ben's: he never shared it, so only the id of her own call stands there.
-    assert step["names"] == {}, step["names"]
-    ended(run)
-    done = decide(anna, step)
-    assert (done["state"], done["error"]) == ("failed", "Datei nicht gefunden."), done
+    with pytest.raises(HTTPException) as refused:
+        tool_dispatch.invoke(run, NAME, dict(file_id=foreign))
+    assert (refused.value.status_code, refused.value.detail) == (404, "Datei nicht gefunden.")
+    assert not steps(anna, run)
     assert transcriptions(anna) == [] and transcriptions(ben) == []
 
 

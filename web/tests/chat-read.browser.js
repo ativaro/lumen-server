@@ -20,7 +20,10 @@ async page => {
   const updated = new Date().toISOString();
   const text = '## Angebot\n\nZimmerei Holm, gültig bis Ende Januar.\n\n| Posten | Preis |\n|---|---|\n| Dachstuhl erneuern | 12.400 € |\n| Gerüst | 900 € |\n\n![kein Bild](https://example.invalid/x.png)\n';
   let me = ben, theme = 'glass', language = 'de', broken = false, ended = false, lent = true, stopped = false, portions = 0, guests = [], mixed = false;
-  const card = () => me === anna
+  let folder = false;
+  const card = () => folder
+    ? { message: messages[0].id, how: 'shared', kind: 'folder', id: id(99), title: 'Akten', own: true, ...!lent && { blind: [ben.id], share: true } }
+    : me === anna
     ? { message: messages[0].id, how: 'shared', kind: 'note', id: note, title, own: true, ...lent ? { readable: true } : { blind: [ben.id], share: true, ...stopped && { ended: true } } }
     : ended ? { message: messages[0].id, how: 'shared', locked: true }
       : { message: messages[0].id, how: 'shared', kind: 'note', id: note, title, read: true };
@@ -162,6 +165,16 @@ async page => {
   assert(await page.getByText('Inhalt, den du nicht sehen darfst').count() === 1, 'the card did not lock');
   await shot(`breit-beendet-${theme}`);
   ended = false;
+
+  // The folder grant is for exactly the people the sender saw.
+  folder = true;
+  lent = false;
+  await open(anna, wide);
+  await page.getByRole('button', { name: 'Zum Lesen freigeben' }).click();
+  await page.getByText('Ben darf jetzt lesen. Die Freigabe steht in Drive.').waitFor();
+  const grant = posts.at(-1).body;
+  assert(grant.kind === 'folder' && grant.id === id(99) && grant.people.length === 1 && grant.people[0] === ben.id, 'wrong recipients');
+  folder = false;
 
   // --- the sender: one tap ends it, one tap lets it be read again.
   await open(anna, wide);

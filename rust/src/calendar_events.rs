@@ -328,11 +328,15 @@ pub(crate) async fn save(
         }
         let updated: Option<SqlJson<Value>> = sqlx::query_scalar("UPDATE inbox_calendar_events SET payload=$3,starts_at=$4::text::timestamptz,ends_at=$5::text::timestamptz,revision=revision+1,updated=now() WHERE calendar_id=$1 AND id=$2 AND revision=$6 RETURNING to_jsonb(inbox_calendar_events)")
             .bind(calendar).bind(id).bind(SqlJson(payload)).bind(start).bind(end).bind(revision).fetch_optional(tx.connection()).await?;
+        let saved = crate::drive::public_row(updated.ok_or(CHANGED)?);
+        let mut value = public(&saved, tx.session.id)?;
+        if let Some(old) = previous
+            && crate::chat_meeting_dates::follow(tx, &old, &saved).await?
+        {
+            value["meeting_moved"] = json!(true);
+        }
         crate::events::account(tx, "calendar.changed", json!({"id":calendar})).await?;
-        public(
-            &crate::drive::public_row(updated.ok_or(CHANGED)?),
-            tx.session.id,
-        )
+        Ok(value)
     } else {
         let created: Option<SqlJson<Value>> = sqlx::query_scalar("INSERT INTO inbox_calendar_events(id,calendar_id,creator_id,payload,starts_at,ends_at) VALUES($1,$2,lumen_uid(),$3,$4::text::timestamptz,$5::text::timestamptz) ON CONFLICT DO NOTHING RETURNING to_jsonb(inbox_calendar_events)")
             .bind(id).bind(calendar).bind(SqlJson(&payload)).bind(start).bind(end).fetch_optional(tx.connection()).await?;

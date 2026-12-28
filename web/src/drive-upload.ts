@@ -1,4 +1,5 @@
 import { createSHA256 } from "hash-wasm";
+import { accountSignal, checkAccount, person } from "./account-request";
 import { api, csrf, refusal } from "./api";
 import { tr } from "./i18n";
 
@@ -7,9 +8,9 @@ const chunkSize = 4 * 1024 ** 2;
 
 /** The server forgets the session. While the part that was stopped is still being written it answers 409 (busy):
  *  then it is asked again a few times. Gone already (404) is as good as forgotten. */
-async function letGo(session: string) {
+async function letGo(session: string, lifetime: AbortSignal) {
   for (let turn = 0; turn < 6; turn++) {
-    try { await api(`/drive/uploads/${session}`, undefined, "DELETE"); return true; }
+    try { await api(`/drive/uploads/${session}`, undefined, "DELETE", lifetime); return true; }
     catch (error) {
       const status = (error as {status?: number}).status;
       if (status === 404) return true;
@@ -24,11 +25,15 @@ async function letGo(session: string) {
 function putPart(url: string, part: Blob, sent: (bytes: number) => void, signal?: AbortSignal) {
   return new Promise<State>((done, fail) => {
     const request = new XMLHttpRequest(), stop = () => request.abort();
+    signal?.throwIfAborted();
     request.open("PUT", url);
     request.setRequestHeader("Content-Type", "application/octet-stream");
     request.setRequestHeader("X-Lumen-CSRF", csrf);
+    if (person) request.setRequestHeader("X-Lumen-Account", person);
     request.upload.onprogress = event => sent(event.loaded);
     request.onload = () => {
+      checkAccount(request.status);
+      if (signal?.aborted) return fail(signal.reason);
       let answer: State & {detail?: string} | undefined;
       try { answer = JSON.parse(request.responseText); } catch { /* a gateway in the server's place */ }
       if (answer && request.status >= 200 && request.status < 300) done(answer);
@@ -48,6 +53,9 @@ function putPart(url: string, part: Blob, sent: (bytes: number) => void, signal?
 export async function uploadDrive<T>(file: File, account: string, folder: string | null,
   previous: {id: string; revision: number} | undefined, progress: (done: number, total: number) => void,
   signal?: AbortSignal, numbered?: true): Promise<T> {
+  const lifetime = accountSignal(null, account);
+  signal = accountSignal(signal, account);
+  signal.throwIfAborted();
   const hash = await createSHA256(); hash.init();
   for (let offset = 0; offset < file.size; offset += chunkSize) {
     signal?.throwIfAborted();
@@ -59,6 +67,7 @@ export async function uploadDrive<T>(file: File, account: string, folder: string
   const keyHash = await createSHA256();
   keyHash.init(); keyHash.update(JSON.stringify([account, folder, file.name, file.size, sha256, previous?.id, previous?.revision, file.type, ...numbered ? ["numbered"] : []]));
   const hex = keyHash.digest("hex").slice(0, 32);
+  signal.throwIfAborted();
   const pendingKey = "lumen-drive-upload:" + hex;
   let requestId = localStorage.getItem(pendingKey);
   if (!requestId) { requestId = crypto.randomUUID(); localStorage.setItem(pendingKey, requestId); }
@@ -85,11 +94,11 @@ export async function uploadDrive<T>(file: File, account: string, folder: string
   } catch (error) {
     // Called off: the part that is there is of no use to anyone. Without an answer from the server it stays, and the
     // same file goes on from it.
-    if (signal?.aborted && session && await letGo(session)) localStorage.removeItem(pendingKey);
+    if (signal.aborted && !lifetime.aborted && session && await letGo(session, lifetime)) localStorage.removeItem(pendingKey);
     throw error;
   }
   progress(file.size, file.size);
-  const saved = await api<T>(`/drive/uploads/${state.id}/finish`, {});
+  const saved = await api<T>(`/drive/uploads/${state.id}/finish`, {}, undefined, lifetime);
   localStorage.removeItem(pendingKey);
   return saved;
 }

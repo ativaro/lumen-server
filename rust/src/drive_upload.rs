@@ -96,10 +96,15 @@ fn metadata(value: Value, request: Uuid) -> Result<Value, ApiError> {
         .and_then(Value::as_str)
         .ok_or_else(invalid)?;
     if name.is_empty()
-        || name.chars().count() > 200
         || name.chars().any(|c| c < ' ' || c == '/' || c == '\\')
         || matches!(name.trim(), "" | "." | "..")
     {
+        return Err(invalid());
+    }
+    if value.get("numbered") == Some(&Value::Bool(true)) {
+        let name = crate::file_upload::filename(name)?;
+        value.insert("name".into(), json!(name));
+    } else if name.chars().count() > 200 {
         return Err(invalid());
     }
     let size = value

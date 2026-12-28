@@ -89,22 +89,21 @@ fn new_task(arguments: &Value) -> Value {
     fields
 }
 
-/// What the call says wrong by itself, refused before it is held: without `id` a new task, with `id` a change of one.
-pub(crate) fn check(arguments: &Value) -> Result<(), ApiError> {
-    if arguments["id"].is_null() {
-        return inbox_tasks::tool_body(new_task(arguments), Uuid::nil()).map(drop);
-    }
-    let (_, revision, fields) = named(arguments)?;
-    let any = json!({"title":"x","done":false});
-    inbox_tasks::patched(&any, &fields, revision, Uuid::nil()).map(drop)
+enum Change {
+    Saved(Value),
+    Write(Box<Write>),
 }
 
-async fn change(
-    db: &Database,
-    mut call: ToolCall,
-    operation: Uuid,
-    proof: &[u8],
-) -> Result<Value, ApiError> {
+struct Write {
+    id: Uuid,
+    at: i64,
+    body: inbox_tasks::Body,
+    edit: Value,
+    done: Option<bool>,
+    store: Option<crate::file_storage::Location>,
+}
+
+async fn change(db: &Database, call: &mut ToolCall, operation: Uuid) -> Result<Change, ApiError> {
     call.workflow(db).await?;
     let allowed = call.allowed();
     // The saved permission of an automation's step covers new tasks, and such a step is not asked (`acts::hold`).
@@ -121,7 +120,7 @@ async fn change(
     crate::inbox_metadata::lock(&mut call.request).await?;
     // On her yes: the task as the steps before it on the card left it, and what it did not set out to change stays as it
     // stands now.
-    let (at, base) = crate::acts::chain(&mut call, id, revision).await?;
+    let (at, base) = crate::acts::chain(call, id, revision).await?;
     if let Some(base) = &base {
         crate::acts::meant(&mut fields, |key, value| match value.as_str() {
             Some(text) if key == "body" => inbox_tasks::says(&base["text"], text),
@@ -140,22 +139,52 @@ async fn change(
     }
     if !fields.contains_key("body") {
         let (before, saved) = inbox_tasks::change_in(&mut call.request, id, at, &fields).await?;
-        call.finish().await?;
-        return Ok(changed(allowed, id, at, before, saved));
+        return Ok(Change::Saved(changed(allowed, id, at, before, saved)));
     }
     // A new text is written like a new task's: the object between two transactions.
     let (body, done) = inbox_tasks::patched(&current, &fields, at, operation)?;
-    let (now, edit) = inbox_tasks::stage(&mut call.request, id, &body).await?;
+    let (now, edit, store) = inbox_tasks::stage(&mut call.request, id, &body).await?;
     let Some(edit) = edit else {
-        call.finish().await?;
-        return Ok(changed(false, id, at, Value::Null, now));
+        return Ok(Change::Saved(changed(false, id, at, Value::Null, now)));
     };
+    let done = fields.contains_key("done").then_some(done);
+    Ok(Change::Write(Box::new(Write {
+        id,
+        at,
+        body,
+        edit,
+        done,
+        store,
+    })))
+}
+
+async fn finish_change(
+    db: &Database,
+    call: ToolCall,
+    proof: &[u8],
+    change: Change,
+) -> Result<Value, ApiError> {
+    let allowed = call.allowed();
+    let Write {
+        id,
+        at,
+        body,
+        edit,
+        done,
+        store,
+    } = match change {
+        Change::Saved(value) => {
+            call.finish().await?;
+            return Ok(value);
+        }
+        Change::Write(write) => *write,
+    };
+    inbox_tasks::storage(store)?;
     call.release().await?;
     let slot = db.upload_slot().await?;
     let (mut fresh, _) = crate::tool::authorize(db, proof).await?;
     fresh.workflow(db).await?;
     crate::inbox_metadata::lock(&mut fresh.request).await?;
-    let done = fields.contains_key("done").then_some(done);
     let (was, saved) =
         inbox_tasks::swap(db, &mut fresh.request, slot, id, body, &edit, done, allowed).await?;
     fresh.finish().await?;
@@ -176,17 +205,48 @@ fn changed(allowed: bool, id: Uuid, from: i64, before: Value, saved: Value) -> V
 
 pub(crate) async fn create(
     db: &Database,
-    mut call: ToolCall,
+    call: ToolCall,
     operation: Uuid,
     proof: &[u8],
 ) -> Result<Value, ApiError> {
     if !call.arguments["id"].is_null() {
-        return change(db, call, operation, proof).await;
+        return crate::acts::staged(
+            db,
+            call,
+            Some(operation),
+            |db, call| Box::pin(change(db, call, operation)),
+            |call, plan| finish_change(db, call, proof, plan),
+        )
+        .await;
     }
-    call.workflow(db).await?;
+    crate::acts::staged(
+        db,
+        call,
+        Some(operation),
+        |db, call| {
+            Box::pin(async move {
+                call.workflow(db).await?;
+                let body = inbox_tasks::tool_body(new_task(&call.arguments), operation)?;
+                let (current, store) = inbox_tasks::prepare(&mut call.request, &body).await?;
+                Ok((body, current, store))
+            })
+        },
+        |call, (body, current, store)| async move {
+            inbox_tasks::storage(store)?;
+            finish_new(db, call, proof, body, current).await
+        },
+    )
+    .await
+}
+
+async fn finish_new(
+    db: &Database,
+    call: ToolCall,
+    proof: &[u8],
+    body: inbox_tasks::Body,
+    mut current: Value,
+) -> Result<Value, ApiError> {
     let allowed = call.allowed();
-    let body = inbox_tasks::tool_body(new_task(&call.arguments), operation)?;
-    let mut current = inbox_tasks::prepare(&mut call.request, &body).await?;
     call.release().await?;
     if current["state"] != "ready" {
         let id = current["id"]

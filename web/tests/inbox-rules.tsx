@@ -1,4 +1,6 @@
 import React from 'react';
+import {textsReady} from '../src/i18n';
+await textsReady;
 import {createRoot} from 'react-dom/client';
 import {InboxRules} from '../src/inbox-rules';
 import {codeCapabilities,inboxTemplate} from './server-data';
@@ -14,7 +16,7 @@ window.fetch=async(input:any,init?:RequestInit)=>{
  if(path==='/api/inbox/rule-templates')return response(inboxTemplate(url,'rules'));
  if(path==='/api/code-library/capabilities')return response(codeCapabilities);
  if(path==='/api/inbox/projects')return response([]);
- if(path==='/api/code-library/event-sources'&&url.searchParams.get('category')==='calendar')return response({items:url.searchParams.get('calendar_id')?[{id:'meeting:2030-01-01T09:00:00Z',title:'Projektgespräch',config:{trigger:{sample:{uid:'meeting',start:'2030-01-01T09:00:00Z'}}}}]:[{id:account,title:'Lumen Kalender'}]});
+ if(path==='/api/code-library/event-sources'&&url.searchParams.get('category')==='calendar')return response({items:url.searchParams.get('calendar_id')?[{id:'meeting:2030-01-01T09:00:00Z',title:'Projektgespräch',config:{trigger:{timezone:'America/New_York',sample:{uid:'meeting',start:'2030-01-01T09:00:00Z'}}}}]:[{id:account,title:'Lumen Kalender'}]});
  if(path==='/api/code-library/event-sources')return response({items:!url.searchParams.get('account_id')?[{id:account,title:'Synthetisches Postfach'}]:!url.searchParams.get('mailbox')?[{id:'INBOX',title:'Posteingang'},{id:'QXJjaGl2',title:'Archiv'}]:[{id:'12',title:'Mara · Offerte',config:{trigger:{sample:{uid:12,validity:'9'}}}}]});
  if(path==='/api/inbox/rules'&&method==='POST'){
   const entry={id:body.id,revision:1,title:body.name,kind:'automation',definition:{flow:JSON.stringify(body.plan),...(body.policy?{assistant_policy:body.policy}:{})},archived:false,favorite:false,description:'',project_id:null,manual_blocks:true};

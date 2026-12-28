@@ -36,11 +36,7 @@ pub(crate) async fn files(
         let header: Option<Vec<u8>> = row.try_get("header")?;
         let size: i64 = row.try_get("size")?;
         let header = header
-            .filter(|v| {
-                v.len() == 48
-                    && &v[..8] == b"LUMOBJ01"
-                    && u64::from_be_bytes(v[8..16].try_into().unwrap_or_default()) == size as u64
-            })
+            .filter(|v| crate::object_format::size(v) == Some(size as u64))
             .ok_or(crate::file_storage::DAMAGED)?;
         values.insert(
             row.try_get::<Uuid, _>("id")?,

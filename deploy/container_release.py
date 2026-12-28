@@ -583,7 +583,8 @@ def pack(destination, images, revision, release=None, root=ROOT, update_source=N
         for name in ("compose.yaml", "lumen", "updates", "README.md")
     }
     files["README.md"] = files["README.md"].replace(b"../../docs/", b"docs/")
-    files["docs/server-updates.md"] = (root / "docs/server-updates.md").read_bytes()
+    for guide in ("docs/server-updates.md", "docs/server-recovery.md"):
+        files[guide] = (root / guide).read_bytes()
     if BRIDGE_ROLES <= images.keys():
         if not release:
             raise ValueError("Managed bridges require a signed release")

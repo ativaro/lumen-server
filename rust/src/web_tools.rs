@@ -75,26 +75,8 @@ impl Net for Public {
         if std::env::var_os("LUMEN_TEST_WEB").is_some() {
             return Some(stand_in(url));
         }
-        let host = url.host_str()?;
-        crate::held::network();
-        let addresses = tokio::time::timeout(
-            Duration::from_secs(5),
-            tokio::net::lookup_host((host.trim_matches(['[', ']']), 443)),
-        )
-        .await
-        .ok()?
-        .ok()?
-        .take(33)
-        .collect::<Vec<_>>();
-        if addresses.is_empty()
-            || addresses.len() > 32
-            || addresses
-                .iter()
-                .any(|a| !crate::inbox_images::public(a.ip()))
-        {
-            return None;
-        }
-        request(url, addresses[0], body, headers, limit, seconds).await
+        let peer = crate::inbox_images::resolve(url).await.ok()?;
+        request(url, peer, body, headers, limit, seconds).await
     }
 }
 
@@ -122,15 +104,48 @@ fn stand_in(url: &reqwest::Url) -> Reply {
     }
 }
 
-/// One bounded request to an already validated address; TLS verifies the named host.
-async fn request(
+/// One public configuration file. Reject redirects, encodings and excessive lengths
+/// before reading the body, and enforce the same limit on streaming responses.
+pub(crate) async fn public_file(raw: &str, limit: usize) -> Option<Vec<u8>> {
+    let url = normalize(raw)?;
+    let peer = crate::inbox_images::resolve(&url).await.ok()?;
+    #[cfg(test)]
+    let peer = tests::fixture_peer(peer);
+    let reply = open(&url, peer, None, &[("accept-encoding", "identity")], 3).await?;
+    if reply.status() != StatusCode::OK
+        || reply
+            .headers()
+            .get_all("content-encoding")
+            .iter()
+            .any(|v| v != "identity")
+        || reply
+            .content_length()
+            .is_some_and(|size| size > limit as u64)
+    {
+        return None;
+    }
+    bounded(reply, limit).await
+}
+
+async fn bounded(mut reply: reqwest::Response, limit: usize) -> Option<Vec<u8>> {
+    let mut bytes = Vec::new();
+    while let Some(chunk) = reply.chunk().await.ok()? {
+        if bytes.len() + chunk.len() > limit {
+            return None;
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Some(bytes)
+}
+
+/// TLS verifies the name while connecting to the address already checked.
+async fn open(
     url: &reqwest::Url,
     address: std::net::SocketAddr,
     body: Option<String>,
     headers: &[(&str, &str)],
-    limit: usize,
     seconds: u64,
-) -> Option<Reply> {
+) -> Option<reqwest::Response> {
     let host = url.host_str()?;
     let _ = rustls::crypto::ring::default_provider().install_default();
     let client = reqwest::Client::builder()
@@ -150,7 +165,19 @@ async fn request(
     for (name, value) in headers {
         call = call.header(*name, *value);
     }
-    let mut reply = call.watched().send().await.ok()?;
+    call.watched().send().await.ok()
+}
+
+/// One bounded request to an already validated address; TLS verifies the named host.
+async fn request(
+    url: &reqwest::Url,
+    address: std::net::SocketAddr,
+    body: Option<String>,
+    headers: &[(&str, &str)],
+    limit: usize,
+    seconds: u64,
+) -> Option<Reply> {
+    let reply = open(url, address, body, headers, seconds).await?;
     let header = |name: &str| {
         reply
             .headers()
@@ -164,15 +191,11 @@ async fn request(
         header("content-type").unwrap_or_default(),
         header("content-encoding"),
     );
-    let mut bytes = Vec::new();
-    if !(300..400).contains(&status) {
-        while let Some(chunk) = reply.chunk().await.ok()? {
-            if bytes.len() + chunk.len() > limit {
-                return None;
-            }
-            bytes.extend_from_slice(&chunk);
-        }
-    }
+    let bytes = if (300..400).contains(&status) {
+        Vec::new()
+    } else {
+        bounded(reply, limit).await?
+    };
     Some(Reply {
         status,
         location,
@@ -856,6 +879,39 @@ mod tests {
     use std::sync::Mutex;
 
     type Sent = (String, Option<String>, Vec<(String, String)>);
+    // Only the isolated test process remaps the validated socket to its TLS listener.
+    static PEER: std::sync::OnceLock<std::net::SocketAddr> = std::sync::OnceLock::new();
+
+    pub(super) fn fixture_peer(peer: std::net::SocketAddr) -> std::net::SocketAddr {
+        let Some(local) = PEER.get() else { return peer };
+        assert_eq!(peer, "1.1.1.1:443".parse().unwrap());
+        *local
+    }
+
+    #[tokio::test]
+    #[ignore = "tests/mail_discovery_https.py supplies private DNS and a TLS listener"]
+    async fn autoconfig_https() {
+        let port = std::env::var("LUMEN_TEST_HTTPS_PORT")
+            .unwrap()
+            .parse()
+            .unwrap();
+        PEER.set(([127, 0, 0, 1], port).into()).unwrap();
+        for name in [
+            "good", "private", "mixed", "redirect", "large", "stream", "wrong",
+        ] {
+            let value = crate::mail_discovery::lookup(&format!("{name}.example")).await;
+            let result = serde_json::to_value(value).unwrap();
+            let servers = result["servers"].as_array().unwrap();
+            if name == "good" {
+                assert_eq!(servers.len(), 2);
+                assert_eq!(servers[0]["host"], "in.good.example");
+                assert_eq!(servers[1]["host"], "out.good.example");
+            } else {
+                assert!(servers.is_empty(), "{name}");
+            }
+        }
+    }
+
     /// Scripted replies in order; every requested address and body is recorded.
     #[derive(Default)]
     struct Script {

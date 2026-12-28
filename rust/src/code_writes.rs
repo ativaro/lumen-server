@@ -320,7 +320,7 @@ fn checked(body: &Map<String, Value>, extra: &[&str], english: bool) -> Result<E
 
 /// Bindings are checked only when new or changed.
 async fn bindings(
-    origin: &str,
+    origin: Option<&str>,
     tx: &mut RequestTransaction,
     body: &Entry,
     old: Option<&Value>,
@@ -363,7 +363,7 @@ async fn bindings(
         crate::task_api::result(
             tx,
             identity(&task)?,
-            origin,
+            origin.ok_or_else(invalid)?,
             crate::task_read::Columns::Full,
         )
         .await?;
@@ -434,9 +434,56 @@ async fn carry_over(
     Ok(())
 }
 
+/// New triggers use the account zone. Edits and retries keep the original clock.
+async fn pin_zone(
+    tx: &mut RequestTransaction,
+    definition: &mut Map<String, Value>,
+    previous: Option<&Value>,
+) -> Result<(), ApiError> {
+    let Some(flow) = truthy(definition, "flow") else {
+        return Ok(());
+    };
+    let mut plan: Value = serde_json::from_str(&flow).map_err(|_| invalid())?;
+    if plan["version"] != 3 {
+        return Ok(());
+    }
+    let old_flow = previous
+        .and_then(|d| d["flow"].as_str())
+        .filter(|s| !s.is_empty());
+    let old: Value = old_flow
+        .map(serde_json::from_str)
+        .transpose()
+        .map_err(|_| invalid())?
+        .unwrap_or_default();
+    if plan == old {
+        definition.insert("flow".into(), json!(old_flow));
+        return Ok(());
+    }
+    let prior = if old["version"] == 3 {
+        crate::code_plan::config(&old["nodes"][0])?
+    } else {
+        Value::Null
+    };
+    let mut source = crate::code_plan::config(&plan["nodes"][0])?;
+    let kind = source["trigger"]["kind"].as_str();
+    if !matches!(kind, Some("clock" | "calendar")) || source["trigger"].get("timezone").is_some() {
+        return Ok(());
+    }
+    if prior["trigger"]["kind"] != source["trigger"]["kind"] {
+        source["trigger"]["timezone"] = json!(crate::code_workflow::zone_name(tx, None).await?);
+    } else if let Some(zone) = prior["trigger"].get("timezone") {
+        source["trigger"]["timezone"] = zone.clone();
+    } else {
+        return Ok(());
+    }
+    plan["nodes"][0]["config"] = json!(source.to_string());
+    definition.insert("flow".into(), json!(plan.to_string()));
+    Ok(())
+}
+
 /// Insert one entry; a named draft ID replays only the identical definition.
 pub(crate) async fn insert(
-    db: &Database,
+    origin: Option<&str>,
     tx: &mut RequestTransaction,
     body: &Map<String, Value>,
     id: Option<Uuid>,
@@ -444,7 +491,7 @@ pub(crate) async fn insert(
     // `code_library.surely_hers`: true only where the maker is known to have read nothing that is not hers.
     surely_hers: bool,
 ) -> Result<Value, ApiError> {
-    let body = checked(body, &[], crate::english::chosen(tx).await?)?;
+    let mut body = checked(body, &[], crate::english::chosen(tx).await?)?;
     if let Some(id) = id {
         sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
             .bind(format!("code-draft:{id}"))
@@ -463,6 +510,9 @@ pub(crate) async fn insert(
                 readable(d)
             };
             let before = written(old.0["definition"].clone())?;
+            if before != written(Value::Object(body.definition.clone()))? {
+                pin_zone(tx, &mut body.definition, Some(&old.0["definition"])).await?;
+            }
             let after = written(Value::Object(body.definition.clone()))?;
             if old.0["kind"] != body.kind.as_str()
                 || old.0["title"] != body.title.as_str()
@@ -480,7 +530,8 @@ pub(crate) async fn insert(
             "Apps werden aus einer geprüften vollständigen Code-Projektfassung gespeichert.",
         ));
     }
-    bindings(db.origin(), tx, &body, None).await?;
+    pin_zone(tx, &mut body.definition, None).await?;
+    bindings(origin, tx, &body, None).await?;
     let plan_version = truthy(&body.definition, "flow")
         .as_deref()
         .map(version)
@@ -513,7 +564,7 @@ pub(crate) async fn saved(
     head: &str,
     app: Option<App<'_>>,
 ) -> Result<Value, ApiError> {
-    let row = insert(db, tx, body, Some(id), app.is_some(), false).await?;
+    let row = insert(Some(db.origin()), tx, body, Some(id), app.is_some(), false).await?;
     sqlx::query("INSERT INTO code_native_projects(entry_id,owner_id,head) VALUES($1,lumen_uid(),$2) ON CONFLICT(entry_id) DO NOTHING")
         .bind(id).bind(head).execute(tx.connection()).await?;
     if let Some(app) = app {
@@ -630,7 +681,13 @@ pub(crate) async fn create(
         (Some(id), _) => Some(id),
         (None, Some(operation)) => {
             let english = crate::english::chosen(&mut tx).await?;
-            bindings(db.origin(), &mut tx, &checked(body, &[], english)?, None).await?;
+            bindings(
+                Some(db.origin()),
+                &mut tx,
+                &checked(body, &[], english)?,
+                None,
+            )
+            .await?;
             Some(Uuid::new_v5(
                 &tx.session.id,
                 format!("code-create:{operation}").as_bytes(),
@@ -639,7 +696,7 @@ pub(crate) async fn create(
         (None, None) => None,
     };
     // A reviewed app version is saved by the Code project's own publish route only.
-    let row = insert(&db, &mut tx, body, id, false, !foreign).await?;
+    let row = insert(Some(db.origin()), &mut tx, body, id, false, !foreign).await?;
     if let Some(message) = origin {
         let id = serde_json::from_value(row["id"].clone()).map_err(|_| invalid())?;
         crate::chat_links::record(&mut tx, message, "code", id).await?;
@@ -690,7 +747,7 @@ pub(crate) async fn import(
     let (headers, uri, value) = input(&db, request, Route::Import).await?;
     let body = template(&value)?;
     let mut tx = begin(&db, &headers, &Method::POST, &uri, Route::Import).await?;
-    let row = insert(&db, &mut tx, &body, None, false, false).await?;
+    let row = insert(Some(db.origin()), &mut tx, &body, None, false, false).await?;
     current(&db, &mut tx).await?;
     tx.commit().await?;
     Ok(Json(row))
@@ -720,7 +777,7 @@ pub(crate) async fn from_task(
         "definition".into(),
         json!({"prompt":task["prompt"],"source_task":id.to_string()}),
     );
-    let row = insert(&db, &mut tx, &body, None, false, false).await?;
+    let row = insert(Some(db.origin()), &mut tx, &body, None, false, false).await?;
     current(&db, &mut tx).await?;
     tx.commit().await?;
     Ok(Json(row))
@@ -867,6 +924,17 @@ pub(crate) async fn edit_in(
         ));
     }
     let old_definition = old["definition"].as_object().cloned().unwrap_or_default();
+    // Localized instructions belong to the saved rules. A star must not invalidate callers of this tool.
+    if body.kind == "tool"
+        && old_definition
+            .get("tool_spec")
+            .and_then(Value::as_str)
+            .is_some_and(|spec| !spec.is_empty())
+        && old_definition.get("tool_spec") == body.definition.get("tool_spec")
+        && let Some(prompt) = old_definition.get("prompt")
+    {
+        body.definition.insert("prompt".into(), prompt.clone());
+    }
     let (old_flow, new_flow) = (
         truthy(&old_definition, "flow"),
         truthy(&body.definition, "flow"),
@@ -900,7 +968,10 @@ pub(crate) async fn edit_in(
             "Routinen und manuelle Bausteine bleiben getrennte Abläufe.",
         ));
     }
-    bindings(origin, tx, &body, Some(&old)).await?;
+    if new_flow != old_flow {
+        pin_zone(tx, &mut body.definition, Some(&old["definition"])).await?;
+    }
+    bindings(Some(origin), tx, &body, Some(&old)).await?;
     let new_version = new_flow.as_deref().map(version).transpose()?;
     if archived || old["archived"] == true {
         let new_routine = body

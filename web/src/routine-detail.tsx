@@ -5,6 +5,7 @@ import { Answer } from "./answer";
 import { Shortened } from "./conversations";
 import { usedText } from "./automation-budget";
 import { tr, locale } from "./i18n";
+import { routineTime } from "./routine-words";
 import { eventOutcomes, isEvent, lookText, onNews, startLabel, type Action, type Routine } from "./routines";
 
 type Event = { id: number; at: string; event: string; outcome: string; data: unknown; task_state: string | null; task_error: string | null };
@@ -70,7 +71,7 @@ export function RoutineDetail({ routine, action, reload, onBack, onEdit }: {
           <p role="status"><span className="routine-status" data-on={routine.enabled && !waiting}>
             {tr(waiting ? "Nicht verbunden: ohne Schlüssel kommt kein Ereignis an" : !routine.enabled ? (event ? "Pausiert · Ereignisse werden abgelehnt" : "Pausiert")
               : event ? "Aktiv · wartet auf das nächste Ereignis" : "Aktiv")}</span>
-            {!event && !onNews(routine) && routine.enabled && routine.next_run ? " · " + tr("Nächster Lauf: ") + new Date(routine.next_run).toLocaleString(locale()) : ""}</p>
+            {!event && !onNews(routine) && routine.enabled && routine.next_run ? " · " + tr("Nächster Lauf: ") + routineTime(routine.next_run, routine.timezone) : ""}</p>
           {routine.project_error && <p role="status">{tr(routine.project_error)}</p>}
           {lookText(routine) && <p role="status">{lookText(routine)}</p>}
         </div>

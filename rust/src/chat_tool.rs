@@ -146,21 +146,20 @@ struct Invitee {
     name: String,
 }
 
-/// Where a run's chat tools may reach: the chat the run is bound to, and whether somebody without an account reads
-/// along there.
+/// The chat the run is bound to and who reads along.
 async fn reach(
     tx: &mut RequestTransaction,
     task: Option<Uuid>,
-) -> Result<(Option<Uuid>, bool), ApiError> {
+) -> Result<(Option<Uuid>, Readers), ApiError> {
     let readers = match task {
         Some(task) => project_chat::readers(tx, task).await?,
         None => Readers::Nobody,
     };
-    Ok(match readers {
-        Readers::Chat(chat) => (Some(chat), false),
-        Readers::Guests(chat) => (Some(chat), true),
-        Readers::Nobody | Readers::Project => (None, false),
-    })
+    let bound = match readers {
+        Readers::Chat(chat) | Readers::Guests(chat) => Some(chat),
+        Readers::Nobody | Readers::Project => None,
+    };
+    Ok((bound, readers))
 }
 
 /// `lumen_chat_read`. It ends its call's transaction itself: the words of some things are kept outside the database
@@ -195,14 +194,14 @@ async fn reading(
 ) -> Result<(Value, Option<(Uuid, chat_links::Key)>), ApiError> {
     call.workflow(database).await?;
     let (arguments, task) = (call.arguments.clone(), call.task_id());
-    let (bound, guests) = reach(&mut call.request, task).await?;
+    let (bound, readers) = reach(&mut call.request, task).await?;
     let mut elsewhere = None;
     let found = read(
         &mut call.request,
         arguments,
         task,
         bound,
-        guests,
+        matches!(readers, Readers::Guests(_)),
         &mut elsewhere,
     )
     .await?;
@@ -460,7 +459,7 @@ async fn meeting_card(
     let (question, body) = match starts {
         Some(_) => (
             format!("Besprechung in „{name}“ ansetzen?"),
-            "Die anderen bekommen eine Mitteilung, und bei jedem mit Konto steht der Termin im Kalender.",
+            "Die anderen bekommen eine Mitteilung, sofern sie den Chat nicht stumm geschaltet haben. Lumen versucht, den Termin für alle mit Konto einzutragen.",
         ),
         None => (
             format!("Besprechung in „{name}“ jetzt beginnen?"),
@@ -892,10 +891,9 @@ async fn carry(call: &mut ToolCall) -> Result<Value, ApiError> {
                 return Err(COMPANY_CHANGED);
             }
             // One that somebody began meanwhile is not hers: nothing is written, and her card stays.
-            if chat_meetings::open(tx, chat, title, starts, Some(receipt))
-                .await?
-                .1
-            {
+            let (_, already, failed) =
+                chat_meetings::open(tx, chat, title, starts, Some(receipt)).await?;
+            if already {
                 return Err(ALREADY_ON);
             }
             let what = match starts {
@@ -906,12 +904,17 @@ async fn carry(call: &mut ToolCall) -> Result<Value, ApiError> {
                 "" => plan["name"].as_str().unwrap_or_default(),
                 title => title,
             };
-            crate::tool_approval::effect(
-                tx,
-                receipt,
-                json!({"line": {"what": what, "subject": beginning(subject)}}),
-            )
-            .await?;
+            let mut effect = json!({"line": {"what": what, "subject": beginning(subject)}});
+            let mut result = json!({"done": true});
+            // Only her own receipt and the answer to her Yes carry the names.
+            if !failed.is_empty() {
+                let notice = crate::english::say(english, "Die Einladung ist im Chat angekommen. Bei {0} hat der Kalendereintrag nicht geklappt.")
+                    .replace("{0}", &failed.join(", "));
+                effect["notice"] = json!(notice);
+                result["notice"] = json!(notice);
+            }
+            crate::tool_approval::effect(tx, receipt, effect).await?;
+            return Ok(result);
         }
         _ => return Err(invalid()),
     }
@@ -1054,19 +1057,18 @@ pub(crate) async fn lent_item(
     number: i64,
     item: i64,
 ) -> Result<(Uuid, chat_links::Key, Value), ApiError> {
-    let (bound, guests) = reach(tx, task).await?;
+    let (bound, readers) = reach(tx, task).await?;
     if bound.is_some_and(|bound| bound != chat) {
         return Err(ELSEWHERE);
     }
     chat::room(tx, chat).await?;
-    // Where somebody without an account reads along, neither content nor title; nor of what not everyone there can read.
-    if guests {
+    if !readers.may_read_lent() {
         return Err(NOT_LENT);
     }
     let (_, seen) = floor(tx, bound).await?;
     // The file a message carries stands after its references; every other item is one of them.
     let of = if item == chat_links::ATTACHED {
-        "SELECT id,'attachment',(file->>'id')::uuid FROM chat_messages WHERE chat_id=$1 AND seq=$2 AND file IS NOT NULL AND $3::bigint IS NOT NULL AND seq<@$4::int8multirange"
+        "SELECT id,'attachment',(file->>'id')::uuid FROM chat_messages WHERE chat_id=$1 AND seq=$2 AND file IS NOT NULL AND $3::bigint IS NOT NULL AND seq<@$4::int8multirange AND lumen_chat_all_saw($5,seq,(file->>'opened')::timestamptz)"
     } else {
         "SELECT m.id,l.kind,l.resource_id FROM chat_links l JOIN chat_messages m ON m.id=l.message_id WHERE m.chat_id=$1 AND m.seq=$2 AND l.how='shared' AND l.position=$3::bigint-1 AND m.seq<@$4::int8multirange AND lumen_chat_all_saw($5,m.seq,l.opened)"
     };
@@ -1267,7 +1269,7 @@ async fn read(
         return Ok(result);
     }
     let Some(chat) = chat else {
-        let rows: Vec<(Uuid, SqlJson<Value>)> = sqlx::query_as("SELECT c.id,jsonb_build_object('chat',c.id,'kind',c.kind,'members',(SELECT jsonb_agg(o.user_id ORDER BY o.joined,o.user_id) FROM chat_members o WHERE o.chat_id=c.id),'unread',(SELECT count(*) FROM chat_messages u WHERE u.chat_id=c.id AND u.seq>me.read AND u.note IS NULL AND u.withdrawn IS NULL AND u.sender_id<>me.user_id),'last_message',(SELECT max(x.created) FROM chat_messages x WHERE x.chat_id=c.id)) FROM chat_members me JOIN chats c ON c.id=me.chat_id WHERE me.user_id=lumen_uid() ORDER BY (SELECT max(x.seq) FROM chat_messages x WHERE x.chat_id=c.id) DESC NULLS LAST,c.id LIMIT 100")
+        let rows: Vec<(Uuid, SqlJson<Value>)> = sqlx::query_as(concat!("SELECT c.id,jsonb_build_object('chat',c.id,'kind',c.kind,'members',(SELECT jsonb_agg(o.user_id ORDER BY o.joined,o.user_id) FROM chat_members o WHERE o.chat_id=c.id),'unread',",chat::unread_sql!(),",'last_message',(SELECT max(x.created) FROM chat_messages x WHERE x.chat_id=c.id)) FROM chat_members me JOIN chats c ON c.id=me.chat_id WHERE me.user_id=lumen_uid() ORDER BY (SELECT max(x.seq) FROM chat_messages x WHERE x.chat_id=c.id) DESC NULLS LAST,c.id LIMIT 100"))
             .fetch_all(tx.connection())
             .await?;
         let mut chats = Vec::new();

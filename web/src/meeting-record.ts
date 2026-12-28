@@ -1,3 +1,4 @@
+import { accountFetch } from "./account-request.ts";
 // The recording of a meeting, made on the page of who records: the picture is drawn here from the tracks of the room
 // (what is shared, else who speaks), everyone's sound is mixed, and the pieces go to the server while it runs
 // (rust/src/meeting_recording.rs). Only what is not yet handed in waits here: with a line that keeps up, nothing grows
@@ -115,7 +116,7 @@ export async function record(room: Room, meeting: string, title: string, over: (
     for (const until = Date.now() + 45_000; !lost;) {
       let refused = "";
       try {
-        const response = await fetch(`/api${path}?offset=${offset}`, { method: "PUT", body: piece, signal: AbortSignal.timeout(30_000),
+        const response = await accountFetch(`/api${path}?offset=${offset}`, { method: "PUT", body: piece, signal: AbortSignal.timeout(30_000),
           headers: { "Content-Type": "application/octet-stream", "X-Lumen-CSRF": csrf } });
         if (response.ok) { offset += piece.size; return; }
         // What the server will not take now, it will not take later.

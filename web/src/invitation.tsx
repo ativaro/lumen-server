@@ -5,11 +5,12 @@ import { tr } from "./i18n";
 import { invitationLink } from "./invitation-link";
 import "./invitation.css";
 
-export function Invitation({ token, action }: {
+export function Invitation({ token, address, action }: {
   token: string;
+  address?: string;
   action: (fn: () => Promise<unknown>) => Promise<void>;
 }) {
-  const link = invitationLink(location.origin, token);
+  const link = invitationLink(address, token);
   const [image, setImage] = useState("");
   const [copied, setCopied] = useState(false);
   useEffect(() => {
@@ -27,7 +28,7 @@ export function Invitation({ token, action }: {
     <div className="invitation-content">
       <h3>{tr("Scannen. Konto anlegen. Loslegen.")}</h3>
       <p>{tr("Mit der Handykamera scannen oder den Link weitergeben. Der Einladungscode wird automatisch übernommen.")}</p>
-      <small>{location.host} · {tr("Einmal verwendbar · 48 Stunden gültig")}</small>
+      <small>{new URL(link).host} · {tr("Einmal verwendbar · 48 Stunden gültig")}</small>
       <button className="secondary" onClick={() => action(async () => {
         await navigator.clipboard.writeText(link);
         setCopied(true);

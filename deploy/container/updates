@@ -181,6 +181,9 @@ case "$action" in
    command -v flock >/dev/null 2>&1 || fail flock_missing
    exec 9>"$directory/updater-api/operation.lock"
    flock -n 9 || fail update_running "$self"
+   if [ -d "$directory/updater/server-backup" ] && [ "${state%% *}" = running ] && [ -z "$stuck" ]; then
+    docker exec "$container" lumen-updater call "$directory" '{"action":"pause_backups"}' >/dev/null || fail update_running "$self"
+   fi
    docker rm -f "$container" >/dev/null
    # Released before the new service starts: it takes the lock itself.
    exec 9>&-

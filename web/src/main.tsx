@@ -1,14 +1,16 @@
+import { setAccountZone } from "./account-zone.ts";
 import {liveChanged, liveRefresh, liveStream} from "./live-refresh";
 import {Loading} from "./loading";
 import { desktopSessionApp, isDesktopApp, isDesktopPresentation, isMobilePresentation, readAppRoute, useAppHistory, useDesktopReferenceNavigation, useDesktopShare, type AppRoute } from "./app-routes";
 import { refreshQueue } from "./refresh-queue";
 import { invitationToken } from "./invitation-link";
+import { useRestore } from "./server-restore";
 import { recoveryCode, setupToken } from "./setup-link";
 import { InstallationSetup } from "./installation-setup";
 import { DeviceSetup, DeviceSetupLink } from "./device-setup";
 import { AppIcon } from "./app-icon";
 import { AppNavigation, serverApps as nav } from "./app-navigation";
-import { useAccountPreferences } from "./sync-preferences";
+import { accountLanguage, useAccountPreferences } from "./sync-preferences";
 import { VaultPage } from "./vault";
 import { VaultRequestPrompt } from "./vault-request-prompt";
 import { clearCodeDrafts } from "./code-drafts";
@@ -22,7 +24,7 @@ import {lockInboxOffline} from "./inbox-offline-store";
 import { Media } from "./media";
 import { Dictation } from "./dictation";
 import { openSearch, Search } from "./search";
-import { tr, useLanguage, LanguageSwitch, textsReady } from "./i18n";
+import { tr, useLanguage, LanguageSwitch, textsReady, browserLanguage, languageUser } from "./i18n";
 import { NativeSystem } from "./native-apps";
 import { Translate } from "./translate";
 import type { ResourceKind } from "./project-collections";
@@ -52,7 +54,8 @@ import {
   ArrowUp,
   Square,
 } from "lucide-react";
-import { api, csrf, setCsrf, setPerson, Profile, Task } from "./api";
+import { changeAccount } from "./account-request";
+import { api, csrf, setCsrf, Profile, Task } from "./api";
 import { keepApp } from "./app-offline";
 import "./install-app";
 import type { Shared } from "./chat-outbox";
@@ -126,6 +129,7 @@ function Auth({ done, token = "", setup = "", recovery = "", note }: { done: () 
       .catch((e) => setError(e.message));
   }, []);
   const registering = ready === false || invite;
+  const restore = useRestore(ready === false ? setup : "", () => setReady(true));
   return (
     <main className={ready === false ? "auth panorama installation-auth" : "auth"}>
       <div className="auth-story">
@@ -145,6 +149,7 @@ function Auth({ done, token = "", setup = "", recovery = "", note }: { done: () 
       </div>
       <section className="auth-form">
         <LanguageSwitch />
+        {ready === false && restore.panel || <>
         <span className="eyebrow">{tr("DEIN PERSÖNLICHER BEREICH")}</span>
         <h2>
           {ready === false
@@ -278,6 +283,7 @@ function Auth({ done, token = "", setup = "", recovery = "", note }: { done: () 
             <ArrowUpRight size={18} />
           </button>
         </form>
+        {ready === false && restore.choice}
         {ready && (
           <button
             className="text-button"
@@ -301,6 +307,7 @@ function Auth({ done, token = "", setup = "", recovery = "", note }: { done: () 
         >
           {recover ? tr("Zur Anmeldung") : tr("Zugang wiederherstellen")}
         </button>}
+        </>}
         <footer>
           <ShieldCheck size={16} />
           {tr("Dein Bereich ist nur für dich sichtbar.")}
@@ -575,33 +582,39 @@ function App() {
     await (await import("./chat")).forgetCopy(owner);
     forgetSignIn(owner);
   }
-  const loadVersion = useRef(0);
+  const loadRequest = useRef<AbortController>(undefined);
   // The profile the page has just read from the server (not one it kept) until its live connection has first answered:
   // see the first two checks below.
   const justRead = useRef<Profile>(undefined);
   async function load() {
-    const version = ++loadVersion.current;
+    loadRequest.current?.abort();
+    const {signal} = loadRequest.current = new AbortController();
     // Only a browser opens without a connection; the desktop and the phone host this page their own way.
     const keeps = !desktop && !mobile;
     try {
       if (keeps) await endSignedOut();
       // With something to show meanwhile, a server that does not answer is not waited for long.
       const p = await api<Profile>("/me", undefined, undefined, keeps && remembered() ? AbortSignal.timeout(4000) : undefined);
-      if (version !== loadVersion.current) return;
+      if (signal.aborted) return;
       if (desktop && (!p.user.desktop_app || p.user.desktop_app !== desktopSessionApp(readAppRoute().page))) {
         setProfile(null); setCsrf(""); return;
       }
       setInboxOfflineFallback(false);
-      setCsrf(p.user.csrf);
+      setCsrf(p.user.csrf, p.user.id);
       // Her zone is her device's until she chooses one. Said before the page is built, so that no form reads "UTC" and
       // saves it back. Refused or no answer: the next start says it again.
-      if (p.time_zone_missing) {
-        await api("/me/timezone", { timezone: Intl.DateTimeFormat().resolvedOptions().timeZone }, "PUT", AbortSignal.timeout(4000))
-          .catch(() => undefined);
-        if (version !== loadVersion.current) return;
-      }
+      if (keeps) languageUser(p.user.id);
+      const [, reported] = await Promise.all([
+        keeps && accountLanguage(signal),
+        (p.time_zone_missing || p.language_missing) && api<{timezone: string}>("/me/timezone", {
+          timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+          language: p.language_missing ? browserLanguage : undefined,
+        }, "PUT", AbortSignal.any([signal, AbortSignal.timeout(4000)])).catch(() => undefined),
+      ]);
+      if (reported && reported.timezone) p.time_zone = reported.timezone;
+      if (signal.aborted) return;
       if (profile && profile.user.id !== p.user.id) setSelected(null);
-      setPerson(p.user.id);
+      setAccountZone(p.time_zone);
       justRead.current = p;
       setProfile(p);
       if (keeps && !p.installation_pending) remember(p);
@@ -623,25 +636,27 @@ function App() {
         } catch(e) {setError((e as Error).message);}
       }
     } catch(e) {
-      if (version !== loadVersion.current) return;
+      if (signal.aborted) return;
       const last = keeps && noAnswer(e) && !localStorage.getItem(signingOut) ? remembered() : null;
       if (last) {
         // Without a connection Lumen opens as whoever is signed in here, with what Chat keeps on this device.
         await import("./chat").then(chat => chat.fromDevice(last.user.id)).catch(() => undefined);
-        if (version !== loadVersion.current) return;
-        setCsrf(last.user.csrf); setPerson(last.user.id); setConnected(false); setProfile(last);
+        if (signal.aborted) return;
+        languageUser(last.user.id); setCsrf(last.user.csrf, last.user.id); setAccountZone(last.time_zone); setConnected(false); setProfile(last);
         if (["conversations", "home"].includes(readAppRoute().page)) { setPage("chat"); setJump(null); }
         return;
       }
       if ((e as {status?:number}).status === 401) await dropKept().catch(() => undefined);
+      setCsrf("");
       setInboxOfflineFallback(![401,403].includes((e as {status?:number}).status||0));
       setProfile(null);
     } finally {
-      if (version === loadVersion.current) setLoading(false);
+      if (!signal.aborted) setLoading(false);
     }
   }
   useEffect(() => {
     load();
+    return () => loadRequest.current?.abort();
   }, []);
   async function refresh() {
     if (profile) {
@@ -682,7 +697,7 @@ function App() {
         }
         // Also the open conversation: a decision there lets the task go on.
         await refreshSelection(controller.signal);
-        if (active) { setProfile(value); setConnected(true); }
+        if (active) { setAccountZone(value.time_zone); setProfile(value); setConnected(true); }
       } catch (e) {
         if (!active) return;
         if ([401, 403].includes((e as {status?: number}).status || 0)) ended();
@@ -788,7 +803,8 @@ function App() {
             if (updatedProfile.user.id !== profile.user.id || updatedProfile.user.csrf !== profile.user.csrf ||
                 updatedProfile.user.device_id !== profile.user.device_id ||
                 updatedProfile.user.desktop_app !== profile.user.desktop_app) { ended(); return; }
-            setCsrf(updatedProfile.user.csrf);
+            setCsrf(updatedProfile.user.csrf, updatedProfile.user.id);
+            setAccountZone(updatedProfile.time_zone);
             setProfile(updatedProfile);
             if (!updatedProfile.installation_pending) remember(updatedProfile);
           }).catch(e => {
@@ -1027,6 +1043,7 @@ function App() {
   const signOut = async (owner: string) => {
     const chat = desktop || mobile ? null : await import("./chat");
     if (chat && await chat.unsentCount(owner) && !confirm(tr("In Chat & Meet wartet noch etwas auf das Senden. Beim Abmelden wird es verworfen. Trotzdem abmelden?"))) return;
+    changeAccount(owner); // Stop transfers before asking the server to end the session.
     try { await api("/auth/logout", {}); }
     catch (e) {
       // Without a connection the device is cleared now; the session ends with the server's next answer.

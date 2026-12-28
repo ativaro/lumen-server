@@ -196,7 +196,8 @@ pub(crate) async fn look(
 ) -> Result<bool, ApiError> {
     let task = call.run().ok_or(crate::access::Error::Scope)?.0;
     let zone = clock["timezone"].as_str().ok_or_else(invalid)?;
-    // An interval starts relative to the call. Only a one-time wake has a fixed start.
+    // A change can inherit a one-time wake whose next run moves while she decides.
+    let inherited = clock["once"] == true && call.arguments["at"].is_null();
     let at = if clock["once"] == true {
         crate::automation_policy::time(clock, "next_run")?.or(crate::automation_policy::time(
             &clock["check_pending"],
@@ -206,7 +207,7 @@ pub(crate) async fn look(
         None
     };
     let when = crate::wake::when(clock);
-    let values = |english: bool| {
+    let values = |english: bool, show_date: bool| {
         let date = |at| {
             let local = crate::wake::local(at, zone);
             let text = if english {
@@ -217,7 +218,7 @@ pub(crate) async fn look(
             format!("{text} ({zone})")
         };
         let mut timing = crate::english::say(english, &when);
-        if let Some(at) = at {
+        if let Some(at) = at.filter(|_| show_date) {
             timing += &format!(", {}", date(at));
         }
         let mut values = vec![name.to_owned(), timing];
@@ -228,19 +229,22 @@ pub(crate) async fn look(
     };
     // A change can inherit a different name or clock even with unchanged arguments. Match the
     // values she saw in either language, never the labels. Different calls can make separate wakes.
-    let (de, en) = (values(false), values(true));
+    // Older cards can have either just “once” or “once, <date>”. Keep the kind on both.
     let states: Vec<String> = sqlx::query_scalar(
         "SELECT decision_state FROM assistant_tool_calls
          WHERE task_id=$1 AND actor_id=lumen_uid() AND name='lumen_wake'
            AND confirmation->>'body'=$2 AND decision_state IS NOT NULL
            AND (decision_state<>'queued' OR (arguments=$3
-                AND jsonb_path_query_array(confirmation->'lines', '$[*].text') IN ($4, $5)))",
+                AND (CASE WHEN $6 THEN jsonb_set(jsonb_path_query_array(confirmation->'lines', '$[*].text'),
+                    '{1}', to_jsonb(split_part(confirmation#>>'{lines,1,text}', ', ', 1)))
+                    ELSE jsonb_path_query_array(confirmation->'lines', '$[*].text') END) IN ($4, $5)))",
     )
     .bind(task)
     .bind(command)
     .bind(SqlJson(&call.arguments))
-    .bind(SqlJson(&de))
-    .bind(SqlJson(&en))
+    .bind(SqlJson(values(false, !inherited)))
+    .bind(SqlJson(values(true, !inherited)))
+    .bind(inherited)
     .fetch_all(call.request.connection())
     .await?;
     let any = |wanted: &str| states.iter().any(|state| state == wanted);
@@ -258,7 +262,7 @@ pub(crate) async fn look(
         let say = |german: &str| crate::english::say(english, german);
         let lines: Vec<_> = ["Wecken", "Wann", "Bis"]
             .into_iter()
-            .zip(if english { en } else { de })
+            .zip(values(english, true))
             .map(|(label, text)| json!({"label":say(label),"text":text}))
             .collect();
         let plan = json!({"title": say("Nachsehen mit Internet erlauben?"), "body": command, "code": true,
@@ -464,6 +468,7 @@ pub(crate) async fn reply(
         return Err(CHANGED);
     }
     let filled = crate::mcp_questions::answered(&plan.0, answer.allow, answer.values.as_ref())?;
+    let mut result = json!({});
     let outcome = if let Some(filled) = filled {
         // What she filled in stays with the receipt. Nothing runs here: the call is made again by the run, under every
         // check of a call to a service.
@@ -488,11 +493,18 @@ pub(crate) async fn reply(
                 let made = crate::tool::carry(&db, &mut call).await;
                 let again = call.was_asked_again();
                 tx = call.into_request();
-                if let Err(error) = made {
-                    if again {
-                        tx.commit().await?;
+                match made {
+                    Ok(value) => {
+                        if let Some(notice) = value["notice"].as_str() {
+                            result["notice"] = json!(notice);
+                        }
                     }
-                    return Err(error);
+                    Err(error) => {
+                        if again {
+                            tx.commit().await?;
+                        }
+                        return Err(error);
+                    }
                 }
             } else if let Some(device) = plan.0.get("device") {
                 // Only a card of a computer names one; a look (`look`) asks for a command of Lumen's own computer.
@@ -527,7 +539,8 @@ pub(crate) async fn reply(
         crate::acts::over(&mut tx, Some(task)).await?;
     }
     tx.commit().await?;
-    Ok(Json(json!({"state":outcome})))
+    result["state"] = json!(outcome);
+    Ok(Json(result))
 }
 
 pub(crate) async fn expire(db: &Database) -> Result<usize, ApiError> {

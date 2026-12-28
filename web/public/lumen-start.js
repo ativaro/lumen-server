@@ -18,8 +18,9 @@
       if (tries < 3) sessionStorage.setItem(key, `${tries + 1}:${Date.now()}`);
     } catch { tries = 3; } // nowhere to count: no second try
     if (tries < 3) return void setTimeout(() => location.reload(), 1000 * (tries + 1));
-    let english = false;
-    try { english = localStorage.getItem('lumen-language') === 'en'; } catch {}
+    let saved;
+    try { saved = localStorage.getItem('lumen-language'); } catch {}
+    const english = saved === 'en' || (saved !== 'de' && !/^de(?:-|$)/i.test(navigator.language));
     const notice = document.createElement('div'), reload = document.createElement('button');
     notice.className = 'error notice';
     notice.setAttribute('role', 'alert');

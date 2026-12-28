@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { SendHorizontal, X } from "lucide-react";
 import { read, write } from "./chat-outbox";
-import { active, awaitsHer, LumenRun, type Marked, type Run } from "./chat-lumen";
+import { Asked, active, awaitsHer, LumenRun, type Marked, type Run } from "./chat-lumen";
 import { ContextPicker, type Attachment } from "./context-picker";
 import { isDesktopPresentation } from "./app-routes";
 import { tr } from "./i18n";
@@ -12,11 +12,11 @@ import { tr } from "./i18n";
 export type Unasked = { key: string; words: string; /** What goes with it. */ names: string[]; said: string; failed: boolean; again?: () => void; drop: () => void;
   /** What „Ändern“ puts into the field again. */ change?: { words: string; to?: { task: string; job?: string | null }; about?: number; things: Attachment[] } };
 
-export function LumenPanel({ me, chat, context, refused, runs, unasked, say, happened, follow, take, unmark, close, changed, failed }: {
+export function LumenPanel({ me, chat, context, minutes, refused, runs, unasked, say, happened, follow, take, unmark, close, changed, failed }: {
   /** Whose question this is and in which chat: what she has typed stays until she asks, also over a restart. */
   me: string; chat: string;
   /** What the next question is about, unless what she has typed is about a message. */
-  context: string; runs: Run[]; unasked: Unasked[];
+  context: string; minutes: (seq: number) => boolean; runs: Run[]; unasked: Unasked[];
   /** Why the server did not take the last question. */
   refused: string;
   /** `to`: the job she answers with these words. `about`: the message they are about, 0 for nothing of this chat.
@@ -91,11 +91,10 @@ export function LumenPanel({ me, chat, context, refused, runs, unasked, say, hap
     </div>
     <div className="ch-sidebody" ref={thread} aria-live="polite">
       {!runs.length && !unasked.length && <p className="ch-empty">{tr("Frag mich etwas. Nach außen geht nichts ohne dein Erlauben.")}</p>}
-      {runs.map(run => <LumenRun key={run.key} run={run} turn newest={run === runs.at(-1)} again={ends.includes(run)} take={take} unmark={unmark} changed={changed} failed={failed}
+      {runs.map(run => <LumenRun chat={chat} key={run.key} run={run} turn newest={run === runs.at(-1)} again={ends.includes(run)} take={take} unmark={unmark} changed={changed} failed={failed}
         answer={run.aside && !run.followed && !active(run) ? () => { setAnswered({ task: run.task, job: run.job }); input.current?.focus(); } : undefined} />)}
       {unasked.map(({ change, ...row }) => <article key={row.key} className="ch-turn">
-        <p className="ch-asked">{row.words}</p>
-        {row.names.length > 0 && <p className="muted">{row.names.join(" · ")}</p>}
+        <Asked words={row.words} names={row.names} />
         <p role={row.failed ? "alert" : "status"}>{row.said}</p>
         <div className="ch-lumenacts">
           {row.again && <button type="button" className="secondary" onClick={row.again}>{tr("Erneut versuchen")}</button>}
@@ -105,7 +104,9 @@ export function LumenPanel({ me, chat, context, refused, runs, unasked, say, hap
       </article>)}
     </div>
     <form className="ch-talk" onSubmit={submit}>
-      <p className="ch-context">{answered ? tr("Antwort auf „{0}“").replace("{0}", answered.job ?? "Lumen") : about ? tr("Zu dieser Nachricht") : about === 0 ? tr("Ohne Bezug zu diesem Chat") : context}
+      <p className="ch-context">{answered ? tr("Antwort auf „{0}“").replace("{0}", answered.job ?? "Lumen")
+        : about ? minutes(about) ? tr("Zum Protokoll · Nachricht {0}").replace("{0}", String(about)) : tr("Zu dieser Nachricht") + " · " + about
+        : about === 0 ? tr("Ohne Bezug zu diesem Chat") : context}
         {answered ? <button type="button" className="ch-quiet" aria-label={tr("Antwort abbrechen")} onClick={() => setAnswered(undefined)}><X size={14} aria-hidden="true" /></button>
           : about !== undefined && <button type="button" className="ch-quiet" aria-label={about ? tr("Bezug zur Nachricht entfernen") : tr("Wieder zu diesem Chat fragen")} onClick={() => setAbout(undefined)}><X size={14} aria-hidden="true" /></button>}</p>
       <div className="ch-sentences">

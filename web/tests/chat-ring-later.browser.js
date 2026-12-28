@@ -46,7 +46,8 @@ async page => {
     if (['/api/code-library', '/api/conversations', '/api/project-collections'].includes(path)) return send({ items: [], next: null });
     if (path === '/api/calendar/overview') return send([]);
     if (['/api/tasks', '/api/services', '/api/services/mcp', '/api/documents', '/api/managed-devices', '/api/desktop-actions', '/api/acts'].includes(path)) return send([]);
-    if (method !== 'GET') other.push(method + ' ' + path);
+    // That the answer was in view is told; it reads no message.
+    if (method !== 'GET' && !(path.endsWith('/read') && request.postDataJSON().shown)) other.push(method + ' ' + path);
     return send({});
   });
   const wide = () => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);

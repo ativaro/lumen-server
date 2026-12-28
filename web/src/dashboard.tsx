@@ -1,3 +1,4 @@
+import { desktopRequirements } from "./desktop-requirements";
 import { tr, locale } from "./i18n";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
@@ -262,7 +263,7 @@ export function Dashboard({
             ) : (
               <div className="device-empty">
                 <Monitor size={27} />
-                <p>{tr("Dein Desktop, immer verbunden.")}</p>
+                <p>{desktopRequirements()}</p>
                 <button className="text-button" onClick={() => go("devices")}>
                   {tr("Desktop verbinden")}
                   <ArrowRight size={15} />

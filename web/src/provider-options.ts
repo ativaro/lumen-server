@@ -1,12 +1,12 @@
 export const providers = [
-  { id: "ollama", name: "Ollama Cloud", url: "https://ollama.com/v1" },
-  { id: "anthropic", name: "Anthropic · Claude", url: "" },
-  { id: "openai", name: "OpenAI", url: "" },
+  { id: "ollama", keys: "https://ollama.com/settings/keys", name: "Ollama Cloud", url: "https://ollama.com/v1" },
+  { id: "anthropic", keys: "https://platform.claude.com/settings/keys", name: "Anthropic · Claude", url: "" },
+  { id: "openai", keys: "https://platform.openai.com/api-keys", name: "OpenAI", url: "" },
   /** A model on one's own computer or server: only an address of one's own, as under "Anderer Anbieter". */
   { id: "local", name: "Lokales Modell", url: "" },
-  { id: "google", name: "Google · Gemini", url: "" },
-  { id: "openrouter", name: "OpenRouter", url: "" },
-  { id: "opencode", name: "OpenCode Zen", url: "" },
+  { id: "google", keys: "https://aistudio.google.com/apikey", name: "Google · Gemini", url: "" },
+  { id: "openrouter", keys: "https://openrouter.ai/settings/keys", name: "OpenRouter", url: "" },
+  { id: "opencode", keys: "https://opencode.ai/zen", name: "OpenCode Zen", url: "" },
 ];
 
 /** What a choice of provider shows for a saved connection: its own entry, "custom" for any other, "" for none. */

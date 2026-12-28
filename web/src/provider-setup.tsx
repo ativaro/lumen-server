@@ -11,7 +11,7 @@ import { api } from "./api";
 import {BesideSetup, type ImageConnection} from "./vision-setup";
 import { engineReady } from "./engine-program";
 import {providers, choiceOf, localAddress, isAddress, originOf} from "./provider-options";
-import {AddressApproval, PlaintextNote, notApproved} from "./provider-approval-hint";
+import {ProviderKeyHint, AddressApproval, PlaintextNote, notApproved} from "./provider-approval-hint";
 import {LocalGuide, ModelPlace, OwnModelNotes, computerAddress, needsNotes, unpaired, type Computer, type OwnModel} from "./own-model";
 
 type Connection = {
@@ -512,6 +512,7 @@ export function ProviderSetup({
                 }
               />
             </label>}
+            <ProviderKeyHint choice={choice} address={address} />
             {choice === "custom" && (
               <label className="full">
                 {tr("API-Adresse · optional")}
@@ -583,7 +584,7 @@ export function ProviderSetup({
                 : tr("Auswahl übernehmen und testen")}
             </button>
             <p>
-              {tr("Eine kurze Testanfrage ohne deine Inhalte.")}{" "}
+              {tr("Lumen kann mehrere kurze Testanfragen ohne deine Inhalte senden.")}{" "}
               {!local && tr("Es gelten die Kosten deines Anbieters.")}
             </p>
           </div>

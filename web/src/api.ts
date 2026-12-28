@@ -1,11 +1,15 @@
+import { accountFetch, accountSignal, changeAccount, person } from "./account-request.ts";
 import { tr } from "./i18n";
 import { forgetReads, invalidateReads, readRequest } from "./read-requests";
 // Questions that are asked by POST (do these addresses answer, which tags does this text hold, how would this draft or
 // source look), and what changes only chat or mail, which are never kept. A page sends some of these by itself.
-const quiet = /^\/(bookmarks\/check|note-drafts\/(tags|template)|context\/(preview|capability)|code-library\/content\/preview|chats\/[^/]+\/read|inbox\/accounts\/[^/]+\/(sync|check))$/;
+const quiet = /^\/(bookmarks\/check|note-drafts\/(tags|template)|context\/(preview|capability)|code-library\/content\/preview|chats\/[^/]+\/read|inbox\/targets\/discover|inbox\/accounts\/[^/]+\/(sync|check))$/;
 export let csrf = "";
-export function setCsrf(value: string) {
-  if (value !== csrf) invalidateReads(true);
+export function setCsrf(value: string, owner = "") {
+  if (value !== csrf || owner !== person) {
+    changeAccount(owner);
+    invalidateReads(true);
+  }
   csrf = value;
 }
 /** Shows the card of a connected service's question and says whether she answered it (`service-question.tsx`). */
@@ -33,6 +37,7 @@ export async function api<T = any>(
   signal?: AbortSignal,
   options?: { untimed?: boolean; keepalive?: boolean },
 ): Promise<T> {
+  signal = accountSignal(signal);
   const verb = (method ?? (body === undefined ? "GET" : "POST")).toUpperCase();
   const untimed = options?.untimed, keepalive = options?.keepalive;
   if (verb === "GET" && body === undefined)
@@ -48,6 +53,7 @@ export async function api<T = any>(
     let rest = asked.get(question.id) as Promise<T> | undefined;
     if (!rest) {
       rest = asker(question).finally(() => asked.delete(question.id)).then(answered => {
+        signal?.throwIfAborted();
         if (!answered) throw new Error(tr("Nicht ausgeführt."));
         return api<T>(path, body, method, signal, options);
       });
@@ -74,24 +80,25 @@ async function request<T>(path: string, body: unknown, method: string, signal?: 
     clearTimeout(timer); signal?.removeEventListener("abort", cancel);
   }
 }
-// What a window that can be seen fetches on a page that shows runs, the person has seen: no hint about it goes
-// to her browsers. On any other page a run is fetched without being shown.
-const reading = () => globalThis.document?.visibilityState === "visible" &&
-  ["chat", "conversations", "tasks"].includes(new URLSearchParams(globalThis.location?.search).get("app") ?? "conversations");
+// Chat loads histories and runs in the background. Only its explicit read reports are about what was displayed.
+const reading = (path: string) => globalThis.document?.visibilityState === "visible" &&
+  (path.startsWith("/chats/") ? path.endsWith("/read") :
+    ["conversations", "tasks"].includes(new URLSearchParams(globalThis.location?.search).get("app") ?? "conversations"));
 async function requestBody<T>(path: string, body: unknown, method: string, signal: AbortSignal, keepalive?: boolean): Promise<T> {
   const form = body instanceof FormData;
   const sent = body === undefined ? undefined : form ? body : JSON.stringify(body);
   for (let attempt = 0; ; attempt++) {
     signal.throwIfAborted();
-    const response = await fetch("/api" + path, {
+    const response = await accountFetch("/api" + path, {
       signal,
+      credentials: path === "/auth/restore" ? "omit" : "same-origin",
       method,
       headers: {
         ...(body !== undefined && !form
           ? { "Content-Type": "application/json" }
           : {}),
         ...(csrf ? { "X-Lumen-CSRF": csrf } : {}),
-        ...(reading() ? { "X-Lumen-Visible": "1" } : {}),
+        ...(reading(path) ? { "X-Lumen-Visible": "1" } : {}),
       },
       body: sent,
       // Outlives the page. Browsers allow that only for small bodies.
@@ -123,7 +130,9 @@ async function requestBody<T>(path: string, body: unknown, method: string, signa
 }
 export type Profile = {
   installation_pending?: boolean;
+  time_zone?: string;
   time_zone_missing?: boolean;
+  language_missing?: boolean;
   /** The commit the server was built from, where its build knows it. */
   revision?: string;
   user: {
@@ -241,11 +250,6 @@ export const waitingTurn = (run: { state: string; cursor?: number; value?: { ste
   const step = run.value?.steps?.[run.cursor ?? 0];
   return run.state === "running" && step?.state === "waiting_approval" ? step.waiting || undefined : undefined;
 };
-let person = "";
-/** Who is signed in. */
-export function setPerson(id: string) {
-  person = id;
-}
 /** Whether she gave this run its order: others of a project read it too. */
 export const isHers = (task: Pick<Task, "actor_id">) => task.actor_id === person;
 /** Dazwischenreden: whether this run takes the person's messages while it works (`POST /tasks/{id}/say`). */

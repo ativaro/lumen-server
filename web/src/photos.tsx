@@ -3,7 +3,7 @@ import { Compass, ScanFace, Shapes, Camera, Folder, FolderHeart, Images, LoaderC
 import { api, states, type Profile, type Task } from "./api";
 import { isDesktopPresentation } from "./app-routes";
 import { Answer } from "./answer";
-import { locale, tr } from "./i18n";
+import { decimal, locale, tr } from "./i18n";
 import { Empty, PageTitle, later } from "./ui";
 import "./photos.css";
 import PhotoText from "./photo-text";
@@ -456,7 +456,7 @@ function PhotosLibrary({ canCreate, user, initialId, navigation, serverRevision 
           {selected.width && <><dt>{tr("Bildgröße")}</dt><dd>{selected.width} × {selected.height}</dd></>}
           {selected.metadata?.captured_local && <><dt>{tr("Aufnahmezeit laut Kamera")}</dt><dd>{selected.metadata.captured_local}<small>{tr("Ortszeit ohne bestätigte Zeitzone")}</small></dd></>}
           {selected.metadata?.model && <><dt>{tr("Kamera")}</dt><dd>{[selected.metadata.make, selected.metadata.model].filter(Boolean).join(" ")}</dd></>}
-          {selected.metadata?.latitude != null && <><dt>{tr("Standort laut Foto")}</dt><dd>{selected.metadata.latitude.toFixed(5)}, {selected.metadata.longitude?.toFixed(5)}</dd></>}
+          {selected.metadata?.latitude != null && <><dt>{tr("Standort laut Foto")}</dt><dd>{decimal(selected.metadata.latitude, 5)}, {selected.metadata.longitude != null && decimal(selected.metadata.longitude, 5)}</dd></>}
         </dl>
         {!selected.trashed && ["image/jpeg","image/png"].includes(selected.mime) && <PhotoEditor key={"editor:" + selected.id} id={selected.id} writable={writable} openTask={openTask}/>}
         {!selected.trashed && !selected.mime.startsWith("video/") && <PhotoText key={selected.id+"-text"} photo={selected} writable={writable} openTask={openTask}/>}

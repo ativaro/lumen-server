@@ -1,3 +1,4 @@
+import { accountFetch } from "./account-request.ts";
 const MAX_BYTES = 32 * 1024 * 1024;
 const MAX_ENTRIES = 256;
 type Pending = { source: string; id: string; signal: AbortSignal; resolve: (image: Blob) => void; reject: (error: unknown) => void };
@@ -13,7 +14,7 @@ export class PhotoThumbnailCache {
   private active = 0;
 
   private async single(source: string, signal: AbortSignal) {
-    const response = await fetch(source, { signal, credentials: "same-origin", cache: "no-store" });
+    const response = await accountFetch(source, { signal, credentials: "same-origin", cache: "no-store" });
     if (!response.ok) throw failure(response.status);
     return response.blob();
   }
@@ -56,7 +57,7 @@ export class PhotoThumbnailCache {
     try {
       const query = new URLSearchParams();
       for (const id of waiting.keys()) query.append("ids", id);
-      const response = await fetch("/api/photos/thumbnails?" + query, {
+      const response = await accountFetch("/api/photos/thumbnails?" + query, {
         signal: controller.signal, credentials: "same-origin", cache: "no-store",
       });
       if ([404, 413, 429].includes(response.status)) { await response.body?.cancel(); await fallback(entries); return; }

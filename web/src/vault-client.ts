@@ -1,3 +1,4 @@
+import { accountFetch } from "./account-request.ts";
 import { csrf } from "./api";
 import { tr } from "./i18n";
 export type Version = {
@@ -56,7 +57,7 @@ export async function vaultFetch(
   body?: ArrayBuffer,
   method?: string,
 ) {
-  const response = await fetch("/api/vault/" + path, {
+  const response = await accountFetch("/api/vault/" + path, {
     method: method || (body ? "POST" : "GET"),
     cache: "no-store",
     headers: {

@@ -174,7 +174,7 @@ for (const file of ["server/code_capabilities.json", "server/inbox_templates.jso
 
 // The directory of known services is shown to the person, its guides' steps included.
 for (const [key, text] of strings(JSON.parse(read("server/service_directory.json"))))
-  if (["title", "about", "connect", "text", "label"].includes(key)) need("server/service_directory.json", text);
+  if (["title", "about", "connect", "text", "label", "notice"].includes(key)) need("server/service_directory.json", text);
 
 // A skill is shown with its description (Settings → extensions); they are English, but may name things in German.
 if (fs.existsSync(path.join(root, "server/skills")))

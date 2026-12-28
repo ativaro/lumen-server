@@ -1,136 +1,33 @@
-# Back up and restore the whole server
+# Server backup and recovery
 
-The encrypted desktop backups are one part of the server data. For a
-total loss you additionally need PostgreSQL, result files, application keys,
-device access, the separate `service-keys` store and the TLS identity. The OpenCode program that Lumen downloaded
-into `code-runtime/engine/` is left out of the bundle: after a restore Lumen downloads it again.
-For source code/Compose installations, `deploy/recovery.py` creates a
-consistent bundle and backs it up with restic. The restic key must be kept
-independently of the server; the application keys are exclusively in the
-encrypted bundle or in `.env` and the private key volume
-of the running server. A copy of `.env` alone does not contain all service keys.
+Use **Settings → Administration → Server backup** in a browser as an administrator.
+The Docker package needs its local update service. If this page says the server
+cannot back itself up, keep using your existing backup procedure. This includes Kubernetes and source-only Compose installations without the service.
 
-This recovery path requires the matching source checkout, its Compose project
-and Git revision as well as Python 3 and restic on the host. It is not a
-tool inside the source-free container package. With an installation through
-the one-line command, do not simply run it in the package folder: there are neither
-Git sources nor the expected Compose volumes there. Their private instance folder,
-PostgreSQL export, service keys and external targets need an operator
-restore path checked for this. [Container operation](../deploy/container/README.md).
+**Before updating a source Compose installation**, check your timers. The new source tree no longer contains `deploy/recovery.py`. Replace timers that call it before you update. Keep a separate copy of the old program with its matching version and dependencies for existing backups. Verify that your replacement makes a copy and can restore it.
 
+## Make a second copy
 
-## Connect your own backup device to the settings
+1. Choose **Add destination**. Use an S3 bucket outside the server. Your provider lists the endpoint, bucket name and region in the bucket settings. Create an access key with permission to list, read, write and delete objects in the selected folder. Use HTTPS if possible. HTTP leaves the connection unprotected even though the backup is encrypted.
+2. Select **Check connection**. Lumen writes, reads and deletes a test object. Give the destination a name and choose when to back up. The defaults are 03:00 in the displayed time zone, 30 days of retention and a warning after 36 hours without a complete copy.
+3. Save. With the schedule enabled, the first backup starts immediately. Each new destination gets its own folder. Use **Back up now** for an extra copy.
+4. Download the recovery sheet or print it. Keep one for each destination. **Anyone with this sheet can read everything. Keep it away from the server.** The file includes the S3 credentials and the recovery key. If you lose it while the server is working, get another copy here. After a loss of both the key and the server, resetting a password cannot recover the data.
+5. Check the latest snapshot, the last restore test and the next backup. A weekly test reads part of the repository and restores the database into a temporary database. The last verified complete copy is protected. Pausing or removing a destination leaves the remote copies in place.
 
-Under **Settings → Administration → Server backup**, server administrators see the
-last reported success of the full backup and the next scheduled time. A separately
-set up database backup has its own line. **Back up now** requests, after
-confirmation, the same full backup that also runs on the device according to the schedule.
-A missing report means that Lumen does not yet know the result.
+To rotate the credentials of a configured destination, choose **Change access**. Enter the new access key and secret for the same repository. Lumen keeps the schedule and test results. Print a new sheet and store it separately.
 
-1. On your own Linux backup device, use the existing encrypted
-   full backup as a systemd user service (type `oneshot`, without
-   `RemainAfterExit`). On error it must end with an error code and back up to
-   your own device. The associated calendar timer has the same
-   base name. Target, access, schedule and scope are set up on this
-   service. Before connecting, check a snapshot there and keep a separate
-   copy of the restic password. The update rollback path on the server disk
-   and the backup of a single desktop are not a full backup on
-   your own device.
-2. Create a separate exchange folder on the backup device, for example
-   `/srv/lumen-sicherungsstand`, with the subfolder `requests` in it. Both are
-   on the same file system. Give the backup service write permission on both.
-   Give the server API only read permission on the exchange folder and write permission on
-   `requests`. With a network drive, take into account the actual service UIDs and
-   the permissions on the device. Provide only this pair of folders.
-   Repository, keys and user bus stay on the backup device.
-3. On this device, permanently start the Linux file `lumen-backend` that belongs to
-   the server version (in the API image under `/usr/local/bin/lumen-backend`, matching the
-   architecture and system libraries of the device) with the account of the backup service,
-   for example as a
-   systemd user service with `Restart=on-failure`. The first name after the
-   folder appears on the page. After that come the base names of the existing
-   services without `.service`. The last service is optional.
+The backup covers accounts, the database, service keys, local files and the
+local device backup store. A working copy can change during a backup.
+Back up external folders and buckets separately and preserve access to them.
+Check the list of gaps for each snapshot. A successful test cannot recover
+a file that was missing or already damaged on the original server.
 
-   ```sh
-   lumen-backend backup-device /srv/lumen-sicherungsstand "My backup device" server-vollsicherung server-datenbanksicherung
-   ```
+## Restore on an empty server
 
-4. Mount the shared folder in the API container, e.g. under
-   `/run/lumen-server-backup`, readable, and its subfolder `requests`
-   writable there. In the API, set `LUMEN_SERVER_BACKUP_CONTROL` to
-   `/run/lumen-server-backup`. For Compose, bind mounts in
-   your own override file are suitable, for Kubernetes a volume provided by the device
-   with these two mounts. Each server needs its own
-   exchange folder and the associated backup services.
-5. In the settings, compare the device name and the last success with the service
-   on the device. Change the schedule there on the existing timer.
-   For a failed backup, the cause is in the journal of this
-   service. If the device was switched off, it no longer executes a pending
-   manual request that is more than 90 seconds old.
+1. Turn off the original server. Install the latest signed Docker package on the replacement using `install.sh`. Leave space for the files and database. Keep the new server empty. Lumen moves any existing files in the destination folders into a local `.before-restore/` subfolder, excludes it from backups and puts the files back if recovery is cancelled. Lumen can migrate a signed snapshot with an older database schema. If the snapshot needs a newer schema, update the new server first, without creating an account, because a server with an account is no longer empty. Running the install command again keeps the installed version. Use the host commands `sudo /srv/lumen/lumen updates check`, then `updates download`, then `updates install --sequence NUMBER`, and after each of them `updates status` until `busy` is `false`; `NUMBER` is the value of `downloaded`. `sudo /srv/lumen/lumen link` prints the setup link again. Your own settings in `.env` and `compose.override.yaml` do not come back: note them beforehand and enter them again afterwards.
+2. Open its setup link and select **Restore from a backup** before creating an account. Load the JSON file or enter the values from the printed sheet, including the complete folder path. Check the destination before contacting it.
+3. Select a snapshot by its database date, size, version and missing items. Read the warnings and choose **Restore now**. Changes after that date will be missing. Once accepted, recovery continues if you close the browser. The server is unavailable while it checks and opens the restored data.
+4. Sign in. Passwords, recovery codes and devices are those from the time of the backup: a password changed later does not work, and a device removed later is back. Recovery codes without an expiry date stay valid, so that nobody locks themselves out. Temporary recovery codes, open invitations, pairing requests and rescue sheet grants end. If the new server has another address than the old one, it keeps its own certificate authority: devices that trusted the old one have to trust the new one. Review paired devices and remove any that should no longer have access. Check external storage and mobile notifications. Review scheduled messages, routines and automations before enabling them again. Check the delivery of any message that was in progress before sending it again.
+5. Return to **Server backup → Add destination** and reconnect the existing destination with the sheet. Choose **Check snapshots**. Review the count, the oldest snapshot and any damaged snapshots, which are kept. Set the schedule and confirm the retention period before connecting. Lumen writes, reads and deletes a test object before it takes the access. After the first successful restore test, older unprotected snapshots can be deleted. Check the next backup and keep a current sheet.
 
-### If the server is lost
-
-The copy on the backup device and the separately kept emergency key
-are usable even if the web interface has failed. For
-source code Compose, the restore command shown below applies. With a
-container package or cluster, the operator's rollback path belonging to the backup format
-is required. For this, provide an empty replacement server and new volumes.
-A cluster restore test that removes its test namespace
-afterwards does not produce a replacement server for operation. Only
-after checking the contents and switching off the old instance, move the address.
-
-## Source code Compose
-
-On the Docker host of the matching source installation with restic installed:
-
-```sh
-python3 deploy/recovery.py --repository /mnt/second-disk/lumen-recovery --password-file /private/recovery-password backup --init
-```
-
-`--init` only when creating it for the first time. Afterwards use the same command without `--init`.
-Restic also supports a second network/object target. Credentials
-belong in the restic environment variables intended for them, not in URLs.
-The password file needs mode 0600. It is neither backed up with it nor printed.
-
-The backup does not wait for tasks that are running in an unclear state, but requires them
-to be finished or deliberately paused. During the local snapshot, web,
-worker, Code computer, API and backup inbox are briefly stopped. After that they start
-again while the consistent bundle is uploaded encrypted. Temporary plaintext files
-are only in the private working directory and are removed even on errors.
-
-On a fresh Docker host with a copy of this restore tool:
-
-```sh
-python3 recovery.py --repository /mnt/second-disk/lumen-recovery --password-file /private/recovery-password restore --destination /srv/lumen-restored --project lumen-restored
-```
-
-The target folder must be empty or new. Before fetching, the tool checks that the Docker host contains neither containers (including stopped ones) nor volumes. A new project name alone is not enough. Existing data
-is never overwritten or deleted. The hash check takes place before the adoption.
-The source version contained in the bundle is built; the database is restored into
-empty volumes. The application stays stopped at first. Check the
-restored `.env` and switch off the old instance before the replacement system
-starts under the same address:
-
-```sh
-cd /srv/lumen-restored
-docker compose up -d --wait
-```
-
-With the same address and restored TLS identity, paired
-devices keep their access. With a different address, deliberate reconnection is necessary.
-With the recovery key, administrators have access to the entire
-server state. Personal KDBX/restic contents additionally remain encrypted with their
-separate vault/backup keys.
-
-This tool is run on the Docker host. The web service does not get a
-Docker socket for it. The existing [host operations assistant](host-console.md) is its own
-operator path with its prerequisites; the web app does not get a
-Docker socket through it. The commands shown here are not an automatic restore
-of every arbitrary container/Kubernetes setup.
-
-
-Storage update 061: new vault ciphertext goes to the storage assigned to vaults (since update 478 the
-normal storage unless another target was chosen); old database ciphertext remains readable until verified migration. Opt-in encrypted file objects require the original server key. Recovery now requires the object
-catalogue, original LUMEN_SECRET_KEY and all external targets; external targets are
-not copied by the existing server recovery bundle. Do not roll back to pre-061
-images after new encrypted writes or migration. See [storage](storage.md).
+To restore a backup in the previous format without a recovery sheet, use that version’s program, which remains available on GitHub.

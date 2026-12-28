@@ -188,7 +188,10 @@ def test_an_export_after_others_words_waits_and_is_made_by_her_yes(export_ready)
     with connection() as db:
         db.execute('UPDATE tasks SET watched=true,tools_enabled=true WHERE id=%s',(task['id'],))
     invoke(task,'lumen_chat_read',dict(chat=chat))
-    held=invoke(task,'lumen_drive_pdf_export',{'plan':plan(rows)})
+    from test_rehearsal_boundaries import untouched_files
+
+    with untouched_files(Path(os.environ["LUMEN_DATA"]), Path(os.environ["LUMEN_COMPOSE_SCRATCH"])):
+        held = invoke(task, "lumen_drive_pdf_export", {"plan": plan(rows)})
     assert held['done'] is False and 'file' not in held
     step,=steps(anna,task)
     assert (step['kind'],step['step']['tool'],step['state']) == ('tool','lumen_drive_pdf_export','proposed')
@@ -198,5 +201,5 @@ def test_an_export_after_others_words_waits_and_is_made_by_her_yes(export_ready)
     done=decide(anna,step)
     assert done['state']=='done',done
     with connection() as db:
-        made=db.execute("SELECT id FROM files WHERE name='Derived.pdf'").fetchone()
+        made, = db.execute("SELECT id FROM files WHERE name='Derived.pdf'").fetchall()
     assert 'SECOND' in text(ready['owner'].get('/api/files/'+str(made['id'])+'/content').content)

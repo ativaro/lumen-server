@@ -10,7 +10,7 @@ use tokio::{
     sync::oneshot,
 };
 
-const USAGE: &str = "Usage: lumen-backend api | migrate | password-link [EMAIL] | worker [--once STEP|--health] | tool | isolate SPEC | tool-host | task-context | paired-tasks | note-create | photo-codec DIR PARENT MODE MIME | photo-raster DIR MIME MODE | speakers DIR MODEL RUNTIME | photo-publish | photo-import | pdf-codec DIR PARENT | pdf-export | text-transform | compose-pdf | memory-install DIR | engine-fetch | code-runtime [--health] | container-install ACTION | chart-init | probe URL --status CODE [--contains TEXT] | backup-device CONTROL_DIRECTORY DEVICE_NAME FULL_UNIT [DATABASE_UNIT] | update-probe protocol|health|active|managed|bridges|capacity | diagnostics init PRIVATE_DIR HTTPS_ORIGIN LUMEN_ORIGIN | diagnostics serve PRIVATE_DIR\nLUMEN_RUST_LISTEN defaults to 127.0.0.1:8090.\nAPI and internal worker modes require LUMEN_DATABASE_URL and LUMEN_ORIGIN. The worker owns the clock and every queue. Diagnostics uses its own private configuration, without app database or model initialization.";
+const USAGE: &str = "Usage: lumen-backend api | migrate | password-link [EMAIL] | worker [--once STEP|--health] | tool | isolate SPEC | tool-host | task-context | paired-tasks | note-create | photo-codec DIR PARENT MODE MIME | photo-raster DIR MIME MODE | speakers DIR MODEL RUNTIME | photo-publish | photo-import | pdf-codec DIR PARENT | pdf-export | text-transform | compose-pdf | memory-install DIR | engine-fetch | code-runtime [--health] | container-install ACTION | chart-init | probe URL --status CODE [--contains TEXT] | update-probe protocol|health|active|managed|bridges|capacity | diagnostics init PRIVATE_DIR HTTPS_ORIGIN LUMEN_ORIGIN | diagnostics serve PRIVATE_DIR\nLUMEN_RUST_LISTEN defaults to 127.0.0.1:8090.\nAPI and internal worker modes require LUMEN_DATABASE_URL and LUMEN_ORIGIN. The worker owns the clock and every queue. Diagnostics uses its own private configuration, without app database or model initialization.";
 
 fn main() -> Result<(), Box<dyn Error>> {
     // chromium and lumen-tool: the browser of Lumen's computer and the way of its commands to the tools of
@@ -26,12 +26,6 @@ fn main() -> Result<(), Box<dyn Error>> {
     let arguments: Vec<_> = env::args().skip(1).collect();
     if arguments.first().is_some_and(|mode| mode == "isolate") {
         std::process::exit(lumen_isolate::main(&arguments[1..]));
-    }
-    if arguments
-        .first()
-        .is_some_and(|mode| mode == "backup-device")
-    {
-        return lumen_backend::server_backup::device::run(&arguments[1..]);
     }
     // photo-raster: one photo's working raster, single-threaded inside the job's sandbox.
     if arguments.first().is_some_and(|mode| mode == "photo-raster") {

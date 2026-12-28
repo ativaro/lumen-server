@@ -156,8 +156,11 @@ Bluewin, Infomaniak and iCloud have documented TLS specifications; known
 address domains are recognised. For your own domains the provider can be chosen.
 Account name and user name at first equal the address. Differing details
 and own server ports are under More settings. With another
-provider, administrators can state the servers directly in the same flow;
-non-administrators use only targets already released.
+provider, administrators can enter the servers manually or select **Find servers**.
+Lumen Server looks up the domain after the @ in DNS (SRV) and, if needed, checks
+the domain’s HTTPS Autoconfig files. The lookup sends neither the mailbox name
+nor the password. Review the suggested hosts, ports and encryption before connecting.
+Other users can only select targets that an administrator has already approved.
 On explicit connecting, missing targets are set up only with administrator rights
 through the existing release path. Receiving and SMTP sign-in are
 checked without sending a message. On check errors the saved

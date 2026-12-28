@@ -39,6 +39,13 @@ def rust_server(tmp_path, request,monkeypatch):
     # Like the gateway route (conftest), a request may take its time on a loaded or slow runner;
     # tests that need a disconnect set their own short timeout.
     with written.open('w+') as log, httpx.Client(timeout=60) as client:
+        # Simulate the public Host at the OAuth boundary while connecting only to this disposable port.
+        def oauth_host(request):
+            if "/oauth/" in request.url.path or request.url.path.endswith("/oauth"):
+                if request.headers["host"] == client.base_url.netloc.decode():
+                    request.headers["host"] = httpx.URL(env["LUMEN_ORIGIN"]).netloc.decode()
+
+        client.event_hooks["request"].append(oauth_host)
         def start():
             """Whether this server is ready, by its own line: another test can take the port before it is bound here,
             and that test's server would answer /readyz."""

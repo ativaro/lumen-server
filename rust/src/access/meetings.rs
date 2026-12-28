@@ -1,6 +1,6 @@
 //! What happens to a meeting without a signed-in account: a guest asks where a link leads, and a meeting is over.
 //! Each reads or ends exactly the meeting it names; neither hands out a transaction.
-use super::{Database, Error};
+use super::{Database, Error, RequestTransaction};
 use uuid::Uuid;
 
 /// The note that something is missing, of one speaker at one time, taken away.
@@ -218,5 +218,39 @@ impl Database {
         .bind(chat)
         .fetch_all(&self.pool)
         .await?)
+    }
+}
+
+impl RequestTransaction {
+    /// Lock under the organizer's own rights before changing the protected start.
+    pub(crate) async fn move_meeting(
+        &mut self,
+        meeting: Uuid,
+        old_start: &str,
+        start: &str,
+    ) -> Result<Option<(Uuid, String)>, sqlx::Error> {
+        let previous = sqlx::query_as(
+            "SELECT chat_id, starts::text FROM chat_meetings
+            WHERE id=$1 AND created_by=lumen_uid() AND ended IS NULL AND starts>clock_timestamp()
+            AND $2::text::timestamptz>clock_timestamp() AND starts<>$2::text::timestamptz
+            AND $3::text::timestamptz<>$2::text::timestamptz FOR UPDATE",
+        )
+        .bind(meeting)
+        .bind(start)
+        .bind(old_start)
+        .fetch_optional(self.connection())
+        .await?;
+        if previous.is_some() {
+            sqlx::query("RESET ROLE").execute(self.connection()).await?;
+            sqlx::query("UPDATE chat_meetings SET starts=$2::text::timestamptz WHERE id=$1")
+                .bind(meeting)
+                .bind(start)
+                .execute(self.connection())
+                .await?;
+            sqlx::query("SET LOCAL ROLE lumen_app")
+                .execute(self.connection())
+                .await?;
+        }
+        Ok(previous)
     }
 }

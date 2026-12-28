@@ -1,4 +1,4 @@
-import { tr, textsReady, choose, useLanguage, LanguageSwitch } from "./i18n";
+import { tr, textsReady, useLanguage, LanguageSwitch } from "./i18n";
 import { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { DiagnosticReport, OfflineHelp, ReportView } from "./diagnostics";
@@ -39,9 +39,4 @@ function Recovery() {
     {error && <p className="diagnostic-error" role="alert">{tr(error)}</p>}{csrf && <section className="diagnostic-access"><h2>{tr("Serverneustart")}</h2><p>{tr("In diesem Stand gesperrt: Die sichere Unterbrechung laufender Arbeiten ist noch nicht unabhängig nachgewiesen. Es wird kein Container auf Verdacht neu gestartet.")}</p></section>}<OfflineHelp/><p className="recovery-foot">{tr("Keine KI-Aufträge. Keine persönlichen Inhalte im Prüfbericht. Fehlende Messwerte bleiben ausdrücklich offen.")}</p></main>;
 }
 document.body.classList.add("recovery-page");
-// This page has an address of its own, so the choice made in Lumen does not reach it: until one is made here, it
-// speaks the browser's language.
-void textsReady.then(() => {
-  try { if (localStorage.getItem("lumen-language")) return; } catch {}
-  if (!navigator.language.startsWith("de")) return choose("en", false);
-}).then(() => { document.title = tr("Lumen · Hilfe und Diagnose"); createRoot(document.getElementById("root")!).render(<Recovery/>); });
+void textsReady.then(() => { document.title = tr("Lumen · Hilfe und Diagnose"); createRoot(document.getElementById("root")!).render(<Recovery/>); });

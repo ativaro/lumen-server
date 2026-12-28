@@ -325,8 +325,37 @@ const OVERWRITE: ApiError = ApiError(
 
 async fn probe_s3(location: &Location, cfg: &Value, content: [u8; 32]) -> Result<(), ApiError> {
     let (store, path) = s3_target(location, cfg)?;
+    probe_object(store, path, content, true).await
+}
+
+pub(crate) async fn probe_backup(target: &Value) -> Result<(), ApiError> {
+    let name = format!("lumen-check-{}", Uuid::new_v4().simple());
+    let cfg = json!({"endpoint":target["endpoint"],"region":target["region"],"bucket":target["bucket"],
+        "access_key":target["access"],"secret_key":target["secret"]});
+    let (store, path) = crate::file_storage::s3_object(
+        &cfg,
+        &[target["prefix"].as_str().ok_or_else(invalid)?, &name],
+    )?;
+    let mut content = [0; 32];
+    SystemRandom::new()
+        .fill(&mut content)
+        .map_err(|_| UNAVAILABLE)?;
+    // restic writes without conditions: a backup target need not refuse an overwrite.
+    probe_object(store, path, content, false).await
+}
+
+async fn probe_object(
+    store: object_store::aws::AmazonS3,
+    path: object_store::path::Path,
+    content: [u8; 32],
+    guarded: bool,
+) -> Result<(), ApiError> {
     let create = PutOptions {
-        mode: PutMode::Create,
+        mode: if guarded {
+            PutMode::Create
+        } else {
+            PutMode::Overwrite
+        },
         ..Default::default()
     };
     store
@@ -352,6 +381,9 @@ async fn probe_s3(location: &Location, cfg: &Value, content: [u8; 32]) -> Result
                 StatusCode::SERVICE_UNAVAILABLE,
                 "Die Speicherprüfung hat abweichende Daten gelesen.",
             ));
+        }
+        if !guarded {
+            return Ok(());
         }
         match store
             .put_opts(&path, b"different".to_vec().into(), create)
@@ -950,4 +982,80 @@ pub(crate) async fn encrypt_existing(
         .await?;
     tx.commit().await?;
     Ok(Json(json!({"ok": true})))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{
+        Router,
+        body::Bytes,
+        http::{Method, Uri},
+        response::IntoResponse,
+    };
+    use std::{
+        collections::HashMap,
+        sync::{Arc, Mutex},
+    };
+
+    // restic writes without conditions: a store that ignores If-None-Match holds backups, but not the file store.
+    #[tokio::test]
+    async fn a_backup_target_needs_no_conditional_writes() {
+        let objects: Arc<Mutex<HashMap<String, Bytes>>> = Default::default();
+        let router = Router::new().fallback(move |method: Method, uri: Uri, body: Bytes| {
+            let objects = objects.clone();
+            async move {
+                let mut objects = objects.lock().unwrap();
+                let key = uri.path().to_owned();
+                let about = [
+                    ("etag", "\"1\""),
+                    ("last-modified", "Thu, 01 Jan 1970 00:00:00 GMT"),
+                ];
+                match method {
+                    Method::PUT => {
+                        objects.insert(key, body);
+                        about.into_response()
+                    }
+                    // The one deletion the client sends is a list of keys.
+                    Method::POST => {
+                        let asked = String::from_utf8_lossy(&body);
+                        let name = asked
+                            .split("<Key>")
+                            .nth(1)
+                            .and_then(|v| v.split('<').next());
+                        let name = name.unwrap_or_default();
+                        objects.retain(|key, _| !key.ends_with(name));
+                        format!("<DeleteResult><Deleted><Key>{name}</Key></Deleted></DeleteResult>")
+                            .into_response()
+                    }
+                    Method::DELETE => {
+                        objects.remove(&key);
+                        StatusCode::NO_CONTENT.into_response()
+                    }
+                    _ => match objects.get(&key) {
+                        Some(value) => (about, value.clone()).into_response(),
+                        None => StatusCode::NOT_FOUND.into_response(),
+                    },
+                }
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        probe_backup(
+            &json!({"endpoint":endpoint,"region":"us-east-1","bucket":"b","prefix":"p",
+            "access":"a","secret":"s"}),
+        )
+        .await
+        .map_err(|e| e.1)
+        .unwrap();
+        let cfg = json!({"endpoint":endpoint,"region":"us-east-1","bucket":"b","access_key":"a","secret_key":"s"});
+        let (store, path) = crate::file_storage::s3_object(&cfg, &["p", "files"])
+            .map_err(|e| e.1)
+            .unwrap();
+        let refused = probe_object(store, path, [7; 32], true)
+            .await
+            .map_err(|e| e.1);
+        assert_eq!(refused, Err(OVERWRITE.1));
+    }
 }

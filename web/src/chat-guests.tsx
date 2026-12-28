@@ -1,5 +1,6 @@
 // Guests of a group (rust/src/chat_guests.rs): somebody without an account who reads from the day of the invitation
 // on. Their page (/gast#key), the same view for the members, and the invitation.
+import { guestLink } from "./invitation-link";
 import { Fragment, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { ChevronDown, Download, FileText, Pin, SendHorizontal, Video } from "lucide-react";
 import { api } from "./api";
@@ -24,10 +25,9 @@ type Shown = {
 /** What a guest sees, and no more: the answer of the one server function behind their page and behind "So sieht … es". */
 type Pinned = { id: string; from: string; lumen?: boolean; text: string; file?: string };
 type View = { name: string; by: string; you: string; meeting: boolean; script: boolean; recording?: boolean; messages: Shown[]; pins?: Pinned[] };
-export type ChatGuest = { id: string; name: string; key?: string };
+export type ChatGuest = { id: string; name: string; key?: string; main_address?: string };
 
 const say = (text: string, ...values: string[]) => tr(text).replace(/\{(\d)\}/g, (_, at) => values[Number(at)] ?? "");
-export const guestLink = (key: string) => `${location.origin}/gast#${key}`;
 
 function day(value: string) {
   const days = ago(value);
@@ -212,8 +212,8 @@ export function InviteGuest({ chat, changed, close }: { chat: string; changed: (
   const look = () => run(async () => setPreview(await api<Preview>(`/chats/${chat}/guests/preview`, { name })));
   const allow = () => run(async () => {
     try {
-      const guest = await api<{ key: string }>(`/chats/${chat}/guests`, { name: preview!.name, since: preview!.since });
-      setLink(guestLink(guest.key)); changed();
+      const guest = await api<{ key: string; main_address?: string }>(`/chats/${chat}/guests`, { name: preview!.name, since: preview!.since });
+      setLink(guestLink(guest.key, guest.main_address)); changed();
     } catch (e) {
       // A new day since the preview: show it again and let her look before she allows.
       if ((e as { status?: number }).status === 409) setPreview(await api<Preview>(`/chats/${chat}/guests/preview`, { name }));

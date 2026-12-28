@@ -19,7 +19,7 @@ from test_desktop_seat import DECISION, seat
 from test_held_changes import decide, ended, haus, notes, steps
 from test_lumen_acts import held
 from test_rust_api import auth, rust_server  # noqa: F401
-from test_woken_after_allowed import GONE, holds, leaves_when, others_words_read, slow_inserts, turns, until
+from test_woken_after_allowed import card_with_lost_file, holds, leaves_when, others_words_read, slow_inserts, turns, until
 
 TITLES = ["Eins", "Zwei", "Drei"]
 
@@ -79,10 +79,7 @@ def test_a_step_that_fails_does_not_stop_the_card_and_the_conversation_is_told_o
     """A tool that fails is no refusal of her answer (`failed`, 200): the card goes on, as when the page sent one request each."""
     anna, ben, _ = people
     run = others_words_read(anna, ben)
-    holds(run, "lumen_drive_edit", GONE)
-    holds(run, "lumen_drive_create_folder", dict(name="Ablage"))
-    edit, folder = steps(anna, run)
-    ended(run)
+    edit, folder = card_with_lost_file(anna, run)
     answer = anna.client.post("/api/acts/decision", json=dict(ids=[edit["id"], folder["id"]], allow=True))
     assert answer.status_code == 200 and [row["state"] for row in answer.json()] == ["failed", "done"], answer.text
     prompt = turns(run)[1]["prompt"]

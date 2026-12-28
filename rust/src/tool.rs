@@ -288,63 +288,75 @@ async fn run_one(
         call.finish().await?;
         return Ok((reach, limit));
     }
-    // What a tool refuses by its arguments alone, it refuses before the call is held: she is not asked for a yes that
-    // cannot work, and the run is told why.
-    if call.name == "lumen_notification_remind"
-        && let Some(due) = call.arguments["due"].as_str()
-    {
-        crate::notifications::due_time(due)?;
+    if call.name == "lumen_inbox_draft" || call.name == crate::inbox_draft_tool::EDIT {
+        return crate::inbox_draft_tool::create(
+            database,
+            call,
+            operation.ok_or_else(invalid)?,
+            input,
+        )
+        .await
+        .map(|value| (value, limit));
     }
     if call.name == "lumen_inbox_task_create" {
-        crate::inbox_task_tool::check(&call.arguments)?;
+        return crate::inbox_task_tool::create(
+            database,
+            call,
+            operation.ok_or_else(invalid)?,
+            input,
+        )
+        .await
+        .map(|value| (value, limit));
     }
-    if call.name == "lumen_project_update"
-        && ["title", "notes", "archived"]
-            .iter()
-            .all(|field| call.arguments[field].is_null())
-    {
-        return Err(ApiError(
-            axum::http::StatusCode::UNPROCESSABLE_ENTITY,
-            "Nenne, was sich ändern soll: title, notes oder archived.",
-        ));
+    if call.name == "lumen_inbox_change" {
+        return crate::inbox_change::tool(database, call, operation, input)
+            .await
+            .map(|value| (value, limit));
     }
-    if call.name == "lumen_inbox_contact_save"
-        && call.arguments["contact"]["revision"].as_i64().unwrap_or(0) < 1
-        && call.arguments["contact"]["name"].is_null()
-    {
-        return Err(ApiError(
-            axum::http::StatusCode::UNPROCESSABLE_ENTITY,
-            "Ein neuer Kontakt braucht einen Namen.",
-        ));
+    if call.name == "lumen_house_call" {
+        return crate::acts_house::call(database, call, operation, input)
+            .await
+            .map(|value| (value, limit));
     }
-    if call.name == crate::inbox_draft_tool::EDIT {
-        crate::inbox_draft_tool::check(&call.arguments)?;
+    if call.name == "lumen_project_task_action" {
+        return crate::project_tool::linked(database, call, operation, input)
+            .await
+            .map(|value| (value, limit));
     }
-    if call.name == "lumen_code_control" {
-        if !call.arguments["task"].is_null() {
-            crate::task_control::check_stop(&mut call).await?;
-        } else if !call.arguments["step"].is_null() {
-            crate::acts::check_undo(&mut call).await?;
-        } else if ["entry_id", "run_id", "revision"]
-            .iter()
-            .any(|field| call.arguments[field].is_null())
-            || !matches!(
-                call.arguments["action"].as_str(),
-                Some("pause" | "resume" | "cancel")
-            )
-        {
-            return Err(ApiError(
-                axum::http::StatusCode::UNPROCESSABLE_ENTITY,
-                "Ein Lauf einer Automation braucht entry_id, run_id, revision und als action pause, resume oder cancel. Ein Auftrag braucht task und cancel, ein früherer Schritt step und undo.",
-            ));
-        }
+    if call.name == "lumen_code_control" && !call.arguments["step"].is_null() {
+        return crate::acts::undo_by_run(database, call, operation)
+            .await
+            .map(|value| (value, limit));
     }
-    // An album's own changes are tried out before they are held (`routines::rehearse`).
-    if call.name == "lumen_drive_edit" && call.arguments["kind"] != "album" {
-        drive_change(&call.arguments)?;
+    if call.name == "lumen_code_control" && !call.arguments["task"].is_null() {
+        return crate::task_control::stop_by_run(database, call, operation)
+            .await
+            .map(|value| (value, limit));
+    }
+    if matches!(
+        call.name.as_str(),
+        "lumen_code_start" | "lumen_code_control" | "lumen_code_activation"
+    ) {
+        return crate::code_tools::change(database, call, operation)
+            .await
+            .map(|value| (value, limit));
     }
     if call.name == "lumen_drive_update" {
         return crate::file_transfer::update(database, call, operation.ok_or_else(invalid)?, input)
+            .await
+            .map(|value| (value, limit));
+    }
+    if matches!(
+        call.name.as_str(),
+        "lumen_media_list"
+            | "lumen_media_library"
+            | "lumen_media_result"
+            | "lumen_media_transcribe"
+            | "lumen_media_speak"
+            | "lumen_paired_media_transcribe"
+            | "lumen_speak"
+    ) {
+        return crate::media_tools::execute(database, call, operation)
             .await
             .map(|value| (value, limit));
     }
@@ -358,38 +370,6 @@ async fn run_one(
         return crate::document_export::tool(database, call, operation, input.to_vec())
             .await
             .map(|value| (value, limit));
-    }
-    if call.name == "lumen_inbox_draft" || call.name == crate::inbox_draft_tool::EDIT {
-        return crate::inbox_draft_tool::create(
-            database,
-            call,
-            operation.ok_or_else(invalid)?,
-            input,
-        )
-        .await
-        .map(|value| (value, limit));
-    }
-    // A run makes a note in a process of its own (`tool_dispatch::mode`); her yes makes the held one here.
-    if call.name == "lumen_notes_create" && call.allowed() {
-        let mut made =
-            crate::note_create::create(&mut call, operation.ok_or_else(invalid)?).await?;
-        crate::acts::way_back(
-            true,
-            &mut made,
-            |note| json!({"op":"note","note":note["id"],"revision":note["revision"],"made":{"kind":"note","id":note["id"]}}),
-        );
-        call.finish().await?;
-        return Ok((made, limit));
-    }
-    if call.name == "lumen_inbox_task_create" {
-        return crate::inbox_task_tool::create(
-            database,
-            call,
-            operation.ok_or_else(invalid)?,
-            input,
-        )
-        .await
-        .map(|value| (value, limit));
     }
     if matches!(
         call.name.as_str(),
@@ -436,37 +416,7 @@ async fn run_one(
     }
     if matches!(
         call.name.as_str(),
-        "lumen_media_list"
-            | "lumen_media_library"
-            | "lumen_media_result"
-            | "lumen_media_transcribe"
-            | "lumen_media_speak"
-            | "lumen_paired_media_transcribe"
-            | "lumen_speak"
-    ) {
-        return crate::media_tools::execute(database, call, operation, input)
-            .await
-            .map(|value| (value, limit));
-    }
-    if call.name == "lumen_code_control" && !call.arguments["step"].is_null() {
-        return crate::acts::undo_by_run(database, call)
-            .await
-            .map(|value| (value, limit));
-    }
-    if call.name == "lumen_code_control" && !call.arguments["task"].is_null() {
-        return crate::task_control::stop_by_run(database, call)
-            .await
-            .map(|value| (value, limit));
-    }
-    if matches!(
-        call.name.as_str(),
-        "lumen_code_list"
-            | "lumen_code_read"
-            | "lumen_code_prepare"
-            | "lumen_code_preview"
-            | "lumen_code_start"
-            | "lumen_code_control"
-            | "lumen_code_activation"
+        "lumen_code_list" | "lumen_code_read" | "lumen_code_prepare" | "lumen_code_preview"
     ) {
         return crate::code_tools::execute(database, call, operation)
             .await
@@ -532,8 +482,8 @@ async fn run_one(
     // These wait on a calendar, the house, a mailbox, a system or a bookmark's address: each ends its own
     // transaction.
     match call.name.as_str() {
-        "lumen_bookmarks_read" | "lumen_bookmarks_save" => {
-            return crate::bookmarks::tool(database, call, input)
+        "lumen_bookmarks_read" => {
+            return crate::bookmarks::read_tool(database, call, input)
                 .await
                 .map(|value| (value, limit));
         }
@@ -542,18 +492,8 @@ async fn run_one(
                 .await
                 .map(|value| (value, limit));
         }
-        "lumen_inbox_change" => {
-            return crate::inbox_change::tool(database, call, operation, input)
-                .await
-                .map(|value| (value, limit));
-        }
         "lumen_house_read" => {
             return crate::acts_house::read(database, call, input)
-                .await
-                .map(|value| (value, limit));
-        }
-        "lumen_house_call" => {
-            return crate::acts_house::call(database, call, input)
                 .await
                 .map(|value| (value, limit));
         }
@@ -592,7 +532,7 @@ async fn run_one(
                 .await
                 .map(|value| (value, limit));
         }
-        "lumen_project_task_action" | "lumen_project_task_result" => {
+        "lumen_project_task_result" => {
             return crate::project_tool::linked(database, call, operation, input)
                 .await
                 .map(|value| (value, limit));
@@ -603,9 +543,13 @@ async fn run_one(
     let mut place = None;
     if call.name == "lumen_drive_copy" {
         let free = async { Ok(database.copying_place(crate::waiting::RUN_WAIT).await?) };
-        (call, place) = unlocked_reading(database, call, input, free).await?;
+        let (fresh, slot) = unlocked_reading(database, call, input, free).await?;
+        call = fresh;
+        place = Some(slot.ok_or(crate::file_copy::BUSY));
     }
-    let result = in_transaction(database, &mut call, operation, place).await;
+    let result = in_transaction(database, &mut call, operation, place)
+        .await
+        .and_then(|value| value.ok_or_else(invalid));
     if result.is_ok() {
         call.finish().await?;
     } else if call.was_asked_again() {
@@ -620,17 +564,42 @@ async fn run_one(
 /// and does what the plan says instead of asking again; what it refuses, her yes does not allow. Nothing is held again.
 pub(crate) async fn carry(database: &Database, call: &mut ToolCall) -> Result<Value, ApiError> {
     let receipt = call.yes().map(|yes| yes.receipt);
-    in_transaction(database, call, receipt, None).await
+    in_transaction(database, call, receipt, None)
+        .await?
+        .ok_or_else(invalid)
 }
 
-/// The tools that work in the transaction of their call and end with it (`execute_with`, `carry`).
-async fn in_transaction(
+/// Only what the tool can do in this transaction. No place is acquired, no call
+/// leaves the transaction and no outcome of the change goes on its receipt.
+/// Return a tool refusal only after a successful rollback. A failed savepoint
+/// or cleanup always aborts the call, even when another step is pending.
+pub(crate) async fn rehearse<T>(
+    call: &mut ToolCall,
+    prepare: impl AsyncFnOnce(&mut ToolCall) -> Result<T, ApiError>,
+) -> Result<Option<ApiError>, ApiError> {
+    sqlx::query("SAVEPOINT rehearsal")
+        .execute(call.request.connection())
+        .await?;
+    let tried = call.with_step_rights(prepare).await;
+    // Also after a statement error: recover the outer transaction before returning the error.
+    sqlx::query("ROLLBACK TO SAVEPOINT rehearsal")
+        .execute(call.request.connection())
+        .await?;
+    sqlx::query("RELEASE SAVEPOINT rehearsal")
+        .execute(call.request.connection())
+        .await?;
+    Ok(tried.err())
+}
+
+/// None means this call needs more than its transaction. Only the owning caller
+/// can supply a copying place (including a failed wait) or take another route.
+pub(crate) async fn in_transaction(
     database: &Database,
     call: &mut ToolCall,
     operation: Option<Uuid>,
-    place: Option<crate::access::DocumentPlace>,
-) -> Result<Value, ApiError> {
-    Ok(match call.name.as_str() {
+    place: Option<Result<crate::access::DocumentPlace, ApiError>>,
+) -> Result<Option<Value>, ApiError> {
+    let value = match call.name.as_str() {
         "lumen_routine_preview"
         | "lumen_routine_prepare"
         | "lumen_server_routine_preview"
@@ -764,6 +733,18 @@ async fn in_transaction(
         | "lumen_project_task_read"
         | "lumen_project_task_create" => {
             crate::project_tool::execute(call, operation, database.origin()).await?
+        }
+        "lumen_bookmarks_save" => crate::bookmarks::save_tool(database, call).await?,
+        // The original note call still belongs to its own process. Both its
+        // rehearsal and the approved step run the same writer here.
+        "lumen_notes_create" if call.allowed() => {
+            let mut made = crate::note_create::create(call, operation.ok_or_else(invalid)?).await?;
+            crate::acts::way_back(
+                true,
+                &mut made,
+                |note| json!({"op":"note","note":note["id"],"revision":note["revision"],"made":{"kind":"note","id":note["id"]}}),
+            );
+            made
         }
         "lumen_notes_read" => crate::note_tool::read(call).await?,
         "lumen_memory_read" => crate::memory_retrieval::read(call).await?,
@@ -918,9 +899,13 @@ async fn in_transaction(
                 serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
             let (row, _) = call.file(args.id, database.origin()).await?;
             user_file(&row)?;
+            let plan = crate::file_copy::prepare(&mut call.request, args.id, &json!({"operation_id":operation.ok_or_else(invalid)?,"revision":args.revision,"name":args.name,"folder_id":args.folder_id}), database.origin()).await?;
+            let Some(place) = place else {
+                return Ok(None);
+            };
             let _slot = database.upload_slot_now()?;
-            let place = place.ok_or(crate::file_copy::BUSY)?;
-            let mut copy = crate::file_copy::copy_file(database,&mut call.request,args.id,&json!({"operation_id":operation.ok_or_else(invalid)?,"revision":args.revision,"name":args.name,"folder_id":args.folder_id}),place).await?;
+            let mut copy =
+                crate::file_copy::copy_file(database, &mut call.request, plan, place?).await?;
             // The way back puts the copy into the bin again, while nobody changed it since.
             crate::acts::way_back(
                 call.allowed(),
@@ -930,8 +915,9 @@ async fn in_transaction(
             crate::drive::pictures(call.request.connection(), &mut copy).await?;
             copy
         }
-        _ => return Err(invalid()),
-    })
+        _ => return Ok(None),
+    };
+    Ok(Some(value))
 }
 
 /// The call of a run that the worker makes here (also a command for her other computer): it goes with its caller, so a

@@ -3,6 +3,8 @@
 //! socket. The service's persistent maintenance marker blocks writes here and holds everything that would write on
 //! its own: the worker, the push sender and what the API files or catches up by itself (`opened`).
 
+mod backup_clock;
+mod backups;
 mod managed;
 use crate::held::Watched as _;
 pub(crate) use managed::running;
@@ -73,18 +75,35 @@ fn service_address() -> Option<String> {
 }
 
 /// What is sent to the update service and its one line of answer.
-async fn ask(mut stream: impl AsyncRead + AsyncWrite + Unpin, request: &[u8]) -> Option<Value> {
+async fn ask(
+    mut stream: impl AsyncRead + AsyncWrite + Unpin,
+    request: &[u8],
+    limit: u64,
+) -> Option<Value> {
     stream.write_all(request).await.ok()?;
     let mut answer = Vec::new();
-    BufReader::new(stream.take(262_144))
+    BufReader::new(stream.take(limit))
         .read_until(b'\n', &mut answer)
         .await
         .ok()?;
     serde_json::from_slice(&answer).ok()
 }
 
-async fn exchange(body: Value) -> Result<Value, ApiError> {
-    let answer = tokio::time::timeout(Duration::from_secs(10), async {
+pub(crate) fn local_installation() -> bool {
+    service_address().is_none() && !managed_installation()
+}
+
+pub(crate) fn backup_service() -> bool {
+    local_installation() && socket().exists()
+}
+
+pub(crate) fn restoring() -> bool {
+    std::fs::read(socket().with_file_name("setup-restore")).is_ok_and(|v| v == b"running")
+}
+
+pub(crate) async fn exchange(body: Value) -> Result<Value, ApiError> {
+    let backup = body["action"] == "backup";
+    let answer = tokio::time::timeout(Duration::from_secs(if backup { 120 } else { 10 }), async {
         let mut line = serde_json::to_vec(&body).ok()?;
         line.push(b'\n');
         match service_address() {
@@ -95,10 +114,19 @@ async fn exchange(body: Value) -> Result<Value, ApiError> {
                 ask(
                     tokio::net::TcpStream::connect(address).await.ok()?,
                     &request,
+                    262_144,
                 )
                 .await
             }
-            None => ask(tokio::net::UnixStream::connect(socket()).await.ok()?, &line).await,
+            // A local backup response may include every name missing from the selected snapshot.
+            None => {
+                ask(
+                    tokio::net::UnixStream::connect(socket()).await.ok()?,
+                    &line,
+                    if backup { u64::MAX } else { 262_144 },
+                )
+                .await
+            }
         }
     })
     .await
@@ -123,8 +151,9 @@ pub(crate) async fn status(
     // What runs here is known without an offer too. Not in `read_status`: the notice to the administrators reads that.
     name_build(&mut value, running());
     if value["planning"] == true {
+        let calls = crate::livekit::conversations().await;
         let mut tx = db.worker_transaction().await?;
-        value["active"] = json!(active(&mut tx).await?);
+        value["active"] = json!(active(&mut tx, calls).await?);
         // Only the administrator's own paired computers, never other users' names or inventory.
         value["devices"]=json!(sqlx::query_scalar::<_,sqlx::types::Json<Value>>("SELECT jsonb_build_object('name',name,'version',inventory->>'lumen','seen',inventory_seen) FROM devices WHERE user_id=$1 AND kind='desktop' AND NOT removed AND NOT revoked AND disconnected_at IS NULL ORDER BY name")
             .bind(owner).fetch_all(&mut *tx).await?);
@@ -215,6 +244,14 @@ pub(crate) async fn action(
     if managed_installation() {
         return managed::request(Some(body)).await.map(Json);
     }
+    // A legacy manager has no booking interface. New services only accept the
+    // unconfirmed command from the operator on the host.
+    if matches!(body, Action::Install { .. }) && read_status().await?["planning"] == true {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Bitte das Update bestätigen.",
+        ));
+    }
     Ok(Json(exchange(json!(body)).await?))
 }
 
@@ -259,7 +296,11 @@ pub(crate) async fn policy(
 /// The worker's clock: one durable notice per release in each active administrator's inbox,
 /// with their own delivery preferences. A newer release or an installed one settles older notices.
 pub(crate) async fn notify_administrators(db: &Database) -> Result<(), ApiError> {
-    let Ok(status) = read_status().await else {
+    let status = read_status().await;
+    if local_installation() {
+        backups::notify(db, status.as_ref().is_ok_and(|s| s["available"] != false)).await?;
+    }
+    let Ok(status) = status else {
         return Ok(());
     };
     let candidate = status.get("candidate").filter(|c| c.is_object());
@@ -275,8 +316,10 @@ pub(crate) async fn notify_administrators(db: &Database) -> Result<(), ApiError>
     let version = candidate
         .and_then(|c| c["version"].as_str())
         .unwrap_or_default();
-    let missed =
-        status["phase"] == "missed" || (status["outcome"] == "missed" && status["plan"].is_null());
+    // Installed daily, Lumen tries again tomorrow by itself. An hour picked by hand ends the daily one.
+    let missed = status["mode"] != "automatic"
+        && (status["phase"] == "missed"
+            || (status["outcome"] == "missed" && status["plan"].is_null()));
     let key = if missed {
         format!(
             "server-update:{sequence}:{}",
@@ -290,8 +333,9 @@ pub(crate) async fn notify_administrators(db: &Database) -> Result<(), ApiError>
     let installed = candidate.is_none()
         || (status["current"]["sequence"].as_u64() == Some(sequence)
             && !(status["manager"] == "helm" && status["phase"] == "failed"));
-    let held =
-        missed || status["phase"] == "failed" || status["held_sequence"].as_u64() == Some(sequence);
+    let held = missed
+        || (status["manager"] == "helm" && status["phase"] == "failed")
+        || status["held_sequence"].as_u64() == Some(sequence);
     // The administrator's own way back is no disturbance: nothing to report about the version left.
     let chosen = held && status["held_by_choice"].as_bool() == Some(true);
     let mut tx = db.worker_transaction().await?;
@@ -337,8 +381,10 @@ pub(crate) async fn notify_administrators(db: &Database) -> Result<(), ApiError>
                     "Das Update wurde nicht bestätigt. Wer deinen Server betreut, sollte nachsehen."
                 } else if held {
                     "Diese Version wird nicht von selbst noch einmal installiert."
+                } else if status["manager"] == "kubernetes" {
+                    "Lumen kopiert die Datenbank auf demselben Datenbankserver. Dateien werden nicht mitgesichert."
                 } else {
-                    "Vor der Installation werden deine Daten gesichert."
+                    "Lumen ist dabei kurz nicht erreichbar. Vorher sichert Lumen, was es für den Weg zurück braucht."
                 }
             );
             let delivery = crate::notification_delivery::settings(&mut tx).await?;
@@ -371,12 +417,13 @@ const ACTIVE: &str = "SELECT \
     (SELECT count(*) FROM tasks WHERE state IN ('running','device_running','pause_requested')) \
   + (SELECT count(*) FROM procrastinate_jobs WHERE status='doing') \
   + (SELECT count(*) FROM routines WHERE check_pending->>'after' IS NULL \
-        AND (check_pending->>'sent')::timestamptz>=clock_timestamp()-make_interval(secs=>$1)) \
+        AND coalesce(check_pending->>'sent',check_pending->>'attempted')::timestamptz>=clock_timestamp()-make_interval(secs=>$1)) \
   + (SELECT count(*) FROM code_block_runs b JOIN users u ON u.id=b.owner_id WHERE u.active AND b.state='running' \
         AND b.value->'plan'->>'version'='3' AND b.value->'steps'->b.cursor->>'task_id' IS NULL \
         AND b.value->'steps'->b.cursor->>'until' IS NULL \
         AND coalesce((b.value->>'model_wait_until')::timestamptz<=clock_timestamp(),true) \
         AND b.updated>clock_timestamp()-interval '15 minutes') \
+  + (SELECT count(*) FROM chat_meetings WHERE ended IS NULL AND id=ANY($2)) \
   + (SELECT count(*) FROM drive_uploads WHERE NOT completed AND updated>clock_timestamp()-interval '30 minutes') \
   + (SELECT count(*) FROM devices WHERE NOT revoked AND backup_state='running' AND backup_seen>clock_timestamp()-interval '15 minutes') \
   + (SELECT count(*) FROM infrastructure_proposals WHERE state='executing' AND started>clock_timestamp()-interval '12 minutes') \
@@ -385,9 +432,14 @@ const ACTIVE: &str = "SELECT \
   + (SELECT count(*) FROM vault_use_requests WHERE state='executing' AND started>clock_timestamp()-interval '2 minutes')";
 
 /// The number the update service waits for, and the page shows: `ACTIVE` and the meeting recordings still handed in.
-async fn active(connection: &mut sqlx::PgConnection) -> Result<i64, sqlx::Error> {
+/// Check the room service before borrowing a database connection.
+async fn active(
+    connection: &mut sqlx::PgConnection,
+    calls: Vec<uuid::Uuid>,
+) -> Result<i64, sqlx::Error> {
     let stored: i64 = sqlx::query_scalar(ACTIVE)
         .bind(crate::look::standstill().as_secs_f64())
+        .bind(calls)
         .fetch_one(connection)
         .await?;
     Ok(stored + crate::meeting_recording::running() as i64)
@@ -399,11 +451,12 @@ async fn probe_active() -> Result<i64, Box<dyn std::error::Error>> {
     let db = Database::connect(&url, &origin)
         .await
         .map_err(|_| "Database initialization failed")?;
+    let calls = crate::livekit::conversations().await;
     let mut tx = db
         .worker_transaction()
         .await
         .map_err(|_| "Database transaction failed")?;
-    let running = active(&mut tx).await?;
+    let running = active(&mut tx, calls).await?;
     tx.commit().await?;
     db.close().await;
     Ok(running)
@@ -414,6 +467,10 @@ async fn probe_active() -> Result<i64, Box<dyn std::error::Error>> {
 /// of things running that must finish before a switch.
 pub async fn probe(arguments: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     match arguments {
+        [what] if what == "server-history" => {
+            println!("{}", crate::code_runtime::history::archived())
+        }
+        [what] if what == "server-backup" => backups::command().await?,
         [what] if what == "protocol" => println!("{PROTOCOL}"),
         [what] if what == "health" => {
             let listen =

@@ -187,16 +187,16 @@ pub(crate) async fn execute(
     db: &Database,
     mut call: ToolCall,
     operation: Option<Uuid>,
-    proof: &[u8],
 ) -> Result<Value, ApiError> {
-    call.workflow(db).await?;
     let producer = match call.name.as_str() {
         "lumen_media_list" | "lumen_media_library" => {
+            call.workflow(db).await?;
             let value = list(&mut call).await?;
             call.finish().await?;
             return Ok(value);
         }
         "lumen_media_result" => {
+            call.workflow(db).await?;
             let value = result(db, &mut call).await?;
             call.finish().await?;
             return Ok(value);
@@ -205,29 +205,43 @@ pub(crate) async fn execute(
         "lumen_media_speak" | "lumen_speak" => "speak",
         _ => return Err(invalid()),
     };
-    // A paired MCP caller names its own retry key; a task's tool call is its own.
     let paired = paired(&call.name);
-    let audio = desktop(&call);
-    let mut body = call.arguments.clone();
-    let fields = body.as_object_mut().ok_or_else(invalid)?;
-    let key = match (paired, fields.remove("request_id"), operation) {
-        (true, Some(Value::String(key)), None) => key,
-        (false, None, Some(operation)) => operation.to_string(),
-        _ => return Err(invalid()),
-    };
-    if fields.contains_key("idempotency_key") {
-        return Err(invalid());
-    }
-    fields.insert("idempotency_key".into(), json!(key));
-    let intent = crate::audio::intent(producer, body)?;
-    // Her yes is carried out after its receipt was closed: there is nothing to keep on it then.
-    let receipt = call.receipt().filter(|_| !call.allowed());
-    let row =
-        crate::task_create::media_tool(db, call.request, proof, intent, audio, receipt).await?;
-    Ok(if paired {
-        crate::task_api::public(row, db.origin())
-    } else {
-        json!({"id":row["id"],"title":row["title"],"state":row["state"],"kind":row["kind"],
+    crate::acts::staged(
+        db,
+        call,
+        operation,
+        |db, call| {
+            Box::pin(async move {
+                call.workflow(db).await?;
+                // A paired MCP caller names its own retry key; a task's tool call is its own.
+                let audio = desktop(call);
+                let mut body = call.arguments.clone();
+                let fields = body.as_object_mut().ok_or_else(invalid)?;
+                let key = match (paired, fields.remove("request_id"), operation) {
+                    (true, Some(Value::String(key)), None) => key,
+                    (false, None, Some(operation)) => operation.to_string(),
+                    _ => return Err(invalid()),
+                };
+                if fields.contains_key("idempotency_key") {
+                    return Err(invalid());
+                }
+                fields.insert("idempotency_key".into(), json!(key));
+                let intent = crate::audio::intent(producer, body)?;
+                crate::task_create::media_tool(&mut call.request, db.origin(), intent, audio).await
+            })
+        },
+        |call, (row, inserted)| async move {
+            if inserted {
+                crate::task_create::media_ready(row["kind"].as_str().ok_or_else(invalid)?)?;
+            }
+            call.finish().await?;
+            Ok(if paired {
+                crate::task_api::public(row)
+            } else {
+                json!({"id":row["id"],"title":row["title"],"state":row["state"],"kind":row["kind"],
             "open_url":"/?app=media"})
-    })
+            })
+        },
+    )
+    .await
 }

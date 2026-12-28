@@ -84,10 +84,10 @@ pub(crate) async fn result(
     }
     // The task row is held by the result fence; an absent root may not add metadata later.
     task_read::result_area(tx, id, origin, "tasks").await?;
-    Ok(public(row, origin))
+    Ok(public(row))
 }
 
-pub(crate) fn public(mut row: Value, origin: &str) -> Value {
+pub(crate) fn public(mut row: Value) -> Value {
     row = crate::file_read::public(row);
     if let Some(fields) = row.as_object_mut() {
         fields.remove("photo_background");
@@ -113,8 +113,7 @@ pub(crate) fn public(mut row: Value, origin: &str) -> Value {
             .filter(|r| r["kind"] != "inbox")
             .cloned()
             .collect::<Vec<_>>();
-        row["inbox_context"] =
-            json!({"title":inbox["title"],"url":format!("{}/?{}",origin,query.finish())});
+        row["inbox_context"] = json!({"title":inbox["title"],"url":format!("/?{}",query.finish())});
         row["attachments"] = json!(public);
     }
     row
@@ -333,7 +332,7 @@ async fn plain_rows(
             if roots[id].is_none() {
                 row["conversation_title"] = Value::Null;
             }
-            *row = public(row.take(), origin);
+            *row = public(row.take());
         }
     }
     Ok(rows)
@@ -638,5 +637,5 @@ pub(crate) async fn receipt_result(
             .await?
             .ok_or(MISSING)?;
     task_read::result_area(tx, id, origin, "tasks").await?;
-    Ok(public(row.0, origin))
+    Ok(public(row.0))
 }

@@ -423,6 +423,19 @@ pub(crate) fn python_digest(text: &str) -> String {
         .collect()
 }
 
+pub(crate) async fn named(
+    tx: &mut RequestTransaction,
+    owner: &Owner,
+    folder: Option<Uuid>,
+    name: &str,
+) -> Result<Option<Uuid>, ApiError> {
+    Ok(sqlx::query_scalar("SELECT id FROM files WHERE data_owner=$1::text::lumen_data_owner AND folder_id IS NOT DISTINCT FROM $2 AND name=$3 AND purpose='user' AND current AND NOT trashed")
+            .bind(owner.sql())
+            .bind(folder)
+            .bind(name)
+            .fetch_optional(tx.connection()).await?)
+}
+
 /// The name asked for, or with the next free number, "plan (2).txt", if that folder of the Drive has one of that name.
 pub(crate) async fn free_name(
     tx: &mut RequestTransaction,
@@ -445,13 +458,7 @@ pub(crate) async fn free_name(
         .unwrap_or_default();
     let mut candidate = name.to_owned();
     for number in 2.. {
-        let taken: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM files WHERE data_owner=$1::text::lumen_data_owner AND folder_id IS NOT DISTINCT FROM $2 AND name=$3 AND purpose='user' AND current AND NOT trashed)")
-            .bind(owner.sql())
-            .bind(folder)
-            .bind(&candidate)
-            .fetch_one(tx.connection())
-            .await?;
-        if !taken {
+        if named(tx, owner, folder, &candidate).await?.is_none() {
             break;
         }
         candidate = format!("{stem} ({number}){suffix}");

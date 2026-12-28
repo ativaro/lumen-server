@@ -1,4 +1,5 @@
 //! Inbox draft tools share the HTTP writer.
+use crate::inbox_draft_files::{self as files, Source};
 use crate::{
     access::{Database, RequestTransaction, ToolCall},
     api::{ApiError, invalid},
@@ -44,6 +45,17 @@ struct Edit {
     /// The fields it names: null or empty takes one away, one that is not here stays as stored.
     fields: Map<String, Value>,
     removed: Vec<Uuid>,
+}
+
+impl Edit {
+    fn keep_formatting(&mut self, row: &Value, english: bool) {
+        // The text that stands, sent back, is no new one: its formatting and pictures stay.
+        if (self.fields.get("body"))
+            .is_some_and(|body| crate::inbox_draft_write::unchanged(row, body, english))
+        {
+            self.fields.remove("body");
+        }
+    }
 }
 
 fn edit_of(mut args: Value) -> Result<(Edit, Vec<crate::inbox_draft_files::Source>), ApiError> {
@@ -119,15 +131,6 @@ fn edit_of(mut args: Value) -> Result<(Edit, Vec<crate::inbox_draft_files::Sourc
     ))
 }
 
-/// What a change says wrong by itself, refused before it is held.
-pub(crate) fn check(arguments: &Value) -> Result<(), ApiError> {
-    if arguments["action"].is_null() {
-        edit_of(arguments.clone()).map(drop)
-    } else {
-        stop_of(arguments).map(drop)
-    }
-}
-
 /// The draft and the state of it a stop names, and nothing else.
 fn stop_of(arguments: &Value) -> Result<(Uuid, i64), ApiError> {
     crate::code_source::fields(arguments, &["id", "revision", "action"])?;
@@ -155,7 +158,7 @@ fn waiting(row: &Value, revision: i64) -> Result<(), ApiError> {
 }
 
 /// „Versand anhalten“, as the app's own cancel does it: the mail is a draft again, and only she releases it anew.
-async fn stop(db: &Database, mut call: ToolCall) -> Result<Value, ApiError> {
+async fn stop(db: &Database, call: &mut ToolCall) -> Result<Value, ApiError> {
     let (id, revision) = stop_of(&call.arguments)?;
     call.workflow(db).await?;
     crate::inbox_metadata::lock(&mut call.request).await?;
@@ -164,7 +167,6 @@ async fn stop(db: &Database, mut call: ToolCall) -> Result<Value, ApiError> {
     let mut value =
         crate::inbox_drafts::transition_in(&mut call.request, id, revision, false, true).await?;
     value["was_scheduled_at"] = row["scheduled_at"].clone();
-    call.finish().await?;
     Ok(value)
 }
 
@@ -176,8 +178,8 @@ fn own(row: &Value) -> bool {
 
 /// Whether the draft a change names is still this run's own proposal that she has not touched: writing on it needs no
 /// permission then (`acts::hold`, `own_proposal`). Its own is what the run made itself and, while she watches, what an
-/// earlier turn of the same conversation made (`details.own_run`, the run that made it). A change that cannot be made
-/// any more is refused here, before she would be asked.
+/// earlier turn of the same conversation made (`details.own_run`, the run that made it). Leave refusals to the
+/// writer: the change can depend on a step still waiting on this card.
 pub(crate) async fn untouched(
     tx: &mut RequestTransaction,
     arguments: &Value,
@@ -185,23 +187,20 @@ pub(crate) async fn untouched(
     task: Uuid,
     watched: bool,
 ) -> Result<bool, ApiError> {
-    let id = arguments["id"]
-        .as_str()
-        .and_then(|id| id.parse().ok())
-        .ok_or_else(invalid)?;
-    let row = crate::inbox_drafts::record(tx, id, false).await?;
     if !arguments["action"].is_null() {
-        waiting(&row, stop_of(arguments)?.1)?;
         return Ok(false);
     }
+    let Some(id) = arguments["id"].as_str().and_then(|id| id.parse().ok()) else {
+        return Ok(false);
+    };
+    let Some(row) = crate::inbox_drafts::optional(tx, id, false).await? else {
+        return Ok(false);
+    };
     // A call that was made already: the tool answers with what is there.
     if !row["details"]["attachment_calls"][operation.to_string()].is_null() {
         return Ok(true);
     }
-    if row["state"] != "pending" || row["revision"] != arguments["revision"] {
-        return Err(CHANGED);
-    }
-    if !own(&row) {
+    if !own(&row) || row["state"] != "pending" || row["revision"] != arguments["revision"] {
         return Ok(false);
     }
     let made = row["details"]["own_run"]
@@ -333,35 +332,55 @@ pub(crate) async fn create(
     operation: Uuid,
     proof: &[u8],
 ) -> Result<Value, ApiError> {
-    use crate::inbox_draft_files::{self as files, Source};
-    use sqlx::types::Json;
-
-    if call.name == EDIT && !call.arguments["action"].is_null() {
-        return stop(db, call).await;
+    if call.name == EDIT {
+        return crate::acts::staged(
+            db,
+            call,
+            Some(operation),
+            |db, call| {
+                Box::pin(async move {
+                    if !call.arguments["action"].is_null() {
+                        return stop(db, call).await.map(Prepared::Saved);
+                    }
+                    let (edit, sources) = edit_of(call.arguments.clone())?;
+                    let plan = Draft::prepare(db, call, operation, Some(edit), sources).await?;
+                    if plan.needs_files {
+                        return Ok(Prepared::Files(plan));
+                    }
+                    plan.write(db, call, None, Default::default())
+                        .await
+                        .map(Prepared::Saved)
+                })
+            },
+            |call, prepared| async move {
+                match prepared {
+                    Prepared::Saved(value) => {
+                        call.finish().await?;
+                        Ok(value)
+                    }
+                    Prepared::Files(plan) => plan.finish(db, call, proof, None).await,
+                }
+            },
+        )
+        .await;
     }
     let mut args = call.arguments.clone();
-    let (mut edit, mut sources, forward) = if call.name == EDIT {
-        let (edit, sources) = edit_of(args.take())?;
-        (Some(edit), sources, None)
-    } else {
-        // The mail that is passed on; what the call leaves out comes from it.
-        let forward = match args.as_object_mut().and_then(|args| args.remove("forward")) {
-            None | Some(Value::Null) => None,
-            Some(mail) => Some(
-                (mail.as_str().and_then(|mail| mail.parse::<Uuid>().ok())).ok_or_else(invalid)?,
-            ),
-        };
-        let sources = files::sources(&mut args)?;
-        if forward.is_none()
-            && ["account_id", "recipients", "subject", "body"]
-                .iter()
-                .any(|key| args.get(key).is_none())
-        {
-            return Err(INCOMPLETE);
+    // The mail that is passed on; what the call leaves out comes from it.
+    let forward = match args.as_object_mut().and_then(|args| args.remove("forward")) {
+        None | Some(Value::Null) => None,
+        Some(mail) => {
+            Some((mail.as_str().and_then(|mail| mail.parse::<Uuid>().ok())).ok_or_else(invalid)?)
         }
-        (None, sources, forward)
     };
-    let id = edit.as_ref().map_or(operation, |edit| edit.id);
+    let mut sources = files::sources(&mut args)?;
+    if forward.is_none()
+        && ["account_id", "recipients", "subject", "body"]
+            .iter()
+            .any(|key| args.get(key).is_none())
+    {
+        return Err(INCOMPLETE);
+    }
+    let id = operation;
     let (mut original, mut notes) = (Value::Null, vec![]);
     if let Some(mail) = forward {
         call.workflow(db).await?;
@@ -377,64 +396,121 @@ pub(crate) async fn create(
         (call, original, notes) =
             forwarding(db, call, operation, proof, mail, &mut args, &mut sources).await?;
     }
-    // On her yes: the draft as the steps before it on the card left it, and what it did not set out to change stays as
-    // it stands now.
-    let revision = match &mut edit {
-        Some(edit) => {
-            call.workflow(db).await?;
-            let (at, base) = crate::acts::chain(&mut call, edit.id, edit.revision).await?;
-            if let Some(base) = &base {
-                let english = crate::english::chosen(&mut call.request).await?;
-                // A file added or taken off is something else said, beside which the old values are only repeated.
-                if !sources.is_empty() || !edit.removed.is_empty() {
-                    edit.fields.insert("attachments".into(), Value::Null);
-                }
-                crate::acts::meant(&mut edit.fields, |key, value| match key {
-                    "attachments" => false,
-                    "body" => crate::inbox_draft_write::unchanged(base, value, english),
-                    "subject" => base["subject"] == value.as_str().unwrap_or(""),
-                    _ => {
-                        let was = match key {
-                            "recipients" => &base[key],
-                            _ => &base["details"][key],
-                        };
-                        let list = |v: &Value| v.as_array().cloned().unwrap_or_default();
-                        list(was) == list(value)
+    let plan = Draft::prepare(db, &mut call, operation, None, sources).await?;
+    plan.finish(db, call, proof, Some((args, original, notes)))
+        .await
+}
+
+enum Prepared {
+    Saved(Value),
+    Files(Draft),
+}
+type NewDraft = (Value, Value, Vec<&'static str>);
+struct Draft {
+    operation: Uuid,
+    id: Uuid,
+    edit: Option<Edit>,
+    revision: i64,
+    sources: Vec<Source>,
+    ids: Vec<Uuid>,
+    needs_files: bool,
+}
+impl Draft {
+    async fn prepare(
+        db: &Database,
+        call: &mut ToolCall,
+        operation: Uuid,
+        mut edit: Option<Edit>,
+        sources: Vec<Source>,
+    ) -> Result<Self, ApiError> {
+        let id = edit.as_ref().map_or(operation, |edit| edit.id);
+        // On her yes: the draft as the steps before it on the card left it, and what it did not set out to change stays as
+        // it stands now.
+        let revision = match &mut edit {
+            Some(edit) => {
+                call.workflow(db).await?;
+                let (at, base) = crate::acts::chain(call, edit.id, edit.revision).await?;
+                if let Some(base) = &base {
+                    let english = crate::english::chosen(&mut call.request).await?;
+                    // A file added or taken off is something else said, beside which the old values are only repeated.
+                    if !sources.is_empty() || !edit.removed.is_empty() {
+                        edit.fields.insert("attachments".into(), Value::Null);
                     }
-                });
-                edit.fields.remove("attachments");
-            }
-            at
-        }
-        None => 0,
-    };
-    let ids = sources
-        .iter()
-        .map(|s| s.attachment_id(operation))
-        .collect::<Result<Vec<_>, _>>()?;
-    let mut mail = std::collections::HashMap::new();
-    if !sources.is_empty() {
-        call.workflow(db).await?;
-        // A retry reads the saved copy even when the original has since gone away.
-        let previous = crate::inbox_drafts::optional(&mut call.request, id, false).await?;
-        let needs_files = match (&edit, previous) {
-            (None, previous) => previous.is_none(),
-            (Some(_), None) => {
-                return Err(ApiError(
-                    axum::http::StatusCode::NOT_FOUND,
-                    "Entwurf nicht gefunden.",
-                ));
-            }
-            (Some(_), Some(row)) => {
-                let done = replay(&row, operation, &ids)?;
-                if row["state"] != "pending" || !done && row["revision"] != revision {
-                    return Err(CHANGED);
+                    crate::acts::meant(&mut edit.fields, |key, value| match key {
+                        "attachments" => false,
+                        "body" => crate::inbox_draft_write::unchanged(base, value, english),
+                        "subject" => base["subject"] == value.as_str().unwrap_or(""),
+                        _ => {
+                            let was = match key {
+                                "recipients" => &base[key],
+                                _ => &base["details"][key],
+                            };
+                            let list = |v: &Value| v.as_array().cloned().unwrap_or_default();
+                            list(was) == list(value)
+                        }
+                    });
+                    edit.fields.remove("attachments");
                 }
-                !done
+                at
+            }
+            None => 0,
+        };
+        let ids = sources
+            .iter()
+            .map(|s| s.attachment_id(operation))
+            .collect::<Result<Vec<_>, _>>()?;
+        let needs_files = if sources.is_empty() {
+            false
+        } else {
+            call.workflow(db).await?;
+            // A retry reads the saved copy even when the original has since gone away.
+            let previous = crate::inbox_drafts::optional(&mut call.request, id, false).await?;
+            match (&mut edit, previous) {
+                (None, previous) => previous.is_none(),
+                (Some(_), None) => {
+                    return Err(ApiError(
+                        axum::http::StatusCode::NOT_FOUND,
+                        "Entwurf nicht gefunden.",
+                    ));
+                }
+                (Some(edit), Some(row)) => {
+                    let done = replay(&row, operation, &ids)?;
+                    if row["state"] != "pending" || !done && row["revision"] != revision {
+                        return Err(CHANGED);
+                    }
+                    if !done {
+                        edit.keep_formatting(
+                            &row,
+                            crate::english::chosen(&mut call.request).await?,
+                        );
+                        attachments(&row["details"], Some(edit), sources.len())?;
+                    }
+                    !done
+                }
             }
         };
-        if needs_files {
-            for source in &sources {
+        Ok(Self {
+            operation,
+            id,
+            edit,
+            revision,
+            sources,
+            ids,
+            needs_files,
+        })
+    }
+
+    async fn finish(
+        self,
+        db: &Database,
+        mut call: ToolCall,
+        proof: &[u8],
+        new: Option<NewDraft>,
+    ) -> Result<Value, ApiError> {
+        let operation = self.operation;
+        let mut mail = std::collections::HashMap::new();
+        if self.needs_files {
+            for source in &self.sources {
                 if let Source::Mail { message_id, part } = *source {
                     let run = call.run().filter(|_| !call.allowed());
                     let copy = files::fetch_mail(db, call, proof, message_id, part).await?;
@@ -444,122 +520,145 @@ pub(crate) async fn create(
                 }
             }
         }
+
+        let value = self.write(db, &mut call, new, mail).await?;
+        call.finish().await?;
+        Ok(value)
     }
-    let created = match &edit {
-        Some(_) => false,
-        None => {
-            sign(&mut call.request, &mut args).await?;
-            crate::inbox_draft_write::create_in(&mut call.request, id, args, &original)
-                .await?
-                .1
-        }
-    };
-    let mut row = crate::inbox_drafts::active(&mut call.request, id).await?;
-    let repeated = replay(&row, operation, &ids)?;
-    if edit.is_some() {
-        if row["state"] != "pending" || !repeated && row["revision"] != revision {
+
+    async fn write(
+        self,
+        db: &Database,
+        call: &mut ToolCall,
+        new: Option<NewDraft>,
+        mut mail: std::collections::HashMap<(Uuid, usize), files::Mail>,
+    ) -> Result<Value, ApiError> {
+        use sqlx::types::Json;
+        let Self {
+            operation,
+            id,
+            mut edit,
+            revision,
+            sources,
+            ids,
+            ..
+        } = self;
+        let (mut args, original, notes) = new.unwrap_or_default();
+        let created = match &edit {
+            Some(_) => false,
+            None => {
+                sign(&mut call.request, &mut args).await?;
+                crate::inbox_draft_write::create_in(&mut call.request, id, args, &original)
+                    .await?
+                    .1
+            }
+        };
+        let mut row = crate::inbox_drafts::active(&mut call.request, id).await?;
+        let repeated = replay(&row, operation, &ids)?;
+        if edit.is_some() {
+            if row["state"] != "pending" || !repeated && row["revision"] != revision {
+                return Err(CHANGED);
+            }
+        } else if !created && !repeated && !ids.is_empty() {
             return Err(CHANGED);
         }
-    } else if !created && !repeated && !ids.is_empty() {
-        return Err(CHANGED);
-    }
-    // Lumen's own proposal that she has not touched stays one (`untouched`); hers never becomes one.
-    let (mut stamp, mut before) = (created && call.task_id().is_some(), None);
-    // A change does not move the proposal: it stays with the run that made the draft.
-    let mut maker = json!(call.task_id());
-    if let (Some(edit), false) = (&mut edit, repeated) {
-        stamp = own(&row);
-        maker = row["details"]["own_run"].clone();
-        before = Some(crate::inbox_draft_write::version(&row));
-        // The text that stands, sent back, is no new one: its formatting and pictures stay.
-        let english = crate::english::chosen(&mut call.request).await?;
-        if (edit.fields.get("body"))
-            .is_some_and(|body| crate::inbox_draft_write::unchanged(&row, body, english))
-        {
-            edit.fields.remove("body");
+        // Lumen's own proposal that she has not touched stays one (`untouched`); hers never becomes one.
+        let (mut stamp, mut before) = (created && call.task_id().is_some(), None);
+        // A change does not move the proposal: it stays with the run that made the draft.
+        let mut maker = json!(call.task_id());
+        if let (Some(edit), false) = (&mut edit, repeated) {
+            stamp = own(&row);
+            maker = row["details"]["own_run"].clone();
+            before = Some(crate::inbox_draft_write::version(&row));
+            edit.keep_formatting(&row, crate::english::chosen(&mut call.request).await?);
+            crate::inbox_draft_write::change_in(&mut call.request, &row, &edit.fields).await?;
+            row = crate::inbox_drafts::active(&mut call.request, id).await?;
         }
-        crate::inbox_draft_write::change_in(&mut call.request, &row, &edit.fields).await?;
-        row = crate::inbox_drafts::active(&mut call.request, id).await?;
-    }
-    if !repeated && (edit.is_some() || !sources.is_empty()) {
-        let mut details = row["details"].clone();
-        let mut items = details["attachments"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default();
-        if items.len() + sources.len() > crate::inbox_attachment_upload::MAX_ATTACHMENTS {
-            return Err(ApiError(
-                axum::http::StatusCode::UNPROCESSABLE_ENTITY,
-                "Für mehr als 1000 Anhänge mehrere Nachrichten verwenden.",
-            ));
-        }
-        if let Some(edit) = &edit {
-            // The pictures of the old text have no place in a new one: they go along as files.
-            if edit.fields.contains_key("body") {
-                details["inline_images"] = json!({});
-            }
-            take_out(&mut call.request, id, &details, &mut items, &edit.removed).await?;
-        }
-        if !sources.is_empty() {
-            let _slot = db.upload_slot_now()?;
-            sqlx::query("SET LOCAL idle_in_transaction_session_timeout='250s'")
-                .execute(call.request.connection())
-                .await?;
-            let target = call.request.app_data_target().await?;
-            for (source, attachment_id) in sources.iter().zip(&ids) {
-                let fetched = match source {
-                    Source::Mail { message_id, part } => mail.remove(&(*message_id, *part)),
-                    _ => None,
-                };
-                let copy = source.copy(db, &mut call, fetched).await?;
-                let (item, drive) =
-                    files::publish(db, &mut call, id, *attachment_id, &target, copy).await?;
-                items.push(item);
-                if let Some(drive) = drive {
-                    details["attachment_sources"][attachment_id.to_string()] = drive;
+        if !repeated && (edit.is_some() || !sources.is_empty()) {
+            let mut details = row["details"].clone();
+            let mut items = attachments(&details, edit.as_ref(), sources.len())?;
+            if let Some(edit) = &edit {
+                // The pictures of the old text have no place in a new one: they go along as files.
+                if edit.fields.contains_key("body") {
+                    details["inline_images"] = json!({});
+                }
+                // Only mark files removed: taking the step back brings them back.
+                for attachment in &edit.removed {
+                    sqlx::query("UPDATE inbox_draft_attachments SET removed=true WHERE id=$1 AND draft_id=$2")
+                        .bind(attachment)
+                        .bind(id)
+                        .execute(call.request.connection())
+                        .await?;
                 }
             }
-        }
-        details["attachments"] = json!(items);
-        details["attachment_calls"][operation.to_string()] = json!(ids);
-        let changed: Json<Value> = sqlx::query_scalar("UPDATE mail_drafts SET details=$2,approved_revision=NULL,expires=now()+interval '24 hours' WHERE id=$1 RETURNING to_jsonb(mail_drafts)")
+            if !sources.is_empty() {
+                let _slot = db.upload_slot_now()?;
+                sqlx::query("SET LOCAL idle_in_transaction_session_timeout='250s'")
+                    .execute(call.request.connection())
+                    .await?;
+                let target = call.request.app_data_target().await?;
+                for (source, attachment_id) in sources.iter().zip(&ids) {
+                    let fetched = match source {
+                        Source::Mail { message_id, part } => mail.remove(&(*message_id, *part)),
+                        _ => None,
+                    };
+                    let copy = source.copy(db, call, fetched).await?;
+                    let (item, drive) =
+                        files::publish(db, call, id, *attachment_id, &target, copy).await?;
+                    items.push(item);
+                    if let Some(drive) = drive {
+                        details["attachment_sources"][attachment_id.to_string()] = drive;
+                    }
+                }
+            }
+            details["attachments"] = json!(items);
+            details["attachment_calls"][operation.to_string()] = json!(ids);
+            let changed: Json<Value> = sqlx::query_scalar("UPDATE mail_drafts SET details=$2,approved_revision=NULL,expires=now()+interval '24 hours' WHERE id=$1 RETURNING to_jsonb(mail_drafts)")
             .bind(id).bind(Json(details)).fetch_one(call.request.connection()).await?;
-        row = changed.0;
-    }
-    if stamp && !repeated {
-        let changed: Json<Value> = sqlx::query_scalar("UPDATE mail_drafts SET details=details||jsonb_build_object('own_revision',revision,'own_run',$2::jsonb) WHERE id=$1 RETURNING to_jsonb(mail_drafts)")
+            row = changed.0;
+        }
+        if stamp && !repeated {
+            let changed: Json<Value> = sqlx::query_scalar("UPDATE mail_drafts SET details=details||jsonb_build_object('own_revision',revision,'own_run',$2::jsonb) WHERE id=$1 RETURNING to_jsonb(mail_drafts)")
             .bind(id).bind(Json(maker)).fetch_one(call.request.connection()).await?;
-        row = changed.0;
+            row = changed.0;
+        }
+        let mut value = told(row, id, created)?;
+        if !notes.is_empty() {
+            value["note"] = json!(notes.join(" "));
+        }
+        if let Some(before) = before {
+            crate::acts::way_back(
+                call.allowed(),
+                &mut value,
+                |draft| json!({"op":"draft_change","draft":id,"revision":draft["revision"],"before":before,"target":id,"from":revision,"to":draft["revision"]}),
+            );
+        }
+        // A new draft of a run about a message leads back to it, like what a step made.
+        if let (true, Some(task)) = (created, call.task_id()) {
+            crate::chat_links::made_in_run(&mut call.request, task, "mail_draft", id).await?;
+        }
+        Ok(value)
     }
-    let mut value = told(row, id, created)?;
-    if !notes.is_empty() {
-        value["note"] = json!(notes.join(" "));
-    }
-    if let Some(before) = before {
-        crate::acts::way_back(
-            call.allowed(),
-            &mut value,
-            |draft| json!({"op":"draft_change","draft":id,"revision":draft["revision"],"before":before,"target":id,"from":revision,"to":draft["revision"]}),
-        );
-    }
-    // A new draft of a run about a message leads back to it, like what a step made.
-    if let (true, Some(task)) = (created, call.task_id()) {
-        crate::chat_links::made_in_run(&mut call.request, task, "mail_draft", id).await?;
-    }
-    call.finish().await?;
-    Ok(value)
 }
 
-/// Files taken out of a draft. They are only marked: nothing is deleted for good, and „Zurücknehmen“ brings them back.
-async fn take_out(
-    tx: &mut RequestTransaction,
-    draft: Uuid,
-    details: &Value,
-    items: &mut Vec<Value>,
-    removed: &[Uuid],
-) -> Result<(), ApiError> {
+/// The attachments left after the edit, before fetching any new ones and again under the final lock.
+fn attachments(details: &Value, edit: Option<&Edit>, added: usize) -> Result<Vec<Value>, ApiError> {
+    let mut items = details["attachments"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    if items.len() + added > crate::inbox_attachment_upload::MAX_ATTACHMENTS {
+        return Err(ApiError(
+            axum::http::StatusCode::UNPROCESSABLE_ENTITY,
+            "Für mehr als 1000 Anhänge mehrere Nachrichten verwenden.",
+        ));
+    }
+    let Some(edit) = edit else { return Ok(items) };
+    let removed = &edit.removed;
     let shown = match details["body_html"].as_str() {
-        Some(html) if !removed.is_empty() => crate::mail_document::document(html, false)?.images,
+        Some(html) if !removed.is_empty() && !edit.fields.contains_key("body") => {
+            crate::mail_document::document(html, false)?.images
+        }
         _ => Default::default(),
     };
     for id in removed {
@@ -577,13 +676,8 @@ async fn take_out(
             ));
         }
         items.remove(at);
-        sqlx::query("UPDATE inbox_draft_attachments SET removed=true WHERE id=$1 AND draft_id=$2")
-            .bind(id)
-            .bind(draft)
-            .execute(tx.connection())
-            .await?;
     }
-    Ok(())
+    Ok(items)
 }
 
 #[derive(Deserialize)]

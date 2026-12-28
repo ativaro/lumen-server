@@ -26,3 +26,18 @@ def test_structured_rules_and_unsaved_test_are_actual_and_tool_free():
         assert 'Nach Terminen suchen' in task['prompt'] and '42 CHF' in task['prompt']
     assert a.get(url).json()['definition']==updated.json()['definition']
     assert a.post(url+'/tool-test',json={**req,'spec':json.dumps({**spec,'rules':[]})}).status_code==422
+
+
+def test_starring_after_a_language_change_preserves_the_tool_revision():
+    from test_code_management import payload
+    client, _ = account()
+    for revision, language in enumerate(("de", "en")):
+        client.put("/api/sync-preferences", json=dict(enabled=False, revision=revision,
+                                                      profile=dict(language=language))).raise_for_status()
+        if revision == 0:
+            spec = dict(input="Text", output="Liste", rules=["Prüfen"])
+            tool = make(client, definition=dict(tool_spec=json.dumps(spec)))
+    saved = client.put("/api/code-library/" + tool["id"], json=payload(tool, favorite=True))
+    saved.raise_for_status()
+    assert saved.json()["definition"] == tool["definition"]
+    assert saved.json()["revision"] == tool["revision"]

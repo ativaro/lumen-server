@@ -91,6 +91,14 @@ async page => {
   assert(!(await main.innerText()).includes('Von Anna'),'Bert sees what Anna wrote');
   assert(await main.getByRole('button',{name:'Erneut senden'}).count()===0,'Bert is offered to send what is not his');
 
+  // His leaving this same group must not throw away her queue. The fixture lets him back in.
+  await main.locator('.ch-who').click();
+  await main.getByRole('button',{name:'Gruppe verlassen'}).click();
+  await page.getByRole('button',{name:'Verlassen',exact:true}).click();
+  await field.waitFor({state:'detached'});
+  const kept=await page.evaluate(async id=>(await import('/src/chat.tsx')).unsentCount(id),anna.id);
+  assert(kept===2,'Leaving another account’s chat discarded her outbox: '+kept);
+  await open();
   refusing=false;
   await select('Bert.txt');await drafts.waitFor();
   await change(anna);

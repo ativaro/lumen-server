@@ -2,7 +2,7 @@
 // under that message, each with its way back where there is one. A step is a step of `acts` as the box of the run shows
 // it; a message sent or a mark set is a card of the run (`runs[].cards`). Nothing is stored twice, so a yes or a
 // „Zurücknehmen“ from anywhere shows here as well.
-import { Fragment, useEffect, useState } from "react";
+import { Fragment, useCallback, useEffect, useState } from "react";
 import { stepSubject, stepTitle, type Step } from "./acts";
 import { api } from "./api";
 import type { Marked, Run } from "./chat-lumen";
@@ -35,7 +35,7 @@ export function useMade(runs: Run[], { unmark, withdraw, failed }: Ways) {
     else setActs([]);
     return () => { live = false; };
   }, [moved, round]);
-  return (seq: number): Line[] => {
+  return useCallback((seq: number): Line[] => {
     const mine = (task: string) => runs.find(run => run.task === task)?.about === seq;
     const steps = acts.filter(act => mine(act.task_id) && act.state !== "declined" && act.state !== "executing").map((act): Line => ({
       id: act.id, state: act.expired ? "expired" : act.state === "done" && act.error ? "partly" : act.state, created: act.created, what: [stepTitle(act), stepSubject(act)].filter(Boolean).join(" · "), why: act.state === "done" ? act.error : undefined,
@@ -54,7 +54,7 @@ export function useMade(runs: Run[], { unmark, withdraw, failed }: Ways) {
       }];
     }));
     return [...steps, ...cards].sort((a, b) => a.created.localeCompare(b.created));
-  };
+  }, [runs, acts, unmark, withdraw, failed]);
 }
 
 const SAYS: Record<string, string> = {

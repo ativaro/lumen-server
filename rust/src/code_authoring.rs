@@ -78,7 +78,7 @@ async fn plan_task(
                 )
             })?;
     }
-    Ok(crate::task_api::public(task.0, db.origin()))
+    Ok(crate::task_api::public(task.0))
 }
 
 const GOAL: &str = concat!(
@@ -589,7 +589,7 @@ pub(crate) async fn run(
         .execute(tx.connection())
         .await?;
     tx.commit().await?;
-    Ok(Json(crate::task_api::public(row.0, db.origin())).into_response())
+    Ok(Json(crate::task_api::public(row.0)).into_response())
 }
 
 #[cfg(test)]

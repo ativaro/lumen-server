@@ -10,6 +10,7 @@ async (page, screenshot) => {
     ['series', 'Lauftraining', ['Die gesamte Serie', 'Privat'], ['Die gesamte Serie', 'Privat', 'Wöchentlich'], 'Im Kalender speichern'],
     ['cancel-shared', 'Fällt weg: Vereinsabend', ['2027', 'Gemeinsam'], ['Gemeinsam', 'Der Termin fällt auch für die anderen weg, mit denen der Kalender geteilt ist.'], 'Absage erlauben'],
     ['cancel-series', 'Fällt weg: Lauftreff', ['Die gesamte Serie', 'Privat'], ['Die gesamte Serie', 'Privat'], 'Absage erlauben'],
+    ['move-meeting', 'Team', ['2099', 'Privat'], ['Die Besprechung im Chat zieht mit um, auch in den Kalendern der anderen.'], 'Im Kalender speichern'],
   ];
   const open = async (width, index, theme = 'graphite') => {
     await page.goto(`${origin}/tests/calendar-gap.html?count=6&proposals&theme=${theme}&width=${width}${width < 700 ? '&mobile' : ''}`);

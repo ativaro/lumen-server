@@ -28,15 +28,15 @@ struct Input {
     section: String,
 }
 
-fn origin() -> String {
-    std::env::var("LUMEN_ORIGIN")
+pub(crate) async fn main_address(call: &mut ToolCall) -> Result<String, ApiError> {
+    let installation = std::env::var("LUMEN_ORIGIN")
         .unwrap_or_default()
         .trim_end_matches('/')
-        .to_owned()
+        .to_owned();
+    Ok(crate::access::Database::main_on(call.request.connection(), &installation).await?)
 }
 
-fn apps() -> Value {
-    let origin = origin();
+fn apps(origin: &str) -> Value {
     let rows: Vec<Value> = ABOUT["apps"]
         .as_array()
         .into_iter()
@@ -50,8 +50,7 @@ fn apps() -> Value {
     json!({"apps":rows})
 }
 
-fn settings(admin: bool) -> Value {
-    let origin = origin();
+fn settings(admin: bool, origin: &str) -> Value {
     let settings = &ABOUT["settings"];
     let visible: Vec<_> = settings["sections"]
         .as_array()
@@ -161,8 +160,8 @@ pub(crate) async fn execute(call: &mut ToolCall) -> Result<Value, ApiError> {
     let input: Input = serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
     Ok(match input.section.as_str() {
         "lumen" => json!({"what":ABOUT["what"]}),
-        "apps" => apps(),
-        "settings" => settings(call.request.session.admin),
+        "apps" => apps(&main_address(call).await?),
+        "settings" => settings(call.request.session.admin, &main_address(call).await?),
         "version" => version(),
         "account" => account(call).await?,
         "limits" => json!({"limits":ABOUT["limits"]}),
@@ -239,13 +238,13 @@ mod tests {
             ("Daten und Sicherung", "usage photos apps"),
             (
                 "Verwaltung",
-                "administration people microsoft storage server-backup updates code-build",
+                "administration people server-addresses microsoft storage server-backup updates code-build",
             ),
         ] {
             expected.extend(ids.split_whitespace().map(|id| (group, id)));
         }
-        for (admin, count) in [(false, 18), (true, 25)] {
-            let result = settings(admin);
+        for (admin, count) in [(false, 18), (true, 26)] {
+            let result = settings(admin, "");
             let links = result["links"].as_array().unwrap();
             assert_eq!(links.len(), 3);
             assert_eq!(links[0]["group"], "Verbindungen und Geräte");
@@ -268,12 +267,12 @@ mod tests {
                 );
             }
         }
-        assert_eq!(ABOUT["settings"]["sections"].as_array().unwrap().len(), 25);
+        assert_eq!(ABOUT["settings"]["sections"].as_array().unwrap().len(), 26);
     }
 
     #[test]
     fn invitation_page_has_its_own_title_and_way() {
-        let result = settings(true);
+        let result = settings(true, "");
         let page = result["sections"]
             .as_array()
             .unwrap()
@@ -293,7 +292,7 @@ mod tests {
     #[test]
     fn server_sections_only_for_administrators() {
         let titles = |admin| -> Vec<String> {
-            settings(admin)["sections"]
+            settings(admin, "")["sections"]
                 .as_array()
                 .unwrap()
                 .iter()
@@ -303,7 +302,7 @@ mod tests {
         assert!(titles(true).contains(&"Serverupdates".to_owned()));
         assert!(!titles(false).contains(&"Serverupdates".to_owned()));
         assert!(titles(false).contains(&"Gedächtnis und Lernen".to_owned()));
-        let memory = &settings(false)["sections"]
+        let memory = &settings(false, "")["sections"]
             .as_array()
             .unwrap()
             .iter()

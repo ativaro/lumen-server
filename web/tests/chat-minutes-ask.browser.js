@@ -1,14 +1,14 @@
 async (page, screenshot) => {
   // Under the minutes a button puts a sentence about them into Lumen's column ("Nur ich"). She changes and sends it
   // herself: the tap starts nothing, what she typed stays, and a refused send keeps words and reference. The reference
-  // belongs to that draft: it survives a reload, a sentence button does not take it along, and a draft of her own is
-  // not hung on the minutes. Mocked API; no model is reached; 1280 and 390 px.
+  // belongs to that draft: it survives a reload, a sentence button does not take it along, and the suggestion is
+  // added once to an existing draft. Mocked API; no model is reached; 1280 and 390 px.
   const origin = new URL(page.url()).origin;
   if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(origin)) throw Error('Synthetic loopback fixture required');
   await page.unrouteAll({ behavior: 'ignoreErrors' });
   const assert = (value, message) => { if (!value) throw Error(message); };
   const errors = [], asked = [];
-  let refuse = false;
+  let refuse = false, outside = false;
   const anna = { id: '40000000-0000-4000-8000-000000000001', name: 'Anna', email: 'anna@test.invalid', csrf: 'synthetic-1', admin: false };
   const ben = { id: '40000000-0000-4000-8000-000000000002', name: 'Ben', email: 'ben@test.invalid', csrf: 'synthetic-2', admin: false };
   const chat = '60000000-0000-4000-8000-000000000002', meeting = '70000000-0000-4000-8000-00000000000a';
@@ -31,7 +31,7 @@ async (page, screenshot) => {
     if (path === '/api/chats' && method === 'GET') return send({ chats: [room], names });
     const runs = asked.map((body, index) => ({ task: '90000000-0000-4000-8000-00000000001' + index, key: body.key, message: null, about: null, woken: false, cards: [], steps: 0, waiting: 0, job: null, aside: false,
       created: at(1), state: 'completed', question: body.prompt, result: 'Gern.' }));
-    if (path === '/api/chats/' + chat && method === 'GET') return send({ ...room, admin: false, messages: [ended, minutes, later, newer], marks: [], reactions: [], links: [], names, pins: [], older: false, more: false, runs });
+    if (path === '/api/chats/' + chat && method === 'GET') return send({ ...room, admin: false, messages: outside ? [later, newer] : [ended, minutes, later, newer], marks: [], reactions: [], links: [], names, pins: [], older: false, more: false, runs });
     if (path.endsWith('/lumen') && method === 'POST') {
       // Answered late, so that she can write on meanwhile.
       if (refuse) { refuse = false; await page.waitForTimeout(700); return route.fulfill({ status: 409, json: { detail: 'Gerade nicht möglich.' } }); }
@@ -50,7 +50,7 @@ async (page, screenshot) => {
   const button = page.locator('.ch-mytasks').first(), second = page.locator('.ch-mytasks').last();
   const lumen = () => page.getByRole('button', { name: 'Lumen öffnen' }).click();
   const side = page.locator('.ch-side[aria-label=Lumen]'), field = side.getByRole('textbox', { name: 'Nachricht an Lumen' });
-  const about = side.getByText('Zu dieser Nachricht');
+  const about = side.getByText('Zum Protokoll · Nachricht 2');
   const shut = () => side.getByRole('button', { name: 'Nebenansicht schließen' }).click();
   const sent = async count => { for (let i = 0; i < 50 && asked.length < count; i++) await page.waitForTimeout(100); assert(asked.length === count, 'Asked: ' + JSON.stringify(asked)); return asked[count - 1]; };
   for (const width of (process.env.WIDTHS || '1280,390').split(',').map(Number)) {
@@ -107,15 +107,29 @@ async (page, screenshot) => {
     await field.press('Enter');
     const moved = await sent(3);
     assert(moved.about === 4 && moved.prompt.startsWith(sentence + '\n\n('), width + ': not the newer minutes: ' + JSON.stringify(moved));
-    // A draft of her own from before is not hung on the minutes.
-    await field.fill('Was gibt es Neues?');
+    // An existing draft keeps even its spaces. Reopening the same suggestion does not duplicate it.
+    const draft = 'Was gibt es Neues?  ', combined = draft + '\n\n' + sentence;
+    await field.fill(draft);
     await shut();
     await button.click();
-    assert(await field.inputValue() === 'Was gibt es Neues?', width + ': her draft is written over');
-    assert(!await about.count(), width + ': her draft now stands to be about the minutes');
+    assert(await field.inputValue() === combined, width + ': the suggestion is missing or overwrote her words: ' + await field.inputValue());
+    await about.waitFor({ timeout: 3000 });
+    await shut();
+    await button.click();
+    await screenshot?.('entwurf-' + width);
+    outside = true;
+    await page.reload();
+    await page.waitForFunction(() => document.querySelectorAll('.ch-mytasks').length === 1);
+    await lumen();
+    assert(await field.inputValue() === combined && asked.length === 3, width + ': lost, repeated or already sent');
+    await about.waitFor({ timeout: 3000 });
     await field.press('Enter');
-    const plain = await sent(4);
-    assert(plain.about === undefined && !plain.prompt.includes('Nachricht Nummer'), width + ': ' + JSON.stringify(plain));
+    const combinedRequest = await sent(4);
+    assert(combinedRequest.about === 2 && combinedRequest.prompt.startsWith(combined + '\n\n('), width + ': ' + JSON.stringify(combinedRequest));
+    outside = false;
+    await page.reload();
+    await page.waitForFunction(() => document.querySelectorAll('.ch-mytasks').length === 2);
+    await lumen();
     // Refused while she already writes something else: those words are not hung on the minutes.
     await shut();
     await button.click();

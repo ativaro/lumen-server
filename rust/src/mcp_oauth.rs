@@ -55,6 +55,7 @@ struct Phase {
     reuse: Vec<Value>,
 }
 struct Flow {
+    main: String,
     db: Database,
     id: Uuid,
     user: Uuid,
@@ -91,6 +92,9 @@ impl Flow {
         }
         let mut tx = self.db.grant_session(&self.session, self.user).await?;
         let (row, cfg) = crate::mcp_grants::service(&mut tx, self.id, false).await?;
+        if Database::main_on(tx.connection(), self.db.origin()).await? != self.main {
+            return Err(expired());
+        }
         if row["revision"] != self.revision
             || cfg["oauth"] != true
             || cfg["vault_ref"].is_object()
@@ -212,8 +216,13 @@ impl Flow {
     async fn run(self: &Arc<Self>) -> Result<&'static str, ApiError> {
         let (tx, _, mut cfg) = self.current().await?;
         tx.commit().await?;
-        // A new client or other rights need her consent again: the saved sign-in does not serve then.
-        if self.typed.is_none() && self.picked.is_none() && cfg["oauth_data"]["tokens"].is_object()
+        // A different redirect, client or choice of rights needs a fresh sign-in.
+        let redirect = redirect_uri(&self.main);
+        let redirects = json!([redirect]);
+        if self.typed.is_none()
+            && self.picked.is_none()
+            && cfg["oauth_data"]["tokens"].is_object()
+            && cfg["oauth_data"]["client"]["redirect_uris"] == redirects
         {
             if let Ok(token) = tokens::ensure(self.id, || self.current(), self.clone()).await
                 && self.verify(&cfg, &token).await.is_ok()
@@ -355,7 +364,6 @@ impl Flow {
             .as_str()
             .map(str::to_owned)
             .or_else(|| metadata.is_null().then(|| format!("{base}/register")));
-        let redirect = redirect_uri(&self.db);
         let issuer = metadata["issuer"].as_str().unwrap_or(&expected);
         if self
             .taken_from
@@ -365,7 +373,11 @@ impl Flow {
             return Err(tokens::denied());
         }
         let saved = &cfg["oauth_data"]["client"];
-        let saved = (saved["issuer"] == issuer).then_some(saved);
+        // Re-register automatic clients. Only the owner can change a manual registration
+        // at the service, so keep its credentials and offer the new address to copy.
+        let saved = (saved["issuer"] == issuer
+            && (saved["own"] == true || saved["redirect_uris"] == redirects))
+            .then_some(saved);
         let own = self.typed.is_some() || saved.is_some_and(|client| client["own"] == true);
         {
             let mut phase = lock(&self.phase);
@@ -381,7 +393,11 @@ impl Flow {
                 .or_else(|| saved.and_then(|client| client["token_endpoint_auth_method"].as_str()));
             protocol::own_client(id, secret, &metadata, issuer, &redirect, way)?
         } else if let Some(saved) = saved {
-            let mut client = protocol::registration(saved, issuer, &redirect)?;
+            let mut registration = saved.clone();
+            if own {
+                registration["redirect_uris"] = redirects;
+            }
+            let mut client = protocol::registration(&registration, issuer, &redirect)?;
             if own {
                 client["own"] = json!(true);
             }
@@ -609,6 +625,12 @@ pub(crate) async fn start(
     }
     let user = tx.session.id;
     tx.commit().await?;
+    let main = db.main_address().await?;
+    if crate::access::single_header(&headers, "origin") != Some(&main)
+        || !Database::on_host(&headers, &main)
+    {
+        return Ok(Json(json!({"status":"main_address","main_address":main})));
+    }
     // Read only now, for a proven browser session.
     let bytes = axum::body::to_bytes(request.into_body(), 16384)
         .await
@@ -648,6 +670,7 @@ pub(crate) async fn start(
     }
     let _flow_edit = tokens::lock(id).await;
     let mut flow = Flow {
+        main,
         db,
         id,
         user,
@@ -765,7 +788,7 @@ pub(crate) async fn status(
     // Also while waiting: with a mistyped identifier a service may never send the person back, and
     // the fields have to stay reachable.
     if phase.own {
-        value["redirect"] = json!(redirect_uri(&db));
+        value["redirect"] = json!(redirect_uri(&flow.main));
         if !phase.offered.is_empty() {
             value["scopes"] = json!(phase.offered);
             value["chosen"] = json!(phase.chosen);
@@ -778,11 +801,8 @@ pub(crate) async fn status(
     Ok(Json(value))
 }
 /// Where the service sends the person back; an own client has to name it.
-pub(crate) fn redirect_uri(db: &Database) -> String {
-    format!(
-        "{}/api/services/mcp/oauth/callback",
-        db.origin().trim_end_matches('/')
-    )
+pub(crate) fn redirect_uri(main: &str) -> String {
+    format!("{}/api/services/mcp/oauth/callback", main)
 }
 pub(crate) async fn callback(
     State(db): State<Database>,
@@ -816,6 +836,9 @@ pub(crate) async fn callback(
         })
         .cloned()
         .ok_or_else(expired)?;
+    if !Database::on_host(&headers, &flow.main) {
+        return Err(expired());
+    }
     let (tx, _, _) = flow.current().await?;
     tx.commit().await?;
     if headers

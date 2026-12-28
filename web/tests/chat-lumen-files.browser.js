@@ -18,7 +18,7 @@ async (page, screenshot) => {
   const head = { id: chatId, kind: 'group', name: 'Umzug Büro', icon: 'house', muted: false, members };
   const messages = [{ id: '70000000-0000-4000-8000-000000000001', seq: 1, sender: ben.id, text: 'Der Aufzug ist geklärt.', note: null, about: null, created: new Date(Date.now() - 600000).toISOString() }];
   const drive = { id: '80000000-0000-4000-8000-000000000001', kind: 'file', revision: 3, mode: 'reference', title: 'Grundriss aus Drive.pdf', supported: true, reason: '' };
-  let refusing = false, desktop = false, held;
+  let refusing = false, desktop = false, held, releaseUpload;
   page.on('pageerror', e => errors.push(e.message));
   await page.addInitScript(() => {
     localStorage.setItem('lumen-language', 'de');
@@ -37,7 +37,7 @@ async (page, screenshot) => {
       if (refusing) return refuse();
       asked.push(body);
       // Answered at once, so the next question may follow.
-      runs.push({ task: task.slice(0, -2) + String(asked.length).padStart(2, '0'), key: body.key, message: null, created: new Date().toISOString(), state: 'completed', question: body.prompt.slice(0, 40), result: 'Antwort.' });
+      runs.push({ task: task.slice(0, -2) + String(asked.length).padStart(2, '0'), key: body.key, message: null, created: new Date().toISOString(), state: 'completed', question: body.prompt.slice(0, 40), attachments: body.attachments?.map(item => item.id === drive.id ? drive.title : uploaded.find(file => file.id === item.id).name), result: 'Antwort.' });
       return send({ task: runs.at(-1).task });
     }
     if (path === '/api/chats/' + chatId + '/messages') {
@@ -56,6 +56,10 @@ async (page, screenshot) => {
         return send({ id: uploaded.at(-1).id, offset: 0, size: body.size });
       }
       const row = uploaded.find(file => file.id === id);
+      if (method === 'PUT' && row.name === 'Abbruch.txt') {
+        await new Promise(done => releaseUpload = done);
+        return route.abort().catch(() => {});
+      }
       if (method === 'PUT') return send({ id, offset: row.size, size: row.size });
       return send({ id, version: 1, name: row.name });
     }
@@ -166,6 +170,14 @@ async (page, screenshot) => {
   assert(asked.length === 1 && asked[0].prompt.startsWith('Lange eingefügt.') && asked[0].prompt.length > 20000, 'the long text goes whole');
   assert(asked[0].attachments.length === 4 && asked[0].attachments.every(row => Object.keys(row).sort().join() === 'id,kind,mode,revision'), 'sources: ' + JSON.stringify(asked[0].attachments));
   await counts(0, 'after sending');
+  const turn = column.locator('.ch-turn').filter({hasText: 'Lange eingefügt.'});
+  await turn.getByText('Antwort.', {exact: true}).waitFor();
+  for (const name of runs[0].attachments) assert((await turn.textContent()).includes(name), 'missing sent attachment ' + name);
+  await screenshot('1440-graphite-sent');
+  await page.reload();
+  await openColumn();
+  await turn.getByText('Antwort.', {exact: true}).waitFor();
+  assert((await turn.textContent()).includes(drive.title), 'sent attachment after reload');
   // A question without attachments is sent as before, without the field.
   await field.fill('Und sonst?');
   await send().click();
@@ -211,8 +223,22 @@ async (page, screenshot) => {
   await page.getByRole('button', { name: 'Senden', exact: true }).click();
   for (let turn = 0; turn < 60 && posted.length < 3; turn++) await page.waitForTimeout(100);
   assert(posted.length === 3, 'three messages: ' + posted.length);
+  assert(['A.txt', 'B.txt'].every(name => posted[2].lumen_files?.includes(name) && !posted[2].lumen.includes(name)), 'Only the server may add the names after checking who reads along');
   assert(posted[0].file && !posted[0].lumen && posted[0].read === true && posted[1].file && !posted[1].lumen
     && !posted[2].file && posted[2].text === '@Lumen vergleiche beide' && posted[2].lumen?.startsWith('@Lumen vergleiche beide'), 'files first: ' + JSON.stringify(posted));
+
+  // The question follows the two uploads, even when she cancels one of them.
+  await page.getByRole('textbox', { name: 'Nachricht', exact: true }).fill('@Lumen prüfe den Anhang');
+  await page.locator('.ch-composer input[type=file]').setInputFiles(['Abbruch.txt', 'Gesendet.txt'].map(name =>
+    ({ name, mimeType: 'text/plain', buffer: Buffer.from('data') })));
+  await page.getByRole('button', { name: 'Senden', exact: true }).click();
+  for (let turn = 0; turn < 60 && !releaseUpload; turn++) await page.waitForTimeout(100);
+  assert(releaseUpload, 'first upload never started');
+  await page.getByRole('article').filter({hasText: 'Abbruch.txt'}).getByRole('button', {name: 'Abbrechen'}).click();
+  releaseUpload();
+  for (let turn = 0; turn < 60 && posted.length < 5; turn++) await page.waitForTimeout(100);
+  assert(posted.length === 5 && posted[3].file && posted[4].lumen_files?.includes('Gesendet.txt')
+    && !posted[4].lumen_files.includes('Abbruch.txt') && !posted[4].lumen.includes('Abbruch.txt'), 'only sent files belong in the question: ' + posted.at(-1)?.lumen);
 
   // The picture of the column and the picker: both widths, a light and a dark theme.
   for (const [width, height] of [[1440, 900], [375, 780]]) for (const theme of ['graphite', 'atelier']) {

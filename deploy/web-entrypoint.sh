@@ -30,8 +30,47 @@ if [ "${LUMEN_WEB_TLS+x}" != x ]; then
         *) export LUMEN_WEB_TLS="tls ${LUMEN_TLS:-internal}" ;;
     esac
 fi
-# Only Caddy's own authority has a root that devices need; the Caddyfile offers it for download.
+# A gateway with its own listener manages certificates itself. On the packaged HTTPS
+# listener the primary site starts independently, even if the API cannot answer yet.
+if [ -z "$own_address" ] && [ "$LUMEN_PROXY_SCHEME" = https ]; then
+    authority=${address#https://}
+    authority=${authority%/}
+    case "$authority" in
+        *']') ;;
+        *:*) export LUMEN_EXTRA_PORT="${authority##*:}" ;;
+    esac
+    export LUMEN_EXTRA_SITE="import additional"
+    export LUMEN_CA_FOLDER=/data/caddy/pki/authorities/local
+    # IP clients omit SNI. Only one default is possible behind a forwarded port.
+    extra_ip() {
+        timeout 2 wget -qO- "http://${LUMEN_API_UPSTREAM:-lumen-proxy-api:8090}/api/internal/server-addresses/ip" 2>/dev/null
+    }
+    if ip=$(extra_ip); then
+        case "$ip" in
+            ''|*[!0-9a-fA-F.:]*) ;;
+            *) export LUMEN_SNI="default_sni $ip" ;;
+        esac
+    else
+        # After a reboot everything starts at once and the API answers last. The
+        # installation's own address does not wait for it; what is missing then
+        # comes with one more start of this container (Caddy's admin API is off).
+        missing=
+        if [ -s /config/lumen-global.caddy ]; then
+            # Caddy asks even for the default IP when the client has no SNI. Keep
+            # the installer's original IP site alone until the API can answer.
+            unset LUMEN_EXTRA_SITE
+            missing=names
+        fi
+        # QUIT, not TERM: Caddy would wait for the open event streams without end.
+        (while sleep 3 && kill -0 $$; do
+            ip=$(extra_ip) || continue
+            [ -z "$missing$ip" ] || kill -QUIT $$
+            exit
+        done) >/dev/null 2>&1 &
+    fi
+fi
 if [ "$LUMEN_WEB_TLS" = 'tls internal' ]; then
     export LUMEN_CA_FOLDER=/data/caddy/pki/authorities/local
+    export LUMEN_INSTALLATION_CA="$LUMEN_CA_FOLDER"
 fi
 exec caddy "$@"

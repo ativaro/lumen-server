@@ -286,6 +286,7 @@ pub(crate) async fn prepare(
     if body != json!({}) {
         return Err(invalid());
     }
+    let address = db.request_address(&headers).await?;
     let mut tx = authorized(&db, &headers).await?;
     let owner = tx.session.id;
     let rows = profiles()?;
@@ -338,7 +339,7 @@ pub(crate) async fn prepare(
     targets(&mut tx, &p).await?;
     tx.commit().await?;
     if known.is_some() {
-        return Ok(Json(p.public()));
+        return Ok(Json(p.public(db.origin(), &address)));
     }
     // The operator cannot authenticate on behalf of a person. Publish only
     // from their authorized request and only after the targets are durable.
@@ -348,7 +349,7 @@ pub(crate) async fn prepare(
     }
     let mut rows = profiles()?;
     if let Some(saved) = rows.iter().find(|v| v.matches(owner, p.id)) {
-        return Ok(Json(saved.public()));
+        return Ok(Json(saved.public(db.origin(), &address)));
     }
     let mut orders = reservations()?;
     if !orders.contains(&p) || rows.iter().any(|v| v.owner == owner || v.id == p.id) {
@@ -360,7 +361,7 @@ pub(crate) async fn prepare(
     orders.retain(|v| v.id != p.id);
     save_profiles("reservations", &orders)?;
     tx.commit().await?;
-    Ok(Json(p.public()))
+    Ok(Json(p.public(db.origin(), &address)))
 }
 const NO_CAPACITY: ApiError = ApiError(
     StatusCode::SERVICE_UNAVAILABLE,

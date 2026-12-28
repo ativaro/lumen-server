@@ -88,7 +88,7 @@
             "id": "",
             "kind": "manual",
             "title": "Bevor ein Termin beginnt",
-            "config": "{\"kind\": \"calendar\", \"text\": \"\", \"trigger\": {\"kind\": \"calendar\", \"calendar_id\": \"\", \"timezone\": \"Europe/Zurich\", \"event\": \"upcoming\", \"minutes\": 30}}"
+            "config": "{\"kind\": \"calendar\", \"text\": \"\", \"trigger\": {\"kind\": \"calendar\", \"calendar_id\": \"\", \"event\": \"upcoming\", \"minutes\": 30}}"
           },
           {
             "id": "",
@@ -116,7 +116,7 @@
             "id": "",
             "kind": "manual",
             "title": "Jeden Tag um 08:00",
-            "config": "{\"kind\": \"text\", \"text\": \"\", \"blocks\": [{\"kind\": \"inbox_tasks\", \"scope\": \"open\"}], \"trigger\": {\"kind\": \"clock\", \"timezone\": \"Europe/Zurich\", \"clock\": {\"kind\": \"daily\", \"time\": \"08:00\", \"date\": \"\", \"days\": [], \"month_day\": 1, \"minutes\": 60}}}"
+            "config": "{\"kind\": \"text\", \"text\": \"\", \"blocks\": [{\"kind\": \"inbox_tasks\", \"scope\": \"open\"}], \"trigger\": {\"kind\": \"clock\", \"clock\": {\"kind\": \"daily\", \"time\": \"08:00\", \"date\": \"\", \"days\": [], \"month_day\": 1, \"minutes\": 60}}}"
           },
           {
             "id": "",
@@ -150,7 +150,7 @@
             "id": "",
             "kind": "manual",
             "title": "Jeden Tag um 08:00",
-            "config": "{\"kind\": \"text\", \"text\": \"\", \"blocks\": [{\"kind\": \"inbox_tasks\", \"scope\": \"due\"}], \"trigger\": {\"kind\": \"clock\", \"timezone\": \"Europe/Zurich\", \"clock\": {\"kind\": \"daily\", \"time\": \"08:00\", \"date\": \"\", \"days\": [], \"month_day\": 1, \"minutes\": 60}}}"
+            "config": "{\"kind\": \"text\", \"text\": \"\", \"blocks\": [{\"kind\": \"inbox_tasks\", \"scope\": \"due\"}], \"trigger\": {\"kind\": \"clock\", \"clock\": {\"kind\": \"daily\", \"time\": \"08:00\", \"date\": \"\", \"days\": [], \"month_day\": 1, \"minutes\": 60}}}"
           },
           {
             "id": "",

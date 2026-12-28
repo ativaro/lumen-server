@@ -1,6 +1,8 @@
 <!doctype html><html lang="de"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Inbox · synthetische UI-Prüfung</title><body><div id="root"></div><output id="fixture-log" hidden></output>
 <script type="module">
 import React from 'react';
+import {textsReady} from '../src/i18n';
+await textsReady;
 import {createRoot} from 'react-dom/client';
 import {Inbox} from '/src/inbox.tsx';
 import {inboxTemplate} from '/tests/server-data.ts';

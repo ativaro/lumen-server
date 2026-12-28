@@ -2,7 +2,7 @@ import {SessionAdmin} from "./signed-in";
 import {useContext,useState,type RefObject} from 'react';
 import {RefreshCw,X} from 'lucide-react';
 import {Answer} from './answer';
-import {tr,useLanguage} from './i18n';
+import { decimal,tr,useLanguage} from './i18n';
 import {api} from './api';
 import guideGerman from '../../deploy/code-execution.de.md?raw';
 import guideEnglish from '../../deploy/code-execution.md?raw';
@@ -25,7 +25,7 @@ export function CodeExecutionSetup({dialog,reload,base,items}:{dialog:RefObject<
   {!!items.length&&<><section><h3>{tr('2 · Verbindung prüfen')}</h3>
    <p className="cs-note">{tr('Prüft Hostschlüssel, Verbindung, Buildordner und Werkzeuge. Führt keinen Projektcode aus.')}</p>
    <button type="button" disabled={busy||!selected} onClick={async()=>{setBusy(true);setError('');setProbe(null);try{setProbe(await api<Probe>(base+'/execution/check',{target:selected}));}catch(e){setError((e as Error).message);}finally{setBusy(false);}}}>{tr(busy?'Verbindung wird geprüft …':'Verbindung und Werkzeuge prüfen')}</button>
-   {probe?.target===selected&&<div role="status"><p>{tr(probe.ready?'Der Buildrechner ist bereit.':'Der Buildrechner ist noch nicht bereit.')}</p><ul>{Object.entries(probe.checks).map(([key,ok])=><li key={key}>{tr(ok?'Erfüllt':'Fehlt')}: {tr(codeTargetChecks[key]||key)}{!ok&&help[key]&&<p>{tr(help[key])}</p>}</li>)}</ul><p>{tr('Verfügbare Werkzeuge')}: {probe.tools.join(', ')||'—'} · {tr('Freier Speicher')}: {(probe.free_bytes/1024**3).toFixed(1)} GiB</p></div>}
+   {probe?.target===selected&&<div role="status"><p>{tr(probe.ready?'Der Buildrechner ist bereit.':'Der Buildrechner ist noch nicht bereit.')}</p><ul>{Object.entries(probe.checks).map(([key,ok])=><li key={key}>{tr(ok?'Erfüllt':'Fehlt')}: {tr(codeTargetChecks[key]||key)}{!ok&&help[key]&&<p>{tr(help[key])}</p>}</li>)}</ul><p>{tr('Verfügbare Werkzeuge')}: {probe.tools.join(', ')||'—'} · {tr('Freier Speicher')}: {decimal(probe.free_bytes/1024**3, 1)} GiB</p></div>}
   </section><section><h3>{tr('3 · Für dieses Projekt verwenden')}</h3><p className="cs-note">{tr('Lumen wechselt deinen Rechner nicht automatisch. Deine Dateien werden für Befehle an dieses Ziel übertragen.')}</p>
    <button type="button" className="primary" disabled={busy||!probe?.ready||probe.target!==selected} onClick={async()=>{setBusy(true);setError('');try{await api(base+'/execution',{target:selected});await reload();dialog.current?.close();}catch(e){setError((e as Error).message);}finally{setBusy(false);}}}>{tr('Dieses Ziel für das Projekt verwenden')}</button>
   </section></>}

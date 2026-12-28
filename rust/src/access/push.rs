@@ -116,17 +116,17 @@ impl RequestTransaction {
     }
 
     /// `None` where the phone takes nothing now; else whether it may use the chat, and then its VoIP token, if it has
-    /// one to be rung with for a meeting.
+    /// one to be rung with for a meeting, and the address registered by this phone.
     pub(crate) async fn lock_push_recipient(
         &mut self,
         device: Uuid,
         cipher: &str,
         vault: bool,
-    ) -> Result<Option<(bool, Option<String>)>, Error> {
+    ) -> Result<Option<(bool, Option<String>, String)>, Error> {
         let user = self.session.id;
         sqlx::query("RESET ROLE").execute(self.connection()).await?;
         // Hints retry via push_pending instead of blocking a device revocation or token rotation.
-        let checked:Result<Option<(bool, Option<String>)>,sqlx::Error> = sqlx::query_as("SELECT 'chat'=ANY(d.capabilities),CASE WHEN 'chat'=ANY(d.capabilities) THEN p.voip_cipher END FROM mobile_push_tokens p JOIN devices d ON d.id=p.device_id JOIN users u ON u.id=p.user_id JOIN sessions s ON s.token_hash=p.session_hash WHERE p.user_id=$1 AND p.device_id=$2 AND p.token_cipher=$3 AND p.device_id IN (SELECT device_id FROM lumen_mobile_notification_recipients()) AND (NOT $4 OR p.device_id IN (SELECT device_id FROM lumen_mobile_push_recipients())) FOR SHARE OF p,d,u,s SKIP LOCKED")
+        let checked:Result<Option<(bool, Option<String>, String)>,sqlx::Error> = sqlx::query_as("SELECT 'chat'=ANY(d.capabilities),CASE WHEN 'chat'=ANY(d.capabilities) THEN p.voip_cipher END,p.server_address FROM mobile_push_tokens p JOIN devices d ON d.id=p.device_id JOIN users u ON u.id=p.user_id JOIN sessions s ON s.token_hash=p.session_hash WHERE p.user_id=$1 AND p.device_id=$2 AND p.token_cipher=$3 AND p.device_id IN (SELECT device_id FROM lumen_mobile_notification_recipients()) AND (NOT $4 OR p.device_id IN (SELECT device_id FROM lumen_mobile_push_recipients())) FOR SHARE OF p,d,u,s SKIP LOCKED")
             .bind(user).bind(device).bind(cipher).bind(vault).fetch_optional(self.connection()).await;
         let restored = sqlx::query("SET LOCAL ROLE lumen_app")
             .execute(self.connection())

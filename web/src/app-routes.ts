@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import about from "../../server/lumen_about.json";
+import about from "../../server/lumen_about.json" with { type: "json" };
 
 // Every page is an app or place of the shared description of Lumen (`lumen_about`).
 const pages = new Set(about.apps.map(app => app.id));

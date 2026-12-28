@@ -440,19 +440,34 @@ def edited(computer, client, user, task, folder=None):
     return original
 
 
-def test_an_edited_file_becomes_the_new_version_of_the_same_file(computer):
+@pytest.fixture
+def traffic(computer, monkeypatch):
+    from test_own_computer import Between
+
+    proxy = Between(computer, None, monkeypatch)
+    try:
+        yield proxy.requests
+    finally:
+        proxy.server.shutdown()
+        proxy.server.server_close()
+
+
+def test_an_edited_file_becomes_the_new_version_of_the_same_file(computer, traffic):
     client, user = account()
     task = running_task(user)
     folder = client.post("/api/file-folders", json={"name": "Haushalt"}).json()["id"]
     original = edited(computer, client, user, task, folder)
     # What the run brought to its computer counts as foreign content: the change waits for her, nothing is changed yet.
+    traffic.clear()
     held = update(task, original, "tabelle.csv", AFTER)
+    assert traffic == ["/take"]  # Original hash check only. The rehearsal doesn't read it again.
     assert held["done"] is False and "Not done yet" in held["status"], held
     assert versions(client, original) == [(1, original)]
     step, = steps(client, task)
     assert (step["state"], step["area"], step["label"], step["names"], step["step"]["back"]) == (
         "proposed", "files", "Neue Fassung speichern", {original: "tabelle.csv"}, "version")
     assert answered(client, step)["state"] == "done"
+    assert traffic == ["/take", "/take"]  # Recheck the bytes on her yes.
     (number, new), _ = versions(client, original)
     assert number == 2 and download(client, new) == AFTER and download(client, original) == BEFORE
     # The same file in the same place, not a second one beside it.

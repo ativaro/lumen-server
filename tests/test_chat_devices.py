@@ -488,6 +488,8 @@ def test_the_desktop_hears_how_a_chat_notice_goes_and_that_it_is_new_again():
         return ok(native.get('/bridge/notifications'))['chat_unread']
 
     assert number() == 3
+    ok(send(carl, direct, 'Antwort'))
+    assert number() == 3
     ok(carl.client.post(f'{CHATS}/{direct}/read', json=dict(seq=seq)))
     assert number() == 1
     # Nor what she has archived.
@@ -669,10 +671,10 @@ def test_opening_a_drive_folder_up_from_a_chat_needs_the_right_to_change_shares(
     owner, user, device, native, carl = desktop_of('Carl', ['chat', 'drive', 'drive_sharing'])
     ben = person('Ben')
 
-    def shares(who):
+    def shares(who, name='Akten'):
         """Her folder in a chat with Ben: the way to open it up."""
         chat = group(who, ben)
-        thing = folder(who, 'Akten')
+        thing = folder(who, name)
         sent = ok(post(who, chat, ref('folder', thing)))
         message = show(who, chat)['messages'][-1]['id']
         assert sent and ok(who.client.get(f"/api/drive/shares/folder/{thing['id']}"))['members'] == []
@@ -687,7 +689,12 @@ def test_opening_a_drive_folder_up_from_a_chat_needs_the_right_to_change_shares(
     assert link['blind'] == [ben.id] and 'share' not in link, 'no button that would be refused'
     assert ok(anna.client.get(f"/api/drive/shares/folder/{thing['id']}"))['members'] == []
     rights(anna.client, identity, ['chat', 'drive', 'drive_sharing'])
-    assert links(phone, chat, message)[0]['share'] is True
+    link, = links(phone, chat, message)
+    assert link['share'] is True and link['blind'] == [ben.id]
+    assert phone.client.post(path, json=dict(ref('folder', thing), people=[])).status_code == 409
+    assert ok(phone.client.post(path, json=ref('folder', thing) | dict(people=link['blind']))) == dict(people=[ben.id])
+    # Older clients send just the reference.
+    chat, message, thing, path = shares(anna, 'Archiv')
     assert ok(phone.client.post(path, json=ref('folder', thing))) == dict(people=[ben.id])
 
     chat, message, thing, path = shares(carl)

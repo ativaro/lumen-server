@@ -136,7 +136,8 @@ async page => {
 
   setup = true;
   await page.goto(origin+'/');
-  await sees('Optional: Lumen läuft auch ganz im Browser.');
+  await sees('Geräte sind optional.');
+  await sees('Für Lumen selbst genügt der Browser.');
   await look('setup');
   assert(errors.length===0, errors.join('\n'));
   return {passed:true};

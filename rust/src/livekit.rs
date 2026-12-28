@@ -19,6 +19,7 @@ use ring::hmac;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{io::Write, os::unix::fs::DirBuilderExt, path::Path, time::Duration};
+use tokio::time::{Instant, timeout_at};
 use uuid::Uuid;
 
 /// A token only opens the door: LiveKit checks it when someone connects and renews it itself while they are in.
@@ -149,11 +150,46 @@ pub(crate) fn meeting_of(room: &str) -> Option<Uuid> {
     room.strip_prefix("lumen-")?.parse().ok()
 }
 
+/// Only rooms in use need a head count, regardless of how many meetings are scheduled.
+/// Check against the room service each time, including from the separate update probe.
+pub(crate) async fn conversations() -> Vec<Uuid> {
+    let Some(live) = load() else { return vec![] };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let Some(answer) = live
+        .list("ListRooms", json!({}), json!({"roomList": true}), deadline)
+        .await
+    else {
+        return vec![];
+    };
+    let rooms = answer["rooms"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|room| room["name"].as_str())
+        .map(|name| live.conversation(name, deadline));
+    futures_util::future::join_all(rooms)
+        .await
+        .into_iter()
+        .flatten()
+        .collect()
+}
+
 fn now() -> i64 {
     jiff::Timestamp::now().as_second()
 }
 
 impl LiveKit {
+    pub(crate) async fn for_request(
+        mut self,
+        db: &crate::access::Database,
+        headers: &axum::http::HeaderMap,
+    ) -> Result<Self, crate::api::ApiError> {
+        if self.ports.is_some() {
+            self.url = db.request_address(headers).await?.replacen("http", "ws", 1);
+        }
+        Ok(self)
+    }
+
     fn mac(&self) -> hmac::Key {
         hmac::Key::new(hmac::HMAC_SHA256, self.secret.as_bytes())
     }
@@ -240,12 +276,23 @@ impl LiveKit {
     ) -> Result<(), Missed> {
         let room = room(meeting);
         // DeleteRoom asks for the right to create rooms, the others for the right to run this one.
-        let token = self.token(
-            "lumen",
-            "",
-            json!({"room": room, "roomAdmin": true, "roomCreate": true}),
-        );
         body["room"] = json!(room);
+        self.request(
+            method,
+            body,
+            json!({"room": room, "roomAdmin": true, "roomCreate": true}),
+        )
+        .await
+        .map(|_| ())
+    }
+
+    async fn request(
+        &self,
+        method: &str,
+        body: Value,
+        grant: Value,
+    ) -> Result<reqwest::Response, Missed> {
+        let token = self.token("lumen", "", grant);
         let answer = reqwest::Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
@@ -261,13 +308,70 @@ impl LiveKit {
             .await
             .map_err(|_| Missed::Unreachable)?;
         match answer.status().as_u16() {
-            200 => Ok(()),
+            200 => Ok(answer),
             404 => Err(Missed::NotThere),
             status => {
                 eprintln!("lumen-backend warning: LiveKit answered {method} with {status}");
                 Err(Missed::Unreachable)
             }
         }
+    }
+
+    // The room list and all rosters share one deadline. A failed roster never
+    // discards the answers for other rooms or holds a repair update indefinitely.
+    async fn list(
+        &self,
+        method: &str,
+        body: Value,
+        grant: Value,
+        deadline: Instant,
+    ) -> Option<Value> {
+        for left in (1..=3).rev() {
+            let now = Instant::now();
+            if now >= deadline {
+                break;
+            }
+            let attempt = self.list_once(method, body.clone(), grant.clone());
+            match timeout_at(now + (deadline - now) / left, attempt).await {
+                Ok(Ok(answer)) => return Some(answer),
+                Ok(Err(Missed::NotThere)) => return None,
+                _ => (),
+            }
+        }
+        eprintln!("lumen-backend warning: could not check active meetings ({method})");
+        None
+    }
+
+    async fn list_once(&self, method: &str, body: Value, grant: Value) -> Result<Value, Missed> {
+        let answer = self.request(method, body, grant).await?;
+        let bytes = answer.bytes().await.map_err(|_| Missed::Unreachable)?;
+        serde_json::from_slice(&bytes).map_err(|_| Missed::Unreachable)
+    }
+
+    /// A pass, an open window or even a participant still joining is not a conversation.
+    async fn conversation(&self, room: &str, deadline: Instant) -> Option<Uuid> {
+        let meeting = meeting_of(room)?;
+        let answer = self
+            .list(
+                "ListParticipants",
+                json!({"room": room}),
+                json!({"room": room, "roomAdmin": true}),
+                deadline,
+            )
+            .await?;
+        let mut people = answer["participants"]
+            .as_array()?
+            .iter()
+            .filter_map(|person| {
+                if person["state"] != "ACTIVE" && person["state"] != 2 {
+                    return None;
+                }
+                let id = person["identity"].as_str()?;
+                Uuid::parse_str(id.strip_prefix("guest:").unwrap_or(id)).ok()?;
+                Some(id)
+            });
+        let first = people.next()?;
+        people.any(|id| id != first).then_some(meeting)
     }
 
     /// The claims of a token signed with this key pair, run out or not; nothing for any other text.

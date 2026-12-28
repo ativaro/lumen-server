@@ -15,7 +15,8 @@ async (page, screenshot) => {
   const members = [anna, ben].map(row => ({ id: row.id, since: 0, read: 0, delivered: 0 }));
   const head = { id: chatId, kind: 'group', name: 'Umzug Büro', icon: 'house', muted: false, members };
   const messages = [{ id: '70000000-0000-4000-8000-000000000001', seq: 1, sender: ben.id, text: 'Der Aufzug ist geklärt.', note: null, about: null, created: new Date(Date.now() - 600000).toISOString() }];
-  const meeting = { id: 'a0000000-0000-4000-8000-000000000001', chat: chatId, title: 'Dachsanierung', starts: '2027-01-12T17:30:00Z', created: new Date().toISOString(), by: ben.id, host: false, key: 'synthetic-guest-key', script: false, recording: false, date: null };
+  const main_address = 'https://main.invalid';
+  const meeting = { main_address, id: 'a0000000-0000-4000-8000-000000000001', chat: chatId, title: 'Dachsanierung', starts: '2027-01-12T17:30:00Z', created: new Date().toISOString(), by: ben.id, host: false, key: 'synthetic-guest-key', script: false, recording: false, date: null };
   const running = { ...meeting, id: 'a0000000-0000-4000-8000-000000000002', title: '', starts: null };
   const account = (n, more) => ({ id: '50000000-0000-4000-8000-00000000000' + n, title: 'Konto ' + n, address: 'konto' + n + '@test.invalid', preferences: {}, revision: 1, ...more });
   let accounts = [account(1), account(2)], refusing = false, desktop = false, broken = false, live = false, reads = 0;
@@ -74,7 +75,7 @@ async (page, screenshot) => {
   assert(draft.account_id === account(2).id, 'her default account: ' + draft.account_id);
   assert(draft.subject === 'Einladung: Dachsanierung', draft.subject);
   assert(/Wann: Dienstag, 12\. Januar 2027.*\d\d:30 (MEZ|GMT|UTC)/.test(draft.body), 'day, time and zone: ' + draft.body);
-  assert(draft.body.includes(origin + '/gast#synthetic-guest-key'), 'the guest link: ' + draft.body);
+  assert(draft.body.includes(main_address + '/gast#synthetic-guest-key'), 'the guest link: ' + draft.body);
   // The Inbox opens it as a draft of hers, with the words in it.
   await page.getByRole('textbox', { name: 'Betreff', exact: true }).waitFor();
   assert(await page.getByRole('textbox', { name: 'Betreff', exact: true }).inputValue() === draft.subject, 'the draft is open');

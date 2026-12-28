@@ -3,7 +3,7 @@ import {ChevronDown, LoaderCircle} from 'lucide-react';
 import {api} from './api';
 import {tr} from './i18n';
 import {providers, choiceOf, localAddress, isAddress, originOf} from './provider-options';
-import {AddressApproval, notApproved} from './provider-approval-hint';
+import {ProviderKeyHint, AddressApproval, notApproved} from './provider-approval-hint';
 import {ModelPlace, OwnModelNotes, computerAddress, shownAddress, type Computer, type OwnModel} from './own-model';
 import {engineReady} from './engine-program';
 
@@ -30,7 +30,7 @@ const words = (part:'vision'|'fallback') => part === 'vision' ? {
   stays:tr('Nach dem Speichern bleibt dieser Ersatz unabhängig von späteren Änderungen am Gesprächszugang.'), model:tr('Ersatzmodell'),
   save:tr('Ersatzmodell prüfen und speichern'), saving:tr('Ersatzmodell wird geprüft …'), off:tr('Ersatz entfernen'),
   checking:tr('Das Ersatzmodell wird geprüft. Bei einem langsamen Modell kann das länger dauern; mit „Abbrechen“ brichst du ab.'),
-  sends:tr('Eine kurze Testanfrage ohne deine Inhalte.') + ' ' + tr('Es gelten die Kosten deines Anbieters.'),
+  sends:tr('Lumen kann mehrere kurze Testanfragen ohne deine Inhalte senden.'),
   saved:tr('Ersatzmodell gespeichert.'), removed:tr('Ersatzmodell entfernt.'),
 };
 
@@ -152,6 +152,7 @@ export function BesideSetup({part, computers, connection, suggestions=[], admin,
        </div></div>}
       {!computer&&<label>{local?tr('API-Schlüssel · optional'):text.key}<input type="password" autoComplete="off" spellCheck={false} value={key} placeholder={retained?tr('Gespeicherten Schlüssel behalten'):local?tr('Nur falls dein Programm einen verlangt'):tr('API-Schlüssel einfügen')} onChange={e=>{setKey(e.target.value);setModels([]);}}/>
        <small>{retained?text.keep:tr('Es wird kein Schlüssel einer anderen Verbindung übernommen.')}</small></label>}
+      <ProviderKeyHint choice={choice} address={address}/>
       {(choice==='custom'||choice==='ollama')&&<label>{text.address}<input type="url" required value={base} onChange={e=>{setBase(e.target.value);setKey('');setModels([]);setError('');}} placeholder={tr("https://dein-anbieter.example/v1")}/></label>}
      </>}
      <label className="full">{text.model}<input ref={modelInput} required list={part+'-models'} value={model} onChange={e=>setModel(e.target.value)} placeholder={tr('Modell-ID auswählen oder eingeben')}/>
@@ -168,7 +169,7 @@ export function BesideSetup({part, computers, connection, suggestions=[], admin,
     <button type="button" className="secondary" onClick={()=>{focusSubmit.current=true;saveRequest.current?.abort();}}>{tr('Abbrechen')}</button>
    </div>}
   </form>
-  <p className="muted">{local&&part==='fallback'?tr('Eine kurze Testanfrage ohne deine Inhalte.'):text.sends}</p>
+  <p className="muted">{text.sends}{part==='fallback'&&!local&&' '+tr('Es gelten die Kosten deines Anbieters.')}</p>
   {error&&<p className="error" role="alert">{error}</p>}{!local&&approval}{message&&<p role="status">{message}</p>}{cancelled&&<p role="status">{tr('Abgebrochen.')}</p>}
   {/* The image model does no tasks: what a run needs of a window says nothing about it. */}
   {part==='fallback'&&saved.configured&&<OwnModelNotes own={saved.own_model} retest={tr('Klick danach auf „Ersatzmodell prüfen und speichern“.')}/>}

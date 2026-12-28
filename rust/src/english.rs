@@ -12,14 +12,14 @@ use axum::{
 use serde_json::Value;
 use std::{collections::HashMap, sync::LazyLock};
 
-/// Whether the person set Lumen to English. The web interface stores the choice (`web/src/sync-preferences.tsx`).
+/// An explicit choice wins over the first browser report. Unvisited accounts keep German.
 pub(crate) async fn chosen(tx: &mut RequestTransaction) -> Result<bool, sqlx::Error> {
-    let english: Option<bool> = sqlx::query_scalar(
-        "SELECT coalesce(profile->>'language'='en',false) FROM sync_preferences WHERE user_id=lumen_uid()",
+    sqlx::query_scalar(
+        "SELECT coalesce((SELECT profile->>'language' FROM sync_preferences WHERE user_id=lumen_uid()),
+                         (SELECT language FROM notification_preferences WHERE user_id=lumen_uid()), 'de') = 'en'",
     )
-    .fetch_optional(tx.connection())
-    .await?;
-    Ok(english.unwrap_or(false))
+    .fetch_one(tx.connection())
+    .await
 }
 
 /// A text of the program in the person's language.

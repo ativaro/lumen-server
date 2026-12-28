@@ -545,7 +545,7 @@ pub(crate) async fn ends(
 
 /// Before any card: a run stops only a task of hers that is in her list, still runs and is not the asking run itself
 /// or a part of it. Returns that task.
-pub(crate) async fn check_stop(call: &mut ToolCall) -> Result<Uuid, ApiError> {
+async fn prepare_stop(call: &mut ToolCall) -> Result<(Uuid, (i64, i64, bool)), ApiError> {
     // Only a run stops here: a paired program has its own cancel, and no run of its own to leave out.
     let own = call.task_id().ok_or_else(denied)?;
     let id = call.arguments["task"]
@@ -578,14 +578,33 @@ pub(crate) async fn check_stop(call: &mut ToolCall) -> Result<Uuid, ApiError> {
             StatusCode::CONFLICT,
             "Der Auftrag läuft nicht mehr. Es gibt nichts zu stoppen.",
         )),
-        Some(_) => Ok(id),
+        Some(_) => Ok((id, ends(&mut call.request, id).await?)),
     }
 }
 
 /// `lumen_code_control` with a `task`: the app's stop button, from a run.
-pub(crate) async fn stop_by_run(db: &Database, mut call: ToolCall) -> Result<Value, ApiError> {
-    let id = check_stop(&mut call).await?;
-    let (waiting, wakes, commands) = ends(&mut call.request, id).await?;
+pub(crate) async fn stop_by_run(
+    db: &Database,
+    call: ToolCall,
+    operation: Option<Uuid>,
+) -> Result<Value, ApiError> {
+    crate::acts::staged(
+        db,
+        call,
+        operation,
+        |_, call| Box::pin(prepare_stop(call)),
+        |call, (id, affected)| finish_stop(db, call, id, affected),
+    )
+    .await
+}
+
+async fn finish_stop(
+    db: &Database,
+    mut call: ToolCall,
+    id: Uuid,
+    affected: (i64, i64, bool),
+) -> Result<Value, ApiError> {
+    let (waiting, wakes, commands) = affected;
     call.note(json!({"stands":true})).await?;
     if let Some(task) = call.task_id().filter(|_| !call.allowed()) {
         crate::access::leased(&mut call.request, task).await?;

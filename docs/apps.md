@@ -1,5 +1,10 @@
 # Further web apps
 
+After sign-in the web apps send the account ID with API requests, including file transfers.
+The session still determines access. If another tab has switched accounts, the server rejects the
+request before reading or writing on behalf of the new account and the page reloads. Signing out
+stops transfers. Clients without the optional `X-Lumen-Account` header continue as before.
+
 ## Projects
 
 A project brings together deliberately chosen materials, conversations and tasks.
@@ -200,7 +205,7 @@ question, or a guest reads along by now, it stays with the task and says why. Wi
 A run that works for a chat (of a routine or of a wake on `chat.message` or `meeting.ended`) stands in that chat’s
 “Only me” of the person (`chat::job`): its card with Allow, its result and, while something waits for them, a dot on
 the Lumen button; its notification leads there. Nobody else in the chat sees any of it. Their next question there
-continues their own conversation, not the job, unless they answer the job with “Reply”, offered where nothing followed
+continues their own conversation even if the history is still loading. They can answer the job with “Reply”, offered where nothing followed
 it. A run that came on its own into a conversation they did not begin there with their own “Only me” question stays a
 job, also after they answered it once: it never holds the input, and a question continues at the end of that
 conversation once that is done (while it still works, a new conversation begins). Standing there gives the run
@@ -255,7 +260,12 @@ open one takes over only the next time a chat is opened. By itself only what was
 if the sign-in expires, after signing in again it is there with “Not sent.” and “Send again”.
 “Sign out” deletes this account's outbox and drafts on the device (`web/src/chat-outbox.ts`, probes
 `web/tests/chat-outbox.test.ts` and `web/tests/chat-account.browser.js`). Without a connection the browser can show the stored chat list and the
-local copies of the messages. For missing images, files and further messages it needs the connection.
+local copies of the messages. Once a chat is in the list, Send and Enter work even while its history
+is loading. New messages wait behind the restored outbox. Only a valid message number or task ID
+confirms delivery. For a correction the server must also confirm the new words, either in the receipt
+or in the history under the same key. The outbox shows the message until the chat shows it in its place. A private question
+waits only in Lumen’s column. The list alone never marks messages as read.
+For missing images, files and further messages the browser needs the connection.
 
 Before sending, text, links and reply reference stay per account and chat on the device. Chosen files,
 videos too, and voice messages are back under the input field after a chat change or reload.
@@ -471,9 +481,16 @@ trash; it does not appear in the others' Drive, and a removed person loses acces
 
 For each new message a notification arises for every other member who has not muted the chat (one
 per chat, the newer replaces it): name and group, never the wording. Whoever is named in a group gets
-instead the notification about the mention, one of its own per chat that leads to the message. Both are done
-as soon as the person reads the chat, writes or leaves it, or after changing and taking back nothing waits for them
-any more; a mention that only came into something already read through a change is also settled by viewing. To the iPhone, into the
+instead a separate notification that leads to the mention. Reading settles each notification when nothing
+it covers remains unread. Leaving, editing and withdrawing can also clear it. Viewing the chat settles
+a mention added to words already read. Writing in a chat or thread, replying from a notification and sending
+through Lumen advance the read mark only when no unread message from someone else would be skipped.
+Writing alone never settles notifications. Jumping to a message or to the newest page leaves unread
+messages alone, as do gaps above the page and unread replies hidden behind a thread preview. Open the
+thread to see its replies. The browser reports an individual Lumen answer when it comes into view.
+Fetching a chat in the background does not clear the notification. Own messages, withdrawals and
+system notes never count as unread. A private question to Lumen does not read the chat.
+To the iPhone, into the
 browser and to the desktop it goes according to your own choice under “Chat and other notifications” and with quiet time.
 Without a choice of your own every message goes out promptly, from a group as from a chat of two, also a reply in
 a thread. A group is made quiet with “Mute”: it then only speaks up when someone names the person with
@@ -538,8 +555,20 @@ back, in the meeting card of the chat, “Event in the calendar” (`date` in `G
 identifier of the appointment is derived from meeting and person; the same request again creates nothing twice. If
 someone cancels the meeting before its time begins, or someone leaves or loses the group, this person's appointment
 goes into the calendar's trash (restorable there). A meeting that has begun leaves its appointment
-in place. An error in a person's calendar does not prevent the meeting. There is no rescheduling (cancel and schedule
-anew) and no declining an invitation; whoever comes into the chat only later gets no appointment.
+in place. An error in one calendar leaves the meeting and the invitation in the chat intact. The scheduling
+dialog names the people whose calendar entries failed (`calendar_failed`). When Lumen schedules the meeting
+after approval, the organizer sees those names in the private response and receipt. They are never part
+of the shared invitation. There is no automatic retry. There is no declining an invitation.
+Whoever joins the chat later gets no appointment.
+
+The organizer can move a scheduled meeting by moving the original single, timed appointment to another
+future time. The chat card and reminders follow the move, and the other members are told each time
+unless they have muted the chat. The start time is shared, but each person
+keeps their own duration, even when the organizer changes theirs first. Other members' copies follow
+only if they are still single, timed appointments at the previous meeting start and outside the trash.
+The same rules apply when you take back a move. Deleting or restoring the appointment, making it a series
+or an all-day event, cancelling one occurrence or moving it into the past affects only the calendar.
+To cancel for everyone, use the meeting's cancel button in Chat.
 
 The guest link (`/gast#…`) leads without an account into exactly this
 meeting: title, who invites, time, then name and lobby. Otherwise a guest sees nothing of Lumen, not the chat
@@ -549,7 +578,7 @@ LiveKit secret; a new secret changes all links.
 Limits: there is no waiting room. “Remove” alone does not lock out: whoever is still a member or has the link comes
 back; locking out means removing from the chat or renewing the link. Afterwards the old access token still suffices for up to
 ten minutes, because a self-run LiveKit does not revoke it. Whoever was removed from the chat knows the
-guest link until it is renewed. Rescheduling means cancelling and scheduling anew.
+guest link until it is renewed. The same guest link shows the new time after a move.
 
 **Recording.** Every member with an account can press “Record” in the meeting (guests cannot); everyone sees the whole
 time that it is being recorded and by whom (an attribute of the participant that only the server sets). The recording
@@ -592,8 +621,9 @@ skill (`server/skills/lumen-chat/SKILL.md`), not in the page code. It is also av
 by hand. Routines already created keep their earlier text. Lumen writes with
 `lumen_chat_write` only after permission. The chat shows its
 reply to the note as a minutes card. Its button “Prepare request” puts a sentence into the person’s own Lumen column
-(tasks, events, email drafts, asking again; theirs to change) and nothing starts until they send it. A draft of theirs
-stays as it is; the reference to the minutes stays with the draft it was set for and is sent only with it. People do not
+(tasks, events, email drafts, asking again; theirs to change) and nothing starts until they send it. The suggestion follows any text already
+in the draft. The column identifies the minutes by message number even when that message is outside the
+loaded page and keeps that reference with the draft until it is removed or sent. Preparing the same request again preserves edits. People do not
 reply to the note. While the transcript runs, “What did I miss?” in the meeting asks Lumen beside it, only for the asking person;
 closing Lumen's column leads back to the meeting.
 

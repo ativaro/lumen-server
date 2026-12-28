@@ -14,6 +14,10 @@ async page=>{
   await page.goto(`${fixture}?own&page&touch=${touch}&agent=${encodeURIComponent(agent)}`);
   await page.getByRole('heading',{name:'Dieses Gerät einrichten'}).waitFor();
   const open=await page.locator('details[open]>summary').allTextContents();
+  if(name==='Linux'){
+   const text=await page.locator('details[open]').innerText();
+   if(!/Arch Linux.*CachyOS.*KDE Plasma.*Browser/s.test(text)||/Ubuntu|Debian/.test(text))throw Error('Desktop prerequisites and browser alternative');
+  }
   if(open.join()!==name)throw Error(`${agent}: opened ${open}`);
   if(await page.locator('details').count()!==5)throw Error('A guide is missing');
  }

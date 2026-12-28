@@ -12,7 +12,7 @@ from rust_tool_fixture import drive_tools as drive_tools, invoke, running
 from test_auth import account
 from test_inbox import setup
 from test_rust_api import auth, rust_server as rust_server
-from test_rust_mcp_oauth import ends
+from test_rust_mcp_oauth import CALLBACK, ends
 from test_rust_mcp_watch import OAuthFixture, peer as peer
 from test_rust_service_client import connected
 
@@ -129,7 +129,8 @@ def test_an_ended_sign_in_is_told_once_and_an_outage_is_not(peer, rust_server):
     google = Google(peer)
     owner, user, service = connected(peer, headers={}, oauth=True)
     store = OAuthFixture(service["id"], user, service["revision"])
-    store.write(dict(client=dict(client_id="synthetic-client", token_endpoint_auth_method="none"),
+    store.write(dict(client=dict(client_id="synthetic-client", token_endpoint_auth_method="none",
+                                 redirect_uris=[CALLBACK]),
                      metadata=dict(token_endpoint=peer["origin"] + "/token")))
     valid = store.read() | dict(tokens=dict(access_token="synthetic-mcp-secret", token_type="Bearer",
                                             refresh_token="synthetic-refresh"), expires_at=time.time() + 3600)

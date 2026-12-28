@@ -9,7 +9,8 @@ async (page, origin) => {
     const req=route.request(),url=new URL(req.url()),path=url.pathname.slice(4),method=req.method(),body=req.postDataJSON();
     const reply=value=>route.fulfill({json:value});
     if(method!=='GET')writes.push([method,path]);
-    if(path==='/me')return reply({user:{id:'demo',name:'Demo',csrf:'fixture',admin:false},can_create:true});
+    if(path==='/me')return reply({time_zone:'America/New_York',user:{id:'demo',name:'Demo',csrf:'fixture',admin:false},can_create:true});
+    if(path==='/code-library/clock-preview')return reply({next_runs:['2027-01-04T08:00:00Z']});
     if(path==='/code-library/capabilities')return reply({triggers:{manual:{},clock:{}},kinds:{notify:{title:'Mich informieren',group:'Handeln',description:'Mitteilung anzeigen'},ai:{title:'KI befragen',group:'Verarbeiten',description:'Text verarbeiten'}},legacy_version2:{kinds:[]}});
     if(path==='/code-library'&&method==='GET'){
       const kind=url.searchParams.get('kind');queries.push(kind);
@@ -96,13 +97,20 @@ async (page, origin) => {
   // Reopen a previously tested, timed workflow and explicitly activate it.
   await page.setViewportSize({width:1080,height:940});await button('Automationen',nav).click();
   const plan=JSON.parse(entry.definition.flow);
-  plan.nodes[0].config=JSON.stringify({kind:'text',text:'',trigger:{kind:'clock',timezone:'Europe/Zurich',clock:{kind:'daily',time:'09:00',date:'2026-11-19',days:[0],month_day:1,minutes:60}}});
+  plan.nodes[0].config=JSON.stringify({kind:'text',text:'',trigger:{kind:'clock',clock:{kind:'daily',time:'09:00',date:'2026-11-19',days:[0],month_day:1,minutes:60}}});
   entry.definition.flow=JSON.stringify(plan);trigger.test_run_id='tested';
   await page.locator('[data-select-entry]').first().click();
   await button('Aktivieren',editor).click();await button('Pausieren',editor).waitFor();
   check(!await button('mein Team informiert ist',editor).isEnabled(),'active flow read only');
   await button('Pausieren',editor).click();await button('Aktivieren',editor).waitFor();
   check(activation===2&&queries.includes('tool')&&errors.length===0,'navigation and explicit activation: '+JSON.stringify({activation,queries,errors}));
+  await editor.getByRole('button',{name:/Auslöser · Jeden Tag/}).click();
+  check(await page.getByLabel('Zeitzone',{exact:true}).inputValue()==='Europe/Zurich','Old clock moved to the account zone');
+  await button('Übernehmen').click();
+  await editor.locator('.lc-create-context summary').click();
+  await name.fill('Old clock');
+  await editor.getByText('Pausiert · Gespeichert',{exact:true}).waitFor();
+  check(entry.definition.flow===JSON.stringify(plan),'Renaming rewrote the saved clock');
   // A run that waits for her says so on the automation and leads to the card.
   const card='20000000-0000-4000-8000-000000000002';
   runs=[{id,state:'running',cursor:1,value:{steps:[{state:'completed'},{state:'waiting_approval',waiting:card}]}}];

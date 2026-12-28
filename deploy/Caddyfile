@@ -1,11 +1,15 @@
 {
  auto_https disable_redirects
  admin off
- # With an IP address as web address the installer puts the matching default_sni here; else no file matches.
- import /config/lumen-global*.caddy
+ {$LUMEN_SNI:import /config/lumen-global*.caddy}
+ on_demand_tls {
+  ask http://{$LUMEN_API_UPSTREAM:lumen-proxy-api:8090}/api/internal/server-addresses/certificate
+ }
 }
-{$LUMEN_WEB_ADDRESS} {
- {$LUMEN_WEB_TLS}
+(lumen) {
+ handle /api/internal/server-addresses/* {
+  respond 404
+ }
  encode zstd gzip
  header {
   X-Content-Type-Options nosniff
@@ -46,11 +50,9 @@
    header_up X-Forwarded-Proto {$LUMEN_PROXY_SCHEME}
   }
  }
- # Without an own domain Lumen issues the certificate itself. Devices fetch the public root of that authority here: this
- # one file and nothing else of /data, where the private key lies next to it. The entrypoint names the folder only in that
- # case; with a public certificate the address answers 404.
+ # Additional addresses always use Lumen's CA. Offer its public root only, never the key beside it.
  handle /lumen-server-ca.crt {
-  root * {$LUMEN_CA_FOLDER:/var/empty}
+  root * {args[0]}
   rewrite * /root.crt
   header Content-Type application/x-x509-ca-cert
   file_server
@@ -86,3 +88,17 @@
   file_server
  }
 }
+
+{$LUMEN_WEB_ADDRESS} {
+ {$LUMEN_WEB_TLS}
+ import lumen {$LUMEN_INSTALLATION_CA:/var/empty}
+}
+(additional) {
+ https://:{$LUMEN_EXTRA_PORT:443} {
+  tls internal {
+   on_demand
+  }
+  import lumen {$LUMEN_CA_FOLDER:/var/empty}
+ }
+}
+{$LUMEN_EXTRA_SITE}

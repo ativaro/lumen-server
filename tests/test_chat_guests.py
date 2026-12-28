@@ -103,6 +103,18 @@ def every_way(key, message=None):
             stranger().post(f"{GUEST}/meeting", json=dict(key=key)))
 
 
+def test_a_guest_link_uses_the_main_address(isolated_database, people):
+    from test_server_address_links import MAIN, addresses
+
+    anna, ben, _ = people
+    chat = group(anna, ben)
+    addresses()
+    guest = invite(anna, chat)
+    listed, = show(anna, chat)["guests"]
+    assert listed["key"] == guest["key"]
+    assert guest["main_address"] == listed["main_address"] == MAIN
+
+
 def test_a_guest_reads_and_writes_and_the_members_are_told(people):
     anna, ben, cleo = people
     chat = group(anna, ben)
@@ -232,7 +244,7 @@ def test_the_preview_is_exactly_what_the_guest_gets(people):
         assert ok(member.client.get(f"{CHATS}/{chat}/guests/{guest['id']}/view")) == ahead["view"]
     # Only who invited gets the link, to copy it again.
     assert ok(anna.client.get(f"{CHATS}/{chat}"))["guests"] == [
-        dict(id=guest["id"], name="Frau Keller", key=guest["key"])]
+        dict(id=guest["id"], name="Frau Keller", key=guest["key"], main_address=guest["main_address"])]
     assert ok(ben.client.get(f"{CHATS}/{chat}"))["guests"] == [dict(id=guest["id"], name="Frau Keller")]
 
 

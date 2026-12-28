@@ -14,6 +14,16 @@ pub(crate) fn validate_id(id: &str) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn saved_id(output: &str) -> Result<String> {
+    let id = output
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find_map(|row| row["snapshot_id"].as_str().map(str::to_owned))
+        .context("Sicherungsnachweis fehlt.")?;
+    validate_id(&id)?;
+    Ok(id)
+}
+
 pub(crate) trait Repository {
     async fn restic(&self, args: &[&str]) -> Result<String>;
 
@@ -28,22 +38,22 @@ pub(crate) trait Repository {
         }
         args.push(source.to_str().context("Ungültige Quelle.")?);
         let output = self.restic(&args).await?;
-        let id = output
-            .lines()
-            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-            .find_map(|row| row["snapshot_id"].as_str().map(str::to_owned))
-            .context("Sicherungsnachweis fehlt.")?;
-        validate_id(&id)?;
+        let id = saved_id(&output)?;
         self.restic(&["check", "--read-data"]).await?;
         Ok(id)
     }
 
     async fn restore_verified(&self, id: &str, root: &Path) -> Result<()> {
+        self.restore_tree(id, root, root).await
+    }
+
+    async fn restore_tree(&self, id: &str, source: &Path, root: &Path) -> Result<()> {
         validate_id(id)?;
+        let sub = source.to_str().context("Ungültiger Quellpfad.")?;
         let dir = root.to_str().context("Ungültiges Ziel.")?;
         self.restic(&[
             "restore",
-            &format!("{id}:{dir}"),
+            &format!("{id}:{sub}"),
             "--target",
             dir,
             "--verify",

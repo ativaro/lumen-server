@@ -163,7 +163,7 @@ async fn location(
         header: record.try_get("header")?,
     })
 }
-async fn target(tx: &mut RequestTransaction) -> Result<String, ApiError> {
+async fn target(tx: &mut RequestTransaction) -> Result<Location, ApiError> {
     let target = tx.app_data_target().await?;
     let location = location(tx, &target, "inbox-preflight", false).await?;
     // Files of the apps may stay local (docs/storage.md), unless the server keeps all content elsewhere.
@@ -177,13 +177,26 @@ async fn target(tx: &mut RequestTransaction) -> Result<String, ApiError> {
             "Bitte zuerst zusätzlichen geprüften Speicher einrichten.",
         ));
     }
+    Ok(location)
+}
+
+// Only the real write can open the storage key or make a directory.
+pub(crate) fn storage(location: Option<Location>) -> Result<(), ApiError> {
+    let Some(location) = location else {
+        return Ok(());
+    };
     let config = crate::file_storage::config(location.config.as_deref())?;
     if location.kind == "s3" {
         crate::file_storage::s3_target(&location, &config)?;
     } else {
-        crate::file_storage::local_target(&location, &config, external, true)?;
+        crate::file_storage::local_target(
+            &location,
+            &config,
+            crate::storage_admin::external_only(),
+            true,
+        )?;
     }
-    Ok(target)
+    Ok(())
 }
 async fn marker(
     tx: &mut RequestTransaction,
@@ -247,7 +260,10 @@ pub(crate) fn tool_body(mut value: Value, operation: Uuid) -> Result<Body, ApiEr
         .check(false)
 }
 
-pub(crate) async fn prepare(tx: &mut RequestTransaction, body: &Body) -> Result<Value, ApiError> {
+pub(crate) async fn prepare(
+    tx: &mut RequestTransaction,
+    body: &Body,
+) -> Result<(Value, Option<Location>), ApiError> {
     crate::inbox_metadata::lock(tx).await?;
     let signature = body.fingerprint(false)?;
     source(tx, body, &Value::Null).await?;
@@ -263,6 +279,7 @@ pub(crate) async fn prepare(tx: &mut RequestTransaction, body: &Body) -> Result<
     .bind(id)
     .fetch_optional(tx.connection())
     .await?;
+    let mut store = None;
     let current = if let Some(existing) = existing {
         if existing.0["fingerprint"] != signature {
             return Err(CHANGED);
@@ -278,11 +295,11 @@ pub(crate) async fn prepare(tx: &mut RequestTransaction, body: &Body) -> Result<
                 "Maximal 500 Inbox-Aufgaben einschließlich Papierkorb und begonnener Anlagen.",
             ));
         }
-        let target = target(tx).await?;
+        let target = &store.insert(target(tx).await?).target;
         sqlx::query_scalar::<_,SqlJson<Value>>("INSERT INTO inbox_tasks(id,owner_id,operation_id,fingerprint,title,due,body_target,body_key,body_size,body_sha256,source_id) VALUES($1,lumen_uid(),$2,$3,$4,$5::text::date,$6,$7,$8,$9,$10) RETURNING to_jsonb(inbox_tasks)")
             .bind(id).bind(body.operation_id).bind(signature).bind(&body.title).bind(&body.due).bind(target).bind(format!("inbox-{}",id.simple())).bind(body.body.len() as i32).bind(digest(body.body.as_bytes())).bind(body.source_id).fetch_one(tx.connection()).await?.0
     };
-    Ok(current)
+    Ok((current, store))
 }
 
 pub(crate) async fn write_pending(
@@ -314,7 +331,8 @@ pub(crate) async fn publish(tx: &mut RequestTransaction, id: Uuid) -> Result<Val
 
 async fn create_in(db: &Database, headers: &HeaderMap, body: Body) -> Result<Value, ApiError> {
     let mut tx = begin(db, headers, &Method::POST).await?;
-    let current = prepare(&mut tx, &body).await?;
+    let (current, store) = prepare(&mut tx, &body).await?;
+    storage(store)?;
     tx.commit().await?;
     if current["state"] == "ready" {
         return Ok(metadata(current));
@@ -337,7 +355,8 @@ pub(crate) async fn stage(
     tx: &mut RequestTransaction,
     id: Uuid,
     body: &Body,
-) -> Result<(Value, Option<Value>), ApiError> {
+) -> Result<(Value, Option<Value>, Option<Location>), ApiError> {
+    let mut store = None;
     let signature = body.fingerprint(true)?;
     lock(tx, format!("inbox-task-edit:{id}")).await?;
     let current = row(tx, id).await?;
@@ -352,7 +371,7 @@ pub(crate) async fn stage(
             return Err(CHANGED);
         }
         if prior.0["state"] == "published" {
-            return Ok((current, None));
+            return Ok((current, None, None));
         }
         prior.0
     } else {
@@ -362,7 +381,7 @@ pub(crate) async fn stage(
             return Err(CHANGED);
         }
         source(tx, body, &current["source_id"]).await?;
-        let target = target(tx).await?;
+        let target = &store.insert(target(tx).await?).target;
         sqlx::query_scalar::<_,SqlJson<Value>>("INSERT INTO inbox_task_edits(id,owner_id,task_id,expected_revision,fingerprint,target_id,object_key,body_size,body_sha256) VALUES($1,lumen_uid(),$2,$3,$4,$5,$6,$7,$8) ON CONFLICT DO NOTHING RETURNING to_jsonb(inbox_task_edits)")
             .bind(body.operation_id).bind(id).bind(body.revision).bind(signature).bind(target).bind(format!("inbox-edit-{}",body.operation_id.simple())).bind(body.body.len() as i64).bind(digest(body.body.as_bytes())).fetch_optional(tx.connection()).await?.ok_or(CHANGED)?.0
     };
@@ -377,7 +396,7 @@ pub(crate) async fn stage(
         false,
     )
     .await?;
-    Ok((current, Some(prior)))
+    Ok((current, Some(prior), store))
 }
 
 /// Second half, in a transaction of its own and with a write slot: the object is written and the task points to it,
@@ -451,7 +470,8 @@ async fn edit_in(
     body: Body,
 ) -> Result<Value, ApiError> {
     let mut tx = begin(db, headers, &Method::PUT).await?;
-    let (current, edit) = stage(&mut tx, id, &body).await?;
+    let (current, edit, store) = stage(&mut tx, id, &body).await?;
+    storage(store)?;
     tx.commit().await?;
     let Some(edit) = edit else {
         return Ok(metadata(current));

@@ -1,3 +1,4 @@
+import { accountDate, accountZone } from "./account-zone.ts";
 import {validateContents} from './code-content.ts';
 export type Node={id:string;kind:string;title:string;config:string};
 export type SentencePlan={version:2|3;nodes:Node[]};
@@ -39,9 +40,9 @@ export function toolNode(value:{id:string;kind:string;archived:boolean;title:str
  return {...makeNode('tool'),title:value.title+' · Version '+value.revision,config:JSON.stringify({id:value.id,revision:value.revision})};
 }
 export function newRoutine():SentencePlan{
- const start=makeNode('manual'),action=makeNode('ai'),today=new Date();
- const date=[today.getFullYear(),String(today.getMonth()+1).padStart(2,'0'),String(today.getDate()).padStart(2,'0')].join('-');
- start.config=JSON.stringify({kind:'text',text:'',trigger:{kind:'clock',timezone:Intl.DateTimeFormat().resolvedOptions().timeZone,clock:{kind:'weekly',time:'08:30',date,days:[0,1,2,3,4],month_day:1,minutes:60}}});
+ const start=makeNode('manual'),action=makeNode('ai');
+ const date=accountDate();
+ start.config=JSON.stringify({kind:'text',text:'',trigger:{kind:'clock',timezone:accountZone(),clock:{kind:'weekly',time:'08:30',date,days:[0,1,2,3,4],month_day:1,minutes:60}}});
  action.config='Fasse den eingegebenen Text zusammen.';
  return {version:3,nodes:[start,action,makeNode('notify')]};
 }

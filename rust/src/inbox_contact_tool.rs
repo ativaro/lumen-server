@@ -107,6 +107,11 @@ pub(crate) async fn execute(
                 };
                 contact.extend(named);
                 named = contact;
+            } else if named.get("name").is_none_or(Value::is_null) {
+                return Err(ApiError(
+                    axum::http::StatusCode::UNPROCESSABLE_ENTITY,
+                    "Ein neuer Kontakt braucht einen Namen.",
+                ));
             }
             let contact: inbox_contacts::Contact =
                 serde_json::from_value(Value::Object(named)).map_err(|_| invalid())?;

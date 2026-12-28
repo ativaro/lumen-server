@@ -138,6 +138,7 @@ pub(crate) async fn list(
             meeting
         })
         .collect();
+    crate::chat_guests::links(&db, &mut tx, &mut meetings).await?;
     dates::mark(&mut tx, &mut meetings).await?;
     if meetings.iter().any(|meeting| !meeting["ring"].is_null()) {
         let known = chat::names(&mut tx).await?;
@@ -178,9 +179,14 @@ pub(crate) async fn start(
         .transpose()?;
     let mut tx = chat::begin(&db, &headers, Method::POST).await?;
     livekit::load().ok_or(OFF)?;
-    let (id, _) = open(&mut tx, chat, &title, starts, body.key).await?;
+    let (id, _, failed) = open(&mut tx, chat, &title, starts, body.key).await?;
     tx.commit().await?;
-    Ok(Json(json!({"id": id})))
+    // Only the organizer's reply, never the meeting shared with the chat.
+    let mut result = json!({"id": id});
+    if !failed.is_empty() {
+        result["calendar_failed"] = json!(failed);
+    }
+    Ok(Json(result))
 }
 
 /// The meeting of this chat that began at once and is still on.
@@ -196,20 +202,26 @@ pub(crate) async fn running(
     .await?)
 }
 
+/// Serialize inviting the members with a member muting the chat.
+pub(crate) async fn lock(tx: &mut RequestTransaction, chat: Uuid) -> Result<(), ApiError> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('lumen-meeting:'||$1,0))")
+        .bind(chat.to_string())
+        .execute(tx.connection())
+        .await?;
+    Ok(())
+}
+
 /// Sets a meeting in a chat the person is in for `starts`, or begins one now (`None`), which rings the others. `key`
 /// names one that is meant: the same again finds it. Answers the meeting that is meant and whether that is another one,
-/// already on, so that this one was not made.
+/// already on, so that this one was not made. The last value names calendar writes that failed on this request.
 pub(crate) async fn open(
     tx: &mut RequestTransaction,
     chat: Uuid,
     title: &str,
     starts: Option<jiff::Timestamp>,
     key: Option<Uuid>,
-) -> Result<(Uuid, bool), ApiError> {
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('lumen-meeting:'||$1,0))")
-        .bind(chat.to_string())
-        .execute(tx.connection())
-        .await?;
+) -> Result<(Uuid, bool, Vec<String>), ApiError> {
+    lock(tx, chat).await?;
     // Row security answers only a chat the caller is in.
     let (group, name): (bool, String) =
         sqlx::query_as("SELECT kind='group',name FROM chats WHERE id=$1")
@@ -225,7 +237,7 @@ pub(crate) async fn open(
     .fetch_optional(tx.connection())
     .await?;
     if let Some(id) = sent {
-        return Ok((id, false));
+        return Ok((id, false, Vec::new()));
     }
     if starts.is_some_and(|time| time <= jiff::Timestamp::now()) {
         return Err(PAST);
@@ -233,7 +245,7 @@ pub(crate) async fn open(
     if starts.is_none()
         && let Some(id) = running(tx, chat).await?
     {
-        return Ok((id, true));
+        return Ok((id, true, Vec::new()));
     }
     let id = Uuid::new_v4();
     sqlx::query("INSERT INTO chat_meetings(id,chat_id,created_by,title,starts,client_key) VALUES($1,$2,lumen_uid(),$3,$4::text::timestamptz,$5)")
@@ -249,31 +261,39 @@ pub(crate) async fn open(
         chat,
         id,
         group.then_some(name.as_str()),
-        starts.is_some(),
+        if starts.is_some() {
+            "angesetzt"
+        } else {
+            "gestartet"
+        },
+        None,
     )
     .await?;
-    if let Some(time) = starts {
+    let failed = if let Some(time) = starts {
         dates::set(
             tx,
             (chat, id),
             (title, group.then_some(name.as_str())),
             time,
         )
-        .await?;
-    }
+        .await?
+    } else {
+        Vec::new()
+    };
     tx.chat_announce(chat, None).await?;
-    Ok((id, false))
+    Ok((id, false, failed))
 }
 
 /// A Mitteilung to everyone else who has not muted the chat; it is settled when they join or the meeting ends.
 /// One that begins at once also rings them, unless it is their quiet time or one they allowed Lumen ("Ruhe bis")
-/// holds this chat back.
-async fn invite(
+/// holds this chat back. `moved`: the new time of one that was set before; each new time is told anew.
+pub(crate) async fn invite(
     tx: &mut RequestTransaction,
     chat: Uuid,
     meeting: Uuid,
     group: Option<&str>,
-    set: bool,
+    what: &str,
+    moved: Option<&str>,
 ) -> Result<(), ApiError> {
     let known = chat::names(tx).await?;
     let me = tx.session.id;
@@ -281,7 +301,6 @@ async fn invite(
         .get(&me)
         .map(|name| name.chars().take(100).collect())
         .unwrap_or_default();
-    let what = if set { "angesetzt" } else { "gestartet" };
     let (title, body) = match group {
         Some(name) => (
             format!("Besprechung in „{name}“ {what}"),
@@ -304,7 +323,10 @@ async fn invite(
         act_as(tx, person).await?;
         let mut prefs = delivery::settings(tx).await?;
         let mut origin = json!({"kind": "chat", "id": chat, "meeting": meeting});
-        if !set {
+        if let Some(start) = moved {
+            origin["moved"] = json!(start);
+        }
+        if what == "gestartet" {
             // A call is meant for her: to the phone at once, unless she chose otherwise.
             prefs = prefs.for_her("message");
             let (from, until, zone) = prefs.quiet();
@@ -353,8 +375,11 @@ pub(crate) async fn join(
     Path(meeting): Path<Uuid>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
+    let live = livekit::load()
+        .ok_or(OFF)?
+        .for_request(&db, &headers)
+        .await?;
     let mut tx = chat::begin(&db, &headers, Method::POST).await?;
-    let live = livekit::load().ok_or(OFF)?;
     let (chat, host, _) = seen(&mut tx, meeting).await?;
     answered(&mut tx, chat, meeting, true).await?;
     let script: bool = sqlx::query_scalar("SELECT script FROM chat_meetings WHERE id=$1")
@@ -445,8 +470,10 @@ pub(crate) async fn renew(
             .fetch_one(tx.connection())
             .await?;
     tx.chat_announce(chat, None).await?;
+    let mut invitation = json!({"key": live.guest_key(meeting, link)});
+    crate::chat_guests::links(&db, &mut tx, std::slice::from_mut(&mut invitation)).await?;
     tx.commit().await?;
-    Ok(Json(json!({"key": live.guest_key(meeting, link)})))
+    Ok(Json(invitation))
 }
 
 #[derive(Deserialize)]
@@ -621,6 +648,7 @@ pub(crate) struct Entering {
 /// The way into the room for a guest, under the name they give. Their identity says that they are one.
 pub(crate) async fn enter(
     State(db): State<Database>,
+    headers: HeaderMap,
     body: Result<Json<Entering>, JsonRejection>,
 ) -> Result<Json<Value>, ApiError> {
     let Json(body) = body.map_err(|_| invalid())?;
@@ -628,7 +656,10 @@ pub(crate) async fn enter(
     if name.is_empty() {
         return Err(invalid());
     }
-    let live = livekit::load().ok_or(OFF)?;
+    let live = livekit::load()
+        .ok_or(OFF)?
+        .for_request(&db, &headers)
+        .await?;
     let (meeting, found) = guest(&db, &live, &body.key).await?;
     let identity = format!("guest:{}", Uuid::new_v4());
     Ok(Json(entry(&live, meeting, &identity, &name, found.script)))

@@ -132,7 +132,7 @@ const FORWARDED: ApiError = ApiError(
 );
 
 /// One message as the member may see it: a quoted text from before they joined stays away.
-const MESSAGE: &str = "SELECT jsonb_build_object('id',m.id,'seq',m.seq,'lumen',m.lumen,'sender',m.sender_id,'text',m.body,'note',m.note,'about',m.about,'created',m.created,'file',m.file-'id','voice',m.voice,'said',CASE WHEN m.voice IS NOT NULL THEN lumen_chat_said(m) END,'edited',m.edited IS NOT NULL,'withdrawn',m.withdrawn IS NOT NULL,'mentions',m.mentions,'thread',m.thread,'forwarded',CASE WHEN m.withdrawn IS NULL THEN m.forwarded END,'reply',m.reply_to,'quote',CASE WHEN q.id IS NOT NULL THEN jsonb_build_object('sender',q.sender_id,'lumen',q.lumen,'text',CASE WHEN q.note='meeting' THEN '' ELSE left(lumen_chat_words(q),200) END,'file',q.file-'id','voice',q.voice,'withdrawn',q.withdrawn IS NOT NULL)||CASE WHEN q.note IS NULL THEN '{}'::jsonb WHEN q.note='meeting' THEN jsonb_build_object('note',q.note,'meeting',nullif(q.body,'')) ELSE jsonb_build_object('note',q.note) END END,'key',CASE WHEN m.sender_id=lumen_uid() THEN m.client_key END) FROM chat_messages m LEFT JOIN chat_messages q ON q.id=m.reply_to WHERE m.chat_id=$1";
+const MESSAGE: &str = "SELECT jsonb_build_object('id',m.id,'seq',m.seq,'lumen',m.lumen,'sender',m.sender_id,'text',m.body,'note',m.note,'about',m.about,'created',m.created,'file',m.file-'id'-'opened','voice',m.voice,'said',CASE WHEN m.voice IS NOT NULL THEN lumen_chat_said(m) END,'edited',m.edited IS NOT NULL,'withdrawn',m.withdrawn IS NOT NULL,'mentions',m.mentions,'thread',m.thread,'forwarded',CASE WHEN m.withdrawn IS NULL THEN m.forwarded END,'reply',m.reply_to,'quote',CASE WHEN q.id IS NOT NULL THEN jsonb_build_object('sender',q.sender_id,'lumen',q.lumen,'text',CASE WHEN q.note='meeting' THEN '' ELSE left(lumen_chat_words(q),200) END,'file',q.file-'id'-'opened','voice',q.voice,'withdrawn',q.withdrawn IS NOT NULL)||CASE WHEN q.note IS NULL THEN '{}'::jsonb WHEN q.note='meeting' THEN jsonb_build_object('note',q.note,'meeting',nullif(q.body,'')) ELSE jsonb_build_object('note',q.note) END END,'key',CASE WHEN m.sender_id=lumen_uid() THEN m.client_key END) FROM chat_messages m LEFT JOIN chat_messages q ON q.id=m.reply_to WHERE m.chat_id=$1";
 
 pub(crate) async fn begin(
     db: &Database,
@@ -364,17 +364,25 @@ pub(crate) async fn people(
     Ok(Json(json!({"people": people})))
 }
 
-/// How much of a chat its member `me` has not read: what the others wrote and did not take back.
-macro_rules! unread {
+/// One rule for the list, badges, Lumen, notices and the sender's read mark.
+macro_rules! unread_sql {
+    (filter) => {
+        "u.chat_id=me.chat_id AND u.seq>me.read AND u.note IS NULL AND u.withdrawn IS NULL AND u.sender_id<>me.user_id"
+    };
     () => {
-        "(SELECT count(*) FROM chat_messages u WHERE u.chat_id=me.chat_id AND u.seq>me.read AND u.note IS NULL AND u.withdrawn IS NULL AND u.sender_id<>me.user_id)"
+        concat!(
+            "(SELECT count(*) FROM chat_messages u WHERE ",
+            crate::chat::unread_sql!(filter),
+            ")"
+        )
     };
 }
+pub(crate) use unread_sql;
 
 /// The unread messages of the caller's chats that are neither muted nor archived and that no quiet time of hers holds: the number at
 /// "Chat & Meet", which the web adds up from the list (`tally` in `web/src/chat.tsx`), for a paired computer.
 pub(crate) async fn unread(tx: &mut RequestTransaction) -> Result<i64, ApiError> {
-    Ok(sqlx::query_scalar(concat!("SELECT coalesce(sum(",unread!(),"),0)::bigint FROM chat_members me WHERE me.user_id=lumen_uid() AND NOT me.muted AND NOT me.archived AND lumen_quiet_until(jsonb_build_object('kind','chat','id',me.chat_id)) IS NULL"))
+    Ok(sqlx::query_scalar(concat!("SELECT coalesce(sum(",unread_sql!(),"),0)::bigint FROM chat_members me WHERE me.user_id=lumen_uid() AND NOT me.muted AND NOT me.archived AND lumen_quiet_until(jsonb_build_object('kind','chat','id',me.chat_id)) IS NULL"))
         .fetch_one(tx.connection())
         .await?)
 }
@@ -395,7 +403,7 @@ pub(crate) async fn list(
     for (chat, was, now) in arrived {
         tx.chat_marked(chat, (was, now), false).await?;
     }
-    let chats: Vec<SqlJson<Value>> = sqlx::query_scalar(concat!("SELECT jsonb_build_object('id',c.id,'kind',c.kind,'name',c.name,'icon',c.icon,'guests',EXISTS(SELECT 1 FROM chat_guests g WHERE g.chat_id=c.id AND g.revoked IS NULL AND coalesce(g.seen,g.created)>clock_timestamp()-interval '30 days'),'muted',me.muted,'pinned',me.pinned,'archived',me.archived,'unread',",unread!(),",'mentioned',EXISTS(SELECT 1 FROM chat_messages a WHERE a.chat_id=c.id AND a.seq>me.read AND me.user_id=ANY(a.mentions)),'call',(SELECT jsonb_build_object('id',a.id,'links',a.links,'sender',a.sender_id,'lumen',a.lumen,'text',left(lumen_chat_words(a),200),'file',a.file-'id','voice',a.voice) FROM chat_messages a WHERE a.chat_id=c.id AND a.seq>me.read AND a.note IS NULL AND a.withdrawn IS NULL AND a.sender_id<>me.user_id AND (c.kind='direct' OR me.user_id=ANY(a.mentions)) ORDER BY a.seq LIMIT 1),'quiet_until',lumen_quiet_until(jsonb_build_object('kind','chat','id',c.id)),'members',(SELECT jsonb_agg(jsonb_build_object('id',o.user_id,'since',o.since,'read',o.read,'delivered',o.delivered) ORDER BY o.joined,o.user_id) FROM chat_members o WHERE o.chat_id=c.id),'last',l.message) FROM chat_members me JOIN chats c ON c.id=me.chat_id LEFT JOIN LATERAL (SELECT m.created,jsonb_build_object('id',m.id,'links',m.links,'seq',m.seq,'sender',m.sender_id,'lumen',m.lumen,'text',left(lumen_chat_words(m),200),'file',m.file-'id','voice',m.voice,'withdrawn',m.withdrawn IS NOT NULL,'note',m.note,'about',m.about,'created',m.created) AS message FROM chat_messages m WHERE m.chat_id=c.id ORDER BY m.seq DESC LIMIT 1) l ON true WHERE me.user_id=lumen_uid() ORDER BY me.pinned DESC,coalesce(l.created,c.created) DESC,c.id"))
+    let chats: Vec<SqlJson<Value>> = sqlx::query_scalar(concat!("SELECT jsonb_build_object('id',c.id,'kind',c.kind,'name',c.name,'icon',c.icon,'guests',EXISTS(SELECT 1 FROM chat_guests g WHERE g.chat_id=c.id AND g.revoked IS NULL AND coalesce(g.seen,g.created)>clock_timestamp()-interval '30 days'),'muted',me.muted,'pinned',me.pinned,'archived',me.archived,'unread',",unread_sql!(),",'mentioned',EXISTS(SELECT 1 FROM chat_messages u WHERE ",unread_sql!(filter)," AND me.user_id=ANY(u.mentions)),'call',(SELECT jsonb_build_object('id',u.id,'links',u.links,'sender',u.sender_id,'lumen',u.lumen,'text',left(lumen_chat_words(u),200),'file',u.file-'id'-'opened','voice',u.voice) FROM chat_messages u WHERE ",unread_sql!(filter)," AND (c.kind='direct' OR me.user_id=ANY(u.mentions)) ORDER BY u.seq LIMIT 1),'quiet_until',lumen_quiet_until(jsonb_build_object('kind','chat','id',c.id)),'members',(SELECT jsonb_agg(jsonb_build_object('id',o.user_id,'since',o.since,'read',o.read,'delivered',o.delivered) ORDER BY o.joined,o.user_id) FROM chat_members o WHERE o.chat_id=c.id),'last',l.message) FROM chat_members me JOIN chats c ON c.id=me.chat_id LEFT JOIN LATERAL (SELECT m.created,jsonb_build_object('id',m.id,'links',m.links,'seq',m.seq,'sender',m.sender_id,'lumen',m.lumen,'text',left(lumen_chat_words(m),200),'file',m.file-'id'-'opened','voice',m.voice,'withdrawn',m.withdrawn IS NOT NULL,'note',m.note,'about',m.about,'created',m.created) AS message FROM chat_messages m WHERE m.chat_id=c.id ORDER BY m.seq DESC LIMIT 1) l ON true WHERE me.user_id=lumen_uid() ORDER BY me.pinned DESC,coalesce(l.created,c.created) DESC,c.id"))
         .fetch_all(tx.connection())
         .await?;
     let mut chats: Vec<Value> = chats.into_iter().map(|row| row.0).collect();
@@ -626,14 +634,14 @@ pub(crate) async fn show(
         .fetch_all(tx.connection())
         .await?;
     // All of them, however old, the one pinned last first; row security leaves out what is from before one joined.
-    let pins: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',m.id,'seq',m.seq,'sender',m.sender_id,'lumen',m.lumen,'text',left(lumen_chat_words(m),200),'file',m.file-'id','voice',m.voice,'links',m.links) FROM chat_pins p JOIN chat_messages m ON m.id=p.message_id WHERE m.chat_id=$1 AND m.withdrawn IS NULL ORDER BY p.created DESC,m.seq DESC")
+    let pins: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',m.id,'seq',m.seq,'sender',m.sender_id,'lumen',m.lumen,'text',left(lumen_chat_words(m),200),'file',m.file-'id'-'opened','voice',m.voice,'links',m.links) FROM chat_pins p JOIN chat_messages m ON m.id=p.message_id WHERE m.chat_id=$1 AND m.withdrawn IS NULL ORDER BY p.created DESC,m.seq DESC")
         .bind(chat)
         .fetch_all(tx.connection())
         .await?;
     let mut pins: Vec<Value> = pins.into_iter().map(|row| row.0).collect();
     name_by_link(&mut tx, pins.iter_mut().collect()).await?;
     // Counted as she reads them: withdrawn answers and those from before she joined are not among them.
-    let threads: Vec<SqlJson<Value>> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT jsonb_build_object('thread',t.thread,'count',t.count,'first',(SELECT jsonb_build_object('id',r.id,'seq',r.seq,'sender',r.sender_id,'lumen',r.lumen,'text',left(lumen_chat_words(r),200),'file',r.file-'id','voice',r.voice,'links',r.links,'withdrawn',r.withdrawn IS NOT NULL) FROM chat_messages r WHERE r.chat_id=$1 AND r.seq=t.thread)) FROM (SELECT thread,count(*) FILTER (WHERE withdrawn IS NULL) AS count FROM chat_messages WHERE chat_id=$1 AND thread IN (SELECT coalesce(m.thread,m.seq) FROM {BETWEEN}) GROUP BY thread) t")))
+    let threads: Vec<SqlJson<Value>> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT jsonb_build_object('thread',t.thread,'count',t.count,'first',(SELECT jsonb_build_object('id',r.id,'seq',r.seq,'sender',r.sender_id,'lumen',r.lumen,'text',left(lumen_chat_words(r),200),'file',r.file-'id'-'opened','voice',r.voice,'links',r.links,'withdrawn',r.withdrawn IS NOT NULL) FROM chat_messages r WHERE r.chat_id=$1 AND r.seq=t.thread)) FROM (SELECT thread,count(*) FILTER (WHERE withdrawn IS NULL) AS count FROM chat_messages WHERE chat_id=$1 AND thread IN (SELECT coalesce(m.thread,m.seq) FROM {BETWEEN}) GROUP BY thread) t")))
         .bind(chat)
         .bind(from)
         .bind(upto)
@@ -663,7 +671,7 @@ pub(crate) async fn show(
     let runs: Vec<SqlJson<Value>> = sqlx::query_scalar(concat!(
         "SELECT jsonb_build_object('task',t.id,'key',substr(t.idempotency_key,6),'message',r.message_id,'created',r.created,'state',t.state,'error',t.error,'result',CASE WHEN $2 AND t.state='completed' THEN t.result END,'question',CASE WHEN $2 AND r.message_id IS NULL AND t.routine_id IS NULL AND NOT coalesce((t.engine_trace->>'woken')::boolean,false) THEN CASE WHEN char_length(t.prompt)>2000 THEN regexp_replace(left(t.prompt,2000),'\\n\\n\\([^\\n]*$','')||'…' ELSE t.prompt END END,'steps',CASE WHEN $2 THEN (SELECT count(*) FROM acts a WHERE a.task_id=t.id) END,'waiting',(SELECT count(*) FROM acts a WHERE a.task_id=t.id AND a.state='proposed' AND a.expires>now())+(SELECT count(*) FROM proposals p WHERE p.task_id=t.id AND p.state='pending' AND p.expires>now() AND NOT p.before ? 'direct_memory'),'proposals',CASE WHEN $2 THEN (SELECT count(*) FROM proposals p WHERE p.task_id=t.id AND NOT p.before ? 'direct_memory' AND NOT (p.state='applied' AND p.title='' AND p.body='' AND p.before='{}')) END,'sent',EXISTS(SELECT 1 FROM chat_messages s JOIN assistant_tool_calls c ON c.id=s.client_key WHERE c.task_id=t.id AND s.sender_id=lumen_uid() AND s.lumen),'marked',(SELECT jsonb_agg(jsonb_build_object('chat',k.chat_id,'message',k.message_id)) FROM assistant_tool_calls c CROSS JOIN LATERAL jsonb_array_elements_text(c.confirmation->'effect'->'marked') x JOIN chat_marks k ON k.message_id=x.value::uuid AND k.added_by=lumen_uid() AND k.label=c.confirmation->'effect'->>'label' WHERE c.task_id=t.id AND c.decision_state='queued'),'revision',CASE WHEN $3 AND (t.state IN ('failed','cancelled','interrupted') OR t.state='paused' AND t.routine_id IS NULL) AND NOT lumen_wrote_text(t) THEN t.revision END,'retried',EXISTS(SELECT 1 FROM tasks n JOIN chat_runs x ON x.task_id=n.id WHERE n.rerun_of=t.id AND x.chat_id=r.chat_id AND NOT n.dismissed),'waits_for_part',",
         crate::task_read::waits_for_part!("t"),
-        ")||jsonb_build_object('aside',r.aside,'followed',EXISTS(SELECT 1 FROM tasks n WHERE n.parent_id=t.id),'job',CASE WHEN t.routine_id IS NOT NULL AND (r.aside OR NOT coalesce((t.engine_trace->>'woken')::boolean,false)) THEN t.title END,'about',r.about,'engine_trace',jsonb_build_object('provider',jsonb_build_object('state',t.engine_trace#>>'{provider,state}'))||CASE WHEN jsonb_exists(t.engine_trace,'shortened') THEN jsonb_build_object('shortened',true) ELSE '{}'::jsonb END,'woken',coalesce((t.engine_trace->>'woken')::boolean,false),'done',CASE WHEN $2 THEN EXISTS(SELECT 1 FROM acts a WHERE a.task_id IN (t.id,CASE WHEN t.idempotency_key LIKE '%:allowed' THEN t.parent_id END) AND a.state='done') OR EXISTS(SELECT 1 FROM proposals p WHERE p.task_id IN (t.id,CASE WHEN t.idempotency_key LIKE '%:allowed' THEN t.parent_id END) AND p.state='applied' AND NOT p.before ? 'direct_memory' AND NOT (p.title='' AND p.body='' AND p.before='{}')) END,'cards',CASE WHEN $2 THEN coalesce((SELECT jsonb_agg(jsonb_build_object('id',c.id,'created',c.created,'title',left(c.confirmation->>'title',200),'effect',c.confirmation->'effect','sent',(SELECT jsonb_build_object('chat',s.chat_id,'message',s.id) FROM chat_messages s WHERE s.client_key=c.id AND s.sender_id=lumen_uid() AND s.lumen AND s.withdrawn IS NULL),'state',CASE WHEN c.decision_state='pending' THEN 'proposed' WHEN ",
+        ")||jsonb_build_object('attachments',CASE WHEN $2 AND r.message_id IS NULL AND t.routine_id IS NULL AND NOT coalesce((t.engine_trace->>'woken')::boolean,false) THEN jsonb_path_query_array(t.attachments,'$[*].title') END,'aside',r.aside,'followed',EXISTS(SELECT 1 FROM tasks n WHERE n.parent_id=t.id),'job',CASE WHEN t.routine_id IS NOT NULL AND (r.aside OR NOT coalesce((t.engine_trace->>'woken')::boolean,false)) THEN t.title END,'about',r.about,'engine_trace',jsonb_build_object('provider',jsonb_build_object('state',t.engine_trace#>>'{provider,state}'))||CASE WHEN jsonb_exists(t.engine_trace,'shortened') THEN jsonb_build_object('shortened',true) ELSE '{}'::jsonb END,'woken',coalesce((t.engine_trace->>'woken')::boolean,false),'done',CASE WHEN $2 THEN EXISTS(SELECT 1 FROM acts a WHERE a.task_id IN (t.id,CASE WHEN t.idempotency_key LIKE '%:allowed' THEN t.parent_id END) AND a.state='done') OR EXISTS(SELECT 1 FROM proposals p WHERE p.task_id IN (t.id,CASE WHEN t.idempotency_key LIKE '%:allowed' THEN t.parent_id END) AND p.state='applied' AND NOT p.before ? 'direct_memory' AND NOT (p.title='' AND p.body='' AND p.before='{}')) END,'cards',CASE WHEN $2 THEN coalesce((SELECT jsonb_agg(jsonb_build_object('id',c.id,'created',c.created,'title',left(c.confirmation->>'title',200),'effect',c.confirmation->'effect','sent',(SELECT jsonb_build_object('chat',s.chat_id,'message',s.id) FROM chat_messages s WHERE s.client_key=c.id AND s.sender_id=lumen_uid() AND s.lumen AND s.withdrawn IS NULL),'state',CASE WHEN c.decision_state='pending' THEN 'proposed' WHEN ",
         taken_back!(),
         " THEN 'undone' ELSE 'done' END) ORDER BY c.created,c.id) FROM assistant_tool_calls c WHERE c.task_id=t.id AND (c.decision_state='pending' OR (c.decision_state='queued' AND c.confirmation->'effect' IS NOT NULL))),'[]'::jsonb) END) FROM (SELECT y.*,u.state,a.aside,row_number() OVER (PARTITION BY a.aside,y.message_id IS NULL ORDER BY y.created DESC) AS place FROM chat_runs y JOIN tasks u ON u.id=y.task_id CROSS JOIN LATERAL (SELECT y.message_id IS NULL AND ",
         came_alone!("u", "y.chat_id"),
@@ -674,18 +682,24 @@ pub(crate) async fn show(
         .bind(repeats)
         .fetch_all(tx.connection())
         .await?;
-    if tasks {
+    // A browser fetches other chats, including their private runs, before they are on screen.
+    // The native phone still reports its own results on fetch.
+    if tasks
+        && matches!(tx.session.device, Device::Mobile(_))
+        && !headers.contains_key("x-lumen-account")
+    {
         let ran: Vec<Uuid> = runs
             .iter()
             .filter_map(|run| run.0["task"].as_str()?.parse().ok())
             .collect();
-        crate::notifications::shown(&mut tx, &ran, crate::notifications::visible(&headers)).await?;
+        crate::notifications::shown(&mut tx, &ran, false).await?;
     }
     let known = names(&mut tx).await?;
     let links = chat_links::shown(&mut tx, chat, (from, upto), &known).await?;
     let marks = crate::chat_marks::shown(&mut tx, chat, (from, upto)).await?;
     let project = chat_links::project(&mut tx, chat).await?;
-    let guests = crate::chat_guests::listed(&mut tx, chat).await?;
+    let mut guests = crate::chat_guests::listed(&mut tx, chat).await?;
+    crate::chat_guests::links(&db, &mut tx, &mut guests).await?;
     // A number may also name what was said in a meeting (one numbering, migration 350): then the page opens the
     // transcript there.
     let spoken: Option<(Uuid, i64)> = match span.at {
@@ -1050,7 +1064,7 @@ pub(crate) async fn remove(
         note(&mut tx, chat, "removed", Some(person), "").await?;
     }
     act_as(&mut tx, person).await?;
-    settle(&mut tx, chat, false).await?;
+    settle(&mut tx, chat, Settle::All).await?;
     act_as(&mut tx, me).await?;
     tx.chat_announce(chat, Some(person)).await?;
     tx.commit().await?;
@@ -1087,6 +1101,9 @@ pub(crate) struct Sending {
     changed: bool,
     /// The message also asks Lumen: this is the text of the task, as the sender's page shows it to her.
     lumen: Option<String>,
+    /// Names of uploads already sent before this question. Keep them out of the prompt until the audience is known.
+    #[serde(default)]
+    lumen_files: Vec<String>,
 }
 
 /// Whether this session may ask Lumen at all: a device only with the right `tasks` (`run` holds it again).
@@ -1184,6 +1201,9 @@ pub(crate) struct Asking {
     /// The run of hers this question continues: the same conversation, as in the conversation page.
     #[serde(default)]
     after: Option<Uuid>,
+    /// The page accepted her question before it knew the previous turn.
+    #[serde(default)]
+    continue_latest: bool,
     /// The number of the message of this chat the question is about („Mach das“): what the run does shows there.
     #[serde(default)]
     about: Option<i64>,
@@ -1245,6 +1265,8 @@ pub(crate) async fn ask(
         {
             return Err(JOB_GONE);
         }
+    } else if body.continue_latest {
+        parent = latest_private(&db, &mut tx, chat).await?;
     }
     // Only a message she can read here has the number; for any other the run is about none.
     let about: Option<i64> = match body.about {
@@ -1316,24 +1338,58 @@ pub(crate) async fn deliver(
         .bind(plan["in_thread"].as_bool().unwrap_or(false).then_some(0_i64))
         .fetch_one(tx.connection())
         .await?;
-    let me = tx.session.id;
-    notify(tx, chat, (message, seq), me, &named, true, &known).await?;
-    tx.chat_announce(chat, None).await?;
-    Ok(())
+    sent(tx, chat, (message, seq), &named, &known).await
 }
 
-/// The two Mitteilungen about this chat (something new; you were named) are settled for whoever the transaction
-/// works for. With `keep_waiting` one stays as long as something unread is still behind it.
-async fn settle(
+/// An own message can advance the mark across other own messages, never across somebody else's unread words.
+/// The chat is locked for writing. An explicit read on another device may still advance the mark concurrently.
+async fn sent(
     tx: &mut RequestTransaction,
     chat: Uuid,
-    keep_waiting: bool,
+    (message, seq): (Uuid, i64),
+    named: &[Uuid],
+    known: &HashMap<Uuid, String>,
 ) -> Result<(), ApiError> {
-    let settled: Vec<i64> = sqlx::query_scalar("WITH waiting AS (SELECT m.user_id=ANY(x.mentions) AS named FROM chat_messages x JOIN chat_members m ON m.chat_id=x.chat_id AND m.user_id=lumen_uid() WHERE $3 AND x.chat_id=$4 AND x.seq>m.read AND x.sender_id<>m.user_id AND x.note IS NULL AND x.withdrawn IS NULL) UPDATE notifications SET read=true,resolved=true,push_pending=false WHERE user_id=lumen_uid() AND NOT (read AND resolved) AND ((source_key=$1 AND NOT EXISTS(SELECT 1 FROM waiting)) OR (source_key=$2 AND NOT EXISTS(SELECT 1 FROM waiting WHERE named))) RETURNING id")
+    sqlx::query(concat!(
+        "UPDATE chat_members me SET read=$2 WHERE me.chat_id=$1 AND me.user_id=lumen_uid() AND me.read<$2
+         AND NOT EXISTS(SELECT 1 FROM chat_messages u WHERE ",
+        unread_sql!(filter),
+        " AND u.seq<$2)"
+    ))
+    .bind(chat)
+    .bind(seq)
+    .execute(tx.connection())
+    .await?;
+    // Writing says nothing about a mention added to an older message after she read it.
+    let me = tx.session.id;
+    notify(tx, chat, (message, seq), me, named, true, known).await?;
+    tx.chat_announce(chat, None).await
+}
+
+enum Settle {
+    All,
+    Read,
+    Muted,
+}
+
+/// Settle this person's notices on every device. Reading keeps what still waits; muting
+/// keeps mentions and also stops invitations and ringing that a muted chat would not send.
+async fn settle(tx: &mut RequestTransaction, chat: Uuid, what: Settle) -> Result<(), ApiError> {
+    let settled: Vec<i64> = sqlx::query_scalar(concat!(
+        "WITH waiting AS (
+            SELECT me.user_id=ANY(u.mentions) AS named FROM chat_messages u,chat_members me
+            WHERE $3 AND me.chat_id=$4 AND me.user_id=lumen_uid() AND ", unread_sql!(filter), "
+         ) UPDATE notifications SET read=true,resolved=true,push_pending=false
+         WHERE user_id=lumen_uid() AND NOT (read AND resolved) AND (
+            (source_key=$1 AND NOT EXISTS(SELECT 1 FROM waiting))
+            OR (NOT $5 AND source_key=$2 AND NOT EXISTS(SELECT 1 FROM waiting WHERE named))
+            OR ($5 AND origin->>'kind'='chat' AND origin->>'id'=$4::uuid::text AND source_key='meeting:'||(origin->>'meeting'))
+         ) RETURNING id"))
         .bind(format!("chat:{chat}"))
         .bind(format!("chat:{chat}:mention"))
-        .bind(keep_waiting)
+        .bind(matches!(what, Settle::Read))
         .bind(chat)
+        .bind(matches!(what, Settle::Muted))
         .fetch_all(tx.connection())
         .await?;
     for id in settled {
@@ -1357,7 +1413,7 @@ async fn emptied(
     let me = tx.session.id;
     for person in others.into_iter().filter(|id| known.contains_key(id)) {
         act_as(tx, person).await?;
-        settle(tx, chat, true).await?;
+        settle(tx, chat, Settle::Read).await?;
     }
     act_as(tx, me).await
 }
@@ -1456,20 +1512,17 @@ async fn notify(
             .bind(chat)
             .fetch_one(tx.connection())
             .await?;
-    // The message before this one: still unread by somebody, their Mitteilung leads to „Neu ab hier“. Bounded by the
-    // sender's own join, so that the rules of the table do not walk what stays hidden from them.
-    let before: Option<(i64, Uuid)> = sqlx::query_as(
-        "SELECT seq,sender_id FROM chat_messages WHERE chat_id=$1 AND seq<$2 AND seq>lumen_chat_since($1) AND note IS NULL AND withdrawn IS NULL ORDER BY seq DESC LIMIT 1",
-    )
-    .bind(chat)
-    .bind(seq)
-    .fetch_optional(tx.connection())
-    .await?;
-    let others: Vec<(Uuid, bool, i64)> = sqlx::query_as(
-        "SELECT user_id,muted,read FROM chat_members WHERE chat_id=$1 AND user_id<>$2 ORDER BY user_id",
-    )
+    // The last message alone says nothing: it may be the recipient's own reply. Stay within the sender's
+    // current membership as before, including when that person has rejoined the group.
+    let others: Vec<(Uuid, bool, bool)> = sqlx::query_as(concat!(
+        "SELECT me.user_id,me.muted,EXISTS(SELECT 1 FROM chat_messages u WHERE ",
+        unread_sql!(filter),
+        " AND u.seq<$3 AND u.seq>lumen_chat_since($1))
+         FROM chat_members me WHERE me.chat_id=$1 AND me.user_id<>$2 ORDER BY me.user_id"
+    ))
     .bind(chat)
     .bind(from)
+    .bind(seq)
     .fetch_all(tx.connection())
     .await?;
     let sender: String = known
@@ -1487,8 +1540,7 @@ async fn notify(
     let mention = format!("{sender} hat dich in „{name}“ erwähnt");
     let (key, called_key) = (format!("chat:{chat}"), format!("chat:{chat}:mention"));
     let (mut at_message, mut at_new) = (Vec::new(), Vec::new());
-    for (person, muted, read) in others {
-        let waits = before.is_some_and(|(seq, by)| seq > read && by != person);
+    for (person, muted, waits) in others {
         let called = named.contains(&person);
         if known.contains_key(&person) && (called || (!muted && rest)) {
             let each = delivery::Each {
@@ -1694,11 +1746,17 @@ pub(crate) async fn send(
     room(&mut tx, chat).await?;
     // Her device may write and not ask: the message goes out, and she reads what is missing.
     let notice = (body.lumen.is_some() && !may_ask(&tx)).then_some(NO_ASKING.1);
-    let answer = |seq: i64| {
-        Json(match notice {
-            Some(notice) => json!({"seq": seq, "notice": notice}),
-            None => json!({"seq": seq}),
-        })
+    let correction = body.changed.then(|| text.clone());
+    let answer = |seq: i64, present: bool| {
+        let mut receipt = json!({"seq": seq});
+        if let Some(notice) = notice {
+            receipt["notice"] = json!(notice);
+        }
+        // A withdrawn message still has its number, but cannot confirm a correction.
+        if let Some(words) = correction.as_ref().filter(|_| present) {
+            receipt["text"] = json!(words);
+        }
+        Json(receipt)
     };
     let sent: Option<(Uuid, i64, bool)> = sqlx::query_as(
         "SELECT id,seq,withdrawn IS NULL FROM chat_messages WHERE chat_id=$1 AND sender_id=lumen_uid() AND client_key=$2",
@@ -1712,7 +1770,7 @@ pub(crate) async fn send(
             rewrite(&mut tx, chat, message, &body.text).await?;
         }
         tx.commit().await?;
-        return Ok(answer(seq));
+        return Ok(answer(seq, there));
     }
     if let Some(message) = body.reply_to {
         quotable(&mut tx, chat, message, false).await?;
@@ -1759,13 +1817,13 @@ pub(crate) async fn send(
     let ask = body
         .lumen
         .filter(|_| notice.is_none())
-        .map(|prompt| (prompt, db.origin()));
+        .map(|prompt| (prompt, body.lumen_files, db.origin()));
     let seq = store(&mut tx, chat, draft, &named, &known, ask).await?;
     tx.commit().await?;
     if body.voice.is_some() {
         crate::chat_said::wake();
     }
-    Ok(answer(seq))
+    Ok(answer(seq, true))
 }
 
 /// A message can answer only one of this chat that its sender can read (row security). What Lumen wrote may also
@@ -1833,7 +1891,7 @@ pub(crate) async fn store(
     draft: Draft,
     named: &[Uuid],
     known: &HashMap<Uuid, String>,
-    ask: Option<(String, &str)>,
+    ask: Option<(String, Vec<String>, &str)>,
 ) -> Result<i64, ApiError> {
     let waits =
         draft.voice.is_some() && draft.said.is_none() && crate::media_catalog::speech_ready();
@@ -1842,7 +1900,7 @@ pub(crate) async fn store(
         .bind(&draft.text)
         .bind(draft.reply_to)
         .bind(draft.key)
-        .bind(draft.file)
+        .bind(&draft.file)
         .bind(draft.voice)
         .bind(draft.links.len() as i16)
         .bind(named)
@@ -1853,7 +1911,7 @@ pub(crate) async fn store(
         .bind(waits)
         .fetch_one(tx.connection())
         .await?;
-    chat_links::attach(
+    let linked = chat_links::attach(
         tx,
         chat,
         message,
@@ -1862,7 +1920,23 @@ pub(crate) async fn store(
         &draft.since,
     )
     .await?;
-    if let Some((prompt, origin)) = ask {
+    if let Some((mut prompt, mut files, origin)) = ask {
+        if let Some(file) = draft.file
+            && file.0["read"] == true
+            && let Some(name) = file.0["name"].as_str()
+        {
+            files.push(name.to_owned());
+        }
+        files.extend(linked);
+        if !files.is_empty()
+            && crate::project_chat::chat_readers(tx, chat)
+                .await?
+                .may_read_lent()
+        {
+            let label = crate::english::say(crate::english::chosen(tx).await?, "Dateien: {0}");
+            prompt.push_str("\n\n");
+            prompt.push_str(&label.replace("{0}", &json!(files).to_string()));
+        }
         run(
             tx,
             chat,
@@ -1875,16 +1949,7 @@ pub(crate) async fn store(
         )
         .await?;
     }
-    // Writing means having read what was there.
-    sqlx::query("UPDATE chat_members SET read=$2 WHERE chat_id=$1 AND user_id=lumen_uid()")
-        .bind(chat)
-        .bind(seq)
-        .execute(tx.connection())
-        .await?;
-    settle(tx, chat, false).await?;
-    let me = tx.session.id;
-    notify(tx, chat, (message, seq), me, named, true, known).await?;
-    tx.chat_announce(chat, None).await?;
+    sent(tx, chat, (message, seq), named, known).await?;
     // Routines and wakes that watch this chat (`routine_jobs::ARRIVALS`). A voice message passed on brings its words.
     let words = [
         draft.text.as_str(),
@@ -1943,20 +2008,12 @@ pub(crate) async fn job(tx: &mut RequestTransaction, task: Uuid) -> Result<(), A
     Ok(())
 }
 
-/// Her question from this chat that only she reads, for words no page built one from. As the page does it: its text
-/// stands under her words (`lumenPrompt`), it goes on from her newest turn here that did not come on its own
-/// (`end_of`), and asking has read the chat.
-async fn ask_herself(
+/// Her newest private conversation in this chat, excluding jobs that arrived by themselves.
+async fn latest_private(
     db: &Database,
     tx: &mut RequestTransaction,
     chat: Uuid,
-    key: Uuid,
-    words: &str,
-    known: &HashMap<Uuid, String>,
-) -> Result<Uuid, ApiError> {
-    if !may_ask(tx) {
-        return Err(NO_ASKING);
-    }
+) -> Result<Option<Uuid>, ApiError> {
     let last: Option<Uuid> = sqlx::query_scalar(concat!(
         "SELECT t.id FROM chat_runs r JOIN tasks t ON t.id=r.task_id WHERE r.chat_id=$1 AND r.user_id=lumen_uid() AND r.message_id IS NULL AND NOT t.dismissed AND NOT ",
         came_alone!("t", "r.chat_id"),
@@ -1969,7 +2026,24 @@ async fn ask_herself(
         Some(last) => end_of(tx, chat, last, false).await?,
         None => None,
     };
-    let parent = goes_on(db, tx, end.flatten()).await?;
+    goes_on(db, tx, end.flatten()).await
+}
+
+/// Her question from this chat that only she reads, for words no page built one from. As the page does it: its text
+/// stands under her words (`lumenPrompt`), it goes on from her newest turn here that did not come on its own
+/// (`end_of`). It neither posts a message nor reads the chat.
+async fn ask_herself(
+    db: &Database,
+    tx: &mut RequestTransaction,
+    chat: Uuid,
+    key: Uuid,
+    words: &str,
+    known: &HashMap<Uuid, String>,
+) -> Result<Uuid, ApiError> {
+    if !may_ask(tx) {
+        return Err(NO_ASKING);
+    }
+    let parent = latest_private(db, tx, chat).await?;
     let title = called(tx, chat, known).await?;
     let english = crate::english::chosen(tx).await?;
     let say = |german: &str| crate::english::say(english, german);
@@ -1978,7 +2052,7 @@ async fn ask_herself(
         say(&format!("Gefragt im Chat „{title}“ (Chat-Kennung {chat}).")),
         say("Die Antwort sehe nur ich.")
     );
-    let task = run(
+    run(
         tx,
         chat,
         key,
@@ -1987,18 +2061,24 @@ async fn ask_herself(
         parent,
         db.origin(),
     )
-    .await?;
-    seen(tx, chat, i64::MAX).await?;
-    Ok(task)
+    .await
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Reading {
-    seq: i64,
+pub(crate) struct ShownRun {
+    task: Uuid,
+    state: String,
 }
 
-/// The caller has the chat open and has seen it up to `seq`.
+#[derive(Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub(crate) enum Reading {
+    Messages { seq: i64 },
+    Run { shown: ShownRun },
+}
+
+/// Reading a private result is independent of reading the messages around it.
 pub(crate) async fn read(
     State(db): State<Database>,
     Path(chat): Path<Uuid>,
@@ -2008,7 +2088,27 @@ pub(crate) async fn read(
     let (headers, body) = received::<Reading>(&db, request, BODY).await?;
     let mut tx = begin(&db, &headers, Method::POST).await?;
     room(&mut tx, chat).await?;
-    seen(&mut tx, chat, body.seq).await?;
+    match body {
+        Reading::Messages { seq } => seen(&mut tx, chat, seq).await?,
+        Reading::Run { shown } => {
+            // A stale page must not settle a newer result or one in a different chat.
+            if crate::notifications::visible(&headers) && may_ask(&tx) {
+                let task: Option<Uuid> = sqlx::query_scalar(
+                    "SELECT t.id FROM chat_runs r JOIN tasks t ON t.id=r.task_id
+                     WHERE r.chat_id=$1 AND r.user_id=lumen_uid() AND t.id=$2
+                     AND t.state=$3 AND NOT t.dismissed FOR SHARE OF t",
+                )
+                .bind(chat)
+                .bind(shown.task)
+                .bind(shown.state)
+                .fetch_optional(tx.connection())
+                .await?;
+                if let Some(task) = task {
+                    crate::notifications::shown(&mut tx, &[task], true).await?;
+                }
+            }
+        }
+    }
     tx.commit().await?;
     Ok(Json(json!({"id": chat})))
 }
@@ -2023,7 +2123,7 @@ async fn seen(tx: &mut RequestTransaction, chat: Uuid, upto: i64) -> Result<(), 
         .await?;
     // Whatever is still unread keeps its Mitteilung, also where only part of the chat was seen. A name put by changing
     // words she had read moves nothing: that one is settled all the same.
-    settle(tx, chat, true).await?;
+    settle(tx, chat, Settle::Read).await?;
     if let Some(moved) = moved {
         tx.chat_marked(chat, moved, true).await?;
     }
@@ -2044,13 +2144,18 @@ pub(crate) async fn mute(
 ) -> Result<Json<Value>, ApiError> {
     let (headers, body, _slot) = input::<Muting>(&db, request).await?;
     let mut tx = begin(&db, &headers, Method::POST).await?;
+    lock(&mut tx, &chat.to_string()).await?;
+    crate::chat_meetings::lock(&mut tx, chat).await?;
     room(&mut tx, chat).await?;
     sqlx::query("UPDATE chat_members SET muted=$2 WHERE chat_id=$1 AND user_id=lumen_uid()")
         .bind(chat)
         .bind(body.muted)
         .execute(tx.connection())
         .await?;
-    tx.chat_announce(chat, None).await?;
+    if body.muted {
+        settle(&mut tx, chat, Settle::Muted).await?;
+    }
+    tx.chat_marked(chat, (0, 0), true).await?;
     tx.commit().await?;
     Ok(Json(json!({"id": chat})))
 }
@@ -2103,7 +2208,7 @@ pub(crate) async fn archive(
         .await?;
     // It counts for no badge: what was told of it is settled as by reading.
     if body.archived {
-        settle(&mut tx, chat, false).await?;
+        settle(&mut tx, chat, Settle::All).await?;
     }
     // Only her own pages: nobody else is told.
     tx.chat_marked(chat, (0, 0), true).await?;

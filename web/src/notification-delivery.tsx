@@ -1,3 +1,4 @@
+import { setAccountZone } from "./account-zone.ts";
 import {useEffect,useState} from 'react';
 import {api} from './api';
 import {tr} from './i18n';
@@ -8,7 +9,7 @@ export function NotificationDelivery(){
   const [value,setValue]=useState<Delivery|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState(''),[saved,setSaved]=useState(false);
   async function load(){try{const row=await api<Delivery>('/notifications/delivery');setValue(row);}catch(e){setError((e as Error).message);}}
   useEffect(()=>{void load();},[]);
-  async function save(){if(!value||busy)return;setBusy(true);setError('');setSaved(false);try{setValue(await api<Delivery>('/notifications/delivery',value,'PUT'));setSaved(true);}catch(e){await load();setError((e as Error).message);}finally{setBusy(false);}}
+  async function save(){if(!value||busy)return;setBusy(true);setError('');setSaved(false);try{const row=await api<Delivery>('/notifications/delivery',value,'PUT');setAccountZone(row.timezone);setValue(row);setSaved(true);}catch(e){await load();setError((e as Error).message);}finally{setBusy(false);}}
   return <><BrowserPush/><details className="notification-delivery"><summary>{tr('Zustellung und Ruhezeit')}</summary><p>{tr('Alle Mitteilungen bleiben unter „Mitteilungen“. Zusätzliche Push-Mitteilungen sind freiwillig; diese Wahl gilt für iPhone und eingeschaltete Browser. iPhone und Desktop beachten außerdem ihre eigenen Mitteilungseinstellungen.')}</p>
     {value&&<fieldset disabled={busy}><legend>{tr('Zusätzlich auf deine Geräte')}</legend>
       {kinds.map(([key,label])=><label key={key}>{tr(label)}<select value={value.modes[key]??''} onChange={e=>{setSaved(false);const modes={...value.modes,[key]:e.target.value};if(!e.target.value)delete modes[key];setValue({...value,modes});}}>

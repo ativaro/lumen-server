@@ -106,9 +106,10 @@ pub(crate) async fn values(
     tx: &mut RequestTransaction,
 ) -> Result<Vec<Value>, ApiError> {
     let mut values = metadata(tx).await?;
+    let main = Database::main_on(tx.connection(), db.origin()).await?;
     for value in &mut values {
         if value["oauth_own"] == true {
-            value["oauth_redirect"] = json!(crate::mcp_oauth::redirect_uri(db));
+            value["oauth_redirect"] = json!(crate::mcp_oauth::redirect_uri(&main));
         }
         if value["credential_source"] != "vault" {
             continue;

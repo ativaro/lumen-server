@@ -1,6 +1,6 @@
 import {useEffect,useRef,useState} from 'react';
 import {api} from './api';
-import {tr} from './i18n';
+import { decimal,tr} from './i18n';
 import {codeTargetChecks} from './code-execution-setup';
 
 type Target={id:string;title:string;owner:string;hostname:string;port:number;user:string;root:string;public_key:string;fingerprint:string;enabled:boolean;revision:number};
@@ -30,7 +30,7 @@ export function CodeBuildTargets({owner,dirty}:{owner:string;dirty:(value:boolea
   {current&&<section><h3>{current.title}</h3><p>{current.user}@{current.hostname}:{current.port} · {current.root}</p><p>{tr('Hostschlüssel')}: <code>{current.fingerprint}</code></p>
    <h3>{tr('1 · Öffentlichen Zugangsschlüssel hinterlegen')}</h3><p>{tr('Füge diesen öffentlichen Schlüssel beim angegebenen SSH-Konto in ~/.ssh/authorized_keys ein. Der private Schlüssel verlässt den geschützten Code-Dienst nicht.')}</p><textarea readOnly rows={3} aria-label={tr('Öffentlicher SSH-Zugangsschlüssel')} value={current.public_key}/><button disabled={busy} onClick={()=>void action(async()=>{await navigator.clipboard.writeText(current.public_key);setNotice(tr('Öffentlicher Schlüssel kopiert.'));})}>{tr('Öffentlichen Schlüssel kopieren')}</button>
    <h3>{tr('2 · Verbindung und Rechte prüfen')}</h3><button disabled={busy} onClick={()=>void action(async()=>{const result=await api<{report:Probe}>('/code-build-targets/'+current.id+'/check',{revision:current.revision});setProbe(result.report);})}>{tr('Verbindung prüfen')}</button>
-   {probe&&<div role="status"><p>{tr(probe.ready?'Der Buildrechner ist bereit.':'Einrichtung noch unvollständig.')}</p>{Object.entries(probe.checks).map(([name,ok])=><p key={name}>{tr(codeTargetChecks[name]||name)}: {tr(ok?'Erfüllt':'Fehlt')}</p>)}<p>{probe.tools.join(', ')} · {(probe.free_bytes/1024**3).toFixed(1)} GiB</p></div>}
+   {probe&&<div role="status"><p>{tr(probe.ready?'Der Buildrechner ist bereit.':'Einrichtung noch unvollständig.')}</p>{Object.entries(probe.checks).map(([name,ok])=><p key={name}>{tr(codeTargetChecks[name]||name)}: {tr(ok?'Erfüllt':'Fehlt')}</p>)}<p>{probe.tools.join(', ')} · {decimal(probe.free_bytes/1024**3, 1)} GiB</p></div>}
    <h3>{tr('3 · Für dieses Lumen-Konto freigeben')}</h3><p>{tr('Die Freigabe gilt nur für das ausgewählte Lumen-Konto. Das Ziel muss anschließend im jeweiligen Code-Projekt gewählt werden.')}</p>
    {!current.enabled?<button className="primary" disabled={busy||!probe?.ready} onClick={()=>void action(async()=>{await api('/code-build-targets/'+current.id+'/activate',{revision:current.revision});await load();setNotice(tr('Buildrechner freigegeben.'));})}>{tr('Geprüften Buildrechner freigeben')}</button>:<p role="status">{tr('Freigegeben')}</p>}
    <button disabled={busy} onClick={()=>{if(window.confirm(tr('Zugang in Lumen widerrufen und laufende Befehle beenden? Entferne danach den öffentlichen Schlüssel auch vom Buildrechner.')))void action(async()=>{await api('/code-build-targets/'+current.id,{revision:current.revision},'DELETE');setSelected('');setProbe(null);await load();setNotice(tr('Zugang in Lumen widerrufen.'));});}}>{tr('Zugang widerrufen')}</button>

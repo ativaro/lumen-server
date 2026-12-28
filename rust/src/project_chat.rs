@@ -39,6 +39,11 @@ pub(crate) enum Readers {
     Guests(Uuid),
 }
 impl Readers {
+    /// A guest may see neither the content nor the title of an item lent to Lumen.
+    pub(crate) fn may_read_lent(self) -> bool {
+        !matches!(self, Self::Guests(_))
+    }
+
     /// Whether anyone besides the person reads it.
     pub(crate) fn others(self) -> bool {
         match self {
@@ -84,15 +89,21 @@ pub(crate) async fn readers(tx: &mut RequestTransaction, task: Uuid) -> Result<R
     .await?;
     Ok(match chat {
         _ if project => Readers::Project,
-        Some(chat)
-            if crate::chat_guests::reading_along(tx, chat)
-                .await?
-                .is_empty() =>
-        {
-            Readers::Chat(chat)
-        }
-        Some(chat) => Readers::Guests(chat),
+        Some(chat) => chat_readers(tx, chat).await?,
         None => Readers::Nobody,
+    })
+}
+
+/// Known before a public question has a task, and checked again whenever its tools read.
+pub(crate) async fn chat_readers(
+    tx: &mut RequestTransaction,
+    chat: Uuid,
+) -> Result<Readers, ApiError> {
+    let guests = crate::chat_guests::reading_along(tx, chat).await?;
+    Ok(if guests.is_empty() {
+        Readers::Chat(chat)
+    } else {
+        Readers::Guests(chat)
     })
 }
 

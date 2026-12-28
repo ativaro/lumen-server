@@ -91,7 +91,7 @@ def runner(monkeypatch):
         thread.start()
         monkeypatch.setenv("LUMEN_CODE_RUNTIME_URL", f"http://127.0.0.1:{server.server_port}")
         monkeypatch.setenv("LUMEN_CODE_RUNTIME_TOKEN", "t" * 40)
-        monkeypatch.setenv("LUMEN_CODE_PREVIEW_ORIGIN", "https://preview.testserver")
+        monkeypatch.setenv("LUMEN_CODE_PREVIEW_ORIGIN", "https://preview.invalid")
         try:
             yield calls, seen
         finally:
@@ -100,12 +100,15 @@ def runner(monkeypatch):
             thread.join(timeout=5)
 
 
-def prepare(rust_server, server=False):
+def prepare(rust_server, server=False, opener=None):
     client, user = account()
-    entry = client.post("/api/code-library", json=dict(kind="code", title="Synthetic preview")).json()
+    headers = auth(client)
+    if opener:
+        headers.update(Origin=opener, Host=urlsplit(opener).netloc)
+    entry = rust_server.post("/api/code-library", headers=headers, json=dict(kind="code", title="Synthetic preview")).json()
     with connection() as db:
         db.execute("INSERT INTO code_native_projects(entry_id,owner_id,head) VALUES(%s,%s,%s)", (entry["id"], user["id"], HEAD))
-    response = rust_server.post("/api/code-library/" + entry["id"] + "/runtime/preview", headers=auth(client), json={"server": server})
+    response = rust_server.post("/api/code-library/" + entry["id"] + "/runtime/preview", headers=headers, json={"server": server})
     assert response.status_code == 200, response.text
     url = response.json()["url"]
     host = urlsplit(url).netloc
@@ -125,8 +128,8 @@ def test_a_name_of_the_preview_zone_that_is_no_window_gets_nothing(runner, rust_
         return httpx.get(str(rust_server.base_url) + "/api/status", headers={"Host": host}).status_code
 
     assert status("testserver") == 200
-    for host in ("preview.testserver", "other.preview.testserver", "a.b.preview.testserver",
-                 "a" * 32 + ".preview.testserver:8443", "preview.testserver."):
+    for host in ("preview.invalid", "other.preview.invalid", "a.b.preview.invalid",
+                 "a" * 32 + ".preview.invalid:8443", "preview.invalid."):
         assert status(host) == 404, host
     # A server whose own name lies in the preview zone keeps it.
     rust_server.rust_env.update(LUMEN_ORIGIN="http://lumen.example.org", LUMEN_CODE_PREVIEW_ORIGIN="https://example.org")
@@ -185,6 +188,15 @@ def test_preview_origin_must_be_separate(runner, account_host_preview, rust_serv
     assert rust_server.get(execution, headers=auth(client)).json()["preview_window"] is False, "the account host is no own address"
     response = rust_server.post(base, headers=auth(client), json={"server": True})
     assert response.status_code == 409 and "eigene Domain" in response.json()["detail"]
+
+
+def test_preview_opens_next_to_the_installation(runner, rust_server):
+    here = "https://lumen.example.org"
+    rust_server.rust_env.update(LUMEN_ORIGIN=here, LUMEN_CODE_PREVIEW_ORIGIN="https://lumen-preview.example.org")
+    rust_server.rust_restart()
+    _, _, _, host, browser, cookie = prepare(rust_server, server=True, opener=here)
+    assert host.endswith(".lumen-preview.example.org")
+    assert browser.get("/", headers={"Cookie": "__Host-lumen_preview=" + cookie}).status_code == 200
 
 
 def test_a_path_cannot_leave_its_project(runner, rust_server):

@@ -20,7 +20,7 @@ fn valid(key: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'_' | b'.' | b'-'))
 }
 
-async fn delete(location: Location) -> Result<(), ApiError> {
+async fn delete(location: Location, hold: std::fs::File) -> Result<(), ApiError> {
     let settings = config(location.config.as_deref())?;
     if location.kind == "s3" {
         use object_store::ObjectStoreExt;
@@ -31,6 +31,7 @@ async fn delete(location: Location) -> Result<(), ApiError> {
         };
     }
     tokio::task::spawn_blocking(move || {
+        let _hold = hold;
         let (directory, name) = local_target(&location, &settings, false, false)?;
         match rustix::fs::unlinkat(&directory, name.as_str(), rustix::fs::AtFlags::empty()) {
             Ok(()) | Err(rustix::io::Errno::NOENT) => Ok(()),
@@ -42,6 +43,9 @@ async fn delete(location: Location) -> Result<(), ApiError> {
 }
 
 pub(crate) async fn collect(db: &crate::access::Database) -> Result<usize, ApiError> {
+    let Some(hold) = crate::storage_hold::deletion() else {
+        return Ok(0);
+    };
     let mut tx = db.worker_transaction().await?;
     sqlx::query("SET LOCAL idle_in_transaction_session_timeout='120s'")
         .execute(&mut *tx)
@@ -65,7 +69,10 @@ pub(crate) async fn collect(db: &crate::access::Database) -> Result<usize, ApiEr
                 header: None,
             };
             // An unreachable target keeps its marker for the next pass.
-            if delete(location).await.is_err() {
+            if delete(location, hold.try_clone().map_err(|_| UNAVAILABLE)?)
+                .await
+                .is_err()
+            {
                 continue;
             }
             sqlx::query("DELETE FROM storage_objects WHERE target_id=$1 AND key=$2")

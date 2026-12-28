@@ -71,12 +71,7 @@ pub(crate) async fn serve(
     let mut upstream = pool::get(id)?.request(owner, &role, path, method)?;
     let screen = *path == "screen";
     if screen {
-        if headers.get(header::ORIGIN).and_then(|h| h.to_str().ok())
-            != Some(
-                std::env::var("LUMEN_ORIGIN")
-                    .map_err(|_| invalid())?
-                    .as_str(),
-            )
+        if db.check_origin(&headers).await.is_err()
             || !headers
                 .get(header::UPGRADE)
                 .is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"websocket"))

@@ -22,6 +22,18 @@ pub(crate) const UNCLEAR: &str = "Das Postfach hat nicht eindeutig geantwortet. 
 /// The mailbox did not let us in: the steps of the same mailbox need not be tried (`acts::undo_card`).
 pub(crate) const UNREACHED: &str = "Das Postfach war nicht erreichbar; nichts wurde geändert.";
 
+/// A refused try is over. The next one needs its own receipt and the revision left by later reversals.
+pub(crate) async fn inverse(
+    tx: &mut crate::access::RequestTransaction,
+    row: &Value,
+    id: Uuid,
+) -> Result<crate::mail_actions::Action, ApiError> {
+    let refused = row["undo"]["refused"].as_u64().unwrap_or(0);
+    let mut change = Change::from_step(&row["undo"]["change"])?;
+    change.revision = crate::acts::chain_back(tx, row, change.revision).await?;
+    change.action(Uuid::new_v5(&id, format!("back{refused}").as_bytes()))
+}
+
 /// Takes a done change of a mail back. The state is already `undoing` and committed.
 pub(crate) async fn undo(db: &Database, who: Who, id: Uuid) -> Result<Value, ApiError> {
     let mut tx = crate::acts_house::begin(db, &who).await?;
@@ -31,23 +43,23 @@ pub(crate) async fn undo(db: &Database, who: Who, id: Uuid) -> Result<Value, Api
     if row["state"] != "undoing" {
         return Err(CHANGED);
     }
-    // What the mail looks like before the change is what taking it back restores. Where the steps made after it on the
-    // same card were taken back again, the mail stands at what they left.
-    // The mailbox is asked under one key per try: a try it refused is over, and its receipt would answer every later one.
-    let refused = row["undo"]["refused"].as_u64().unwrap_or(0);
-    let prepared = async {
-        let mut change = Change::from_step(&row["undo"]["change"])?;
-        change.revision = crate::acts::chain_back(&mut tx, &row, change.revision).await?;
-        let action = change.action(Uuid::new_v5(&id, format!("back{refused}").as_bytes()))?;
-        Ok::<_, ApiError>(action)
-    }
-    .await;
+    let prepared = inverse(&mut tx, &row, id).await;
     tx.commit().await?;
     let mailbox = match &who {
         Who::Session(headers) => Principal::Inbox(headers),
         Who::Actor(actor) => Principal::Actor(*actor),
     };
     let outcome = async { crate::mail_actions::perform(db, mailbox, prepared?).await }.await;
+    settle(db, &who, id, &row, outcome).await
+}
+
+pub(crate) async fn settle(
+    db: &Database,
+    who: &Who,
+    id: Uuid,
+    row: &Value,
+    outcome: Result<Value, ApiError>,
+) -> Result<Value, ApiError> {
     let unreached = matches!(&outcome, Ok(receipt) if receipt["unreached"] == true);
     // What she is told of a refusal (`acts::refused`); the words of the mailbox stay with the step.
     let mut why = "Zurücknehmen ist nicht gelungen; nichts wurde geändert.";
@@ -66,7 +78,7 @@ pub(crate) async fn undo(db: &Database, who: Who, id: Uuid) -> Result<Value, Api
         // Refused before the mailbox changed anything: the step is done still, a way back is still open.
         Ok(receipt) if receipt["state"] == "rejected" => {
             let mut undo = row["undo"].clone();
-            undo["refused"] = json!(refused + 1);
+            undo["refused"] = json!(undo["refused"].as_u64().unwrap_or(0) + 1);
             (
                 "done",
                 Some(undo),
@@ -80,7 +92,7 @@ pub(crate) async fn undo(db: &Database, who: Who, id: Uuid) -> Result<Value, Api
         _ => ("undo_failed", None, UNCLEAR.to_owned()),
     };
     let value =
-        crate::acts::settle_outside(db, &who, id, state, &row["result"], undo.as_ref(), &error)
+        crate::acts::settle_outside(db, who, id, state, &row["result"], undo.as_ref(), &error)
             .await?;
     if state == "done" {
         return Err(ApiError(

@@ -28,20 +28,48 @@ text() { # key [value ...]
   en.kube_options) fmt='Kubernetes options need --kubernetes.';;
   de.build_source_only) fmt='--build ist für install im Quellrepository vorgesehen.';;
   en.build_source_only) fmt='--build is meant for install in the source repository.';;
-  de.linux_only) fmt='Lumen läuft nur auf Linux. Den Befehl auf dem Linux-Server ausführen.';;
-  en.linux_only) fmt='Lumen runs on Linux only. Run the command on the Linux server.';;
+  de.linux_only) fmt='Lumen läuft nur auf Linux. Unter Windows und macOS geht es nicht. Den Befehl auf dem Linux-Server ausführen.';;
+  en.linux_only) fmt='Lumen runs on Linux only. It does not run on Windows or macOS. Run the command on the Linux server.';;
   de.need_x86_64) fmt='Lumen braucht einen 64-Bit-Rechner mit Intel- oder AMD-Prozessor (x86_64). ARM geht noch nicht.';;
   en.need_x86_64) fmt='Lumen needs a 64-bit computer with an Intel or AMD processor (x86_64). ARM is not supported yet.';;
   de.need_processors) fmt='Dieser Rechner hat nur einen Prozessorkern, Lumen braucht mindestens zwei. Bei der virtuellen Maschine oder beim Anbieter einen zweiten Kern zuteilen, dann denselben Befehl noch einmal.';;
   en.need_processors) fmt='This computer has only one processor core, and Lumen needs at least two. Give the virtual machine a second core (or ask your provider for one), then run the same command again.';;
   de.need_avx2) fmt='Dem Prozessor fehlt AVX2, das Lumen braucht. In einer virtuellen Maschine den Prozessortyp auf „host“ stellen, sonst einen neueren Rechner verwenden. Danach denselben Befehl noch einmal.';;
   en.need_avx2) fmt='The processor lacks AVX2, which Lumen needs. In a virtual machine, set the processor type to "host"; otherwise use a newer computer. Then run the same command again.';;
-  de.need_kernel) fmt='Der Linux-Kern dieses Rechners (%s) ist zu alt für Lumens Abschirmung (Landlock ABI 6, ab Linux 6.12). Eine neuere Linux-Version verwenden, zum Beispiel Ubuntu Server 26.04 LTS.';;
-  en.need_kernel) fmt='The Linux kernel of this computer (%s) is too old for the isolation Lumen uses (Landlock ABI 6, from Linux 6.12). Use a newer Linux version, for example Ubuntu Server 26.04 LTS.';;
-  de.docker_missing) fmt='Docker fehlt. Auf Ubuntu: sudo apt install docker.io docker-compose-v2 docker-buildx. Danach denselben Befehl noch einmal.';;
-  en.docker_missing) fmt='Docker is missing. On Ubuntu: sudo apt install docker.io docker-compose-v2 docker-buildx. Then run the same command again.';;
-  de.compose_missing) fmt='Docker Compose fehlt. Auf Ubuntu: sudo apt install docker-compose-v2 (bei Docker aus dem Docker-Repository: sudo apt install docker-compose-plugin). Danach denselben Befehl noch einmal.';;
-  en.compose_missing) fmt='Docker Compose is missing. On Ubuntu: sudo apt install docker-compose-v2 (for Docker from the Docker repository: sudo apt install docker-compose-plugin). Then run the same command again.';;
+  de.need_kernel) fmt='Der Linux-Kern dieses Rechners (%s) ist zu alt für Lumens Abschirmung (Landlock ABI 6, ab Linux 6.12). %s.';;
+  en.need_kernel) fmt='The Linux kernel of this computer (%s) is too old for the isolation Lumen uses (Landlock ABI 6, from Linux 6.12). %s.';;
+  de.kernel_ubuntu) fmt='Unter Ubuntu 24.04 sudo apt install linux-generic-hwe-24.04 ausführen und den Rechner neu starten';;
+  en.kernel_ubuntu) fmt='On Ubuntu 24.04 run sudo apt install linux-generic-hwe-24.04 and reboot';;
+  de.kernel_debian) fmt='Unter Debian 12 den Kern linux-image-amd64 aus den Backports (bookworm-backports) installieren und den Rechner neu starten';;
+  en.kernel_debian) fmt='On Debian 12 install the linux-image-amd64 kernel from Debian Backports (bookworm-backports) and reboot';;
+  de.kernel_package) fmt='Das Paket %s aktualisieren und den Rechner neu starten';;
+  en.kernel_package) fmt='Update the %s package and reboot';;
+  de.kernel_newer) fmt='Eine neuere Linux-Version verwenden, zum Beispiel Ubuntu Server 26.04 LTS';;
+  en.kernel_newer) fmt='Use a newer Linux version, for example Ubuntu Server 26.04 LTS';;
+  de.kernel_wsl) fmt='Statt WSL2 einen Linux-Rechner mit neuerem Kern verwenden, damit auch andere Geräte Lumen erreichen';;
+  en.kernel_wsl) fmt='Use a Linux computer with a newer kernel instead of WSL2 so other devices can reach Lumen too';;
+  de.wsl) fmt='Unter WSL2 erreichen andere Geräte diesen Server über die interne IP-Adresse nicht. Für den Zugriff im Heimnetz Lumen direkt auf einem Linux-Rechner installieren.';;
+  en.wsl) fmt='Under WSL2, other devices cannot reach this server at its internal IP address. Install Lumen directly on a Linux computer for access from your home network.';;
+  de.low_memory) fmt='Dieser Rechner hat weniger als %s GB Arbeitsspeicher. Die Installation läuft weiter, aber für Aufgaben kann der Speicher knapp werden.';;
+  en.low_memory) fmt='This computer has less than %s GB of RAM. Installation will continue, but tasks may run out of memory.';;
+  de.reserve_ip) fmt='Die IP-Adresse %s muss gleich bleiben, sonst findest du Lumen nach einem Neustart nicht mehr. Zu Hause vergibst du sie im Router fest.';;
+  en.reserve_ip) fmt='The IP address %s must stay the same, or you will not find Lumen after a restart. At home, reserve it in your router.';;
+  de.docker_missing) fmt='Docker fehlt.%s Danach denselben Befehl noch einmal.';;
+  en.docker_missing) fmt='Docker is missing.%s Then run the same command again.';;
+  de.compose_missing) fmt='Docker Compose fehlt.%s Danach denselben Befehl noch einmal.';;
+  en.compose_missing) fmt='Docker Compose is missing.%s Then run the same command again.';;
+  de.arch_packages) fmt=' Die Pakete heißen docker und docker-compose.';;
+  en.arch_packages) fmt=' The packages are docker and docker-compose.';;
+  de.docker_ubuntu) fmt=' Auf Ubuntu: sudo apt install docker.io docker-compose-v2 docker-buildx.';;
+  en.docker_ubuntu) fmt=' On Ubuntu: sudo apt install docker.io docker-compose-v2 docker-buildx.';;
+  de.compose_ubuntu) fmt=' Auf Ubuntu: sudo apt install docker-compose-v2 (bei Docker aus dem Docker-Repository: sudo apt install docker-compose-plugin).';;
+  en.compose_ubuntu) fmt=' On Ubuntu: sudo apt install docker-compose-v2 (for Docker from the Docker repository: sudo apt install docker-compose-plugin).';;
+  de.docker_debian12) fmt=' Auf Debian 12 reicht das alte docker-compose nicht. Docker und das Paket docker-compose-plugin aus Dockers eigener Paketquelle für Debian installieren.';;
+  en.docker_debian12) fmt=' On Debian 12 the old docker-compose is not enough. Install Docker and docker-compose-plugin from the official Docker repository for Debian.';;
+  de.docker_debian13) fmt=' Auf Debian 13 heißen die Pakete docker.io und docker-compose.';;
+  en.docker_debian13) fmt=' On Debian 13 the packages are docker.io and docker-compose.';;
+  de.docker_other) fmt=' Docker und Docker Compose installieren.';;
+  en.docker_other) fmt=' Install Docker and Docker Compose.';;
   de.docker_silent) fmt='Docker antwortet nicht. Dienst starten: sudo systemctl enable --now docker. Fehlt deinem Benutzer das Recht: sudo usermod -aG docker "$USER", dann ab- und wieder anmelden. Danach denselben Befehl noch einmal.';;
   en.docker_silent) fmt='Docker does not respond. Start the service: sudo systemctl enable --now docker. If your user lacks the permission: sudo usermod -aG docker "$USER", then sign out and in again. Then run the same command again.';;
   de.docker_remote) fmt='Docker zeigt auf einen anderen Rechner. Zurückstellen mit: unset DOCKER_HOST; docker context use default. Danach denselben Befehl noch einmal.';;
@@ -98,8 +126,8 @@ text() { # key [value ...]
   en.step_prepare) fmt='%s/%s · Prepare the installation …';;
   de.download_again) fmt='Das Herunterladen hat nicht geklappt. Neuer Versuch …';;
   en.download_again) fmt='The download did not work. Trying again …';;
-  de.origin_differs) fmt='Diese Installation hat schon eine andere Webadresse, und die lässt sich noch nicht ändern. Den Befehl ohne --origin ausführen.';;
-  en.origin_differs) fmt='This installation already has a different web address, and it cannot be changed yet. Run the command without --origin.';;
+  de.origin_differs) fmt='Diese Installation hat schon eine andere Webadresse. Den Befehl ohne --origin ausführen. Eine weitere Adresse trägst du in Lumen ein: Einstellungen → Verwaltung → Serveradressen.';;
+  en.origin_differs) fmt='This installation already has a different web address. Run the command without --origin. Add another address in Lumen: Settings → Administration → Server addresses.';;
   de.name_taken) fmt='Installationsname wird bereits von einer anderen Installation verwendet.';;
   en.name_taken) fmt='The installation name is already used by another installation.';;
   de.operator_invalid) fmt='Ungültige Betreiber-Konfiguration.';;
@@ -227,22 +255,56 @@ done
 [ "$build" = false ] || { [ -n "$source_root" ] && [ "$action" = install ]; } || fail build_source_only
 [ "$(uname -s)" = Linux ] || fail linux_only
 # The rules for the machine. `check` applies them to this computer before Docker is installed, `install` and `start` to what
-# Docker reports. Same rule and message as landlock_abi6 and preflight in rust/src/container_install.rs; change all together.
+# Docker reports. Same rules as landlock_abi6 and preflight in rust/src/container_install.rs.
 need_x86_64() { case $1 in x86_64|amd64) ;; *) fail need_x86_64;; esac; }
 # Compose asks for two processors (cpus: 2), and Docker's own refusal says neither that nor what to do.
 need_processors() { [ "$1" -ge 2 ] || fail need_processors; }
 need_avx2() { grep -qw avx2 /proc/cpuinfo || fail need_avx2; }
-need_kernel() {
+# Only the host knows its distribution. Read the two fields as data, even when running as root.
+os_release() {
+ sed -nE "s/^$1=[\"']?([a-z0-9._-]+)[\"']?$/\1/p" /etc/os-release 2>/dev/null || :
+}
+kernel_help() {
+ if [ "$wsl2" = true ]; then text kernel_wsl; return; fi
+ case "$(os_release ID):$(os_release VERSION_ID)" in
+  ubuntu:24.04) text kernel_ubuntu;;
+  debian:12) text kernel_debian;;
+  arch:*) text kernel_package linux;;
+  cachyos:*) text kernel_package linux-cachyos;;
+  *) text kernel_newer;;
+ esac
+}
+check_system() {
+ wsl2=false
+ case "$1" in *[Ww][Ss][Ll]2*|*microsoft-standard*) wsl2=true;; esac
  kernel_minor=${1#*.}
  [ "${1%%.*}" -gt 6 ] || { [ "${1%%.*}" -eq 6 ] && [ "${kernel_minor%%[!0-9]*}" -ge 12 ]; } ||
-  fail need_kernel "$1"
+  fail need_kernel "$1" "$(kernel_help)"
+ # install.sh already ran check before installing Docker. Only repeat the requirements, not the warnings.
+ [ -z "${LUMEN_INSTALL_SH:-}" ] || return 0
+ if [ "$wsl2" = true ]; then say wsl; fi
+ # MemTotal is in KiB. Compare total memory, not free memory, with the decimal GB in the guide.
+ minimum_ram_gb=4
+ if ram_kib=$(sed -nE 's/^MemTotal:[[:space:]]+([0-9]+)[[:space:]]+kB$/\1/p' /proc/meminfo 2>/dev/null) &&
+    [ -n "$ram_kib" ] && [ "$ram_kib" -lt "$((minimum_ram_gb * 1000000000 / 1024))" ]; then
+  say low_memory "$minimum_ram_gb"
+ fi
 }
 if [ "$action" = check ]; then
- need_x86_64 "$(uname -m)"; need_processors "$(nproc)"; need_avx2; need_kernel "$(uname -r)"
+ need_x86_64 "$(uname -m)"; need_processors "$(nproc)"; need_avx2; check_system "$(uname -r)"
  exit 0
 fi
-command -v docker >/dev/null 2>&1 || fail docker_missing
-docker compose version >/dev/null 2>&1 || fail compose_missing
+docker_help() {
+ case "$(os_release ID):$(os_release VERSION_ID)" in
+  arch:*|cachyos:*) text arch_packages;;
+  ubuntu:*) if [ "$1" = docker ]; then text docker_ubuntu; else text compose_ubuntu; fi;;
+  debian:12) text docker_debian12;;
+  debian:13) text docker_debian13;;
+  *) text docker_other;;
+ esac
+}
+command -v docker >/dev/null || fail docker_missing "$(docker_help docker)"
+docker compose version >/dev/null 2>&1 || fail compose_missing "$(docker_help compose)"
 docker info >/dev/null 2>&1 || fail docker_silent
 endpoint=$(docker context inspect --format '{{.Endpoints.docker.Host}}')
 case ${DOCKER_HOST:-$endpoint} in unix://*) ;; *) fail docker_remote;; esac
@@ -256,7 +318,7 @@ need_x86_64 "$(engine info --format '{{.Architecture}}')"
 # Checked before anything is built or downloaded.
 if [ "$kubernetes" = false ]; then
  case "$action" in install|start) need_processors "$(engine info --format '{{.NCPU}}')"; need_avx2;; esac
- [ "$action" != install ] || need_kernel "$(engine info --format '{{.KernelVersion}}')"
+ [ "$action" != install ] || check_system "$(engine info --format '{{.KernelVersion}}')"
 fi
 temporary=
 temporary_images=
@@ -333,6 +395,13 @@ if [ -z "$source_root" ] && [ "$action" = install ] && [ ! -e "$directory/.env" 
  text prompt_directory "$directory";IFS= read -r answer;directory=${answer:-$directory}
  text prompt_email;IFS= read -r email
 fi
+# Like the browser steps, install.sh supplies both reminders itself when it calls us.
+address_hint() {
+ [ -z "${LUMEN_INSTALL_SH:-}" ] && [ "$wsl2" = false ] || return 0
+ host=${origin#https://}
+ host=${host%%[:/]*}
+ case "$host" in 127.*|*[!0-9.]*) ;; *.*.*.*) say reserve_ip "$host";; esac
+}
 case "$directory" in /*) ;; *) directory="$PWD/$directory";; esac
 [ ! -L "$directory" ] || fail folder_link
 mkdir -p -- "$directory"
@@ -410,6 +479,12 @@ case "$action" in
  install)
   engine image inspect "$LUMEN_API_IMAGE" >/dev/null 2>&1 || again engine pull "$LUMEN_API_IMAGE"
   engine run --rm --network=none --read-only --cap-drop=ALL --security-opt=no-new-privileges --env "LUMEN_LANG=$lang" --entrypoint /usr/local/bin/lumen-backend "$LUMEN_API_IMAGE" container-install preflight
+  if [ -e "$directory/.env" ]; then
+   saved=$(helper info --field origin)
+   [ "$origin_given" = false ] || [ "$saved" = "${origin%/}" ] || fail origin_differs
+   origin=$saved
+  fi
+  address_hint
   step=$((step + 1)); say step_prepare "$step" "$steps"
   if [ ! -e "$directory/.env" ]; then
    case "$origin" in http://localhost:*|http://localhost|http://127.0.0.1:*|https://localhost:*|https://localhost|https://127.0.0.1:*) bind=${bind:-127.0.0.1};; *) bind=${bind:-0.0.0.0};; esac
@@ -418,13 +493,20 @@ case "$action" in
    LUMEN_HOST_ROUTES=$(cat /proc/net/route)
    export LUMEN_USED_NETWORKS LUMEN_HOST_ROUTES
    helper prepare --host-dir "$directory" --origin "$origin" --bind "$bind" --name "$name" --email "$email" --uid "$(id -u)" --gid "$(id -g)" >/dev/null
+   [ "$origin_given" = false ] || [ "$(helper info --field origin)" = "${origin%/}" ] || fail origin_differs
   fi
-  [ "$origin_given" = false ] || [ "$(helper info --field origin)" = "${origin%/}" ] || fail origin_differs
   ;;
 esac
 helper check --host-dir "$directory"
 name=$(helper info --field name)
 origin=$(helper info --field origin)
+# operation.lock prevents a new night while the launcher changes the package.
+# A stopped service has no children to drain. Older packages have no schedule.
+case "$action" in install|start|stop)
+ if [ -d "$directory/updater/server-backup" ] && [ "$(engine inspect --format '{{.State.Running}}' "$name-updater" 2>/dev/null || true)" = true ]; then
+  engine exec "$name-updater" lumen-updater call "$directory" '{"action":"pause_backups"}' >/dev/null || fail update_running "$self"
+ fi;;
+esac
 pull=${new_images:+true}
 new_images=${temporary:-$new_images}
 for file in images.env images.previous.env .images.env.new installed-release.json compose.yaml .compose.yaml.new; do
@@ -501,6 +583,7 @@ case "$action" in
    else
     say setup_link "$link"
    fi
+   address_hint
    open_link
   fi
   ;;

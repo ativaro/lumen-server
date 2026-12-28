@@ -228,7 +228,8 @@ class SourceInstallerTests(unittest.TestCase):
         caddy.chmod(0o755)
 
         def served(**settings):
-            env = dict(PATH=self.env["PATH"], LUMEN_ORIGIN="https://lumen.test:8443", **settings)
+            env = dict(PATH=self.env["PATH"], LUMEN_ORIGIN="https://lumen.test:8443",
+                       LUMEN_API_UPSTREAM="127.0.0.1:1", **settings)
             return subprocess.run(["sh", str(ROOT / "deploy/web-entrypoint.sh")], env=env, capture_output=True,
                                   text=True, check=True, timeout=10).stdout.strip()
 
@@ -259,7 +260,7 @@ class SourceInstallerTests(unittest.TestCase):
                "-v", f"{ROOT}/deploy/Caddyfile:/etc/caddy/Caddyfile:ro",
                "-v", f"{ROOT}/deploy/web-entrypoint.sh:/opt/lumen-web:ro",
                "-v", f"{self.data}/caddy-config:/config:ro",
-               "-e", "LUMEN_ORIGIN=" + origin, "-e", "LUMEN_TLS=internal", "--entrypoint", "sh",
+               "-e", "LUMEN_ORIGIN=" + origin, "-e", "LUMEN_TLS=internal", "-e", "LUMEN_API_UPSTREAM=127.0.0.1:1", "--entrypoint", "sh",
                os.environ["LUMEN_CADDY_TEST_IMAGE"],
                "/opt/lumen-web", "run", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile", check=True)
         end = time.monotonic() + 15

@@ -124,7 +124,7 @@ async (page, screenshot) => {
   assert(await never.isDisabled()&&/zurücknehmen/.test(reason),'Without asking is not offered in the house: '+reason);
   assert((await main.getByRole('combobox',{name:/^Verbindung/}).locator('option').allTextContents()).join()==='Keine gewählt,Home Assistant','The house is chosen in its own row');
   // A step says everything it stores, with the names of the project and the mail.
-  const when=await page.evaluate(()=>new Date('2026-12-20T08:00:00Z').toLocaleString('de-CH',{dateStyle:'medium',timeStyle:'short'}));
+  const when=await page.evaluate(()=>new Date('2026-12-20T08:00:00Z').toLocaleString(undefined,{dateStyle:'medium',timeStyle:'short'}));
   const texts=[
     ['Alter Vorschlag 1','Diesen Vorschlag kann Lumen nicht mehr ausführen. Nichts wurde geändert. Du kannst ihn ablehnen, sonst läuft er von selbst ab.'],
     ['Alter Vorschlag 2','Diesen Vorschlag kann Lumen nicht mehr ausführen. Nichts wurde geändert. Du kannst ihn ablehnen, sonst läuft er von selbst ab.'],

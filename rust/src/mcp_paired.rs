@@ -91,7 +91,7 @@ fn allowed(value: &str, allowed: &[String]) -> bool {
     })
 }
 
-fn security(db: &Database, headers: &HeaderMap, post: bool) -> Option<Response> {
+async fn security(db: &Database, headers: &HeaderMap, post: bool) -> Option<Response> {
     let get = |name| headers.get(name).and_then(|v| v.to_str().ok());
     if post
         && !get(header::CONTENT_TYPE)
@@ -99,19 +99,20 @@ fn security(db: &Database, headers: &HeaderMap, post: bool) -> Option<Response> 
     {
         return Some(text(StatusCode::BAD_REQUEST, "Invalid Content-Type header"));
     }
-    let origin = db.origin().trim_end_matches('/').to_owned();
-    let host = origin.split_once("://").map_or("", |(_, rest)| rest);
-    let host = host.split('/').next().unwrap_or("").to_owned();
-    let hosts = [
-        host,
+    let local = [
         "testserver".into(),
         "127.0.0.1:*".into(),
         "localhost:*".into(),
     ];
-    if !get(header::HOST).is_some_and(|h| !h.is_empty() && allowed(h, &hosts)) {
+    if !crate::access::single_header(headers, "host").is_some_and(|h| allowed(h, &local))
+        && !matches!(db.host_address(headers).await, Ok(Some(_)))
+    {
         return Some(text(StatusCode::MISDIRECTED_REQUEST, "Invalid Host header"));
     }
-    if get(header::ORIGIN).is_some_and(|o| !o.is_empty() && !allowed(o, &[origin])) {
+    if headers.contains_key(header::ORIGIN)
+        && crate::access::single_header(headers, "origin") != Some("")
+        && db.check_origin(headers).await.is_err()
+    {
         return Some(text(StatusCode::FORBIDDEN, "Invalid Origin header"));
     }
     None
@@ -148,7 +149,7 @@ pub(crate) async fn endpoint(
     let version = headers
         .get("mcp-protocol-version")
         .map(|v| v.to_str().unwrap_or("").to_owned());
-    if let Some(error) = security(&db, &headers, method == Method::POST) {
+    if let Some(error) = security(&db, &headers, method == Method::POST).await {
         return error;
     }
     if method == Method::GET {

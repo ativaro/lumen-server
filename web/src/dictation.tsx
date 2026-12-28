@@ -1,3 +1,4 @@
+import { accountFetch } from "./account-request.ts";
 import { Answer } from "./conversations";
 import { useEngine } from "./engine-program";
 import type { Attachment } from "./context-picker";
@@ -7,7 +8,7 @@ import { LumenHalo } from "./lumen-halo";
 import { api, csrf, type Task } from "./api";
 import { gone } from "./read-requests";
 import { recordAudio, pcmWav } from "./audio";
-import { locale, tr } from "./i18n";
+import { uiLanguage, tr } from "./i18n";
 
 export function Dictation({
   attachments,
@@ -29,7 +30,7 @@ export function Dictation({
     [phase, setPhase] = useState("idle"),
     [conversation, setConversation] = useState(false),
     [voiceReady, setVoiceReady] = useState(false),
-    [language, setLanguage] = useState(locale().startsWith("de") ? "de" : "en"),
+    [language, setLanguage] = useState<string>(uiLanguage),
     [said, setSaid] = useState(""),
     [answer, setAnswer] = useState(""),
     [playNeeded, setPlayNeeded] = useState(false),
@@ -247,7 +248,7 @@ export function Dictation({
         setPhase("recognizing");
         const network = new AbortController();
         controller.current = network;
-        const response = await fetch(
+        const response = await accountFetch(
           "/api/speech/dictate",
           {
             method: "POST",
@@ -307,7 +308,7 @@ export function Dictation({
         });
         const download = new AbortController();
         controller.current = download;
-        const audioResponse = await fetch(
+        const audioResponse = await accountFetch(
           "/api/files/" + audioTask.artifact_id + "/content",
           { signal: download.signal },
         );

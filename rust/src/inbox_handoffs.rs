@@ -151,6 +151,7 @@ async fn copy(
     let principal = body.project_id.map_or(Principal::Inbox(headers), |id| {
         Principal::InboxProject(headers, id)
     });
+    let origin = db.request_address(headers).await?;
     let mut tx = principal.begin(db).await?;
     grant(&mut tx, area).await?;
     let original = crate::inbox_messages::reference(&mut tx, source, false).await?;
@@ -189,7 +190,6 @@ async fn copy(
     } else {
         mail["body"].as_str().unwrap_or("").to_owned()
     };
-    let origin = db.origin().trim_end_matches('/');
     let source_url = format!("{origin}/?app=inbox&mail={source}");
     let footer = format!(
         "\n\n---\n\nQuelle: [Originalmail in Lumen Inbox öffnen]({source_url})\n{}",

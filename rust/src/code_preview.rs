@@ -379,13 +379,14 @@ fn window(db: &Database, headers: &HeaderMap) -> Option<String> {
 /// A name of the preview zone, its base or anything below it: without a window there is nothing there. The server's
 /// own name is none of it, wherever it lies.
 fn zone(db: &Database, headers: &HeaderMap) -> bool {
-    let (Some((_, base, _)), Some((name, _))) = (
-        configured(db),
-        headers
-            .get(header::HOST)
-            .and_then(|value| value.to_str().ok())
-            .and_then(host),
-    ) else {
+    headers
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| in_zone(db, v))
+}
+
+pub(crate) fn in_zone(db: &Database, value: &str) -> bool {
+    let (Some((_, base, _)), Some((name, _))) = (configured(db), host(value)) else {
         return false;
     };
     (name == base || name.ends_with(&format!(".{base}"))) && own(db).as_ref() != Some(&name)
@@ -393,6 +394,7 @@ fn zone(db: &Database, headers: &HeaderMap) -> bool {
 
 #[derive(Clone)]
 pub(crate) struct Grant {
+    opener: String,
     pub(crate) user: Uuid,
     pub(crate) entry: Uuid,
     pub(crate) server: bool,
@@ -435,6 +437,7 @@ pub(crate) async fn grant(
         .map_err(|_| EXPIRED)?;
     tx.commit().await.map_err(|_| EXPIRED)?;
     Ok(Grant {
+        opener: value["opener"].as_str().unwrap_or(db.origin()).to_owned(),
         user,
         entry,
         server: value["server"] == true,
@@ -448,6 +451,7 @@ pub(crate) async fn issue(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Json<Value>, ApiError> {
+    let opener = db.request_address(&headers).await?;
     let mut tx = db.begin(&headers, &Method::POST, Scope::Profile).await?;
     let id = crate::code_library::identity(&id)?;
     let body: Value = serde_json::from_slice(&body).map_err(|_| invalid())?;
@@ -489,7 +493,7 @@ pub(crate) async fn issue(
     let expires = now() + 900.0;
     let Some((base, _, _)) = own else {
         let token = crate::service_config::encrypt(&json!({
-            "session": session, "user": tx.session.id.to_string(), "entry": id.to_string(),
+            "opener": opener, "session": session, "user": tx.session.id.to_string(), "entry": id.to_string(),
             "frame": true, "expires": expires,
         }))?;
         tx.commit().await?;
@@ -500,7 +504,7 @@ pub(crate) async fn issue(
     let window: String = random(16)?.iter().map(|b| format!("{b:02x}")).collect();
     let address = format!("https://{window}.{}", &base["https://".len()..]);
     let token = crate::service_config::encrypt(&json!({
-        "session": session, "user": tx.session.id.to_string(), "entry": id.to_string(),
+        "opener": opener, "session": session, "user": tx.session.id.to_string(), "entry": id.to_string(),
         "server": server, "expires": expires, "origin": address, "base": base,
     }))?;
     tx.commit().await?;
@@ -999,7 +1003,11 @@ async fn window_request(
         }
     }
     response
-        .body(bridged(upstream, check, page.then(|| db.origin())))
+        .body(bridged(
+            upstream,
+            check,
+            page.then_some(grant.opener.as_str()),
+        ))
         .map_err(|_| UNREACHABLE)
 }
 
@@ -1062,7 +1070,11 @@ async fn framed(db: Database, request: Request) -> Result<Response, ApiError> {
         }
     }
     response
-        .body(bridged(upstream, check, page.then(|| db.origin())))
+        .body(bridged(
+            upstream,
+            check,
+            page.then_some(grant.opener.as_str()),
+        ))
         .map_err(|_| UNREACHABLE)
 }
 

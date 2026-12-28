@@ -2,6 +2,7 @@
 // The real Audio Studio page on invented data, without a sign-in or a server. The sound is tones, not speech:
 // each Stelle starts with its own pitch, so the running mark can be checked by ear.
 import React from 'react';import {createRoot} from 'react-dom/client';import {Media} from '../src/media.tsx';import {AppearanceChoice} from '../src/appearance.tsx';
+import {setCsrf} from '../src/api.ts';
 import '@fontsource/dm-sans/400.css';import '@fontsource/dm-sans/500.css';import '../src/style.css';import '../src/appearance.css';import '../src/panorama.css';
 const stellen=[[0,'Gut, dann fangen wir an. Wir haben zwei Angebote für die Küche: eins von Brenner und eins von Holzwerk Nord.'],
  [9,'Brenner liegt bei 14.800 Euro, mit Einbau. Holzwerk Nord bei 13.200, aber ohne die Arbeitsplatte aus Eiche.'],
@@ -74,9 +75,11 @@ window.fetch=async(input,init={})=>{const url=new URL(input,location.origin),p=u
   row.asked++;Object.assign(row,row.asked<3?{state:'queued'}:row.asked<8?{state:'running'}:{state:'completed',result:row.answer??text},{revision:row.asked+1});return Response.json(row);}
  return Response.json({detail:'Auf dieser Prüfseite gibt es das nicht.'},{status:404});
 };
+const account='30000000-0000-4000-8000-000000000001';
+setCsrf('synthetic',account);
 const record=records[0];
 const e=React.createElement;
 createRoot(document.getElementById('root')).render(e('div',{className:'shell panorama','data-page':'media'},e('main',{className:'content'},
  e('p',{style:{color:'var(--muted)',fontSize:12,margin:'0 0 12px'}},'Prüfseite · erfundene Daten · der Ton besteht aus Tönen, nicht aus Sprache'),e(AppearanceChoice),
- e(Media,{canCreate:true,admin:false,account:'30000000-0000-4000-8000-000000000001',onDirty:()=>{},openTask:()=>{},initialRecord:record.id}))));
+ e(Media,{canCreate:true,admin:false,account,onDirty:()=>{},openTask:()=>{},initialRecord:record.id}))));
 </script></body></html>

@@ -25,7 +25,7 @@ from rust_tool_fixture import invoke
 from test_chat import CHATS, group, ok, send, show, texts
 from test_chat_lumen import asks_alone, claimed, people, person  # noqa: F401
 from test_chat_lumen import turns as chat_turns
-from test_held_changes import decide, ended, folder_names, notes, others_words_read, steps
+from test_held_changes import decide, ended, folder_names, notes, others_words_read, steps, stored_file
 from test_rust_mail_change import act, flags, revision, silent, writable
 from test_rust_mail_change import step as mail_step
 from test_rust_mail_folders import imap_server as imap_server  # noqa: F401
@@ -35,7 +35,6 @@ from test_rust_api import auth, rust_server as rust_server  # noqa: F401
 from test_taskexec_audio import media, recording, wav  # noqa: F401
 
 NAME = "lumen_media_transcribe"
-GONE = dict(id="00000000-0000-4000-8000-000000000001", revision=1, action="rename", name="neu.txt")
 
 
 def turns(run):
@@ -46,6 +45,18 @@ def turns(run):
 
 def holds(run, name, arguments):
     assert tool_dispatch.invoke(run, name, arguments)["done"] is False
+
+
+def card_with_lost_file(anna, run):
+    """The file exists when the card is made and disappears before her answer."""
+    file = stored_file(anna.account, "Alt.txt")
+    holds(run, "lumen_drive_edit", dict(id=str(file["id"]), revision=file["revision"], action="rename", name="neu.txt"))
+    holds(run, "lumen_drive_create_folder", dict(name="Ablage"))
+    edit, folder = steps(anna, run)
+    ended(run)
+    with connection() as db:
+        db.execute("DELETE FROM files WHERE id=%s", (file["id"],))
+    return edit, folder
 
 
 def model(monkeypatch, tmp_path, answer="Fertig."):
@@ -95,10 +106,7 @@ def test_one_card_wakes_one_turn_which_knows_every_step_of_it(isolated_database,
     services = [dict(id=str(uuid.uuid4()), revision=1)]
     with connection() as db:
         db.execute("UPDATE tasks SET service_refs=%s::jsonb WHERE id=%s", (json.dumps(services), run["id"]))
-    holds(run, "lumen_drive_edit", GONE)
-    holds(run, "lumen_drive_create_folder", dict(name="Ablage"))
-    edit, folder = steps(anna, run)
-    ended(run)
+    edit, folder = card_with_lost_file(anna, run)
     # The web sends one decision per step: the first leaves the card open, the last one answers it.
     assert decide(anna, edit)["state"] == "failed"
     assert len(turns(run)) == 1, "the card is not answered yet"

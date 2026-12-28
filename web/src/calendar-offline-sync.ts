@@ -5,12 +5,12 @@ import {calendarEventBody} from './calendar-write.ts';
 export type OfflineCalendar={calendars:CalendarInfo[];events:Appointment[];start:string;end:string;zone:string;cached:number};
 export type OfflineCalendarDraft={id:string;calendar:CalendarInfo;event:Appointment;original:Appointment|null;updated:number;submitted:boolean;proposal?:string};
 type Request=<T>(path:string,body?:unknown,method?:string)=>Promise<T>;
-export async function syncOfflineCalendar(manifest:OfflineManifest,draft:OfflineCalendarDraft,request:Request,authenticate:(csrf:string)=>void){
+export async function syncOfflineCalendar(manifest:OfflineManifest,draft:OfflineCalendarDraft,request:Request,authenticate:(csrf:string,owner:string)=>void){
  let path:string,payload:unknown;
  try{
  const profile=await request<{user:{id:string;csrf:string}}>('/me');
  if(profile.user.id!==manifest.user)throw Error('Mit dem Konto dieser Offlinekopie anmelden. Der lokale Entwurf bleibt erhalten.');
- authenticate(profile.user.csrf);
+ authenticate(profile.user.csrf,profile.user.id);
  const calendars=await request<CalendarInfo[]>('/calendar/overview'),calendar=calendars.find(row=>row.id===draft.calendar.id&&!row.archived&&['owner','editor'].includes(row.role));
  if(!calendar||calendar.source!==draft.calendar.source||calendar.account_id!==draft.calendar.account_id)throw Error('Kalenderzugriff oder Quelle geändert. Der lokale Entwurf bleibt erhalten.');
  if(draft.event.calendar_id!==calendar.id||draft.original&&draft.original.calendar_id!==calendar.id)throw Error('Der Entwurf gehört nicht zu diesem Kalender.');

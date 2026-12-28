@@ -107,8 +107,7 @@ pub(crate) async fn remind(
 }
 
 /// When a reminder may be due, and the reason where it may not: with date, time and zone, after now, within a year.
-/// The one check of a reminder (`remind_value`) and of the call that is held before it (`tool::execute_with`).
-pub(crate) fn due_time(due: &str) -> Result<Timestamp, ApiError> {
+fn due_time(due: &str) -> Result<Timestamp, ApiError> {
     let refuse = |text: &'static str| ApiError(StatusCode::UNPROCESSABLE_ENTITY, text);
     let due: Timestamp = due.parse().map_err(|_| {
         refuse(

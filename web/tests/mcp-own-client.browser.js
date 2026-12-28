@@ -87,10 +87,20 @@ async (page, screenshot) => {
   await form.getByRole("button", {name: "Mit dieser Kennung anmelden", exact: true}).click();
   await form.waitFor({state: "detached"});
   await page.getByText("Beim Dienst angemeldet", {exact: false}).waitFor();
+  const changed = "https://main.invalid/api/services/mcp/oauth/callback";
+  entry.oauth_redirect = changed;
+  await page.reload();
+  await login.getByRole("button", {name: "Andere Kennung eintragen", exact: true}).waitFor();
+  assert(await login.getByLabel("Rücksprungadresse", {exact:true}).inputValue({timeout:3000}) === changed,
+    "A saved client shows the new main address without having to change its identifier");
+  await page.evaluate(() => Object.defineProperty(navigator, "clipboard", {configurable:true,
+    value:{writeText:async text=>{window.copied=text;}}}));
+  await login.getByRole("button",{name:"Adresse kopieren",exact:true}).click();
+  assert(await page.evaluate(()=>window.copied)===changed,"New address copied");
 
   await login.getByRole("button", {name: "Andere Kennung eintragen", exact: true}).click();
   await form.getByText("Die bisherige Kennung bleibt", {exact: false}).waitFor();
-  assert(await address.inputValue() === callback && await client.inputValue() === "" && await secret.inputValue() === "", "Empty fields, same address");
+  assert(await address.inputValue() === changed && await client.inputValue() === "" && await secret.inputValue() === "", "Empty fields, same address");
   await form.getByRole("button", {name: "Abbrechen", exact: true}).click();
   assert(await form.count() === 0 && sent.length === 4, "Closed without sending");
   return "Redirect address, two fields, refused secret, change of identifier";

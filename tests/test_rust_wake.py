@@ -3,6 +3,7 @@
 The tool sets, changes and ends; the clock starts the woken run as a new turn in the conversation;
 the guardrails hold the same for every wake Lumen set (quiet time, budget,
 limit, empty runs, chain, one turn per conversation) and not for the routines of the person."""
+import time
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 from uuid import uuid4
@@ -215,6 +216,59 @@ def test_a_wake_in_the_quiet_time_starts_after_it_but_the_routine_of_the_person_
     assert saved["ended"] is None and saved["next_run"] == end
     assert tick(end + timedelta(seconds=1)) == 1
     assert len(tasks_of(made["id"])) == 1
+
+
+@pytest.mark.parametrize("lost", ["request", "response", "legacy"])
+def test_a_wake_checks_an_unanswered_command_before_quiet_time(computer, monkeypatch, lost):
+    from test_own_computer import Between
+
+    relay = Between(computer, "drop request" if lost == "request" else "drop answer", monkeypatch)
+    calls = relay.requests
+    try:
+        client, user = account()
+        turn = conversation(client, user)
+        due = datetime.now(timezone.utc) + timedelta(minutes=2)
+        command = "echo run >> ~/.lumen-keep/count; test -e ~/.lumen-keep/seen || { echo found; touch ~/.lumen-keep/seen; }"
+        made = wake(turn, at=due.isoformat(), check_command=command)
+        finish(turn["id"])
+        tick(due)
+        pending = row(made["id"])["check_pending"]
+        assert pending and pending["attempted"] and not pending.get("sent"), (calls, pending, row(made["id"])["check_last"])
+        desk = (str(user["id"]), str(made["id"]))
+        if lost != "request":
+            job = computer.ask("status", desk, id=pending["id"].replace("-", ""), wait=5)
+            assert job["output"].strip() == "found"
+        if lost == "legacy":
+            with connection() as db:
+                db.execute("UPDATE routines SET check_pending=check_pending-'attempted' WHERE id=%s", (made["id"],))
+        later = due + timedelta(minutes=1)
+        quiet_time(user, later.hour, (later.hour + 1) % 24, "UTC")
+        calls.clear()
+        assert tick(later) == 0
+        waiting = row(made["id"])["check_pending"]
+        assert calls == ["/status"] and not tasks_of(made["id"])
+        if lost == "request":
+            assert waiting is None
+        else:
+            assert waiting["id"] == pending["id"] and waiting["after"]
+            # A finished result must leave the sole place to another person's command.
+            other, second = account()
+            peer = conversation(other, second)
+            fresh = wake(peer, at=stamp(2, due), check_command="echo next")
+            finish(peer["id"])
+            native_tool._run("routines", {"operation": "tick", "now": stamp(2, due), "places": 1}, mode="routine-jobs")
+            assert tasks_of(fresh["id"]) or row(fresh["id"])["check_pending"].get("sent")
+        for _ in range(30):
+            tick(later + timedelta(hours=1))
+            if tasks_of(made["id"]):
+                break
+            time.sleep(0.05)
+        task, = tasks_of(made["id"])
+        assert '"ausgabe":"found"' in task["prompt"]
+        assert computer.run(desk, "cat ~/.lumen-keep/count")["output"] == "run\n"
+    finally:
+        relay.server.shutdown()
+        relay.server.server_close()
 
 
 @pytest.mark.parametrize("hold", ["quiet", "over", "archived", "busy"])

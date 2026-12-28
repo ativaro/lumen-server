@@ -1,3 +1,4 @@
+import { accountFetch } from "./account-request.ts";
 import { InChat } from "./chat-links";
 import { Suspense, useEffect, useRef, useState, type MutableRefObject } from "react";
 import { ArrowLeft, Check, ChevronDown, Clock, Download, ExternalLink, Forward, Paperclip, Reply, Send, Trash2, X } from "lucide-react";
@@ -174,7 +175,7 @@ export function MailComposer({userId,initial,accounts,canCreate,inline=false,onD
   async function attach(items=queue){
     const c=new AbortController();abort.current=c;setUploading(true);
     try{let value=await flush();for(const item of items){
-      const response=await fetch("/api/inbox/drafts/"+value.id+"/attachments/"+item.id+"?"+new URLSearchParams({revision:String(value.revision),name:item.file.name,size:String(item.file.size),inline:String(item.inline)}),{
+      const response=await accountFetch("/api/inbox/drafts/"+value.id+"/attachments/"+item.id+"?"+new URLSearchParams({revision:String(value.revision),name:item.file.name,size:String(item.file.size),inline:String(item.inline)}),{
         method:"POST",headers:{"Content-Type":"application/octet-stream",...(csrf?{"X-Lumen-CSRF":csrf}:{})},body:item.file,signal:c.signal});
       const data=await response.json();if(!response.ok)throw Object.assign(Error(tr(typeof data.detail==="string"?data.detail:"Anhang konnte nicht gespeichert werden.")),{status:response.status});value=accept(data);if(item.inline)textEditor.current?.image(item.id,item.file.name);setQueue(old=>old.filter(v=>v.id!==item.id));
     }}catch(e){if(c.signal.aborted)throw Error(tr("Upload unterbrochen. Bereits gespeicherte Anhänge bleiben erhalten."));throw e;}finally{abort.current=null;setUploading(false);}

@@ -1,6 +1,7 @@
 {
   "guides": {
     "google": {
+      "notice": "Für die Anmeldung mit einem Google-Konto braucht Lumen eine öffentliche Domain mit HTTPS. Eine IP-Adresse oder ein Name aus dem Heimnetz reicht nicht. Nur wenn deine Google-App auf „External“ und „Testing“ steht, musst du das Konto nach sieben Tagen neu verbinden. Für Gemini mit API-Schlüssel gilt beides nicht.",
       "https": true,
       "targets": ["https://accounts.google.com", "https://oauth2.googleapis.com"],
       "steps": [

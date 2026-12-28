@@ -24,7 +24,7 @@ from document_fixtures import pdf
 from native_tool import reader_launcher
 from native_worker import execute, running_task
 from test_auth import account
-from test_chat import CHATS, drive, group, last, ok, send, show, texts
+from test_chat import CHATS, drive, group, last, listed, mitteilungen, ok, send, show, texts
 from test_inbox_tasks import inbox_target  # noqa: F401 (fixture)
 from test_run_continuity import folder, keep
 from test_rust_api import rust_server as rust_server
@@ -356,6 +356,19 @@ def asks_after(who, chat, words, after):
     return who.client.post(f"{CHATS}/{chat}/lumen", json=dict(key=str(uuid.uuid4()), prompt=words, after=after))
 
 
+def test_a_question_before_the_history_continues_the_latest_private_turn(people):
+    anna, ben, _ = people
+    chat = group(anna, ben)
+    first = ok(asks_alone(anna, chat, "Zug?"))["task"]
+    finished(first)
+    other = ok(asks_alone(ben, chat, "Anderes Gespräch"))["task"]
+    finished(other)
+    body = dict(key=str(uuid.uuid4()), prompt="Und zurück?", continue_latest=True)
+    task = ok(anna.client.post(f"{CHATS}/{chat}/lumen", json=body))["task"]
+    assert str(next(t for t in turns(anna) if str(t["id"]) == task)["parent_id"]) == first
+    assert ok(anna.client.post(f"{CHATS}/{chat}/lumen", json=body))["task"] == task
+
+
 def test_a_question_to_herself_continues_her_conversation_and_never_one_others_read(people):
     anna, ben, _ = people
     chat = group(anna, ben)
@@ -510,6 +523,7 @@ def test_a_reply_that_asks_lumen_is_a_question_to_herself(people):
     chat = group(anna, ben)
     ok(send(ben, chat, "Kommst du?"))
     before = texts(ben, chat)
+    notices = mitteilungen(anna)
     key = str(uuid.uuid4())
     first = ok(replies(anna, chat, "@Lumen wann ist Abfahrt?", key))
     assert list(first) == ["task"] and ok(replies(anna, chat, "@Lumen wann ist Abfahrt?", key)) == first
@@ -518,11 +532,9 @@ def test_a_reply_that_asks_lumen_is_a_question_to_herself(people):
     assert task["prompt"] == (f"@Lumen wann ist Abfahrt?\n\n(Gefragt im Chat „Gartenhaus“ (Chat-Kennung {chat}). "
                               "Die Antwort sehe nur ich.)")
     assert task["title"] == "@Lumen wann ist Abfahrt?"
-    # Nobody else is told, and answering it has read the chat.
+    # Nobody else is told. Asking in private does not read the chat, even from a notification.
     assert texts(ben, chat) == before and show(ben, chat)["runs"] == []
-    with connection() as db:
-        assert db.execute("SELECT read=(SELECT max(seq) FROM chat_messages WHERE chat_id=%s) AS read FROM chat_members "
-                          "WHERE chat_id=%s AND user_id=%s", (chat, chat, anna.id)).fetchone()["read"]
+    assert listed(anna)[chat]["unread"] == 1 and mitteilungen(anna) == notices
 
     # Her conversation from this chat goes on as in the page: not while it runs, then from the newest.
     second = ok(replies(anna, chat, "@Lumen und zurück?"))["task"]
@@ -1324,6 +1336,8 @@ def test_her_question_to_herself_takes_what_she_attaches_and_it_stays_hers(peopl
     first = ok(ask(anna))
     task, = turns(anna)
     assert [(row["id"], row["kind"]) for row in task["attachments"]] == [(offer["id"], "file"), (note["id"], "note")]
+    run, = show(anna, chat)["runs"]
+    assert run["attachments"] == ["Angebot.txt", "Masse"]
     # The run is told of them as a run of a conversation is.
     given = []
     monkeypatch.setattr(native_worker, "respond", lambda task, context, *_: given.append(str(context)) or "Gut.")
@@ -1365,7 +1379,47 @@ def test_a_question_in_the_chat_reads_the_file_of_its_own_message(people):
     ok(anna.client.post(f"{CHATS}/{chat}/messages", json=dict(
         text="@Lumen was kostet das Dach?", reply_to=None, key=str(uuid.uuid4()), file=offer["id"], read=True,
         lumen="@Lumen was kostet das Dach?\n\n(Gefragt im Chat.)")))
+    assert "Angebot.txt" in turns(anna)[-1]["prompt"]
     run = claimed(turns(anna)[-1]["id"])
     (number, [reference]), = lent(run, chat)
     said = tool_dispatch.invoke(run, "lumen_chat_read", dict(chat=chat, number=number, item=reference["item"]))
     assert said["text"] == "Dach: 12000 Euro"
+
+
+def test_a_public_question_names_only_files_lent_to_lumen(people):
+    anna, ben, _ = people
+    chat = group(anna, ben)
+    given = drive(anna, "Grundriss.pdf", b"plan")
+    private = drive(anna, "Privat.txt", b"private")
+    ok(anna.client.post(f"{CHATS}/{chat}/messages", json=dict(
+        text="@Lumen?", key=str(uuid.uuid4()), file=private["id"],
+        links=[dict(kind="file", id=given["id"], read=True)], lumen="@Lumen?")))
+    task, = turns(anna)
+    assert "Grundriss.pdf" in task["prompt"] and "Privat.txt" not in task["prompt"]
+
+
+def test_no_public_filenames_with_guests(people):
+    from test_chat_guests import invite
+    anna, ben, _ = people
+    chat = group(anna, ben)
+    invite(anna, chat)
+    linked = drive(anna, "Grundriss.pdf", b"plan")
+    attached = drive(anna, "Angebot.txt", b"price")
+    ok(anna.client.post(f"{CHATS}/{chat}/messages", json=dict(
+        text="@Lumen?", key=str(uuid.uuid4()), file=attached["id"], read=True,
+        links=[dict(kind="file", id=linked["id"], read=True)], lumen="@Lumen?")))
+    task, = turns(anna)
+    assert "Grundriss.pdf" not in task["prompt"] and "Angebot.txt" not in task["prompt"]
+
+
+@pytest.mark.parametrize("guests", [False, True])
+def test_batch_filenames_with_guests_are_checked_when_asking(people, guests):
+    from test_chat_guests import invite
+    anna, ben, _ = people
+    chat = group(anna, ben)
+    if guests:
+        invite(anna, chat)
+    ok(anna.client.post(f"{CHATS}/{chat}/messages", json=dict(
+        text="@Lumen?", key=str(uuid.uuid4()), lumen="@Lumen?", lumen_files=["A.txt", "B.txt"])))
+    task, = turns(anna)
+    assert all((name in task["prompt"]) == (not guests) for name in ("A.txt", "B.txt"))

@@ -61,10 +61,17 @@ def livekit(monkeypatch):
             live.calls.append((method, body, grant))
             if method == "SendData":
                 time.sleep(getattr(live, "slow", 0))
+            if method == getattr(live, "hang_once", None):
+                live.hang_once = None
+                time.sleep(2.5)
+            reply = json.dumps(getattr(live, "answers", {}).get(method, {})).encode()
             self.send_response(live.status)
-            self.send_header("content-length", "2")
+            self.send_header("content-length", str(len(reply)))
             self.end_headers()
-            self.wfile.write(b"{}")
+            try:
+                self.wfile.write(reply)
+            except BrokenPipeError:
+                pass  # A timed-out roster request.
 
         def log_message(self, *args):
             pass
@@ -228,11 +235,15 @@ def test_a_meeting_set_again_after_a_lost_answer_is_the_same_one(livekit, people
     assert len(meetings(ben)) == 3
 
 
-def test_a_guest_link_opens_this_meeting_and_nothing_else(livekit, people):
+def test_a_guest_link_opens_this_meeting_and_nothing_else(isolated_database, livekit, people):
     anna, ben, _ = people
     chat = group(anna, ben)
     meeting = ok(start(anna, chat, title="  Planung\nSamstag "))["id"]
-    key = meetings(ben)[meeting]["key"]
+    from test_server_address_links import MAIN, addresses
+    addresses()
+    link = meetings(ben)[meeting]
+    assert link["main_address"] == MAIN
+    key = link["key"]
     # All a guest learns before joining.
     assert ok(invited(key)) == dict(title="Planung Samstag", by="Anna", starts=None, script=False, recording=False)
     entry = ok(enter(key, "  Dora \n Beispiel "))
@@ -256,7 +267,9 @@ def test_a_guest_link_opens_this_meeting_and_nothing_else(livekit, people):
 
     # Renewing: the earlier link opens nothing, the new one does; members see the new one.
     before = cursor(ben)
-    new = ok(act(anna, meeting, "link"))["key"]
+    renewed = ok(act(anna, meeting, "link"))
+    assert renewed["main_address"] == MAIN
+    new = renewed["key"]
     assert new != key and meetings(ben)[meeting]["key"] == new and changed(ben, before) == [chat]
     assert invited(key).status_code == 404 and enter(key).status_code == 404
     assert ok(invited(new))["by"] == "Anna"
@@ -487,3 +500,14 @@ def test_a_quiet_time_she_allowed_stops_the_ringing_except_for_chats_let_through
         meeting = ok(start(anna, chat))["id"]
         assert bool(ringing(ben, meeting)) is rings
         assert ("ring" in mitteilung(ben, meeting)["origin"]) is rings
+
+
+def test_muting_settles_a_waiting_call_only_for_the_person_who_muted(livekit, people):
+    from test_chat import mute
+    anna, ben, cleo = people
+    chat = group(anna, ben, cleo)
+    meeting = ok(start(anna, chat))["id"]
+    ok(mute(ben, chat))
+    assert notices(ben, meeting)[0]["resolved"]
+    assert not notices(cleo, meeting)[0]["resolved"]
+    assert meetings(ben)[meeting]["ring"] is None

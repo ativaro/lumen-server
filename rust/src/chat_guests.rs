@@ -262,13 +262,17 @@ pub(crate) async fn file(
 /// none.
 pub(crate) async fn meet(
     State(db): State<Database>,
+    headers: HeaderMap,
     body: Result<Json<Asking>, JsonRejection>,
 ) -> Result<Json<Value>, ApiError> {
     let Json(body) = body.map_err(|_| invalid())?;
     let (guest, number) = claimed(&body.key)?;
     let _slot = turn().await?;
     let view = db.guest_view(guest, number).await?.ok_or(LINK)?;
-    let live = livekit::load().ok_or(NO_MEETING)?;
+    let live = livekit::load()
+        .ok_or(NO_MEETING)?
+        .for_request(&db, &headers)
+        .await?;
     let meeting: Uuid = view["meeting"]
         .as_str()
         .and_then(|id| id.parse().ok())
@@ -425,9 +429,25 @@ pub(crate) async fn invite(
     let (headers, body, _slot) = chat::input::<Inviting>(&db, request).await?;
     let mut tx = begin(&db, &headers, Method::POST).await?;
     let guest = add(&mut tx, chat, &body.name, body.since).await?;
-    let key = key(&mac()?, guest, 1);
+    let mut invitation = json!({"id": guest, "key": key(&mac()?, guest, 1)});
+    links(&db, &mut tx, std::slice::from_mut(&mut invitation)).await?;
     tx.commit().await?;
-    Ok(Json(json!({"id": guest, "key": key})))
+    Ok(Json(invitation))
+}
+
+/// Address every guest link in a response alike, and only where a key is already visible.
+pub(crate) async fn links(
+    db: &Database,
+    tx: &mut RequestTransaction,
+    items: &mut [Value],
+) -> Result<(), ApiError> {
+    if items.iter().any(|item| item["key"].is_string()) {
+        let main = Database::main_on(tx.connection(), db.origin()).await?;
+        for item in items.iter_mut().filter(|item| item["key"].is_string()) {
+            item["main_address"] = json!(main);
+        }
+    }
+    Ok(())
 }
 
 /// The guests of a chat the caller is in; the link only for who invited, in the browser.

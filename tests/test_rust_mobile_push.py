@@ -106,6 +106,21 @@ def test_absent_provider_and_web_session_cannot_enable_push(rust_server):
     }
 
 
+def test_registration_remembers_the_address_of_each_phone(push_api):
+    api, _ = push_api
+    _, user = account()
+    first, second = mobile(user), mobile(user)
+    alias = 'https://phone.invalid'
+    with connection() as db:
+        db.execute("INSERT INTO server_addresses(address) VALUES (%s)", (alias,))
+    for phone, address in [(first, alias), (second, 'http://testserver')]:
+        result = api.put(PATH, headers={**auth(phone), "Origin": address}, json={"token": TOKEN if address == alias else "12345678" * 8, "revision": 0})
+        assert result.status_code == 200
+    with connection() as db:
+        rows = db.execute("SELECT server_address FROM mobile_push_tokens WHERE user_id=%s", (user['id'],)).fetchall()
+        assert sorted(row['server_address'] for row in rows) == ['http://testserver', alias]
+
+
 def test_registration_keeps_existing_cipher_and_session_contract(push_api):
     api, _ = push_api
     _, user = account()
@@ -170,7 +185,9 @@ def test_a_ringing_meeting_reaches_a_phone_as_a_call(push_api, case):
         right = "array_append(array_remove(capabilities,'chat'),'chat')" if case == "call" else "array_remove(capabilities,'chat')"
         db.execute("UPDATE devices SET capabilities=" + right + " WHERE user_id=%s", (user["id"],))
     body = {"token": TOKEN, "revision": 0, "voip_token": VOIP}
-    assert api.put(PATH, headers=auth(phone), json=body).status_code == 200
+    with connection() as db:
+        db.execute("INSERT INTO server_addresses(address) VALUES ('https://phone.invalid')")
+    assert api.put(PATH, headers={**auth(phone), "Origin": "https://phone.invalid"}, json=body).status_code == 200
     with connection() as db:
         device = db.execute(
             "SELECT device_id FROM mobile_push_tokens WHERE user_id=%s", (user["id"],)
@@ -593,10 +610,8 @@ def test_native_the_hint_names_the_chat_or_the_person_but_never_the_words(push_a
     )
 
 
-def test_an_answer_from_the_hint_is_stored_once_and_counts_the_chat_as_read(push_api):
-    """What the iPhone relies on when she answers from a hint: the chat's own way of sending, with the rights of the
-    phone and a key of the answer's own. The same key again stores nothing twice, the chat is read and the number of
-    the app drops; a chat she left and a phone without the right "chat" are refused."""
+def test_an_answer_from_the_hint_is_stored_once_and_keeps_unseen_messages_unread(push_api):
+    """A reply from a hint uses the phone's rights and its own key. Only reading the chat clears the badge."""
     api, _ = push_api
     owner, user = account()
     _, other = account()
@@ -618,15 +633,23 @@ def test_an_answer_from_the_hint_is_stored_once_and_counts_the_chat_as_read(push
     def answer():
         return api.post(f"/api/chats/{chat}/messages", headers=auth(phone), json={"text": "Ja, bis gleich", "key": str(key)})
 
+    def read_mark():
+        with connection() as db:
+            return db.execute("SELECT read FROM chat_members WHERE chat_id=%s AND user_id=%s", (chat, user["id"])).fetchone()["read"]
+
     assert unread() == 1
+    before = read_mark()
     first, again = answer(), answer()
     assert first.status_code == 200, first.text
     assert again.status_code == 200 and again.json() == first.json()
     with connection() as db:
         sent = db.execute("SELECT body,reply_to FROM chat_messages WHERE chat_id=%s AND sender_id=%s", (chat, user["id"])).fetchall()
-        read = db.execute("SELECT read FROM chat_members WHERE chat_id=%s AND user_id=%s", (chat, user["id"])).fetchone()["read"]
     assert [(row["body"], row["reply_to"]) for row in sent] == [("Ja, bis gleich", None)]
-    assert read == first.json()["seq"]
+    assert read_mark() == before and unread() == 1
+
+    seq = first.json()["seq"]
+    assert api.post(f"/api/chats/{chat}/read", headers=auth(phone), json={"seq": seq}).status_code == 200
+    assert read_mark() == seq
     assert unread() == 0
 
     key = uuid4()

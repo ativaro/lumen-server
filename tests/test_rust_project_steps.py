@@ -55,13 +55,15 @@ def test_a_checkbox_in_a_project_is_a_step_with_a_way_back(clock):
     # „nein“, an empty title and a stranger's project add nothing.
     no = make(run, "project_task", project_id=project, title="Nein")
     assert owner.post("/api/acts/" + no["act"] + "/decision", json=dict(allow=False)).json()["state"] == "declined"
-    # A blank title waits as it was made, and the yes fails it: the tool refuses it by itself, nothing is added.
-    blank = make(run, "project_task", project_id=project, title=" ")
-    assert owner.post("/api/acts/" + blank["act"] + "/decision", json=dict(allow=True)).json()["state"] == "failed"
+    with pytest.raises(HTTPException) as blank:
+        make(run, "project_task", project_id=project, title=" ")
+    assert blank.value.status_code == 422
     other, _ = account()
     foreign = collection(other, "Fremd")["id"]
-    stranger = make(run, "project_task", project_id=foreign, title="Eingeschmuggelt")
-    assert owner.post("/api/acts/" + stranger["act"] + "/decision", json=dict(allow=True)).json()["state"] == "failed"
+    with pytest.raises(HTTPException) as stranger:
+        make(run, "project_task", project_id=foreign, title="Eingeschmuggelt")
+    assert stranger.value.status_code == 404
+    assert not any(row["state"] == "proposed" for row in owner.get("/api/acts").json())
     assert items(foreign) == [] and len(items(project)) == 2
 
 
@@ -79,10 +81,11 @@ def test_a_project_is_set_in_full_as_a_step_and_zuruecknehmen_restores_what_stoo
     assert dict(title="Haus 2", notes="Dach im Frühjahr prüfen.", archived=False) == {key: stored(project)[key] for key in ("title", "notes", "archived")}
     assert owner.post("/api/acts/" + proposed["act"] + "/undo").json()["state"] == "undone"
     assert {key: stored(project)[key] for key in ("title", "notes", "archived")} == {key: before[key] for key in ("title", "notes", "archived")}
-    # A revision the model read long ago: the yes fails the step, the project is as it was.
-    stale = make(run, "project_update", **{**step, "title": "Veraltet"})
-    failed = owner.post("/api/acts/" + stale["act"] + "/decision", json=dict(allow=True))
-    assert failed.json()["state"] == "failed" and stored(project)["title"] == before["title"], failed.text
+    # A revision the model read long ago is refused while it can still read again.
+    with pytest.raises(HTTPException) as stale:
+        make(run, "project_update", **{**step, "title": "Veraltet"})
+    assert (stale.value.status_code, stale.value.detail) == (409, "Projekt inzwischen geändert. Bitte neu laden.")
+    assert stored(project)["title"] == before["title"]
     # Changed by someone since: Zurücknehmen would override that, so it stays.
     fresh = make(run, "project_update", **{**step, "revision": project_revision(project), "title": "Haus 3"})
     assert owner.post("/api/acts/" + fresh["act"] + "/decision", json=dict(allow=True)).json()["state"] == "done"

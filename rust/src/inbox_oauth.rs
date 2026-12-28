@@ -41,11 +41,8 @@ pub(crate) fn scope(provider: &str, purpose: &str) -> Result<&'static str, ApiEr
         _ => Err(invalid()),
     }
 }
-fn callback(db: &Database, provider: &str) -> String {
-    format!(
-        "{}/api/inbox/oauth/callback/{provider}",
-        db.origin().trim_end_matches('/')
-    )
+pub(crate) fn callback(main: &str, provider: &str) -> String {
+    format!("{}/api/inbox/oauth/callback/{provider}", main)
 }
 pub(crate) async fn begin(
     db: &Database,
@@ -107,8 +104,9 @@ pub(crate) async fn providers(
     let configured = crate::mail_oauth::registration(tx.connection(), provider)
         .await
         .is_ok();
+    let main = Database::main_on(tx.connection(), db.origin()).await?;
     let mut item =
-        json!({"id":provider,"configured":configured,"redirect_uri":callback(&db,provider)});
+        json!({"id":provider,"configured":configured,"redirect_uri":callback(&main,provider)});
     if tx.session.admin {
         let entered = crate::mail_oauth::entered(tx.connection(), provider).await?;
         item["server_setting"] = json!(crate::mail_oauth::server_setting().is_some());
@@ -255,9 +253,28 @@ fn page(english: bool, message: &'static str) -> axum::response::Response {
 pub(crate) async fn returned(headers: HeaderMap) -> axum::response::Response {
     page(english(&headers), IN_ENGLISH[0].0)
 }
+// Check both the saved and current address before launch or consuming a callback.
+async fn on_main(
+    db: &Database,
+    headers: &HeaderMap,
+    connection: &mut sqlx::PgConnection,
+    row: &Value,
+) -> Result<(String, Value), ApiError> {
+    let main = Database::main_on(connection, db.origin()).await?;
+    let cfg = crate::service_config::decrypt(row["config_cipher"].as_str().ok_or_else(invalid)?)?;
+    if !Database::on_host(headers, &main) || cfg["main"].as_str().unwrap_or(db.origin()) != main {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Bitte die Anmeldung unter der Hauptadresse neu beginnen.",
+        ));
+    }
+    Ok((main, cfg))
+}
+
 pub(crate) async fn launch(
     State(db): State<Database>,
     Path(value): Path<String>,
+    headers: HeaderMap,
 ) -> Result<axum::response::Response, ApiError> {
     use axum::response::IntoResponse;
     if !ticket(&value) {
@@ -271,7 +288,7 @@ pub(crate) async fn launch(
             "Diese Anmeldung ist abgelaufen oder bereits geöffnet.",
         ))?;
     let provider = row["provider"].as_str().ok_or_else(invalid)?;
-    let cfg = crate::service_config::decrypt(row["config_cipher"].as_str().ok_or_else(invalid)?)?;
+    let (main, cfg) = on_main(&db, &headers, tx.connection(), &row).await?;
     let (client, _, tenant) = crate::mail_oauth::registration(tx.connection(), provider).await?;
     if cfg["client_id"] != client {
         return Err(ApiError(
@@ -284,7 +301,7 @@ pub(crate) async fn launch(
     ));
     let url = {
         let mut params = form_urlencoded::Serializer::new(String::new());
-        let callback = callback(&db, provider);
+        let callback = callback(&main, provider);
         params.extend_pairs([
             ("client_id", client.as_str()),
             ("response_type", "code"),
@@ -327,9 +344,10 @@ pub(crate) async fn launch(
 }
 
 async fn finish(
-    db: &Database,
+    provider: &str,
+    main: &str,
     connection: &mut sqlx::PgConnection,
-    row: &Value,
+    cfg: &Value,
     query: &[(String, String)],
 ) -> Result<Value, ApiError> {
     let get = |name: &str| {
@@ -347,14 +365,12 @@ async fn finish(
     {
         return Err(invalid());
     }
-    let provider = row["provider"].as_str().ok_or_else(invalid)?;
-    let cfg = crate::service_config::decrypt(row["config_cipher"].as_str().ok_or_else(invalid)?)?;
     let (client, secret, tenant) = crate::mail_oauth::registration(connection, provider).await?;
     if cfg["client_id"] != client {
         return Err(invalid());
     }
     let purpose = cfg["purpose"].as_str().unwrap_or("mail");
-    let body = json!({"grant_type":"authorization_code","code":code,"redirect_uri":callback(db,provider),"code_verifier":cfg["verifier"],"client_id":client,"client_secret":secret});
+    let body = json!({"grant_type":"authorization_code","code":code,"redirect_uri":callback(main,provider),"code_verifier":cfg["verifier"],"client_id":client,"client_secret":secret});
     let value = crate::mail_oauth::provider_json(provider, Some(&body), &tenant).await?;
     let keys = crate::mail_oauth::provider_json(provider, None, &tenant).await?;
     let now = jiff::Timestamp::now().as_second();
@@ -385,7 +401,8 @@ pub(crate) async fn callback_return(
     Path(provider): Path<String>,
     request: Request,
 ) -> axum::response::Response {
-    let english = english(request.headers());
+    let headers = request.headers().clone();
+    let english = english(&headers);
     let query = request.uri().query().unwrap_or("");
     if query.len() > 20000 {
         return page(english, FAILED);
@@ -394,7 +411,7 @@ pub(crate) async fn callback_return(
         .map(|(k, v)| (k.into_owned(), v.into_owned()))
         .collect::<Vec<_>>();
     crate::telemetry::owned_request(async move {
-        Ok(callback_with(&db, &provider, &query, english).await)
+        Ok(callback_with(&db, &headers, &provider, &query, english).await)
     })
     .await
     .unwrap_or_else(|_| page(english, FAILED))
@@ -402,6 +419,7 @@ pub(crate) async fn callback_return(
 
 async fn callback_with(
     db: &Database,
+    headers: &HeaderMap,
     provider: &str,
     query: &[(String, String)],
     english: bool,
@@ -430,7 +448,10 @@ async fn callback_with(
     let Some(id) = id else {
         return page(english, failure);
     };
-    match finish(db, tx.connection(), &row, query).await {
+    let Ok((main, cfg)) = on_main(db, headers, tx.connection(), &row).await else {
+        return page(english, failure);
+    };
+    match finish(provider, &main, tx.connection(), &cfg, query).await {
         Ok(result) => {
             let Ok(cipher) = crate::service_config::encrypt(&result["credentials"]) else {
                 return page(english, failure);
@@ -465,11 +486,7 @@ async fn callback_with(
             let failure = if error.1
                 == "Anbieterzugriff fehlt. Konto erneut verbinden und den angeforderten Zugriff erlauben."
             {
-                let purpose =
-                    crate::service_config::decrypt(row["config_cipher"].as_str().unwrap_or(""))
-                        .ok()
-                        .and_then(|v| v["purpose"].as_str().map(str::to_owned));
-                match purpose.as_deref() {
+                match cfg["purpose"].as_str() {
                     Some("calendar") => NO_CALENDAR,
                     _ => NO_MAIL,
                 }
@@ -513,6 +530,10 @@ pub(crate) async fn start(
     crate::telemetry::owned_request(async move {
         let _slot=slot;
         let mut tx=begin(&db,&headers,&Method::POST).await?;
+        let main = Database::main_on(tx.connection(), db.origin()).await?;
+        if crate::access::single_header(&headers, "origin") != Some(&main) || !Database::on_host(&headers, &main) {
+            return Ok(Json(json!({"main_address":main})));
+        }
         let actor=tx.session.id;
         let (client,_,_)=crate::mail_oauth::registration(tx.connection(),&provider).await?;
         sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))").bind(format!("mail-oauth:{actor}")).execute(tx.connection()).await?;
@@ -527,12 +548,12 @@ pub(crate) async fn start(
             let row:SqlJson<Value>=sqlx::query_scalar("SELECT jsonb_build_object('revision',revision,'provider',provider) FROM calendar_accounts WHERE id=$1 AND user_id=lumen_uid() AND NOT revoked FOR SHARE").bind(id).fetch_optional(tx.connection()).await?.ok_or(ApiError(StatusCode::NOT_FOUND,"Kalenderkonto nicht gefunden."))?;
             if row.0["provider"]!=provider {return Err(ApiError(StatusCode::CONFLICT,"Dieser Kalenderzugang verwendet einen anderen Anbieter."));}row.0
         } else {Value::Null};
-        let mut cfg=json!({"verifier":verifier,"nonce":nonce,"client_id":client,"purpose":body.purpose,"app_return":tx.session.device!=Device::Browser});
+        let mut cfg=json!({"main":main,"verifier":verifier,"nonce":nonce,"client_id":client,"purpose":body.purpose,"app_return":tx.session.device!=Device::Browser});
         if body.purpose=="calendar" {cfg["calendar_id"]=json!(body.calendar_id);cfg["calendar_revision"]=calendar["revision"].clone();}
         sqlx::query("INSERT INTO inbox_oauth_flows(id,user_id,requester_session,provider,state_hash,account_id,account_revision,config_cipher) VALUES($1,lumen_uid(),$2,$3,$4,$5,$6,$7)")
             .bind(id).bind(hash(&tx.session.csrf)).bind(&provider).bind(hash(&state)).bind(body.account_id).bind(account["revision"].as_i64().and_then(|n|i32::try_from(n).ok())).bind(crate::service_config::encrypt(&cfg)?).execute(tx.connection()).await?;
         tx.commit().await?;
-        Ok(Json(json!({"id":id,"launch_url":format!("{}/api/inbox/oauth/launch/{state}",db.origin().trim_end_matches('/'))})))
+        Ok(Json(json!({"id":id,"launch_url":format!("{}/api/inbox/oauth/launch/{state}",main)})))
     }).await
 }
 pub(crate) async fn ready(

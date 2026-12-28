@@ -1,4 +1,4 @@
-import { tr, locale } from "./i18n";
+import { decimal, tr, locale } from "./i18n";
 import { useEffect, useState } from "react";
 import { Monitor } from "lucide-react";
 import { api } from "./api";
@@ -224,8 +224,8 @@ export function NativeSystem() {
 }
 
 export function gib(value: number | null) {
-  return value == null ? "—" : (value / 1024 ** 3).toFixed(1) + " GiB";
+  return value == null ? "—" : decimal(value / 1024 ** 3, 1) + " GiB";
 }
 function rate(value: number | null) {
-  return value == null ? "—" : (value / 1024).toFixed(1) + " KiB/s";
+  return value == null ? "—" : decimal(value / 1024, 1) + " KiB/s";
 }

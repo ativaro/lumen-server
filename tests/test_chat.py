@@ -529,9 +529,20 @@ def test_a_new_message_is_a_mitteilung_without_its_words_unless_muted(people):
     ok(send(anna, chat, "Noch eine"))
     [notice] = mitteilungen(ben)
     assert not notice["read"] and not notice["resolved"] and notice["push_pending"]
-    # Writing means having read.
+    # Writing cannot skip somebody else's unread words, even when answering twice.
+    def mark():
+        return next(m["read"] for m in listed(ben)[chat]["members"] if m["id"] == ben.id)
+
+    before = mark()
     ok(send(ben, chat, "Bin da"))
-    assert mitteilungen(ben)[0]["resolved"] and mitteilungen(anna)[0]["title"] == "Neue Nachricht in „Gartenhaus“"
+    own = ok(send(ben, chat, "Gleich zurück"))["seq"]
+    assert mark() == before and listed(ben)[chat]["unread"] == 1
+    assert mitteilungen(ben) == [notice] and mitteilungen(anna)[0]["title"] == "Neue Nachricht in „Gartenhaus“"
+    # Reading through the other person's message suffices. The two own ones do not count.
+    ok(ben.client.post(f"{CHATS}/{chat}/read", json=dict(seq=int(notice["origin"]["item_ref"]))))
+    assert mark() < own and listed(ben)[chat]["unread"] == 0 and mitteilungen(ben)[0]["resolved"]
+    last_sent = ok(send(ben, chat, "Wieder da"))["seq"]
+    assert mark() == last_sent
 
     ok(mute(cleo, chat, False))
     ok(send(anna, chat, "Für alle"))
@@ -611,7 +622,7 @@ def test_the_sender_changes_an_own_message_and_everyone_who_has_it_reads_it_agai
     # Changed before it was sent again although the first try had arrived: no second message, the new words.
     key = str(uuid.uuid4())
     seq = ok(resend(anna, chat, "Erster Versuch", key))["seq"]
-    assert ok(resend(anna, chat, "Zweiter Versuch", key, changed=True))["seq"] == seq
+    assert ok(resend(anna, chat, "Zweiter Versuch", key, changed=True)) == dict(seq=seq, text="Zweiter Versuch")
     assert (last(ben, chat)["text"], last(ben, chat)["edited"]) == ("Zweiter Versuch", True)
     assert ok(resend(anna, chat, "Erster Versuch", key))["seq"] == seq, "a mere repeat changes nothing"
     assert texts(ben, chat).count("Zweiter Versuch") == 1 and "Erster Versuch" not in texts(ben, chat)
@@ -671,7 +682,7 @@ def test_taking_back_keeps_the_place_and_nothing_of_what_was_said(people):
     assert changed(ben, after) == []
     assert edit(anna, chat, message, "Doch nicht").status_code == 409
     assert react(ben, chat, message).status_code == 404
-    assert ok(resend(anna, chat, "Geheimer Wortlaut", key, changed=True))["seq"] == gone["seq"]
+    assert ok(resend(anna, chat, "Geheimer Wortlaut", key, changed=True)) == dict(seq=gone["seq"])
     assert changed(ben, after) == [] and "Geheim" not in json.dumps(show(ben, chat))
     ok(send(ben, chat, "Was stand da?", reply_to=message))
     assert last(anna, chat)["quote"]["withdrawn"]
@@ -769,6 +780,9 @@ def test_reading_again_settles_a_name_put_into_words_already_read(people):
     ok(ben.client.post(f"{CHATS}/{chat}/read", json=read))
     ok(edit(anna, chat, message["id"], "Wer bringt Brot, @Ben?"))
     assert not named_notice(ben)["resolved"]
+    before = named_notice(ben)
+    ok(send(ben, chat, "Unterwegs"))
+    assert named_notice(ben) == before
     # The page that shows the new words says "read up to here" once more: nothing moves, the Mitteilung is settled.
     start = cursor(anna)
     ok(ben.client.post(f"{CHATS}/{chat}/read", json=read))
@@ -939,3 +953,22 @@ def test_seventy_people_write_at_the_same_moment_and_nobody_is_turned_away():
     assert [answer.status_code for answer in sent] == [200] * len(crowd), {a.text for a in sent if a.status_code != 200}
     with connection() as db:
         assert db.execute("SELECT count(*) AS n FROM chat_messages WHERE chat_id=%s AND body='Hallo'", (chat,)).fetchone()["n"] == len(crowd)
+
+
+def test_muting_settles_pending_notices_for_her_except_mentions(people):
+    anna, ben, cleo = people
+    chat = group(anna, ben, cleo)
+    other = group(anna, ben)
+    choose(ben.client, message="immediate")
+    ok(send(anna, chat, "Eins"))
+    ok(send(anna, chat, "@Ben zwei"))
+    ok(send(anna, other, "Drei"))
+    before = cursor(ben)
+    ok(mute(ben, chat))
+    ordinary, mention, elsewhere = mitteilungen(ben)
+    assert ordinary["resolved"] and ordinary["read"] and not ordinary["push_pending"]
+    assert all(not row["resolved"] and not row["read"] for row in (mention, elsewhere, mitteilungen(cleo)[0]))
+    assert listed(ben)[chat]["unread"] == 2
+    assert any(e["kind"] == "notification.changed" for e in ok(ben.client.get("/api/events", params=dict(after=before))))
+    ok(mute(ben, chat, False))
+    assert mitteilungen(ben)[0]["resolved"]

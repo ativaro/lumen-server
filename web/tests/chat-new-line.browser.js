@@ -12,11 +12,12 @@ async page => {
   const anna = person(1, 'Anna'), ben = person(2, 'Ben');
   const moving = '60000000-0000-4000-8000-000000000001';
   const names = { [anna.id]: 'Anna', [ben.id]: 'Ben' };
-  // Anna read to message 1; 2 and 3 are new.
-  const members = [{ id: anna.id, since: 0, read: 1, delivered: 1 }, { id: ben.id, since: 0, read: 3, delivered: 3 }];
+  // Anna read to message 1. Her own words and a withdrawn message do not count.
+  const members = [{ id: anna.id, since: 0, read: 1, delivered: 1 }, { id: ben.id, since: 0, read: 6, delivered: 6 }];
   const now = Date.now(), at = seq => new Date(now - (30 - seq) * 60000).toISOString();
   const say = (seq, text) => ({ id: '70000000-0000-4000-8000-00000000000' + seq, seq, sender: ben.id, text, note: null, about: null, created: at(seq) });
-  const messages = [say(1, 'Aufzug geklärt'), say(2, 'Umzugswagen kommt um acht'), say(3, 'Wer bringt die Kisten?')];
+  const messages = [say(1, 'Aufzug geklärt'), { ...say(2, 'Schon unterwegs'), sender: anna.id }, { ...say(3, ''), withdrawn: true },
+    say(4, 'Umzugswagen kommt um acht'), say(5, 'Wer bringt die Kisten?'), { ...say(6, 'Ich'), sender: anna.id }];
   const room = { id: moving, kind: 'group', name: 'Umzug Büro', icon: 'house', muted: false, unread: 2, members, last: messages.at(-1) };
   const task = '90000000-0000-4000-8000-000000000001';
   let runs = [];
@@ -48,8 +49,8 @@ async page => {
   });
   const wide = () => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
   const words = {
-    de: { line: 'Neu ab hier', button: 'Was ist passiert?', since: 'Neu sind für mich die Nachrichten ab Nummer 2.', asked: 'Gefragt im Chat „Umzug Büro“ (Chat-Kennung ' + moving + ').', alone: 'Die Antwort sehe nur ich.', panel: 'Nebenansicht schließen' },
-    en: { line: 'New from here', button: 'What happened?', since: 'New for me are the messages from number 2 on.', asked: 'Asked in the chat “Umzug Büro” (chat ID ' + moving + ').', alone: 'Only I see the answer.', panel: 'Close side view' },
+    de: { line: 'Neu ab hier', button: 'Was ist passiert?', since: 'Neu sind für mich die Nachrichten ab Nummer 4.', asked: 'Gefragt im Chat „Umzug Büro“ (Chat-Kennung ' + moving + ').', alone: 'Die Antwort sehe nur ich.', panel: 'Nebenansicht schließen' },
+    en: { line: 'New from here', button: 'What happened?', since: 'New for me are the messages from number 4 on.', asked: 'Asked in the chat “Umzug Büro” (chat ID ' + moving + ').', alone: 'Only I see the answer.', panel: 'Close side view' },
   };
   const results = {};
   for (const language of ['de', 'en']) {

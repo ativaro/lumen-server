@@ -55,8 +55,10 @@ def test_normal_tools_search_thread_labels_and_exact_reply(imap_server, monkeypa
     selected = invoke(task, 'lumen_inbox_organized', dict(view='label', label='Angebot'))
     assert str(selected['items'][0]['reference_id']) == str(reference)
     args = dict(message_id=reference, changes=dict(revision=row['reference_revision'], labels=[]))
-    stale = tools.invoke(task, 'lumen_inbox_organize', args, receipt(task, 'lumen_inbox_organize', args))
-    assert client.post(f"/api/acts/{stale['act']}/decision", json=dict(allow=True)).json()['state'] == 'failed'
+    with pytest.raises(HTTPException) as stale:
+        tools.invoke(task, 'lumen_inbox_organize', args, receipt(task, 'lumen_inbox_organize', args))
+    assert (stale.value.status_code, stale.value.detail) == (409, 'Nachricht inzwischen geändert. Bitte neu laden.')
+    assert client.get(f'/api/inbox/messages/{reference}/reference').json()['labels'] == ['Angebot']
     arguments = dict(account_id=cfg['id'], recipients=['sender@example.test'],
         cc=['cc@example.test'], bcc=['bcc@example.test'], source_id=reference, subject='Re: Nachricht', body='Noch nicht gesendet')
     draft = tools.invoke(task, 'lumen_inbox_draft', arguments, receipt(task, 'lumen_inbox_draft', arguments))

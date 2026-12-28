@@ -80,7 +80,7 @@ def test_invitation_page_is_first_in_administration_and_stays_admin_only():
 
 def test_settings_links_are_not_sections():
     settings = ABOUT["settings"]
-    assert len(settings["sections"]) == 25
+    assert len(settings["sections"]) == 26
     assert sum(item["scope"] != "server" for item in settings["sections"]) == 18
     assert [(link["after"], link["title"], link["href"]) for link in settings["links"]] == [
         ("permissions", "Mail und Kalender", "/?app=inbox&area=accounts"),

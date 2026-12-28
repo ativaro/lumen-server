@@ -9,7 +9,7 @@ async page => {
  const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
  const delivery={modes:{},timezone:'UTC',quiet_from:22,quiet_until:8,digest_hour:9};
  async function open({missing,refuse,path='/'}){
-  const seen=[],context=await browser.newContext({viewport:{width:1400,height:900},timezoneId:'America/New_York'}),p=await context.newPage();
+  const seen=[],context=await browser.newContext({viewport:{width:1400,height:900},locale:'en-US',timezoneId:'America/New_York'}),p=await context.newPage();
   let zone=missing?null:'Europe/Zurich';
   p.on('pageerror',e=>errors.push(e.message));
   await p.addInitScript(()=>{
@@ -22,14 +22,14 @@ async page => {
     await sleep(800); // a server that takes its time: nothing of the page may read the settings meanwhile
     seen.push(method+' '+at+' '+JSON.stringify(request.postDataJSON()));
     if(refuse)return route.fulfill({status:422,json:{detail:'Ungültige Eingabe.'}});
-    zone=request.postDataJSON().timezone;return route.fulfill({json:{}});
+    zone='Asia/Tokyo';return route.fulfill({json:{timezone:zone}});
    }
    if(at==='/notifications/delivery'){
     seen.push(method+' '+at+' '+(method==='PUT'?request.postDataJSON().timezone:zone));
     if(method==='PUT')return route.fulfill({json:{...request.postDataJSON(),revision:2}});
     return route.fulfill({json:{...delivery,timezone:zone||'UTC',revision:1}});
    }
-   if(at==='/me')return route.fulfill({json:{user:{id:'user-a',name:'Person A',email:'a@test.invalid',csrf:'csrf-a',admin:false},can_create:true,...(missing?{time_zone_missing:true}:{})}});
+   if(at==='/me')return route.fulfill({json:{user:{id:'user-a',name:'Person A',email:'a@test.invalid',csrf:'csrf-a',admin:false},can_create:true,...(missing?{time_zone_missing:true,language_missing:true}:{})}});
    if(at==='/status')return route.fulfill({json:{ready:true}});
    if(at==='/health')return route.fulfill({json:{worker:true}});
    if(at==='/chats')return route.fulfill({json:{chats:[],names:{}}});
@@ -41,13 +41,15 @@ async page => {
   });
   await p.goto(origin+path,{waitUntil:'commit'});
   if(path==='/')await p.waitForSelector('.panorama-rail',{state:'visible',timeout:30000});
+  if(path==='/' && missing && !refuse)seen.push(await p.evaluate(async ()=>(await import('/src/account-zone.ts')).accountZone()));
   return {p,context,seen};
  }
- const handOver='PUT /me/timezone {"timezone":"America/New_York"}';
+ const handOver='PUT /me/timezone {"timezone":"America/New_York","language":"en"}';
  async function writes(options){
   const {context,seen}=await open(options);
   await sleep(1500);
   await context.close();
+  if(options.missing && !options.refuse && !seen.includes('Asia/Tokyo'))throw Error('Ignored first device '+JSON.stringify(seen));
   return seen.filter(line=>line.startsWith('PUT'));
  }
  const first=await writes({missing:true});
@@ -63,7 +65,7 @@ async page => {
  await p.getByRole('button',{name:'Zustellung speichern',exact:true}).click();
  await p.getByRole('status').filter({hasText:'Zustellung gespeichert.'}).waitFor({timeout:5000});
  await context.close();
- if(field!=='America/New_York'||seen[0]!==handOver||seen.at(-1)!=='PUT /notifications/delivery America/New_York')throw Error('the form comes after the hand-over and holds her zone: '+JSON.stringify([field,seen]));
+ if(field!=='Asia/Tokyo'||seen[0]!==handOver||seen.at(-1)!=='PUT /notifications/delivery Asia/Tokyo')throw Error('the form comes after the hand-over and holds her zone: '+JSON.stringify([field,seen]));
  if(errors.length)throw Error('page errors '+JSON.stringify(errors));
  return {handedOver:'America/New_York',form:field,calls:seen};
 }

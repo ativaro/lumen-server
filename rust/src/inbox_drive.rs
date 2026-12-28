@@ -96,9 +96,10 @@ pub(crate) async fn link(
     }
     let mut tx = inbox_drafts::begin(&db, &headers, &Method::GET).await?;
     let row = source(&mut tx, id, Some(query.revision), db.origin()).await?;
+    let main = Database::main_on(tx.connection(), db.origin()).await?;
     tx.commit().await?;
     Ok(Json(
-        json!({"url":format!("{}/?app=reader&file={id}",db.origin()),"name":row["name"],"id":id,"revision":row["revision"]}),
+        json!({"url":format!("{main}/?app=reader&file={id}"),"name":row["name"],"id":id,"revision":row["revision"]}),
     ))
 }
 

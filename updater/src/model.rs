@@ -159,11 +159,20 @@ pub struct Recovery {
 #[serde(default)]
 pub struct State {
     pub plan: Option<crate::update_window::Window>,
+    /// The previous confirmation is part of the next offer, even after cancellation.
+    pub offer_nonce: String,
+    /// Older Docker services only ever persisted manual bookings.
+    pub automatic_plan: bool,
     pub last_plan: Option<crate::update_window::Window>,
     pub outcome: String,
     pub phase: String,
     pub message: String,
     pub current: Option<Release>,
+    // Signing evidence must survive a newer offer and a reversal.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub installed_text: Option<Envelope>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub previous_text: Option<Envelope>,
     pub candidate: Option<Envelope>,
     pub invalid_offer: bool,
     pub downloaded: Option<u64>,
@@ -183,6 +192,9 @@ pub struct State {
     /// The new image of the update service, while it still has to take over.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub renewal: Option<String>,
+    /// The exact Deployment image to put back, independent of the running pod.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub renewal_from: Option<String>,
     /// Exact value of the service's claim, kept until its conditional removal.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cluster_claim: Option<String>,
@@ -191,6 +203,56 @@ pub struct State {
 }
 
 impl State {
+    pub fn clear_renewal(&mut self) {
+        self.renewal = None;
+        self.renewal_from = None;
+    }
+
+    // Only one signed text ever counts for a sequence, including installed
+    // releases which are no longer candidates.
+    pub fn checked_sum(&self, release: &Release, envelope: &Envelope) -> Result<String> {
+        let sum = text_sum(envelope)?;
+        let same = if let Some(previous) = self.texts.get(&release.sequence) {
+            previous == &sum
+        } else {
+            release.sequence != self.highest_sequence
+                || self
+                    .candidate
+                    .as_ref()
+                    .is_none_or(|old| old.payload == envelope.payload)
+        };
+        ensure!(
+            same,
+            "Dieselbe Versionsnummer wurde nachträglich verändert."
+        );
+        Ok(sum)
+    }
+
+    /// End one booking, including the decision whether to try this release again.
+    pub fn end_plan(&mut self, outcome: &str) {
+        if let Some(plan) = self.plan.take() {
+            self.last_plan = Some(plan);
+        }
+        if let Some(plan) = &self.last_plan {
+            self.offer_nonce.clone_from(&plan.id);
+        }
+        if outcome == "failed"
+            && let Some(sequence) = self.downloaded
+        {
+            self.hold(sequence, false);
+        }
+        self.outcome = outcome.into();
+        self.automatic_plan = false;
+    }
+
+    // A return from an older release must not lift a hold on a newer one.
+    pub fn hold(&mut self, sequence: u64, by_choice: bool) {
+        if self.held_sequence.is_none_or(|held| held <= sequence) {
+            self.held_sequence = Some(sequence);
+            self.held_by_choice = by_choice;
+        }
+    }
+
     /// Until the way back or the opening finishes, a restart still has work on the installation.
     pub fn switch_pending(&self) -> bool {
         self.recovery.is_some() || matches!(self.phase.as_str(), "opening" | "opening_failed")
@@ -211,8 +273,19 @@ pub fn atomic(path: &Path, data: &[u8]) -> Result<()> {
     replace(path, data, 0o600)
 }
 
+#[cfg(test)]
+thread_local! {
+    pub static FAIL_DIRECTORY_SYNC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// Replaces a file in one step: it is the old one or the new one, never a part of either. The owner stays.
 pub fn replace(path: &Path, data: &[u8], mode: u32) -> Result<()> {
+    publish(path, data, mode)?;
+    sync_parent(path)
+}
+
+// An error here always means the previous file is still in place.
+pub fn publish(path: &Path, data: &[u8], mode: u32) -> Result<()> {
     let owner = match fs::symlink_metadata(path) {
         Ok(info) => {
             ensure!(
@@ -238,6 +311,14 @@ pub fn replace(path: &Path, data: &[u8], mode: u32) -> Result<()> {
     }
     file.sync_all()?;
     fs::rename(temporary, path)?;
+    Ok(())
+}
+
+pub fn sync_parent(path: &Path) -> Result<()> {
+    #[cfg(test)]
+    if FAIL_DIRECTORY_SYNC.replace(false) {
+        bail!("simulated directory sync error");
+    }
     fs::File::open(path.parent().unwrap())?.sync_all()?;
     Ok(())
 }

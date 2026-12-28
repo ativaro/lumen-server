@@ -19,6 +19,51 @@ pub(crate) const INVALID: ApiError = ApiError(
 );
 type Result<T> = std::result::Result<T, ApiError>;
 
+fn policy(entry: Uuid, contract: &[u8]) -> [u8; 32] {
+    let mut hash = Sha256::new();
+    hash.update(b"lumen-code-history-v1");
+    hash.update(entry.as_bytes());
+    hash.update(contract);
+    hash.finalize().into()
+}
+
+/// The turn comes from the selected dump. Consume the archived file on stdin
+/// with the same binding as a resumed conversation, without opening live data.
+pub(crate) fn archived() -> bool {
+    use std::io::BufRead;
+    #[derive(serde::Deserialize)]
+    struct Archived {
+        account: Uuid,
+        project: Option<Uuid>,
+        task: Uuid,
+        generation: i32,
+        write: Uuid,
+        session: String,
+        entry: Uuid,
+        contract: [u8; 32],
+        length: u64,
+    }
+    let mut input = std::io::stdin().lock();
+    let mut line = String::new();
+    if input.read_line(&mut line).is_err() {
+        return false;
+    }
+    let Ok(a) = serde_json::from_str::<Archived>(&line) else {
+        return false;
+    };
+    let version = Version {
+        account: a.account,
+        owner: a.account,
+        project: a.project,
+        task: a.task,
+        generation: a.generation,
+        write: a.write,
+        session: &a.session,
+        policy: policy(a.entry, &a.contract),
+    };
+    version.read_stream(input, a.length, &mut [0; 16]).is_ok()
+}
+
 #[derive(Clone, PartialEq, Eq)]
 struct Turn {
     id: Uuid,
@@ -274,15 +319,11 @@ impl History {
             let generation: i32 = row
                 .try_get::<Option<i32>, _>("generation")?
                 .ok_or(INVALID)?;
-            let mut hash = Sha256::new();
-            hash.update(b"lumen-code-history-v1");
-            hash.update(entry.as_bytes());
-            hash.update(row.try_get::<Vec<u8>, _>("contract_hash")?);
             let turn = Turn {
                 id,
                 generation,
                 project: row.try_get("entry_project_id")?,
-                policy: hash.finalize().into(),
+                policy: policy(entry, &row.try_get::<Vec<u8>, _>("contract_hash")?),
             };
             let state: Option<&str> = row.try_get("state")?;
             let key: Option<&str> = row.try_get("reference")?;

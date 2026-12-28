@@ -401,9 +401,11 @@ pub(crate) async fn sweep(db: &crate::access::Database) -> Result<usize, ApiErro
     tx.commit().await?;
     tokio::task::spawn_blocking(move || {
         let mut removed = 0;
-        for history in histories {
-            if let Some(keep) = prune.get(&(history.account, history.task)) {
-                removed += history.prune(keep.as_deref());
+        if let Some(_hold) = crate::storage_hold::deletion() {
+            for history in histories {
+                if let Some(keep) = prune.get(&(history.account, history.task)) {
+                    removed += history.prune(keep.as_deref());
+                }
             }
         }
         for (task, folder) in folders {

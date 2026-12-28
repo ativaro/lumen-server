@@ -429,7 +429,10 @@ const LENT: &str = concat!(
     stands!()
 );
 /// A message (`m`) whose own file is let be read: its sender said so with it or later (`turn`), and it is no recording.
-const GIVEN: &str = concat!("m.file->'read'='true' AND m.voice IS NULL AND ", stands!());
+const GIVEN: &str = concat!(
+    "m.file->'read'='true' AND m.voice IS NULL AND (m.file->>'opened' IS NULL OR m.seq>lumen_chat_since(m.chat_id) OR lumen_chat_back(m.chat_id,m.seq,(m.file->>'opened')::timestamptz)) AND ",
+    stands!()
+);
 
 /// The account a transaction acts as is open. Not every kind's row security asks that, so it is asked here, for all
 /// kinds, wherever a thing is read or named as somebody's.
@@ -575,7 +578,7 @@ pub(crate) async fn lent_in(
 ) -> Result<HashMap<i64, Vec<Value>>, ApiError> {
     type Row = (i64, Uuid, i16, String, Uuid, Option<String>);
     let rows: Vec<Row> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT m.seq,m.sender_id,l.position,l.kind,l.resource_id,{UNTIL} FROM chat_links l JOIN chat_messages m ON m.id=l.message_id WHERE m.chat_id=$1 AND m.seq=ANY($2) AND lumen_chat_all_saw($4,m.seq,l.opened) AND {LENT} UNION ALL SELECT m.seq,m.sender_id,$3::smallint,'attachment',(m.file->>'id')::uuid,NULL FROM chat_messages m WHERE m.chat_id=$1 AND m.seq=ANY($2) AND {GIVEN} ORDER BY 1,3"
+        "SELECT m.seq,m.sender_id,l.position,l.kind,l.resource_id,{UNTIL} FROM chat_links l JOIN chat_messages m ON m.id=l.message_id WHERE m.chat_id=$1 AND m.seq=ANY($2) AND lumen_chat_all_saw($4,m.seq,l.opened) AND {LENT} UNION ALL SELECT m.seq,m.sender_id,$3::smallint,'attachment',(m.file->>'id')::uuid,NULL FROM chat_messages m WHERE m.chat_id=$1 AND m.seq=ANY($2) AND lumen_chat_all_saw($4,m.seq,(m.file->>'opened')::timestamptz) AND {GIVEN} ORDER BY 1,3"
     )))
     .bind(chat)
     .bind(numbers)
@@ -687,7 +690,7 @@ pub(crate) async fn found(
         (left, step) = (later, step * 4);
         // The messages are read once, under row security, for both ways a message lets something be read.
         let rows: Vec<Row> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-            "WITH m AS MATERIALIZED (SELECT seq,id,chat_id,sender_id,file,voice,withdrawn,created,links FROM chat_messages WHERE seq=ANY($1)) SELECT m.seq,m.chat_id,m.sender_id,l.position,l.kind,l.resource_id,{UNTIL},to_jsonb(m.created)#>>'{{}}' FROM chat_links l JOIN m ON m.id=l.message_id AND m.links>0 WHERE l.kind=ANY($2) AND lumen_chat_all_saw($4,m.seq,l.opened) AND {LENT} UNION ALL SELECT m.seq,m.chat_id,m.sender_id,$3::smallint,'attachment',(m.file->>'id')::uuid,NULL,to_jsonb(m.created)#>>'{{}}' FROM m WHERE {GIVEN} ORDER BY 1 DESC,4"
+            "WITH m AS MATERIALIZED (SELECT seq,id,chat_id,sender_id,file,voice,withdrawn,created,links FROM chat_messages WHERE seq=ANY($1)) SELECT m.seq,m.chat_id,m.sender_id,l.position,l.kind,l.resource_id,{UNTIL},to_jsonb(m.created)#>>'{{}}' FROM chat_links l JOIN m ON m.id=l.message_id AND m.links>0 WHERE l.kind=ANY($2) AND lumen_chat_all_saw($4,m.seq,l.opened) AND {LENT} UNION ALL SELECT m.seq,m.chat_id,m.sender_id,$3::smallint,'attachment',(m.file->>'id')::uuid,NULL,to_jsonb(m.created)#>>'{{}}' FROM m WHERE lumen_chat_all_saw($4,m.seq,(m.file->>'opened')::timestamptz) AND {GIVEN} ORDER BY 1 DESC,4"
         )))
         .bind(now)
         .bind(SEARCHED.as_slice())
@@ -893,7 +896,7 @@ pub(crate) async fn attach(
     keys: &[Key],
     (lend, write): (&[Key], &[Key]),
     since: &HashMap<Key, String>,
-) -> Result<(), ApiError> {
+) -> Result<Vec<String>, ApiError> {
     let own = owned(tx, lend, None).await?;
     let mine = personal(tx, write).await?;
     for (position, key) in keys.iter().enumerate() {
@@ -909,7 +912,12 @@ pub(crate) async fn attach(
             .execute(tx.connection())
             .await?;
     }
-    Ok(())
+    // Only names from the same grant as the files Lumen may read in the chat.
+    Ok(keys
+        .iter()
+        .filter(|key| key.0 == "file")
+        .filter_map(|key| own.get(key).map(|row| row.0.clone()))
+        .collect())
 }
 
 /// For each of these things (with the `seq` of its message): who else can read the message and may not see the
@@ -1113,7 +1121,7 @@ pub(crate) async fn shared(
     room(&mut tx, chat).await?;
     // No lower bound here: row security keeps to what was written since the caller joined, and naming it would lead the
     // database to walk the messages of every chat (the index over `seq`) instead of this chat's.
-    let found: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',m.id,'seq',m.seq,'sender',m.sender_id,'created',m.created,'file',CASE WHEN m.voice IS NULL THEN m.file-'id' END) FROM chat_messages m WHERE m.chat_id=$1 AND m.seq<$2 AND m.withdrawn IS NULL AND (m.links>0 OR m.file IS NOT NULL AND m.voice IS NULL) ORDER BY m.seq DESC LIMIT $3")
+    let found: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',m.id,'seq',m.seq,'sender',m.sender_id,'created',m.created,'file',CASE WHEN m.voice IS NULL THEN m.file-'id'-'opened' END) FROM chat_messages m WHERE m.chat_id=$1 AND m.seq<$2 AND m.withdrawn IS NULL AND (m.links>0 OR m.file IS NOT NULL AND m.voice IS NULL) ORDER BY m.seq DESC LIMIT $3")
         .bind(chat)
         .bind(page.before.unwrap_or(i64::MAX))
         .bind(SHARED as i64 + 1)
@@ -1277,6 +1285,24 @@ pub(crate) async fn linked(
     Ok(Json(found))
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Grant {
+    kind: String,
+    id: Uuid,
+    #[serde(default)]
+    write: bool,
+    #[serde(default, deserialize_with = "recipients")]
+    people: Option<BTreeSet<Uuid>>,
+}
+
+// Only an omitted field is an old client. A supplied value must be a list.
+fn recipients<'de, D: serde::Deserializer<'de>>(
+    value: D,
+) -> Result<Option<BTreeSet<Uuid>>, D::Error> {
+    BTreeSet::deserialize(value).map(Some)
+}
+
 /// "Zum Lesen freigeben" for a folder in one's own message: lets those read it who can read the message and not the
 /// folder, as a share of Drive. "Hier lesen lassen" for a thing that is read in the chat (`reading`): no share, only
 /// the sender's word for this message.
@@ -1285,7 +1311,7 @@ pub(crate) async fn open_up(
     Path((chat, message)): Path<(Uuid, Uuid)>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
-    let (headers, thing, _slot): (_, Thing, _) = input(&db, request).await?;
+    let (headers, thing, _slot): (_, Grant, _) = input(&db, request).await?;
     let mut tx = begin(&db, &headers, Method::POST).await?;
     if thing.kind == ATTACHMENT {
         turn(&mut tx, chat, message, true).await?;
@@ -1299,6 +1325,7 @@ pub(crate) async fn open_up(
         if thing.kind != "folder" {
             return Err(invalid());
         }
+        crate::chat::lock(&mut tx, &chat.to_string()).await?;
     }
     // The page names what its card shows; the message may have been sent with an earlier version of that file.
     let ids = versions(&mut tx, &thing.kind, thing.id).await?;
@@ -1340,6 +1367,14 @@ pub(crate) async fn open_up(
         } else {
             tx.chat_announce(chat, None).await?;
         }
+    } else if thing
+        .people
+        .is_some_and(|expected| expected != people.iter().copied().collect::<BTreeSet<_>>())
+    {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Die Liste hat sich geändert. Bitte prüfe, wer den Ordner lesen darf.",
+        ));
     } else if !people.is_empty() {
         drive_share::let_read(&mut tx, key.1, &people).await?;
         tx.chat_announce(chat, None).await?;
@@ -1396,14 +1431,17 @@ pub(crate) async fn close(
 }
 
 /// The sender lets Lumen read the file their own message carries, or ends that; what people get of it stays as it is.
-/// `turned` tells the open pages to take the message anew.
+/// `turned` tells the open pages to take the message anew. Only a new grant sets `opened`;
+/// repeating an earlier grant must not change who was there when it was given.
 async fn turn(
     tx: &mut RequestTransaction,
     chat: Uuid,
     message: Uuid,
     on: bool,
 ) -> Result<(), ApiError> {
-    let done = sqlx::query("UPDATE chat_messages SET file=file||jsonb_build_object('read',$3::boolean,'turned',true) WHERE chat_id=$1 AND id=$2 AND sender_id=lumen_uid() AND withdrawn IS NULL AND voice IS NULL AND file IS NOT NULL")
+    let done = sqlx::query("UPDATE chat_messages SET file=file||jsonb_build_object('read',$3::boolean,'turned',true)
+            || CASE WHEN $3 AND file->'read' IS DISTINCT FROM 'true'::jsonb THEN jsonb_build_object('opened',clock_timestamp()) ELSE '{}'::jsonb END
+        WHERE chat_id=$1 AND id=$2 AND sender_id=lumen_uid() AND withdrawn IS NULL AND voice IS NULL AND file IS NOT NULL")
         .bind(chat)
         .bind(message)
         .bind(on)

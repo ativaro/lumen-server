@@ -106,6 +106,43 @@ await settle();
 assert.deepEqual(sent.slice(2), ["von früher"], "what a gone page left goes, what this one has already does not");
 assert.deepEqual([...device], []);
 
+// A quick second message cannot overtake the first one while storage is opening, even with concurrent readers.
+for (const failed of [false, true]) {
+  const order: string[] = [];
+  let resume!: (rows: Outgoing[]) => void;
+  const loaded = new Promise<Outgoing[]>(done => { resume = done; });
+  const next = createOutbox<Outgoing>(async row => { order.push(row.key); return order.length; }, async () => ({}),
+    undefined, { put: () => {}, delete: () => {}, left: () => loaded });
+  const restoring = [next.restore("ich"), next.restore("ich")];
+  next.add({ owner: "ich", chat: "chat", key: "second" });
+  await settle();
+  assert.deepEqual(order, [], "nothing sent until restoration");
+  resume([{ owner: "ich", chat: "chat", key: "first", error: failed ? "failed" : undefined }]);
+  await Promise.all(restoring);
+  await settle();
+  assert.deepEqual(order, failed ? [] : ["first", "second"]);
+  if (failed) next.again("first", {});
+  await settle();
+  assert.deepEqual(order, ["first", "second"]);
+}
+
+// Discarding the first waiting message frees its place immediately, even while offline.
+down = true;
+write("d", "nicht mehr");
+await settle();
+const oldWake = wake;
+offline.drop(row => row.key === "d");
+write("e", "bleibt");
+await settle();
+assert.equal(offline.all().at(-1)?.held, true, "the next entry can be changed or discarded while offline");
+oldWake();
+await settle();
+assert.equal(offline.all().at(-1)?.held, true);
+down = false;
+wake();
+await settle();
+assert.deepEqual(sent.slice(3), ["bleibt"]);
+
 // Where the server says why, its sentence stays at the entry while it waits; a try without one keeps none of it.
 let why: string | true = "Speicherziel nicht erreichbar.";
 const told = createOutbox<Outgoing>(async () => { throw new Error("503"); }, async () => ({ error: "abgewiesen" }),

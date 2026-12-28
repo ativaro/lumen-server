@@ -425,3 +425,23 @@ def test_a_value_only_repeated_leaves_the_earlier_change_of_a_draft_standing(mai
     change(again, now, subject="Vertrag")
     assert [decide(mail, step)["state"] for step in steps(mail, again)] == ["done", "done"]
     assert stored(mail, draft)["subject"] == "Vertrag"
+
+
+@pytest.mark.parametrize("add", [False, True])
+def test_removing_a_missing_attachment_refuses_the_whole_edit_before_asking(mail, add):
+    draft = written(mail)
+    before = stored(mail, draft)
+    task = watched(mail)
+    read(task)
+    args = dict(subject="Neuer Betreff", remove_attachments=[str(uuid4())])
+    if add:
+        file = drive_file(mail.client, mail.user, mail.target[0], name="Neu.txt", data=b"Neu")
+        args["attachments"] = [dict(kind="file", id=file["id"])]
+    from test_rehearsal_boundaries import notices
+
+    pending = notices(mail)
+    with pytest.raises(HTTPException) as refused:
+        change(task, draft, **args)
+    assert (refused.value.status_code, refused.value.detail) == (404, "Anhang nicht gefunden.")
+    assert not steps(mail, task) and notices(mail) == pending
+    assert stored(mail, draft) == before

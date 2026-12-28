@@ -344,7 +344,12 @@ impl Runtime {
     async fn kube(&self, verb: &str, args: &[&str], input: Option<&[u8]>) -> Result<Output> {
         let namespace = format!("--namespace={}", self.cluster().namespace);
         let all = [&[verb, namespace.as_str()][..], args].concat();
-        self.output("kubectl", &all, &[], input).await
+        let answer = self.output("kubectl", &all, &[], input).await?;
+        #[cfg(test)]
+        if answer.status.code() == Some(97) {
+            std::panic::panic_any(0_u64);
+        }
+        Ok(answer)
     }
 
     async fn kubectl(&self, verb: &str, args: &[&str]) -> Result<String> {
@@ -711,6 +716,11 @@ impl Runtime {
     /// well and say nothing. What it refuses (psql 3) is final, everything else is taken again. So is the refusal of
     /// the copy (step 2) while a session stays on the database: a backup that began after the look, which passes.
     async fn sql(&self, step: usize, booking: &str) -> Result<String> {
+        // Step 1 drops old copies, step 3 makes the copy live. Withdraw its name before the
+        // call: even if the reply is lost, the database may already have changed.
+        if matches!(step, 1 | 3) && self.state.lock().unwrap().snapshot.is_some() {
+            self.change(|s| s.snapshot = None)?;
+        }
         let pod = self.pod("db");
         let args = [
             &pod,
@@ -1037,22 +1047,18 @@ impl Runtime {
     /// one finds it in the state and goes on. Kubernetes ends the old one once the new one is ready; if that never
     /// comes, the old image goes back and the booking ends. Lumen was open all the time.
     pub(crate) async fn cluster_renew(&self, image: String) -> Result<()> {
-        self.exclusive("renewal", self.renew_service(image)).await
+        Box::pin(self.exclusive("renewal", self.renew_service(image))).await
     }
 
     async fn renew_service(&self, image: String) -> Result<()> {
         let me = self.itself.clone().context(NOT_SET_UP)?;
-        if self.state.lock().unwrap().renewal.is_none() && !self.plan_idle().await? {
+        let (previous, booked) = {
+            let s = self.state.lock().unwrap();
+            (s.renewal_from.clone(), s.plan.is_some())
+        };
+        let undo = previous.is_some() && !booked;
+        if previous.is_none() && booked && !self.plan_idle().await? {
             return Ok(());
-        }
-        if digest_of(&image) == digest_of(&me.image) {
-            return self.change(|s| {
-                s.renewal = None;
-                s.reason = None;
-                if s.plan.is_some() {
-                    s.phase = "scheduled".into();
-                }
-            });
         }
         let object = format!("deployment/{}", me.name);
         let found = self.get(&[&object]).await?;
@@ -1060,37 +1066,92 @@ impl Runtime {
             .position(|c| c["name"] == "updater")
             .context("Container des Update-Dienstes fehlt.")?;
         let path = format!("/spec/template/spec/containers/{at}/image");
-        // The way back is what the deployment names, which need not be the text of this pod (a change by hand whose pod
-        // never came up). After a restart in the middle of the rollout it names the new one already.
-        let named = found.pointer(&path).and_then(Value::as_str);
-        let named = named.context("Container des Update-Dienstes fehlt.")?;
-        let old = if named == image {
-            me.image
-        } else {
-            named.to_owned()
-        };
-        // Only now that everything is read: a renewal that is written down goes on without its booking.
-        self.change(|s| {
-            s.renewal = Some(image.clone());
-            s.phase = "waiting".into();
-            s.reason = Some(Reason {
-                wait: true,
-                ..Reason::new(RENEWS.0, RENEWS.1)
+        let named = found
+            .pointer(&path)
+            .and_then(Value::as_str)
+            .context("Container des Update-Dienstes fehlt.")?;
+        let started = named == image;
+        if !undo && started && digest_of(&image) == digest_of(&me.image) {
+            return self.change(|s| {
+                s.clear_renewal();
+                s.reason = None;
+                if s.plan.is_some() {
+                    s.phase = "scheduled".into();
+                }
             });
-        })?;
-        if let Err(error) = self.roll_out(&object, &path, &old, &image).await {
-            self.diagnose("renewal_error", &error)?;
         }
-        // Still here: the new one did not take over. Where that fails, the next try starts from what is there then.
+        // A pod can be older than its Deployment. Freeze both ends before the first patch.
+        let old = if let Some(old) = previous {
+            old
+        } else {
+            let old = if started { me.image } else { named.to_owned() };
+            self.change(|s| {
+                s.renewal = Some(image.clone());
+                s.renewal_from = Some(old.clone());
+                s.phase = "waiting".into();
+                s.reason = Some(Reason {
+                    wait: true,
+                    ..Reason::new(RENEWS.0, RENEWS.1)
+                });
+            })?;
+            old
+        };
+        if !undo {
+            if !started && !self.renewal_approved(&image)? {
+                return Ok(());
+            }
+            if let Err(error) = self.roll_out(&object, &path, &old, &image, started).await {
+                self.diagnose("renewal_error", &error)?;
+            }
+            // A third party may have changed the Deployment. Never replace its image.
+            let applied = self.get(&[&object]).await?.pointer(&path) == Some(&json!(image));
+            self.change(|s| {
+                s.end_plan("failed");
+                s.phase = "failed".into();
+                s.message = RENEW_FAILED.into();
+                s.reason = None;
+                if !applied {
+                    s.clear_renewal();
+                }
+            })?;
+            if !applied {
+                return Ok(());
+            }
+        }
+        // Until the conditional return succeeds, a restart can only repeat this step.
         self.set(&object, &path, &json!(image), &json!(old)).await?;
-        self.change(|s| s.renewal = None)?;
-        self.finish_plan("failed")?;
-        self.phase("failed", RENEW_FAILED)
+        self.change(|s| s.clear_renewal())
+    }
+
+    fn renewal_approved(&self, image: &str) -> Result<bool> {
+        let plan = self.state.lock().unwrap().plan.clone();
+        let Some(plan) = plan else {
+            self.change(|s| s.clear_renewal())?;
+            return Ok(false);
+        };
+        match self.approved(&plan, Utc::now().timestamp()) {
+            Ok(Some(release)) if self.renewal_for(&release).as_deref() == Some(image) => Ok(true),
+            Ok(None) => Ok(false),
+            _ => {
+                self.finish_plan("failed")?;
+                bail!(CHANGED)
+            }
+        }
     }
 
     /// Patches the new image in and waits; on success this process ends in this wait.
-    async fn roll_out(&self, object: &str, path: &str, old: &str, new: &str) -> Result<()> {
-        self.set(object, path, &json!(old), &json!(new)).await?;
+    async fn roll_out(
+        &self,
+        object: &str,
+        path: &str,
+        old: &str,
+        new: &str,
+        started: bool,
+    ) -> Result<()> {
+        if !started {
+            self.patch(object, path, &json!(old), &json!(new), false)
+                .await?;
+        }
         let started = Instant::now();
         loop {
             let found = self.get(&[object]).await?;

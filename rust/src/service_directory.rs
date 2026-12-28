@@ -109,13 +109,14 @@ pub(crate) async fn list(
         entry["unfinished"] = unfinished;
         entry["connected"] = json!(connected);
         entry["missing"] = json!(targets);
+        entry["notice"] = guide["notice"].clone();
         entry["steps"] = guide["steps"].clone();
         entry["token_auth"] = guide["token_auth"].clone();
         entry["https"] = json!(guide["https"] == true || entry["https"] == true);
         entries.push(entry);
     }
     Ok(Json(json!({
-        "redirect": crate::mcp_oauth::redirect_uri(&db),
+        "redirect": crate::mcp_oauth::redirect_uri(&db.main_address().await?),
         "may_allow": may_allow,
         "entries": entries,
     })))

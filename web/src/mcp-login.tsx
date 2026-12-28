@@ -4,7 +4,7 @@ import {tr} from './i18n';
 import {rightName} from './mcp-rights';
 
 /** `scopes`: the rights to choose among; `reuse`: connections whose client signs in at the same place (`issuer`). */
-type Flow={status:string;url:string|null;redirect?:string;scopes?:string[];chosen?:string[]|null;reuse?:{id:string;title:string}[];issuer?:string};
+type Flow={status:string;main_address?:string;url:string|null;redirect?:string;scopes?:string[];chosen?:string[]|null;reuse?:{id:string;title:string}[];issuer?:string};
 export type Client={client_id?:string;client_secret?:string;reuse?:string;scopes?:string[];token_auth?:string};
 
 /** Starting a connection's sign-in and following it until it is ready; then `ready` runs. */
@@ -33,6 +33,10 @@ export function useSignIn(identity:string,ready:()=>Promise<void>) {
     catch(cause){setError((cause as Error).message);}finally{setStarting(false);}
   };
   return {flow,error,setError,starting,pending,start};
+}
+
+export function MainAddress({address}:{address:string}) {
+  return <p role="status">{tr("Öffne Lumen dafür unter")} <a href={address} rel="noreferrer">{address}</a>.</p>;
 }
 
 /** The address the service sends the person back to, to be entered there. */
@@ -77,9 +81,11 @@ export function MCPLogin({identity,ready,own,scopes,chosen,disabled,refresh}:{id
     form.reset();
     void start(client);
   };
+  if(flow?.main_address)return <MainAddress address={flow.main_address}/>;
   return <div className="remote-mcp-login">
     <button className="secondary" disabled={disabled||starting||pending} onClick={()=>void start()}>{tr(ready?'Erneut beim Dienst anmelden':'Beim Dienst anmelden')}</button>
     {ready&&<p className="muted">{tr('Nimm beim erneuten Anmelden dasselbe Konto wie bisher.')}</p>}
+    {own&&!entering&&<RedirectAddress address={own}/>}
     {address&&!entering&&<button className="secondary" disabled={disabled||starting} onClick={()=>setChanging(true)}>{tr('Andere Kennung eintragen')}</button>}
     {flow?.url&&<a className="button" href={flow.url} target="_blank" rel="noopener noreferrer">{tr('Anmeldung öffnen')} ↗</a>}
     {flow&&!changing&&flow.status!=='client_required'&&<p role="status">{tr(flow.status==='failed'&&flow.redirect?'Anmeldung nicht abgeschlossen. Prüfe Kennung, Geheimnis, Rücksprungadresse und Zielzulassung und trage die Kennung neu ein.':({starting:'Anmeldung wird vorbereitet …',waiting:'Schließe die Anmeldung beim Dienst ab.',ready:'MCP-Anmeldung geprüft.',failed:'Anmeldung nicht abgeschlossen. Prüfe die Dienst- und Zielzulassung und versuche es erneut.',expired:'Die Anmeldung ist abgelaufen.',cancelled:'Anmeldung abgebrochen.'} as Record<string,string>)[flow.status]||'Anmeldung bitte erneut starten.')}</p>}

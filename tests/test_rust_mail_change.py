@@ -78,6 +78,32 @@ def flags(imap_server, uid, folder="INBOX"):
     return set(imap_server["flags"].get((folder, uid), b"").split())
 
 
+def test_concurrent_changes_lock_the_message_exclusively_from_the_first_read(imap_server, monkeypatch, tmp_path):
+    owner, user, cfg, _ = filled(imap_server, monkeypatch, tmp_path)
+    mail = reference(user, cfg, 2)
+    version = revision(user, mail)
+    runs = [running(owner, user), running(owner, user)]
+    for run in runs:
+        tool_dispatch.invoke(run, "lumen_files_search", {})
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        # Hold the row until both real preparations reach it. Observe their first lock, not a lucky interleaving.
+        with connection() as lock, connection() as observer:
+            lock.execute("SELECT id FROM inbox_message_states WHERE id=%s FOR UPDATE", (mail,))
+            attempts = [workers.submit(step, run, action, mail, version)
+                        for run, action in zip(runs, ("read", "unstar"))]
+            until = time.monotonic() + 10
+            while True:
+                observer.execute("SELECT pg_stat_clear_snapshot()")
+                waiting = observer.execute("""SELECT query FROM pg_stat_activity WHERE datname=current_database()
+                    AND wait_event_type='Lock' AND query LIKE 'SELECT to_jsonb(m) FROM inbox_message_states m WHERE id=%'""").fetchall()
+                if len(waiting) == 2 or time.monotonic() >= until:
+                    break
+                time.sleep(0.02)
+        assert len(waiting) == 2 and all("FOR UPDATE" in row["query"] for row in waiting), waiting
+        assert all(f.result(timeout=15)["done"] is False for f in attempts)
+    assert revision(user, mail) == version and not imap_server.get("changes")
+
+
 def test_a_conversation_changes_the_mail_itself_once(imap_server, monkeypatch, tmp_path):
     owner, user, cfg, arrive = filled(imap_server, monkeypatch, tmp_path)
     writable(imap_server)
@@ -255,6 +281,20 @@ def link_rows(project):
 def project_revision(project):
     with connection() as db:
         return db.execute("SELECT revision FROM project_collections WHERE id=%s", (project,)).fetchone()["revision"]
+
+
+def test_mail_link_after_adopting_a_new_ip(isolated_database, imap_server, monkeypatch, tmp_path, rust_server):
+    from test_server_address_admin import IP, administrator, post
+
+    owner, user, cfg, _ = filled(imap_server, monkeypatch, tmp_path)
+    admin, _ = administrator()
+    assert post(rust_server, admin, "add", "http://192.0.2.11").status_code == 200
+    assert post(rust_server, admin, "main", IP, IP).status_code == 200
+    project = collection(owner, "Haus")["id"]
+    mail = reference(user, cfg, 2)
+    link(running(owner, user), project, project_revision(project), mail)
+    [saved] = link_rows(project)
+    assert saved["url"] == IP + "/?app=inbox&mail=" + mail
 
 
 def test_a_conversation_files_a_mail_in_a_project_and_takes_it_out_again(imap_server, monkeypatch, tmp_path):

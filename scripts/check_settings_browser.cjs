@@ -37,7 +37,7 @@ const code=String.raw`async page=>{
   if(p.endsWith('/runtime/status'))data={head:'',changes:false,preview_port:null};
   if(p.endsWith('/runtime/execution'))data={target:'',available:true,items:[]};
   if(p==='/api/code-build-targets')data={items:[],owners:[]};
-  if(p==='/api/server-backup')data={configured:false};
+  if(p==='/api/server-backup')data={available:true,targets:[]};
   if(p==='/api/health')data={worker:true};
   if(p==='/api/provider')data={provider:'opencode',model:'',base_url:'',configured:false,has_key:false,vision:{provider:'',base_url:'',model:'',configured:false,has_key:false}};
   if(p==='/api/security')data={two_factor:true};

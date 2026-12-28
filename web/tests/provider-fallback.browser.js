@@ -28,6 +28,7 @@ async page => {
   assert((await summary.innerText()).includes('opencode/fixture-spare'),'The summary names the chosen replacement');
   for(const [language,title] of [['de','Ersatzmodell'],['en','Replacement model']]){
     await page.getByRole('combobox',{name:'Sprache / Language'}).selectOption(language);
+    await box.getByText(language==='de'?/mehrere kurze Testanfragen/:/several short test requests/).waitFor();
     for(const theme of ['graphite','atelier']){
       await page.getByRole('combobox',{name:language==='de'?'Darstellung':'Appearance',exact:true}).selectOption(theme);
       await page.evaluate(()=>document.fonts.ready);

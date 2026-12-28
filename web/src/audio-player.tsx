@@ -1,3 +1,4 @@
+import { accountFetch } from "./account-request.ts";
 import { useEffect, useRef, useState } from "react";
 import { Pause, Play, Volume2, VolumeX } from "lucide-react";
 import { tr } from "./i18n";
@@ -23,7 +24,7 @@ export function AudioPlayer({src,seek,onClock}: {src:string;seek:{seconds:number
     // Analysis is optional and bounded; playback never depends on decoding a waveform.
     void (async()=>{
       try {
-        const blob=await (await fetch(src,{signal:controller.signal})).blob();
+        const blob=await (await accountFetch(src,{signal:controller.signal})).blob();
         if(blob.size>32*1024**2) return;
         const context=new OfflineAudioContext(1,1,16000);
         const buffer=await context.decodeAudioData(await blob.arrayBuffer());

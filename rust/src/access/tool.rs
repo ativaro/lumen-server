@@ -89,6 +89,9 @@ pub(crate) struct ToolCall {
     /// Whether the tool asked her instead of carrying out the call (`asked_again`): the call, or her answer, then commits
     /// what it wrote and is refused.
     asked_again: bool,
+    /// The pending step's sources were checked before the savepoint. A fresh
+    /// authorization after a wait always builds a fresh call.
+    step_workflow_checked: bool,
 }
 
 /// What a tool needs of her yes to carry out its plan (`tool_approval::reply`, `tool::carry`): the plan exactly as she was
@@ -330,6 +333,7 @@ impl Database {
             allowed: false,
             yes: None,
             asked_again: false,
+            step_workflow_checked: false,
         };
         crate::acts::offered(&mut call.request, &call.name, call.watched, None).await?;
         Ok(call)
@@ -501,8 +505,17 @@ impl ToolCall {
     ) -> Result<(&'static str, bool, &'static [&'static str]), ApiError> {
         specification(tool)
     }
+    /// A workflow can consult mail or calendar sources. Prove them once for
+    /// this step, outside the part that can be rolled back.
+    pub(crate) async fn check_step_workflow(&mut self, db: &Database) -> Result<(), ApiError> {
+        self.workflow(db).await?;
+        self.step_workflow_checked = true;
+        Ok(())
+    }
     pub(crate) async fn workflow(&mut self, db: &Database) -> Result<(), ApiError> {
-        if let Some(id) = self.task {
+        if let Some(id) = self.task
+            && !self.step_workflow_checked
+        {
             let task: Json<Value> =
                 sqlx::query_scalar("SELECT jsonb_build_object('id',id,'rerun_of',rerun_of,'idempotency_key',idempotency_key,'tool_device_id',tool_device_id) FROM tasks WHERE id=$1")
                     .bind(id)
@@ -536,6 +549,32 @@ impl ToolCall {
     pub(crate) fn watched(&self) -> bool {
         self.watched
     }
+    /// Borrow the call with the local semantics of an allowed step. The owner
+    /// keeps its lease and receipt and is the only one who can commit.
+    pub(crate) async fn with_step_rights<T>(
+        &mut self,
+        apply: impl AsyncFnOnce(&mut Self) -> T,
+    ) -> T {
+        let saved = (
+            self.watched,
+            self.allowed,
+            self.arguments.clone(),
+            self.request.tool_scope,
+            self.asked_again,
+        );
+        self.watched = true;
+        self.allowed = true;
+        let result = apply(self).await;
+        (
+            self.watched,
+            self.allowed,
+            self.arguments,
+            self.request.tool_scope,
+            self.asked_again,
+        ) = saved;
+        result
+    }
+
     /// Whether her yes stands for exactly this call (`Database::step_call`): it is not held again.
     pub(crate) fn allowed(&self) -> bool {
         self.allowed
@@ -572,6 +611,7 @@ impl ToolCall {
             allowed: true,
             yes: Some(yes),
             asked_again: false,
+            step_workflow_checked: false,
         })
     }
     /// Her yes to the plan this call was made for, if it is made on her yes.
@@ -893,6 +933,7 @@ async fn assembled(
         allowed,
         yes: None,
         asked_again: false,
+        step_workflow_checked: false,
     };
     if row.try_get::<bool, _>("shared_member")? {
         crate::infrastructure_shares::run_reader(&mut call.request, task).await?;

@@ -1,3 +1,4 @@
+import { accountFetch } from "./account-request.ts";
 import {liveRefresh} from "./live-refresh";
 import {Loading} from "./loading";
 import { presentationLink } from "./app-routes";
@@ -140,7 +141,12 @@ export function Files({ initialId, initialFolder, openReader, openPhotos, discus
   const sharedScope = scope === "shared" || currentFolder?.shared_with_me === true;
   const sharedFolders = new Set(folders.filter(f => f.shared_with_me && !f.trashed).map(f => f.id));
   const children = folders.filter(f => scope === "trash" ? f.trashed : !f.trashed && (currentFolder ? f.parent_id === currentFolder.id : scope === "shared" ? f.shared_with_me && (!f.parent_id || !sharedFolders.has(f.parent_id)) : !f.parent_id && !f.shared_with_me));
-  useEffect(()=>{const timer=setTimeout(()=>{setQuery(q.trim());setOffset(0);},250);return()=>clearTimeout(timer);},[q]);
+  useEffect(() => {
+    const next = q.trim();
+    if (next === query) return;
+    const timer = setTimeout(() => { setQuery(next); setOffset(0); }, 250);
+    return () => clearTimeout(timer);
+  }, [q, query]);
   async function preparationStatus(){setPreparationError("");try{setPreparation(await api<Preparation>("/drive/documents/status"));}catch(e){setPreparationError((e as Error).message);}}
   const rows = !loaded || missingFolder ? [] : scope === "trash" ? trash : files;
   const title = currentFolder?.name ?? tr(({ all: "Meine Dateien", shared: "Mit mir geteilt", recent: "Zuletzt geändert", favorites: "Favoriten", trash: "Papierkorb", sources: "Server-Verzeichnisse" } as Record<string, string>)[scope] || "Meine Dateien");
@@ -220,7 +226,7 @@ export function Files({ initialId, initialFolder, openReader, openPhotos, discus
         api<FileRow[]>("/files/" + selected.id + "/versions", undefined, undefined, c.signal),
         api<Activity[]>("/files/" + selected.id + "/activity", undefined, undefined, c.signal),
       ]).then(([v, a]) => { if (!c.signal.aborted) { setVersions(v); setEvents(a); } }).catch(e => { if (!c.signal.aborted) setDetailsError(e.message); });
-      if (textFile(selected)) fetch(url(selected), { signal: c.signal }).then(r => { if (!r.ok) throw Error(tr("Vorschau nicht verfügbar.")); return r.text(); }).then(s => { if (!c.signal.aborted) setText(s); }).catch(e => { if (!c.signal.aborted) setDetailsError(e.message); });
+      if (textFile(selected)) accountFetch(url(selected), { signal: c.signal }).then(r => { if (!r.ok) throw Error(tr("Vorschau nicht verfügbar.")); return r.text(); }).then(s => { if (!c.signal.aborted) setText(s); }).catch(e => { if (!c.signal.aborted) setDetailsError(e.message); });
     }
     return () => c.abort();
   }, [selected?.id, selected?.revision]);

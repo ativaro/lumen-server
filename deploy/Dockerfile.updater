@@ -3,7 +3,7 @@ RUN apk add --no-cache musl-dev
 WORKDIR /build
 COPY updater/Cargo.toml updater/Cargo.lock ./
 COPY updater/src ./src
-COPY rust/src/update_window.rs rust/src/bridge_versions.rs /rust/src/
+COPY rust/src/update_window.rs rust/src/bridge_versions.rs rust/src/object_format.rs /rust/src/
 # The two programs of the package, which the service writes to the host when it renews itself, and the settings that the
 # tests read.
 COPY deploy/container/lumen deploy/container/updates deploy/container/compose.yaml /deploy/container/
@@ -27,7 +27,10 @@ WORKDIR /source
 RUN tar -xzf /source.tar.gz --strip-components=1
 COPY deploy/updater-tools/restic/go.mod deploy/updater-tools/restic/go.sum ./
 RUN go mod download && go mod verify && go test -tags=disable_grpc_modules ./internal/crypto ./internal/repository
-RUN sed -i 's/const Version = "0.19.1"/const Version = "0.19.1-lumen.4"/' internal/global/global.go && go build -tags=disable_grpc_modules -trimpath -ldflags='-s -w' -o /out/restic ./cmd/restic && go version -m /out/restic > /out/build-info.txt
+COPY deploy/updater-tools/restic/expect-snapshots.patch /
+RUN apk add --no-cache patch && patch -p1 -i /expect-snapshots.patch && sed -i 's/const Version = "0.19.1"/const Version = "0.19.1-lumen.5"/' internal/global/global.go && go build -tags=disable_grpc_modules -trimpath -ldflags='-s -w' -o /out/restic ./cmd/restic && go version -m /out/restic > /out/build-info.txt
+# A storage that lists no snapshot for once must not cost their data.
+RUN export RESTIC_REPOSITORY=/tmp/check RESTIC_PASSWORD=check PATH=/out:$PATH && restic init -q && restic backup -q LICENSE && mkdir /tmp/unlisted && mv /tmp/check/snapshots/* /tmp/unlisted/ && ! restic prune -q --expect-snapshots 1 && mv /tmp/unlisted/* /tmp/check/snapshots/ && restic check -q --read-data && restic prune -q --expect-snapshots 1
 
 FROM golang:1.27.5-alpine@sha256:5f45016684b61f62471a0fb44e9f5db16a4583df2cd2897c8e601123415c124d AS compose
 ENV CGO_ENABLED=0 GOFLAGS=-mod=readonly
@@ -50,7 +53,7 @@ RUN go test ./staging/src/k8s.io/kubectl/pkg/cmd/exec ./staging/src/k8s.io/kubec
 RUN flags='-s -w' && for v in k8s.io/client-go/pkg/version k8s.io/component-base/version; do flags="$flags -X $v.gitVersion=v1.36.2-lumen.1 -X $v.gitMajor=1 -X $v.gitMinor=36 -X $v.gitTreeState=clean"; done && go build -trimpath -ldflags="$flags" -o /out/kubectl ./cmd/kubectl && go mod verify && go version -m /out/kubectl > /out/build-info.txt
 
 FROM scratch
-LABEL org.lumen.modified-tools="Docker CLI 29.9.3-lumen.3; restic 0.19.1-lumen.4; Compose v5.7.0-lumen.4; kubectl v1.36.2-lumen.1; security dependency rebuilds"
+LABEL org.lumen.modified-tools="Docker CLI 29.9.3-lumen.3; restic 0.19.1-lumen.5; Compose v5.7.0-lumen.4; kubectl v1.36.2-lumen.1; security dependency rebuilds"
 COPY --from=docker /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --from=restic /out/restic /usr/local/bin/restic
 COPY --from=docker /out/docker /usr/local/bin/docker
@@ -61,7 +64,7 @@ COPY licenses/updater /usr/share/doc/lumen-updater
 COPY licenses/updater-tools /usr/share/doc/lumen-updater/tool-notices
 COPY LICENSE THIRD_PARTY_NOTICES.md licenses/SOURCE.txt licenses/SOURCE-OFFER.txt /usr/share/doc/lumen-updater/
 COPY deploy/Dockerfile.updater /usr/share/doc/lumen-updater/Dockerfile
-COPY --from=restic /out/build-info.txt /source/go.mod /source/go.sum /source/LICENSE /usr/share/doc/lumen-updater/restic/
+COPY --from=restic /out/build-info.txt /source/go.mod /source/go.sum /source/LICENSE /expect-snapshots.patch /usr/share/doc/lumen-updater/restic/
 COPY --from=compose /out/build-info.txt /source/go.mod /source/go.sum /source/LICENSE /usr/share/doc/lumen-updater/compose/
 COPY --from=kubectl /out/build-info.txt /source/go.mod /source/go.sum /source/LICENSE /usr/share/doc/lumen-updater/kubectl/
 COPY --from=docker /out/build-info.txt /source/go.mod /source/go.sum /source/LICENSE /source/NOTICE /usr/share/doc/lumen-updater/docker/

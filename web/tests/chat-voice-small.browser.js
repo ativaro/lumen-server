@@ -12,7 +12,7 @@ async (page) => {
   const member = row => ({ id: row.id, since: 0, read: 0, delivered: 0 });
   const head = { id: '60000000-0000-4000-8000-000000000001', kind: 'group', name: 'Küche', icon: 'house', muted: false, members: [anna, ben].map(member) };
   const garden = { ...head, id: '60000000-0000-4000-8000-000000000002', name: 'Garten', unread: 0, last: null };
-  const uploads = [], posted = [], bodies = [], studio = [];
+  const uploads = [], posted = [], bodies = [];
   let count = 0, messages = [], served = null;
   await page.addInitScript(() => {
     localStorage.setItem('lumen-language', 'de');
@@ -53,8 +53,6 @@ async (page) => {
     }
     if (drive && method === 'PUT') { bodies.push(request.postDataBuffer()); const size = uploads.find(row => row.session === drive[1]).size; return send({ id: drive[1], offset: size, size }); }
     if (drive?.[2]) return send({ id: '80000000-0000-4000-8000-0000000000' + drive[1].slice(-2), name: 'x', version: 1 });
-    // The Audio Studio of the web page keeps a recording as a file of Drive.
-    if (path === '/api/files' && method === 'POST') { studio.push(request.postDataBuffer().toString('latin1')); return send({ id: '80000000-0000-4000-8000-000000000099', name: 'x', mime: 'audio/mp4', size: 9, sha256: '0'.repeat(64), version: 1, created: new Date().toISOString() }); }
     if (/^\/api\/files\/[^/]+\/content$/.test(path)) return route.fulfill({ contentType: 'audio/mp4', body: bodies.at(-1) });
     if (['/api/media/library', '/api/media/tasks', '/api/media/records'].includes(path)) return send([]);
     if (path === '/api/speech/status' || path === '/api/voice/status') return send({ ready: false });
@@ -151,15 +149,16 @@ async (page) => {
     await until(async () => /0:0[2-9]/.test(await dialog.locator('.recorder-time').textContent()), 'two seconds in the Studio');
     await dialog.getByRole('button', { name: 'Stoppen', exact: true }).click();
     await dialog.getByRole('textbox', { name: 'Titel der Aufnahme', exact: true }).fill(title);
-    const kept = studio.length;
+    const kept = uploads.length;
     await dialog.getByRole('button', { name: 'Nur speichern', exact: true }).click();
-    await until(() => studio.length > kept, 'the Studio saves');
-    return studio.at(-1);
+    // It goes into Drive the way every file does.
+    await until(() => uploads.length > kept, 'the Studio saves');
+    return uploads.at(-1);
   };
   const studioSmall = await studioKeeps('aac', 'Klein');
-  assert(studioSmall.includes('filename="Klein.m4a"') && studioSmall.includes('Content-Type: audio/mp4'), 'Studio, small: ' + studioSmall.slice(0, 200));
+  assert(studioSmall.name === 'Klein.m4a' && studioSmall.mime === 'audio/mp4', 'Studio, small: ' + JSON.stringify(studioSmall));
   const studioPlain = await studioKeeps('', 'Wie bisher');
-  assert(studioPlain.includes('.wav"') && studioPlain.includes('Content-Type: audio/wav'), 'Studio, WAV: ' + studioPlain.slice(0, 200));
+  assert(studioPlain.name.endsWith('.wav') && studioPlain.mime === 'audio/wav', 'Studio, WAV: ' + JSON.stringify(studioPlain));
 
   // Heard: asked for so that the server says what it is, and it plays.
   await open(); await record(); await sent();

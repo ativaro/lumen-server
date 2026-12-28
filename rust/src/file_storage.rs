@@ -7,7 +7,7 @@ use object_store::{
     ClientOptions, GetOptions, GetRange, ObjectStore, ObjectStoreExt, RetryConfig,
     aws::AmazonS3Builder,
 };
-use ring::{aead, hkdf};
+use ring::aead;
 use rustix::fs::{Mode, OFlags, open, openat};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -16,8 +16,7 @@ use tokio_stream::StreamExt;
 
 use crate::api::ApiError;
 
-const CHUNK: u64 = 65536;
-const HEADER: u64 = 48;
+use crate::object_format::{self, CHUNK, HEADER, TAG};
 pub(crate) const DAMAGED: ApiError = ApiError(
     StatusCode::SERVICE_UNAVAILABLE,
     "Speicherobjekt beschädigt oder Schlüssel nicht verfügbar.",
@@ -116,17 +115,7 @@ fn secret() -> Result<String, ApiError> {
 }
 
 pub(crate) fn object_cipher(header: &[u8], context: &[u8]) -> Result<aead::LessSafeKey, ApiError> {
-    if header.len() != HEADER as usize || &header[..8] != b"LUMOBJ01" {
-        return Err(DAMAGED);
-    }
-    let info = [b"lumen-object-v1\0".as_slice(), context].concat();
-    let salt = hkdf::Salt::new(hkdf::HKDF_SHA256, &header[16..]);
-    let prk = salt.extract(secret()?.as_bytes());
-    let key = aead::UnboundKey::from(
-        prk.expand(&[&info], &aead::AES_256_GCM)
-            .map_err(|_| DAMAGED)?,
-    );
-    Ok(aead::LessSafeKey::new(key))
+    object_format::cipher(header, context, secret()?.as_bytes()).ok_or(DAMAGED)
 }
 
 pub(crate) fn config(cipher: Option<&str>) -> Result<Value, ApiError> {
@@ -325,6 +314,24 @@ pub(crate) fn s3_target(
             "S3-Adresse ist nicht mehr freigegeben.",
         ));
     }
+    s3_object(
+        config,
+        &[
+            config["prefix"].as_str().unwrap_or(""),
+            "lumen",
+            &location.target,
+            &location.key,
+        ],
+    )
+}
+
+// The caller authorises the endpoint. Drive still requires its deployment
+// allowlist. A backup checks only a new random object below its own prefix.
+pub(crate) fn s3_object(
+    config: &Value,
+    components: &[&str],
+) -> Result<(object_store::aws::AmazonS3, object_store::path::Path), ApiError> {
+    let endpoint = field(config, "endpoint")?;
     let store = AmazonS3Builder::new()
         .with_endpoint(endpoint)
         .with_region(field(config, "region")?)
@@ -347,9 +354,9 @@ pub(crate) fn s3_target(
         })
         .build()
         .map_err(|_| UNAVAILABLE)?;
-    let prefix = config["prefix"].as_str().unwrap_or("");
-    let name = [prefix, "lumen", &location.target, &location.key]
-        .into_iter()
+    let name = components
+        .iter()
+        .copied()
         .filter(|s| !s.is_empty())
         .collect::<Vec<_>>()
         .join("/");
@@ -536,12 +543,8 @@ impl Object {
             size: length,
         };
         if let Some(header) = &location.header {
-            if header.len() != HEADER as usize || &header[..8] != b"LUMOBJ01" {
-                return Err(DAMAGED);
-            }
-            let size = u64::from_be_bytes(header[8..16].try_into().map_err(|_| DAMAGED)?);
-            if size > i64::MAX as u64
-                || length != HEADER + size + size.div_ceil(CHUNK).max(1) * 16
+            let size = object_format::size(header).ok_or(DAMAGED)?;
+            if length != object_format::stored(size)
                 || result.raw.read(0, HEADER as usize).await? != *header
             {
                 return Err(DAMAGED);
@@ -562,22 +565,19 @@ impl Object {
     async fn record(&mut self, index: u64) -> Result<&[u8], ApiError> {
         let encryption = self.encryption.as_mut().ok_or(DAMAGED)?;
         if encryption.cached.as_ref().map(|c| c.0) != Some(index) {
-            let count = self.size.saturating_sub(index * CHUNK).min(CHUNK) as usize;
+            let count = object_format::length(self.size, index);
             let mut data = self
                 .raw
-                .read(HEADER + index * (CHUNK + 16), count + 16)
+                .read(HEADER + index * (CHUNK + TAG), count + TAG as usize)
                 .await?;
-            let mut nonce = [0_u8; 12];
-            nonce[4..].copy_from_slice(&index.to_be_bytes());
-            let aad = [encryption.context.as_slice(), &encryption.header, &nonce].concat();
-            encryption
-                .key
-                .open_in_place(
-                    aead::Nonce::assume_unique_for_key(nonce),
-                    aead::Aad::from(aad),
-                    &mut data,
-                )
-                .map_err(|_| DAMAGED)?;
+            object_format::open(
+                &encryption.key,
+                &encryption.header,
+                &encryption.context,
+                index,
+                &mut data,
+            )
+            .ok_or(DAMAGED)?;
             data.truncate(count);
             encryption.cached = Some((index, data));
         }

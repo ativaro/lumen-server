@@ -13,12 +13,62 @@ time; it does not promise that a server running today has the same version.
 | You want to … | Entry point |
 | --- | --- |
 | know what Lumen can do | [Get to know Lumen Server](../README.md), [features and limits](../CAPABILITIES.md) |
-| install your own instance | [Build it yourself with `./lumen install --build`](../README.md#build-from-source); [with one command, without building](../README.md#install-with-one-command) |
+| install your own instance | [Install with one command](#install-with-one-command) or [build from source](../deploy/container/README.md#simple-installation-from-the-repository) |
 | use an existing server | get the server address and a personal invitation from the operator |
 | change or recover your password | [Keeping access to your account](account-access.md) |
 | operate an instance | [Container operation](../deploy/container/README.md), [source code path and operation](../deploy/README.md) |
 | connect a device | [Mobile](mobile-access.md), [devices and data shares](device-data-access.md) |
 | understand which data is shared | [Accounts and resources](account-resources.md), [security limits](../SECURITY.md) |
+
+## Install with one command
+
+Use a 64-bit computer with an Intel or AMD processor (x86_64), at least two cores, AVX2 and Linux kernel 6.12 or newer
+for isolation (Landlock ABI 6). Ubuntu 26.04 LTS and Debian 13 have a recent enough kernel.
+Lumen runs on Linux only. It does not run on Windows or macOS. Run the command on the Linux server.
+Under WSL2, other devices cannot reach this server at its internal IP address. Install Lumen directly on a Linux computer for access from your home network.
+
+If your kernel is too old, the installer tells you what to do. It never changes the kernel itself.
+
+- On Ubuntu 24.04 run `sudo apt install linux-generic-hwe-24.04` and reboot.
+- On Debian 12 install the `linux-image-amd64` kernel from Debian Backports (`bookworm-backports`) and reboot.
+- On other systems, use Linux 6.12 or newer. The kernel package is `linux` on Arch Linux and `linux-cachyos` on CachyOS.
+
+On Debian 12 the old `docker-compose` is not enough. Lumen needs `docker compose`.
+On Debian 12 install `docker-compose-plugin` from the official Docker repository for Debian.
+Check that `docker compose version` works.
+
+If your computer falls below the memory requirement, you will see this warning.
+
+> This computer has less than 4 GB of RAM. Installation will continue, but tasks may run out of memory.
+
+To sign in with a Google account, use HTTPS on a public domain. Google does not accept an IP address or a home network name.
+You only need to reconnect after seven days if your Google app is set to **External** and **Testing**.
+Neither requirement applies to Gemini with an API key. See the [Google setup guide](remote-mcp.md#google-drive-docs-and-calendar).
+
+Choose your address before installing. The default is the IP address of the server, which must stay the same.
+For example, if your home server uses `192.168.1.20`, the installer reminds you before setup and again at the end.
+
+> The IP address 192.168.1.20 must stay the same, or you will not find Lumen after a restart. At home, reserve it in your router.
+
+Use the actual IP address of your server. On a cloud server the detected address may be internal.
+Use `--origin` for a different address or [your own domain](../deploy/container/README.md#making-it-reachable-from-other-devices).
+Running the command again keeps the saved address.
+
+```sh
+wget -nv -O- https://raw.githubusercontent.com/ativaro/lumen-server/main/install.sh | bash
+```
+
+For your own domain, point DNS at the server, make sure its HTTPS port is reachable and use this command instead.
+
+```sh
+wget -nv -O- https://raw.githubusercontent.com/ativaro/lumen-server/main/install.sh | bash -s -- --origin https://lumen.example.org --email me@example.org
+```
+
+The command checks the downloaded package and the computer before installing Docker Engine and Docker Compose
+on Ubuntu 26.04 or Debian 13 if needed. Other Linux systems need a working system Docker service with Docker Compose
+(`docker` and `docker-compose` on Arch Linux and CachyOS). Open the private setup link printed at the end.
+Without `sudo`, use the root account for administration. Sign in as administrator (root), then run `/srv/lumen/lumen status`.
+See [the installation guide](../deploy/container/README.md) for certificates and further steps.
 
 ## Working with Lumen
 
@@ -46,13 +96,8 @@ time; it does not promise that a server running today has the same version.
 - [AI and search model dependencies](dependencies.md), [setting up the search model](memory/installation.md)
 - [Models on your own computer or server](local-models.md)
 - [MCP](remote-mcp.md), [delegated services](service-access.md), [service checks](service-checks.md), [Infrastructure](infrastructure.md)
-- [Server updates and private releases](server-updates.md), [host commands](host-console.md), [server recovery of older installations](server-recovery.md)
+- [Server updates and private releases](server-updates.md), [host commands](host-console.md), [server backup and recovery](server-recovery.md)
 - [Staging desktop simulator](staging-desktop-simulator.md), [app diagnostics](app-diagnostics.md)
-
-`deploy/recovery.py` handles the export/restore of older source installations.
-Current container installations use the separate Rust updater.
-Existing runtime data and private keys are never migrated or reset by a
-documentation correction.
 
 ## Older plans and test reports
 

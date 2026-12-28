@@ -386,8 +386,6 @@ pub(crate) async fn validate(
 pub(crate) enum Reopen<'a> {
     Session(&'a HeaderMap),
     Mcp(crate::access::McpIdentity),
-    /// A tool call proves its receipt and device grant again.
-    Tool(&'a [u8]),
     /// The reader of a Code project (`true`: its paired bridge).
     Code(&'a HeaderMap, bool),
 }
@@ -400,7 +398,6 @@ impl Reopen<'_> {
                 Ok(tx)
             }
             Self::Session(headers) => crate::task_create::source_admission(db, headers).await,
-            Self::Tool(proof) => crate::mail_folders::Principal::Tool(proof).begin(db).await,
             Self::Code(headers, bridge) => {
                 crate::code_runtime::source_reader(db, headers, *bridge).await
             }

@@ -129,8 +129,7 @@ async fn diagnose(call: &mut ToolCall, app: &str) -> Result<Value, ApiError> {
             );
         }
     }
-    let origin = std::env::var("LUMEN_ORIGIN").unwrap_or_default();
-    let origin = origin.trim_end_matches('/');
+    let origin = crate::about::main_address(call).await?;
     for check in &mut checks {
         if !matches!(
             check["state"].as_str(),

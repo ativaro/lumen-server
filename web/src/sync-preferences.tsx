@@ -1,41 +1,57 @@
 import { useEffect, useState } from 'react';
 import { api } from './api';
-import { choose, tr } from './i18n';
+import { choose, confirmedLanguage, languageUser, pendingLanguage, preferredLanguage, tr, uiLanguage } from './i18n';
 
-type Preferences = { enabled: boolean; revision: number; profile: { language: 'de' | 'en'; appearance: string } };
+type Preferences = { enabled: boolean; revision: number; profile: { language?: 'de' | 'en'; appearance: string } };
+
+const read = (signal: AbortSignal) => api<Preferences>('/sync-preferences', undefined, undefined, signal);
+
+// One request at a time. A switch during a PUT stays pending until its own revision is confirmed.
+export async function accountLanguage(signal: AbortSignal) {
+  try {
+    let state = await read(signal);
+    const saved = state.revision ? state.profile?.language : undefined;
+    if (!signal.aborted && saved && !pendingLanguage()) confirmedLanguage(saved);
+    const shown = pendingLanguage() || saved;
+    if (!signal.aborted && shown && (shown !== preferredLanguage() || shown !== uiLanguage())) await choose(shown, false);
+    let retry = true;
+    while (!signal.aborted) {
+      const language = pendingLanguage();
+      if (!language) return;
+      try {
+        state = await api<Preferences>('/sync-preferences', {...state, profile: {...state.profile, language}}, 'PUT', signal);
+        if (signal.aborted || state.profile?.language !== language) return;
+        confirmedLanguage(language);
+        retry = true;
+      } catch (error) {
+        if (!retry || (error as {status?: number}).status !== 409) throw error;
+        retry = false;
+        state = await read(signal);
+      }
+    }
+  } catch {
+    if (!signal.aborted && pendingLanguage()) window.dispatchEvent(new Event('lumen-preference-conflict'));
+  }
+}
 
 export function useAccountPreferences(user?: string) {
   useEffect(() => {
-    if (!user) return;
+    if (!user) { languageUser(''); return; }
     const controller = new AbortController();
     let busy = false;
-    // The server writes to the person too (Lumen's answers, mail subjects, the phone), so it keeps the language even
-    // while nothing is synchronised between the devices: the one chosen last.
-    const keep = (state: Preferences, language: string) =>
-      api('/sync-preferences', { ...state, profile: { ...state.profile, language } }, 'PUT', controller.signal);
-    async function refresh(opened = false) {
+    async function refresh() {
       if (busy) return;
-      try {
-        const state = await api<Preferences>('/sync-preferences', undefined, undefined, controller.signal);
-        if (controller.signal.aborted) return;
-        if (state.enabled) { choose(state.profile.language, false); return; }
-        const mine = opened ? localStorage.getItem('lumen-language') : null;
-        if (mine && mine !== state.profile.language) await keep(state, mine);
-      } catch { /* Offline: retain the browser's last choice. */ }
-    }
-    async function changed(event: Event) {
       busy = true;
-      try {
-        const state = await api<Preferences>('/sync-preferences', undefined, undefined, controller.signal);
-        await keep(state, (event as CustomEvent).detail);
-      } catch {
-        if (!controller.signal.aborted) window.dispatchEvent(new Event('lumen-preference-conflict'));
-      } finally { busy = false; }
+      await accountLanguage(controller.signal);
+      busy = false;
     }
-    void refresh(true);
-    const interval = setInterval(() => void refresh(), 60000);
-    window.addEventListener('lumen-language-change', changed);
-    return () => { controller.abort(); clearInterval(interval); window.removeEventListener('lumen-language-change', changed); };
+    const interval = setInterval(refresh, 60000);
+    window.addEventListener('lumen-language-change', refresh);
+    return () => {
+      controller.abort();
+      clearInterval(interval);
+      window.removeEventListener('lumen-language-change', refresh);
+    };
   }, [user]);
 }
 
@@ -53,8 +69,14 @@ export function SyncedPreferences() {
   async function save() {
     if (!state) return;
     setBusy(true); setError('');
-    try { const result = await api<Preferences>('/sync-preferences', state, 'PUT'); setState(result); if (result.enabled) choose(result.profile.language, false); }
-    catch (e) { setError((e as Error).message); }
+    try {
+      const result = await api<Preferences>('/sync-preferences', state, 'PUT');
+      setState(result);
+      if (!pendingLanguage() && result.profile.language) {
+        confirmedLanguage(result.profile.language);
+        await choose(result.profile.language, false);
+      }
+    } catch (e) { setError((e as Error).message); }
     finally { setBusy(false); }
   }
   return <section className="panel form-panel">
@@ -63,7 +85,7 @@ export function SyncedPreferences() {
     <p>{tr('Nutzt du Lumen Desktop, wählst du dort unter Server & Synchronisation, welche Daten abgeglichen werden. Die Rechte jedes Geräts stehen unter Geräte.')}</p>
     {state && <fieldset className="sync-preferences-fields" disabled={busy}>
       <label className="check"><input type="checkbox" checked={state.enabled} onChange={e => setState({...state, enabled: e.target.checked})}/>{tr('Persönliche Einstellungen synchronisieren')}</label>
-      <label className="settings-row"><span><strong>{tr('Sprache')}</strong></span><select aria-label={tr("Sprache")} value={state.profile.language} onChange={e => setState({...state, profile: {...state.profile, language: e.target.value as 'de' | 'en'}})}><option value="de">Deutsch</option><option value="en">English</option></select></label>
+      <label className="settings-row"><span><strong>{tr('Sprache')}</strong></span><select aria-label={tr("Sprache")} value={state.profile.language ?? preferredLanguage()} onChange={e => setState({...state, profile: {...state.profile, language: e.target.value as 'de' | 'en'}})}><option value="de">Deutsch</option><option value="en">English</option></select></label>
       <label className="settings-row"><span><strong>{tr('Desktop-Design')}</strong></span><select aria-label={tr("Desktop-Design")} value={state.profile.appearance} onChange={e => setState({...state, profile: {...state.profile, appearance: e.target.value}})}>{[['glass','Glas'],['graphite','Graphit'],['atelier','Atelier'],['midnight','Mitternacht'],['clear','Hell'],['system','System']].map(([id,title]) => <option key={id} value={id}>{tr(title)}</option>)}</select></label>
       <button onClick={save}>{tr('Speichern')}</button>
     </fieldset>}

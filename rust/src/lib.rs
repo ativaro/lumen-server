@@ -131,6 +131,8 @@ mod infrastructure_settings;
 mod infrastructure_shares;
 mod infrastructure_standing;
 mod infrastructure_wishes;
+mod object_format;
+mod storage_hold;
 mod trash_tool;
 // inbox-calendar
 mod due_work;
@@ -171,6 +173,8 @@ mod livekit;
 mod mail_actions;
 mod mail_body;
 mod mail_copy;
+mod mail_discovery;
+mod mail_dns;
 mod mail_document;
 mod mail_folders;
 mod mail_forward;

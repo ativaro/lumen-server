@@ -1,4 +1,4 @@
-// Provider-owned documentation checked 29 October 2026; no requests derived from an email domain.
+// Provider-owned documentation checked 29 October 2026; discovery for other providers runs on the server.
 export type MailServer = {host:string;port:number;protocol:'imap'|'smtp';tls:'ssl'|'starttls'};
 export const mailProviders = [
  {id:'bluewin',title:'Bluewin / Swisscom',domains:['bluewin.ch','bluemail.ch'],imap:'imaps.bluewin.ch',smtp:'smtpauths.bluewin.ch',port:465,tls:'ssl',passwordLabel:'E-Mail-Passwort',hint:'Verwende dein Bluewin-E-Mail-Passwort, nicht dein Swisscom-Login.',help:'https://www.swisscom.ch/de/privatkunden/hilfe/e-mail/einrichten.html'},

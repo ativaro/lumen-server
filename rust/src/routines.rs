@@ -65,7 +65,7 @@ impl Default for Routine {
             trigger: "interval".into(),
             interval_minutes: 1440,
             cron: "0 9 * * *".into(),
-            timezone: "Europe/Zurich".into(),
+            timezone: "UTC".into(),
             service_ids: vec![],
             source_ids: vec![],
             only_new: None,
@@ -693,7 +693,7 @@ pub(crate) async fn manual_run(
                         .bind(task)
                         .fetch_one(tx.connection())
                         .await?;
-                crate::task_api::public(task.0, db.origin())
+                crate::task_api::public(task.0)
             }
             None => json!({"looking":true}),
         };
@@ -763,7 +763,7 @@ pub(crate) async fn manual_run(
             .0
     };
     crate::task_control::code_run(&db, &mut tx, &task).await?;
-    let result = crate::task_api::public(task, db.origin());
+    let result = crate::task_api::public(task);
     tx.commit().await?;
     Ok(Json(result))
 }
@@ -982,26 +982,6 @@ pub(crate) async fn marked(tx: &mut RequestTransaction, call: &Value) -> Result<
         .bind(id)
         .fetch_one(tx.connection())
         .await?)
-}
-/// Makes a change of `lumen_routine_edit` or of a photo album as it would run and takes it back: what the tool refuses
-/// is refused before her card, not after her yes.
-pub(crate) async fn rehearse(db: &Database, call: &mut ToolCall) -> Result<(), ApiError> {
-    let album = call.name == "lumen_drive_edit" && call.arguments["kind"] == "album";
-    if call.name != "lumen_routine_edit" && !album {
-        return Ok(());
-    }
-    sqlx::query("SAVEPOINT rehearsal")
-        .execute(call.request.connection())
-        .await?;
-    let tried = if album {
-        crate::photo_albums::change(call).await
-    } else {
-        change(call, db.origin()).await
-    };
-    sqlx::query("ROLLBACK TO SAVEPOINT rehearsal")
-        .execute(call.request.connection())
-        .await?;
-    tried.map(drop)
 }
 fn public(mut value: Value) -> Value {
     if value["mail_account"].is_string() {

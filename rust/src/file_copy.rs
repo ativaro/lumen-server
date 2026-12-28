@@ -164,6 +164,25 @@ pub(crate) async fn restore_in(
     identity: Uuid,
     replaces: Uuid,
 ) -> Result<Value, ApiError> {
+    let plan = prepare_restore(tx, identity, replaces, database.origin()).await?;
+    publish_restore(database, tx, plan).await
+}
+
+pub(crate) struct Restore {
+    identity: Uuid,
+    replaces: Uuid,
+    binding: Option<Uuid>,
+    target_binding: Option<Uuid>,
+    original: Value,
+    current: Value,
+}
+
+pub(crate) async fn prepare_restore(
+    tx: &mut RequestTransaction,
+    identity: Uuid,
+    replaces: Uuid,
+    origin: &str,
+) -> Result<Restore, ApiError> {
     sqlx::query("SET LOCAL idle_in_transaction_session_timeout='250s'")
         .execute(tx.connection())
         .await?;
@@ -180,9 +199,9 @@ pub(crate) async fn restore_in(
         .await?;
     file_upload::lock_project_owner(tx, &owner).await?;
     let binding = file_read::binding(tx, identity).await?;
-    let (original, _) = file_read::file(tx, identity, binding, database.origin()).await?;
+    let (original, _) = file_read::file(tx, identity, binding, origin).await?;
     let target_binding = file_read::binding(tx, replaces).await?;
-    let (current, _) = file_read::file(tx, replaces, target_binding, database.origin()).await?;
+    let (current, _) = file_read::file(tx, replaces, target_binding, origin).await?;
     if current["purpose"] != "user" || original["family"] != current["family"] {
         return Err(ApiError(StatusCode::CONFLICT, "Das ist eine andere Datei."));
     }
@@ -217,6 +236,29 @@ pub(crate) async fn restore_in(
     )
     .await?;
     crate::drive_edit::mobile(tx, &owner, id(&current, "folder_id")?).await?;
+    Ok(Restore {
+        identity,
+        replaces,
+        binding,
+        target_binding,
+        original,
+        current,
+    })
+}
+
+pub(crate) async fn publish_restore(
+    database: &Database,
+    tx: &mut RequestTransaction,
+    restore: Restore,
+) -> Result<Value, ApiError> {
+    let Restore {
+        identity,
+        replaces,
+        binding,
+        target_binding,
+        original,
+        current,
+    } = restore;
     let stored = Object::open(tx.file_storage(identity).await?).await?;
     let temporary = tokio::task::spawn_blocking(tempfile::tempfile)
         .await
@@ -278,7 +320,8 @@ pub(crate) async fn copy(
         let _slot = slot;
         tokio::time::timeout(Duration::from_secs(240), async {
             let mut tx = copy_actor(&database, &headers).await?;
-            let saved = copy_file(&database, &mut tx, identity, &body, place).await?;
+            let plan = prepare(&mut tx, identity, &body, database.origin()).await?;
+            let saved = copy_file(&database, &mut tx, plan, place).await?;
             tx.commit().await?;
             Ok(Json(saved))
         })
@@ -288,14 +331,22 @@ pub(crate) async fn copy(
     .await
 }
 
-pub(crate) async fn copy_file(
-    database: &Database,
+pub(crate) struct CopyPlan {
+    identity: Uuid,
+    copy: Uuid,
+    name: String,
+    folder: Option<Uuid>,
+    original: Value,
+    binding: Option<Uuid>,
+    owner: file_upload::Owner,
+}
+
+pub(crate) async fn prepare(
     tx: &mut RequestTransaction,
     identity: Uuid,
     body: &Value,
-    // Taken before `tx` began, so that waiting for it holds no connection.
-    _place: crate::access::DocumentPlace,
-) -> Result<Value, ApiError> {
+    origin: &str,
+) -> Result<CopyPlan, ApiError> {
     let name = crate::drive_edit::name(body)?.to_owned();
     let copy = id(body, "operation_id")?.ok_or_else(invalid)?;
     let revision = crate::drive_edit::revision(body)?;
@@ -325,7 +376,7 @@ pub(crate) async fn copy_file(
             .map_err(|_| ApiError::from(crate::access::Error::Scope))?;
     }
     let binding = file_read::binding(tx, identity).await?;
-    let (original, _) = file_read::file(tx, identity, binding, database.origin()).await?;
+    let (original, _) = file_read::file(tx, identity, binding, origin).await?;
     if original["purpose"] != "user" {
         return Err(ApiError(
             StatusCode::CONFLICT,
@@ -354,6 +405,40 @@ pub(crate) async fn copy_file(
             "Bitte Dateien bis 512 MiB kopieren.",
         ));
     }
+    // A retry can find the copy it just made. Publication verifies the receipt and still catches races.
+    if file_upload::named(tx, &destination, folder, &name)
+        .await?
+        .is_some_and(|found| found != copy)
+    {
+        return Err(NAME_TAKEN);
+    }
+    Ok(CopyPlan {
+        identity,
+        copy,
+        name,
+        folder,
+        original,
+        binding,
+        owner,
+    })
+}
+
+pub(crate) async fn copy_file(
+    database: &Database,
+    tx: &mut RequestTransaction,
+    plan: CopyPlan,
+    // Taken before `tx` began, so that waiting for it holds no connection.
+    _place: crate::access::DocumentPlace,
+) -> Result<Value, ApiError> {
+    let CopyPlan {
+        identity,
+        copy,
+        name,
+        folder,
+        original,
+        binding,
+        owner,
+    } = plan;
     let temporary = tokio::task::spawn_blocking(crate::file_content::scratch_file)
         .await
         .map_err(|_| STORAGE)?
@@ -443,15 +528,17 @@ pub(crate) async fn insert(
     Ok(sqlx::query_scalar::<_,SqlJson<Value>>("INSERT INTO files(id,data_owner,author_id,name,mime,size,sha256,family,storage_target,purpose,saved_from,folder_id) VALUES($1,$2::text::lumen_data_owner,$3,$4,$5,$6,$7,$1,$8,'user',$9::text::uuid,$10) RETURNING to_jsonb(files)")
         .bind(identity).bind(owner.sql()).bind(user).bind(name).bind(original["mime"].as_str()).bind(original["size"].as_i64()).bind(original["sha256"].as_str()).bind(target).bind(original["id"].as_str()).bind(folder).fetch_one(tx.connection()).await?.0)
 }
+const NAME_TAKEN: ApiError = ApiError(
+    StatusCode::CONFLICT,
+    "Im Zielordner existiert bereits eine Datei mit diesem Namen.",
+);
+
 fn copy_conflict(error: sqlx::Error) -> ApiError {
     if error
         .as_database_error()
         .is_some_and(|e| e.code().as_deref() == Some("23505"))
     {
-        ApiError(
-            StatusCode::CONFLICT,
-            "Im Zielordner existiert bereits eine Datei mit diesem Namen.",
-        )
+        NAME_TAKEN
     } else {
         error.into()
     }

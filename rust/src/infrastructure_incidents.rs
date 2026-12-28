@@ -706,6 +706,7 @@ pub(crate) async fn renew(
     headers: HeaderMap,
     Path(system): Path<Uuid>,
 ) -> Result<Response, ApiError> {
+    let origin = db.request_address(&headers).await?;
     let mut tx = db
         .begin(&headers, &Method::POST, Scope::Area("services"))
         .await?;
@@ -732,7 +733,7 @@ pub(crate) async fn renew(
     tx.commit().await?;
     Ok((
         [("cache-control", "no-store")],
-        Json(json!({"url":format!("{}/api/infrastructure-events/{system}",db.origin()),"token":token,"authorization":"Bearer"})),
+        Json(json!({"url":format!("{}/api/infrastructure-events/{system}",origin),"token":token,"authorization":"Bearer"})),
     )
         .into_response())
 }

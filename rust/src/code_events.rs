@@ -213,6 +213,7 @@ pub(crate) struct Selection {
     project_id: Option<Uuid>,
     calendar_id: Option<Uuid>,
     unified: bool,
+    timezone: Option<String>,
     mailbox: String,
     calendar: String,
 }
@@ -248,6 +249,7 @@ fn selection(params: &HashMap<String, String>) -> Result<Selection, ApiError> {
         project_id: id("project_id")?,
         calendar_id: id("calendar_id")?,
         unified,
+        timezone: params.get("timezone").cloned(),
         mailbox: bounded("mailbox")?,
         calendar: bounded("calendar")?,
     })
@@ -266,11 +268,11 @@ fn calendar_items(rows: &[Value], trigger: &Value) -> Vec<Value> {
 /// connection; the mailbox and the calendar's path are the selection's.
 #[derive(PartialEq)]
 enum Remote {
-    Unified(Uuid),
+    Unified(Uuid, String),
     Folders(Uuid),
     Messages(Uuid),
     Calendars(Uuid),
-    Events(Uuid),
+    Events(Uuid, String),
 }
 enum Step {
     Told(Value),
@@ -317,7 +319,10 @@ async fn step(
         if !choices.iter().any(|r| r["id"] == json!(id)) {
             return Err(missing("Kalender nicht verfügbar."));
         }
-        return Ok(Step::Asks(Remote::Unified(id)));
+        return Ok(Step::Asks(Remote::Unified(
+            id,
+            crate::code_workflow::zone_name(tx, q.timezone.as_deref()).await?,
+        )));
     }
     if matches!(category, "file" | "note" | "project") {
         let (mut folders, mut folder) = (vec![], None);
@@ -388,7 +393,10 @@ async fn step(
         "message" if q.mailbox.is_empty() => Step::Asks(Remote::Folders(account)),
         "message" => Step::Asks(Remote::Messages(account)),
         "calendar" if q.calendar.is_empty() => Step::Asks(Remote::Calendars(account)),
-        "calendar" => Step::Asks(Remote::Events(account)),
+        "calendar" => Step::Asks(Remote::Events(
+            account,
+            crate::code_workflow::zone_name(tx, q.timezone.as_deref()).await?,
+        )),
         _ => {
             let revision = connection["revision"].as_i64().ok_or_else(invalid)?;
             let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',e.id,'event',e.event) FROM code_service_events e JOIN code_service_inputs i ON i.service_id=e.service_id WHERE e.service_id=$1 AND e.service_revision=$2 AND e.input_revision=i.revision AND i.service_revision=e.service_revision ORDER BY e.sequence DESC LIMIT 100")
@@ -414,11 +422,10 @@ async fn asked(
     remote: &Remote,
 ) -> Result<Value, ApiError> {
     match *remote {
-        Remote::Unified(id) => {
+        Remote::Unified(id, ref zone) => {
             let reader = crate::mail_folders::Principal::Actor(actor);
-            let rows =
-                crate::code_workflow::calendar_rows(db, reader, &json!({"calendar_id":id})).await?;
-            let trigger = json!({"kind":"calendar","calendar_id":id,"timezone":"UTC","event":"upcoming","minutes":30});
+            let trigger = json!({"kind":"calendar","calendar_id":id,"timezone":zone,"event":"upcoming","minutes":30});
+            let rows = crate::code_workflow::calendar_rows(db, reader, &trigger).await?;
             Ok(json!({"step":"sample","items":calendar_items(&rows,&trigger)}))
         }
         Remote::Folders(account) => {
@@ -473,25 +480,10 @@ async fn asked(
                 .collect::<Vec<_>>();
             Ok(json!({"step":"calendar","items":items}))
         }
-        Remote::Events(account) => {
-            let today = jiff::Timestamp::now()
-                .to_zoned_datetime(jiff::tz::TimeZone::UTC)
-                .date();
-            let day = |n: i64| {
-                today
-                    .checked_add(jiff::Span::new().days(n))
-                    .map(|d| d.to_string())
-                    .map_err(|_| invalid())
-            };
-            let window = crate::calendar_remote::Window {
-                calendar: q.calendar.clone(),
-                start: day(-1)?,
-                end: day(89)?,
-            };
-            let value = crate::calendar_remote::read(db, reader, account, Some(window)).await?;
-            let trigger = json!({"kind":"calendar","account_id":account,"calendar":q.calendar,"event":"upcoming","minutes":30});
-            let rows = value.as_array().ok_or_else(invalid)?;
-            Ok(json!({"step":"sample","items":calendar_items(rows,&trigger)}))
+        Remote::Events(account, ref zone) => {
+            let trigger = json!({"kind":"calendar","account_id":account,"calendar":q.calendar,"timezone":zone,"event":"upcoming","minutes":30});
+            let rows = crate::code_workflow::calendar_rows(db, reader, &trigger).await?;
+            Ok(json!({"step":"sample","items":calendar_items(&rows,&trigger)}))
         }
     }
 }
@@ -544,6 +536,7 @@ pub(crate) async fn tool(
         project_id: None,
         calendar_id: input.calendar_id,
         unified,
+        timezone: None,
         mailbox: input.mailbox,
         calendar: input.calendar,
     };

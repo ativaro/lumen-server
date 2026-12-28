@@ -71,7 +71,6 @@ async fn call(
     tx: &mut RequestTransaction,
     notice: &Value,
     id: i64,
-    origin: &str,
 ) -> Result<Option<Value>, ApiError> {
     if ringing(notice).is_none() || notice["push_mode"] == "digest" {
         return Ok(None);
@@ -85,7 +84,7 @@ async fn call(
     };
     let caller = crate::chat::names(tx).await?.remove(&row.0);
     Ok(Some(
-        json!({"meeting":notice["origin"]["meeting"],"chat":notice["origin"]["id"],"caller":caller,"title":row.1,"lumen_notification_id":id.to_string(),"lumen_origin":origin}),
+        json!({"meeting":notice["origin"]["meeting"],"chat":notice["origin"]["id"],"caller":caller,"title":row.1,"lumen_notification_id":id.to_string()}),
     ))
 }
 
@@ -167,7 +166,12 @@ async fn alert(
         else {
             return Ok(fixed());
         };
-        (caller, Some(if set { "angesetzt" } else { "gestartet" }))
+        let what = match (origin["moved"].is_string(), set) {
+            (true, _) => "verschoben",
+            (_, true) => "angesetzt",
+            _ => "gestartet",
+        };
+        (caller, Some(what))
     } else {
         let Some(other) = other else {
             return Ok(fixed());
@@ -500,6 +504,10 @@ impl Browsers {
             accepted,
             deferred,
         } = message;
+        let main = db.main_address().await?;
+        if self.vapid.as_ref().is_some_and(|v| v.subject != main) {
+            self.vapid = None;
+        }
         let vapid = match &self.vapid {
             Some(vapid) => Some(vapid.clone()),
             None => match Vapid::load(&db).await {
@@ -655,7 +663,7 @@ async fn notify(db: &Database, sender: &mut Sender, user: Uuid, id: i64) -> Resu
     // One number for every phone of her, counted once: the one the app shows.
     let unread = crate::notifications::unread(&mut tx).await?;
     let origin = db.origin().trim_end_matches('/').to_lowercase();
-    let call = call(&mut tx, &initial, id, &origin).await?;
+    let call = call(&mut tx, &initial, id).await?;
     tx.commit().await?;
     let mut accepted = false;
     let mut deferred = false;
@@ -668,9 +676,15 @@ async fn notify(db: &Database, sender: &mut Sender, user: Uuid, id: i64) -> Resu
         if !unchanged(&current, &initial) {
             return Ok(());
         }
-        let Some((chats, voip)) = tx.lock_push_recipient(device, &cipher, false).await? else {
+        let Some((chats, voip, address)) = tx.lock_push_recipient(device, &cipher, false).await?
+        else {
             deferred = true;
             continue;
+        };
+        let origin = if address.is_empty() {
+            origin.as_str()
+        } else {
+            address.as_str()
         };
         // A meeting that rings reaches a phone with a VoIP token as a call instead of the hint. Where the call does
         // not go through, the hint follows at once.
@@ -682,6 +696,7 @@ async fn notify(db: &Database, sender: &mut Sender, user: Uuid, id: i64) -> Resu
         {
             let mut payload = call.clone();
             payload["seconds"] = json!(left);
+            payload["lumen_origin"] = json!(origin);
             match transport.ring(&ring_token, &payload, (id, device)).await {
                 Delivery::Accepted => {
                     tx.commit().await?;
@@ -696,7 +711,7 @@ async fn notify(db: &Database, sender: &mut Sender, user: Uuid, id: i64) -> Resu
             deferred = true;
             continue;
         };
-        let mut hint = payload(&current, id, &alert, &origin, unread);
+        let mut hint = payload(&current, id, &alert, origin, unread);
         // Under this category the app offers "Antworten" below the hint: only on a phone that may use the chat.
         if let Some(chat) = answer.filter(|_| chats) {
             hint["aps"]["category"] = json!("lumen_chat");
@@ -779,14 +794,10 @@ async fn vault(
         if vault_live(&mut tx, kind, id, db.origin()).await?.is_none() {
             return Ok(Some(expiry));
         }
-        if tx
-            .lock_push_recipient(device, &cipher, true)
-            .await?
-            .is_none()
-        {
+        let Some((_, _, address)) = tx.lock_push_recipient(device, &cipher, true).await? else {
             deferred = true;
             continue;
-        }
+        };
         let Some(token) = token(&cipher) else {
             deferred = true;
             continue;
@@ -805,6 +816,11 @@ async fn vault(
         let mut payload =
             json!({"aps":{"alert":crate::english::say(english, message),"sound":"default"}});
         payload[field] = json!(id);
+        payload["lumen_origin"] = json!(if address.is_empty() {
+            db.origin()
+        } else {
+            address.as_str()
+        });
         let result = transport
             .send(
                 &token,

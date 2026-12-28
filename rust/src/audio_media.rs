@@ -439,7 +439,7 @@ pub(crate) async fn tasks(
     .await?;
     let result = rows
         .into_iter()
-        .map(|SqlJson(row)| crate::task_api::public(row, origin))
+        .map(|SqlJson(row)| crate::task_api::public(row))
         .collect::<Vec<_>>();
     reader(&mut tx, origin).await?;
     tx.commit().await?;

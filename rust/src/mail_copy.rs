@@ -125,6 +125,12 @@ async fn copy(
     part: usize,
     body: &Copy,
 ) -> Result<Value, ApiError> {
+    let address = match principal {
+        Principal::Inbox(h) | Principal::InboxProject(h, _) | Principal::Code(h, _) => {
+            db.request_address(h).await?
+        }
+        _ => db.main_address().await?,
+    };
     let operation = body.operation_id;
     let file = Uuid::new_v5(&message, operation.to_string().as_bytes());
     let request = format!(
@@ -252,7 +258,7 @@ async fn copy(
     } else {
         "files"
     };
-    let result = json!({"id":file,"mode":"copy","source_id":message,"url":format!("{}/?app={app}&file={file}",db.origin().trim_end_matches('/'))});
+    let result = json!({"id":file,"mode":"copy","source_id":message,"url":format!("{}/?app={app}&file={file}",address)});
     sqlx::query("INSERT INTO inbox_handoff_receipts(owner_id,operation_id,message_id,fingerprint,result) VALUES(lumen_uid(),$1,$2,$3,$4)").bind(operation).bind(message).bind(fingerprint).bind(Json(result.clone())).execute(tx.connection()).await?;
     tx.commit().await?;
     Ok(result)

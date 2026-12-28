@@ -129,23 +129,52 @@ const STALE: &str = "Nachricht inzwischen geändert. Bitte neu laden.";
 /// do is no step done.
 pub(crate) async fn tool(
     db: &Database,
-    mut call: ToolCall,
+    call: ToolCall,
     operation: Option<Uuid>,
     proof: &[u8],
 ) -> Result<Value, ApiError> {
+    crate::acts::staged(
+        db,
+        call,
+        operation,
+        |_, call| Box::pin(prepare(call, operation)),
+        |call, plan| deliver(db, call, proof, plan),
+    )
+    .await
+}
+
+struct Plan {
+    change: Change,
+    before: Value,
+    action: Action,
+    prepared: crate::mail_actions::Prepared,
+}
+async fn prepare(call: &mut ToolCall, operation: Option<Uuid>) -> Result<Plan, ApiError> {
     let mut change: Change =
         serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
     let operation = operation.ok_or_else(invalid)?;
-    change.action(operation)?;
     // On her yes: the mail as the steps before it on the card left it, and as it stands before this change.
     let allowed = call.allowed();
     let mut before = Value::Null;
     if allowed {
-        change.revision = crate::acts::chain(&mut call, change.message_id, change.revision)
+        change.revision = crate::acts::chain(call, change.message_id, change.revision)
             .await?
             .0;
-        let old =
-            crate::inbox_messages::reference(&mut call.request, change.message_id, false).await?;
+    }
+    let action = change.action(operation)?;
+    let prepared = crate::mail_actions::prepare(&mut call.request, &action).await?;
+    if allowed {
+        // Reuse the selection locked FOR UPDATE. A replay with no remaining selection took no message lock.
+        let replay;
+        let old = match prepared.selected() {
+            Some(row) => row,
+            None => {
+                replay =
+                    crate::inbox_messages::reference(&mut call.request, change.message_id, true)
+                        .await?;
+                &replay
+            }
+        };
         let account = old["account_id"]
             .as_str()
             .and_then(|id| id.parse().ok())
@@ -154,10 +183,31 @@ pub(crate) async fn tool(
             "favorite":old["favorite"].as_bool().unwrap_or(false),"folder":old["folder"],
             "gmail":crate::mail_google::carries(&mut call.request, account).await?});
     }
-    let action = change.action(operation)?;
-    // The mailbox answers while no lock is held on the task; every transaction of the change proves the call again.
+    Ok(Plan {
+        change,
+        before,
+        action,
+        prepared,
+    })
+}
+
+async fn deliver(
+    db: &Database,
+    mut call: ToolCall,
+    proof: &[u8],
+    plan: Plan,
+) -> Result<Value, ApiError> {
+    let Plan {
+        change,
+        before,
+        action,
+        prepared,
+    } = plan;
+    let allowed = call.allowed();
+    prepared.accounts(&mut call.request).await?;
     call.release().await?;
-    let receipt = crate::mail_actions::perform(db, Principal::Call(proof), action).await?;
+    let receipt =
+        crate::mail_actions::deliver(db, Principal::Call(proof), action, prepared).await?;
     if !allowed {
         return Ok(told(&receipt));
     }

@@ -8,6 +8,16 @@ in German if `LC_ALL`, `LC_MESSAGES` or `LANG` (the first one that is not empty)
 The hints name the command in a form that works where it appears: in the source tree as `./lumen …`, in the installed package
 (default `/srv/lumen`, readable only by the administrator) as `sudo /srv/lumen/lumen …`.
 
+Before installing, [check the host and choose a stable address](https://github.com/ativaro/lumen-server/blob/main/docs/README.md#install-with-one-command).
+That guide covers older kernels on Ubuntu and Debian, Windows, macOS, WSL2 and the memory warning.
+On Debian 12 install `docker-compose-plugin` from the official Docker repository for Debian.
+Check that `docker compose version` works. The old `docker-compose` is not enough.
+
+## Server backup
+
+On Docker, use **Settings → Administration → Server backup** to set up off-site copies.
+To [restore a server](../../docs/server-recovery.md), open the setup link on an empty installation before creating an account. Keep using your current backup method on Kubernetes.
+
 ## Updates through Lumen
 
 Under **Settings → Administration → Server updates**, the service prepares updates
@@ -126,11 +136,35 @@ data that was created is kept for diagnosis and resumption.
 ```
 
 DNS must point to this host; the HTTPS port must be reachable. An
-existing installation keeps its saved address. A change of address is
-not a normal restart and needs a checked transition.
+existing installation keeps its original address. To add another address, use
+**Settings → Administration → Server addresses**. Point the name at the server
+and use the same published HTTPS port. Open the new address and sign in there
+before making it the main address for links and service sign-in. Update the
+redirect addresses at the services and sign in again. Devices keep their pairing
+but may need a different address to reach the server.
+
+The bundled HTTPS gateway issues local certificates for additional names, even
+with a public certificate on the original site. With Kubernetes or your own
+gateway, configure certificates there.
+
+Clients connecting by IP without SNI can receive only one default certificate.
+If your router assigns a new IP address, open Lumen at that address. Under
+**Settings → Administration → Server addresses**, select **Use as main address**.
+This replaces any IP address you added earlier. The installation address stays
+in the list. To switch back, open the old address and make it the main address.
+
+Restart the bundled web service after switching. The browser may warn until then.
+The certificate follows the main address if it is an IP address. Otherwise it
+covers the installation IP or, for an installation with a name, the one IP you
+can add. Use names for other addresses. If the API is unavailable when the web
+service starts on an installation IP, the original site starts alone. Restart
+the web service once the API is available to pick up your changes again.
 
 Without a domain of your own, the server's IP address is enough; Lumen issues the certificate
-itself, without `--email`:
+itself, without `--email`. The IP address must stay the same. For the example below, the installer
+shows this reminder before setup and again at the end.
+
+> The IP address 192.168.1.20 must stay the same, or you will not find Lumen after a restart. At home, reserve it in your router.
 
 ```sh
 ./lumen install --build --directory /srv/lumen --origin https://192.168.1.20
@@ -143,8 +177,9 @@ the server: setup and sign-in lead to **Set up this device**
 steps for Windows, macOS, Linux, Android and iPhone/iPad. The web server hands out only
 this one file under `/lumen-server-ca.crt`. At the end of the installation, its
 SHA-256 fingerprint is shown for comparison. Whoever needs the file on the server itself,
-for example for `--ca-file` of the connector, gets it with `./lumen certificate`. With
-`--email` (public certificate) there is neither the page nor the address.
+for example for `--ca-file` of the connector, gets it with `./lumen certificate`.
+With `--email`, use the additional site for its local root. The original site
+keeps its public certificate.
 
 Certificate checking is not switched off. For localhost, the plain
 HTTP default path is intended. The database and the Code controller are not
@@ -227,10 +262,10 @@ does not start then.
 
 Without building yourself, the command from the repository's README installs a verified package with fixed image digests, the
 start script, the licences, the verification key and the address of the update channel. It puts it under `/srv/lumen`, installs
-Docker from Ubuntu if needed and runs the following steps. With an already unpacked package, the same works by hand:
+Docker Engine and Docker Compose from Ubuntu 26.04 or Debian 13 if needed and runs the following steps. With an already unpacked package, the same works by hand:
 
 ```sh
-./lumen check                                   # check processor, AVX2 and kernel; needs no Docker
+./lumen check                                   # check processor, AVX2 and kernel, warn about low memory and WSL2
 ./lumen install --origin https://192.168.1.20   # instead of the IP address, a domain of your own with --email is possible
 ./lumen updates start
 ```

@@ -1,3 +1,4 @@
+import { accountFetch } from "./account-request.ts";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { csrf } from "./api";
 import { liveStream } from "./live-refresh";
@@ -48,7 +49,7 @@ export function useWriting(chat: string, newest?: { sender: string; seq: number 
     if (!chat || !words.trim() || last.current.chat === chat && now - last.current.at < EVERY) return;
     last.current = { chat, at: now };
     // Not through `api`: a write there lets go of what the page keeps, and this one changes nothing the page shows.
-    void fetch(`/api/chats/${chat}/typing`, { method: "POST", headers: { "Content-Type": "application/json", ...(csrf ? { "X-Lumen-CSRF": csrf } : {}) }, body: "{}" }).catch(() => undefined);
+    void accountFetch(`/api/chats/${chat}/typing`, { method: "POST", headers: { "Content-Type": "application/json", ...(csrf ? { "X-Lumen-CSRF": csrf } : {}) }, body: "{}" }).catch(() => undefined);
   }, [chat]);
   return { who: Object.keys(until), say };
 }

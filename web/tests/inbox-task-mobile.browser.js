@@ -1,7 +1,7 @@
 async page=>{
  await page.setViewportSize({width:390,height:844});
  await page.goto('http://127.0.0.1:18670/tests/inbox-tasks.html?delay=100');
- const first=page.getByRole('button',{name:'Angebot prüfen Offen · 2026-11-06',exact:true});
+ const first=page.getByRole('button',{name:'Angebot prüfen Offen · 06.11.2026',exact:true});
  await first.click();
  const content=page.locator('.inbox-body');await content.waitFor();
  const box=await content.boundingBox();

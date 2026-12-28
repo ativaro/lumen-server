@@ -2,6 +2,7 @@ import { useState } from "react";
 import { AlarmClock, Copy } from "lucide-react";
 import { api } from "./api";
 import { tr, locale } from "./i18n";
+import { routineTime, routineZone } from "./routine-words";
 import { lookText, startLabel, type Action, type Routine } from "./routines";
 import { watchText } from "./routine-chat";
 
@@ -20,8 +21,8 @@ const events: Record<string, string> = {
 /** When Lumen reports again, in the words of the list. */
 export function wakeLine(routine: Routine): string {
   if (!routine.enabled) return tr("Angehalten");
-  const date = (value: string) => new Date(value).toLocaleString(locale());
-  const until = routine.until ? " · " + tr("Bis ") + date(routine.until) : "";
+  const date = (value: string) => routineTime(value, routine.timezone);
+  const until = routine.until ? " · " + tr("Bis ") + date(routine.until) + routineZone(routine.timezone) : "";
   if (routine.awaits) {
     const what = routine.trigger === "computer.back" ? "Lumen meldet sich wieder, sobald dieser Rechner da ist: "
       : "Lumen meldet sich wieder, wenn der Befehl fertig ist auf: ";
@@ -35,7 +36,7 @@ export function wakeLine(routine: Routine): string {
   const head = event ? tr("Lumen meldet sich wieder ") + (from || tr(event))
     : routine.check_command && routine.next_run ? tr("Lumen sieht wieder nach: ") + date(routine.next_run)
       : routine.next_run ? tr("Lumen meldet sich wieder am ") + date(routine.next_run) : tr("Lumen meldet sich wieder");
-  const how = routine.once || event ? "" : " · " + startLabel(routine)[1];
+  const how = event ? "" : routine.once ? routineZone(routine.timezone) : " · " + startLabel(routine)[1];
   return head + how + until;
 }
 

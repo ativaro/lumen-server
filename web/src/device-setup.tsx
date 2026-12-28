@@ -1,6 +1,7 @@
 // Without an own domain Lumen issues its certificate itself, and the browser warns. The server then offers the public
 // root of that authority (deploy/Caddyfile), and this page says how each system takes it. With a public certificate
 // there is nothing at that address: neither the link nor the page appears.
+import { desktopRequirements } from "./desktop-requirements";
 import { useEffect, useState } from "react";
 import { Download } from "lucide-react";
 import { LanguageSwitch, tr, useLanguage } from "./i18n";
@@ -63,7 +64,8 @@ function guides(): { id: string; name: string; steps: string[] }[] {
     { id: "linux", name: "Linux", steps: [
       tr("Chrome oder Chromium: Öffne die Einstellungen, suche nach „Zertifikate“ und importiere die Datei „lumen-server-ca.crt“ bei den vertrauenswürdigen Zertifikaten."),
       tr("Firefox: Öffne die Einstellungen, suche nach „Zertifikate“, klicke auf „Zertifikate anzeigen“ und importiere die Datei unter „Zertifizierungsstellen“. Setze den Haken, um damit Websites zu identifizieren."),
-      tr("Nur für die App Lumen Desktop zusätzlich im Terminal, im Ordner der Datei: „sudo trust anchor lumen-server-ca.crt“. Auf Ubuntu und Debian: „sudo cp lumen-server-ca.crt /usr/local/share/ca-certificates/ && sudo update-ca-certificates“."),
+      desktopRequirements(),
+      tr("Nur für Lumen Desktop öffnest du zusätzlich im Ordner der Datei ein Terminal und gibst „sudo trust anchor lumen-server-ca.crt“ ein."),
     ] },
     { id: "android", name: "Android", steps: [
       tr("Tippe oben auf „Zertifikat herunterladen“."),

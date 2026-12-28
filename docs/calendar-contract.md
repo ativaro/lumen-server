@@ -169,8 +169,19 @@ one, says that the event is gone for the others too. Allowing uses the same func
 app: a cancelled event lies in the calendar trash and can be restored, and after allowing one
 time of a series the app offers to take it back.
 One time of a series is checked against what the proposal showed, so two proposals for two
-dates can both be allowed. The Termin of a chat meeting goes from the person's own calendar
-alone; the meeting stays. Connected calendars offer what the app offers there: for single
+dates can both be allowed.
+
+Only the organizer can reschedule a future chat meeting by moving the original single,
+timed appointment to a future time. The proposal and the editor show when the meeting
+will move. Its chat card, guest link and calendar reminders follow the new time. Other
+members' copies follow only if they are still single, timed appointments at the previous
+meeting start and outside the trash. When you move a meeting or take back the move,
+the shared start time changes and each person keeps their own duration.
+Deleting or restoring an appointment, changing it to a series or an all-day event,
+cancelling one occurrence or choosing a past start changes the calendar alone.
+Cancel the meeting in Chat.
+
+Connected calendars offer what the app offers there: for single
 events lumen_calendar_propose with original path and ETag and the same immutable preview; no
 cancelling and no series. No model tool confirms its own change or manages calendar shares.
 

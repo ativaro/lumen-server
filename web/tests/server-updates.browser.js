@@ -50,11 +50,16 @@ async page => {
  await box.getByRole('button',{name:'Zurück zu null-null',exact:true}).waitFor();
  await says('Neue Version da','Du nutzt Version eins');
  await box.locator('.settings-row',{hasText:'Lizenz'}).getByText('AGPL-3.0',{exact:true}).waitFor();
- // Heading, fold and dates of the changes are in the person's language; an entry is in it where it was written in it,
- // and marked as English where it was not.
+ // The headings follow the interface language. The dates keep the browser region on either page.
+ const checkNewsDates = async () => {
+  const dates = await box.locator('.update-news time').evaluateAll(times => {
+   const format = new Intl.DateTimeFormat(undefined,{dateStyle:'long'});
+   return times.map(t => [t.textContent, format.format(new Date(t.dateTime+'T12:00'))]);
+  });
+  check(dates.length && dates.every(([shown, expected]) => shown === expected),'Regional dates: '+JSON.stringify(dates));
+ };
  await box.getByRole('heading',{name:'Neuigkeiten',exact:true}).waitFor();
- check(await box.locator('.update-news').first().evaluate(list=>[...list.querySelectorAll('time')].every(time=>/^\d{1,2}\. (Januar|Februar|März|April|Mai|Juni|Juli|August|September|Oktober|November|Dezember) \d{4}$/.test(time.textContent))),
-  'The dates of the changes are written in German on the German page: '+await box.locator('.update-news time').first().innerText());
+ await checkNewsDates();
  await box.locator('summary',{hasText:'Frühere Änderungen'}).waitFor();
  check(await box.locator('.update-news p').first().getAttribute('lang')==='de','The newest entry is in German on the German page');
  check(await box.locator('details .update-news p').last().getAttribute('lang')==='en','An entry without German text, like the oldest, is marked as English');
@@ -120,13 +125,18 @@ async page => {
  // An offer that has run out meanwhile does not take the failure's place.
  await failed('helm',{phase:'failed',invalid:true,offer:null},'Das Update hat nicht geklappt','Lumen läuft mit der bisherigen Version.');
  await failed('helm',{phase:'recovered',candidate:null,current:one},'Die vorige Version läuft wieder','Du musst nichts tun.');
- await failed('docker',{phase:'recovery_failed'},'Das Update hat nicht geklappt','Deine Daten und die Sicherung bleiben erhalten.');
+ const missing={de:'Die gewählte Sicherung fehlt. Lumen ist mit den vorhandenen Daten wieder erreichbar.',en:''};
+ await failed('docker',{phase:'failed',reason:missing,message:missing.de},'Das hat nicht geklappt',missing.de);
+ await failed('docker',{phase:'recovery_failed'},'Das Update hat nicht geklappt','Lumen bleibt vorerst geschlossen. Jemand muss am Server nachsehen.');
+ check(!(await hero.innerText()).includes('Sicherung bleiben erhalten'),'A missing backup is promised');
  // Waiting says for what. The server keeps no last contact of the release computer; an order nobody took says it.
  const window_=start=>({phase:'scheduled',plan:{id:'w',start,end:start+3600}});
  const now=Math.floor(Date.now()/1000);
  // Where the state carries a reason, the page says it in place of a guess. Where it carries none, nothing is
  // guessed, and the technical details say where on the computer to look.
- const facts=async()=>{await box.locator('summary',{hasText:'Technische Details'}).click();return box.innerText();};
+ // Without the news below them: those may name any kind of server.
+ const shown=async()=>(await box.innerText()).split('\nNeuigkeiten\n')[0];
+ const facts=async()=>{await box.locator('summary',{hasText:'Technische Details'}).click();return shown();};
  check((await facts()).includes('updater/diagnostic.json'),'No place to look without a reason');
  const reason={de:'In der Infrastruktur steht noch ein Rhythmus an einer Aufgabe. Nimm ihn dort weg und versuche es noch einmal.',
   en:'A task in Infrastructure still has a schedule. Remove it there and try again.'};
@@ -137,7 +147,7 @@ async page => {
  check(!(await facts()).includes('Mehr dazu'),'A place to look although the reason is said');
  await failed('docker',{phase:'failed',message:'Vorgang nicht abgeschlossen: internal words',reason},'Das hat nicht geklappt',reason.de,'Lumen läuft weiter wie bisher.');
  check(!(await hero.innerText()).includes('internal words'),'Another program speaks in the page');
- await failed('docker',{phase:'recovery_failed',reason},'Das Update hat nicht geklappt',reason.de,'Deine Daten und die Sicherung bleiben erhalten.');
+ await failed('docker',{phase:'recovery_failed',reason},'Das Update hat nicht geklappt',reason.de,'Lumen bleibt vorerst geschlossen. Jemand muss am Server nachsehen.');
  await failed('helm',{phase:'failed',reason},'Das Update hat nicht geklappt',reason.de,'muss das Update danach neu anbieten.');
  await failed('helm',{phase:'failed'},'Das Update hat nicht geklappt','Lumen läuft mit der bisherigen Version.');
  check((await facts()).includes('ship-*.log'),'No place to look without a reason');
@@ -181,10 +191,10 @@ async page => {
  await page.goto(origin+'/tests/server-updates.html');
  await mount({available:false,manager:'kubernetes'});
  await page.getByText('Es liegt noch kein Update vor.').waitFor({timeout:6000});
- check(!onlyDocker.test(await box.innerText())&&!(await box.innerText()).includes('einzurichten'),'Docker setup in a cluster');
+ check(!onlyDocker.test(await shown())&&!(await shown()).includes('einzurichten'),'Docker setup in a cluster');
  // Nothing new: said, with when Lumen last looked.
  await failed('docker',{phase:'ready',candidate:one},'Lumen ist aktuell','Zuletzt nachgesehen');
- // The English page says the same in English, with the date the way English writes it.
+ // The same dates on the English page, with English headings.
  await page.addInitScript(()=>localStorage.setItem('lumen-language','en'));
  await page.goto(origin+'/tests/server-updates.html');
  await page.evaluate(()=>import('/src/i18n.tsx').then(module=>module.textsReady));
@@ -198,8 +208,10 @@ async page => {
  const news='Said in English.\nLumen-News-de: Auf Deutsch gesagt.\nLumen-News-de: Und noch eine Zeile.';
  // What an offered version brings is said in the person's language, where the signed notes carry it.
  const offered={available:true,manager:'helm',planning:true,offer:'pin',current:{sequence:1,version:'one'},candidate:{sequence:2,version:'two',notes:news}};
- const english=await box.locator('.update-news time').first().innerText();
- check(/^\d{1,2} (January|February|March|April|May|June|July|August|September|October|November|December) \d{4}$/.test(english),'English date: '+english);
+ await checkNewsDates();
+ // Start the offer in its own page so the previous version and its timers are gone.
+ await page.goto(origin+'/tests/server-updates.html');
+ await page.evaluate(()=>import('/src/i18n.tsx').then(module=>module.textsReady));
  await mount(offered);
  await box.getByText('Said in English.',{exact:true}).first().waitFor();
  check(!/Lumen-News|Deutsch/.test(await box.innerText()),'German lines on the English page');
@@ -245,11 +257,14 @@ async page => {
   // A version that names the Proton services is chosen like any other, the automatic installation included.
   if (manager!=='helm') {
    await button('Ändern').click();
+   if(manager==='kubernetes') check((await dialog.innerText()).includes('Dateien werden nicht mitgesichert.'),'Cluster policy promises a file backup');
    check(await dialog.locator('option[value=automatic]').count()===1,'No automatic choice beside Proton services');
+   check((await dialog.innerText()).includes('Vorher sichert Lumen, was es für den Weg zurück braucht.'),'Backup scope in update settings');
    await page.keyboard.press('Escape');
   }
   await button('Jetzt installieren').click();
   await dialog.getByText(backup).waitFor();
+  if(manager==='kubernetes') check((await dialog.innerText()).includes('Dateien werden nicht mitgesichert.'),'Missing database-only warning');
   await dialog.getByText('Es läuft noch etwas.',{exact:false}).waitFor();
   check(!/E-Mail/.test(await dialog.innerText()),'The mail check that no longer happens is still promised');
   await confirm('Jetzt installieren').click();
@@ -301,7 +316,7 @@ async page => {
    return role ? route.fulfill({json:status}) : route.abort();
   }
   if(path==='/api/notifications/feed')return route.fulfill({json:{next:null,unread:1,items:[{id:7,task_id:null,title:'Neue Lumen-Version: two',
-   body:'Details unter Einstellungen → Verwaltung → Serverupdates. Vor der Installation werden deine Daten gesichert.',source_key:'server-update:2',origin:{},
+   body:'Details unter Einstellungen → Verwaltung → Serverupdates. '+backup,source_key:'server-update:2',origin:{},
    created:'2026-01-01T00:00:00Z',kind:'message',read:false,archived:false,snoozed_until:null,state_revision:1,attention:false,proactive:false}]}});
   if(path==='/api/notifications/count')return route.fulfill({json:{unread:1,next_change:null}});
   if(path==='/api/events/stream')return route.fulfill({contentType:'text/event-stream',body:': fixture\n\n'});

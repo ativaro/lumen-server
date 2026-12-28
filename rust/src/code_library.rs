@@ -101,81 +101,28 @@ pub(crate) async fn insert_automation(
     foreign: bool,
 ) -> Result<Value, ApiError> {
     authority(tx).await?;
-    if title.trim().is_empty()
-        || title.chars().count() > 160
-        || title.contains('\0')
-        || description.chars().count() > 2000
-        || description.contains('\0')
-        || !matches!(policy, "" | "read" | "inbox_tasks")
-    {
-        return Err(invalid());
-    }
-    if !policy.is_empty()
-        && plan["nodes"]
-            .as_array()
-            .ok_or_else(invalid)?
-            .iter()
-            .any(|n| {
-                matches!(
-                    n["kind"].as_str(),
-                    Some(
-                        "save_file" | "save_note" | "create_task" | "project_note" | "mail_action"
-                    )
-                )
-            })
-    {
-        return Err(invalid());
-    }
     let id = Uuid::new_v5(
         &tx.session.id,
         format!("code-create:{operation}").as_bytes(),
     );
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
-        .bind(format!("code-draft:{id}"))
-        .execute(tx.connection())
-        .await?;
-    let old: Option<Json<Value>> =
-        sqlx::query_scalar("SELECT to_jsonb(e)-'owner_id' FROM code_library e WHERE id=$1")
-            .bind(id)
-            .fetch_optional(tx.connection())
-            .await?;
-    if let Some(old) = old {
-        let flow = old.0["definition"]["flow"]
-            .as_str()
-            .and_then(|s| serde_json::from_str::<Value>(s).ok());
-        if old.0["kind"] != "automation"
-            || old.0["title"] != title.trim()
-            || old.0["description"] != description.trim()
-            || !old.0["project_id"].is_null()
-            || flow.as_ref() != Some(plan)
-            || old.0["definition"]["assistant_policy"]
-                .as_str()
-                .unwrap_or("")
-                != policy
-            || old.0["definition"].as_object().is_none_or(|v| {
-                v.keys()
-                    .any(|k| !matches!(k.as_str(), "flow" | "assistant_policy" | "foreign_steps"))
-            })
-        {
-            return Err(ApiError(
-                StatusCode::CONFLICT,
-                "Entwurf-ID wurde bereits anders verwendet.",
-            ));
-        }
-        return Ok(crate::drive::public_row(old));
-    }
-    let mut definition =
-        json!({"flow":crate::file_upload::python_ascii(&crate::file_upload::python_json(plan))});
+    let mut body = json!({
+        "kind":"automation","title":title,"description":description,
+        "definition":{"flow":crate::file_upload::python_ascii(&crate::file_upload::python_json(plan))}
+    });
+    let definition = body["definition"].as_object_mut().ok_or_else(invalid)?;
     if !policy.is_empty() {
-        definition["assistant_policy"] = json!(policy);
+        definition.insert("assistant_policy".into(), json!(policy));
     }
-    if let Some(definition) = definition.as_object_mut() {
-        crate::code_writes::mark_foreign(&Value::Null, definition, foreign);
-    }
-    let row: Json<Value> = sqlx::query_scalar("INSERT INTO code_library(id,owner_id,kind,title,description,definition,surely_hers) VALUES($1,lumen_uid(),'automation',$2,$3,$4,$5) RETURNING to_jsonb(code_library)-'owner_id'")
-        .bind(id).bind(title.trim()).bind(description.trim()).bind(Json(definition)).bind(!foreign).fetch_one(tx.connection()).await?;
-    sqlx::query("INSERT INTO code_block_triggers(entry_id,owner_id,entry_revision) VALUES($1,lumen_uid(),1)").bind(id).execute(tx.connection()).await?;
-    Ok(crate::drive::public_row(row))
+    crate::code_writes::mark_foreign(&Value::Null, definition, foreign);
+    crate::code_writes::insert(
+        None,
+        tx,
+        body.as_object().ok_or_else(invalid)?,
+        Some(id),
+        false,
+        !foreign,
+    )
+    .await
 }
 
 /// Each Code catalogue route keeps its existing Mobile and Lumen-App session grants.
@@ -710,15 +657,15 @@ pub(crate) async fn version(
     Ok(AxumJson(crate::drive::public_row(row)))
 }
 
-/// Shared Code block contract in its declared key order; examples carry the current server date.
-pub(crate) fn capabilities_text() -> String {
-    let today = jiff::Timestamp::now()
-        .to_zoned_datetime(jiff::tz::TimeZone::system())
-        .date();
-    include_str!("../../server/code_capabilities.json").replace(
-        "\"date\": \"1970-01-01\"",
-        &format!("\"date\": \"{today}\""),
-    )
+/// The catalog keeps its declared order, with today's date on the person's clock.
+pub(crate) async fn capabilities_text(tx: &mut RequestTransaction) -> Result<String, ApiError> {
+    let (zone, today) = crate::code_workflow::account_today(tx).await?;
+    Ok(include_str!("../../server/code_capabilities.json")
+        .replace(r#""date": "1970-01-01""#, &format!(r#""date": "{today}""#))
+        .replace(
+            r#""timezone": """#,
+            &format!(r#""timezone": {}"#, json!(zone)),
+        ))
 }
 
 pub(crate) async fn capabilities(
@@ -726,16 +673,15 @@ pub(crate) async fn capabilities(
     headers: HeaderMap,
     uri: Uri,
 ) -> Result<Response, ApiError> {
-    begin(&db, &headers, &Method::GET, &uri, Route::Capabilities)
-        .await?
-        .commit()
-        .await?;
+    let mut tx = begin(&db, &headers, &Method::GET, &uri, Route::Capabilities).await?;
+    let text = capabilities_text(&mut tx).await?;
+    tx.commit().await?;
     Ok((
         [
             ("content-type", "application/json"),
             ("cache-control", "no-store"),
         ],
-        capabilities_text(),
+        text,
     )
         .into_response())
 }
@@ -832,17 +778,13 @@ pub(crate) async fn template(
 #[serde(deny_unknown_fields)]
 struct ClockPreview {
     clock: Option<Value>,
-    #[serde(default = "zurich")]
-    timezone: String,
+    timezone: Option<String>,
     #[serde(default = "interval")]
     trigger: String,
     #[serde(default = "day")]
     minutes: i64,
     #[serde(default = "nine")]
     cron: String,
-}
-fn zurich() -> String {
-    "Europe/Zurich".into()
 }
 fn interval() -> String {
     "interval".into()
@@ -861,12 +803,11 @@ pub(crate) async fn clock_preview(
     let uri = request.uri().clone();
     let (headers, value, _slot) =
         crate::notes::input(&db, request, 64 * 1024, Some(Scope::Profile), "code").await?;
-    begin(&db, &headers, &Method::POST, &uri, Route::Clock)
-        .await?
-        .commit()
-        .await?;
+    let mut tx = begin(&db, &headers, &Method::POST, &uri, Route::Clock).await?;
     let body: ClockPreview = serde_json::from_value(value).map_err(|_| invalid())?;
-    if body.timezone.chars().count() > 80
+    let timezone = crate::code_workflow::zone_name(&mut tx, body.timezone.as_deref()).await?;
+    tx.commit().await?;
+    if timezone.chars().count() > 80
         || !(1..=525600).contains(&body.minutes)
         || body.cron.chars().count() > 100
         || body.clock.as_ref().is_some_and(|v| !v.is_object())
@@ -874,7 +815,7 @@ pub(crate) async fn clock_preview(
         return Err(invalid());
     }
     let wrong = || rejected("Zeitplan oder Zeitzone ungültig.");
-    let zone = jiff::tz::TimeZone::get(&body.timezone).map_err(|_| wrong())?;
+    let zone = jiff::tz::TimeZone::get(&timezone).map_err(|_| wrong())?;
     let now = jiff::Timestamp::now()
         .round(jiff::Unit::Microsecond)
         .map_err(|_| wrong())?;
@@ -885,7 +826,7 @@ pub(crate) async fn clock_preview(
         crate::routine_clock::code_starts(clock, now, &zone, 3).map_err(|_| wrong())?
     } else {
         let row = crate::routines::schedule(
-            json!({"name":"Lumen Zeitplan","trigger":body.trigger,"cron":body.cron,"timezone":body.timezone,"interval_minutes":body.minutes}),
+            json!({"name":"Lumen Zeitplan","trigger":body.trigger,"cron":body.cron,"timezone":timezone,"interval_minutes":body.minutes}),
             now,
         )
         .map_err(|_| wrong())?;

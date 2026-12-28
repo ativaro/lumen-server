@@ -1,3 +1,4 @@
+import { accountFetch } from "./account-request.ts";
 import { useEffect, useRef, useState, type PointerEvent } from "react";
 import { maskPixels } from "./photo-mask-pixels";
 import { tr } from "./i18n";
@@ -15,7 +16,7 @@ export default function PhotoMask({variant,save,close,busy,saveError}:{variant:S
   useEffect(()=>{
     let cancelled=false;const controller=new AbortController();
     void(async()=>{
-      const response=await fetch(`/api/files/${variant.file_id}/content?preview=true`,{signal:controller.signal,credentials:'same-origin'});
+      const response=await accountFetch(`/api/files/${variant.file_id}/content?preview=true`,{signal:controller.signal,credentials:'same-origin'});
       if(!response.ok)throw new Error(tr("Die Ausgangsvariante ist nicht mehr verfügbar."));
       const reader=response.body!.getReader(),parts:Uint8Array[]=[];let size=0;
       try{for(;;){const {done,value}=await reader.read();if(done)break;size+=value.length;if(size>64*1024**2)throw new Error(tr("Die Bildgröße passt nicht zur Freistellmaske."));parts.push(value);}}finally{await reader.cancel();}

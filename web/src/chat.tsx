@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
+import { Fragment, memo, type RefObject, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
 import { flushSync } from "react-dom";
 import { Archive, BellOff, Check, CheckCheck, ChevronDown, ChevronLeft, Clock, Download, FileText, Forward, Mic, MoreHorizontal, PanelRight, Pause, Pin, Play, Plus, SendHorizontal, UserPlus, X } from "lucide-react";
 import { api, csrf, whyWaiting } from "./api";
@@ -9,7 +9,8 @@ import { added, dropped, each, MESSAGE, moment, overflow, pasted, textFile, toge
 import { WaitingFiles } from "./chat-files-view";
 import { ChatFind } from "./chat-find";
 import { ForwardDialog, type Target } from "./chat-forward";
-import { guestLink, GuestSees, InviteGuest, type ChatGuest } from "./chat-guests";
+import { guestLink } from "./invitation-link";
+import { GuestSees, InviteGuest, type ChatGuest } from "./chat-guests";
 import { MakeDialog, Modal } from "./chat-make";
 import { useMeetings } from "./chat-meetings";
 import { MOST, type Attachment } from "./context-picker";
@@ -19,7 +20,7 @@ import { AppSign, attachedSaid, bytes, cardLabel, cardTitle, forLumen, FromLumen
 import { ChatNote } from "./chat-note";
 import { PushStrip } from "./web-push";
 import { active, asksLumen, asksStill, awaitsHer, LumenRun, lumenPrompt, settled, type Marked, type Run } from "./chat-lumen";
-import { MadeSteps, useMade } from "./chat-made";
+import { MadeSteps, useMade, type Line } from "./chat-made";
 import { doneSentence, groupSentence, MarkChip, MarkSelection, type Mark } from "./chat-marks";
 import { NextAppointment, nextSentences } from "./chat-next";
 import { parts, signs } from "./chat-script";
@@ -31,8 +32,9 @@ import { forYou } from "./for-you";
 import { plain, wordsOf } from "./chat-words";
 import { Words } from "./chat-words-view";
 import { useWriting } from "./chat-writing";
+import { accountSignal, changeAccount, person } from "./account-request";
 import { uploadDrive } from "./drive-upload";
-import { locale, tr, useLanguage } from "./i18n";
+import { locale, uiLanguage, tr, useLanguage } from "./i18n";
 import { openSearch } from "./search";
 import { liveConnected, liveRefresh } from "./live-refresh";
 import { LumenHalo } from "./lumen-halo";
@@ -101,7 +103,7 @@ type Room = {
 type Person = { id: string; name: string };
 type List = { chats: Row[]; names: Record<string, string> };
 /** A file or recording that waits to be sent; once in the Drive, its id there. */
-export type Waiting = { file: File; voice?: number; upload?: string; /** The files picked along with it. */ more?: File[];
+export type Waiting = { file: File; voice?: number; upload?: string; uploadedName?: string; /** The files picked along with it. */ more?: File[];
   /** Noted when it was handed over to be sent: the sentence about who reads it stood below it. */ said?: boolean };
 
 const moreSigns = ["😄", "🙏", "👏", "👀", "✅", "🔥", "😮", "😢", "🤔", "💪", "🚚", "📦", "☕"];
@@ -121,6 +123,7 @@ function nameChat(chat: string) {
   const message = url.searchParams.get("message");
   history.replaceState({ ...history.state, lumenRoute: { page: "chat", jump: chat ? { kind: "chat", id: chat, ...message ? { task: message } : {} } : null } }, "", url);
 }
+const isMinutes = (message: Message) => !!message.lumen && message.quote?.note === "meeting";
 // How near to the end of a history still is its end, in pixels.
 const atEnd = 24;
 // A stable function: React calls it only when the element comes and goes.
@@ -136,11 +139,20 @@ function day(value: string) {
 // server holds the spoken ones in `text`.
 const snippet = (message: Carried & { text: string; withdrawn?: boolean }, link?: Card) =>
   message.withdrawn ? tr("Nachricht zurückgenommen") : plain(message.text) || message.said?.text || (message.voice ? say("Sprachnachricht {0}", mmss(message.voice)) : message.file?.name ?? (link ? cardTitle(link) : ""));
+// Edits and reactions come back on every read, including those that were already shown.
+// Compare only those JSON values, retaining the inputs of each unchanged bubble.
+function keepSame<T>(previous: T | undefined, incoming: T): T {
+  return previous !== undefined && JSON.stringify(previous) === JSON.stringify(incoming) ? previous : incoming;
+}
 /** What a read of newer messages brings to what the page holds. */
 function merged(old: Room, next: Room): Room {
   const added = next.messages.filter(message => !old.messages.some(row => row.seq === message.seq));
   const changed = new Map(next.changed?.map(message => [message.seq, message]));
-  return { ...old, ...next, older: old.older, messages: [...old.messages.map(message => changed.get(message.seq) ?? message), ...added] };
+  const messages = old.messages.map(message => {
+    const update = changed.get(message.seq);
+    return update ? keepSame(message, update) : message;
+  });
+  return { ...old, ...next, older: old.older, messages: [...messages, ...added] };
 }
 /** What a read of newer messages asks with. `bare`: the voice messages the page holds without words, their own or
  *  quoted, by number: only those can still get some, so only they come again. */
@@ -171,12 +183,16 @@ type Sending = Outgoing & {
   lost?: boolean;
   /** Its words also ask Lumen: the text of that task. */
   ask?: string;
+  /** A file sent before a question names that entry. Only acknowledged files reach the question. */
+  forQuestion?: string;
+  sentFiles?: Record<string, string>;
   /** No message: a question to Lumen for herself alone, kept until the server has it. */
   alone?: Question;
 };
 /** All of a question stands here and nothing in the fields of a message, so that no page, also one from before, puts a
  *  word or a file of it into the chat. `files` are those that are not in the Drive yet, `things` what is there. */
-type Question = { prompt: string; words: string; files: File[]; things: Attachment[]; after?: string; to?: { task: string; job?: string | null }; about?: number };
+type Question = { prompt: string; words: string; files: File[]; things: Attachment[]; after?: string; latest?: boolean; to?: { task: string; job?: string | null }; about?: number };
+const questionNames = (question: Question) => [...question.things.map(thing => thing.title), ...question.files.map(file => file.name)];
 /** Words being changed in the input: of a message in the chat, or of one that did not go. `bare`: it may have none. */
 type Editing = { text: string; bare: boolean; message?: Message; entry?: Sending };
 /** A change of a sent message that is on its way (`said` empty) or did not save. */
@@ -215,29 +231,50 @@ function callOff(key: string) {
   sending.drop(row => row.key === key);
   stop.abort();
 }
+const validTask = (task: unknown) => typeof task === "string" && /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(task);
+// Match the server's stored words (written in chat.rs), not whitespace around the editor's value.
+const sameWords = (entry: Sending, text: unknown) => text === entry.text.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, "").trim();
+const unconfirmed = () => new TypeError(tr("Der Server hat keine gültige Antwort gesendet."));
 const sending = createOutbox<Sending>(
   async entry => {
     // Only under the sign-in it was written in: after a change nothing goes out by itself.
-    if (entry.session !== csrf) throw new Error("");
-    if (entry.alone) return ask(entry, entry.alone);
+    if (entry.owner !== person || !csrf || entry.session !== csrf) throw new Error("");
+    const session = accountSignal();
+    if (entry.alone) return ask(entry, entry.alone, session);
     if (entry.attached) {
       const stop = new AbortController();
       if (!entry.attached.upload) uploading.set(entry.key, stop);
-      try { entry.attached.upload ??= (await upload(entry.attached.file, entry.owner, progress => sending.patch(entry.key, { progress }), stop.signal)).id; }
-      finally { uploading.delete(entry.key); }
+      try {
+        if (!entry.attached.upload) {
+          const file = await upload(entry.attached.file, entry.owner, progress => sending.patch(entry.key, { progress }), stop.signal);
+          entry.attached.upload = file.id;
+          entry.attached.uploadedName = file.name;
+        }
+      } finally { uploading.delete(entry.key); }
       // Called off just as the file arrived: the message is not sent.
+      session.throwIfAborted();
       stop.signal.throwIfAborted();
       // With its place in the Drive: after a reload the file is not put there a second time.
       sending.patch(entry.key, { progress: undefined, attached: entry.attached });
     }
-    const sent = await api<{ seq: number; notice?: string }>(`/chats/${entry.chat}/messages`, {
+    const sent = await api<{ seq: number; text?: string; notice?: string }>(`/chats/${entry.chat}/messages`, {
       text: entry.text, reply_to: entry.reply?.id ?? null, ...(entry.reply?.thread ? { in_thread: true } : undefined), key: entry.key, file: entry.attached?.upload ?? null, voice: entry.attached?.voice ?? null,
       // The same for a picked file, where the sentence stood below it when it was handed over.
       ...entry.attached?.said && !entry.attached.voice && { read: true },
       // Only when it is so: a server that does not know the field (after going back) refuses every message with it.
       // `read`: the card was mine, so the sentence under it said who reads it.
-      links: entry.links.map(({ kind, id, own, write }) => ({ kind, id, ...own && { read: true }, ...write && { write: true } })), changed: entry.changed || undefined, lumen: entry.ask,
-    });
+      links: entry.links.map(({ kind, id, own, write }) => ({ kind, id, ...own && { read: true }, ...write && { write: true } })), changed: entry.changed || undefined,
+      lumen: entry.ask,
+      lumen_files: entry.ask && entry.sentFiles ? Object.values(entry.sentFiles) : undefined,
+    }, undefined, session);
+    if (!Number.isSafeInteger(sent?.seq) || sent.seq < 1) throw unconfirmed();
+    if (entry.changed && !sameWords(entry, sent.text)) throw new Error(tr("Der Server hat keinen passenden Entwurf bestätigt. Die lokale Fassung bleibt erhalten."));
+    if (entry.forQuestion && entry.attached?.said) {
+      const question = sending.all().find(row => row.key === entry.forQuestion);
+      if (question) sending.patch(question.key, { sentFiles: {
+        ...question.sentFiles, [entry.key]: entry.attached.uploadedName ?? entry.attached.file.name,
+      } });
+    }
     if (sent.notice) for (const tell of notices) tell(entry.chat, sent.notice);
     return sent.seq;
   },
@@ -245,7 +282,7 @@ const sending = createOutbox<Sending>(
     if (entry.alone) return { error: (error as Error).message };
     const gone = (error as { status?: number }).status === 404 ? await unavailable(entry.links) : [];
     return gone.length
-      ? { gone: true, error: say("Nicht gesendet. Nicht mehr verfügbar: {0}. Bitte aus der Nachricht entfernen und erneut senden.", new Intl.ListFormat(locale()).format(gone)) }
+      ? { gone: true, error: say("Nicht gesendet. Nicht mehr verfügbar: {0}. Bitte aus der Nachricht entfernen und erneut senden.", new Intl.ListFormat(uiLanguage()).format(gone)) }
       : { error: say("Nicht gesendet. {0}", (error as Error).message).trim() };
   },
   {
@@ -263,18 +300,20 @@ const sending = createOutbox<Sending>(
 );
 /** Puts the files of a question into the Drive, one after the other, then asks; the same key again answers the same
  *  task. */
-async function ask(entry: Sending, question: Question) {
+async function ask(entry: Sending, question: Question, session: AbortSignal) {
   while (question.files.length) {
     const [file, ...files] = question.files;
-    const made = await upload(file, entry.owner, () => {}, new AbortController().signal);
+    const made = await upload(file, entry.owner, () => {}, session);
+    session.throwIfAborted();
     // Kept with the entry: after a reload the file is not put there a second time.
     question = { ...question, files, things: [...question.things, { id: made.id, kind: "file", revision: made.version, title: made.name, mode: "reference" }] };
     sending.patch(entry.key, { alone: question });
   }
   const attachments = question.things.map(({ id, kind, revision, mode }) => ({ id, kind, revision, mode }));
-  await api(`/chats/${entry.chat}/lumen`, { key: entry.key, prompt: question.prompt, after: question.after, about: question.about,
+  const sent = await api<{ task: string }>(`/chats/${entry.chat}/lumen`, { key: entry.key, prompt: question.prompt, after: question.after, continue_latest: question.latest || undefined, about: question.about,
     // Only when it is so: a server from before does not know the field.
-    ...attachments.length ? { attachments } : undefined });
+    ...attachments.length ? { attachments } : undefined }, undefined, session);
+  if (!validTask(sent?.task)) throw unconfirmed();
   return 0;
 }
 /** The entry once it is stored or refused; nothing once it is gone. */
@@ -287,17 +326,18 @@ const outcome = (key: string) => new Promise<Sending | undefined>(done => {
   });
 });
 /** Sends what this person wrote in a page that is gone and that did not leave it, and takes up the device's copy. */
-export const resume = (owner: string) => { back(owner); pickedFiles.clean(); void fromDevice(owner); return sending.restore(owner); };
+export const resume = (owner: string) => { if (owner !== person) return; back(owner); pickedFiles.clean(); void fromDevice(owner); return sending.restore(owner); };
 /** The app around the page (Lumen Desktop, the iPhone app) kept words and what had not left over its restart: they come
  *  back before the first chat shows. What had not left goes back into the outbox, refused (its sign-in is a new one):
  *  the person sends it again or discards it. */
 export async function fromApp() {
   const kept = await takeFromApp().catch(() => null);
-  if (kept) await sending.restore(kept.owner);
+  if (kept && kept.owner === person) await sending.restore(kept.owner);
 }
 // "Abmelden": nothing of the account stays on this device, in this page and in every other one that is open.
 const stops = new Set<(owner: string) => void>();
 function discard(owner: string) {
+  if (person === owner) changeAccount(owner);
   leave(owner);
   sending.drop(entry => entry.owner === owner);
   seen.delete(owner);
@@ -327,6 +367,8 @@ const seenBy = (me: string) => seen.get(me) ?? seen.set(me, { chats: null, names
 
 const lastSeq = (room: Room) => room.messages.at(-1)?.seq ?? 0;
 const readIn = (room: Room, me: string) => room.members.find(member => member.id === me)?.read ?? 0;
+/** The same words as the unread count in the list, also when a later message is her own. */
+const incoming = (message: Message, me: string) => message.sender !== me && !message.note && !message.withdrawn;
 /** Unread ones may lie above what the page holds: it does not reach back to where she has read. */
 const cut = (room: Room, read: number) => !!room.older && (room.messages[0]?.seq ?? 0) > read + 1;
 // the last 100 messages of a chat; more once someone misses older ones without a connection.
@@ -344,6 +386,7 @@ async function keepList(owner: string, page: List, open: string) {
     if (chat.id === open) continue;
     const have = mine.rooms.get(chat.id) ?? await copies.get(owner, chat.id) as Room | undefined;
     if (have && lastSeq(have) >= (chat.last?.seq ?? 0)) continue;
+    if (owner !== person || seen.get(owner) !== mine) return;
     const room = await api<Room>("/chats/" + chat.id);
     // Signed out meanwhile: nothing more is written.
     if (seen.get(owner) !== mine) return;
@@ -456,13 +499,122 @@ const address = (chat: string, thread: number | undefined, query: string) => {
   return "/chats/" + chat + (all && "?" + all);
 };
 
-export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: string; task?: string; meeting?: string }; watch?: (chat: string) => void; opened?: (chat: string) => void }) {
+
+function grouped<T extends { message: string }>(rows: T[]) {
+  const groups = new Map<string, T[]>();
+  for (const row of rows) {
+    if (!groups.has(row.message)) groups.set(row.message, []);
+    groups.get(row.message)!.push(row);
+  }
+  return groups;
+}
+const noLinks: Link[] = [], noReactions: Room["reactions"] = [], noSteps: Line[] = [];
+const answered = (many: number) => many === 1 ? tr("1 Antwort") : say("{0} Antworten", String(many));
+type BubbleActions = {
+  thread: (seq: number) => void; select: (key: string, on: boolean) => void;
+  setMenu: (key: string) => void; setWanted: (key: string) => void;
+  setViewed: (file: { src: string; id: string; name: string; mime: string }) => void;
+  readScript: (meeting: string, at?: number) => void; openRead: (message: Message, link: Link) => void;
+  prepare: (seq: number, words: string) => void; askAbout: (label: string) => void;
+  change: (path: string, body: unknown, method?: string) => void; grant: (key: string, link: Link) => void;
+};
+
+/** A receipt, a search hit or a menu changes just the bubbles it belongs to. Events always use the
+ *  current input, even when the displayed message has stayed the same since the chat opened. */
+const Bubble = memo(function Bubble({ message, me, open, group, names, events, same, selected, checked, found,
+  expanded, state, forwarded, quoted, quoteLink, links, made, mark, steps, given, pinned, speech, busy, granted, guests, replies, children }: {
+  message: Message; me: string; open: string; group: boolean; names: Record<string, string>; events: RefObject<BubbleActions>;
+  same: boolean; selected: boolean; checked: boolean; found: boolean; expanded: boolean; state: Arrival | null;
+  forwarded?: string | null; quoted: boolean; quoteLink?: Link; links: Link[]; made: Link[]; mark?: Mark; steps: Line[];
+  given: Room["reactions"]; pinned: boolean; speech?: boolean; busy: boolean; granted: Record<string, string>;
+  guests: boolean; replies: number; children: ReactNode;
+}) {
   useLanguage();
+  const own = message.sender === me, key = message.id ?? String(message.seq);
+  const nameOf = (id: string) => names[id] ?? tr("Abgeschaltetes Konto");
+  const quoteName = (id: string) => id === me ? tr("Du") : nameOf(id);
+  const author = (row: { sender: string; lumen?: boolean }) => row.lumen ? "Lumen" : quoteName(row.sender);
+  const behalf = !message.lumen ? "" : own ? tr("auf deine Bitte") : say("auf Bitte von {0}", nameOf(message.sender));
+  const minutes = isMinutes(message);
+  const mine = (sign: string) => !!given.find(row => row.sign === sign)?.who.includes(me);
+  const react = (sign: string) => { events.current.setMenu(""); events.current.change(`/messages/${message.id}/reactions`, { sign, on: !mine(sign) }); };
+  const src = `/api/chats/${open}/messages/${message.id}/file`;
+  /** The words of a message with the people they name set off. */
+  function spoken(words: string, mentions?: string[]) {
+    const called = [...(mentions ?? []).flatMap(id => names[id] ? [names[id]] : []), "Lumen"].sort((a, b) => b.length - a.length);
+    const mine = names[me]?.toLocaleLowerCase();
+    return words.split(new RegExp(`(?<![\\p{L}\\p{N}_])(@(?:${called.map(literal).join("|")}))(?![\\p{L}\\p{N}_-])`, "giu"))
+      .map((part, at) => at % 2 ? <span key={at} className={"ch-mention" + (part.slice(1).toLocaleLowerCase() === mine ? " me" : "")}>{part}</span> : part);
+  }
+  /** The words of the minutes: a time in them opens the transcript at its line. */
+  const minuteWords = (words: string, meeting: string | null | undefined, mentions?: string[]) => !meeting ? spoken(words, mentions)
+    : parts(words).map((part, at) => typeof part === "string" ? <Fragment key={at}>{spoken(part, mentions)}</Fragment>
+      : <button key={at} type="button" className="ch-stamp" aria-label={say("Beleg bei {0} zeigen", part.stamp)} onClick={() => events.current.readScript(meeting, part.seconds)}>{part.stamp}</button>);
+  return <article className={"ch-message" + (own ? " own" : "") + (same ? " same" : "") + (message.lumen ? " lumen" : "") + (checked && !message.withdrawn ? " selected" : "") + (found ? " found" : "")} data-message={key} tabIndex={-1} aria-label={`${message.lumen ? "Lumen " + behalf : own ? tr("Du") : nameOf(message.sender)}, ${clock(message.created)}`}>
+    <div className="ch-line">
+      {selected && !message.withdrawn && <label className="ch-select">
+        <input type="checkbox" checked={checked} aria-label={say("Nachricht auswählen: {0}", snippet(message, links[0]).slice(0, 60))}
+          onChange={event => events.current.select(key, event.target.checked)} />
+      </label>}
+      <div className={"ch-bubble" + (minutes ? " ch-minutes" : "")}>
+        {message.lumen ? <span className="ch-sender ch-by"><LumenHalo size={14} />Lumen<small>{behalf}</small></span>
+          : !own && group && !same && <span className={"ch-sender p" + tint(message.sender)}>{nameOf(message.sender)}</span>}
+        {message.forwarded && <span className="ch-forwarded"><Forward size={12} aria-hidden="true" />{forwarded}</span>}
+        {message.withdrawn && <p className="ch-withdrawn">{tr("Nachricht zurückgenommen")}</p>}
+        {minutes && <h3>{tr("Protokoll der Besprechung")}</h3>}
+        {quoted && !minutes && (message.quote
+          ? <button className={"ch-quote p" + tint(message.quote.sender)} onClick={() => events.current.setWanted(message.reply!)}><b>{author(message.quote)}</b><span>{snippet(message.quote, quoteLink)}</span></button>
+          : <span className="ch-quote"><span>{tr("Nachricht von vor deinem Beitritt")}</span></span>)}
+        {message.text && <Words text={message.text} mark={words => minutes ? minuteWords(words, message.quote?.meeting, message.mentions) : spoken(words, message.mentions)} />}
+        {message.file && (message.voice ? <Voice src={src} seconds={message.voice} said={message.said} ask={speech ? () => void events.current.change(`/messages/${message.id}/text`, {}) : undefined} />
+          : <Attached src={src} file={message.file} show={() => events.current.setViewed({ src, id: message.id!, name: message.file!.name, mime: message.file!.mime })} />)}
+        {links.map((link, at) => {
+          if (!link.read || link.kind !== "file") return <LinkCard key={at} card={link} at={`/?app=chat&chat=${open}&message=${message.id}`}
+            from={link.read || link.write ? nameOf(message.sender) : undefined} onClick={link.read || link.write ? () => events.current.openRead(message, link) : undefined} />;
+          // A file of Drive its sender lets be read is shown and loaded like an attached one.
+          const file = { name: link.title!, mime: link.mime!, size: link.size! };
+          const path = `/api/chats/${open}/messages/${message.id}/things/file/${link.id}/content`;
+          return <Attached key={link.id} src={path} file={file} from={nameOf(message.sender)} show={() => events.current.setViewed({ src: path, id: link.id!, ...file })} />;
+        })}
+        {minutes && <button type="button" className="secondary ch-mytasks" onClick={() => events.current.prepare(message.seq, tr("Leg aus dem Protokoll an, was mich betrifft: Aufgaben, Termine und Mail-Entwürfe. Frag am Freitag nach, was noch offen ist."))}><LumenHalo size={16} />{tr("Auftrag vorbereiten")}</button>}
+        <span className="ch-meta">{pinned && <span role="img" aria-label={tr("angeheftet")} title={tr("angeheftet")}><Pin size={11} aria-hidden="true" /></span>}{message.edited && <span>{tr("bearbeitet")}</span>}<time dateTime={message.created}>{clock(message.created)}</time>{own && !message.withdrawn && <Ticks state={state} />}</span>
+      </div>
+      {!message.withdrawn && <button className="ch-more" aria-label={say("Aktionen: {0}", snippet(message, links[0]).slice(0, 60))} aria-expanded={expanded} onClick={() => events.current.setMenu(expanded ? "" : key)}><MoreHorizontal size={16} aria-hidden="true" /></button>}
+    </div>
+    {given.length > 0 && <div className="ch-reacts">
+      {given.map(row => { const who = row.sign + ": " + row.who.map(quoteName).join(", "); return <button key={row.sign} aria-pressed={mine(row.sign)} aria-label={who} title={who} onClick={() => react(row.sign)}>{row.sign} {row.who.length}</button>; })}
+    </div>}
+    <UnseenList links={links} nameOf={nameOf}>
+      {links.map(link => <Fragment key={"rights" + link.id}>
+        {link.blind && <Unseen link={link} who={link.blind.map(nameOf)} several={links.length > 1} guests={guests} busy={busy} open={() => void events.current.grant(key, link)} />}
+        {!link.blind && granted[key + link.id] && <p className="lk-unseen" role="status">{granted[key + link.id]}</p>}
+      </Fragment>)}
+    </UnseenList>
+    <Readable links={links.filter(link => link.readable)} several={links.length > 1} busy={busy}
+      stop={link => void events.current.change(`/messages/${message.id}/access`, { kind: link.kind, id: link.id }, "DELETE")}
+      write={(link, on) => void events.current.change(`/messages/${message.id}/access`, { kind: link.kind, id: link.id, write: true }, on ? "POST" : "DELETE")} />
+    {links.map(link => link.ended && !link.blind && !link.readable && <p className="lk-unseen" role="status" key={"ended" + link.id}>
+      {(links.length > 1 ? say("„{0}“", link.title!) + ": " : "") + tr("Freigabe beendet.")}
+    </p>)}
+    {(made.length > 0 || mark || steps.length > 0) && <div className="lk-made">
+      {mark && <MarkChip mark={mark} done={made.some(link => link.kind === "project")} ask={() => events.current.askAbout(mark.label)} />}
+      {made.map((link, at) => <MadeChip key={at} card={link} at={`/?app=chat&chat=${open}&message=${message.id}`} />)}
+      <MadeSteps lines={steps} />
+    </div>}
+    {replies > 0 && <button type="button" className="ch-replies" data-thread={message.seq} title={tr("Faden öffnen")}
+      onClick={() => events.current.thread(message.seq)}>{answered(replies)}</button>}
+    {children}
+  </article>;
+});
+
+export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: string; task?: string; meeting?: string }; watch?: (chat: string) => void; opened?: (chat: string) => void }) {
+  const language = useLanguage();
   const kept = seenBy(me);
   const [chats, setChats] = useState<Row[] | null>(kept.chats);
   const [served, setNames] = useState<Record<string, string>>(kept.names);
+  const [online, setOnline] = useState(navigator.onLine);
   const [heard, setHeard] = useState(kept.heard);
-  const names = heard === "yes" ? served : { ...kept.device, ...served };
+  const names = useMemo(() => heard === "yes" ? served : { ...kept.device, ...served }, [heard, served, kept.device]);
   const [open, setOpen] = useState("");
   const [room, setRoom] = useState<Room | null>(null);
   const [filter, setFilter] = useState<"all" | "groups">("all");
@@ -582,7 +734,7 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
   const readFailed = useCallback((e: unknown) => { unread.current = (e as Error).message; failed(e); }, [failed]);
   // A read the page does by itself says nothing while the connection is gone: Lumen says that above the chat.
   const behind = useCallback((e: unknown) => { if (!noAnswer(e) || liveConnected()) readFailed(e); }, [readFailed]);
-  const named = useCallback((more: Record<string, string>) => setNames(old => ({ ...old, ...more })), []);
+  const named = useCallback((more: Record<string, string>) => setNames(old => Object.keys(more).some(id => old[id] !== more[id]) ? { ...old, ...more } : old), []);
   const nameOf = (id: string) => names[id] ?? tr("Abgeschaltetes Konto");
 
   const loadList = useCallback(async () => {
@@ -596,7 +748,7 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
   const drawLine = useCallback((chat: Room) => {
     const read = readIn(chat, me);
     // Where the first unread one is above the page (a jump into the middle), no line stands before the first one on it.
-    const from = cut(chat, read) ? read + 1 : chat.messages.find(message => message.seq > read && message.sender !== me && !message.note)?.seq ?? 0;
+    const from = cut(chat, read) ? read + 1 : chat.messages.find(message => message.seq > read && incoming(message, me))?.seq ?? 0;
     setLine(old => old.chat === chat.id ? old : { chat: chat.id, from });
   }, [me]);
 
@@ -618,7 +770,7 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
       }
       const element = stream.current;
       // A hidden list measures nothing: it says nothing about where she stands.
-      if (!have || !have.detached && element?.clientHeight && element.scrollHeight - element.scrollTop - element.clientHeight < 80) place.current = "end";
+      if (!have || !have.detached && element?.clientHeight && element.scrollHeight - element.scrollTop - element.clientHeight < atEnd) place.current = "end";
       const now = last ? merged(have!, next) : next, read = readIn(now, me);
       const scrolled = !!element?.clientHeight && element.scrollHeight - element.scrollTop - element.clientHeight >= 80;
       // A chat just chosen with more unread than these hold, and not scrolled up since: it opens around where she has
@@ -654,11 +806,17 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
     queue.current = updates;
     updates.request();
     const back = () => { if (document.visibilityState === "visible") updates.request(); };
+    const connection = () => { setOnline(navigator.onLine); if (navigator.onLine) updates.request(); };
+    addEventListener("online", connection);
+    addEventListener("offline", connection);
     document.addEventListener("visibilitychange", back);
     // The event stream says when to read; the slow interval catches an event it may have passed over.
     // While she waits for Lumen here, its progress counts too.
     const stop = liveRefresh(updates.request, 15000, kind => kind.startsWith("chat.") || kind.startsWith("task.") && !!shown.current?.runs?.some(active), true);
-    return () => { stop(); updates.dispose(); queue.current = null; document.removeEventListener("visibilitychange", back); };
+    return () => {
+      stop(); updates.dispose(); queue.current = null; document.removeEventListener("visibilitychange", back);
+      removeEventListener("online", connection); removeEventListener("offline", connection);
+    };
   }, [loadList, loadRoom, behind]);
 
   function measure() {
@@ -674,7 +832,8 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
   useLayoutEffect(() => {
     const element = stream.current, at = place.current;
     // A list hidden behind the side view (a phone) takes no position: it waits until it shows.
-    if (!element?.clientHeight || room?.id !== open) return;
+    if (!element?.clientHeight) return;
+    if (room?.id !== open) { if (place.current === "end") element.scrollTop = element.scrollHeight; return; }
     if (at !== null) {
       element.scrollTop = at === "end" ? element.scrollHeight : typeof at === "number" ? at : element.scrollHeight - at.height + at.top;
       place.current = null;
@@ -694,6 +853,9 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
   // lying over it. Scrolled up, behind Lumen's sheet of a phone, a dialog or a meeting: not yet.
   const newest = room?.id === open ? room.messages.at(-1)?.seq ?? 0 : 0;
   const readTo = room?.members.find(member => member.id === me)?.read ?? 0;
+  // A jump is not reading what it passed over.
+  const jumped = useRef(false);
+  const seenInThread = useRef(new Set<number>());
   // Changed ones that name this person: one of them may have been named only after reading it.
   const called = room?.id === open ? room.messages.filter(message => message.edited && message.mentions?.includes(me)).map(message => message.seq).join() : "";
   // What this page has said it read, so that the next scroll does not say it again; and which of the changed ones.
@@ -706,7 +868,7 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
   function look() {
     const box = stream.current;
     // A history that is not shown (another view of a phone, a meeting over it) says nothing.
-    if (!room || !box?.clientHeight) return;
+    if (!room || room.id !== open || !box?.clientHeight) return;
     const news = line.chat === open && newest > readTo && told.current !== open + " " + newest;
     const up = box.scrollHeight - box.scrollTop - box.clientHeight >= atEnd;
     // Only when it changes: React draws the page once more even for the same value.
@@ -714,15 +876,31 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
     // A changed one that names her moves nothing: reading once more settles that Mitteilung.
     const renamed = !!called && toldCalled.current !== open + " " + called;
     // A stretch from the middle says how far she has read only where it reaches back to where she had.
-    if (!news && !renamed || up || room.detached && cut(room, readTo) || document.visibilityState !== "visible") return;
+    // While a jump is on its way the page still shows where she was.
+    if (seeking.current || wanted || cut(room, readTo) || document.visibilityState !== "visible") return;
     const at = box.getBoundingClientRect();
+    if (jumped.current) {
+      // Passed over is what waits above the view. With the first one that waits in it, or below, she reads on as usual.
+      const drawn = (message: Message) => box.querySelector(message.thread && !room.thread
+        ? newestIn.get(message.thread) === message.seq ? `.ch-thread[data-thread="${message.thread}"]` : "none"
+        : `[data-message="${message.id ?? message.seq}"]`);
+      const first = room.messages.find(message => incoming(message, me) && drawn(message) &&
+        (message.seq > readTo || renamed && message.edited && message.mentions?.includes(me)));
+      if (first && drawn(first)!.getBoundingClientRect().bottom <= at.top) return;
+      jumped.current = false;
+    }
+    if (!news && !renamed || up) return;
     if (!box.contains(document.elementFromPoint(at.left + at.width / 2, at.bottom - 4))) return;
     // A thread shows only itself: read there only where nothing else of the chat waits. The list says that, by its own read
     // mark; one older than the thread says nothing yet.
     if (room.thread) {
+      // Remember the replies she opened, even while another thread keeps the chat unread.
+      for (const message of room.messages) if (message.thread && incoming(message, me)) seenInThread.current.add(message.seq);
       const row = chats?.find(chat => chat.id === open), seen = row?.members.find(member => member.id === me)?.read ?? 0;
-      if (!row?.last || row.last.seq < newest || row.unread > room.messages.filter(message => message.seq > seen && message.sender !== me && !message.note && !message.withdrawn).length) return;
-    }
+      if (!row?.last || row.last.seq < newest || row.unread > room.messages.filter(message => message.seq > seen && incoming(message, me)).length) return;
+    } else if (room.messages.some(message => message.thread && incoming(message, me) &&
+      newestIn.get(message.thread) !== message.seq && !seenInThread.current.has(message.seq) &&
+      (message.seq > readTo || message.edited && message.mentions?.includes(me)))) return;
     if (renamed) toldCalled.current = open + " " + called;
     if (news) told.current = open + " " + newest;
     sayRead(news ? newest : readTo);
@@ -795,13 +973,15 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
   }
   function forget(id: string) {
     if (take.current?.chat === id) stopRecording("drop");
-    keepOn("draft", me, id, ""); keepOn("with", me, id, null); keepOn("panel", me, id, ""); keepOn("panel-about", me, id, null); keepOn("panel-answer", me, id, null); keepOn("panel-with", me, id, null); pick(id, null); kept.rooms.delete(id); void copies.put(me, id, null);
-    sending.drop(entry => entry.chat === id); keepUnsaved(old => old.filter(row => row.chat !== id));
+    keepOn("draft", me, id, ""); keepOn("with", me, id, null); keepOn("panel", me, id, ""); keepOn("panel-about", me, id, null); keepOn("panel-minutes", me, id, null); keepOn("panel-answer", me, id, null); keepOn("panel-with", me, id, null); pick(id, null); kept.rooms.delete(id); void copies.put(me, id, null);
+    sending.drop(entry => entry.owner === me && entry.chat === id); keepUnsaved(old => old.filter(row => row.chat !== id));
   }
   /** `at`: the message this chat is opened at, wherever it stands. `fresh`: it is opened at „Neu ab hier“ (a Mitteilung
       about new messages); what this device remembers of it ends before that and does not show first. */
   function choose(id: string, at?: string, fresh?: boolean) {
     stopRecording("keep");
+    jumped.current = !!at;
+    seenInThread.current.clear();
     const more = read<{ links?: Card[]; reply?: Message | null; editing?: Editing | null }>("with", me, id);
     setText(read("draft", me, id) ?? ""); setPending(more?.links ?? []); setEditing(more?.editing ?? null); setCaret(0); setShut(-1);
     const known = at || fresh ? null : kept.rooms.get(id) ?? null;
@@ -828,12 +1008,12 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
   async function seek(chat: string, message?: string, read?: number) {
     const at = ++turn.current, thread = shown.current?.id === chat ? shown.current.thread : undefined;
     seeking.current = true;
-    if (message) landing.current = "";
+    if (message) { landing.current = ""; jumped.current = true; }
     let again = true;
     try {
       // A message is named by its id, or by its number in the chat (the address of a notice).
       const next = await api<Room>(address(chat, thread, message ? (/^\d+$/.test(message) ? "at=" : "around=") + message : read === undefined ? "" : "at=" + read));
-      // She sent or jumped meanwhile: her unread ones no longer come first.
+      // She jumped meanwhile: her unread ones no longer come first.
       if (current.current !== chat || turn.current !== at || read !== undefined && landing.current !== chat) return;
       // The number named what was said in a meeting: the transcript opens, and the chat stays where it stands. One that
       // is not on the page yet is read right after this, at its newest.
@@ -955,8 +1135,11 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
       await api("/chats/" + open + path, body, method);
       queue.current?.request();
       return true;
-    } catch (e) { failed(e); return false; }
-    finally { setBusy(false); }
+    } catch (e) {
+      if ((e as { status?: number }).status === 409) queue.current?.request();
+      failed(e);
+      return false;
+    } finally { setBusy(false); }
   }
   // „Zurück“ of a phone leads from a chat to the chat list and only then out: there the open chat has a step of its own
   // (`chChat`) with the list below it, also when she came straight into it by a link. On a PC only the address follows.
@@ -1001,7 +1184,7 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
   // comes back there after a dialog.
   const typeHere = () => { if (!matchMedia("(pointer: coarse)").matches) field.current?.focus({ preventScroll: true }); };
   useEffect(() => { if (open && side !== "lumen") typeHere(); }, [open, !!(room ?? chats?.find(chat => chat.id === open))]);
-  useEffect(() => { if (document.activeElement === document.body) typeHere(); }, [dialog, making, forwarding]);
+  useEffect(() => { if (!side && document.activeElement === document.body) typeHere(); }, [dialog, making, forwarding, side]);
   // Escape closes what stands over the chat, one thing each time: the menu of a message, else the view beside it.
   useEffect(() => {
     const escape = (event: KeyboardEvent) => {
@@ -1088,19 +1271,21 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
     if (!attached?.voice) keepOn("draft", me, id, "");
     if (current.current === id) {
       if (!attached?.voice) { setText(""); setPending([]); }
-      setWaiting(null); setReply(null); place.current = "end"; landing.current = "";
+      setWaiting(null); setReply(null);
+      // What she says now stands at the end: the page goes there, and what it passes over stays unread.
+      jumped.current = true; place.current = "end"; landing.current = "";
+      if (shown.current?.id === id && shown.current.detached) void seek(id);
     }
     setError(""); setRefused(""); setMadeSaid("");
-    // What she says now stands at the end: the page goes there.
-    if (shown.current?.id === id && shown.current.detached) void seek(id);
     const now = Date.now(), entry = () => ({ key: crypto.randomUUID(), chat: id, owner: me, session: csrf });
     // Words that ask Lumen about several files go after them, with all of them there when the run begins.
     const files = attached ? each(attached) : [], late = !!ask && files.length > 1;
-    const words = (at: number) => sending.add({ ...entry(), created: new Date(at).toISOString(), text: value, reply: answers, links: things, attached: attached && !late ? { ...attached, more: undefined, said: true } : null, ask });
+    const question = entry();
+    const words = (at: number) => sending.add({ ...question, created: new Date(at).toISOString(), text: value, reply: answers, links: things, attached: attached && !late ? { ...attached, more: undefined, said: true } : null, ask });
     if (!late) words(now);
     // Each further file is a message of its own; a later time each keeps their order over a reload. Only in a thread they
     // answer what the first one does: they belong there with it.
-    files.slice(late ? 0 : 1).forEach((row, at) => sending.add({ ...entry(), created: new Date(now + at + 1).toISOString(), text: "", reply: answers?.thread ? answers : null, links: [], attached: { ...row, said: true } }));
+    files.slice(late ? 0 : 1).forEach((row, at) => sending.add({ ...entry(), created: new Date(now + at + 1).toISOString(), text: "", reply: answers?.thread ? answers : null, links: [], forQuestion: late ? question.key : undefined, attached: { ...row, said: true } }));
     if (late) words(now + files.length + 1);
     // Only once the outbox has it.
     if (attached) pick(id, null);
@@ -1109,7 +1294,7 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
   function send(event?: FormEvent) {
     event?.preventDefault();
     if (editing) return save();
-    if (!open || busy || looked !== open || !text.trim() && !waiting && !pending.length) return;
+    if (!canSend) return;
     // A voice message that waits goes alone: its words and references stay where they are.
     if (waiting?.voice) return post(open, "", waiting);
     if (asksLumen(text) && alone[open] !== false) {
@@ -1134,7 +1319,8 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
     const last = privateRuns.filter(run => !run.aside).at(-1);
     setError(""); setRefused(""); setSide("lumen");
     sending.add({ key, lane: key, chat, owner: me, session: csrf, created: new Date().toISOString(), text: "", reply: null, links: [], attached: null,
-      alone: { prompt, words, files: along ? each(along).map(row => row.file) : [], things, to, after: to?.task ?? (last && !active(last) ? last.task : undefined), about: quoted } });
+      alone: { prompt, words, files: along ? each(along).map(row => row.file) : [], things, to,
+        after: to?.task ?? (last && !active(last) ? last.task : undefined), latest: !view && !to, about: quoted } });
     // Only once the outbox has it.
     if (composed) { keepOn("draft", me, chat, ""); setText(""); setReply(null); }
     if (along) pick(chat, null);
@@ -1145,7 +1331,7 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
       setText(words);
       return true;
     } : undefined);
-    if (row?.error === undefined || !put?.()) return;
+    if (me !== person || row?.error === undefined || !put?.()) return;
     sending.drop(old => old.key === key);
     setRefused(row.error);
   }
@@ -1155,14 +1341,20 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
     const input = lumenNext.current && document.querySelector<HTMLTextAreaElement>("#ch-side textarea");
     if (input) { lumenNext.current = false; input.focus(); }
   });
-  /** A sentence waits in Lumen's column until she sends it; what she has typed there stays, about what it was about.
-      About a message (`seq`), the sentence still as it was set moves to the one she taps last. With 0 it is about
-      nothing of the chat (her quiet time, her next appointment) and follows what she had typed. */
+  /** Add a suggestion once. Returning to the same minutes keeps her edits, choosing other minutes moves
+      the reference. A sentence unrelated to the chat (0) leaves an existing draft's reference alone. */
   function prepare(seq: number, words: string, chat = open) {
-    const draft = read<string>("panel", me, chat)?.trim();
-    // Words set there answer no job.
-    if (!draft || draft === words) { keepOn("panel", me, chat, words); keepOn("panel-about", me, chat, seq); keepOn("panel-answer", me, chat, null); }
-    else if (!seq && !draft.includes(words)) keepOn("panel", me, chat, draft + "\n" + words);
+    const draft = read<string>("panel", me, chat) ?? "";
+    const same = seq && read<number>("panel-about", me, chat) === seq;
+    if (!draft.trim()) keepOn("panel", me, chat, words);
+    else if (!same && !draft.includes(words)) keepOn("panel", me, chat, draft + (seq ? "\n\n" : "\n") + words);
+    if (seq || !draft.trim() || draft.trim() === words) {
+      // Only a suggestion made under minutes has this kind of reference. Keep the number
+      // compatible with older pages and remember its kind even when this page is no longer loaded.
+      keepOn("panel-about", me, chat, seq);
+      keepOn("panel-minutes", me, chat, seq || null);
+      keepOn("panel-answer", me, chat, null);
+    }
     flushSync(() => { setRefused(""); setSide("lumen"); setFilled(count => count + 1); });
     const input = document.querySelector<HTMLTextAreaElement>("#ch-side textarea");
     if (input) input.focus(); else lumenNext.current = true;
@@ -1194,9 +1386,8 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
   const editSent = (message: Message) => edit({ message, text: message.text, bare: !!message.file || linked(message.id).length > 0 });
   const editUnsent = (entry: Sending) => edit({ entry, text: entry.text, bare: !!entry.attached || entry.links.length > 0 });
   function save() {
-    if (!editing || !view) return;
-    const { entry, message, text: value, bare } = editing, words = value.trim();
-    if (!words && !bare) return;
+    if (!editing || !canSave) return;
+    const { entry, message, text: value } = editing, words = value.trim();
     // One that has not left takes the new words along: refused, it goes again with its key; waiting for its turn or a
     // connection, it keeps its place. One on its way right now is changed once it is there: until then the input keeps
     // the words.
@@ -1283,8 +1474,9 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
   }
   const loadProjects = () => api<{ items: typeof projects }>("/project-collections").then(page => setProjects(page.items.filter(item => !item.archived)), failed);
   async function grant(message: string, link: Link) {
-    const names = new Intl.ListFormat(locale()).format(link.blind!.map(nameOf));
-    if (await change(`/messages/${message}/access`, { kind: link.kind, id: link.id }))
+    const names = new Intl.ListFormat(uiLanguage()).format(link.blind!.map(nameOf));
+    const people = link.kind === "folder" ? link.blind : undefined;
+    if (await change(`/messages/${message}/access`, { kind: link.kind, id: link.id, people }))
       setGranted(old => ({ ...old, [message + link.id]: say(link.kind === "folder"
         ? link.blind!.length > 1 ? "{0} dürfen jetzt lesen. Die Freigabe steht in Drive." : "{0} darf jetzt lesen. Die Freigabe steht in Drive."
         : link.blind!.length > 1 ? "{0} können das jetzt hier lesen." : "{0} kann das jetzt hier lesen.", names) }));
@@ -1357,7 +1549,8 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
   const members = view?.members ?? [];
   const messages = view?.messages ?? [];
   const inside = view?.thread, joined = members.find(member => member.id === me)?.since ?? 0;
-  const threadOf = (thread: number) => view?.threads?.find(row => row.thread === thread);
+  const threads = useMemo(() => new Map(view?.threads?.map(row => [row.thread, row])), [view?.threads]);
+  const threadOf = (thread: number) => threads.get(thread);
   // In a thread everything goes there: to what she chose, else to its first message, or (written before she joined, or
   // gone with its account) to the newest one she reads.
   const opening = inside ? messages.find(message => message.seq === inside) ?? threadOf(inside)?.first : undefined;
@@ -1367,12 +1560,27 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
   const chosen = reply ?? standing;
   const answers = chosen ? inside ? { ...chosen, thread: inside } : chosen : null;
   // In the chat a thread is one line, at its newest answer on the page.
-  const newestIn = new Map<number, number>();
-  if (!inside) for (const message of messages) if (message.thread) newestIn.set(message.thread, message.seq);
-  const drawn = newestIn.size ? messages.filter(message => !message.thread || newestIn.get(message.thread) === message.seq) : messages;
+  const { newestIn, drawn, counts, roots, fresh } = useMemo(() => {
+    const newestIn = new Map<number, number>(), counts = new Map<number, number>();
+    const roots = new Map<number, Message>(), fresh = new Map<number, Message[]>();
+    if (!inside) for (const message of messages) {
+      const thread = message.thread;
+      if (!thread) { roots.set(message.seq, message); continue; }
+      newestIn.set(thread, message.seq);
+      if (!message.withdrawn) counts.set(thread, (counts.get(thread) ?? 0) + 1);
+      if (line.chat === open && line.from && message.seq >= line.from && incoming(message, me)) {
+        if (!fresh.has(thread)) fresh.set(thread, []);
+        fresh.get(thread)!.push(message);
+      }
+    }
+    const drawn = newestIn.size ? messages.filter(message => !message.thread || newestIn.get(message.thread) === message.seq) : messages;
+    return { newestIn, drawn, counts, roots, fresh };
+  }, [messages, inside, line, open, me]);
   // „Neu ab hier“ stands before the first line from that message on, also where the message itself is in a thread.
-  const newAt = line.chat === open && messages.some(message => message.seq === line.from) ? drawn.find(message => message.seq >= line.from)?.seq : undefined;
+  const newAt = line.chat === open && line.from && messages.some(message => message.seq === line.from)
+    ? drawn.find(message => message.seq >= line.from && incoming(message, me) || message.thread && fresh.has(message.thread))?.seq : undefined;
   const guests = view?.guests ?? [];
+  const hasGuests = view ? guests.length > 0 : !!row?.guests;
   const along = guests.length ? " · " + say(guests.length === 1 ? "1 Gast: {0}" : "Gäste: {0}", guests.map(guest => guest.name).join(", ")) : "";
   const selection = messages.filter(message => message.id && selected?.has(message.id) && !message.note && !message.withdrawn);
   // Where what stands in the input goes once she leaves the thread: into it what was written or added there, else, as
@@ -1409,11 +1617,16 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
   // One the server has: the chat is read, and its run stands for it.
   const delivered = questions.filter(entry => entry.chat === open && entry.seq !== undefined).map(entry => entry.key).join();
   useEffect(() => { if (delivered) queue.current?.request(); }, [delivered]);
-  useEffect(() => { sending.drop(row => !!row.alone && row.chat === view?.id && !!view.runs?.some(run => run.key === row.key)); }, [queued, view]);
-  const stored = new Set(messages.map(message => message.key));
-  // An entry leaves once the chat itself shows its message.
-  const shownNow = (entry: Sending) => !!view && entry.chat === open && (stored.has(entry.key) || !!entry.seq && newest >= entry.seq);
-  const unsent = view ? outgoing.filter(entry => entry.chat === open && !shownNow(entry)) : [];
+  useEffect(() => { sending.drop(row => row.owner === me && !!row.alone && row.chat === view?.id && !!view.runs?.some(run => run.key === row.key && validTask(run.task))); }, [queued, view]);
+  const stored = useMemo(() => new Map(messages.filter(row => row.sender === me && row.key && Number.isSafeInteger(row.seq) && row.seq > 0)
+    .map(row => [row.key, row])), [messages, me]);
+  // A lost receipt may bring back the original while a correction is still waiting on the device.
+  const shownNow = (entry: Sending) => {
+    if (entry.owner !== me || entry.alone || !view || entry.chat !== open) return false;
+    const row = stored.get(entry.key);
+    return row ? !entry.changed || !row.withdrawn && sameWords(entry, row.text) : !!entry.seq && newest >= entry.seq;
+  };
+  const unsent = head ? outgoing.filter(entry => entry.chat === open && !shownNow(entry)) : [];
   // Behind one that did not go, or that waits for a connection.
   const waits = (at: number) => unsent.slice(0, at).some(row => row.error || row.held);
   useEffect(() => { sending.drop(shownNow); }, [queued, view]);
@@ -1426,10 +1639,23 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
     if (!gone || looked !== open || text || pending.length || waiting || reply || editing) return;
     setText(gone.text); setPending(gone.links); pick(open, gone.attached); setReply(gone.reply); setError(gone.error!);
     sending.drop(entry => entry.key === gone.key);
-  }, [queued, view?.id, looked]);
-  const linked = (id: string | null | undefined, how: Link["how"] = "shared") => view?.links.filter(link => link.message === id && link.how === how) ?? [];
+  }, [queued, head?.id, looked]);
+  const previousReactions = useRef(new Map<string, Room["reactions"]>());
+  const reactions = useMemo(() => {
+    const groups = grouped(view?.reactions ?? []);
+    for (const [id, rows] of groups) groups.set(id, keepSame(previousReactions.current.get(id), rows));
+    return groups;
+  }, [view?.reactions]);
+  useLayoutEffect(() => { previousReactions.current = reactions; }, [reactions]);
+  const byMessage = useMemo(() => ({
+    shared: grouped(view?.links?.filter(link => link.how === "shared") ?? []),
+    made: grouped(view?.links?.filter(link => link.how === "made") ?? []),
+    marks: new Map(view?.marks?.map(row => [row.message, row])),
+    pins: new Set(view?.pins?.map(row => row.id)),
+  }), [view?.links, view?.marks, view?.pins]);
+  const linked = (id: string | null | undefined, how: Link["how"] = "shared") => byMessage[how].get(id ?? "") ?? noLinks;
   const pins = view?.pins ?? [];
-  const markOf = (id: string | null | undefined) => view?.marks?.find(mark => mark.message === id);
+  const markOf = (id: string | null | undefined) => byMessage.marks.get(id ?? "");
   const ticked = (id: string | null | undefined) => linked(id, "made").some(link => link.kind === "project");
   // The name a further message most likely belongs to: the newest one not ticked off yet.
   const openMark = view?.marks?.filter(mark => !ticked(mark.message)).at(-1)?.label;
@@ -1437,12 +1663,12 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
     setFollow({ chat: open, mark, label: say("„{0}“ abhaken", mark), words: doneSentence(mark) });
     void askAlone(open, groupSentence(mark));
   };
-  async function unmark(marked: Marked[], told = failed) {
+  const unmark = useCallback(async (marked: Marked[], told = failed) => {
     setError("");
     try { for (const mark of marked) await api(`/chats/${mark.chat}/messages/${mark.message}/mark`, undefined, "DELETE"); }
     catch (e) { told(e); }
     queue.current?.request();
-  }
+  }, [failed]);
   const pin = (id: string, on: boolean) => void change(`/messages/${id}/pin`, { on });
   // A message as it is by now: it may have been changed or taken back since it was picked.
   const latest = (picked: Message) => messages.find(message => message.id === picked.id) ?? picked;
@@ -1471,13 +1697,6 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
     keepUnsaved(old => old.filter(row => row.key !== failedChange.key));
     setEditing(failedChange.attempt); setError(failedChange.said);
   }, [unsaved, free, open]);
-  /** The words of a message with the people they name set off. */
-  function spoken(words: string, mentions?: string[]) {
-    const called = [...(mentions ?? []).flatMap(id => names[id] ? [names[id]] : []), "Lumen"].sort((a, b) => b.length - a.length);
-    const mine = names[me]?.toLocaleLowerCase();
-    return words.split(new RegExp(`(?<![\\p{L}\\p{N}_])(@(?:${called.map(literal).join("|")}))(?![\\p{L}\\p{N}_-])`, "giu"))
-      .map((part, at) => at % 2 ? <span key={at} className={"ch-mention" + (part.slice(1).toLocaleLowerCase() === mine ? " me" : "")}>{part}</span> : part);
-  }
   // On a phone the sheet is a step of its own, so that „Zurück“ closes it and nothing else.
   function openRead(message: Message, card: Card) {
     opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -1504,10 +1723,6 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
     opener.current = null; setSide("");
     requestAnimationFrame(() => { if (to?.isConnected) to.focus(); });
   }
-  /** The words of the minutes: a time in them opens the transcript at its line. */
-  const minuteWords = (words: string, meeting: string | null | undefined, mentions?: string[]) => !meeting ? spoken(words, mentions)
-    : parts(words).map((part, at) => typeof part === "string" ? <Fragment key={at}>{spoken(part, mentions)}</Fragment>
-      : <button key={at} type="button" className="ch-stamp" aria-label={say("Beleg bei {0} zeigen", part.stamp)} onClick={() => readScript(meeting, part.seconds)}>{part.stamp}</button>);
   // Whether the new message asks Lumen.
   const calls = !editing && !waiting?.voice && asksLumen(text);
   // What waits below the input and the bars above it take room from the history, a window changes its size, and what a
@@ -1527,6 +1742,9 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
   }, [!!head]);
   // What is in the input: the new message, or the words being changed.
   const value = editing ? editing.text : text;
+  const content = !!text.trim() || !!waiting || !!pending.length;
+  const canSend = !!head && !busy && looked === open && content;
+  const canSave = !!(editing?.entry ? head : view) && !busy && (!!value.trim() || editing?.bare);
   const write = (next: string) => editing ? setEditing({ ...editing, text: next }) : setText(next);
   // "@" and what follows it before the cursor: in a group whom it could mean, of those who can read the message; and
   // Lumen, whom a new message can ask.
@@ -1552,6 +1770,7 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
   }
   /** Shows a message; the focus goes there too, unless the search bar has it and goes on from there. */
   function jumpTo(id: string, focus = true) {
+    jumped.current = true;
     const element = stream.current?.querySelector<HTMLElement>(`[data-message="${id}"]`);
     element?.scrollIntoView({ block: "center" }); if (focus) element?.focus();
     landing.current = "";
@@ -1564,26 +1783,27 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
 
   // Her own runs show after their question, or among the messages by their time; -1 is before the first one.
   const runs = view?.runs ?? [];
-  const madeAt = useMade(runs, { unmark, failed, withdraw: id => {
+  const withdraw = useCallback((id: string) => {
     const sent = messages.find(message => message.id === id);
     return sent ? () => { setWithdrawing(sent); setDialog("withdraw"); } : undefined;
-  } });
+  }, [messages]);
+  const madeAt = useMade(runs, { unmark, failed, withdraw });
   // What the others read the question of stands among the messages; what she asks herself, in the Lumen panel. A run
   // that was repeated stays only while it still asks her something.
   const stands = (run: Run) => !run.retried || asksStill(run);
   const boxes = runs.filter(run => run.message && stands(run) && !settled(run));
-  const here = questions.filter(row => row.chat === open && !runs.some(run => run.key === row.key));
+  const here = questions.filter(row => row.chat === open && !runs.some(run => run.key === row.key && validTask(run.task)));
   const privateRuns = [
     ...runs.filter(run => !run.message && stands(run)),
     // What she just asked for herself shows at once, before the server has it.
     ...here.filter(row => row.error === undefined && !row.held)
-      .map((row): Run => ({ task: "", key: row.key, message: null, created: row.created, state: "queued", question: row.alone!.prompt })),
+      .map((row): Run => ({ task: "", key: row.key, message: null, created: row.created, state: "queued", question: row.alone!.prompt, attachments: questionNames(row.alone!) })),
   ];
   // Refused, or waiting for a connection: it stands in the column with what goes with it.
   const unasked = here.filter(row => row.error !== undefined || row.held).map((row): Unasked => {
     const question = row.alone!, failed = row.error !== undefined;
     return {
-      key: row.key, words: question.words, names: [...question.things.map(thing => thing.title), ...question.files.map(file => file.name)], failed,
+      key: row.key, words: question.words, names: questionNames(question), failed,
       said: failed ? say("Nicht gefragt. {0}", row.error!).trim()
         : typeof row.held === "string" ? say("Noch nicht gesendet. {0} Lumen versucht es von selbst weiter.", row.held) : tr("Wartet auf die Verbindung und geht dann von selbst raus."),
       again: failed && !row.lost ? () => sending.again(row.key, { session: csrf }) : undefined,
@@ -1626,8 +1846,8 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
     if (at < 0) continue;
     spots.set(at, [...spots.get(at) ?? [], run]);
   }
-  const lumenAt = (index: number) => spots.get(index)?.map(run => <LumenRun key={run.key} run={run} newest={run === boxes.at(-1)}
-    take={editing ? undefined : adopt} unmark={unmark} changed={() => queue.current?.request()} failed={failed} />);
+  const lumenAt = (index: number) => spots.get(index)?.map(run => <LumenRun chat={open} key={run.key} run={run} newest={run === boxes.at(-1)}
+    take={editing ? undefined : words => events.current.adopt(words)} unmark={unmark} changed={() => queue.current?.request()} failed={failed} />);
 
   /** One chat of the list; `group`: the heading above it. */
   function chatRow(chat: Row, group?: string | false) {
@@ -1654,7 +1874,85 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
     </button></li></Fragment>;
   }
 
-  return <div className="ch-page" data-open={!!open} data-side={side === "lumen" || side === "read" ? "talk" : !!side} data-meeting={meet.mode}>
+  const controls = { setMenu, setWanted, setViewed, readScript, openRead, prepare, askAbout, change, grant, happened, adopt, askAlone, answerInThread, editSent,
+    thread: (seq: number) => { openThread(seq); requestAnimationFrame(() => up.current?.focus()); },
+    select: (key: string, on: boolean) => setSelected(old => { const next = new Set(old); if (on) next.add(key); else next.delete(key); return next; }),
+  };
+  const events = useRef(controls);
+  useLayoutEffect(() => { events.current = controls; });
+
+  // Drafts, typing indicators and the meeting controls do not change the history. A new page
+  // recalculates grouping and receipts; the bubbles whose inputs stayed the same are reused.
+  const asking = privateRuns.some(run => active(run) && !awaitsHer(run));
+  const today = new Date().toDateString();
+  const historyRows = useMemo(() => drawn.map((message, index) => {
+    const previous = drawn[index - 1];
+    const first = !previous || new Date(previous.created).toDateString() !== new Date(message.created).toDateString();
+    const own = message.sender === me;
+    const same = !first && !!previous && !previous.note && !message.note && previous.sender === message.sender && !previous.lumen === !message.lumen && !(previous.thread && !inside);
+    const before = <>
+      {first && <p className="ch-day">{day(message.created)}</p>}
+      {message.seq === newAt && <div className="ch-new"><span role="separator" aria-label={tr("Neu ab hier")}>{tr("Neu ab hier")}</span><button type="button" className="ch-quiet" disabled={asking} onClick={() => events.current.happened()}>{tr("Was ist passiert?")}</button></div>}
+    </>;
+    // How many answers a thread has: as the server counts them, else what the page holds.
+    const count = (thread: number) => threadOf(thread)?.count ?? counts.get(thread) ?? 0;
+    if (!inside && message.thread) {
+      const thread = message.thread, root = threadOf(thread)?.first ?? roots.get(thread), many = count(thread);
+      const unread = fresh.get(thread) ?? [];
+      return <Fragment key={message.seq}>
+        {before}
+        <button type="button" className={"ch-thread" + (root?.sender === me ? " own" : "")} data-thread={thread} title={tr("Faden öffnen")} onClick={() => { events.current.thread(thread); }}>
+          {/* Right below its first message, that needs no repeating. */}
+          {previous?.seq !== thread && <small className="ch-thread-of">↳ {root ? `${author(root)}: ${snippet(root, linked(root.id)[0] ?? root.link)}` : tr(thread <= joined ? "Nachricht von vor deinem Beitritt" : "Nachricht nicht mehr da")}</small>}
+          <span className="ch-thread-last">{author(message)}: {snippet(message, linked(message.id)[0])}</span>
+          <small className="ch-thread-foot">{many > 0 && <b>{answered(many)}</b>}<time dateTime={message.created}>{clock(message.created)}</time>
+            {unread.some(row => row.mentions?.includes(me)) && <span className="ch-at" role="img" aria-label={tr("Du wurdest erwähnt")}>@</span>}
+            {unread.length > 0 && <span className="ch-count">{tr("neu")}</span>}</small>
+        </button>
+        {lumenAt(index)}
+      </Fragment>;
+    }
+    const key = message.id ?? String(message.seq);
+    const given = reactions.get(key) ?? noReactions, pinned = byMessage.pins.has(key);
+    const mine = (sign: string) => !!given.find(row => row.sign === sign)?.who.includes(me);
+    const react = (sign: string) => { setMenu(""); void change(`/messages/${message.id}/reactions`, { sign, on: !mine(sign) }); };
+    const steps = madeAt(message.seq);
+    return <Fragment key={message.seq}>
+      {before}
+      {message.note ? <p className="ch-note">{sentence(message, head!.name)}{message.note === "meeting" && message.text && <button type="button" className="ch-quiet" onClick={() => events.current.readScript(message.text)}>{tr("Mitschrift lesen")}</button>}</p> :
+        <Bubble message={message} me={me} open={open} group={group} names={names} events={events}
+          same={same} selected={!!selected} checked={!!selected?.has(key)} found={!!hit && isAt(message, hit)}
+          expanded={menu === key} state={own ? arrival(message, members, names, me) : null}
+          forwarded={message.forwarded && origin(message.forwarded)} quoted={!!message.reply && !(inside && (!message.quote || message.reply === opening?.id))}
+          quoteLink={linked(message.reply)[0]} links={linked(key)} made={linked(key, "made")} mark={markOf(key)}
+          steps={steps.length ? steps : noSteps} given={given} pinned={pinned} speech={view?.speech}
+          busy={busy} granted={granted} guests={guests.length > 0}
+          replies={!inside && drawn[index + 1]?.thread !== message.seq ? count(message.seq) : 0}>
+          {menu === key && !message.withdrawn && <div className="ch-menu" role="group" aria-label={tr("Aktionen zur Nachricht")}>
+            {[...signs, ...moreOf === key ? moreSigns : []].map(sign => <button key={sign} className="ch-sign" aria-pressed={mine(sign)} aria-label={say("Mit {0} reagieren", sign)} onClick={() => react(sign)}>{sign}</button>)}
+            <button className="ch-sign" aria-label={tr("Mehr Emojis")} aria-expanded={moreOf === key} onClick={() => setMoreOf(moreOf === key ? "" : key)}><Plus size={16} aria-hidden="true" /></button>
+            <button onClick={() => { setMenu(""); void events.current.askAlone(open, tr("Mach das."), message.seq); }}><LumenHalo size={16} />{tr("Mach das")}</button>
+            <button className="ch-quiet" onClick={() => answer(message)}>{tr("Antworten")}</button>
+            {!inside && group && <button className="ch-quiet" onClick={() => events.current.answerInThread(message)}>{tr("Im Faden antworten")}</button>}
+            {(message.text || message.said?.text) && <button className="ch-quiet" onClick={() => { setMenu(""); setMadeSaid(""); void navigator.clipboard.writeText(message.text || message.said!.text!).then(() => setMadeSaid(tr("Kopiert.")), () => setError(tr("Kopieren nicht verfügbar. Bitte den Text markieren und kopieren."))); }}>{tr("Kopieren")}</button>}
+            <button className="ch-quiet" onClick={() => { setForwarding([message]); setMenu(""); setMadeSaid(""); }}>{tr("Weiterleiten")}</button>
+            <button className="ch-quiet" onClick={() => { setSelected(new Set([key])); setMenu(""); }}>{tr("Nachrichten auswählen")}</button>
+            <button className="ch-quiet" onClick={() => { setMaking(message); setMenu(""); setMadeSaid(""); }}>{tr("Daraus anlegen")}</button>
+            <button className="ch-quiet" disabled={busy} onClick={() => { setMenu(""); pin(message.id!, !pinned); }}>{pinned ? tr("Lösen") : tr("Anheften")}</button>
+            {markOf(message.id)?.own && <button className="ch-quiet" disabled={busy} onClick={() => { setMenu(""); void unmark([{ chat: open, message: message.id! }]); }}>{say("Markierung „{0}“ entfernen", markOf(message.id)!.label)}</button>}
+            {changeable(message) && recording === null && <button className="ch-quiet" onClick={() => events.current.editSent(message)}>{tr("Ändern")}</button>}
+            {own && message.file && !message.voice && message.seq > joined && <button className="ch-quiet" disabled={busy} onClick={() => { setMenu(""); void change(`/messages/${message.id}/access`, { kind: "attachment", id: message.id }, message.file!.read ? "DELETE" : "POST"); }}>{message.file.read ? tr("Lumen nicht mehr lesen lassen") : tr("Lumen lesen lassen")}</button>}
+            {own && message.seq > joined && <button className="ch-quiet" onClick={() => { setWithdrawing(message); setMenu(""); setDialog("withdraw"); }}>{tr("Zurücknehmen")}</button>}
+            {own && message.file && !message.voice && message.seq > joined && !message.file.read && <small>{tr("Lumen lesen lassen") + ": " + attachedSaid(false)}</small>}
+          </div>}
+        </Bubble>}
+      {inside === message.seq && <hr className="ch-rule" />}
+      {lumenAt(index)}
+    </Fragment>;
+  }), [view, open, me, names, chats, language, today, line, asking, selected, hit, menu, moreOf, busy, granted, madeAt, recording === null, !!editing]);
+
+  const panel = side === "read" || side === "script" ? view && side : head && side;
+  return <div className="ch-page" data-open={!!open} data-side={panel === "lumen" || panel === "read" ? "talk" : !!panel} data-meeting={meet.mode}>
     <nav className="ch-list" aria-label={tr("Chats")}>
       <div className="ch-listhead">
         <h1 tabIndex={-1}>{tr("Chats")}</h1>
@@ -1779,127 +2077,12 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
           </ul>
         </details>}
         <div className="ch-stream" ref={stream} role="log" aria-label={tr("Nachrichten")} tabIndex={0} onScroll={event => { if (event.currentTarget.clientHeight === measured.current.room) measure(); look(); }}>
+          {!view && <p className="ch-empty" role="status">{tr(online ? "Du kannst schon schreiben. Der Verlauf wird geladen." : "Du kannst schon schreiben. Der Verlauf kommt, sobald du wieder Netz hast.")}</p>}
           {view?.older && <button className="secondary ch-older" onClick={() => void older()}>{tr("Ältere Nachrichten laden")}</button>}
           {view && !messages.length && !unsent.length && !boxes.length && <p className="ch-empty">{tr("Noch keine Nachricht")}</p>}
           {inside && !view!.older && !opening && <p className="ch-note">{tr(inside <= joined ? "Nachricht von vor deinem Beitritt" : "Nachricht nicht mehr da")}</p>}
           {lumenAt(-1)}
-          {drawn.map((message, index) => {
-            const previous = drawn[index - 1];
-            const first = !previous || day(previous.created) !== day(message.created);
-            const own = message.sender === me;
-            const same = !first && !!previous && !previous.note && !message.note && previous.sender === message.sender && !previous.lumen === !message.lumen && !(previous.thread && !inside);
-            const before = <>
-              {first && <p className="ch-day">{day(message.created)}</p>}
-              {message.seq === newAt && <div className="ch-new"><span role="separator" aria-label={tr("Neu ab hier")}>{tr("Neu ab hier")}</span><button type="button" className="ch-quiet" disabled={privateRuns.some(run => active(run) && !awaitsHer(run))} onClick={happened}>{tr("Was ist passiert?")}</button></div>}
-            </>;
-            // How many answers a thread has: as the server counts them, else what the page holds.
-            const count = (thread: number) => threadOf(thread)?.count ?? messages.filter(row => row.thread === thread && !row.withdrawn).length;
-            const answered = (many: number) => many === 1 ? tr("1 Antwort") : say("{0} Antworten", String(many));
-            if (!inside && message.thread) {
-              const thread = message.thread, root = threadOf(thread)?.first ?? messages.find(row => row.seq === thread), many = count(thread);
-              const fresh = line.chat === open && !!line.from ? messages.filter(row => row.thread === thread && row.seq >= line.from && row.sender !== me) : [];
-              return <Fragment key={message.seq}>
-                {before}
-                <button type="button" className={"ch-thread" + (root?.sender === me ? " own" : "")} data-thread={thread} title={tr("Faden öffnen")} onClick={() => { openThread(thread); requestAnimationFrame(() => up.current?.focus()); }}>
-                  {/* Right below its first message, that needs no repeating. */}
-                  {previous?.seq !== thread && <small className="ch-thread-of">↳ {root ? `${author(root)}: ${snippet(root, linked(root.id)[0] ?? root.link)}` : tr(thread <= joined ? "Nachricht von vor deinem Beitritt" : "Nachricht nicht mehr da")}</small>}
-                  <span className="ch-thread-last">{author(message)}: {snippet(message, linked(message.id)[0])}</span>
-                  <small className="ch-thread-foot">{many > 0 && <b>{answered(many)}</b>}<time dateTime={message.created}>{clock(message.created)}</time>
-                    {fresh.some(row => row.mentions?.includes(me)) && <span className="ch-at" role="img" aria-label={tr("Du wurdest erwähnt")}>@</span>}
-                    {fresh.length > 0 && <span className="ch-count">{tr("neu")}</span>}</small>
-                </button>
-                {lumenAt(index)}
-              </Fragment>;
-            }
-            // What answers only the first message of the open thread needs no quote of it.
-            const quoted = !!message.reply && !(inside && (!message.quote || message.reply === opening?.id));
-            const behalf = !message.lumen ? "" : own ? tr("auf deine Bitte") : say("auf Bitte von {0}", nameOf(message.sender));
-            const key = message.id ?? String(message.seq);
-            const given = view?.reactions.filter(row => row.message === message.id) ?? [];
-            const pinned = pins.some(row => row.id === message.id);
-            // What Lumen answers to the note of a meeting are its minutes.
-            const minutes = !!message.lumen && message.quote?.note === "meeting";
-            const mine = (sign: string) => !!given.find(row => row.sign === sign)?.who.includes(me);
-            const react = (sign: string) => { setMenu(""); void change(`/messages/${message.id}/reactions`, { sign, on: !mine(sign) }); };
-            const src = `/api/chats/${open}/messages/${message.id}/file`;
-            return <Fragment key={message.seq}>
-              {before}
-              {message.note ? <p className="ch-note">{sentence(message, head.name)}{message.note === "meeting" && message.text && <button type="button" className="ch-quiet" onClick={() => readScript(message.text)}>{tr("Mitschrift lesen")}</button>}</p> :
-                <article className={"ch-message" + (own ? " own" : "") + (same ? " same" : "") + (message.lumen ? " lumen" : "") + (selected?.has(key) && !message.withdrawn ? " selected" : "") + (hit && isAt(message, hit) ? " found" : "")} data-message={key} tabIndex={-1} aria-label={`${message.lumen ? "Lumen " + behalf : own ? tr("Du") : nameOf(message.sender)}, ${clock(message.created)}`}>
-                  <div className="ch-line">
-                    {selected && !message.withdrawn && <label className="ch-select">
-                      <input type="checkbox" checked={selected.has(key)} aria-label={say("Nachricht auswählen: {0}", snippet(message, linked(message.id)[0]).slice(0, 60))}
-                        onChange={event => setSelected(old => { const next = new Set(old); if (event.target.checked) next.add(key); else next.delete(key); return next; })} />
-                    </label>}
-                    <div className={"ch-bubble" + (minutes ? " ch-minutes" : "")}>
-                      {message.lumen ? <span className="ch-sender ch-by"><LumenHalo size={14} />Lumen<small>{behalf}</small></span>
-                        : !own && group && !same && <span className={"ch-sender p" + tint(message.sender)}>{nameOf(message.sender)}</span>}
-                      {message.forwarded && <span className="ch-forwarded"><Forward size={12} aria-hidden="true" />{origin(message.forwarded)}</span>}
-                      {message.withdrawn && <p className="ch-withdrawn">{tr("Nachricht zurückgenommen")}</p>}
-                      {minutes && <h3>{tr("Protokoll der Besprechung")}</h3>}
-                      {quoted && !minutes && (message.quote
-                        ? <button className={"ch-quote p" + tint(message.quote.sender)} onClick={() => setWanted(message.reply!)}><b>{author(message.quote)}</b><span>{snippet(message.quote, linked(message.reply)[0])}</span></button>
-                        : <span className="ch-quote"><span>{tr("Nachricht von vor deinem Beitritt")}</span></span>)}
-                      {message.text && <Words text={message.text} mark={words => minutes ? minuteWords(words, message.quote?.meeting, message.mentions) : spoken(words, message.mentions)} />}
-                      {message.file && (message.voice ? <Voice src={src} seconds={message.voice} said={message.said} ask={view?.speech ? () => void change(`/messages/${message.id}/text`, {}) : undefined} />
-                        : <Attached src={src} file={message.file} show={() => setViewed({ src, id: message.id!, name: message.file!.name, mime: message.file!.mime })} />)}
-                      {linked(message.id).map((link, at) => {
-                        if (!link.read || link.kind !== "file") return <LinkCard key={at} card={link} at={`/?app=chat&chat=${open}&message=${message.id}`}
-                          from={link.read || link.write ? nameOf(message.sender) : undefined} onClick={link.read || link.write ? () => openRead(message, link) : undefined} />;
-                        // A file of Drive its sender lets be read is shown and loaded like an attached one.
-                        const file = { name: link.title!, mime: link.mime!, size: link.size! };
-                        const path = `/api/chats/${open}/messages/${message.id}/things/file/${link.id}/content`;
-                        return <Attached key={link.id} src={path} file={file} from={nameOf(message.sender)} show={() => setViewed({ src: path, id: link.id!, ...file })} />;
-                      })}
-                      {minutes && <button type="button" className="secondary ch-mytasks" onClick={() => prepare(message.seq, tr("Leg aus dem Protokoll an, was mich betrifft: Aufgaben, Termine und Mail-Entwürfe. Frag am Freitag nach, was noch offen ist."))}><LumenHalo size={16} />{tr("Auftrag vorbereiten")}</button>}
-                      <span className="ch-meta">{pinned && <span role="img" aria-label={tr("angeheftet")} title={tr("angeheftet")}><Pin size={11} aria-hidden="true" /></span>}{message.edited && <span>{tr("bearbeitet")}</span>}<time dateTime={message.created}>{clock(message.created)}</time>{own && !message.withdrawn && <Ticks state={arrival(message, members, names, me)} />}</span>
-                    </div>
-                    {!message.withdrawn && <button className="ch-more" aria-label={say("Aktionen: {0}", snippet(message, linked(message.id)[0]).slice(0, 60))} aria-expanded={menu === key} onClick={() => setMenu(menu === key ? "" : key)}><MoreHorizontal size={16} aria-hidden="true" /></button>}
-                  </div>
-                  {given.length > 0 && <div className="ch-reacts">
-                    {given.map(row => { const who = row.sign + ": " + row.who.map(quoteName).join(", "); return <button key={row.sign} aria-pressed={mine(row.sign)} aria-label={who} title={who} onClick={() => react(row.sign)}>{row.sign} {row.who.length}</button>; })}
-                  </div>}
-                  <UnseenList links={linked(message.id)} nameOf={nameOf}>
-                    {linked(message.id).map(link => <Fragment key={"rights" + link.id}>
-                      {link.blind && <Unseen link={link} who={link.blind.map(nameOf)} several={linked(message.id).length > 1} guests={guests.length > 0} busy={busy} open={() => void grant(key, link)} />}
-                      {!link.blind && granted[key + link.id] && <p className="lk-unseen" role="status">{granted[key + link.id]}</p>}
-                    </Fragment>)}
-                  </UnseenList>
-                  <Readable links={linked(message.id).filter(link => link.readable)} several={linked(message.id).length > 1} busy={busy}
-                    stop={link => void change(`/messages/${message.id}/access`, { kind: link.kind, id: link.id }, "DELETE")}
-                    write={(link, on) => void change(`/messages/${message.id}/access`, { kind: link.kind, id: link.id, write: true }, on ? "POST" : "DELETE")} />
-                  {linked(message.id).map(link => link.ended && !link.blind && !link.readable && <p className="lk-unseen" role="status" key={"ended" + link.id}>
-                    {(linked(message.id).length > 1 ? say("„{0}“", link.title!) + ": " : "") + tr("Freigabe beendet.")}
-                  </p>)}
-                  {(linked(message.id, "made").length > 0 || markOf(message.id) || madeAt(message.seq).length > 0) && <div className="lk-made">
-                    {markOf(message.id) && <MarkChip mark={markOf(message.id)!} done={ticked(message.id)} ask={() => askAbout(markOf(message.id)!.label)} />}
-                    {linked(message.id, "made").map((link, at) => <MadeChip key={at} card={link} at={`/?app=chat&chat=${open}&message=${message.id}`} />)}
-                    <MadeSteps lines={madeAt(message.seq)} />
-                  </div>}
-                  {!inside && count(message.seq) > 0 && drawn[index + 1]?.thread !== message.seq && <button type="button" className="ch-replies" data-thread={message.seq} title={tr("Faden öffnen")}
-                    onClick={() => { openThread(message.seq); requestAnimationFrame(() => up.current?.focus()); }}>{answered(count(message.seq))}</button>}
-                  {menu === key && !message.withdrawn && <div className="ch-menu" role="group" aria-label={tr("Aktionen zur Nachricht")}>
-                    {[...signs, ...moreOf === key ? moreSigns : []].map(sign => <button key={sign} className="ch-sign" aria-pressed={mine(sign)} aria-label={say("Mit {0} reagieren", sign)} onClick={() => react(sign)}>{sign}</button>)}
-                    <button className="ch-sign" aria-label={tr("Mehr Emojis")} aria-expanded={moreOf === key} onClick={() => setMoreOf(moreOf === key ? "" : key)}><Plus size={16} aria-hidden="true" /></button>
-                    <button onClick={() => { setMenu(""); void askAlone(open, tr("Mach das."), message.seq); }}><LumenHalo size={16} />{tr("Mach das")}</button>
-                    <button className="ch-quiet" onClick={() => answer(message)}>{tr("Antworten")}</button>
-                    {!inside && group && <button className="ch-quiet" onClick={() => answerInThread(message)}>{tr("Im Faden antworten")}</button>}
-                    {(message.text || message.said?.text) && <button className="ch-quiet" onClick={() => { setMenu(""); setMadeSaid(""); void navigator.clipboard.writeText(message.text || message.said!.text!).then(() => setMadeSaid(tr("Kopiert.")), () => setError(tr("Kopieren nicht verfügbar. Bitte den Text markieren und kopieren."))); }}>{tr("Kopieren")}</button>}
-                    <button className="ch-quiet" onClick={() => { setForwarding([message]); setMenu(""); setMadeSaid(""); }}>{tr("Weiterleiten")}</button>
-                    <button className="ch-quiet" onClick={() => { setSelected(new Set([key])); setMenu(""); }}>{tr("Nachrichten auswählen")}</button>
-                    <button className="ch-quiet" onClick={() => { setMaking(message); setMenu(""); setMadeSaid(""); }}>{tr("Daraus anlegen")}</button>
-                    <button className="ch-quiet" disabled={busy} onClick={() => { setMenu(""); pin(message.id!, !pinned); }}>{pinned ? tr("Lösen") : tr("Anheften")}</button>
-                    {markOf(message.id)?.own && <button className="ch-quiet" disabled={busy} onClick={() => { setMenu(""); void unmark([{ chat: open, message: message.id! }]); }}>{say("Markierung „{0}“ entfernen", markOf(message.id)!.label)}</button>}
-                    {changeable(message) && recording === null && <button className="ch-quiet" onClick={() => editSent(message)}>{tr("Ändern")}</button>}
-                    {own && message.file && !message.voice && message.seq > joined && <button className="ch-quiet" disabled={busy} onClick={() => { setMenu(""); void change(`/messages/${message.id}/access`, { kind: "attachment", id: message.id }, message.file!.read ? "DELETE" : "POST"); }}>{message.file.read ? tr("Lumen nicht mehr lesen lassen") : tr("Lumen lesen lassen")}</button>}
-                    {own && message.seq > joined && <button className="ch-quiet" onClick={() => { setWithdrawing(message); setMenu(""); setDialog("withdraw"); }}>{tr("Zurücknehmen")}</button>}
-                    {own && message.file && !message.voice && message.seq > joined && !message.file.read && <small>{tr("Lumen lesen lassen") + ": " + attachedSaid(false)}</small>}
-                  </div>}
-                </article>}
-              {inside === message.seq && <hr className="ch-rule" />}
-              {lumenAt(index)}
-            </Fragment>;
-          })}
+          {historyRows}
           {view?.detached && <button className="secondary ch-older" onClick={() => void newer()}>{tr("Neuere Nachrichten laden")}</button>}
           {unsent.map((entry, index) => {
             // In a thread only its own; the chat shows every one, so that nothing gets lost from sight.
@@ -1940,11 +2123,14 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
               </article>
               {/* It stands in for the run until the chat shows the message. Stored below a gap, that may be long after Lumen
                   is done: then no card stands here, as for every message that is not on the page. */}
-              {entry.ask && !entry.error && !entry.held && !waits(index) && !(entry.seq && view?.detached) && <LumenRun run={{ task: "", key: entry.key, message: entry.key, created: entry.created, state: "queued" }} newest />}
+              {entry.ask && !entry.error && !entry.held && !waits(index) && !(entry.seq && view?.detached) && <LumenRun chat={open} run={{ task: "", key: entry.key, message: entry.key, created: entry.created, state: "queued" }} newest />}
             </Fragment>;
           })}
         </div>
-        {(view?.detached || under) && <button className="secondary ch-latest" onClick={() => view?.detached ? void seek(open) : stream.current?.scrollTo({ top: stream.current.scrollHeight })}>{tr("Zu den neuesten")}</button>}
+        {(view?.detached || under) && <button className="secondary ch-latest" onClick={() => {
+          jumped.current = true;
+          if (view?.detached) void seek(open); else stream.current?.scrollTo({ top: stream.current.scrollHeight });
+        }}>{tr("Zu den neuesten")}</button>}
         {back && !side && <button type="button" className="secondary ch-backlumen" onClick={() => { setBack(false); setSide("lumen"); }}><LumenHalo size={16} />{tr("Zurück zu Lumen")}</button>}
         <form className="ch-composer" onSubmit={send}>
           {/* Pressing here leaves the cursor in the input (and a phone its keyboard). */}
@@ -1961,14 +2147,14 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
           </div>}
           {!editing && waiting && <WaitingFiles waiting={waiting} busy={busy} change={next => pick(open, next)} />}
           {!editing && waiting && each(waiting).some(row => tooLong.current.has(row.file)) && <div className="ch-pending"><small role="status">{tr("Der Text ist zu lang für eine Nachricht. Er hängt als Textdatei an.")}</small></div>}
-          {!editing && waiting && (!waiting.voice || !!waiting.more?.length) && !(calls && alone[open] !== false && !isDesktopPresentation()) && <div className="ch-pending"><small role="status">{attachedSaid(guests.length > 0)}</small></div>}
+          {!editing && waiting && (!waiting.voice || !!waiting.more?.length) && !(calls && alone[open] !== false && !isDesktopPresentation()) && <div className="ch-pending"><small role="status">{attachedSaid(hasGuests)}</small></div>}
           {!editing && pending.length > 0 && <div className="ch-pending" role="group" aria-label={tr("Wird mitgeschickt")}>
             {pending.map(card => <button type="button" key={card.kind! + card.id} disabled={busy} aria-label={say("{0} entfernen", cardTitle(card))}
               onClick={() => setPending(old => old.filter(row => row !== card))}>
               <AppSign kind={card.kind!} size={18} /><span>{cardLabel(card)}</span><X size={15} aria-hidden="true" />
             </button>)}
             {pending.length >= 10 && <small role="status">{tr("Mehr als zehn Verweise gehen nicht in eine Nachricht.")}</small>}
-            {pending.some(card => card.own) && <small role="status">{readersSaid(guests.length > 0, pending)}</small>}
+            {pending.some(card => card.own) && <small role="status">{readersSaid(hasGuests, pending)}</small>}
             {pending.filter(card => card.mine).map(card => <label className="ch-together" key={"write" + card.id}>
               <input type="checkbox" checked={!!card.write} disabled={busy}
                 onChange={event => setPending(old => old.map(row => row === card ? { ...row, write: event.target.checked } : row))} />
@@ -2024,23 +2210,23 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
               }} />
             {/* As usual: without words or a file the microphone, with them the send button. */}
             {editing
-              ? <button className="primary ch-send" aria-label={tr(editing.entry?.error ? "Senden" : "Speichern")} title={tr(editing.entry?.error ? "Senden" : "Speichern")} disabled={!view || busy || !value.trim() && !editing.bare}>
+              ? <button className="primary ch-send" aria-label={tr(editing.entry?.error ? "Senden" : "Speichern")} title={tr(editing.entry?.error ? "Senden" : "Speichern")} disabled={!canSave}>
                 {editing.entry?.error ? <SendHorizontal size={20} aria-hidden="true" /> : <Check size={20} aria-hidden="true" />}
               </button>
-              : !text.trim() && !waiting && !pending.length
+              : !content
               ? <button type="button" className="ch-round" disabled={!view || busy || looked !== open} aria-label={tr("Sprachnachricht aufnehmen")} title={tr("Sprachnachricht aufnehmen")} onClick={() => void record()}><Mic size={20} aria-hidden="true" /></button>
-              : <button className="primary ch-send" aria-label={tr("Senden")} title={tr("Senden")} disabled={!view || busy || looked !== open}><SendHorizontal size={20} aria-hidden="true" /></button>}
+              : <button className="primary ch-send" aria-label={tr("Senden")} title={tr("Senden")} disabled={!canSend}><SendHorizontal size={20} aria-hidden="true" /></button>}
           </div>}
           {!editing && looked !== open && <div className="ch-loading" role="status" aria-busy="true">{tr("Wird geladen …")}</div>}
         </form>
       </>}
     </section>
 
-    {side === "lumen" && view && <LumenPanel key={open + filled} me={me} chat={open} refused={refused} context={inside ? tr("Zu diesem Faden") : say("Zu {0}", titleOf(view))}
-      runs={privateRuns} unasked={unasked}
+    {side === "lumen" && head && <LumenPanel key={open + filled} me={me} chat={open} refused={refused} context={inside ? tr("Zu diesem Faden") : say("Zu {0}", titleOf(head))}
+      runs={privateRuns} unasked={unasked} minutes={seq => read<number>("panel-minutes", me, open) === seq || messages.some(message => message.seq === seq && isMinutes(message))}
       say={(words, to, about, things, back) => void askAlone(open, words, about || undefined, undefined, false, { meeting: meet.written, to, bare: about === 0, things, back })}
       unmark={marked => void unmark(marked, e => setRefused((e as Error).message))}
-      follow={follow?.chat === open && (!follow.mark || view.marks?.some(mark => mark.label === follow.mark && !ticked(mark.message)))
+      follow={follow?.chat === open && (!follow.mark || view?.marks?.some(mark => mark.label === follow.mark && !ticked(mark.message)))
         ? { label: follow.label, go: () => void askAlone(open, follow.words, undefined, undefined, false, follow) } : undefined}
       happened={happened}
       take={editing ? undefined : words => { if (meet.mode) meet.talking(); else aside(); adopt(words); }} close={() => { setRefused(""); setSide(""); }} changed={() => { setRefused(""); queue.current?.request(); }} failed={e => setRefused((e as Error).message)} />}
@@ -2050,7 +2236,7 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
     {side === "read" && view && thing && !thing.write && <ChatRead key={thing.message + thing.id} from={thing.from} close={closeRead}
       path={`/chats/${open}/messages/${thing.message}/things/${thing.kind}/${thing.id}`}
       version={JSON.stringify(linked(thing.message).find(link => link.id === thing.id) ?? null)} />}
-    {side && side !== "lumen" && side !== "script" && side !== "read" && view && <aside className="ch-side" id="ch-side" aria-label={tr("Nebenansicht")}>
+    {side && side !== "lumen" && side !== "script" && side !== "read" && head && <aside className="ch-side" id="ch-side" aria-label={tr("Nebenansicht")}>
       <div className="ch-sidehead">
         <button className="ch-tab" aria-pressed={side === "add"} onClick={() => setSide("add")}>{tr("Aus Lumen")}</button>
         <button className="ch-tab" aria-pressed={side === "info"} onClick={() => setSide("info")}>{group ? tr("Gruppeninfo") : tr("Info")}</button>
@@ -2064,7 +2250,7 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
           <button className="secondary" disabled={busy} onClick={() => picker.current?.click()}>{tr("Datei oder Bild vom Gerät")}</button>
           <FromLumen add={addThing} />
         </>}
-      </div> : <div className="ch-sidebody">
+      </div> : !view ? <p className="ch-empty" role="status">{tr(online ? "Wird geladen …" : "Ohne Verbindung nicht verfügbar.")}</p> : <div className="ch-sidebody">
         {face(view, true)}
         {group && view.admin ? <>
           <form key={view.id + view.name} className="ch-rename" onSubmit={event => {
@@ -2114,7 +2300,7 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
             <span>{guest.name}<small>{tr("Gast, ohne Konto")}</small></span>
             <span className="ch-manage">
               <button className="secondary" aria-haspopup="dialog" aria-label={say("So sieht {0} es", guest.name)} onClick={() => { setGuestSeen(guest); setDialog("sees"); }}>{tr("Ansehen")}</button>
-              {guest.key && <button className="secondary" aria-label={say("Link für {0} kopieren", guest.name)} onClick={() => void navigator.clipboard.writeText(guestLink(guest.key!)).then(() => setStatus(tr("Link kopiert.")), () => setStatus(say("Kopieren ging nicht. Der Link: {0}", guestLink(guest.key!))))}>{tr("Link kopieren")}</button>}
+              {guest.key && <button className="secondary" aria-label={say("Link für {0} kopieren", guest.name)} onClick={() => void navigator.clipboard.writeText(guestLink(guest.key!, guest.main_address)).then(() => setStatus(tr("Link kopiert.")), () => setStatus(say("Kopieren ging nicht. Der Link: {0}", guestLink(guest.key!, guest.main_address))))}>{tr("Link kopieren")}</button>}
               {view.admin && <button className="secondary" disabled={busy} aria-label={say("Zugang von {0} beenden", guest.name)} onClick={() => void change(`/guests/${guest.id}/end`, {})}>{tr("Zugang beenden")}</button>}
             </span>
           </li>)}

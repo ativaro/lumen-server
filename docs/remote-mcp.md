@@ -178,6 +178,8 @@ signed in in the process. The English labels come from
 
 - Your Lumen Server is reachable with HTTPS under a public domain name. Google accepts neither an
   IP address nor a name like `lumen.local` as a redirect URI.
+- You only need to reconnect your Google account after seven days if your app is set to **External** and **Testing**.
+  This also applies to guided sign-in in Inbox or Calendar. Neither the domain nor the seven-day requirement applies to Gemini with an API key.
 - The server administration allows these targets under Settings → Connections and devices → Service access → “Manage
   allowed destinations”:
   `https://accounts.google.com`, `https://oauth2.googleapis.com` and, per service, `https://drivemcp.googleapis.com`,

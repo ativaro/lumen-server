@@ -650,6 +650,18 @@ async fn restore(
     Ok(saved)
 }
 
+/// The device and the conversation must both have access, also when undoing a version.
+pub(crate) async fn version_source(
+    call: &mut ToolCall,
+    id: Uuid,
+    origin: &str,
+) -> Result<Value, ApiError> {
+    call.document_area("drive").await?;
+    let (row, _) = call.file(id, origin).await?;
+    crate::tool::user_file(&row)?;
+    Ok(row)
+}
+
 /// The Drive file `id` as it can take a new version now: hers to change, still the file, as it was at `revision`.
 async fn replaceable(
     database: &Database,
@@ -657,9 +669,7 @@ async fn replaceable(
     id: Uuid,
     revision: i64,
 ) -> Result<Value, ApiError> {
-    call.document_area("drive").await?;
-    let (row, _) = call.file(id, database.origin()).await?;
-    crate::tool::user_file(&row)?;
+    let row = version_source(call, id, database.origin()).await?;
     if row["current"] != true || row["trashed"] != false || row["revision"] != revision {
         return Err(STALE);
     }

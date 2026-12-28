@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { HardDrive, Database, ShieldCheck, Plus, Cloud, Network, Pencil } from "lucide-react";
 import { api } from "./api";
-import { tr, storageName } from "./i18n";
+import { decimal, tr, storageName } from "./i18n";
 import { StorageWizard } from "./storage-wizard";
 import "./storage.css";
 import { StorageEditor } from "./storage-editor";
@@ -248,10 +248,10 @@ const size = (n: number) =>
   n < 1024
     ? n + " B"
     : n < 1024 ** 2
-      ? (n / 1024).toFixed(1) + " KiB"
+      ? decimal(n / 1024, 1) + " KiB"
       : n < 1024 ** 3
-        ? (n / 1024 ** 2).toFixed(1) + " MiB"
-        : (n / 1024 ** 3).toFixed(1) + " GiB";
+        ? decimal(n / 1024 ** 2, 1) + " MiB"
+        : decimal(n / 1024 ** 3, 1) + " GiB";
 export function StorageUsage() {
   const [usage, setUsage] = useState<Usage | null>(null),
     [error, setError] = useState("");

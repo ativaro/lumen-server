@@ -1,4 +1,4 @@
-async page => {
+async (page, screenshot) => {
   // A meeting set for a time is a Termin in the calendar of the chat's members: setting it shows "Termin im Kalender" on
   // the meeting's card, that leads to the Termin, and the Termin leads back to the meeting ("Besprechung öffnen"). Calling
   // the meeting off takes both away. German and English, 1280 and 375 px. Mocked API, no server: the server's part
@@ -32,8 +32,9 @@ async page => {
       const start = new Date(body.starts);
       termin = { id: '81000000-0000-4000-8000-000000000001', calendar_id: calendar, title: body.title || 'Besprechung', description: 'Besprechung in „Gartenhaus“. Angesetzt von Anna.',
         start: start.toISOString(), end: new Date(+start + 30 * 60000).toISOString(), location: '', repeat: 'none', timezone: 'Europe/Zurich', reminder_minutes: 1, attendees: [], revision: 1,
-        meeting: { chat, id: meeting.id } };
-      return send({ id: meeting.id });
+        meeting: { chat, id: meeting.id }, can_move_meeting: true };
+      if (page.viewportSize().width === 1280) return send({ id: meeting.id });
+      return send({ id: meeting.id, calendar_failed: ['Ben'] });
     }
     if (path === '/api/meetings/80000000-0000-4000-8000-000000000001/end' && method === 'POST') { meeting = null; termin = null; return send({}); }
     // The calendar, as the server's calendar API gives it.
@@ -54,9 +55,9 @@ async page => {
   });
   const wide = () => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
   const words = {
-    de: { plan: 'Besprechung ansetzen', set: 'Ansetzen', hint: 'Alle im Chat bekommen eine Mitteilung und einen Termin im Kalender.', link: 'Termin im Kalender', back: 'Besprechung öffnen',
+    de: { plan: 'Besprechung ansetzen', set: 'Ansetzen', hint: 'Die Einladung erscheint im Chat. Falls ein Kalendereintrag fehlt, erfährst du es hier.', link: 'Termin im Kalender', back: 'Besprechung öffnen',
       off: 'Absagen', ask: 'Besprechung absagen?', gone: 'auch der Termin im Kalender', title: 'Quittenernte', notice: 'Dieser Termin gehört zu einer Besprechung im Chat.' },
-    en: { plan: 'Schedule a meeting', set: 'Schedule', hint: 'Everyone in the chat gets a notification and an event in the calendar.', link: 'Event in the calendar', back: 'Open meeting',
+    en: { plan: 'Schedule a meeting', set: 'Schedule', hint: 'The invitation appears in the chat. You’ll see here if any calendar event could not be added.', link: 'Event in the calendar', back: 'Open meeting',
       off: 'Cancel meeting', ask: 'Cancel the meeting?', gone: 'the event in the calendar too', title: 'Quince harvest', notice: 'This event belongs to a meeting in the chat.' },
   };
   const results = {};
@@ -77,12 +78,22 @@ async page => {
       await plan.click();
       const dialog = page.getByRole('dialog');
       await dialog.waitFor();
-      assert((await dialog.innerText()).includes(w.hint), 'The dialog says that everyone gets a Termin in the calendar: ' + await dialog.innerText());
+      assert((await dialog.innerText()).includes(w.hint), 'The dialog explains calendar feedback: ' + await dialog.innerText());
       await dialog.getByRole('textbox').first().fill(w.title);
       // Today in the evening, so it stands in the month the calendar opens with on any day of the year (the mock takes any time).
       const day = new Date(), pad = number => String(number).padStart(2, '0');
       await dialog.locator('input[name=starts]').fill(`${day.getFullYear()}-${pad(day.getMonth() + 1)}-${pad(day.getDate())}T18:00`);
       await dialog.getByRole('button', { name: w.set, exact: true }).click();
+      if (size.width === 1280) await dialog.waitFor({ state: 'detached', timeout: 4000 });
+      else {
+        const failed = language === 'de'
+          ? 'Die Einladung ist im Chat angekommen. Bei Ben hat der Kalendereintrag nicht geklappt.'
+          : 'The invitation arrived in the chat. The calendar event could not be added for Ben.';
+        await dialog.getByRole('status').filter({ hasText: failed }).waitFor({ timeout: 3000 });
+        assert(!await dialog.locator('form').count() && sent.length === 1, 'invited again or still offering to submit');
+        await screenshot?.('calendar-' + language + '-' + label);
+        await dialog.getByRole('button', { name: language === 'de' ? 'Schließen' : 'Close', exact: true }).click();
+      }
       // On a phone the info covers the chat: closed, it shows the card.
       const closing = page.locator('.ch-close');
       if (await closing.isVisible().catch(() => false)) await closing.click();
@@ -104,6 +115,20 @@ async page => {
       await back.waitFor();
       assert((await page.getByText(w.notice).count()) === 1, 'The Termin says it belongs to a meeting');
       assert(await back.getAttribute('href') === '/?app=chat&chat=' + chat + '&meeting=80000000-0000-4000-8000-000000000001', 'The way back leads into the meeting: ' + await back.getAttribute('href'));
+      const time = page.locator('.li-event-editor input[type=datetime-local]').first(), was = await time.inputValue();
+      const moves = page.getByText(language === 'de' ? 'Die Besprechung im Chat zieht mit um, auch in den Kalendern der anderen.'
+        : 'The meeting in the chat moves along, also in the calendars of the others.');
+      await time.fill('2099-01-12T18:00');
+      assert(await moves.isVisible(), 'The editor explains a shared move');
+      await page.locator('.li-time-options summary').click();
+      const zone = page.locator('input[list=calendar-timezones]');
+      await zone.fill('Europe/Zuric');
+      assert(await editor.isVisible() && !await moves.count() && !errors.length, 'An incomplete zone must keep the draft open: ' + errors.join('; '));
+      await zone.fill('Europe/Zurich');
+      assert(await time.inputValue() === '2099-01-12T18:00' && await moves.isVisible(), 'The draft and hint return with a valid zone');
+      await page.locator('.li-time-options summary').click();
+      await time.fill(was);
+      assert(!await moves.count(), 'No change, no shared move');
       one.termin = true;
       await page.lumenShot?.(language + '-' + label + '-termin');
       // 3. It stands in the calendar views without special handling.

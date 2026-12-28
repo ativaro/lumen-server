@@ -29,12 +29,22 @@ async (page, screenshot) => {
     if (path === '/api/me') return send({ user: anna, can_create: true });
     if (path === '/api/chats' && method === 'GET') return send({ chats: [head, garden].map(chat => ({ ...chat, unread: 0, last: null })), names });
     for (const chat of [head, garden]) {
+      if (path === '/api/chats/' + chat.id) await holds.history;
       if (path === '/api/chats/' + chat.id) return send({ ...chat, admin: false, messages: [], marks: [], reactions: [], links: [], names, pins: [], older: false, more: false, runs: chat === head ? runs : [] });
-      if (path === '/api/chats/' + chat.id + '/messages' && method === 'POST') { posted.push(request.postDataJSON()); return send({ seq: posted.length }); }
+      if (path === '/api/chats/' + chat.id + '/messages' && method === 'POST') {
+        if (fail.post) {
+          posted.push(request.postDataJSON());
+          if (posted.length === 1) return route.fulfill({ status: 200, body: 'not JSON' });
+          return refuse();
+        }
+        posted.push(request.postDataJSON()); return send({ seq: posted.length });
+      }
     }
     if (path === '/api/chats/' + head.id + '/lumen') {
       const body = request.postDataJSON();
       await holds.ask;
+      if (fail.ask === 'invalid') return route.fulfill({ status: 200, body: 'not JSON' });
+      if (fail.ask === 'away') return route.abort('internetdisconnected');
       if (fail.ask) return refuse();
       asked.push(body);
       runs.push({ task: '90000000-0000-4000-8000-0000000000' + String(asked.length).padStart(2, '0'), key: body.key, message: null, created: new Date().toISOString(), state: 'completed', question: body.prompt, result: 'Antwort.' });
@@ -76,15 +86,17 @@ async (page, screenshot) => {
   const shutColumn = async () => { if (await column.count()) await column.getByRole('button', { name: 'Nebenansicht schließen' }).click(); };
   /** What stands in the column about questions the server does not have. */
   const columnSays = async (...words) => { const text = await column.innerText(); return words.every(word => text.includes(word)); };
-  const fresh = async () => {
+  const fresh = async beforeHistory => {
     asked = []; posted = []; uploaded = []; runs = []; holds = {}; fail = {};
     await page.goto(origin + '/__blank');
     await page.evaluate(async () => {
       localStorage.clear(); sessionStorage.clear();
       for (const { name } of await indexedDB.databases()) await new Promise(done => { const gone = indexedDB.deleteDatabase(name); gone.onsuccess = gone.onerror = gone.onblocked = done; });
     });
+    const release = beforeHistory && hold('history');
     await page.goto(origin + '/?app=chat&chat=' + head.id);
     await input.waitFor();
+    if (release) { await main.locator('.ch-loading').waitFor({ state: 'detached' }); return release; }
     await page.waitForFunction(() => !document.querySelector('.ch-composer button[aria-label="Sprachnachricht aufnehmen"]')?.disabled);
   };
   const failures = [];
@@ -93,6 +105,34 @@ async (page, screenshot) => {
     catch (error) { failures.push(name + ': ' + String(error.message).split('\n')[0]); await screenshot?.('rot-' + name); }
   };
   await page.setViewportSize({ width: 1440, height: 900 });
+
+  const showHistory = await fresh(true);
+  fail.ask = 'away';
+  await input.fill('@Lumen nur für mich');
+  await input.press('Enter');
+  await column.getByText(/Wartet auf die Verbindung/).waitFor({ timeout: 5000 });
+  assert(await columnSays('nur für mich') && !posted.length && !await main.locator('.ch-stream').getByText(/nur für mich/).count(), 'private question outside the column');
+  showHistory();
+  await scenario('continue-before-history', async () => {
+    const show = await fresh(true);
+    await input.fill('@Lumen und zurück?');
+    await sendIt();
+    await until(() => asked.length, 'private question did not leave');
+    show();
+    assert(asked[0].continue_latest === true && !asked[0].after, 'previous conversation lost');
+  });
+
+  for (const privateQuestion of [true, false]) await scenario('invalid-reply-' + privateQuestion, async () => {
+    if (privateQuestion) fail.ask = 'invalid';
+    else fail.post = true;
+    const text = privateQuestion ? '@Lumen bleibt privat' : 'Bleibt im Ausgang';
+    await input.fill(text);
+    await sendIt();
+    await page.waitForTimeout(500);
+    const count = await page.evaluate(async id => (await import('/src/chat.tsx')).unsentCount(id), anna.id);
+    assert(count === 1 && posted.length === Number(!privateQuestion), 'lost entry or immediate retry');
+    assert((await (privateQuestion ? column : main.locator('.ch-stream')).innerText()).includes(text), 'words lost');
+  });
 
   await scenario('new-words-while-uploading', async () => {
     await picker.setInputFiles(file('Gehalt.txt'));

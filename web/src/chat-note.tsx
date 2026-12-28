@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { X } from "lucide-react";
 import { api } from "./api";
-import { locale, tr } from "./i18n";
+import { uiLanguage, tr } from "./i18n";
 import { liveStream } from "./live-refresh";
 import { Loading } from "./loading";
 import { NoteEditor, type Mark } from "./note-editor";
@@ -105,7 +105,7 @@ export function ChatNote({path, from, close}: {path: string; from: string; close
         <p role="status">{tr("Beendet, oder es gibt das nicht mehr.")}</p>
         {kept && <UnsavedText text={kept} action={fn => fn()} discard={() => { setKept(""); if (doc) drop(key, doc); }} />}
       </> : <>
-        <small>{[tr("Von {0}").replace("{0}", () => from), here.length ? tr("Auch hier: {0}").replace("{0}", () => new Intl.ListFormat(locale()).format(here)) : ""].filter(Boolean).join(" · ")}</small>
+        <small>{[tr("Von {0}").replace("{0}", () => from), here.length ? tr("Auch hier: {0}").replace("{0}", () => new Intl.ListFormat(uiLanguage()).format(here)) : ""].filter(Boolean).join(" · ")}</small>
         {!doc && !gone && <Loading />}
         {gone === "error" && <><p className="error" role="alert">{tr("Gerade nicht lesbar.")}</p><button type="button" className="secondary" onClick={() => void load()}>{tr("Noch einmal")}</button></>}
         {doc && <NoteEditor value={doc.body} readOnly={false} onChange={change} marks={marks} />}

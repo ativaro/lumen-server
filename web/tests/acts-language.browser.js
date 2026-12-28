@@ -4,6 +4,14 @@ async (page, screenshot) => {
   // English by an older version stays readable in both languages. Mocked API, no server.
   const origin = new URL(page.url()).origin;
   if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(origin)) throw Error('Synthetic loopback fixture required');
+  const us = await page.context().browser().newContext({locale:'en-US',timezoneId:'America/New_York'});
+  try {
+    await check(page, screenshot);
+    await check(await us.newPage());
+  } finally { await us.close(); }
+
+  async function check(page, screenshot) {
+  let chosen;
   await page.unrouteAll({ behavior: 'ignoreErrors' });
   const assert = (value, message) => { if (!value) throw Error(message); };
   const errors = [];
@@ -28,7 +36,7 @@ async (page, screenshot) => {
   const notices = [
     { id: 1, title: 'Änderung von Lumen', body: 'Mit deiner Erlaubnis erledigt.', source_key: 'act:q1' },
     { id: 2, title: 'Zurückgenommen: Ruhe bis 20.12.2026 um 08:00', body: 'Der alte Stand ist wiederhergestellt.', source_key: 'act:q2' },
-    { id: 3, title: 'Ruhe bis 20.12.2026 um 08:00', body: 'Die Notiz einer Person.', source_key: 'note:own-words' },
+    { id: 3, title: 'Ruhe bis 20.12.2026 um 08:00', body: 'Ruhe bis 21.12.2026 um 09:30', source_key: 'note:own-words' },
     // A request that waits for her yes: the others that wait and the time it lapses are written as the server writes them (`taskexec.rs`).
     { id: 4, title: 'Eine Einladung wartet auf deine Erlaubnis', body: 'Lumen möchte einen Gast in „Gartenhaus“ einladen und 2 weitere. Offen bis 26.12.2026, 14:03; ohne deine Erlaubnis kommt niemand dazu. Sieh dir im Auftrag in Lumen im Browser an, was der Gast sehen würde.', source_key: 'task-approval:t4' },
     { id: 5, title: 'Entwürfe weglegen', body: PARTLY.de, source_key: 'act:p1' },
@@ -45,20 +53,24 @@ async (page, screenshot) => {
     if (path === '/api/notifications/preferences') return send({ revision: 1, proactive_push: false });
     if (path === '/api/me') return send({ user: { id: '40000000-0000-4000-8000-000000000001', name: 'QA', csrf: 'synthetic', admin: false }, can_create: true });
     if (path === '/api/health') return send({ worker: true });
-    if (path === '/api/sync-preferences') return send({ profile: { language: 'de', appearance: 'glass' }, enabled: false, revision: 0 });
+    if (path === '/api/sync-preferences') return send({ profile: { language: chosen, appearance: 'glass' }, enabled: false, revision: 1 });
     if (path === '/api/events/stream') return route.fulfill({ contentType: 'text/event-stream', body: ': fixture\n\n' });
     if (['/api/code-library', '/api/conversations', '/api/project-collections'].includes(path)) return send({ items: [], next: null });
     if (['/api/tasks', '/api/services', '/api/services/mcp', '/api/documents', '/api/routines', '/api/vault/assistant/requests', '/api/vault/assistant/catalogue'].includes(path)) return send([]);
     return send({});
   });
   await page.setViewportSize({ width: 1440, height: 1000 });
+  const [first, second, until] = await page.evaluate(() => [20,21,26].map(day =>
+    new Date(2026,11,day).toLocaleDateString(undefined,{dateStyle:'medium'})));
+  const [eight, nine, two] = await page.evaluate(() => ['08:00','09:30','14:03'].map(time =>
+    new Date('2026-12-20T' + time).toLocaleTimeString(undefined,{timeStyle:'short'})));
   const texts = {
-    de: { quiet: 'Ruhe bis 20.12.2026 um 08:00', done: 'Ruhe bis 21.12.2026 um 09:30', only: 'Durch kommen nur Nachrichten aus: Umzug', all: 'Alle Mitteilungen warten bis dahin.', alarm: '„Weckt dich“ der Infrastruktur kommt trotzdem.', change: 'Änderung von Lumen', back: 'Zurückgenommen: Ruhe bis 20.12.2026 um 08:00', why: 'Warum?' },
-    en: { quiet: 'Quiet until 20 Dec 2026 at 08:00', done: 'Quiet until 21 Dec 2026 at 09:30', only: 'Only messages from these get through: Umzug', all: 'All notices wait until then.', alarm: 'An Infrastructure alarm set to “Wakes you” still comes through.', change: 'Change by Lumen', back: 'Taken back: Quiet until 20 Dec 2026 at 08:00', why: 'Why?' },
+    de: { quiet: 'Ruhe bis ' + first + ' um ' + eight, done: 'Ruhe bis ' + second + ' um ' + nine, only: 'Durch kommen nur Nachrichten aus: Umzug', all: 'Alle Mitteilungen warten bis dahin.', alarm: '„Weckt dich“ der Infrastruktur kommt trotzdem.', change: 'Änderung von Lumen', back: 'Zurückgenommen: Ruhe bis ' + first + ' um ' + eight, why: 'Warum?' },
+    en: { quiet: 'Quiet until ' + first + ' at ' + eight, done: 'Quiet until ' + second + ' at ' + nine, only: 'Only messages from these get through: Umzug', all: 'All notices wait until then.', alarm: 'An Infrastructure alarm set to “Wakes you” still comes through.', change: 'Change by Lumen', back: 'Taken back: Quiet until ' + first + ' at ' + eight, why: 'Why?' },
   };
   for (const language of ['en', 'de']) {
     const say = texts[language];
-    await page.evaluate(code => localStorage.setItem('lumen-language', code), language);
+    chosen = language;
     await page.goto(origin + '/?app=home');
     await page.getByRole('button', { name: language === 'en' ? 'Lumen is following up' : 'Lumen bleibt dran' }).click();
     const main = page.locator('#main-content');
@@ -73,8 +85,8 @@ async (page, screenshot) => {
     const other = main.locator('article', { has: page.getByRole('heading', { name: say.done, exact: true }) });
     await other.locator('summary').click();
     assert((await other.locator('.watch-why li').allTextContents())[0] === say.all, language + ': the reason of the step that waits for nobody');
-    // Date and hour of the title are said as this language writes them: no German format in the English list, like the other dates there.
-    if (language === 'en') assert(!(await main.innerText()).includes('20.12.2026'), 'no German date in the English list');
+    // The words follow the chosen language, the date stays in the region of this browser.
+    if (language === 'en') assert((await main.innerText()).includes(first), 'browser date in the English list');
     // A title an older version stored in English stays as it is.
     assert(await main.getByRole('heading', { name: 'Quiet until 19.12.2026 at 07:00', exact: true }).count() === 1, language + ': the older title stays');
     await screenshot?.('acts-language-' + language);
@@ -94,8 +106,8 @@ async (page, screenshot) => {
     assert(await main.getByRole('heading', { name: say.back, exact: true }).count() === 1, language + ': the notice of a step taken back');
     // The request that waits is said whole in her language, with the number of the others and the time in her way of writing it.
     const waits = language === 'en'
-      ? { title: 'An invitation is waiting for your permission', body: 'Lumen wants to invite a guest to “Gartenhaus” and 2 more. Open until 26 Dec 2026 at 14:03; without your permission nobody is added.' }
-      : { title: 'Eine Einladung wartet auf deine Erlaubnis', body: 'Lumen möchte einen Gast in „Gartenhaus“ einladen und 2 weitere. Offen bis 26.12.2026, 14:03; ohne deine Erlaubnis kommt niemand dazu.' };
+      ? { title: 'An invitation is waiting for your permission', body: 'Lumen wants to invite a guest to “Gartenhaus” and 2 more. Open until ' + until + ' at ' + two + '; without your permission nobody is added.' }
+      : { title: 'Eine Einladung wartet auf deine Erlaubnis', body: 'Lumen möchte einen Gast in „Gartenhaus“ einladen und 2 weitere. Offen bis ' + until + ' um ' + two + '; ohne deine Erlaubnis kommt niemand dazu.' };
     await main.getByRole('heading', { name: waits.title, exact: true }).waitFor();
     assert((await main.innerText()).includes(waits.body), language + ': the waiting request reads ' + (await main.innerText()).slice(0, 600));
     assert((await main.innerText()).includes(PARTLY[language]), language + ': the notice of a step done in part reads ' + (await main.innerText()).slice(0, 900));
@@ -108,7 +120,9 @@ async (page, screenshot) => {
     }
     await page.setViewportSize({ width: 1440, height: 1000 });
     // What another source wrote stays whatever the language is: the key of the notice tells the program's own words.
-    assert(await main.getByRole('heading', { name: 'Ruhe bis 20.12.2026 um 08:00', exact: true }).count() === 1, language + ': the title of another source is not translated');
+    assert(await main.getByRole('heading', { name: notices[2].title, exact: true }).count() === 1, language + ': the title of another source is not translated');
+    assert(await main.getByText(notices[2].body, {exact:true}).count() === 1, language + ': the original note text stays');
   }
   assert(!errors.length, 'page errors: ' + errors.join(' | '));
+  }
 }

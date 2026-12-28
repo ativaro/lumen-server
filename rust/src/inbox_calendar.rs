@@ -24,6 +24,8 @@ struct Target {
     protocol: String,
     #[serde(default = "ssl")]
     tls: String,
+    #[serde(default)]
+    reapprove: bool,
 }
 fn ssl() -> String {
     "ssl".into()
@@ -51,6 +53,33 @@ pub(crate) fn admin(tx: &RequestTransaction) -> Result<(), ApiError> {
         ));
     }
     Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Discovery {
+    domain: String,
+}
+
+/// Only the person who can enter new targets can ask for suggestions. No transaction
+/// stays open during DNS or HTTPS and nothing here grants access to a target.
+pub(crate) async fn discover(
+    State(db): State<Database>,
+    request: Request,
+) -> Result<Json<crate::mail_discovery::Discovery>, ApiError> {
+    let (headers, value, _) =
+        crate::notes::input(&db, request, 8192, Some(Scope::Area("inbox")), "inbox").await?;
+    let tx = db
+        .begin(&headers, &Method::POST, Scope::Area("inbox"))
+        .await?;
+    admin(&tx)?;
+    tx.commit().await?;
+    let body: Discovery = serde_json::from_value(value).map_err(|_| invalid())?;
+    let domain = body.domain.to_ascii_lowercase();
+    if !crate::mail_discovery::domain(&domain) {
+        return Err(invalid());
+    }
+    Ok(Json(crate::mail_discovery::lookup(&domain).await))
 }
 
 pub(crate) async fn allow_target(
@@ -92,9 +121,25 @@ pub(crate) async fn allow_target(
         .await?;
     admin(&tx)?;
     sqlx::query("RESET ROLE").execute(tx.connection()).await?;
-    let row: SqlJson<Value> = sqlx::query_scalar("INSERT INTO mail_targets(id,host,port,protocol,tls) VALUES($1,$2,$3,$4,$5) ON CONFLICT(host,port,protocol,tls) DO UPDATE SET revoked=false RETURNING to_jsonb(mail_targets)")
-        .bind(Uuid::new_v4()).bind(&host).bind(i32::from(body.port)).bind(&body.protocol).bind(&body.tls)
-        .fetch_one(tx.connection()).await?;
+    // Only an explicit approval may restore a revoked target, even if it was revoked
+    // after the account form loaded its list.
+    let row: SqlJson<Value> = sqlx::query_scalar(
+        "INSERT INTO mail_targets(id,host,port,protocol,tls) VALUES($1,$2,$3,$4,$5)
+        ON CONFLICT(host,port,protocol,tls) DO UPDATE SET revoked=false
+        WHERE NOT mail_targets.revoked OR $6 RETURNING to_jsonb(mail_targets)",
+    )
+    .bind(Uuid::new_v4())
+    .bind(&host)
+    .bind(i32::from(body.port))
+    .bind(&body.protocol)
+    .bind(&body.tls)
+    .bind(body.reapprove)
+    .fetch_optional(tx.connection())
+    .await?
+    .ok_or(ApiError(
+        StatusCode::FORBIDDEN,
+        "Dieses Mailziel ist nicht freigegeben.",
+    ))?;
     tx.commit().await?;
     Ok(Json(crate::drive::public_row(row)))
 }

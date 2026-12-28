@@ -1121,6 +1121,7 @@ class Between:
 
     def __init__(self, computer, hold, monkeypatch, path="/run"):
         self.reached, self.release, self.reply = threading.Event(), threading.Event(), None
+        self.requests = []
         between = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -1129,7 +1130,11 @@ class Between:
 
             def do_POST(self):
                 body = self.rfile.read(int(self.headers["content-length"]))
+                between.requests.append(self.path)
                 held = self.path == path and not between.reached.is_set()
+                if held and hold == "drop request":
+                    between.reached.set()
+                    return
                 if held and hold == "request":
                     between.reached.set()
                     between.release.wait(60)
@@ -1137,6 +1142,9 @@ class Between:
                                    headers={"Authorization": self.headers["authorization"], "content-type": "application/json"})
                 if held:
                     between.reply = reply
+                    if hold == "drop answer":
+                        between.reached.set()
+                        return
                     if hold == "answer":
                         between.reached.set()
                         between.release.wait(60)

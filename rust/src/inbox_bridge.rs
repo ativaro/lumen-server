@@ -107,8 +107,18 @@ impl Profile {
         }
         Ok(json!({"profile":self.id,"provider":"proton","senders":enabled,"default":default}))
     }
-    fn public(&self) -> Value {
-        json!({"id":self.id,"address":self.address,"senders":self.senders,"mail_login":self.mail_login,"dav_login":self.dav_login})
+    fn public(&self, installation: &str, address: &str) -> Value {
+        let login = |url: &str| {
+            let Some(path) = url.strip_prefix(&format!("{installation}/")) else {
+                return url.to_owned();
+            };
+            if path.starts_with(&format!("api/inbox/bridges/session/{}/", self.id)) {
+                format!("{address}/{path}")
+            } else {
+                url.to_owned()
+            }
+        };
+        json!({"id":self.id,"address":self.address,"senders":self.senders,"mail_login":login(&self.mail_login),"dav_login":login(&self.dav_login)})
     }
     fn bound(&self, account: &Value) -> bool {
         account["address"] == self.address
@@ -128,12 +138,13 @@ pub(crate) async fn available(
     State(db): State<Database>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
+    let address = db.request_address(&headers).await?;
     let mut tx = calendar_shared::begin(&db, &headers, &Method::GET).await?;
     crate::inbox_metadata::lock(&mut tx).await?;
     let entries = profiles()?
         .into_iter()
         .filter(|p| p.owner == tx.session.id)
-        .map(|p| p.public())
+        .map(|p| p.public(db.origin(), &address))
         .collect::<Vec<_>>();
     tx.commit().await?;
     Ok(Json(json!(entries)))
@@ -334,7 +345,9 @@ pub(crate) async fn connect(
             active = pool::confirm(&p, active.senders)?;
         }
         tx.commit().await?;
-        return Ok(Json(json!({"verified":true,"profile":active.public()})));
+        return Ok(Json(
+            json!({"verified":true,"profile":active.public(db.origin(), &db.request_address(&headers).await?)}),
+        ));
     }
     if active != p {
         return Err(CHOOSE);

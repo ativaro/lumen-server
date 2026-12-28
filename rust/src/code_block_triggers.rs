@@ -139,16 +139,16 @@ struct Enabled {
     #[serde(default)]
     pause_runs: bool,
 }
-/// Every activation check that needs no provider I/O, on the locked entry and trigger.
-async fn admit(
+pub(crate) async fn selection(
     tx: &mut RequestTransaction,
     id: Uuid,
-    body: &Enabled,
-    proof: &CodeTask,
+    revision: i64,
+    trigger_revision: i64,
+    enabled: bool,
 ) -> Result<(Value, Value, Value), ApiError> {
     let item = locked(tx, id).await?;
     let row = trigger(tx, &item, true).await?;
-    if item["revision"] != body.revision || row["revision"] != body.trigger_revision {
+    if item["revision"] != revision || row["revision"] != trigger_revision {
         return Err(conflict("Auslöser inzwischen geändert. Bitte neu laden."));
     }
     if item["archived"] == true {
@@ -156,22 +156,10 @@ async fn admit(
             "Der Code-Eintrag liegt im Papierkorb. Zuerst wiederherstellen.",
         ));
     }
-    if !body.enabled {
+    if !enabled {
         return Ok((item, row, Value::Null));
     }
     let plan = plan(&item)?;
-    crate::code_plan::labels(tx, &plan, proof)
-        .await
-        .map_err(|e| {
-            if e.0 == StatusCode::UNPROCESSABLE_ENTITY && e.1 == invalid().1 {
-                ApiError(
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    "Bitte alle Bausteine und Ziele einrichten.",
-                )
-            } else {
-                e
-            }
-        })?;
     if source(&plan)?.get("trigger").is_none() {
         return Err(ApiError(
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -179,7 +167,7 @@ async fn admit(
         ));
     }
     let tested: Option<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',id,'remote_proof',value->'remote_proof') FROM code_block_runs WHERE entry_id=$1 AND entry_revision=$2 AND testing AND state='completed' AND value->'plan'=$3 ORDER BY created DESC LIMIT 1")
-        .bind(id).bind(body.revision as i32).bind(SqlJson(&plan)).fetch_optional(tx.connection()).await?;
+        .bind(id).bind(revision as i32).bind(SqlJson(&plan)).fetch_optional(tx.connection()).await?;
     let tested = tested
         .ok_or(conflict(
             "Diese gespeicherte Fassung zuerst erfolgreich testen.",
@@ -190,6 +178,33 @@ async fn admit(
     }
     Ok((item, row, tested))
 }
+
+// Resolving labels may open a service account. Keep it on the execution side.
+async fn admit(
+    tx: &mut RequestTransaction,
+    id: Uuid,
+    body: &Enabled,
+    proof: &CodeTask,
+) -> Result<(Value, Value, Value), ApiError> {
+    let selected = selection(tx, id, body.revision, body.trigger_revision, body.enabled).await?;
+    if body.enabled {
+        let plan = plan(&selected.0)?;
+        crate::code_plan::labels(tx, &plan, proof)
+            .await
+            .map_err(|e| {
+                if e.0 == StatusCode::UNPROCESSABLE_ENTITY && e.1 == invalid().1 {
+                    ApiError(
+                        StatusCode::UNPROCESSABLE_ENTITY,
+                        "Bitte alle Bausteine und Ziele einrichten.",
+                    )
+                } else {
+                    e
+                }
+            })?;
+    }
+    Ok(selected)
+}
+
 pub(crate) async fn enable(
     State(db): State<Database>,
     Path(id): Path<String>,

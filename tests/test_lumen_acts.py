@@ -259,7 +259,7 @@ def house(monkeypatch, tmp_path):
 
     service_cipher()
     # `hold`: an event the house waits for before it answers a call; `asked` tells that it is waiting.
-    state = dict(temperature=21, light="off", calls=[], fail=False, hold=None, asked=threading.Event())
+    state = dict(temperature=21, light="off", requests=0, calls=[], fail=False, hold=None, asked=threading.Event())
     tools = [
         dict(name="GetLiveContext", description="Current states", inputSchema=dict(type="object", properties={}, additionalProperties=False),
              annotations=dict(readOnlyHint=True)),
@@ -277,6 +277,7 @@ def house(monkeypatch, tmp_path):
             pass
 
         def do_POST(self):
+            state["requests"] += 1
             value = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             assert self.headers.get("Authorization") == "Bearer synthetic-house"
             method, result = value["method"], {}
@@ -306,6 +307,7 @@ def house(monkeypatch, tmp_path):
             self.wfile.write(payload)
 
         def do_DELETE(self):
+            state["requests"] += 1
             self.send_response(204)
             self.send_header("Content-Length", "0")
             self.end_headers()

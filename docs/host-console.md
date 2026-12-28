@@ -11,5 +11,5 @@ The separate Rust service stays reachable even when the application restarts:
 [Setup, further commands, private releases and recovery](server-updates.md).
 The earlier local web interface `operator_console.py` has been removed. Desktop shortcuts
 to it that were already created are not a current entry point for updates.
-The independent [backup of older source installations](server-recovery.md)
-remains a separate operator procedure.
+Manage off-site copies under **Settings → Administration → Server backup**.
+See [server backup and recovery](server-recovery.md).

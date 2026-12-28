@@ -304,8 +304,8 @@ def test_only_the_sender_learns_who_cannot_see_it_and_may_let_them_read_it(peopl
     for who in (ben, cleo):
         assert not [row for row in links(who, chat, message) if "blind" in row or "share" in row]
 
-    def let_read(who, kind, thing, sent=message):
-        return who.client.post(f"{CHATS}/{chat}/messages/{sent}/access", json=ref(kind, thing))
+    def let_read(who, kind, thing, sent=message, **choice):
+        return who.client.post(f"{CHATS}/{chat}/messages/{sent}/access", json=ref(kind, thing) | choice)
 
     assert let_read(ben, "file", offer).status_code == 404, "not his message"
     assert let_read(anna, "file", drive(anna, "Anderes.txt", b"x")).status_code == 404, "not in the message"
@@ -314,7 +314,8 @@ def test_only_the_sender_learns_who_cannot_see_it_and_may_let_them_read_it(peopl
     ok(post(anna, chat, ref("project", house)))
     assert let_read(anna, "project", house, last(anna, chat)["id"]).status_code == 422, "a project has no button"
     assert ok(let_read(anna, "file", offer)) == dict(people=[cleo.id])
-    assert ok(let_read(anna, "folder", plans))["people"] and ok(let_read(anna, "folder", plans)) == dict(people=[])
+    assert sorted(ok(let_read(anna, "folder", plans, people=both))["people"]) == both
+    assert ok(let_read(anna, "folder", plans)) == dict(people=[])
     # The hint goes and they can read: the file here in the chat, the folder by an ordinary share of Drive.
     cards = mine()
     assert "blind" not in cards["file"] and "blind" not in cards["folder"]

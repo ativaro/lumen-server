@@ -1,0 +1,68 @@
+.backup-page, .restore-form, .backup-fields, .backup-connection, .backup-schedule, .backup-paper {
+  display: flex; flex-direction: column; gap: 16px; min-width: 0; overflow-wrap: anywhere;
+  font-size: 14px; line-height: 22px;
+}
+.backup-page > button { align-self: flex-start; }
+.backup-page :is(button,summary), .restore-form button, .restore-choice { min-height: 44px; }
+.backup-page button, .restore-form button, .restore-choice, .backup-ok,
+.backup-page h2, .backup-paper h3 { display: inline-flex; align-items: center; gap: 8px; }
+.backup-page button, .restore-form button, .restore-choice { justify-content: center; }
+.backup-page .inline-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.backup-page :is(svg, input[type=checkbox]), .restore-form svg { flex-shrink: 0; }
+.backup-page p, .restore-form p, .backup-page h3, .restore-form h3, .backup-page .settings-row h2 { margin: 0; }
+.backup-page h3, .restore-form h3 { font-size: 16px; font-weight: 500; }
+.backup-page :is(summary,small,dt), .restore-form :is(small,p), .backup-fields small, .backup-paper p { color: var(--muted); }
+.backup-page :is(small,dt), .restore-form small, .backup-fields small { font-size: 12px; line-height: 18px; font-weight: 400; }
+.backup-page summary { cursor: pointer; padding-block: 8px; }
+.backup-page details[open] > summary { color: var(--text); }
+.backup-page details > p { margin-block: 8px; }
+.backup-page details[open] { margin-bottom: 16px; }
+.backup-facts, .backup-times { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 16px; margin: 0; padding-block: 20px; }
+.backup-facts dd { display: grid; gap: 4px; margin: 4px 0 0; }
+.backup-page .backup-ok { color: var(--success); }
+.backup-page [role=alert], .restore-form .error, .backup-warning, .backup-warning small { color: var(--warning); }
+.backup-paper { margin-top: 24px; padding: 24px 0 8px; border-top: 1px solid var(--line); gap: 12px; }
+.backup-fields label, .backup-file, .backup-place span, .stand-details { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.backup-fields input:not([type=checkbox]), .backup-fields select, .backup-file input {
+  width: 100%; min-width: 0; font: inherit; font-weight: 400; min-height: 44px;
+  color: var(--text); background: var(--window); padding: 8px 12px; border-radius: var(--radius); border: 1px solid var(--line);
+}
+.backup-fields { margin-block: 12px; }
+.backup-page fieldset, .restore-form fieldset { padding: 0; margin: 0; min-width: 0; border: 0; }
+.backup-schedule legend, .restore-form legend { font-size: 16px; font-weight: 500; margin-bottom: 12px; }
+.backup-times { padding-block: 0; }
+.backup-page .backup-check, .restore-form .backup-option { display: flex; flex-direction: row; gap: 12px; align-items: center; min-height: 44px; cursor: pointer; }
+.backup-check input, .backup-option input { accent-color: var(--accent); height: 18px; width: 18px; flex-shrink: 0; margin: 0; }
+.backup-connection { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); }
+.backup-page :focus-visible, .restore-form :focus-visible, .restore-choice:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.installation-auth .auth-form > :is(.restore-choice,.restore-wait) { margin: 12px 0 0; width: 100%; }
+.installation-auth .restore-form h2 { margin: 0; line-height: 1.25; outline: none; }
+.restore-form h3 { margin-top: 8px; }
+.restore-form ul { margin: 0; padding-inline-start: 20px; }
+.restore-form li + li { margin-top: 8px; }
+.restore-steps { display: flex; flex-wrap: wrap; gap: 8px 16px; padding: 0; margin: 8px 0; }
+.restore-steps li, .restore-steps li + li { display: flex; gap: 4px; align-items: center; font-size: 12px; color: var(--muted); margin: 0; }
+.restore-steps span { display: grid; place-items: center; border-radius: 50%; background: var(--soft); width: 22px; height: 22px; }
+.restore-steps [aria-current] { color: var(--text); font-weight: 500; }
+.restore-steps [aria-current] span { color: var(--on-accent); background: var(--accent); }
+.backup-place { display: flex; align-items: center; gap: 12px; border-block: 1px solid var(--line); padding-block: 16px; }
+.restore-form .backup-option { padding: 12px 0; border-bottom: 1px solid var(--line); }
+.backup-warning small { display: block; }
+.backup-print { display: none; }
+@media(max-width: 940px) {
+  .backup-facts,.backup-times,.backup-connection { grid-template-columns: minmax(0,1fr); }
+  .backup-facts div { display:flex; flex-wrap:wrap; align-items:baseline; gap:4px 12px; justify-content:space-between; }
+  .backup-facts dd { margin: 0; }
+  .backup-target .settings-row { flex-wrap: wrap; gap: 16px; }
+}
+@media(max-width: 540px) {
+  .backup-page .inline-actions button, .backup-target .settings-row button, .backup-page > button { width:100%; }
+  .restore-steps { display: grid; grid-template-columns: 1fr 1fr; }
+}
+@media print {
+  body:has(> .backup-print) { overflow: visible; height: auto; background: white; }
+  body:has(> .backup-print) > :not(.backup-print) { display: none !important; }
+  .backup-print { display: block; color: black; font: 11pt/1.4 system-ui; overflow-wrap: anywhere; }
+  .backup-print h2 { margin: 12pt 0 0; font-size: 11pt; }
+  .backup-print code { white-space: pre-wrap; }
+}

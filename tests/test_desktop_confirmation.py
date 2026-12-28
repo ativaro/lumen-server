@@ -4,11 +4,12 @@ Afterwards nothing is signed out or locked: Lumen answers as before and only pro
 click in her browser. Connections that exist when this arrives start their 30 days then (migration 296).
 """
 import hashlib
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from uuid import uuid4
 
 import pytest
+from fastapi import HTTPException
 
 import database
 import native_worker
@@ -192,6 +193,91 @@ def test_after_she_confirmed_again_a_wake_of_that_conversation_reaches_her_compu
             db.execute("UPDATE devices SET seat_hash=NULL WHERE id=%s", (device,))
         barred(woken, device, "Programm")
         assert len(host.requests) == 1
+
+
+def exported(owner):
+    """A desktop whose programs may only give Lumen tasks: no notes, no mail, no files."""
+    made = owner.post("/api/devices", json={"name": "Programm", "capabilities": ["tasks"]})
+    assert made.status_code == 200, made.text
+    return made.json()
+
+
+def test_what_a_program_has_woken_keeps_to_the_rights_of_its_desktop(isolated_database, rust_server):
+    """The token a program holds is no word of hers: what it has woken may no more than its own turn, nor what that wakes."""
+    owner, _ = account()
+    no_quiet(owner)
+    note = owner.post("/api/documents", json=dict(kind="note", title="Frist", body="Vertrag endet bald", ai_allowed=True)).json()
+
+    def read(turn):
+        return tool_dispatch.invoke(turn, "lumen_notes_read", {"id": note["id"]})["body"]
+
+    token = exported(owner)["token"]
+    # A refused call ends the tools of its turn, so each turn is one of its own.
+    for turn in (running(token), woken_by(running(token)), woken_by(woken_by(running(token)))):
+        with pytest.raises(HTTPException):
+            read(turn)
+    # What she asked herself has her rights when it is woken, as before.
+    assert read(woken_by(running(pair(owner)["seat_token"]))) == "Vertrag endet bald"
+
+
+def test_a_program_wakes_nothing_more_once_she_has_disconnected_its_desktop(isolated_database, rust_server):
+    owner, _ = account()
+    no_quiet(owner)
+    desktop = exported(owner)
+    program = running(desktop["token"])
+    at = (datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat()
+    wake = tool_dispatch.invoke(program, "lumen_wake", {"action": "set", "titel": "Nachsehen", "auftrag": "Sieh nach.", "at": at})
+    finish(program["id"])
+    assert owner.delete(f"/api/devices/{desktop['id']}").status_code == 200
+    with connection() as db:
+        db.execute("UPDATE routines SET next_run=now()-interval '1 minute' WHERE id=%s", (wake["id"],))
+    native_worker.routine_tick(datetime.now(timezone.utc))
+    with connection() as db:
+        assert db.execute("SELECT count(*) n FROM tasks WHERE routine_id=%s", (wake["id"],)).fetchone()["n"] == 0
+        stopped = db.execute("SELECT enabled,project_error,revision FROM routines WHERE id=%s", (wake["id"],)).fetchone()
+        told = db.execute("SELECT title,body FROM notifications WHERE source_key=%s", (f"wake.stopped:{wake['id']}",)).fetchall()
+    # She learns once that it stopped and what to do, instead of waiting for it in vain.
+    assert not stopped["enabled"] and "neues Gespräch" in stopped["project_error"]
+    assert [(notice["title"], notice["body"]) for notice in told] == [("„Nachsehen“ angehalten", stopped["project_error"])]
+    again = owner.patch(f"/api/routines/{wake['id']}", json={"enabled": True, "revision": stopped["revision"]})
+    assert again.status_code == 403 and "neues Gespräch" in again.json()["detail"]
+
+
+def test_lumen_promises_no_wake_where_nothing_is_woken_any_more(isolated_database, rust_server):
+    """She goes on by herself in a conversation a program began on a desktop she has disconnected since."""
+    owner, _ = account()
+    no_quiet(owner)
+    desktop = exported(owner)
+    program = running(desktop["token"])
+    finish(program["id"])
+    wake = {"action": "set", "titel": "Morgen", "auftrag": "Erinnere sie.", "at": (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()}
+
+    def hers(parent):
+        made = owner.post("/api/tasks", json=dict(prompt="Erinnere mich.", idempotency_key=str(uuid4()), **parent))
+        assert made.status_code == 200, made.text
+        with connection() as db:
+            turn = db.execute("""UPDATE tasks SET state='running',tools_enabled=true,lease_until=now()+interval '10 minutes'
+                WHERE id=%s RETURNING *""", (made.json()["id"],)).fetchone()
+        assert turn["watched"] and turn["tool_device_id"] is None
+        return turn
+
+    there = {"parent_id": str(program["id"])}
+    kept = hers(there)
+    made = tool_dispatch.invoke(kept, "lumen_wake", wake)
+    finish(kept["id"])
+    assert owner.delete(f"/api/devices/{desktop['id']}").status_code == 200
+    # A refused call ends the tools of its turn, so each is one of its own.
+    for call in (wake, {"action": "change", "id": made["id"], "titel": "Übermorgen"}):
+        turn = hers({"parent_id": str(kept["id"])})
+        kept = turn
+        with pytest.raises(HTTPException, match="neues Gespräch"):
+            tool_dispatch.invoke(turn, "lumen_wake", call)
+        finish(turn["id"])
+    with connection() as db:
+        assert db.execute("SELECT count(*) n FROM routines").fetchone()["n"] == 1
+    # What is set can still be ended there, and a new conversation takes the reminder.
+    tool_dispatch.invoke(hers({"parent_id": str(kept["id"])}), "lumen_wake", {"action": "end", "id": made["id"]})
+    assert tool_dispatch.invoke(hers({}), "lumen_wake", wake)["id"] != made["id"]
 
 
 def test_a_repeat_of_what_she_asked_while_it_was_over_is_watched_once_she_confirmed(isolated_database, rust_server):

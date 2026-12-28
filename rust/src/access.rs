@@ -40,9 +40,10 @@ mod photo_publish;
 mod project;
 mod push;
 mod routine_jobs;
+pub(crate) mod server_addresses;
 mod share;
 mod tool;
-pub(crate) use tool::{ToolCall, Yes, confirmation_authority, leased, mark, outlives, unstopped};
+pub(crate) use tool::{ToolCall, Yes, confirmation_authority, leased, outlives, unstopped};
 pub(crate) use worker::StepLock;
 mod transfer;
 mod upload;
@@ -55,6 +56,7 @@ mod storage_admin;
 #[derive(Debug, PartialEq, Eq)]
 pub enum Error {
     Login,
+    AccountChanged,
     Origin,
     Csrf,
     Device,
@@ -72,6 +74,10 @@ impl Error {
     pub fn response(&self) -> (StatusCode, &'static str) {
         match self {
             Self::Login => (StatusCode::UNAUTHORIZED, "Bitte anmelden."),
+            Self::AccountChanged => (
+                StatusCode::PRECONDITION_FAILED,
+                "Das Konto hat sich geändert. Bitte neu laden.",
+            ),
             Self::Origin => (StatusCode::FORBIDDEN, "Ungültiger Ursprung."),
             Self::Csrf => (
                 StatusCode::FORBIDDEN,
@@ -1134,16 +1140,11 @@ impl Database {
         scope: Scope<'_>,
     ) -> Result<RequestTransaction, Error> {
         let write = !matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS);
-        if write && single_header(headers, "origin") != Some(self.origin.as_str()) {
-            return Err(Error::Origin);
+        if write {
+            self.check_origin(headers).await?;
         }
         let hash = digest(session_cookie(headers)?);
-        self.session(
-            &hash,
-            write.then(|| single_header(headers, "x-lumen-csrf").unwrap_or("")),
-            scope,
-        )
-        .await
+        self.session(&hash, Some((headers, write)), scope).await
     }
 
     /// A RAM-only Vault grant holds a digest of an already authenticated session, never its cookie.
@@ -1255,7 +1256,7 @@ impl Database {
     async fn session(
         &self,
         hash: &str,
-        request_csrf: Option<&str>,
+        request: Option<(&HeaderMap, bool)>,
         scope: Scope<'_>,
     ) -> Result<RequestTransaction, Error> {
         // The pool role is restored in the same round trip as BEGIN.
@@ -1263,19 +1264,17 @@ impl Database {
         let tx = self
             .begin_with(Some("BEGIN; RESET ROLE".into_sql_str()))
             .await?;
-        self.session_transaction(tx, hash, request_csrf, scope, false)
+        self.session_transaction(tx, hash, request, scope, false)
             .await
     }
 
     /// Reauthenticate on an existing transaction without waiting for another pool slot/user lock.
     pub(crate) async fn refresh_browser(
         &self,
-        request: RequestTransaction,
+        mut request: RequestTransaction,
         headers: &HeaderMap,
     ) -> Result<RequestTransaction, Error> {
-        if single_header(headers, "origin") != Some(self.origin.as_str()) {
-            return Err(Error::Origin);
-        }
+        self.check_origin_on(headers, request.connection()).await?;
         let actor = request.session.id;
         let hash = session_hash(headers)?;
         let automation_origin = request.automation_origin;
@@ -1283,7 +1282,7 @@ impl Database {
             .session_transaction(
                 request.transaction,
                 &hash,
-                Some(single_header(headers, "x-lumen-csrf").unwrap_or("")),
+                Some((headers, true)),
                 Scope::Profile,
                 true,
             )
@@ -1299,7 +1298,7 @@ impl Database {
         &self,
         mut tx: Transaction<'static, Postgres>,
         hash: &str,
-        request_csrf: Option<&str>,
+        request: Option<(&HeaderMap, bool)>,
         scope: Scope<'_>,
         scoped: bool,
     ) -> Result<RequestTransaction, Error> {
@@ -1322,10 +1321,22 @@ impl Database {
             .bind(hash).fetch_optional(&mut *tx).await?.ok_or(Error::Login)?;
         let browser_scoped = row.try_get::<Option<String>, _>("scoped")?.is_some();
         let csrf: String = row.try_get("csrf")?;
-        if request_csrf.is_some_and(|value| !bool::from(value.as_bytes().ct_eq(csrf.as_bytes()))) {
-            return Err(Error::Csrf);
-        }
         let id: Uuid = row.try_get("id")?;
+        if let Some((headers, write)) = request {
+            // The cookie can change in another tab. The page may narrow its session, never select a user.
+            if headers.contains_key("x-lumen-account")
+                && single_header(headers, "x-lumen-account").and_then(|s| s.parse().ok())
+                    != Some(id)
+            {
+                return Err(Error::AccountChanged);
+            }
+            if write {
+                let supplied = single_header(headers, "x-lumen-csrf").unwrap_or("");
+                if !bool::from(supplied.as_bytes().ct_eq(csrf.as_bytes())) {
+                    return Err(Error::Csrf);
+                }
+            }
+        }
         let mut session = Session {
             id,
             name: row.try_get("name")?,
@@ -1454,7 +1465,7 @@ pub(crate) fn paired_hash(headers: &HeaderMap) -> Result<String, Error> {
     Ok(digest(token))
 }
 
-fn single_header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+pub(crate) fn single_header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     let mut values = headers.get_all(name).iter();
     let value = values.next()?.to_str().ok()?;
     if values.next().is_some() {

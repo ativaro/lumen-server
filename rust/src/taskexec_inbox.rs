@@ -471,7 +471,11 @@ fn python_iso(value: Timestamp) -> String {
     )
 }
 
-async fn calendar(tx: &mut RequestTransaction, now: Timestamp) -> Result<(), ApiError> {
+async fn calendar(
+    tx: &mut RequestTransaction,
+    now: Timestamp,
+    restored: Option<Timestamp>,
+) -> Result<(), ApiError> {
     let delivery = notification_delivery::settings(tx).await?;
     let actor = tx.session.id;
     let mut cursor: Option<Uuid> = None;
@@ -523,7 +527,7 @@ async fn calendar(tx: &mut RequestTransaction, now: Timestamp) -> Result<(), Api
                 let Some((due, start)) = crate::notification_sources::timing(&appointment) else {
                     continue;
                 };
-                if start <= now || due > horizon {
+                if start <= now || due > horizon || restored.is_some_and(|cut| due <= cut) {
                     continue;
                 }
                 let occurrence = appointment["occurrence_key"].as_str().ok_or_else(invalid)?;
@@ -581,7 +585,12 @@ async fn calendar(tx: &mut RequestTransaction, now: Timestamp) -> Result<(), Api
     }
 }
 
-async fn reminders(db: &Database, actor: Uuid, now: Timestamp) -> Result<(), ApiError> {
+async fn reminders(
+    db: &Database,
+    actor: Uuid,
+    now: Timestamp,
+    restored: Option<Timestamp>,
+) -> Result<(), ApiError> {
     let mut tx = owner(db, actor).await?;
     let Some(pref) = stored_preferences(&mut tx).await? else {
         return Ok(tx.commit().await?);
@@ -612,7 +621,7 @@ async fn reminders(db: &Database, actor: Uuid, now: Timestamp) -> Result<(), Api
         }
     }
     if pref.notify_calendar {
-        calendar(&mut tx, now).await?;
+        calendar(&mut tx, now, restored).await?;
     }
     Ok(tx.commit().await?)
 }
@@ -622,6 +631,7 @@ async fn account_owner(
     actor: Uuid,
     pref: &Preferences,
     now: Timestamp,
+    restored: Option<Timestamp>,
 ) -> Result<(), ApiError> {
     let mut tx = owner(db, actor).await?;
     let accounts: Vec<Uuid> =
@@ -638,7 +648,7 @@ async fn account_owner(
             tx.commit().await?;
         }
     }
-    reminders(db, actor, now).await?;
+    reminders(db, actor, now, restored).await?;
     if pref.auto_analyze || pref.relevant() {
         analysis_notices(db, actor, pref, now).await?;
     }
@@ -649,10 +659,18 @@ async fn notices(db: &Database, now: Timestamp) -> Result<(), ApiError> {
     let mut tx = db.worker_transaction().await?;
     let users: Vec<(Uuid, SqlJson<Value>, i32)> = sqlx::query_as(concat!("SELECT p.owner_id,p.payload,p.revision FROM inbox_preferences p JOIN users u ON u.id=p.owner_id WHERE u.active AND (p.processed_at IS NULL OR p.processed_at<$1::text::timestamptz-interval '1 minute' OR ", new_mail!(), ") AND (coalesce((p.payload->>'notify_mail')::boolean,false) OR coalesce((p.payload->>'notify_calendar')::boolean,false) OR coalesce((p.payload->>'notify_followup')::boolean,false) OR coalesce((p.payload->>'auto_analyze')::boolean,false)) ORDER BY p.processed_at NULLS FIRST,p.owner_id LIMIT 20"))
         .bind(now.to_string()).fetch_all(&mut *tx).await?;
+    // Read once under the clock's role. Neither the private calendar nor its
+    // exceptions need rewriting, and each future occurrence keeps its own key.
+    let restored = if users.is_empty() {
+        None
+    } else {
+        sqlx::query_scalar::<_,String>(r#"SELECT to_char(seen AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') FROM service_health WHERE name='server-restored'"#)
+            .fetch_optional(&mut *tx).await?.map(|t| t.parse().map_err(|_|invalid())).transpose()?
+    };
     tx.commit().await?;
     for (actor, payload, revision) in users {
         let result = match Preferences::parse(revision, payload.0) {
-            Ok(pref) => account_owner(db, actor, &pref, now).await,
+            Ok(pref) => account_owner(db, actor, &pref, now, restored).await,
             Err(error) => Err(error),
         };
         let mut tx = db.mcp_actor(actor).await?;

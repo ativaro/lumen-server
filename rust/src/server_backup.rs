@@ -1,108 +1,40 @@
-//! Only the status and a request to start the existing full backup cross this directory.
-//! Repository contents, credentials, unit names and the restore operation stay on the device.
+//! Only an administrator's browser can ask for a sheet. Recovery has a
+//! separate, mutually exclusive authority: the unused first-owner link.
+use crate::{
+    access::Database,
+    api::{ApiError, invalid},
+    server_updates,
+};
 use axum::{
     Json,
     body::Bytes,
     extract::State,
     http::{HeaderMap, Method, StatusCode},
 };
-use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{
-    fs, io,
-    path::{Path, PathBuf},
-    time::{SystemTime, UNIX_EPOCH},
-};
 
-use crate::{access::Database, api::ApiError};
-
-pub mod device;
-
-#[derive(Debug, Default, Deserialize, Serialize)]
-struct Job {
-    running: bool,
-    failed: bool,
-    finished: Option<u64>,
-    last_success: Option<u64>,
-    next: Option<u64>,
-}
-
-#[derive(Debug, Deserialize, Serialize)]
-struct Report {
-    generation: uuid::Uuid,
-    device: String,
-    observed: u64,
-    full: Job,
-    database: Option<Job>,
-    start_failed: bool,
-}
-
-fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
-}
-
-fn read_report(dir: &Path) -> io::Result<Report> {
-    serde_json::from_slice(&fs::read(dir.join("status.json"))?).map_err(io::Error::other)
-}
-
-const UNAVAILABLE: ApiError = ApiError(
-    StatusCode::SERVICE_UNAVAILABLE,
-    "Das Sicherungsgerät ist nicht erreichbar.",
-);
-const BUSY: ApiError = ApiError(StatusCode::CONFLICT, "Eine Serversicherung läuft bereits.");
-
-fn fresh(report: &Report) -> bool {
-    now()
-        .checked_sub(report.observed)
-        .is_some_and(|age| age <= 90)
-}
-
-// Concurrent submissions for one generation publish a single complete request.
-fn request_start(dir: &Path, generation: uuid::Uuid) -> Result<(), ApiError> {
-    use std::io::Write;
-    use std::os::unix::fs::PermissionsExt;
-    let mut request =
-        tempfile::NamedTempFile::new_in(dir.join("requests")).map_err(|_| UNAVAILABLE)?;
-    write!(request, "{generation}").map_err(|_| UNAVAILABLE)?;
-    request
-        .as_file()
-        .set_permissions(fs::Permissions::from_mode(0o644))
-        .map_err(|_| UNAVAILABLE)?;
-    match request.persist_noclobber(dir.join("requests/start")) {
-        Ok(_) => Ok(()),
-        Err(e) if e.error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
-        Err(_) => Err(UNAVAILABLE),
-    }
-}
-
-fn inspect(dir: &Path, start: Option<uuid::Uuid>) -> Result<Value, ApiError> {
-    let report = read_report(dir).map_err(|_| UNAVAILABLE)?;
-    let online = fresh(&report);
-    let marker = dir.join("requests/start");
-    if let Some(generation) = start {
-        if !online {
-            return Err(UNAVAILABLE);
-        }
-        if report.full.running {
-            return Err(BUSY);
-        }
-        if generation != report.generation {
-            return Err(ApiError(
-                StatusCode::CONFLICT,
-                "Der Sicherungsstand hat sich geändert. Bitte erneut prüfen.",
-            ));
-        }
-        if !dir.join("starting").try_exists().map_err(|_| UNAVAILABLE)? {
-            request_start(dir, generation)?;
+pub(crate) async fn request(data: Value) -> Result<Value, ApiError> {
+    let status = matches!(
+        data["action"].as_str().ok_or_else(invalid)?,
+        "availability" | "status"
+    );
+    if server_updates::backup_service() {
+        match server_updates::exchange(json!({"action":"backup","request":data})).await {
+            Err(ApiError(StatusCode::SERVICE_UNAVAILABLE, _)) => {}
+            result => return result,
         }
     }
-    let requested = start.is_some()
-        || marker.try_exists().map_err(|_| UNAVAILABLE)?
-        || dir.join("starting").try_exists().map_err(|_| UNAVAILABLE)?;
-    Ok(json!({"configured": true, "online": online, "requested": requested, "report": report}))
+    // A Docker installation has the update service: without an answer, the pages say that and not "not yet".
+    if status && server_updates::local_installation() {
+        Ok(json!({"available":false,"waiting":true}))
+    } else if status {
+        Ok(json!({"available":false}))
+    } else {
+        Err(ApiError(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Der Dienst für die Serversicherung ist nicht erreichbar.",
+        ))
+    }
 }
 
 pub(crate) async fn endpoint(
@@ -115,29 +47,28 @@ pub(crate) async fn endpoint(
         .await?
         .commit()
         .await?;
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Start {
-        generation: uuid::Uuid,
-    }
-    let start = if method == Method::POST {
-        Some(
-            serde_json::from_slice::<Start>(&body)
-                .map_err(|_| crate::api::invalid())?
-                .generation,
-        )
+    let data = if method == Method::GET {
+        json!({"action":"status"})
     } else {
-        None
+        let data: Value = serde_json::from_slice(&body).map_err(|_| invalid())?;
+        if !matches!(
+            data["action"].as_str(),
+            Some(
+                "check"
+                    | "add"
+                    | "sheet"
+                    | "run"
+                    | "policy"
+                    | "remove"
+                    | "confirm"
+                    | "credentials"
+                    | "inspect"
+                    | "reconnect"
+            )
+        ) {
+            return Err(invalid());
+        }
+        data
     };
-    let Some(dir) = std::env::var_os("LUMEN_SERVER_BACKUP_CONTROL") else {
-        return if start.is_some() {
-            Err(UNAVAILABLE)
-        } else {
-            Ok(Json(json!({"configured": false})))
-        };
-    };
-    tokio::task::spawn_blocking(move || inspect(&PathBuf::from(dir), start))
-        .await
-        .map_err(|_| UNAVAILABLE)?
-        .map(Json)
+    Ok(Json(request(data).await?))
 }

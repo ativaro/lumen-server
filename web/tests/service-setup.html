@@ -23,7 +23,7 @@ const entries=()=>[...listed.entries,plain].map(({guide,...entry})=>{
   const own=state.connections.filter(c=>c.oauth===!keyed&&(asks?c.entry===entry.id:c.url===entry.url));
   const finished=c=>keyed?c.allow_tools:c.oauth_ready&&(app||c.allow_tools);
   const found=own.find(c=>!finished(c)&&(asks||c.allow_tools!==app&&same(c.scopes,entry.scopes)));
-  return {...entry,https:!!(steps?.https||entry.https),steps:steps?.steps??null,token_auth:steps?.token_auth??null,
+  return {...entry,notice:steps?.notice,https:!!(steps?.https||entry.https),steps:steps?.steps??null,token_auth:steps?.token_auth??null,
     ...(asks?{saved:found?{id:found.id,revision:found.revision,origin:new URL(found.url).origin}:null}:{}),
     missing:[...(entry.url.startsWith('{}')?[]:[new URL(entry.url).origin]),...(entry.targets??[]),...(steps?.targets??[])].filter(target=>!state.allowed.has(target)),
     connected:own.some(finished),unfinished:found?.id??null};});

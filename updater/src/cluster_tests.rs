@@ -136,7 +136,7 @@ fn pretend(tags: [&str; 6]) -> Value {
     objects["service/synthetic-web"] =
         json!({"kind": "Service", "spec": {"selector": {"app": "synthetic-app"}}});
     json!({
-        "objects": objects, "calls": 0, "log": [], "violations": [], "broken": [], "marker": false,
+        "updater_pod": images["updater"], "objects": objects, "calls": 0, "log": [], "violations": [], "broken": [], "marker": false,
         "active": 0, "free": 90_000_000u64, "pg_dump": false,
         "databases": {"lumen": digest_text(tags[0])},
     })
@@ -196,7 +196,7 @@ fn pod_of(world: &Value, object: &Value) -> Value {
 }
 
 fn running_pods(world: &Value, app: &str) -> Vec<Value> {
-    world["objects"]
+    let mut pods: Vec<_> = world["objects"]
         .as_object()
         .unwrap()
         .values()
@@ -204,7 +204,17 @@ fn running_pods(world: &Value, app: &str) -> Vec<Value> {
             o["spec"]["selector"]["matchLabels"]["app"] == app && o["spec"]["replicas"] != 0
         })
         .map(|o| pod_of(world, o))
-        .collect()
+        .collect();
+    if app == "synthetic-updater"
+        && let Some(target) = pods.first_mut()
+        && target["spec"]["containers"][0]["image"] != world["updater_pod"]
+    {
+        target["metadata"]["name"] = json!("synthetic-updater-1");
+        let mut live = world["objects"]["deployment/synthetic-updater"].clone();
+        live["spec"]["template"]["spec"]["containers"][0]["image"] = world["updater_pod"].clone();
+        pods.push(pod_of(world, &live));
+    }
+    pods
 }
 
 /// A real `psql` in the container the world names; `None` without one.
@@ -295,14 +305,21 @@ fn database(world: &mut Value, command: &[String], input: &[u8]) -> (i32, String
         return real;
     }
     let booking = named;
+    if step == 2 && world["full_at_copy"] == true {
+        return (3, String::new(), "ERROR: no space left on device".into());
+    }
     // A session that stays on `lumen`: the copy and the renaming refuse.
     if let Some(left @ 1..) = world["in_use"].as_u64()
         && step == 2
     {
         world["in_use"] = json!(left - 1);
+        if left == 1 && world["interrupt_after_refusal"] == true {
+            world["dead"] = json!(true);
+        }
         let said = "ERROR:  database \"lumen\" is being accessed by other users";
         return (3, String::new(), said.into());
     }
+    let missing = world["lost_copy"] == true;
     let databases = world["databases"].as_object_mut().unwrap();
     let (copy, failed) = (
         format!("lumen_update_{booking}_before"),
@@ -324,6 +341,9 @@ fn database(world: &mut Value, command: &[String], input: &[u8]) -> (i32, String
             (0, "copied\n".into(), String::new())
         }
         _ => {
+            if missing {
+                databases.remove(&copy);
+            }
             if !(databases.contains_key(&failed) && !databases.contains_key(&copy)) {
                 let Some(data) = databases.remove(&copy) else {
                     return (
@@ -432,6 +452,12 @@ fn answer_call(
                     world["objects"][APP]["metadata"]["resourceVersion"] = json!("rival");
                 }
             }
+            if object == "deployment/synthetic-updater"
+                && world["refuse_return"] == true
+                && ops[1]["value"] != image("updater", "f2")
+            {
+                return fail("temporarily unavailable");
+            }
             let mut changed = world["objects"][&object].clone();
             for op in &ops {
                 let path = op["path"].as_str().unwrap();
@@ -517,6 +543,9 @@ fn answer_call(
                 && ops[1]["value"] == 1
             {
                 let by = digest_in(world, &object, "api");
+                if by == digest_text("a2") {
+                    world["executions"] = json!(world["executions"].as_u64().unwrap_or(0) + 1);
+                }
                 let sql = format!("UPDATE migrated SET by = '{by}' WHERE by < '{by}'");
                 if query(world, &sql).is_none()
                     && world["databases"]["lumen"].as_str() < Some(by.as_str())
@@ -526,8 +555,12 @@ fn answer_call(
             }
             // Kubernetes ends the old update service once a new one is ready.
             if image && object == "deployment/synthetic-updater" {
+                if digest_in(world, &object, "updater") == digest_text("f2") {
+                    world["renewals"] = json!(world["renewals"].as_u64().unwrap_or_default() + 1);
+                }
                 let spec = world["objects"][&object]["spec"]["template"]["spec"].clone();
                 if !broken(world, &spec) && world["renews"] == true {
+                    world["updater_pod"] = spec["containers"][0]["image"].clone();
                     world["ends"] = json!(true);
                 }
             }
@@ -656,6 +689,9 @@ fn stand_in() {
             let saved: Value =
                 serde_json::from_slice(&fs::read(dir.join("root/updater/state.json")).unwrap())
                     .unwrap();
+            if args.iter().any(|arg| arg.contains("CREATE DATABASE")) {
+                world["copy_message"] = saved["message"].clone();
+            }
             if mark(&world).is_null() || mark(&world) != &saved["cluster_claim"] {
                 world["violations"]
                     .as_array_mut()
@@ -665,6 +701,12 @@ fn stand_in() {
         }
         answer_call(&mut world, &verb, &args[2..], &input)
     };
+    if ["die_before", "die_after", "lose"]
+        .iter()
+        .any(|key| world[*key] == n)
+    {
+        world["reached"] = json!(n);
+    }
     if world["die_after"] == n {
         world["dead"] = json!(true);
     }
@@ -677,6 +719,9 @@ fn stand_in() {
     write_world(&dir, &world);
     fs::write(dir.join("out"), out).unwrap();
     fs::write(dir.join("err"), err).unwrap();
+    if world["die_before"] == n || world["die_after"] == n {
+        code = 97;
+    }
     fs::write(dir.join("code"), format!("{code}\n")).unwrap();
 }
 
@@ -701,11 +746,8 @@ fn service(dir: &Path) -> Runtime {
         namespace: "space".into(),
         busy: Mutex::default(),
     });
-    let updater = read_world(dir)["objects"]["deployment/synthetic-updater"]["spec"]["template"]["spec"]
-        ["containers"][0]["image"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    runtime.adopt().unwrap();
+    let updater = read_world(dir)["updater_pod"].as_str().unwrap().to_owned();
     runtime.itself = Some(Itself {
         id: "synthetic-updater-0".into(),
         name: "synthetic-updater".into(),
@@ -809,9 +851,10 @@ async fn run(runtime: &Runtime) -> Result<()> {
 
 /// One round of the clock with its error handling.
 async fn round(runtime: &Runtime) {
-    if let Err(error) = run(runtime).await {
-        let _ = runtime.finish_plan("failed");
-        crate::failure(runtime, error).await;
+    let seen = look(runtime).await;
+    let plan = runtime.state.lock().unwrap().plan.clone();
+    if let Some(plan) = plan {
+        Box::pin(crate::execute_booking(runtime, &plan, seen.is_some())).await;
     }
 }
 
@@ -821,7 +864,7 @@ fn gone(dir: &Path) -> bool {
     world["dead"] == true || world["ends"] == true
 }
 
-/// Kubernetes starts the service again, with whatever image its deployment names now; it takes what is open to its end.
+/// Restart the running pod. Only a ready successor replaces it.
 async fn restart(dir: &Path) -> Runtime {
     loop {
         change_world(dir, |w| {
@@ -983,11 +1026,31 @@ async fn a_broken_version_is_undone_and_says_why() {
     assert_eq!(status["phase"], "recovered", "{status}");
     assert_eq!(status["reason"]["en"], "The database is too old.");
     assert_eq!(runtime.state.lock().unwrap().held_sequence, Some(2));
+    assert!(
+        status["snapshot"].is_null(),
+        "the copy is now the live database"
+    );
     assert_eq!(
         read_world(&dir)["databases"],
         json!({"lumen": digest_text("a1")}),
         "what filled the disk does not stay"
     );
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn a_booking_that_needs_help_to_recover_does_not_still_say_running() {
+    let (dir, runtime) = booked("lost-copy", NEW, |w| {
+        w["broken"] = json!(["a2"]);
+        w["lost_copy"] = json!(true);
+    })
+    .await;
+    round(&runtime).await;
+    let status = runtime.status();
+    assert_eq!(status["phase"], "recovery_failed");
+    assert_eq!(status["busy"], false);
+    assert!(status["last_plan"].is_object());
+    assert_eq!(status["outcome"], "failed");
     fs::remove_dir_all(dir).unwrap();
 }
 
@@ -1002,26 +1065,91 @@ async fn a_new_database_image_stops_the_database_and_goes_back_with_the_rest() {
     }
 }
 
-/// Which calls a whole run makes, and which of them change something.
-async fn calls(name: &str, next: [&str; 6], arrange: fn(&mut Value)) -> Vec<bool> {
+/// Exercise the full service, including recovery calls and a successor taking over.
+async fn drive(dir: PathBuf, runtime: Runtime, stop: u64) -> (Runtime, u64) {
+    use crate::runtime::WRITE_BOUNDARY;
+    WRITE_BOUNDARY
+        .scope(std::cell::Cell::new((0, stop)), async {
+            Box::pin(round(&runtime)).await;
+            let runtime = Box::pin(carry_on(&dir, runtime)).await;
+            (runtime, WRITE_BOUNDARY.with(|v| v.get().0))
+        })
+        .await
+}
+
+async fn calls(name: &str, next: [&str; 6], arrange: fn(&mut Value)) -> (Vec<bool>, u64) {
     let (dir, runtime) = booked(name, next, arrange).await;
-    round(&runtime).await;
-    carry_on(&dir, runtime).await;
+    let (runtime, count) = drive(dir.clone(), runtime, 0).await;
     let world = read_world(&dir);
+    let expected = if world["broken"].as_array().is_some_and(|l| !l.is_empty()) {
+        1
+    } else {
+        2
+    };
+    assert_eq!(settled(&dir, &runtime, name), expected);
+    if world["broken"] == json!(["f2"]) {
+        assert!(world["executions"].is_null());
+        assert_eq!(world["renewals"], 1);
+    } else {
+        assert_eq!(world["executions"], 1);
+    }
     fs::remove_dir_all(dir).unwrap();
-    world["log"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|c| c["writes"] == true)
-        .collect()
+    (
+        world["log"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["writes"] == true)
+            .collect(),
+        count,
+    )
+}
+
+/// A cut must actually unwind the service at the named boundary. A lost reply
+/// must reach the same call without killing the task. Neither may install twice.
+async fn interrupt(dir: &Path, runtime: Runtime, fault: &str, n: u64) {
+    let stop = if fault == "local" {
+        n
+    } else {
+        change_world(dir, |w| w[fault] = json!(n));
+        0
+    };
+    let task = tokio::spawn(drive(dir.to_path_buf(), runtime, stop)).await;
+    if stop == 0 {
+        assert_eq!(read_world(dir)["reached"], n, "{fault} {n}");
+    }
+    let runtime = if fault == "lose" {
+        task.unwrap().0
+    } else {
+        let panic = task.err().expect("the service never stopped").into_panic();
+        if panic.downcast_ref::<u64>() != Some(&stop) {
+            std::panic::resume_unwind(panic);
+        }
+        restart(dir).await
+    };
+    let result = settled(dir, &runtime, &format!("{fault} {n}"));
+    let world = read_world(dir);
+    assert_eq!(
+        digest_of(world["updater_pod"].as_str().unwrap()).unwrap(),
+        digest_in(&world, "deployment/synthetic-updater", "updater"),
+        "{fault} {n}"
+    );
+    assert!(
+        world["renewals"].as_u64().unwrap_or_default() <= 1,
+        "{fault} {n}"
+    );
+    let executions = world["executions"].as_u64().unwrap_or(0);
+    assert!(
+        executions <= 1 && (result != 2 || executions == 1),
+        "{fault} {n}: {executions}"
+    );
 }
 
 /// The process dies before each call and after each call that changed something, and each such answer gets lost once:
 /// Lumen always ends up whole, on the old or the new version.
 async fn abort_everywhere(name: &'static str, next: [&'static str; 6], arrange: fn(&mut Value)) {
-    let writes = calls(name, next, arrange).await;
-    let mut cases = vec![];
+    let (writes, local) = calls(name, next, arrange).await;
+    let mut cases: Vec<_> = (1..=local).map(|n| ("local", n)).collect();
     for (n, writes) in writes.iter().enumerate().map(|(n, w)| (n as u64 + 1, *w)) {
         cases.push(("die_before", n));
         if writes {
@@ -1038,16 +1166,7 @@ async fn abort_everywhere(name: &'static str, next: [&'static str; 6], arrange: 
                     return;
                 };
                 let (dir, runtime) = booked(&format!("{name}-{worker}"), next, arrange).await;
-                change_world(&dir, |w| w[fault] = json!(n));
-                let runtime = if fault == "lose" {
-                    round(&runtime).await;
-                    carry_on(&dir, runtime).await
-                } else {
-                    let _ = run(&runtime).await;
-                    drop(runtime);
-                    restart(&dir).await
-                };
-                settled(&dir, &runtime, &format!("{fault} {n}"));
+                interrupt(&dir, runtime, fault, n).await;
                 fs::remove_dir_all(dir).unwrap();
             }
         });
@@ -1266,8 +1385,12 @@ async fn only_an_open_booking_shows_a_foreign_claim() {
     runtime.cancel(&plan.id).unwrap();
     assert_eq!(runtime.status()["phase"], "cancelled");
     assert_eq!(runtime.status()["busy"], false);
+    assert!(runtime.schedule(&plan.offer, None).is_err());
     runtime
-        .schedule(&plan.offer, Some(Utc::now().timestamp() + 600))
+        .schedule(
+            runtime.status()["offer"].as_str().unwrap(),
+            Some(Utc::now().timestamp() + 600),
+        )
         .unwrap();
     assert_eq!(runtime.status()["phase"], "scheduled");
     fs::remove_dir_all(dir).unwrap();
@@ -1507,6 +1630,14 @@ async fn a_new_service_that_does_not_start_leaves_the_old_one_and_lumen_open() {
     let (dir, runtime) = booked("renew-fail", RENEWS_TOO, |w| w["broken"] = json!(["f2"])).await;
     round(&runtime).await;
     assert_eq!(settled(&dir, &runtime, "renewal failed"), 1);
+    let written = runtime.written.lock().unwrap();
+    let begun = written.iter().position(|s| s.renewal.is_some()).unwrap();
+    assert!(
+        !written[begun..]
+            .iter()
+            .any(|s| s.renewal.is_none() && s.plan.is_some())
+    );
+    drop(written);
     assert_eq!(
         digest_in(&read_world(&dir), "deployment/synthetic-updater", "updater"),
         digest_text("f1")
@@ -1522,6 +1653,7 @@ async fn a_new_service_that_does_not_start_leaves_the_old_one_and_lumen_open() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn an_abort_anywhere_in_a_renewal_ends_whole() {
     abort_everywhere("abort-renew", RENEWS_TOO, |w| w["renews"] = json!(true)).await;
+    abort_everywhere("abort-undo", RENEWS_TOO, |w| w["broken"] = json!(["f2"])).await;
 }
 
 #[tokio::test]
@@ -1549,6 +1681,90 @@ async fn a_call_that_hangs_ends_and_is_taken_again() {
             >= 2
     );
     assert_eq!(settled(&dir, &runtime, "hang"), 2);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn a_manual_booking_and_its_policy_are_one_durable_change() {
+    let (dir, runtime) = booked("one-write", NEW, |_| ()).await;
+    runtime.finish_plan("cancelled").unwrap();
+    runtime.change(|s| s.mode = Mode::Automatic).unwrap();
+    let offer = runtime.status()["offer"].as_str().unwrap().to_owned();
+    let later = Some(Utc::now().timestamp() + 600);
+    let temporary = runtime.home.join("state.new");
+    fs::create_dir(&temporary).unwrap();
+    assert!(runtime.schedule(&offer, later).is_err());
+    let refused = service(&dir).status();
+    assert!(refused["plan"].is_null());
+    assert_eq!(refused["mode"], "automatic");
+    fs::remove_dir(temporary).unwrap();
+
+    let writes = || runtime.written.lock().unwrap().len();
+    let before = writes();
+    runtime.schedule(&offer, later).unwrap();
+    assert_eq!(writes() - before, 1);
+    let saved = service(&dir).status();
+    assert_eq!(saved["plan"]["start"].as_i64(), later);
+    assert_eq!(saved["mode"], "download");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn a_failed_automatic_preflight_holds_the_version_across_restarts() {
+    let (dir, runtime) = booked("hold-before-copy", NEW, |w| w["free"] = json!(0)).await;
+    runtime.finish_plan("cancelled").unwrap();
+    runtime.change(|s| s.mode = Mode::Automatic).unwrap();
+    runtime.install(2).await.unwrap();
+    round(&runtime).await;
+    assert_eq!(runtime.status()["message"], NO_SPACE);
+    let runtime = service(&dir);
+    let status = runtime.status();
+    assert_eq!(status["held_sequence"], 2);
+    assert_eq!(status["held_by_choice"], false);
+    assert_eq!(status["mode"], "automatic");
+    change_world(&dir, |w| w["free"] = json!(5_000_000));
+    runtime
+        .schedule(status["offer"].as_str().unwrap(), None)
+        .unwrap();
+    round(&runtime).await;
+    assert_eq!(settled(&dir, &runtime, "manual retry"), 2);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn a_disk_that_fills_during_the_copy_also_holds_the_automatic_update() {
+    let (dir, runtime) = booked("full-at-copy", NEW, |w| w["full_at_copy"] = json!(true)).await;
+    runtime.finish_plan("cancelled").unwrap();
+    runtime.change(|s| s.mode = Mode::Automatic).unwrap();
+    runtime.install(2).await.unwrap();
+    round(&runtime).await;
+    assert_eq!(settled(&dir, &runtime, "copy refused"), 1);
+    assert_eq!(runtime.status()["outcome"], "recovered");
+    assert_eq!(service(&dir).status()["held_sequence"], 2);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn the_preflight_retires_the_previous_copy_even_when_there_is_no_room() {
+    let (dir, runtime) = booked("old-copy", NEW, |_| ()).await;
+    round(&runtime).await;
+    let name = runtime.status()["snapshot"].as_str().unwrap().to_owned();
+    assert!(read_world(&dir)["databases"][&name].is_string());
+    change_world(&dir, |w| w["free"] = json!(0));
+    assert_eq!(runtime.rollback(1).await.unwrap_err().to_string(), NO_SPACE);
+    assert!(read_world(&dir)["databases"][&name].is_null());
+    assert!(service(&dir).status()["snapshot"].is_null());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn the_cluster_describes_the_database_copy_while_it_is_made() {
+    let (dir, runtime) = booked("copy-message", NEW, |_| ()).await;
+    round(&runtime).await;
+    assert_eq!(
+        read_world(&dir)["copy_message"],
+        "Lumen kopiert die Datenbank auf demselben Datenbankserver. Dateien werden nicht mitgesichert."
+    );
     fs::remove_dir_all(dir).unwrap();
 }
 
@@ -1893,10 +2109,7 @@ async fn the_database_steps_against_a_real_postgres() {
             for fault in ["die_after", "lose"] {
                 fresh();
                 let (dir, runtime) = booked("postgres", NEW, arrange).await;
-                change_world(&dir, |w| w[fault] = json!(n));
-                round(&runtime).await;
-                let runtime = carry_on(&dir, runtime).await;
-                settled(&dir, &runtime, &format!("postgres {fault} {n}"));
+                interrupt(&dir, runtime, fault, n as u64).await;
                 fs::remove_dir_all(dir).unwrap();
             }
         }
@@ -1914,6 +2127,77 @@ async fn a_database_step_waits_for_no_input() {
 }
 
 const DUMP_RUNS: &str = "Eine Sicherung der Datenbank läuft noch.";
+
+#[tokio::test]
+async fn a_restart_before_the_copy_is_confirmed_reopens_with_the_same_booking() {
+    let (dir, runtime) = booked("restart-before-copy", NEW, |w| {
+        w["in_use"] = json!(1);
+        w["interrupt_after_refusal"] = json!(true);
+    })
+    .await;
+    let plan = runtime.status()["plan"].clone();
+    let today = Utc::now().format("%Y-%m-%d").to_string();
+    runtime
+        .change(|s| {
+            s.mode = Mode::Automatic;
+            s.attempted_day = today.clone();
+        })
+        .unwrap();
+    assert!(run(&runtime).await.is_err());
+    assert!(gone(&dir));
+    drop(runtime);
+    let runtime = service(&dir);
+    // At startup the cluster is still unavailable. The next attempt is in the same process.
+    let error = runtime.recover(true).await.unwrap_err();
+    runtime.recovery_failure(&error).unwrap();
+    change_world(&dir, |w| w["dead"] = json!(false));
+    runtime.recover(false).await.unwrap();
+    let status = runtime.status();
+    assert_eq!(status["plan"], plan);
+    assert_eq!(status["phase"], "waiting");
+    assert_eq!(status["reason"]["wait"], true);
+    assert_eq!(
+        status["reason"]["de"],
+        "Der Update-Dienst wurde neu gestartet."
+    );
+    assert_ne!(status["outcome"], "started");
+    runtime.cancel(plan["id"].as_str().unwrap()).unwrap();
+    assert_eq!(service(&dir).state.lock().unwrap().attempted_day, today);
+    assert_eq!(read_world(&dir)["marker"], false);
+    assert_eq!(replicas_of(&read_world(&dir), APP), 1);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn an_interrupted_reopening_keeps_the_booking_and_why_it_waits() {
+    let (dir, runtime) = booked("wait-reopen", NEW, |w| {
+        w["in_use"] = json!(3);
+        w["interrupt_after_refusal"] = json!(true);
+    })
+    .await;
+    let plan = runtime.status()["plan"].clone();
+    round(&runtime).await;
+    assert!(gone(&dir));
+    assert_eq!(replicas_of(&read_world(&dir), APP), 0);
+    drop(runtime);
+    let runtime = service(&dir);
+    let waiting = || {
+        let status = runtime.status();
+        assert_eq!(status["plan"], plan);
+        assert_eq!(status["reason"]["en"], DUMP.1);
+        assert!(status["last_plan"].is_null());
+        assert_ne!(status["outcome"], "started");
+    };
+    waiting();
+    change_world(&dir, |w| w["dead"] = json!(false));
+    runtime.recover(true).await.unwrap();
+    assert_eq!(read_world(&dir)["marker"], false);
+    assert_eq!(runtime.status()["phase"], "waiting");
+    waiting();
+    round(&runtime).await;
+    assert_eq!(settled(&dir, &runtime, "after reopening"), 2);
+    fs::remove_dir_all(dir).unwrap();
+}
 
 #[tokio::test]
 async fn a_backup_that_begins_before_the_copy_makes_the_update_wait() {
@@ -1936,6 +2220,52 @@ async fn a_backup_that_begins_before_the_copy_makes_the_update_wait() {
     assert_eq!(read_world(&dir)["marker"], false);
     round(&runtime).await;
     assert_eq!(settled(&dir, &runtime, "in use, later"), 2);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn learning_a_newer_installed_version_retires_the_older_download() {
+    let dir = installation("late-current");
+    let runtime = service(&dir);
+    take(&runtime, &release(2, NEW)).await;
+    assert_eq!(runtime.status()["withheld"], 2);
+    runtime.download().await.unwrap();
+    assert_eq!(runtime.status()["downloaded"], 2);
+    let mut installed = release(3, OLD);
+    installed.expires = 1;
+    take(&runtime, &installed).await;
+    let restarted = service(&dir);
+    assert!(restarted.state.lock().unwrap().candidate.is_none());
+    assert!(restarted.state.lock().unwrap().downloaded.is_none());
+    let status = restarted.status();
+    assert_eq!(status["current"]["sequence"], 3);
+    assert!(status["candidate"].is_null());
+    assert!(status["candidate_sha256"].is_null());
+    assert!(status["downloaded"].is_null());
+    assert!(status["offer"].is_null());
+    assert!(give(&runtime, &release(2, NEW)).await.is_err());
+    take(&runtime, &release(4, NEW)).await;
+    assert_eq!(runtime.status()["candidate"]["sequence"], 4);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn a_stale_download_cannot_be_booked_or_installed_as_an_update() {
+    let dir = installation("stale-download");
+    let runtime = service(&dir);
+    take(&runtime, &release(3, OLD)).await;
+    runtime
+        .change(|s| {
+            s.candidate = Some(sign(&release(2, NEW)));
+            s.downloaded = Some(2);
+        })
+        .unwrap();
+    assert!(runtime.status()["offer"].is_null());
+    assert!(runtime.status()["candidate"].is_null());
+    assert!(runtime.status()["downloaded"].is_null());
+    assert!(runtime.download().await.is_err());
+    assert!(runtime.install(2).await.is_err());
+    assert!(runtime.status()["plan"].is_null());
     fs::remove_dir_all(dir).unwrap();
 }
 
@@ -2172,5 +2502,237 @@ async fn an_open_renewal_goes_on_at_once_when_the_service_starts() {
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
     worker.abort();
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn cancelling_a_deferred_daily_booking_consumes_the_day_and_confirmation() {
+    let (dir, runtime) = booked("consume-day", NEW, |w| w["in_use"] = json!(3)).await;
+    let booked = runtime.state.lock().unwrap().plan.clone().unwrap();
+    runtime.cancel(&booked.id).unwrap();
+    let offer = runtime.status()["offer"].as_str().unwrap().to_owned();
+    assert_ne!(offer, booked.offer);
+    assert!(runtime.schedule(&booked.offer, None).is_err());
+
+    // A download lasting past the hour does not use up a day. A real booking
+    // persists the day in the same write and keeps the pin an old service checks.
+    let now = Utc::now();
+    let earlier = now - chrono::Duration::hours(1);
+    let set_hour = |time| {
+        runtime
+            .change(|s| {
+                s.mode = Mode::Automatic;
+                s.hour = chrono::Timelike::hour(time) as u8;
+            })
+            .unwrap();
+    };
+    set_hour(&earlier);
+    assert!(runtime.daily(2, earlier).unwrap().is_none());
+    assert!(runtime.status()["plan"].is_null());
+    assert!(runtime.state.lock().unwrap().attempted_day.is_empty());
+    set_hour(&now);
+    let before = runtime.written.lock().unwrap().len();
+    let plan = runtime.daily(2, now).unwrap().unwrap();
+    assert_eq!(runtime.written.lock().unwrap().len() - before, 1);
+    assert_eq!(plan.offer, booked.offer);
+    assert_eq!(plan.end, (now.timestamp().div_euclid(3600) + 1) * 3600);
+    let today = now.format("%Y-%m-%d").to_string();
+    let state = service(&dir).state.into_inner().unwrap();
+    assert_eq!(state.attempted_day, today);
+    assert_eq!(state.plan.as_ref(), Some(&plan));
+    round(&runtime).await;
+    let runtime = service(&dir);
+    runtime.cancel(&plan.id).unwrap();
+    assert_eq!(service(&dir).state.lock().unwrap().attempted_day, today);
+    assert!(runtime.schedule(&offer, None).is_err());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn a_return_does_not_release_a_failed_higher_version() {
+    let (dir, runtime) = booked("hold-through-return", NEW, |_| ()).await;
+    round(&runtime).await;
+    let mut later = NEW;
+    later[0] = "a3";
+    take(&runtime, &release(3, later)).await;
+    runtime.download().await.unwrap();
+    runtime.install(3).await.unwrap();
+    change_world(&dir, |w| w["free"] = json!(0));
+    round(&runtime).await;
+    assert_eq!(runtime.status()["held_sequence"], 3);
+    change_world(&dir, |w| w["free"] = json!(5_000_000));
+    runtime.rollback(1).await.unwrap();
+    let status = service(&dir).status();
+    assert_eq!(status["current"]["sequence"], 1);
+    assert_eq!(status["held_sequence"], 3);
+    assert_eq!(status["held_by_choice"], false);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn an_unstarted_renewal_cannot_outlive_its_window() {
+    let (dir, runtime) = booked("renew-expired", RENEWS_TOO, |w| w["renews"] = json!(true)).await;
+    runtime
+        .change(|s| {
+            s.renewal = Some(image("updater", "f2"));
+            let plan = s.plan.as_mut().unwrap();
+            plan.start -= 3601;
+            plan.end -= 3601;
+        })
+        .unwrap();
+    let runtime = service(&dir);
+    let _ = runtime.renew().await;
+    assert_eq!(
+        digest_in(&read_world(&dir), "deployment/synthetic-updater", "updater"),
+        digest_text("f1")
+    );
+    assert_eq!(runtime.status()["outcome"], "missed");
+    assert!(runtime.state.lock().unwrap().renewal.is_none());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn a_stored_proof_cannot_be_replaced_after_an_older_offer_was_discarded() {
+    let dir = installation("same-number");
+    let runtime = service(&dir);
+    take(&runtime, &release(1, NEW)).await;
+    let mut installed = release(2, OLD);
+    installed.expires = 1;
+    take(&runtime, &installed).await;
+    let proof = runtime.status()["current_sha256"].clone();
+    let changed = release(2, NEW);
+    assert!(give(&runtime, &changed).await.is_err());
+    assert_eq!(service(&dir).status()["current_sha256"], proof);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+// Write only fields understood by the shipped service, without using the new state writer.
+fn old_state(dir: &Path, data: Value) -> PathBuf {
+    let path = dir.join("root/updater/state.json");
+    fs::write(&path, serde_json::to_vec(&data).unwrap()).unwrap();
+    path
+}
+
+#[tokio::test]
+async fn an_older_download_is_removed_from_the_file_before_a_downgrade() {
+    let dir = installation("old-download");
+    let running = release(3, OLD);
+    let path = old_state(
+        &dir,
+        json!({"current": running, "highest_sequence": 3,
+        "texts":{"3":crate::model::text_sum(&sign(&running)).unwrap()},
+        "candidate": sign(&release(2, NEW)), "downloaded": 2, "phase":"downloaded"}),
+    );
+    let runtime = service(&dir);
+    assert!(runtime.status()["candidate"].is_null());
+    let saved: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    assert!(saved["candidate"].is_null() && saved["downloaded"].is_null());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn the_shipped_opening_with_a_started_booking_is_a_deferral() {
+    let (dir, runtime) = booked("old-opening", NEW, |_| ()).await;
+    let plan = runtime.status()["plan"].clone();
+    let state = runtime.state.lock().unwrap().clone();
+    let path = old_state(
+        &dir,
+        json!({"current":state.current, "highest_sequence":2,
+        "texts":state.texts, "candidate":state.candidate,"downloaded":2, "phase":"opening",
+        "outcome":"started","last_plan":plan, "mode":"download"}),
+    );
+    let runtime = service(&dir);
+    let saved: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    assert_eq!(saved["plan"], plan);
+    assert!(saved["reason"]["wait"] == true && saved["last_plan"].is_null());
+    runtime.recover(true).await.unwrap();
+    assert_eq!(runtime.status()["phase"], "waiting");
+    round(&runtime).await;
+    assert_eq!(settled(&dir, &runtime, "old opening"), 2);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn recognising_a_running_image_cannot_replace_a_known_signed_text() {
+    let dir = installation("recognise-text");
+    let runtime = service(&dir);
+    let original = release(1, OLD);
+    let proof = crate::model::text_sum(&sign(&original)).unwrap();
+    runtime
+        .change(|s| {
+            s.highest_sequence = 1;
+            s.texts.insert(1, proof.clone());
+        })
+        .unwrap();
+    let mut changed = original.clone();
+    changed.notes = "Different".into();
+    assert!(give(&runtime, &changed).await.is_err());
+    assert_eq!(runtime.state.lock().unwrap().texts[&1], proof);
+    assert!(runtime.status()["current"].is_null());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn after_restart_a_foreign_claim_cannot_decide_the_proton_contract() {
+    let dir = installation("unseen");
+    let runtime = service(&dir);
+    take(&runtime, &with_proton(1, OLD, "aa")).await;
+    take(&runtime, &release(2, NEW)).await;
+    runtime.download().await.unwrap();
+    runtime
+        .schedule(runtime.status()["offer"].as_str().unwrap(), None)
+        .unwrap();
+    change_world(&dir, |w| {
+        w["objects"][APP]["metadata"]["annotations"][BUSY] = json!(OTHER)
+    });
+    let runtime = service(&dir);
+    round(&runtime).await;
+    assert!(runtime.status()["plan"].is_object());
+    assert!(runtime.status()["held_sequence"].is_null());
+    change_world(&dir, |w| {
+        w["objects"][APP]["metadata"]["annotations"] = json!({})
+    });
+    round(&runtime).await;
+    assert_eq!(settled(&dir, &runtime, "seen"), 2);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn a_failed_return_keeps_both_images_and_the_candidate_until_done() {
+    let (dir, runtime) = booked("return-later", RENEWS_TOO, |w| {
+        w["objects"]["deployment/synthetic-updater"]["spec"]["template"]["spec"]["containers"][0]
+            ["image"] = json!(image("updater", "f3"));
+        w["broken"] = json!(["f2", "f3"]);
+        w["refuse_return"] = json!(true);
+    })
+    .await;
+    round(&runtime).await;
+    let runtime = Arc::new(service(&dir));
+    let current = &runtime.itself.as_ref().unwrap().image;
+    let desired = || digest_in(&read_world(&dir), "deployment/synthetic-updater", "updater");
+    assert_eq!(current, &image("updater", "f1"));
+    assert_eq!(desired(), digest_text("f2"));
+    let pods = running_pods(&read_world(&dir), "synthetic-updater");
+    assert_eq!(pods.len(), 2);
+    assert!(
+        pods.iter()
+            .any(|p| p["spec"]["containers"][0]["image"] == *current)
+    );
+    let next = release(3, NEW);
+    let offer = crate::Request::Offer {
+        release: sign(&next),
+    };
+    for request in [offer, crate::Request::Check] {
+        assert_eq!(crate::answer(&runtime, request).await["ok"], false);
+    }
+    assert!(give(&runtime, &next).await.is_err());
+    assert_eq!(runtime.status()["candidate"]["sequence"], 2);
+    assert!(runtime.renew().await.is_err());
+    change_world(&dir, |w| w["refuse_return"] = json!(false));
+    let runtime = restart(&dir).await;
+    assert_eq!(settled(&dir, &runtime, "return after failure"), 1);
+    assert_eq!(runtime.status()["message"], RENEW_FAILED);
+    assert_eq!(desired(), digest_text("f3"));
+    assert_eq!(read_world(&dir)["renewals"], 1);
     fs::remove_dir_all(dir).unwrap();
 }

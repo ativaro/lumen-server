@@ -131,7 +131,7 @@ Direct file uploads stay limited to 64 MiB and backup blocks to 128 MiB. Larger 
 automatic migration of existing data. The separately set up Drive synchronization
 remains its own [contract](drive-sync.md).
 
-**For disaster recovery, PostgreSQL including the object catalog, LUMEN_SECRET_KEY and all used storage targets belong together.** External NAS folders/buckets must be backed up separately. The existing `deploy/recovery.py` copies the local Docker volumes, not automatically external storage targets. On a restore, the same targets, markers and approvals must be available again. External object files are not a restic file system folder that can be read on its own; the server provides them based on the database catalog.
+**For disaster recovery, PostgreSQL including the object catalog, LUMEN_SECRET_KEY and all used storage targets belong together.** External NAS folders/buckets must be backed up separately. The [server backup](server-recovery.md) lists external storage as a gap and covers the local files. On a restore, the same targets, markers and approvals must be available again. External object files are not a restic file system folder that can be read on its own; the server provides them based on the database catalog.
 
 ## Check
 

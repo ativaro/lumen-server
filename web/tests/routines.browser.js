@@ -10,6 +10,7 @@ async page => {
   const once=wake('60000000-0000-4000-8000-000000000001',{name:'Pakete prüfen',prompt:'Prüfe um 7 Uhr, ob alle Pakete angekommen sind.\nMelde nur, was fehlt.',once:true,next_run:'2026-12-02T06:00:00+00:00',after_foreign:true});
   const stopped=wake('60000000-0000-4000-8000-000000000002',{name:'Wocheninfo',prompt:'Fasse jeden Montag die offenen Aufgaben zusammen.',enabled:false,trigger:'schedule',project_error:'Zwölfmal hintereinander nichts gemeldet und nichts geändert. Lumen hat dieses Wecken angehalten; du kannst es weiterlaufen lassen.'});
   const changes=wake('60000000-0000-4000-8000-000000000003',{name:'Notizen',prompt:'Sieh nach, was sich in den Notizen geändert hat.',trigger:'document.changed',until:'2026-12-31T22:00:00+00:00',next_run:'2026-12-01T10:00:15+00:00',edited:'2026-12-01T09:30:00+00:00'});
+  const previews=[];
   let rows=[once,stopped,changes],next=1;
   const invoices={id:'30000000-0000-4000-8000-000000000001',title:'Post',address:'invoice@example.test'};
   const privateMail={...invoices,id:'30000000-0000-4000-8000-000000000002',address:'family@example.test'};
@@ -23,11 +24,16 @@ async page => {
   ];
   page.on('pageerror',e=>errors.push(e.message));
   await page.addInitScript(()=>localStorage.setItem('lumen-language',sessionStorage.getItem('routine-test-language')||'de'));
-  await page.route('**/api/**',async route=>{
+  const serve=async route=>{
     const request=route.request(),url=new URL(request.url()),path=url.pathname,method=request.method();
     const send=json=>route.fulfill({json});
     const found=rows.find(row=>path.startsWith('/api/routines/'+row.id));
     requested.push(method+' '+path);
+    if(path==='/api/routines/preview'){
+      if(['1 9 * * *','2 9 * * *'].includes(request.postDataJSON().cron))
+        return route.fulfill(await new Promise(resolve=>previews.push(resolve)));
+      return send({next_runs:['2027-01-04T13:00:00Z']});
+    }
     if(path==='/api/routines'&&method==='GET')return send(rows);
     if(path==='/api/routines'&&method==='POST'){
       const body=request.postDataJSON();posts.push(body);
@@ -47,14 +53,15 @@ async page => {
     if(path==='/api/chats')return send({chats:[],names:{}});
     if(path==='/api/automation-budget')return send({used:3000000,remaining:477000000,limit:480000000,max_limit:480000000,revision:1});
     if(path==='/api/notifications/delivery')return send({quiet_from:22,quiet_until:7,timezone:'Europe/Zurich'});
-    if(path==='/api/me')return send({user:{id:'40000000-0000-4000-8000-000000000001',name:'QA',csrf:'synthetic',admin:false},can_create:true});
+    if(path==='/api/me')return send({time_zone:'America/New_York',user:{id:'40000000-0000-4000-8000-000000000001',name:'QA',csrf:'synthetic',admin:false},can_create:true});
     if(path==='/api/health')return send({worker:true});
     if(path==='/api/sync-preferences')return send({profile:{language:'de',appearance:'glass'},enabled:false,revision:0});
     if(path==='/api/events/stream')return route.fulfill({contentType:'text/event-stream',body:': fixture\n\n'});
     if(path==='/api/code-library'||path==='/api/conversations'||path==='/api/project-collections')return send({items:[],next:null});
     if(['/api/tasks','/api/services','/api/services/mcp','/api/documents','/api/managed-devices','/api/desktop-actions','/api/acts'].includes(path))return send([]);
     return send({});
-  });
+  };
+  await page.route('**/api/**',serve);
   await page.setViewportSize({width:1440,height:1000});await page.goto(origin+'/?app=routines');
   const main=page.locator('#main-content');
   await main.getByText('Dein Rhythmus. Deine Regeln.',{exact:true}).waitFor();
@@ -89,6 +96,42 @@ async page => {
   await main.getByRole('button',{name:/Eigene Aufgabe/}).click();
   await main.getByLabel('Name',{exact:true}).fill('Wochenblick');
   await main.getByPlaceholder('Was soll Lumen prüfen oder erledigen?').fill('Fasse zusammen, was diese Woche erledigt wurde.');
+  await main.getByRole('button',{name:'Andere Zeit …'}).click();
+  const time=main.locator('input[type=time]');
+  const preview=main.getByRole('button',{name:'Termine prüfen'});
+  const times=main.locator('.routine-flow-check [role=status]');
+  const ask=async at=>{
+    if(at)await time.fill(at);
+    await preview.click();
+    await noted(()=>previews.length);
+    return previews.shift();
+  };
+  const reply=async (resume,data)=>{
+    const response=page.waitForResponse(r=>r.url().endsWith('/routines/preview'));
+    resume(data);
+    await (await response).finished();
+    await page.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+  };
+  const earlier={json:{next_runs:['2027-01-04T14:01:00Z']}},second={json:{next_runs:['2027-01-04T14:02:00Z']}};
+  const invalid={status:400,json:{detail:'Ungültiger Prüftermin'}};
+  const pending=await ask('09:01');
+  await time.fill('07:00');
+  await reply(pending,earlier);
+  assert(!await times.count(),'The reply belongs to the previous time');
+  const failures=[];
+  for(const newestFirst of [false,true]){
+    for(const [old,current] of [[earlier,second],[invalid,second],[earlier,invalid]]){
+      const a=await ask('09:01'),b=current===invalid?await ask():await ask('09:02');
+      if(!newestFirst)await reply(a,old);
+      await reply(b,current);
+      if(newestFirst)await reply(a,old);
+      const shown=await times.allTextContents(),error=await page.getByText(invalid.json.detail).count();
+      if(current===invalid?(!error||shown.length):(error||!shown[0]?.includes('09:02')))
+        failures.push({newestFirst,old,current,shown,error});
+    }
+  }
+  assert(!failures.length,'Only the latest preview counts: '+JSON.stringify(failures));
+  await time.fill('07:00');
   await main.getByRole('button',{name:'Speichern und aktivieren'}).click();
   await main.getByRole('button',{name:'Fertig, zur Routine'}).click();
   await main.getByRole('heading',{name:'Wochenblick'}).waitFor();
@@ -148,7 +191,10 @@ async page => {
   await page.setViewportSize({width:1440,height:1000});
   if(page.lumenShot)await page.lumenShot('vorlagen-1440');
   await main.getByRole('button',{name:/Herzschlag/}).click();
-  assert(await main.getByRole('button',{name:'Stündlich · 8 bis 21 Uhr'}).getAttribute('aria-pressed')==='true','The hourly start is chosen');
+  assert(await main.getByRole('button',{name:'Stündlich · 08:00 bis 21:00'}).getAttribute('aria-pressed')==='true','The hourly start is chosen');
+  await main.getByRole('button',{name:'Termine prüfen'}).click();
+  await main.locator('.routine-flow-check [role=status]').filter({hasText:'08:00'}).waitFor({timeout:3000});
+  assert((await main.getByRole('complementary',{name:'Zusammenfassung'}).innerText()).includes('America/New_York'),'Preview must name the routine clock');
   const beat=await main.getByPlaceholder('Was soll Lumen prüfen oder erledigen?').inputValue();
   for(const part of ['fällige Aufgaben in meinen Projekten','wichtige neue Mails','Termine heute und morgen','fehlgeschlagene Aufträge','Notiz „Herzschlag“','melde nichts zweimal','Schicke nur dann eine Mitteilung'])assert(beat.includes(part),'The task of the Herzschlag names: '+part);
   assert((await main.innerText()).includes('„Zusätzlich auf deine Geräte“'),'The template says where its notices reach the phone');
@@ -157,7 +203,7 @@ async page => {
   assert((await main.getByRole('complementary',{name:'Zusammenfassung'}).innerText()).includes('nur wenn es Neues gibt'),'The summary says so');
   await main.getByRole('button',{name:'Wenn mein Haus etwas meldet'}).click();
   assert(await onlyNew.count()===0,'A start by an event has nothing to skip');
-  await main.getByRole('button',{name:'Stündlich · 8 bis 21 Uhr'}).click();
+  await main.getByRole('button',{name:'Stündlich · 08:00 bis 21:00'}).click();
   assert(await onlyNew.isChecked(),'The choice is kept while the start is changed');
   const before=patches.length;
   for(const width of [1440,390]){
@@ -172,13 +218,13 @@ async page => {
   assert(saved.name==='Herzschlag'&&saved.trigger==='schedule'&&saved.cron==='0 8-21 * * *'&&saved.prompt===beat&&saved.only_new===true,'The Herzschlag is saved as an ordinary routine: '+JSON.stringify(saved));
   assert(posts[0].only_new===false,'Another routine starts every time unless the person chooses otherwise');
   assert(patches.length===before,'Nothing is switched on by the template');
-  await main.getByText('Stündlich · 8 bis 21 Uhr · nur wenn es Neues gibt').first().waitFor();
+  await main.getByText('Stündlich · 08:00 bis 21:00 · nur wenn es Neues gibt').first().waitFor();
   if(page.lumenShot)await page.lumenShot('herzschlag-routine-1440');
   await main.getByRole('button',{name:'Zurück zu den Routinen'}).click();
   await main.getByRole('button',{name:'Neue Routine'}).click();
   // The template Rückschau: every evening, over the conversations since the last one.
   await main.getByRole('button',{name:/Rückschau/}).click();
-  assert(await main.getByRole('button',{name:'Jeden Abend · 21 Uhr'}).getAttribute('aria-pressed')==='true','The Rückschau starts every evening');
+  assert(await main.getByRole('button',{name:'Jeden Abend · 21:00'}).getAttribute('aria-pressed')==='true','The Rückschau starts every evening');
   assert(!(await main.getByRole('checkbox',{name:/Nur wenn es Neues gibt/}).isChecked()),'Its conversations are no event: it starts every evening');
   const back=await main.getByPlaceholder('Was soll Lumen prüfen oder erledigen?').inputValue();
   for(const part of ['seit deiner letzten Rückschau','speichere eine Anleitung oder ändere die passende','montags alle Anleitungen','Doppelte zu einer zusammenführen','Überholtes ändern','Erlauben'])assert(back.includes(part),'The task of the Rückschau names: '+part);
@@ -309,5 +355,26 @@ async page => {
   await noted(()=>puts.at(-1)?.mail_account==='');
   assert(puts.at(-1).mail_account===''&&!puts.at(-1).mail_folder&&JSON.stringify(puts.at(-1).senders)===JSON.stringify(billing.senders),'Explicitly clear account and folder, keep senders');
   assert(errors.length===0,'No browser errors: '+errors.join(','));
+  const clock=async(locale,timezoneId,zone,at,expected)=>{
+    const context=await page.context().browser().newContext({locale,timezoneId});
+    const p=await context.newPage();
+    const original=rows;
+    try{
+      rows=[wake('60000000-0000-4000-8000-000000000004',{origin:'user',name:'Morning',trigger:'schedule',cron:'0 8 * * *',timezone:zone,next_run:at}),
+        {...changes,timezone:zone,until:at}];
+      await p.route('**/api/**',serve);
+      await p.goto(origin+'/?app=routines');
+      const row=p.getByRole('row').filter({hasText:'Morning'});
+      const check=text=>assert(text.includes(zone)&&text.split(expected).length>=3,'Schedule and next run: '+text);
+      check(await row.innerText());
+      const until=await p.locator('.routine-wake-text + small').innerText();
+      assert(until.includes(locale==='de-CH'?'Bis ':'Until ')&&until.includes(expected)&&until.endsWith(' · '+zone),'Wake deadline: '+until);
+      await row.getByRole('button',{name:/^(Open|Öffnen)$/}).click();
+      await p.getByRole('heading',{name:'Morning'}).waitFor();
+      check(await p.locator('#main-content').innerText());
+    }finally{rows=original;await context.close();}
+  };
+  await clock('en-US','America/New_York','Europe/Zurich','2027-01-04T07:00:00Z','8:00');
+  await clock('de-CH','Europe/Zurich','America/New_York','2027-01-04T13:00:00Z','08:00');
   return {passed:true,created:posts.length,changed:puts.length,runOnce:tests.length,wakes:deletes.length};
 }

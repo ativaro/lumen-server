@@ -35,6 +35,7 @@ async page => {
     assert(await guide.locator('p').first().isHidden(),`${width}: the guide is closed`);
     await guide.locator('summary').click();
     assert(await guide.locator('p').count()===4&&await guide.locator('p').last().isVisible(),`${width}: four sentences`);
+    assert(/Arch Linux.*CachyOS.*KDE Plasma.*Browser/s.test(await guide.innerText()),'Desktop requirements and browser alternative');
     const programs=await guide.locator('li').allInnerTexts();
     assert(programs.length===4&&['11434','1234','9931','8000'].every((port,i)=>programs[i].includes(port))&&programs[0].includes('OLLAMA_HOST=0.0.0.0'),`${width}: each program with its switch and port`);
     // Typing mistakes are said under the field and not sent.

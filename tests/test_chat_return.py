@@ -265,7 +265,7 @@ def test_only_readers_of_the_current_message_get_the_folder(people):
     back(anna, chat, ben)
     assert words(ben, chat) == []
     blind = links(anna, chat, message)[0]["blind"]
-    shared = ok(anna.client.post(f"{CHATS}/{chat}/messages/{message}/access", json=ref("folder", plans)))
+    shared = ok(anna.client.post(f"{CHATS}/{chat}/messages/{message}/access", json=dict(ref("folder", plans), people=blind)))
     members = ok(anna.client.get(f"/api/drive/shares/folder/{plans['id']}"))["members"]
     assert set(blind) == set(shared["people"]) == {m["recipient"]["id"] for m in members} == {cleo.id}
 
@@ -335,6 +335,52 @@ def test_what_was_put_on_an_old_message_while_she_was_away_stays_hidden(people):
     # The pin he does not see does not keep him from pinning.
     ok(pin(ben, chat, cake["id"]))
     assert put_on(ben, chat)[1] == ["Kuchen am Samstag", "Tisch am Sonntag"] == put_on(anna, chat)[1]
+
+
+def test_permission_for_an_attachment_given_during_absence_is_not_for_her_lumen(people):
+    from test_chat_lumen import access, attached, files_of
+    anna, ben, cleo = people
+    chat = group(anna, ben, cleo)
+    sent = attached(anna, chat, drive(anna, "Plan.txt", b"Hausgarten"), read=False)
+    leave(anna, chat, ben)
+    ok(access(anna, chat, sent["id"]))
+    back(anna, chat, ben)
+    # A retry must not move the original permission to a time when Ben was back.
+    ok(access(anna, chat, sent["id"]))
+    assert ben.client.get(f"{CHATS}/{chat}/messages/{sent['id']}/file").content == b"Hausgarten"
+    query = dict(chat=chat, number=sent["seq"], item=11)
+    private = claimed(ok(asks_alone(ben, chat, "Was steht in der Datei?"))["task"])
+    public = asked(anna, chat, "@Lumen, was steht in der Datei?")
+    for task in (private, public):
+        assert sent["seq"] not in files_of(task, chat)
+        refused(task, "lumen_chat_read", query)
+        assert not tool_dispatch.invoke(task, "lumen_chat_read", dict(query="Hausgarten"))["hits"]
+    there = claimed(ok(asks_alone(cleo, chat, "Was steht in der Datei?"))["task"])
+    assert tool_dispatch.invoke(there, "lumen_chat_read", query)["text"] == "Hausgarten"
+    ok(access(anna, chat, sent["id"], "DELETE"))
+    ok(access(anna, chat, sent["id"]))
+    assert tool_dispatch.invoke(private, "lumen_chat_read", query)["text"] == "Hausgarten"
+
+
+def test_a_folder_share_needs_the_recipients_shown_before_the_click(people):
+    anna, ben, cleo = people
+    chat = group(anna, ben, cleo)
+    plans = folder(anna, "Pläne")
+    item = ref("folder", plans)
+    ok(post(anna, chat, item))
+    message = last(anna, chat)["id"]
+    path = f"{CHATS}/{chat}/messages/{message}/access"
+    leave(anna, chat, ben)
+    shown = links(anna, chat, message)[0]["blind"]
+    assert shown == [cleo.id]
+    back(anna, chat, ben)
+    # A client showing no recipients sends an empty list. Older clients omit the field.
+    assert anna.client.post(path, json=dict(item, people=[])).status_code == 409
+    assert anna.client.post(path, json=dict(item, people=shown)).status_code == 409
+    assert not ok(anna.client.get(f"/api/drive/shares/folder/{plans['id']}"))["members"]
+    current = links(anna, chat, message)[0]["blind"]
+    assert sorted(current) == sorted([ben.id, cleo.id])
+    assert sorted(ok(anna.client.post(path, json=dict(item, people=current)))["people"]) == sorted(current)
 
 
 def test_what_is_let_be_read_while_she_was_away_is_not_hers(people):

@@ -1,13 +1,14 @@
+import { accountDate } from "./account-zone.ts";
 import {useEffect,useState} from 'react';
 import {api} from './api';
-import {tr,locale} from './i18n';
+import {tr,locale,wallTime} from './i18n';
 import type {Flow} from './code-flow-editor';
 export type Clock={kind:'manual'|'once'|'daily'|'weekly'|'monthly'|'interval';time:string;date:string;days:number[];month_day:number;minutes:number};
-export const defaultClock=():Clock=>({kind:'weekly',time:'09:00',date:new Date().toLocaleDateString('en-CA'),days:[0],month_day:1,minutes:60});
+export const defaultClock=():Clock=>({kind:'weekly',time:'09:00',date:accountDate(),days:[0],month_day:1,minutes:60});
 /** The beat as the routines say it: „Alle 15 Minuten“, in English „Every 15 minutes“. */
 const every=(minutes:number)=>tr('Alle {0} Minuten').replace('{0}',String(minutes));
 export function clockLabel(flow:Flow){const c=flow.clock;if(!c)return flow.trigger==='interval'?every(flow.minutes):flow.cron+' · '+flow.timezone;
- if(c.kind==='manual')return tr('Manuell starten');if(c.kind==='interval')return every(c.minutes);return tr({once:'Einmalig',daily:'Täglich',weekly:'Wöchentlich',monthly:'Monatlich'}[c.kind])+' · '+(c.kind==='once'?c.date+' · ':c.kind==='monthly'?c.month_day+'. · ':c.kind==='weekly'?c.days.map(i=>tr(['Mo','Di','Mi','Do','Fr','Sa','So'][i])).join(', ')+' · ':'')+c.time+' · '+flow.timezone;}
+ if(c.kind==='manual')return tr('Manuell starten');if(c.kind==='interval')return every(c.minutes);return tr({once:'Einmalig',daily:'Täglich',weekly:'Wöchentlich',monthly:'Monatlich'}[c.kind])+' · '+(c.kind==='once'&&c.date?new Date(c.date).toLocaleDateString(locale(),{timeZone:'UTC',dateStyle:'medium'})+' · ':c.kind==='monthly'?c.month_day+'. · ':c.kind==='weekly'?c.days.map(i=>tr(['Mo','Di','Mi','Do','Fr','Sa','So'][i])).join(', ')+' · ':'')+wallTime(c.time)+' · '+flow.timezone;}
 function dateLabel(value:string,zone:string){try{return new Date(value).toLocaleString(locale(),{timeZone:zone});}catch{return new Date(value).toISOString();}}
 export function ClockEditor({flow,change,disabled=false,automaticOnly=false}:{flow:Flow;change:(flow:Flow)=>void;disabled?:boolean;automaticOnly?:boolean}){
  const c=flow.clock,[dates,setDates]=useState<string[]>([]),[error,setError]=useState(''),[loading,setLoading]=useState(false);

@@ -4,7 +4,7 @@ async tab=>{
  const assert=(v,m)=>{if(!v)throw Error(m);};
  const button=name=>page.getByRole('button',{name,exact:true});
  await button('Aufgaben').click();
- await button('Unterlagen für Freitag vorbereiten Offen · 2026-11-06').click();
+ await button('Unterlagen für Freitag vorbereiten Offen · 06.11.2026').click();
  await button('Automatisieren').click();
  await page.getByRole('heading',{name:'Aufgabe automatisieren',exact:true}).waitFor({state:'visible'});
  assert(!(await page.getByRole('button',{name:'Auf Knopfdruck',exact:true}).count()),'No manual default');
@@ -35,8 +35,23 @@ async tab=>{
  assert(!log.some(row=>row.path.includes('/block-runs')&&row.method==='POST'),'Save does not execute');
  assert(!log.some(row=>row.path.includes('/inbox/tasks/')&&row.method==='PATCH'),'Task untouched');
  await tab.goto('http://127.0.0.1:18670/tests/inbox-chat.html?scenario=tasks&task-automation=1&long-task=1');
- await button('Aufgaben').click();await button('Unterlagen für Freitag vorbereiten Offen · 2026-11-06').click();await button('Automatisieren').click();
+ await button('Aufgaben').click();await button('Unterlagen für Freitag vorbereiten Offen · 06.11.2026').click();await button('Automatisieren').click();
  await page.getByRole('heading',{name:'Aufgabe automatisieren',exact:true}).waitFor({state:'visible'});
  assert(!(await page.getByRole('alert').count()),'Long task uses its live reference without copying or truncating');
+ const context=await page.context().browser().newContext({locale:'en-US',timezoneId:'America/New_York'});
+ try{
+  const en=await context.newPage(),click=name=>en.getByRole('button',{name,exact:true}).click();
+  await en.goto('http://127.0.0.1:18670/tests/inbox-chat.html?scenario=tasks&task-automation=1');
+  await click('Tasks');
+  await click('Unterlagen für Freitag vorbereiten Open · Nov 6, 2026');
+  await en.getByText('Due on: Nov 6, 2026',{exact:true}).waitFor();
+  await click('Automate');
+  await click('Deadlines in view Follow up on tasks that are overdue or due in the next seven days.');
+  await click('Continue to review');
+  await click('Save paused');
+  await en.waitForFunction(()=>JSON.parse(document.querySelector('#fixture-log').textContent).some(r=>r.path.endsWith('/automation')&&r.method==='POST'));
+  const {name,plan}=await en.evaluate(()=>JSON.parse(document.querySelector('#fixture-log').textContent).find(r=>r.path.endsWith('/automation')&&r.method==='POST').body);
+  assert(name==='Deadlines in view'&&plan.nodes[0].title==='Every day at 8:00 AM'&&plan.nodes[2].config.startsWith('The input contains'),'New task did not keep the template language or regional time');
+ }finally{await context.close();}
  return {automatic_trigger_required:true,long_source_guard:true,creation:true,review:true,same_code_entry:true,task_unchanged:true,link};
 }

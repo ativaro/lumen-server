@@ -1,3 +1,4 @@
+pub(crate) mod server_backup;
 use crate::snapshot::{Repository, validate_id};
 use crate::{
     cluster::{self, Cluster, DUMP, Swap, UNKNOWN_CLUSTER},
@@ -7,7 +8,7 @@ use crate::{
 };
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use base64::{Engine, prelude::BASE64_STANDARD};
-use chrono::Utc;
+use chrono::{Timelike, Utc};
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -32,6 +33,8 @@ const NO_CHANNEL: &str =
     "Dieser Server hat keinen Versionskanal. Neue Versionen reicht ihm ein, wer ihn betreut.";
 /// The one failure of a way back that trying again cannot change.
 pub const UNREADABLE: &str = "Die Sicherung lässt sich nicht lesen.";
+const MISSING: &str =
+    "Die gewählte Sicherung fehlt. Lumen ist mit den vorhandenen Daten wieder erreichbar.";
 /// Where the servers keep the engine they fetched themselves (rust/src/engine_program.rs).
 const ENGINE: &str = "app/code-runtime/engine";
 
@@ -153,6 +156,11 @@ pub fn public_key_from_pem(pem: &str) -> Result<String> {
     Ok(BASE64_STANDARD.encode(&der[12..]))
 }
 
+#[cfg(test)]
+tokio::task_local! {
+    pub static WRITE_BOUNDARY: std::cell::Cell<(u64,u64)>;
+}
+
 pub struct Runtime {
     pub root: PathBuf,
     pub home: PathBuf,
@@ -160,7 +168,12 @@ pub struct Runtime {
     pub programs: String,
     pub config: Config,
     pub state: Mutex<State>,
+    #[cfg(test)]
+    pub written: Mutex<Vec<State>>,
     pub operation: Arc<AsyncMutex<()>>,
+    pub(crate) backups: server_backup::Jobs,
+    probe: AsyncMutex<()>,
+    reaping: Mutex<Vec<tokio::task::JoinHandle<()>>>,
     pub client: reqwest::Client,
     /// This service's container; without one (the tests) it never replaces itself.
     pub itself: Option<Itself>,
@@ -357,6 +370,12 @@ impl Drop for HostLock {
     }
 }
 
+enum Booking<'a> {
+    Manual(&'a str, Option<i64>),
+    Daily(i64),
+    Host,
+}
+
 enum Running {
     Files(Images),
     Digests(BTreeSet<String>),
@@ -415,7 +434,12 @@ impl Runtime {
             programs: "/usr/local/bin:/usr/bin:/bin".into(),
             config,
             state: Mutex::new(state),
+            #[cfg(test)]
+            written: Default::default(),
             operation: Arc::new(AsyncMutex::new(())),
+            backups: Default::default(),
+            probe: Default::default(),
+            reaping: Default::default(),
             client,
             itself: None,
             process: Mutex::new(None),
@@ -428,12 +452,68 @@ impl Runtime {
         })
     }
 
+    /// Run once under the process and host locks, after choosing the platform.
+    /// An earlier read for a successor's readiness probe must never rewrite the state.
+    pub fn adopt(&self) -> Result<()> {
+        let mut s = self.state.lock().unwrap().clone();
+        let candidate = s.candidate.as_ref().and_then(|e| self.signed(e));
+        let mut changed = Self::discard_older_offer(&mut s, candidate.as_ref());
+        if s.recovery.is_none()
+            && s.switch_pending()
+            && s.plan.is_none()
+            && s.outcome == "started"
+            && s.last_plan.is_some()
+        {
+            s.plan = s.last_plan.take();
+            s.outcome.clear();
+            s.reason = Some(Self::restarted());
+            changed = true;
+        }
+        if self.cluster.is_none()
+            && s.plan.is_some()
+            && !s.automatic_plan
+            && s.mode == Mode::Automatic
+        {
+            s.mode = Mode::Download;
+            changed = true;
+        }
+        if changed {
+            self.change(|state| *state = s)?;
+        }
+        Ok(())
+    }
+
+    fn restarted() -> Reason {
+        Reason {
+            wait: true,
+            ..Reason::new(
+                "Der Update-Dienst wurde neu gestartet.",
+                "The update service restarted.",
+            )
+        }
+    }
+
     pub fn change(&self, update: impl FnOnce(&mut State)) -> Result<()> {
         let mut state = self.state.lock().unwrap();
         let mut next = state.clone();
         update(&mut next);
-        atomic(&self.home.join("state.json"), &serde_json::to_vec(&next)?)?;
+        let path = self.home.join("state.json");
+        publish(&path, &serde_json::to_vec(&next)?, 0o600)?;
+        // The rename committed the decision. A durability warning cannot undo it.
+        if let Err(error) = sync_parent(&path) {
+            eprintln!("Lumen Updater: state.json: {error:#}");
+        }
+        #[cfg(test)]
+        self.written.lock().unwrap().push(next.clone());
         *state = next;
+        #[cfg(test)]
+        let _ = WRITE_BOUNDARY.try_with(|at| {
+            let (n, stop) = at.get();
+            at.set((n + 1, stop));
+            if n + 1 == stop {
+                std::panic::panic_any(stop);
+            }
+        });
         Ok(())
     }
 
@@ -447,11 +527,23 @@ impl Runtime {
     pub fn candidate(&self) -> Result<Release> {
         let s = self.state.lock().unwrap();
         ensure!(!s.invalid_offer, "Bitte die Version erneut prüfen.");
-        self.verified(
-            s.candidate
-                .as_ref()
-                .context("Zuerst nach einer Version suchen.")?,
-        )
+        let envelope = s
+            .candidate
+            .as_ref()
+            .context("Zuerst nach einer Version suchen.")?;
+        let release = self.verified(envelope)?;
+        s.checked_sum(&release, envelope)?;
+        if let Some(current) = &s.current {
+            ensure!(
+                release.sequence > current.sequence,
+                if release.sequence == current.sequence {
+                    "Diese Version ist bereits installiert."
+                } else {
+                    "Ein älterer Versionskanal wurde abgewiesen."
+                }
+            );
+        }
+        Ok(release)
     }
 
     /// A signed text that may be offered now.
@@ -472,7 +564,9 @@ impl Runtime {
     ) -> Result<()> {
         let state = self.state.lock().unwrap().clone();
         // With Docker a person may end an opening that does not succeed by naming other images.
-        if state.recovery.is_some() || self.cluster.is_some() && state.switch_pending() {
+        if state.recovery.is_some()
+            || self.cluster.is_some() && (state.switch_pending() || state.renewal.is_some())
+        {
             return Ok(());
         }
         let Some(running) = self.running(seen)? else {
@@ -481,10 +575,11 @@ impl Runtime {
         if state.current.as_ref().is_some_and(|r| !running.runs(r)) {
             self.change(|s| {
                 if s.plan.is_some() {
-                    s.last_plan = s.plan.take();
-                    s.outcome = "changed".into();
+                    s.end_plan("changed");
                 }
                 s.current = None;
+                s.installed_text=None;
+                s.previous_text=None;
                 s.previous = None;
                 s.renewal = None;
                 s.mode = Mode::Notify;
@@ -507,15 +602,36 @@ impl Runtime {
                     None => running.runs(release),
                 });
             if let Some((release, envelope)) = found {
-                let sum = text_sum(&envelope)?;
+                let sum = state.checked_sum(&release, &envelope)?;
                 self.change(|s| {
                     s.highest_sequence = s.highest_sequence.max(release.sequence);
                     s.texts.insert(release.sequence, sum);
                     s.current = Some(release);
+                    s.installed_text = Some(envelope);
+                    let candidate = s.candidate.as_ref().and_then(|e| self.signed(e));
+                    Self::discard_older_offer(s, candidate.as_ref());
                 })?;
             }
         }
         Ok(())
+    }
+
+    // What was withheld may turn out to be older, even if it was already loaded.
+    fn discard_older_offer(s: &mut State, candidate: Option<&Release>) -> bool {
+        if candidate
+            .zip(s.current.as_ref())
+            .is_some_and(|(a, b)| a.sequence < b.sequence)
+        {
+            s.candidate = None;
+            s.downloaded = None;
+            s.invalid_offer = false;
+            if matches!(s.phase.as_str(), "ready" | "downloaded") {
+                s.phase = "ready".into();
+                s.message = "Lumen ist aktuell.".into();
+            }
+            return true;
+        }
+        false
     }
 
     /// What is installed: the images Compose reads, or what one look at the cluster saw.
@@ -532,7 +648,7 @@ impl Runtime {
     }
 
     /// The release a signed text names. Its expiry concerns offers only, not what is already installed.
-    fn signed(&self, envelope: &Envelope) -> Option<Release> {
+    pub(crate) fn signed(&self, envelope: &Envelope) -> Option<Release> {
         verify(
             envelope,
             &BASE64_STANDARD.decode(&self.config.public_key).ok()?,
@@ -548,48 +664,88 @@ impl Runtime {
             s.downloaded == Some(release.sequence)
                 && s.current
                     .as_ref()
-                    .is_some_and(|c| release.sequence != c.sequence && release.schema >= c.schema),
+                    .is_some_and(|c| release.sequence > c.sequence && release.schema >= c.schema),
             "Diese Version ist noch nicht bereit zum Installieren."
         );
         let pin = serde_json::to_vec(&(&s.current, release))?;
         Ok(BASE64_STANDARD.encode(ring::digest::digest(&ring::digest::SHA256, &pin)))
     }
 
-    pub fn schedule(&self, offer: &str, start: Option<i64>) -> Result<()> {
-        self.book(offer, start)?;
-        // Who chooses a time turns the daily installing off.
-        self.change(|s| {
-            if s.mode == Mode::Automatic {
-                s.mode = Mode::Download;
-            }
-        })
+    // Only the confirmation supplied by the page expires. The booking keeps
+    // the stable release pin that earlier services verify on every attempt.
+    fn confirmation(state: &State, pin: &str) -> String {
+        if state.offer_nonce.is_empty() {
+            return pin.to_owned();
+        }
+        let bytes = [pin.as_bytes(), state.offer_nonce.as_bytes()].concat();
+        BASE64_STANDARD.encode(ring::digest::digest(&ring::digest::SHA256, &bytes))
     }
 
-    fn book(&self, offer: &str, start: Option<i64>) -> Result<()> {
+    pub fn daily(&self, sequence: u64, now: chrono::DateTime<Utc>) -> Result<Option<Window>> {
+        let state = self.state.lock().unwrap().clone();
+        if state.mode != Mode::Automatic
+            || now.hour() != u32::from(state.hour)
+            || state.attempted_day == now.format("%Y-%m-%d").to_string()
+            || state.held_sequence == Some(sequence)
+            || state.plan.is_some()
+            || state.downloaded != Some(sequence)
+        {
+            return Ok(None);
+        }
+        let start = now.timestamp().div_euclid(3600) * 3600;
+        if Utc::now().timestamp() >= start + 3600 {
+            return Ok(None);
+        }
+        self.book(Booking::Daily(start)).map(Some)
+    }
+
+    pub fn schedule(&self, offer: &str, start: Option<i64>) -> Result<()> {
+        self.book(Booking::Manual(offer, start)).map(drop)
+    }
+
+    fn book(&self, source: Booking<'_>) -> Result<Window> {
         let release = self.candidate()?;
         let state = self.state.lock().unwrap().clone();
+        let pin = self.offer(&state, &release)?;
+        let confirmed = match source {
+            Booking::Manual(value, _) => Self::confirmation(&state, &pin) == value,
+            _ => true,
+        };
         ensure!(
-            state.plan.is_none() && self.offer(&state, &release)? == offer,
+            state.plan.is_none() && confirmed,
             "Die Auswahl ist nicht mehr aktuell. Bitte erneut prüfen."
         );
         let mut nonce = [0; 16];
         SystemRandom::new()
             .fill(&mut nonce)
             .map_err(|_| anyhow::anyhow!("Zufallsquelle nicht verfügbar."))?;
+        let now = Utc::now();
+        let (start, from) = match source {
+            Booking::Manual(_, start) => (start, now.timestamp()),
+            Booking::Host => (None, now.timestamp()),
+            Booking::Daily(hour) => (None, hour),
+        };
         let plan = Window::new(
             BASE64_STANDARD.encode(nonce),
-            offer.to_owned(),
+            pin,
             start,
-            Utc::now().timestamp(),
+            from,
             release.expires,
         )
         .context("Das Zeitfenster muss in der Zukunft liegen und vor Ablauf der Version enden.")?;
         self.change(|s| {
-            s.plan = Some(plan);
+            s.plan = Some(plan.clone());
+            s.automatic_plan = matches!(source, Booking::Daily(_));
+            if s.automatic_plan {
+                s.attempted_day = now.format("%Y-%m-%d").to_string();
+            } else if matches!(source, Booking::Manual(..)) && s.mode == Mode::Automatic {
+                s.mode = Mode::Download;
+            }
             s.phase = "scheduled".into();
             s.message.clear();
             s.reason = None;
-        })
+        })?;
+        Ok(plan)
     }
 
     pub fn cancel(&self, id: &str) -> Result<()> {
@@ -607,12 +763,17 @@ impl Runtime {
 
     pub fn finish_plan(&self, outcome: &str) -> Result<()> {
         self.change(|s| {
-            // Once admitted, recovery owns phase and outcome, even on failure.
-            if s.plan.is_none() {
+            // A failed reopening still owns the booking it put back.
+            if s.plan.is_none() || s.switch_pending() {
                 return;
             }
-            s.last_plan = s.plan.take();
-            s.outcome = outcome.into();
+            if outcome == "missed" && s.phase == "waiting" {
+                s.reason.get_or_insert_with(Reason::busy);
+            }
+            s.end_plan(outcome);
+            if self.cluster.is_some() {
+                s.clear_renewal();
+            }
             s.phase = outcome.into();
             s.message.clear();
         })
@@ -639,28 +800,38 @@ impl Runtime {
             == 0)
     }
 
-    pub async fn run_plan(&self, plan: &Window, now: i64) -> Result<()> {
-        if now < plan.start {
-            return Ok(());
-        }
-        if !plan.open(now) {
-            if self.state.lock().unwrap().phase == "waiting" {
-                self.change(|s| {
-                    s.reason.get_or_insert_with(Reason::busy);
-                })?;
-            }
-            return self.finish_plan("missed");
-        }
-        // `observe` withheld a partial view of the installation. Wait for the next complete one.
-        if self.cluster_busy().is_some() {
-            return Ok(());
-        }
-        let release = self.candidate()?;
+    pub(crate) fn approved(&self, plan: &Window, now: i64) -> Result<Option<Release>> {
         let state = self.state.lock().unwrap().clone();
         ensure!(
-            state.plan.as_ref() == Some(plan) && self.offer(&state, &release)? == plan.offer,
+            state.plan.as_ref() == Some(plan),
             "Die Auswahl ist nicht mehr aktuell. Bitte erneut prüfen."
         );
+        if now < plan.start {
+            return Ok(None);
+        }
+        if !plan.open(now) {
+            self.finish_plan("missed")?;
+            return Ok(None);
+        }
+        if self.cluster_busy().is_some() {
+            return Ok(None);
+        }
+        let release = self.candidate()?;
+        ensure!(
+            self.offer(&state, &release)? == plan.offer
+                && (!state.automatic_plan
+                    || (state.mode == Mode::Automatic
+                        && state.held_sequence != Some(release.sequence)
+                        && now.div_euclid(3600).rem_euclid(24) == i64::from(state.hour))),
+            "Die Auswahl ist nicht mehr aktuell. Bitte erneut prüfen."
+        );
+        Ok(Some(release))
+    }
+
+    pub async fn run_plan(&self, plan: &Window, now: i64) -> Result<()> {
+        let Some(release) = self.approved(plan, now)? else {
+            return Ok(());
+        };
         // In a cluster the service renews itself first; the booking is carried out by the new one.
         if self.cluster.is_some()
             && let Some(image) = self.renewal_for(&release)
@@ -690,12 +861,15 @@ impl Runtime {
     }
 
     pub fn status(&self) -> Value {
-        let s = self.state.lock().unwrap().clone();
+        let mut s = self.state.lock().unwrap().clone();
         let mut candidate = s
             .candidate
             .as_ref()
             .filter(|_| !s.invalid_offer)
             .and_then(|e| self.verified(e).ok());
+        if Self::discard_older_offer(&mut s, candidate.as_ref()) {
+            candidate = None;
+        }
         let candidate_sum = candidate
             .as_ref()
             .and(s.candidate.as_ref())
@@ -727,7 +901,8 @@ impl Runtime {
         };
         let offer = candidate
             .as_ref()
-            .and_then(|release| self.offer(&s, release).ok());
+            .and_then(|release| self.offer(&s, release).ok())
+            .map(|pin| Self::confirmation(&s, &pin));
         let incompatible = candidate
             .as_ref()
             .is_some_and(|b| self.bridge_contract(s.current.as_ref(), b).is_err());
@@ -771,7 +946,7 @@ impl Runtime {
         let s = self.state.lock().unwrap();
         s.phase != "recovery_failed"
             && (s.switch_pending()
-                || (self.cluster.is_some() && s.cluster_claim.is_some() && s.renewal.is_none()))
+                || (self.cluster.is_some() && (s.cluster_claim.is_some() || s.renewal.is_some())))
     }
 
     /// A check or a start that failed says its own sentence, without erasing what the last update left.
@@ -854,10 +1029,14 @@ impl Runtime {
             return Ok(());
         }
         if error.downcast_ref::<&str>() == Some(&UNREADABLE) {
-            return self.phase(
-                "recovery_failed",
-                "Wiederherstellung benötigt Hilfe am Host. Zugang bleibt geschlossen; Sicherung und Daten erhalten.",
-            );
+            return self.change(|s| {
+                if s.outcome == "started" {
+                    s.end_plan("failed");
+                }
+                s.phase = "recovery_failed".into();
+                s.message =
+                    "Lumen bleibt vorerst geschlossen. Jemand muss am Server nachsehen.".into();
+            });
         }
         // Everything else may pass: it is tried again while the service runs, and the phase says what is still to do.
         let back = self.state.lock().unwrap().recovery.is_some();
@@ -1100,6 +1279,9 @@ impl Runtime {
             command.extend(["-f", own.to_str().unwrap()]);
         }
         command.extend(args);
+        if args.first() == Some(&"up") && self.restoring()? {
+            command.insert(command.len() - args.len() + 1, "--pull=never");
+        }
         Ok(command.into_iter().map(str::to_owned).collect())
     }
 
@@ -1152,6 +1334,7 @@ impl Runtime {
     }
 
     pub async fn check(&self) -> Result<()> {
+        ensure!(!self.pending(), "Ein Updatevorgang läuft bereits.");
         ensure!(!self.config.channel.is_empty(), NO_CHANNEL);
         self.phase("checking", "Freigegebene Version wird geprüft.")?;
         // Without Internet the request fails before there is an answer; the reason is the same for the person at the host.
@@ -1198,11 +1381,15 @@ impl Runtime {
 
     /// A signed text handed in on the host, for a server without Internet or without a channel.
     pub fn hand_in(&self, envelope: Envelope, seen: Option<&BTreeSet<String>>) -> Result<()> {
+        ensure!(!self.pending(), "Ein Updatevorgang läuft bereits.");
         // The text of what is installed names it, however old it is and whatever newer one was seen before: a service
         // that knows nothing yet learns here. It is an offer only where it could be one anyway.
         self.reconcile_images(seen, Some(&envelope))?;
-        let current = self.state.lock().unwrap().current.clone();
-        let installed = current.is_some() && self.signed(&envelope) == current;
+        let state = self.state.lock().unwrap().clone();
+        let installed = state.current.is_some() && self.signed(&envelope) == state.current;
+        if installed && let Some(current) = &state.current {
+            state.checked_sum(current, &envelope)?;
+        }
         match self
             .verified(&envelope)
             .and_then(|release| self.accept(envelope, release))
@@ -1214,20 +1401,12 @@ impl Runtime {
 
     /// Makes a checked release the candidate; fetched and handed in go this one way.
     fn accept(&self, envelope: Envelope, release: Release) -> Result<()> {
-        let sum = text_sum(&envelope)?;
         let s = self.state.lock().unwrap().clone();
         ensure!(
             release.sequence >= s.highest_sequence,
             "Ein älterer Versionskanal wurde abgewiesen."
         );
-        if release.sequence == s.highest_sequence
-            && let Some(old) = &s.candidate
-        {
-            ensure!(
-                old.payload == envelope.payload,
-                "Dieselbe Versionsnummer wurde nachträglich verändert."
-            );
-        }
+        let sum = s.checked_sum(&release, &envelope)?;
         self.change(|s| {
             if s.candidate
                 .as_ref()
@@ -1243,6 +1422,9 @@ impl Runtime {
             s.invalid_offer = false;
             s.highest_sequence = release.sequence;
             s.texts.insert(release.sequence, sum);
+            if s.installed_text.is_none() && s.current.is_some() {
+                s.installed_text = s.candidate.clone().filter(|e| self.signed(e) == s.current);
+            }
             s.candidate = Some(envelope);
             s.checked_at = Some(Utc::now().timestamp());
             s.phase = "ready".into();
@@ -1447,6 +1629,7 @@ impl Runtime {
             );
             self.docker(&["rm", "-f", &probe]).await?;
         }
+        // No service uses this image, so `docker image prune` removes it: Docker fetches it again if it is missing.
         self.docker(&["run", "--rm", "--name", &probe, "--label", &format!("org.lumen.update-probe={name}"), "--network", &network,
             "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--tmpfs", "/data", "--tmpfs", "/config", "--tmpfs", "/tmp",
             "--env", "LUMEN_ORIGIN=http://localhost:8080", "--entrypoint", "/bin/sh", &images["web"], "-ec",
@@ -1492,10 +1675,6 @@ impl Runtime {
             "Die ausgewählte Version muss zuerst heruntergeladen werden."
         );
         ensure!(
-            s.current.as_ref().is_none_or(|c| c.sequence != sequence),
-            "Diese Version ist bereits installiert."
-        );
-        ensure!(
             s.current
                 .as_ref()
                 .is_none_or(|c| release.schema >= c.schema),
@@ -1503,8 +1682,7 @@ impl Runtime {
         );
         // In a cluster the service renews itself first, which only a booking carries over.
         if self.cluster.is_some() && s.plan.is_none() {
-            let offer = self.offer(&s, &release)?;
-            return self.book(&offer, None);
+            return self.book(Booking::Host).map(drop);
         }
         self.switch_release(release, None).await?;
         if self.cluster.is_some() {
@@ -1572,29 +1750,34 @@ impl Runtime {
 
     /// Not now: Lumen opens again as it is, and a booked update stays and has not used up its day.
     async fn put_off(&self, plan: Option<Window>, reason: Option<Reason>) -> Result<()> {
+        let reopen = self.state.lock().unwrap().recovery.is_some();
         self.change(|s| {
-            s.recovery = None;
-            s.phase = "opening".into();
-            s.attempted_day.clear();
-        })?;
-        self.reopen().await?;
-        self.postponed(plan, reason)
-    }
-
-    fn postponed(&self, plan: Option<Window>, reason: Option<Reason>) -> Result<()> {
-        match plan {
-            Some(plan) => self.change(|s| {
+            if let Some(plan) = plan {
                 s.plan = Some(plan);
                 s.last_plan = None;
                 s.outcome.clear();
                 s.reason = reason;
-                s.phase = "waiting".into();
+            }
+            if reopen {
+                s.recovery = None;
+                s.phase = "opening".into();
                 s.message.clear();
-            }),
-            None => self.phase(
+            }
+        })?;
+        if reopen {
+            self.reopen().await?;
+        }
+        self.postponed()
+    }
+
+    fn postponed(&self) -> Result<()> {
+        if self.state.lock().unwrap().plan.is_some() {
+            self.phase("waiting", "")
+        } else {
+            self.phase(
                 "deferred",
                 "Es läuft noch etwas. Die Installation wurde verschoben.",
-            ),
+            )
         }
     }
 
@@ -1604,6 +1787,7 @@ impl Runtime {
         release: Release,
         held_sequence: Option<u64>,
     ) -> Result<Option<&'static str>> {
+        let plan = self.state.lock().unwrap().plan.clone();
         // Everything that can say no, asked while Lumen still runs.
         let next = if self.cluster.is_some() {
             let back = held_sequence.is_some();
@@ -1619,21 +1803,16 @@ impl Runtime {
         } else {
             self.prepare(&release).await?
         };
-        let plan = self.state.lock().unwrap().plan.clone();
-        if let Some(p) = &plan {
-            if !p.open(Utc::now().timestamp()) {
-                return self.finish_plan("missed").map(|()| None);
-            }
-            ensure!(
-                self.candidate()? == release,
-                "Die Version hat sich geändert."
-            );
-        }
         // Asked before the marker too: with it, an upload that still runs loses its next part.
         if !self.idle().await? {
-            self.change(|s| s.attempted_day.clear())?;
-            self.postponed(plan, None)?;
+            self.put_off(plan, None).await?;
             return Ok(Some(BUSY));
+        }
+        if let Some(p) = &plan {
+            let Some(approved) = self.approved(p, Utc::now().timestamp())? else {
+                return Ok(None);
+            };
+            ensure!(approved == release, "Die Version hat sich geändert.");
         }
         self.change(|s| {
             if s.plan.is_some() {
@@ -1678,7 +1857,11 @@ impl Runtime {
         self.stop_web().await?;
         self.phase(
             "backing_up",
-            "Dienste werden beendet und Daten verschlüsselt gesichert.",
+            if self.cluster.is_some() {
+                "Lumen kopiert die Datenbank auf demselben Datenbankserver. Dateien werden nicht mitgesichert."
+            } else {
+                "Dienste werden beendet und Daten verschlüsselt gesichert."
+            },
         )?;
         // The gateway already stopped above. After the core, whatever else runs.
         self.stop_core().await?;
@@ -1720,12 +1903,23 @@ impl Runtime {
         self.change(|s| {
             dropped = s.previous.take();
             s.previous = s.current.clone();
+            let next = if held_sequence.is_some() {
+                s.previous_text.take()
+            } else {
+                s.candidate.clone()
+            };
+            s.previous_text = s.installed_text.take();
+            s.installed_text = next.filter(|e| self.signed(e).as_ref() == Some(&release));
             s.current = Some(release);
             if s.outcome == "started" {
-                s.outcome = "complete".into();
+                s.end_plan("complete");
             }
-            s.held_sequence = held_sequence;
-            s.held_by_choice = held_sequence.is_some();
+            if let Some(left) = held_sequence {
+                s.hold(left, true);
+            } else {
+                s.held_sequence = None;
+                s.held_by_choice = false;
+            }
             s.renewal = renewal;
             s.recovery = None;
             s.phase = "opening".into();
@@ -1767,6 +1961,43 @@ impl Runtime {
         if self.cluster.is_some() && !self.state.lock().unwrap().switch_pending() {
             return self.release_if_done().await;
         }
+        let saved = self.state.lock().unwrap().recovery.clone();
+        if let Some(r) = saved {
+            // Persist the first cause before any fallible check. It may only answer a later attempt.
+            self.change(|s| {
+                if let Some(r) = s.recovery.as_mut() {
+                    r.interrupted.get_or_insert(interrupted);
+                }
+                s.phase = "recovering".into();
+                s.message = "Die vorige Version wird wiederhergestellt.".into();
+            })?;
+            // Before the first change even to Compose, the present installation is still intact.
+            // A previous restore may already have removed data. Never open it halfway through.
+            if self.cluster.is_none() && r.changed && !r.restored && !self.check_restore(&r).await?
+            {
+                // A changed image cohort may already have migrated data. Neither
+                // a forward nor a backward switch can be accepted on a core probe.
+                let images = read_images(&self.root.join("images.env")).context(UNREADABLE)?;
+                ensure!(r.interrupted.is_none() && r.images == images, UNREADABLE);
+                atomic(&self.root.join("compose.yaml"), r.settings.as_bytes())?;
+                self.validate(false, false).await.context(UNREADABLE)?;
+                self.change(|s| {
+                    s.current = r.current.filter(|c| c.images == images);
+                    s.recovery = None;
+                    s.snapshot = None;
+                    if s.outcome == "started" {
+                        s.end_plan("failed");
+                    }
+                    if r.target_sequence != 0 {
+                        s.hold(r.target_sequence, false);
+                    }
+                    s.reason = Some(Reason::new(MISSING, ""));
+                    s.phase = "opening".into();
+                })?;
+                self.reopen().await?;
+                return self.phase("failed", MISSING);
+            }
+        }
         self.exclusive("recovery", self.resume_switch(interrupted))
             .await
     }
@@ -1775,7 +2006,9 @@ impl Runtime {
         let saved = self.state.lock().unwrap().clone();
         let Some(recovery) = saved.recovery else {
             if matches!(saved.phase.as_str(), "opening" | "opening_failed") {
-                self.phase("opening", "Version geprüft. Zugang wird geöffnet.")?;
+                if saved.plan.is_none() {
+                    self.phase("opening", "Version geprüft. Zugang wird geöffnet.")?;
+                }
                 // Only reopen the accepted release; never rewind data written after commitment. Web and worker are
                 // made anew after a restart, and whenever web is not running; a web that runs is left alone.
                 let web = ["ps", "--status", "running", "-q", "web"];
@@ -1787,18 +2020,27 @@ impl Runtime {
                     self.compose(&["rm", "--force", "worker", "web"]).await?;
                 }
                 self.reopen().await?;
+                if saved.plan.is_some() {
+                    return self.postponed();
+                }
+                if saved.reason.as_ref().is_some_and(|why| why.de == MISSING) {
+                    return self.phase("failed", MISSING);
+                }
                 self.phase("complete", "Lumen ist wieder erreichbar.")?;
             }
             return Ok(());
         };
         let cut_off = recovery.interrupted.unwrap_or(interrupted);
-        self.change(|s| {
-            if let Some(r) = s.recovery.as_mut() {
-                r.interrupted = Some(cut_off);
-            }
-            s.phase = "recovering".into();
-            s.message = "Die vorige Version wird wiederhergestellt.".into();
-        })?;
+        // A restart before the copy was confirmed left the original data untouched.
+        if self.cluster.is_some()
+            && cut_off
+            && !recovery.changed
+            && saved.outcome == "started"
+            && let Some(plan) = saved.last_plan
+        {
+            let reason = Self::restarted();
+            return self.put_off(Some(plan), Some(reason)).await;
+        }
         // The previous version comes back before `down`: the failed one's file may need values the previous images do
         // not have, and what only it had goes as an orphan.
         if self.cluster.is_none() {
@@ -1839,14 +2081,14 @@ impl Runtime {
         self.validate(false, false).await?;
         self.change(|s| {
             s.current = recovery.current;
-            if s.outcome == "started" {
-                s.outcome = "recovered".into();
+            let booked = s.outcome == "started";
+            if booked {
+                s.end_plan("recovered");
             }
             s.recovery = None;
             s.phase = "opening".into();
-            if recovery.changed {
-                s.held_sequence = Some(recovery.target_sequence);
-                s.held_by_choice = false;
+            if recovery.target_sequence != 0 {
+                s.hold(recovery.target_sequence, false);
             }
         })?;
         self.reopen().await?;
@@ -1862,16 +2104,15 @@ impl Runtime {
         )
     }
 
-    /// Brings the data folder back from the backup of this switch.
-    async fn restore_files(&self, recovery: &Recovery) -> Result<()> {
+    async fn check_restore(&self, recovery: &Recovery) -> Result<bool> {
         let snapshot = recovery
             .snapshot
-            .clone()
+            .as_deref()
             .filter(|id| validate_id(id).is_ok())
             .context(UNREADABLE)?;
         // Asked before anything is deleted: a backup that cannot be read must not cost the data that is there.
         // The restore that this one repeats may have been cut off itself, hence `unlock` first.
-        for question in [&["unlock", "--remove-all"][..], &["check"]] {
+        for question in [&["unlock", "--remove-all"][..], &["check", "--read-data"]] {
             let answer = self.output("restic", question, &[], None).await?;
             // restic 0.19: 10 there is no repository, 12 its key does not fit; `check` says when it is damaged.
             ensure!(
@@ -1882,10 +2123,19 @@ impl Runtime {
             );
             ensure!(answer.status.success(), failed("restic"));
         }
+        // A missing full ID can yield exit status zero and an empty JSON list.
+        let list = self.restic(&["snapshots", "--json", snapshot]).await?;
+        let matches: Vec<Value> = serde_json::from_str(&list).context(UNREADABLE)?;
+        Ok(matches.len() == 1 && matches[0]["id"] == snapshot)
+    }
+
+    /// Brings the data folder back from the backup of this switch.
+    async fn restore_files(&self, recovery: &Recovery) -> Result<()> {
+        let snapshot = recovery.snapshot.as_deref().context(UNREADABLE)?;
         root_metadata(&self.root)?;
         let folders = vec!["app", "db", "keys", "backups", "caddy-data", "caddy-config"];
         // The Proton services ran under the version that failed, whether or not their images changed.
-        self.quarantine_bridges(&snapshot)?;
+        self.quarantine_bridges(snapshot)?;
         // The fetched engine is in no backup: it steps aside while the data folder is brought back, so that the
         // way back does not wait for a download. Where this fails, the servers load it again.
         let (engine, aside) = (self.root.join(ENGINE), self.home.join("engine.aside"));
@@ -1906,7 +2156,7 @@ impl Runtime {
                 Err(error) => return Err(error.into()),
             }
         }
-        self.restore_verified(&snapshot, &self.root).await?;
+        self.restore_verified(snapshot, &self.root).await?;
         let _ = fs::rename(&aside, &engine);
         Ok(())
     }
@@ -2330,6 +2580,13 @@ esac
         write_images(&root.join("images.env"), &newer.images).unwrap();
         runtime.reconcile_images(None, None).unwrap();
         assert_eq!(runtime.status()["current"]["sequence"], 4);
+        let offered = runtime.state.lock().unwrap().candidate.clone();
+        runtime.change(|s| s.candidate = None).unwrap();
+        assert!(
+            runtime.proof().is_ok(),
+            "a channel change must not lose the running signature"
+        );
+        runtime.change(|s| s.candidate = offered).unwrap();
         assert_eq!(runtime.status()["candidate"]["sequence"], 4);
         runtime.change(|s| *s = State::default()).unwrap();
 
@@ -2481,6 +2738,7 @@ esac
         let restic = r#"#!/bin/sh
 case "$1" in
  backup) echo "$*" > ROOT/backup-args; test ! -e ROOT/no-backup || exit 1; if test -d ROOT/bridges; then rm -rf ROOT/updater/bridges; cp -r ROOT/bridges ROOT/updater/; fi; cp ROOT/compose.yaml ROOT/images.env ROOT/updater/; printf '{"snapshot_id":"%064d"}\n' 1;;
+ snapshots) printf '[{"id":"%s"}]\n' "$3";;
  restore) if test -e ROOT/restore-fails; then rm ROOT/restore-fails; if test -d ROOT/updater/bridges; then mkdir -p ROOT/bridges/mail; touch ROOT/bridges/mail/partial; fi; exit 1; fi; mkdir -p ROOT/app/code-runtime; if test -d ROOT/updater/bridges; then cp -r ROOT/updater/bridges ROOT/; fi; cp ROOT/updater/compose.yaml ROOT/updater/images.env ROOT/;;
 esac
 "#;
@@ -2712,6 +2970,10 @@ esac
                 read("calls")
                     .contains("up -d --wait --wait-timeout 300 db api worker extra mail dav\n")
             );
+            // No service uses the image of the web probe, so a clean-up removes it: the probe may fetch it again.
+            assert!(read("calls").lines().any(
+                |line| line.starts_with("run --rm --name ") && line.contains("-update-probe ")
+            ));
             write("bridges/dav/after", "two");
             runtime.rollback(1).await.unwrap();
             assert_eq!(read("bridges/dav/after"), "two");
@@ -2782,6 +3044,7 @@ esac
         assert!(runtime.run_plan(&plan, plan.start).await.is_err());
         fs::remove_file(root.join("no-backup")).unwrap();
         runtime.recover(false).await.unwrap();
+        assert_eq!(runtime.status()["held_sequence"], 2);
         assert_eq!(runtime.status()["current"]["sequence"], installed.sequence);
         assert!(runtime.status()["plan"].is_null());
         assert_eq!(
@@ -2817,8 +3080,23 @@ esac
         let pin = runtime.status()["offer"].as_str().unwrap().to_owned();
         assert!(runtime.schedule("stale", None).is_err());
         assert!(runtime.schedule(&pin, Some(1)).is_err());
-        runtime.schedule(&pin, None).unwrap();
+        write("updater-api/operation.lock", "");
+        let record = root.join(format!("updater/server-backup/{}.probe", "a".repeat(64)));
+        fs::create_dir_all(record.parent().unwrap()).unwrap();
+        fs::write(&record, "invalid").unwrap();
+        let accepted = crate::perform(
+            &runtime,
+            crate::Request::Schedule {
+                offer: pin.clone(),
+                start: None,
+                confirmed: true,
+            },
+            None,
+        )
+        .await;
         let p = runtime.state.lock().unwrap().plan.clone().unwrap();
+        assert!(accepted.is_ok(), "saved booking reported failure");
+        fs::remove_file(record).unwrap();
         assert!(runtime.schedule(&pin, None).is_err());
         assert!(runtime.cancel("old").is_err());
         assert_eq!(
@@ -2838,12 +3116,16 @@ esac
         assert_eq!(runtime.status()["outcome"], "missed");
         assert_eq!(runtime.status()["reason"]["de"], Reason::busy().de);
         assert!(runtime.status()["plan"].is_null());
+        assert!(runtime.schedule(&pin, None).is_err());
+        let pin = runtime.status()["offer"].as_str().unwrap().to_owned();
         runtime.schedule(&pin, None).unwrap();
         let p = runtime.state.lock().unwrap().plan.clone().unwrap();
         runtime.cancel(&p.id).unwrap();
         assert_eq!(runtime.status()["outcome"], "cancelled");
         runtime.change(|s| s.mode = Mode::Automatic).unwrap();
         write("activity", "0");
+        assert!(runtime.schedule(&pin, None).is_err());
+        let pin = runtime.status()["offer"].as_str().unwrap().to_owned();
         runtime.schedule(&pin, None).unwrap();
         let p = runtime.state.lock().unwrap().plan.clone().unwrap();
         runtime.run_plan(&p, p.start).await.unwrap();

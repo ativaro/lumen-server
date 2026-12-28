@@ -9,7 +9,7 @@ Lumen Server works on its own in the browser. Two companions can connect to it, 
 | Part | What it is | License |
 | --- | --- | --- |
 | **Lumen Server** (this repository) | The server and its web apps | [AGPL-3.0-only](LICENSE) |
-| **Lumen Desktop** | Connects your Linux computer to the server. Source: [github.com/ativaro/lumen](https://github.com/ativaro/lumen) | GPL-3.0-only |
+| **Lumen Desktop** | Connects your Linux computer to the server. Today it runs on Arch Linux and CachyOS with KDE Plasma; for everything else the browser is enough. Source: [github.com/ativaro/lumen](https://github.com/ativaro/lumen) | GPL-3.0-only |
 | **Lumen Mobile** | A separate app. It is not part of this repository. | Lumen EULA |
 
 The interface is available in German and English. The [documentation index](docs/README.md) lists the in-depth documentation.
@@ -26,7 +26,7 @@ Names below are the names in the English interface. The main navigation holds Co
 - **Drive**: versioned files and folders with preview, search and sharing. In Trash, review the files and versions before permanently deleting selected files or emptying your personal trash. Update connected desktops to 1.2.0-270 or later first to keep folder sync running. Keep a separate backup. [Drive](docs/drive-sync.md)
 - **Reader** (open a file in Drive): read PDFs and Office or OpenDocument files without downloading them, and save pages and passages. Macros are not run. [Document reading](docs/document-reading.md)
 - **Photos**: a library built from a Drive folder, with albums, previews, search and a separately encrypted locked folder. Recognition of people and subjects runs locally once its models are set up. [Photos](docs/pictus-integration/library.md)
-- **Inbox** and **Calendar**: mail over IMAP and SMTP, calendars over CalDAV, and native calendars you can share with other users. Gmail, Google Calendar and Google Contacts connect through your own access at Google, and Lumen guides you through setting it up. Sending and calendar changes need your approval of the specific draft. [Inbox](docs/inbox.md), [Calendar](docs/calendar-contract.md)
+- **Inbox** and **Calendar**: mail over IMAP and SMTP, calendars over CalDAV, and native calendars you can share with other users. Gmail, Google Calendar and Google Contacts connect through your own access at Google, and Lumen guides you through setting it up; signing in with a Google account needs HTTPS on a public domain. Sending and calendar changes need your approval of the specific draft. [Inbox](docs/inbox.md), [Calendar](docs/calendar-contract.md)
 - **Chat & Meet**: chat with other people on your server, one to one or in groups, in the browser and on connected devices that hold the right "Chat & Meet". Replies, replies in a thread, reactions, pinned chats, and marks that group messages by topic. Search also finds what is inside shared files and notes. What you send into a chat from the other apps can be read there by everyone in the chat and by their Lumen. The manager of a group can invite a guest without an account, who reads and writes text in that group. Lumen reads a chat when you ask it to and writes there only after you allow that exact text. Meetings with audio, video and screen sharing come with the installation from the one command; other installations need a LiveKit server that you run. With speech recognition set up, an optional transcript can lead to minutes. [Chat & Meet](docs/apps.md)
 - **Code & Automation**: reusable tools, small apps built in a conversation, and flows made from building blocks. Generated apps run sandboxed. They do not get network access, credentials or access to other apps automatically. [Code & Automation](docs/code-automation-v3.md)
 - **Routines** (from Code & Automation): recurring tasks that run at a time, at an interval or on supported events, also while your browser is closed. Your permissions and quiet time still apply. [Task control](docs/task-control.md)
@@ -62,7 +62,7 @@ The server runs as a few containers, described in [`deploy/container/compose.yam
 | [`rust/`](rust) | The `lumen-backend` program (API, worker, code service) and further Rust programs |
 | [`server/`](server) | Tool contract, skills, SQL migrations and data files |
 | [`updater/`](updater) | The update service |
-| [`deploy/`](deploy) | Dockerfiles, Caddy configuration, installer, Helm chart, recovery tool |
+| [`deploy/`](deploy) | Dockerfiles, Caddy configuration, installer, Helm chart |
 | [`docs/`](docs) | Documentation |
 
 ## Installation
@@ -73,8 +73,8 @@ There are two ways, and both end in the same installation: one command on a serv
 
 You need:
 
-- A computer with **Ubuntu 26.04 LTS (Server or Desktop) or Debian 13** (x86_64, at least 2 processor cores and 4 GB of memory). Other Linux systems with Docker Engine and Docker Compose work too. ARM and rootless Docker do not.
-- **AVX2** for the local meaning search, and Linux kernel 6.12 or newer (Landlock ABI 6) for the sandbox of the AI engine. Ubuntu 26.04 LTS and Debian 13 have a new enough kernel. In a virtual machine, set the processor type to "host".
+- A computer with **Ubuntu 26.04 LTS (Server or Desktop) or Debian 13** (x86_64, at least 2 processor cores; with less than 4 GB of memory the installer warns and goes on). Other Linux systems with Docker Engine and Docker Compose work too. Windows, macOS, ARM and rootless Docker do not, and under WSL2 other devices cannot reach the server.
+- **AVX2** for the local meaning search, and Linux kernel 6.12 or newer (Landlock ABI 6) for the sandbox of the AI engine. Ubuntu 26.04 LTS and Debian 13 have a new enough kernel. In a virtual machine, set the processor type to "host". If the kernel is too old or Docker Compose is missing, the installer says what to do; [the documentation](docs/README.md#install-with-one-command) has the steps for Ubuntu 24.04 and Debian 12.
 - Room for Docker, updates and your own content: 20 GB of free disk space is a good start. Drive accepts new files while a tenth of the disk stays free, at least 2 GiB and at most 10 GiB, and an update keeps the previous version beside the new one. On a fresh server the installation uses about 5.7 GiB, the seven images and OpenCode included. While nothing runs, the whole machine needs about 1.6 GiB of memory, about 500 MiB of it for the meaning search, which all accounts share. Tasks that run programs need more (2.4 GiB at the peak in our measurement).
 - For meetings from other devices: ports 7881/TCP and 7882/UDP reachable, besides the web port (Lumen takes the next free pair if one is in use). See [Meetings](deploy/container/README.md).
 - Internet access (GitHub and `ghcr.io`). The images are public: no account and no access key are needed, and nothing is built. A fresh installation downloads about 1.8 GB of images, and about 120 MiB of system packages for Docker if it is missing. Without the download the command takes about a minute on two processor cores.
@@ -165,7 +165,7 @@ Data lives in `~/.local/share/lumen-server/instance` (more exactly `${XDG_DATA_H
 | Option | Meaning |
 | --- | --- |
 | `--directory PATH` | Use another data folder. |
-| `--origin URL` | The web address of the server. It cannot be changed after the first install. |
+| `--origin URL` | The web address of the server, saved at the first install. Further addresses can be added later under **Settings → Administration → Server addresses**. |
 | `--bind IP` | The host address the web port listens on. The default is `127.0.0.1` for `localhost` addresses and `0.0.0.0` otherwise. |
 | `--email ADDRESS` | For your own public domain: the e-mail address for a public HTTPS certificate. |
 | `--name NAME` | The name of the installation (default `lumen-server`). |
@@ -179,7 +179,7 @@ With the one command the web address is the IP address of the server from the st
 ./lumen install --build --directory /srv/lumen --origin https://192.168.1.20
 ```
 
-Because the address cannot be changed later, give the server a fixed IP address first. Without `--email`, Lumen issues the certificate itself with a local certificate authority. Your browser will warn until the device trusts it: **Set up this device**, linked on the setup and sign-in pages, downloads the certificate and shows the steps. If you need the file on the server itself, `./lumen certificate --directory /srv/lumen > lumen-server-ca.crt` writes it.
+Give the server a fixed IP address first. If it changes anyway, open Lumen at the new address and make it the main address under **Settings → Administration → Server addresses**. Without `--email`, Lumen issues the certificate itself with a local certificate authority. Your browser will warn until the device trusts it: **Set up this device**, linked on the setup and sign-in pages, downloads the certificate and shows the steps. If you need the file on the server itself, `./lumen certificate --directory /srv/lumen > lumen-server-ca.crt` writes it.
 
 For your own domain, point DNS at the host and add `--email`. Lumen then gets a public certificate. The HTTPS port must be reachable. More on addresses, certificates and reverse proxies is in [`deploy/container/README.md`](deploy/container/README.md).
 
@@ -191,7 +191,7 @@ With an existing cluster, `kubectl` and Helm, `./lumen install --build --kuberne
 
 1. Open **Settings → AI & models** and set up a model provider. Lumen cannot answer without one. Provider access and costs are separate from Lumen, and the anonymous OpenCode starter access is switched off. Other HTTPS provider addresses must be allowed by the operator with `LUMEN_PROVIDER_ORIGINS`.
 2. Invite other people. Each person has their own account.
-3. Connect devices. For Lumen Desktop, open **Settings → Devices → Add device** and choose **Open in Lumen Desktop**. Then confirm the connection in the desktop dialog. The link expires after five minutes. Lumen Mobile connects through the mobile sign-in of your server ([Mobile access](docs/mobile-access.md)). Connected devices, mobile ones included, are listed under Settings → Devices. A device gets only the rights you grant, and you can disconnect it ([Disconnecting devices](docs/device-disconnection.md)).
+3. Connect devices. For Lumen Desktop, open **Settings → Devices → Add device → Lumen Desktop**, enter a **Device name**, choose **Create connection request** and then **Open in Lumen Desktop**. Check server, account and rights in the desktop dialog and confirm. The link expires after five minutes. Lumen Mobile connects through the mobile sign-in of your server ([Mobile access](docs/mobile-access.md)). Connected devices, mobile ones included, are listed under Settings → Devices. A device gets only the rights you grant, and you can disconnect it ([Disconnecting devices](docs/device-disconnection.md)).
 4. Back up the server (see below).
 
 ### Day to day
@@ -227,16 +227,9 @@ If Lumen does not come back after a power cut, or updates keep failing afterward
 
 ### Back up the server
 
-Before an update, back up the keys, the app data and a consistent database state, encrypted. See [`deploy/container/README.md`](deploy/container/README.md). The device backups in the Backups app do not replace this.
+On an installation with the update service (the one command switches it on), **Settings → Administration → Server backup** backs up the whole server every night to an S3 storage outside the server, encrypted and while Lumen stays open. Download the recovery sheet or print it and keep it away from the server: with it, an empty installation brings the server back in the browser. External folders and buckets are not part of the backup. See [Server recovery](docs/server-recovery.md).
 
-[`deploy/recovery.py`](deploy/recovery.py) is the documented backup and restore tool for older Compose installations that run from the repository root with a `.env` there. It does not read the data folder that `./lumen install --build` creates. See [Server recovery](docs/server-recovery.md) for what it needs and covers.
-
-```sh
-python3 deploy/recovery.py --repository /path/to/recovery-repo --password-file /path/to/password-file backup --init
-python3 deploy/recovery.py --repository /path/to/recovery-repo --password-file /path/to/password-file restore --destination /path/to/restored --project lumen-restored
-```
-
-Use `--init` only the first time. The tool needs `restic` on the host.
+Kubernetes, and source builds without the update service, have no server backup yet: back up the keys, the app data and a consistent database state yourself, encrypted (see [`deploy/container/README.md`](deploy/container/README.md)). The device backups in the Backups app do not replace this. The former tool `deploy/recovery.py` is no longer part of the repository; to restore a backup made with it, use the program of the version that made it.
 
 ## Security and privacy
 
@@ -267,12 +260,12 @@ Bug reports are welcome as issues. Pull requests are welcome after you have acce
 - The one-command installer is made for Ubuntu 26.04 LTS and Debian 13 and installs Docker only through `apt`. On another system, install Docker and Docker Compose first, or build from source.
 - One host with Docker Compose is the main way to run it. Kubernetes uses a Helm chart, and the Docker-based update service is not installed there.
 - Linux x86_64 only, with kernel 6.12 or newer. ARM and rootless Docker are not supported.
-- The web address is fixed at the first install.
+- The address of the first install stays the installation address. Further addresses can be added; Lumen Desktop and Lumen Mobile remember one of them.
 - Lumen needs a model provider that you set up. Answers can be wrong, so check important results and actions.
-- There is no sign-in with passkeys (they unlock the Vault only) and no single sign-on, and no account e-mail delivery. A password reset needs a recovery code you saved earlier.
+- There is no sign-in with passkeys (they unlock the Vault only) and no single sign-on, and no account e-mail delivery. A password reset needs a recovery code you saved earlier, or a one-time link that the administration creates.
 - The bundled meeting service comes with the update service, which the one command installs. Kubernetes and source builds without it need your own LiveKit server.
 - The Google connections through your own access are tested against a stand-in for Google, not yet against a real Google account.
-- For installations made with `./lumen install --build`, there is no ready-made server backup tool yet.
+- Server backup needs the update service and an S3 storage. Over HTTPS the server must trust its certificate; self-signed ones are not accepted. Kubernetes and source builds without the service have no ready-made server backup yet.
 - Lumen Server is self-hosted software for an operator and the people they invite. It is not a public multi-tenant service, its sandbox does not qualify mutually hostile tenants, and it has not had an external security audit.
 
 ## More documentation

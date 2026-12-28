@@ -23,12 +23,13 @@ export function createOutbox<T extends Outgoing>(
   refused: (error: unknown, entry: T) => Promise<Partial<T>>,
   /** Whether it did not go only for want of a connection (or why it waits, where that is known), and the wait for the
    *  next try. */
-  away?: { is: (error: unknown) => boolean | string; wait: () => Promise<unknown> },
+  retry?: { is: (error: unknown) => boolean | string; wait: () => Promise<unknown> },
   device?: Kept<T>,
 ) {
   let entries: readonly T[] = [];
   const listeners = new Set<() => void>();
   const busy = new Set<string>();
+  const restoring = new Map<string, Promise<void>>();
   const set = (next: readonly T[]) => { entries = next; for (const listener of listeners) listener(); };
   function patch(key: string, change: Partial<T>) {
     set(entries.map(entry => entry.key === key ? { ...entry, ...change } : entry));
@@ -43,15 +44,19 @@ export function createOutbox<T extends Outgoing>(
     for (;;) {
       // The oldest of this line that is not stored yet. Refused, it waits for the person, and what follows with it.
       const entry = entries.find(row => line(row) === queue && row.seq === undefined);
-      if (!entry || entry.error !== undefined) break;
+      if (!entry || restoring.has(entry.owner) || entry.error !== undefined || entry.held) break;
       try { patch(entry.key, { seq: await deliver(entry), held: undefined } as Partial<T>); }
       catch (error) {
-        const held = away?.is(error);
-        if (away && held) {
+        const held = retry?.is(error);
+        if (retry && held) {
           patch(entry.key, { held } as Partial<T>);
-          await away.wait();
+          // The waiting entry holds the line by itself. Discarding it frees the next one even before we reconnect.
+          busy.delete(queue);
+          await retry.wait();
+          if (!entries.some(row => row.key === entry.key)) return;
           // On its way again: until it is there it can be neither changed nor discarded.
           patch(entry.key, { held: undefined } as Partial<T>);
+          return void leave(queue);
         } else patch(entry.key, { held: undefined, ...await refused(error, entry).catch(() => ({ error: (error as Error).message }) as Partial<T>) });
       }
     }
@@ -79,12 +84,20 @@ export function createOutbox<T extends Outgoing>(
       start(lost);
     },
     /** What this person wrote in a page that is gone, and what did not leave it. */
-    async restore(owner: string) {
-      const found = (await device?.left(owner) ?? []).filter(row => !entries.some(old => old.key === row.key))
-        .map(row => ({ ...row, held: undefined, progress: undefined }) as T);
-      if (!found.length) return;
-      set([...found, ...entries]);
-      start(found);
+    restore(owner: string) {
+      // Choosing a chat and resuming the app may ask together. New words are kept immediately behind the
+      // entries of a page that is gone, even when a file picker finishes first.
+      const pending = restoring.get(owner);
+      if (pending) return pending;
+      const read = (async () => {
+        const left = await device?.left(owner) ?? [];
+        if (away.has(owner)) return;
+        const found = left.filter(row => row.owner === owner && !entries.some(old => old.key === row.key))
+          .map(row => ({ ...row, held: undefined, progress: undefined }) as T);
+        if (found.length) set([...found, ...entries]);
+      })().finally(() => restoring.delete(owner)).then(() => start(entries.filter(row => row.owner === owner)));
+      restoring.set(owner, read);
+      return read;
     },
   };
 }

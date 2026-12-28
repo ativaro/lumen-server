@@ -9,7 +9,7 @@ import { RoutineDetail } from "./routine-detail";
 import { RoutineEditor } from "./routine-editor";
 import { useChats, watchText } from "./routine-chat";
 import { isWake, Wakes } from "./routine-wakes";
-import { cronText } from "./routine-words";
+import { cronText, routineTime, routineZone } from "./routine-words";
 
 export type Action = (fn: () => Promise<unknown>) => Promise<void>;
 export type Routine = {
@@ -69,8 +69,10 @@ export const onNews = (routine: Routine) => ["document.changed", "file.created",
 
 export function startLabel(routine: Routine): [string, string] {
   const [kind, text] = begins(routine);
-  if (routine.once) return [kind, text + " · " + tr("nur beim nächsten Mal")];
-  return [kind, routine.only_new && ["schedule", "interval"].includes(routine.trigger) ? text + " · " + tr("nur wenn es Neues gibt") : text];
+  const timed = ["schedule", "interval"].includes(routine.trigger);
+  const note = routine.once ? " · " + tr("nur beim nächsten Mal")
+    : timed && routine.only_new ? " · " + tr("nur wenn es Neues gibt") : "";
+  return [kind, text + note + (timed ? routineZone(routine.timezone) : "")];
 }
 function begins(routine: Routine): [string, string] {
   if (routine.trigger === "external") return [tr("Externes Ereignis"), tr(routine.event_key ? "Schlüssel eingerichtet" : "Noch kein Schlüssel")];
@@ -169,7 +171,7 @@ export function Routines({ canCreate, action, openCode, openConversation, ask, o
                         <td>
                           {event ? tr(eventOutcomes[event.outcome] || event.outcome) : r.last_run ? tr(states[r.last_run.state] || r.last_run.state) : tr(isEvent(r) ? "Noch kein Ereignis" : "Noch kein Lauf")}
                           <small>{event ? new Date(event.at).toLocaleString(locale()) : r.last_run ? new Date(r.last_run.created).toLocaleString(locale())
-                            : ""}{!isEvent(r) && !onNews(r) && r.enabled && !r.schedule_invalid && r.next_run ? (r.last_run ? " · " : "") + tr("Nächster Lauf: ") + new Date(r.next_run).toLocaleString(locale()) : ""}</small>
+                            : ""}{!isEvent(r) && !onNews(r) && r.enabled && !r.schedule_invalid && r.next_run ? (r.last_run ? " · " : "") + tr("Nächster Lauf: ") + routineTime(r.next_run, r.timezone) : ""}</small>
                         </td>
                         <td><span className="routine-status" data-on={r.enabled && !waiting && !r.schedule_invalid}>{tr(waiting ? "Nicht verbunden" : r.enabled && r.schedule_invalid ? "Zeitplan ungültig – bitte korrigieren" : r.enabled ? (isEvent(r) ? "Aktiv · wartet" : "Aktiv") : "Pausiert")}</span></td>
                         <td>

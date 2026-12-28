@@ -72,7 +72,7 @@ function MobileVault() {
     const controller = new AbortController();
     void api<Profile>("/me", undefined, undefined, controller.signal).then((value) => {
       if (controller.signal.aborted) return;
-      setCsrf(value.user.csrf); setProfile(value);
+      setCsrf(value.user.csrf, value.user.id); setProfile(value);
     }).catch((cause: unknown) => {
       if (!controller.signal.aborted) { setExpired(true); setError(cause instanceof Error ? cause.message : tr("Anmeldung erforderlich.")); }
     });

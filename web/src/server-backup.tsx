@@ -1,128 +1,227 @@
-import { useEffect, useRef, useState } from "react";
-import { api } from "./api";
-import { locale, tr, useLanguage } from "./i18n";
+import {useEffect, useRef, useState} from "react";
+import {CalendarClock, CheckCircle2, Cloud, Download, Plus, Printer, RefreshCw, ShieldCheck} from "lucide-react";
+import {api} from "./api";
+import {locale, tr} from "./i18n";
+import {bytes} from "./chat-links";
+import {destination, exportSheet, SheetInput, TargetFields, warning, type Sheet} from "./backup-sheet";
 
-import guideEnglish from "../../docs/server-recovery.md?url";
-import guideGerman from "../../docs/server-recovery.de.md?url";
+type Policy = {enabled:boolean; hour:number; zone:string; retain_days:number; warn_hours:number};
+type Target = {id:string; revision:number; name:string; confirmed:boolean; policy:Policy; last?:number; last_probe?:number;
+  next:number; failed:boolean; error?:string; gaps:boolean; late:boolean; damaged:boolean; probe_failed:boolean;
+  running:boolean; phase:string; bytes?:number; missing:string[]};
+type Status = {available:boolean; waiting?:boolean; targets:Target[]};
+type History = {count:number;oldest:number|null;damaged:number};
+type Command = (request:object, complete?:(data:History)=>void)=>Promise<void>;
 
-type Job = {
-  running: boolean; failed: boolean; finished: number | null;
-  last_success: number | null; next: number | null;
-};
-type Status = {
-  configured: false;
-} | {
-  configured: true; online: boolean; requested: boolean;
-  report: { generation: string; device: string; observed: number; full: Job; database: Job | null; start_failed: boolean };
-};
-
-function date(seconds: number) {
-  const time = new Date(seconds * 1000);
-  return <time dateTime={time.toISOString()}>{time.toLocaleString(locale(), {dateStyle: "medium", timeStyle: "short"})}</time>;
+function when(value?:number) {
+  if(!value)return tr("Noch nicht erfolgt");
+  const at=new Date(value*1000);
+  return <time dateTime={at.toISOString()}>{at.toLocaleString(locale(),{dateStyle:"medium",timeStyle:"short"})}</time>;
+}
+function policy(form:FormData,zone:string):Policy {
+  return {enabled:form.has("enabled"),zone,hour:Number(form.get("hour")),retain_days:Number(form.get("retain_days")),warn_hours:Number(form.get("warn_hours"))};
+}
+function Schedule({value,onDays}:{value:Policy;onDays?:(days:number)=>void}) {
+  return <fieldset className="backup-schedule">
+    <legend>{tr("Zeitplan")}</legend>
+    <label className="backup-check"><input type="checkbox" name="enabled" defaultChecked={value.enabled}/>{tr("Jede Nacht sichern")}</label>
+    <div className="backup-times">
+      <label>{tr("Uhrzeit")}<select name="hour" defaultValue={value.hour}>{Array.from({length:24},(_,i)=>
+        <option key={i} value={i}>{String(i).padStart(2,"0")}:00</option>)}</select><small>{value.zone}</small></label>
+      <label>{tr("Aufbewahrung in Tagen")}<input name="retain_days" type="number" min="1" required defaultValue={value.retain_days} onChange={e=>onDays?.(e.target.valueAsNumber)}/></label>
+      <label>{tr("Warnen nach Stunden")}<input name="warn_hours" type="number" min="1" required defaultValue={value.warn_hours}/></label>
+    </div>
+    <small>{tr("Lumen warnt dich, wenn in dieser Zeit keine vollständige Sicherung gelingt. Der letzte geprüfte Stand bleibt erhalten.")}</small>
+  </fieldset>;
 }
 
-function JobStatus({title, job, online}: {title: string; job: Job; online: boolean}) {
-  return <div className="settings-row"><span>
-    <strong>{title}</strong>
-    {job.running && <small>{tr(online ? "Sicherung läuft." : "Beim letzten Kontakt lief die Sicherung.")}</small>}
-    {job.failed && !job.running && <small>{tr("Der letzte Versuch ist fehlgeschlagen. Prüfe das Protokoll auf dem Sicherungsgerät.")}</small>}
-    <small>{job.last_success ? <>{tr("Zuletzt gesichert")} · {date(job.last_success)}</> : tr("Noch keine erfolgreiche Sicherung gemeldet.")}</small>
-    <small>{job.next ? <>{tr("Nächster geplanter Start")} · {date(job.next)}</> : tr("Kein nächster Termin gemeldet.")}</small>
-  </span></div>;
-}
-
-export function ServerBackup({active}: {active: boolean}) {
-  const guide = useLanguage() === "en" ? guideEnglish : guideGerman;
-  const [status, setStatus] = useState<Status | null>(null);
-  const [error, setError] = useState("");
-  const [confirm, setConfirm] = useState(false);
-  const [sending, setSending] = useState(false);
-  const sequence = useRef(0);
-  const pending = useRef(false);
-
-  useEffect(() => {
-    if (!active) return;
-    const controller = new AbortController();
-    let timer: ReturnType<typeof setTimeout>;
-    async function load() {
-      const current = sequence.current;
-      try {
-        const value = await api<Status>("/server-backup", undefined, "GET", controller.signal);
-        if (!controller.signal.aborted && current === sequence.current && !pending.current) {
-          setStatus(value);
-          setError("");
-        }
-      } catch (e) {
-        if (!controller.signal.aborted && current === sequence.current && !pending.current) {
-          setError((e as Error).message);
-          setStatus(null);
-        }
-      } finally {
-        if (!controller.signal.aborted) timer = setTimeout(load, 10000);
-      }
-    }
-    void load();
-    return () => {controller.abort(); clearTimeout(timer); setConfirm(false);};
-  }, [active]);
-
-  async function start() {
-    if (pending.current || !status?.configured) return;
-    pending.current = true;
-    sequence.current++;
-    setSending(true);
-    setConfirm(false);
-    try {
-      setStatus(await api<Status>("/server-backup", {generation: status.report.generation}, "POST"));
-      setError("");
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      sequence.current++;
-      pending.current = false;
-      setSending(false);
-    }
+function NewTarget({busy, send, close}:{busy:boolean;send:Command;close:()=>void}) {
+  const [checked,setChecked]=useState(false);
+  const [sheet,setSheet]=useState<Sheet>();
+  const [history,setHistory]=useState<History>();
+  const [days,setDays]=useState(30);
+  const [confirmed,confirm]=useState(false);
+  const cutoff=new Date(Date.now()-days*86400000);
+  const initial={enabled:true,hour:3,zone:Intl.DateTimeFormat().resolvedOptions().timeZone,retain_days:30,warn_hours:36};
+  const revision=useRef(0);
+  function reset(value?:Sheet){
+    revision.current++;setSheet(value);setHistory(undefined);setDays(initial.retain_days);confirm(false);
   }
-  const ready = status?.configured && status.online && !status.requested && !status.report.full.running && !sending;
-  return <>
-    <section className="panel form-panel">
-      <h2>{tr("Sicherung auf deinem Gerät")}</h2>
-      {error && <p role="alert" className="error">{error}</p>}
-      {!status && !error && <p role="status">{tr("Sicherungsstand wird geladen …")}</p>}
-      {status && !status.configured && <>
-        <p>{tr("Noch kein Sicherungsgerät verbunden. Eine bereits außerhalb von Lumen eingerichtete Sicherung kann weiterlaufen.")}</p>
-        <details><summary>{tr("Sicherungsgerät verbinden")}</summary>
-          <p>{tr("Wähle einen eigenen Rechner oder Netzwerkspeicher für die verschlüsselte Sicherung. Die Serververwaltung verbindet den dort eingerichteten Sicherungsdienst einmal mit Lumen.")}</p>
-          <a href={guide} download={tr("Lumen-Serversicherung.md")}>{tr("Einrichtungsanleitung herunterladen")}</a>
+  return <section className="panel form-panel">
+    <h2>{tr("Ziel hinzufügen")}</h2>
+    <p>{tr("Du brauchst einen S3-Speicher außerhalb dieses Servers. Der Zugang muss Dateien lesen, schreiben und löschen dürfen.")}</p>
+    <details onToggle={event=>{if(!event.currentTarget.open)reset();}}>
+      <summary>{tr("Vorhandenes Ziel mit Rettungsblatt verbinden")}</summary>
+      <SheetInput onSheet={reset}/>
+      {sheet && (!history ? <button className="primary" disabled={busy} onClick={()=>{
+        const version=revision.current;
+        void send({action:"inspect",sheet},data=>{if(revision.current===version)setHistory(data);});
+      }}>{tr("Stände prüfen")}</button> : <form className="backup-fields" onSubmit={e=>{
+        e.preventDefault();
+        if(confirmed)void send({action:"reconnect",sheet,name:sheet.target.bucket,review:history,policy:policy(new FormData(e.currentTarget),initial.zone)},close);
+      }}>
+        <p><strong>{sheet.target.bucket}</strong> · {history.count} {tr(history.count===1?"Sicherungsstand":"Stände")}</p>
+        {history.oldest!=null && <p>{tr("Ältester Stand")} {when(history.oldest)}</p>}
+        {history.damaged>0 && <p role="alert">{tr("Beschädigte Stände, sie bleiben erhalten:")} {history.damaged}</p>}
+        <Schedule value={initial} onDays={value=>{setDays(value);confirm(false);}}/>
+        {history.count>0 && days>0 && Number.isFinite(cutoff.getTime()) && <p>
+          {tr("Nach der ersten erfolgreichen Rückspielprobe löscht Lumen ältere, ungeschützte Stände. Heute betrifft das Stände vor dem")} {cutoff.toLocaleString(locale())}.
+        </p>}
+        <label className="backup-check"><input type="checkbox" required checked={confirmed} onChange={e=>confirm(e.target.checked)}/>
+          {tr("Ich habe die Aufbewahrung geprüft.")}</label>
+        <button className="primary" disabled={busy||!confirmed}>{tr("Verbinden")}</button>
+      </form>)}
+    </details>
+    <form className="backup-fields" autoComplete="off" onSubmit={event=>{
+      event.preventDefault();
+      const data=new FormData(event.currentTarget), target=destination(data), current=revision.current;
+      if(!checked)void send({action:"check",target},()=>{if(current===revision.current)setChecked(true);});
+      else void send({action:"add",name:data.get("name"),target,policy:policy(data,initial.zone)},close);
+    }}>
+      <label>{tr("Name des Ziels")}<input name="name" required autoComplete="off"/>
+        <small>{tr("Wähle selbst einen Namen, damit du das Ziel wiedererkennst.")}</small></label>
+      <div className="backup-connection" onChange={()=>{revision.current++;setChecked(false);}}><TargetFields/></div>
+      {checked&&<>
+        <strong role="status" className="backup-ok"><CheckCircle2 size={18}/>{tr("Verbindung geprüft. Wenn der Zeitplan aktiv ist, startet die erste Sicherung beim Speichern.")}</strong>
+        <Schedule value={initial}/>
+      </>}
+      <div className="inline-actions">
+        <button className="primary" disabled={busy}>{tr(checked?"Speichern":"Verbindung prüfen")}</button>
+        <button type="button" className="secondary" disabled={busy} onClick={close}>{tr("Abbrechen")}</button>
+      </div>
+    </form>
+  </section>;
+}
+
+function TargetRow({item,busy,send}:{item:Target;busy:boolean;send:Command}) {
+  const [form,setForm]=useState<{edit:"policy"|"credentials"|"remove";target:Target}>();
+  const edit=form?.edit;
+  const original=form?.target??item;
+  const editing={id:original.id,revision:original.revision};
+  const change={id:item.id,revision:item.revision};
+  const locked=busy||item.running;
+  const clear=()=>setForm(undefined);
+  const issue=item.failed?tr(item.error||"Die Sicherung ist fehlgeschlagen. Prüfe den Speicherplatz und den Zugang beim Anbieter."):
+    item.late&&item.policy.enabled?tr("Die Sicherung ist überfällig. Prüfe den Zugang und starte sie erneut."):"";
+  return <section className="panel form-panel backup-target">
+    <div className="settings-row">
+      <span><h2><Cloud size={20}/>{item.name}</h2>
+        {item.running?<small role="status">{tr(item.phase==="probe"?"Lumen prüft die Rückholung …":"Sicherung läuft.")} {!!item.bytes&&bytes(item.bytes)}</small>:
+          <small>{tr(item.policy.enabled?"Jede Nacht sichern":"Zeitplan pausiert")} · {item.policy.retain_days} {tr("Tage")}</small>}
+      </span>
+      <button className="primary" disabled={locked} onClick={()=>send({action:"run",...change})}><RefreshCw size={16}/>{tr("Jetzt sichern")}</button>
+    </div>
+    {issue&&<p role="alert">{issue}</p>}
+    {item.damaged&&<p role="alert">{tr("Ein älterer Stand ist beschädigt. Bewahre ihn auf und prüfe den nächsten Stand.")}</p>}
+    {item.gaps&&<details open><summary>{tr("Die Sicherung hat Lücken. Sichere diese Daten zusätzlich.")}</summary>
+      <ul>{item.missing.map(value=><li key={value}>{tr(value)}</li>)}</ul>
+      <p>{tr("Solange etwas fehlt, löscht Lumen keine alten Stände.")}</p></details>}
+    <dl className="backup-facts">
+      <div><dt>{tr("Letzter Stand")}</dt><dd>{when(item.last)}</dd></div>
+      <div><dt>{tr("Letzte Rückspielprobe")}</dt><dd>{when(item.last_probe)}
+        {item.last_probe&&!item.probe_failed&&<small className="backup-ok"><CheckCircle2 size={14}/>{tr("Bestanden")}</small>}</dd></div>
+      <div><dt>{tr("Nächste Sicherung")}</dt><dd>{item.policy.enabled?when(item.next):tr("Pausiert")}</dd></div>
+    </dl>
+    {item.probe_failed&&<p role="alert">{tr("Die Rückspielprobe ist fehlgeschlagen. Prüfe den freien Platz auf dem Server.")}</p>}
+    {edit==="policy"?<form className="backup-fields" onSubmit={e=>{
+      e.preventDefault();void send({action:"policy",...editing,policy:policy(new FormData(e.currentTarget),original.policy.zone)},clear);
+    }}>
+      <Schedule value={original.policy}/>
+      <div className="inline-actions"><button className="primary" disabled={locked}>{tr("Speichern")}</button>
+        <button type="button" className="secondary" onClick={clear}>{tr("Abbrechen")}</button></div>
+    </form>:edit==="credentials"?<form className="backup-fields" autoComplete="off" onSubmit={e=>{
+      e.preventDefault();
+      const {access,secret}=destination(new FormData(e.currentTarget));
+      void send({action:"credentials",...editing,access,secret},clear);
+    }}>
+      <p>{tr("Gib den neuen Zugang für dieselbe Ablage ein. Drucke danach ein neues Rettungsblatt.")}</p>
+      <TargetFields credentials/>
+      <div className="inline-actions"><button className="primary" disabled={locked}>{tr("Speichern")}</button>
+        <button type="button" className="secondary" onClick={clear}>{tr("Abbrechen")}</button></div>
+    </form>:edit==="remove"?<div>
+      <p>{tr("Dieses Ziel entfernen? Die Kopien beim Anbieter bleiben erhalten. Für den Zugriff brauchst du das Rettungsblatt.")}</p>
+      <div className="inline-actions">
+        <button className="secondary" disabled={locked} onClick={()=>send({action:"remove",...editing})}>{tr("Ziel entfernen")}</button>
+        <button className="secondary" onClick={clear}>{tr("Abbrechen")}</button>
+      </div></div>:<div className="inline-actions">
+        <button className="secondary" disabled={locked} onClick={()=>setForm({edit:"policy",target:item})}><CalendarClock size={16}/>{tr("Zeitplan ändern")}</button>
+        <button className="secondary" disabled={locked} onClick={()=>setForm({edit:"credentials",target:item})}>{tr("Zugang ändern")}</button>
+        <button className="text-button" disabled={locked} onClick={()=>setForm({edit:"remove",target:item})}>{tr("Ziel entfernen")}</button>
+      </div>}
+    <div className="backup-paper">
+      <h3><ShieldCheck size={18}/>{tr("Rettungsblatt")}</h3>
+      <p>{warning()}</p>
+      <div className="inline-actions">
+        <button className="secondary" disabled={busy} onClick={()=>send({action:"sheet",id:item.id,print:false})}><Download size={16}/>{tr("Rettungsblatt herunterladen")}</button>
+        <button className="secondary" disabled={busy} onClick={()=>send({action:"sheet",id:item.id,print:true})}><Printer size={16}/>{tr("Drucken")}</button>
+      </div>
+      {!item.confirmed && <label className="backup-check"><input type="checkbox" checked={false} disabled={locked}
+        onChange={()=>send({action:"confirm",...change})}/>{tr("Ich habe das Rettungsblatt getrennt aufbewahrt.")}</label>}
+    </div>
+  </section>;
+}
+
+export function ServerBackup({active}: {active:boolean}) {
+  const [status,setStatus]=useState<Status>();
+  const [adding,setAdding]=useState(false);
+  const [error,setError]=useState("");
+  const [readError,setReadError]=useState("");
+  const [busy,setBusy]=useState(false);
+  const pending=useRef(false);
+  const generation=useRef(0);
+  useEffect(()=>{
+    if(!active)return;
+    const controller=new AbortController();
+    let timer:ReturnType<typeof setTimeout>;
+    async function read(){
+      const current=generation.current;
+      try {
+        const data=await api<Status>("/server-backup",undefined,"GET",controller.signal);
+        if(!controller.signal.aborted&&!pending.current&&current===generation.current){
+          setStatus(data);
+          setReadError("");
+        }
+      }catch(e){if(!controller.signal.aborted&&current===generation.current)setReadError((e as Error).message);}
+      finally{if(!controller.signal.aborted)timer=setTimeout(read,5000);}
+    }
+    void read();
+    return ()=>{controller.abort();clearTimeout(timer);generation.current++;};
+  },[active]);
+  const send:Command=async(request,complete)=>{
+    if(pending.current)return;
+    pending.current=true;
+    const current=++generation.current;
+    setBusy(true);setError("");setReadError("");
+    try {
+      const {print,...body}=request as {action:string;print?:boolean};
+      const response=await api("/server-backup",body,"POST",undefined,{untimed:true});
+      if(current!==generation.current)return;
+      if(body.action==="sheet")exportSheet(response,!!print);
+      else if(body.action!=="check"&&body.action!=="inspect")setStatus(response);
+      complete?.(response);
+    }catch(e){setError((e as Error).message);}
+    finally{generation.current++;pending.current=false;setBusy(false);}
+  };
+  if(!active)return null;
+  return <div className="backup-page">
+    {(error||readError)&&<p className="error" role="alert">{error||readError}</p>}
+    {!status?!error&&!readError&&<p role="status">{tr("Sicherungsstand wird geladen …")}</p>:
+      status.waiting?<><p>{tr("Die Sicherung braucht den Update-Dienst, und der antwortet gerade nicht. Am Server starten:")}</p>
+        <code>sudo /srv/lumen/lumen updates start</code></>:
+      !status.available?<p>{tr("Dieser Server sichert sich noch nicht selbst. Die Sicherung wird hier noch von Hand eingerichtet.")}</p>:
+      adding?<NewTarget busy={busy} send={send} close={()=>setAdding(false)}/>:<>
+        {!status.targets.length&&<section className="panel form-panel">
+          <h2>{tr("Dein Server sichert sich gerade nicht.")}</h2>
+          <p>{tr("Mit einer verschlüsselten Kopie außerhalb des Servers kannst du Lumen auf einem neuen Rechner zurückholen.")}</p>
+        </section>}
+        {status.targets.map(item=><TargetRow key={item.id} item={item} busy={busy} send={send}/>)}
+        <button className={status.targets.length?"secondary":"primary"} disabled={busy} onClick={()=>setAdding(true)}>
+          <Plus size={16}/>{tr("Ziel hinzufügen")}</button>
+        <details><summary>{tr("Was gehört zur Sicherung?")}</summary>
+          <p>{tr("Lumen sichert Konten, Datenbank, lokale Dateien und Gerätesicherungen. Externe Speicher sicherst du zusätzlich. Geöffnete Arbeitskopien können sich während der Sicherung ändern.")}</p>
+          <p>{tr("Öffne zum Zurückholen den Einrichtungslink eines leeren Servers mit der aktuellen Version. Halte dein Rettungsblatt bereit.")}</p>
         </details>
       </>}
-      {status?.configured && <>
-        <p>{status.report.device}</p>
-        {!status.online && <p role="status">{tr("Das Sicherungsgerät antwortet nicht. Letzte Meldung")} · {date(status.report.observed)}</p>}
-        <JobStatus title={tr("Vollständige Serversicherung")} job={status.report.full} online={status.online} />
-        {status.report.database && <JobStatus title={tr("Nur die Datenbank")} job={status.report.database} online={status.online} />}
-        {status.requested && <p role="status">{tr("Start angefragt. Die Bestätigung des Sicherungsgeräts steht aus.")}</p>}
-        {status.report.start_failed && <p role="alert">{tr("Das Sicherungsgerät konnte den Start nicht bestätigen. Prüfe dort den letzten Lauf.")}</p>}
-        {confirm && ready ? <div role="group" aria-label={tr("Sicherung starten")}>
-          <p>{tr("Während der Vollsicherung kann der Server vorübergehend nicht erreichbar sein. Jetzt starten?")}</p>
-          <div className="inline-actions">
-            <button className="primary" onClick={() => void start()}>{tr("Sicherung starten")}</button>
-            <button className="secondary" onClick={() => setConfirm(false)}>{tr("Abbrechen")}</button>
-          </div>
-        </div> : <div className="inline-actions"><button className="primary" disabled={!ready} onClick={() => setConfirm(true)}>{tr("Jetzt sichern")}</button></div>}
-      </>}
-    </section>
-    <section className="panel form-panel">
-      <h2>{tr("Auf einem leeren Server zurückholen")}</h2>
-      <p>{tr("Du brauchst das Sicherungsgerät, den gewünschten Stand und den Notfallschlüssel. Bewahre eine Kopie des Schlüssels getrennt vom Server und vom Sicherungsgerät auf.")}</p>
-      <details><summary>{tr("Schritte zum Zurückholen")}</summary>
-        <ol>
-          <li>{tr("Stelle einen neuen, leeren Server bereit. Lass den bisherigen Server und seine Daten unangetastet.")}</li>
-          <li>{tr("Öffne das Wiederherstellungswerkzeug deiner Installation auf dem neuen Rechner. Wähle die Vollsicherung und halte den Notfallschlüssel bereit. Ein Datenbankstand allein enthält keine Dateien oder Fotos.")}</li>
-          <li>{tr("Prüfe Datenbank, Dateien, Fotos und externe Speicherziele. Schalte den bisherigen Server ab, bevor der neue dessen Adresse und Aufgaben übernimmt.")}</li>
-        </ol>
-        <p>{tr("Bei einer Quellcode-Installation mit Docker Compose stehen die Befehle in der Anleitung. Für Containerpakete und Cluster brauchst du den Rückweg des dort eingerichteten Sicherungsdienstes.")}</p>
-        <a href={guide} download={tr("Lumen-Serversicherung.md")}>{tr("Anleitung für den Notfall herunterladen")}</a>
-      </details>
-    </section>
-  </>;
+    {busy&&<small role="status">{tr("Bitte warten …")}</small>}
+  </div>;
 }

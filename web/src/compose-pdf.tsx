@@ -1,3 +1,4 @@
+import { accountFetch } from "./account-request.ts";
 import { Suspense, useEffect, useRef, useState } from 'react';
 import { Download, FileText, LoaderCircle, Upload, X } from 'lucide-react';
 import { api, csrf, states, type Task } from './api';
@@ -47,7 +48,7 @@ export function ComposePdf({ canCreate, mode, language, style, setLanguage, setS
     attempt.current = request;
     try {
       const params = new URLSearchParams({ mode: request.mode, language: request.language, style: request.style });
-      const response = await fetch('/api/translate/pdf?' + params, { method: 'POST',
+      const response = await accountFetch('/api/translate/pdf?' + params, { method: 'POST',
         headers: { 'Content-Type': 'application/pdf', 'X-Lumen-CSRF': csrf, 'X-Lumen-Operation': request.key }, body: request.file });
       const value = await response.json();
       if (!response.ok) throw Object.assign(new Error(typeof value.detail === 'string' ? tr(value.detail) : tr('Bitte prüfe deine Eingaben.')), { status: response.status });

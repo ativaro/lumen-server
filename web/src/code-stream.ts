@@ -1,3 +1,4 @@
+import { accountFetch } from "./account-request.ts";
 import {api,csrf} from './api';
 import {tr} from './i18n';
 import type {CodeMessage} from './code-chat';
@@ -26,7 +27,7 @@ export async function watchCodeConversation(base:string,session:string,listener:
    finally{pending.delete(id);}
   }
   try{
-   const response=await fetch('/api'+base+'/engine/session/'+session+'/events',{signal,headers:csrf?{'X-Lumen-CSRF':csrf}:{}});
+   const response=await accountFetch('/api'+base+'/engine/session/'+session+'/events',{signal,headers:csrf?{'X-Lumen-CSRF':csrf}:{}});
    if(!response.ok)throw Object.assign(Error(tr((await response.json()).detail||'OpenCode-Verbindung fehlgeschlagen.')),{status:response.status});
    if(!response.body)throw Error(tr('Der Browser unterstützt diesen Ereignisstrom nicht.'));
    reader=response.body.getReader();

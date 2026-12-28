@@ -74,11 +74,10 @@ impl Runtime {
     /// Brings the meeting service in line with the installed version, the operator's settings and Lumen's address.
     /// Called once a minute while no other operation of this service runs.
     pub async fn meetings(&self) -> Result<()> {
-        let settings = fs::read_to_string(self.root.join("compose.yaml")).unwrap_or_default();
         // A version without the service, as after going back to an older one: no note, no meetings.
-        if !settings.contains(&format!("\n  {SERVICE}:\n")) {
+        let Some(settings) = self.meeting_settings() else {
             return self.forget_meetings();
-        }
+        };
         let waiting = self
             .meetings
             .lock()
@@ -137,6 +136,23 @@ impl Runtime {
                 Err(error)
             }
         }
+    }
+
+    /// The installed compose.yaml, if it has the meeting service.
+    fn meeting_settings(&self) -> Option<String> {
+        let settings = fs::read_to_string(self.root.join("compose.yaml")).ok()?;
+        settings
+            .contains(&format!("\n  {SERVICE}:\n"))
+            .then_some(settings)
+    }
+
+    /// A recovery moves the key folder away and a running service would keep the old one mounted. It goes before
+    /// anything moves; the next quiet minute starts a new one with the key that then counts.
+    pub(crate) async fn stop_meeting_service(&self) -> Result<()> {
+        if self.meeting_settings().is_some() {
+            self.meet(&["rm", "--stop", "--force", SERVICE]).await?;
+        }
+        Ok(())
     }
 
     fn forget_meetings(&self) -> Result<()> {

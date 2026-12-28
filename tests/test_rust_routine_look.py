@@ -414,6 +414,29 @@ def test_permission_to_look_once_does_not_allow_the_same_command_every_two_hours
     assert stored(changed["id"])["interval_minutes"] == 120
 
 
+def test_a_change_without_a_start_keeps_her_yes_when_the_clock_moves():
+    client, user = person()
+    quiet_time(user, zone="UTC")
+    task = offline(client, user)
+    at = soon()
+    once = dict(action="set", titel="Page", auftrag="Look.", at=at, check_command="echo old")
+    assert "allow exactly this command" in json.dumps(said(task, once, 1))
+    task = answered(client, task, True)
+    identity = said(task, once, 2)["id"]
+    change = dict(action="change", id=identity, check_command="echo new")
+    assert "allow exactly this command" in json.dumps(said(task, change, 3))
+    with connection() as db:
+        card = db.execute("SELECT confirmation FROM assistant_tool_calls WHERE task_id=%s AND decision_state='pending'",
+                          (task["id"],)).fetchone()["confirmation"]
+        # The clock postpones a wake while its conversation is busy.
+        db.execute("UPDATE routines SET next_run=next_run+interval '1 minute' WHERE id=%s", (identity,))
+    task = answered(client, task, True)
+    result = said(task, change, 4)
+    assert result.get("id") == identity, result
+    assert datetime.fromisoformat(at).strftime("%H:%M") in card["lines"][1]["text"]
+    assert stored(identity)["check_command"] == "echo new"
+
+
 def test_another_wake_with_the_same_name_and_clock_needs_its_own_permission():
     client, user = person()
     task = offline(client, user)

@@ -44,6 +44,8 @@ const AHEAD: SignedDuration = SignedDuration::from_secs(366 * 24 * 3600);
 const TEXT: usize = 1500;
 /// At most this many events from the quiet time wait for the one run after it.
 const PENDING: usize = 20;
+/// Why nothing is woken in a conversation any more (`held_to`).
+pub(crate) const CUT_OFF: &str = "In diesem Gespräch macht Lumen nicht mehr von selbst weiter: Hier hat ein Programm auf einem Computer gefragt, der nicht mehr verbunden ist, oder Programme auf mehreren Computern. Beginne dafür ein neues Gespräch.";
 const IDLE_REASON: &str = "Zwölfmal hintereinander nichts gemeldet und nichts geändert. Lumen hat dieses Wecken angehalten; du kannst es weiterlaufen lassen.";
 pub(crate) const TERMINAL: [&str; 4] = ["completed", "failed", "cancelled", "interrupted"];
 
@@ -110,6 +112,9 @@ pub(crate) async fn resume(
             "Ein Wecken beendest du; ein angehaltenes lässt du weiterlaufen.",
         ));
     }
+    if let Ok(conversation) = policy::id(row, "wake_conversation") {
+        held_to(tx, conversation).await?;
+    }
     let now = Timestamp::now();
     let mut next = crate::routine_clock::next(row, now)?;
     // „Nur beim nächsten Mal“ by the clock has no next time: the one it still has, else at once.
@@ -159,34 +164,52 @@ pub(crate) async fn hold(
             let Some(name) = name else {
                 return Ok(());
             };
-            let now = Timestamp::now();
-            let visible = crate::notification_delivery::after_quiet(tx, now)
-                .await?
-                .unwrap_or(now);
-            let prefs = crate::notification_delivery::settings(tx).await?;
-            let owner = Owner(tx.session.id, None);
-            crate::notification_delivery::publish_in(
+            stopped_notice(
                 tx,
-                crate::notification_delivery::Notice {
-                    task_id: None,
-                    title: "Lumen hat ein Wecken angehalten",
-                    body: &format!(
-                        "Das Wecken „{name}“ hat zwölfmal hintereinander nichts gemeldet und nichts geändert. Du siehst es unter Routinen → Von Lumen gesetzt; dort kannst du es weiterlaufen lassen oder beenden."
-                    ),
-                    kind: "message",
-                    key: &format!("wake.idle:{id}"),
-                    origin: json!({"kind":"routine","id":id}),
-                    attention: true,
-                    proactive: false,
-                    visible,
-                },
-                &prefs,
-                &owner,
+                id,
+                "Lumen hat ein Wecken angehalten",
+                &format!(
+                    "Das Wecken „{name}“ hat zwölfmal hintereinander nichts gemeldet und nichts geändert. Du siehst es unter Routinen → Von Lumen gesetzt; dort kannst du es weiterlaufen lassen oder beenden."
+                ),
+                "idle",
             )
-            .await?;
-            Ok(())
+            .await
         }
     }
+}
+
+/// What Lumen stopped by itself she learns once, after her quiet time.
+pub(crate) async fn stopped_notice(
+    tx: &mut RequestTransaction,
+    id: Uuid,
+    title: &str,
+    body: &str,
+    key: &str,
+) -> Result<(), ApiError> {
+    let now = Timestamp::now();
+    let visible = crate::notification_delivery::after_quiet(tx, now)
+        .await?
+        .unwrap_or(now);
+    let prefs = crate::notification_delivery::settings(tx).await?;
+    let owner = Owner(tx.session.id, None);
+    crate::notification_delivery::publish_in(
+        tx,
+        crate::notification_delivery::Notice {
+            task_id: None,
+            title,
+            body,
+            kind: "message",
+            key: &format!("wake.{key}:{id}"),
+            origin: json!({"kind":"routine","id":id}),
+            attention: true,
+            proactive: false,
+            visible,
+        },
+        &prefs,
+        &owner,
+    )
+    .await?;
+    Ok(())
 }
 
 enum Tail {
@@ -647,6 +670,41 @@ async fn asked_on(
         .map(|(_, device)| device))
 }
 
+/// The desktop of hers whose program began a turn in this conversation while nobody watched: the token it holds is no word
+/// of hers (`own_computer::unprompted`), so what is woken there may no more than she gave that desktop. `None` where only
+/// she asked, and in Code, where `bind_woken_turn` binds the turn to its device itself. Once she has disconnected that
+/// desktop, or programs of two of them took part, nothing more is woken there, and no wake is promised there either.
+async fn held_to(
+    tx: &mut RequestTransaction,
+    conversation: Uuid,
+) -> Result<Option<Uuid>, ApiError> {
+    let asked: Vec<Uuid> = sqlx::query_scalar("SELECT DISTINCT tool_device_id FROM tasks WHERE conversation_id=$1 AND asked AND NOT watched AND NOT device_confirmation_expired AND tool_device_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM code_native_turns WHERE task_id=$1)")
+        .bind(conversation)
+        .fetch_all(tx.connection())
+        .await?;
+    if asked.is_empty() {
+        return Ok(None);
+    }
+    let user = tx.session.id;
+    // Device rows are server-owned. A phone is her own sign-in, never a program.
+    sqlx::query("RESET ROLE").execute(tx.connection()).await?;
+    let desktops: Vec<(Uuid, bool)> = sqlx::query_as(
+        "SELECT id,revoked FROM devices WHERE id=ANY($1) AND user_id=$2 AND kind='desktop'",
+    )
+    .bind(asked)
+    .bind(user)
+    .fetch_all(tx.connection())
+    .await?;
+    sqlx::query("SET LOCAL ROLE lumen_app")
+        .execute(tx.connection())
+        .await?;
+    match desktops[..] {
+        [] => Ok(None),
+        [(desktop, false)] => Ok(Some(desktop)),
+        _ => Err(ApiError(StatusCode::FORBIDDEN, CUT_OFF)),
+    }
+}
+
 /// The woken run as a new turn in the conversation the wake was set in. `None` for a known key or where
 /// the last turn is no longer free. The turn carries its mark `woken` for good: neither its order text
 /// nor an event text are the person's words (`outflow`).
@@ -666,9 +724,10 @@ pub(crate) async fn publish(
     let reports = asked_on(tx, row).await?;
     let follows = follows(tx, parent).await?;
     let text = prompt(tx, row, input, reports.is_some(), &follows).await?;
+    let desktop = held_to(tx, conversation).await?;
     let task = Uuid::new_v4();
-    let inserted: Option<Uuid> = sqlx::query_scalar("INSERT INTO tasks(id,data_owner,actor_id,title,prompt,kind,idempotency_key,request_hash,routine_id,routine_revision,context_ids,conversation_id,parent_id,persona_choice,service_refs) SELECT $1,r.data_owner,r.user_id,r.name,$4,'assistant',$2,$2,r.id,r.revision,'[]'::jsonb,r.wake_conversation,$5,coalesce((SELECT p.persona_choice FROM tasks p WHERE p.id=$5),''),r.service_refs FROM routines r WHERE r.id=$3 ON CONFLICT(actor_id,idempotency_key) DO NOTHING RETURNING id")
-        .bind(task).bind(key).bind(id).bind(text).bind(parent).fetch_optional(tx.connection()).await?;
+    let inserted: Option<Uuid> = sqlx::query_scalar("INSERT INTO tasks(id,data_owner,actor_id,title,prompt,kind,idempotency_key,request_hash,routine_id,routine_revision,context_ids,conversation_id,parent_id,persona_choice,service_refs,tool_device_id) SELECT $1,r.data_owner,r.user_id,r.name,$4,'assistant',$2,$2,r.id,r.revision,'[]'::jsonb,r.wake_conversation,$5,coalesce((SELECT p.persona_choice FROM tasks p WHERE p.id=$5),''),r.service_refs,$6 FROM routines r WHERE r.id=$3 ON CONFLICT(actor_id,idempotency_key) DO NOTHING RETURNING id")
+        .bind(task).bind(key).bind(id).bind(text).bind(parent).bind(desktop).fetch_optional(tx.connection()).await?;
     if inserted.is_some() {
         crate::task_create::mark(tx, task, crate::task_create::Start::Clock).await?;
         let mut trace = json!({"automation_origin":origin,"woken":true});
@@ -1456,6 +1515,10 @@ pub(crate) async fn tool(
         .bind(format!("wake:{user}"))
         .execute(call.request.connection())
         .await?;
+    // What could never start there is not promised. A quiet time starts nothing.
+    if matches!(input.action.as_str(), "set" | "change") && input.ruhe_durch.is_none() {
+        held_to(&mut call.request, conversation).await?;
+    }
     match input.action.as_str() {
         "set" => {
             if input.id.is_some() {

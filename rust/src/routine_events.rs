@@ -256,6 +256,7 @@ pub(crate) async fn renew(
     let (headers, value, _slot) =
         crate::notes::input(&db, request, 4096, Some(Scope::Area("tasks")), "tasks").await?;
     let body: Revision = serde_json::from_value(value).map_err(|_| invalid())?;
+    let origin = db.request_address(&headers).await?;
     let mut tx = db
         .begin(&headers, &Method::POST, Scope::Area("tasks"))
         .await?;
@@ -274,7 +275,7 @@ pub(crate) async fn renew(
     tx.commit().await?;
     Ok((
         [("cache-control", "no-store")],
-        Json(json!({"url":format!("{}/api/routine-events/{id}",db.origin()),"token":token,"authorization":"Bearer"})),
+        Json(json!({"url":format!("{}/api/routine-events/{id}",origin),"token":token,"authorization":"Bearer"})),
     )
         .into_response())
 }

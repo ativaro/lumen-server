@@ -1,7 +1,16 @@
 import { useEffect, useState } from "react";
 import { ShieldAlert } from "lucide-react";
 import { tr } from "./i18n";
-import { isLoopback } from "./provider-options";
+import { isLoopback, providers } from "./provider-options";
+
+export function ProviderKeyHint({choice, address}: {choice:string; address:string}) {
+  const provider = providers.find(provider => provider.id === choice);
+  if (!provider?.keys && choice !== "custom") return null;
+  return <p className="full muted">
+    {provider?.keys && address === provider.url && <><a href={provider.keys} target="_blank" rel="noopener noreferrer">{tr("API-Schlüssel beim Anbieter holen")} ↗</a>{" "}</>}
+    {tr("Ein Chat-Abo reicht meist nicht aus. Die Nutzung über den API-Schlüssel kostet in der Regel extra.")}
+  </p>;
+}
 
 /** The one sentence for a provider address the administration has not approved, also for one it withdrew since
  *  (`provider::NOT_APPROVED`). */

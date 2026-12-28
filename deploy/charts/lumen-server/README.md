@@ -174,6 +174,11 @@ needed. External access needs HTTPS, in particular for the Vault and other
 browser functions that require a secure context. An enabled preview needs
 a different HTTPS host name and a certificate for `*.preview.example.org`.
 
+For each additional address in **Settings → Administration → Server addresses**, the operator
+provides DNS, Ingress routing and a matching TLS certificate. Preserve the public Host header
+and route to the same web service. The chart does not change Ingress resources when the list
+changes. Keep the preview zone separate from every sign-in address.
+
 Further optional changes:
 
 - **Your own registry:** tag and push the images there and set `images.api`, `images.web`,

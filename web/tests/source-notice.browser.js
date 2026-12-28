@@ -8,7 +8,7 @@ async (page, screenshot) => {
  const user={id:'user-a',name:'Person A',email:'a@test.invalid',csrf:'csrf-a',admin:false};
  const answer=path=>{
   if(path==='/me')return {user,can_create:true};
-  if(path==='/sync-preferences')return {enabled:false,revision:1,profile:{language:'de',appearance:'graphite'}};
+  if(path==='/sync-preferences')return {enabled:false,revision:1,profile:{language:state.language,appearance:'graphite'}};
   if(path==='/notifications/count')return {unread:0,next_change:null};
   if(path==='/notifications/feed')return {items:[],next:null};
   if(path==='/chats')return {chats:[],names:{}};
@@ -27,7 +27,7 @@ async (page, screenshot) => {
   return route.fulfill({json:answer(path)});
  });
  async function open(width,height,theme,language,signedIn,start){
-  state.signedIn=signedIn;
+  state.signedIn=signedIn; state.language=language;
   await page.setViewportSize({width,height});
   await page.evaluate(([theme,language])=>{localStorage.setItem('lumen-language',language);localStorage.setItem('lumen-appearance',theme);},[theme,language]);
   await page.goto(origin+start);

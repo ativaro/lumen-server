@@ -160,6 +160,26 @@ def test_a_meeting_waits_for_her_yes_and_the_card_says_chat_title_day_and_time(l
     assert made["title"] == "Planung" and datetime.fromisoformat(made["starts"].replace("Z", "+00:00")) == starts
 
 
+def test_lumen_reports_a_missing_calendar_entry_only_to_the_organizer(livekit, people):
+    anna, ben, _ = people
+    chat = group(anna, ben)
+    task = running_task(anna.account, tools_enabled=True)
+    set_meeting(task, chat, starts=(datetime.now(timezone.utc) + timedelta(days=1)).isoformat())
+    row = card(anna, task)
+    with connection() as db:
+        db.execute("CREATE FUNCTION refuse_date() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN "
+                   "IF NEW.creator_id=%s::uuid THEN RAISE EXCEPTION 'no room'; END IF; RETURN NEW; END $$" % repr(ben.id))
+        db.execute("CREATE TRIGGER refuse_date BEFORE INSERT ON inbox_calendar_events FOR EACH ROW EXECUTE FUNCTION refuse_date()")
+    result = ok(answer(anna, task, row["id"], True))
+    assert result["notice"] == "Die Einladung ist im Chat angekommen. Bei Ben hat der Kalendereintrag nicht geklappt."
+    assert "stumm" in row["body"] and "versucht" in row["body"]
+    made, = meetings(ben).values()
+    assert made["date"] is None and "calendar_failed" not in made
+    with connection() as db:
+        receipt = db.execute("SELECT confirmation FROM assistant_tool_calls WHERE id=%s", (row["id"],)).fetchone()["confirmation"]
+    assert receipt["effect"]["notice"] == result["notice"]
+
+
 def test_an_english_account_reads_the_whole_meeting_card_in_english(livekit, people):
     anna, ben, _ = people
     chat = group(anna, ben)
@@ -753,6 +773,41 @@ def test_the_card_that_takes_a_bin_step_back_names_all_that_returns():
     assert back["names"][step["id"]] == "Einkauf, Urlaub", back["names"]
 
 
+@pytest.mark.parametrize("missing", ["device", "area", "drive"])
+def test_undo_requires_the_rights_of_every_change_it_reverses(missing):
+    if missing == "drive":
+        client, user, old, new = table()
+    else:
+        client, user = account()
+        folder = ok(client.post("/api/file-folders", json=dict(name="Leer")))
+        note = ok(client.post("/api/documents", json=dict(title="Notiz", body="Text", ai_allowed=True)))
+    first = running_task(user, tools_enabled=True)
+    tool_dispatch.invoke(first, "lumen_files_search", {})
+    if missing == "drive":
+        back_to(first, new, old)
+    else:
+        items = [dict(kind=kind, id=item["id"], revision=item["revision"]) for kind, item in
+                 (("folder", folder), ("note", note))]
+        tool_dispatch.invoke(first, "lumen_trash", dict(action="trash", items=items))
+    step, = acts_of(client, first)
+    assert answered(client, step)["state"] == "done"
+    if missing == "area":
+        levels(client, notes="read")
+        run = routine_task(client, user)
+    else:
+        areas = ["tasks"] if missing == "drive" else ["tasks", "drive"]
+        device = ok(client.post("/api/devices", json=dict(name="Computer", capabilities=areas)))
+        run = running_task(user, tools_enabled=True, tool_device_id=device["id"])
+    with pytest.raises(HTTPException) as refused:
+        undo(run, step["id"])
+    assert refused.value.status_code == 403, refused.value.detail
+    assert not acts_of(client, run) and seen(client, step["id"])["state"] == "done"
+    if missing == "drive":
+        assert len(versions(client, new)) == 3
+    else:
+        assert notes_of(client) == []
+
+
 def test_a_run_nobody_watches_takes_nothing_back_where_the_area_only_reads():
     client, user = account()
     _, earlier = made_note(client, user)
@@ -808,6 +863,19 @@ def read_mail_step(imap_server, clock, monkeypatch, tmp_path):
     owner.post(f"/api/acts/{earlier}/decision", json=dict(allow=True)).raise_for_status()
     assert b"\\Seen" in flags(imap_server, 2)
     return owner, user, earlier
+
+
+def test_a_changed_message_cannot_be_offered_for_undo(imap_server, clock, monkeypatch, tmp_path):
+    owner, user, earlier = read_mail_step(imap_server, clock, monkeypatch, tmp_path)
+    task = running(owner, user)
+    tool_dispatch.invoke(task, "lumen_files_search", {})
+    with connection(user["id"]) as db:
+        db.execute("UPDATE inbox_message_states SET revision=revision+1 WHERE id=(SELECT (undo->>'target')::uuid FROM acts WHERE id=%s)", (earlier,))
+    with pytest.raises(HTTPException) as refused:
+        undo(task, earlier)
+    assert (refused.value.status_code, refused.value.detail) == (409, "Inzwischen geändert. Zurücknehmen würde etwas Neueres überschreiben, darum bleibt es so.")
+    assert stored_act(earlier)["state"] == "done" and not acts_of(owner, task)
+    assert imap_server["changes"] == 1
 
 
 @pytest.mark.parametrize("read_something", [True, False])

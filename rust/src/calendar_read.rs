@@ -196,7 +196,7 @@ pub(crate) async fn detail(
     }
     let occurrence = query.occurrence.as_deref();
     let mut tx = crate::calendar_shared::begin(&db, &headers, &Method::GET).await?;
-    let value = match external_day(&mut tx, calendar, id).await? {
+    let mut value = match external_day(&mut tx, calendar, id).await? {
         // A connected calendar's server answers without a transaction of the reader, who is proven again afterwards.
         Some(day) => {
             let reader = crate::mail_folders::Principal::Actor(tx.session.id);
@@ -207,6 +207,7 @@ pub(crate) async fn detail(
         }
         None => local_value(&mut tx, calendar, id, occurrence).await?,
     };
+    crate::chat_meeting_dates::show_moves(&mut tx, std::iter::once(&mut value)).await?;
     tx.commit().await?;
     Ok(Json(value))
 }
@@ -441,11 +442,13 @@ pub(crate) async fn read(
     let mut items = Vec::new();
     let mut size = 0;
     let mut last = None;
+    let mut more = rows.len() > 200;
     for row in rows.iter().take(200) {
         let row = crate::drive::public_row(row.clone());
         let instances = match occurrences(&row, tx.session.id, start, end, zone) {
             Err(e) if e.0 == StatusCode::PAYLOAD_TOO_LARGE && last.is_some() => {
-                return Ok(json!({"items":items,"next":last}));
+                more = true;
+                break;
             }
             other => other?,
         };
@@ -457,13 +460,15 @@ pub(crate) async fn read(
             if last.is_none() {
                 return Err(too_large());
             }
-            return Ok(json!({"items":items,"next":last}));
+            more = true;
+            break;
         }
         size += added;
         items.extend(instances);
         last = row["id"].as_str().map(str::to_owned);
     }
-    Ok(json!({"items":items,"next":if rows.len()>200{last}else{None}}))
+    crate::chat_meeting_dates::show_moves(tx, items.iter_mut()).await?;
+    Ok(json!({"items":items,"next":if more{last}else{None}}))
 }
 
 #[derive(Deserialize)]

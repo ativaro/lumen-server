@@ -147,6 +147,7 @@ async fn database_delivery_contract() {
         notify(&db, &mut sender, user, id).await.ok().unwrap();
         let (headers, path, body) = captured.try_recv().unwrap();
         let payload: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(payload["lumen_origin"], "https://phone.invalid");
         if case == "call" {
             assert_eq!(headers["apns-push-type"], "voip");
             assert!(path.ends_with(&env::var("LUMEN_TEST_PUSH_VOIP").unwrap()));

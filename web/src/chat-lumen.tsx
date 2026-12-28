@@ -16,7 +16,7 @@ import "./conversations.css";
 export type Marked = { chat: string; message: string };
 export type Run = {
   task: string; key: string; message: string | null; /** The number of the message the question was about („Mach das“). */ about?: number | null; created: string; state: string; waits_for_part?: boolean; /** Of the run's own trace the server tells only whether it waits for the model provider. */ engine_trace?: Task["engine_trace"];
-  error?: string | null; result?: string | null; question?: string | null; sent?: boolean; steps?: number; /** Steps and changes that wait for her yes. */ waiting?: number;
+  error?: string | null; result?: string | null; question?: string | null; attachments?: string[] | null; sent?: boolean; steps?: number; /** Steps and changes that wait for her yes. */ waiting?: number;
   /** How many changes this run proposed, decided or not (`proposals.tsx`); missing where the session cannot read them. */ proposals?: number | null;
   /** Lumen continued its own answer after her yes (`wake::allowed`): the turn has no question of hers. */
   woken?: boolean;
@@ -37,7 +37,7 @@ export type Run = {
       a guest let in): `effect.line` says what was done; `effect.marked` are the messages it marked, `sent` the message it sent while it
       stands: the ways back. Missing in a session that cannot read her conversations. */
   cards?: { id: string; state: "proposed" | "done" | "undone"; created: string; title: string | null; sent?: { chat: string; message: string } | null;
-    effect: { line?: { what: string; subject: string }; marked?: string[] } | null }[] | null;
+    effect: { notice?: string; line?: { what: string; subject: string }; marked?: string[] } | null }[] | null;
 };
 
 export const asksLumen = (text: string) => /(?<![\p{L}\p{N}_])@lumen(?![\p{L}\p{N}_-])/iu.test(text);
@@ -57,6 +57,11 @@ export function lumenPrompt(words: string, title: string, chat: string, alone: b
   return `${words}\n\n(${from.filter(Boolean).join(" ")})`;
 }
 
+export function Asked({ words, names }: { words?: string | null; names?: string[] | null }) {
+  return <>{words && <p className="ch-asked">{words}</p>}
+    {!!names?.length && <p className="muted">{names.join(" · ")}</p>}</>;
+}
+
 const works = (run: Run) => run.state === "queued" || run.state === "running";
 /** Waiting or at work, also for a subtask: its box follows it. */
 export const active = (run: Run) => !["completed", "failed", "cancelled", "interrupted"].includes(run.state);
@@ -72,8 +77,8 @@ export const asksStill = (run: Run) => { if (holds(run)) waited.add(run.task); r
 export const settled = (run: Run) => !asksStill(run) && !run.proposals && !!run.message && run.state === "completed" && !!run.sent;
 
 /** `turn`: one turn of the conversation in the panel; otherwise the folding box among the messages. */
-export function LumenRun({ run, newest, turn, again, answer, take, unmark, changed, failed }: {
-  run: Run; newest: boolean; turn?: boolean; /** Where „Erneut versuchen“ may stand. */ again?: boolean;
+export function LumenRun({ chat, run, newest, turn, again, answer, take, unmark, changed, failed }: {
+  chat: string; run: Run; newest: boolean; turn?: boolean; /** Where „Erneut versuchen“ may stand. */ again?: boolean;
   /** Where a job may be answered. */ answer?: () => void;
   take?: (words: string) => void; unmark?: (marked: Marked[]) => void;
   changed?: () => void; failed?: (error: unknown) => void;
@@ -86,6 +91,36 @@ export function LumenRun({ run, newest, turn, again, answer, take, unmark, chang
   const rerun = useRerun();
   const question = run.question?.replace(where, "");
   const box = useRef<HTMLElement>(null);
+  // Observe the answer itself. A folded summary, the question above it, and a covered or hidden
+  // window are not evidence that she saw the result.
+  useEffect(() => {
+    const element = box.current, { task, state } = run;
+    if (!element || !task || !["completed", "failed", "interrupted", "waiting_approval"].includes(state)) return;
+    const content = element.querySelector(".answer") ?? element.querySelector('[role="status"]') ?? element;
+    let reported = false;
+    const observer = new IntersectionObserver(([entry]) => {
+      if (reported || !entry.isIntersecting || document.visibilityState !== "visible" ||
+          element instanceof HTMLDetailsElement && !element.open) return;
+      const { left, top, width, height } = entry.intersectionRect;
+      if (!width || !height || !content.contains(document.elementFromPoint(left + width / 2, top + height / 2))) return;
+      reported = true;
+      observer.disconnect();
+      void api("/chats/" + chat + "/read", { shown: { task, state } }).catch(() => { reported = false; });
+    });
+    const check = () => {
+      if (reported) return;
+      observer.disconnect();
+      observer.observe(content);
+    };
+    check();
+    document.addEventListener("visibilitychange", check);
+    element.addEventListener("toggle", check);
+    return () => {
+      observer.disconnect();
+      document.removeEventListener("visibilitychange", check);
+      element.removeEventListener("toggle", check);
+    };
+  }, [chat, run.task, run.state, run.result]);
   // What it holds arrives after it (the question for her Yes, the answer): whoever was at the end sees it come.
   useEffect(() => {
     const element = box.current;
@@ -100,10 +135,11 @@ export function LumenRun({ run, newest, turn, again, answer, take, unmark, chang
     return () => watch.disconnect();
   }, [newest]);
   const body = <>
-    {question && <p className="ch-asked">{question}</p>}
+    <Asked words={question} names={run.attachments} />
     {run.job ? <p className="muted">{fill("Auftrag „{0}“", run.job)}</p> : run.woken && <p className="muted">{tr("Automatisch fortgesetzt")}</p>}
     {works(run) && <p role="status">{engine || tr(waitsForProvider(run) ? "Wartet auf das Modell" : "Lumen arbeitet …")}</p>}
     {run.result && <Answer text={run.result} headings={3} />}
+    {run.cards?.map(card => card.effect?.notice && <p role="status" key={card.id}>{card.effect.notice}</p>)}
     <Shortened task={run}/>
     {run.marked && unmark && <p className="ch-marked">{tr("Markiert.")} <button type="button" className="secondary" onClick={() => unmark(run.marked!)}>{tr("Zurücknehmen")}</button></p>}
     {run.steps ? <TaskSteps task={run.task} state={run.waits_for_part ? "running" : waitsForProvider(run) ? "waiting_provider" : run.state} waiting={run.waiting}>{approvals}</TaskSteps>

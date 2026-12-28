@@ -24,12 +24,7 @@ use sha2::{Digest, Sha256};
 use sqlx::types::Json as SqlJson;
 use std::{
     collections::{HashMap, HashSet},
-    net::SocketAddr,
     time::Duration,
-};
-use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    net::TcpStream,
 };
 use uuid::Uuid;
 
@@ -555,42 +550,10 @@ pub(crate) async fn read(
     ))
 }
 
-/// The name server this machine asks.
-fn resolver() -> Option<SocketAddr> {
-    #[cfg(debug_assertions)]
-    if let Some(test) = std::env::var_os("LUMEN_TEST_DNS") {
-        return test.to_str()?.parse().ok();
-    }
-    std::fs::read_to_string("/etc/resolv.conf")
-        .ok()?
-        .lines()
-        .filter_map(|line| line.strip_prefix("nameserver"))
-        .find_map(|rest| rest.trim().parse::<std::net::IpAddr>().ok())
-        .map(|address| SocketAddr::new(address, 53))
-}
-
 /// The TXT records of a name, asked over TCP so that a long key arrives whole. `Some` with none: the name has no
 /// such record. `None`: the DNS did not say.
 async fn texts(name: &str) -> Option<Vec<String>> {
-    use ring::rand::SecureRandom;
-    let mut id = [0u8; 2];
-    ring::rand::SystemRandom::new().fill(&mut id).ok()?;
-    let mut question = Vec::new();
-    for label in name.split('.') {
-        question.push(u8::try_from(label.len()).ok()?);
-        question.extend_from_slice(label.as_bytes());
-    }
-    question.extend_from_slice(&[0, 0, 16, 0, 1]);
-    let mut query = vec![id[0], id[1], 1, 0, 0, 1, 0, 0, 0, 0, 0, 0];
-    query.extend_from_slice(&question);
-    let mut stream = TcpStream::connect(resolver()?).await.ok()?;
-    let mut framed = u16::try_from(query.len()).ok()?.to_be_bytes().to_vec();
-    framed.extend(query);
-    stream.write_all(&framed).await.ok()?;
-    let length = stream.read_u16().await.ok()?;
-    let mut answer = vec![0; usize::from(length)];
-    stream.read_exact(&mut answer).await.ok()?;
-    records(&answer, id, &question)
+    crate::mail_dns::query(name, 16, records).await
 }
 
 /// The TXT records in a DNS answer to this question.

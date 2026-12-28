@@ -1,11 +1,11 @@
 import type { ReactNode } from "react";
 import about from "../../server/lumen_about.json";
-import { locale, tr } from "./i18n";
+import { locale, uiLanguage, tr } from "./i18n";
 import "./server-updates.css";
 
 type Entry = (typeof about.news)[number];
 /** An entry in the language of the page where it was written in it; else the English one. */
-export const newsSaid = (entry: Entry) => locale().startsWith("de") && entry.de
+export const newsSaid = (entry: Entry) => uiLanguage() === "de" && entry.de
   ? { lang: "de", children: entry.de }
   : { lang: "en", children: entry.text };
 

@@ -64,6 +64,7 @@ enum Seen {
     /// What it printed, and whether only the end of it is shown.
     News(String, bool),
     Failed(String, String),
+    Unknown,
     Unclear,
     Unreachable,
 }
@@ -113,7 +114,10 @@ pub(crate) async fn rounds(
         .into_iter()
         .map(|look| {
             let own = held.entry(look["user_id"].to_string()).or_default();
-            let send = look["pending"]["sent"].is_null() && running < places && *own < share;
+            let send = look["pending"]["sent"].is_null()
+                && look["pending"]["after"].is_null()
+                && running < places
+                && *own < share;
             if send {
                 *own += 1;
                 running += 1;
@@ -149,7 +153,7 @@ pub(crate) async fn rounds(
 }
 
 /// The run for what a look found was refused. A wake whose permission cannot be confirmed pauses at once, as at its
-/// start (`routine_jobs::UNCONFIRMED`); anything else is tried again and, after the time a run may stand still, ends
+/// start (`routine_jobs::unconfirmed`); anything else is tried again and, after the time a run may stand still, ends
 /// the look as a failed one: nothing is to read as looking that is not.
 async fn refused(
     db: &Database,
@@ -178,7 +182,7 @@ async fn refused(
     }
     let job = pending["id"].as_str().map(|job| job.replace('-', ""));
     let reason = if unconfirmed {
-        routine_jobs::UNCONFIRMED
+        routine_jobs::unconfirmed(error.1)
     } else {
         error.1
     };
@@ -263,6 +267,7 @@ async fn command(owner: Uuid, routine: Uuid, look: Uuid, command: Option<&str>) 
         }
         // Not there, or every place of the computer is taken: asked again, and for a command not yet there, sent again.
         Err(ApiError(StatusCode::SERVICE_UNAVAILABLE, _)) => Seen::Unreachable,
+        Err(ApiError(StatusCode::NOT_FOUND, _)) if command.is_none() => Seen::Unknown,
         Err(ApiError(StatusCode::NOT_FOUND | StatusCode::GONE, _)) => Seen::Unclear,
         Err(error) => Seen::Failed(error.1.to_owned(), String::new()),
     }
@@ -271,6 +276,17 @@ async fn command(owner: Uuid, routine: Uuid, look: Uuid, command: Option<&str>) 
 async fn one(db: &Database, look: &Value, send: bool, now: Timestamp) -> Result<usize, ApiError> {
     let actor = policy::id(look, "user_id")?;
     let id = policy::id(look, "id")?;
+    // An open id, including one from before we recorded attempts, may already have a result.
+    // Ask outside the transaction. Only an unknown command can be started under the gate below.
+    let known = if send {
+        let key = policy::id(&look["pending"], "id")?;
+        match command(actor, id, key, None).await {
+            Seen::Unknown => None,
+            answer => Some(answer),
+        }
+    } else {
+        None
+    };
     let mut tx = match db.mcp_actor(actor).await {
         Ok(tx) => tx,
         Err(crate::access::Error::Login) => return Ok(0),
@@ -283,6 +299,9 @@ async fn one(db: &Database, look: &Value, send: bool, now: Timestamp) -> Result<
     let Some(key) = pending["id"].as_str().and_then(|v| v.parse::<Uuid>().ok()) else {
         return Ok(0);
     };
+    if pending["id"] != look["pending"]["id"] {
+        return Ok(0);
+    }
     let sent = time(&pending["sent"]);
     // Paused, edited or ended since: the look is called off. A command not marked as sent may be on its way.
     if pending["revision"] != row["revision"]
@@ -304,12 +323,11 @@ async fn one(db: &Database, look: &Value, send: bool, now: Timestamp) -> Result<
     }
     // A finished look whose run could not start yet waits: quiet time, a busy conversation, the budget. One not yet
     // sent waits for a free place, as runs do.
-    if time(&pending["after"]).is_some_and(|after| after > now) || sent.is_none() && !send {
+    let start = sent.is_none() && pending["after"].is_null() && known.is_none();
+    if time(&pending["after"]).is_some_and(|after| after > now) || start && !send {
         return Ok(0);
     }
-    // A wake may have waited for a place since the clock admitted it. A command already sent
-    // must still be collected, even during quiet time.
-    if sent.is_none() && pending["hand"].is_null() && row["origin"] == "lumen" {
+    if start && pending["hand"].is_null() && row["origin"] == "lumen" {
         if let Some(hold) = crate::wake::gate(&mut tx, &row, now).await? {
             clear(&mut tx, id).await?;
             crate::wake::hold(&mut tx, id, hold).await?;
@@ -319,15 +337,19 @@ async fn one(db: &Database, look: &Value, send: bool, now: Timestamp) -> Result<
         tx.woken_project(policy::id(&row, "wake_conversation")?)
             .await?;
     }
-    let text = sent
-        .is_none()
-        .then(|| row["check_command"].as_str().unwrap_or_default().to_owned());
+    if start {
+        mark(&mut tx, id, "attempted", now).await?;
+    }
+    let text = start.then(|| row["check_command"].as_str().unwrap_or_default().to_owned());
     // No network in a transaction.
     tx.commit().await?;
-    if let (None, Some(job)) = (sent, pending["drop"].as_str()) {
+    if start && let Some(job) = pending["drop"].as_str() {
         stop(actor, id, &job.replace('-', "")).await;
     }
-    let seen = command(actor, id, key, text.as_deref()).await;
+    let seen = match known {
+        Some(answer) => answer,
+        None => command(actor, id, key, text.as_deref()).await,
+    };
     let mut tx = db.mcp_actor(actor).await?;
     let Some(row) = locked(&mut tx, id).await? else {
         // Deleted meanwhile, not merely held by another: its command ends.
@@ -374,7 +396,7 @@ async fn one(db: &Database, look: &Value, send: bool, now: Timestamp) -> Result<
         }
         // It fails, and the next one comes at its time; a start that has no next one is told why. What had already
         // found something is told too: the command may count it as seen.
-        Seen::Unclear => {
+        Seen::Unclear | Seen::Unknown => {
             if !pending["after"].is_null() {
                 failed(&mut tx, &row, LOST, "", now, db.origin()).await?
             } else if row["once"] == true {

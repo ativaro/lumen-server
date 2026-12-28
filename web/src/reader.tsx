@@ -1,3 +1,4 @@
+import { accountFetch } from "./account-request.ts";
 import { DocumentContent } from "./document-content";
 import { SaveToFiles } from "./save-to-files";
 import { ContextTranslation } from "./context-translation";
@@ -56,7 +57,7 @@ export default function Reader({ canCreate, initialId, back, backLabel, fixed=fa
         setChosen(file);
         if (viewKind(file) === "markdown") {
           if (file.size > TEXT_LIMIT) throw Error(tr("Die Textvorschau ist auf 2 MB begrenzt. Du kannst die Datei herunterladen."));
-          const response = await fetch("/api/files/" + selected + "/content", { signal: c.signal });
+          const response = await accountFetch("/api/files/" + selected + "/content", { signal: c.signal });
           if (!response.ok) throw Error(tr("Datei konnte nicht geladen werden."));
           const buffer = await response.arrayBuffer();
           if (buffer.byteLength > TEXT_LIMIT) throw Error(tr("Die Textvorschau ist auf 2 MB begrenzt. Du kannst die Datei herunterladen."));

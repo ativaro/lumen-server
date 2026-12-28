@@ -82,7 +82,9 @@ const literal = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const ticks = '.ch-ticks.sent, .ch-ticks.delivered, .ch-ticks.read';
 const message = '.ch-stream .ch-message';
 
-(async () => {
+// The browser fixture reuses the same input and paint clock without accounts or a server.
+module.exports = {inPage};
+if (require.main === module) (async () => {
   const gate = !!process.env.LUMEN_GATE;
   const [where, count = gate ? '20' : '100'] = process.argv.slice(2);
   if (!where) throw new Error('usage: check_chat_speed.cjs <url | name=url,name=url> [rounds] < accounts.json');

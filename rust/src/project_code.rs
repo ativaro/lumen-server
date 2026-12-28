@@ -572,42 +572,62 @@ pub(crate) async fn result_value(
 }
 
 /// The Code action behind a to-do as the tool found it, with what a mail or calendar start still has to ask.
-struct Linked {
-    code: Value,
+pub(crate) struct Linked {
+    loaded: (Value, Value, Value, CodeTask),
     replayed: bool,
-    /// The source's binding and the question to the mailbox or calendar.
-    ask: Option<(Value, crate::code_workflow::Lookup)>,
+    project: Uuid,
+    id: Uuid,
+    revision: i64,
+    operation: Uuid,
 }
 
-async fn linked(
+pub(crate) async fn linked(
     tx: &mut RequestTransaction,
     project: Uuid,
     id: Uuid,
+    revision: i64,
     operation: Uuid,
 ) -> Result<Linked, ApiError> {
-    if !tx.project_code_access().await? {
-        return Err(ApiError(
-            StatusCode::FORBIDDEN,
-            "Diese Gerätefähigkeit ist nicht freigegeben.",
-        ));
+    if !(1..=i64::from(i32::MAX)).contains(&revision) {
+        return Err(invalid());
     }
-    project_collections::current(tx, project).await?;
-    let code:SqlJson<Value>=sqlx::query_scalar("SELECT to_jsonb(c) FROM code_library c JOIN project_items i ON i.code_entry_id=c.id AND i.code_revision=c.revision WHERE i.project_id=$1 AND i.id=$2 AND i.kind='manual' AND NOT i.archived AND NOT c.archived").bind(project).bind(id).fetch_optional(tx.connection()).await?.ok_or_else(changed)?;
-    let code = code.0;
+    let loaded = entry(tx, project, id, true).await?;
+    if loaded.1["revision"] != revision || loaded.1["archived"] == true {
+        return Err(changed());
+    }
     let replayed: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM code_block_runs WHERE entry_id=$1 AND idempotency_key=$2)",
     )
-    .bind(
-        code["id"]
-            .as_str()
-            .and_then(|v| v.parse::<Uuid>().ok())
-            .ok_or_else(invalid)?,
-    )
+    .bind(loaded.3.entry)
     .bind(format!("pt:{id}:{operation}"))
     .fetch_one(tx.connection())
     .await?;
-    let mut ask = None;
     if !replayed
+        && loaded.2["kind"] == "automation"
+        && loaded.2["definition"]["flow"]
+            .as_str()
+            .is_some_and(|flow| !flow.is_empty())
+    {
+        crate::code_flow::room(tx).await?;
+    }
+    Ok(Linked {
+        loaded,
+        replayed,
+        project,
+        id,
+        revision,
+        operation,
+    })
+}
+
+// A source binding can already open the account key. Resolve it only on the real call.
+async fn question(
+    tx: &mut RequestTransaction,
+    linked: &Linked,
+) -> Result<Option<(Value, crate::code_workflow::Lookup)>, ApiError> {
+    let code = &linked.loaded.2;
+    let mut ask = None;
+    if !linked.replayed
         && code["kind"] == "automation"
         && code["definition"]["flow"]
             .as_str()
@@ -635,11 +655,7 @@ async fn linked(
             }
         }
     }
-    Ok(Linked {
-        code,
-        replayed,
-        ask,
-    })
+    Ok(ask)
 }
 
 /// A flow run as the caller of a tool may see it (`code_flow::public` for a call).
@@ -672,38 +688,35 @@ pub(crate) async fn start_value(
     db: &Database,
     mut call: ToolCall,
     proof: &[u8],
-    project: Uuid,
-    id: Uuid,
-    revision: i64,
-    operation: Uuid,
+    mut found: Linked,
 ) -> Result<(ToolCall, Value), ApiError> {
-    if !(1..=i64::from(i32::MAX)).contains(&revision) {
-        return Err(invalid());
-    }
-    let mut found = linked(&mut call.request, project, id, operation).await?;
+    let Linked {
+        project,
+        id,
+        revision,
+        operation,
+        ..
+    } = found;
     let mut remote = None;
-    if let Some((binding, seen)) = found.ask.take() {
+    if let Some((binding, seen)) = question(&mut call.request, &found).await? {
         let (next, mut value) =
             crate::tool::unlocked_reading(db, call, proof, seen.read(db)).await?;
         call = next;
         // Nothing was held while the mailbox or calendar answered: scope, action and source are asked again.
         crate::project_tool::scope(&mut call, Some(project), true, db.origin()).await?;
-        found = linked(&mut call.request, project, id, operation).await?;
-        if !found.replayed && found.ask.as_ref().is_none_or(|(now, _)| *now != binding) {
+        found = linked(&mut call.request, project, id, revision, operation).await?;
+        if !found.replayed
+            && question(&mut call.request, &found)
+                .await?
+                .as_ref()
+                .is_none_or(|(now, _)| *now != binding)
+        {
             return Err(changed());
         }
         value["binding"] = binding;
         remote = Some(value);
     }
     let tx = &mut call.request;
-    let loaded = entry(tx, project, id, true).await?;
-    if loaded.1["revision"] != revision
-        || loaded.1["archived"] == true
-        || loaded.2["id"] != found.code["id"]
-        || loaded.2["revision"] != found.code["revision"]
-    {
-        return Err(changed());
-    }
     let mut result = publish(
         db,
         tx,
@@ -711,7 +724,7 @@ pub(crate) async fn start_value(
             revision,
             request_id: operation,
         },
-        loaded,
+        found.loaded,
         remote.as_ref(),
     )
     .await?;

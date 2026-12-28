@@ -49,7 +49,7 @@ async (page, output = 'output/playwright/ui-craft') => {
   for (const mode of ['empty', 'one', 'huge', 'error', 'loading']) {
     for (const view of populated) await inspect(view, mode, 'graphite', [1440, 320], mode === 'one' || mode === 'error');
   }
-  const zoomContext = await page.context().browser().newContext({viewport: {width: 720, height: 500}, deviceScaleFactor: 2});
+  const zoomContext = await page.context().browser().newContext({locale:await page.evaluate(()=>navigator.language),viewport: {width: 720, height: 500}, deviceScaleFactor: 2});
   const zoomPage = await zoomContext.newPage();
   zoomPage.on('pageerror', error => errors.push({case: 'zoom/' + current, message: error.message}));
   for (const view of populated) await inspect(view, 'worst', 'graphite', [720], true, zoomPage);

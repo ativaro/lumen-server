@@ -1,6 +1,6 @@
 //! Code tools of the assistant and of paired MCP callers. Automations go through the native
 //! Code routes as the caller's own signed request, so every check, text and receipt of the
-//! Code owner applies unchanged; nothing here reads or writes Code tables itself.
+//! Code owner applies unchanged. Local admission checks also run before asking.
 use crate::{
     access::{Database, Device, ToolCall},
     api::{ApiError, invalid},
@@ -132,25 +132,33 @@ impl Caller {
                 None,
             )
             .await?;
-        if item["archived"] == true || item["kind"] != "automation" {
-            return Err(ApiError(
-                StatusCode::CONFLICT,
-                "Bitte eine verfügbare Automation auswählen.",
-            ));
-        }
-        Ok(item)
+        available(item)
     }
 
     async fn typed(&self, db: &Database, id: Uuid) -> Result<Value, ApiError> {
         let item = self.entry(db, id).await?;
-        if version(&item) != Some(3) {
-            return Err(ApiError(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "Diesen bestehenden Ablauf im Lumen-Editor verwenden. Neue Werkzeuge unterstützen Version drei.",
-            ));
-        }
-        Ok(item)
+        typed(item)
     }
+}
+
+fn available(item: Value) -> Result<Value, ApiError> {
+    if item["archived"] == true || item["kind"] != "automation" {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Bitte eine verfügbare Automation auswählen.",
+        ));
+    }
+    Ok(item)
+}
+
+fn typed(item: Value) -> Result<Value, ApiError> {
+    if version(&item) != Some(3) {
+        return Err(ApiError(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "Diesen bestehenden Ablauf im Lumen-Editor verwenden. Neue Werkzeuge unterstützen Version drei.",
+        ));
+    }
+    Ok(item)
 }
 
 fn version(item: &Value) -> Option<i64> {
@@ -175,6 +183,120 @@ struct Args {
     action: Option<String>,
 }
 
+struct Change {
+    caller: Caller,
+    method: Method,
+    path: String,
+    body: Value,
+}
+
+async fn prepare(
+    db: &Database,
+    call: &mut ToolCall,
+    operation: Option<Uuid>,
+) -> Result<Change, ApiError> {
+    use crate::code_block_runs as runs;
+    call.workflow(db).await?;
+    let args: Args = serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
+    let caller = Caller::of(call).await?;
+    let entry = || args.entry_id.ok_or_else(invalid);
+    let revision = || args.revision.filter(|r| *r >= 1).ok_or_else(invalid);
+    let tx = &mut call.request;
+    let (method, path, body) = match call.name.as_str() {
+        "lumen_code_start" => {
+            let id = entry()?;
+            let receipt = operation.ok_or_else(invalid)?;
+            let item = typed(available(crate::code_library::entry(tx, id).await?)?)?;
+            let body = json!({"revision":revision()?,"testing":args.testing.unwrap_or(true),
+                "idempotency_key":format!("tool:{receipt}")});
+            let start = serde_json::from_value(body.clone()).map_err(|_| invalid())?;
+            runs::maintained()?;
+            if runs::replay(tx, id, &start).await?.is_none() {
+                runs::admitted(&item, &start)?;
+                crate::code_flow::room(tx).await?;
+            }
+            (
+                Method::POST,
+                format!("/api/code-library/{id}/block-runs"),
+                body,
+            )
+        }
+        "lumen_code_control" => {
+            let (Some(id), Some(run), Some(at), Some(action @ ("pause" | "resume" | "cancel"))) = (
+                args.entry_id,
+                args.run_id,
+                args.revision,
+                args.action.as_deref(),
+            ) else {
+                return Err(ApiError(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "Ein Lauf einer Automation braucht entry_id, run_id, revision und als action pause, resume oder cancel. Ein Auftrag braucht task und cancel, ein früherer Schritt step und undo.",
+                ));
+            };
+            revision()?;
+            let item = typed(available(crate::code_library::entry(tx, id).await?)?)?;
+            if action == "resume" {
+                runs::maintained()?;
+            }
+            let selected = runs::selected_run(tx, id, run).await?;
+            runs::check_transition(tx, &item, &selected, at, action).await?;
+            (
+                Method::POST,
+                format!("/api/code-library/{id}/block-runs/{run}"),
+                json!({"revision":at,"action":action}),
+            )
+        }
+        "lumen_code_activation" => {
+            let id = entry()?;
+            let revision = revision()?;
+            let trigger = args
+                .trigger_revision
+                .filter(|r| *r >= 1)
+                .ok_or_else(invalid)?;
+            let enabled = args.enabled.ok_or_else(invalid)?;
+            if enabled {
+                runs::maintained()?;
+            }
+            crate::code_block_triggers::selection(tx, id, revision, trigger, enabled).await?;
+            (
+                Method::PATCH,
+                format!("/api/code-library/{id}/block-trigger"),
+                json!({"revision":revision,"trigger_revision":trigger,"enabled":enabled}),
+            )
+        }
+        _ => return Err(invalid()),
+    };
+    Ok(Change {
+        caller,
+        method,
+        path,
+        body,
+    })
+}
+
+// Only the owner may release the transaction and enter the signed router.
+// The route proves authority and checks current revisions again.
+pub(crate) async fn change(
+    db: &Database,
+    call: ToolCall,
+    operation: Option<Uuid>,
+) -> Result<Value, ApiError> {
+    crate::acts::staged(
+        db,
+        call,
+        operation,
+        |db, call| Box::pin(prepare(db, call, operation)),
+        |call, change| async move {
+            call.release().await?;
+            change
+                .caller
+                .route(db, change.method, &change.path, "", Some(change.body), None)
+                .await
+        },
+    )
+    .await
+}
+
 pub(crate) async fn execute(
     db: &Database,
     mut call: ToolCall,
@@ -185,27 +307,27 @@ pub(crate) async fn execute(
     let caller = Caller::of(&mut call).await?;
     let name = call.name.clone();
     // The Code owner proves the caller again in its own transaction; none stays open here.
+    if name == "lumen_code_list" {
+        if args.query.chars().count() > 200 || !(0..=5000).contains(&args.offset) {
+            return Err(invalid());
+        }
+        let catalog = crate::code_library::capabilities_text(&mut call.request).await?;
+        call.release().await?;
+        let query = form_urlencoded::Serializer::new(String::new())
+            .append_pair("query", &args.query)
+            .append_pair("kind", "automation")
+            .append_pair("offset", &args.offset.to_string())
+            .finish();
+        let mut listing = caller
+            .route(db, Method::GET, "/api/code-library", &query, None, None)
+            .await?;
+        listing["capabilities"] = serde_json::from_str(&catalog).map_err(|_| invalid())?;
+        return Ok(listing);
+    }
     call.release().await?;
     let entry = || args.entry_id.ok_or_else(invalid);
     let revision = || args.revision.filter(|r| *r >= 1).ok_or_else(invalid);
     match name.as_str() {
-        "lumen_code_list" => {
-            if args.query.chars().count() > 200 || !(0..=5000).contains(&args.offset) {
-                return Err(invalid());
-            }
-            let query = form_urlencoded::Serializer::new(String::new())
-                .append_pair("query", &args.query)
-                .append_pair("kind", "automation")
-                .append_pair("offset", &args.offset.to_string())
-                .finish();
-            let mut listing = caller
-                .route(db, Method::GET, "/api/code-library", &query, None, None)
-                .await?;
-            listing["capabilities"] =
-                serde_json::from_str(&crate::code_library::capabilities_text())
-                    .map_err(|_| invalid())?;
-            Ok(listing)
-        }
         "lumen_code_read" => {
             let id = entry()?;
             let mut item = caller.entry(db, id).await?;
@@ -294,44 +416,6 @@ pub(crate) async fn execute(
             let path = format!("/api/code-library/{id}/block-preview");
             caller
                 .route(db, Method::POST, &path, "", Some(body), None)
-                .await
-        }
-        "lumen_code_start" => {
-            let id = entry()?;
-            let receipt = operation.ok_or_else(invalid)?;
-            caller.typed(db, id).await?;
-            let body = json!({"revision":revision()?,"testing":args.testing.unwrap_or(true),
-                "idempotency_key":format!("tool:{receipt}")});
-            let path = format!("/api/code-library/{id}/block-runs");
-            caller
-                .route(db, Method::POST, &path, "", Some(body), None)
-                .await
-        }
-        "lumen_code_control" => {
-            let id = entry()?;
-            let run = args.run_id.ok_or_else(invalid)?;
-            caller.typed(db, id).await?;
-            let action = args.action.clone().unwrap_or_default();
-            if !matches!(action.as_str(), "pause" | "resume" | "cancel") {
-                return Err(ApiError(
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    "Erlaubt wird im angezeigten Durchlauf.",
-                ));
-            }
-            let body = json!({"revision":revision()?,"action":action});
-            let path = format!("/api/code-library/{id}/block-runs/{run}");
-            caller
-                .route(db, Method::POST, &path, "", Some(body), None)
-                .await
-        }
-        "lumen_code_activation" => {
-            let id = entry()?;
-            let body = json!({"revision":revision()?,
-                "trigger_revision":args.trigger_revision.filter(|r| *r >= 1).ok_or_else(invalid)?,
-                "enabled":args.enabled.ok_or_else(invalid)?});
-            let path = format!("/api/code-library/{id}/block-trigger");
-            caller
-                .route(db, Method::PATCH, &path, "", Some(body), None)
                 .await
         }
         _ => Err(invalid()),

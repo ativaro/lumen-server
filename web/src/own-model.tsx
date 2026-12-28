@@ -1,3 +1,4 @@
+import { desktopRequirements } from "./desktop-requirements";
 import { Info } from "lucide-react";
 import { tr } from "./i18n";
 
@@ -110,7 +111,7 @@ export function LocalGuide() {
       </ul>
       <p>{tr("Stell sein Kontextfenster, also wie viel Text das Modell auf einmal liest, auf 32768 Token oder mehr.")}</p>
       <p>{tr("Ein so geöffnetes Programm kann jeder in deinem Heimnetz benutzen, auch ohne Lumen.")}</p>
-      <p>{tr("Ohne Freigabe im Netz geht es mit Lumen Desktop: Öffne dort „Befehle auf diesem Rechner“ und setz den Haken „Lumen darf das KI-Modell dieses Rechners benutzen“. Dann kannst du den Rechner hier auswählen; bis er erscheint, kann es eine Minute dauern. Fehlt der Haken, aktualisiere Lumen Desktop.")}</p>
+      <p>{desktopRequirements()}{" "}{tr("Ohne Freigabe im Netz geht es mit Lumen Desktop: Öffne dort „Befehle auf diesem Rechner“ und setz den Haken „Lumen darf das KI-Modell dieses Rechners benutzen“. Dann kannst du den Rechner hier auswählen; bis er erscheint, kann es eine Minute dauern. Fehlt der Haken, aktualisiere Lumen Desktop.")}</p>
     </details>
   );
 }

@@ -211,7 +211,7 @@ pub(crate) async fn linked(
     operation: Option<Uuid>,
     proof: &[u8],
 ) -> Result<Value, ApiError> {
-    let result = if call.name == "lumen_project_task_action" {
+    if call.name == "lumen_project_task_action" {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Action {
@@ -219,37 +219,48 @@ pub(crate) async fn linked(
             item_id: Uuid,
             revision: i64,
         }
-        let args: Action = serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
-        scope(&mut call, Some(args.project_id), true, db.origin()).await?;
-        let operation = operation.ok_or_else(invalid)?;
-        let (next, result) = crate::project_code::start_value(
+        return crate::acts::staged(
             db,
             call,
-            proof,
-            args.project_id,
-            args.item_id,
-            args.revision,
             operation,
+            |db, call| {
+                Box::pin(async move {
+                    let args: Action =
+                        serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
+                    scope(call, Some(args.project_id), true, db.origin()).await?;
+                    let operation = operation.ok_or_else(invalid)?;
+                    crate::project_code::linked(
+                        &mut call.request,
+                        args.project_id,
+                        args.item_id,
+                        args.revision,
+                        operation,
+                    )
+                    .await
+                })
+            },
+            |call, linked| async move {
+                let (call, result) =
+                    crate::project_code::start_value(db, call, proof, linked).await?;
+                call.finish().await?;
+                Ok(result)
+            },
         )
-        .await?;
+        .await;
+    }
+    let args: ReadTask = serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
+    scope(&mut call, Some(args.project_id), true, db.origin()).await?;
+    let (project, item) = (args.project_id, args.item_id);
+    let mut result =
+        crate::project_code::result_value(db, &mut call.request, project, item).await?;
+    if result["kind"] == "flow" {
+        let run = result["run"].take();
+        let (next, run) =
+            crate::project_code::shown_to_tool(db, call, proof, project, item, run).await?;
         call = next;
-        result
-    } else {
-        let args: ReadTask =
-            serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
-        scope(&mut call, Some(args.project_id), true, db.origin()).await?;
-        let (project, item) = (args.project_id, args.item_id);
-        let mut result =
-            crate::project_code::result_value(db, &mut call.request, project, item).await?;
-        if result["kind"] == "flow" {
-            let run = result["run"].take();
-            let (next, run) =
-                crate::project_code::shown_to_tool(db, call, proof, project, item, run).await?;
-            call = next;
-            result["run"] = run;
-        }
-        result
-    };
+        result["run"] = run;
+    }
+
     call.finish().await?;
     Ok(result)
 }
@@ -322,6 +333,12 @@ pub(crate) async fn execute(
             .filter(|(_, value)| !value.is_null())
             .map(|(key, value)| (key.to_owned(), value))
             .collect();
+            if set.is_empty() {
+                return Err(ApiError(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "Nenne, was sich ändern soll: title, notes oder archived.",
+                ));
+            }
             if args.revision < 1 {
                 return Err(invalid());
             }

@@ -182,14 +182,38 @@ struct Change {
 /// (`acts::hold` holds it, `acts_tool` runs it). The house is the one chosen now; a tool its service marks as destructive
 /// is never called. Refused before the call left, nothing changed (a client error: `acts_tool` ends it as failed); any
 /// error after it is unclear, and an unclear call is never repeated.
-pub(crate) async fn call(db: &Database, call: ToolCall, proof: &[u8]) -> Result<Value, ApiError> {
-    if !call.allowed() {
-        return Err(ApiError(
-            StatusCode::FORBIDDEN,
-            "Eine Änderung im Haus macht Lumen nur mit der Erlaubnis der Person.",
-        ));
-    }
-    let input: Change = serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
+pub(crate) async fn call(
+    db: &Database,
+    call: ToolCall,
+    operation: Option<Uuid>,
+    proof: &[u8],
+) -> Result<Value, ApiError> {
+    crate::acts::staged(
+        db,
+        call,
+        operation,
+        |_, call| {
+            Box::pin(async move {
+                if !call.allowed() {
+                    return Err(ApiError(
+                        StatusCode::FORBIDDEN,
+                        "Eine Änderung im Haus macht Lumen nur mit der Erlaubnis der Person.",
+                    ));
+                }
+                serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())
+            })
+        },
+        |call, input| change(db, call, proof, input),
+    )
+    .await
+}
+
+async fn change(
+    db: &Database,
+    call: ToolCall,
+    proof: &[u8],
+    input: Change,
+) -> Result<Value, ApiError> {
     let principal = Principal::Actor(call.request.session.id);
     let sent = AtomicBool::new(false);
     let operation = async {

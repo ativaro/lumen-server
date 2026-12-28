@@ -34,11 +34,16 @@ def test_package_contains_only_fixed_images_launcher_and_public_metadata(tmp_pat
                 "updates",
                 "updater.image",
                 "docs/server-updates.md",
+                "docs/server-recovery.md",
                 "licenses/SOURCE.txt",
                 "licenses/SOURCE-OFFER.txt",
             )
         }
         assert required <= set(archive.getnames())
+        readme = archive.extractfile("lumen-server/README.md").read().decode()
+        (guide,) = re.findall(r"\[restore a server\]\(([^)]+)\)", readme)
+        assert guide == "docs/server-recovery.md"
+        assert b"Restore on an empty server" in archive.extractfile("lumen-server/" + guide).read()
         assert all(name in required or name.startswith(("lumen-server/licenses/updater/", "lumen-server/licenses/updater-tools/")) for name in archive.getnames())
         assert "lumen-server/licenses/updater/index.json" in archive.getnames()
         manifest = json.load(archive.extractfile("lumen-server/release.json"))
@@ -152,7 +157,7 @@ def source_repo(folder):
     import subprocess
     root, repo = Path(__file__).resolve().parents[1], folder / "tree"
     names = ["deploy/container/" + n for n in ("compose.yaml", "lumen", "updates", "README.md")]
-    names += ["docs/server-updates.md", "docs/inbox-bridges.md", "LICENSE", "THIRD_PARTY_NOTICES.md", "licenses/SOURCE.txt", "licenses/SOURCE-OFFER.txt"]
+    names += ["docs/server-updates.md", "docs/server-recovery.md", "docs/inbox-bridges.md", "LICENSE", "THIRD_PARTY_NOTICES.md", "licenses/SOURCE.txt", "licenses/SOURCE-OFFER.txt"]
     names += [str(path.relative_to(root)) for part in ("updater", "updater-tools") for path in (root / "licenses" / part).rglob("*") if path.is_file()]
     for name in names:
         (repo / name).parent.mkdir(parents=True, exist_ok=True)

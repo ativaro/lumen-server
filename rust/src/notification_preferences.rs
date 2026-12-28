@@ -33,7 +33,7 @@ pub(crate) async fn begin(
 }
 
 /// The zone of the device she opened Lumen on holds until she chooses one herself: stored only where she has none.
-/// Saved settings keep their revision; where there were none, a page that read before is told once that they changed.
+/// Both device hints share one revision, so an already open delivery form must refresh before saving.
 /// Whoever is signed in may say it, with or without the right "notifications": every run of hers is told the time.
 pub(crate) async fn device_zone(
     State(db): State<Database>,
@@ -48,16 +48,38 @@ pub(crate) async fn device_zone(
         .filter(|zone| zone.len() <= 100 && !zone.eq_ignore_ascii_case("Etc/Unknown"))
         .filter(|zone| jiff::tz::TimeZone::get(zone).is_ok())
         .ok_or_else(invalid)?;
+    let language = match value.get("language") {
+        None => None,
+        Some(v) => Some(
+            v.as_str()
+                .filter(|s| matches!(*s, "de" | "en"))
+                .ok_or_else(invalid)?,
+        ),
+    };
     let mut tx = db.begin(&headers, &method, Scope::Profile).await?;
-    let stored = sqlx::query("INSERT INTO notification_preferences(user_id,delivery) VALUES(lumen_uid(),jsonb_build_object('timezone',$1::text)) ON CONFLICT(user_id) DO UPDATE SET delivery=notification_preferences.delivery||excluded.delivery WHERE NOT notification_preferences.delivery ? 'timezone'")
-        .bind(zone)
-        .execute(tx.connection())
-        .await?;
-    if stored.rows_affected() > 0 {
+    let stored: Option<String> = sqlx::query_scalar(
+        "INSERT INTO notification_preferences AS p(user_id,delivery,language) VALUES(lumen_uid(),$1,$2)
+         ON CONFLICT(user_id) DO UPDATE SET delivery=excluded.delivery || p.delivery,
+             language=coalesce(p.language,excluded.language), revision=p.revision+1
+         WHERE NOT p.delivery ? 'timezone' OR (p.language IS NULL AND excluded.language IS NOT NULL)
+         RETURNING delivery->>'timezone'",
+    )
+    .bind(SqlJson(json!({"timezone":zone})))
+    .bind(language)
+    .fetch_optional(tx.connection())
+    .await?;
+    let zone = if let Some(zone) = stored {
         crate::events::account(&mut tx, "notification.settings", json!({})).await?;
-    }
+        zone
+    } else {
+        sqlx::query_scalar(
+            "SELECT delivery->>'timezone' FROM notification_preferences WHERE user_id=lumen_uid()",
+        )
+        .fetch_one(tx.connection())
+        .await?
+    };
     tx.commit().await?;
-    Ok(Json(json!({})))
+    Ok(Json(json!({"timezone":zone})))
 }
 
 pub(crate) async fn read(

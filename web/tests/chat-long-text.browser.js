@@ -23,13 +23,15 @@ async (page, screenshot) => {
   const row = id => ({ ...head, id, unread: 0, last: own });
   let listed = [row(room)], answer, held;
   let away = false;
+  const earlyPosts = [];
   await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin });
   await page.addInitScript(() => localStorage.setItem('lumen-language', 'de'));
   await page.route('**/api/**', route => {
     const request = route.request(), path = new URL(request.url()).pathname.slice(4), method = request.method(), send = json => route.fulfill({ json });
     if (path === '/me') return send({ user: anna, can_create: true });
     if (path === '/chats') return send({ chats: listed, names });
-    if (path === '/chats/' + slow) return held.then(() => send({ ...head, id: slow, admin: false, messages: [own], reactions: [], links: [], names, pins: [], older: false, more: false, runs: [] }));
+    if (path === '/chats/' + slow + '/messages') { earlyPosts.push(request.postDataJSON()); return route.abort('internetdisconnected'); }
+    if (path === '/chats/' + slow) return held.then(() => send({ ...head, id: slow, admin: false, messages: [own], reactions: [], links: [], names, pins: [], older: false, more: false, runs: [] }).catch(() => {}));
     if (path === '/chats/' + gone) return held.then(() => route.fulfill({ status: 404, json: { detail: 'Diesen Chat gibt es nicht.' } }));
     if (path === '/chats/' + room) return send({ ...head, admin: false, messages: [own], reactions: [], links: [], names, pins: [], older: false, more: false,
       runs: [{ task, key: 'k', message: null, created: own.created, state: 'completed', question: 'Schreib das aus.', result: long },
@@ -102,7 +104,37 @@ async (page, screenshot) => {
     await main.locator('.ch-stage.drop').waitFor({ timeout: 5000 });
   };
   await page.setViewportSize({ width: 390, height: 844 });
+  listed = [{ ...row(slow), guests: true }]; held = new Promise(ok => { answer = ok; });
+  await page.goto(origin + '/?app=chat&chat=' + slow);
+  await field.fill('Vor dem Verlauf');
+  await main.locator('.ch-loading').waitFor({ state: 'detached' });
+  await field.press('Enter');
+  const stream = main.locator('.ch-stream');
+  await stream.locator('.ch-held').waitFor({ timeout: 5000 });
+  await stream.getByRole('button', { name: 'Ändern' }).click();
+  await field.fill('Neue Worte');
+  await main.getByRole('button', { name: 'Speichern' }).click();
+  await stream.getByText('Neue Worte').waitFor();
+  await stream.getByRole('button', { name: 'Verwerfen' }).click();
+  await field.evaluate(element => {
+    Object.defineProperty(navigator, 'onLine', { value: false, configurable: true });
+    window.dispatchEvent(new Event('offline'));
+    const copied = new DataTransfer();
+    copied.items.add(new File(['Hecke'], 'Hecke.txt', { type: 'text/plain' }));
+    element.dispatchEvent(new ClipboardEvent('paste', { clipboardData: copied, bubbles: true, cancelable: true }));
+  });
+  await main.getByText(/Gäste sehen angehängte Dateien/).waitFor();
+  await stream.getByText('Du kannst schon schreiben. Der Verlauf kommt, sobald du wieder Netz hast.').waitFor();
+  await field.fill('Mit Anhang');
+  await main.locator('.ch-send').click();
+  await stream.getByText('Mit Anhang').waitFor();
+  await stream.getByText('Hecke.txt').waitFor();
+  await stream.getByRole('button', { name: 'Verwerfen' }).click();
+  check(!await stream.locator('article').count(), 'still in the outbox');
+  check(earlyPosts[0]?.text === 'Vor dem Verlauf', 'Enter did not send');
+  const releaseOld = answer;
   await early(slow);
+  releaseOld();
   answer();
   await main.locator('.ch-stream').getByText('Der Plan steht.').waitFor({ timeout: 5000 });
   check(await waiting.count() === 2 && (await waiting.allInnerTexts()).join(' ').includes('Hecke.txt') && await said.count() === 1

@@ -1,5 +1,6 @@
 // Meetings inside a chat: start, set a time, the bar of what is on, the guest link. The meeting itself (and with it
 // LiveKit's library) is loaded only when somebody opens one. Where the server has no meetings, none of this shows.
+import { guestLink } from "./invitation-link";
 import { Suspense, useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { CalendarCheck, CalendarClock, Link2, Mail, Video } from "lucide-react";
 import { api } from "./api";
@@ -17,10 +18,9 @@ import { refreshQueue } from "./refresh-queue";
 import { later } from "./ui";
 import "./chat-meetings.css";
 
-type Meeting = { id: string; chat: string; title: string; starts: string | null; created: string; by: string; host: boolean; key: string; script: boolean; recording: boolean; date: { calendar: string; event: string } | null };
+type Meeting = { id: string; chat: string; title: string; starts: string | null; created: string; by: string; host: boolean; key: string; main_address?: string; script: boolean; recording: boolean; date: { calendar: string; event: string } | null };
 const MeetingRoom = later(() => import("./meeting").then(module => ({ default: module.MeetingRoom })));
 const say = (text: string, value: string) => tr(text).replace("{0}", () => value);
-const guestLink = (key: string) => `${location.origin}/gast#${key}`;
 const when = (value: string) => new Date(value).toLocaleString(locale(), { weekday: "long", day: "numeric", month: "numeric", hour: "2-digit", minute: "2-digit" });
 const tomorrow = () => { const at = new Date(); at.setDate(at.getDate() + 1); at.setHours(18, 0, 0, 0); return calendarInput(at.toISOString()); };
 
@@ -44,7 +44,7 @@ export function useMeetings(chat: string, title: string, me: string, nameOf: (id
   const named = useRef<Record<string, string>>({});
   if (title) named.current[chat] = title;
   const [talk, setTalk] = useState(false);
-  const [dialog, setDialog] = useState<"plan" | Meeting | null>(null);
+  const [dialog, setDialog] = useState<"plan" | { failed: string[] } | Meeting | null>(null);
   const [error, setError] = useState(""), [said, setSaid] = useState<{ id: string; text: string }>(), [busy, setBusy] = useState(false);
 
   // Who may not use this chat (no right "chat") is refused here and so sees no meeting controls.
@@ -90,9 +90,13 @@ export function useMeetings(chat: string, title: string, me: string, nameOf: (id
     return () => { gone = true; };
   }, [invites, chat, again]);
 
-  async function act(work: () => Promise<unknown>) {
+  async function act(work: () => Promise<string[] | void>) {
     setBusy(true); setError("");
-    try { await work(); setDialog(null); await load(); }
+    try {
+      const failed = await work();
+      setDialog(failed?.length ? { failed } : null);
+      await load();
+    }
     catch (e) { setError((e as Error).message); }
     finally { setBusy(false); }
   }
@@ -106,21 +110,22 @@ export function useMeetings(chat: string, title: string, me: string, nameOf: (id
     if (asked.current?.what !== what) asked.current = { what, key: crypto.randomUUID() };
     const { key } = asked.current;
     void act(async () => {
-      await api(`/chats/${chat}/meetings`, { ...meeting, key });
+      const result = await api<{ calendar_failed?: string[] }>(`/chats/${chat}/meetings`, { ...meeting, key });
       asked.current = undefined;
+      return result.calendar_failed;
     });
   }
   async function copy(meeting: Meeting) {
     setError("");
-    try { await navigator.clipboard.writeText(guestLink(meeting.key)); setSaid({ id: meeting.id, text: tr("Gastlink kopiert. Wer ihn hat, kommt ohne Konto in diese Besprechung.") }); }
-    catch { setError(say("Kopieren ging nicht. Der Gastlink: {0}", guestLink(meeting.key))); }
+    try { await navigator.clipboard.writeText(guestLink(meeting.key, meeting.main_address)); setSaid({ id: meeting.id, text: tr("Gastlink kopiert. Wer ihn hat, kommt ohne Konto in diese Besprechung.") }); }
+    catch { setError(say("Kopieren ging nicht. Der Gastlink: {0}", guestLink(meeting.key, meeting.main_address))); }
   }
   // A draft in the Inbox, hers to address and to send; asked again with the same words it is the same draft.
   const drafted = useRef<{ what: string; id: string }>(undefined);
   async function invite(meeting: Meeting) {
     const subject = say("Einladung: {0}", meeting.title || tr("Besprechung"));
     const at = new Date(meeting.starts!).toLocaleString(locale(), { weekday: "long", day: "numeric", month: "long", year: "numeric", hour: "2-digit", minute: "2-digit", timeZoneName: "short" });
-    const body = `${subject}\n\n${say("Wann: {0}", at)}\n${say("Teilnehmen, ohne Konto: {0}", guestLink(meeting.key))}\n`;
+    const body = `${subject}\n\n${say("Wann: {0}", at)}\n${say("Teilnehmen, ohne Konto: {0}", guestLink(meeting.key, meeting.main_address))}\n`;
     setError(""); setSaid(undefined);
     if (!account) {
       try { await navigator.clipboard.writeText(body); setSaid({ id: meeting.id, text: tr("Einladung kopiert.") }); }
@@ -187,24 +192,25 @@ export function useMeetings(chat: string, title: string, me: string, nameOf: (id
   const current = joined?.meeting ? meetings.find(row => row.id === joined.meeting) : undefined;
   const began = current?.starts ?? current?.created ?? "";
   const room = <>
-    {dialog === "plan" && <Modal title={tr("Besprechung ansetzen")} close={() => setDialog(null)}
+    {dialog === "plan" ? <Modal title={tr("Besprechung ansetzen")} close={() => setDialog(null)}
       action={<button className="primary" form="ch-plan" disabled={busy}>{tr("Ansetzen")}</button>}>
       <form id="ch-plan" onSubmit={plan}>
         <label className="ch-field">{tr("Titel (wenn du magst)")}<input name="title" maxLength={120} /></label>
         <label className="ch-field">{tr("Beginn")}<input name="starts" type="datetime-local" required defaultValue={tomorrow()} /></label>
-        <p className="muted">{tr("Alle im Chat bekommen eine Mitteilung und einen Termin im Kalender. Den Gastlink kannst du kopieren, sobald die Besprechung angesetzt ist.")}</p>
+        <p className="muted">{tr("Die Einladung erscheint im Chat. Falls ein Kalendereintrag fehlt, erfährst du es hier. Den Gastlink kannst du kopieren, sobald die Besprechung angesetzt ist.")}</p>
         {error && <p className="error" role="alert">{error}</p>}
       </form>
-    </Modal>}
-    {dialog && dialog !== "plan" && <Modal title={tr("Besprechung absagen?")} close={() => setDialog(null)}
-      action={<button className="secondary ch-leave" disabled={busy} onClick={() => void act(() => api(`/meetings/${dialog.id}/end`, {}))}>{tr("Absagen")}</button>}>
+    </Modal> : dialog && "failed" in dialog ? <Modal title={tr("Besprechung angesetzt")} done={tr("Schließen")} close={() => setDialog(null)}>
+      <p role="status">{say("Die Einladung ist im Chat angekommen. Bei {0} hat der Kalendereintrag nicht geklappt.", new Intl.ListFormat(locale()).format(dialog.failed))}</p>
+    </Modal> : dialog && <Modal title={tr("Besprechung absagen?")} close={() => setDialog(null)}
+      action={<button className="secondary ch-leave" disabled={busy} onClick={() => void act(() => api<void>(`/meetings/${dialog.id}/end`, {}))}>{tr("Absagen")}</button>}>
       <p>{tr("Sie verschwindet für alle, auch der Termin im Kalender, und ihr Gastlink gilt nicht mehr.")}</p>
       {error && <p className="error" role="alert">{error}</p>}
     </Modal>}
     {joined && <Suspense fallback={<div className="ch-meet-loading"><Loading /></div>}>
       <MeetingRoom key={joined.visit} title={current?.title || joined.title || named.current[joined.chat] || ""} back={() => { setJoined(null); setTalk(false); void load(); }} talk={talk && !asking}
         setTalk={next => { entering(); setTalk(next); }} missed={() => missed(joined.chat, began)}
-        link={current && guestLink(current.key)} changed={() => void load()} scripted={current?.script} recorded={current?.recording} hears={hears}
+        link={current && guestLink(current.key, current.main_address)} changed={() => void load()} scripted={current?.script} recorded={current?.recording} hears={hears}
         enter={async () => {
           // Starting now creates the meeting only here: leaving the entrance leaves nothing behind.
           const id = joined.meeting ?? (await api<{ id: string }>(`/chats/${joined.chat}/meetings`, {})).id;

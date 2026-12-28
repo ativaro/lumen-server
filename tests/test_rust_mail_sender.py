@@ -54,8 +54,14 @@ def dns(monkeypatch):
             text = state['records'].get(name, '').encode()
             chunks = b''.join(bytes([len(text[i:i + 255])]) + text[i:i + 255] for i in range(0, len(text), 255))
             answer = struct.pack('>HHIH', 16, 1, 60, len(chunks)) + chunks
-            body = (query[:2] + struct.pack('>HHHHH', 0x8180 if text else 0x8183, 1, 1 if text else 0, 0, 0)
-                    + query[12:at + 5] + (b'\xc0\x0c' + answer if text else b''))
+            records = [b'\xc0\x0c' + answer] if text else []
+            if text and state.get('alias'):
+                alias = b'\x04keys\x05firma\x04test\0'
+                records = [alias + answer, b'\xc0\x0c' + struct.pack('>HHIH', 5, 1, 60, len(alias)) + alias]
+                if state['alias'] == 'first':
+                    records.reverse()
+            body = (query[:2] + struct.pack('>HHHHH', 0x8180 if text else 0x8183, 1, len(records), 0, 0)
+                    + query[12:at + 5] + b''.join(records))
             self.request.sendall(struct.pack('>H', len(body)) + body)
 
     class Server(socketserver.ThreadingTCPServer):
@@ -154,6 +160,13 @@ def test_only_the_signature_of_the_senders_own_domain_checks_it(imap_server, dns
     assert len(dns['asked']) == asked
     other, _ = account()
     assert rust_server.get(f'/api/inbox/messages/{references[1]}/sender', headers=auth(other)).status_code == 404
+
+
+def test_the_sender_check_accepts_txt_before_or_after_its_alias(imap_server, dns, rust_server, monkeypatch, tmp_path):
+    owner, _, _, refs = box(imap_server, monkeypatch, tmp_path, rust_server, {1: signed(head()), 2: signed(head())})
+    for uid, order in enumerate(('first', 'last'), 1):
+        dns['alias'] = order
+        assert said(rust_server, owner, refs[uid]) == FULL, order
 
 
 def test_a_silent_dns_says_nothing_and_is_asked_again(imap_server, dns, rust_server, monkeypatch, tmp_path):

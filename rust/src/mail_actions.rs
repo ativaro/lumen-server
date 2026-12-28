@@ -119,23 +119,55 @@ pub(crate) async fn perform(
     principal: Principal<'_>,
     body: Action,
 ) -> Result<Value, ApiError> {
-    let signature = fingerprint(&body)?;
     let mut tx = principal.begin(db).await?;
+    let prepared = prepare(&mut tx, &body).await?;
+    prepared.accounts(&mut tx).await?;
+    tx.commit().await?;
+    deliver(db, principal, body, prepared).await
+}
+
+type Groups = BTreeMap<(Uuid, String, u32, Option<Uuid>), Vec<Value>>;
+pub(crate) enum Prepared {
+    Cached(Value),
+    Change(Groups, Vec<Value>),
+}
+
+impl Prepared {
+    /// The original row for a single-message change, before contacting the mailbox.
+    pub(crate) fn selected(&self) -> Option<&Value> {
+        match self {
+            Self::Change(groups, _) => groups.values().flatten().next(),
+            Self::Cached(_) => None,
+        }
+    }
+
+    // Opening an account reads the service key. Keep that outside the local selection.
+    pub(crate) async fn accounts(&self, tx: &mut RequestTransaction) -> Result<(), ApiError> {
+        if let Self::Change(groups, _) = self {
+            for (account, ..) in groups.keys() {
+                crate::mail_folders::state(tx, *account).await?;
+            }
+        }
+        Ok(())
+    }
+}
+
+pub(crate) async fn prepare(
+    tx: &mut RequestTransaction,
+    body: &Action,
+) -> Result<Prepared, ApiError> {
+    let signature = fingerprint(body)?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
         .bind(format!("mail-action:{}", body.operation_id))
         .execute(tx.connection())
         .await?;
-    let click = matches!(principal, Principal::Inbox(_) | Principal::InboxProject(..));
     // `pending`: Google asked her in the middle of it. With her answer the same request goes on where it stopped.
-    let (mut results, resumed) = match cached(&mut tx, &body).await? {
+    let (results, resumed) = match cached(tx, body).await? {
         Some(old) if old["state"] == "pending" => (
             old["results"].as_array().cloned().ok_or_else(invalid)?,
             true,
         ),
-        Some(old) => {
-            tx.commit().await?;
-            return Ok(old);
-        }
+        Some(old) => return Ok(Prepared::Cached(old)),
         None => (Vec::new(), false),
     };
     let done = results
@@ -149,9 +181,9 @@ pub(crate) async fn perform(
         .collect::<Vec<_>>();
     selection.sort_by_key(|v| v.id);
     // The last part of the key: Google takes one mail per call, so each of a Gmail mailbox goes by itself.
-    let mut groups = BTreeMap::<(Uuid, String, u32, Option<Uuid>), Vec<Value>>::new();
+    let mut groups = Groups::new();
     for selected in selection {
-        let row = reference(&mut tx, selected.id).await?;
+        let row = crate::inbox_messages::reference(tx, selected.id, true).await?;
         if row["revision"] != selected.revision {
             return Err(ApiError(
                 StatusCode::CONFLICT,
@@ -163,7 +195,7 @@ pub(crate) async fn perform(
             .and_then(|v| v.parse::<Uuid>().ok())
             .ok_or_else(invalid)?;
         let folder = row["folder"].as_str().ok_or_else(invalid)?.to_owned();
-        let gmail = crate::mail_google::carries(&mut tx, account).await?;
+        let gmail = crate::mail_google::carries(tx, account).await?;
         // A mail of Gmail may already lie where it goes and still leave the label it is listed under.
         let leaves = gmail
             && body
@@ -193,7 +225,20 @@ pub(crate) async fn perform(
     } else {
         sqlx::query("INSERT INTO inbox_mail_operations(id,owner_id,request_hash,state) VALUES($1,lumen_uid(),$2,'sending')").bind(body.operation_id).bind(signature).execute(tx.connection()).await?;
     }
-    tx.commit().await?;
+    Ok(Prepared::Change(groups, results))
+}
+
+pub(crate) async fn deliver(
+    db: &Database,
+    principal: Principal<'_>,
+    body: Action,
+    prepared: Prepared,
+) -> Result<Value, ApiError> {
+    let (groups, mut results) = match prepared {
+        Prepared::Cached(old) => return Ok(old),
+        Prepared::Change(groups, results) => (groups, results),
+    };
+    let click = matches!(principal, Principal::Inbox(_) | Principal::InboxProject(..));
     let asked = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     // One connection for all the mails of a Gmail mailbox.
     let mut google = None;

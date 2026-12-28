@@ -272,9 +272,22 @@ async fn one(
     item: &Item,
     bin: bool,
 ) -> Result<(Uuid, String, i64, i64), ApiError> {
+    // On her yes: the thing as the steps before it on the card left it, a file under the id of a new version too.
+    let (id, revision, _) = crate::acts::chain_file(call, item.id, item.revision).await?;
+    authorize(call, origin, &item.kind, id).await?;
+    let (name, next) = put(&mut call.request, origin, &item.kind, id, revision, bin).await?;
+    Ok((id, name, revision, next))
+}
+
+pub(crate) async fn authorize(
+    call: &mut ToolCall,
+    origin: &str,
+    kind: &str,
+    id: Uuid,
+) -> Result<(), ApiError> {
     let (_, right) = KINDS
         .into_iter()
-        .find(|(kind, _)| *kind == item.kind)
+        .find(|(candidate, _)| *candidate == kind)
         .ok_or_else(invalid)?;
     if !call.allows(right) {
         return Err(ApiError(
@@ -282,14 +295,11 @@ async fn one(
             "Diese Gerätefähigkeit ist nicht freigegeben.",
         ));
     }
-    // On her yes: the thing as the steps before it on the card left it, a file under the id of a new version too.
-    let (id, revision, _) = crate::acts::chain_file(call, item.id, item.revision).await?;
-    if item.kind == "file" {
+    if kind == "file" {
         // A file of others is changed only where this conversation's readers may see it.
         call.file(id, origin).await?;
     }
-    let (name, next) = put(&mut call.request, origin, &item.kind, id, revision, bin).await?;
-    Ok((id, name, revision, next))
+    Ok(())
 }
 
 /// What a conversation put into a bin or took out itself is no source that went missing
