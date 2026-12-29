@@ -22,7 +22,7 @@ use uuid::Uuid;
 static WAKE: Notify = Notify::const_new();
 
 /// A voice message now waits for its text: called once that is committed.
-pub(crate) fn wake() {
+pub fn wake() {
     WAKE.notify_one();
 }
 
@@ -207,7 +207,7 @@ async fn heard(db: &Database, one: &Unwritten) -> Result<String, Failure> {
 }
 
 /// „Als Text“: whoever reads a voice message without words has them written now, again after a failure.
-pub(crate) async fn ask(
+pub async fn ask(
     State(db): State<Database>,
     Path((room, message)): Path<(Uuid, Uuid)>,
     headers: HeaderMap,

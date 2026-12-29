@@ -1,4 +1,5 @@
 //! Installation first, then the administrator's additional addresses. No forwarded host.
+pub mod remote;
 use super::{Database, Error, RequestTransaction, auth_sessions, single_header};
 use crate::api::{ApiError, invalid};
 use axum::{
@@ -41,7 +42,7 @@ impl Database {
         })
     }
 
-    pub(crate) async fn check_origin(&self, headers: &HeaderMap) -> Result<(), Error> {
+    pub async fn check_origin(&self, headers: &HeaderMap) -> Result<(), Error> {
         self.check_origin_on(headers, &self.pool).await
     }
 
@@ -85,7 +86,7 @@ impl Database {
             .is_some_and(|(_, host)| single_header(headers, "host").map(name) == Some(name(host)))
     }
 
-    pub(crate) async fn host_address(&self, headers: &HeaderMap) -> Result<Option<String>, Error> {
+    pub async fn host_address(&self, headers: &HeaderMap) -> Result<Option<String>, Error> {
         let (Some(host), Some((scheme, installation))) = (
             single_header(headers, "host"),
             self.origin().split_once("://"),
@@ -107,7 +108,7 @@ impl Database {
     }
 
     /// For links only. Session and task proofs keep using origin().
-    pub(crate) async fn request_address(&self, headers: &HeaderMap) -> Result<String, Error> {
+    pub async fn request_address(&self, headers: &HeaderMap) -> Result<String, Error> {
         if let Some(origin) = single_header(headers, "origin") {
             match self.check_origin(headers).await {
                 Ok(()) => return Ok(origin.to_owned()),
@@ -121,7 +122,7 @@ impl Database {
         self.main_address().await
     }
 
-    pub(crate) async fn main_address(&self) -> Result<String, Error> {
+    pub async fn main_address(&self) -> Result<String, Error> {
         Ok(Self::main_on(&self.pool, self.origin()).await?)
     }
 
@@ -142,7 +143,7 @@ impl Database {
 }
 
 #[derive(serde::Deserialize)]
-pub(crate) struct Certificate {
+pub struct Certificate {
     domain: String,
 }
 
@@ -179,7 +180,7 @@ impl Database {
     }
 }
 
-pub(crate) async fn certificate(
+pub async fn certificate(
     State(db): State<Database>,
     Query(ask): Query<Certificate>,
 ) -> Result<StatusCode, ApiError> {
@@ -205,7 +206,7 @@ pub(crate) async fn certificate(
     })
 }
 
-pub(crate) async fn default_ip(State(db): State<Database>) -> Result<String, ApiError> {
+pub async fn default_ip(State(db): State<Database>) -> Result<String, ApiError> {
     Ok(db.certificate_hosts().await?.extra_ip)
 }
 
@@ -283,10 +284,7 @@ async fn state(db: &Database, mut tx: RequestTransaction) -> Result<Json<Value>,
     ))
 }
 
-pub(crate) async fn list(
-    State(db): State<Database>,
-    headers: HeaderMap,
-) -> Result<Json<Value>, ApiError> {
+pub async fn list(State(db): State<Database>, headers: HeaderMap) -> Result<Json<Value>, ApiError> {
     let tx = auth_sessions::admin(&db, &headers, &Method::GET).await?;
     state(&db, tx).await
 }
@@ -298,21 +296,36 @@ struct Edit {
     address: String,
 }
 
-pub(crate) async fn edit(
-    State(db): State<Database>,
-    request: Request,
-) -> Result<Json<Value>, ApiError> {
+pub async fn edit(State(db): State<Database>, request: Request) -> Result<Json<Value>, ApiError> {
     let headers = request.headers().clone();
     let edit: Edit =
         serde_json::from_value(Value::Object(auth_sessions::object(request, false).await?))
             .map_err(|_| invalid())?;
+    let (mut tx, here) = editing(&db, &headers).await?;
+    apply(&db, &mut tx, here, edit).await?;
+    state(&db, tx).await
+}
+
+async fn editing<'a>(
+    db: &Database,
+    headers: &'a HeaderMap,
+) -> Result<(RequestTransaction, &'a str), ApiError> {
     // Uses the same admin lock as role changes. A waiting writer must still be on an accepted address.
-    let mut tx = auth_sessions::admin(&db, &headers, &Method::POST).await?;
-    db.check_origin_on(&headers, tx.connection()).await?;
-    let here = single_header(&headers, "origin").ok_or(Error::Origin)?;
-    if !Database::on_host(&headers, here) {
+    let mut tx = auth_sessions::admin(db, headers, &Method::POST).await?;
+    db.check_origin_on(headers, tx.connection()).await?;
+    let here = single_header(headers, "origin").ok_or(Error::Origin)?;
+    if !Database::on_host(headers, here) {
         return Err(Error::Origin.into());
     }
+    Ok((tx, here))
+}
+
+async fn apply(
+    db: &Database,
+    tx: &mut RequestTransaction,
+    here: &str,
+    edit: Edit,
+) -> Result<(), ApiError> {
     // A saved entry has to remain removable even if it would be rejected now.
     let address = if edit.action == "remove" {
         edit.address
@@ -397,5 +410,10 @@ pub(crate) async fn edit(
         }
         _ => return Err(invalid()),
     }
-    state(&db, tx).await
+    // A restore asked every administrator about the main address: choosing one, or removing it, answers that.
+    sqlx::query("UPDATE notifications SET resolved=true,read=true,attention=false,push_pending=false,updated=clock_timestamp() WHERE source_key='server-restored:address' AND NOT resolved AND ($1 OR NOT EXISTS(SELECT 1 FROM server_addresses WHERE main))")
+        .bind(main)
+        .execute(tx.connection())
+        .await?;
+    Ok(())
 }

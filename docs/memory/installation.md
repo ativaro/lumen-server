@@ -12,7 +12,7 @@ under `<data directory>/memory-search/model` is no longer read.
 This does not activate any memory or learning permissions or synchronization.
 The wizard also shows solutions/automatic adoption and the resource notice.
 
-First qualified platform: Linux x86_64 with AVX2, like the
+First qualified platform: Linux x86_64 with SSE4.2, like the
 pinned server image that is shipped (server without a Python search environment, as of 2026-11-13). Other platforms keep text search.
 Server: about 500 MiB of memory permanently for one shared model.
 Desktop: additionally during a local search; 128 MB of model files,

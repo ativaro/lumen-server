@@ -23,7 +23,7 @@ macro_rules! shown {
     };
 }
 
-pub(crate) async fn albums(
+pub async fn albums(
     State(db): State<Database>,
     uri: Uri,
     headers: HeaderMap,
@@ -77,7 +77,7 @@ pub(crate) async fn albums(
     Ok(Json(json!({"items":rows,"next_cursor":next})))
 }
 
-pub(crate) async fn collections(
+pub async fn collections(
     State(db): State<Database>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
@@ -101,7 +101,7 @@ fn revision(value: Option<&Value>) -> Result<i64, ApiError> {
         .filter(|v| *v >= 1)
         .ok_or_else(invalid)
 }
-pub(crate) fn title(body: &Value) -> Result<&str, ApiError> {
+pub fn title(body: &Value) -> Result<&str, ApiError> {
     let text = body["title"].as_str().ok_or_else(invalid)?;
     let clean = text.trim();
     if text.chars().count() > 200 || clean.is_empty() || clean.chars().any(|c| c < ' ') {
@@ -110,7 +110,7 @@ pub(crate) fn title(body: &Value) -> Result<&str, ApiError> {
     Ok(clean)
 }
 
-pub(crate) async fn edit(
+pub async fn edit(
     State(db): State<Database>,
     request: axum::extract::Request,
 ) -> Result<Json<Value>, ApiError> {
@@ -351,7 +351,7 @@ pub(crate) async fn change(call: &mut ToolCall) -> Result<Value, ApiError> {
             crate::acts::way_back(
                 call.allowed(),
                 &mut album,
-                |album| json!({"target":id,"from":at,"to":album["revision"],"before":{}}),
+                |album| json!({"target":id,"from":at,"to":album["revision"]}),
             );
             Ok(album)
         }
@@ -370,11 +370,13 @@ pub(crate) async fn change(call: &mut ToolCall) -> Result<Value, ApiError> {
             .await?;
             let now = locked_revision(tx, id).await?;
             let mut answer = json!({"id":id,"revision":now,"updated":true});
-            crate::acts::way_back(
-                call.allowed(),
-                &mut answer,
-                |_| json!({"target":id,"from":at,"to":now,"before":{}}),
-            );
+            crate::acts::way_back(call.allowed(), &mut answer, |_| {
+                let mut moved = json!({"target":id,"from":at,"to":now});
+                if action == "add" {
+                    moved["before"] = json!({});
+                }
+                moved
+            });
             Ok(answer)
         }
         _ => Err(ApiError(StatusCode::UNPROCESSABLE_ENTITY, NEEDS)),
@@ -383,7 +385,7 @@ pub(crate) async fn change(call: &mut ToolCall) -> Result<Value, ApiError> {
 
 const NEEDS: &str = "Ein Album braucht bei create name, bei rename id, name und revision, bei add und remove id und files.";
 
-pub(crate) async fn locked_revision(
+pub async fn locked_revision(
     tx: &mut crate::access::RequestTransaction,
     identity: Uuid,
 ) -> Result<i32, ApiError> {

@@ -97,6 +97,8 @@ export function readAppRoute(url = new URL(location.href)): AppRoute {
     const revision = Number(query.get("note_revision"));
     return {page, jump:{kind:"note_versions", id:note, ...(Number.isSafeInteger(revision) && revision > 0 ? {revision} : {})}};
   }
+  // The quiet time, one tap from where it matters (routine editor).
+  if (page === "home" && query.get("section") === "quiet") return {page, jump:{kind:"act", id:"quiet"}};
   const memory = page === "memory" ? query.get("document") : null;
   const project = page === "projects" ? query.get("project") : null;
   const inboxId=(key:string)=>{const value=query.get(key);return page==="inbox"&&value&&/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value)?value.toLowerCase():null;};

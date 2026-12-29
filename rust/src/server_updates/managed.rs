@@ -77,7 +77,7 @@ fn hex(s: &str, n: usize) -> bool {
     s.len() == n && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 /// The commit this program was built from, set by the release build. Without it, what runs is unknown.
-pub(crate) fn running() -> Option<&'static str> {
+pub fn running() -> Option<&'static str> {
     option_env!("LUMEN_SOURCE_REVISION").filter(|r| hex(r, 40))
 }
 impl Offer {

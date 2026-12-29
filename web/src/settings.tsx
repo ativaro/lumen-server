@@ -25,6 +25,7 @@ import { Devices } from "./devices";
 import { NotificationPreferences } from "./notifications";
 import { EngineExtensions } from "./engine-extensions";
 import { ServerBackup } from "./server-backup";
+import { ServerRemote } from "./server-remote";
 import { ServerAddresses } from "./server-addresses";
 import { ServerUpdates } from "./server-updates";
 import { DiagnosticsSettings } from "./diagnostics";
@@ -68,6 +69,7 @@ const icons: Record<string, string> = {
   "storage": "server",
   "server-backup": "backups",
   "server-addresses": "server",
+  "remote": "mobile",
   "updates": "updater",
   "code-build": "code",
   "microsoft": "inbox",
@@ -423,6 +425,7 @@ export function SettingsPage(props: Props) {
         return <StorageSettings />;
       case "server-backup":
         return <ServerBackup active={current?.id === id && !term} />;
+      case "remote": return current?.id === id && !term && <ServerRemote />;
       case "server-addresses": return <ServerAddresses />;
       case "updates":
         return <ServerUpdates active={followingUpdate} before={updateSequence} />;

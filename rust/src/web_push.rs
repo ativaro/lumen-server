@@ -399,7 +399,7 @@ impl Gate {
 }
 
 /// The server's public key for `pushManager.subscribe`, whether this browser is switched on, and whether any of hers.
-pub(crate) async fn status(
+pub async fn status(
     State(db): State<Database>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
@@ -431,7 +431,7 @@ struct Registration {
 /// Switching on (her click): one real message goes out first, and only a browser whose push service takes it is kept.
 /// Renewing (a page load): what is already hers, of this address or of this session, moves to the session she has now;
 /// else the address is forgotten and the answer says off.
-pub(crate) async fn register(
+pub async fn register(
     State(db): State<Database>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
@@ -521,7 +521,7 @@ struct Off {
     endpoint: Option<String>,
 }
 
-pub(crate) async fn unregister(
+pub async fn unregister(
     State(db): State<Database>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {

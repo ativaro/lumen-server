@@ -23,7 +23,7 @@ struct Cursor {
     after: i64,
 }
 
-pub(crate) async fn listing(
+pub async fn listing(
     State(db): State<Database>,
     uri: Uri,
     headers: HeaderMap,
@@ -78,7 +78,7 @@ async fn current(
     Ok(row.map(crate::drive::public_row))
 }
 
-pub(crate) async fn read(
+pub async fn read(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
@@ -95,7 +95,7 @@ pub(crate) async fn read(
 
 #[derive(Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
-pub(crate) struct Metadata {
+pub struct Metadata {
     pub kind: String,
     pub scope: String,
     pub source: String,
@@ -143,7 +143,7 @@ struct Change {
     metadata: Metadata,
 }
 
-pub(crate) async fn change(
+pub async fn change(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     request: Request,

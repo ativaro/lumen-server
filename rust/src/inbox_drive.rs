@@ -27,7 +27,7 @@ pub(crate) async fn grant(tx: &mut RequestTransaction) -> Result<(), ApiError> {
     Ok(())
 }
 
-pub(crate) async fn browse(
+pub async fn browse(
     State(db): State<Database>,
     headers: HeaderMap,
     uri: Uri,
@@ -81,11 +81,11 @@ pub(crate) async fn source(
 }
 
 #[derive(Deserialize)]
-pub(crate) struct Version {
+pub struct Version {
     revision: i32,
 }
 
-pub(crate) async fn link(
+pub async fn link(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     Query(query): Query<Version>,
@@ -105,13 +105,13 @@ pub(crate) async fn link(
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Attachment {
+pub struct Attachment {
     operation_id: Uuid,
     revision: i32,
     file_revision: i32,
 }
 
-pub(crate) async fn attach(
+pub async fn attach(
     State(db): State<Database>,
     Path((draft, file)): Path<(Uuid, Uuid)>,
     headers: HeaderMap,

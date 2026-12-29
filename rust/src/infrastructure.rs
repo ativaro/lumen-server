@@ -340,7 +340,7 @@ pub(crate) async fn run(tx: &mut RequestTransaction, task: Uuid) -> Result<bool,
 }
 
 /// A repeated task keeps the guard of the one it repeats.
-pub(crate) async fn inherit(
+pub async fn inherit(
     tx: &mut RequestTransaction,
     previous: Uuid,
     fresh: Uuid,
@@ -628,7 +628,7 @@ async fn state(
 
 /// `GET /api/infrastructure`: the page's whole state, with the connections that can still be
 /// entered as a system and what Lumen did in the app's conversations.
-pub(crate) async fn page(
+pub async fn page(
     State(db): State<Database>,
     uri: Uri,
     headers: HeaderMap,
@@ -886,7 +886,7 @@ async fn first_task(
 /// the key, keeps it and reads the system's host key; the answer carries the public key to
 /// install and the fingerprint to compare. The server opens SSH connections only to targets
 /// the administration approved (`ssh_permitted`).
-pub(crate) async fn access_add(
+pub async fn access_add(
     State(db): State<Database>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
@@ -994,7 +994,7 @@ async fn permitted(
 }
 
 /// `DELETE /api/infrastructure/accesses/{id}`: drop an access that was not entered as a system.
-pub(crate) async fn access_remove(
+pub async fn access_remove(
     State(db): State<Database>,
     Path(id): Path<String>,
     uri: Uri,
@@ -1032,10 +1032,7 @@ type Checked = Result<Result<crate::infrastructure_settings::Account, String>, S
 /// MCP connections or over an SSH access. No credential is entered or read here; the system
 /// starts and stays read only. It gets its Notes collection with a profile; an SSH system also
 /// gets the fixed first guide, approved by this act for exactly the text the dialog showed.
-pub(crate) async fn add(
-    State(db): State<Database>,
-    request: Request,
-) -> Result<Json<Value>, ApiError> {
+pub async fn add(State(db): State<Database>, request: Request) -> Result<Json<Value>, ApiError> {
     let uri = request.uri().clone();
     let (headers, value, _) = crate::notes::input(
         &db,
@@ -1409,7 +1406,7 @@ pub(crate) async fn add(
 /// collection is set up in it, in place: it gets its note there (or takes the one with its name)
 /// and a section in the first task, which waits for the owner's approval like any draft. Its old
 /// approvals pointed at the old notes and go; nothing of the old notes is read or changed.
-pub(crate) async fn renew(
+pub async fn renew(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     uri: Uri,
@@ -1471,7 +1468,7 @@ pub(crate) async fn renew(
 
 /// `POST /api/infrastructure/systems/{id}/lock`: the owner's switch for a system reached over
 /// SSH or a web interface. While it is locked nothing is sent to the system.
-pub(crate) async fn lock(
+pub async fn lock(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     request: Request,
@@ -1506,7 +1503,7 @@ pub(crate) async fn lock(
 
 /// `DELETE /api/infrastructure/systems/{id}`: the entry with what was recorded and approved for
 /// it, and the SSH access with its key. The connection and the notes stay as they are.
-pub(crate) async fn remove_system(
+pub async fn remove_system(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     uri: Uri,
@@ -1721,6 +1718,11 @@ async fn ordered(
         format!("{text} Meine Angabe dazu: „{said}“.")
     };
     Ok((text, ids))
+}
+
+/// `start` for the routes in the program above the library; tests read the declaration of `start` as it is.
+pub async fn start_route(db: State<Database>, request: Request) -> Result<Json<Value>, ApiError> {
+    start(db, request).await
 }
 
 /// `POST /api/infrastructure/tasks`: a button of the app, as an ordinary Lumen task of

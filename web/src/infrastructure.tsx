@@ -966,7 +966,7 @@ export function Infrastructure({ canCreate, openNote, jump, onDirty }: { canCrea
           <div><strong>{findingSaid(row, row.title)}</strong><small>{[system(row.system_id)?.name, tr(aspectWord(row)), row.desired?.changed_by === "other" && row.desired.before_at ? `${tr("geändert seit")} ${when(row.desired.before_at)}, ${tr("nicht von Lumen")}` : ""].filter(Boolean).join(" · ")}</small><p className="infra-text clamp">{findingSaid(row, row.text)}</p></div><small>{tr("Ansehen")}</small></button></li>)}
         {unapproved.map(([name, rows]) => <li key={rows[0][1].id}><button className="infra-row" onClick={() => rows.length === 1 ? setViewing(`${rows[0][0].id}/${rows[0][1].id}`) : go("jobs")}>
           <Status kind="warn">{tr("Freigabe")}</Status>
-          <div><strong>{tr("Aufgabe")} „{name}“ {tr("wartet auf deine Freigabe.")}</strong><small>{rows.map(([on]) => on.name).join(", ")}</small></div><small>{tr("Ansehen")}</small></button></li>)}
+          <div><strong>{tr("Aufgabe „{name}“ wartet auf deine Freigabe.").replace("{name}", () => name)}</strong><small>{rows.map(([on]) => on.name).join(", ")}</small></div><small>{tr("Ansehen")}</small></button></li>)}
       </ul> : <p className="muted">{tr(checked ? "Nichts. Die letzte Prüfung hat keinen Befund festgehalten." : "Noch keine Prüfung. „Jetzt prüfen“ liest deine Systeme ein.")}</p>}
       <h2>{tr("Wünsche")}</h2>
       {openWishes.length ? <ul className="infra-rows">{openWishes.map(row => <li key={row.id}><button className="infra-row" onClick={() => setWish(row.id)}>
@@ -1130,10 +1130,10 @@ export function Infrastructure({ canCreate, openNote, jump, onDirty }: { canCrea
                 <button data-need="change" key={action} className="secondary infra-dashed" disabled={!draft} title={tr("Lumen kann das noch nicht – Aufgabe entwerfen lassen")} onClick={draft}>{tr(actionWords[action])} …</button>)}</div></>}
             <p className="muted">{tr("Jede Aktion ist eine Zeile aus der Aufgabe „Steuern“ von")} {on.name}.</p></>
           : steer && steer.state !== "approved" ? <>
-            <p className="muted">{tr("Die Aufgabe „Steuern“ von")} {on.name} {tr("wartet auf deine Freigabe.")}</p>
+            <p className="muted">{tr("Die Aufgabe „Steuern“ von {system} wartet auf deine Freigabe.").replace("{system}", () => on.name)}</p>
             <button className="secondary infra-dashed" onClick={() => setViewing(`${on.id}/${steer.id}`)}>{tr("Entwurf ansehen")}</button></>
           : <>
-            <p className="muted">{steer ? `${tr("Die Aufgabe „Steuern“ von")} ${on.name} ${tr("hat keine Zeilen für die Art")} „${thing.kind}“.` : `${tr("Für")} ${on.name} ${tr("gibt es noch keine freigegebene Aufgabe „Steuern“.")}`}</p>
+            <p className="muted">{(steer ? tr("Die Aufgabe „Steuern“ von {system} hat keine Zeilen für die Art „{kind}“.") : tr("Für {system} gibt es noch keine freigegebene Aufgabe „Steuern“.")).replace("{system}", () => on.name).replace("{kind}", () => thing.kind)}</p>
             <button data-need="change" className="secondary infra-dashed" disabled={!draft} onClick={draft}>{tr("Lumen kann das noch nicht – Aufgabe entwerfen lassen")}</button></>}</section>}
         {thing.due && <p><strong>{tr("Frist")}: {new Date(thing.due + "T00:00:00").toLocaleDateString(locale(), { dateStyle: "medium" })}</strong>{" · "}
           {days(thing.due) < 0 ? `${tr("seit")} ${-days(thing.due)} ${tr("Tagen abgelaufen")}` : `${tr("in")} ${days(thing.due)} ${tr("Tagen")}`}</p>}
@@ -1627,7 +1627,7 @@ function SystemSettings({ system, pane, choose, log, busy, canLearn, services, b
       <div className="infra-links"><button className="primary" disabled={working} onClick={() => take(reading.own ? { own: true } : { access: reading.pending })}>{tr("Als Lesezugang übernehmen")}</button>
         <button className="secondary" onClick={() => { setReading(null); setEdit(""); }}>{tr("Abbrechen")}</button></div></div>
       : reading?.pending ? <div className="infra-sub">
-      <span>{tr("Trag Lumens Schlüssel auf")} {system.name} {tr("ein, angemeldet als")} {reading.user}{tr(". Danach liest Lumen Benutzer-ID und Unix-Gruppen des Kontos und zeigt sie dir, bevor etwas gespeichert wird.")}</span>
+      <span>{tr("Trag Lumens Schlüssel auf {system} ein, angemeldet als {user}. Danach liest Lumen Benutzer-ID und Unix-Gruppen des Kontos und zeigt sie dir, bevor etwas gespeichert wird.").replace("{system}", () => system.name).replace("{user}", () => String(reading.user))}</span>
       <code className="infra-cmd">{install(reading.public_key ?? "") || reading.public_key}</code>
       <div className="infra-links"><button className="secondary" onClick={() => { void navigator.clipboard?.writeText(install(reading.public_key ?? "") || reading.public_key || ""); setCopied(true); }}>{tr(copied ? "In der Zwischenablage" : "Befehl kopieren")}</button>
         <button className="primary" disabled={working} onClick={() => void act(async () => setReading({ ...reading, account: await api<Account>(`/infrastructure/accesses/${reading.pending}/check`, {}) }))}>{tr("Eingetragen, jetzt prüfen")}</button>
@@ -1669,7 +1669,7 @@ function SystemSettings({ system, pane, choose, log, busy, canLearn, services, b
         <small>{tr("Der private Teil bleibt auf dem Lumen-Server, auch du siehst ihn nicht.")}{ssh.group && " " + tr("Alle SSH-Systeme dieses Standorts benutzen denselben Schlüssel.")}</small></div>
         {flow?.kind !== "key" && <button className="secondary" disabled={working || system.locked} onClick={() => void act(async () => { setEdit("");
           const made = await step({ step: "key" }); setFlow({ kind: "key", pending: made.pending, fingerprint: made.fingerprint!, public_key: made.public_key }); setCopied(false); })}>{tr("Schlüssel erneuern")} …</button>}
-        {flow?.kind === "key" && <div className="infra-sub"><span>{tr("Lumen hat einen neuen Schlüssel erzeugt. Trag ihn auf")} {system.name} {tr("ein, als")} {ssh.user}{tr(". Danach prüft Lumen ihn, und erst dann löscht es den alten.")}
+        {flow?.kind === "key" && <div className="infra-sub"><span>{tr("Lumen hat einen neuen Schlüssel erzeugt. Trag ihn auf {system} ein, als {user}. Danach prüft Lumen ihn, und erst dann löscht es den alten.").replace("{system}", () => system.name).replace("{user}", () => String(ssh.user))}
           {ssh.group && " " + tr("Danach hat dieses System einen eigenen Schlüssel; die anderen Systeme des Standorts behalten den bisherigen.")}</span>
           {install(flow.public_key ?? "") ? <code className="infra-cmd">{install(flow.public_key ?? "")}</code> : <code className="infra-cmd">{flow.public_key}</code>}
           <div className="infra-links"><button className="secondary" onClick={() => { void navigator.clipboard?.writeText(install(flow.public_key ?? "") || flow.public_key || ""); setCopied(true); }}>{tr(copied ? "In der Zwischenablage" : "Befehl kopieren")}</button>
@@ -1863,7 +1863,7 @@ function ChangeView({ proposal, system, stopped, busy, close, run, decide, allow
         <h3>{tr("Diese Zeile, genau so")}</h3>
         <ol className="infra-steps"><li><code className="infra-cmd">{change.line}</code><span className="infra-kind changes">{tr("ändert")}</span></li></ol>
         <h3>{tr("Wann sie gilt")}</h3>
-        <p className="infra-text">{tr("Nur wenn Lumen an")} {system?.name} {tr("einen Befund „Hinweis“ oder „Wichtig“ findet, den genau diese Zeile behebt, und das System auf „mit Erlaubnis ändern“ steht. Sonst wartet jede Änderung weiter auf deine Erlaubnis.")}</p>
+        <p className="infra-text">{tr("Nur wenn Lumen an {system} einen Befund „Hinweis“ oder „Wichtig“ findet, den genau diese Zeile behebt, und das System auf „mit Erlaubnis ändern“ steht. Sonst wartet jede Änderung weiter auf deine Erlaubnis.").replace("{system}", system?.name ?? "")}</p>
         <p className="infra-text">{whereUnasked()}</p>
         <h3>{tr("Grenze")}</h3>
         <p className="infra-text">{tr("Höchstens einmal je Stunde. Danach Nachprüfung und Mitteilung an dich. Geht ein Lauf nicht gut aus, ruht die Erlaubnis, bis du sie wieder erlaubst.")}</p>
@@ -2070,7 +2070,7 @@ function DeployView({ systems, stopped, busy: blocked, draft, close, done }: { s
             {way?.values.map(key => <label key={key}>{key.charAt(0).toUpperCase() + key.slice(1)}
               <input value={values[key] ?? ""} maxLength={64} autoComplete="off" onChange={e => setValues({ ...values, [key]: e.target.value })}/></label>)}
           </div>
-          {missing ? <p className="infra-limit">{tr("Lumen kann das noch nicht")}: {tr("Für")} {host.name} {tr("gibt es keine freigegebene Aufgabe „Bereitstellen“.")}</p>
+          {missing ? <p className="infra-limit">{tr("Lumen kann das noch nicht")}: {tr("Für {system} gibt es keine freigegebene Aufgabe „Bereitstellen“.").replace("{system}", () => host.name)}</p>
             : host?.level !== "confirm" ? <p className="infra-limit">{host?.name} {tr("steht auf „nur lesen“. Bereitstellen gibt es erst auf der Stufe „mit Erlaubnis ändern“.")}</p> : <>
             {error && <p className="error" role="alert">{tr(error)}</p>}
             {!filled && <p className="muted">{tr("Trag den Namen und die Angaben ein; darunter erscheint jede Zeile, die Lumen sendet.")}</p>}

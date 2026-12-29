@@ -135,7 +135,7 @@ pub(crate) fn owner(task: &Value) -> Result<Owner, ApiError> {
             .map_err(|_| DAMAGED)?,
     ))
 }
-pub(crate) async fn store(
+pub async fn store(
     db: &Database,
     tx: &mut RequestTransaction,
     target: &str,
@@ -465,7 +465,7 @@ async fn content(
     tx.retire_photo_marker(&target, id, id).await?;
     Ok(id)
 }
-pub(crate) async fn text_result(
+pub async fn text_result(
     db: &Database,
     tx: &mut RequestTransaction,
     task: &Value,

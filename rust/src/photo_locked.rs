@@ -33,7 +33,7 @@ pub(crate) async fn snapshot(
         .bind(id).fetch_optional(tx.connection()).await?.map(|v|v.0).ok_or(ASSET)
 }
 
-pub(crate) async fn read(
+pub async fn read(
     State(db): State<Database>,
     uri: Uri,
     headers: HeaderMap,
@@ -172,10 +172,7 @@ fn deposit(value: &Value) -> Result<(), ApiError> {
     Ok(())
 }
 
-pub(crate) async fn edit(
-    State(db): State<Database>,
-    request: Request,
-) -> Result<Json<Value>, ApiError> {
+pub async fn edit(State(db): State<Database>, request: Request) -> Result<Json<Value>, ApiError> {
     let method = request.method().clone();
     let uri = request.uri().clone();
     let headers = request.headers().clone();
@@ -263,7 +260,7 @@ pub(crate) async fn edit(
     Ok(Json(result))
 }
 
-pub(crate) async fn move_asset(
+pub async fn move_asset(
     State(db): State<Database>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {

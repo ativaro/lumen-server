@@ -2,10 +2,10 @@
   "version": 1,
   "source": {
     "repository": "lumen-desktop",
-    "revision": "de7b98de23dfba7add43d76c8961bdad39f0b479"
+    "revision": "6e333e0f7d8e95e1eddaf5fe7e4919b350107493"
   },
   "files": {
-    "lumen_connect.py": "e41412ec27cfa2e9138a9534d20fa81277e3928f49f198d5d5872f88ea92dc80",
-    "lumen_connect_gui.py": "d14511fa4d4a4330e730199412cb13f04f02ce847b122fd314493c7930d4972f"
+    "lumen_connect.py": "81ffe6bf364cf71f0931dfc979d2378e06c483b728e539968951ad083a7b37cf",
+    "lumen_connect_gui.py": "2c9bfbcc05151db07d77e8205d2c132830786e40670318b27afa8d0b8fd49836"
   }
 }

@@ -1,6 +1,5 @@
 use super::{Client, fields, invalid, unnamed_stay};
 use crate::api::ApiError;
-use crate::held::Watched as _;
 use axum::http::StatusCode;
 use jiff::{Timestamp, tz::TimeZone};
 use serde_json::{Value, json};
@@ -124,7 +123,8 @@ impl Client {
             json!({"before":before,"after":after,"calendar":calendar,"path":path,"etag":values["etag"],"content":content,"provider":"microsoft"}),
         )
     }
-    pub(crate) async fn apply(&self, payload: &Value) -> Result<u16, ApiError> {
+    /// The write of an allowed payload, checked against the calendars as they are now and not yet sent.
+    pub(crate) async fn write(&self, payload: &Value) -> Result<reqwest::RequestBuilder, ApiError> {
         if payload["provider"] != "microsoft" {
             return Err(conflict());
         }
@@ -148,7 +148,6 @@ impl Client {
         if !event.is_empty() {
             request = request.header("If-Match", payload["etag"].as_str().ok_or_else(invalid)?);
         }
-        let response = request.watched().send().await.map_err(|_| invalid())?;
-        Ok(response.status().as_u16())
+        Ok(request)
     }
 }

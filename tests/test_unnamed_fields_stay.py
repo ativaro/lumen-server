@@ -257,14 +257,11 @@ def test_a_change_of_a_connected_event_keeps_its_description_and_location(calend
     task = running(owner, user)
     change = dict(account_id=saved["id"], calendar="/cal/", path="/cal/item.ics", etag='"one"', title="Kontrolle",
                   start="2026-10-29T09:00:00+01:00", end="2026-10-29T10:00:00+01:00")
-    proposed = invoke(task, "lumen_calendar_propose", change)
+    assert invoke(task, "lumen_calendar_propose", change)["state"] == "accepted"
     kept = ("Karte mitnehmen", "Praxis")
-    assert (proposed["after"]["description"], proposed["after"]["location"]) == kept
-    done = rust_server.post("/api/calendar/proposals/" + proposed["id"] + "/approve", headers=auth(owner))
-    assert done.json()["state"] == "accepted", done.text
     event = Calendar.from_ical(peer["writes"][0][1]).walk("VEVENT")[0]
     assert (str(event["SUMMARY"]), str(event["DESCRIPTION"]), str(event["LOCATION"])) == ("Kontrolle", *kept)
-    # A program on a paired computer may prepare the same; an empty value clears.
-    device = owner.post("/api/devices", json={"name": "Programm", "capabilities": ["inbox"]}).json()
-    again = mcp.call("lumen_calendar_propose", dict(change, request_id=str(uuid4()), location=""), bearer=device["token"])
-    assert (again["after"]["description"], again["after"]["location"]) == ("Karte mitnehmen", "")
+    # An empty value clears.
+    assert invoke(task, "lumen_calendar_propose", dict(change, location=""))["state"] == "accepted"
+    event = Calendar.from_ical(peer["writes"][1][1]).walk("VEVENT")[0]
+    assert (str(event["DESCRIPTION"]), str(event.get("LOCATION", ""))) == ("Karte mitnehmen", "")

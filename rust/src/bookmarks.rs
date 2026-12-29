@@ -613,10 +613,7 @@ async fn record(tx: &mut RequestTransaction, answers: Vec<Answer>) -> Result<(),
     Ok(())
 }
 
-pub(crate) async fn list(
-    State(db): State<Database>,
-    headers: HeaderMap,
-) -> Result<Json<Value>, ApiError> {
+pub async fn list(State(db): State<Database>, headers: HeaderMap) -> Result<Json<Value>, ApiError> {
     let mut tx = db
         .begin(&headers, &Method::GET, Scope::Area("tasks"))
         .await?;
@@ -626,10 +623,7 @@ pub(crate) async fn list(
     Ok(Json(json!({"tiles": tiles, "trash": trash})))
 }
 
-pub(crate) async fn save(
-    State(db): State<Database>,
-    request: Request,
-) -> Result<Json<Value>, ApiError> {
+pub async fn save(State(db): State<Database>, request: Request) -> Result<Json<Value>, ApiError> {
     let scope = Scope::Area("tasks");
     let (headers, value, _slot) =
         crate::notes::input(&db, request, 256 * 1024, Some(scope), "tasks").await?;
@@ -648,13 +642,13 @@ pub(crate) async fn save(
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Purged {
+pub struct Purged {
     id: Option<Uuid>,
 }
 
 /// Deletes for good what is in the trash: the one bookmark named, else all of it. This is the person's own act on
 /// the page; Lumen's tool only moves bookmarks into the trash and back.
-pub(crate) async fn purge(
+pub async fn purge(
     State(db): State<Database>,
     Query(wanted): Query<Purged>,
     headers: HeaderMap,
@@ -677,7 +671,7 @@ pub(crate) async fn purge(
 }
 
 /// A bookmark's logo for its person, as an image only: opened by itself it runs nothing and loads nothing.
-pub(crate) async fn logo_image(
+pub async fn logo_image(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
@@ -701,7 +695,7 @@ pub(crate) async fn logo_image(
 }
 
 /// The open page asks: every bookmark outside the trash, with no transaction held while the addresses answer.
-pub(crate) async fn check(
+pub async fn check(
     State(db): State<Database>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {

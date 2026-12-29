@@ -21,7 +21,7 @@ const AMBIGUOUS: ApiError = ApiError(
     "Ergebnisdatei ist keinem eindeutigen Auftrag zugeordnet.",
 );
 
-pub(crate) async fn read(
+pub async fn read(
     State(database): State<Database>,
     Path(identity): Path<String>,
     route: MatchedPath,
@@ -104,7 +104,7 @@ pub(crate) async fn versions(
     ))
 }
 
-pub(crate) async fn authorize(
+pub async fn authorize(
     request: &mut RequestTransaction,
     identity: Uuid,
     inbox_copy: bool,
@@ -163,7 +163,7 @@ pub(crate) async fn authorize(
     Ok(())
 }
 
-pub(crate) fn public(mut row: Value) -> Value {
+pub fn public(mut row: Value) -> Value {
     if let Some(object) = row.as_object_mut() {
         for key in ["data_owner", "owner_user_id", "owner_project_id"] {
             object.remove(key);
@@ -177,7 +177,7 @@ fn uuid(row: &Value, key: &str) -> Result<Uuid, ApiError> {
         .and_then(|v| Uuid::parse_str(v).ok())
         .ok_or_else(|| crate::access::Error::Database.into())
 }
-pub(crate) async fn binding(
+pub async fn binding(
     request: &mut RequestTransaction,
     identity: Uuid,
 ) -> Result<Option<Uuid>, ApiError> {
@@ -218,7 +218,7 @@ pub(crate) async fn file_row(
     Ok(row)
 }
 
-pub(crate) async fn file(
+pub async fn file(
     request: &mut RequestTransaction,
     identity: Uuid,
     expected: Option<Uuid>,

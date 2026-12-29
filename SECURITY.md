@@ -64,7 +64,7 @@ SHA-256 sum published beside it. That sum finds damaged or incomplete downloads;
 package, so trust rests on that repository and on HTTPS. The script then installs curl, Docker and Compose from the system's
 package sources if they are missing and starts the package, which pulls the images by immutable digest. The update service verifies
 every later release by its Ed25519 signature before it installs anything. The installer does not qualify arbitrary host
-kernels, ARM or rootless operation; before it installs anything large it refuses a processor without AVX2, fewer than two
+kernels, ARM or rootless operation; before it installs anything large it refuses a processor without SSE4.2, fewer than two
 cores and a kernel older than Linux 6.12.
 
 The web service has no Docker socket. The older source-installation recovery

@@ -1,6 +1,6 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { Copy } from "lucide-react";
-import qrcode from "qrcode-generator";
+import { useQrImage } from "./qr-image";
 import { tr } from "./i18n";
 import { invitationLink } from "./invitation-link";
 import "./invitation.css";
@@ -11,18 +11,8 @@ export function Invitation({ token, address, action }: {
   action: (fn: () => Promise<unknown>) => Promise<void>;
 }) {
   const link = invitationLink(address, token);
-  const [image, setImage] = useState("");
+  const image = useQrImage(link);
   const [copied, setCopied] = useState(false);
-  useEffect(() => {
-    const qr = qrcode(0, "M");
-    qr.addData(link);
-    qr.make();
-    // Blob images also work with the server's strict image CSP.
-    const bytes = Uint8Array.from(atob(qr.createDataURL(5, 20).split(",")[1]), c => c.charCodeAt(0));
-    const url = URL.createObjectURL(new Blob([bytes], { type: "image/gif" }));
-    setImage(url);
-    return () => URL.revokeObjectURL(url);
-  }, [link]);
   return <div className="invitation-card">
     {image && <img src={image} alt={tr("QR-Code zur Einladung")} width="220" height="220" />}
     <div className="invitation-content">

@@ -72,7 +72,7 @@ pub(crate) async fn entered(
 }
 
 /// The application registered at the provider: client, secret, tenant. The server setting goes before Settings.
-pub(crate) async fn registration(
+pub async fn registration(
     db: &mut sqlx::PgConnection,
     provider: &str,
 ) -> Result<(String, String, String), ApiError> {
@@ -237,7 +237,7 @@ pub(crate) async fn provider_json(
     Ok(value)
 }
 
-pub(crate) fn destination(
+pub fn destination(
     provider: &str,
     subject: &str,
     protocol: &str,
@@ -254,7 +254,7 @@ pub(crate) fn destination(
 
 /// Where a provider token is kept.
 #[derive(Clone, Copy)]
-pub(crate) enum Store {
+pub enum Store {
     Mail,
     Calendar,
     Contacts,

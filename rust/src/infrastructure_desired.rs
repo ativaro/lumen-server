@@ -283,7 +283,7 @@ struct Confirm {
 /// `POST /api/infrastructure/desired/{id}`: the owner confirms a proposed Soll or changes a
 /// confirmed one (only a person in the browser). A confirmed Soll of the same kind or group is
 /// replaced; from the next check on, Lumen compares with it.
-pub(crate) async fn confirm(
+pub async fn confirm(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     request: Request,
@@ -329,7 +329,7 @@ pub(crate) async fn confirm(
 
 /// `DELETE /api/infrastructure/desired/{id}`: a proposal is declined, or a Soll no longer holds
 /// (only a person in the browser). What earlier checks read stays with its findings.
-pub(crate) async fn remove(
+pub async fn remove(
     State(db): State<Database>,
     headers: HeaderMap,
     uri: Uri,

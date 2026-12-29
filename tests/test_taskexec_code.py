@@ -413,6 +413,31 @@ def test_b3_cancelling_a_waiting_project_stops_its_part_without_publishing(proje
     assert not settle(main)["result"] and len(project_posts(project)) == 1
 
 
+def test_a_turn_waits_for_work_it_started_and_goes_on_in_its_project(project, monkeypatch):
+    from database import connection
+    from test_rust_subtask import settle
+    from test_taskexec_tools import value
+
+    work = native_worker.running_task(project["user"], kind="transcription", state="queued")["id"]
+    seen = project["seen"]
+    seen["call"] = ("lumen_wait", {"task": str(work)})
+    seen["answer"] = {"info": {}, "parts": [{"type": "text", "text": "Noch kein Endergebnis."}]}
+    task = turn(project)
+    del seen["call"], seen["answer"]
+    assert "lumen_wait" in seen["tools"] and value(seen["called"]["result"])["state"] == "queued", task["error"]
+    assert (task["state"], task["generation"], task["lease_until"]) == ("waiting_approval", 1, None), task["error"]
+    main = task["id"]
+    assert native_worker.step("subtasks") == {"stopped": 0, "continued": 0}
+    with connection() as db:
+        db.execute("UPDATE tasks SET state='completed' WHERE id=%s", (work,))
+    assert native_worker.step("subtasks") == {"stopped": 0, "continued": 1}
+    native_worker.execute(main, generation=2)
+    done = settle(main)
+    assert done["state"] == "completed" and done["result"] == "Datei angelegt.", done["error"]
+    notice = json.dumps(project_posts(project)[-1]["parts"])
+    assert str(work) in notice and "was waiting for work it started" in notice
+
+
 def test_the_tools_of_a_code_project_exist_in_no_other_run(project):
     ordinary = native_worker.running_task(project["user"])
     assert not PROJECT_TOOLS & {tool["name"] for tool in tool_dispatch.catalogue(ordinary)}
@@ -1396,3 +1421,86 @@ def test_checking_the_memory_of_earlier_code_turns_costs_by_entry_not_by_turn(pr
     many = measured()
     print("reads of the entry: one earlier turn", one, "twelve earlier turns", many)
     assert one and many < 2.5 * one, (one, many)
+
+
+@pytest.mark.parametrize("answer", ["allow", "busy", "expire"])
+def test_a_code_card_continues_in_the_same_session_once(project, answer):
+    from accounts import no_quiet
+    from test_woken_after_allowed import lapse, turns
+
+    client = project["client"]
+    no_quiet(client)
+    project["seen"]["call"] = ("lumen_notes_create", dict(title="Plan", body="x"))
+    first = turn(project, unattended=True)
+    assert first["state"] == "completed", first["error"]
+    del project["seen"]["call"]
+    step, = [row for row in client.get("/api/acts").json() if row["task_id"] == str(first["id"])]
+    assert step["state"] == "proposed"
+    if answer == "busy":
+        other = client.post(project["base"] + "/turns", json=dict(
+            entry_revision=1, prompt="Kontrolle", mode="build", session_id="ses_other", idempotency_key=str(uuid4())))
+        assert other.status_code == 200, other.text
+    if answer == "expire":
+        lapse(first)
+    else:
+        response = client.post(f"/api/acts/{step['id']}/decision", json=dict(allow=True))
+        assert response.json()["state"] == "done", response.text
+    assert len(turns(first)) == (2 if answer == "allow" else 1)
+    if answer == "busy":
+        client.post(project["base"] + "/turns/stop", json={"session_id": "ses_other"}).raise_for_status()
+    native_worker.routine_tick()
+    _, woken = turns(first)
+    assert woken["parent_id"] == first["id"] and "lumen_notes_create" in woken["prompt"]
+    with connection() as db:
+        proof = db.execute("SELECT session_id,wake_origin FROM code_native_turns WHERE task_id=%s", (woken["id"],)).fetchone()
+    assert proof["session_id"] == "ses_turn" and proof["wake_origin"]["source"] == str(first["id"])
+    native_worker.execute(str(woken["id"]))
+    assert turns(first)[-1]["state"] == "completed"
+
+
+@pytest.mark.parametrize("later", ["before expiry", "before clock"])
+def test_a_card_of_an_older_code_conversation_ends_quietly_after_a_later_message(project, later):
+    from accounts import no_quiet
+    from test_woken_after_allowed import lapse, turns, wakes
+
+    no_quiet(project["client"])
+    project["seen"]["call"] = ("lumen_notes_create", dict(title="Plan", body="x"))
+    first = turn(project, unattended=True)
+    del project["seen"]["call"]
+    assert first["state"] == "completed"
+    if later == "before clock":
+        lapse(first)
+        assert wakes(first) == [dict(over=False)]
+    second = turn(project, prompt="Und weiter?")
+    assert second["state"] == "completed"
+    if later == "before expiry":
+        lapse(first)
+    native_worker.routine_tick()
+    assert len(turns(first)) == len(turns(second)) == 1
+    assert not wakes(first) or wakes(first) == [dict(over=True)]
+
+
+def test_a_code_card_of_a_disconnected_computer_expires_once_and_wakes_nothing(project):
+    """What the database refuses to wake must not undo the expiry, which the clock would then try every tick."""
+    from fastapi.testclient import TestClient
+    from gateway_app import app
+    from accounts import no_quiet
+    from test_woken_after_allowed import lapse, turns, wakes
+
+    client = project["client"]
+    no_quiet(client)
+    device = client.post("/api/devices", json={"name": "Weg", "capabilities": ["tasks", "artifacts"]}).json()
+    path = "/api/devices/" + device["id"] + "/data-access"
+    assert client.put(path, json={"areas": ["code", "tasks", "artifacts", "notes", "memory"], "revision": client.get(path).json()["revision"]}).status_code == 200
+    project["client"] = TestClient(app, headers={"Authorization": "Bearer " + device["token"]})
+    project["base"] = project["base"].replace("/api/", "/bridge/")
+    project["seen"]["call"] = ("lumen_notes_create", dict(title="Plan", body="x"))
+    first = turn(project, unattended=True)
+    del project["seen"]["call"]
+    assert first["state"] == "completed", (first["error"], project["seen"].get("called"))
+    assert client.put(path, json={"areas": ["code", "tasks", "notes", "memory"], "revision": client.get(path).json()["revision"]}).status_code == 200
+    lapse(first)
+    with connection() as db:
+        step, = db.execute("SELECT state,decided FROM acts WHERE task_id=%s", (first["id"],)).fetchall()
+    assert step["decided"] is not None, step
+    assert len(turns(first)) == 1 and not wakes(first)

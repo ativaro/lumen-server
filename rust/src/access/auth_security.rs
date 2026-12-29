@@ -97,10 +97,7 @@ fn present(row: &PgRow, column: &str) -> Result<Option<String>, ApiError> {
         .filter(|value| !value.is_empty()))
 }
 
-pub(crate) async fn state(
-    State(db): State<Database>,
-    headers: HeaderMap,
-) -> Result<Response, ApiError> {
+pub async fn state(State(db): State<Database>, headers: HeaderMap) -> Result<Response, ApiError> {
     let mut tx = user(&db, &headers, &Method::GET, Mobile::Deny, false).await?;
     let id = tx.session.id;
     let active: bool = sqlx::query_scalar("SELECT totp_cipher IS NOT NULL FROM users WHERE id=$1")
@@ -128,10 +125,7 @@ pub(crate) async fn state(
     ))
 }
 
-pub(crate) async fn start(
-    State(db): State<Database>,
-    request: Request,
-) -> Result<Response, ApiError> {
+pub async fn start(State(db): State<Database>, request: Request) -> Result<Response, ApiError> {
     let (headers, peer) = (request.headers().clone(), peer(&request));
     let (id, email) = browser(&db, &headers, &Method::POST).await?;
     let password = Zeroizing::new(text(
@@ -177,10 +171,7 @@ pub(crate) async fn start(
 
 /// The recovery codes are handed out once, in the answer: with no caller to receive them the second factor stays
 /// off and no code is made (`telemetry::with_the_page`).
-pub(crate) async fn activate(
-    State(db): State<Database>,
-    request: Request,
-) -> Result<Response, ApiError> {
+pub async fn activate(State(db): State<Database>, request: Request) -> Result<Response, ApiError> {
     crate::telemetry::with_the_page(activate_run(db, request)).await
 }
 
@@ -256,10 +247,7 @@ const END_OPEN_ACCESS: [&str; 3] = [
 
 /// One more code to keep, with or without a second factor; the earlier ones stay valid. Handed out once, like
 /// those of `activate`. A kept code stands in for the second factor, so with one it takes that too.
-pub(crate) async fn add_code(
-    State(db): State<Database>,
-    request: Request,
-) -> Result<Response, ApiError> {
+pub async fn add_code(State(db): State<Database>, request: Request) -> Result<Response, ApiError> {
     crate::telemetry::with_the_page(add_code_run(db, request)).await
 }
 
@@ -296,7 +284,7 @@ async fn add_code_run(db: Database, request: Request) -> Result<Response, ApiErr
 
 /// Her own sign-in stays. The other browsers and the iPhones are signed out; a paired computer hangs on its
 /// pairing, not on the password, so its open app windows stay as well.
-pub(crate) async fn change_password(
+pub async fn change_password(
     State(db): State<Database>,
     request: Request,
 ) -> Result<Response, ApiError> {
@@ -330,10 +318,7 @@ pub(crate) async fn change_password(
     Ok(reply(StatusCode::OK, json!({"ok":true}), None))
 }
 
-pub(crate) async fn recover(
-    State(db): State<Database>,
-    request: Request,
-) -> Result<Response, ApiError> {
+pub async fn recover(State(db): State<Database>, request: Request) -> Result<Response, ApiError> {
     let peer = anonymous(&db, &request).await?;
     let body = object(request, false).await?;
     let email = text(&body, "email", 3, 254, None)?;

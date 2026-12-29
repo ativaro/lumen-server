@@ -325,23 +325,46 @@ const OVERWRITE: ApiError = ApiError(
 
 async fn probe_s3(location: &Location, cfg: &Value, content: [u8; 32]) -> Result<(), ApiError> {
     let (store, path) = s3_target(location, cfg)?;
-    probe_object(store, path, content, true).await
+    probe_object(store, path, content, true)
+        .await
+        .map_err(|(error, _)| error)
 }
 
-pub(crate) async fn probe_backup(target: &Value) -> Result<(), ApiError> {
+/// What a failed request says for sure about a store; empty where it says nothing certain.
+fn cause(error: &object_store::Error) -> &'static str {
+    use object_store::client::{HttpError, HttpErrorKind};
+    if matches!(
+        error,
+        object_store::Error::PermissionDenied { .. } | object_store::Error::Unauthenticated { .. }
+    ) {
+        return "denied";
+    }
+    let mut source = std::error::Error::source(error);
+    while let Some(below) = source {
+        if let Some(http) = below.downcast_ref::<HttpError>()
+            && matches!(http.kind(), HttpErrorKind::Connect | HttpErrorKind::Timeout)
+        {
+            return "unreachable";
+        }
+        source = below.source();
+    }
+    ""
+}
+
+/// Tries a backup target as restic will use it. A failure comes with its `cause`.
+pub(crate) async fn probe_backup(target: &Value) -> Result<(), &'static str> {
     let name = format!("lumen-check-{}", Uuid::new_v4().simple());
     let cfg = json!({"endpoint":target["endpoint"],"region":target["region"],"bucket":target["bucket"],
         "access_key":target["access"],"secret_key":target["secret"]});
-    let (store, path) = crate::file_storage::s3_object(
-        &cfg,
-        &[target["prefix"].as_str().ok_or_else(invalid)?, &name],
-    )?;
+    let (store, path) =
+        crate::file_storage::s3_object(&cfg, &[target["prefix"].as_str().ok_or("")?, &name])
+            .map_err(|_| "")?;
     let mut content = [0; 32];
-    SystemRandom::new()
-        .fill(&mut content)
-        .map_err(|_| UNAVAILABLE)?;
+    SystemRandom::new().fill(&mut content).map_err(|_| "")?;
     // restic writes without conditions: a backup target need not refuse an overwrite.
-    probe_object(store, path, content, false).await
+    probe_object(store, path, content, false)
+        .await
+        .map_err(|(_, cause)| cause)
 }
 
 async fn probe_object(
@@ -349,7 +372,8 @@ async fn probe_object(
     path: object_store::path::Path,
     content: [u8; 32],
     guarded: bool,
-) -> Result<(), ApiError> {
+) -> Result<(), (ApiError, &'static str)> {
+    let failed = |error: object_store::Error| (UNAVAILABLE, cause(&error));
     let create = PutOptions {
         mode: if guarded {
             PutMode::Create
@@ -361,26 +385,27 @@ async fn probe_object(
     store
         .put_opts(&path, content.to_vec().into(), create.clone())
         .await
-        .map_err(|_| UNAVAILABLE)?;
+        .map_err(failed)?;
     let result = async {
         let read = store
             .get(&path)
             .await
             .map_err(|e| {
                 if matches!(e, object_store::Error::NotFound { .. }) {
-                    FILE_MISSING
+                    (FILE_MISSING, "")
                 } else {
-                    UNAVAILABLE
+                    failed(e)
                 }
             })?
             .bytes()
             .await
-            .map_err(|_| UNAVAILABLE)?;
+            .map_err(failed)?;
         if read.len() > 33 || read.as_ref() != content {
-            return Err(ApiError(
+            let other = ApiError(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "Die Speicherprüfung hat abweichende Daten gelesen.",
-            ));
+            );
+            return Err((other, ""));
         }
         if !guarded {
             return Ok(());
@@ -393,13 +418,25 @@ async fn probe_object(
                 object_store::Error::AlreadyExists { .. }
                 | object_store::Error::Precondition { .. },
             ) => Ok(()),
-            Err(_) => Err(UNAVAILABLE),
-            Ok(_) => Err(OVERWRITE),
+            Err(e) => Err(failed(e)),
+            Ok(_) => Err((OVERWRITE, "")),
         }
     }
     .await;
-    let deleted = store.delete(&path).await.map_err(|_| UNAVAILABLE);
-    result.and(deleted)
+    let deleted = store.delete(&path).await.map_err(failed);
+    let tried = result.and(deleted);
+    if guarded || tried.is_err() {
+        return tried;
+    }
+    // restic's clean-up strikes only what the storage says it has no more. Without that answer space is never freed.
+    match store.get(&path).await {
+        Err(object_store::Error::NotFound { .. }) => Ok(()),
+        // Still there, or denied where it should be gone. Anything else says nothing about deleted files.
+        Ok(_) | Err(object_store::Error::PermissionDenied { .. }) => {
+            Err((UNAVAILABLE, "unconfirmed"))
+        }
+        Err(error) => Err(failed(error)),
+    }
 }
 
 async fn probe_rest() -> Result<(), ApiError> {
@@ -451,12 +488,12 @@ async fn probe(id: &str, kind: &str, cfg: &Value) -> Result<(), ApiError> {
     blocking(move || probe_local(location, cfg, content)).await
 }
 
-pub(crate) async fn settings(
+pub async fn settings(
     State(db): State<Database>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
     let mut tx = admin(&db, &headers, Method::GET).await?;
-    let SqlJson(mut targets): SqlJson<Value> = sqlx::query_scalar("SELECT coalesce(jsonb_agg(to_jsonb(q)-'created' ORDER BY q.created,q.id),'[]') FROM (SELECT t.id,t.name,t.kind,t.checked_at,t.budget_bytes,t.reserve_bytes,t.reserve_percent,t.encryption_enabled,t.created,(SELECT count(*) FROM files f WHERE f.storage_target=t.id) AS files,(SELECT count(*) FROM devices d WHERE d.backup_target=t.id) AS devices FROM storage_targets t) q")
+    let SqlJson(mut targets): SqlJson<Value> = sqlx::query_scalar("SELECT coalesce(jsonb_agg(to_jsonb(q)-'created' ORDER BY q.created,q.id),'[]') FROM (SELECT t.id,t.name,t.kind,t.checked_at,t.budget_bytes,t.reserve_bytes,t.reserve_percent,t.encryption_enabled,t.created,(SELECT count(*) FROM files f WHERE f.storage_target=t.id) AS files,(SELECT count(*) FROM devices d WHERE d.backup_target=t.id AND (t.kind<>'rest' OR d.last_backup IS NOT NULL OR EXISTS(SELECT 1 FROM backup_snapshots s WHERE s.device_id=d.id))) AS devices FROM storage_targets t) q")
         .fetch_one(&mut *tx)
         .await?;
     let SqlJson(classes): SqlJson<Value> = sqlx::query_scalar(
@@ -540,7 +577,7 @@ fn encrypted(cfg: &Value) -> Result<String, ApiError> {
     encrypt_config(&raw)
 }
 
-pub(crate) async fn create(
+pub async fn create(
     State(db): State<Database>,
     headers: HeaderMap,
     raw: Bytes,
@@ -627,7 +664,7 @@ async fn update(
     Ok(Json(json!({"ok": true})))
 }
 
-pub(crate) async fn check(
+pub async fn check(
     State(db): State<Database>,
     Path(id): Path<String>,
     headers: HeaderMap,
@@ -644,7 +681,7 @@ struct Selection {
     target_id: String,
 }
 
-pub(crate) async fn assign(
+pub async fn assign(
     State(db): State<Database>,
     Path(category): Path<String>,
     headers: HeaderMap,
@@ -707,7 +744,7 @@ async fn rotated(row: &mut Target, keys: &Credentials) -> Result<String, ApiErro
     encrypted(&row.config)
 }
 
-pub(crate) async fn credentials(
+pub async fn credentials(
     State(db): State<Database>,
     Path(id): Path<String>,
     headers: HeaderMap,
@@ -725,7 +762,7 @@ pub(crate) async fn credentials(
     update(&db, &headers, Method::PUT, statement).await
 }
 
-pub(crate) async fn details(
+pub async fn details(
     State(db): State<Database>,
     Path(id): Path<String>,
     headers: HeaderMap,
@@ -774,7 +811,7 @@ struct TargetEdit {
     credentials: Option<Credentials>,
 }
 
-pub(crate) async fn edit(
+pub async fn edit(
     State(db): State<Database>,
     Path(id): Path<String>,
     headers: HeaderMap,
@@ -819,7 +856,7 @@ pub(crate) async fn edit(
     update(&db, &headers, Method::PUT, statement).await
 }
 
-pub(crate) async fn limits(
+pub async fn limits(
     State(db): State<Database>,
     Path(id): Path<String>,
     headers: HeaderMap,
@@ -845,7 +882,7 @@ struct EncryptionChoice {
     enabled: bool,
 }
 
-pub(crate) async fn encryption(
+pub async fn encryption(
     State(db): State<Database>,
     Path(id): Path<String>,
     headers: HeaderMap,
@@ -866,7 +903,7 @@ pub(crate) async fn encryption(
     update(&db, &headers, Method::PUT, statement).await
 }
 
-pub(crate) async fn encryption_pending(
+pub async fn encryption_pending(
     State(db): State<Database>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
@@ -924,7 +961,7 @@ async fn digest(
 }
 
 /// Re-encode one plaintext file object; the verified source stays until the GC marker removes it.
-pub(crate) async fn encrypt_existing(
+pub async fn encrypt_existing(
     State(db): State<Database>,
     Path(id): Path<String>,
     headers: HeaderMap,
@@ -998,9 +1035,9 @@ mod tests {
         sync::{Arc, Mutex},
     };
 
-    // restic writes without conditions: a store that ignores If-None-Match holds backups, but not the file store.
-    #[tokio::test]
-    async fn a_backup_target_needs_no_conditional_writes() {
+    /// A store that knows no conditional writes. `keeps`: it says it deleted and keeps the file all the same;
+    /// `missing`: what it answers for a file it does not have. Returns where it listens.
+    async fn store(keeps: bool, missing: StatusCode) -> String {
         let objects: Arc<Mutex<HashMap<String, Bytes>>> = Default::default();
         let router = Router::new().fallback(move |method: Method, uri: Uri, body: Bytes| {
             let objects = objects.clone();
@@ -1024,17 +1061,17 @@ mod tests {
                             .nth(1)
                             .and_then(|v| v.split('<').next());
                         let name = name.unwrap_or_default();
-                        objects.retain(|key, _| !key.ends_with(name));
+                        objects.retain(|key, _| keeps || !key.ends_with(name));
                         format!("<DeleteResult><Deleted><Key>{name}</Key></Deleted></DeleteResult>")
                             .into_response()
                     }
                     Method::DELETE => {
-                        objects.remove(&key);
+                        objects.retain(|held, _| keeps || *held != key);
                         StatusCode::NO_CONTENT.into_response()
                     }
                     _ => match objects.get(&key) {
                         Some(value) => (about, value.clone()).into_response(),
-                        None => StatusCode::NOT_FOUND.into_response(),
+                        None => missing.into_response(),
                     },
                 }
             }
@@ -1042,12 +1079,35 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let endpoint = format!("http://{}", listener.local_addr().unwrap());
         tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        endpoint
+    }
+
+    // Clean-up strikes a file only where the storage says it has it no more; without that no space is ever freed.
+    #[tokio::test]
+    async fn a_backup_target_has_to_say_that_a_deleted_file_is_gone() {
+        for (keeps, missing, expected) in [
+            (false, StatusCode::NOT_FOUND, Ok(())),
+            (false, StatusCode::FORBIDDEN, Err("unconfirmed")),
+            (true, StatusCode::NOT_FOUND, Err("unconfirmed")),
+            // Any other failure of that last look says nothing about deleted files.
+            (false, StatusCode::BAD_REQUEST, Err("")),
+        ] {
+            let endpoint = store(keeps, missing).await;
+            let target = json!({"endpoint":endpoint,"region":"us-east-1","bucket":"b","prefix":"p",
+                "access":"a","secret":"s"});
+            assert_eq!(probe_backup(&target).await, expected, "{keeps} {missing}");
+        }
+    }
+
+    // restic writes without conditions: a store that ignores If-None-Match holds backups, but not the file store.
+    #[tokio::test]
+    async fn a_backup_target_needs_no_conditional_writes() {
+        let endpoint = store(false, StatusCode::NOT_FOUND).await;
         probe_backup(
             &json!({"endpoint":endpoint,"region":"us-east-1","bucket":"b","prefix":"p",
             "access":"a","secret":"s"}),
         )
         .await
-        .map_err(|e| e.1)
         .unwrap();
         let cfg = json!({"endpoint":endpoint,"region":"us-east-1","bucket":"b","access_key":"a","secret_key":"s"});
         let (store, path) = crate::file_storage::s3_object(&cfg, &["p", "files"])
@@ -1055,7 +1115,38 @@ mod tests {
             .unwrap();
         let refused = probe_object(store, path, [7; 32], true)
             .await
-            .map_err(|e| e.1);
+            .map_err(|e| e.0.1);
         assert_eq!(refused, Err(OVERWRITE.1));
+    }
+
+    #[tokio::test]
+    async fn a_backup_check_names_the_cause_only_where_it_is_certain() {
+        let target = |endpoint: String| json!({"endpoint":endpoint,"region":"us-east-1","bucket":"b","prefix":"p","access":"a","secret":"s"});
+        for (status, cause) in [
+            (StatusCode::FORBIDDEN, "denied"),
+            (StatusCode::UNAUTHORIZED, "denied"),
+            (StatusCode::NOT_FOUND, ""),
+        ] {
+            let router = Router::new().fallback(move || async move { status });
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let endpoint = format!("http://{}", listener.local_addr().unwrap());
+            tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+            assert_eq!(
+                probe_backup(&target(endpoint)).await,
+                Err(cause),
+                "{status}"
+            );
+        }
+        // A TLS handshake that fails, as with a certificate nobody trusts, counts as no answer.
+        let router = Router::new();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("https://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        assert_eq!(probe_backup(&target(endpoint)).await, Err("unreachable"));
+        // Nobody listens there any more.
+        let gone = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = format!("http://{}", gone.local_addr().unwrap());
+        drop(gone);
+        assert_eq!(probe_backup(&target(endpoint)).await, Err("unreachable"));
     }
 }

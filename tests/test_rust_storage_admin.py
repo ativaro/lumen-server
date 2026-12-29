@@ -47,7 +47,7 @@ def test_every_route_is_admin_only_and_needs_a_browser_session(isolated_database
 
 
 def test_settings_shape_order_and_capacity(monkeypatch, tmp_path, isolated_database):
-    client, _ = admin(monkeypatch, tmp_path, roots=("second", "first"))
+    client, user = admin(monkeypatch, tmp_path, roots=("second", "first"))
     monkeypatch.setenv("LUMEN_STORAGE_S3_ORIGINS", " https://s3.example/ ,")
     state = client.get("/api/storage")
     assert state.status_code == 200, state.text
@@ -65,6 +65,16 @@ def test_settings_shape_order_and_capacity(monkeypatch, tmp_path, isolated_datab
     assert legacy["state"] == "legacy" and legacy["free"] is None and legacy["dedicated"] is False
     assert body["classes"]["data"] == "local-data"
     assert "config_cipher" not in state.text
+    # Every device is born with the old destination in its row. Only one that really backed up there counts as on it,
+    # so that a new installation can see that nothing was ever stored there.
+    device = str(uuid4())
+    with connection() as db:
+        db.execute("INSERT INTO devices(id,user_id,name,token_hash) VALUES(%s,%s,'synthetic',%s)", (device, user["id"], device))
+    on_old = lambda: {t["id"]: t for t in client.get("/api/storage").json()["targets"]}["local-backup"]["devices"]  # noqa: E731
+    assert on_old() == 0
+    with connection() as db:
+        db.execute("UPDATE devices SET last_backup=now() WHERE id=%s", (device,))
+    assert on_old() == 1
 
 
 def test_texts_and_status_codes_match_the_python_router(monkeypatch, tmp_path, isolated_database):

@@ -28,7 +28,7 @@ const INPUT: u64 = 50 * 1024 * 1024;
 
 #[derive(Deserialize, Serialize)]
 #[serde(default)]
-pub(crate) struct Options {
+pub struct Options {
     mode: String,
     language: String,
     style: String,
@@ -174,7 +174,7 @@ async fn publish(
     tx.complete_upload(&target, id).await?;
     Ok(())
 }
-pub(crate) async fn create(
+pub async fn create(
     State(db): State<Database>,
     Query(options): Query<Options>,
     request: Request,
@@ -322,7 +322,7 @@ pub(crate) async fn create(
     tx.commit().await?;
     Ok(Json(public(row.0)))
 }
-pub(crate) async fn details(
+pub async fn details(
     State(db): State<Database>,
     Path(id): Path<String>,
     headers: HeaderMap,
@@ -335,7 +335,7 @@ pub(crate) async fn details(
     tx.commit().await?;
     Ok(Json(value))
 }
-pub(crate) async fn history(
+pub async fn history(
     State(db): State<Database>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
@@ -367,7 +367,7 @@ pub(crate) async fn history(
     tx.commit().await?;
     Ok(Json(json!(values)))
 }
-pub(crate) async fn cancel(
+pub async fn cancel(
     State(db): State<Database>,
     Path(id): Path<String>,
     headers: HeaderMap,

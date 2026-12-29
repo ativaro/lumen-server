@@ -323,8 +323,9 @@ def test_empty_server_read_catalogue_uses_real_adapters(monkeypatch, fake_runtim
         schema = spec["inputSchema"]
         if not spec["writes"] and not schema.get("required"):
             # Without an id lumen_routine_history reads the routine this run belongs to (a conversation belongs to
-            # none); lumen_files_read takes `id` or `path`, which its schema does not say.
-            refusal = {"lumen_routine_history": 404, "lumen_files_read": 422}.get(name)
+            # none); lumen_files_read takes `id` or `path`, lumen_wait `seconds` or `task`, which their schemas do
+            # not say.
+            refusal = {"lumen_routine_history": 404, "lumen_files_read": 422, "lumen_wait": 422}.get(name)
             if refusal:
                 with pytest.raises(HTTPException) as none:
                     tools.execute(task, name, {}, uuid4(), lambda: None)

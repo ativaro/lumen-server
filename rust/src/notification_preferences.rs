@@ -18,7 +18,7 @@ const CHANGED: ApiError = ApiError(
     "Die Zustellung wurde inzwischen geändert. Bitte neu laden.",
 );
 
-pub(crate) async fn begin(
+pub async fn begin(
     db: &Database,
     headers: &HeaderMap,
     method: &Method,
@@ -35,7 +35,7 @@ pub(crate) async fn begin(
 /// The zone of the device she opened Lumen on holds until she chooses one herself: stored only where she has none.
 /// Both device hints share one revision, so an already open delivery form must refresh before saving.
 /// Whoever is signed in may say it, with or without the right "notifications": every run of hers is told the time.
-pub(crate) async fn device_zone(
+pub async fn device_zone(
     State(db): State<Database>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
@@ -82,7 +82,7 @@ pub(crate) async fn device_zone(
     Ok(Json(json!({"timezone":zone})))
 }
 
-pub(crate) async fn read(
+pub async fn read(
     State(db): State<Database>,
     headers: HeaderMap,
     uri: Uri,
@@ -105,10 +105,7 @@ struct Preference {
     proactive_push: bool,
 }
 
-pub(crate) async fn change(
-    State(db): State<Database>,
-    request: Request,
-) -> Result<Json<Value>, ApiError> {
+pub async fn change(State(db): State<Database>, request: Request) -> Result<Json<Value>, ApiError> {
     let method = request.method().clone();
     let (headers, value, _slot) = crate::notes::input(
         &db,
@@ -146,7 +143,7 @@ pub(crate) async fn change(
     ))
 }
 
-pub(crate) async fn delivery(
+pub async fn delivery(
     State(db): State<Database>,
     headers: HeaderMap,
     uri: Uri,
@@ -166,7 +163,7 @@ pub(crate) async fn delivery(
     Ok(Json(value))
 }
 
-pub(crate) async fn change_delivery(
+pub async fn change_delivery(
     State(db): State<Database>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
@@ -209,9 +206,10 @@ pub(crate) async fn change_delivery(
     .await?;
     let mut after = 0i64;
     loop {
-        // The last column: what is for her and keeps its own default, a chat message (`chat::notify`) and what
-        // a run she asked from her phone or browser tells her (`publish_run`).
-        let rows: Vec<(i64,String,bool,String,bool)>=sqlx::query_as(concat!("SELECT id,kind,proactive,GREATEST(visible_after,coalesce(snoozed_until,visible_after),clock_timestamp())::text,coalesce(source_key LIKE 'chat:%',false) OR (split_part(coalesce(source_key,''),':',1) IN ('task-result','task-approval','task-problem','task-message','task-outcome') AND ",
+        // The last column: what is for her and keeps its own default, a chat message (`chat::notify`), the call of a
+        // meeting that began at once or has come to its time (`chat_meetings::invite`) and what a run she asked from
+        // her phone or browser tells her (`publish_run`).
+        let rows: Vec<(i64,String,bool,String,bool)>=sqlx::query_as(concat!("SELECT id,kind,proactive,GREATEST(visible_after,coalesce(snoozed_until,visible_after),clock_timestamp())::text,coalesce(source_key LIKE 'chat:%' OR source_key LIKE 'meeting:%' AND (origin->>'begun'='true' OR EXISTS(SELECT 1 FROM chat_meetings m WHERE m.id::text=notifications.origin->>'meeting' AND m.starts IS NULL)),false) OR (split_part(coalesce(source_key,''),':',1) IN ('task-result','task-approval','task-problem','task-message','task-outcome') AND ",
             crate::notification_delivery::asked_from_device!("notifications.task_id"),
             ") FROM notifications WHERE user_id=lumen_uid() AND push_pending AND id>$1 ORDER BY id LIMIT 500 FOR UPDATE"))
             .bind(after).fetch_all(tx.connection()).await?;

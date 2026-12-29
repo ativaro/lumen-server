@@ -27,7 +27,7 @@ const IN_USE: ApiError = ApiError(
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Selection {
+pub struct Selection {
     all: Option<bool>,
     files: Option<Vec<Uuid>>,
     confirmation: Option<String>,
@@ -225,7 +225,7 @@ async fn remove(tx: &mut RequestTransaction, owner: &Owner, trash: &Trash) -> Re
     event(tx, owner, "drive.purged", json!({"id":owner.0})).await
 }
 
-pub(crate) async fn purge(
+pub async fn purge(
     State(database): State<Database>,
     headers: HeaderMap,
     Json(mut body): Json<Selection>,

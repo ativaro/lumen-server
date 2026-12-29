@@ -42,7 +42,12 @@ overlapping 126-token fragments; queries and index vectors stay local.
 The upstream [model card](https://huggingface.co/sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2)
 declares Apache-2.0, 384 dimensions and a 128-token model context. Pinned revision:
 `e8f8c211226b894fcb81acc59f3b34ba3efd5f42`, file `onnx/model_quint8_avx2.onnx`.
-The selected export targets x86 AVX2; other CPU architectures remain unqualified.
+The selected export is quantized for AVX2 and runs on every x86_64 processor with SSE4.2 as well. Its vectors differ
+slightly between processors (lowest cosine of 134 windows against the same window on the reference machine: 0.997 with
+AVX2, 0.989 with SSE4.2 only); `retrieval_with_the_model_meets_its_floors` (`rust/src/worker/encoder.rs`) passes with
+the same Recall@5 on all three, measured on 29.12.2026 with emulated processors. That test computes index and questions
+on one processor. After a move to another one the stored vectors stay (same model version) while questions and new
+entries are computed there; this mixed case is not measured. Other CPU architectures remain unqualified.
 Model plus tokenizer download: 127,535,388 bytes; runtime packages are additional.
 
 Measured with ONNX Runtime 1.30.0, tokenizers 0.23.2 and NumPy 2.5.3, systemd

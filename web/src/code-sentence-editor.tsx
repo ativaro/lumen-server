@@ -2,11 +2,12 @@ import { accountZone } from "./account-zone.ts";
 import {useEffect,useRef,useState} from 'react';
 import {ArrowDown,ArrowUp,ArrowRight,ChevronDown,Clock3,Layers,ListFilter,ChevronRight,GitBranch,MousePointer2,Plus,Repeat2,Trash2,X} from 'lucide-react';
 import {api} from './api';
-import {tr,useLanguage,wallTime} from './i18n';
+import {gapped,tr,useLanguage,wallTime} from './i18n';
 import {ClockEditor,clockLabel,defaultClock} from './code-clock-editor';
 import {newFlow,type Flow} from './code-flow-editor';
 import {sourceCapability,type SourceCapability} from './context-source';
-import {available,config,defaultCondition,fields,flatten,legacyPdfError,makeNode,names,newSentence as newPlan,operators,patchTree,routineError,sourceWithKind,sourceWithTrigger,sentenceError as planError,tree,type Condition,type Node,type Project,type SentencePlan,type TreeNode} from './code-sentence-plan';
+import {routineZone} from './routine-words';
+import {available,conditionZone,readsClock,config,defaultCondition,fields,flatten,legacyPdfError,makeNode,names,newSentence as newPlan,operators,patchTree,routineError,sourceWithKind,sourceWithTrigger,sentenceError as planError,tree,type Condition,type Node,type Project,type SentencePlan,type TreeNode} from './code-sentence-plan';
 import {ActionPicker,useBlockCatalog,type BlockCatalog} from './code-action-picker';
 import {FolderSource} from './code-folder-source';
 import './code-sentence-editor.css';
@@ -135,7 +136,7 @@ function SourceEditor({value,change,projects,onPending,catalog,triggerOnly=false
 </>;
 }
 
-export function SentenceBuilder({value,change,projects,disabled=false,routine=false,requestEdit,entryId,revision,dirty=false,automaticOnly=false,compactInstructions=false,purpose,onPurposeChange,living=false}:{living?:boolean;purpose?:string;onPurposeChange?:(value:string)=>void;value:SentencePlan;change:(v:SentencePlan)=>void;projects:Project[];disabled?:boolean;routine?:boolean;requestEdit?:()=>Promise<boolean>;entryId?:string;revision?:number;dirty?:boolean;automaticOnly?:boolean;compactInstructions?:boolean}){
+export function SentenceBuilder({value,change,projects,disabled=false,routine=false,requestEdit,entryId,revision,dirty=false,automaticOnly=false,compactInstructions=false,purpose,onPurposeChange,living=false,zone=accountZone()}:{/** The zone the saved entry remembers, null from before it did. Without it: the one a save will keep. */zone?:string|null;living?:boolean;purpose?:string;onPurposeChange?:(value:string)=>void;value:SentencePlan;change:(v:SentencePlan)=>void;projects:Project[];disabled?:boolean;routine?:boolean;requestEdit?:()=>Promise<boolean>;entryId?:string;revision?:number;dirty?:boolean;automaticOnly?:boolean;compactInstructions?:boolean}){
  useLanguage();
  const {catalog,error:catalogError,reload:reloadCatalog}=useBlockCatalog();
  const [draft,setDraft]=useState<Draft|null>(null),[error,setError]=useState(''),[pending,setPending]=useState(false);
@@ -189,6 +190,9 @@ export function SentenceBuilder({value,change,projects,disabled=false,routine=fa
  const start=items[0],startValue=start?object(start):{},blocks:ContentBlock[]=startValue.blocks||(startValue.kind==='text'&&startValue.text?[{kind:'text',text:startValue.text}]:[]);
  const firstAction=items.findIndex((n,i)=>i>0&&n.kind!=='condition'),gates=items.slice(1,firstAction<0?items.length:firstAction);
  const daily=startValue.trigger?.kind==='clock'&&startValue.trigger.clock?.kind==='daily';
+ const readIn=readsClock(value)?conditionZone(startValue.trigger,zone):'';
+ // The chosen contents count their days as the run does (code_context.rs); they never come from outside.
+ const contentZone=zone&&startValue.trigger?.kind!=='clock'?zone:startValue.trigger?.timezone||'Europe/Zurich';
  const when=living&&daily?tr('Jeden Tag um')+' '+wallTime(startValue.trigger.clock.time):triggerLabel(startValue.trigger,automaticOnly);
  function setContents(next:ContentBlock[]){if(!start)return;const source:Record<string,any>=next.length&&!['file','folder','project'].includes(startValue.trigger?.kind)?{kind:'text',text:'',...(startValue.trigger?{trigger:startValue.trigger}:{})}:{...startValue};if(next.length)source.blocks=next;else delete source.blocks;if(source.kind==='text')source.text='';publish(patchTree(items,start.id,n=>({...n,config:JSON.stringify(source)})));}
  const projectName=startValue.kind==='project'&&projects.find(p=>p.id===startValue.project_id)?.title;
@@ -205,31 +209,43 @@ export function SentenceBuilder({value,change,projects,disabled=false,routine=fa
  const eventExamples:Record<string,string>={clock:'Der geplante Zeitpunkt ist erreicht.',file:'Eine neue Fassung der gewählten Datei liegt vor.',folder:'Eine Datei im gewählten Ordner wurde geändert.',project:'Im gewählten Projekt hat sich etwas geändert.',message:'Eine Mail trifft ein, die zum gewählten Auslöser passt.',calendar:startValue.trigger?.event==='created'?'Ein Termin wird im gewählten Kalender angelegt.':startValue.trigger?.event==='changed'?'Ein Termin im gewählten Kalender wird geändert.':'Der gewählte Abstand zum Terminbeginn ist erreicht.',note:'Das gewählte Notizereignis tritt ein.',service:'Der gewählte Dienst meldet das Ereignis.',manual:'Du startest den Ablauf.'};
  const actionPhrase=(node:TreeNode)=>{
    if(node.kind==='notify')return tr('mir Bescheid geben');
-   return node.title.replace(/^Zusammenfassen$|^Übersetzen$|^Beschreiben$|^Erklären$/,word=>word.toLocaleLowerCase());
+   // Lumen's own verbs go small inside the sentence, in either language; a title she wrote stays as it is.
+  const own=['Zusammenfassen','Übersetzen','Beschreiben','Erklären'].find(word=>node.title===word||node.title===tr(word));
+  return own?tr(own).toLocaleLowerCase():node.title;
  };
  const livingChip=(label:string,fn:()=>void,aria?:string)=><button type="button" className="ls-word" disabled={disabled} aria-label={aria} onClick={fn}>{label}</button>;
  return <section className={'ls-builder'+(value.version===3?' ls-flat':'')} aria-label={tr('Lebendiger Satz')}><h2 className="sr-only">{tr('Dein Ablauf in einem Satz')}</h2>
  {catalogError&&<p className="error" role="alert">{catalogError} <button type="button" onClick={reloadCatalog}>{tr('Neu laden')}</button></p>}
+ {routineZone(readIn)&&<p className="muted">{tr('Uhrzeit und Wochentag in Bedingungen gelten in der Zeitzone {0}.').replace('{0}',readIn)}</p>}
  {malformed?<p role="alert" className="error">{tr(malformed)}</p>:living&&value.version===3?<div className="ls-living">
   <p className="ls-instruction">{tr('Wähle die unterstrichenen Wörter, um deinen Ablauf zu gestalten.')}</p>
   <div className="ls-prose">
-    {livingChip(when,()=>void open(start,undefined,true),tr('Auslöser')+' · '+when)} {tr('soll Lumen')} {livingChip(input,()=>eventInput||externalInput?void open(start):toggle('source'),tr('Inhalte')+' · '+input)} {tr('verwenden')}{gates.map(n=><span key={n.id}>, {tr('nur wenn')} {livingChip(conditionLabel(object(n) as Condition),()=>void open(n))}</span>)} {tr('und')} {actions.length?actions.map((n,i)=><span key={n.id}>{i>0?' '+tr('und danach')+' ':''}{livingChip(actionPhrase(n),()=>void open(n,undefined,false,n.kind==='notify'))}</span>):livingChip(tr('eine Aktion wählen'),()=>add())}{purpose?.trim()?<>, {tr('damit')} {livingChip(purpose.trim().replace(/^(damit|so that)\s+/i,'').replace(/[.!?]$/,''),()=>toggle('purpose'))}.</>:<>. {livingChip(tr('Zweck ergänzen'),()=>toggle('purpose'))}</>}
+    {gapped(tr(purpose?.trim()?'{wann} soll Lumen {inhalt} verwenden{bedingungen} und {aktionen}, damit {zweck}.':'{wann} soll Lumen {inhalt} verwenden{bedingungen} und {aktionen}.'),{
+      wann:livingChip(when,()=>void open(start,undefined,true),tr('Auslöser')+' · '+when),
+      inhalt:livingChip(input,()=>eventInput||externalInput?void open(start):toggle('source'),tr('Inhalte')+' · '+input),
+      bedingungen:gates.map(n=><span key={n.id}>, {tr('nur wenn')} {livingChip(conditionLabel(object(n) as Condition),()=>void open(n))}</span>),
+      aktionen:actions.length?actions.map((n,i)=><span key={n.id}>{i>0?' '+tr('und danach')+' ':''}{livingChip(actionPhrase(n),()=>void open(n,undefined,false,n.kind==='notify'))}</span>):livingChip(tr('eine Aktion wählen'),()=>add()),
+      zweck:purpose?.trim()&&livingChip(purpose.trim().replace(/^(damit|so that)\s+/i,'').replace(/[.!?]$/,''),()=>toggle('purpose')),
+    })}{!purpose?.trim()&&<> {livingChip(tr('Zweck ergänzen'),()=>toggle('purpose'))}</>}
   </div>
-  <div hidden={field!=='source'}>{!eventInput&&<ContentEditor expanded={field==='source'} dirty={dirty} timezone={startValue.trigger?.timezone||'Europe/Zurich'} planKey={signature} value={blocks} change={setContents} disabled={disabled} entryId={entryId} revision={revision} summary={setContentLabels}/>}</div>
+  <div hidden={field!=='source'}>{!eventInput&&<ContentEditor expanded={field==='source'} dirty={dirty} timezone={contentZone} planKey={signature} value={blocks} change={setContents} disabled={disabled} entryId={entryId} revision={revision} summary={setContentLabels}/>}</div>
   {field==='purpose'&&<div className="ls-purpose"><label>{tr('Warum soll Lumen das tun?')}<input autoFocus disabled={disabled} value={purpose||''} maxLength={2000} onChange={e=>onPurposeChange?.(e.target.value)}/></label><div className="lc-actions">{['ich rechtzeitig reagieren kann','ich den Überblick behalte','mein Team informiert ist'].map(reason=><button key={reason} type="button" disabled={disabled} onClick={()=>{onPurposeChange?.(tr(reason));setField('');}}>{tr(reason)}</button>)}</div></div>}
   <button className="ls-extend" type="button" aria-expanded={field==='more'} onClick={()=>toggle('more')}><Plus size={16}/>{tr('Satz erweitern')}</button>
   {field==='more'&&<div className="ls-more"><div className="lc-actions">{!eventInput&&<button type="button" disabled={disabled} onClick={()=>setField('source')}>{tr('Inhalt hinzufügen')}</button>}{addCondition}<button type="button" disabled={disabled||!catalog||value.nodes.length>=60} onClick={()=>add()}><Plus size={16}/>{tr('Aktion ergänzen')}</button></div>{renderList(items.slice(1))}</div>}
   <section className="ls-example" aria-label={tr('So reagiert Lumen')}><header><h3>{tr('So reagiert Lumen')}</h3><label>{tr('Beispiel')} <select value={example} onChange={e=>setExample(e.target.value)}><option value="match">{tr('Passender Auslöser')}</option><option value="miss">{tr('Anderes Ereignis')}</option></select></label></header><p>{tr(example==='match'?(eventExamples[startValue.trigger?.kind||'manual']||'Der gespeicherte Auslöser tritt ein.'):(otherEvents[startValue.trigger?.kind||'manual']||'Ein anderes Ereignis tritt ein.'))}</p><p aria-live="polite">{example!=='match'?tr('Dieser Ablauf würde nicht starten.'):!gates.length&&actions.length===1&&actions[0].kind==='notify'?tr('Lumen würde dir eine Mitteilung anzeigen.'):!actions.length?tr('Wähle eine Aktion für dieses Ereignis.'): <>{tr(gates.length?'Wenn alle Bedingungen zutreffen, wären die Schritte':'Vorgesehene Schritte')}{' · '}{actions.map(n=>n.title).join(' → ')}</>}</p></section>
  </div>:value.version===3?<>
-  <div className="ls-flat-step"><h3><Layers size={16}/>{tr('Was?')}</h3><div className="ls-flat-content">{!startValue.blocks&&startValue.kind!=='text'&&<button type="button" disabled={disabled&&!requestEdit} onClick={()=>void open(start)}>{sentenceValue(start,projects)}</button>}{['message','calendar'].includes(startValue.trigger?.kind)?<p className="muted">{tr(startValue.trigger?.kind==='calendar'?'Der auslösende Termin mit Zeit, Ort und Teilnehmern.':'Die neu eingegangene Mail mit Absender, Betreff, Text und Anhängen.')}</p>:<ContentEditor dirty={dirty} timezone={startValue.trigger?.timezone||'Europe/Zurich'} planKey={signature} value={blocks} change={setContents} disabled={disabled} entryId={entryId} revision={revision} summary={setContentLabels}/>}</div></div>
+  <div className="ls-flat-step"><h3><Layers size={16}/>{tr('Was?')}</h3><div className="ls-flat-content">{!startValue.blocks&&startValue.kind!=='text'&&<button type="button" disabled={disabled&&!requestEdit} onClick={()=>void open(start)}>{sentenceValue(start,projects)}</button>}{['message','calendar'].includes(startValue.trigger?.kind)?<p className="muted">{tr(startValue.trigger?.kind==='calendar'?'Der auslösende Termin mit Zeit, Ort und Teilnehmern.':'Die neu eingegangene Mail mit Absender, Betreff, Text und Anhängen.')}</p>:<ContentEditor dirty={dirty} timezone={contentZone} planKey={signature} value={blocks} change={setContents} disabled={disabled} entryId={entryId} revision={revision} summary={setContentLabels}/>}</div></div>
   <div className="ls-flat-step"><h3><Clock3 size={16}/>{tr('Wann?')}</h3><div className="ls-flat-content ls-trigger-actions"><button type="button" disabled={disabled&&!requestEdit||!catalog} onClick={()=>void open(start,undefined,true)}>{when}<ChevronDown size={16}/></button>{!routine&&!gates.length&&addCondition}</div></div>
   {!routine&&gates.length>0&&<div className="ls-flat-step"><h3><ListFilter size={16}/>{tr('Nur wenn …')}</h3><div className="ls-flat-content">{renderList(gates)}{addCondition}</div></div>}
   {(purpose||onPurposeChange)&&<div className="ls-flat-step"><h3>{tr('Warum?')}</h3><div className="ls-flat-content">{onPurposeChange
     ? <input aria-label={tr('Warum soll Lumen das tun?')} placeholder={tr('Zweck ergänzen (optional)')} disabled={disabled} maxLength={2000} value={purpose??''} onChange={e=>onPurposeChange(e.target.value)}/>
     : purpose}</div></div>}
   <div className="ls-flat-step"><h3><ArrowRight size={16}/>{tr('Führt zu')}</h3><div className="ls-flat-content">{renderList(items.filter(n=>n.kind!=='manual'&&!gates.some(g=>g.id===n.id)))}<button type="button" className="ls-add" disabled={disabled&&!requestEdit||!catalog||value.nodes.length>=60} onClick={()=>add()}><Plus size={16}/>{tr('Aktion ergänzen')}</button></div></div>
-  {items.length>1&&<div className="ls-flat-summary"><span>{tr('Dein Ablauf, als Satz')}</span><p aria-live="polite">{automaticOnly&&!startValue.trigger?tr('Sobald der gewählte Auslöser eintritt'):when} {tr('soll Lumen')} {inputLabel} {tr('verwenden')} {items.length===2&&items[1].kind==='notify'?tr('und dich informieren'):<>{tr('und anschließend')} {items.slice(1).map(n=>n.kind==='condition'?tr('nur wenn')+' '+conditionLabel(object(n) as Condition):n.kind==='notify'?tr('dich informieren'):n.title).join(' '+tr('und danach')+' ')}</>}.</p></div>}
- </>:<><div className="ls-sentence">{renderList(items)}{items.length===1&&<p className="ls-empty">{tr('soll Lumen')} <button type="button" className="ls-chip" disabled={disabled&&!requestEdit} onClick={()=>add()}><Plus size={19}/>{tr('eine Aktion ausführen')}</button>.</p>}</div><button type="button" className="ls-add" disabled={disabled&&!requestEdit||!catalog||value.nodes.length>=14} onClick={()=>add()}><Plus size={18}/>{tr('Aktion ergänzen')}</button></>}
+  {items.length>1&&<div className="ls-flat-summary"><span>{tr('Dein Ablauf, als Satz')}</span><p aria-live="polite">{gapped(tr(items.length===2&&items[1].kind==='notify'?'{wann} soll Lumen {inhalt} verwenden und dich informieren.':'{wann} soll Lumen {inhalt} verwenden und anschließend {schritte}.'),{
+    wann:automaticOnly&&!startValue.trigger?tr('Sobald der gewählte Auslöser eintritt'):when,inhalt:inputLabel,
+    schritte:items.slice(1).map(n=>n.kind==='condition'?tr('nur wenn')+' '+conditionLabel(object(n) as Condition):n.kind==='notify'?tr('dich informieren'):n.title).join(' '+tr('und danach')+' '),
+  })}</p></div>}
+ </>:<><div className="ls-sentence">{renderList(items)}{items.length===1&&<p className="ls-empty">{gapped(tr('soll Lumen {aktion}.'),{aktion:<button type="button" className="ls-chip" disabled={disabled&&!requestEdit} onClick={()=>add()}><Plus size={19}/>{tr('eine Aktion ausführen')}</button>})}</p>}</div><button type="button" className="ls-add" disabled={disabled&&!requestEdit||!catalog||value.nodes.length>=14} onClick={()=>add()}><Plus size={18}/>{tr('Aktion ergänzen')}</button></>}
  {value.version===2&&<p className="muted">{tr('Jeder hervorgehobene Satzteil ist bearbeitbar. Änderungen gelten erst nach dem Speichern.')}</p>}
  {value.version===2&&planError(value)===legacyPdfError&&<p className="error" role="status">{tr(legacyPdfError)}</p>}
  {value.version===2&&<p className="muted">{tr('Vorhandener Ablauf · Version 2. Kennungen und Einstellungen bleiben erhalten.')}</p>}

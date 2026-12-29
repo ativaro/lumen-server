@@ -1,10 +1,11 @@
 import { tr, locale, order } from "./i18n";
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Check, Copy, RotateCcw, Trash2 } from "lucide-react";
+import { Check, Copy, Plug, RotateCcw, Trash2 } from "lucide-react";
 import { LumenHalo } from "./lumen-halo";
-import { api, isWoken, stateLabel, waitsForPart, waitsForProvider, type Said, Task } from "./api";
+import { api, isWoken, needsAI, stateLabel, waitsForPart, waitsForProvider, type Said, Task } from "./api";
 import { gone, lastRead } from "./read-requests";
 import { useEngine } from "./engine-program";
+import { isDesktopPresentation, isMobilePresentation, readAppRoute } from "./app-routes";
 
 export { Answer } from "./answer";
 import { Answer } from "./answer";
@@ -121,6 +122,14 @@ export function Unread({ pages }: { pages?: number[] }) {
   return pages?.length ? <> · {tr("Nicht gelesen, Seite:")} {pages.join(", ")}</> : null;
 }
 
+/** The way to set up an AI, where there is none. A window of Lumen Desktop has no settings: Chat's opens them in the
+ *  browser, the other windows open no link at all (`_new_window` of `server_app_window.py`). The session of the phone
+ *  app may not change the AI (`provider::browser`). Where no link leads there, the place is named. */
+export function ConnectAI() {
+  if (isMobilePresentation() || isDesktopPresentation() && readAppRoute().page !== "chat") return <p className="muted">{tr("Die KI verbindest du im Browser unter Einstellungen → KI und Modelle.")}</p>;
+  return <a className="secondary connect-ai" href="/?app=settings&section=provider" {...isDesktopPresentation() ? { target: "_blank", rel: "noopener noreferrer" } : {}}><Plug size={16}/>{tr("KI verbinden")}</a>;
+}
+
 /** What a limit of the model provider means for the run: Lumen waits for the next attempt, or
  * the refusal stands. The provider's own words only as plain text, marked as theirs. */
 export function ProviderNote({ task }: { task: Task }) {
@@ -129,6 +138,7 @@ export function ProviderNote({ task }: { task: Task }) {
   const active = !["completed", "failed", "cancelled", "interrupted"].includes(task.state);
   // A queued run on the server that needs the engine: it may be waiting for Lumen to have loaded it.
   const engine = useEngine(task.state === "queued" && task.target === "server" && ["assistant", "text_transform", "compose_pdf"].includes(task.kind ?? ""));
+  if (note?.state === "setup") return needsAI(task) ? <ConnectAI/> : null;
   if (!note || note.state === "waiting" && !active) return (replaced || engine || summarized) && <div className="provider-note" role="status">{summarized && <p>{summarized}</p>}{replaced && <p>{replaced}</p>}{engine && <p>{engine}</p>}</div>;
   const until = note.until ? new Date(note.until) : null;
   const known = until && !Number.isNaN(until.getTime());

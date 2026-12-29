@@ -34,7 +34,7 @@ class Google:
     """The tools of Google's calendar service, as its published descriptions give them, one event on a page."""
 
     def __init__(self, peer):
-        self.calls, self.fail, self.drop, self.refuse = [], None, None, None
+        self.calls, self.fail, self.drop, self.refuse, self.slow = [], None, None, None, None
         self.roles = {ALEX: "owner", TEAM: "reader"}
         self.tools = ["list_calendars", "list_events", "get_event", "create_event", "update_event"]
         self.events = {
@@ -60,6 +60,8 @@ class Google:
             if self.fail:
                 handler.reply(self.fail, {})
                 return True
+            if name == self.slow:
+                time.sleep(40)  # longer than a write gets
             if name == self.drop:
                 handler.close_connection = True
                 handler.connection.shutdown(socket.SHUT_RDWR)
@@ -349,6 +351,17 @@ def test_events_are_created_and_changed_after_her_approval(peer, rust_server):
 
 
 @MODERN
+def test_a_service_that_does_not_answer_before_the_write_has_changed_nothing(peer, rust_server):
+    google = Google(peer)
+    owner, _, service = connected(peer)
+    _, calendars = synced(rust_server, owner, service)
+    alex = calendars["Alex"]
+    changed = proposal(rust_server, owner, alex, title="Neu", **dentist(rust_server, owner, alex))
+    google.slow = "get_event"
+    assert approved(rust_server, owner, changed) == "conflict" and google.named("update_event") == []
+
+
+@MODERN
 def test_a_change_never_overwrites_and_is_never_sent_twice(peer, rust_server):
     google = Google(peer)
     owner, _, service = connected(peer)
@@ -411,7 +424,7 @@ def test_a_calendar_of_the_former_sign_in_stays_and_asks_for_a_connection(rust_s
 
 
 @MODERN
-def test_lumens_calendar_tools_see_and_propose_in_a_calendar_over_a_connection(peer, rust_server, drive_tools):
+def test_lumens_calendar_tools_see_and_write_in_a_calendar_over_a_connection(peer, rust_server, drive_tools):
     google = Google(peer)
     owner, user, service = connected(peer)
     identity, calendars = synced(rust_server, owner, service)
@@ -429,12 +442,16 @@ def test_lumens_calendar_tools_see_and_propose_in_a_calendar_over_a_connection(p
     remote = rust_server.get("/api/calendar/accounts/" + identity + "/events", headers=auth(owner),
                              params=dict(calendar=ALEX, **week))
     assert remote.status_code == 200 and "Zahnarzt" in remote.text, remote.text
-    proposed = invoke("lumen_calendar_propose", dict(
+    # The run has read event text, so its change waits on a card, and Google hears nothing of it before her yes.
+    asked = len(google.calls)
+    held = invoke("lumen_calendar_propose", dict(
         account_id=identity, calendar=ALEX, title="Anruf", start="2026-12-31T09:00:00+01:00",
         end="2026-12-31T09:30:00+01:00"))
-    assert proposed["state"] == "pending" and google.named("create_event") == []
-    done = rust_server.post("/api/calendar/proposals/" + proposed["id"] + "/approve", headers=auth(owner))
-    assert done.json()["state"] == "accepted" and len(google.named("create_event")) == 1, done.text
+    assert held["done"] is False and len(google.calls) == asked, held
+    [step] = owner.get("/api/acts").json()
+    assert step["names"]["appointment"]["calendar"] == "Alex", step
+    done = owner.post("/api/acts/" + step["id"] + "/decision", json=dict(allow=True))
+    assert done.json()["state"] == "done" and len(google.named("create_event")) == 1, done.text
 
 
 @MODERN
@@ -445,10 +462,8 @@ def test_a_change_over_lumens_tool_sends_only_what_it_names(peer, rust_server, d
     task = running(owner, user)
     arguments = dict(account_id=identity, calendar=ALEX, title="Nachkontrolle", start="2026-12-28T09:00:00+01:00",
                      end="2026-12-28T10:00:00+01:00", **dentist(rust_server, owner, calendars["Alex"]))
-    proposed = tool_dispatch.invoke(task, "lumen_calendar_propose", arguments,
-                                    receipt(task, "lumen_calendar_propose", arguments))
-    assert (proposed["after"]["description"], proposed["after"]["location"]) == ("Kontrolle", "Praxis")
-    done = rust_server.post("/api/calendar/proposals/" + proposed["id"] + "/approve", headers=auth(owner))
-    assert done.json()["state"] == "accepted", done.text
+    written = tool_dispatch.invoke(task, "lumen_calendar_propose", arguments,
+                                   receipt(task, "lumen_calendar_propose", arguments))
+    assert written["state"] == "accepted", written
     assert google.named("update_event") == [dict(
         calendarId=ALEX, eventId="dentist", notificationLevel="NONE", summary="Nachkontrolle")]

@@ -62,10 +62,10 @@ ARG LUMEN_SOURCE_REVISION
 LABEL org.opencontainers.image.revision=$LUMEN_SOURCE_REVISION
 WORKDIR /app
 # No versions, as in deploy/Dockerfile: Debian removes a version from its archive with every security update. Only
-# avifdec stays at the version whose output `photo_raster.rs` expects.
+# avifdec stays at the libavif version whose output `photo_raster.rs` expects, in any of Debian's revisions.
 RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends \
     ca-certificates netbase tzdata libseccomp2 tesseract-ocr tesseract-ocr-deu tesseract-ocr-eng \
-    imagemagick libjxl-tools libavif-bin=0.11.1-1+deb12u1 \
+    imagemagick libjxl-tools libavif-bin=0.11.1-* \
     fonts-liberation2 fonts-dejavu-core fonts-noto-core && rm -rf /var/lib/apt/lists/*
 COPY server/skills /app/server/skills
 COPY --from=photos-build /lumen-media /usr/local/bin/lumen-media

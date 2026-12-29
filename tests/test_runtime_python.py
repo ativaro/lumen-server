@@ -46,6 +46,22 @@ def test_the_two_engine_variants_are_never_taken_for_each_other():
         assert "\nCOPY " in fetched, recipe
 
 
+def test_the_image_has_a_second_build_of_each_speech_program_for_older_processors():
+    # media_catalog.rs starts `<program>-sse42` where AVX2, FMA, F16C or BMI2 is missing: the image has to carry it,
+    # built without them.
+    recipe = re.sub(r"\\\n", " ", (ROOT / "deploy/Dockerfile").read_text())
+    older = re.search(r'^ENV OLDER="(.*)"$', recipe, re.M)
+    assert older, "deploy/Dockerfile names no switches for the second build"
+    older = older[1].split()
+    assert {f"-DGGML_{name}=OFF" for name in ("AVX", "AVX2", "FMA", "F16C", "BMI2")} <= set(older)
+    final = recipe[recipe.rindex("\nFROM "):]
+    for name in ("whisper-cli", "llama-tts"):
+        copied = re.search(rf"^COPY --from=\S+ (/build/\S+/older)/bin/{name} /usr/local/bin/{name}-sse42$", final, re.M)
+        assert copied, name
+        # The folder that is shipped is the one configured with the switches, not a second ordinary build.
+        assert re.search(rf"\bbuild {copied[1]} \$OLDER\b", recipe), name
+
+
 def test_the_image_ships_no_python_program():
     names = shipped()
     # The photo models were the last Python helpers; `lumen-photo-ai` (rust/photo-ai) runs them now.
@@ -122,3 +138,33 @@ def test_every_image_recipe_copies_the_files_its_compiler_reads():
                         if not any(target == item or target.startswith(item + "/") for item in copied):
                             missing.append(f"{recipe}: {source.relative_to(ROOT)} reads {target}")
     assert not missing, "\n".join(sorted(set(missing)))
+
+
+def ignored(path):
+    """.dockerignore as Docker reads it: the last rule that matches the file or one of its folders wins."""
+    parts, out = path.split("/"), False
+    names = ["/".join(parts[:end]) for end in range(1, len(parts) + 1)]
+    for rule in (ROOT / ".dockerignore").read_text().split():
+        pattern = "".join({"**": ".*", "*": "[^/]*", "?": "[^/]"}.get(bit, re.escape(bit))
+                          for bit in re.split(r"(\*\*|\*|\?)", rule.lstrip("!").rstrip("/")))
+        if any(re.fullmatch(pattern, name) for name in names):
+            out = not rule.startswith("!")
+    return out
+
+
+def test_the_web_recipe_gets_every_file_the_page_reads_from_outside_web():
+    """The page imports files from beside web/ (`?url`, `?raw`, JSON). The recipe has to copy each one and
+    .dockerignore has to let it through, and names nothing that is gone: else the image does not build, and no test in
+    the source tree sees it."""
+    text = re.sub(r"\\\n", " ", (ROOT / "deploy/Dockerfile.web").read_text())
+    stage = next(stage for stage in re.split(r"^(?=FROM )", text, flags=re.M) if "npm run build" in stage)
+    copied = [source for line in stage.splitlines() if line.startswith("COPY ") for source in line.split()[1:-1]]
+    assert not [source for source in copied if not any(ROOT.glob(source))], "copied by deploy/Dockerfile.web, not in the tree"
+    read = {Path(os.path.normpath(source.parent / found)).relative_to(ROOT).as_posix()
+            for source in (ROOT / "web/src").rglob("*.*")
+            for found in re.findall(r"""(?:\bfrom\s|\bimport\b|new URL\()\s*\(?\s*["'](\.\.?/[^"'?]+)""",
+                                    source.read_text(errors="ignore"))}
+    outside = {path for path in read if not path.startswith("web/")}
+    assert "server/lumen_about.json" in outside
+    assert not sorted(path for path in outside if path not in copied), "not copied by deploy/Dockerfile.web"
+    assert not sorted(filter(ignored, outside)), "kept out by .dockerignore"

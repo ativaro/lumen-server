@@ -1,7 +1,9 @@
 async page => {
   // More unread than one page holds (more than 50, more than 100): the chat still opens at „Neu ab hier“, reads on
-  // downwards like from the middle of the history, and read is only what the page reached from her mark on. German and
-  // English, PC and phone. The mocked API pages like the server (`show` in rust/src/chat.rs). No server.
+  // downwards like from the middle of the history, and read is only what the page reached from her mark on. Whoever reads
+  // to the end of what is there gets the next messages by themselves, without the page moving; the button stays for the
+  // keyboard and for a read that failed. German and English, PC and phone. The mocked API pages like the server (`show`
+  // in rust/src/chat.rs). No server.
   const origin = new URL(page.url()).origin;
   if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(origin)) throw Error('Synthetic loopback fixture required');
   await page.unrouteAll({ behavior: 'ignoreErrors' });
@@ -13,6 +15,10 @@ async page => {
   const chats = new Map(), reads = [], opened = [], errors = [];
   // Which reads of one chat fail: all of them, or only those around a number.
   let down = 0, deaf = 0, slow = 0, offline = false;
+  // Reads for the next page below a stretch (`after` without `to`), also the refused ones.
+  let further = 0;
+  // A read for more below a stretch held back until released, by chat: `next` page or `read` of what is there.
+  let gate = {};
   const say = (chat, sender = ben, text) => {
     const seq = chat.number = chat.number + 1;
     chat.messages.push({ id: id(chat.n * 1000 + seq), seq, sender, text: text ?? 'Nachricht ' + seq + ' in ' + chat.name, note: null, about: null, created: at(seq) });
@@ -25,7 +31,11 @@ async page => {
     return one;
   };
   const few = chat(1, 'Wenig', 30, 20), exact = chat(2, 'Genau', 80, 30), many = chat(3, 'Reise', 115, 40), lots = chat(4, 'Umzug', 300, 40),
-    talked = chat(5, 'Besprochen', 130, 42, [41, 42, 43, 44]);
+    talked = chat(5, 'Besprochen', 130, 42, [41, 42, 43, 44]),
+    // Opened by one step only: the device holds no longer stretch of it.
+    other = chat(6, 'Garten', 115, 40),
+    // All of its unread ones are on the newest page, and more than a screenful of them.
+    pulled = chat(7, 'Gezogen', 70, 30);
   many.messages.find(message => message.seq === 50).thread = 45;
 
   const row = one => ({ id: one.id, kind: one.kind, name: one.name, icon: one.icon, muted: false, members: one.members, last: one.messages.at(-1),
@@ -48,8 +58,12 @@ async page => {
       messages = below.slice(-50); older = below.length > 50;
     }
     const spoken = number('at') !== null && one.spoken.includes(number('at'));
+    // A reference comes only with the range asked for, as on the server: a read for more, up to `to` or to the end.
+    const lower = number('from') ?? messages[0]?.seq ?? 0, upper = to ?? (after !== null ? one.number : messages.at(-1)?.seq ?? 0);
+    const links = (one.links ?? []).filter(link => link.seq >= lower && link.seq <= upper)
+      .map(link => ({ message: id(one.n * 1000 + link.seq), how: 'shared', kind: 'note', id: id(900000 + link.seq), title: link.title, read: true }));
     return { id: one.id, kind: one.kind, name: one.name, icon: one.icon, admin: false, muted: false, members: one.members, messages,
-      reactions: [], links: [], marks: [], names, pins: [], threads: [], changed: [], runs: one.runs ?? [],
+      reactions: [], links, marks: [], names, pins: [], threads: [], changed: one.changed ?? [], runs: one.runs ?? [],
       ...older !== undefined && { older }, ...more !== undefined && { more }, ...spoken && { spoken: { meeting, line: number('at') } } };
   };
 
@@ -61,6 +75,7 @@ async page => {
     if (path === '/api/me') return send({ user: anna, can_create: true });
     if (path === '/api/chats') return send({ chats: [...chats.values()].map(row), names });
     const found = path.match(/^\/api\/chats\/([^/]+)(\/read|\/messages)?$/), one = found && chats.get(found[1]);
+    if (one && method === 'GET' && !found[2] && url.searchParams.has('after') && !url.searchParams.has('to')) further++;
     if (one && offline) return route.abort('connectionrefused');
     if (one && found[2] === '/read') {
       const { seq } = request.postDataJSON();
@@ -80,6 +95,7 @@ async page => {
       opened.push([one.n, url.search]);
       if (down === one.n || deaf === one.n && url.searchParams.has('at')) return route.abort('connectionrefused');
       if (slow === one.n) await new Promise(done => setTimeout(done, 900));
+      if (url.searchParams.has('after')) await gate[one.n + (url.searchParams.has('to') ? ' read' : ' next')];
       const wanted = url.searchParams.get('around');
       if (wanted && !one.messages.some(message => message.id === wanted)) return route.fulfill({ status: 404, json: { detail: 'Diese Nachricht gibt es nicht.' } });
       return send(show(one, url.searchParams));
@@ -96,7 +112,22 @@ async page => {
   const stream = page.locator('.ch-stream');
   const rest = () => page.waitForTimeout(600);
   const refresh = () => page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
-  const toEnd = async () => { await stream.evaluate(element => { element.scrollTop = element.scrollHeight; }); await rest(); };
+  /** Reads down to the end of what is there, less than a screenful at a time; answers where she stands at that
+      moment, before anything more comes. */
+  const toEnd = async () => {
+    const at = await stream.evaluate(async element => {
+      const drawn = () => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
+      // Not past what was there at the start; the view may grow meanwhile, as when a button below it goes.
+      for (let end = element.scrollHeight, last = -1; element.scrollTop > last && element.scrollTop + element.clientHeight < end - 1;) {
+        last = element.scrollTop;
+        element.scrollTop += Math.min(element.clientHeight * .8, end - element.clientHeight - last); await drawn();
+      }
+      return element.scrollTop;
+    });
+    await rest(); return at;
+  };
+  /** As a dragged scrollbar or a very wide swipe: what lies between is never drawn on the screen. */
+  const drag = async to => { await stream.evaluate((element, to) => { element.scrollTop = to ?? element.scrollHeight; }, to); await rest(); };
   const gap = () => stream.evaluate(element => element.scrollHeight - element.scrollTop - element.clientHeight);
   const top = () => stream.evaluate(element => element.scrollTop);
   /** Where „Neu ab hier“ stands, and what follows it. */
@@ -127,7 +158,7 @@ async page => {
     try {
       await page.setViewportSize(size);
       await page.evaluate(value => sessionStorage.setItem('test-language', value), language);
-      down = deaf = slow = 0; offline = false;
+      down = deaf = slow = 0; offline = false; gate = {};
       await work(); done.push(name);
     } catch (error) { failed.push(name + ': ' + String(error.message).split('\n')[0]); }
   };
@@ -151,15 +182,14 @@ async page => {
         assert(await button(w.newest).isVisible(), 'kein „' + w.newest + '“');
         if (wide) assert(await count(one).textContent() === waiting(), 'Zahl vor dem Lesen: ' + await count(one).textContent());
         for (let i = 0; i < ends.length; i++) {
-          if (i) {
-            const before = await top();
-            await button(w.newer).click(); await text(one, ends[i - 1] + 1).waitFor({ state: 'attached' }); await rest();
-            assert(Math.abs(await top() - before) <= 1, 'Nachladen verschiebt: ' + before + ' -> ' + await top());
-            assert(readOf(one).at(-1) === ends[i - 1], 'Nachgeladenes schon gelesen: ' + readOf(one));
-          }
-          await toEnd();
+          const at = await toEnd();
           await readTo(one, ends[i], 'gelesen bis ' + ends[i] + ' erwartet');
-          if (wide && ends[i] < last) { await refresh(); await rest(); assert(await count(one).textContent() === String(last - ends[i]), 'Zahl nach dem Lesen bis ' + ends[i] + ': ' + await count(one).textContent()); }
+          if (ends[i] === last) break;
+          // The next ones come by themselves, below what she reads: nothing moves, and what came is not read yet.
+          await text(one, ends[i] + 1).waitFor({ state: 'attached', timeout: 4000 }); await rest();
+          assert(Math.abs(await top() - at) <= 1, 'Nachladen verschiebt: ' + at + ' -> ' + await top());
+          assert(readOf(one).at(-1) === ends[i], 'Nachgeladenes schon gelesen: ' + readOf(one));
+          if (wide) { await refresh(); await rest(); assert(await count(one).textContent() === String(last - ends[i]), 'Zahl nach dem Lesen bis ' + ends[i] + ': ' + await count(one).textContent()); }
         }
         await picture(one.n + '-ende-' + language + '-' + label);
         assert(!await button(w.newer).count() && !await button(w.newest).count(), 'am Ende noch „neuere“');
@@ -259,6 +289,8 @@ async page => {
       assert(!await page.locator('.ch-new').count(), '„Neu ab hier“ mitten im Ungelesenen: ' + (await line())?.next.slice(0, 40));
       await toEnd();
       assert(!readOf(lots).length, 'ab der Mitte als gelesen gemeldet, was darüber nie im Bild war: ' + readOf(lots));
+      await text(lots, 116).waitFor({ state: 'attached', timeout: 4000 });
+      assert(!readOf(lots).length, 'nach dem Sprung Nachgeladenes als gelesen gemeldet: ' + readOf(lots));
     });
     await point('8 Nummer von Gesprochenem ' + tag, language, size, async () => {
       fresh(talked, 42);
@@ -289,6 +321,255 @@ async page => {
       deaf = 0;
       await refresh(); await atLine(many, 41);
       assert(!readOf(many).length, 'gelesen: ' + readOf(many));
+    });
+  }
+  // The button stays where it is needed: reached with the keyboard it is not taken away by the scroll that shows it, and
+  // a read that failed is not asked again and again.
+  for (const [language, label, size] of [['de', 'pc', pc], ['en', 'handy', phone]]) {
+    const w = words[language], tag = language + ' ' + label;
+    await point('13 Knopf mit der Tastatur ' + tag, language, size, async () => {
+      fresh(lots, 40);
+      await open(lots); await atLine(lots, 41);
+      further = 0;
+      await page.locator('.ch-composer textarea').focus();
+      const onButton = () => page.evaluate(name => document.activeElement?.textContent === name, w.newer);
+      for (let i = 0; i < 4 && !await onButton(); i++) await page.keyboard.press('Shift+Tab');
+      assert(await onButton(), 'Knopf mit der Tastatur nicht erreicht');
+      await rest(); await rest();
+      assert(!further, 'unter der Tastatur nachgeladen: ' + further);
+      await page.keyboard.press('Enter');
+      await text(lots, 66).waitFor({ state: 'attached', timeout: 4000 });
+      assert(further === 1, 'nicht genau einmal geladen: ' + further);
+    });
+    await point('14 Nachladen ohne Netz ' + tag, language, size, async () => {
+      fresh(lots, 40);
+      await open(lots); await atLine(lots, 41);
+      offline = true; further = 0;
+      await toEnd(); await rest(); await rest(); await rest();
+      assert(further === 1, 'ohne Netz nicht genau ein Versuch: ' + further);
+      assert(await button(w.newer).count() === 1, 'der Knopf ist weg');
+      offline = false;
+      await stream.evaluate(element => { element.scrollTop -= 200; }); await rest();
+      await toEnd();
+      await text(lots, 66).waitFor({ state: 'attached', timeout: 4000 });
+    });
+  }
+  for (const [language, label, size] of [['de', 'pc', pc], ['en', 'handy', phone]]) {
+    const tag = language + ' ' + label;
+    const held = key => { let release; gate[key] = new Promise(done => release = done); return release; };
+    await point('15 Lesen während des Nachladens ' + tag, language, size, async () => {
+      fresh(many, 40); many.links = [{ seq: 70, title: 'Karte 70' }];
+      const next = held(many.n + ' next');
+      let read = () => {};
+      const card = page.locator('.ch-stream button.lk-card', { hasText: 'Karte 70' });
+      const reading = () => opened.filter(([n, query]) => n === many.n && query.includes('&to=65')).length;
+      try {
+        await open(many); await atLine(many, 41); await toEnd();
+        await readTo(many, 65, 'bis zum Ende des Ausschnitts');
+        await rest();
+        // A read that begins while the next ones are still on their way, and answers after them.
+        read = held(many.n + ' read');
+        const before = reading();
+        await refresh();
+        for (let i = 0; i < 40 && reading() === before; i++) await page.waitForTimeout(100);
+        assert(reading() === before + 1, 'kein Lesen neben dem Nachladen: ' + JSON.stringify(opened));
+        next(); await card.waitFor({ state: 'attached', timeout: 4000 });
+        read(); await rest();
+        assert(await card.count() === 1, 'das frühere Lesen nimmt die nachgeladene Karte weg');
+      } finally { next(); read(); delete many.links; }
+    });
+    await point('16 Nachladen unterwegs, anderer Chat ' + tag, language, size, async () => {
+      fresh(lots, 40); other.members[0].read = 40;
+      const next = held(lots.n + ' next');
+      try {
+        await open(lots); await atLine(lots, 41); further = 0; await toEnd();
+        assert(further === 1, 'nicht unterwegs: ' + further);
+        if (label === 'handy') await page.locator('.ch-head .ch-back').click();
+        await page.locator('.ch-rows button', { hasText: other.name }).click();
+        await text(other, 41).waitFor(); await atLine(other, 41); await toEnd();
+        await text(other, 66).waitFor({ state: 'attached', timeout: 4000 });
+        next(); await rest();
+        assert(await text(other, 66).count() === 1 && !await page.locator('.ch-stream article', { hasText: 'in ' + lots.name }).count(), 'die späte Antwort des anderen Chats steht da');
+      } finally { next(); }
+    });
+  }
+  // Read is what stood on the screen. Dragged or swiped over what waits, nothing is read; read down with the wheel
+  // or with „Page down“, all of it is, and what was passed over before counts once it has stood there.
+  for (const [language, label, size] of [['de', 'pc', pc], ['en', 'handy', phone]]) {
+    const tag = language + ' ' + label;
+    await point('17 gezogen ist nicht gelesen ' + tag, language, size, async () => {
+      for (const by of ['wheel', 'PageDown']) {
+        fresh(pulled, 30);
+        await open(pulled); await atLine(pulled, 31);
+        const line = await top(), tall = await stream.evaluate(element => element.clientHeight);
+        await drag(line + 2 * tall);
+        assert(!readOf(pulled).length && await gap() > 24, 'weit gewischt: ' + readOf(pulled));
+        await drag();
+        assert(await gap() < 2 && !readOf(pulled).length, 'ans Ende gezogen und als gelesen gemeldet: ' + readOf(pulled));
+        say(pulled); await refresh(); await rest();
+        assert(await gap() < 2 && !readOf(pulled).length, 'mit der nächsten Nachricht doch gelesen: ' + readOf(pulled));
+        await drag(line);
+        await stream.focus(); await stream.hover();
+        for (let i = 0; i < 60 && await gap() > 1; i++) {
+          if (by === 'wheel') await page.mouse.wheel(0, tall * .8); else await page.keyboard.press('PageDown');
+          await page.waitForTimeout(250);
+        }
+        await readTo(pulled, pulled.number, 'mit ' + by + ' gelesen');
+      }
+    });
+    // Another chat in between, and what stood before says nothing any more: a reply the thread's line hides may
+    // have been changed to name her meanwhile, and waits until it stands again.
+    await point('18 anderer Chat dazwischen ' + tag, language, size, async () => {
+      const hidden = many.messages.find(message => message.seq === 48);
+      const go = one => page.evaluate(id => dispatchEvent(new CustomEvent('lumen-open', { detail: { page: 'chat', jump: { kind: 'chat', id } } })), one.id);
+      try {
+        hidden.thread = 45; fresh(many, 40);
+        await open(many); await atLine(many, 41);
+        await page.locator('.ch-thread[data-thread="45"]').click(); await text(many, 48).waitFor(); await rest();
+        await page.goBack(); await page.locator('.ch-thread[data-thread="45"]').waitFor(); await rest();
+        await go(few); await text(few, 30).waitFor(); await rest();
+        Object.assign(hidden, { edited: true, mentions: [anna.id] });
+        await go(many); await atLine(many, 41);
+        await toEnd();
+        assert(!readOf(many).length, 'ungesehen geändert und doch gelesen: ' + readOf(many));
+      } finally { delete hidden.thread; delete hidden.edited; delete hidden.mentions; }
+    });
+  }
+  // A reply read long ago and then changed to name her, hidden behind its thread's line: it holds nothing back. What
+  // is new after it is read at the end of the chat, and without anything new the chat still says what she has read.
+  for (const [language, label, size] of [['de', 'pc', pc], ['en', 'handy', phone]]) {
+    await point('19 alte Antwort mit ihrem Namen ' + language + ' ' + label, language, size, async () => {
+      const [old, later] = [few.messages[8], few.messages[9]];
+      try {
+        Object.assign(old, { thread: 5, edited: true, mentions: [anna.id] }); later.thread = 5;
+        for (const unread of [5, 0]) {
+          fresh(few, few.number - unread);
+          await open(few); await rest(); await toEnd();
+          await readTo(few, few.number, unread ? 'Neues bleibt ungelesen' : 'die Mitteilung wird nicht erledigt');
+        }
+      } finally { delete old.thread; delete old.edited; delete old.mentions; delete later.thread; }
+    });
+  }
+  // A thread opens at the first unread answer, as a chat opens at „Neu ab hier“: with more than a screenful of new ones,
+  // and with more than one page of them. „Zurück“ finds the chat as it was. With nothing new it opens at its end.
+  const grown = chat(8, 'Ast', 40, 10), deep = chat(9, 'Krone', 90, 10);
+  for (const [one, root] of [[grown, 3], [deep, 5]]) for (const message of one.messages) if (message.seq > 10) message.thread = root;
+  for (const [language, label, size] of [['de', 'pc', pc], ['en', 'handy', phone]]) {
+    for (const [one, root] of [[grown, 3], [deep, 5]]) {
+      await point('20 Faden beim Ungelesenen ' + one.name + ' ' + language + ' ' + label, language, size, async () => {
+        const thread = page.locator(`.ch-stream .ch-thread[data-thread="${root}"]`);
+        fresh(one, 10);
+        await open(one); await page.locator('.ch-new').waitFor(); await rest();
+        const before = await line(), at = await top();
+        await thread.click();
+        await atLine(one, 11); await picture('faden-' + one.n + '-' + label);
+        assert(!readOf(one).length, 'gelesen schon beim Öffnen: ' + readOf(one));
+        // Back before the server has answered: the chat stays where it was.
+        await page.goBack(); await thread.waitFor(); await rest();
+        assert((await line())?.next === before.next && Math.abs(await top() - at) < 2, 'Chat nicht wie vorher: ' + at + ' -> ' + await top());
+        slow = one.n;
+        await thread.click(); await page.locator(`.ch-stream article`).first().waitFor(); await page.goBack(); await thread.waitFor();
+        await page.waitForTimeout(2500);
+        assert(Math.abs(await top() - at) < 2, 'späte Antwort verschiebt den Chat: ' + at + ' -> ' + await top());
+        slow = 0;
+        await thread.click(); await atLine(one, 11);
+        for (let i = 0; i < 5 && readOf(one).at(-1) !== one.number; i++) await toEnd();
+        await readTo(one, one.number, 'im Faden gelesen');
+        await page.goBack(); await thread.waitFor(); await rest();
+        assert((await line())?.next === before.next, 'Linie des Chats nach dem Faden: ' + JSON.stringify(await line()));
+        // Nothing new: at its end, without a line.
+        fresh(one, one.number);
+        // Not `open`: of all the newest answers of the deep one the chat shows one line, and no message.
+        await page.goto(origin + '/?app=chat&chat=' + one.id); await thread.waitFor(); await rest(); await toEnd(); await thread.click(); await rest(); await rest();
+        assert(!await page.locator('.ch-new').count() && await gap() < 2, 'ohne Neues nicht am Ende: ' + await gap());
+      });
+    }
+  }
+  // A thread shows at once what the page holds of it. Who scrolls there before the server has answered keeps what she
+  // reads in its place; who does not lands at her first unread answer (20). The deep one holds all of its thread here:
+  // near its end the newest page of the thread has what she reads, further up only the one around where she has read.
+  for (const [language, label, size] of [['de', 'pc', pc], ['en', 'handy', phone]]) {
+    for (const [one, root] of [[grown, 3], [deep, 5]]) {
+      for (const seq of [null, 20]) {
+        await point('23 im Faden weitergerollt ' + one.name + ' ' + (seq ?? 'unten') + ' ' + language + ' ' + label, language, size, async () => {
+          fresh(one, 10);
+          await open(one); await page.locator('.ch-new').waitFor(); await rest();
+          slow = one.n;
+          await page.locator(`.ch-stream .ch-thread[data-thread="${root}"]`).click();
+          await page.locator('.ch-stream article', { hasText: 'Nachricht 11 in ' + one.name }).waitFor({ state: 'attached' });
+          await page.waitForTimeout(200);
+          const at = await stream.evaluate((element, wanted) => {
+            const view = () => element.getBoundingClientRect();
+            element.scrollTop = wanted ? element.scrollTop + element.querySelector(`[data-message="${wanted}"]`).getBoundingClientRect().top - view().top
+              : element.scrollHeight - element.clientHeight - 200;
+            const row = [...element.querySelectorAll('[data-message]')].find(row => row.getBoundingClientRect().bottom > view().top);
+            return { id: row.dataset.message, y: row.getBoundingClientRect().top - view().top };
+          }, seq && id(one.n * 1000 + seq));
+          assert(!await page.locator('.ch-new, .ch-older').count(), 'der Server hat schon geantwortet');
+          await page.locator('.ch-new, .ch-older').first().waitFor({ state: 'attached' }); await rest();
+          const now = await stream.evaluate((element, id) => element.querySelector(`[data-message="${id}"]`)?.getBoundingClientRect().top - element.getBoundingClientRect().top, at.id);
+          assert(Math.abs(now - at.y) < 2, 'versetzt: ' + at.y + ' -> ' + now);
+          assert(!readOf(one).length, 'übersprungen und doch gelesen: ' + readOf(one));
+        });
+      }
+    }
+  }
+  // What arrives at once while she stands at the end: the page follows only so far that the first one she has not seen
+  // stays in view, on a page she looks at and on a hidden one. A little leaves her at the end, and what she writes too.
+  const wave = chat(10, 'Welle', 30, 30);
+  /** How far below the top of the history a message stands. */
+  const below = seq => page.locator('.ch-stream article', { hasText: 'Nachricht ' + seq + ' in Welle' }).evaluate(element => Math.round(element.getBoundingClientRect().top - element.closest('.ch-stream').getBoundingClientRect().top));
+  const online = async () => { await page.evaluate(() => dispatchEvent(new Event('online'))); await text(wave, wave.number).waitFor({ state: 'attached' }); };
+  for (const [language, label, size] of [['de', 'pc', pc], ['en', 'handy', phone]]) {
+    for (const hidden of [false, true]) {
+      await point('21 Mitlaufen ' + (hidden ? 'verdeckt ' : 'sichtbar ') + language + ' ' + label, language, size, async () => {
+        wave.messages.length = wave.number = 30; fresh(wave, 30);
+        await open(wave); await rest(); await toEnd();
+        say(wave); await refresh(); await rest();
+        assert(await gap() < 2, 'wenig Neues: nicht am Ende: ' + await gap());
+        await readTo(wave, 31, 'wenig Neues nicht gelesen');
+        const first = wave.number + 1;
+        if (hidden) await page.evaluate(() => Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' }));
+        // All at once on the page she looks at; on the hidden one in small reads that together exceed a screen.
+        for (let i = 1; i <= 30; i++) { say(wave); if (hidden && i % 3 === 0) await online(); }
+        if (!hidden) await online();
+        await rest();
+        if (hidden) await page.evaluate(() => { delete document.visibilityState; document.dispatchEvent(new Event('visibilitychange')); });
+        await rest();
+        const at = await below(first);
+        assert(at >= -5 && at < 90, 'die erste neue steht nicht im Bild: ' + at);
+        assert(await gap() > 24 && readOf(wave).at(-1) === 31, 'Ungesehenes gelesen: ' + readOf(wave));
+        await picture('welle-' + label);
+        // The keyboard of a phone takes room, and more arrives: what she reads stays where it is.
+        const stood = await top();
+        await page.setViewportSize({ width: size.width, height: size.height - 320 }); await rest();
+        say(wave); await online(); await rest();
+        assert(await top() === stood, 'verschoben: ' + stood + ' -> ' + await top());
+        await page.setViewportSize(size); await rest();
+        await page.locator('.ch-composer textarea').fill('Bin dabei, ' + language);
+        await page.locator('.ch-composer .ch-send').click();
+        await page.locator('.ch-stream article', { hasText: 'Bin dabei' }).waitFor(); await rest();
+        assert(await gap() < 2, 'die eigenen Worte stehen nicht im Bild: ' + await gap());
+      });
+    }
+  }
+  // Also a read that brings nothing new, only a longer one (an edit, the words of a recording), passes over none.
+  for (const [language, label, size] of [['de', 'pc', pc], ['en', 'handy', phone]]) {
+    await point('22 verdeckt gewachsen ' + language + ' ' + label, language, size, async () => {
+      wave.messages.length = wave.number = 30; fresh(wave, 30);
+      try {
+        await open(wave); await rest(); await toEnd();
+        await page.evaluate(() => Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' }));
+        for (let i = 0; i < 3; i++) say(wave);
+        await online(); await rest();
+        wave.changed = [{ ...wave.messages.at(-1), text: 'lang '.repeat(1500), edited: true }];
+        await page.evaluate(() => dispatchEvent(new Event('online')));
+        await page.locator('.ch-stream article', { hasText: 'lang lang' }).waitFor(); await rest();
+        await page.evaluate(() => { delete document.visibilityState; document.dispatchEvent(new Event('visibilitychange')); });
+        await rest();
+        const at = await below(31);
+        assert(at >= -5 && at < 90, 'die erste neue steht nicht im Bild: ' + at);
+      } finally { delete wave.changed; }
     });
   }
   // On a phone the info takes the place of the chat before the server has answered: it still lands at the line.
@@ -338,12 +619,13 @@ async page => {
       for (let i = 0; i < 40 && !many.runs; i++) await page.waitForTimeout(250);
       // Lumen is done and its answer stands in the chat: no card says anything any more.
       Object.assign(many.runs[0], { state: 'completed', sent: true });
-      await refresh(); await rest(); await toEnd();
-      assert(await button(w.newer).isVisible() && await mine.count() === 1, 'nicht mehr unter „' + w.newer + '“');
+      await refresh(); await rest();
+      assert(await button(w.newer).count() === 1 && await mine.count() === 1, 'nicht mehr unter „' + w.newer + '“');
       await picture('lumen-' + label);
       assert(!await card.count(), 'Lumen ist fertig, und unten steht: ' + (await card.allInnerTexts()).join(' '));
       // Still at work: the card shows where the message is, once it is on the page.
       Object.assign(many.runs[0], { state: 'running', sent: false });
+      // The read that failed without a connection is not asked again by itself while she stays at the end: the button does it.
       for (let i = 0; i < 5 && await button(w.newer).count(); i++) { await button(w.newer).click(); await rest(); }
       await toEnd();
       assert(await mine.count() === 1 && await card.count() === 1 && await card.locator('[role=status]').isVisible(), 'beim Nachladen nicht einmal mit Karte: ' + await mine.count() + '/' + await card.count());

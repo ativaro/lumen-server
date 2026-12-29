@@ -59,3 +59,10 @@ def test_the_category_models_and_prepared_prompts_match_the_release_state():
     digest = hashlib.sha256(frozen).hexdigest()
     assert pins["opt/photo-models/siglip2.json"] == digest and digest in siglip
     assert json.loads(frozen)["categories"] == json.loads(read("rust/photo-ai/src/categories.json"))
+
+
+def test_the_face_code_is_compiled_for_no_more_than_the_installer_asks_for():
+    """The image's photo program runs on every x86-64 processor from SSE4.2 on; `-mavx` made the whole of it stop on
+    one without AVX. The face numbers are the same bit for bit with and without."""
+    assert re.findall(r'build\.flag\("([^"]+)"\)', read("rust/photo-ai/build.rs")) == ["-msse4.2"]
+    assert "-msse4.2 on x86_64" in read("licenses/photos/dlib-provenance.json")

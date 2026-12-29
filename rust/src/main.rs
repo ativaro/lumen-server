@@ -1,9 +1,79 @@
+// The routes and what only they use are compiled here, above the library, so that neither compiler needs
+// the memory of both. `use lumen_backend::*` keeps their `crate::…` paths valid.
+// r24: the task body, its tool listener and the tools share one deeply nested future type.
+#![recursion_limit = "256"]
+use lumen_backend::*;
+
+mod api;
+mod assistant_catalogue;
+mod assistant_skills;
+mod audio_note;
+mod calendar_invitation_document;
+mod calendar_invitations;
+mod chart_init;
+mod chat_forward;
+mod chat_typing;
+mod code_content_api;
+mod code_content_extensions;
+mod code_content_tasks;
+mod code_preview_results;
+mod code_service_events;
+mod code_targets_mcp;
+mod container_install;
+mod context_api;
+mod conversation_delete;
+mod devices_bridge;
+mod devices_lifecycle;
+mod diagnostics;
+mod drive_zip;
+mod file_save;
+mod hints;
+mod http_probe;
+mod inbox_download;
+mod inbox_handoffs;
+mod inbox_links;
+mod inbox_oauth_confirm;
+mod knowledge_permissions;
+mod mcp_paired;
+mod memory_context;
+mod mobile_push;
+mod mounted_sources;
+mod native_context;
+mod note_collections;
+mod notification_actions;
+mod paired_tasks;
+mod photo_batches;
+mod photo_codec;
+mod photo_discover;
+mod photo_groups;
+mod photo_labels;
+mod photo_library;
+mod photo_locked_upload;
+mod photo_note;
+mod photo_organize;
+mod photo_raster;
+mod photo_timeline;
+mod project_capture;
+mod project_members;
+mod project_output_status;
+mod project_question;
+mod project_view;
+mod service_directory;
+mod task_claim;
+mod task_device;
+mod task_handoff;
+mod task_library;
+mod task_rerun;
+mod vault_catalogue;
+mod vault_shared;
+mod vault_unlock;
+
 use std::{
     env, error::Error, ffi::OsStr, future::IntoFuture, net::SocketAddr, path::Path, time::Duration,
 };
 
 use axum::serve::ListenerExt;
-use lumen_backend::{access::Database, api};
+use lumen_backend::access::Database;
 use tokio::{
     net::TcpListener,
     signal::unix::{SignalKind, signal},
@@ -13,6 +83,8 @@ use tokio::{
 const USAGE: &str = "Usage: lumen-backend api | migrate | password-link [EMAIL] | worker [--once STEP|--health] | tool | isolate SPEC | tool-host | task-context | paired-tasks | note-create | photo-codec DIR PARENT MODE MIME | photo-raster DIR MIME MODE | speakers DIR MODEL RUNTIME | photo-publish | photo-import | pdf-codec DIR PARENT | pdf-export | text-transform | compose-pdf | memory-install DIR | engine-fetch | code-runtime [--health] | container-install ACTION | chart-init | probe URL --status CODE [--contains TEXT] | update-probe protocol|health|active|managed|bridges|capacity | diagnostics init PRIVATE_DIR HTTPS_ORIGIN LUMEN_ORIGIN | diagnostics serve PRIVATE_DIR\nLUMEN_RUST_LISTEN defaults to 127.0.0.1:8090.\nAPI and internal worker modes require LUMEN_DATABASE_URL and LUMEN_ORIGIN. The worker owns the clock and every queue. Diagnostics uses its own private configuration, without app database or model initialization.";
 
 fn main() -> Result<(), Box<dyn Error>> {
+    // The library calls the routes in-process; they are built here.
+    let _ = lumen_backend::api::ROUTES.set(api::router);
     // chromium and lumen-tool: the browser of Lumen's computer and the way of its commands to the tools of
     // their run are this program under these names.
     let mut called = env::args_os();
@@ -29,7 +101,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
     // photo-raster: one photo's working raster, single-threaded inside the job's sandbox.
     if arguments.first().is_some_and(|mode| mode == "photo-raster") {
-        std::process::exit(lumen_backend::photo_raster::main(&arguments[1..]));
+        std::process::exit(photo_raster::main(&arguments[1..]));
     }
     // speakers: the speakers of one recording, inside the transcription job's sandbox.
     if arguments.first().is_some_and(|mode| mode == "speakers") {
@@ -109,13 +181,13 @@ fn passing(error: &(dyn Error + 'static)) -> bool {
 async fn serve(arguments: Vec<String>) -> Result<(), Box<dyn Error>> {
     let _ = rustls::crypto::ring::default_provider().install_default();
     if arguments.first().is_some_and(|mode| mode == "diagnostics") {
-        return lumen_backend::diagnostics::server::run(&arguments[1..]).await;
+        return diagnostics::server::run(&arguments[1..]).await;
     }
     if arguments == ["inbox-draft"] {
         return lumen_backend::inbox_draft_tool::run().await;
     }
     if arguments == ["paired-tasks"] {
-        return lumen_backend::paired_tasks::run().await;
+        return paired_tasks::run().await;
     }
     if arguments == ["task-context"] {
         return lumen_backend::task_context::run().await;
@@ -126,7 +198,7 @@ async fn serve(arguments: Vec<String>) -> Result<(), Box<dyn Error>> {
     }
     #[cfg(debug_assertions)]
     if arguments == ["paired-mcp-call"] {
-        return lumen_backend::paired_mcp_seam().await;
+        return mcp_paired::call_seam().await;
     }
     #[cfg(debug_assertions)]
     if arguments == ["tool-dispatch"] {
@@ -157,12 +229,7 @@ async fn serve(arguments: Vec<String>) -> Result<(), Box<dyn Error>> {
         return lumen_backend::photo_publish::run().await;
     }
     if arguments.first().is_some_and(|s| s == "photo-codec") {
-        std::process::exit(
-            lumen_backend::photo_codec::run(&arguments[1..])
-                .await
-                .err()
-                .unwrap_or(0),
-        );
+        std::process::exit(photo_codec::run(&arguments[1..]).await.err().unwrap_or(0));
     }
     if arguments == ["migrate"] {
         let url = env::var("LUMEN_DATABASE_URL").map_err(|_| "LUMEN_DATABASE_URL is required")?;
@@ -223,15 +290,15 @@ async fn serve(arguments: Vec<String>) -> Result<(), Box<dyn Error>> {
         return lumen_backend::server_updates::probe(&arguments[1..]).await;
     }
     if arguments == ["chart-init"] {
-        std::process::exit(lumen_backend::chart_init::run().await);
+        std::process::exit(chart_init::run().await);
     }
     if arguments.first().is_some_and(|a| a == "probe") {
-        std::process::exit(lumen_backend::http_probe::run(&arguments[1..]).await);
+        std::process::exit(http_probe::run(&arguments[1..]).await);
     }
     if arguments.first().is_some_and(|a| a == "container-install") {
         // Its web probe brings its own runtime, which a thread driving this one may not start.
         let rest = arguments[1..].to_vec();
-        let installer = move || lumen_backend::container_install::main(&rest);
+        let installer = move || container_install::main(&rest);
         std::process::exit(tokio::task::spawn_blocking(installer).await?);
     }
     if arguments == ["code-runtime"] {
@@ -283,7 +350,7 @@ async fn serve(arguments: Vec<String>) -> Result<(), Box<dyn Error>> {
         push_stopped,
     ));
     let (hints_stop, hints_stopped) = oneshot::channel();
-    let hints = tokio::spawn(lumen_backend::hints::run(database.clone(), hints_stopped));
+    let hints = tokio::spawn(hints::run(database.clone(), hints_stopped));
     let (recordings_stop, recordings_stopped) = oneshot::channel();
     let recordings = tokio::spawn(lumen_backend::meeting_recording::run(
         database.clone(),
@@ -333,4 +400,9 @@ async fn serve(arguments: Vec<String>) -> Result<(), Box<dyn Error>> {
     .map_err(|_| "Shutdown drain exceeded 10 seconds")??;
     eprintln!("lumen-backend stopped mode={mode}");
     Ok(())
+}
+
+/// The routes call `crate::code_runtime::router`, and tests quote both that call and the library's declaration.
+mod code_runtime {
+    pub use lumen_backend::code_runtime::routes as router;
 }

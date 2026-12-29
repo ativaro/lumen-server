@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from "react";
+import { Fragment, useSyncExternalStore, type ReactNode } from "react";
 type Language = "de" | "en";
 export const browserLanguage = /^de(?:-|$)/i.test(navigator.language) ? "de" : "en";
 let language: Language = browserLanguage;
@@ -52,6 +52,10 @@ export function tr(text: string | undefined): string {
   // A function, so that "$" in a name or an amount stays what it is.
   return translated ? text.replace(key, () => translated) : text;
 }
+/** One sentence with named gaps ({wann}, {inhalt} …) for what is not text, a button or a link: the translation puts
+ *  them in the order of its language. Named, so that no translation pattern of `tr` ever matches them. */
+export const gapped = (text: string, gaps: Record<string, ReactNode>) =>
+  text.split(/\{(\w+)\}/).map((part, at) => <Fragment key={at}>{at % 2 ? gaps[part] : part}</Fragment>);
 /** A text of several lines, each one the program writes (a step done in part names each thing on a line): translated line
  *  by line, as one text of many lines would take for ever. */
 export const trLines = (text: string | undefined) => text?.split("\n").map(tr).join("\n") ?? "";

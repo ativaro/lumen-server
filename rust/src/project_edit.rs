@@ -22,7 +22,7 @@ struct Edit {
     archived: bool,
 }
 
-pub(crate) async fn apply(
+pub async fn apply(
     tx: &mut RequestTransaction,
     id: Uuid,
     revision: i64,
@@ -61,7 +61,7 @@ pub(crate) async fn apply(
     Ok(crate::drive::public_row(result))
 }
 
-pub(crate) async fn edit(
+pub async fn edit(
     State(db): State<Database>,
     Path(identity): Path<String>,
     request: Request,

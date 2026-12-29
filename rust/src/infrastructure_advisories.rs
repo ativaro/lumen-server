@@ -183,7 +183,7 @@ pub(crate) async fn holds(
 
 /// `POST /api/infrastructure/advisories/{id}/dismiss`: „Betrifft mich nicht“ (a person in the
 /// browser). The notice is set aside and stays so, also when a later check finds it again.
-pub(crate) async fn dismiss(
+pub async fn dismiss(
     State(db): State<Database>,
     headers: HeaderMap,
     uri: Uri,

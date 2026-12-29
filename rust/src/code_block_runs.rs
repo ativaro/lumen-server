@@ -70,7 +70,7 @@ fn version(item: &Value) -> Option<i64> {
         .get("version")?
         .as_i64()
 }
-pub(crate) async fn record(tx: &mut RequestTransaction, id: Uuid) -> Result<Value, ApiError> {
+pub async fn record(tx: &mut RequestTransaction, id: Uuid) -> Result<Value, ApiError> {
     let row: Option<SqlJson<Value>> =
         sqlx::query_scalar("SELECT to_jsonb(e) FROM code_library e WHERE id=$1")
             .bind(id)
@@ -103,7 +103,7 @@ fn automation(item: &Value, revision: i64) -> Result<(), ApiError> {
 struct Revision {
     revision: i64,
 }
-pub(crate) async fn preview(
+pub async fn preview(
     State(db): State<Database>,
     Path(id): Path<String>,
     request: Request,
@@ -125,7 +125,7 @@ pub(crate) async fn preview(
     Ok(Json(value))
 }
 
-pub(crate) async fn runs(
+pub async fn runs(
     State(db): State<Database>,
     Path(id): Path<String>,
     Query(params): Query<HashMap<String, String>>,
@@ -225,7 +225,7 @@ pub(crate) fn admitted(item: &Value, body: &Start) -> Result<Option<Value>, ApiE
     )
     .then_some(source))
 }
-pub(crate) async fn start(
+pub async fn start(
     State(db): State<Database>,
     Path(id): Path<String>,
     request: Request,
@@ -443,7 +443,7 @@ async fn approver(tx: &mut RequestTransaction, run: &Value) -> Result<(), ApiErr
 fn current(run: &Value) -> Result<Value, ApiError> {
     Ok(run["value"]["plan"]["nodes"][run["cursor"].as_u64().ok_or_else(invalid)? as usize].clone())
 }
-pub(crate) async fn advance(
+pub async fn advance(
     State(db): State<Database>,
     Path((id, run_id)): Path<(String, String)>,
     request: Request,
@@ -880,7 +880,7 @@ async fn typed_task(
     }
     Ok(id)
 }
-pub(crate) async fn first_proposal(
+pub async fn first_proposal(
     State(db): State<Database>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
@@ -894,7 +894,7 @@ pub(crate) async fn first_proposal(
     tx.commit().await?;
     Ok(Json(value))
 }
-pub(crate) async fn proposal(
+pub async fn proposal(
     State(db): State<Database>,
     Path(id): Path<String>,
     request: Request,
@@ -1022,7 +1022,7 @@ fn proposal_plan(task: &Value) -> Result<Value, ApiError> {
 async fn draft(db: &Database, tx: &mut RequestTransaction, id: Uuid) -> Result<Value, ApiError> {
     crate::task_api::result(tx, id, db.origin(), crate::task_read::Columns::Full).await
 }
-pub(crate) async fn first_draft(
+pub async fn first_draft(
     State(db): State<Database>,
     Path(id): Path<String>,
     headers: HeaderMap,
@@ -1046,7 +1046,7 @@ pub(crate) async fn first_draft(
     }
     proposal_plan(&task).map(Json)
 }
-pub(crate) async fn proposal_draft(
+pub async fn proposal_draft(
     State(db): State<Database>,
     Path((id, task)): Path<(String, String)>,
     Query(params): Query<HashMap<String, String>>,

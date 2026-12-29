@@ -449,14 +449,14 @@ async fn list<T: AsyncRead + AsyncWrite + Unpin + Send + std::fmt::Debug>(
     Ok(json!({"truncated":folders.len()==200,"folders":folders}))
 }
 
-pub(crate) struct HeaderPage {
+pub struct HeaderPage {
     pub folder: String,
     pub before: Option<u32>,
     pub search: String,
     pub include_folders: bool,
 }
 
-pub(crate) struct MessagePage {
+pub struct MessagePage {
     pub folder: String,
     pub uid: u32,
     pub validity: u32,
@@ -622,7 +622,7 @@ async fn one_message<T: AsyncRead + AsyncWrite + Unpin + Send + std::fmt::Debug>
     Ok(value)
 }
 
-pub(crate) fn mailbox_name(identity: &str) -> Result<String, ApiError> {
+pub fn mailbox_name(identity: &str) -> Result<String, ApiError> {
     use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
     let invalid = || ApiError(StatusCode::BAD_REQUEST, "Ungültige Ordnerkennung.");
     if identity.is_empty() || identity.len() > 1400 {
@@ -646,7 +646,7 @@ pub(crate) fn mailbox_name(identity: &str) -> Result<String, ApiError> {
     String::from_utf8(bytes).map_err(|_| invalid())
 }
 
-pub(crate) struct HeaderScan {
+pub struct HeaderScan {
     pub page: HeaderPage,
     pub validity: Option<u32>,
     pub batch_size: usize,
@@ -1270,14 +1270,14 @@ pub(crate) async fn change(mut session: Mailbox, mut value: Change) -> Result<Va
     }).await.map_err(|_|unavailable())?
 }
 
-pub(crate) enum AttachmentOutput {
+pub enum AttachmentOutput {
     File(std::fs::File),
     Stream {
         head: tokio::sync::oneshot::Sender<Value>,
         chunks: tokio::sync::mpsc::Sender<Result<Vec<u8>, std::io::Error>>,
     },
 }
-pub(crate) struct AttachmentPage {
+pub struct AttachmentPage {
     pub message: MessagePage,
     pub part: usize,
     pub output: AttachmentOutput,

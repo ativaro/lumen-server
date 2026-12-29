@@ -426,10 +426,7 @@ async fn export(
 
 /// `POST /api/drive/documents/export`: "Abbrechen" of the page ends this request, and a file that was cancelled must not
 /// appear (`telemetry::with_the_page`).
-pub(crate) async fn create(
-    State(db): State<Database>,
-    request: Request,
-) -> Result<Json<Value>, ApiError> {
+pub async fn create(State(db): State<Database>, request: Request) -> Result<Json<Value>, ApiError> {
     crate::telemetry::with_the_page(create_run(db, request)).await
 }
 

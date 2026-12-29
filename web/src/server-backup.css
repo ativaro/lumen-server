@@ -36,6 +36,10 @@
 .backup-connection { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); }
 .backup-page :focus-visible, .restore-form :focus-visible, .restore-choice:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 .installation-auth .auth-form > :is(.restore-choice,.restore-wait) { margin: 12px 0 0; width: 100%; }
+.restore-wait p { margin: 0; }
+.restore-wait summary { min-height: 44px; align-content: center; cursor: pointer; }
+.restore-wait :is(code,small) { display: block; margin-bottom: 8px; }
+.restore-wait small { color: var(--muted); }
 .installation-auth .restore-form h2 { margin: 0; line-height: 1.25; outline: none; }
 .restore-form h3 { margin-top: 8px; }
 .restore-form ul { margin: 0; padding-inline-start: 20px; }

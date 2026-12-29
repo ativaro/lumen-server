@@ -362,7 +362,7 @@ pub(crate) async fn publish_run(
 
 /// The task has left the decision step. Keep its history and its other
 /// notices intact. A later request gets attention again through publish_in.
-pub(crate) async fn settle_approval(
+pub async fn settle_approval(
     tx: &mut RequestTransaction,
     task: uuid::Uuid,
 ) -> Result<(), ApiError> {

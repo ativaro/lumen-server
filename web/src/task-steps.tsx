@@ -57,9 +57,12 @@ export function QuietNote({ listed }: { listed: number }) {
   </>;
 }
 
-/** `waiting`: how many of its steps wait for her yes, as the run told. `from`: the turn this one continues (a wake of Lumen's):
- *  what her yes made there stays where she reads now, with the way back. */
-export function TaskSteps({ task, from, state, waiting, children }: { task: string; from?: string; state: string; waiting?: number; children?: ReactNode }) {
+/** `waiting`: how many of its steps wait for her yes, as the run told. `from`: the turn before this one: what Lumen took
+ *  back of its card stays where she reads now, and after a wake of Lumen's (`woken`) also what her yes made there, with
+ *  the way back. `begun`: when this run was asked for: what that turn took back before, by itself, is said there and not
+ *  here. `since`: what else makes the steps be read again: on the card of an earlier run the state of the run
+ *  shown below it. */
+export function TaskSteps({ task, from, begun, woken, state, waiting, since, children }: { task: string; from?: string; begun?: string; woken?: boolean; state: string; waiting?: number; since?: string; children?: ReactNode }) {
   const [steps, setSteps] = useState<Act[]>([]);
   const [message, setMessage] = useState<Ask>();
   const [busy, setBusy] = useState(false), [error, setError] = useState(""), [round, setRound] = useState(0);
@@ -67,11 +70,11 @@ export function TaskSteps({ task, from, state, waiting, children }: { task: stri
   useEffect(() => {
     let live = true;
     // A chat window of a device may not read the steps: none show there, and she is told that some wait.
-    const acts = stepsOf<Act>(from ? [task, from] : [task]).then(all => { if (live) { setSteps(all.filter(step => step.task_id === task || step.task_id === from && step.state === "done").reverse()); setBarred(false); } }, (e: { status?: number }) => { if (live && (e.status === 401 || e.status === 403)) setBarred(true); });
+    const acts = stepsOf<Act>(from ? [task, from] : [task]).then(all => { if (live) { setSteps(all.filter(step => step.task_id === task || step.task_id === from && (step.withdrawn && Date.parse(step.decided ?? "") >= Date.parse(begun ?? "") || woken && step.state === "done")).reverse()); setBarred(false); } }, (e: { status?: number }) => { if (live && (e.status === 401 || e.status === 403)) setBarred(true); });
     const asked = ["waiting_approval", "failed", "interrupted"].includes(state) ? api<Ask[]>(`/tasks/${task}/tool-approvals`).then(rows => { if (live) setMessage(rows.find(row => row.together)); }, () => undefined) : setMessage(undefined);
     void Promise.all([acts, asked]).then(() => { if (live) setRead(state); });
     return () => { live = false; };
-  }, [task, from, state, round]);
+  }, [task, from, begun, woken, state, waiting, since, round]);
   // While the run works, more may join the card: her yes waits until it has all, read as of where the run stands. A run
   // that waits for the model provider (`waiting_provider`) adds none for up to hours, and the server takes her yes then.
   const collected = read === state && ["waiting_approval", "waiting_provider", "completed", "failed", "cancelled", "interrupted"].includes(state);
@@ -112,6 +115,8 @@ export function TaskSteps({ task, from, state, waiting, children }: { task: stri
     {([["Nicht gelungen", ["failed"]], ["Unsicher, ob es geklappt hat", ["uncertain", "undo_failed"]]] as const).flatMap(([said, states]) =>
       byReason(steps.filter(step => (states as readonly string[]).includes(step.state)), step => tr(step.error)).map(([why, rows]) =>
         <p key={said + why} role="alert" className="error">{tr(said)}: {titles(rows)}. {why}</p>))}
+    {/* Lumen took these back before she answered; her yes to the open card left them out. */}
+    {steps.some(step => step.withdrawn) && <p className="muted">{tr("Zurückgezogen")}: {titles(steps.filter(step => step.withdrawn))}</p>}
     {/* A step that went through only in part says what did not. */}
     {done.filter(step => step.error).map(step => <p key={step.id} role="alert" className="error preserve-lines">{trLines(step.error)}</p>)}
     {!proposed.length && !!done.length && <p className="task-done">{tr(done.some(step => step.error) ? "Teilweise erledigt" : "Erledigt")}: {titles(done)}{" "}

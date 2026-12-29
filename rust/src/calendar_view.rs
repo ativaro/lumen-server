@@ -20,7 +20,7 @@ use sqlx::types::Json as SqlJson;
 use uuid::Uuid;
 
 #[derive(Deserialize)]
-pub(crate) struct Window {
+pub struct Window {
     pub start: String,
     pub end: String,
     pub after: Option<Uuid>,
@@ -37,6 +37,32 @@ async fn cache_lock(tx: &mut RequestTransaction) -> Result<(), ApiError> {
         .execute(tx.connection())
         .await?;
     Ok(())
+}
+/// The event at `path` of a connected calendar as it was last read, in the version `etag` names: a write goes over that
+/// one only. From the stored periods alone, no calendar's server is asked; `None` where none of them holds it.
+pub(crate) async fn stored(
+    tx: &mut RequestTransaction,
+    account: Uuid,
+    calendar: &str,
+    path: &str,
+    etag: &str,
+) -> Result<Option<Value>, ApiError> {
+    let kept: Vec<String> = sqlx::query_scalar("SELECT r.config_cipher FROM calendar_external_ranges r JOIN calendar_external_collections c ON c.id=r.collection_id AND c.account_revision=r.account_revision WHERE c.account_id=$1 AND c.path=$2 ORDER BY r.refreshed_at DESC")
+        .bind(account)
+        .bind(calendar)
+        .fetch_all(tx.connection())
+        .await?;
+    Ok(kept
+        .iter()
+        .filter_map(|cipher| crate::service_config::decrypt(cipher).ok())
+        .find_map(|period| {
+            // The times of a series share its path.
+            period["rows"]
+                .as_array()?
+                .iter()
+                .find(|row| row["path"] == path && row["etag"] == etag && row["recurring"] != true)
+                .cloned()
+        }))
 }
 pub(crate) async fn collection(
     tx: &mut RequestTransaction,
@@ -315,7 +341,7 @@ pub(crate) async fn read_mode(
     tx.commit().await?;
     Ok(json!({"items":items,"next":null,"as_of":as_of,"cached":cached}))
 }
-pub(crate) async fn events(
+pub async fn events(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,

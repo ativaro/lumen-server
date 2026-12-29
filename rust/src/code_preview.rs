@@ -38,11 +38,11 @@ const UNREACHABLE: ApiError = ApiError(
     StatusCode::SERVICE_UNAVAILABLE,
     "Die Vorschau ist nicht erreichbar. Prüfe den gestarteten Projektserver.",
 );
-pub(crate) const UNCONFIGURED: ApiError = ApiError(
+pub const UNCONFIGURED: ApiError = ApiError(
     StatusCode::SERVICE_UNAVAILABLE,
     "Die OpenCode-Projektlaufzeit ist noch nicht eingerichtet.",
 );
-pub(crate) const RUNTIME_DOWN: ApiError = ApiError(
+pub const RUNTIME_DOWN: ApiError = ApiError(
     StatusCode::SERVICE_UNAVAILABLE,
     "Die OpenCode-Projektlaufzeit ist nicht erreichbar.",
 );
@@ -81,7 +81,7 @@ fn random(size: usize) -> Result<Vec<u8>, ApiError> {
 
 // ---- Code runtime (private runner on the API host) ----
 
-pub(crate) fn runtime_token() -> String {
+pub fn runtime_token() -> String {
     if let Ok(value) = std::env::var("LUMEN_CODE_RUNTIME_TOKEN")
         && !value.is_empty()
     {
@@ -110,7 +110,7 @@ pub(crate) fn runtime_base() -> String {
 
 /// The one place that builds a runtime address. The URL parser folds `.` and `..` away, so a decoded path with such a
 /// segment would name another project's address: it becomes one the runner does not have.
-pub(crate) fn runtime_url(path: &str) -> String {
+pub fn runtime_url(path: &str) -> String {
     let route = path.split(['?', '#']).next().unwrap_or_default();
     // It also drops tabs and line breaks before it reads the segments, so no control character passes, and spaces at the end.
     let folded = route.bytes().any(|byte| byte.is_ascii_control())
@@ -126,7 +126,7 @@ pub(crate) fn runtime_url(path: &str) -> String {
     runtime_base() + if folded { "/refused" } else { path }
 }
 
-pub(crate) fn endpoint(owner: Uuid, entry: Uuid, path: &str) -> String {
+pub fn endpoint(owner: Uuid, entry: Uuid, path: &str) -> String {
     format!(
         "/projects/{}/{}/{path}",
         utf8_percent_encode(&owner.to_string(), ID),
@@ -148,7 +148,7 @@ pub(crate) fn runtime_client() -> &'static reqwest::Client {
     &CLIENT
 }
 
-pub(crate) fn client(timeout: Option<Duration>) -> Result<reqwest::Client, ApiError> {
+pub fn client(timeout: Option<Duration>) -> Result<reqwest::Client, ApiError> {
     let Some(timeout) = timeout else {
         return Ok(runtime_client().clone());
     };
@@ -255,7 +255,7 @@ pub(crate) async fn reader(tx: &mut RequestTransaction, origin: &str) -> Result<
 }
 
 /// The caller's own, unarchived Code project (or native app) with its project association.
-pub(crate) async fn authorize(
+pub async fn authorize(
     tx: &mut RequestTransaction,
     id: Uuid,
     kinds: &[&str],
@@ -315,10 +315,7 @@ pub(crate) async fn authorize(
 }
 
 /// Bridge callers act as their paired desktop; a missing Code grant keeps the reader text.
-pub(crate) async fn device(
-    db: &Database,
-    headers: &HeaderMap,
-) -> Result<RequestTransaction, ApiError> {
+pub async fn device(db: &Database, headers: &HeaderMap) -> Result<RequestTransaction, ApiError> {
     db.begin_device(headers, "code").await.map_err(|e| match e {
         Error::DeviceCapability => READER,
         other => other.into(),
@@ -445,7 +442,7 @@ pub(crate) async fn grant(
 }
 
 /// POST /api/code-library/{id}/runtime/preview
-pub(crate) async fn issue(
+pub async fn issue(
     State(db): State<Database>,
     Path(id): Path<String>,
     headers: HeaderMap,
@@ -1292,7 +1289,7 @@ fn upgrade(headers: &HeaderMap) -> bool {
 
 /// Preview windows and the bridge preview carry their own CSP/frame rules, so they bypass the
 /// app's default response boundary.
-pub(crate) async fn boundary(State(db): State<Database>, request: Request, next: Next) -> Response {
+pub async fn boundary(State(db): State<Database>, request: Request, next: Next) -> Response {
     if request.uri().path().starts_with(FRAMED) {
         return sealed(
             framed(db, request)

@@ -182,7 +182,7 @@ async fn refused(
     }
     let job = pending["id"].as_str().map(|job| job.replace('-', ""));
     let reason = if unconfirmed {
-        routine_jobs::unconfirmed(error.1)
+        routine_jobs::UNCONFIRMED
     } else {
         error.1
     };

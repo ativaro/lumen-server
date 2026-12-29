@@ -6,6 +6,7 @@ from uuid import uuid4
 
 import json
 import pytest
+from fastapi import HTTPException
 
 import native_worker
 import tool_dispatch
@@ -20,7 +21,7 @@ from test_chat_lumen import claimed
 from test_code_management import payload
 from test_code_runtime_v3 import advance, entry, start
 from test_code_triggers_v3 import due, enable
-from test_held_changes import decide, ended, steps
+from test_held_changes import decide, ended, held_note, steps, undo
 from test_project_checklist import edit, task as project_task
 from test_projects import collection
 from test_rust_api import auth
@@ -152,8 +153,9 @@ def test_her_no_is_an_answer_and_it_goes_on(rust_server, monkeypatch, tmp_path):
 
 
 def test_running_out_of_time_is_an_answer_and_it_goes_on(rust_server, monkeypatch, tmp_path):
-    asked = model(monkeypatch, tmp_path, "Nicht rechtzeitig erlaubt, nichts angelegt.")
-    who = automation()
+    summary = "Der Garten hat zwei Beete. Das Projekt wurde nicht angelegt."
+    asked = model(monkeypatch, tmp_path, summary)
+    who = automation(None, node("agent", "Fasse zusammen und lege ein Projekt an."), node("save_note", "Ergebnis"))
     own, card = held(who)
     ticks()
     waiting(who)
@@ -163,9 +165,9 @@ def test_running_out_of_time_is_an_answer_and_it_goes_on(rust_server, monkeypatc
     _, woken = turns(own)
     assert "in time" in woken["prompt"] and "not done" in woken["prompt"], woken["prompt"]
     native_worker.execute(str(woken["id"]))
-    assert asked
+    assert "Give the whole result" in asked[0] and "Change nothing now" not in asked[0]
     ticks()
-    assert run(who)["state"] == "completed" and results(who) == ["Nicht rechtzeitig erlaubt, nichts angelegt."]
+    assert run(who)["state"] == "completed" and results(who) == [summary]
 
 
 def test_it_neither_slips_past_her_answer_nor_past_a_step_being_made(rust_server, monkeypatch, tmp_path):
@@ -734,3 +736,105 @@ def test_a_change_at_a_service_holds_the_step_like_any_other_card(peer, rust_ser
     ticks()
     assert run(who)["state"] == "completed", run(who)
     assert peer["writes"] == [ORDER] and results(who) == ["Ich habe gefragt."]
+
+
+@pytest.mark.parametrize("state", ["paused", "failed", "cancelled"])
+@pytest.mark.parametrize("expire", [False, True])
+def test_only_the_automation_may_continue_its_card(rust_server, state, expire):
+    from test_woken_after_allowed import lapse, wakes
+
+    who = automation()
+    own, card = held(who)
+    ticks()
+    waiting(who)
+    if state == "paused":
+        who.client.post(f"{who.url}/{who.run}", json=dict(revision=run(who)["revision"], action="pause")).raise_for_status()
+    else:
+        # Even a card still open when its automation ended must not become a personal run.
+        with connection() as db:
+            db.execute("UPDATE code_block_runs SET state=%s WHERE id=%s", (state, who.run))
+    if expire:
+        lapse(own)
+    else:
+        decide(who, card)
+    native_worker.routine_tick()
+    assert len(turns(own)) == 1 and not wakes(own)
+    if state == "paused":
+        who.client.post(f"{who.url}/{who.run}", json=dict(revision=run(who)["revision"], action="resume")).raise_for_status()
+        ticks(2)
+        _, answer = turns(own)
+        assert "Finish now" not in answer["prompt"]
+        assert ("not allowed in time" if expire else "saved automation") in answer["prompt"]
+
+
+def test_another_expired_card_still_returns_the_complete_automation_result(rust_server, monkeypatch, tmp_path):
+    from test_woken_after_allowed import lapse
+
+    summary = "Der Garten hat zwei Beete. Das Projekt wurde nicht angelegt."
+    asked = model(monkeypatch, tmp_path, summary)
+    who = automation(None, node("agent", "Fasse zusammen und lege ein Projekt an."), node("save_note", "Ergebnis"))
+    first, _ = held(who)
+    lapse(first)
+    ticks(2)
+    _, next_turn = turns(first)
+    again = claimed(next_turn["id"])
+    assert tool_dispatch.invoke(again, "lumen_notes_create", dict(title="Beete", body="x"))["done"] is False
+    ended(again)
+    lapse(again)
+    ticks(2)
+    _, _, last = turns(first)
+    native_worker.execute(str(last["id"]))
+    assert "Give the whole result" in asked[0] and "not allowed in time" in asked[0]
+    ticks()
+    assert run(who)["state"] == "completed" and results(who) == [summary]
+
+
+def test_her_own_card_in_the_step_conversation_continues_only_her_question(rust_server, monkeypatch, tmp_path):
+    asked = model(monkeypatch, tmp_path, "Eigene Antwort.")
+    who = automation()
+    own, card = held(who)
+    ticks()
+    waiting(who)
+    later = running_task(who.user, conversation_id=own["conversation_id"], parent_id=own["id"],
+                         tools_enabled=True, watched=False, asked=True)
+    assert tool_dispatch.invoke(later, "lumen_notes_create", dict(title="Privat", body="x"))["done"] is False
+    ended(later)
+    personal, = steps(who, later)
+    assert decide(who, personal)["state"] == "done"
+    _, _, reply = turns(own)
+    assert reply["parent_id"] == later["id"] and "Finish now" in reply["prompt"]
+    native_worker.execute(str(reply["id"]))
+    assert "whole result" not in asked[0]
+    ticks()
+    waiting(who)
+    model(monkeypatch, tmp_path, "Ergebnis der Automation.")
+    assert decide(who, card)["state"] == "done"
+    ticks()
+    result = turns(own)[-1]
+    assert "Give the whole result" in result["prompt"]
+    native_worker.execute(str(result["id"]))
+    ticks()
+    assert results(who) == ["Ergebnis der Automation."]
+
+
+def test_a_later_turn_cannot_withdraw_what_the_automation_waits_for(rust_server):
+    who = automation()
+    own, card = held(who)
+    ticks()
+
+    def later(run):
+        return running_task(who.user, tools_enabled=True, conversation_id=own["conversation_id"], parent_id=run["id"])
+
+    # She asks for it differently, in the conversation of the step.
+    follow = later(own)
+    with pytest.raises(HTTPException) as refusal:
+        undo(follow, card["id"])
+    assert refusal.value.status_code == 409 and "Automation" in refusal.value.detail, refusal.value.detail
+    assert act_state(card) == "proposed"
+    ticks()
+    waiting(who)
+    # A card of her own question there is not one the automation waits for.
+    tool_dispatch.invoke(follow, "lumen_files_search", {})
+    mine = held_note(follow, "Eigenes")
+    ended(follow)
+    assert undo(later(follow), mine)["state"] == "declined" and act_state(card) == "proposed"

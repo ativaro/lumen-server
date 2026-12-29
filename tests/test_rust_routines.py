@@ -52,7 +52,7 @@ def test_native_routine_history_is_bounded_and_shows_each_answer_cut(rust_server
     assert actual.status_code == 200, actual.text
     runs = actual.json()
     assert len(runs) == 30
-    assert all(set(row) == {"id", "state", "error", "created", "artifact_id", "result", "result_cut"} for row in runs)
+    assert all(set(row) == {"id", "state", "waits_for_part", "error", "created", "artifact_id", "result", "result_cut"} for row in runs)
     # Newest first; a long answer is cut after 1000 characters and says so, a short one is whole.
     assert runs[0]["result"] == "ä" * 1000 and runs[0]["result_cut"] is True
     assert runs[1]["result"] == "Private result" and runs[1]["result_cut"] is False

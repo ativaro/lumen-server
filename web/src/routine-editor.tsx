@@ -45,8 +45,9 @@ const blocks = ["Ändere nichts ohne Rückfrage.", "Melde dich nur, wenn etwas a
 /** What the one quiet time for notifications means for a routine the person planned, in one
  * sentence: it runs (or takes events) at its time; only its notice waits. */
 const quietText = (quiet: [number, number] | null, external: boolean) => quiet && quiet[0] === quiet[1] ? tr("Du hast keine Ruhezeit.")
-  : (quiet ? tr("In deiner Ruhezeit") + " (" + quiet[0] + "–" + quiet[1] + " " + tr("Uhr") + ") " : tr("In deiner Ruhezeit") + " ")
-    + tr(external ? "nimmt die Routine Ereignisse trotzdem an; nur ihre Mitteilung erscheint erst danach." : "läuft die Routine trotzdem; nur ihre Mitteilung erscheint erst danach.");
+  : tr(external ? "In deiner Ruhezeit{zeiten} nimmt die Routine Ereignisse trotzdem an; nur ihre Mitteilung erscheint erst danach."
+    : "In deiner Ruhezeit{zeiten} läuft die Routine trotzdem; nur ihre Mitteilung erscheint erst danach.")
+    .replace("{zeiten}", quiet ? " (" + quiet.map(hour => wallTime(String(hour).padStart(2, "0") + ":00")).join("–") + ")" : "");
 const kicker = (start: string) => start === "external" ? "Meldung aus dem Haus" : start.includes(".") ? "Änderung" : "Zeitplan";
 const startPatch = (start: string) => start === "daytime" ? { trigger: "schedule", cron: daytime, custom: true, other: false }
   : clocks[start] ? { trigger: "schedule", at: clocks[start][0], days: clocks[start][1], custom: false, other: false }
@@ -356,10 +357,12 @@ export function RoutineEditor({ action, routine, ask, onDirty, onClose, chats, c
               </label>
             )}
             {clock && (
-              <label>{tr("Vorher nachsehen (freiwillig)")}
-                <textarea value={form.check_command} rows={2} spellCheck={false} onChange={event => set({ check_command: event.target.value })} />
+              <details open={routine?.check_command ? true : undefined}>
+                <summary>{tr("Vorher nachsehen (freiwillig)")}</summary>
+                <p>{tr("So startet die Routine nur, wenn es wirklich etwas zu tun gibt.")}</p>
+                <textarea aria-label={tr("Vorher nachsehen (freiwillig)")} value={form.check_command} rows={2} spellCheck={false} onChange={event => set({ check_command: event.target.value })} />
                 <small className="muted">{tr("Ein Befehl für Lumens Rechner, der vor jedem Start ohne KI läuft. Gibt er nichts aus, passiert nichts. Gibt er etwas aus, auch eine Warnung, startet die Routine und bekommt die Ausgabe. Auch wenn es nichts Neues gibt, muss er ohne Fehler enden (grep ohne Treffer endet mit einem Fehler). Scheitert der Abruf, soll er mit Fehler enden: also nicht einfach „|| true“ anhängen. Was er schon gesehen hat, merkt er sich selbst in ~/.lumen-keep/.")}</small>
-              </label>
+              </details>
             )}
 
             {form.trigger === "document.changed" && (
@@ -480,7 +483,7 @@ export function RoutineEditor({ action, routine, ask, onDirty, onClose, chats, c
             )}
 
             <h2>{tr("Ruhezeit")}</h2>
-            <p className="muted">{quietText(quiet, external)} {tr("Du stellst sie unter Heute → Lumen bleibt dran ein.")}</p>
+            <p className="muted">{quietText(quiet, external)} <a href="/?app=home&section=quiet" target="_blank" rel="noopener noreferrer">{tr("Ruhezeit ändern")}</a></p>
             {external && <p className="muted">{tr("Läuft die Routine noch, wenn das nächste Ereignis kommt, wird es abgelehnt. Nach sechs Starts in fünf Minuten pausiert Lumen kurz.")}</p>}
             {missing.length > 0 && <p role="status">{tr("Zum Speichern fehlt noch:")} {missing.map(tr).join(", ")}</p>}
           </div>

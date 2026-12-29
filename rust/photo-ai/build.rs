@@ -1,6 +1,7 @@
 //! Compiles dlib 20.0.1 and the shim `src/dlib.cpp` from the unpacked source archive that
 //! `LUMEN_DLIB_SOURCE` names (the PyPI sdist `dlib-20.0.1.tar.gz`, SHA-256 in licenses/photos).
-//! Nothing is downloaded here. Flags as dlib's own Python build in the image: -O3, AVX, no BLAS.
+//! Nothing is downloaded here. -O3, SSE4.2 (the image's minimum processor), no BLAS. AVX gave the same face numbers
+//! bit for bit and no speed (measured on AMD Zen 4).
 use std::{env, path::PathBuf};
 
 fn main() {
@@ -31,7 +32,7 @@ fn main() {
         .file(all)
         .file("src/dlib.cpp");
     if env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("x86_64") {
-        build.flag("-mavx");
+        build.flag("-msse4.2");
     }
     build.compile("lumen_dlib");
 }

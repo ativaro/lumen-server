@@ -17,7 +17,7 @@ use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
 #[derive(Deserialize, PartialEq)]
-pub(crate) struct Material {
+pub struct Material {
     pub id: Uuid,
     pub kind: String,
     pub revision: Value,
@@ -195,7 +195,7 @@ pub(crate) async fn photo(
     Ok(result)
 }
 
-pub(crate) async fn edit(
+pub async fn edit(
     State(db): State<Database>,
     Path((project, id)): Path<(String, String)>,
     request: Request,
@@ -285,7 +285,7 @@ pub(crate) async fn edit(
     }).await
 }
 
-pub(crate) async fn prepare(
+pub async fn prepare(
     db: &Database,
     mut tx: RequestTransaction,
     access: (

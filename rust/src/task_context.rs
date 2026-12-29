@@ -1,4 +1,4 @@
-//! Fixed worker-only task metadata and bounded waiting; identities come from the stored task.
+//! Fixed worker-only task metadata and waiting; identities come from the stored task.
 use crate::{
     access::{Database, RequestTransaction},
     api::{ApiError, invalid},
@@ -111,6 +111,13 @@ async fn execute(db: &Database, input: Input) -> Result<Value, ApiError> {
     if input.name != "lumen_wait" || input.arguments.as_object().is_none_or(|v| v.len() != 1) {
         return Err(invalid());
     }
+    if let Some(work) = input.arguments.get("task") {
+        let work = work
+            .as_str()
+            .and_then(|v| v.parse().ok())
+            .ok_or_else(invalid)?;
+        return wait_for(db, &input, work).await;
+    }
     let seconds = input.arguments["seconds"]
         .as_f64()
         .filter(|v| v.is_finite() && (0.0..=30.0).contains(v))
@@ -126,6 +133,57 @@ async fn execute(db: &Database, input: Input) -> Result<Value, ApiError> {
         tokio::time::sleep(Duration::from_secs_f64((seconds - elapsed).min(0.25))).await;
     }
 }
+/// `lumen_wait` with `task`: work of hers that answers „queued“ and is no run itself (a transcription, speech). Open, it
+/// is noted on this run (`engine_trace.awaits`): the run ends its exchange and waits like for a subtask
+/// (`subtask::waiting`), and the clock continues it once all it waits for has ended, however. A run is not waited for: so
+/// no two wait for each other. Only kind, state and reason go back, never a title or a word of what it made, and only
+/// what everyone who reads this conversation may see. The reason is no key `error`: the wait itself did not fail.
+async fn wait_for(db: &Database, input: &Input, work: Uuid) -> Result<Value, ApiError> {
+    use crate::project_chat::Readers;
+    let (mut tx, task) = current(db, input, true).await?;
+    // A chat owns no data: a question standing there is read by others, so nothing of hers is answered in it.
+    if matches!(
+        crate::project_chat::readers(&mut tx, input.task).await?,
+        Readers::Chat(_) | Readers::Guests(_)
+    ) {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "Hier lesen andere mit. Auf deine Aufträge wartet Lumen nur in einem persönlichen Gespräch.",
+        ));
+    }
+    let row: Option<(Json<Value>, String)> = sqlx::query_as("SELECT jsonb_strip_nulls(jsonb_build_object('id',id,'kind',kind,'state',state,'reason',CASE WHEN state IN ('failed','cancelled','interrupted') THEN nullif(error,'') END)),data_owner::text FROM tasks WHERE id=$1 AND actor_id=lumen_uid() AND kind<>'assistant' AND NOT dismissed")
+        .bind(work)
+        .fetch_optional(tx.connection())
+        .await?;
+    let Some((Json(mut answer), owner)) = row else {
+        return Err(ApiError(
+            StatusCode::NOT_FOUND,
+            "Auf diesen Auftrag kann Lumen nicht warten.",
+        ));
+    };
+    let destination = crate::photo_publish::owner(&task)?.sql();
+    crate::task_read::audience(&mut tx, &owner, &destination).await?;
+    if !matches!(
+        answer["state"].as_str(),
+        Some("completed" | "failed" | "cancelled" | "interrupted")
+    ) {
+        let noted = sqlx::query("UPDATE tasks SET engine_trace=coalesce(engine_trace,'{}'::jsonb)||jsonb_build_object('awaits',jsonb_build_object('generation',generation,'tasks',CASE WHEN engine_trace#>'{awaits,generation}'=to_jsonb(generation) THEN (engine_trace#>'{awaits,tasks}')-$3::text ELSE '[]'::jsonb END||to_jsonb($3::text))) WHERE id=$1 AND generation=$2 AND state='running' AND lease_until>clock_timestamp()")
+            .bind(input.task)
+            .bind(input.generation)
+            .bind(work.to_string())
+            .execute(tx.connection())
+            .await?;
+        if noted.rows_affected() != 1 {
+            return Err(ended());
+        }
+        answer["text"] = json!(
+            "Still open. Your turn ends with this step; this run goes on by itself once everything it waits for has ended. Do not poll, and start nothing else; you may only wait for more work."
+        );
+    }
+    tx.commit().await?;
+    Ok(answer)
+}
+
 /// Recent tasks of the accessible destinations; the reason of a failed run only for the caller's own
 /// runs, in the fixed words the app shows (`tasks.error`), never the provider's quote.
 pub(crate) async fn recent(

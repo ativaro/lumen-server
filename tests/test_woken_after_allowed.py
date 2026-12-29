@@ -3,9 +3,9 @@
 A run that holds a change ends its answer ("this waits until she allows it", `acts::hold`), so when she allows it the run is
 over: nothing tells the conversation that the step was made, and its last answer still says it waits. The yes of a card
 (one `decision` per step) starts one turn of the conversation, the way a wake does, once the last step of the card is
-answered and she decided at least one of them, yes or no. What she allowed is made first and only then told, and what she
+answered or her time to answer ran out. What she allowed is made first and only then told, and what she
 declined is told as not done; what was made at once without asking (`acts::hold`, a level of „ohne Rückfrage“) wakes nothing.
-A woken turn that holds a change waits for her yes like any other, so a turn follows only her answer."""
+A woken turn that holds a change waits for her yes like any other, but two unanswered cards cannot start an endless chain."""
 import json
 import socket
 import time
@@ -137,8 +137,8 @@ def test_her_no_wakes_the_conversation_too_and_is_told_as_not_done(isolated_data
     assert "lumen_drive_create_folder" in prompt and "Nein" in prompt and "no longer" in prompt, prompt
     assert "declined" in prompt and "not done" in prompt and "propose" in prompt, prompt
     assert "made only now" not in prompt and "done, it answered" not in prompt, prompt
-    # And it says where she is: she decided it herself in this conversation and reads the answer there.
-    assert "She decided it herself in this conversation and reads your answer here" in prompt, prompt
+    # She can read the answer here even if nobody is watching.
+    assert "She decided it herself in this conversation and can read your answer here" in prompt, prompt
     # Once: the decided step is not decided again, and nothing wakes a second time.
     assert anna.client.post(f"/api/acts/{step['id']}/decision", json=dict(allow=False)).status_code == 409
     assert len(turns(run)) == 2
@@ -195,7 +195,7 @@ def test_a_change_made_at_once_without_asking_wakes_nothing(isolated_database, r
     assert len(turns(run)) == 1
 
 
-def test_a_woken_turn_that_holds_a_change_waits_like_any_other_and_a_turn_follows_only_a_yes(isolated_database, rust_server, people):
+def test_a_woken_turn_that_holds_a_change_waits_like_any_other_until_she_answers(isolated_database, rust_server, people):
     anna, ben, _ = people
     run = others_words_read(anna, ben)
     holds(run, "lumen_drive_create_folder", dict(name="Eins"))
@@ -258,17 +258,30 @@ def test_a_conversation_that_cannot_go_on_makes_her_yes_no_error(isolated_databa
     assert len(turns(card)) == 2
 
 
-def test_a_run_nobody_asked_for_wakes_no_conversation(isolated_database, rust_server, people):
-    """A routine or a clock began it, she did not: nobody reads its conversation, so her yes tells nobody."""
-    anna, ben, _ = people
-    run = others_words_read(anna, ben)
-    with connection() as db:
-        db.execute("UPDATE tasks SET asked=false,watched=false WHERE id=%s", (run["id"],))
+@pytest.mark.parametrize("change", [None, "pause", "edit"])
+def test_a_routine_finishes_quietly_after_permission_unless_paused_or_changed(isolated_database, rust_server, people, change):
+    """A routine continues after her answer in its own conversation. Its result stays there."""
+    from test_tool_rights import routine_task
+
+    anna, _, _ = people
+    run = routine_task(anna.client, anna.account, asked=False)
     holds(run, "lumen_notes_create", dict(title="Still", body="x"))
     step, = steps(anna, run)
     ended(run)
-    assert decide(anna, step)["state"] == "done"
-    assert len(turns(run)) == 1
+    with connection() as db:
+        if change == "pause":
+            db.execute("UPDATE routines SET enabled=false WHERE id=%s", (run["routine_id"],))
+        if change == "edit":
+            db.execute("UPDATE routines SET revision=revision+1 WHERE id=%s", (run["routine_id"],))
+        before = db.execute("SELECT count(*) AS n FROM notifications").fetchone()
+    assert decide(anna, step)["state"] == ("failed" if change else "done")
+    if change:
+        assert len(turns(run)) == 1 and not wakes(run)
+    else:
+        _, continued = turns(run)
+        assert "Finish now" in continued["prompt"] and not continued["watched"]
+        with connection() as db:
+            assert db.execute("SELECT count(*) AS n FROM notifications").fetchone() == before
 
 
 def test_the_wake_of_her_yes_is_over_at_once_and_never_in_her_list(isolated_database, rust_server, people):
@@ -608,3 +621,245 @@ def test_taking_a_step_back_goes_on_when_the_page_leaves_in_the_middle(way, imap
         assert b"\\Seen" not in flags(imap_server, 2) and imap_server["changes"] == 2
     else:
         assert made() == 0
+
+
+def lapse(run, age="1 minute"):
+    with connection() as db:
+        db.execute("UPDATE acts SET expires=now()-%s::interval WHERE task_id=%s AND state='proposed'", (age, run["id"]))
+    native_worker.step("requests")
+
+
+@pytest.mark.parametrize("beside", [False, True], ids=["alone", "beside_a_withdrawn_step"])
+def test_the_clock_continues_once_after_an_unanswered_card_and_never_chains_it(isolated_database, rust_server, people, beside):
+    anna, ben, _ = people
+    no_quiet(anna.client)
+    run = others_words_read(anna, ben)
+
+    def withdrawn_beside(task):
+        if beside:
+            holds(task, "lumen_notes_create", dict(title="Weg", body="x"))
+            tool_dispatch.invoke(task, "lumen_code_control", dict(action="undo", step=steps(anna, task)[-1]["id"]))
+
+    holds(run, "lumen_notes_create", dict(title="Offen", body="x"))
+    withdrawn_beside(run)
+    ended(run)
+    lapse(run)
+    assert len(turns(run)) == 1
+    native_worker.routine_tick()
+    _, woken = turns(run)
+    assert "not allowed in time" in woken["prompt"] and "nobody answered" in woken["prompt"]
+    native_worker.step("requests")
+    native_worker.routine_tick()
+    assert len(turns(run)) == 2 and notes(anna) == []
+    again = claimed(woken["id"])
+    holds(again, "lumen_notes_create", dict(title="Weiter", body="x"))
+    withdrawn_beside(again)
+    ended(again)
+    # A one-time wake is normally purged before a second seven-day window ends.
+    with connection() as db:
+        db.execute("DELETE FROM routines WHERE id=%s AND ended IS NOT NULL", (again["routine_id"],))
+    lapse(again)
+    native_worker.routine_tick()
+    assert len(turns(run)) == 2 and wakes(run) == []
+
+
+def test_expiry_respects_quiet_time_and_leaves_old_cards_alone(isolated_database, rust_server, people):
+    from accounts import quiet_time
+
+    anna, ben, _ = people
+    hour = datetime.now(timezone.utc).hour
+    quiet_time(anna.client, hour, (hour + 2) % 24, "UTC")
+    for age in ("2 days", "1 minute"):
+        run = others_words_read(anna, ben)
+        holds(run, "lumen_notes_create", dict(title=age, body="x"))
+        ended(run)
+        lapse(run, age)
+        native_worker.routine_tick()
+        assert len(turns(run)) == 1
+        assert wakes(run) == ([] if age == "2 days" else [dict(over=False)])
+
+
+def test_the_last_expired_step_reports_her_earlier_answer_too(isolated_database, rust_server, people):
+    anna, ben, _ = people
+    no_quiet(anna.client)
+    run = others_words_read(anna, ben)
+    for title in ("Erste", "Zweite"):
+        holds(run, "lumen_notes_create", dict(title=title, body="x"))
+    ended(run)
+    decide(anna, steps(anna, run)[0])
+    assert len(turns(run)) == 1
+    lapse(run)
+    native_worker.routine_tick()
+    _, woken = turns(run)
+    assert "not allowed in time" in woken["prompt"] and "1 done" in woken["prompt"]
+    assert "nobody answered" not in woken["prompt"] and notes(anna) == ["Erste"]
+
+
+def test_a_routine_finishes_quietly_only_if_still_current_after_quiet_time(isolated_database, rust_server, people):
+    from accounts import quiet_time
+    from test_tool_rights import routine_task
+
+    anna, _, _ = people
+    run = routine_task(anna.client, anna.account, asked=False)
+    holds(run, "lumen_notes_create", dict(title="Abend", body="x"))
+    ended(run)
+    now = datetime.now(timezone.utc)
+    quiet_time(anna.client, now.hour, (now.hour + 2) % 24, "UTC")
+    with connection() as db:
+        db.execute("UPDATE routines SET next_run=now()+interval '1 day' WHERE id=%s", (run["routine_id"],))
+    lapse(run)
+    native_worker.routine_tick()
+    assert wakes(run) == [dict(over=False)] and len(turns(run)) == 1
+    with connection() as db:
+        db.execute("UPDATE routines SET enabled=false WHERE id=%s", (run["routine_id"],))
+    native_worker.routine_tick(now + timedelta(hours=3))
+    assert len(turns(run)) == 1 and wakes(run) == [dict(over=True)]
+
+
+def test_last_expired_step_does_not_delay_a_person_who_just_answered(isolated_database, rust_server, people):
+    from accounts import quiet_time
+
+    anna, ben, _ = people
+    hour = datetime.now(timezone.utc).hour
+    quiet_time(anna.client, hour, (hour + 2) % 24, "UTC")
+    run = others_words_read(anna, ben)
+    for title in ("Geplant", "Noch offen"):
+        holds(run, "lumen_notes_create", dict(title=title, body="x"))
+    ended(run)
+    expired, current = steps(anna, run)
+    with connection() as db:
+        db.execute("UPDATE acts SET expires=now()-interval '1 minute' WHERE id=%s", (expired["id"],))
+    assert decide(anna, current)["state"] == "done"
+    _, woken = turns(run)
+    assert "not allowed in time" in woken["prompt"] and "1 done" in woken["prompt"]
+    native_worker.step("requests")
+    native_worker.routine_tick()
+    assert len(turns(run)) == 2
+
+
+@pytest.mark.parametrize("first", ["expired", "allowed", "undone"])
+def test_the_end_of_a_card_never_invites_repeating_an_expired_or_undone_step(isolated_database, rust_server, people, first):
+    anna, ben, _ = people
+    no_quiet(anna.client)
+    run = others_words_read(anna, ben)
+    for title in ("Angebot", "Kopie"):
+        holds(run, "lumen_notes_create", dict(title=title, body="x"))
+    ended(run)
+    note, rest = steps(anna, run)
+    if first != "expired":
+        assert decide(anna, note)["state"] == "done"
+    if first == "undone":
+        ok(anna.client.post(f"/api/acts/{note['id']}/undo", json={}))
+        decide(anna, rest, False)
+    else:
+        lapse(run)
+        native_worker.routine_tick()
+    _, answer = turns(run)
+    text = answer["prompt"]
+    if first == "expired":
+        assert "Change nothing now" in text and "Finish now" not in text
+    elif first == "allowed":
+        assert "Leave what she declined or did not allow in time" in text
+    else:
+        assert "took it back" in text and "do not make it again" in text
+
+
+@pytest.mark.parametrize("change", ["pause", "edit", "manual"])
+def test_only_an_executable_routine_card_is_reused_and_continued(isolated_database, rust_server, people, change):
+    from test_tool_rights import routine_task
+
+    anna, ben, _ = people
+    first = routine_task(anna.client, anna.account, asked=False, manual_run=change == "manual")
+    args = dict(title="Kisten", body="x")
+    holds(first, "lumen_notes_create", args)
+    card, = steps(anna, first)
+    ended(first)
+    with connection() as db:
+        db.execute("UPDATE routines SET enabled=%s,revision=revision+%s WHERE id=%s",
+                   (change == "edit", int(change == "edit"), first["routine_id"]))
+    other = others_words_read(anna, ben)
+    again = tool_dispatch.invoke(other, "lumen_notes_create", args)
+    if change == "manual":
+        assert again["act"] == card["id"]
+        assert decide(anna, card)["state"] == "done"
+        assert len(turns(first)) == 2
+    else:
+        assert again["act"] != card["id"]
+        assert decide(anna, steps(anna, other)[0])["state"] == "done"
+    assert notes(anna) == ["Kisten"]
+
+
+@pytest.mark.parametrize("when", ["open", "waiting", "expired"])
+def test_deleting_the_routine_ends_the_card_and_any_pending_continuation(isolated_database, rust_server, people, when):
+    from test_tool_rights import routine_task
+
+    anna, _, _ = people
+    no_quiet(anna.client)
+    run = routine_task(anna.client, anna.account, asked=False)
+    holds(run, "lumen_notes_create", dict(title="Still", body="x"))
+    card, = steps(anna, run)
+    if when == "waiting":
+        assert decide(anna, card)["state"] == "done"
+        assert wakes(run) == [dict(over=False)]
+    ended(run)
+    ok(anna.client.delete(f"/api/routines/{run['routine_id']}"))
+    if when == "expired":
+        lapse(run)
+    if when == "open":
+        assert anna.client.post(f"/api/acts/{card['id']}/decision", json=dict(allow=True)).status_code == 409
+    native_worker.routine_tick()
+    assert len(turns(run)) == 1
+    if when == "waiting":
+        assert wakes(run) == [dict(over=True)]
+    else:
+        assert steps(anna, run)[0]["state"] == "declined" and not wakes(run)
+
+
+def test_deleting_a_routine_also_closes_the_card_of_its_next_turn(isolated_database, rust_server, people):
+    from test_tool_rights import routine_task
+
+    anna, _, _ = people
+    no_quiet(anna.client)
+    first = routine_task(anna.client, anna.account, asked=False)
+    holds(first, "lumen_notes_create", dict(title="Erste", body="x"))
+    ended(first)
+    assert decide(anna, steps(anna, first)[0])["state"] == "done"
+    _, reply = turns(first)
+    follow = claimed(reply["id"])
+    assert follow["routine_id"] != first["routine_id"]
+    holds(follow, "lumen_notes_create", dict(title="Zweite", body="x"))
+    ended(follow)
+    card, = steps(anna, follow)
+    ok(anna.client.delete(f"/api/routines/{first['routine_id']}"))
+    assert steps(anna, follow)[0]["state"] == "declined"
+    assert anna.client.post(f"/api/acts/{card['id']}/decision", json=dict(allow=True)).status_code == 409
+    lapse(follow)
+    native_worker.routine_tick()
+    assert len(turns(first)) == 2 and notes(anna) == ["Erste"]
+
+
+@pytest.mark.parametrize("when", ["open", "waiting"])
+def test_deleting_the_routine_leaves_her_own_card_in_its_conversation(isolated_database, rust_server, people, when):
+    """What she asked herself there is not the routine's: her card and the wake of her Erlaubnis stay."""
+    from test_tool_rights import routine_task
+
+    anna, _, _ = people
+    no_quiet(anna.client)
+    run = routine_task(anna.client, anna.account, asked=False)
+    holds(run, "lumen_notes_create", dict(title="Still", body="x"))
+    ended(run)
+    hers = running_task(anna.account, tools_enabled=True, watched=False, conversation_id=run["id"], parent_id=run["id"])
+    holds(hers, "lumen_notes_create", dict(title="Meins", body="x"))
+    card, = steps(anna, hers)
+    if when == "waiting":
+        assert decide(anna, card)["state"] == "done"
+    else:
+        ended(hers)
+    ok(anna.client.delete(f"/api/routines/{run['routine_id']}"))
+    assert steps(anna, run)[0]["state"] == "declined"
+    if when == "open":
+        assert steps(anna, hers)[0]["state"] == "proposed"
+        assert decide(anna, card)["state"] == "done"
+    else:
+        assert wakes(run) == [dict(over=False)]
+    assert notes(anna) == ["Meins"]

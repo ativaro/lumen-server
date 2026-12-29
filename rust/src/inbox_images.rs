@@ -225,7 +225,7 @@ async fn source(tx: &mut RequestTransaction, id: Uuid, index: usize) -> Result<S
         ))
 }
 
-pub(crate) async fn image(
+pub async fn image(
     State(db): State<Database>,
     Path((id, index)): Path<(Uuid, usize)>,
     headers: HeaderMap,

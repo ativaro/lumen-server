@@ -81,6 +81,14 @@ automatic extension to other files. Repeated clock times of an
 interval differ by their UTC instants; calendar starts keep the existing
 one-time wall time semantics and their explicitly chosen IANA time zone.
 
+A condition reads `hour` and `weekday` in the zone of the person who saved the flow (Settings → Me →
+Notifications and quiet hours), kept in `code_library.condition_zone` and never in the stored flow. A new
+name, a star or the bin leaves it, a changed flow takes the zone of who saves it. A schedule and its
+conditions share the schedule's own zone. A flow saved before this column has none and keeps its zones:
+Europe/Zurich, UTC for a message, an appointment or a service event. The editor names the zone where it is
+not the browser's. The contents a flow chooses count their days (due, upcoming) in the same zone, in a run
+and in the preview.
+
 Further event starts of the blocks (folder, Notes, message, appointment and the
 authenticated service inbound) are described in [mobile-code-events.md](mobile-code-events.md).
 A start by an **external event**, after which Lumen is to act over a remote MCP connection,

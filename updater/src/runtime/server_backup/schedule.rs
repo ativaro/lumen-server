@@ -78,7 +78,9 @@ impl TargetState {
         atomic(path, &serde_json::to_vec(self)?)?;
         let id = path.file_stem().and_then(|s| s.to_str()).context(BAD)?;
         let status = json!({"name":self.name,"enabled":self.policy.enabled,"phase":phase,"next":self.next,
-        "warn_at":self.warn_at,"failed":self.failed,"gaps":self.gaps,"probe_failed":self.probe_failed,"damaged":self.damaged});
+        "warn_at":self.warn_at,"failed":self.failed,"gaps":self.gaps,"probe_failed":self.probe_failed,"damaged":self.damaged,
+        // Saved and read, only old snapshots are still there: the notice must not call that a failed backup.
+        "untidy":self.failed && self.error == UNTIDY});
         replace(
             &rt.root.join(format!("updater-api/backup-{id}.json")),
             &serde_json::to_vec(&status)?,
@@ -102,6 +104,10 @@ impl TargetState {
             self.probe_due = now + 604800;
             self.verified = Some(run);
         }
+    }
+    /// A backup this target still owes: one asked for by hand, or the night whose time has come.
+    fn waiting(&self, now: i64) -> bool {
+        self.manual.is_some() || (self.policy.enabled && now >= self.next)
     }
     fn eligible(&self, now: i64) -> bool {
         (self.manual.is_some() && now >= self.retry)
@@ -451,12 +457,18 @@ impl Runtime {
                 continue;
             }
             let rt = self.clone();
+            // Saved and read, only old snapshots wait: a retry that trips over something without a
+            // sentence of its own must not turn that into a failed backup.
+            let tidying = target.error == UNTIDY && !target.waiting(now);
             jobs.insert(
                 path.clone(),
                 tokio::spawn(async move {
                     if let Err(err) = target.attempt(&rt, &path, now).await {
                         target.failed = true;
-                        target.error = browser::night_error(&err);
+                        let said = browser::night_error(&err);
+                        if !(tidying && said.is_empty()) {
+                            target.error = said;
+                        }
                         target.retry = Utc::now().timestamp() + 900;
                         let _ = target.publish(&rt, &path, "failed");
                     }
@@ -598,6 +610,278 @@ esac"#,
         assert_eq!(state.phase, "saving");
         fs::remove_dir_all(&rt.root).unwrap();
     }
+    #[tokio::test]
+    async fn only_the_clean_up_waiting_is_published_as_that() {
+        let (rt, path, _) = saved_night("untidy", &[]);
+        fs::write(path.with_extension("prune"), "prune").unwrap();
+        rt.clone().once().await.unwrap();
+        let name = format!("updater-api/backup-{}.json", "a".repeat(64));
+        let published = || -> Value {
+            serde_json::from_slice(&fs::read(rt.root.join(&name)).unwrap()).unwrap()
+        };
+        assert_eq!(published()["untidy"], true);
+        // The quarter of an hour is over: what the next tick publishes for this restic.
+        let restic = fs::read_to_string(rt.root.join("restic")).unwrap();
+        let again = async |script: String| {
+            fs::write(rt.root.join("restic"), script).unwrap();
+            let mut state = TargetState::read(&path).unwrap();
+            state.retry = 0;
+            atomic(&path, &serde_json::to_vec(&state).unwrap()).unwrap();
+            rt.clone().once().await.unwrap();
+            let status = published();
+            (status["untidy"].clone(), status["failed"].clone())
+        };
+        // A retry that does not even reach the clean-up: the night is saved all the same.
+        let away = restic.replace("cat) cat repository", "cat) exit 1");
+        assert_eq!(again(away).await, (json!(true), json!(true)));
+        // A storage that is another one now has a sentence of its own: the backup is not there.
+        let repository = fs::read(rt.root.join("repository")).unwrap();
+        fs::write(
+            rt.root.join("repository"),
+            json!({"id":"b".repeat(64)}).to_string(),
+        )
+        .unwrap();
+        assert_eq!(again(restic.clone()).await, (json!(false), json!(true)));
+        fs::write(rt.root.join("repository"), repository).unwrap();
+        // Once the clean-up goes through, nothing of it stays.
+        let through = restic.replace("prune) exit 1", "prune) :");
+        assert_eq!(again(through).await, (json!(false), json!(false)));
+        fs::remove_dir_all(&rt.root).unwrap();
+    }
+    #[tokio::test]
+    async fn without_the_proven_stand_nothing_is_cleared() {
+        let (rt, path, mut state) = saved_night("proof-gone", &[]);
+        let (pending, pruned) = (path.with_extension("prune"), rt.root.join("pruned"));
+        let restic = fs::read_to_string(rt.root.join("restic")).unwrap();
+        let restic = restic.replace("prune) exit 1", "prune) echo >> pruned; cat gone");
+        fs::write(rt.root.join("restic"), restic).unwrap();
+        fs::write(rt.root.join("gone"), "").unwrap();
+        // The rehearsed run is none that the storage lists or ever listed, and an old clean-up is still noted.
+        state.verified = Some("b".repeat(64));
+        atomic(&path, &serde_json::to_vec(&state).unwrap()).unwrap();
+        fs::write(&pending, "prune").unwrap();
+        assert_eq!(rt.clone().once().await.unwrap()["attempts"], 1);
+        assert!(!pruned.exists() && !pending.exists());
+        assert!(!TargetState::read(&path).unwrap().failed);
+        // Nothing is left that would start a pass at every tick.
+        assert_eq!(rt.clone().once().await.unwrap()["attempts"], 0);
+        // The commit of the rehearsed run is known but left out, and the storage has it no more: looking that up is
+        // the only `prune` of the pass.
+        let rows = fs::read_to_string(rt.root.join("rows")).unwrap();
+        let rows: Vec<Value> = serde_json::from_str(&rows).unwrap();
+        let commit = rows[0]["id"].as_str().unwrap().to_owned();
+        let later = rows.iter().enumerate().map(|(i, row)| {
+            let mut row = row.clone();
+            row["id"] = json!(format!("{:064x}", i + 10));
+            row["tags"][1] = json!(format!("run:{}", "c".repeat(64)));
+            row
+        });
+        let listed: Vec<Value> = rows[1..].iter().cloned().chain(later).collect();
+        fs::write(rt.root.join("rows"), json!(listed).to_string()).unwrap();
+        fs::write(rt.root.join("gone"), format!("gone {commit}\n")).unwrap();
+        let mut state = TargetState::read(&path).unwrap();
+        state.verified = Some("a".repeat(64));
+        state.next = 1;
+        atomic(&path, &serde_json::to_vec(&state).unwrap()).unwrap();
+        assert_eq!(rt.clone().once().await.unwrap()["attempts"], 1);
+        assert_eq!(fs::read_to_string(&pruned).unwrap().lines().count(), 1);
+        assert!(!pending.exists() && !TargetState::read(&path).unwrap().failed);
+        fs::remove_dir_all(&rt.root).unwrap();
+    }
+    #[tokio::test]
+    async fn finished_is_said_only_while_no_other_backup_is_waiting() {
+        let (rt, path, mut state) = saved_night("untidy-shown", &[]);
+        (state.failed, state.error) = (true, UNTIDY.into());
+        let shown = async |state: &TargetState| {
+            atomic(&path, &serde_json::to_vec(state).unwrap()).unwrap();
+            let status = rt.browser_backup(json!({"action":"status"})).await;
+            status["data"]["targets"][0]["failed"].clone()
+        };
+        let sentence = async || {
+            let status = rt.browser_backup(json!({"action":"status"})).await;
+            status["data"]["targets"][0]["error"].clone()
+        };
+        // Tonight's backup is done, only the clean-up waits.
+        state.next = 2100000000;
+        assert_eq!(shown(&state).await, true);
+        assert_eq!(sentence().await, UNTIDY);
+        // The next night is due, or a person asked for a backup: "finished" is not true of that one.
+        state.next = 1;
+        assert_eq!(shown(&state).await, false);
+        // Without a nightly time nothing is due.
+        state.policy.enabled = false;
+        assert_eq!(shown(&state).await, true);
+        // Nothing tries again by itself then, and the sentence does not say so.
+        let said = sentence().await;
+        let said = said.as_str().unwrap();
+        assert!(said.contains("bei der nächsten Sicherung"), "{said}");
+        state.manual = Some("manual-x".into());
+        assert_eq!(shown(&state).await, false);
+        // While only the clean-up is tried again, the page hears that at every step but the test restore.
+        let phase = async |state: &mut TargetState, step: &str| {
+            state.publish(&rt, &path, step).unwrap();
+            let status = rt.browser_backup(json!({"action":"status"})).await;
+            status["data"]["targets"][0]["phase"].clone()
+        };
+        let busy = tokio::spawn(std::future::pending());
+        rt.backups.lock().await.insert(path.clone(), busy);
+        state.manual = None;
+        assert_eq!(phase(&mut state, "checking").await, "retention");
+        assert_eq!(phase(&mut state, "probe").await, "probe");
+        state.manual = Some("manual-x".into());
+        assert_eq!(phase(&mut state, "checking").await, "checking");
+        // A backup that is not there is named, whatever waits.
+        state.error = String::new();
+        assert_eq!(shown(&state).await, true);
+        fs::remove_dir_all(&rt.root).unwrap();
+    }
+    #[tokio::test]
+    async fn a_listing_that_lacks_a_known_snapshot_costs_nothing() {
+        let (mut rt, sheet) = fixture("short-listing");
+        let signer =
+            crate::runtime::server_backup::tests::installed(Arc::get_mut(&mut rt).unwrap(), 1);
+        let run = |n: u8| format!("{n:064x}");
+        let id = |n: u8, i: usize| format!("{n:032x}{i:032x}");
+        // Three whole runs, a year apart and long expired: the second has had its test restore, the third is newer.
+        let row = |n: u8, i: usize| {
+            json!({"id":id(n, i),"hostname":sheet.host,"time":format!("200{n}-01-01T00:00:00Z"),
+                "tags":["lumen-server",format!("run:{}", run(n)),
+                    format!("part:{}", ["commit", "db", "before", "after"][i])]})
+        };
+        let all: Vec<Value> = (1..=3)
+            .flat_map(|n| (0..4).map(move |i| (n, i)))
+            .map(|(n, i)| row(n, i))
+            .collect();
+        let lists = |left_out: &[String]| {
+            let rows: Vec<&Value> = all
+                .iter()
+                .filter(|row| !left_out.iter().any(|id| row["id"] == **id))
+                .collect();
+            fs::write(rt.root.join("rows"), json!(rows).to_string()).unwrap();
+        };
+        let restic = r#"#!/bin/sh
+case "$7" in
+cat) cat repository;;
+snapshots) cat rows;;
+dump) cat stand.json;;
+forget) case "$*" in *--dry-run*) cat "plan-${11##*:}";; *) echo "$*" >> forgotten;; esac;;
+prune) cat "$9" > expected; cat gone 2>/dev/null; [ ! -e broken ];;
+esac
+"#;
+        fs::write(rt.root.join("restic"), restic).unwrap();
+        fs::write(
+            rt.root.join("stand.json"),
+            json!({"format":1,"release":signer(1),"secret":"c".repeat(64),"database_bytes":0,"contract":{}})
+                .to_string(),
+        )
+        .unwrap();
+        for n in 1..=3 {
+            let remove: Vec<Value> = (0..4)
+                .map(|i| json!({"id":id(n, i),"hostname":sheet.host}))
+                .collect();
+            fs::write(
+                rt.root.join(format!("plan-{}", run(n))),
+                json!([{"remove":remove}]).to_string(),
+            )
+            .unwrap();
+        }
+        let repo = S3::new(&rt, &sheet).unwrap();
+        let (until, proof) = (Utc::now().timestamp() - 86400, run(2));
+        let known = rt
+            .backup_dir()
+            .join(format!("{}.known.ids", sheet.repository));
+        let pending = rt.backup_dir().join(format!("{}.prune", sheet.repository));
+        lists(&[]);
+        repo.runs("today").await.unwrap();
+
+        // The commit of the newest run is missing where the choice of what to keep is made.
+        lists(&[id(3, 0)]);
+        let runs = repo.runs("today").await.unwrap();
+        lists(&[]);
+        let result = repo.retain(until, Some(&proof), &runs).await;
+        assert!(
+            !rt.root.join("forgotten").exists(),
+            "the newest run was chosen for removal"
+        );
+        assert!(result.is_err() && pending.exists());
+        assert!(
+            fs::read_to_string(rt.root.join("expected"))
+                .unwrap()
+                .contains(&id(3, 0))
+        );
+        // The commit of an expired run is missing where it is removed: its parts must not leave without it.
+        let runs = repo.runs("today").await.unwrap();
+        lists(&[id(1, 0)]);
+        assert!(repo.retain(until, Some(&proof), &runs).await.is_err());
+        assert!(!rt.root.join("forgotten").exists());
+
+        // With the whole listing the expired run leaves, and only what `prune` calls gone is struck.
+        lists(&[]);
+        let gone: String = (0..4).map(|i| format!("gone {}\n", id(1, i))).collect();
+        fs::write(rt.root.join("gone"), gone).unwrap();
+        repo.retain(until, Some(&proof), &runs).await.unwrap();
+        assert!(!pending.exists());
+        let forgotten = fs::read_to_string(rt.root.join("forgotten")).unwrap();
+        assert!((0..4).all(|i| forgotten.contains(&id(1, i)) && !forgotten.contains(&id(3, i))));
+        let kept = fs::read_to_string(&known).unwrap();
+        assert!(!kept.contains(&id(1, 0)) && kept.lines().count() == 8);
+        fs::remove_file(rt.root.join("forgotten")).unwrap();
+
+        // Someone removed the second run in the storage itself: `prune` finds that out and the pass goes on.
+        let removed: Vec<String> = (1..=2)
+            .flat_map(|n| (0..4).map(move |i| (n, i)))
+            .map(|(n, i)| id(n, i))
+            .collect();
+        lists(&removed);
+        let runs = repo.runs("today").await.unwrap();
+        // A `prune` that fails strikes nothing, whatever it has said.
+        let gone: String = removed.iter().map(|id| format!("gone {id}\n")).collect();
+        fs::write(rt.root.join("gone"), gone).unwrap();
+        fs::write(rt.root.join("broken"), "").unwrap();
+        assert!(repo.retain(until, Some(&run(3)), &runs).await.is_err());
+        assert_eq!(fs::read_to_string(&known).unwrap().lines().count(), 8);
+        fs::remove_file(rt.root.join("broken")).unwrap();
+        repo.retain(until, Some(&run(3)), &runs).await.unwrap();
+        assert!(!pending.exists() && !rt.root.join("forgotten").exists());
+        assert_eq!(fs::read_to_string(&known).unwrap().lines().count(), 4);
+        drop(repo);
+        fs::remove_dir_all(&rt.root).unwrap();
+    }
+    #[tokio::test]
+    async fn a_snapshot_is_known_from_its_making() {
+        let (rt, sheet) = fixture("made-known");
+        let id = "d".repeat(64);
+        // Even one the run then refuses: the storage holds it.
+        let restic = format!(
+            "#!/bin/sh\necho '{{\"message_type\":\"summary\",\"snapshot_id\":\"{id}\"}}'; exit 3\n"
+        );
+        fs::write(rt.root.join("restic"), restic).unwrap();
+        let repo = S3::new(&rt, &sheet).unwrap();
+        assert!(repo.backup("run:one", "db", &["app"], None).await.is_err());
+        let known = rt
+            .backup_dir()
+            .join(format!("{}.known.ids", sheet.repository));
+        assert_eq!(
+            fs::read_to_string(known).unwrap_or_default(),
+            format!("{id}\n")
+        );
+        drop(repo);
+        fs::remove_dir_all(&rt.root).unwrap();
+    }
+    #[test]
+    fn writers_of_the_known_snapshots_do_not_undo_each_other() {
+        let (rt, sheet) = fixture("known-together");
+        let repo = S3::new(&rt, &sheet).unwrap();
+        std::thread::scope(|scope| {
+            for n in 0..16 {
+                let repo = &repo;
+                scope.spawn(move || repo.known(|ids| _ = ids.insert(n.to_string())).unwrap());
+            }
+        });
+        assert_eq!(repo.known(|_| ()).unwrap().len(), 16);
+        fs::remove_dir_all(&rt.root).unwrap();
+    }
+
     #[tokio::test]
     async fn a_night_with_a_gap_is_not_overdue() {
         let (rt, path, mut state) = saved_night("gap-night", &["External store"]);
@@ -803,9 +1087,17 @@ esac
             assert!(gone.contains(&id(1, i)));
             assert!(!gone.contains(&id(2, i)) && !gone.contains(&id(3, i)));
         }
-        // Of eleven parts, four were forgotten. A storage that lists fewer than the other seven must not cost them.
+        // `prune` gets every ID this service has seen. What it does not call gone stays, forgotten or not.
+        let known = rt
+            .backup_dir()
+            .join(format!("{}.known.ids", sheet.repository));
         let pruned = fs::read_to_string(rt.root.join("pruned")).unwrap();
-        assert!(pruned.trim_end().ends_with("prune --expect-snapshots 7"));
+        assert!(
+            pruned
+                .trim_end()
+                .ends_with(&format!("prune --expect-snapshots {}", known.display()))
+        );
+        assert_eq!(fs::read_to_string(known).unwrap().lines().count(), 11);
         drop(repo);
         fs::remove_dir_all(&rt.root).unwrap();
     }

@@ -27,7 +27,7 @@ pub(crate) const AUDIO_MIMES: &[&str] = &[
     "audio/x-m4a",
     "audio/flac",
 ];
-pub(crate) const APP: ApiError = ApiError(
+pub const APP: ApiError = ApiError(
     StatusCode::FORBIDDEN,
     "Dieser Zugriff ist für die Lumen-App-Sitzung nicht freigegeben.",
 );
@@ -37,7 +37,7 @@ pub(crate) const APP: ApiError = ApiError(
 const KINDS: &str = "(kind IN ('transcription','speech','radio_script','meeting_summary') OR jsonb_exists(engine_trace,'audio')) AND NOT dismissed";
 
 /// The former path grant: Audio Studio sessions only; Mobile only with the listed areas.
-pub(crate) async fn begin(
+pub async fn begin(
     db: &Database,
     headers: &HeaderMap,
     method: &Method,
@@ -130,7 +130,7 @@ pub(crate) async fn reader(tx: &mut RequestTransaction, origin: &str) -> Result<
 }
 
 /// `audio_records.authorize`: Mobile additionally holds its live `media` grant.
-pub(crate) async fn authorize(tx: &mut RequestTransaction, origin: &str) -> Result<(), ApiError> {
+pub async fn authorize(tx: &mut RequestTransaction, origin: &str) -> Result<(), ApiError> {
     if let Device::Mobile(device) = tx.session.device {
         sqlx::query("SELECT lumen_lock_mobile($1,'media')")
             .bind(device)
@@ -151,7 +151,7 @@ pub(crate) async fn processing_access(
     Ok(tx)
 }
 
-pub(crate) async fn processing(
+pub async fn processing(
     State(db): State<Database>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
@@ -264,7 +264,7 @@ pub(crate) async fn metadata(
     Ok(value)
 }
 
-pub(crate) async fn source(
+pub async fn source(
     State(db): State<Database>,
     Path(id): Path<String>,
     uri: Uri,
@@ -341,7 +341,7 @@ pub(crate) async fn source_areas(
     Ok(available)
 }
 
-pub(crate) async fn library(
+pub async fn library(
     State(db): State<Database>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
@@ -380,7 +380,7 @@ pub(crate) async fn library(
     Ok(Json(json!(result)))
 }
 
-pub(crate) async fn tasks(
+pub async fn tasks(
     State(db): State<Database>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
@@ -487,7 +487,7 @@ pub(crate) async fn recording(
     Ok(row)
 }
 
-pub(crate) async fn recording_info(
+pub async fn recording_info(
     State(db): State<Database>,
     Path(id): Path<String>,
     headers: HeaderMap,
@@ -511,7 +511,7 @@ pub(crate) async fn upload_reader(
     reader(tx, origin).await
 }
 
-pub(crate) async fn upload(
+pub async fn upload(
     State(db): State<Database>,
     request: axum::extract::Request,
 ) -> Result<Json<Value>, ApiError> {

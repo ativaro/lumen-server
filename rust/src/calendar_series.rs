@@ -23,7 +23,7 @@ use uuid::Uuid;
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Change {
+pub struct Change {
     operation_id: Uuid,
     revision: i32,
     scope: String,
@@ -114,7 +114,8 @@ async fn locked(
     }
     Ok(row)
 }
-async fn write(
+/// The stored event of `row` becomes `payload`, only while it still stands at the row's revision.
+pub(crate) async fn write(
     tx: &mut RequestTransaction,
     row: &Value,
     payload: Value,
@@ -149,7 +150,7 @@ async fn result(
     Ok(json!({"event":events::public(row,tx.session.id)?,"following":next}))
 }
 
-pub(crate) async fn edit(
+pub async fn edit(
     State(db): State<Database>,
     Path((calendar, id)): Path<(Uuid, Uuid)>,
     headers: HeaderMap,
@@ -391,11 +392,11 @@ pub(crate) async fn apply(
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Undo {
+pub struct Undo {
     operation_id: Uuid,
     revision: i32,
 }
-pub(crate) async fn undo(
+pub async fn undo(
     State(db): State<Database>,
     Path((calendar, id)): Path<(Uuid, Uuid)>,
     headers: HeaderMap,

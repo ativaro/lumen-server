@@ -744,3 +744,26 @@ def test_taking_a_new_version_back_says_why_it_cannot(computer):
     assert removed.status_code == 200, (removed.text, share, member)
     assert why() == "Datei nicht gefunden."
     assert download(owner, new) == AFTER and steps(client, task)[0]["state"] == "done"
+
+
+def test_a_folder_that_waits_for_her_yes_is_said_so_and_the_woken_run_puts_the_file_in(imap_server, monkeypatch, tmp_path):
+    from accounts import no_quiet
+    from test_paired_computer import receipt
+    client, user, mail = mail_with(imap_server, monkeypatch, tmp_path, b"%PDF-1.4 Rechnung")
+    no_quiet(client)
+    first = running_task(user, tools_enabled=True)
+    receipt(first, "lumen_inbox_read", {"area": "mail"})
+    folder = tool_dispatch.invoke(first, "lumen_drive_create_folder", dict(name="Steuer"))["act"]
+    move_in = {"from": mail, "to": dict(place="drive", folder_id=folder)}
+    with pytest.raises(HTTPException) as refusal:
+        tool_dispatch.invoke(first, TOOL, move_in)
+    assert refusal.value.status_code == 409 and "wartet noch" in refusal.value.detail, refusal.value.detail
+    with connection() as db:
+        db.execute("UPDATE tasks SET state='completed',result='Gern.',lease_until=now() WHERE id=%s", (first["id"],))
+    assert client.post(f"/api/acts/{folder}/decision", json=dict(allow=True)).json()["state"] == "done"
+    # The turn her yes woke, as the worker takes it.
+    with connection() as db:
+        woken = db.execute("UPDATE tasks SET state='running',lease_until=now()+interval '10 minutes' WHERE conversation_id=%s AND id<>%s RETURNING *",
+                           (first["conversation_id"], first["id"])).fetchone()
+    saved = tool_dispatch.invoke(woken, TOOL, move_in)
+    assert saved["folder_id"] == folder, saved

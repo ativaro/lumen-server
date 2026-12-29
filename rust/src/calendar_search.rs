@@ -147,7 +147,7 @@ async fn collect(
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Search {
+pub struct Search {
     calendars: Vec<Uuid>,
     start: String,
     end: String,
@@ -186,7 +186,7 @@ fn attendee_text(value: &Value) -> String {
         _ => value.to_string(),
     }
 }
-pub(crate) async fn search(
+pub async fn search(
     State(db): State<Database>,
     headers: HeaderMap,
     Json(body): Json<Search>,
@@ -235,7 +235,7 @@ pub(crate) async fn search_in(
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Availability {
+pub struct Availability {
     calendars: Vec<Uuid>,
     start: String,
     end: String,
@@ -327,7 +327,7 @@ fn free_windows(
     }
     Ok(free)
 }
-pub(crate) async fn availability(
+pub async fn availability(
     State(db): State<Database>,
     headers: HeaderMap,
     Json(body): Json<Availability>,

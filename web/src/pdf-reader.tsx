@@ -168,7 +168,6 @@ export default function Reader({
         render = pdfPage.render({
           canvas: target,
           viewport,
-          annotationMode: 0,
         });
         await render.promise;
         const content = await pdfPage.getTextContent();

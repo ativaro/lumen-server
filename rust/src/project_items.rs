@@ -38,7 +38,7 @@ pub(crate) async fn paired_item(
     Ok((id==project).then(||serde_json::json!({"id":id,"project_id":id,"parent_id":null,"kind":"project","title":collection["title"],"notes":collection["notes"],"goal":"","attachments":[],"depends":[],"done":false,"archived":collection["archived"],"revision":0})))
 }
 
-pub(crate) async fn archive(
+pub async fn archive(
     State(db): State<Database>,
     Path((project, id)): Path<(String, String)>,
     request: Request,
@@ -146,7 +146,7 @@ pub(crate) async fn archive_item(
 }
 
 #[derive(Deserialize)]
-pub(crate) struct Create {
+pub struct Create {
     pub id: Uuid,
     pub parent_id: Uuid,
     pub kind: String,
@@ -166,7 +166,7 @@ pub(crate) async fn insert(
     insert_with_notes(tx, project, body, None).await
 }
 
-pub(crate) async fn insert_with_notes(
+pub async fn insert_with_notes(
     tx: &mut RequestTransaction,
     project: Uuid,
     body: &Create,
@@ -260,7 +260,7 @@ pub(crate) async fn public(
     public_many(tx, vec![row]).await?.pop().ok_or_else(invalid)
 }
 
-pub(crate) async fn public_many(
+pub async fn public_many(
     tx: &mut RequestTransaction,
     mut rows: Vec<SqlJson<Value>>,
 ) -> Result<Vec<Value>, ApiError> {
@@ -352,7 +352,7 @@ pub(crate) async fn public_many(
         .collect())
 }
 
-pub(crate) async fn create(
+pub async fn create(
     State(db): State<Database>,
     Path(project): Path<String>,
     request: Request,

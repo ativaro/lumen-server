@@ -132,7 +132,7 @@ async fn handed<T>(send: &Sender<T>, part: T, within: Duration) -> bool {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Asking {
+pub struct Asking {
     key: String,
 }
 
@@ -144,7 +144,7 @@ fn taped(view: &Value) -> Value {
 }
 
 /// Everything a guest sees. `meeting` only says whether one can be joined.
-pub(crate) async fn look(
+pub async fn look(
     State(db): State<Database>,
     body: Result<Json<Asking>, JsonRejection>,
 ) -> Result<Json<Value>, ApiError> {
@@ -159,7 +159,7 @@ pub(crate) async fn look(
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Writing {
+pub struct Writing {
     key: String,
     text: String,
     /// The page's key for one message: sending it again stores nothing twice.
@@ -167,7 +167,7 @@ pub(crate) struct Writing {
 }
 
 /// A guest writes text, and nothing but text. It starts no run; the members get their Mitteilung.
-pub(crate) async fn write(
+pub async fn write(
     State(db): State<Database>,
     body: Result<Json<Writing>, JsonRejection>,
 ) -> Result<Json<Value>, ApiError> {
@@ -196,14 +196,14 @@ pub(crate) async fn write(
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Fetching {
+pub struct Fetching {
     key: String,
     message: Uuid,
 }
 
 /// The file of one message the guest sees, always as a download that no browser runs. The right is asked again before
 /// every part, so ending the access also ends a download.
-pub(crate) async fn file(
+pub async fn file(
     State(db): State<Database>,
     body: Result<Json<Fetching>, JsonRejection>,
 ) -> Result<Response, ApiError> {
@@ -260,7 +260,7 @@ pub(crate) async fn file(
 
 /// The way into the running meeting of the chat, under one fixed identity that says they are a guest. A guest starts
 /// none.
-pub(crate) async fn meet(
+pub async fn meet(
     State(db): State<Database>,
     headers: HeaderMap,
     body: Result<Json<Asking>, JsonRejection>,
@@ -400,7 +400,7 @@ pub(crate) struct Previewing {
     name: String,
 }
 
-pub(crate) async fn look_ahead(
+pub async fn look_ahead(
     State(db): State<Database>,
     Path(chat): Path<Uuid>,
     request: Request,
@@ -421,7 +421,7 @@ pub(crate) struct Inviting {
     since: i64,
 }
 
-pub(crate) async fn invite(
+pub async fn invite(
     State(db): State<Database>,
     Path(chat): Path<Uuid>,
     request: Request,
@@ -475,7 +475,7 @@ pub(crate) async fn listed(
 }
 
 /// „So sieht Frau Keller es“: any member of the chat, what the guest gets, as far back as the member reads themselves.
-pub(crate) async fn view(
+pub async fn view(
     State(db): State<Database>,
     Path((chat, guest)): Path<(Uuid, Uuid)>,
     headers: HeaderMap,
@@ -497,7 +497,7 @@ pub(crate) async fn view(
 }
 
 /// Ends a guest's access: at once for every request of theirs, and out of the running meeting.
-pub(crate) async fn end(
+pub async fn end(
     State(db): State<Database>,
     Path((chat, guest)): Path<(Uuid, Uuid)>,
     headers: HeaderMap,

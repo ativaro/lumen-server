@@ -2384,6 +2384,11 @@ async fn head_not_allowed() -> impl IntoResponse {
     )
 }
 
+/// `router` for the routes in the program above the library; tests read the declaration of `router` as it is.
+pub fn routes() -> Router<Database> {
+    router()
+}
+
 /// The same handlers serve Lumen sessions (/api) and paired desktop devices (/bridge).
 pub(crate) fn router() -> Router<Database> {
     let mut router = Router::new();

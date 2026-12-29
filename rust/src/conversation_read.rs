@@ -294,7 +294,7 @@ pub(crate) fn receipt(arguments: &Value, result: &Value) -> (String, usize) {
 
 /// The part of a text that begins at character `offset`: as many characters as fit `PART` once
 /// written into a JSON string. The offset of the next part, if the text goes on.
-pub(crate) fn part(text: &str, offset: usize) -> (String, Option<usize>) {
+pub fn part(text: &str, offset: usize) -> (String, Option<usize>) {
     let (mut part, mut room) = (String::new(), PART);
     let mut rest = text.chars().skip(offset).peekable();
     while let Some(&c) = rest.peek() {

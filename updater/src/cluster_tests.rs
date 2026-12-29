@@ -736,16 +736,25 @@ fn millis(cpu: &str) -> u64 {
 
 // The installation and its service.
 
+impl Cluster {
+    pub(crate) fn fixture(origin: &str) -> Self {
+        Self {
+            name: "synthetic".into(),
+            namespace: "space".into(),
+            origin: origin.into(),
+            node: "node".into(),
+            pull_secrets: Value::Null,
+            busy: Mutex::default(),
+        }
+    }
+}
+
 fn service(dir: &Path) -> Runtime {
     let _ = rustls::crypto::ring::default_provider().install_default();
     let mut runtime = Runtime::open(dir.join("root")).unwrap();
     runtime.programs = format!("{}:/usr/bin:/bin", dir.join("bin").display());
     runtime.tick = Duration::from_millis(1);
-    runtime.cluster = Some(Cluster {
-        name: "synthetic".into(),
-        namespace: "space".into(),
-        busy: Mutex::default(),
-    });
+    runtime.cluster = Some(Cluster::fixture("https://home.example.net"));
     runtime.adopt().unwrap();
     let updater = read_world(dir)["updater_pod"].as_str().unwrap().to_owned();
     runtime.itself = Some(Itself {

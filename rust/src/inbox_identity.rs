@@ -4,7 +4,7 @@ use base64::Engine;
 use serde_json::Value;
 use subtle::ConstantTimeEq;
 
-pub(crate) fn address(raw: &str) -> Result<&str, ApiError> {
+pub fn address(raw: &str) -> Result<&str, ApiError> {
     if raw.len() > 254
         || raw
             .bytes()

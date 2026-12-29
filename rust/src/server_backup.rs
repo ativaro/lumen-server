@@ -37,7 +37,7 @@ pub(crate) async fn request(data: Value) -> Result<Value, ApiError> {
     }
 }
 
-pub(crate) async fn endpoint(
+pub async fn endpoint(
     State(db): State<Database>,
     headers: HeaderMap,
     method: Method,

@@ -15,7 +15,7 @@ pub(crate) fn invalid() -> ApiError {
         "Der Kalender enthält ungültige oder nicht expandierte Termine.",
     )
 }
-pub(crate) fn property<'a>(
+pub fn property<'a>(
     event: &'a Component<'a>,
     name: &str,
 ) -> Result<Option<&'a Property<'a>>, ApiError> {
@@ -34,12 +34,12 @@ fn text(event: &Component<'_>, name: &str, limit: usize) -> Result<String, ApiEr
         .map(|p| p.val.as_str().chars().take(limit).collect())
         .unwrap_or_default())
 }
-pub(crate) enum Moment {
+pub enum Moment {
     Date(Date),
     Time(DateTime, Option<TimeZone>),
 }
 impl Moment {
-    pub(crate) fn value(&self) -> Result<String, ApiError> {
+    pub fn value(&self) -> Result<String, ApiError> {
         match self {
             Self::Date(value) => Ok(value.to_string()),
             Self::Time(value, None) => Ok(value.to_string()),
@@ -57,7 +57,7 @@ impl Moment {
             }
         }
     }
-    pub(crate) fn add(&self, span: Span) -> Result<Self, ApiError> {
+    pub fn add(&self, span: Span) -> Result<Self, ApiError> {
         match self {
             Self::Date(v) => Ok(Self::Date(v.checked_add(span).map_err(|_| invalid())?)),
             Self::Time(v, z) => Ok(Self::Time(
@@ -85,10 +85,7 @@ fn naive(p: &Property<'_>) -> Result<Moment, ApiError> {
         .map_err(|_| invalid())?;
     Ok(Moment::Time(civil, None))
 }
-pub(crate) fn moment(
-    p: &Property<'_>,
-    zones: &HashMap<String, TimeZone>,
-) -> Result<Moment, ApiError> {
+pub fn moment(p: &Property<'_>, zones: &HashMap<String, TimeZone>) -> Result<Moment, ApiError> {
     let Moment::Time(civil, _) = naive(p)? else {
         return naive(p);
     };

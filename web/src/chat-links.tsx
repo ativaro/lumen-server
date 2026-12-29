@@ -183,14 +183,28 @@ export function LinkCard({ card, onClick, drag, at, from }: { card: Card; onClic
   </Way>;
 }
 
-type Shared = { id: string; seq: number; sender: string; created: string; file: { name: string; size: number } | null; links: Card[] };
-type SharedPage = { messages: Shared[]; more: boolean; names: Record<string, string> };
+/** A picture of a chat as the viewer shows it. `message`: the one it stands in, by id. */
+export type Picture = { src: string; name: string; mime: string; message: string };
+/** The pictures of one message, as it shows them: its own, then those of the Drive its sender lets be read there. */
+export function picturesOf(chat: string, message: string, file: { name: string; mime?: string } | null | undefined, links: Card[]): Picture[] {
+  const at = `/api/chats/${chat}/messages/${message}`;
+  return [
+    ...file ? [{ src: at + "/file", name: file.name, mime: file.mime ?? "", message }] : [],
+    ...links.filter(link => link.kind === "file" && link.read).map(link => ({ src: `${at}/things/file/${link.id}/content`, name: link.title!, mime: link.mime ?? "", message })),
+  ].filter(row => /^image\/(png|jpeg|webp|gif)$/.test(row.mime));
+}
 
-/** "Geteiltes" in a chat's info: the files and references of its messages, newest first, each leading to its message.
- *  Read when opened, and again, as far as it had got, when `version` says that what the chat shows of them changed. */
-export function SharedList({ chat, version, nameOf, named, jump }: { chat: string; version: string; nameOf: (id: string) => string;
-  named: (names: Record<string, string>) => void; jump: (message: string) => void }) {
-  const [open, setOpen] = useState(false), [found, setFound] = useState<SharedPage>(), [failed, setFailed] = useState(false);
+type Shared = { id: string; seq: number; sender: string; created: string; file: { name: string; size: number; mime: string } | null; links: Card[] };
+export type SharedPage = { messages: Shared[]; more: boolean; names: Record<string, string> };
+
+/** "Geteiltes" in a chat's info: the files and references of its messages, newest first, each leading to its message;
+ *  a picture opens large first (`look`, with all of the list), and the viewer leads on to its message.
+ *  Read when opened, and again, as far as it had got, when `version` says that what the chat shows of them changed.
+ *  `kept`: what had been read when she jumped out of it; it stands again at once, open. */
+export function SharedList({ chat, version, nameOf, named, jump, look, relook, kept }: { chat: string; version: string; nameOf: (id: string) => string;
+  named: (names: Record<string, string>) => void; jump: (message: string, found: SharedPage, entry: Element) => void;
+  look: (at: Picture, among: Picture[], show: (message: string) => void) => void; relook: (among: Picture[]) => void; kept?: SharedPage }) {
+  const [open, setOpen] = useState(!!kept), [found, setFound] = useState(kept), [failed, setFailed] = useState(false);
   // Of two reads under way the later one counts.
   const asked = useRef(0);
   async function read(before?: number) {
@@ -210,26 +224,32 @@ export function SharedList({ chat, version, nameOf, named, jump }: { chat: strin
     } catch { if (turn === asked.current) setFailed(true); }
   }
   useEffect(() => { if (open) void read(); }, [open, chat, version]);
+  const pictures = found?.messages.flatMap(row => picturesOf(chat, row.id, row.file, row.links)) ?? [];
+  // A viewer opened here steps through what the list holds now: a picture that has left it leaves the viewer too.
+  useEffect(() => { if (found) relook(pictures); }, [found]);
   const rows = found?.messages.flatMap(row => {
     // „Freigabe beendet“ and „Nie freigegeben“: what can be read or shared here tells them apart; a folder is Drive's.
     const state = (link: Card) => [
       link.ended && !link.readable ? tr("Freigabe beendet.") : link.blind && link.share !== undefined && link.kind !== "folder" ? tr("Nicht freigegeben.") : "",
       link.blind ? unseenSaid(link.blind.map(nameOf)) : "",
     ].filter(Boolean).join(" ");
-    const item = (key: string, icon: ReactNode, title: string, kept: string, locked?: boolean, note?: string) =>
-      <button type="button" key={key} className={"lk-card" + (locked ? " locked" : "")} onClick={() => jump(row.id)}>
+    const item = (key: string, icon: ReactNode, title: string, kept: string, locked?: boolean, note?: string, path?: string) =>
+      <button type="button" key={key} className={"lk-card" + (locked ? " locked" : "")} onClick={event => {
+        const entry = event.currentTarget, at = path && pictures.find(picture => picture.src === `/api/chats/${chat}/messages/${row.id}/${path}`);
+        if (at) look(at, pictures, message => jump(message, found!, entry)); else jump(row.id, found!, entry);
+      }}>
         {icon}<span><b>{title}</b><small>{[kept, tr("von {0}").replace("{0}", () => nameOf(row.sender)), when(row.created)].filter(Boolean).join(" · ")}</small>{note && <small>{note}</small>}</span>
       </button>;
     return [
-      row.file && item(row.id, <FileText size={20} aria-hidden="true" />, row.file.name, bytes(row.file.size)),
+      row.file && item(row.id, <FileText size={20} aria-hidden="true" />, row.file.name, bytes(row.file.size), false, "", "file"),
       // In a window of Lumen Desktop locked may only mean that the window lacks that app's right, as `LinkCard` says.
       ...row.links.map((link, at) => link.locked
         ? item(row.id + at, <Lock size={20} aria-hidden="true" />, tr(isDesktopPresentation() ? "In diesem Fenster nicht zu sehen" : "Inhalt, den du nicht sehen darfst"), "", true)
-        : item(row.id + at, <AppSign kind={link.kind!} />, titleSaid(link), tr(appOf(link.kind!).name), false, state(link))),
+        : item(row.id + at, <AppSign kind={link.kind!} />, titleSaid(link), tr(appOf(link.kind!).name), false, state(link), `things/file/${link.id}/content`)),
     ];
   });
   return <section className="lk-in lk-shared">
-    <details onToggle={event => setOpen(event.currentTarget.open)}>
+    <details open={open} onToggle={event => setOpen(event.currentTarget.open)}>
       <summary>{tr("Geteiltes")}</summary>
       <div>
         {!found && !failed && <Loading />}
@@ -310,7 +330,8 @@ export const NoChat = ({ start, disabled }: { start: () => void; disabled?: bool
  * takes one line there. With `share` off the thing is not offered to a chat, and without a place there is no block.
  * A window of Lumen Desktop knows its own app only, so it leaves this out, and so does a phone without the right
  * "chat". */
-export function InChat({ kind, id, title, closed, share: offer = true }: { kind: Kind; id: string; title: string; closed?: boolean; share?: boolean }) {
+export function InChat({ kind, id, title, closed, share: offer = true, meeting }: { kind: Kind; id: string; title: string; closed?: boolean; share?: boolean;
+  /** The chat a meeting's calendar entry belongs to: named here when she sees it. */ meeting?: string }) {
   const [data, setData] = useState<Places | null>(null), [picking, setPicking] = useState(false), [error, setError] = useState("");
   const [ended, setEnded] = useState(0);
   const away = isDesktopPresentation();
@@ -356,7 +377,12 @@ export function InChat({ kind, id, title, closed, share: offer = true }: { kind:
           </button>
           {first(place) && <p className="lk-unseen"><span>{tr("Dort lesbar")}</span><button type="button" className="secondary" onClick={() => stop(place)}>{tr("Nicht mehr lesen lassen")}</button></p>}
         </Fragment>)}
-        {!data.places.length && <small>{tr("Noch in keinem Chat, den du siehst.")}</small>}
+        {meeting && data.chats.some(row => row.id === meeting) && !data.places.some(place => place.chat === meeting) &&
+          <button type="button" className="lk-card" onClick={() => openPage("chat", { kind: "chat", id: meeting })}>
+            <AppIcon name="chat" size={26} />
+            <span><b>{nameOf(meeting)}</b><small>{tr("Besprechung")}</small></span>
+          </button>}
+        {!data.places.length && !meeting && <small>{tr("Noch in keinem Chat, den du siehst.")}</small>}
         {offer && <button type="button" className="secondary" onClick={() => setPicking(true)}>{tr("In Chat teilen")}</button>}
       </div>
     </details>

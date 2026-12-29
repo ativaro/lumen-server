@@ -664,7 +664,7 @@ fn catalogue(data: &Value) -> Result<Vec<Value>, ApiError> {
     Ok(out)
 }
 
-pub(crate) async fn get(
+pub async fn get(
     State(db): State<Database>,
     uri: Uri,
     headers: HeaderMap,
@@ -697,7 +697,7 @@ pub(crate) async fn get(
 }
 /// The models of what stands in the form. The page ends the request when she changes it, which must free her for
 /// the next (`telemetry::with_the_page`).
-pub(crate) async fn preview(
+pub async fn preview(
     State(db): State<Database>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
@@ -727,10 +727,7 @@ async fn preview_run(db: Database, request: Request) -> Result<Json<Value>, ApiE
 
 /// The check of a connection, then its saving: "Abbrechen" of the page ends the request, and a connection that was
 /// cancelled must not be saved after it (`telemetry::with_the_page`).
-pub(crate) async fn setup(
-    State(db): State<Database>,
-    request: Request,
-) -> Result<Json<Value>, ApiError> {
+pub async fn setup(State(db): State<Database>, request: Request) -> Result<Json<Value>, ApiError> {
     crate::telemetry::with_the_page(setup_run(db, request)).await
 }
 
@@ -836,7 +833,7 @@ async fn setup_run(db: Database, request: Request) -> Result<Json<Value>, ApiErr
 
 /// Whether the account's catalogue holds `model`. `seat`: the task's route took the person's own key of the
 /// desktop, which the check, that opens its own transactions with the same headers, must take as well.
-pub(crate) async fn available(
+pub async fn available(
     db: &Database,
     headers: &HeaderMap,
     model: &str,
@@ -966,10 +963,7 @@ impl crate::engine_response::Observer for Probe {
 
 /// The same for a connection beside the conversation's own, the image model (`/api/provider/vision`) or the replacement
 /// model (`/api/provider/fallback`): listing its models (POST) or checking it and saving it (PUT).
-pub(crate) async fn beside(
-    State(db): State<Database>,
-    request: Request,
-) -> Result<Json<Value>, ApiError> {
+pub async fn beside(State(db): State<Database>, request: Request) -> Result<Json<Value>, ApiError> {
     crate::telemetry::with_the_page(beside_run(db, request)).await
 }
 

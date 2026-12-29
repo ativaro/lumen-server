@@ -22,7 +22,7 @@ fn data() -> &'static Value {
 }
 #[derive(Deserialize)]
 #[serde(default)]
-pub(crate) struct Selection {
+pub struct Selection {
     pub identity: String,
     pub mode: String,
     pub area: String,
@@ -108,7 +108,7 @@ pub(crate) async fn tool(tx: &mut RequestTransaction, arguments: Value) -> Resul
     )
     .await
 }
-pub(crate) async fn rules(
+pub async fn rules(
     State(db): State<Database>,
     Query(mut query): Query<Selection>,
     headers: HeaderMap,
@@ -119,7 +119,7 @@ pub(crate) async fn rules(
     tx.commit().await?;
     Ok(Json(value))
 }
-pub(crate) async fn tasks(
+pub async fn tasks(
     State(db): State<Database>,
     Query(mut query): Query<Selection>,
     headers: HeaderMap,

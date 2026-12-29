@@ -6,16 +6,19 @@ click in her browser. Connections that exist when this arrives start their 30 da
 import hashlib
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 import pytest
 from fastapi import HTTPException
+from fastapi.testclient import TestClient
 
 import database
 import native_worker
 import tool_dispatch
 from accounts import no_quiet
 from database import connection
+from gateway_app import app
 from test_auth import account
 from test_desktop_app_session import RENEW
 from test_desktop_seat import app_session, asked, bearer, listed, pair, send, task
@@ -264,6 +267,8 @@ def test_lumen_promises_no_wake_where_nothing_is_woken_any_more(isolated_databas
     there = {"parent_id": str(program["id"])}
     kept = hers(there)
     made = tool_dispatch.invoke(kept, "lumen_wake", wake)
+    rest = tool_dispatch.invoke(kept, "lumen_wake", {**wake, "titel": "Ruhe", "ruhe_durch": [],
+        "bis": (datetime.now(timezone.utc) + timedelta(hours=2)).isoformat()})
     finish(kept["id"])
     assert owner.delete(f"/api/devices/{desktop['id']}").status_code == 200
     # A refused call ends the tools of its turn, so each is one of its own.
@@ -274,10 +279,36 @@ def test_lumen_promises_no_wake_where_nothing_is_woken_any_more(isolated_databas
             tool_dispatch.invoke(turn, "lumen_wake", call)
         finish(turn["id"])
     with connection() as db:
-        assert db.execute("SELECT count(*) n FROM routines").fetchone()["n"] == 1
+        assert db.execute("SELECT count(*) n FROM routines").fetchone()["n"] == 2
+    # A quiet time wakes nobody, so it can still be changed.
+    kept = hers({"parent_id": str(kept["id"])})
+    tool_dispatch.invoke(kept, "lumen_wake", {"action": "change", "id": rest["id"], "titel": "Ruhe am Abend"})
+    finish(kept["id"])
     # What is set can still be ended there, and a new conversation takes the reminder.
     tool_dispatch.invoke(hers({"parent_id": str(kept["id"])}), "lumen_wake", {"action": "end", "id": made["id"]})
     assert tool_dispatch.invoke(hers({}), "lumen_wake", wake)["id"] != made["id"]
+
+
+def test_an_event_from_outside_stops_a_wake_there_and_she_learns_it_once(isolated_database, rust_server, monkeypatch, tmp_path):
+    monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
+    owner, _ = account()
+    no_quiet(owner)
+    desktop = exported(owner)
+    program = running(desktop["token"])
+    wake = tool_dispatch.invoke(program, "lumen_wake", {"action": "set", "titel": "Klingel", "auftrag": "Sieh nach.", "on": "external"})
+    finish(program["id"])
+    saved = next(r for r in owner.get("/api/routines").json() if r["id"] == wake["id"])
+    key = owner.post(f"/api/routines/{wake['id']}/event-key", json={"revision": saved["revision"]}).json()
+    assert owner.delete(f"/api/devices/{desktop['id']}").status_code == 200
+    remote, sender = TestClient(app), {"Authorization": "Bearer " + key["token"]}
+    for bell in ("bell-1", "bell-2"):
+        # An ended wake answers like a wrong key.
+        assert remote.post(urlsplit(key["url"]).path, json={"id": bell, "event": "klingel", "data": {}}, headers=sender).status_code == 401
+    with connection() as db:
+        assert db.execute("SELECT count(*) n FROM tasks WHERE routine_id=%s", (wake["id"],)).fetchone()["n"] == 0
+        assert not db.execute("SELECT enabled FROM routines WHERE id=%s", (wake["id"],)).fetchone()["enabled"]
+        told = db.execute("SELECT title,body FROM notifications WHERE source_key=%s", (f"wake.stopped:{wake['id']}",)).fetchall()
+    assert [notice["title"] for notice in told] == ["„Klingel“ angehalten"] and "neues Gespräch" in told[0]["body"]
 
 
 def test_a_repeat_of_what_she_asked_while_it_was_over_is_watched_once_she_confirmed(isolated_database, rust_server):
@@ -338,3 +369,49 @@ def test_existing_connections_start_their_thirty_days_with_the_update(before_296
     with connection() as db:
         assert db.execute(stored).fetchone() == before, "an existing row or its table was rewritten"
         assert thirty_days(db.execute("SELECT confirmed_until-now() AS left_over FROM devices WHERE id=%s", (device,)).fetchone()["left_over"])
+
+
+@pytest.mark.parametrize("path", ["answer", "expiry", "dependent", "disconnect before answer",
+                                   "disconnect before expiry", "disconnect before tick"])
+def test_a_program_card_never_outlives_the_rights_of_its_desktop(isolated_database, rust_server, path):
+    from test_woken_after_allowed import lapse as expire_card, turns, wakes
+
+    owner, user = account()
+    no_quiet(owner)
+    desktop = owner.post("/api/devices", json=dict(name="Programm", capabilities=["tasks", "notes", "projects"])).json()
+    program = running(desktop["token"])
+    if path == "dependent":
+        parent = native_worker.running_task(user, watched=False)
+        project = tool_dispatch.invoke(parent, "lumen_project_create", dict(title="Umzug"))
+        finish(parent["id"])
+        card = tool_dispatch.invoke(program, "lumen_project_task_create", dict(project_id=project["id"], title="Packen"))
+    else:
+        card = tool_dispatch.invoke(program, "lumen_project_create", dict(title="Frist"))
+    assert card["done"] is False
+    finish(program["id"])
+    if path == "disconnect before tick":
+        expire_card(program)
+        assert wakes(program) == [dict(over=False)]
+    if path.startswith("disconnect"):
+        assert owner.delete(f"/api/devices/{desktop['id']}").status_code == 200
+    if path.endswith("expiry"):
+        expire_card(program)
+    if path.endswith("answer"):
+        reply = owner.post(f"/api/acts/{card['act']}/decision", json=dict(allow=True))
+        assert reply.json()["state"] == ("done" if path == "answer" else "failed")
+    if path == "dependent":
+        owner.post(f"/api/acts/{project['act']}/decision", json=dict(allow=False)).raise_for_status()
+    native_worker.routine_tick()
+    native_worker.routine_tick()
+    with connection() as db:
+        made = db.execute("SELECT id FROM project_collections WHERE id=%s", (card["id"],)).fetchone()
+    assert bool(made) == (path == "answer")
+    if path.startswith("disconnect"):
+        assert len(turns(program)) == 1
+        assert wakes(program) == ([dict(over=True)] if path == "disconnect before tick" else [])
+        if path != "disconnect before answer":
+            with connection() as db:
+                assert db.execute("SELECT decided=expires AS expired FROM acts WHERE id=%s", (card["act"],)).fetchone()["expired"]
+    else:
+        _, after = turns(program)
+        assert str(after["tool_device_id"]) == desktop["id"]

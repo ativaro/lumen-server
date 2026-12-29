@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use sqlx::types::Json as SqlJson;
 use uuid::Uuid;
 
-pub(crate) fn public(row: Value) -> Value {
+pub fn public(row: Value) -> Value {
     let row = crate::drive::public_row(SqlJson(row));
     [
         "id",
@@ -42,7 +42,7 @@ async fn begin(
     Ok(db.begin(headers, method, Scope::Area("inbox")).await?)
 }
 
-pub(crate) async fn settings(
+pub async fn settings(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
@@ -134,7 +134,7 @@ pub(crate) async fn target(
     };
     Ok(allowed.0)
 }
-pub(crate) async fn edit(
+pub async fn edit(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     request: Request,
@@ -234,10 +234,7 @@ struct NewAccount {
     #[serde(default)]
     preferences: Preferences,
 }
-pub(crate) async fn create(
-    State(db): State<Database>,
-    request: Request,
-) -> Result<Json<Value>, ApiError> {
+pub async fn create(State(db): State<Database>, request: Request) -> Result<Json<Value>, ApiError> {
     let (headers, value, slot) =
         crate::notes::input(&db, request, 100000, Some(Scope::Area("inbox")), "inbox").await?;
     let body: NewAccount = serde_json::from_value(value).map_err(|_| invalid())?;
@@ -374,7 +371,7 @@ pub(crate) async fn connect_pair(
     account_sign_in::keep_approved(tx, Store::Mail, &result.0).await?;
     Ok(public(result.0))
 }
-pub(crate) async fn revoke(
+pub async fn revoke(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
@@ -398,7 +395,7 @@ pub(crate) async fn revoke(
         tx.commit().await?;Ok(Json(json!({"ok":true})))
     }).await
 }
-pub(crate) async fn targets(
+pub async fn targets(
     State(db): State<Database>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
@@ -496,7 +493,7 @@ async fn probe(
     .await;
     result.is_ok()
 }
-pub(crate) async fn check(
+pub async fn check(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,

@@ -209,39 +209,50 @@ impl super::ToolCall {
         receipt: Uuid,
     ) -> Result<(), crate::api::ApiError> {
         let (task, generation) = self.run().ok_or(Error::Scope)?;
-        let tx = &mut self.request;
+        self.request
+            .bind_code_wake(db.origin(), task, wake, Some((generation, receipt)))
+            .await
+    }
+}
+
+impl RequestTransaction {
+    /// The clock can also be delegated the receipt of the card just settled for this turn.
+    pub(crate) async fn bind_code_wake(
+        &mut self,
+        server: &str,
+        task: Uuid,
+        wake: Uuid,
+        proof: Option<(i32, Uuid)>,
+    ) -> Result<(), crate::api::ApiError> {
         let source: Option<(Uuid, String)> =
             sqlx::query_as("SELECT entry_id,session_id FROM code_native_turns WHERE task_id=$1")
                 .bind(task)
-                .fetch_optional(tx.connection())
+                .fetch_optional(self.connection())
                 .await?;
         let Some((entry, session)) = source else {
             return Ok(());
         };
-        crate::code_runtime::turn_origin(tx, task, entry).await?;
+        crate::code_runtime::turn_origin(self, task, entry).await?;
         let lineage =
-            crate::code_runtime::turn_materials(tx, db.origin(), entry, Some(&session), None)
-                .await?;
-        sqlx::query("RESET ROLE").execute(tx.connection()).await?;
+            crate::code_runtime::turn_materials(self, server, entry, Some(&session), None).await?;
+        sqlx::query("RESET ROLE").execute(self.connection()).await?;
         let saved = sqlx::query_scalar::<_, bool>("SELECT lumen_record_code_wake($1,$2,$3,$4,$5)")
             .bind(task)
-            .bind(generation)
-            .bind(receipt)
+            .bind(proof.map(|(generation, _)| generation))
+            .bind(proof.map(|(_, receipt)| receipt))
             .bind(wake)
             .bind(lineage)
-            .fetch_one(tx.connection())
+            .fetch_one(self.connection())
             .await;
         sqlx::query("SET LOCAL ROLE lumen_app")
-            .execute(tx.connection())
+            .execute(self.connection())
             .await?;
         if !saved? {
             return Err(Error::Scope.into());
         }
         Ok(())
     }
-}
 
-impl RequestTransaction {
     /// Before either a look or its turn, lock the Code project of the conversation, if any.
     pub(crate) async fn woken_project(
         &mut self,

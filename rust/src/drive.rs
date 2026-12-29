@@ -18,7 +18,7 @@ use crate::{
     photo_places::CELL,
 };
 
-pub(crate) async fn browse(
+pub async fn browse(
     State(database): State<Database>,
     uri: Uri,
     headers: HeaderMap,
@@ -168,7 +168,7 @@ pub(crate) async fn browse(
     ))
 }
 
-pub(crate) fn public_row(SqlJson(mut row): SqlJson<Value>) -> Value {
+pub fn public_row(SqlJson(mut row): SqlJson<Value>) -> Value {
     // Direct responses to project and photo creation also pass through this projection.
     if row.get("generation").is_some() {
         crate::task_read::hide_sources(&mut row);
@@ -206,7 +206,7 @@ pub(crate) fn public_row(SqlJson(mut row): SqlJson<Value>) -> Value {
     row
 }
 
-pub(crate) async fn web_inventory(
+pub async fn web_inventory(
     State(database): State<Database>,
     uri: Uri,
     headers: HeaderMap,
@@ -217,7 +217,7 @@ pub(crate) async fn web_inventory(
     inventory(request, &uri, false).await.map(Json)
 }
 
-pub(crate) async fn bridge_inventory(
+pub async fn bridge_inventory(
     State(database): State<Database>,
     uri: Uri,
     headers: HeaderMap,
@@ -266,13 +266,13 @@ async fn change_position(
 // the exact version or folder, and may only confirm its own private events.
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Missing {
+pub struct Missing {
     cursor: String,
     files: Vec<Uuid>,
     folders: Vec<Uuid>,
 }
 
-pub(crate) async fn confirm_purges(
+pub async fn confirm_purges(
     State(database): State<Database>,
     headers: HeaderMap,
     Json(mut query): Json<Missing>,
@@ -313,7 +313,7 @@ pub(crate) async fn confirm_purges(
     Ok(([("cache-control", "no-store")], Json(result)))
 }
 
-pub(crate) async fn changes(
+pub async fn changes(
     State(database): State<Database>,
     uri: Uri,
     headers: HeaderMap,
@@ -566,7 +566,7 @@ impl serde_json::ser::Formatter for CursorFormat {
     }
 }
 
-pub(crate) async fn search(
+pub async fn search(
     State(database): State<Database>,
     uri: Uri,
     headers: HeaderMap,

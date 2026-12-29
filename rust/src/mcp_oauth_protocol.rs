@@ -4,7 +4,7 @@ use axum::http::HeaderMap;
 use serde_json::Value;
 use std::collections::BTreeMap;
 
-pub(crate) fn origin(value: &str) -> Result<String, ApiError> {
+pub fn origin(value: &str) -> Result<String, ApiError> {
     let offset = value.find("://").ok_or_else(denied)? + 3;
     let end = value[offset..]
         .find(['/', '?', '#'])
@@ -240,7 +240,7 @@ pub(crate) fn rights(value: &Value) -> Option<Vec<String>> {
 }
 
 /// Right names a person or an app may set: scope tokens of RFC 6749, a bounded number of them.
-pub(crate) fn right_names(list: &[String]) -> Result<(), ApiError> {
+pub fn right_names(list: &[String]) -> Result<(), ApiError> {
     let token = |name: &String| {
         !name.is_empty()
             && name

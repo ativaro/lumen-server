@@ -56,7 +56,7 @@ function statusDetail(task: Task) {
       return "Der Auftrag wird auf dem verbundenen Desktop ausgeführt.";
     case "waiting_approval":
       return waitsForPart(task)
-        ? "Dieser Lauf wartet, bis seine Teilaufträge fertig sind, und macht danach selbst weiter."
+        ? "Dieser Lauf wartet, bis die angestoßene Arbeit fertig ist, und macht danach selbst weiter."
         : "Dieser Auftrag wartet auf deine Entscheidung. Nach sieben Tagen ohne Antwort gilt sie als abgelehnt.";
     case "paused":
       return "Die Ausführung ist angehalten.";

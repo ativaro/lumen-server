@@ -465,7 +465,7 @@ field for it, and the run path does not branch on it. That a task is a subtask i
   single place). After the first subtask of a step only further subtasks start (`Tools::asking`), and the run ends its
   exchange when the engine's step is over (`taskexec_resume::step_over`: no call open and the answer that made them
   has ended, so that a call that appears a moment later is not cut off) and waits with its session (`waiting_approval`,
-  like for a Yes; the wait announces nothing to the person when no request of hers is open). A request that waits for
+  like for a Yes; the wait announces nothing to the person when nothing of hers is open). A request that waits for
   the person's Yes stops further subtasks as it stops every call. Depth one, and no number of subtasks of their own:
   what bounds them are the rules of every run and task (500 writes of a run; 20 open tasks and 100 new ones an hour per
   account; the daily budget below). They queue like any task and run as many at once as the worker has places
@@ -485,13 +485,21 @@ field for it, and the run path does not branch on it. That a task is a subtask i
 - **Result.** The run continues in its session and `notice` tells it what its subtasks answered, in the order they were
   handed over: only the answer text of a completed one, as data and a JSON string, at most `RESULT_LIMIT` characters
   each (the one limit of what a tool answers); of a failed, limited, stopped or interrupted one the reason. The run decides itself what comes next.
-- **State words.** A run that waits for a subtask has the state `waiting_approval` (it waits like for a Yes), and every row
+- **Waiting for other work.** `lumen_wait` with `task` (the id of a task of the person that is no run itself, such as a
+  transcription or speech) notes it on the run (`engine_trace.awaits`, migration 486: `lumen_waits_for`), and the run
+  waits exactly like for a subtask: no lease, no place of the queue, no connection, no notice of its own (a change the
+  run holds for her Yes is announced when the wait begins, with the notice of its end). The model decides whether
+  it needs the result; the server plans nothing. The notice on return carries kind, id, state and reason, never a title
+  or a word of the result, which is read by its tool and stays foreign. Stopping the waiting run leaves the work
+  running; a manually paused job is not ended, so the run waits for it. A run is not waited for, so no two wait for each
+  other. A question standing in a chat waits for nothing of the person's own.
+- **State words.** A run that waits for work has the state `waiting_approval` (it waits like for a Yes), and every row
   of a task (the list, the conversations, the history and the full row) says what it waits for: `waits_for_part`. It is
   true from the hand-over until the clock continues the run (`subtask::tick`: the subtask has ended, the run is queued
   in its next generation, a matter of seconds), one definition with the same condition as the clock
   (`task_read::waits_for_part!`): a request of a service that waits for her Yes, or a Yes asked for in a later
   generation, shows as a Yes. The web names it
-  "Wartet auf Teilaufträge" in the list, the history of a conversation, the Infrastructure app, the notes and the
+  "Wartet, bis die Arbeit fertig ist" in the list, the history of a conversation, the Infrastructure app, the notes and the
   detail (`stateLabel`). Desktop and Mobile are other source trees: they get `state: "waiting_approval"` and
   `waits_for_part: true`, and show „Wartet auf Freigabe“ until they read the second value.
 - **Source evidence.** The full detail routes return `quellen` on each visible entry of `parts` and on

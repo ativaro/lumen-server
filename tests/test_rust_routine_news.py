@@ -561,6 +561,14 @@ def test_mail_arrival_needs_consent_to_link_the_exact_message_and_undo_keeps_it(
         assert owner.post(path + "/undo").json()["state"] == "undone"
     assert link_rows(project) == [] and reference(user, cfg, 4) == mail
     end(started)
+    # Her answer came while the run was still busy. Only its continuation is due,
+    # never another delivery of the same message to the routine.
+    assert clock() == 1
+    with connection() as db:
+        follow, = db.execute("SELECT parent_id,watched,engine_trace FROM tasks WHERE conversation_id=%s AND id<>%s",
+                             (started["conversation_id"], started["id"])).fetchall()
+    assert follow["parent_id"] == started["id"] and not follow["watched"] and follow["engine_trace"]["woken"]
+    assert len(tasks(row)) == 1
     assert tick(clock, row) is None
 
 

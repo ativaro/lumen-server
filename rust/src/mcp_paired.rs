@@ -1028,11 +1028,10 @@ async fn dispatch(db: &Database, caller: &Caller, name: &str, a: Args) -> Result
             inbox(native, a.pick(&["filters"]), None).await
         }
         "lumen_inbox_calendar_edit" => {
-            let key = uuid(&a.get("change")["request_id"])?;
             inbox(
                 "lumen_inbox_calendar_edit",
                 a.pick(&["calendar_id", "change"]),
-                Some(key),
+                new(),
             )
             .await
         }
@@ -1072,7 +1071,6 @@ async fn dispatch(db: &Database, caller: &Caller, name: &str, a: Args) -> Result
                 "location",
                 "path",
                 "etag",
-                "source_id",
             ]);
             inbox("lumen_calendar_propose", arguments, Some(key)).await
         }

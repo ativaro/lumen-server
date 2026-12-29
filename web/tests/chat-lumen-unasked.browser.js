@@ -13,10 +13,12 @@ async (page, screenshot) => {
   const members = [anna, ben].map(row => ({ id: row.id, since: 0, read: 0, delivered: 0 }));
   const head = { id: '60000000-0000-4000-8000-000000000001', kind: 'group', name: 'Umzug Büro', icon: 'house', muted: false, members };
   const garden = { ...head, id: '60000000-0000-4000-8000-000000000002', name: 'Garten' };
-  let asked, posted, uploaded, runs, holds, fail;
+  let asked, posted, uploaded, runs, holds, fail, letGo;
+  // Larger than one part of an upload: its second part can be held while the bar stands.
+  const part = 4 * 1024 ** 2;
   page.on('pageerror', e => errors.push(e.message));
   await page.addInitScript(() => {
-    localStorage.setItem('lumen-language', 'de');
+    localStorage.setItem('lumen-language', sessionStorage.getItem('test-language') || 'de');
     localStorage.setItem('lumen-appearance', sessionStorage.getItem('test-theme') || 'graphite');
   });
   await page.route(origin + '/__blank', route => route.fulfill({ contentType: 'text/html', body: '<link rel="icon" href="data:,">' }));
@@ -62,7 +64,12 @@ async (page, screenshot) => {
         return send({ id: row.id, offset: 0, size: row.size });
       }
       const row = uploaded.find(file => file.id === id);
-      if (method === 'PUT') return send({ id, offset: row.size, size: row.size });
+      if (method === 'DELETE') { letGo.push(row.name); await holds.gone; return send({ cancelled: true, completed: false }); }
+      if (method === 'PUT') {
+        const offset = Number(url.searchParams.get('offset'));
+        if (offset > 0) await holds.part;
+        return send({ id, offset: Math.min(offset + part, row.size), size: row.size });
+      }
       return send({ id, version: 1, name: row.name });
     }
     if (path === '/api/context/sources') return send({ items: [], next_offset: null });
@@ -87,7 +94,7 @@ async (page, screenshot) => {
   /** What stands in the column about questions the server does not have. */
   const columnSays = async (...words) => { const text = await column.innerText(); return words.every(word => text.includes(word)); };
   const fresh = async beforeHistory => {
-    asked = []; posted = []; uploaded = []; runs = []; holds = {}; fail = {};
+    asked = []; posted = []; uploaded = []; runs = []; holds = {}; fail = {}; letGo = [];
     await page.goto(origin + '/__blank');
     await page.evaluate(async () => {
       localStorage.clear(); sessionStorage.clear();
@@ -289,6 +296,77 @@ async (page, screenshot) => {
     await screenshot?.('375-graphite-goes-along');
     await page.setViewportSize({ width: 1440, height: 900 });
   });
+
+  // While a file of the question is on its way it says how far it is, and it can be called off: that file goes, her words
+  // and the other attachments stay together in the column, and nothing is asked. German and English, PC and phone.
+  const big = name => ({ name, mimeType: 'application/octet-stream', buffer: Buffer.alloc(6 * 1024 ** 2, 7) });
+  for (const [language, look, width, words] of [
+    ['de', 'graphite', 1440, { bar: 'Hochladen', off: 'Abbrechen', not: 'Nicht gefragt. Abgebrochen.', again: 'Erneut versuchen', works: 'Lumen arbeitet', send: 'Senden', input: 'Nachricht', change: 'Ändern' }],
+    ['en', 'atelier', 390, { bar: 'Upload', off: 'Cancel', not: 'Not asked. Cancelled.', again: 'Try again', works: 'Lumen is working', send: 'Send', input: 'Message', change: 'Change' }]]) {
+    const tag = language + ' ' + width;
+    const look_ = async () => {
+      await page.evaluate(([language, look]) => { sessionStorage.setItem('test-theme', look); sessionStorage.setItem('test-language', language); }, [language, look]);
+      await page.setViewportSize({ width, height: width < 700 ? 780 : 900 });
+      await page.reload();
+      await page.getByRole('textbox', { name: words.input, exact: true }).waitFor();
+      await page.waitForTimeout(300);
+    };
+    const box = () => page.getByRole('textbox', { name: words.input, exact: true });
+    const send = () => page.getByRole('button', { name: words.send, exact: true }).click();
+    const bar = () => column.getByRole('progressbar', { name: words.bar, exact: true });
+    const off = () => column.getByRole('button', { name: words.off, exact: true });
+
+    await scenario('called-off-second-of-two ' + tag, async () => {
+      await look_();
+      await picker.setInputFiles([file('Erstes.txt'), big('Zweites.bin')]);
+      await box().fill('@Lumen vergleiche beide');
+      const release = hold('part');
+      await send();
+      await off().waitFor({ timeout: 5000 });
+      // Two thirds have left, or all of it and the server's answer is what is held: said in percent either way.
+      await until(async () => /(6[67]|99) %/.test(await column.innerText()), 'it does not say how far the file is');
+      assert(await bar().count() === 1, 'no bar');
+      assert(!await column.getByText(words.works).count(), 'it says Lumen works while the file is on its way');
+      assert(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), 'overflow');
+      await screenshot?.('laedt-' + language + '-' + width + '-' + look);
+      // The Drive is slow to let go: the question says at once that it was called off all the same.
+      const gone = hold('gone');
+      await off().click();
+      await column.getByRole('alert').filter({ hasText: words.not }).waitFor({ timeout: 3000 });
+      assert(!await bar().count() && !await off().count(), 'bar or button stand while the Drive lets go');
+      gone();
+      release();
+      await page.waitForTimeout(500);
+      assert(!asked.length && !posted.length, 'something was asked: ' + JSON.stringify([asked, posted]));
+      assert(JSON.stringify(letGo) === '["Zweites.bin"]', 'the Drive still holds the part: ' + letGo);
+      assert(await columnSays('vergleiche beide', 'Erstes.txt'), 'words and the other file are gone: ' + await column.innerText());
+      assert(!await columnSays('Zweites.bin') && !await bar().count() && !await off().count(), 'the called off file still stands: ' + await column.innerText());
+      assert(await box().inputValue() === '' && !await waiting.count(), 'back in the chat input');
+      await screenshot?.('abgebrochen-' + language + '-' + width + '-' + look);
+      // Also over a reload, and then asked with what is left.
+      await page.reload();
+      await box().waitFor();
+      if (!await column.count()) await page.locator('button[aria-controls=ch-side]').first().click();
+      await column.getByRole('button', { name: words.again, exact: true }).click();
+      await until(() => asked.length === 1, 'asked again');
+      assert(asked[0].attachments?.length === 1 && uploaded.length === 2, 'with the first file alone, not put there again: ' + JSON.stringify([asked[0], uploaded]));
+    });
+
+    await scenario('called-off-only-file ' + tag, async () => {
+      await look_();
+      await picker.setInputFiles(big('Plan.bin'));
+      await box().fill('@Lumen was steht im Plan?');
+      const release = hold('part');
+      await send();
+      await off().click();
+      await column.getByRole('alert').filter({ hasText: words.not }).waitFor({ timeout: 5000 });
+      release();
+      await page.waitForTimeout(500);
+      assert(!asked.length && !posted.length && !await columnSays('Plan.bin'), 'asked, or the file stays: ' + await column.innerText());
+      await column.getByRole('button', { name: words.change, exact: true }).click();
+      assert(await column.getByRole('textbox').inputValue() === '@Lumen was steht im Plan?', 'the words cannot be taken back');
+    });
+  }
 
   // The picture of a question that was not asked, narrow and light.
   await scenario('picture-narrow', async () => {

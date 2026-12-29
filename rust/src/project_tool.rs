@@ -411,7 +411,7 @@ pub(crate) async fn execute(
                 // What a link put into the project, the way back takes out again (a mail by the same name as it was put in).
                 crate::acts::way_back(call.allowed(), &mut done, |project| {
                     json!({"op":"project_link","project":args.project_id,"resource_kind":args.kind,"resource_id":args.resource_id,"revision":project["revision"],
-                        "target":args.project_id,"from":revision,"to":project["revision"]})
+                        "target":args.project_id,"from":revision,"to":project["revision"],"before":{}})
                 });
             }
             Ok(done)
@@ -612,7 +612,7 @@ pub(crate) async fn execute(
             };
             crate::acts::way_back(call.allowed(), &mut made, |task| {
                 json!({"op":"project_task","project":args.project_id,"item":id,"revision":task["revision"],
-                    "target":args.project_id,"from":to - 1,"to":to,"made":{"kind":"project_task","id":id}})
+                    "target":args.project_id,"from":to - 1,"to":to,"before":{},"made":{"kind":"project_task","id":id}})
             });
             Ok(made)
         }

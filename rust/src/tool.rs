@@ -242,7 +242,7 @@ async fn execute(input: &[u8]) -> Result<(Value, usize), crate::document_source:
     result
 }
 
-pub(crate) async fn execute_with(
+pub async fn execute_with(
     database: &Database,
     input: &[u8],
     proposals_only: bool,
@@ -307,6 +307,11 @@ async fn run_one(
         )
         .await
         .map(|value| (value, limit));
+    }
+    if call.name == "lumen_calendar_propose" {
+        return crate::calendar_proposals::tool(database, call, operation, input)
+            .await
+            .map(|value| (value, limit));
     }
     if call.name == "lumen_inbox_change" {
         return crate::inbox_change::tool(database, call, operation, input)
@@ -462,13 +467,10 @@ async fn run_one(
             | "lumen_inbox_calendar_events"
             | "lumen_inbox_calendar_search"
             | "lumen_inbox_calendar_availability"
-            | "lumen_inbox_calendar_propose"
-            | "lumen_inbox_calendar_edit"
-            | "lumen_calendar_propose"
     ) {
         return tokio::time::timeout(
             std::time::Duration::from_secs(40),
-            crate::calendar_tool::execute(database, call, operation, input),
+            crate::calendar_tool::execute(database, call, input),
         )
         .await
         .map_err(|_| {
@@ -627,6 +629,10 @@ pub(crate) async fn in_transaction(
         | "lumen_backups_status"
         | "lumen_desktop_wake" => crate::ops_tools::execute(database, call, operation).await?,
         "lumen_inbox_tasks" => crate::inbox_task_tool::list(database, call).await?,
+        "lumen_inbox_calendar_propose" | "lumen_inbox_calendar_edit" => {
+            call.workflow(database).await?;
+            crate::calendar_tool::write(call, operation).await?
+        }
         "lumen_tool_read" => {
             call.workflow(database).await?;
             crate::code_library::tool_read(call).await?
@@ -923,7 +929,7 @@ pub(crate) async fn in_transaction(
 /// The call of a run that the worker makes here (also a command for her other computer): it goes with its caller, so a
 /// run that has ended takes the command it put on her computer's desk back and does not have it fetched
 /// (`telemetry::with_the_page`).
-pub(crate) async fn proposal(
+pub async fn proposal(
     axum::extract::State(database): axum::extract::State<Database>,
     headers: axum::http::HeaderMap,
 ) -> Result<axum::Json<Value>, ApiError> {

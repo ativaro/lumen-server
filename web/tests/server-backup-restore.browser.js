@@ -5,7 +5,7 @@ async (page, capture) => {
   const sheet = {format:1,host:'lumen-'+'a'.repeat(64),key:'b'.repeat(64),repository:'c'.repeat(64),
     target:{endpoint:'https://objects.example.test',bucket:'lumen',region:'eu',prefix:'family',access:'fixture',secret:'synthetic'}};
   let available=false, sentCookie=false;
-  let ready = false, running = false, starts = 0, error;
+  let ready = false, running = false, starts = 0, error, empty = true;
   await page.addInitScript(()=>location.protocol!=="about:"&&localStorage.setItem('lumen-language',new URLSearchParams(location.search).get('lang')||'de'));
   await page.route('**/api/**',async route=>{
     const req=route.request(), path=new URL(req.url()).pathname;
@@ -20,6 +20,8 @@ async (page, capture) => {
       if(ready)return route.fulfill({status:409,json:{}});
       if(body.action==='availability')return route.fulfill({json:{available:true,running,error}});
       if(body.sheet?.key!==sheet.key)throw Error('Wrong sheet');
+      // Once empty, as a store may answer: the next try lists the snapshots.
+      if(body.action==='list'&&empty){empty=false;return route.fulfill({json:[]});}
       if(body.action==='list')return route.fulfill({json:[{id,time:'2026-12-28T02:00:00Z',size:4294967296,missing:1,version:'1.2',compatible:true},
         {id:other,time:'2026-12-27T02:00:00Z',size:4294967296,missing:0,version:'1.2',compatible:true},
         {id:'5'.repeat(64),time:'2026-12-26T02:00:00Z',size:4294967296,missing:0,version:'1.3',compatible:false}]});
@@ -41,6 +43,11 @@ async (page, capture) => {
   await notice.waitFor();
   const above=await button('Konto erstellen').boundingBox();
   if((await notice.boundingBox()).y-above.y-above.height<8)throw Error('Notice sticks to the button');
+  // Nobody gets stuck here: the command is one tap away and shown only then.
+  const command=page.getByText('sudo /srv/lumen/lumen updates start',{exact:true});
+  if(await command.isVisible())throw Error('Command shown unasked');
+  await page.locator('.restore-wait summary').click();
+  await command.waitFor();
   available=true;
   await button('Aus einer Sicherung zurückholen').press('Enter');
   if(page.url().includes(token))throw Error('Setup fragment remained');
@@ -51,14 +58,17 @@ async (page, capture) => {
   for(const key of ['key','secret'])if(await page.locator('input[name="'+key+'"]').evaluate(input=>input.type)!=='text')throw Error('Typed blind: '+key);
   await button('Weiter').click();
   await button('Stände anzeigen').click();
+  await page.getByText('Kein lesbarer Stand gefunden. Versuche es noch einmal. Bleibt die Liste leer, prüfe, ob du das richtige Blatt gewählt hast.').waitFor();
+  await button('Stände anzeigen').click();
   await page.getByText(/Lücken.*1/).waitFor();
   // A newer snapshot needs a newer server, and an account would make this one refuse the restore: host commands.
-  await page.getByText(/sudo \/srv\/lumen\/lumen updates install --sequence NUMBER/).waitFor();
+  if((await page.locator('.restore-form code').innerText()).split('\n').join('|')!=='check|download|install|link'.split('|').map(s=>'sudo /srv/lumen/lumen '+(s==='link'?s:'updates '+s)).join('|'))throw Error('Host commands');
   await page.getByText(/sudo \/srv\/lumen\/lumen link/).waitFor();
   if(await page.getByText('Reiseplan.pdf').count())throw Error('Unexpected filenames');
   await page.getByRole('radio').first().check();
   await button('Weiter').click();
   await page.getByText('Reiseplan.pdf').waitFor();
+  await page.getByText('Das fehlt oder ist beschädigt').waitFor();
   await button('Jetzt zurückholen').waitFor();
   if(starts)throw Error('Missing confirmation');
   for(const theme of ['graphite','atelier']) for(const width of [1440,390]){
@@ -78,7 +88,7 @@ async (page, capture) => {
   await button('Jetzt zurückholen').click();
   await page.getByText(/Du kannst .*schließen/).waitFor();
   // It fails after acceptance and the same page starts over: nothing is confirmed for the next snapshot.
-  running=false;error='Das Zurückholen wurde unterbrochen. Prüfe das Rettungsblatt und versuche es erneut.';
+  running=false;error='Das Zurückholen wurde unterbrochen. Prüfe das Rettungsblatt und versuche es erneut. Bleibt es dabei, wähle einen anderen Stand.';
   await page.getByRole('alert').filter({hasText:error}).waitFor();
   await page.locator('input[type=file]').setInputFiles({name:'sheet.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(sheet))});
   await button('Stände anzeigen').click();
@@ -93,7 +103,7 @@ async (page, capture) => {
   await page.getByText(/Du kannst .*schließen/).waitFor();
   if(sentCookie)throw Error('Cookie sent');
   if(starts!==1)throw Error('Restore repeated');
-  running=false;error='Das Zurückholen wurde unterbrochen. Prüfe das Rettungsblatt und versuche es erneut.';
+  running=false;error='Das Zurückholen wurde unterbrochen. Prüfe das Rettungsblatt und versuche es erneut. Bleibt es dabei, wähle einen anderen Stand.';
   await page.getByRole('alert').filter({hasText:error}).waitFor();
   error=undefined;running=true;
   await page.goto('about:blank');await page.goto(url);

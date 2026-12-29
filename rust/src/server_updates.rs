@@ -7,7 +7,7 @@ mod backup_clock;
 mod backups;
 mod managed;
 use crate::held::Watched as _;
-pub(crate) use managed::running;
+pub use managed::running;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -52,7 +52,7 @@ pub(crate) async fn opened() {
 }
 
 /// The 503 every write gets while an update or a recovery runs; reads stay available.
-pub(crate) fn held(method: &Method, path: &str) -> Option<Response> {
+pub fn held(method: &Method, path: &str) -> Option<Response> {
     if !maintenance()
         || matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS)
         || path.starts_with("/api/server-updates")
@@ -72,6 +72,11 @@ fn service_address() -> Option<String> {
     std::env::var("LUMEN_UPDATER_ADDRESS")
         .ok()
         .filter(|address| !address.is_empty())
+}
+
+/// Whether this installation has an update service at all; one that it has may be silent for a moment.
+pub(crate) fn has_service() -> bool {
+    service_address().is_some() || socket().exists()
 }
 
 /// What is sent to the update service and its one line of answer.
@@ -140,7 +145,7 @@ pub(crate) async fn exchange(body: Value) -> Result<Value, ApiError> {
     answer.get("data").cloned().ok_or(UNREACHABLE)
 }
 
-pub(crate) async fn status(
+pub async fn status(
     State(db): State<Database>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
@@ -163,10 +168,14 @@ pub(crate) async fn status(
 }
 
 /// The commit of this program in an answer to the person, as `revision`; nothing where the build does not know it.
-pub(crate) fn name_build(answer: &mut Value, revision: Option<&str>) {
+pub fn name_build(answer: &mut Value, revision: Option<&str>) {
     if let Some(revision) = revision {
         answer["revision"] = json!(revision);
     }
+}
+
+pub(crate) fn cluster_installation() -> bool {
+    service_address().is_some() || managed_installation()
 }
 
 /// A cluster whose offers are pushed in (`managed`): one without the update service.
@@ -182,7 +191,7 @@ async fn read_status() -> Result<Value, ApiError> {
     if managed_installation() {
         return managed::request(None).await;
     }
-    if service_address().is_none() && !socket().exists() {
+    if !has_service() {
         return Ok(json!({"available":false,"manager":"docker"}));
     }
     exchange(json!({"action":"status"})).await
@@ -215,7 +224,7 @@ enum Action {
     },
 }
 
-pub(crate) async fn action(
+pub async fn action(
     State(db): State<Database>,
     headers: HeaderMap,
     body: Bytes,
@@ -270,7 +279,7 @@ struct Policy {
     hour: u8,
 }
 
-pub(crate) async fn policy(
+pub async fn policy(
     State(db): State<Database>,
     headers: HeaderMap,
     body: Bytes,
@@ -488,6 +497,9 @@ pub async fn probe(arguments: &[String]) -> Result<(), Box<dyn std::error::Error
                 return Err("API status is not ready".into());
             }
             serde_json::from_slice::<Value>(&response.bytes().await?)?;
+            // Older releases check health silently. Identify a release that can
+            // still manage private connections before the updater opens it.
+            println!("server-remote");
         }
         [what] if what == "active" => println!("{}", probe_active().await?),
         [what] if what == "capacity" => crate::inbox_bridge::pool::command().await?,

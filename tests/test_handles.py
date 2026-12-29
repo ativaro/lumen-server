@@ -749,10 +749,12 @@ def test_only_a_made_step_of_hers_is_taken_back():
     assert tool_dispatch.invoke(task, "lumen_notes_create", dict(title="Offen", body="x"))["done"] is False
     waiting_step = acts_of(client, task)[0]["id"]
     nothing = str(uuid5(NAMESPACE_URL, "nichts"))
-    for step, more, status in ((theirs, {}, 404), (waiting_step, {}, 409), (nothing, {}, 404), (earlier, dict(revision=1), 422)):
+    for step, more, status in ((theirs, {}, 404), (nothing, {}, 404), (earlier, dict(revision=1), 422)):
         with pytest.raises(HTTPException) as refusal:
             undo(task, step, **more)
         assert refusal.value.status_code == status, refusal.value.detail
+    # A step of hers that still waits is withdrawn: nothing was made, and nothing is.
+    assert undo(task, waiting_step)["state"] == "declined"
     assert len(acts_of(client, task)) == 1 and notes_of(client) == ["Alt"] and notes_of(other) == ["Fremd"]
 
 

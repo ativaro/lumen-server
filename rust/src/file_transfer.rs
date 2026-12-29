@@ -242,7 +242,20 @@ async fn folder_ready(call: &mut ToolCall, folder: Option<Uuid>) -> Result<(), A
             .upload_folder_exists(&owner, folder, false)
             .await?
     {
-        return Err(ApiError(StatusCode::NOT_FOUND, "Ordner nicht gefunden."));
+        // A folder that only waits for her yes is no missing one. The file is not held with it: it goes in afterwards, in
+        // the run her yes wakes.
+        let waits: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM acts WHERE id=$1 AND user_id=lumen_uid() AND kind='tool' AND step->>'tool'='lumen_drive_create_folder' AND (state='executing' OR state='proposed' AND expires>clock_timestamp()))")
+            .bind(folder)
+            .fetch_one(call.request.connection())
+            .await?;
+        return Err(if waits {
+            ApiError(
+                StatusCode::CONFLICT,
+                "Der Ordner wartet noch auf die Erlaubnis der Person, die Datei kann darum noch nicht hinein. Sag ihr das: Nach ihrer Erlaubnis geht das Gespräch weiter, dann legst du sie hinein.",
+            )
+        } else {
+            ApiError(StatusCode::NOT_FOUND, "Ordner nicht gefunden.")
+        });
     }
     crate::drive_edit::mobile(&mut call.request, &owner, folder).await
 }

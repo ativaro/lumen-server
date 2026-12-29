@@ -1057,7 +1057,7 @@ impl Body {
             let reached = limit_reached(
                 &session_messages,
                 others,
-                Progress::default(),
+                Progress::default().noting(tools.limit.clone()),
                 Duration::from_secs(5),
             );
             tokio::pin!(reached);

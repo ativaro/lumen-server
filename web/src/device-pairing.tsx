@@ -1,4 +1,5 @@
 import { desktopRequirements } from "./desktop-requirements";
+import { certificateBase64, useOwnCertificate } from "./device-setup";
 import { useEffect, useRef, useState } from "react";
 import { Check, Link, Monitor, Plus, ShieldCheck, X } from "lucide-react";
 import { api } from "./api";
@@ -20,6 +21,8 @@ export function DevicePairing({
   device?: { id: string; name: string; capabilities: string[] };
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
+  // Where this address offers the root of the server's own authority, the link carries it to Lumen Desktop.
+  const certificate = useOwnCertificate();
   const [rights, setRights] = useState(device?.capabilities ?? initialRights),
     [pairing, setPairing] = useState<Pairing | null>(null),
     [pairBusy, setPairBusy] = useState(false),
@@ -122,6 +125,7 @@ export function DevicePairing({
                     server: location.origin,
                     id: r.id,
                     code: r.code,
+                    ...(certificate ? { ca: certificateBase64(certificate) } : {}),
                   }),
                 state: "pending",
               });
@@ -169,7 +173,7 @@ export function DevicePairing({
               disabled={pairBusy}
             />
           </details>
-          <button className="primary" disabled={pairBusy}>
+          <button className="primary" disabled={pairBusy || certificate === undefined}>
             <Plus size={17} />
             {tr("Verbindungsanfrage erstellen")}
           </button>
@@ -216,6 +220,7 @@ export function DevicePairing({
             <Link size={16} />
             {tr("Verbindungslink kopieren")}
           </button>
+          {certificate && <p className="dw-access-hint">{tr("Braucht Lumen Desktop 1.2.0-280 oder neuer.")}</p>}
           <p className="dw-access-hint">
             {tr(
               "Der Link gilt fünf Minuten. Die dauerhafte Verbindung entsteht erst nach deiner Bestätigung am Desktop.",

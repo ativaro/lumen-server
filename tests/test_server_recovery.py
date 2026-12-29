@@ -1,8 +1,14 @@
+import os
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+import psycopg
+import pytest
 import yaml
+
+from database import connection
+from test_auth import account
 
 
 def test_recovery_covers_worker_claims():
@@ -103,6 +109,7 @@ def test_recovery_covers_worker_claims():
     assert set(re.findall(r'report\(\s*"([^"]+)"', clock)) == {
         "cleanup",
         "photos",
+        "meetings",
         "mail_watch",
         "heartbeat",
         "outbox",
@@ -133,7 +140,25 @@ def test_recovery_covers_worker_claims():
         "device_pairings",
         "invitations",
         "backup_recovery",
+        "chat_meetings",
     } <= stopped
+
+
+@pytest.mark.parametrize("main", [False, True])
+def test_a_restored_server_asks_about_a_stored_main_address(isolated_database, main):
+    _, user = account()
+    with connection() as db:
+        db.execute("UPDATE users SET admin=true WHERE id=%s", (user["id"],))
+        db.execute("INSERT INTO server_addresses(address,main) VALUES ('https://old.invalid',%s)", (main,))
+    stop = (Path(__file__).resolve().parents[1] / "updater/src/sql/stop-delivery.sql").read_text()
+    # The file brings its own transaction, as the update service runs it.
+    with psycopg.connect(os.environ["LUMEN_DATABASE_URL"], autocommit=True) as db:
+        db.execute(stop)
+    with connection() as db:
+        rows = db.execute("SELECT source_key,title FROM notifications WHERE source_key LIKE 'server-restored:%'")
+        said = {row["source_key"]: row["title"] for row in rows}
+    assert "server-restored:devices" in said
+    assert said.get("server-restored:address") == ("Bitte die Hauptadresse prüfen" if main else None)
 
 
 def test_all_packaged_mounts_have_a_recovery_policy():

@@ -94,7 +94,7 @@ export function ServerAddresses() {
         </div>
         {remove === address && <div className="address-confirm">
           {main && <p>{tr("Danach ist die Installationsadresse wieder die Hauptadresse.")}</p>}
-          <p>{tr("Kein Gerät muss neu gekoppelt werden. Geräte, die diese Adresse verwenden, brauchen eine erreichbare Serveradresse.")}</p>
+          <p>{tr("Geräte, die diese Adresse verwenden, brauchen danach eine andere erreichbare Serveradresse. In Lumen Desktop trennst du dafür zuerst die Verbindung und verbindest ihn dann mit einem neuen Link.")}</p>
           <div className="inline-actions">
             <button className="secondary" disabled={busy} onClick={() => setRemove("")}>{tr("Abbrechen")}</button>
             <button className="secondary" disabled={busy} onClick={() => void change("remove", address)}>{tr("Adresse entfernen")}</button>

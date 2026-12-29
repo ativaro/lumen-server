@@ -3,8 +3,8 @@
 //! with it and read by its number and item; a thing closed to Lumen only by a run of that very chat.
 //! Where her question stands in a chat and the others read
 //! along (`project_chat::Readers`), both reach that chat alone, and reading only what every member of it can see.
-//! Writing only asks: the message goes out, the guest is let in, the messages are marked, a new group is made or a meeting
-//! is set, with her yes. Her yes is this tool made once more with the plan she was shown (`carry`, `tool_approval::reply`). A new group
+//! Writing only asks: the message goes out, the guest is let in, the messages are marked, a new group is made, a meeting
+//! is set or one that is set is answered, with her yes. Her yes is this tool made once more with the plan she was shown (`carry`, `tool_approval::reply`). A new group
 //! reaches nothing that exists, so a run prepares it from any chat.
 
 use crate::{
@@ -85,7 +85,12 @@ const NOT_LENT: ApiError = ApiError(
 const MARKING: &str = "Not marked yet: the person is asked to allow exactly these messages under this name. They are marked when she allows it. The run waits and you learn the outcome when it goes on. Do not make this call again.";
 const CREATING: &str = "Not created yet: the person is asked to allow exactly this group, with these people and the first message. It is created when she allows it. The run waits and you learn the outcome and the id of the group when it goes on. Do not make this call again.";
 const MEETING: &str = "Not set yet: the person is asked to allow exactly this meeting, in this chat and at this time. It is set when she allows it. The run waits and you learn the outcome when it goes on. Do not make this call again.";
-const STILL_ON: &str = "A meeting that began at once is still on in this chat, so nobody was asked and nobody is rung again. She joins it in the chat.";
+const HALF_ANSWER: ApiError = ApiError(
+    StatusCode::UNPROCESSABLE_ENTITY,
+    "Zum Antworten gehören genau id und coming, zum Ansetzen title und starts, nie beides. Nichts wurde vorgelegt.",
+);
+const ANSWERING: &str = "Not answered yet: the person is asked to allow exactly this answer to this meeting. It counts when she allows it. The run waits and you learn the outcome when it goes on. Do not make this call again.";
+const STILL_ON: &str = "A meeting is already on in this chat, so nobody was asked and nobody is rung again. She joins it in the chat.";
 const ASKED: &str = "Not sent yet: the person is asked to allow exactly this text, with the message it answers and the file. It is sent when she allows it. The run waits and you learn the outcome when it goes on. Do not make this call again.";
 
 #[derive(Deserialize)]
@@ -124,10 +129,12 @@ struct Writing {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Meeting {
-    #[serde(default)]
-    title: String,
+    title: Option<String>,
     /// With date, time and zone; left out, it begins at once and rings.
     starts: Option<String>,
+    /// Instead of the two, an answer to a meeting that is set in this chat: which one, and whether she comes.
+    id: Option<Uuid>,
+    coming: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -271,7 +278,15 @@ pub(crate) async fn execute(
             return Err(ONE_THING);
         }
         let name = chat::called(&mut call.request, chat, &known).await?;
-        return new_meeting(call, receipt, (chat, &name), meeting, english).await;
+        let new = meeting.title.is_some() || meeting.starts.is_some();
+        return match (meeting.id, meeting.coming) {
+            (None, None) => new_meeting(call, receipt, (chat, &name), meeting, english).await,
+            (Some(id), Some(coming)) if !new => {
+                new_answer(call, receipt, (chat, &name), (id, coming), english).await
+            }
+            // Never on to a meeting of its own: without starts that would begin one and ring everybody.
+            _ => Err(HALF_ANSWER),
+        };
     }
     // One yes is for one thing: words to send, messages to mark, a guest to let in or a meeting.
     let (text, guest) = match (text, mark, guest) {
@@ -398,7 +413,10 @@ async fn new_meeting(
 ) -> Result<Value, ApiError> {
     let tx = &mut call.request;
     crate::livekit::load().ok_or(chat_meetings::OFF)?;
-    let title = chat_meetings::line(&meeting.title, chat_meetings::TITLE)?;
+    let title = chat_meetings::line(
+        meeting.title.as_deref().unwrap_or_default(),
+        chat_meetings::TITLE,
+    )?;
     let starts = match &meeting.starts {
         Some(starts) => {
             let at: jiff::Timestamp = starts.parse().map_err(|_| NO_TIME)?;
@@ -432,16 +450,7 @@ async fn meeting_card(
         lines.push(json!({"label": say("Titel"), "text": title}));
     }
     let when = match starts {
-        Some(at) => {
-            let prefs = crate::notification_delivery::settings(tx).await?;
-            let zone = jiff::tz::TimeZone::get(prefs.zone()).unwrap_or(jiff::tz::TimeZone::UTC);
-            let form = if english {
-                "%-d %b %Y, %H:%M %Z"
-            } else {
-                "%d.%m.%Y, %H:%M %Z"
-            };
-            at.to_zoned_datetime(zone).strftime(form).to_string()
-        }
+        Some(at) => day_and_time(tx, at, english).await?,
         None => say("Sofort, und es klingelt bei allen im Chat."),
     };
     lines.push(json!({"label": say("Beginn"), "text": when}));
@@ -476,6 +485,128 @@ async fn meeting_card(
             "declined": "she declined; no meeting. Do not ask again unless she wants it",
             "expired": "no answer arrived within seven days; no meeting was set"}}),
     )
+}
+
+/// A meeting's day and time as her cards say it, in her zone.
+async fn day_and_time(
+    tx: &mut RequestTransaction,
+    at: jiff::Timestamp,
+    english: bool,
+) -> Result<String, ApiError> {
+    let prefs = crate::notification_delivery::settings(tx).await?;
+    let zone = jiff::tz::TimeZone::get(prefs.zone()).unwrap_or(jiff::tz::TimeZone::UTC);
+    let form = if english {
+        "%-d %b %Y, %H:%M %Z"
+    } else {
+        "%d.%m.%Y, %H:%M %Z"
+    };
+    Ok(at.to_zoned_datetime(zone).strftime(form).to_string())
+}
+
+/// „Ich komme“ or „Ich komme nicht“ to a set meeting of this chat, prepared: nothing is answered before her yes.
+async fn new_answer(
+    call: &mut ToolCall,
+    receipt: Uuid,
+    (chat, name): (Uuid, &str),
+    (meeting, coming): (Uuid, bool),
+    english: bool,
+) -> Result<Value, ApiError> {
+    let tx = &mut call.request;
+    crate::livekit::load().ok_or(chat_meetings::OFF)?;
+    let set = chat_meetings::ahead(tx, meeting).await?;
+    if set.chat != chat {
+        return Err(chat_meetings::GONE);
+    }
+    let plan = answer_card(tx, name, (meeting, coming), &set, english).await?;
+    crate::tool_approval::ask(call, receipt, &plan).await?;
+    Ok(json!({"answered": false, "status": ANSWERING}))
+}
+
+/// The card of an answer: the chat, the meeting's title, day and time, and what her yes does.
+async fn answer_card(
+    tx: &mut RequestTransaction,
+    name: &str,
+    (meeting, coming): (Uuid, bool),
+    set: &chat_meetings::Ahead,
+    english: bool,
+) -> Result<Value, ApiError> {
+    let say = |german: &str| crate::english::say(english, german);
+    let mut lines = vec![json!({"label": say("Chat"), "text": name})];
+    if !set.title.is_empty() {
+        lines.push(json!({"label": say("Titel"), "text": set.title}));
+    }
+    let when = day_and_time(tx, set.starts, english).await?;
+    lines.push(json!({"label": say("Beginn"), "text": when}));
+    let (question, body) = match coming {
+        true => (
+            "„Ich komme“ antworten?",
+            "Alle im Chat sehen deine Antwort. Lumen versucht, den Termin in deinem Kalender einzutragen.",
+        ),
+        false => (
+            "„Ich komme nicht“ antworten?",
+            "Alle im Chat sehen deine Antwort. Wer angesetzt hat, bekommt eine Mitteilung, sofern der Chat dort nicht stumm ist. Lumen versucht, den Termin in deinem Kalender in den Papierkorb zu legen.",
+        ),
+    };
+    Ok(
+        json!({"title": say(question), "body": say(body), "lines": lines,
+        "note": say("Mit deiner Erlaubnis gilt die Antwort in deinem Namen."),
+        "chat": set.chat, "name": name, "together": true, "window": true,
+        "meeting": {"id": meeting, "coming": coming, "starts": set.starts.to_string()},
+        "notice": {"title": "Eine Antwort wartet auf deine Erlaubnis", "body": format!("Lumen möchte in „{name}“ auf eine Besprechung antworten{more}. Offen bis {until}; ohne deine Erlaubnis gilt keine Antwort.", more = "{more}", until = "{until}")},
+        "outcome": {"allowed": "she allowed it and her answer counts. Do not answer again",
+            "declined": "she declined; nothing was answered. Do not ask again unless she wants it",
+            "expired": "no answer arrived within seven days; nothing was answered"}}),
+    )
+}
+
+/// Her yes to an answer (`carry`): to the meeting as she saw it. Moved since, she is asked again.
+async fn say_coming(
+    call: &mut ToolCall,
+    plan: &Value,
+    receipt: Uuid,
+    renewed: Option<&str>,
+) -> Result<Value, ApiError> {
+    crate::livekit::load().ok_or(chat_meetings::OFF)?;
+    let shown = &plan["meeting"];
+    let id = shown["id"].as_str().and_then(|id| id.parse::<Uuid>().ok());
+    let id = id.ok_or_else(invalid)?;
+    let coming = shown["coming"].as_bool().ok_or_else(invalid)?;
+    let starts = shown["starts"]
+        .as_str()
+        .and_then(|at| at.parse::<jiff::Timestamp>().ok())
+        .ok_or_else(invalid)?;
+    let tx = &mut call.request;
+    let set = chat_meetings::ahead(tx, id).await?;
+    let english = crate::english::chosen(tx).await?;
+    let name = plan["name"].as_str().unwrap_or_default();
+    if set.starts != starts || renewed != plan["renewed"].as_str() {
+        let mut now = answer_card(tx, name, (id, coming), &set, english).await?;
+        now["renewed"] = now["meeting"]["starts"].clone();
+        crate::tool_approval::ask_again(call, &now).await?;
+        return Err(chat_meetings::MOVED);
+    }
+    let held = chat_meetings::answer(tx, id, coming, starts).await?;
+    let what = if coming {
+        "Ich komme"
+    } else {
+        "Ich komme nicht"
+    };
+    let subject = match set.title.as_str() {
+        "" => name,
+        title => title,
+    };
+    let mut effect = json!({"line": {"what": what, "subject": beginning(subject)}});
+    let mut result = json!({"done": true});
+    if !held {
+        let notice = crate::english::say(
+            english,
+            "Deine Antwort gilt. Der Kalendereintrag hat nicht geklappt.",
+        );
+        effect["notice"] = json!(notice);
+        result["notice"] = json!(notice);
+    }
+    crate::tool_approval::effect(tx, receipt, effect).await?;
+    Ok(result)
 }
 
 /// A new group, prepared: who is meant is settled here and never guessed, and the card binds their ids. Nothing of it
@@ -872,6 +1003,9 @@ async fn carry(call: &mut ToolCall) -> Result<Value, ApiError> {
         }
         (false, true, false, false, false) => chat_marks::set(tx, &plan, receipt).await?,
         (false, false, false, true, false) => make_group(call, &plan, receipt).await?,
+        (false, false, false, false, true) if plan["meeting"]["id"].is_string() => {
+            return say_coming(call, &plan, receipt, renewed.as_deref()).await;
+        }
         (false, false, false, false, true) => {
             crate::livekit::load().ok_or(chat_meetings::OFF)?;
             let chat = plan["chat"].as_str().and_then(|id| id.parse().ok());
@@ -1346,7 +1480,7 @@ async fn read(
             .filter(|card| card["locked"] != true),
         Some(_) => None,
     };
-    Ok(json!({
+    let mut result = json!({
         "chat": chat,
         "project": project.map(|card| json!({"id": card["id"], "title": card["title"]})),
         "name": chat::called(tx, chat, &known).await?,
@@ -1354,7 +1488,15 @@ async fn read(
         "messages": messages,
         "older": older,
         "sources": sources(&chat.to_string()),
-    }))
+    });
+    // Who is coming to the meetings set here; where somebody without an account reads along, none of it.
+    if !guests {
+        let meetings = chat_meetings::set_in(tx, chat).await?;
+        if !meetings.is_empty() {
+            result["meetings"] = json!(meetings);
+        }
+    }
+    Ok(result)
 }
 
 #[cfg(test)]

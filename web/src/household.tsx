@@ -9,6 +9,7 @@ import {
 } from "lucide-react";
 import { api } from "./api";
 import { tr } from "./i18n";
+import { calendarDateTime } from "./calendar-month";
 import { InChat } from "./chat-links";
 import { Empty, PageTitle } from "./ui";
 
@@ -245,7 +246,7 @@ export function Household({
                 {r.due && (
                   <span className="household-due">
                     <CalendarClock size={15} />
-                    {r.due}
+                    {calendarDateTime(r.due)}
                   </span>
                 )}
               </button>

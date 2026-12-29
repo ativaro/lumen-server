@@ -120,50 +120,65 @@ fn prompt(title: &str, order: &str, selected: bool) -> Result<String, ApiError> 
 /// How much of a subtask's answer comes back to its run: the one limit of what a tool answers.
 pub(crate) const RESULT: usize = crate::tool_dispatch::RESULT_LIMIT;
 
-/// Stable membership of this wait, independent of completion order or repeated titles.
+/// What this run waits for in this generation: its subtasks and the work it named (`lumen_wait`, `lumen_waits_for`);
+/// stable membership, independent of completion order or repeated titles.
 pub(crate) async fn members(
     tx: &mut RequestTransaction,
     task: Uuid,
     generation: i32,
 ) -> Result<Vec<Uuid>, ApiError> {
-    Ok(sqlx::query_scalar(
-        "SELECT id FROM tasks WHERE delegated_by=$1 AND delegated_generation=$2 ORDER BY id",
+    Ok(
+        sqlx::query_scalar("SELECT id FROM lumen_waits_for($1,$2) AS waited(id) ORDER BY id")
+            .bind(task)
+            .bind(generation)
+            .fetch_all(tx.connection())
+            .await?,
     )
-    .bind(task)
-    .bind(generation)
-    .fetch_all(tx.connection())
-    .await?)
 }
 
-/// A subtask was handed work in this run's generation: the run starts nothing new but further subtasks, ends its exchange
-/// at the next step boundary and waits for them like for a Yes (`tool_dispatch::Tools::asking`). Whatever state a subtask
-/// is in already: the answers reach the run only in its next generation (`tick`, `taskexec_resume::notice`), so a subtask
-/// that ended in the meantime changes nothing about the wait.
+/// A subtask was handed work in this run's generation, or the run named work to wait for: it starts nothing new but
+/// further subtasks and waits, ends its exchange at the next step boundary and waits for them like for a Yes
+/// (`tool_dispatch::Tools::asking`). Whatever state they are in already: what became of them reaches the run only in its
+/// next generation (`tick`, `taskexec_resume::notice`), so one that ended in the meantime changes nothing about the wait.
 pub(crate) async fn waiting(tx: &mut RequestTransaction, task: Uuid) -> Result<bool, ApiError> {
-    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM tasks p JOIN tasks m ON m.id=p.delegated_by WHERE m.id=$1 AND p.delegated_generation=m.generation)")
+    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM tasks m CROSS JOIN LATERAL lumen_waits_for(m.id,m.generation) WHERE m.id=$1)")
         .bind(task)
         .fetch_one(tx.connection())
         .await?)
 }
 
-/// A run begins a generation (after a restart of the worker that left a subtask open, the run is queued again in the
-/// next generation): its open subtasks move with it, so that the clock continues the run in this generation when they
-/// have ended, and the run begins by waiting (`taskexec::Body::asking`). With them move those of the generation before
-/// that ended meanwhile: they were handed over together, and their answers are told together. `false` for a run without
-/// an open subtask: it goes on, and `taskexec_resume::notice` tells it what the ended ones answered.
+/// A run begins a generation (after a restart of the worker that left a subtask or awaited work open, the run is queued
+/// again in the next generation): its open subtasks and what it waits for move with it, so that the clock continues the run in this generation when they
+/// have ended, and the run begins by waiting (`taskexec::Body::asking`). With them move those of the generation that
+/// handed over last, ended meanwhile or not (not always the one right before: a second restart can end a generation
+/// before it has begun): they were handed over together, and their answers are told together. `false` for a run without
+/// anything open: it goes on, and `taskexec_resume::notice` tells it what became of the ended ones.
 pub(crate) async fn adopt(
     tx: &mut RequestTransaction,
     task: Uuid,
     generation: i32,
 ) -> Result<bool, ApiError> {
-    let open: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM tasks WHERE delegated_by=$1 AND state NOT IN ('completed','failed','cancelled','interrupted'))")
+    let last: Option<i32> = sqlx::query_scalar("SELECT greatest((SELECT max(delegated_generation) FROM tasks WHERE delegated_by=$1 AND delegated_generation<$2),(SELECT (engine_trace#>>'{awaits,generation}')::int FROM tasks WHERE id=$1 AND (engine_trace#>>'{awaits,generation}')::int<$2))")
         .bind(task)
+        .bind(generation)
+        .fetch_one(tx.connection())
+        .await?;
+    let open: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM tasks WHERE delegated_by=$1 AND state NOT IN ('completed','failed','cancelled','interrupted')) OR EXISTS(SELECT 1 FROM lumen_waits_for($1,$2) AS waited(id) JOIN tasks USING(id) WHERE state NOT IN ('completed','failed','cancelled','interrupted'))")
+        .bind(task)
+        .bind(last)
         .fetch_one(tx.connection())
         .await?;
     if open {
-        sqlx::query("UPDATE tasks SET delegated_generation=$2 WHERE delegated_by=$1 AND (delegated_generation=$2-1 OR state NOT IN ('completed','failed','cancelled','interrupted'))")
+        sqlx::query("UPDATE tasks SET delegated_generation=$2 WHERE delegated_by=$1 AND (delegated_generation=$3 OR state NOT IN ('completed','failed','cancelled','interrupted'))")
             .bind(task)
             .bind(generation)
+            .bind(last)
+            .execute(tx.connection())
+            .await?;
+        sqlx::query("UPDATE tasks SET engine_trace=jsonb_set(engine_trace,'{awaits,generation}',to_jsonb($2::int)) WHERE id=$1 AND engine_trace#>'{awaits,generation}'=to_jsonb($3::int)")
+            .bind(task)
+            .bind(generation)
+            .bind(last)
             .execute(tx.connection())
             .await?;
     }
@@ -171,8 +186,9 @@ pub(crate) async fn adopt(
 }
 
 /// The clock's step: `(subtasks stopped, runs continued)`. A subtask ends with the run that handed it work, however that
-/// ended (the person stopped it, it failed, it was interrupted): nothing is left running for nobody. A run that waits for
-/// its subtask is queued in its next generation once none of its subtasks is open any more, whatever they ended with;
+/// ended (the person stopped it, it failed, it was interrupted): nothing is left running for nobody (work it only waits
+/// for goes on). A run that waits for its subtask or for named work is queued in its next generation once none of them is
+/// open any more, whatever they ended with;
 /// it learns that as a result and decides itself what comes next. The same clock releases a wait for a plan,
 /// including when the answer or execution settled before the task entered its wait.
 pub(crate) async fn tick(db: &Database) -> Result<(usize, usize), ApiError> {
@@ -184,6 +200,7 @@ pub(crate) async fn tick(db: &Database) -> Result<(usize, usize), ApiError> {
         "UPDATE tasks m SET state='queued',generation=m.generation+1,revision=m.revision+1,lease_until=NULL,updated=now()
          WHERE m.state='waiting_approval'
            AND (EXISTS(SELECT 1 FROM tasks p WHERE p.delegated_by=m.id AND p.delegated_generation=m.generation)
+             OR m.engine_trace#>'{awaits,generation}'=to_jsonb(m.generation)
              OR EXISTS(SELECT 1 FROM infrastructure_proposals p WHERE p.task_id=m.id AND p.task_generation=m.generation))
            AND NOT lumen_run_blocked(m.id)
          RETURNING m.id,m.data_owner::text,EXISTS(SELECT 1 FROM code_native_turns n WHERE n.task_id=m.id)",

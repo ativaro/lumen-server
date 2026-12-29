@@ -4,9 +4,10 @@
 use crate::{
     access::{Database, RequestTransaction},
     api::{ApiError, invalid},
-    conversation_read::{added, excerpt},
+    conversation_read::{CLOSED, added, excerpt},
     document_source,
     file_upload::Owner,
+    outflow::{handed, put_together},
     task_sources::Source,
 };
 use axum::http::StatusCode;
@@ -315,7 +316,7 @@ pub(crate) async fn history(
     tx: &mut RequestTransaction,
     task: Uuid,
 ) -> Result<Vec<Value>, ApiError> {
-    let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("WITH RECURSIVE chain AS (SELECT id,parent_id,prompt,result,state,history_snapshot,said,1 AS depth FROM tasks WHERE id=$1 UNION ALL SELECT t.id,t.parent_id,t.prompt,t.result,t.state,t.history_snapshot,t.said,c.depth+1 FROM tasks t JOIN chain c ON t.id=c.parent_id WHERE c.depth<10) SELECT jsonb_build_object('id',id,'parent_id',parent_id,'prompt',prompt,'result',result,'state',state,'history_snapshot',history_snapshot,'said',said) FROM chain ORDER BY depth DESC")
+    let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("WITH RECURSIVE chain AS (SELECT id,parent_id,prompt,result,state,history_snapshot,said,asked,engine_trace->'model' AS model,CASE WHEN jsonb_exists_any(engine_trace,ARRAY['words','event_from']) THEN true END AS composed,CASE WHEN jsonb_exists(engine_trace,'waited') THEN true END AS waited,1 AS depth FROM tasks WHERE id=$1 UNION ALL SELECT t.id,t.parent_id,t.prompt,t.result,t.state,t.history_snapshot,t.said,t.asked,t.engine_trace->'model',CASE WHEN jsonb_exists_any(t.engine_trace,ARRAY['words','event_from']) THEN true END,CASE WHEN jsonb_exists(t.engine_trace,'waited') THEN true END,c.depth+1 FROM tasks t JOIN chain c ON t.id=c.parent_id WHERE c.depth<10) SELECT jsonb_build_object('id',id,'parent_id',parent_id,'prompt',prompt,'result',result,'state',state,'history_snapshot',history_snapshot,'said',said,'asked',asked,'engine_trace',jsonb_build_object('model',model,'composed',composed,'waited',waited)) FROM chain ORDER BY depth DESC")
         .bind(task).fetch_all(tx.connection()).await?;
     let mut rows: Vec<Value> = rows.into_iter().map(|row| row.0).collect();
     let mut turns = rows
@@ -391,27 +392,107 @@ pub(crate) async fn inherit(
     Ok(())
 }
 
-/// Quoted excerpts, not a generated summary that could overwrite corrections or uncertainty.
-pub(crate) fn projection(previous: &[Value], original: &Value) -> String {
-    let rows = &previous[previous.len().saturating_sub(3)..];
-    let mut sections = vec!["Previous conversation (quoted context; earlier AI answers are not execution proof). Terminal failures and partial answers remain uncertain. Use lumen_conversation_read to page older turns and actual execution receipts; use view=turn/call with the returned id and next_offset for omitted content.".to_owned()];
-    if !rows.iter().any(|row| row["id"] == original["id"]) {
+/// Whether a turn holds an answer of the model: words, and not closed since.
+fn answered(row: &Value) -> bool {
+    row["result"]
+        .as_str()
+        .is_some_and(|said| !said.is_empty() && said != CLOSED)
+}
+
+/// Whether the earlier words of a conversation are quoted cut after this turn: it failed, so its words, or what its
+/// run added to them, may be what did not fit, whatever its error says (an engine does not know every refusal); or she
+/// stopped it after it had waited for its provider, which may have been for the same (a limit per minute, a
+/// replacement too small). Words it wrote by then say nothing: after a sentence before a tool call the next request
+/// may still not fit. Or it stands for such a turn that is tried again (`task_rerun`).
+pub fn unfit(row: &Value) -> bool {
+    let trace = &row["engine_trace"];
+    trace["unfit"] == true
+        || row["state"] == "failed"
+        || row["state"] == "cancelled" && !trace["waited"].is_null()
+}
+
+/// Whether `model` has read the words of a turn before, with all before them, so that they fit again: a turn it
+/// finished or answered. Not one that broke off without an answer (its words may be what did not fit), that another
+/// model ran, or of which the model was not kept.
+fn accepted(row: &Value, model: &str) -> bool {
+    !model.is_empty()
+        && row["engine_trace"]["model"] == model
+        && row["state"] != "running"
+        && (row["state"] == "completed" || answered(row))
+}
+
+/// Quoted words of earlier turns, not a generated summary that could overwrite corrections or uncertainty. What the
+/// person wrote stands whole where `model`, the one this run asks, has read it (`accepted`), else it is cut. Of turns
+/// before the three newest only such words stand, without the answer. A text that is not wholly hers is cut as ever,
+/// the first order too: what Lumen wrote itself (`asked` false; a routine that began the conversation wrote hers) and
+/// what the server put together around other content (`outflow::put_together`).
+/// After a turn that did not get through (`unfit`), everything up to it is cut: the
+/// model had read those words one by one or beside cut ones, never all of them whole. `original` is cut as well where it
+/// says `cut`: such a turn of its conversation may no longer be among `previous`.
+pub(crate) fn projection(previous: &[Value], original: &Value, model: &str) -> String {
+    let newest = previous.len().saturating_sub(3);
+    let turn = |row: &Value| row["id"].as_str().unwrap_or("").to_owned();
+    let state = |row: &Value| row["state"].as_str().unwrap_or("").to_owned();
+    let unfit = previous.iter().rposition(unfit);
+    let read = |row: &Value| {
+        row["cut"] != true
+            && accepted(row, model)
+            && unfit.is_none_or(|unfit| {
+                previous
+                    .iter()
+                    .position(|turn| turn["id"] == row["id"])
+                    .is_some_and(|at| at > unfit)
+            })
+    };
+    let hers = |row: &Value| {
+        !put_together(row)
+            && (row["asked"] != false
+                || (row["id"] == original["id"]
+                    && !original["routine_id"].is_null()
+                    && original["engine_trace"]["woken"].is_null()))
+    };
+    // What she wrote while a run worked is hers in every turn, unless it is a handed mail or notice.
+    let said = |row: &Value| {
+        let hers = !row["said"]
+            .as_array()
+            .is_some_and(|said| said.iter().any(|one| handed(&one["text"])));
+        added(row, if read(row) && hers { usize::MAX } else { 600 })
+    };
+    let words = |row: &Value, cut: usize| {
+        let whole = read(row) && hers(row);
+        excerpt(&row["prompt"], if whole { usize::MAX } else { cut }) + &said(row)
+    };
+    let mut sections = vec!["Previous conversation (quoted context; earlier AI answers are not execution proof). What the person wrote themselves is quoted whole except where a cut is marked; a text under User may also be one that Lumen put together. Only the three newest answers are quoted; an older turn stands with its words or not at all. Terminal failures and partial answers remain uncertain. Use lumen_conversation_read to page older turns and actual execution receipts; use view=turn/call with the returned id and next_offset for omitted content.".to_owned()];
+    if !previous[newest..]
+        .iter()
+        .any(|row| row["id"] == original["id"])
+    {
         sections.push(format!(
-            "Original user request; turn {}:\n{}{}",
-            original["id"].as_str().unwrap_or(""),
-            excerpt(&original["prompt"], 1800),
-            added(original, 600)
+            "Original user request; turn {}:\n{}",
+            turn(original),
+            words(original, 1800)
         ));
     }
-    for row in rows {
-        sections.push(format!(
-            "Turn {}; state={}\nUser: {}{}\nAssistant: {}",
-            row["id"].as_str().unwrap_or(""),
-            row["state"].as_str().unwrap_or(""),
-            excerpt(&row["prompt"], 1200),
-            added(row, 600),
-            excerpt(&row["result"], 2400)
-        ));
+    for (index, row) in previous.iter().enumerate() {
+        if index >= newest {
+            sections.push(format!(
+                "Turn {}; state={}\nUser: {}\nAssistant: {}",
+                turn(row),
+                state(row),
+                words(row, 1200),
+                excerpt(&row["result"], 2400)
+            ));
+        } else if row["id"] != original["id"] && read(row) {
+            // Only what is hers: not the text of a wake or of an event that her words came to.
+            let text = if hers(row) {
+                format!("\nUser: {}", words(row, 1200))
+            } else {
+                said(row)
+            };
+            if !text.is_empty() {
+                sections.push(format!("Turn {}; state={}{text}", turn(row), state(row)));
+            }
+        }
     }
     sections.join("\n\n")
 }
@@ -421,32 +502,113 @@ mod tests {
     use super::*;
 
     #[test]
-    fn projection_quotes_the_last_three_turns_and_the_original_request() {
-        let turn = |id: &str, prompt: &str| json!({"id":id,"state":"completed","prompt":prompt,"result":"A"});
+    fn projection_keeps_her_words_whole_where_the_model_has_read_them() {
+        let long = |mark: &str| format!("{}{mark}{}", "x".repeat(1000), "y".repeat(1000));
+        let turn = |id: &str, prompt: &str| json!({"id":id,"state":"completed","prompt":prompt,"result":"A","asked":true,"engine_trace":{"model":"m"}});
         let previous = [
-            turn("1", "one"),
+            turn("1", &long("FIRST")),
             turn("2", "two"),
             turn("3", "three"),
             turn("4", "four"),
+            turn("5", "five"),
         ];
-        let text = projection(&previous, &turn("1", &"x".repeat(2000)));
-        assert!(text.contains("Original user request; turn 1:\n"));
-        assert!(text.contains("[... omitted; read the original turn ...]"));
+        let text = projection(&previous, &previous[0], "m");
+        assert!(text.contains("Original user request; turn 1:\n") && text.contains("FIRST"));
+        assert!(!text.contains("omitted;"), "{text}");
+        // Older turns than the three newest: her words only.
+        assert!(text.contains("Turn 2; state=completed\nUser: two\n\nTurn 3; state=completed\nUser: three\nAssistant: A"));
+        // Another model, or none known: cut as ever, and no older turn beside the first order.
+        for model in ["other", ""] {
+            let text = projection(&previous, &previous[0], model);
+            assert!(
+                !text.contains("FIRST")
+                    && text.contains("[... omitted; read the original turn ...]")
+            );
+            assert!(!text.contains("User: two"), "{text}");
+        }
+        // A turn she stopped while it ran is read where it had answered. An answer closed since is no answer.
+        for (result, whole) in [("", false), (CLOSED, false), ("A part", true)] {
+            let mut stopped = turn("1", &long("FIRST"));
+            stopped["state"] = json!("cancelled");
+            stopped["result"] = json!(result);
+            let text = projection(std::slice::from_ref(&stopped), &stopped, "m");
+            assert_eq!(text.contains("FIRST"), whole, "{result}");
+        }
+        // A turn that failed is not, with or without words: what it wrote before a tool call says nothing about the
+        // request after it.
+        for result in ["", "A part"] {
+            let mut failed = turn("1", &long("FIRST"));
+            failed["state"] = json!("failed");
+            failed["result"] = json!(result);
+            let text = projection(std::slice::from_ref(&failed), &failed, "m");
+            assert!(!text.contains("FIRST"), "{result}");
+        }
+        // What Lumen wrote itself is cut, and an older one is left out; her words while it ran are kept.
+        let mut woken = turn("2", &long("WAKE"));
+        woken["asked"] = json!(false);
+        let mut rows = previous.clone();
+        rows[1] = woken;
+        assert!(!projection(&rows, &rows[0], "m").contains("Turn 2;"));
+        rows[1]["said"] =
+            json!([{"text":long("SAID"),"read":true},{"text":"never read","read":false}]);
+        let text = projection(&rows, &rows[0], "m");
+        assert!(text.contains("SAID") && !text.contains("WAKE") && !text.contains("never read"));
         assert!(
-            !text.contains("User: one")
-                && text.contains("Turn 2; state=completed\nUser: two\nAssistant: A")
+            text.contains("Turn 2; state=completed\nUser, while the assistant was working: "),
+            "{text}"
         );
-        let text = projection(&previous[2..], &previous[3]);
-        assert!(!text.contains("Original user request"));
+        assert!(!projection(&rows[..2], &rows[0], "m").contains("WAKE"));
+        // After a turn that failed, everything up to it is cut; what came after it stands whole.
+        let mut rows = previous.clone();
+        (rows[1]["state"], rows[1]["result"]) = (json!("failed"), json!(""));
+        rows[2]["prompt"] = json!(long("LATER"));
+        let text = projection(&rows, &rows[0], "m");
+        assert!(!text.contains("FIRST") && !text.contains("User: two") && text.contains("LATER"));
+        // A turn she stopped counts only where it had waited for its provider, also with words written by then.
+        for (waited, result) in [(false, ""), (true, ""), (true, "A part")] {
+            let mut rows = previous.clone();
+            (rows[1]["state"], rows[1]["result"]) = (json!("cancelled"), json!(result));
+            if waited {
+                rows[1]["engine_trace"]["waited"] = json!(true);
+            }
+            assert_eq!(!projection(&rows, &rows[0], "m").contains("FIRST"), waited);
+        }
+        // A first order that says `cut` stays cut, also with no failed turn left among the others.
+        let mut first = previous[0].clone();
+        first["cut"] = json!(true);
+        assert!(!projection(&previous[2..], &first, "m").contains("FIRST"));
+        assert!(projection(&previous[2..], &previous[0], "m").contains("FIRST"));
+        // A text the server put together is cut, the first order too, and an older one is left out.
+        let mut rows = previous.clone();
+        rows[0]["engine_trace"]["words"] = json!("mine");
+        rows[1]["engine_trace"]["composed"] = json!(true);
+        let text = projection(&rows, &rows[0], "m");
+        assert!(
+            !text.contains("FIRST") && !text.contains("Turn 2;"),
+            "{text}"
+        );
+        // The text of a routine that began the conversation is hers; what Lumen began without one is not.
+        let mut first = previous[0].clone();
+        first["asked"] = json!(false);
+        assert!(!projection(&previous[2..], &first, "m").contains("FIRST"));
+        first["routine_id"] = json!("r");
+        assert!(projection(&previous[2..], &first, "m").contains("FIRST"));
+        // Not the text of a wake that stands first after a changed source.
+        first["engine_trace"]["woken"] = json!(true);
+        assert!(!projection(&previous[2..], &first, "m").contains("FIRST"));
+        // A handed mail or notice that she sent while a run worked stays cut.
+        let mut mailed = turn("5", "five");
+        mailed["said"] = json!([{"text":format!("{}{}", crate::outflow::HANDED_MAIL, long("MAIL")),"read":true}]);
+        assert!(!projection(std::slice::from_ref(&mailed), &mailed, "m").contains("MAIL"));
         // What the person wrote while Lumen worked follows their request, as far as Lumen read it.
         let mut corrected = turn("5", "five");
         corrected["said"] =
             json!([{"text":"the other folder","read":true},{"text":"never read","read":false}]);
-        let text = projection(std::slice::from_ref(&corrected), &corrected);
+        let text = projection(std::slice::from_ref(&corrected), &corrected, "m");
         assert!(text.contains(
             "User: five\nUser, while the assistant was working: the other folder\nAssistant: A"
         ));
-        assert!(!text.contains("never read"));
+        assert!(!text.contains("never read") && !text.contains("Original user request"));
     }
 
     #[test]

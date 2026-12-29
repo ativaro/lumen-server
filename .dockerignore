@@ -27,6 +27,7 @@ web/public/pdfjs/
 !deploy/**
 !docs/
 docs/**
+!docs/remote-access.md
 !LICENSE
 
 web/node_modules/

@@ -1,8 +1,8 @@
 import {useEffect,useRef,useState,type ReactNode} from 'react';
 import {Square,X} from 'lucide-react';
-import {api,states,type Task} from './api';
+import {api,needsAI,states,type Task} from './api';
 import {tr,locale, order } from './i18n';
-import {Answer,ConversationHistory,Shortened,Unread,WakeStatus} from './conversations';
+import {Answer,ConnectAI,ConversationHistory,Shortened,Unread,WakeStatus} from './conversations';
 import {ToolActivity} from './tool-activity';
 import {MemorySources} from './memory-sources';
 import {TaskChanges} from './proposals';
@@ -29,6 +29,7 @@ export function CodeTaskDetails({task,changed,close,children,changes=true}:{task
     <h2 id="code-task-title">{task.title}</h2>
     {error&&<p role="alert" className="error">{error}</p>}
     {task.error&&<p role="alert" className="error">{tr(task.error)}</p>}
+    {needsAI(task)&&<ConnectAI/>}
     {active&&task.can_write&&<button className="secondary" disabled={busy} onClick={async()=>{
       if(pending.current)return;pending.current=true;setBusy(true);setError('');
       try{changed(await api<Task>('/tasks/'+task.id+'/cancel',{}));}

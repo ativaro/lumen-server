@@ -2,11 +2,15 @@
 //! a Sheet. Only the explicit sheet action may return repository credentials.
 use super::*;
 
+const UNTIDY_PAUSED: &str = "Die Sicherung ist fertig. Lumen konnte alte Stände noch nicht aufräumen und holt das bei der nächsten Sicherung nach.";
 const UNAVAILABLE: &str =
     "Prüfe die Adresse, den Bucket und die Zugriffsrechte beim Speicheranbieter.";
 pub(super) const CHANGED: &str = "Das Ziel hat sich geändert. Bitte lade die Seite neu.";
-const INTERRUPTED: &str =
-    "Das Zurückholen wurde unterbrochen. Prüfe das Rettungsblatt und versuche es erneut.";
+const INTERRUPTED: &str = "Das Zurückholen wurde unterbrochen. Prüfe das Rettungsblatt und versuche es erneut. Bleibt es dabei, wähle einen anderen Stand.";
+const DAMAGED_STAND: &str = "Dieser Stand ist beschädigt. Wähle einen anderen.";
+const UNREACHABLE: &str = "Der Speicher antwortet nicht. Prüfe die Adresse, ob der Speicher läuft und ob sein Zertifikat gültig ist.";
+const DENIED: &str = "Der Speicher lehnt den Zugang ab. Prüfe den Namen des Buckets, die Schlüssel, ihre Rechte und die Uhrzeit des Servers.";
+const UNCONFIRMED: &str = "Nach dem Löschen sagt der Speicher nicht, dass die Datei weg ist. Ohne diese Antwort macht das Aufräumen nie wieder Platz frei. Prüfe, ob die Schlüssel die Dateien im ganzen Bucket auflisten dürfen, nicht nur in einem Ordner, oder nimm einen anderen Speicher.";
 
 #[derive(Deserialize, Serialize, PartialEq, Eq)]
 struct History {
@@ -98,18 +102,34 @@ impl Runtime {
         let jobs = self.backups.lock().await;
         let mut paths = self.backup_files("json")?;
         paths.sort();
+        let now = Utc::now().timestamp();
         for path in paths {
             let id = path.file_stem().and_then(|p| p.to_str()).context(BAD)?;
             let state = TargetState::read(&path)?;
+            // "Finished, only the clean-up waits" is true of the last backup, not of one that is still to come.
+            let failed = state.failed && !(state.error == UNTIDY && state.waiting(now));
+            // Nothing tries again by itself while the nightly time is paused.
+            let error = if state.error == UNTIDY && !state.policy.enabled {
+                UNTIDY_PAUSED
+            } else {
+                &state.error
+            };
             let current: Value = fs::read(self.root.join(format!("updater-api/backup-{id}.json")))
                 .ok()
                 .and_then(|bytes| serde_json::from_slice(&bytes).ok())
                 .unwrap_or_default();
+            // While only the clean-up is tried again no backup is running, whatever step the service is at.
+            let tidying = state.error == UNTIDY && !state.waiting(now);
+            let phase = if tidying && current["phase"] != "probe" {
+                json!("retention")
+            } else {
+                current["phase"].clone()
+            };
             targets.push(json!({"id":id,"name":state.name,"revision":state.revision,"policy":state.policy,
                 "confirmed":state.confirmed,"last":state.last,"last_probe":state.last_probe,"next":state.next,
-                "failed":state.failed,"error":state.error,"probe_failed":state.probe_failed,"damaged":state.damaged,"missing":state.missing,"gaps":state.gaps,
-                "late":state.warn_at<=Utc::now().timestamp(),"running":jobs.get(&path).is_some_and(|t|!t.is_finished()),
-                "phase":current["phase"],"bytes":current["bytes"],"files":current["files"]}));
+                "failed":failed,"error":error,"probe_failed":state.probe_failed,"damaged":state.damaged,"missing":state.missing,"gaps":state.gaps,
+                "late":state.warn_at<=now,"running":jobs.get(&path).is_some_and(|t|!t.is_finished()),
+                "phase":phase,"bytes":current["bytes"],"files":current["files"]}));
         }
         Ok(json!({"available":true,"targets":targets}))
     }
@@ -127,7 +147,15 @@ impl Runtime {
             .backup_access(policy, Utc::now().timestamp(), json!({"check":target}))
             .await
             .context(UNAVAILABLE)?;
-        ensure!(result["checked"] == true, UNAVAILABLE);
+        ensure!(
+            result["checked"] == true,
+            match result["cause"].as_str() {
+                Some("unreachable") => UNREACHABLE,
+                Some("denied") => DENIED,
+                Some("unconfirmed") => UNCONFIRMED,
+                _ => UNAVAILABLE,
+            }
+        );
         Ok(())
     }
     async fn stored_sheet(&self, id: &str) -> Result<Sheet> {
@@ -150,7 +178,7 @@ impl Runtime {
         self.check_sheet(sheet)?;
         let repo = S3::new(self, sheet)?;
         ensure!(repo.identity().await? == sheet.repository, DIFFERENT);
-        let rows = repo.rows().await?;
+        let (rows, _) = repo.known_rows().await?;
         let mut times = Vec::new();
         let mut damaged = 0;
         for row in rows
@@ -273,7 +301,7 @@ impl Runtime {
                 let repo = S3::new(self, &sheet)?;
                 ensure!(repo.identity().await? == sheet.repository, DIFFERENT);
                 parts(&repo.rows().await?, &sheet.host, &id)?;
-                let config = repo.configuration(&id).await?;
+                let config = repo.of_stand(|| repo.configuration(&id)).await?;
                 self.release_matches(&config.release)?;
                 return Ok(json!(config.missing));
             }
@@ -390,8 +418,20 @@ impl Runtime {
 }
 
 /// The sentences of the service that a person may read.
-const SENTENCES: [&str; 9] = [
-    BAD, DIFFERENT, NOT_EMPTY, VERSION, NEWER, PROTON, BUSY, CHANGED, UNTIDY,
+const SENTENCES: [&str; 13] = [
+    BAD,
+    DIFFERENT,
+    NOT_EMPTY,
+    VERSION,
+    NEWER,
+    PROTON,
+    BUSY,
+    CHANGED,
+    UNTIDY,
+    DAMAGED_STAND,
+    UNREACHABLE,
+    DENIED,
+    UNCONFIRMED,
 ];
 
 // Do not interpolate storage errors, submitted JSON or child diagnostics.
@@ -408,6 +448,35 @@ fn public_error(error: &anyhow::Error, fallback: &'static str) -> String {
         .filter(|s| SENTENCES.contains(s))
         .unwrap_or(fallback)
         .to_owned()
+}
+
+impl S3<'_> {
+    /// A read of one chosen stand. It is the stand that is damaged where the read fails without a sentence of its
+    /// own twice, and the store still opens after each try: a listing can come back empty or short once, and the
+    /// store can return just after restic gave up. A store that says nothing for a minute is named as that.
+    pub(in crate::runtime::server_backup) async fn of_stand<T, F>(
+        &self,
+        read: impl Fn() -> F,
+    ) -> Result<T>
+    where
+        F: std::future::Future<Output = Result<T>>,
+    {
+        for _ in 0..2 {
+            let result = read().await;
+            if !result
+                .as_ref()
+                .is_err_and(|error| night_error(error).is_empty())
+            {
+                return result;
+            }
+            match tokio::time::timeout(self.runtime.minute, self.identity()).await {
+                Ok(Ok(_)) => {}
+                Ok(Err(_)) => return result,
+                Err(_) => bail!(UNREACHABLE),
+            }
+        }
+        bail!(DAMAGED_STAND)
+    }
 }
 
 /// What a failed night may say: the night names its steps around the cause, and the sentence sits below them.
@@ -478,5 +547,83 @@ async fn names_missing_gigabytes_without_leaking_the_internal_path() {
         public_error(&error, UNAVAILABLE),
         "Für das Zurückholen fehlen 3 GB Speicherplatz. Gib Platz frei und versuche es erneut."
     );
+    fs::remove_dir_all(&rt.root).unwrap();
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn an_unreadable_stand_is_damaged_only_while_the_store_still_opens() {
+    let (mut rt, sheet) = super::tests::fixture("damaged-stand");
+    std::sync::Arc::get_mut(&mut rt).unwrap().minute = Duration::from_secs(5);
+    let rows: Vec<Value> = ["commit", "before", "db", "after"]
+        .iter()
+        .enumerate()
+        .map(|(i, part)| {
+            json!({"id":format!("{i:064x}"),"hostname":sheet.host,
+                "tags":["lumen-server","run:one",format!("part:{part}")]})
+        })
+        .collect();
+    fs::write(rt.root.join("rows"), json!(rows).to_string()).unwrap();
+    fs::write(rt.root.join("reply"), "t").unwrap(); // an empty installation
+    let details = json!({"action":"details","sheet":sheet,"id":format!("{:064x}", 0)});
+    // `gone`: the store goes away with the failing read, or with the second one.
+    for (dump, said) in [
+        (
+            "exit 1",
+            "Dieser Stand ist beschädigt. Wähle einen anderen.",
+        ),
+        ("touch gone; exit 1", UNAVAILABLE),
+        (
+            "[ -e again ] && touch gone; touch again; exit 1",
+            UNAVAILABLE,
+        ),
+    ] {
+        let _ = fs::remove_file(rt.root.join("gone"));
+        let restic = format!(
+            "#!/bin/sh\ncase \"$7\" in cat) [ ! -e gone ] && cat repository;; snapshots) cat rows;; dump) {dump};; esac\n"
+        );
+        fs::write(rt.root.join("restic"), restic).unwrap();
+        assert_eq!(rt.browser_backup(details.clone()).await["error"], said);
+    }
+    // The store opens no more and says nothing: restic keeps trying, past the minute.
+    fs::remove_file(rt.root.join("gone")).unwrap();
+    let restic = "#!/bin/sh\ncase \"$7\" in cat) [ ! -e gone ] || exec sleep 600; cat repository;; snapshots) cat rows;; dump) touch gone; exit 1;; esac\n";
+    fs::write(rt.root.join("restic"), restic).unwrap();
+    assert_eq!(
+        rt.browser_backup(details).await["error"],
+        "Der Speicher antwortet nicht. Prüfe die Adresse, ob der Speicher läuft und ob sein Zertifikat gültig ist."
+    );
+    fs::remove_dir_all(&rt.root).unwrap();
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn names_why_a_target_fails_only_where_the_check_knows_it() {
+    let (mut rt, sheet) = super::tests::fixture("check-cause");
+    let _ = crate::runtime::server_backup::tests::installed(
+        std::sync::Arc::get_mut(&mut rt).unwrap(),
+        1,
+    );
+    let check = json!({"action":"check","target":sheet.target});
+    for (answer, said) in [
+        (
+            r#""checked":false,"cause":"unreachable""#,
+            "Der Speicher antwortet nicht. Prüfe die Adresse, ob der Speicher läuft und ob sein Zertifikat gültig ist.",
+        ),
+        (
+            r#""checked":false,"cause":"denied""#,
+            "Der Speicher lehnt den Zugang ab. Prüfe den Namen des Buckets, die Schlüssel, ihre Rechte und die Uhrzeit des Servers.",
+        ),
+        (
+            r#""checked":false,"cause":"unconfirmed""#,
+            "Nach dem Löschen sagt der Speicher nicht, dass die Datei weg ist. Ohne diese Antwort macht das Aufräumen nie wieder Platz frei. Prüfe, ob die Schlüssel die Dateien im ganzen Bucket auflisten dürfen, nicht nur in einem Ordner, oder nimm einen anderen Speicher.",
+        ),
+        (r#""checked":false,"cause":"""#, UNAVAILABLE),
+        (r#""checked":false"#, UNAVAILABLE),
+    ] {
+        let reply = format!(r#"{{"services":{{}},{answer}}}"#);
+        fs::write(rt.root.join("reply"), reply).unwrap();
+        assert_eq!(rt.browser_backup(check.clone()).await["error"], said);
+    }
     fs::remove_dir_all(&rt.root).unwrap();
 }

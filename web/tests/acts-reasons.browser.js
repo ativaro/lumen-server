@@ -16,10 +16,10 @@ async (page, screenshot) => {
   };
   const say = {
     de: { foreign: WHY.foreign, level: WHY.level, noWay: WHY.noWay, own: 'Stufe für Notizen: ohne Rückfrage.', house: 'Haus', calendar: 'Kalender', mail: 'Mail', suffix: 'Lumen bleibt dran',
-      onlyCalendar: 'Termine trägt erst deine Erlaubnis ein.', onlyHouse: 'Im Haus lässt sich nichts zurücknehmen, darum schaltet Lumen dort nur mit deiner Erlaubnis.', connection: 'Verbindung', first: 'Im Haus schalten', never: 'ohne Rückfrage' },
+      onlyCalendar: 'Siehst du zu und hat Lumen nichts Fremdes gelesen, steht der Termin meist sofort im Kalender; sonst trägt ihn erst deine Erlaubnis ein.', onlyHouse: 'Im Haus lässt sich nichts zurücknehmen, darum schaltet Lumen dort nur mit deiner Erlaubnis.', connection: 'Verbindung', first: 'Im Haus schalten', never: 'ohne Rückfrage' },
     en: { foreign: 'This task has read content from others, such as messages, mails or web pages. So it needs your permission first.', level: 'For this area Lumen only changes things with your permission.',
       noWay: 'This change cannot be taken back. So it needs your permission first.', own: 'Level for Notes: without asking.', house: 'House', calendar: 'Calendar', mail: 'Mail', suffix: 'Lumen is following up',
-      onlyCalendar: 'Events are added only with your permission.', onlyHouse: 'Nothing in the house can be taken back, so Lumen switches there only with your permission.', connection: 'Connection', first: 'Switch things in the house', never: 'without asking' },
+      onlyCalendar: 'While you are watching and Lumen has read no content from others, the event is usually in the calendar at once; otherwise it is only added with your permission.', onlyHouse: 'Nothing in the house can be taken back, so Lumen switches there only with your permission.', connection: 'Connection', first: 'Switch things in the house', never: 'without asking' },
   };
   // A title nobody wrote for the page: one word of 220 letters, as an old step of a kind Lumen no longer makes can carry.
   const LONG = 'Langertitel'.repeat(20), LONGERROR = 'https://beispiel.example/' + 'abschnitt'.repeat(25);

@@ -23,7 +23,7 @@ async fn authorized(db: &Database, headers: &HeaderMap) -> Result<(), ApiError> 
     Ok(())
 }
 
-pub(crate) async fn speech_status(
+pub async fn speech_status(
     State(db): State<Database>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
@@ -31,7 +31,7 @@ pub(crate) async fn speech_status(
     Ok(Json(media_catalog::speech_status()))
 }
 
-pub(crate) async fn voice_status(
+pub async fn voice_status(
     State(db): State<Database>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
@@ -190,24 +190,18 @@ async fn produce(db: &Database, request: Request, producer: &str) -> Result<Resp
     crate::task_create::media(db, &headers, value).await
 }
 
-pub(crate) async fn transcribe(
+pub async fn transcribe(
     State(db): State<Database>,
     request: Request,
 ) -> Result<Response, ApiError> {
     produce(&db, request, "transcribe").await
 }
 
-pub(crate) async fn script(
-    State(db): State<Database>,
-    request: Request,
-) -> Result<Response, ApiError> {
+pub async fn script(State(db): State<Database>, request: Request) -> Result<Response, ApiError> {
     produce(&db, request, "script").await
 }
 
-pub(crate) async fn speak(
-    State(db): State<Database>,
-    request: Request,
-) -> Result<Response, ApiError> {
+pub async fn speak(State(db): State<Database>, request: Request) -> Result<Response, ApiError> {
     produce(&db, request, "speak").await
 }
 
@@ -222,7 +216,7 @@ async fn heard(db: &Database, headers: &HeaderMap, uri: &Uri, id: &str) -> Resul
 
 /// „Vorlesen“ while the voice still works: how many parts there are and how many are ready.
 /// Nothing is ready before the run or after it; then the task's file is the whole reading.
-pub(crate) async fn parts(
+pub async fn parts(
     State(db): State<Database>,
     Path(id): Path<String>,
     uri: Uri,
@@ -233,7 +227,7 @@ pub(crate) async fn parts(
     Ok(Json(json!({"total": total, "ready": ready})))
 }
 
-pub(crate) async fn part(
+pub async fn part(
     State(db): State<Database>,
     Path((id, part)): Path<(String, usize)>,
     uri: Uri,

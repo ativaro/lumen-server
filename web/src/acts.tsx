@@ -3,13 +3,15 @@ import { CalendarDays, Check, FileText, Files, House, ListChecks, Lock, Mail, Un
 import { api } from "./api";
 import { tr, trLines, locale } from "./i18n";
 import { cronText } from "./routine-words";
+import { calendarDateTime, shiftCalendarDay } from "./calendar-month";
+import { meetingMoves } from "./calendar-proposal";
 
 /** Heute → Lumen bleibt dran: the guardrails of runs nobody watches. What Lumen may do per area
  * (the levels, the one switch of acting on its own and the house) and its steps with Erlauben, Ablehnen and
  * Zurücknehmen are `rust/src/acts.rs`; the one quiet time and the push of its notices are Lumen
  * Notification's. */
 type Level = "read" | "confirm" | "unasked";
-export type Step = { id: string; area: string; title: string; label?: string; state: string; asked: boolean; can_undo?: boolean; can_decide?: boolean; expired?: boolean; error: string; created: string; why: string[]; step: Record<string, unknown>; names?: Record<string, string> };
+export type Step = { id: string; area: string; title: string; label?: string; state: string; asked: boolean; can_undo?: boolean; can_decide?: boolean; expired?: boolean; withdrawn?: boolean; error: string; created: string; decided?: string | null; why: string[]; step: Record<string, unknown>; names?: Record<string, string> };
 type Levels = { levels: { area: string; level: Level; highest: Level }[]; house_service: string | null; houses: { id: string; title: string }[]; autonomous: boolean; revision: number };
 type Delivery = Record<string, unknown> & { quiet_from: number; quiet_until: number };
 type Push = { revision: number; proactive_push: boolean };
@@ -22,12 +24,12 @@ const LEVELS: [Level, string][] = [["read", "nur lesen"], ["confirm", "mit Erlau
 /** What Lumen changes in an area at the level the person set, in her words. */
 const STEPS: Record<string, string> = {
   mail: "Labels und Nachfassen setzen, Mails als gelesen oder Favorit markieren und verschieben, Entwürfe ändern und verwerfen, nie senden oder löschen",
-  calendar: "Termine bleiben Vorschläge; erst deine Erlaubnis trägt sie ein", tasks: "Aufgaben und Erinnerungen anlegen, Aufgaben ändern und abhaken, Projekte ergänzen, Mails und anderes in ein Projekt legen, Werkzeuge und ausgeschaltete Automationen archivieren, Geräte und Verträge eintragen und ändern", notes: "Neue Notizen anlegen",
+  calendar: "Termine in Lumen-Kalendern eintragen, ändern und absagen; in verbundenen Kalendern anlegen und ändern", tasks: "Aufgaben und Erinnerungen anlegen, Aufgaben ändern und abhaken, Projekte ergänzen, Mails und anderes in ein Projekt legen, Werkzeuge und ausgeschaltete Automationen archivieren, Geräte und Verträge eintragen und ändern", notes: "Neue Notizen anlegen",
   files: "Eine Datei in einen Ordner kopieren oder eine neue Fassung davon speichern", household: "Im Haus schalten, nur mit deiner Erlaubnis; das lässt sich nicht zurücknehmen",
 };
 /** Why „ohne Rückfrage“ is not offered in an area that never changes without her yes. */
 const ONLY_ASKED: Record<string, string> = {
-  calendar: "Termine trägt erst deine Erlaubnis ein.", household: "Im Haus lässt sich nichts zurücknehmen, darum schaltet Lumen dort nur mit deiner Erlaubnis.",
+  calendar: "Siehst du zu und hat Lumen nichts Fremdes gelesen, steht der Termin meist sofort im Kalender; sonst trägt ihn erst deine Erlaubnis ein.", household: "Im Haus lässt sich nichts zurücknehmen, darum schaltet Lumen dort nur mit deiner Erlaubnis.",
 };
 /** How many steps one page of the list holds (`acts::PAGE`). */
 const PAGE = 50;
@@ -172,12 +174,72 @@ export function stepTitle(step: { title: string; label?: string }) {
 export function stepSubject({ step, names = {} }: Pick<Step, "step" | "names">) {
   const given = (step.kind === "tool" ? step.arguments : step) as Record<string, unknown> | undefined;
   // A tool that takes the whole thing as one `entry` names it inside.
-  const call = (given?.entry ?? given) as Record<string, unknown> | undefined;
+  // A change of an appointment names it by what it changes, else by the appointment as it stood.
+  const call = (given?.entry ?? (given?.change as Record<string, unknown> | undefined)?.event ?? given) as Record<string, unknown> | undefined;
   for (const key of ["title", "name"]) {
     const value = call?.[key];
     if (typeof value === "string" && value.trim()) return value.trim();
   }
-  return ["resource_id", "message_id", "id", "project_id", "task", "step"].map(key => names[String(call?.[key])]).find(Boolean) ?? "";
+  return ["resource_id", "message_id", "id", "project_id", "task", "step"].map(key => names[String(call?.[key])]).find(Boolean) ?? appointment(names)?.before?.title ?? "";
+}
+
+/** What the server says of the appointment a step changes (`calendar_tool::card`): words and times, never an id. */
+type Appointment = { title: string; start: string; end: string; description?: string; location?: string; repeat?: string; recurrence?: { interval?: number; weekdays?: number[]; count?: number | null; until?: string | null }; timezone?: string; reminder_minutes?: number; attendees?: string[]; mail?: boolean };
+type AppointmentCard = { calendar?: string; shared?: boolean; before: Appointment | null; after: Appointment | null; moves?: boolean; meeting?: boolean; one?: boolean; series?: boolean; cancel?: boolean; change?: boolean };
+const appointment = (names: Record<string, unknown>) => names.appointment as AppointmentCard | undefined;
+const REPEATS: Record<string, string> = { daily: "Täglich", weekly: "Wöchentlich", monthly: "Monatlich", yearly: "Jährlich" };
+
+/** What an appointment holds, by the words of its card. */
+function appointmentLines(event: Appointment): [string, string][] {
+  const rule = event.recurrence, allDay = event.end.length === 10;
+  // The end of an all-day appointment is the day after its last one.
+  const last = allDay ? shiftCalendarDay(event.end, -1) : event.end;
+  return [
+    ["Titel", event.title],
+    ["Zeit", [calendarDateTime(event.start), ...allDay && last === event.start ? [] : [calendarDateTime(last)]].join(" – ")],
+    ["Ort", event.location ?? ""],
+    ["Notiz", event.description ?? ""],
+    ["Wiederholung", !event.repeat || event.repeat === "none" ? "" : [tr(REPEATS[event.repeat] ?? event.repeat),
+      (rule?.interval ?? 1) > 1 && `${tr("Intervall")}: ${rule?.interval}`,
+      rule?.weekdays?.map(day => tr(["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"][day])).join(", "),
+      rule?.count && `${tr("Anzahl")}: ${rule.count}`,
+      rule?.until && `${tr("Bis")}: ${calendarDateTime(rule.until)}`].filter(Boolean).join(" · ")],
+    ["Erinnerung", event.reminder_minutes ? `${event.reminder_minutes} ${tr("Minuten vorher")}` : ""],
+    ["Teilnehmende (ohne Einladungsversand)", (event.attendees ?? []).join(", ")],
+    ["Mail", event.mail ? tr("verknüpft") : ""],
+  ];
+}
+
+/** A step on an appointment: what it is to be, or what changes from what, and whom that reaches. */
+function appointmentText({ calendar, shared, before, after, moves, meeting, one, series, cancel, change }: AppointmentCard) {
+  const lines = calendar ? [`${tr("Kalender")}: ${calendar}${shared ? " · " + tr("gemeinsam") : ""}`] : [];
+  if (series) lines.push(tr("Die gesamte Serie"));
+  if (change) lines.push(tr("Ändert einen vorhandenen Termin. Was hier nicht steht, bleibt."));
+  // In a connected calendar the card knows what stood only where Lumen's reading held that version.
+  if (change && !before) lines.push(tr("Der bisherige Stand des Termins ist hier nicht bekannt."));
+  if (one && before) lines.push(`${tr("Nur am")} ${new Date(before.start.length === 10 ? before.start + "T12:00" : before.start).toLocaleDateString(locale(), { weekday: "short", day: "numeric", month: "long" })}`);
+  const line = ([label, text]: [string, string]) => `${tr(label)}: ${text}`;
+  if (cancel && before) {
+    lines.push(...appointmentLines(before).filter(([, text]) => text).map(line), tr("Er kommt in den Papierkorb des Kalenders. Dort kannst du ihn wiederherstellen."));
+    if (shared) lines.push(tr("Der Termin fällt auch für die anderen weg, mit denen der Kalender geteilt ist."));
+  } else if (!after) {
+    return [...lines, tr("Dieser Termin ist nicht mehr zu sehen.")];
+  } else if (before) {
+    // Title and time always stand; the rest only where it changes, from what to what.
+    const now = appointmentLines(after);
+    for (const [i, [label, was]] of appointmentLines(before).entries()) {
+      const is = now[i][1];
+      if (was !== is) lines.push(line([label, `${was || tr("(leer)")} → ${is || tr("(leer)")}`]));
+      else if (i < 2) lines.push(line([label, was]));
+    }
+    if (before.timezone !== after.timezone) lines.push(line(["Zeitzone", `${before.timezone} → ${after.timezone}`]));
+  } else {
+    // A change that names a field as empty clears it, which has to be read; one it does not name stays and is not said.
+    const cleared: Record<string, boolean> = { Ort: !!change && after.location === "", Notiz: !!change && after.description === "" };
+    lines.push(...appointmentLines(after).filter(([label, text]) => text || cleared[label]).map(([label, text]) => line([label, text || tr("(leer)")])));
+  }
+  if (meeting && !moves) lines.push(tr("Die Besprechung selbst bleibt bestehen."));
+  return [...lines, moves ? meetingMoves() : tr("Dabei wird niemand benachrichtigt.")];
 }
 
 /** What exactly a step does, complete: the preview of a proposal and the record of a step. Nothing the server holds of
@@ -211,6 +273,8 @@ export function stepText(step: Record<string, unknown>, names: Record<string, st
   if (kind === "tool") {
     const call = (given.arguments ?? {}) as Record<string, unknown>;
     const way = given.back ? putsAwayAutomation(call) ? WHAT.toolOff : WHAT.toolBack : WHAT.tool;
+    const card = appointment(names);
+    if (card) return [...saysWay ? [tr(way)] : [], ...appointmentText(card)].join("\n");
     // A task to stop is what such a call names, as `id` names the thing of the others.
     const at = call.id ?? call.task ?? call.step;
     // The short facts first: a long task text must not push the start out of the card.
@@ -231,7 +295,7 @@ function StepItem({ step, act, busy }: { step: Step; act: (w: () => Promise<unkn
   const [name, Icon] = AREAS[step.area] ?? AREAS.mail;
   // Done with an error: the step went through only in part.
   const partly = step.state === "done" && !!step.error;
-  const chip = step.expired ? "Abgelaufen" : partly ? "Teilweise erledigt" : step.state === "proposed" ? "Vorschlag" : step.state === "done" ? step.asked ? "Mit deiner Erlaubnis" : "Selbst erledigt" : step.state === "undone" ? "Zurückgenommen" : step.state === "declined" ? "Abgelehnt" : "Problem";
+  const chip = step.expired ? "Abgelaufen" : partly ? "Teilweise erledigt" : step.state === "proposed" ? "Vorschlag" : step.state === "done" ? step.asked ? "Mit deiner Erlaubnis" : "Selbst erledigt" : step.state === "undone" ? "Zurückgenommen" : step.withdrawn ? "Zurückgezogen" : step.state === "declined" ? "Abgelehnt" : "Problem";
   const does = stepText(step.step, step.names, !step.expired && !["failed", "declined", "uncertain"].includes(step.state));
   return <article className="watch-notice" id={"act-" + step.id} tabIndex={-1} data-quiet={step.expired || ["undone", "declined"].includes(step.state) || undefined}>
     <time>{new Date(step.created).toLocaleString(locale(), { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}</time>
@@ -293,10 +357,10 @@ export function ActsSetup({ focus }: { focus?: { id: string } }) {
   const load = useCallback(() => Promise.all([api<Levels>("/acts/levels"), api<Step[]>(`/acts?limit=${shown + 1}`), api<Delivery>("/notifications/delivery"), api<Push>("/notifications/preferences")])
     .then(([l, s, q, p]) => { setLevels(l); setSteps(s); setQuiet(q); setPush(p); setError(""); }, e => setError(message(e))), [shown]);
   useEffect(() => { void load(); }, [load, focus]);
-  // The step a notice points at: shown and focused once it is drawn.
-  const drawn = !!levels && !!quiet && !!push && rows.some(step => step.id === focus?.id);
+  // The step a notice points at, or the quiet time a routine links to: shown and focused once it is drawn.
+  const drawn = !!levels && !!quiet && !!push && (focus?.id === "quiet" || rows.some(step => step.id === focus?.id));
   useEffect(() => {
-    const row = drawn ? document.getElementById("act-" + focus!.id) : null;
+    const row = drawn ? document.getElementById(focus!.id === "quiet" ? "watch-quiet" : "act-" + focus!.id) : null;
     row?.focus({ preventScroll: true }); row?.scrollIntoView({ block: "center" });
   }, [focus, drawn]);
   const act = (work: () => Promise<unknown>) => {
@@ -336,7 +400,7 @@ export function ActsSetup({ focus }: { focus?: { id: string } }) {
       {!!probe && <button type="button" className="secondary" disabled={busy} onClick={() => setShown(value => value + PAGE)}>{tr("Mehr laden")}</button>}</section>}
 
     <section aria-labelledby="watch-when-title"><h2 id="watch-when-title">{tr("Wann und wie meldet sich Lumen?")}</h2>
-      <div className="watch-line"><div><h3>{tr("Ruhezeit")}</h3><small className="muted">{tr("Die Ruhezeit für deine Mitteilungen. In dieser Zeit startet Lumen von sich aus nichts, und es kommt kein Push. Gleiche Uhrzeiten schalten sie aus.")}</small></div>
+      <div className="watch-line" id="watch-quiet" tabIndex={-1}><div><h3>{tr("Ruhezeit")}</h3><small className="muted">{tr("Die Ruhezeit für deine Mitteilungen. In dieser Zeit startet Lumen von sich aus nichts, und es kommt kein Push. Gleiche Uhrzeiten schalten sie aus.")}</small></div>
         <span className="watch-row">{(["quiet_from", "quiet_until"] as const).map(key => <select key={key} aria-label={tr(key === "quiet_from" ? "Ruhezeit ab" : "Ruhezeit bis")} value={quiet[key]} disabled={busy}
           onChange={e => act(() => api("/notifications/delivery", { ...quiet, [key]: Number(e.target.value) }, "PUT"))}>
           {Array.from({ length: 24 }, (_, i) => <option key={i} value={i}>{hour(i)}</option>)}</select>)}</span></div>

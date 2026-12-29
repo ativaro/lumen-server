@@ -10,7 +10,7 @@ pub(crate) struct PhotoSchedule {
 }
 
 impl Database {
-    pub(crate) async fn photo_producer_paused(&self) -> Result<Option<bool>, Error> {
+    pub async fn photo_producer_paused(&self) -> Result<Option<bool>, Error> {
         let mut tx = self.transaction().await?;
         let row: Option<String> = sqlx::query_scalar("SELECT name FROM service_health WHERE name IN ('photos-producer-enabled','photos-producer-paused') AND seen>now()-interval '45 seconds' ORDER BY seen DESC LIMIT 1")
             .fetch_optional(&mut *tx).await?;
@@ -85,6 +85,7 @@ impl Database {
             transaction: tx,
             automation_origin: vec![],
             tool_scope: None,
+            closed: Default::default(),
             _held: Default::default(),
         })
     }

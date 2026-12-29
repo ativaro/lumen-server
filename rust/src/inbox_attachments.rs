@@ -180,10 +180,10 @@ pub(crate) async fn snapshot(
 }
 
 #[derive(Deserialize)]
-pub(crate) struct Revision {
+pub struct Revision {
     revision: i32,
 }
-pub(crate) async fn remove(
+pub async fn remove(
     State(db): State<Database>,
     Path((draft, id)): Path<(Uuid, Uuid)>,
     Query(query): Query<Revision>,

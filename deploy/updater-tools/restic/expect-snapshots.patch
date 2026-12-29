@@ -1,49 +1,222 @@
-prune --expect-snapshots: a storage that lists fewer snapshots than there are makes their data look unused, and
-prune deletes it. With the number the caller knows of, it removes nothing instead.
+prune --expect-snapshots: a storage may leave a snapshot out of a listing. Its data then looks unused, and prune
+deletes it. With the IDs the caller knows of, prune loads each unlisted one by its full ID: what loads is in use,
+what the storage says is not there is printed as "gone <id>", and any other failure removes nothing.
 
+--- a/cmd/restic/cmd_prune_expect_test.go
++++ b/cmd/restic/cmd_prune_expect_test.go
+@@ -0,0 +1,111 @@
++package main
++
++import (
++	"context"
++	"fmt"
++	"io"
++	"os"
++	"path/filepath"
++	"strings"
++	"testing"
++
++	"github.com/restic/restic/internal/backend"
++	"github.com/restic/restic/internal/errors"
++	"github.com/restic/restic/internal/global"
++	"github.com/restic/restic/internal/restic"
++	rtest "github.com/restic/restic/internal/test"
++)
++
++// shortBackend is a storage that leaves files out of its listings, and may fail to load one of them.
++type shortBackend struct {
++	backend.Backend
++	unlisted []string
++	broken   string
++}
++
++func (be shortBackend) List(ctx context.Context, t restic.FileType, fn func(backend.FileInfo) error) error {
++	return be.Backend.List(ctx, t, func(fi backend.FileInfo) error {
++		for _, name := range be.unlisted {
++			if fi.Name == name {
++				return nil
++			}
++		}
++		return fn(fi)
++	})
++}
++
++func (be shortBackend) Load(ctx context.Context, h backend.Handle, length int, offset int64, fn func(io.Reader) error) error {
++	if h.Name == be.broken {
++		return errors.New("the storage failed")
++	}
++	return be.Backend.Load(ctx, h, length, offset, fn)
++}
++
++func TestPruneExpectedSnapshots(t *testing.T) {
++	env, cleanup := withTestEnvironment(t)
++	defer cleanup()
++	env.gopts.NoCache = true
++	testRunInit(t, env.gopts)
++
++	seen := map[string]bool{}
++	added := func(dir string) (name string) {
++		entries, err := os.ReadDir(filepath.Join(env.repo, dir))
++		rtest.OK(t, err)
++		for _, e := range entries {
++			if _, err := restic.ParseID(e.Name()); err == nil && !seen[e.Name()] {
++				seen[e.Name()] = true
++				name = e.Name()
++			}
++		}
++		rtest.Assert(t, name != "", "nothing new in %v", dir)
++		return name
++	}
++	// Three snapshots with data and an index of their own.
++	var snapshots, indexes []string
++	for i := range 3 {
++		dir := filepath.Join(env.testdata, fmt.Sprint(i))
++		rtest.OK(t, os.MkdirAll(dir, 0o700))
++		rtest.OK(t, os.WriteFile(filepath.Join(dir, "file"), rtest.Random(i, 100_000), 0o600))
++		testRunBackup(t, "", []string{dir}, BackupOptions{}, env.gopts)
++		snapshots = append(snapshots, added("snapshots"))
++		indexes = append(indexes, added("index"))
++	}
++	expected := filepath.Join(env.base, "expected")
++	rtest.OK(t, os.WriteFile(expected, []byte(strings.Join(snapshots, "\n")+"\n"), 0o600))
++	// The second one is really gone, its data is what a prune may remove.
++	rtest.OK(t, os.Remove(filepath.Join(env.repo, "snapshots", snapshots[1])))
++	all := listPacks(env.gopts, t)
++
++	prune := func(storage shortBackend) (string, error) {
++		gopts := env.gopts
++		gopts.BackendTestHook = func(r backend.Backend) (backend.Backend, error) {
++			storage.Backend = newListOnceBackend(r)
++			return storage, nil
++		}
++		out, err := withCaptureStdout(t, gopts, func(ctx context.Context, gopts global.Options) error {
++			return runPrune(ctx, PruneOptions{MaxUnused: "0%", ExpectSnapshots: expected}, gopts, gopts.Term)
++		})
++		return out.String(), err
++	}
++
++	for _, short := range []struct {
++		why     string
++		storage shortBackend
++	}{
++		{"an unlisted snapshot fails to load", shortBackend{unlisted: snapshots[:1], broken: snapshots[0]}},
++		{"the index listing is short", shortBackend{unlisted: indexes[2:]}},
++		{"both listings are short", shortBackend{unlisted: []string{snapshots[0], indexes[0]}}},
++	} {
++		_, err := prune(short.storage)
++		rtest.Assert(t, err != nil, "%v: prune went on", short.why)
++		rtest.Equals(t, all, listPacks(env.gopts, t))
++	}
++
++	out, err := prune(shortBackend{unlisted: snapshots[:1]})
++	rtest.OK(t, err)
++	rtest.Assert(t, strings.Contains(out, "gone "+snapshots[1]+"\n"), "not named as gone: %v", out)
++	rtest.Assert(t, !strings.Contains(out, "gone "+snapshots[0]) && !strings.Contains(out, "gone "+snapshots[2]), "named as gone: %v", out)
++	rtest.Assert(t, len(listPacks(env.gopts, t)) < len(all), "nothing was removed")
++	// Reads all data of the two that are left, the unlisted one included.
++	testRunCheck(t, env.gopts)
++}
 --- a/cmd/restic/cmd_prune.go
 +++ b/cmd/restic/cmd_prune.go
-@@ -54,6 +54,7 @@
+@@ -3,6 +3,7 @@
+ import (
+ 	"context"
+ 	"math"
++	"os"
+ 	"runtime"
+ 	"strconv"
+ 	"strings"
+@@ -54,6 +55,7 @@
  type PruneOptions struct {
  	DryRun                bool
  	UnsafeNoSpaceRecovery string
-+	ExpectSnapshots       uint
++	ExpectSnapshots       string
  
  	unsafeRecovery bool
  
-@@ -74,6 +75,7 @@
+@@ -74,6 +76,7 @@
  	opts.AddLimitedFlags(f)
  	f.BoolVarP(&opts.DryRun, "dry-run", "n", false, "do not modify the repository, just print what would be done")
  	f.StringVarP(&opts.UnsafeNoSpaceRecovery, "unsafe-recover-no-free-space", "", "", "UNSAFE, READ THE DOCUMENTATION BEFORE USING! Try to recover a repository stuck with no free space. Do not use without trying out 'prune --max-repack-size 0' first.")
-+	f.UintVar(&opts.ExpectSnapshots, "expect-snapshots", 0, "remove nothing when the storage lists fewer than `n` snapshots")
++	f.StringVar(&opts.ExpectSnapshots, "expect-snapshots", "", "keep the data of the snapshots named in `file`, one full ID per line, also where the storage does not list them")
  }
  
  func (opts *PruneOptions) AddLimitedFlags(f *pflag.FlagSet) {
-@@ -217,7 +219,7 @@
+@@ -216,8 +219,9 @@
+ 		RepackUncompressed:  opts.RepackUncompressed,
  	}
  
++	notExist := repo.IsNotExist
  	plan, err := repository.PlanPrune(ctx, popts, repo, func(ctx context.Context, repo restic.Repository, usedBlobs restic.FindBlobSet) error {
 -		return getUsedBlobs(ctx, repo, usedBlobs, ignoreSnapshots, printer)
-+		return getUsedBlobs(ctx, repo, usedBlobs, ignoreSnapshots, opts.ExpectSnapshots, printer)
++		return getUsedBlobs(ctx, repo, usedBlobs, ignoreSnapshots, opts.ExpectSnapshots, notExist, printer)
  	}, printer)
  	if err != nil {
  		return err
-@@ -283,7 +285,7 @@
+@@ -283,8 +287,10 @@
  	return nil
  }
  
 -func getUsedBlobs(ctx context.Context, repo restic.Repository, usedBlobs restic.FindBlobSet, ignoreSnapshots restic.IDSet, printer progress.Printer) error {
-+func getUsedBlobs(ctx context.Context, repo restic.Repository, usedBlobs restic.FindBlobSet, ignoreSnapshots restic.IDSet, expected uint, printer progress.Printer) error {
++func getUsedBlobs(ctx context.Context, repo restic.Repository, usedBlobs restic.FindBlobSet, ignoreSnapshots restic.IDSet, expectFile string, notExist func(error) bool, printer progress.Printer) error {
  	var snapshotTrees restic.IDs
++	seen := restic.NewIDSet()
++	seen.Merge(ignoreSnapshots)
  	printer.P("loading all snapshots...")
  	err := data.ForAllSnapshots(ctx, repo, repo, ignoreSnapshots,
-@@ -299,6 +301,9 @@
+ 		func(id restic.ID, sn *data.Snapshot, err error) error {
+@@ -294,12 +300,40 @@
+ 			}
+ 			debug.Log("add snapshot %v (tree %v)", id, *sn.Tree)
+ 			snapshotTrees = append(snapshotTrees, *sn.Tree)
++			seen.Insert(id)
+ 			return nil
+ 		})
  	if err != nil {
  		return errors.Fatalf("failed loading snapshot: %v", err)
  	}
-+	if uint(len(snapshotTrees)) < expected {
-+		return errors.Fatalf("the storage lists %d snapshots instead of %d, nothing was removed", len(snapshotTrees), expected)
-+	}
  
++	// A storage may leave a snapshot out of a listing. Loading it by its full ID needs none: as long as that works, its
++	// data is in use. Only where the storage says there is no such file is it named as gone.
++	if expectFile != "" {
++		expected, err := os.ReadFile(expectFile)
++		if err != nil {
++			return errors.Fatalf("%v", err)
++		}
++		for _, line := range strings.Fields(string(expected)) {
++			id, err := restic.ParseID(line)
++			if err != nil {
++				return errors.Fatalf("%v", err)
++			}
++			if seen.Has(id) {
++				continue
++			}
++			sn, err := data.LoadSnapshot(ctx, repo, id)
++			switch {
++			case err == nil:
++				snapshotTrees = append(snapshotTrees, *sn.Tree)
++			case notExist(err):
++				printer.S("gone %v", id.String())
++			default:
++				return errors.Fatalf("snapshot %v is not listed and reading it failed, nothing was removed: %v", id.Str(), err)
++			}
++		}
++	}
++
  	printer.P("finding data that is still in use for %d snapshots", len(snapshotTrees))
  
+ 	bar := printer.NewCounter("snapshots")
+--- a/internal/repository/repository.go
++++ b/internal/repository/repository.go
+@@ -150,6 +150,11 @@
+ 	r.cfg = cfg
+ }
+ 
++// IsNotExist reports whether err says that the storage has no such file.
++func (r *Repository) IsNotExist(err error) bool {
++	return r.be.IsNotExist(err)
++}
++
+ // Config returns the repository configuration.
+ func (r *Repository) Config() restic.Config {
+ 	return r.cfg

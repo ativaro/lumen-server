@@ -699,7 +699,7 @@ fn hold_port() -> std::io::Result<TcpSocket> {
     Ok(socket)
 }
 
-pub(crate) struct Engine {
+pub struct Engine {
     child: Option<Child>,
     /// A throwaway profile goes with its engine; the folder of a run does not.
     root: Option<tempfile::TempDir>,
@@ -734,7 +734,7 @@ impl Engine {
         self.lock.as_ref()?.try_clone().ok()
     }
 
-    pub(crate) fn spawn(user: uuid::Uuid, cfg: &Value) -> Result<Self, ApiError> {
+    pub fn spawn(user: uuid::Uuid, cfg: &Value) -> Result<Self, ApiError> {
         Self::spawn_inner(user, cfg, None)
     }
 
@@ -934,7 +934,7 @@ impl Engine {
         }
     }
 
-    pub(crate) async fn ready(&mut self) -> Result<(), ApiError> {
+    pub async fn ready(&mut self) -> Result<(), ApiError> {
         let deadline = Instant::now() + Duration::from_secs(15);
         // The engine opens its port before it serves, and a question that falls in between is never answered.
         // So the questions are impatient; only one that hung makes the next wait longer (a busy machine).
@@ -990,7 +990,7 @@ impl Engine {
         }
     }
 
-    pub(crate) async fn close(mut self) {
+    pub async fn close(mut self) {
         if let Some(mut child) = self.child.take() {
             lumen_engine::reap(&mut child, false).await;
         }

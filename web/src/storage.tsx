@@ -71,6 +71,9 @@ export function StorageSettings({
   useEffect(() => {
     void load().catch((e) => setError(e.message));
   }, []);
+  // Every installation starts with a destination that takes nothing new (kind rest, `storage_classes`): it is shown
+  // only where backups really lie on it, and it never counts as set up.
+  const held = (t: Target) => t.kind !== "rest" || t.devices > 0 || t.files > 0;
   return (
     <section className="panel storage-settings" aria-labelledby="storage-heading">
       <div className="storage-heading">
@@ -83,9 +86,9 @@ export function StorageSettings({
       {!state ? <p>{tr("Speicherziele werden geladen …")}</p> : <>
         {!setupOnly && <>
           {state.targets.some(t => t.capacity.state === "unavailable") && <p className="storage-offline" role="status">{tr("Ein Speicher ist nicht erreichbar. Seine Daten bleiben dort zugeordnet; Lumen verwendet keinen lokalen Ersatz.")}</p>}
-          {state.targets.some(t => ["local", "rest"].includes(t.kind) && !Object.values(state.classes).includes(t.id)) && <button className="text-button" onClick={() => setShowLegacy(!showLegacy)} aria-expanded={showLegacy}>{tr(showLegacy ? "Frühere Speicherorte ausblenden" : "Frühere Speicherorte anzeigen")}</button>}
+          {state.targets.some(t => held(t) && ["local", "rest"].includes(t.kind) && !Object.values(state.classes).includes(t.id)) && <button className="text-button" onClick={() => setShowLegacy(!showLegacy)} aria-expanded={showLegacy}>{tr(showLegacy ? "Frühere Speicherorte ausblenden" : "Frühere Speicherorte anzeigen")}</button>}
           <div className="storage-card-grid">
-              {state.targets.filter(t => showLegacy || !["local", "rest"].includes(t.kind) || Object.values(state.classes).includes(t.id)).map((t) => (
+              {state.targets.filter(t => held(t) && (showLegacy || !["local", "rest"].includes(t.kind) || Object.values(state.classes).includes(t.id))).map((t) => (
                 <article className="storage-card" key={t.id}>
                   <div className="storage-card-icon">{t.kind==="s3"?<Cloud size={22}/>:t.kind==="filesystem"?<Network size={22}/>:<HardDrive size={22}/>}</div>
                   <div>
@@ -104,7 +107,7 @@ export function StorageSettings({
                     <p className={"storage-state " + t.capacity.state} role="status">{tr(t.capacity.state === "full" ? "Schreibpause: Speichergrenze erreicht" : t.capacity.state === "warning" ? "Wenig freier Speicher" : t.capacity.state === "unavailable" ? "Speicher nicht erreichbar" : t.capacity.state === "legacy" ? "Bisheriges Sicherungsziel · nur Wiederherstellung" : "Speicher bereit")}</p>
                     <p className="storage-card-usage">{t.capacity.used !== undefined ? <><strong>{size(t.capacity.used)}</strong> / {size(t.budget_bytes)}<small>{tr("Lumen-Belegung / Budget")}</small></> : <span>{tr("Belegung derzeit nicht verfügbar")}</span>}</p>
                     {t.capacity.used !== undefined && <meter min={0} max={Math.max(1, t.budget_bytes)} value={Math.min(t.capacity.used, t.budget_bytes)} aria-label={tr("Lumen-Belegung")} />}
-                    <div className="storage-tags">{Object.entries(state.classes).filter(([, id]) => id === t.id).map(([category]) => <span key={category}>{tr(({data: "Drive", photos: "Photos", app_data: "Anwendungsdaten", vault: "Tresore", backup: "Backups"} as Record<string,string>)[category] || category)}</span>)}</div>
+                    <div className="storage-tags">{Object.entries(state.classes).filter(([, id]) => id === t.id && t.kind !== "rest").map(([category]) => <span key={category}>{tr(({data: "Drive", photos: "Photos", app_data: "Anwendungsdaten", vault: "Tresore", backup: "Gerätesicherungen"} as Record<string,string>)[category] || category)}</span>)}</div>
                     <div className="storage-card-actions">
                       {t.kind !== "rest" && <button className="secondary" disabled={busy} onClick={() => setEditing(t)} aria-label={tr("Bearbeiten") + ": " + storageName(t.name)}><Pencil size={16}/>{tr("Bearbeiten")}</button>}
                       <button className="text-button" disabled={busy} onClick={() => void run(async () => { await api("/storage/targets/" + t.id + "/check", {}); }, tr("Speicherziel erfolgreich geprüft."))}>{tr("Verbindung prüfen")}</button>
@@ -115,7 +118,7 @@ export function StorageSettings({
 
           </div>
           <h3>{tr("Hier speichert Lumen neue Daten")}</h3>
-          <div className="storage-purpose-summary">{Object.entries({data:"Drive",photos:"Photos",app_data:"Anwendungsdaten",vault:"Tresore",backup:"Backups"}).map(([key,label]) => <div key={key}><span>{tr(label)}</span><strong>{storageName(state.targets.find(t=>t.id===state.classes[key])?.name ?? "") || tr("Noch nicht eingerichtet")}</strong></div>)}</div>
+          <div className="storage-purpose-summary">{Object.entries({data:"Drive",photos:"Photos",app_data:"Anwendungsdaten",vault:"Tresore",backup:"Gerätesicherungen"}).map(([key,label]) => <div key={key}><span>{tr(label)}</span><strong>{storageName(state.targets.find(t=>t.id===state.classes[key] && t.kind!=="rest")?.name ?? "") || tr("Noch nicht eingerichtet")}</strong></div>)}</div>
           {state.classes.data && [state.classes.photos, state.classes.vault].includes(state.classes.data) && <p>{tr(state.classes.photos !== state.classes.data ? "Drive und Tresore liegen auf demselben Speicher. Ohne Sicherung gibt es keine zweite Kopie." : state.classes.vault !== state.classes.data ? "Drive und Photos liegen auf demselben Speicher. Ohne Sicherung gibt es keine zweite Kopie." : "Drive, Photos und Tresore liegen auf demselben Speicher. Ohne Sicherung gibt es keine zweite Kopie.")}</p>}
           <p className="muted">{tr("Vorhandene Dateien werden nicht verschoben. Bereits verbundene Geräte behalten ihr Backup-Ziel.")}</p>
           <details className="storage-management"><summary>{tr("Zuordnung ändern")}</summary>
@@ -148,7 +151,7 @@ export function StorageSettings({
                             ? tr("Anwendungsdaten")
                             : category === "vault"
                               ? tr("Tresore")
-                              : tr("Backups")}
+                              : tr("Gerätesicherungen")}
                       </h3>
                       <p>
                         {category === "data"
@@ -179,10 +182,10 @@ export function StorageSettings({
                                 ? tr("Standardziel für Anwendungsdaten")
                                 : category === "vault"
                                   ? tr("Standardziel für Tresore")
-                                  : tr("Standardziel für Backups")
+                                  : tr("Standardziel für Gerätesicherungen")
                           }
                           disabled={busy}
-                          value={selection[category] || ""}
+                          value={state.targets.some(t => t.id === selection[category] && t.kind !== "rest") ? selection[category] : ""}
                           onChange={(e) =>
                             setSelection({
                               ...selection,
@@ -195,9 +198,8 @@ export function StorageSettings({
                           </option>
                           {state.targets
                             .filter((t) =>
-                              state.external_only || category === "backup"
-                                ? t.capacity.dedicated || t.id === state.classes[category]
-                                : t.kind !== "rest",
+                              t.kind !== "rest" && (!(state.external_only || category === "backup")
+                                || t.capacity.dedicated || t.id === state.classes[category]),
                             )
                             .map((t) => (
                               <option value={t.id} key={t.id} disabled={t.capacity.state === "unavailable"}>
@@ -304,7 +306,7 @@ export function StorageUsage() {
             <small>{tr("Dein Engine-Cache")}</small>
           </div>
           <div>
-            <dt>{tr("Backups")}</dt>
+            <dt>{tr("Gerätesicherungen")}</dt>
             <dd>
               {usage.backups_complete
                 ? size(usage.backups)

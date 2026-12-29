@@ -425,7 +425,7 @@ if 'restore' in data:
     path='/api/auth/restore'
     args=dict(token=data['token'],sheet=data['restore'])
     (stand,)=backup(path,dict(action='list',**args))
-    assert stand['compatible'] and stand['version']=='fixture-482' and stand['time'] and stand['size']>0
+    assert stand['compatible'] and stand['version']=='fixture-486' and stand['time'] and stand['size']>0
     assert stand['id']==data['id'] and isinstance(stand['missing'],int)
     missing=backup(path,dict(action='details',id=stand['id'],**args))
     assert len(missing)==stand['missing']
@@ -570,8 +570,8 @@ def test_restore_package_from_sheet(tmp_path):
     network = "recovery-" + uuid4().hex[:12]
     key = Ed25519PrivateKey.generate()
     images = os.environ["RECOVERY_PACKAGE_TAG"], os.environ["RECOVERY_DB_IMAGE"]
-    bundle = package(*images, key=key, schema=482)
-    newer = package(*images, key=key, schema=483)
+    bundle = package(*images, key=key, schema=486)
+    newer = package(*images, key=key, schema=487)
     first = BrowserInstallation(tmp_path / "first", network + "-first", bundle)
     second = BrowserInstallation(tmp_path / "second", network + "-second", newer)
     docker("network", "create", "--internal", network)
@@ -613,10 +613,10 @@ boto3.client('s3',endpoint_url='http://s3:8333',aws_access_key_id='unused',
         # Undo only the newest migration on this disposable source. The column
         # and the migration ledger must both advance on the target.
         first.sql("""
-            ALTER TABLE mobile_push_tokens DROP COLUMN server_address;
-            DELETE FROM schema_migrations WHERE version='483_server_push_address.sql';
+            ALTER TABLE chat_meetings DROP COLUMN begun;
+            DELETE FROM schema_migrations WHERE version='487_meeting_begun.sql';
         """)
-        assert first.sql("SELECT max(version) FROM schema_migrations").startswith("482_")
+        assert first.sql("SELECT max(version) FROM schema_migrations") < "487_"
         expected = hashlib.sha256(first.secret("LUMEN_SECRET_KEY").encode()).digest()
         # The API checks access from the package. It only sees our internal S3.
         docker("network", "connect", network, first.compose("ps", "-q", "api"))
@@ -679,9 +679,9 @@ boto3.client('s3',endpoint_url='http://s3:8333',aws_access_key_id='unused',
         )
         second.check_files(saved=True)
         assert hashlib.sha256(second.secret("LUMEN_SECRET_KEY").encode()).digest() == expected
-        assert second.sql("""SELECT count(*) FROM schema_migrations WHERE version='483_server_push_address.sql';
+        assert second.sql("""SELECT count(*) FROM schema_migrations WHERE version='487_meeting_begun.sql';
             SELECT count(*) FROM information_schema.columns
-            WHERE table_name='mobile_push_tokens' AND column_name='server_address';""").splitlines() == ["1", "1"]
+            WHERE table_name='chat_meetings' AND column_name='begun';""").splitlines() == ["1", "1"]
         assert second.sql("""SELECT count(*) FROM invitations WHERE NOT used;
             SELECT count(*) FROM device_pairings WHERE state='pending';
             SELECT count(*) FROM recovery_codes WHERE expires IS NOT NULL;

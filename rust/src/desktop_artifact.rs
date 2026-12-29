@@ -123,7 +123,7 @@ async fn create(
     tx.commit().await?;
     Ok(row.0)
 }
-pub(crate) async fn paired(
+pub async fn paired(
     db: &Database,
     caller: crate::access::McpIdentity,
     value: Value,
@@ -141,7 +141,7 @@ pub(crate) async fn paired(
     };
     create(db, tx, target, args.file_id, None).await
 }
-pub(crate) async fn send(
+pub async fn send(
     State(db): State<Database>,
     Path(target): Path<Uuid>,
     request: Request,

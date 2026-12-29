@@ -28,7 +28,9 @@ finished text; long results have `next_offset`. Lumen writes summary and audio
 script itself in the conversation; the buttons in Audio Studio create ordinary
 tasks for this (`docs/audio-desktop-boundary.md`). The LLM can thus use the result
 itself, without renewed transcription or manual copying. It does not wait for a
-downstream task within the same model round. Private results stay private.
+downstream task within the same model round: when the request needs the result, it
+calls `lumen_wait` with the task, the exchange ends, and the same run goes on once the
+job has ended (`docs/agent-continuity.md`). Private results stay private.
 
 Acceptance per complete path: synthetic file, browser playback, verifiable
 transcript/result artifact, repetition/cancel, withdrawal and a second user,

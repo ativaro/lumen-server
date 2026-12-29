@@ -23,6 +23,7 @@ const rows: Record<string, Step[]> = {
     {id:"held-5",name:"lumen_notes_search",label:"Notizen und Projekte suchen",state:"completed",error:null,source:"receipt",step:null},
     {id:"held-6",name:"lumen_notes_delete",label:"Notiz löschen",state:"completed",error:null,source:"receipt",step:"expired"},
     {id:"held-7",name:"lumen_trash",label:"In den Papierkorb legen oder zurückholen",state:"completed",error:null,source:"receipt",step:"partly"},
+    {id:"held-8",name:"lumen_inbox_calendar_edit",label:"Termin ändern",state:"completed",error:null,source:"receipt",step:"withdrawn"},
   ],
   // Tools that had no name on this page (the server says what each is called with its steps).
   unnamed: [

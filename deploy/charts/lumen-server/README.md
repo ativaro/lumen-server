@@ -4,8 +4,8 @@
 
 By default server updates stay with Helm or with the existing GitOps manager, and the chart grants the update
 service no cluster rights. With `updater.enabled` the chart adds the update service with one click install and
-automatic way back; it gets the built-in role `edit` in its own namespace. So far it has only been tested with
-stand-ins, not on a real cluster: try it on a test cluster first. Setup, rights and limits:
+automatic way back; it gets the built-in role `edit` in its own namespace. The service has been tried on one real
+cluster, set up there by hand and not with this chart: try it on a test cluster first. Setup, rights and limits:
 [Cluster with the update service](../../../docs/server-updates.md#cluster-with-the-update-service). The private
 Forgejo registry can be used through the existing `imagePullSecrets`.
 
@@ -24,7 +24,7 @@ are not taken over automatically.
 
 ## Installation with the images from the registry
 
-Build nothing. You need x86_64 with AVX2 (for “Code” also Landlock ABI6+),
+Build nothing. You need x86_64 with SSE4.2 (for “Code” also Landlock ABI6+),
 a default StorageClass (20, 10 and 100 GiB are requested), about 15 GB for
 the images on the node, `kubectl`, `helm`, an account on `git.example.com` with
 read access to the packages of the organisation `lumen` and your own access token with only
@@ -99,7 +99,7 @@ models and OpenCode are fixed by digests, locks and hash checks.
 OS packages come from the maintained Debian Bookworm repository; installed
 versions are listed in `/usr/local/share/lumen/os-packages.txt`.
 
-Local search by meaning needs AVX2, and OpenCode's Linux isolation needs Landlock ABI6+
+OpenCode's Linux isolation needs Landlock ABI6+
 and seccomp. For Code builds/tests, an approved SSH target is configured in
 Lumen. The chart does not mount the host's Docker socket.
 

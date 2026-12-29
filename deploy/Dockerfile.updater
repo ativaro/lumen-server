@@ -28,9 +28,9 @@ RUN tar -xzf /source.tar.gz --strip-components=1
 COPY deploy/updater-tools/restic/go.mod deploy/updater-tools/restic/go.sum ./
 RUN go mod download && go mod verify && go test -tags=disable_grpc_modules ./internal/crypto ./internal/repository
 COPY deploy/updater-tools/restic/expect-snapshots.patch /
-RUN apk add --no-cache patch && patch -p1 -i /expect-snapshots.patch && sed -i 's/const Version = "0.19.1"/const Version = "0.19.1-lumen.5"/' internal/global/global.go && go build -tags=disable_grpc_modules -trimpath -ldflags='-s -w' -o /out/restic ./cmd/restic && go version -m /out/restic > /out/build-info.txt
-# A storage that lists no snapshot for once must not cost their data.
-RUN export RESTIC_REPOSITORY=/tmp/check RESTIC_PASSWORD=check PATH=/out:$PATH && restic init -q && restic backup -q LICENSE && mkdir /tmp/unlisted && mv /tmp/check/snapshots/* /tmp/unlisted/ && ! restic prune -q --expect-snapshots 1 && mv /tmp/unlisted/* /tmp/check/snapshots/ && restic check -q --read-data && restic prune -q --expect-snapshots 1
+RUN apk add --no-cache patch && patch -p1 -i /expect-snapshots.patch && sed -i 's/const Version = "0.19.1"/const Version = "0.19.1-lumen.6"/' internal/global/global.go && go build -tags=disable_grpc_modules -trimpath -ldflags='-s -w' -o /out/restic ./cmd/restic && go version -m /out/restic > /out/build-info.txt
+# A storage that leaves a snapshot or an index out of a listing for once must not cost their data.
+RUN go test -tags=disable_grpc_modules -run '^TestPruneExpected' ./cmd/restic
 
 FROM golang:1.27.5-alpine@sha256:5f45016684b61f62471a0fb44e9f5db16a4583df2cd2897c8e601123415c124d AS compose
 ENV CGO_ENABLED=0 GOFLAGS=-mod=readonly
@@ -53,7 +53,7 @@ RUN go test ./staging/src/k8s.io/kubectl/pkg/cmd/exec ./staging/src/k8s.io/kubec
 RUN flags='-s -w' && for v in k8s.io/client-go/pkg/version k8s.io/component-base/version; do flags="$flags -X $v.gitVersion=v1.36.2-lumen.1 -X $v.gitMajor=1 -X $v.gitMinor=36 -X $v.gitTreeState=clean"; done && go build -trimpath -ldflags="$flags" -o /out/kubectl ./cmd/kubectl && go mod verify && go version -m /out/kubectl > /out/build-info.txt
 
 FROM scratch
-LABEL org.lumen.modified-tools="Docker CLI 29.9.3-lumen.3; restic 0.19.1-lumen.5; Compose v5.7.0-lumen.4; kubectl v1.36.2-lumen.1; security dependency rebuilds"
+LABEL org.lumen.modified-tools="Docker CLI 29.9.3-lumen.3; restic 0.19.1-lumen.6; Compose v5.7.0-lumen.4; kubectl v1.36.2-lumen.1; security dependency rebuilds"
 COPY --from=docker /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --from=restic /out/restic /usr/local/bin/restic
 COPY --from=docker /out/docker /usr/local/bin/docker

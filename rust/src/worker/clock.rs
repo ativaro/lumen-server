@@ -904,6 +904,8 @@ async fn tick(
         *routine = Some(tokio::spawn(routines()));
     }
     report("devices", super::devices::tick(&shared.db).await);
+    // A meeting set for a time comes to it.
+    report("meetings", crate::chat_meetings::begin(&shared.db).await);
     // Old events: once an hour from the front, then one portion with every tick until through.
     if (*forgotten > 0 || count % 1800 == 1)
         && let Some((next, _)) = report("events", forget_events(&shared.db, *forgotten).await)
@@ -1059,6 +1061,7 @@ pub(crate) async fn once(shared: &Shared, step: &str) -> Result<Value, Box<dyn s
             json!({"stopped": stopped, "continued": continued})
         }
         "devices" => json!({"scheduled": super::devices::tick(db).await.map_err(failed)?}),
+        "meetings" => json!({"begun": crate::chat_meetings::begin(db).await.map_err(failed)?}),
         // taskexec: one `lumen.inbox.process` body run.
         "inbox" => {
             crate::taskexec_inbox::process(db, &Default::default())

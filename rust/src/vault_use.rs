@@ -857,7 +857,7 @@ enum Credential {
 }
 
 /// `POST /api/vault/assistant/requests/{id}/approve`: executes the exact request once.
-pub(crate) async fn approve(
+pub async fn approve(
     State(db): State<Database>,
     Path(id): Path<String>,
     headers: HeaderMap,

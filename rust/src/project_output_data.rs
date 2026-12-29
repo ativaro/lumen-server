@@ -11,14 +11,14 @@ pub(crate) const MAX_DOCUMENT_BYTES: usize = 512 * 1024;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Source {
+pub struct Source {
     pub id: Uuid,
     pub revision: u32,
     pub title: String,
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub(crate) enum Citation {
+pub enum Citation {
     File(Source),
     Note(Source),
     Conversation(Source),
@@ -39,7 +39,7 @@ impl Citation {
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Payload<T> {
+pub struct Payload<T> {
     pub title: String,
     pub summary: String,
     pub citations: Vec<Citation>,
@@ -47,45 +47,45 @@ pub(crate) struct Payload<T> {
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Section {
+pub struct Section {
     pub heading: String,
     pub text: String,
     pub sources: Vec<usize>,
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Document {
+pub struct Document {
     pub sections: Vec<Section>,
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Report {
+pub struct Report {
     pub sections: Vec<Section>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub facts: Vec<ReportFact>,
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct ReportFact {
+pub struct ReportFact {
     pub label: String,
     pub source: usize,
     pub quote: String,
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Table {
+pub struct Table {
     pub columns: Vec<String>,
     pub rows: Vec<TableRow>,
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct TableRow {
+pub struct TableRow {
     pub cells: Vec<String>,
     pub sources: Vec<usize>,
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Node {
+pub struct Node {
     pub id: String,
     pub parent: Option<String>,
     pub title: String,
@@ -94,24 +94,24 @@ pub(crate) struct Node {
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Mindmap {
+pub struct Mindmap {
     pub nodes: Vec<Node>,
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Card {
+pub struct Card {
     pub question: String,
     pub answer: String,
     pub sources: Vec<usize>,
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Flashcards {
+pub struct Flashcards {
     pub cards: Vec<Card>,
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Question {
+pub struct Question {
     pub question: String,
     pub options: Vec<String>,
     pub correct: usize,
@@ -120,12 +120,12 @@ pub(crate) struct Question {
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Quiz {
+pub struct Quiz {
     pub questions: Vec<Question>,
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Slide {
+pub struct Slide {
     pub title: String,
     pub bullets: Vec<String>,
     pub narration: String,
@@ -133,29 +133,29 @@ pub(crate) struct Slide {
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Slides {
+pub struct Slides {
     pub slides: Vec<Slide>,
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Infographic {
+pub struct Infographic {
     pub blocks: Vec<Section>,
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Audio {
+pub struct Audio {
     pub language: String,
     pub sections: Vec<Section>,
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Video {
+pub struct Video {
     pub language: String,
     pub scenes: Vec<Slide>,
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "format", rename_all = "snake_case", deny_unknown_fields)]
-pub(crate) enum Output {
+pub enum Output {
     Summary(Payload<Document>),
     Comparison(Payload<Table>),
     Research(Payload<Document>),
@@ -213,7 +213,7 @@ fn slides(items: &[Slide], max: usize, total: usize) -> bool {
         })
 }
 impl Output {
-    pub(crate) fn format(&self) -> Format {
+    pub fn format(&self) -> Format {
         match self {
             Self::Summary(_) => Format::Summary,
             Self::Comparison(_) => Format::Comparison,

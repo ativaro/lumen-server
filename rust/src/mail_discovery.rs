@@ -32,7 +32,7 @@ async fn public(host: &str) -> bool {
 }
 
 #[derive(Default, serde::Serialize)]
-pub(crate) struct Discovery {
+pub struct Discovery {
     servers: Vec<Value>,
     unsupported: Vec<&'static str>,
 }

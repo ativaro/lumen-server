@@ -58,11 +58,11 @@ is `app/code-runtime/engine/` in that one.
 
 ## Simple installation from the repository
 
-Requirements: Linux x86_64 with at least two processor cores, AVX2 and
+Requirements: Linux x86_64 with at least two processor cores, SSE4.2 and
 kernel 6.12 or newer (Landlock ABI 6), Docker Engine, Docker Compose and, for building yourself,
 Docker Buildx (Ubuntu: `docker-buildx`), access to the local Docker service and
 internet for public build dependencies. Before
-loading or building, the installer checks the number of cores, AVX2 and the Linux kernel. Python and Node
+loading or building, the installer checks the number of cores, SSE4.2 and the Linux kernel. Python and Node
 do not need to be installed on the host.
 
 ```sh
@@ -174,7 +174,9 @@ Without `--email`, direct Docker operation uses a local certificate authority,
 and the browser warns until a device trusts it. This needs no terminal on
 the server: setup and sign-in lead to **Set up this device**
 (`/geraet-einrichten`). There the device downloads the public certificate and finds the
-steps for Windows, macOS, Linux, Android and iPhone/iPad. The web server hands out only
+steps for Windows, macOS, Linux, Android and iPhone/iPad. Lumen Desktop needs none of
+this: its connection link carries the certificate (Lumen Desktop 1.2.0-280 or newer).
+The web server hands out only
 this one file under `/lumen-server-ca.crt`. At the end of the installation, its
 SHA-256 fingerprint is shown for comparison. Whoever needs the file on the server itself,
 for example for `--ca-file` of the connector, gets it with `./lumen certificate`.
@@ -265,7 +267,7 @@ start script, the licences, the verification key and the address of the update c
 Docker Engine and Docker Compose from Ubuntu 26.04 or Debian 13 if needed and runs the following steps. With an already unpacked package, the same works by hand:
 
 ```sh
-./lumen check                                   # check processor, AVX2 and kernel, warn about low memory and WSL2
+./lumen check                                   # check processor, SSE4.2 and kernel, warn about no AVX2, low memory, WSL2
 ./lumen install --origin https://192.168.1.20   # instead of the IP address, a domain of your own with --email is possible
 ./lumen updates start
 ```

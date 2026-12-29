@@ -386,6 +386,9 @@ impl<'a> S3<'a> {
             Ok::<_, anyhow::Error>((id.context("Sicherungsnachweis fehlt.")?, size))
         };
         let ((), vanished, saved) = tokio::try_join!(write, errors, summary)?;
+        self.known(|ids| {
+            ids.insert(saved.0.clone());
+        })?;
         let status = child.wait().await?;
         ensure!(
             status.success()
@@ -594,9 +597,12 @@ impl Repository for S3<'_> {
         ) {
             self.runtime.check_sheet(self.sheet)?;
         }
-        let out = self
-            .command(args)
-            .stdout(Stdio::piped())
+        let mut command = self.command(args);
+        command.stdout(Stdio::piped());
+        if args.first() == Some(&"restore") {
+            command.stderr(Stdio::piped());
+        }
+        let out = command
             .start_for(self.runtime)?
             .capture()
             .await

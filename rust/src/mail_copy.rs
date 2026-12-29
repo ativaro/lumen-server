@@ -62,7 +62,7 @@ struct Copy {
     project_revision: Option<i64>,
 }
 
-pub(crate) async fn incoming(
+pub async fn incoming(
     State(db): State<Database>,
     Path((message, part)): Path<(Uuid, usize)>,
     request: Request,

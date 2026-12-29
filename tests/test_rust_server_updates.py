@@ -52,7 +52,10 @@ class Updater:
                     continue  # the wrong word: closed without an answer
                 request = json.loads(stream.readline())
                 self.seen.append(request)
-                stream.write(json.dumps(self.answer(request)).encode() + b"\n")
+                reply = self.answer(request)
+                if reply is None:
+                    continue  # closed without an answer, as by a service that does not know the request
+                stream.write(json.dumps(reply).encode() + b"\n")
                 stream.flush()
 
     def close(self):

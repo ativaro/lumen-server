@@ -56,7 +56,7 @@ struct Change {
 }
 
 /// Python never admitted Lumen app or mobile sessions to the account preferences.
-pub(crate) fn browser(tx: &RequestTransaction) -> Result<(), ApiError> {
+pub fn browser(tx: &RequestTransaction) -> Result<(), ApiError> {
     match tx.session.device {
         Device::Browser => Ok(()),
         Device::Mobile(_) => Err(ApiError(
@@ -92,7 +92,7 @@ async fn value(tx: &mut RequestTransaction) -> Result<Value, ApiError> {
     ))
 }
 
-pub(crate) async fn read(
+pub async fn read(
     State(db): State<Database>,
     uri: Uri,
     headers: HeaderMap,
@@ -109,10 +109,7 @@ pub(crate) async fn read(
     Ok(Json(result))
 }
 
-pub(crate) async fn write(
-    State(db): State<Database>,
-    request: Request,
-) -> Result<Json<Value>, ApiError> {
+pub async fn write(State(db): State<Database>, request: Request) -> Result<Json<Value>, ApiError> {
     let bridge = request.uri().path().starts_with("/bridge/");
     let method = request.method().clone();
     begin(&db, request.headers(), &method, bridge)

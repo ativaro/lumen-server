@@ -100,7 +100,7 @@ const MOBILE_DENIED: ApiError = ApiError(
 );
 
 /// Browser owners and phones holding `device_control`; Lumen app sessions never manage devices.
-pub(crate) async fn owner(
+pub async fn owner(
     db: &Database,
     headers: &HeaderMap,
     method: &Method,
@@ -131,16 +131,16 @@ pub(crate) async fn owner_for(
     Ok(tx)
 }
 
-pub(crate) fn identity(value: &str) -> Result<Uuid, ApiError> {
+pub fn identity(value: &str) -> Result<Uuid, ApiError> {
     Uuid::parse_str(value).map_err(|_| invalid())
 }
 
-pub(crate) fn parse<T: serde::de::DeserializeOwned>(body: &Bytes) -> Result<T, ApiError> {
+pub fn parse<T: serde::de::DeserializeOwned>(body: &Bytes) -> Result<T, ApiError> {
     serde_json::from_slice(body).map_err(|_| invalid())
 }
 
 /// FastAPI's boolean query parsing.
-pub(crate) fn flag(uri: &Uri, name: &str) -> Result<bool, ApiError> {
+pub fn flag(uri: &Uri, name: &str) -> Result<bool, ApiError> {
     let pairs = form_urlencoded::parse(uri.query().unwrap_or("").as_bytes());
     let mut value = false;
     for (key, raw) in pairs {
@@ -185,7 +185,7 @@ pub(crate) async fn devices_of(
     Ok(rows.into_iter().map(|row| row.0).collect())
 }
 
-pub(crate) async fn list(
+pub async fn list(
     State(db): State<Database>,
     headers: HeaderMap,
     uri: Uri,
@@ -199,7 +199,7 @@ pub(crate) async fn list(
 
 /// The person's one click under Geräte: this desktop counts as her for another 30 days (the column's default).
 /// Her browser only: neither the desktop itself nor a phone confirms. Nothing else changes, so every session stays.
-pub(crate) async fn confirm(
+pub async fn confirm(
     State(db): State<Database>,
     Path(id): Path<String>,
     headers: HeaderMap,
@@ -228,7 +228,7 @@ fn protocol() -> i64 {
     1
 }
 
-pub(crate) async fn permissions(
+pub async fn permissions(
     State(db): State<Database>,
     Path(id): Path<String>,
     headers: HeaderMap,
@@ -304,7 +304,7 @@ async fn owned(tx: &mut RequestTransaction, id: Uuid, lock: bool) -> Result<Valu
     Ok(row.ok_or(NOT_FOUND)?.0)
 }
 
-pub(crate) async fn data_access(
+pub async fn data_access(
     State(db): State<Database>,
     Path(id): Path<String>,
     headers: HeaderMap,
@@ -322,7 +322,7 @@ struct DataAccess {
     revision: i64,
 }
 
-pub(crate) async fn update_data_access(
+pub async fn update_data_access(
     State(db): State<Database>,
     Path(id): Path<String>,
     headers: HeaderMap,
@@ -398,7 +398,7 @@ pub(crate) async fn update_data_access(
     Ok(Json(view(&row.0)))
 }
 
-pub(crate) async fn groups(
+pub async fn groups(
     State(db): State<Database>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
@@ -417,7 +417,7 @@ struct Group {
     devices: Vec<Uuid>,
 }
 
-pub(crate) async fn save_group(
+pub async fn save_group(
     State(db): State<Database>,
     Path(id): Path<String>,
     headers: HeaderMap,
@@ -502,7 +502,7 @@ pub(crate) async fn save_group(
     Ok(Json(row.0))
 }
 
-pub(crate) async fn delete_group(
+pub async fn delete_group(
     State(db): State<Database>,
     Path(id): Path<String>,
     headers: HeaderMap,

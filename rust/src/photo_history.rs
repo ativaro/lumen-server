@@ -16,7 +16,7 @@ use sqlx::types::Json as SqlJson;
 use std::collections::HashMap;
 use uuid::Uuid;
 
-pub(crate) async fn imports(
+pub async fn imports(
     State(db): State<Database>,
     uri: Uri,
     headers: HeaderMap,
@@ -75,7 +75,7 @@ pub(crate) async fn imports(
     Ok(Json(result))
 }
 
-pub(crate) async fn variants(
+pub async fn variants(
     State(db): State<Database>,
     uri: Uri,
     headers: HeaderMap,
@@ -107,7 +107,7 @@ pub(crate) async fn variants(
     Ok(Json(json!(rows)))
 }
 
-pub(crate) async fn latest_text(
+pub async fn latest_text(
     State(db): State<Database>,
     uri: Uri,
     headers: HeaderMap,
@@ -140,7 +140,7 @@ pub(crate) async fn latest_text(
     Ok(Json(row))
 }
 
-pub(crate) async fn text_capabilities(
+pub async fn text_capabilities(
     State(db): State<Database>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {

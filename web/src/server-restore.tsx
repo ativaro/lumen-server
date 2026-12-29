@@ -4,17 +4,15 @@ import {api} from "./api";
 import {tr, locale} from "./i18n";
 import {SheetInput, type Sheet} from "./backup-sheet";
 import {bytes} from "./chat-links";
+import {UpdateCommand} from "./update-setup";
 
 type Stand = {id:string; time:string; size:number; missing:number; version:string; compatible:boolean};
 type State = {available:boolean; waiting?:boolean; running:boolean; error?:string};
 
 // An empty server has no account to update it with, and with one it is no longer empty.
 const UPDATE = `sudo /srv/lumen/lumen updates check
-sudo /srv/lumen/lumen updates status
 sudo /srv/lumen/lumen updates download
-sudo /srv/lumen/lumen updates status
-sudo /srv/lumen/lumen updates install --sequence NUMBER
-sudo /srv/lumen/lumen updates status
+sudo /srv/lumen/lumen updates install
 sudo /srv/lumen/lumen link`;
 
 function call<T>(token:string, body:object) {
@@ -56,7 +54,10 @@ export function useRestore(token:string, done:()=>void) {
     return ()=>{gone=true;clearTimeout(timer);};
   },[token,running]);
   return {
-    choice:state?.waiting ? <p role="status" className="restore-wait">{tr("Zum Zurückholen aus einer Sicherung muss der Update-Dienst laufen. Sobald er läuft, erscheint die Auswahl hier.")}</p> : state?.available && <button type="button" className="secondary wide restore-choice" onClick={()=>setOpen(true)}>
+    choice:state?.waiting ? <div className="restore-wait">
+      <p role="status">{tr("Zum Zurückholen aus einer Sicherung muss der Update-Dienst laufen. Sobald er läuft, erscheint die Auswahl hier.")}</p>
+      <details><summary>{tr("Er startet nicht von selbst?")}</summary><UpdateCommand/></details>
+    </div> : state?.available && <button type="button" className="secondary wide restore-choice" onClick={()=>setOpen(true)}>
       <HardDriveDownload size={18}/>{tr("Aus einer Sicherung zurückholen")}
     </button>,
     panel:open && <ServerRestore token={token} state={state} close={()=>setOpen(false)}
@@ -70,7 +71,7 @@ function StandDetails({stand,names}:{stand: Stand;names?:string[]}) {
     <strong><time dateTime={stand.time}>{date.toLocaleString(locale(),{dateStyle:"long",timeStyle:"short"})}</time></strong>
     <small>{bytes(stand.size)} · {tr("Version")} {stand.version}</small>
     {!stand.compatible && <small>{tr("Dieser Stand ist neuer. Aktualisiere zuerst den Server.")}</small>}
-    {stand.missing>0 ? <span className="backup-warning">{names ? tr("Das fehlt in dieser Sicherung") : <>{tr("Lücken")} · {stand.missing}</>}
+    {stand.missing>0 ? <span className="backup-warning">{names ? tr("Das fehlt oder ist beschädigt") : <>{tr("Lücken")} · {stand.missing}</>}
       {names&&<span>{names.map(item=><small key={item}>{tr(item)}</small>)}</span>}</span>
       : <small>{tr("Keine bekannten Lücken.")}</small>}
   </span>;
@@ -136,12 +137,12 @@ function ServerRestore({token,state,close,started}:{token:string;state?:State;cl
               <StandDetails stand={stand}/></label>)}
           </fieldset>
           {list.some(stand=>!stand.compatible) && <>
-            <p>{tr("Für einen neueren Stand aktualisierst du diesen Server ohne Konto, mit diesen Befehlen einzeln am Server. Weiter geht es jeweils, wenn „status“ bei „busy“ false zeigt; NUMBER ist der Wert bei „downloaded“. Der letzte Befehl zeigt den Einrichtungslink: Öffne ihn danach neu.")}</p>
+            <p>{tr("Für einen neueren Stand aktualisierst du diesen Server ohne Konto, mit diesen Befehlen einzeln am Server. Jeder Befehl wartet, bis sein Schritt fertig ist. Der letzte zeigt den Einrichtungslink: Öffne ihn danach neu.")}</p>
             <code>{UPDATE}</code>
           </>}
           <button className="primary" disabled={busy||!selected} onClick={submit}>{tr("Weiter")}</button>
         </>:<>
-          {list && <p role="status">{tr("Es gibt hier noch keinen lesbaren Stand. Prüfe, ob du das richtige Blatt gewählt hast.")}</p>}
+          {list && <p role="status">{tr("Kein lesbarer Stand gefunden. Versuche es noch einmal. Bleibt die Liste leer, prüfe, ob du das richtige Blatt gewählt hast.")}</p>}
           <p>{tr("Prüfe die Adresse und den Bucket auf dem Blatt, bevor du die Stände abrufst.")}</p>
           <button className="primary" disabled={busy} onClick={submit}>{tr("Stände anzeigen")}</button>
         </>}

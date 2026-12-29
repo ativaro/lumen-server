@@ -50,6 +50,7 @@
 .update-news time { color:var(--muted); font-size:13px; }
 .server-updates summary { min-height:44px; align-content:center; color:var(--muted); cursor:pointer; }
 .su-setup { display:grid; gap:12px; }
+.su-setup small { color:var(--muted); }
 @media(max-width:640px){
  .su-hero { padding:16px; gap:12px; }
  .su-hero .lumen-app-icon { width:44px; height:44px; }

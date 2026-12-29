@@ -583,10 +583,7 @@ async fn sign_in_run(db: &Database, request: Request) -> Result<(Uuid, String, S
     Ok((id, token, csrf))
 }
 
-pub(crate) async fn login(
-    State(db): State<Database>,
-    request: Request,
-) -> Result<Response, ApiError> {
+pub async fn login(State(db): State<Database>, request: Request) -> Result<Response, ApiError> {
     let secure = secure_flag(request.headers());
     let (_, token, csrf) = sign_in(&db, request).await?;
     Ok(reply(
@@ -640,10 +637,7 @@ async fn setup_lock(db: &Database) -> Result<Transaction<'static, Postgres>, Api
     Ok(tx)
 }
 
-pub(crate) async fn restore(
-    State(db): State<Database>,
-    request: Request,
-) -> Result<Response, ApiError> {
+pub async fn restore(State(db): State<Database>, request: Request) -> Result<Response, ApiError> {
     let peer = anonymous(&db, &request).await?;
     if request.headers().contains_key(header::AUTHORIZATION)
         || session_hash(request.headers()).is_ok()
@@ -697,10 +691,7 @@ pub(crate) async fn restore(
     Ok(reply(StatusCode::OK, result, None))
 }
 
-pub(crate) async fn setup(
-    State(db): State<Database>,
-    request: Request,
-) -> Result<Response, ApiError> {
+pub async fn setup(State(db): State<Database>, request: Request) -> Result<Response, ApiError> {
     let secure = secure_flag(request.headers());
     let peer = anonymous(&db, &request).await?;
     let body = registration(&object(request, false).await?)?;
@@ -742,10 +733,7 @@ pub(crate) async fn setup(
     ))
 }
 
-pub(crate) async fn accept(
-    State(db): State<Database>,
-    request: Request,
-) -> Result<Response, ApiError> {
+pub async fn accept(State(db): State<Database>, request: Request) -> Result<Response, ApiError> {
     let secure = secure_flag(request.headers());
     let peer = anonymous(&db, &request).await?;
     let body = registration(&object(request, false).await?)?;
@@ -788,10 +776,7 @@ pub(crate) async fn accept(
     ))
 }
 
-pub(crate) async fn logout(
-    State(db): State<Database>,
-    headers: HeaderMap,
-) -> Result<Response, ApiError> {
+pub async fn logout(State(db): State<Database>, headers: HeaderMap) -> Result<Response, ApiError> {
     let mut tx = user(&db, &headers, &Method::POST, Mobile::Any, true).await?;
     if let Some(device) = mobile_device(&tx) {
         let owner = tx.session.id;
@@ -849,7 +834,7 @@ struct Page {
     before: Option<i64>,
 }
 
-pub(crate) async fn people(
+pub async fn people(
     State(db): State<Database>,
     headers: HeaderMap,
     uri: Uri,
@@ -871,7 +856,7 @@ pub(crate) async fn people(
     Ok(reply(StatusCode::OK, rows, None))
 }
 
-pub(crate) async fn history(
+pub async fn history(
     State(db): State<Database>,
     headers: HeaderMap,
     uri: Uri,
@@ -897,10 +882,7 @@ pub(crate) async fn history(
     ))
 }
 
-pub(crate) async fn invite(
-    State(db): State<Database>,
-    headers: HeaderMap,
-) -> Result<Response, ApiError> {
+pub async fn invite(State(db): State<Database>, headers: HeaderMap) -> Result<Response, ApiError> {
     let mut tx = admin(&db, &headers, &Method::POST).await?;
     let main = Database::main_on(tx.connection(), db.origin()).await?;
     let token = token(32)?;
@@ -925,7 +907,7 @@ pub(crate) async fn invite(
 /// „Link für neues Passwort“: the link of `password-link`, made by the administration for another person. It is only
 /// in this answer; with no caller to receive it none is made (`telemetry::with_the_page`). The person is told, and her
 /// sign-in protocol and the change log name who made it.
-pub(crate) async fn password_link_for(
+pub async fn password_link_for(
     State(db): State<Database>,
     Path(person): Path<String>,
     headers: HeaderMap,
@@ -983,7 +965,7 @@ fn require_active_admin(count: i64) -> Result<(), ApiError> {
     Ok(())
 }
 
-pub(crate) async fn change_role(
+pub async fn change_role(
     State(db): State<Database>,
     Path(person): Path<String>,
     request: Request,
@@ -991,7 +973,7 @@ pub(crate) async fn change_role(
     change(db, person, request, false).await
 }
 
-pub(crate) async fn disable(
+pub async fn disable(
     State(db): State<Database>,
     Path(person): Path<String>,
     request: Request,
@@ -1084,7 +1066,7 @@ async fn change(
     Ok(reply(StatusCode::OK, json!({"ok":true}), None))
 }
 
-pub(crate) async fn status(State(db): State<Database>) -> Result<Response, ApiError> {
+pub async fn status(State(db): State<Database>) -> Result<Response, ApiError> {
     // A locked administrator cannot administer, but must never reopen first setup.
     let (ready,configured): (bool,bool) = sqlx::query_as(
         "SELECT EXISTS(SELECT FROM users WHERE admin AND active), EXISTS(SELECT FROM users WHERE admin)")
@@ -1096,10 +1078,7 @@ pub(crate) async fn status(State(db): State<Database>) -> Result<Response, ApiEr
     ))
 }
 
-pub(crate) async fn health(
-    State(db): State<Database>,
-    headers: HeaderMap,
-) -> Result<Response, ApiError> {
+pub async fn health(State(db): State<Database>, headers: HeaderMap) -> Result<Response, ApiError> {
     let mut tx = user(&db, &headers, &Method::GET, Mobile::Deny, false).await?;
     let healthy: Option<bool> = sqlx::query_scalar(
         "SELECT seen>now()-interval '30 seconds' FROM service_health WHERE name='worker'",
@@ -1136,7 +1115,7 @@ const APPS: &[(&str, &str)] = &[
 ];
 
 /// Navigation hints never widen grants; each app route still checks its own area.
-pub(crate) async fn catalog(
+pub async fn catalog(
     State(db): State<Database>,
     headers: HeaderMap,
     uri: Uri,

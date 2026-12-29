@@ -33,7 +33,7 @@ const PDF_BUSY: ApiError = ApiError(
     StatusCode::SERVICE_UNAVAILABLE,
     "Die PDF-Vorschau ist beschäftigt. Bitte erneut versuchen.",
 );
-pub(crate) const QUOTE: &AsciiSet = &NON_ALPHANUMERIC
+pub const QUOTE: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'-')
     .remove(b'_')
     .remove(b'.')
@@ -397,7 +397,7 @@ fn range(
     Ok(result)
 }
 
-pub(crate) fn scratch_file() -> Result<std::fs::File, ApiError> {
+pub fn scratch_file() -> Result<std::fs::File, ApiError> {
     Ok(scratch()?.1)
 }
 
@@ -501,7 +501,7 @@ async fn verified(mut source: Object, row: &Value, pdf: bool) -> Result<Object, 
     }
 }
 
-pub(crate) async fn download(
+pub async fn download(
     State(database): State<Database>,
     Path(identity): Path<String>,
     route: MatchedPath,
@@ -543,7 +543,7 @@ pub(crate) async fn download(
 }
 
 // audio: `GET /api/media/recordings/{identity}/content` is always a preview of the audio file.
-pub(crate) async fn recording(
+pub async fn recording(
     State(database): State<Database>,
     Path(identity): Path<String>,
     headers: HeaderMap,
@@ -567,7 +567,7 @@ pub(crate) async fn recording(
 }
 
 // chat: `GET /api/chats/{chat}/messages/{message}/file`; with `preview` pictures and sound show in the page.
-pub(crate) async fn chat_attachment(
+pub async fn chat_attachment(
     State(database): State<Database>,
     Path((chat, message)): Path<(Uuid, Uuid)>,
     headers: HeaderMap,
@@ -578,7 +578,7 @@ pub(crate) async fn chat_attachment(
 
 // chat: `GET /api/chats/{chat}/messages/{message}/things/file/{id}/content`, the same way for a file of Drive that
 // the message's sender lets be read.
-pub(crate) async fn chat_lent_file(
+pub async fn chat_lent_file(
     State(database): State<Database>,
     Path((chat, message, kind, id)): Path<(Uuid, Uuid, String, Uuid)>,
     headers: HeaderMap,
@@ -616,7 +616,7 @@ async fn chat_file(
     serve(reader, params.get("preview").is_some_and(|v| v == "1")).await
 }
 
-pub(crate) async fn inbox_attachment(
+pub async fn inbox_attachment(
     State(database): State<Database>,
     Path((draft, identity)): Path<(Uuid, Uuid)>,
     headers: HeaderMap,
@@ -651,7 +651,7 @@ pub(crate) async fn inbox_attachment(
     .await
 }
 
-pub(crate) async fn photo(
+pub async fn photo(
     State(database): State<Database>,
     Path((identity, kind)): Path<(String, String)>,
     headers: HeaderMap,
@@ -680,7 +680,7 @@ pub(crate) async fn photo(
     .await
 }
 
-pub(crate) async fn note_asset(
+pub async fn note_asset(
     State(database): State<Database>,
     Path(checksum): Path<String>,
     uri: Uri,
@@ -712,7 +712,7 @@ pub(crate) async fn note_asset(
     .await
 }
 
-pub(crate) async fn locked_photo(
+pub async fn locked_photo(
     State(database): State<Database>,
     Path(identity): Path<String>,
     uri: Uri,
@@ -744,7 +744,7 @@ pub(crate) async fn locked_photo(
 }
 
 /// The whole file as a single download sends it, for the archive (`drive_zip`): same rights, rechecked per chunk.
-pub(crate) async fn whole(
+pub async fn whole(
     database: Database,
     mut headers: HeaderMap,
     identity: Uuid,
@@ -955,7 +955,7 @@ async fn serve(reader: Reader, preview: bool) -> Result<Response, ApiError> {
         .map_err(|_| DAMAGED)
 }
 
-pub(crate) async fn compose_pdf(
+pub async fn compose_pdf(
     State(database): State<Database>,
     Path((identity, part)): Path<(String, String)>,
     headers: HeaderMap,
@@ -985,7 +985,7 @@ pub(crate) async fn compose_pdf(
 }
 
 /// The same bounded streaming path, with project/device/source authority rechecked per read.
-pub(crate) async fn project_output(
+pub async fn project_output(
     State(database): State<Database>,
     Path((project, turn)): Path<(Uuid, Uuid)>,
     headers: HeaderMap,

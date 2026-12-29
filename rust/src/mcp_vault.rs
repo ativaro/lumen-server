@@ -65,7 +65,7 @@ async fn request(tx: &mut RequestTransaction, id: Uuid) -> Result<Value, ApiErro
     Ok(row)
 }
 
-pub(crate) async fn approve(
+pub async fn approve(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
@@ -223,7 +223,7 @@ pub(crate) async fn approve(
     }
 }
 
-pub(crate) async fn revoke(
+pub async fn revoke(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
@@ -277,7 +277,7 @@ pub(crate) async fn proposal(
     Ok(action.json())
 }
 
-pub(crate) async fn renew(
+pub async fn renew(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
@@ -343,7 +343,7 @@ async fn public_request(tx: &mut RequestTransaction, id: Uuid) -> Result<Option<
         .into_iter()
         .find(|v| v["id"] == json!(id)))
 }
-pub(crate) async fn requests(
+pub async fn requests(
     State(db): State<Database>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
@@ -375,7 +375,7 @@ pub(crate) async fn requests(
     Ok(Json(json!(values)))
 }
 
-pub(crate) async fn status(
+pub async fn status(
     state: State<Database>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,

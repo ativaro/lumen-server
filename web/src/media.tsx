@@ -1,8 +1,8 @@
 import { accountFetch } from "./account-request.ts";
 import { useEffect, useState, useRef } from "react";
 import { Headphones, Upload, RefreshCw, Plus, Save, Trash2, RotateCcw, Mic, SlidersHorizontal, FileText, ArrowRight, ArrowLeft, Check } from "lucide-react";
-import { api, csrf, states, type Task } from "./api";
-import { ProviderNote } from "./conversations";
+import { api, csrf, states, type Task, needsAI } from "./api";
+import { ConnectAI, ProviderNote } from "./conversations";
 import { ContextPicker, type Attachment } from "./context-picker";
 import { Recorder } from "./recorder";
 import { locale, uiLanguage, tr } from "./i18n";
@@ -336,6 +336,7 @@ export function Media({
     {!ended(selectedTask)&&<p role="status" className="audio-job-progress"><RefreshCw size={16}/>{tr("Dein Auftrag läuft auf dem Server weiter.")}</p>}
     {!ended(selectedTask)&&<ProviderNote task={selectedTask}/>}
     {selectedTask.error&&<p role="alert" className="error">{tr(selectedTask.error)}</p>}
+    {needsAI(selectedTask)&&<ConnectAI/>}
     {selectedTask.kind==="speech"&&selectedTask.state==="completed"&&selectedTask.artifact_id&&<SpokenAudio file={selectedTask.artifact_id} embedded={embedded}/>}
     {selectedTask.result&&<Answer text={selectedTask.result}/>}
     {selectedTask.result&&selectedTask.state==="completed"&&selectedTask.kind!=="speech"&&<button disabled={immutable||selectedTask.result.length>RECORD_TEXT} onClick={()=>{if(text&&text!==selectedTask.result&&!confirm(tr("Vorhandenen Text durch dieses Ergebnis ersetzen?")))return;setText(selectedTask.result||"");setDetail("transcript");}}><FileText size={16}/>{tr("Text übernehmen")}</button>}
@@ -406,6 +407,7 @@ export function Media({
             </ol>
             {!textDone&&!textFailed&&<p role="status" className="muted">{tr("Das läuft auf deinem Server. Du kannst weiterarbeiten oder die Seite schließen.")}</p>}
             {textTask?.error&&<p role="alert" className="error">{tr(textTask.error)}</p>}
+            {textTask&&needsAI(textTask)&&<ConnectAI/>}
             {textTask&&textDone&&adopt!==textTask.id&&!busy&&textTask.result&&<Answer text={textTask.result}/>}
             {textTask&&<div className="inline-actions">
               {textFailed&&<button className="primary" disabled={busy||!ready||!canCreate} onClick={()=>void run(()=>transcribe(file,true))}>{tr("Noch einmal versuchen")}</button>}

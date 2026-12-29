@@ -117,9 +117,12 @@ def test_a_recording_ends_as_one_file_with_its_length_in_drive_and_chat(livekit,
     assert ok(part(anna, meeting, recording, third, data[third:2 * third]))["offset"] == len(data)
     assert part(anna, meeting, recording, len(data) + 5, b"later").status_code == 409
 
+    # Left unread for later: the file the server files afterwards is not her writing there.
+    ok(anna.client.post(f"{CHATS}/{chat}/read", json=dict(unread=True)))
     ok(finish(anna, meeting, recording))
     assert told(livekit, anna) == dict(recording="")
     row = filed(ben, chat)[-1]
+    assert show(anna, chat)["left_unread"] is True
     assert (row["sender"], row["text"], row["file"]["name"], row["file"]["mime"]) == (anna.id, "", name, mime)
     message = f"{CHATS}/{chat}/messages/{row['id']}/file"
     got = ben.client.get(message, params=dict(preview=1))

@@ -84,6 +84,8 @@ def test_connector_returns_redirect_error_without_requesting_its_location(monkey
     ask = Mock(return_value={"status": 302, "reason": "Found", "body": "",
                              "headers": [["Location", location]]})
     monkeypatch.setattr(client, "lumen_service", SimpleNamespace(ask=ask))
+    # The request names the window's language, which the installed Desktop knows.
+    monkeypatch.setitem(sys.modules, "lumen_i18n", SimpleNamespace(language=lambda: "de"))
     with pytest.raises(HTTPError) as error:
         client.request({"server": "https://example.invalid", "token": "synthetic"}, "/redirect")
     assert error.value.code == 302 and error.value.headers["Location"] == location

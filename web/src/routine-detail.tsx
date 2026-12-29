@@ -1,15 +1,15 @@
 import { useEffect, useState } from "react";
 import { ArrowLeft, Copy, Trash2 } from "lucide-react";
-import { api, states } from "./api";
+import { api, needsAI, stateLabel, type Task } from "./api";
 import { Answer } from "./answer";
-import { Shortened } from "./conversations";
+import { ConnectAI, Shortened } from "./conversations";
 import { usedText } from "./automation-budget";
 import { tr, locale } from "./i18n";
 import { routineTime } from "./routine-words";
 import { eventOutcomes, isEvent, lookText, onNews, startLabel, type Action, type Routine } from "./routines";
 
-type Event = { id: number; at: string; event: string; outcome: string; data: unknown; task_state: string | null; task_error: string | null };
-type Run = { id: string; state: string; error: string | null; created: string; artifact_id: string | null; result: string; result_cut: boolean; engine_trace?: { shortened?: boolean } };
+type Event = { id: number; at: string; event: string; outcome: string; data: unknown; task_state: string | null; task_waits_for_part?: boolean | null; task_error: string | null };
+type Run = { id: string; state: string; waits_for_part?: boolean; error: string | null; created: string; artifact_id: string | null; result: string; result_cut: boolean; engine_trace?: Task["engine_trace"] };
 const ran = (event: Event) => event.outcome === "started" || event.outcome === "duplicate";
 
 /** One routine: what it received and did, its instruction, and for an event routine its connection. */
@@ -104,7 +104,7 @@ export function RoutineDetail({ routine, action, reload, onBack, onEdit }: {
                     <div>
                       <time dateTime={row.at}>{new Date(row.at).toLocaleString(locale())}</time>
                       <span>
-                        <strong>{tr(eventOutcomes[row.outcome] || row.outcome)}{row.task_state ? " · " + tr(states[row.task_state] || row.task_state) : ""}</strong>
+                        <strong>{tr(eventOutcomes[row.outcome] || row.outcome)}{row.task_state ? " · " + tr(stateLabel({ state: row.task_state, waits_for_part: !!row.task_waits_for_part })) : ""}</strong>
                         {row.task_error && <small>{tr(row.task_error)}</small>}
                         <code>{row.event || tr("Ereignis ohne Namen")}</code>
                       </span>
@@ -126,7 +126,8 @@ export function RoutineDetail({ routine, action, reload, onBack, onEdit }: {
               {runs.map(run => (
                 <article key={run.id}><div>
                   <time dateTime={run.created}>{new Date(run.created).toLocaleString(locale())}</time>
-                  <span><strong>{tr(states[run.state] || run.state)}</strong>{run.error && <small>{tr(run.error)}</small>}</span>
+                  <span><strong>{tr(stateLabel(run))}</strong>{run.error && <small>{tr(run.error)}</small>}</span>
+                  {needsAI(run) && <ConnectAI />}
                   {run.artifact_id && <a href={"/api/files/" + run.artifact_id + "/content"}>{tr("Ergebnis")}</a>}
                 </div>
                 {run.result && <section className="routine-answer"><Answer headings={3} text={run.result_cut ? run.result + " …" : run.result} /><Shortened task={run} /></section>}
@@ -198,6 +199,7 @@ export function RoutineDetail({ routine, action, reload, onBack, onEdit }: {
             {confirming === "delete"
               ? <div role="alertdialog" aria-label={tr("Bestätigung")} className="routine-confirm">
                 <span>{tr("Routine löschen?")}</span>
+                <span>{tr("Vorbereitete Schritte aus ihren Läufen, die noch auf deine Erlaubnis warten, werden abgelehnt. Andere offene Fragen, zum Beispiel vor dem Senden einer Nachricht, bleiben stehen.")}</span>
                 <div>
                   <button type="button" className="primary" onClick={() => action(async () => { await api(base, undefined, "DELETE"); await reload(); onBack(); })}>{tr("Löschen")}</button>
                   <button type="button" className="secondary" onClick={() => setConfirming("")}>{tr("Abbrechen")}</button>

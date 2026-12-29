@@ -83,7 +83,7 @@ pub(crate) fn named(uri: &Uri) -> Result<Option<Uuid>, ApiError> {
 
 /// From here on the transaction works for `user`: its RLS and everything that takes the account
 /// from the session.
-pub(crate) async fn act_as(tx: &mut RequestTransaction, user: Uuid) -> Result<(), ApiError> {
+pub async fn act_as(tx: &mut RequestTransaction, user: Uuid) -> Result<(), ApiError> {
     sqlx::query("SELECT set_config('lumen.user_id',$1,true)")
         .bind(user.to_string())
         .execute(tx.connection())
@@ -284,10 +284,7 @@ struct Share {
 
 /// `POST /api/infrastructure/shares`: someone with an active account joins the Bestand, or gets
 /// another role, added in the browser by its owner or by someone who manages it.
-pub(crate) async fn share(
-    State(db): State<Database>,
-    request: Request,
-) -> Result<Json<Value>, ApiError> {
+pub async fn share(State(db): State<Database>, request: Request) -> Result<Json<Value>, ApiError> {
     let uri = request.uri().clone();
     let (headers, value, _slot) = crate::notes::input(
         &db,
@@ -379,7 +376,7 @@ struct OwnWake {
 
 /// `POST /api/infrastructure/shares/wake`: „Weckt dich“ for a Bestand someone shares with the caller, switched by the
 /// person herself in the browser. It does not `enter` the Bestand: the switch is hers, nobody else's.
-pub(crate) async fn wake_own(
+pub async fn wake_own(
     State(db): State<Database>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
@@ -437,7 +434,7 @@ async fn withdraw(tx: &mut RequestTransaction, user: Uuid) -> Result<(), ApiErro
 
 /// `DELETE /api/infrastructure/shares/{user}`: someone no longer shares the Bestand, removed by
 /// whoever manages it, or leaving it themselves. Effective with the next request.
-pub(crate) async fn unshare(
+pub async fn unshare(
     State(db): State<Database>,
     Path(user): Path<Uuid>,
     uri: Uri,
@@ -472,7 +469,7 @@ pub(crate) async fn unshare(
 
 /// `GET /api/infrastructure/runs/{id}`: a run of the app as `/api/tasks/{id}` shows it, also in a
 /// shared Bestand. Run visibility also applies to tool steps and retries.
-pub(crate) async fn run(
+pub async fn run(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     uri: Uri,
@@ -500,7 +497,7 @@ pub(crate) async fn shown(tx: &mut RequestTransaction, id: Uuid) -> Result<Value
 
 /// `GET /api/infrastructure/runs/{id}/tools`: the tool steps of such a run, as
 /// `/api/tasks/{id}/tools` shows them.
-pub(crate) async fn run_tools(
+pub async fn run_tools(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     uri: Uri,

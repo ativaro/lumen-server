@@ -312,10 +312,7 @@ const BUSY: ApiError = ApiError(
     "Zu viele Anfragen. Bitte warte eine Minute.",
 );
 
-pub(crate) async fn probe(
-    State(db): State<Database>,
-    request: Request,
-) -> Result<Json<Value>, ApiError> {
+pub async fn probe(State(db): State<Database>, request: Request) -> Result<Json<Value>, ApiError> {
     let (headers, value, _) = crate::notes::input(
         &db,
         request,
@@ -386,7 +383,7 @@ struct Wanted {
 /// `POST /api/infrastructure/requests`: ask the administration to approve targets. Nothing is
 /// approved or opened by this; each administrator gets one notice that names the targets as the
 /// look named them and who asks.
-pub(crate) async fn request(
+pub async fn request(
     State(db): State<Database>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
@@ -494,10 +491,7 @@ async fn device(address: std::net::Ipv4Addr) -> Option<Value> {
 }
 
 /// `POST /api/infrastructure/scan`: which addresses of a network answer over SSH or HTTPS.
-pub(crate) async fn scan(
-    State(db): State<Database>,
-    request: Request,
-) -> Result<Json<Value>, ApiError> {
+pub async fn scan(State(db): State<Database>, request: Request) -> Result<Json<Value>, ApiError> {
     let (headers, value, _) = crate::notes::input(
         &db,
         request,

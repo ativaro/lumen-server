@@ -48,6 +48,12 @@ async page => {
   const picture = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180"><rect width="320" height="180" fill="#7a8a99"/><path d="M40 140 160 50l120 90z" fill="#d9c7a3"/></svg>');
   // „Geteiltes“ of that chat, in two pages.
   const pagesAsked = [];
+  // For the way back to the list: the old message is a reply in a thread; or it points at a note to be read there.
+  let threaded = false, noted = false, slowList = 0;
+  // A thread in that chat to jump out of, and an answer to what she jumps to.
+  let rooted = false, answered = false;
+  const inRoot = { ...say(4, anna, 'Im Faden.'), id: id(93), thread: 3 };
+  const answer = { ...say(4, anna, 'Antwort dazu.'), id: id(94), thread: 2 };
   const entry = (n, file, links) => ({ id: n, seq: n === sentFiles.id ? 3 : 2, sender: anna.id, created: sentFiles.created, file, links });
   // An attached file of Anna's from before the sentence: her menu lets Lumen read it, and ends that.
   let old = false, given = false, both = false;
@@ -75,13 +81,18 @@ async page => {
     const thing = kinds.find(entry => path === `/api/chats/${all.id}/messages/${shown.id}/things/${entry.kind}/${entry.id}`);
     if (thing) return send({ kind: thing.kind, id: thing.id, title: thing.name, fields: thing.fields, text: thing.words, updated: thing.updated, next: null });
     // A jump from „Geteiltes“ to an old message loads another stretch of the chat.
-    if (path === '/api/chats/' + files.id && url.searchParams.get('around') === id(92)) return send({ ...files, admin: false, marks: [], reactions: [], names, pins: [], older: false, more: true, runs: [], links: [], messages: [{ ...say(2, anna, 'Die alte Liste.'), id: id(92) }] });
-    if (path === '/api/chats/' + files.id) return send({ ...files, admin: false, marks: [], reactions: [], names, pins: [], older: false, more: false, runs: [], messages: [sentFiles],
+    if (path === '/api/chats/' + files.id && url.searchParams.get('around') === id(92)) return send({ ...files, admin: false, marks: [], reactions: [], names, pins: [], older: false, more: true, runs: [], links: noted ? [{ message: id(92), how: 'shared', kind: 'note', id: note, title, read: true }] : [], messages: [{ ...say(2, anna, 'Die alte Liste.'), id: id(92), ...threaded && { thread: 1 } }, ...answered ? [answer] : []] });
+    if (path === '/api/chats/' + files.id && url.searchParams.get('thread') === '2') return send({ ...files, admin: false, marks: [], reactions: [], names, pins: [], older: false, more: false, runs: [], links: [], messages: [{ ...say(2, anna, 'Die alte Liste.'), id: id(92) }, answer] });
+    if (path === `/api/chats/${files.id}/messages/${id(92)}/things/note/${note}`) return send({ kind: 'note', id: note, title, fields: {}, updated, text, next: null });
+    if (path === '/api/chats/' + files.id) return send({ ...files, admin: false, marks: [], reactions: [], names, pins: [], older: false, more: false, runs: [], messages: rooted ? [sentFiles, inRoot] : [sentFiles],
       links: [[60, 'Dachstuhl.png', 'image/png', 1400000], [61, 'Angebot Zimmerei.pdf', 'application/pdf', 2000]]
-        .map(([n, title, mime, size]) => ({ message: sentFiles.id, how: 'shared', kind: 'file', id: id(n), title, mime, size, ...me === anna ? { own: true, blind: [ben.id], share: true } : { read: true } })) });
+        .map(([n, title, mime, size]) => ({ message: sentFiles.id, how: 'shared', kind: 'file', id: id(n), title, mime, size, ...me === anna ? { own: true, blind: [ben.id], share: true } : { read: true } }))
+        // What follows the message she jumped to comes by itself, with the references of all the page holds.
+        .concat(noted && url.searchParams.has('after') ? [{ message: id(92), how: 'shared', kind: 'note', id: note, title, read: true }] : []) });
     if (path === `/api/chats/${files.id}/shared`) {
       const before = url.searchParams.get('before');
       pagesAsked.push(before);
+      if (slowList) await new Promise(done => setTimeout(done, slowList));
       return send(before ? { messages: [entry(id(92), null, [{ kind: 'note', id: id(62), title: 'Alte Liste' }])], more: false, names }
         : { messages: [entry(sentFiles.id, { name: 'Protokoll.pdf', mime: 'application/pdf', size: 1400000 },
           [{ kind: 'file', id: id(61), title: 'Angebot Zimmerei.pdf', mime: 'application/pdf', size: 2000, read: true }, me === anna ? { kind: 'note', id: note, title, own: true, blind: [ben.id], share: true, ended: true } : { kind: 'note', id: note, title, read: true },
@@ -519,6 +530,172 @@ async page => {
       await page.waitForFunction(wanted => document.activeElement?.dataset.message === wanted, sentFiles.id);
     }
   }
+
+  // --- on a phone the list is not lost by a jump out of it: „Zurück“ (of the page or of the phone) leads into it
+  // again, at the same place, with the pages it had. German and English.
+  for (const [words, look, back, entry, header, up] of [
+    ['de', 'graphite', 'Zurück zu „Geteiltes“', 'Geteiltes', 'Zurück zur Chatliste', 'Zurück zum Chat'],
+    ['en', 'atelier', 'Back to “Shared”', 'Shared', 'Back to the chat list', 'Back to the chat']]) {
+    language = words; theme = look;
+    const list = page.locator('.ch-side .lk-in'), body = page.locator('.ch-side .ch-sidebody'), cards = list.locator('button.lk-card');
+    const pill = page.getByRole('button', { name: back, exact: true }), shut = page.locator('.ch-page[data-open=true]');
+    const scrolled = () => body.evaluate(element => element.scrollTop);
+    const start = async () => {
+      threaded = noted = rooted = answered = false; slowList = 0;
+      await open(ben, narrow, files);
+      await page.locator('.ch-who').click();
+      await openList();
+    };
+    const openList = async () => {
+      await list.getByText(entry).click();
+      await list.locator('button.lk-card').first().waitFor();
+      await list.getByRole('button', { name: words === 'de' ? 'Mehr laden' : 'Load more' }).click();
+      await list.getByRole('button', { name: /Alte Liste/ }).waitFor();
+    };
+    const upward = page.getByRole('button', { name: up, exact: true }), chats = page.locator('.ch-page[data-open=false]');
+    // The list opened from a thread: by the composer's „+“ and the tab „Info“.
+    const fromThread = async () => {
+      threaded = noted = answered = false; rooted = true; slowList = 0;
+      await open(ben, narrow, files);
+      await page.locator('.ch-stream .ch-thread[data-thread="3"]').click();
+      await upward.waitFor();
+      await page.locator('.ch-composer button:has(svg.lucide-plus)').click();
+      await page.locator('.ch-sidehead .ch-tab').nth(1).click();
+      await openList();
+    };
+    const jump = async () => {
+      await list.getByRole('button', { name: /Alte Liste/ }).scrollIntoViewIfNeeded();
+      const at = await scrolled();
+      await list.getByRole('button', { name: /Alte Liste/ }).click();
+      await page.locator('.ch-side').waitFor({ state: 'detached' });
+      await page.waitForFunction(wanted => document.activeElement?.dataset.message === wanted, id(92));
+      return at;
+    };
+    const inList = async (at, what) => {
+      await cards.first().waitFor({ timeout: 4000 });
+      assert(await cards.count() === 5, what + ': the pages are gone: ' + await cards.count());
+      await page.waitForTimeout(400);
+      assert(Math.abs(await scrolled() - at) <= 2, what + ': not at the same place: ' + at + ' -> ' + await scrolled());
+      assert(!await pill.count(), what + ': the way back still stands there');
+    };
+
+    await start();
+    let at = await jump();
+    assert(at > 0, 'the case does not scroll the list, so it proves nothing about its place');
+    await shot(`handy-zurueck-knopf-${words}-${look}`);
+    // Shown at once from what was read: the server answers slowly from here on.
+    slowList = 4000;
+    await pill.click();
+    await inList(at, 'by the button');
+    assert(await list.locator('.lk-card:focus').count() === 1, 'the focus is not on the entry she left from');
+    await shot(`handy-zurueck-liste-${words}-${look}`);
+    slowList = 0;
+    at = await jump();
+    await page.goBack();
+    await inList(at, 'by „Zurück“ of the phone');
+    // From the list, „Zurück“ leads on as before: out of the chat to the chat list.
+    await page.goBack();
+    await page.locator('.ch-page[data-open=false]').waitFor({ timeout: 4000 });
+
+    // The header's way to the chat list still leads there, in one tap.
+    await start(); await jump();
+    await page.getByRole('button', { name: header, exact: true }).click();
+    await page.locator('.ch-page[data-open=false]').waitFor({ timeout: 4000 });
+    await page.waitForTimeout(600);
+    assert(await page.locator('.ch-page[data-open=false]').count() === 1 && !await pill.count(), 'the chat came back');
+
+    // The head's button brings the same list; „Zurück“ then has nothing left over.
+    await start(); at = await jump();
+    await page.locator('.ch-who').click();
+    await inList(at, 'by the head of the chat');
+    await page.locator('.ch-sidehead .ch-close').click();
+    await page.goBack();
+    await page.locator('.ch-page[data-open=false]').waitFor({ timeout: 4000 });
+
+    // Read beside what she jumped to: „Zurück“ closes that first, then leads into the list.
+    await start(); noted = true; at = await jump();
+    await page.locator('[data-message="' + id(92) + '"] button.lk-card').click();
+    await reader().getByRole('heading', { name: title }).waitFor();
+    await page.goBack();
+    await reader().waitFor({ state: 'detached' });
+    await page.waitForTimeout(400);
+    assert(await pill.count() === 1 && !await page.locator('.ch-side').count(), 'closing what she read left the message');
+    await page.goBack();
+    await inList(at, 'after reading');
+
+    // What she jumped to stands in a thread: one „Zurück“ of the phone leads into the list all the same.
+    await start(); threaded = true; at = await jump();
+    await page.getByRole('button', { name: up, exact: true }).waitFor();
+    await page.goBack();
+    await inList(at, 'out of a thread');
+    // The thread's own button leads to the chat, and from there the way back is still offered.
+    at = await jump();
+    await page.getByRole('button', { name: up, exact: true }).click();
+    await page.getByRole('button', { name: up, exact: true }).waitFor({ state: 'detached' });
+    await page.waitForTimeout(400);
+    assert(await pill.count() === 1, 'no way back after leaving the thread');
+    await pill.click();
+    await inList(at, 'after leaving the thread');
+
+    // Loaded anew while away: nothing is left to go back to, and no step of history stands empty.
+    await start(); await jump();
+    await page.reload();
+    await page.locator('.ch-head').waitFor();
+    await page.waitForTimeout(600);
+    assert(await shut.count() === 1 && !await pill.count(), 'a way back to nothing');
+    await page.goBack();
+    await page.locator('.ch-page[data-open=false]').waitFor({ timeout: 4000 });
+
+    // A thread opened at what she jumped to: the button leads into the list in one tap, and after the next jump one
+    // „Zurück“ does.
+    await start(); answered = true; at = await jump();
+    await page.locator('.ch-stream .ch-thread[data-thread="2"]').click();
+    await upward.waitFor();
+    await pill.click();
+    await inList(at, 'by the button over a thread');
+    at = await jump();
+    await page.goBack();
+    await inList(at, 'again after that thread');
+    await page.goBack();
+    await chats.waitFor({ timeout: 4000 });
+
+    // Out of a thread to an entry outside it: she lands there and stays, and „Zurück“ leads into the list.
+    await fromThread(); at = await jump();
+    await page.waitForTimeout(600);
+    assert(!await page.locator('.ch-side').count() && !await upward.count() && await pill.count() === 1, 'out of a thread: the list came back by itself, or the thread stayed');
+    await page.goBack();
+    await inList(at, 'after a jump out of a thread');
+    await page.goBack();
+    await chats.waitFor({ timeout: 4000 });
+    await fromThread(); await jump();
+    await page.getByRole('button', { name: header, exact: true }).click();
+    await chats.waitFor({ timeout: 4000 });
+    await page.waitForTimeout(600);
+    assert(await chats.count() === 1 && !await pill.count(), 'the chat came back after a jump out of a thread');
+    // To an entry in the open thread: the thread stays, one „Zurück“ leads into the list, the next to the chat list.
+    const within = async () => {
+      await fromThread();
+      await list.getByRole('button', { name: /Protokoll\.pdf/ }).click();
+      await page.locator('.ch-side').waitFor({ state: 'detached' });
+      await page.waitForFunction(wanted => document.activeElement?.dataset.message === wanted, sentFiles.id);
+      await page.waitForTimeout(400);
+      assert(await upward.count() === 1, 'the thread of the entry closed');
+    };
+    await within();
+    await page.goBack();
+    await cards.first().waitFor({ timeout: 4000 });
+    await page.waitForTimeout(400);
+    assert(await cards.count() === 5 && !await upward.count(), 'within a thread: not back in the list');
+    await page.goBack();
+    await chats.waitFor({ timeout: 4000 });
+    // Something else beside the chat ends the waiting; the thread's own button still leaves it.
+    await within();
+    await page.locator('.ch-head button[aria-controls=ch-side]').last().click();
+    await page.locator('#ch-side .ch-close').click();
+    await upward.click();
+    await upward.waitFor({ state: 'detached', timeout: 4000 });
+  }
+  language = 'de'; theme = 'glass';
 
   // At her own reference in that list: who does not see it, so that what she ended is told apart.
   await open(anna, wide, files);

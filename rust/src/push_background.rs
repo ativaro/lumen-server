@@ -124,7 +124,8 @@ pub(crate) fn shortened(text: &str, most: usize) -> String {
 }
 
 /// The words of the hint, and the chat it can be answered into: that of a message it names. About a message of a chat
-/// it says where (a group) or from whom (a direct chat), about a meeting who calls; never what was written. A digest,
+/// it says where (a group) or from whom (a direct chat), about a meeting who calls, and once its time has come
+/// (`origin.begun`) where or with whom it has begun; never what was written, nor a meeting's title. A digest,
 /// every other kind and a chat she is no longer in say the fixed sentence. The chat is read as it is now: a renamed one
 /// has its new name.
 async fn alert(
@@ -157,7 +158,26 @@ async fn alert(
     else {
         return Ok(fixed());
     };
-    let (who, what) = if key.starts_with("meeting:") {
+    let meant = key.starts_with("meeting:");
+    // That somebody is not coming: who, is for her to read behind the lock screen.
+    if meant && origin["declined"].is_string() {
+        return Ok(fixed());
+    }
+    // That its time has come is said like a message: where, or with whom, and not who calls.
+    let begun = meant && origin["begun"] == true;
+    // Quiet time may hold it back for hours. Past the meeting's Termin „hat begonnen“ is no news any more.
+    if begun
+        && sqlx::query("SELECT 1 FROM chat_meetings WHERE id=$1::text::uuid AND chat_id=$2 AND ended IS NULL AND starts>clock_timestamp()-make_interval(mins=>$3::int)")
+            .bind(origin["meeting"].as_str())
+            .bind(chat)
+            .bind(crate::chat_meeting_dates::MINUTES)
+            .fetch_optional(tx.connection())
+            .await?
+            .is_none()
+    {
+        return Ok(fixed());
+    }
+    let (who, what) = if meant && !begun {
         let Some((caller, set)): Option<(Uuid, bool)> = sqlx::query_as("SELECT created_by,starts IS NOT NULL FROM chat_meetings WHERE id=$1::text::uuid AND chat_id=$2 AND ended IS NULL")
             .bind(origin["meeting"].as_str())
             .bind(chat)
@@ -173,10 +193,12 @@ async fn alert(
         };
         (caller, Some(what))
     } else {
-        let Some(other) = other else {
-            return Ok(fixed());
-        };
-        (other, None)
+        // Who the other one is counts between two; a group names itself, also where nobody else is left in it.
+        match other {
+            Some(other) => (other, None),
+            None if group => (tx.session.id, None),
+            None => return Ok(fixed()),
+        }
     };
     // A direct chat names the other person and a meeting who calls; a group names itself.
     let person = if group && what.is_none() {
@@ -190,13 +212,17 @@ async fn alert(
     };
     let name = shown(&name);
     let text = match (what, group, person) {
+        (None, true, _) if begun => format!("Besprechung in „{name}“ hat begonnen"),
+        (None, false, Some(person)) if begun => {
+            format!("Deine Besprechung mit {person} hat begonnen")
+        }
         (None, true, _) => format!("Neue Nachricht in „{name}“"),
         (None, false, Some(person)) => format!("Neue Nachricht von {person}"),
         (Some(what), _, Some(person)) => format!("{person} hat eine Besprechung {what}"),
         (_, _, None) => return Ok(fixed()),
     };
     let text = format!("Lumen: {}", crate::english::say(english, &text));
-    Ok((text, what.is_none().then_some(chat)))
+    Ok((text, (!meant).then_some(chat)))
 }
 
 /// The notice is still the one the sender set out with.

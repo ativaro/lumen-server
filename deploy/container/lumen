@@ -34,8 +34,8 @@ text() { # key [value ...]
   en.need_x86_64) fmt='Lumen needs a 64-bit computer with an Intel or AMD processor (x86_64). ARM is not supported yet.';;
   de.need_processors) fmt='Dieser Rechner hat nur einen Prozessorkern, Lumen braucht mindestens zwei. Bei der virtuellen Maschine oder beim Anbieter einen zweiten Kern zuteilen, dann denselben Befehl noch einmal.';;
   en.need_processors) fmt='This computer has only one processor core, and Lumen needs at least two. Give the virtual machine a second core (or ask your provider for one), then run the same command again.';;
-  de.need_avx2) fmt='Dem Prozessor fehlt AVX2, das Lumen braucht. In einer virtuellen Maschine den Prozessortyp auf „host“ stellen, sonst einen neueren Rechner verwenden. Danach denselben Befehl noch einmal.';;
-  en.need_avx2) fmt='The processor lacks AVX2, which Lumen needs. In a virtual machine, set the processor type to "host"; otherwise use a newer computer. Then run the same command again.';;
+  de.need_sse42) fmt='Dem Prozessor fehlt SSE4.2, das Lumen braucht. In einer virtuellen Maschine den Prozessortyp auf „host“ stellen, sonst einen neueren Rechner verwenden. Danach denselben Befehl noch einmal.';;
+  en.need_sse42) fmt='The processor lacks SSE4.2, which Lumen needs. In a virtual machine, set the processor type to "host"; otherwise use a newer computer. Then run the same command again.';;
   de.need_kernel) fmt='Der Linux-Kern dieses Rechners (%s) ist zu alt für Lumens Abschirmung (Landlock ABI 6, ab Linux 6.12). %s.';;
   en.need_kernel) fmt='The Linux kernel of this computer (%s) is too old for the isolation Lumen uses (Landlock ABI 6, from Linux 6.12). %s.';;
   de.kernel_ubuntu) fmt='Unter Ubuntu 24.04 sudo apt install linux-generic-hwe-24.04 ausführen und den Rechner neu starten';;
@@ -50,6 +50,8 @@ text() { # key [value ...]
   en.kernel_wsl) fmt='Use a Linux computer with a newer kernel instead of WSL2 so other devices can reach Lumen too';;
   de.wsl) fmt='Unter WSL2 erreichen andere Geräte diesen Server über die interne IP-Adresse nicht. Für den Zugriff im Heimnetz Lumen direkt auf einem Linux-Rechner installieren.';;
   en.wsl) fmt='Under WSL2, other devices cannot reach this server at its internal IP address. Install Lumen directly on a Linux computer for access from your home network.';;
+  de.no_avx2) fmt='Dem Prozessor fehlt AVX2. Lumen läuft, die Spracherkennung dauert aber ein Vielfaches länger und wird nicht immer rechtzeitig fertig. In einer virtuellen Maschine den Prozessortyp auf „host“ stellen.';;
+  en.no_avx2) fmt='The processor lacks AVX2. Lumen runs, but speech recognition takes several times longer and does not always finish in time. In a virtual machine, set the processor type to "host".';;
   de.low_memory) fmt='Dieser Rechner hat weniger als %s GB Arbeitsspeicher. Die Installation läuft weiter, aber für Aufgaben kann der Speicher knapp werden.';;
   en.low_memory) fmt='This computer has less than %s GB of RAM. Installation will continue, but tasks may run out of memory.';;
   de.reserve_ip) fmt='Die IP-Adresse %s muss gleich bleiben, sonst findest du Lumen nach einem Neustart nicht mehr. Zu Hause vergibst du sie im Router fest.';;
@@ -259,7 +261,7 @@ done
 need_x86_64() { case $1 in x86_64|amd64) ;; *) fail need_x86_64;; esac; }
 # Compose asks for two processors (cpus: 2), and Docker's own refusal says neither that nor what to do.
 need_processors() { [ "$1" -ge 2 ] || fail need_processors; }
-need_avx2() { grep -qw avx2 /proc/cpuinfo || fail need_avx2; }
+need_sse42() { grep -qw sse4_2 /proc/cpuinfo || fail need_sse42; }
 # Only the host knows its distribution. Read the two fields as data, even when running as root.
 os_release() {
  sed -nE "s/^$1=[\"']?([a-z0-9._-]+)[\"']?$/\1/p" /etc/os-release 2>/dev/null || :
@@ -283,6 +285,8 @@ check_system() {
  # install.sh already ran check before installing Docker. Only repeat the requirements, not the warnings.
  [ -z "${LUMEN_INSTALL_SH:-}" ] || return 0
  if [ "$wsl2" = true ]; then say wsl; fi
+ # Proxmox and others give a virtual machine SSE4.2 only by default; one setting brings the fast speech programs.
+ grep -qw avx2 /proc/cpuinfo || say no_avx2
  # MemTotal is in KiB. Compare total memory, not free memory, with the decimal GB in the guide.
  minimum_ram_gb=4
  if ram_kib=$(sed -nE 's/^MemTotal:[[:space:]]+([0-9]+)[[:space:]]+kB$/\1/p' /proc/meminfo 2>/dev/null) &&
@@ -291,7 +295,7 @@ check_system() {
  fi
 }
 if [ "$action" = check ]; then
- need_x86_64 "$(uname -m)"; need_processors "$(nproc)"; need_avx2; check_system "$(uname -r)"
+ need_x86_64 "$(uname -m)"; need_processors "$(nproc)"; need_sse42; check_system "$(uname -r)"
  exit 0
 fi
 docker_help() {
@@ -317,7 +321,7 @@ again() { "$@" || { say download_again; sleep 3; "$@"; } || { say download_again
 need_x86_64 "$(engine info --format '{{.Architecture}}')"
 # Checked before anything is built or downloaded.
 if [ "$kubernetes" = false ]; then
- case "$action" in install|start) need_processors "$(engine info --format '{{.NCPU}}')"; need_avx2;; esac
+ case "$action" in install|start) need_processors "$(engine info --format '{{.NCPU}}')"; need_sse42;; esac
  [ "$action" != install ] || check_system "$(engine info --format '{{.KernelVersion}}')"
 fi
 temporary=

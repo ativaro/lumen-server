@@ -163,7 +163,7 @@ pub(crate) struct Starting {
 
 /// Begins a recording and shows it to the room; only then does the page record. The same again (after a connection
 /// that broke) shows it once more. Only a member who is in the room records.
-pub(crate) async fn start(
+pub async fn start(
     State(db): State<Database>,
     Path((meeting, id)): Path<(Uuid, Uuid)>,
     request: Request,
@@ -217,12 +217,12 @@ pub(crate) async fn start(
 }
 
 #[derive(Deserialize)]
-pub(crate) struct At {
+pub struct At {
     offset: u64,
 }
 
 /// The next piece. It is taken after the meeting has ended too: the last one comes then.
-pub(crate) async fn part(
+pub async fn part(
     State(db): State<Database>,
     Path((meeting, id)): Path<(Uuid, Uuid)>,
     Query(At { offset }): Query<At>,
@@ -284,7 +284,7 @@ pub(crate) async fn part(
 /// The page is done. The file is put together and sent by `run`. The page asks again until it lies in the chat
 /// (`state`): `saving` meanwhile, `waits` where it could not be filed yet (her Drive is full, say) and is safe here,
 /// `chat` once it is sent, `none` where nothing was sent (too short to keep, or the chat is not hers any more).
-pub(crate) async fn finish(
+pub async fn finish(
     State(db): State<Database>,
     Path((meeting, id)): Path<(Uuid, Uuid)>,
     request: Request,

@@ -63,7 +63,7 @@ struct Selection {
     #[serde(default)]
     purpose: Purpose,
 }
-pub(crate) async fn list(
+pub async fn list(
     State(db): State<Database>,
     headers: HeaderMap,
     uri: Uri,
@@ -105,10 +105,7 @@ struct Origin {
 const PROVIDER_SHAPE: &str = "Bitte eine Adresse wie https://anbieter.example oder, im eigenen Netz, http://10.0.0.5:11434 angeben, ohne Pfad, Zugangsdaten und Anker.";
 const PROVIDER_PLAINTEXT: &str = "Eine http://-Adresse ist unverschlüsselt. Sie wird erst nach ausdrücklicher Erlaubnis freigegeben: allow_plaintext muss gesetzt sein.";
 const PROVIDER_NETWORK: &str = "Diese Anbieteradresse ist nicht erreichbar oder nicht erlaubt: Der Server selbst (localhost, 127.0.0.1), link-lokale und Multicast-Adressen bleiben gesperrt. Nimm die Netzadresse des Rechners, auf dem das Modell läuft, etwa http://10.0.0.5:11434.";
-pub(crate) async fn change(
-    State(db): State<Database>,
-    request: Request,
-) -> Result<Json<Value>, ApiError> {
+pub async fn change(State(db): State<Database>, request: Request) -> Result<Json<Value>, ApiError> {
     let method = request.method().clone();
     admin(&db, request.headers(), &method)
         .await?

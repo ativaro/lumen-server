@@ -71,6 +71,39 @@ def test_open_before_switching_and_keep_the_installation(isolated_database, rust
     assert admin.post('/api/auth/logout', headers={'Origin': SECOND}).status_code == 200
 
 
+def test_a_chosen_main_address_answers_the_question_after_a_restore(isolated_database, rust_server):
+    admin, _ = administrator()
+    administrator()
+
+    def waiting():
+        with connection() as db:
+            return db.execute("SELECT count(*) n FROM notifications "
+                              "WHERE source_key='server-restored:address' AND NOT resolved").fetchone()['n']
+
+    def ask():
+        with connection() as db:
+            db.execute("INSERT INTO notifications(user_id,data_owner,title,body,kind,source_key) "
+                       "SELECT id,ROW(id,NULL)::lumen_data_owner,'Bitte die Hauptadresse prüfen','','problem',"
+                       "'server-restored:address' FROM users WHERE admin "
+                       "ON CONFLICT(user_id,source_key) WHERE source_key IS NOT NULL DO UPDATE SET resolved=false")
+
+    def edit(action, address, here=None):
+        assert post(rust_server, admin, action, address, here).status_code == 200
+        return waiting()
+
+    other = 'https://other.example'
+    edit('add', SECOND)
+    edit('main', SECOND, SECOND)
+    # What a restore leaves: a stored main address and the question, for every administrator.
+    ask()
+    assert edit('add', other) == 2
+    # The main address belongs to the server, so choosing one answers all of them.
+    assert edit('main', other, other) == 0
+    ask()
+    assert edit('remove', SECOND) == 2
+    assert edit('remove', other) == 0
+
+
 def test_reject_non_origins_and_preview_hosts(isolated_database, rust_server):
     admin, _ = administrator()
     rust_server.rust_env.update(LUMEN_CODE_PREVIEW_ORIGIN='https://preview.invalid')

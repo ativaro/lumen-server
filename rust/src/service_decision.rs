@@ -55,7 +55,7 @@ async fn receiver(db: &Database, headers: &HeaderMap) -> Result<RequestTransacti
 async fn call(tx: &mut RequestTransaction, task: Uuid, id: Uuid) -> Result<Value, ApiError> {
     Ok(sqlx::query_scalar::<_,SqlJson<Value>>("SELECT to_jsonb(c)||jsonb_build_object('valid',expires>clock_timestamp()) FROM service_calls c WHERE id=$1 AND task_id=$2 AND user_id=lumen_uid() FOR UPDATE").bind(id).bind(task).fetch_optional(tx.connection()).await?.ok_or_else(missing)?.0)
 }
-pub(crate) async fn authorize(
+pub async fn authorize(
     db: &Database,
     tx: &mut RequestTransaction,
     task: Uuid,
@@ -193,7 +193,7 @@ pub(crate) fn public(mut call: Value) -> Value {
     crate::drive::public_row(SqlJson(call))
 }
 
-pub(crate) async fn reply(
+pub async fn reply(
     State(db): State<Database>,
     Path((task, id)): Path<(String, String)>,
     request: Request,
@@ -272,7 +272,7 @@ pub(crate) async fn resume(tx: &mut RequestTransaction, call: &Value) -> Result<
     Ok(())
 }
 
-pub(crate) fn secrets(cfg: &Value) -> Result<Vec<String>, ApiError> {
+pub fn secrets(cfg: &Value) -> Result<Vec<String>, ApiError> {
     secrets_and(cfg, &[])
 }
 /// `secrets` with the tokens a sign-in gave for a call: they are blacked out like the stored one.
@@ -331,7 +331,7 @@ fn redact(text: &str, secrets: &[String]) -> String {
     }
     result
 }
-pub(crate) fn clean(value: Value, secrets: &[String]) -> Value {
+pub fn clean(value: Value, secrets: &[String]) -> Value {
     match value {
         Value::String(s) => json!(redact(&s, secrets)),
         Value::Array(items) => Value::Array(items.into_iter().map(|v| clean(v, secrets)).collect()),

@@ -4,7 +4,7 @@ import { api } from "./api";
 import { tr } from "./i18n";
 import type { Storage } from "./storage";
 
-const categories: Record<string,string> = {data:"Drive",photos:"Photos",app_data:"Anwendungsdaten",vault:"Tresore",backup:"Backups"};
+const categories: Record<string,string> = {data:"Drive",photos:"Photos",app_data:"Anwendungsdaten",vault:"Tresore",backup:"Gerätesicherungen"};
 const empty = {name:"",root:"",endpoint:"",bucket:"",prefix:"",region:"us-east-1",access_key:"",secret_key:""};
 
 export function StorageWizard({storage,close,changed}: {storage:Storage;close:()=>void;changed:()=>Promise<void>}) {

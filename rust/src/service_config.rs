@@ -112,7 +112,7 @@ pub(crate) async fn prepare_at_start(connection: &mut sqlx::PgConnection) -> Res
     initialize(path).map_err(|error| error.1.to_owned())
 }
 
-pub(crate) async fn prepare(tx: &mut crate::access::RequestTransaction) -> Result<(), ApiError> {
+pub async fn prepare(tx: &mut crate::access::RequestTransaction) -> Result<(), ApiError> {
     let path = std::env::var_os("LUMEN_SERVICE_KEY_FILE")
         .unwrap_or_else(|| ".runtime/service-keys/key".into());
     let path = Path::new(&path);
@@ -148,11 +148,11 @@ fn location() -> std::ffi::OsString {
     std::env::var_os("LUMEN_SERVICE_KEY_FILE").unwrap_or_else(|| ".runtime/service-keys/key".into())
 }
 
-pub(crate) fn decrypt(token: &str) -> Result<Value, ApiError> {
+pub fn decrypt(token: &str) -> Result<Value, ApiError> {
     decode(Path::new(&location()), token)
 }
 
-pub(crate) fn encrypt(value: &Value) -> Result<String, ApiError> {
+pub fn encrypt(value: &Value) -> Result<String, ApiError> {
     let path = std::env::var_os("LUMEN_SERVICE_KEY_FILE")
         .unwrap_or_else(|| ".runtime/service-keys/key".into());
     Ok(key(Path::new(&path))?.encrypt(value.to_string().as_bytes()))
@@ -178,11 +178,11 @@ pub(crate) const MISASSIGNED: &str = "Die Zuordnung dieses Dienstzugangs ist ung
 
 /// Whether an error of `config` is about this one access alone, not about the server's key: whoever goes through all
 /// of the person's accesses leaves it out and goes on.
-pub(crate) fn broken(error: &ApiError) -> bool {
+pub fn broken(error: &ApiError) -> bool {
     matches!(error.1, UNREADABLE | MISASSIGNED)
 }
 
-pub(crate) fn config(row: &Value) -> Result<Value, ApiError> {
+pub fn config(row: &Value) -> Result<Value, ApiError> {
     let value = match decrypt(row["config_cipher"].as_str().ok_or_else(unavailable)?) {
         Ok(value) => value,
         // Without a usable key file nothing can be read: that stays a matter of the server backup.
@@ -200,7 +200,7 @@ pub(crate) fn config(row: &Value) -> Result<Value, ApiError> {
 
 /// Whether a saved access is a connection whose tools are the service's own (MCP): to an address, or
 /// to a program on the person's computer.
-pub(crate) fn mcp(cfg: &Value) -> bool {
+pub fn mcp(cfg: &Value) -> bool {
     cfg["kind"] == "remote_mcp" || cfg["kind"] == crate::mcp_desktop::KIND
 }
 
@@ -313,7 +313,7 @@ pub(crate) fn scan_range(origin: &str) -> Option<Vec<std::net::Ipv4Addr>> {
         })
 }
 
-pub(crate) async fn allowed(
+pub async fn allowed(
     tx: &mut crate::access::RequestTransaction,
 ) -> Result<std::collections::HashSet<String>, ApiError> {
     Ok(
@@ -341,7 +341,7 @@ pub(crate) async fn target(
     Ok((url, addresses))
 }
 
-pub(crate) fn url(value: &str, origin: &str, plaintext: bool) -> Result<reqwest::Url, ApiError> {
+pub fn url(value: &str, origin: &str, plaintext: bool) -> Result<reqwest::Url, ApiError> {
     let invalid = || {
         ApiError(
             StatusCode::BAD_REQUEST,
@@ -374,10 +374,7 @@ pub(crate) fn url(value: &str, origin: &str, plaintext: bool) -> Result<reqwest:
     Ok(url)
 }
 
-pub(crate) async fn addresses(
-    host: &str,
-    port: u16,
-) -> Result<Vec<std::net::SocketAddr>, ApiError> {
+pub async fn addresses(host: &str, port: u16) -> Result<Vec<std::net::SocketAddr>, ApiError> {
     let invalid = || {
         ApiError(
             StatusCode::BAD_REQUEST,

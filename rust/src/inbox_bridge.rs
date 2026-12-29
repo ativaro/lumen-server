@@ -16,9 +16,9 @@ use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use uuid::Uuid;
 
-pub(crate) mod contacts;
-pub(crate) mod pool;
-pub(crate) mod portal;
+pub mod contacts;
+pub mod pool;
+pub mod portal;
 use pool::profiles;
 #[cfg(test)]
 mod tests;
@@ -134,7 +134,7 @@ fn profile(user: Uuid, id: Uuid) -> Result<Profile, ApiError> {
         .find(|p| p.matches(user, id))
         .ok_or(UNAVAILABLE)
 }
-pub(crate) async fn available(
+pub async fn available(
     State(db): State<Database>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
@@ -270,7 +270,7 @@ async fn targets(tx: &mut RequestTransaction, p: &Profile) -> Result<Targets, Ap
     pool::get(p.id)?.check(p, &ends)?;
     Ok(ends)
 }
-pub(crate) async fn connect(
+pub async fn connect(
     State(db): State<Database>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {

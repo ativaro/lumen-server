@@ -749,6 +749,12 @@ pub(crate) fn pieces(mut samples: &[u8]) -> Vec<&[u8]> {
     pieces
 }
 
+/// The CPU seconds one recognition may take: more than its threads can use within its bound in time, so that the bound
+/// in time ends it first and is what the person reads.
+fn recognizer_cpu(threads: u64, timeout: u64) -> u64 {
+    threads * (timeout + 30)
+}
+
 /// The words of `directory/audio.wav`, of at most `bounds.seconds`.
 pub(crate) async fn recognize(
     directory: &Path,
@@ -810,7 +816,9 @@ async fn transcribed(
     let (root, program, weights) = (text(directory)?, text(binary.as_ref())?, text(&model)?);
     // Never more threads than processors: the recognizer's threads wait spinning for each other, which
     // then makes decoding many times slower.
-    let threads = processors().min(4).to_string();
+    let threads = processors().min(4);
+    let cpu = recognizer_cpu(threads as u64, bounds.timeout);
+    let threads = threads.to_string();
     let (recorded, heard) = (
         text(&directory.join("audio.wav"))?,
         text(&directory.join("transcript"))?,
@@ -832,7 +840,7 @@ async fn transcribed(
             "env": {"HOME": root, "LANG": "C.UTF-8"},
             "parent": std::process::id(),
             "chdir": true,
-            "limits": {"memory": 2u64 << 30, "file": 4u64 << 20, "cpu": 1800},
+            "limits": {"memory": 2u64 << 30, "file": 4u64 << 20, "cpu": cpu},
             "scope": {"read_only": [weights]},
         }),
         Stdio::null(),
@@ -1308,6 +1316,19 @@ pub(crate) fn pcm(samples: &[u8], rate: u32) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_cpu_limit_never_ends_a_recognition_before_its_bound_in_time() {
+        for threads in 1..=4 {
+            // The bounds of a meeting's sentence, of a dictation and of a piece of a long recording.
+            for timeout in [60, 120, PIECE_BOUNDS.timeout] {
+                assert!(
+                    recognizer_cpu(threads, timeout) > threads * timeout,
+                    "{threads} threads, {timeout} s"
+                );
+            }
+        }
+    }
 
     #[test]
     fn a_long_recording_is_cut_where_it_is_quiet_and_nothing_of_it_is_lost() {

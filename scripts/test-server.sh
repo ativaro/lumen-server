@@ -270,9 +270,9 @@ run_pytest() {
     count=$((jobs * 4))
     [ "$count" -le ${#files[@]} ] || count=${#files[@]}
     # Some tests run "cargo test" themselves. Compiling then holds Cargo's lock for minutes, and every other test
-    # waits for it at its first "cargo build": so the test program is built before they start.
+    # waits for it at its first "cargo build": so the test programs are built before they start.
     ! grep -qE "['\"]cargo['\"], ?['\"]test['\"]" "${files[@]}" \
-      || cargo test --locked --quiet --no-run --lib --manifest-path rust/Cargo.toml || return 1
+      || cargo test --locked --quiet --no-run --lib --bins --manifest-path rust/Cargo.toml || return 1
     ls -S "${files[@]}" | awk -v n="$count" -v dir="$TEST_ROOT" '{ print > (dir "/chunk-" (NR - 1) % n ".txt") }'
     for ((index = 0; index < count; index++)); do
       while [ "$(jobs -rp | wc -l)" -ge "$jobs" ]; do wait -n; done

@@ -536,7 +536,7 @@ pub(crate) async fn read(
 
 /// What a look on Lumen's own asks: the mails of the inbox of the last `days`, each one. `seen` is what the looks
 /// before found, by Google's id, as `[last seen, conversation, its length]`; none on the first look.
-pub(crate) struct Recent {
+pub struct Recent {
     pub(crate) days: i64,
     pub(crate) seen: Option<serde_json::Map<String, Value>>,
 }
@@ -1126,10 +1126,7 @@ struct New {
 }
 
 /// Adds a mailbox that one of her connections carries. Google's connection does not tell the address: she does.
-pub(crate) async fn create(
-    State(db): State<Database>,
-    request: Request,
-) -> Result<Json<Value>, ApiError> {
+pub async fn create(State(db): State<Database>, request: Request) -> Result<Json<Value>, ApiError> {
     let (headers, value, slot) =
         crate::notes::input(&db, request, 10_000, Some(Scope::Area("inbox")), "inbox").await?;
     let new: New = serde_json::from_value(value).map_err(|_| invalid())?;

@@ -407,7 +407,7 @@ impl S3<'_> {
     // Account for each destination filesystem exactly once, including a separate
     // PostgreSQL disk. Stream the tree: a server can have millions of objects.
     async fn space(&self, id: &str, config: &Configuration) -> Result<()> {
-        let mut need = self.tree_usage(id).await?;
+        let mut need = self.of_stand(|| self.tree_usage(id)).await?;
         need.insert("db", config.database_bytes);
         for (path, bytes) in &config.fallback {
             ensure!(inventory::safe_fallback(path), DIFFERENT);
@@ -453,8 +453,13 @@ impl S3<'_> {
                 *bytes = bytes.saturating_add(size);
             }
         }
+        // A tree restic cannot read is not a stand with parts missing.
         ensure!(
-            child.wait().await?.success() && keys.len() == KEYS.len() && roots.len() == TREES.len(),
+            child.wait().await?.success(),
+            "Die Serversicherung konnte nicht abgeschlossen werden."
+        );
+        ensure!(
+            keys.len() == KEYS.len() && roots.len() == TREES.len(),
             DIFFERENT
         );
         Ok(need)
@@ -583,7 +588,7 @@ impl S3<'_> {
             }
         };
         let selected = parts(&self.rows().await?, &self.sheet.host, id)?;
-        let config = self.configuration(id).await?;
+        let config = self.of_stand(|| self.configuration(id)).await?;
         rt.release_matches(&config.release)?;
         if job.phase == Phase::Closing {
             // No pulling an image while the target is already emptying.
@@ -798,6 +803,100 @@ esac
             fs::read_to_string(rt.root.join("docker-calls"))
                 .unwrap()
                 .is_empty()
+        );
+        fs::remove_dir_all(&rt.root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_restore_of_an_unreadable_stand_says_so_before_anything_is_closed() {
+        const DAMAGED_STAND: &str = "Dieser Stand ist beschädigt. Wähle einen anderen.";
+        let (rt, sheet, id) = recovery("damaged-restore");
+        // The description of the stand, then its file tree; last with a store that goes away meanwhile.
+        for (broken, damaged) in [
+            ("dump) exit 1", true),
+            ("ls) exit 1", true),
+            ("ls) touch gone; exit 1", false),
+        ] {
+            let restic = format!(
+                "#!/bin/sh\ncase \"$7\" in {broken};; cat) [ ! -e gone ] && cat repository;; snapshots) cat rows;; dump) cat stand;; ls) cat listing;; esac\n"
+            );
+            fs::write(rt.root.join("restic"), restic).unwrap();
+            let error = rt.restore_selected(&sheet, &id).await.unwrap_err();
+            assert_eq!(
+                error.to_string() == DAMAGED_STAND,
+                damaged,
+                "{broken}: {error:#}"
+            );
+            assert!(!rt.restoring().unwrap());
+        }
+        let calls = fs::read_to_string(rt.root.join("docker-calls")).unwrap();
+        assert!(!calls.contains(" stop "), "{calls}");
+        fs::remove_dir_all(&rt.root).unwrap();
+    }
+
+    // A listing that comes back empty once makes `ls` or `dump` miss the tree; the next run lists again.
+    #[tokio::test]
+    async fn a_read_that_fails_only_once_is_not_a_damaged_stand() {
+        let (rt, sheet, id) = recovery("failed-once");
+        let restic = r#"#!/bin/sh
+once() { [ -e "$1" ] || { : > "$1"; exit 1; }; }
+case "$7" in
+restore) case "$8" in *:/keys) mkdir -p "${10}/meetings"; echo theirs > "${10}/key"; echo theirs > "${10}/meetings/key";; esac;;
+cat) cat repository;; snapshots) cat rows;;
+dump) [ "$9" != /stand.json ] || { once dumped; cat stand; };;
+ls) once listed; cat listing;;
+esac
+"#;
+        fs::write(rt.root.join("restic"), restic).unwrap();
+        assert_eq!(
+            rt.restore_selected(&sheet, &id).await.unwrap()["restored"],
+            true
+        );
+        assert!(rt.root.join("dumped").exists() && rt.root.join("listed").exists());
+        fs::remove_dir_all(&rt.root).unwrap();
+    }
+
+    // restic goes on after a file it gave up on, each next one after minutes of retries of its own.
+    #[tokio::test]
+    async fn the_first_file_restic_gives_up_on_ends_the_restore() {
+        let (rt, sheet, id) = recovery("storage-gone");
+        // The lines as restic 0.19.1 writes them: a retry is text, a file it gave up on is a JSON line.
+        let restic = r#"#!/bin/sh
+case "$7" in
+restore) echo 'Load(<data/c179be00a1>, 17130854, 0) returned error, retrying after 1s: gone' >&2
+  [ ! -e gives-up ] || { echo '{"message_type":"error","error":{"message":"gone"},"during":"restore","item":"/f10"}' >&2; exec sleep 600; }
+  case "$8" in *:/keys) mkdir -p "${10}/meetings"; echo theirs > "${10}/key"; echo theirs > "${10}/meetings/key";; esac;;
+cat) cat repository;; snapshots) cat rows;; dump) [ "$9" != /stand.json ] || cat stand;; ls) cat listing;;
+esac
+"#;
+        fs::write(rt.root.join("restic"), restic).unwrap();
+        fs::write(rt.root.join("gives-up"), "").unwrap();
+        let ended = tokio::time::timeout(
+            std::time::Duration::from_secs(60),
+            rt.restore_selected(&sheet, &id),
+        )
+        .await
+        .expect("still waiting for the other files");
+        assert!(ended.is_err());
+        // The same way back as after a power cut: the empty server opens again.
+        rt.finish_browser_restore().await.unwrap();
+        assert!(!rt.restoring().unwrap());
+        assert_eq!(
+            fs::read_to_string(rt.root.join("keys/key")).unwrap(),
+            "ours"
+        );
+        // Where the service was cut off instead, the page advises another stand as well.
+        rt.interrupted_restore().unwrap();
+        assert_eq!(
+            rt.browser_backup(json!({"action":"availability"})).await["data"]["error"],
+            "Das Zurückholen wurde unterbrochen. Prüfe das Rettungsblatt und versuche es erneut. Bleibt es dabei, wähle einen anderen Stand."
+        );
+        fs::remove_file(rt.root.join("updater-api/setup-restore")).unwrap();
+        // A retry alone ends nothing.
+        fs::remove_file(rt.root.join("gives-up")).unwrap();
+        assert_eq!(
+            rt.restore_selected(&sheet, &id).await.unwrap()["restored"],
+            true
         );
         fs::remove_dir_all(&rt.root).unwrap();
     }

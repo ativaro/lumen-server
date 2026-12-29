@@ -36,6 +36,9 @@
 .conversation-current-turn { overflow-anchor: none; min-height: var(--turn-height, 0px); }
 .decision-status { margin: 0 0 8px; color: var(--muted); }
 .conversation-asks { scroll-margin-block: 12px; }
+/* The heading of an earlier run goes when nothing of that run is left below it. */
+.earlier-run { display: contents; }
+.earlier-run > p:only-child { display: none; }
 .conversation-again { margin-top: 8px; }
 .approval-card { margin: 0 0 16px; padding: 16px; overflow-wrap: anywhere; }
 /* The question of a connected service over the app she clicked in (`service-question.tsx`): the card is the dialog. */

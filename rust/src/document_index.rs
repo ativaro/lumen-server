@@ -39,7 +39,7 @@ async fn lock(tx: &mut RequestTransaction) -> Result<(), ApiError> {
     Ok(())
 }
 
-pub(crate) async fn status(
+pub async fn status(
     State(db): State<Database>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
@@ -61,7 +61,7 @@ struct Preferences {
     enabled: bool,
 }
 
-pub(crate) async fn settings(
+pub async fn settings(
     State(db): State<Database>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
@@ -83,7 +83,7 @@ pub(crate) async fn settings(
     Ok(Json(json!({"enabled":body.enabled})))
 }
 
-pub(crate) async fn retry(
+pub async fn retry(
     State(db): State<Database>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
@@ -96,7 +96,7 @@ pub(crate) async fn retry(
     Ok(Json(json!({"queued":true})))
 }
 
-pub(crate) async fn search(
+pub async fn search(
     State(db): State<Database>,
     uri: Uri,
     headers: HeaderMap,
@@ -157,7 +157,7 @@ async fn source(
     Ok(row)
 }
 
-pub(crate) async fn prepared(
+pub async fn prepared(
     tx: &mut RequestTransaction,
     row: &Value,
     format: &str,
@@ -189,7 +189,7 @@ pub(crate) async fn bookmark(
     Ok(value.flatten().map(|v| v.0).filter(|v| !v.is_null()))
 }
 
-pub(crate) async fn content(
+pub async fn content(
     State(db): State<Database>,
     Path(identity): Path<String>,
     uri: Uri,

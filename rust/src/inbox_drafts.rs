@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use sqlx::types::Json as SqlJson;
 use uuid::Uuid;
 
-pub(crate) fn public(row: Value, body: bool) -> Result<Value, ApiError> {
+pub fn public(row: Value, body: bool) -> Result<Value, ApiError> {
     let row = crate::drive::public_row(SqlJson(row));
     let mut result = serde_json::Map::new();
     for key in [
@@ -95,17 +95,13 @@ pub(crate) async fn begin(
     Ok(tx)
 }
 
-pub(crate) async fn record(
-    tx: &mut RequestTransaction,
-    id: Uuid,
-    write: bool,
-) -> Result<Value, ApiError> {
+pub async fn record(tx: &mut RequestTransaction, id: Uuid, write: bool) -> Result<Value, ApiError> {
     optional(tx, id, write)
         .await?
         .ok_or(ApiError(StatusCode::NOT_FOUND, "Entwurf nicht gefunden."))
 }
 
-pub(crate) async fn optional(
+pub async fn optional(
     tx: &mut RequestTransaction,
     id: Uuid,
     write: bool,
@@ -141,11 +137,11 @@ pub(crate) async fn open(tx: &mut RequestTransaction) -> Result<Vec<Value>, ApiE
 }
 
 #[derive(Deserialize)]
-pub(crate) struct Page {
+pub struct Page {
     before: Option<Uuid>,
 }
 
-pub(crate) async fn list(
+pub async fn list(
     State(db): State<Database>,
     headers: HeaderMap,
     Query(page): Query<Page>,
@@ -172,7 +168,7 @@ pub(crate) async fn list(
     Ok(Json(json!(values)))
 }
 
-pub(crate) async fn read(
+pub async fn read(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
@@ -189,7 +185,7 @@ struct Revision {
     revision: i32,
 }
 
-pub(crate) async fn transition(
+pub async fn transition(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     request: Request,

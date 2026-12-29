@@ -1,5 +1,8 @@
-from uuid import uuid4
+from uuid import UUID, uuid4
 import pytest
+from fastapi import HTTPException
+from file_fixtures import personal_owner
+from native_worker import running_task
 from rust_tool_fixture import drive_tools as drive_tools, running, invoke
 from paired_mcp import token_user
 from test_calendar import dav_server as dav_server
@@ -63,69 +66,52 @@ def test_connected_calendars_are_available_through_same_tools(calendar_account):
         mcp.caller.reset(token)
 
 
-def test_native_proposal_preserves_rule_reminder_and_requires_human_review():
+def unwatched(client):
+    user = client.get("/api/me").json()["user"]
+    return running_task({**user, "data_owner": personal_owner(dict(id=UUID(user["id"])))}, watched=False)
+
+
+def allow(client, task):
+    step = [row for row in client.get("/api/acts").json() if row["task_id"] == str(task["id"])][0]
+    return client.post(f"/api/acts/{step['id']}/decision", json=dict(allow=True)).json()
+
+
+def test_native_card_preserves_rule_and_reminder():
     client, identity, event = fixture()
-    token = mcp.caller.set(device_user(client))
-    try:
-        proposal = mcp.lumen_inbox_calendar_propose(
-            str(uuid4()),
-            identity,
-            "Review this series",
-            "2026-11-01T09:00:00+01:00",
-            "2026-11-01T10:00:00+01:00",
-            timezone="Europe/Zurich",
-            repeat="daily",
-            recurrence=dict(interval=2, count=3),
-            reminder_minutes=37,
-        )
-        assert (
-            proposal["state"] == "pending"
-            and proposal["after"]["recurrence"]["count"] == 3
-            and proposal["after"]["reminder_minutes"] == 37
-        )
-    finally:
-        mcp.caller.reset(token)
-    assert client.post("/api/calendar/proposals/" + proposal["id"] + "/approve", json={}).status_code == 200
+    task = unwatched(client)
+    held = tools.invoke(task, "lumen_inbox_calendar_propose", dict(
+        calendar_id=identity, title="Review this series", start="2026-11-01T09:00:00+01:00",
+        end="2026-11-01T10:00:00+01:00", timezone="Europe/Zurich", repeat="daily", recurrence=dict(interval=2, count=3),
+        reminder_minutes=37))
+    assert held["done"] is False
+    assert allow(client, task)["state"] == "done"
+    rows = client.get(f"/api/calendar/local/{identity}/events", params=dict(start="2026-11-01", end="2026-11-10")).json()["items"]
+    added = [row for row in rows if row["title"] == "Review this series"]
+    assert len(added) == 3 and added[0]["reminder_minutes"] == 37
 
 
-def test_native_edit_proposal_rechecks_revision_before_approval():
+def test_native_edit_card_rechecks_revision_on_her_yes():
     client, identity, event = fixture()
     event = {**event, "repeat": "none"}
-    assert (
-        client.put("/api/calendar/local/" + identity + "/events/" + event["id"], json=event).status_code
-        == 200
-    )
-    change = dict(request_id=str(uuid4()), event={**event, "revision": 2, "title": "Proposed edit"})
-    url = "/api/calendar/local/" + identity + "/events/" + event["id"] + "/proposals"
-    proposal = client.post(url, json=change)
-    assert proposal.status_code == 200, proposal.text
-    assert proposal.json()["before"]["title"] == event["title"]
-    assert client.post(url, json=change).json()["id"] == proposal.json()["id"]
-    assert (
-        client.put(
-            "/api/calendar/local/" + identity + "/events/" + event["id"],
-            json={**event, "revision": 2, "title": "Newer server value"},
-        ).status_code
-        == 200
-    )
-    assert (
-        client.post("/api/calendar/proposals/" + proposal.json()["id"] + "/approve", json={}).status_code
-        == 409
-    )
-    assert client.post(url, json={**change, "request_id": str(uuid4())}).status_code == 409
-    fresh = {**change, "request_id": str(uuid4()), "event": {**change["event"], "revision": 3}}
-    accepted = client.post(url, json=fresh).json()
-    assert client.post("/api/calendar/proposals/" + accepted["id"] + "/approve", json={}).status_code == 200
-    assert (
-        client.get("/api/calendar/view/" + identity + "/events/" + event["id"]).json()["title"]
-        == "Proposed edit"
-    )
+    url = "/api/calendar/local/" + identity + "/events/" + event["id"]
+    assert client.put(url, json=event).status_code == 200
+    change = dict(calendar_id=identity, change=dict(event=dict(id=event["id"], revision=2, title="Proposed edit")))
+    task = unwatched(client)
+    assert tools.invoke(task, "lumen_inbox_calendar_edit", change)["done"] is False
+    assert client.put(url, json={**event, "revision": 2, "title": "Newer server value"}).status_code == 200
+    assert allow(client, task)["state"] == "failed"
+    assert client.get(url).json()["title"] == "Newer server value"
+    with pytest.raises(HTTPException) as failure:  # the revision it names is gone
+        tools.invoke(unwatched(client), "lumen_inbox_calendar_edit", change)
+    assert failure.value.status_code == 409
+    fresh = unwatched(client)
+    change["change"]["event"]["revision"] = 3
+    assert tools.invoke(fresh, "lumen_inbox_calendar_edit", change)["done"] is False
+    assert allow(client, fresh)["state"] == "done"
+    assert client.get(url).json()["title"] == "Proposed edit"
 
 
 def test_regular_tool_dispatch_preserves_validated_calendar_parameters():
-    from file_fixtures import personal_owner
-    from uuid import UUID
-
     client, identity, event = fixture()
     user = dict(id=UUID(client.get("/api/me").json()["user"]["id"]))
     task = running(client, {**user, "data_owner":personal_owner(user)})
@@ -134,19 +120,15 @@ def test_regular_tool_dispatch_preserves_validated_calendar_parameters():
     assert result["total"] == 1
     free = invoke(task, "lumen_inbox_calendar_availability", dict(filters=filters))
     assert free["free"][0]["start"] == "2026-11-02T10:00:00+01:00"
-    proposal = invoke(
-        task,
+    # A run that read nothing of others changes at once; this one has read her calendar and would wait.
+    done = invoke(
+        running(client, {**user, "data_owner": personal_owner(user)}),
         "lumen_inbox_calendar_edit",
-        dict(
-            calendar_id=identity,
-            change=dict(
-                request_id=str(uuid4()),
-                whole_series=True,
-                event={**event, "revision": 1, "title": "Reviewed complete series"},
-            ),
-        ),
+        dict(calendar_id=identity, change=dict(
+            whole_series=True, event={**event, "revision": 1, "title": "Reviewed complete series"})),
     )
-    assert proposal["state"] == "pending" and proposal["before"]["title"] == event["title"]
+    assert done["revision"] == 2, done
+    assert client.get(f"/api/calendar/local/{identity}/events/{event['id']}").json()["title"] == "Reviewed complete series"
 
 
 def test_whole_series_chat_does_not_reuse_a_single_occurrence_conversation(isolated_database):
@@ -176,9 +158,8 @@ def test_regular_connected_edit_keeps_observed_path_and_etag(calendar_account):
     original = 'BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:edit@example.test\r\nDTSTART:20261102T090000Z\r\nDTEND:20261102T100000Z\r\nSUMMARY:Old\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n'
     peer['data']['get_handler'] = lambda path, headers: (200, {'ETag':'"observed"'}, original.encode())
     path = '/cal/' + 'a' * 240 + '.ics'
+    peer['data']['put_status'] = 204
     result = invoke(running(client, user), 'lumen_calendar_propose', dict(account_id=saved['id'], calendar='/cal/', title='A' * 300, start='2026-11-02T10:00:00+01:00', end='2026-11-02T11:00:00+01:00', path=path, etag='"observed"'))
-    assert result['state'] == 'pending' and result['before']['title'] == 'Old'
-    with connection(user['id']) as db:
-        payload = db.execute('SELECT payload FROM calendar_proposals WHERE id=%s', (result['id'],)).fetchone()['payload']
-    assert payload['path'] == path and payload['etag'] == '"observed"'
-    assert not peer['writes']
+    assert result['state'] == 'accepted', result
+    assert peer['data']['write_conditions'] == [{'match': '"observed"', 'create': None}]
+    assert len(peer['writes']) == 1 and b'UID:edit@example.test' in peer['writes'][0][1]

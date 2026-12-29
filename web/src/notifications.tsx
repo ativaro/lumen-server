@@ -19,16 +19,18 @@ export type NoticeOrigin = { kind: 'server_update'|'task'|'service_call'|'projec
   // A Mitteilung of a Bestand someone shares with the person: whose it is.
   owner?:string;
   // A Mitteilung of a run of a chat: it is told there, at her question's message or in her own window beside the chat.
-  chat?:string;chat_message?:number };
+  chat?:string;chat_message?:number;
+  /** Of a meeting whose set time has come: its body is the meeting's title, the person's own words. */begun?:boolean;
+  /** Who is not coming to a meeting, told to who set it: its body is the meeting's title too. */declined?:string };
 // What the server words itself, told apart by the key it gave the notice. What the person or the model wrote stays.
-const ownTitle=/^(infrastructure|meeting-recording:|inbox-send:|inbox:(?!mail:)|meeting:|chat:|code-approval:|server-update:|task-approval:|task-problem:|routine\.schedule:|routine\.check|wake\.|act:|account-sign-in:|service-question:|password-link:)/;
-const ownBody=/^(infrastructure|meeting-recording:|inbox-send:|inbox:(notice-problem|reply):|code-approval:|server-update:|task-approval:|task-problem:|task-result:|routine\.schedule:|wake\.|act:|account-sign-in:|service-question:|password-link:)/;
+const ownTitle=/^(infrastructure|meeting-recording:|inbox-send:|inbox:(?!mail:)|meeting:|chat:|code-approval:|server-update:|server-backup:|server-restored:|task-approval:|task-problem:|routine\.schedule:|routine\.check|wake\.|act:|account-sign-in:|service-question:|password-link:)/;
+const ownBody=/^(infrastructure|meeting-recording:|inbox-send:|inbox:(notice-problem|reply):|code-approval:|server-update:|server-backup:|server-restored:|task-approval:|task-problem:|task-result:|routine\.schedule:|wake\.|act:|account-sign-in:|service-question:|password-link:)/;
 const titleSaid=(row:Notice)=>ownTitle.test(row.source_key??'')||['Neue Nachricht','Dein Auftrag'].includes(row.title)&&/^(inbox|task-result):/.test(row.source_key??'')?tr(row.title):row.title;
 // A chat's or meeting's body is „Von <name>“: too short for a pattern, so only its word is translated.
 // A look that fails (`routine.check`): the reason, and below it what the command printed, which stays as printed.
 // Update notices and waiting recordings name no thing; their key says that they lead to the updates page or to Drive.
 const leads=(row:Notice):Notice['origin']=>/^server-update:/.test(row.source_key??'')?{kind:'server_update',id:''}:/^meeting-recording:/.test(row.source_key??'')?{kind:'file',id:''}:row.origin;
-const bodySaid=(row:Notice)=>/^(chat|meeting):/.test(row.source_key??'')?row.body.replace(/^Von(?= )/,()=>tr('Von')):/^routine\.check/.test(row.source_key??'')?row.body.replace(/^.*/,line=>tr(line)):ownBody.test(row.source_key??'')?tr(row.body):row.body;
+const bodySaid=(row:Notice)=>row.origin?.begun||row.origin?.declined?row.body:/^(chat|meeting):/.test(row.source_key??'')?row.body.replace(/^Von(?= )/,()=>tr('Von')):/^routine\.check/.test(row.source_key??'')?row.body.replace(/^.*/,line=>tr(line)):ownBody.test(row.source_key??'')?tr(row.body):row.body;
 export type NoticeDraft = { prompt:string; parent_id:string|null; origin:NoticeOrigin|Record<string,never> };
 type Inbox = { items:Notice[]; next:number|null; unread:number };
 export function NotificationPreferences() {

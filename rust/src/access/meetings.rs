@@ -16,6 +16,14 @@ pub(crate) struct Invitation {
 }
 
 impl Database {
+    /// The meetings whose set time has come and of which nobody was told yet: each with its chat and a member of it with
+    /// an active account, as whom the telling is done.
+    pub(crate) async fn meetings_due(&self) -> Result<Vec<(Uuid, Uuid, Uuid)>, Error> {
+        Ok(sqlx::query_as("SELECT m.id,m.chat_id,p.user_id FROM chat_meetings m CROSS JOIN LATERAL (SELECT c.user_id FROM chat_members c JOIN users u ON u.id=c.user_id AND u.active WHERE c.chat_id=m.chat_id LIMIT 1) p WHERE m.ended IS NULL AND m.begun IS NULL AND m.starts<=clock_timestamp() ORDER BY m.starts LIMIT 20")
+            .fetch_all(&self.pool)
+            .await?)
+    }
+
     pub(crate) async fn meeting_invitation(
         &self,
         meeting: Uuid,
@@ -196,16 +204,27 @@ impl Database {
 
     /// Ends a meeting, settles everyone's Mitteilung about it, leaves a note in the chat and tells the open pages. Where
     /// a transcript ran, who waits for that (`meeting.ended`: a routine or a wake of a member) gets the number of the
-    /// note; it starts them after the minute for what was still on the way, and only if something was said. A meeting set for a time and called off before it leaves no note. `empty` is LiveKit's report
-    /// that nobody is in its room any more. It ends a meeting that began at once, and one set for a time only once that
-    /// time has come and something was written down: else it stays when the first to arrive steps out again. A call nobody answered for (not joined, no „Später“, not read) is not
-    /// settled: the Mitteilung stays as a missed one, and its ringing is over.
+    /// note; it starts them after the minute for what was still on the way, and only if something was said. A meeting set
+    /// for a time and called off before it leaves no note. `empty` is LiveKit's report that nobody is in its room any
+    /// more. It ends a meeting that began at once, and one set for a time only once that time has come and something was
+    /// written down: else it stays when the first to arrive steps out again. The open pages hear of that too, since
+    /// whether it is still on may depend on who is in it (their branch reads the meeting as it was before `done`). A
+    /// call nobody answered for (not joined, no „Später“, not read) is not settled: the Mitteilung stays as a missed one,
+    /// and its ringing is over.
     pub(crate) async fn meeting_end(&self, meeting: Uuid, empty: bool) -> Result<(), Error> {
-        sqlx::query("WITH done AS (UPDATE chat_meetings SET ended=clock_timestamp() WHERE id=$1 AND ended IS NULL AND NOT ($2 AND starts IS NOT NULL AND NOT (starts<=clock_timestamp() AND EXISTS(SELECT 1 FROM meeting_lines l WHERE l.meeting_id=chat_meetings.id))) RETURNING id,chat_id,created_by,starts,script_switched), noted AS (INSERT INTO chat_messages(chat_id,sender_id,note,body) SELECT chat_id,created_by,'meeting',CASE WHEN script_switched IS NULL THEN '' ELSE id::text END FROM done WHERE starts IS NULL OR starts<=clock_timestamp() RETURNING chat_id,seq), woken AS (INSERT INTO events(data_owner,kind,payload) SELECT ROW(r.user_id,NULL)::lumen_data_owner,'meeting.ended',jsonb_build_object('id',n.chat_id,'seq',n.seq,'routine',r.id,'meeting',d.id) FROM noted n JOIN done d ON d.chat_id=n.chat_id AND d.script_switched IS NOT NULL JOIN routines r ON r.chat_id=n.chat_id AND r.trigger='meeting.ended' AND r.enabled AND r.ended IS NULL JOIN chat_members c ON c.chat_id=r.chat_id AND c.user_id=r.user_id AND c.since<n.seq JOIN users u ON u.id=r.user_id AND u.active), settled AS (UPDATE notifications n SET read=true,resolved=true,push_pending=false FROM done d WHERE n.source_key='meeting:'||d.id AND NOT (n.read AND n.resolved) AND (d.starts IS NOT NULL OR n.read OR n.resolved) RETURNING n.id,n.user_id), missed AS (UPDATE notifications n SET push_pending=false,title=regexp_replace(replace(n.title,'“ gestartet','“ verpasst'),'^(.*) hat eine Besprechung gestartet$','Verpasste Besprechung von \\1'),origin=CASE WHEN n.origin ? 'ring' THEN jsonb_set(n.origin,'{ring}',to_jsonb(to_char(clock_timestamp() AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'))) ELSE n.origin END FROM done d WHERE n.source_key='meeting:'||d.id AND d.starts IS NULL AND NOT n.read AND NOT n.resolved RETURNING n.id,n.user_id) INSERT INTO events(data_owner,kind,payload) SELECT ROW(m.user_id,NULL)::lumen_data_owner,'chat.changed',jsonb_build_object('id',d.chat_id) FROM done d JOIN chat_members m ON m.chat_id=d.chat_id UNION ALL SELECT ROW(s.user_id,NULL)::lumen_data_owner,'notification.changed',jsonb_build_object('id',s.id) FROM (SELECT * FROM settled UNION ALL SELECT * FROM missed) s")
+        let mut tx = self.pool.begin().await?;
+        // A telling that the meeting has begun holds the row (`meeting_begins`). Waited for in a statement of its own, so
+        // that the one below starts after it and settles the Mitteilungen it made.
+        sqlx::query("SELECT 1 FROM chat_meetings WHERE id=$1 FOR UPDATE")
+            .bind(meeting)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("WITH done AS (UPDATE chat_meetings SET ended=clock_timestamp() WHERE id=$1 AND ended IS NULL AND NOT ($2 AND starts IS NOT NULL AND NOT (starts<=clock_timestamp() AND EXISTS(SELECT 1 FROM meeting_lines l WHERE l.meeting_id=chat_meetings.id))) RETURNING id,chat_id,created_by,starts,script_switched), noted AS (INSERT INTO chat_messages(chat_id,sender_id,note,body) SELECT chat_id,created_by,'meeting',CASE WHEN script_switched IS NULL THEN '' ELSE id::text END FROM done WHERE starts IS NULL OR starts<=clock_timestamp() RETURNING chat_id,seq), woken AS (INSERT INTO events(data_owner,kind,payload) SELECT ROW(r.user_id,NULL)::lumen_data_owner,'meeting.ended',jsonb_build_object('id',n.chat_id,'seq',n.seq,'routine',r.id,'meeting',d.id) FROM noted n JOIN done d ON d.chat_id=n.chat_id AND d.script_switched IS NOT NULL JOIN routines r ON r.chat_id=n.chat_id AND r.trigger='meeting.ended' AND r.enabled AND r.ended IS NULL JOIN chat_members c ON c.chat_id=r.chat_id AND c.user_id=r.user_id AND c.since<n.seq JOIN users u ON u.id=r.user_id AND u.active), settled AS (UPDATE notifications n SET read=true,resolved=true,push_pending=false FROM done d WHERE n.source_key='meeting:'||d.id AND NOT (n.read AND n.resolved) AND (d.starts IS NOT NULL OR n.read OR n.resolved) RETURNING n.id,n.user_id), missed AS (UPDATE notifications n SET push_pending=false,title=regexp_replace(replace(n.title,'“ gestartet','“ verpasst'),'^(.*) hat eine Besprechung gestartet$','Verpasste Besprechung von \\1'),origin=CASE WHEN n.origin ? 'ring' THEN jsonb_set(n.origin,'{ring}',to_jsonb(to_char(clock_timestamp() AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'))) ELSE n.origin END FROM done d WHERE n.source_key='meeting:'||d.id AND d.starts IS NULL AND NOT n.read AND NOT n.resolved RETURNING n.id,n.user_id) INSERT INTO events(data_owner,kind,payload) SELECT ROW(m.user_id,NULL)::lumen_data_owner,'chat.changed',jsonb_build_object('id',d.chat_id) FROM chat_meetings d JOIN chat_members m ON m.chat_id=d.chat_id WHERE d.id=$1 AND d.ended IS NULL UNION ALL SELECT ROW(s.user_id,NULL)::lumen_data_owner,'notification.changed',jsonb_build_object('id',s.id) FROM (SELECT * FROM settled UNION ALL SELECT * FROM missed) s")
             .bind(meeting)
             .bind(empty)
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await?;
+        tx.commit().await?;
         Ok(())
     }
 
@@ -222,15 +241,37 @@ impl Database {
 }
 
 impl RequestTransaction {
-    /// Lock under the organizer's own rights before changing the protected start.
+    /// Notes that a meeting has come to its time, in this transaction, which holds its row from here on: it is told
+    /// once, and after a rollback it is due again. Only the server writes the column. `None`: not due any more, or
+    /// another holds it. Else its title, its set time and whether a Termin of `minutes` from then still lasts.
+    pub(crate) async fn meeting_begins(
+        &mut self,
+        meeting: Uuid,
+        minutes: i64,
+    ) -> Result<Option<(String, String, bool)>, sqlx::Error> {
+        sqlx::query("RESET ROLE").execute(self.connection()).await?;
+        let due = sqlx::query_as("UPDATE chat_meetings SET begun=clock_timestamp() WHERE id=(SELECT id FROM chat_meetings WHERE id=$1 AND ended IS NULL AND begun IS NULL AND starts<=clock_timestamp() FOR UPDATE SKIP LOCKED) RETURNING title,starts::text,starts>clock_timestamp()-make_interval(mins=>$2::int)")
+            .bind(meeting)
+            .bind(minutes)
+            .fetch_optional(self.connection())
+            .await?;
+        sqlx::query("SET LOCAL ROLE lumen_app")
+            .execute(self.connection())
+            .await?;
+        Ok(due)
+    }
+
+    /// Lock under the organizer's own rights before changing the protected start; the caller holds the meeting lock of
+    /// the chat. A move takes every answer away, which only the server may: the start before it, and who had said they
+    /// are not coming.
     pub(crate) async fn move_meeting(
         &mut self,
         meeting: Uuid,
         old_start: &str,
         start: &str,
-    ) -> Result<Option<(Uuid, String)>, sqlx::Error> {
-        let previous = sqlx::query_as(
-            "SELECT chat_id, starts::text FROM chat_meetings
+    ) -> Result<Option<(String, Vec<Uuid>)>, sqlx::Error> {
+        let previous: Option<String> = sqlx::query_scalar(
+            "SELECT starts::text FROM chat_meetings
             WHERE id=$1 AND created_by=lumen_uid() AND ended IS NULL AND starts>clock_timestamp()
             AND $2::text::timestamptz>clock_timestamp() AND starts<>$2::text::timestamptz
             AND $3::text::timestamptz<>$2::text::timestamptz FOR UPDATE",
@@ -240,17 +281,22 @@ impl RequestTransaction {
         .bind(old_start)
         .fetch_optional(self.connection())
         .await?;
-        if previous.is_some() {
-            sqlx::query("RESET ROLE").execute(self.connection()).await?;
-            sqlx::query("UPDATE chat_meetings SET starts=$2::text::timestamptz WHERE id=$1")
-                .bind(meeting)
-                .bind(start)
-                .execute(self.connection())
-                .await?;
-            sqlx::query("SET LOCAL ROLE lumen_app")
-                .execute(self.connection())
-                .await?;
-        }
-        Ok(previous)
+        let Some(previous) = previous else {
+            return Ok(None);
+        };
+        sqlx::query("RESET ROLE").execute(self.connection()).await?;
+        sqlx::query("UPDATE chat_meetings SET starts=$2::text::timestamptz WHERE id=$1")
+            .bind(meeting)
+            .bind(start)
+            .execute(self.connection())
+            .await?;
+        let declined = sqlx::query_scalar("WITH gone AS (DELETE FROM meeting_answers WHERE meeting_id=$1 RETURNING user_id,coming) SELECT user_id FROM gone WHERE NOT coming")
+            .bind(meeting)
+            .fetch_all(self.connection())
+            .await?;
+        sqlx::query("SET LOCAL ROLE lumen_app")
+            .execute(self.connection())
+            .await?;
+        Ok(Some((previous, declined)))
     }
 }

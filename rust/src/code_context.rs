@@ -41,16 +41,17 @@ pub(crate) async fn metadata(
     let until = window
         .map(|w| w["until"].clone())
         .unwrap_or_else(|| json!(jiff::Timestamp::now().to_string()));
-    let zone = window
-        .and_then(|w| w["zone"].as_str())
-        .or_else(|| source["trigger"]["timezone"].as_str())
-        .unwrap_or("Europe/Zurich");
+    // A stretch already taken keeps its zone; a new one counts its days as the conditions of the entry do.
+    let zone = match window.and_then(|w| w["zone"].as_str()) {
+        Some(zone) => zone.to_owned(),
+        None => crate::code_workflow::entry_zone(tx, proof.entry, &source, false).await?,
+    };
     let principal = Principal {
         device: crate::task_read::device(tx),
         bound: proof.device.is_some(),
     };
     let mut result =
-        crate::code_content::resolve(tx, principal, blocks, &since, &until, zone).await?;
+        crate::code_content::resolve(tx, principal, blocks, &since, &until, &zone).await?;
     result["since"] = since;
     result["until"] = until;
     result["zone"] = json!(zone);
@@ -87,7 +88,7 @@ fn ordered(value: &Value, keys: &[&str]) -> Result<String, ApiError> {
             .join(", ")
     ))
 }
-pub(crate) const TOO_HEAVY: ApiError = ApiError(
+pub const TOO_HEAVY: ApiError = ApiError(
     StatusCode::PAYLOAD_TOO_LARGE,
     "Die Auswahl ist größer als 8 MB. Bitte weniger Inhalte auswählen.",
 );

@@ -142,7 +142,6 @@ pub(crate) async fn local_value(
     id: Uuid,
     occurrence: Option<&str>,
 ) -> Result<Value, ApiError> {
-    use jiff::{Timestamp, tz::Offset};
     guard(tx, calendar).await?;
     let row:Option<SqlJson<Value>>=sqlx::query_scalar("SELECT to_jsonb(e) FROM inbox_calendar_events e WHERE id=$1 AND calendar_id=$2 AND NOT coalesce((payload->>'_trashed')::boolean,false) FOR SHARE")
         .bind(id).bind(calendar).fetch_optional(tx.connection()).await?;
@@ -150,6 +149,12 @@ pub(crate) async fn local_value(
     let Some(key) = occurrence else {
         return public(&row, &row["payload"], tx.session.id);
     };
+    occurrence_of(&row, tx.session.id, key)
+}
+
+/// One time of the series a stored row holds, by its `occurrence_key`.
+pub(crate) fn occurrence_of(row: &Value, actor: Uuid, key: &str) -> Result<Value, ApiError> {
+    use jiff::{Timestamp, tz::Offset};
     let (key, mut day) = if key.len() == 10 {
         let date = key.parse::<Date>().map_err(|_| invalid())?;
         (date.to_string(), date)
@@ -170,18 +175,18 @@ pub(crate) async fn local_value(
     let (start, end) = detail_window(day)?;
     let zone = TimeZone::get(row["payload"]["timezone"].as_str().unwrap_or("UTC"))
         .map_err(|_| invalid())?;
-    occurrences(&row, tx.session.id, start, end, &zone)?
+    occurrences(row, actor, start, end, &zone)?
         .into_iter()
         .find(|item| item.get("occurrence_key").unwrap_or(&item["start"]) == &key)
         .ok_or_else(missing)
 }
 
 #[derive(Default, Deserialize)]
-pub(crate) struct DetailQuery {
+pub struct DetailQuery {
     occurrence: Option<String>,
 }
 
-pub(crate) async fn detail(
+pub async fn detail(
     State(db): State<Database>,
     Path((calendar, id)): Path<(Uuid, Uuid)>,
     Query(query): Query<DetailQuery>,
@@ -255,12 +260,12 @@ pub(crate) async fn calendars(
 }
 
 #[derive(Default, Deserialize)]
-pub(crate) struct CalendarList {
+pub struct CalendarList {
     #[serde(default)]
     pub(crate) include_archived: Option<String>,
 }
 
-pub(crate) async fn list(
+pub async fn list(
     State(db): State<Database>,
     Query(input): Query<CalendarList>,
     headers: HeaderMap,
@@ -472,7 +477,7 @@ pub(crate) async fn read(
 }
 
 #[derive(Deserialize)]
-pub(crate) struct Window {
+pub struct Window {
     start: String,
     end: String,
     after: Option<Uuid>,
@@ -482,7 +487,7 @@ pub(crate) struct Window {
 fn utc() -> String {
     "UTC".into()
 }
-pub(crate) async fn events(
+pub async fn events(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     Query(input): Query<Window>,

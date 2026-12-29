@@ -12,11 +12,7 @@ fn denied() -> ApiError {
     ApiError(StatusCode::FORBIDDEN, task_read::DENIED)
 }
 
-pub(crate) async fn reader(
-    db: &Database,
-    tx: &mut RequestTransaction,
-    uri: &Uri,
-) -> Result<(), ApiError> {
+pub async fn reader(db: &Database, tx: &mut RequestTransaction, uri: &Uri) -> Result<(), ApiError> {
     let origin = db.origin();
     let Device::Desktop { id, ref app } = tx.session.device else {
         return task_read::check_reader_area(tx, origin, "tasks").await;
@@ -74,7 +70,7 @@ pub(crate) async fn tool_sources(
     crate::proposal_sources::validate(db, tx, &row.0).await
 }
 
-pub(crate) async fn app_reader(
+pub async fn app_reader(
     tx: &mut RequestTransaction,
     id: Uuid,
     app: &str,

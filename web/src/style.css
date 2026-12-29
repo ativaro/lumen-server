@@ -278,6 +278,11 @@ code {
 .wide {
   width: 100%;
 }
+.connect-ai {
+  align-self: flex-start;
+  margin-top: 8px;
+  text-decoration: none;
+}
 .task-row {
   display: flex;
   width: 100%;

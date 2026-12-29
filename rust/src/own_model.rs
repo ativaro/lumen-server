@@ -92,7 +92,7 @@ fn pass(user: Uuid, device: Uuid) -> Result<String, ApiError> {
 
 /// The inner way of a run to a model on a computer of its person: the four calls an engine and the check make. The
 /// pass of `reach` is all that counts here; an answer says an error as a provider does.
-pub(crate) async fn proxy(State(db): State<Database>, request: Request) -> Response {
+pub async fn proxy(State(db): State<Database>, request: Request) -> Response {
     crate::telemetry::with_the_page(line(db, request))
         .await
         .unwrap_or_else(|error| {

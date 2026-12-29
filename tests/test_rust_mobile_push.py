@@ -526,10 +526,12 @@ FIXED = "Lumen: Neue Mitteilungen warten auf dich."
     [
         "group", "mention", "direct", "meeting_group", "meeting_direct", "meeting_set", "meeting_english", "english",
         "renamed", "left", "deleted", "digest", "long_name", "odd_name", "no_chat_right",
+        "begun_group", "begun_direct", "begun_english", "begun_alone", "begun_late", "declined",
     ],
 )
 def test_native_the_hint_names_the_chat_or_the_person_but_never_the_words(push_api, case):
-    """Apple is given who wrote (a direct chat) or where (a group), who calls (a meeting): never what was written.
+    """Apple is given who wrote (a direct chat) or where (a group), who calls (a meeting), with whom or where a meeting
+    has begun: never what was written, nor the title of a meeting.
     A message of a chat she is in also gets the category under which the app offers the field "Antworten", with the
     chat to send into; a meeting, a digest, a chat she left and a phone without the right "chat" get neither."""
     api, _ = push_api
@@ -538,7 +540,7 @@ def test_native_the_hint_names_the_chat_or_the_person_but_never_the_words(push_a
     phone = mobile(user)
     assert api.put(PATH, headers=auth(phone), json={"token": TOKEN, "revision": 0}).status_code == 200
     chat, meeting, message, word = uuid4(), uuid4(), uuid4(), "Quokka-4711"
-    direct = case in ("direct", "meeting_direct", "long_name", "odd_name")
+    direct = case in ("direct", "meeting_direct", "long_name", "odd_name", "begun_direct")
     person = {"long_name": "Mira " + "Langname " * 12, "odd_name": 'Mira „Ö“ 🙂\n"\\<b>'}.get(case, "Mira")
     short = " ".join(person.split())
     if len(short) > 60:
@@ -553,23 +555,38 @@ def test_native_the_hint_names_the_chat_or_the_person_but_never_the_words(push_a
         "meeting_direct": "Lumen: Mira hat eine Besprechung gestartet",
         "meeting_set": "Lumen: Mira hat eine Besprechung angesetzt",
         "meeting_english": "Lumen: Mira has started a meeting",
+        # Begun: the group, or between two the other person, also where she set it herself.
+        "begun_group": f"Lumen: Besprechung in „{GROUP}“ hat begonnen",
+        "begun_direct": "Lumen: Deine Besprechung mit Mira hat begonnen",
+        "begun_english": f"Lumen: The meeting in “{GROUP}” has started",
+        # Also where nobody else is in the group (any more): who set it is told herself.
+        "begun_alone": f"Lumen: Besprechung in „{GROUP}“ hat begonnen",
+        # Quiet held it back past the meeting's Termin: „hat begonnen“ is no news any more.
+        "begun_late": FIXED,
+        # That somebody is not coming names nobody on the lock screen.
+        "declined": FIXED,
         "english": f"Lumen: New message in “{GROUP}”",
         "left": FIXED,
         "deleted": FIXED,
         "digest": FIXED,
     }.get(case, f"Lumen: Neue Nachricht in „{where}“")
-    meant = case.startswith("meeting")
+    begun = case.startswith("begun")
+    meant = case.startswith("meeting") or begun or case == "declined"
     origin = {"kind": "chat", "id": str(chat)}
     if meant:
         origin["meeting"] = str(meeting)
-        if case != "meeting_set":
+        if begun:
+            origin["begun"] = True
+        elif case == "declined":
+            origin["declined"] = str(other["id"])
+        elif case != "meeting_set":
             origin["ring"] = "2999-01-01T00:00:00Z"
     else:
         origin.update(item_ref="1", item_id=str(message))
     with connection() as db:
         device = db.execute("SELECT device_id FROM mobile_push_tokens WHERE user_id=%s", (user["id"],)).fetchone()["device_id"]
         db.execute("UPDATE users SET name=%s WHERE id=%s", (person, other["id"]))
-        if case in ("english", "meeting_english"):
+        if case in ("english", "meeting_english", "begun_english"):
             db.execute("INSERT INTO sync_preferences(user_id,profile) VALUES(%s,'{\"language\":\"en\"}')", (user["id"],))
         pair = "-".join(sorted([str(user["id"]), str(other["id"])]))
         db.execute(
@@ -577,7 +594,8 @@ def test_native_the_hint_names_the_chat_or_the_person_but_never_the_words(push_a
             (chat, "direct" if direct else "group", "" if direct else GROUP, "" if direct else "house", other["id"], pair if direct else None),
         )
         for member in (other["id"], user["id"]):
-            db.execute("INSERT INTO chat_members(chat_id,user_id) VALUES(%s,%s)", (chat, member))
+            if member == user["id"] or case != "begun_alone":
+                db.execute("INSERT INTO chat_members(chat_id,user_id) VALUES(%s,%s)", (chat, member))
         db.execute(
             "INSERT INTO chat_messages(id,chat_id,sender_id,body) VALUES(%s,%s,%s,%s)",
             (message, chat, other["id"], f"Private words {word} about the move"),
@@ -585,8 +603,11 @@ def test_native_the_hint_names_the_chat_or_the_person_but_never_the_words(push_a
         if meant:
             # One set for a time (`starts`) is "angesetzt", one that began at once "gestartet".
             db.execute(
-                "INSERT INTO chat_meetings(id,chat_id,created_by,starts) VALUES(%s,%s,%s,CASE WHEN %s THEN now()+interval '1 day' END)",
-                (meeting, chat, other["id"], case == "meeting_set"),
+                "INSERT INTO chat_meetings(id,chat_id,created_by,title,starts) VALUES(%s,%s,%s,%s,"
+                "CASE WHEN %s THEN now()+interval '1 day' WHEN %s THEN now()-%s::interval END)",
+                (meeting, chat, user["id"] if case == "begun_direct" else other["id"],
+                 f"Private title {word}" if begun else "", case in ("meeting_set", "declined"), begun,
+                 "3 hours" if case == "begun_late" else "0"),
             )
         key = f"meeting:{meeting}" if meant else f"chat:{chat}" + (":mention" if case == "mention" else "")
         notice = db.execute(

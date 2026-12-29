@@ -22,6 +22,7 @@ async page => {
     {id:'90000000-0000-4000-8000-000000000002',state:'completed',error:null,created:stamp(),artifact_id:'91000000-0000-4000-8000-000000000001',result:'Lange Antwort. '.repeat(70),result_cut:true},
     {id:'90000000-0000-4000-8000-000000000003',state:'failed',error:'Das Modell hat keine Antwort geliefert.',created:stamp(),artifact_id:null,result:'',result_cut:false},
   ];
+  const events=[];
   page.on('pageerror',e=>errors.push(e.message));
   await page.addInitScript(()=>localStorage.setItem('lumen-language',sessionStorage.getItem('routine-test-language')||'de'));
   const serve=async route=>{
@@ -48,7 +49,7 @@ async page => {
     if(found&&path.endsWith('/event-key')){found.event_key=true;found.revision++;return send({url:origin+'/api/routine-events/'+found.id,token:'synthetic-token'});}
     if(found&&path.endsWith('/runs')&&method==='POST'){tests.push(request.postDataJSON());return send({id:'90000000-0000-4000-8000-000000000009',state:'queued'});}
     if(found&&path.endsWith('/history'))return send(runs);
-    if(found&&path.endsWith('/events'))return send([]);
+    if(found&&path.endsWith('/events'))return send(events);
     if(path==='/api/inbox/accounts'&&method==='GET')return accounts===null?route.fulfill({status:503,json:{detail:'Test'}}):send(accounts);
     if(path==='/api/chats')return send({chats:[],names:{}});
     if(path==='/api/automation-budget')return send({used:3000000,remaining:477000000,limit:480000000,max_limit:480000000,revision:1});
@@ -376,5 +377,33 @@ async page => {
   };
   await clock('en-US','America/New_York','Europe/Zurich','2027-01-04T07:00:00Z','8:00');
   await clock('de-CH','Europe/Zurich','America/New_York','2027-01-04T13:00:00Z','08:00');
+  // A run that waits for work it started waits for no permission of hers: the list, the runs and what a routine
+  // received say so, as the conversation does.
+  await page.evaluate(()=>sessionStorage.setItem('routine-test-language','de'));
+  const busy='Wartet, bis die Arbeit fertig ist',asking='Wartet auf Erlaubnis';
+  const held=(waits_for_part,n)=>({id:'90000000-0000-4000-8000-0000000000'+n,state:'waiting_approval',waits_for_part,error:null,created:stamp(),artifact_id:null,result:'',result_cut:false});
+  rows=[wake('60000000-0000-4000-8000-000000000008',{origin:'person',name:'Abschrift',last_run:held(true,10)}),
+    wake('60000000-0000-4000-8000-000000000009',{origin:'person',name:'Klingel',trigger:'external',event_key:true,last_run:held(false,11)})];
+  runs.splice(0,runs.length,held(true,10),held(false,11));
+  events.push({id:1,at:stamp(),event:'klingel',outcome:'started',data:null,task_state:'waiting_approval',task_waits_for_part:true,task_error:null});
+  await page.goto(origin+'/?app=routines');
+  const listed=name=>main.getByRole('row').filter({hasText:name});
+  await listed('Abschrift').waitFor();
+  assert((await listed('Abschrift').innerText()).includes(busy)&&(await listed('Klingel').innerText()).includes(asking),'The list says what the last run waits for: '+await main.getByRole('table').innerText());
+  await listed('Abschrift').getByRole('button',{name:'Öffnen',exact:true}).click();
+  await list.getByRole('article').nth(1).waitFor();
+  const said=await list.getByRole('article').locator('strong').allInnerTexts();
+  assert(said.join('|')===busy+'|'+asking,'Each run says what it waits for: '+said);
+  await main.getByRole('button',{name:'Zurück zu den Routinen'}).click();
+  await listed('Klingel').getByRole('button',{name:'Öffnen',exact:true}).click();
+  const received=main.getByRole('region',{name:'Was dein Haus gemeldet hat'}).getByRole('article');
+  await received.first().waitFor();
+  assert((await received.first().innerText()).includes(busy),'What was received says it too: '+await received.first().innerText());
+  // Deleting declines the prepared steps of its runs that still wait for her and leaves a message that asks her: it says so before she does it.
+  await main.getByRole('button',{name:'Routine löschen'}).click();
+  const sure=main.getByRole('alertdialog');
+  assert((await sure.innerText()).includes('Vorbereitete Schritte aus ihren Läufen, die noch auf deine Erlaubnis warten, werden abgelehnt. Andere offene Fragen, zum Beispiel vor dem Senden einer Nachricht, bleiben stehen.'),'The confirmation says what it declines: '+await sure.innerText());
+  await sure.getByRole('button',{name:'Abbrechen'}).click();
+  assert(errors.length===0,'No browser errors: '+errors.join(','));
   return {passed:true,created:posts.length,changed:puts.length,runOnce:tests.length,wakes:deletes.length};
 }

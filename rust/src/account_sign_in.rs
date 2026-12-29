@@ -231,7 +231,7 @@ fn key(store: Store, account: Uuid, since: i64) -> String {
 
 /// The account was reached again, or newly signed in, or is gone: the mark goes. After an end its notice is done and
 /// the account is read at once.
-pub(crate) async fn clear(
+pub async fn clear(
     tx: &mut RequestTransaction,
     store: Store,
     account: Uuid,
@@ -272,7 +272,7 @@ pub(crate) async fn clear(
 /// The same account signed in anew: what she had approved for it until now stays approved. `account` is its row after
 /// that change, which raised the revision by one. What did not match the account before stays behind, and so does a
 /// mail whose time passed while the sign-in was ended: it never goes out late. Call before `clear`.
-pub(crate) async fn keep_approved(
+pub async fn keep_approved(
     tx: &mut RequestTransaction,
     store: Store,
     account: &Value,

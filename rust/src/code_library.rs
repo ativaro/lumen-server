@@ -18,7 +18,7 @@ use uuid::Uuid;
 
 macro_rules! selection { ($value:literal) => { concat!("SELECT ", $value, "||jsonb_build_object('editor',CASE WHEN e.kind='automation' AND (coalesce(e.definition->>'editor','')='routine' OR nullif(e.definition->>'routine_id','') IS NOT NULL) THEN 'routine' ELSE NULL END,'task_state',t.state,'routine_enabled',r.enabled,'manual_blocks',coalesce((nullif(e.definition->>'flow','')::jsonb)->>'version','') IN ('2','3'),'block_state',(SELECT CASE WHEN b.state='running' AND b.value->'steps'->b.cursor->>'state'='waiting_approval' THEN 'waiting_approval' ELSE b.state END FROM code_block_runs b WHERE b.entry_id=e.id ORDER BY b.created DESC LIMIT 1),'block_trigger_enabled',CASE WHEN (nullif(e.definition->>'flow','')::jsonb)->>'version'='3' AND ((e.definition->>'flow')::jsonb->'nodes'->0->>'config')::jsonb ? 'trigger' THEN bt.enabled ELSE NULL END,'has_content',(coalesce(e.definition->>'runtime'='native',false) OR (e.kind='code' AND EXISTS(SELECT 1 FROM code_native_projects np WHERE np.entry_id=e.id)) OR (length(coalesce(e.definition->>'prompt',''))+length(coalesce(e.definition->>'flow','')))>0)) FROM code_library e LEFT JOIN tasks t ON t.id=e.last_task LEFT JOIN routines r ON r.id::text=e.definition->>'routine_id' AND r.user_id=e.owner_id LEFT JOIN code_block_triggers bt ON bt.entry_id=e.id") }; }
 
-pub(crate) async fn authority(tx: &mut RequestTransaction) -> Result<(), ApiError> {
+pub async fn authority(tx: &mut RequestTransaction) -> Result<(), ApiError> {
     match tx.session.device {
         Device::Desktop { id, .. } => {
             sqlx::query_scalar::<_, i32>("SELECT lumen_lock_code_workflow_device($1,NULL)")
@@ -76,7 +76,7 @@ pub(crate) async fn inbox_list(
     Ok(json!({"items":items,"next":next}))
 }
 
-pub(crate) async fn entry(tx: &mut RequestTransaction, id: Uuid) -> Result<Value, ApiError> {
+pub async fn entry(tx: &mut RequestTransaction, id: Uuid) -> Result<Value, ApiError> {
     let row: Json<Value> = sqlx::query_scalar(concat!(
         selection!("(to_jsonb(e)-'owner_id')"),
         " WHERE e.id=$1"
@@ -127,7 +127,7 @@ pub(crate) async fn insert_automation(
 
 /// Each Code catalogue route keeps its existing Mobile and Lumen-App session grants.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Route {
+pub enum Route {
     List,
     Capabilities,
     Detail,
@@ -292,7 +292,7 @@ async fn tool(
     Ok(Some(tx))
 }
 
-pub(crate) async fn begin(
+pub async fn begin(
     db: &Database,
     headers: &HeaderMap,
     method: &Method,
@@ -370,12 +370,12 @@ pub(crate) async fn begin(
 }
 
 /// The current Mobile/Lumen-App device acts only through its current Code workflow grant.
-pub(crate) async fn principal(tx: &mut RequestTransaction) -> Result<Principal, ApiError> {
+pub async fn principal(tx: &mut RequestTransaction) -> Result<Principal, ApiError> {
     Ok(bound(tx).await?.0)
 }
 
 /// The principal plus the locked grant revision a produced task is bound to.
-pub(crate) async fn bound(
+pub async fn bound(
     tx: &mut RequestTransaction,
 ) -> Result<(Principal, Option<(Uuid, i32)>), ApiError> {
     let Some(device) = crate::task_read::device(tx) else {
@@ -584,7 +584,7 @@ pub(crate) async fn list_value(
     Ok(json!({"items":items,"next":next}))
 }
 
-pub(crate) async fn list(
+pub async fn list(
     State(db): State<Database>,
     Query(params): Query<HashMap<String, String>>,
     headers: HeaderMap,
@@ -596,7 +596,7 @@ pub(crate) async fn list(
     Ok(AxumJson(value))
 }
 
-pub(crate) async fn detail(
+pub async fn detail(
     State(db): State<Database>,
     Path(id): Path<String>,
     headers: HeaderMap,
@@ -609,11 +609,11 @@ pub(crate) async fn detail(
     Ok(AxumJson(value))
 }
 
-pub(crate) fn identity(value: &str) -> Result<Uuid, ApiError> {
+pub fn identity(value: &str) -> Result<Uuid, ApiError> {
     value.parse().map_err(|_| invalid())
 }
 
-pub(crate) async fn versions(
+pub async fn versions(
     State(db): State<Database>,
     Path(id): Path<String>,
     Query(params): Query<HashMap<String, String>>,
@@ -640,7 +640,7 @@ pub(crate) async fn versions(
     Ok(AxumJson(json!({"items":items,"next":next})))
 }
 
-pub(crate) async fn version(
+pub async fn version(
     State(db): State<Database>,
     Path((id, version)): Path<(String, String)>,
     headers: HeaderMap,
@@ -668,7 +668,7 @@ pub(crate) async fn capabilities_text(tx: &mut RequestTransaction) -> Result<Str
         ))
 }
 
-pub(crate) async fn capabilities(
+pub async fn capabilities(
     State(db): State<Database>,
     headers: HeaderMap,
     uri: Uri,
@@ -731,7 +731,7 @@ pub(crate) fn checked_title(title: &str, description: &str) -> Result<(), ApiErr
     Ok(())
 }
 
-pub(crate) async fn template(
+pub async fn template(
     State(db): State<Database>,
     Path(id): Path<String>,
     headers: HeaderMap,
@@ -796,7 +796,7 @@ fn nine() -> String {
     "0 9 * * *".into()
 }
 
-pub(crate) async fn clock_preview(
+pub async fn clock_preview(
     State(db): State<Database>,
     request: Request,
 ) -> Result<AxumJson<Value>, ApiError> {

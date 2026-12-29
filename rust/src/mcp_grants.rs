@@ -14,7 +14,7 @@ use std::{
 };
 use uuid::Uuid;
 
-pub(crate) struct Grant {
+pub struct Grant {
     pub user: Uuid,
     pub revision: i64,
     pub session_hash: String,
@@ -28,12 +28,12 @@ pub(crate) struct Grant {
     pub origin: String,
 }
 #[derive(Default)]
-pub(crate) struct Hub {
+pub struct Hub {
     grants: Mutex<HashMap<Uuid, Arc<Grant>>>,
     pub sessions: mcp_sessions::Shared,
 }
 
-pub(crate) fn hub() -> &'static Arc<Hub> {
+pub fn hub() -> &'static Arc<Hub> {
     static VALUE: OnceLock<Arc<Hub>> = OnceLock::new();
     VALUE.get_or_init(|| {
         let hub = Arc::new(Hub::default());

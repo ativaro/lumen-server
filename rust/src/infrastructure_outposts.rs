@@ -199,7 +199,7 @@ fn public_key(text: &str) -> bool {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Hello {
+pub struct Hello {
     public_key: String,
     version: String,
 }
@@ -208,7 +208,7 @@ pub(crate) struct Hello {
 /// as bearer only. Its first connection keeps its SSH key; a later other key is refused. Waits up
 /// to 25 seconds; 204 without a job. Like the poll of a desktop it hands out to its caller alone and holds that caller's
 /// place, so with no caller it stops (`telemetry::with_the_page`).
-pub(crate) async fn next(
+pub async fn next(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
@@ -271,7 +271,7 @@ async fn next_run(
 
 /// `POST /api/infrastructure-outposts/{id}/done`: the outpost's answer to a job it took, bounded
 /// as the server's own SSH output.
-pub(crate) async fn done(
+pub async fn done(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
@@ -321,10 +321,7 @@ struct Made {
 /// `POST /api/infrastructure/outposts`: a new outpost, by whoever manages the Bestand, in the
 /// browser. The answer shows its token and `outpost.json` once; only the token's hash is kept: with no
 /// caller to receive it no outpost is made, and its name stays free (`telemetry::with_the_page`).
-pub(crate) async fn create(
-    State(db): State<Database>,
-    request: Request,
-) -> Result<Response, ApiError> {
+pub async fn create(State(db): State<Database>, request: Request) -> Result<Response, ApiError> {
     crate::telemetry::with_the_page(create_run(db, request)).await
 }
 
@@ -387,7 +384,7 @@ async fn create_run(db: Database, request: Request) -> Result<Response, ApiError
 
 /// `DELETE /api/infrastructure/outposts/{id}`: revoked at once, by whoever manages the Bestand. Its
 /// token is refused from the next poll on and its waiting jobs go unsent; it is never taken again.
-pub(crate) async fn revoke(
+pub async fn revoke(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     uri: Uri,
@@ -440,7 +437,7 @@ pub(crate) async fn usable(tx: &mut RequestTransaction, id: Uuid) -> Result<Stri
 
 /// `POST /api/infrastructure/outposts/{id}/scan`: the host key a system at the outpost's site shows,
 /// read by the outpost, for the person who enters the system to compare. Nothing is kept.
-pub(crate) async fn scan(
+pub async fn scan(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     request: Request,

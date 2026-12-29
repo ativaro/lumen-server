@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {flatten,tree,newSentence,sentenceError,makeNode,patchTree,type SentencePlan} from '../src/code-sentence-plan.ts';
+import {conditionZone,readsClock,flatten,tree,newSentence,sentenceError,makeNode,patchTree,type SentencePlan} from '../src/code-sentence-plan.ts';
 
 const fresh=newSentence();
 assert.equal(fresh.version,3);
@@ -63,3 +63,9 @@ for(const number of ['1e-07','1e-06','1.0']){
  assert.equal(flatten(patchTree(tree(plan),action.id,n=>({...n,title:'Unabhängige Änderung'}))).nodes[1].config,control.config,'unrelated edit preserves original numeric bytes '+number);
 }
 console.log('code-sentence-plan: all assertions passed');
+
+// The zone of a condition: a clock's own, else the remembered one, else what an entry from before always had.
+for(const [kind,timezone,own,zone] of [['clock','America/New_York','Asia/Kolkata','America/New_York'],['clock',undefined,'Asia/Kolkata','Europe/Zurich'],['message',undefined,'Asia/Kolkata','Asia/Kolkata'],['calendar','America/New_York',null,'UTC'],['file',undefined,null,'Europe/Zurich']] as const)
+ assert.equal(conditionZone({kind,timezone},own),zone,kind+' '+own);
+assert.equal(readsClock({version:3,nodes:[{id:'3'.repeat(32),kind:'choose',title:'Weg',config:'{"cases": [{"when": {"not": {"field": "weekday", "op": "equals", "value": 0}}}]}'}]}),true);
+assert.equal(readsClock({version:3,nodes:[{id:'4'.repeat(32),kind:'notify',title:'Text',config:JSON.stringify({text:'"field":"hour"'})}]}),false);

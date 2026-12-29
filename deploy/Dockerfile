@@ -57,11 +57,19 @@ RUN go test ./... && CGO_ENABLED=0 go build -trimpath -ldflags=-s -o /lumen-medi
 FROM python:3.14.10-slim-bookworm@sha256:e60ad028afdcdd14772a3d46decf0eaf616720f9102aeb4397a2045ff6718c3d AS speech-build
 RUN apt-get update && apt-get install -y --no-install-recommends cmake g++ make && rm -rf /var/lib/apt/lists/*
 COPY deploy/fetch_speech.py server/media_models.json /tmp/
-RUN python /tmp/fetch_speech.py && cmake -S /build/whisper.cpp-1.9.4 -B /build/out -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DWHISPER_BUILD_TESTS=OFF -DWHISPER_CURL=OFF -DGGML_NATIVE=OFF -DGGML_VULKAN=OFF -DGGML_OPENMP=OFF && cmake --build /build/out --target whisper-cli -j 4
+# Both speech programs are built twice: for processors with AVX2, and once more without AVX, AVX2, FMA, F16C and BMI2
+# (`-sse42`, older and small ones). rust/src/media_catalog.rs starts the one that fits. Not ggml's variant libraries
+# (GGML_CPU_ALL_VARIANTS): it also looks for them in the working folder, which is the job's folder.
+ENV OLDER="-DGGML_SSE42=ON -DGGML_AVX=OFF -DGGML_AVX2=OFF -DGGML_FMA=OFF -DGGML_F16C=OFF -DGGML_BMI2=OFF"
+RUN python /tmp/fetch_speech.py && \
+    build() { cmake -S /build/whisper.cpp-1.9.4 -B "$@" -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DWHISPER_BUILD_TESTS=OFF -DWHISPER_CURL=OFF -DGGML_NATIVE=OFF -DGGML_VULKAN=OFF -DGGML_OPENMP=OFF && cmake --build "$1" --target whisper-cli -j 4; } && \
+    build /build/out && build /build/out/older $OLDER
 
 FROM speech-build AS voice-build
 COPY deploy/fetch_voice.py server/media_models.json /tmp/
-RUN python /tmp/fetch_voice.py && cmake -S /build/llama.cpp-b11433 -B /build/voice -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_SERVER=OFF -DLLAMA_BUILD_APP=OFF -DLLAMA_OPENSSL=OFF -DGGML_NATIVE=OFF -DGGML_OPENMP=OFF && cmake --build /build/voice --target llama-tts -j 4
+RUN python /tmp/fetch_voice.py && \
+    build() { cmake -S /build/llama.cpp-b11433 -B "$@" -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_SERVER=OFF -DLLAMA_BUILD_APP=OFF -DLLAMA_OPENSSL=OFF -DGGML_NATIVE=OFF -DGGML_OPENMP=OFF && cmake --build "$1" --target llama-tts -j 4; } && \
+    build /build/voice && build /build/voice/older $OLDER
 
 # ONNX Runtime 1.30.0 (MIT) for the photo analysis: the unmodified library and its notices from the
 # pinned wheel, the pin of rust/src/memory_install.rs.
@@ -111,7 +119,7 @@ ENV LUMEN_DATA=/data LUMEN_OPENCODE_BIN=/usr/local/bin/opencode
 WORKDIR /app
 RUN printf 'path-exclude=/usr/share/gcc/python/*\npath-exclude=/usr/share/gdb/auto-load/*\n' > /etc/dpkg/dpkg.cfg.d/lumen-no-python && rm -rf /usr/share/gcc/python /usr/share/gdb/auto-load && apt-get -o APT::Update::Error-Mode=any update && apt-get upgrade -y && \
     for package in login passwd; do dpkg --compare-versions "$(dpkg-query -W -f='${Version}' "$package")" ge '1:4.13.1+dfsg1-0+deb12u1' || exit 1; done && \
-    apt-get install -y --no-install-recommends ca-certificates netbase tzdata ripgrep ffmpeg libjxl-tools libavif-bin=0.11.1-1+deb12u1 imagemagick-6.q16 tesseract-ocr tesseract-ocr-deu tesseract-ocr-eng fonts-liberation2 fonts-dejavu-core fonts-noto-core && \
+    apt-get install -y --no-install-recommends ca-certificates netbase tzdata ripgrep ffmpeg libjxl-tools libavif-bin=0.11.1-* imagemagick-6.q16 tesseract-ocr tesseract-ocr-deu tesseract-ocr-eng fonts-liberation2 fonts-dejavu-core fonts-noto-core && \
     dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libexpat1)" ge '2.5.0-1+deb12u6' && \
     mkdir -p /usr/local/share/lumen && dpkg-query -W > /usr/local/share/lumen/os-packages.txt && rm -rf /var/lib/apt/lists/*
 COPY --from=drive-tools /build/rust/target/release/lumen-backend /usr/local/bin/lumen-backend
@@ -132,8 +140,10 @@ COPY --from=photos-build /lumen-media /usr/local/bin/lumen-media
 # photo_raster.rs starts the image's codec programs by these paths, next to ImageMagick's convert.
 COPY --from=libraw-build /tmp/LibRaw-0.22.1/bin/dcraw_emu /tmp/LibRaw-0.22.1/bin/raw-identify /usr/bin/
 COPY --from=speech-build /build/out/bin/whisper-cli /usr/local/bin/whisper-cli
+COPY --from=speech-build /build/out/older/bin/whisper-cli /usr/local/bin/whisper-cli-sse42
 COPY --from=speech-build /build/whisper.cpp-1.9.4/LICENSE /app/licenses/whisper.cpp/LICENSE
 COPY --from=voice-build /build/voice/bin/llama-tts /usr/local/bin/llama-tts
+COPY --from=voice-build /build/voice/older/bin/llama-tts /usr/local/bin/llama-tts-sse42
 # No Python program ships; server/ holds data only.
 COPY --chown=lumen:lumen server/photo-data ./server/photo-data
 COPY --chown=lumen:lumen server/skills ./server/skills

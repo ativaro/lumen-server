@@ -11,13 +11,13 @@ use std::{collections::VecDeque, sync::Mutex, time::Duration};
 /// No place of the reader came free in time; the page asks again by itself (`ApiError` in api.rs).
 pub(crate) const BUSY: &str = "Die Dokumentverarbeitung ist beschäftigt. Bitte erneut versuchen.";
 
-pub(crate) struct Reading {
-    pub(crate) format: &'static str,
-    pub(crate) supported: bool,
+pub struct Reading {
+    pub format: &'static str,
+    pub supported: bool,
     pub(crate) reason: &'static str,
 }
 impl Reading {
-    pub(crate) fn public(&self) -> Value {
+    pub fn public(&self) -> Value {
         json!({"supported":self.supported,"inspectable":true,"readable":null,"format":self.format,
             "limits":{"characters":60000,"source_bytes":512*1024*1024,"seconds":150,"memory_bytes":1536_i64*1024*1024,"paginated":true},"reason":self.reason})
     }
@@ -36,7 +36,7 @@ fn office(s: &str) -> Option<&'static str> {
         _ => return None,
     })
 }
-pub(crate) fn capability(row: &Value) -> Reading {
+pub fn capability(row: &Value) -> Reading {
     let suffix = std::path::Path::new(row["name"].as_str().unwrap_or(""))
         .extension()
         .and_then(|v| v.to_str())
@@ -151,7 +151,7 @@ fn key(row: &Value, format: &str, offset: u64, page: Option<u32>) -> Option<Key>
         page,
     })
 }
-pub(crate) fn cached(
+pub fn cached(
     row: &Value,
     format: &str,
     offset: u64,
@@ -208,7 +208,7 @@ fn remember(row: &Value, format: &str, offset: u64, page: Option<u32>, value: &V
     });
 }
 
-pub(crate) enum Error {
+pub enum Error {
     Access(ApiError),
     Decoder(&'static str),
 }
@@ -222,7 +222,7 @@ impl Error {
         }
     }
     /// The refusal as it is answered, and the decoder's own code beside it.
-    pub(crate) fn told(self) -> (ApiError, Option<&'static str>) {
+    pub fn told(self) -> (ApiError, Option<&'static str>) {
         match self {
             Self::Access(error) => (error, None),
             Self::Decoder(code) => {
@@ -251,12 +251,7 @@ impl From<crate::access::Error> for Error {
     }
 }
 
-pub(crate) fn result(
-    row: &Value,
-    mut value: Value,
-    format: &str,
-    offset: u64,
-) -> Result<Value, ApiError> {
+pub fn result(row: &Value, mut value: Value, format: &str, offset: u64) -> Result<Value, ApiError> {
     let length = value["text"]
         .as_str()
         .ok_or(crate::file_storage::DAMAGED)?
@@ -417,7 +412,7 @@ pub(crate) async fn held(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) async fn extract(
+pub async fn extract(
     db: &Database,
     location: Location,
     row: &Value,

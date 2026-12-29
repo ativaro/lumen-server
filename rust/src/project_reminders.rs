@@ -25,7 +25,7 @@ struct Reminder {
     due: Value,
     phone: bool,
 }
-pub(crate) async fn set(
+pub async fn set(
     State(db): State<Database>,
     Path((project, id)): Path<(String, String)>,
     request: Request,

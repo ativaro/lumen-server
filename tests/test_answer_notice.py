@@ -1364,3 +1364,50 @@ def test_a_switched_off_account_does_not_hold_up_the_cleanup_of_the_others(servi
     native_worker.step("requests")
     assert gone.now() == ("declined" if "request" in due else "pending", "expired" if "permission" in due else None,
                           "uncertain" if "sending" in due else None, "uncertain" if "sending" in due else "proposed")
+
+
+from test_taskexec_audio import media, recording, wav  # noqa: E402,F401  (fixture: the synthetic speech models)
+
+
+@pytest.mark.parametrize("asker,answered", [("phone", True), ("phone", False), ("watching", False)])
+def test_a_card_of_a_run_that_then_waits_for_work_reaches_her_once(api, media, monkeypatch, asker, answered):
+    """The run holds a change and then waits for a transcription, maybe for hours: whoever asked from the phone hears of
+    the card now, not only at the end, and not a second time there."""
+    anna, chat = others_chat()
+    browser, user = anna.client, anna.account
+    phone, _ = enrolled(api, user)
+    no_quiet(browser)
+    file = recording(browser, wav())
+    made = {}
+
+    def script(task, context, check, progress):
+        if task["generation"] > 1:
+            return "Fertig."
+        native = task["_native"]
+        made["job"] = value(call(native, "lumen_media_transcribe", {"file_id": file}, 2))["id"]
+        value(call(native, "lumen_chat_read", {"chat": chat}, 3))
+        assert value(call(native, "lumen_notes_create", {"title": "Ablage", "body": "x"}, 4))["done"] is False
+        value(call(native, "lumen_wait", {"task": made["job"]}, 5))
+        return "Never published"
+
+    monkeypatch.setattr(native_worker, "respond", script)
+    identity = submit(phone if asker == "phone" else browser, "Schreib das ab.", tools=True)
+    keep(folder(media, user, identity))
+    native_worker.execute(identity)
+    assert settle(identity)["state"] == "waiting_approval", settle(identity)["error"]
+
+    def said():
+        return [(row["body"], row["resolved"]) for row in notices(user) if row["source_key"] == "task-approval:" + identity]
+
+    assert said() == ([(WAITS, False)] if asker == "phone" else [])
+    if answered:
+        step, = [row for row in browser.get("/api/acts").json() if row["task_id"] == identity and row["state"] == "proposed"]
+        assert browser.post(f"/api/acts/{step['id']}/decision", json=dict(allow=True)).json()["state"] == "done"
+        assert said() == [(WAITS, True)]
+    native_worker.execute(made["job"])
+    assert native_worker.step("subtasks")["continued"] == 1
+    with connection() as db:
+        db.execute("UPDATE tasks SET engine_session='ses_synthetic' WHERE id=%s", (identity,))
+    native_worker.execute(identity, generation=2)
+    assert settle(identity)["state"] == "completed", settle(identity)["error"]
+    assert said() == ([(WAITS, answered)] if asker == "phone" else [])

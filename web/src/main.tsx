@@ -810,7 +810,8 @@ function App() {
           }).catch(e => {
             if (!active || started !== revision) return;
             if (e.status === 401) ended();
-            else clearRole();
+            // No answer says nothing about her role: the card that follows an update stays while the server is closed.
+            else if (!noAnswer(e)) clearRole();
             throw e;
           })] : []),
       ];

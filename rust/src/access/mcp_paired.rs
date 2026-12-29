@@ -5,23 +5,23 @@ use sha2::{Digest, Sha256};
 use sqlx::types::Json;
 use uuid::Uuid;
 
-pub(crate) const PROGRAM_PREFIX: &str = "lmp1.";
+pub const PROGRAM_PREFIX: &str = "lmp1.";
 
 #[derive(Clone, Copy)]
-pub(crate) struct McpIdentity {
+pub struct McpIdentity {
     pub(crate) user: Uuid,
-    pub(crate) device: Uuid,
+    pub device: Uuid,
     proof: sha2::digest::Output<Sha256>,
-    pub(crate) program: bool,
+    pub program: bool,
 }
 
 impl McpIdentity {
-    pub(crate) async fn require(self, db: &Database, capability: &str) -> Result<(), Error> {
+    pub async fn require(self, db: &Database, capability: &str) -> Result<(), Error> {
         self.begin(db, Some(capability)).await?.commit().await
     }
 
     /// Only the MCP authenticator creates this proof. A new transaction also checks revocation.
-    pub(crate) async fn begin(
+    pub async fn begin(
         self,
         db: &Database,
         capability: Option<&str>,
@@ -44,10 +44,7 @@ impl McpIdentity {
 
 impl Database {
     /// Same lookup, row locks and `last_seen` update as the bridge bearer check.
-    pub(crate) async fn paired_mcp_caller(
-        &self,
-        token: &str,
-    ) -> Result<(McpIdentity, Value), Error> {
+    pub async fn paired_mcp_caller(&self, token: &str) -> Result<(McpIdentity, Value), Error> {
         if token.is_empty() || token.chars().count() > 200 {
             return Err(Error::InvalidDeviceToken);
         }

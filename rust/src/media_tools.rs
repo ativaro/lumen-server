@@ -174,13 +174,19 @@ async fn result(db: &Database, call: &mut ToolCall) -> Result<Value, ApiError> {
         ""
     };
     let end = args.offset + 12000;
-    Ok(
-        json!({"id":row["id"],"title":row["title"],"kind":row["kind"],"state":row["state"],
+    let mut answer = json!({"id":row["id"],"title":row["title"],"kind":row["kind"],"state":row["state"],
         "revision":row["revision"],
         "text":text.chars().skip(args.offset).take(12000).collect::<String>(),
         "next_offset":if text.chars().count() > end { Some(end) } else { None },
-        "error":row["error"],"open_url":"/?app=media"}),
-    )
+        "open_url":"/?app=media"});
+    // A key `error` marks the call itself as failed (`tool_dispatch`): only a job that has a reason carries one.
+    if row["error"]
+        .as_str()
+        .is_some_and(|reason| !reason.is_empty())
+    {
+        answer["error"] = row["error"].clone();
+    }
+    Ok(answer)
 }
 
 pub(crate) async fn execute(

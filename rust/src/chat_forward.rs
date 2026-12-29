@@ -310,7 +310,10 @@ async fn pass(
             let seq = match stored(tx, to, draft.key).await? {
                 Some(seq) => seq,
                 // Names in the copied words do not mention anyone in this chat.
-                None => chat::store(tx, to, draft, &[], &known, None).await?,
+                None => {
+                    chat::keep_unread(tx, to, false).await?;
+                    chat::store(tx, to, draft, &[], &known, None).await?
+                }
             };
             seqs.push(seq);
         }

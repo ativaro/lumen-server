@@ -18,12 +18,16 @@ time; it does not promise that a server running today has the same version.
 | change or recover your password | [Keeping access to your account](account-access.md) |
 | operate an instance | [Container operation](../deploy/container/README.md), [source code path and operation](../deploy/README.md) |
 | connect a device | [Mobile](mobile-access.md), [devices and data shares](device-data-access.md) |
+| open Lumen away from home | [Private access with Tailscale or NetBird](remote-access.md) |
 | understand which data is shared | [Accounts and resources](account-resources.md), [security limits](../SECURITY.md) |
 
 ## Install with one command
 
-Use a 64-bit computer with an Intel or AMD processor (x86_64), at least two cores, AVX2 and Linux kernel 6.12 or newer
+Use a 64-bit computer with an Intel or AMD processor (x86_64), at least two cores, SSE4.2 and Linux kernel 6.12 or newer
 for isolation (Landlock ABI 6). Ubuntu 26.04 LTS and Debian 13 have a recent enough kernel.
+Without AVX2 (older and many low-power processors) reading aloud and speech recognition are slower, speech recognition
+several times: dictation, voice messages, meeting transcripts, long recordings and reading long texts aloud can hit
+their time limit.
 Lumen runs on Linux only. It does not run on Windows or macOS. Run the command on the Linux server.
 Under WSL2, other devices cannot reach this server at its internal IP address. Install Lumen directly on a Linux computer for access from your home network.
 

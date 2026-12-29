@@ -301,7 +301,7 @@ pub(crate) async fn released(
     Ok(())
 }
 
-pub(crate) async fn listing(
+pub async fn listing(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,

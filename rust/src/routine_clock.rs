@@ -157,7 +157,7 @@ pub(crate) fn valid_clock(clock: &Value) -> bool {
 }
 
 /// A time as Python's `isoformat` writes it; stored keys and digests are built from this form.
-pub(crate) fn timestamp(time: Timestamp, zone: jiff::tz::TimeZone) -> String {
+pub fn timestamp(time: Timestamp, zone: jiff::tz::TimeZone) -> String {
     let value = time.to_zoned_datetime(zone);
     let civil = value.datetime().to_string();
     let civil = if let Some((whole, fraction)) = civil.split_once('.') {

@@ -5,8 +5,14 @@ export function calendarAllDay(start:string,end:string,allDay:boolean){
   const first=start.slice(0,10),last=end.slice(0,10);
   return {start:first,end:last>first&&/^T00:00(?::00(?:\.0+)?)?$/.test(end.slice(10))?shiftCalendarDay(last,-1):last};
 }
+/** The end that keeps an appointment's length when its start moves; `kept` holds that length while the start is half typed. */
+export function movedEnd(start:string,end:string,next:string,kept:{current:number}){
+  const at=(text:string)=>+new Date(text.length===10?text+"T00:00Z":text+"Z"),length=at(end)-at(start);
+  if(length>=0)kept.current=length;
+  return next&&!(length<0)?new Date(at(next)+kept.current).toISOString().slice(0,next.length):end;
+}
 export const calendarInput=(text:string,zone?:string)=>{
-  if(text.length===10)return text;
+  if(!text||text.length===10)return text;
   if(!zone)return new Date(new Date(text).getTime()-new Date(text).getTimezoneOffset()*60000).toISOString().slice(0,16);
   const parts=new Intl.DateTimeFormat('en-CA',{timeZone:zone,year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).formatToParts(new Date(text));
   const value=(key:string)=>parts.find(part=>part.type===key)!.value;

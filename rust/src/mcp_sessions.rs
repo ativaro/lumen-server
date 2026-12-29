@@ -22,7 +22,7 @@ struct Entry {
     expires: Instant,
 }
 #[derive(Default)]
-pub(crate) struct Sessions {
+pub struct Sessions {
     entries: Vec<Entry>,
     active: HashMap<String, usize>,
     forgotten: HashSet<String>,

@@ -43,6 +43,11 @@ DO $$ BEGIN
                AND attname='check_pending' AND NOT attisdropped) THEN
         UPDATE routines SET check_pending=NULL WHERE check_pending IS NOT NULL;
     END IF;
+    -- chat_meetings::begin: nobody is called together again for a time that has passed (as in migration 487).
+    IF EXISTS (SELECT FROM pg_attribute WHERE attrelid='chat_meetings'::regclass
+               AND attname='begun' AND NOT attisdropped) THEN
+        UPDATE chat_meetings SET begun=starts WHERE begun IS NULL AND starts<=now();
+    END IF;
 END $$;
 
 -- access/routine_jobs, worker/devices and the independent automation runner.
@@ -92,6 +97,14 @@ INSERT INTO notifications(user_id,data_owner,title,body,kind,source_key,attentio
 SELECT id,ROW(id,NULL)::lumen_data_owner,'Bitte die gekoppelten Geräte prüfen',
        'Es gelten wieder die Passwörter, Wiederherstellungscodes und Geräte vom Zeitpunkt der Sicherung. Entferne Geräte, die keinen Zugang mehr haben sollen.',
        'problem','server-restored:devices',true,false FROM users WHERE active AND admin
+ON CONFLICT(user_id,source_key) WHERE source_key IS NOT NULL DO UPDATE SET
+   attention=true,push_pending=false,read=false,resolved=false,archived=false,updated=now(),visible_after=now(),snoozed_until=NULL;
+-- The snapshot brings the main address of its time back. Only she knows whether it still leads here.
+INSERT INTO notifications(user_id,data_owner,title,body,kind,source_key,attention,push_pending)
+SELECT id,ROW(id,NULL)::lumen_data_owner,'Bitte die Hauptadresse prüfen',
+       'Links und Anmeldungen benutzen wieder die Hauptadresse vom Zeitpunkt der Sicherung. Führt sie nicht mehr zu diesem Server, öffne Einstellungen → Verwaltung → Serveradressen und wähle bei der Adresse, unter der du gerade bist, „Zur Hauptadresse machen“.',
+       'problem','server-restored:address',true,false FROM users
+ WHERE active AND admin AND EXISTS (SELECT FROM server_addresses WHERE main)
 ON CONFLICT(user_id,source_key) WHERE source_key IS NOT NULL DO UPDATE SET
    attention=true,push_pending=false,read=false,resolved=false,archived=false,updated=now(),visible_after=now(),snoozed_until=NULL;
 DELETE FROM storage_gc;

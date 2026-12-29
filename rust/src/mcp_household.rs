@@ -290,12 +290,12 @@ pub(crate) async fn save_in(
 }
 
 #[derive(Deserialize)]
-pub(crate) struct List {
+pub struct List {
     archived: Option<String>,
     offset: Option<String>,
 }
 
-pub(crate) async fn entries(
+pub async fn entries(
     State(db): State<Database>,
     Query(input): Query<List>,
     headers: HeaderMap,
@@ -320,7 +320,7 @@ pub(crate) async fn entries(
     Ok(Json(value))
 }
 
-pub(crate) async fn save(
+pub async fn save(
     State(db): State<Database>,
     Path(identity): Path<String>,
     request: Request,

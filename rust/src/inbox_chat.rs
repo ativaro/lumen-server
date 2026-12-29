@@ -439,7 +439,7 @@ fn stored(proof: &Value) -> Result<ChatScope, ApiError> {
     serde_json::from_value(proof["scope"].clone()).map_err(|_| invalid())
 }
 
-pub(crate) async fn latest(
+pub async fn latest(
     State(db): State<Database>,
     uri: Uri,
     headers: HeaderMap,
@@ -463,7 +463,7 @@ pub(crate) async fn latest(
     Ok(Json(task))
 }
 
-pub(crate) async fn tools(
+pub async fn tools(
     State(db): State<Database>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
@@ -489,10 +489,7 @@ struct Turn {
     tool_revision: Option<i64>,
 }
 
-pub(crate) async fn send(
-    State(db): State<Database>,
-    request: Request,
-) -> Result<Json<Value>, ApiError> {
+pub async fn send(State(db): State<Database>, request: Request) -> Result<Json<Value>, ApiError> {
     let (headers, value, _) = crate::notes::input(
         &db,
         request,
@@ -673,7 +670,7 @@ fn source_url(origin: &str, scope: &ChatScope) -> String {
     format!("{origin}/?{}", query.finish())
 }
 
-pub(crate) async fn save(
+pub async fn save(
     State(db): State<Database>,
     Path(identity): Path<String>,
     request: Request,
@@ -759,7 +756,7 @@ struct Undo {
     project_id: Option<Uuid>,
 }
 
-pub(crate) async fn undo(
+pub async fn undo(
     State(db): State<Database>,
     Path(identity): Path<String>,
     request: Request,

@@ -227,10 +227,7 @@ pub(crate) async fn destination(
     }
     Ok(owner)
 }
-pub(crate) async fn scan(
-    State(db): State<Database>,
-    request: Request,
-) -> Result<Json<Value>, ApiError> {
+pub async fn scan(State(db): State<Database>, request: Request) -> Result<Json<Value>, ApiError> {
     let headers = request.headers().clone();
     let initial = db
         .begin(&headers, &Method::POST, Scope::Area("photos"))

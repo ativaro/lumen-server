@@ -55,7 +55,7 @@ pub(crate) fn addresses(raw: &str) -> Vec<(String, String)> {
         .unwrap_or_default()
 }
 #[derive(Default, Deserialize)]
-pub(crate) struct Search {
+pub struct Search {
     #[serde(default)]
     query: String,
 }
@@ -217,7 +217,7 @@ async fn own_addresses(tx: &mut RequestTransaction) -> Result<HashSet<String>, A
 }
 
 /// What the connection adds to the suggestions of `/inbox/recipients`: the app shows those at once and this behind.
-pub(crate) async fn connected(
+pub async fn connected(
     State(db): State<Database>,
     Query(input): Query<Search>,
     headers: HeaderMap,
@@ -260,7 +260,7 @@ struct Candidate {
     favorite: bool,
 }
 
-pub(crate) async fn suggest(
+pub async fn suggest(
     State(db): State<Database>,
     Query(input): Query<Search>,
     headers: HeaderMap,
@@ -374,7 +374,7 @@ pub(crate) async fn suggest_in(
     Ok(json!(groups))
 }
 
-pub(crate) async fn discovered(
+pub async fn discovered(
     State(db): State<Database>,
     Query(input): Query<Search>,
     headers: HeaderMap,

@@ -175,7 +175,7 @@ fn zone(
     bytes.extend_from_slice(b"STD\0DST\0\n\n");
     TimeZone::tzif(id, &bytes).map_err(|_| invalid())
 }
-pub(crate) fn embedded(
+pub fn embedded(
     calendar: &Component<'_>,
     horizon: i16,
 ) -> Result<HashMap<String, TimeZone>, ApiError> {

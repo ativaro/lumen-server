@@ -55,13 +55,6 @@ pub(crate) enum Failure {
     Failed,
 }
 
-/// The model is quantized for AVX2 on Linux x86_64.
-fn supported() -> bool {
-    cfg!(all(target_os = "linux", target_arch = "x86_64"))
-        && std::fs::read_to_string("/proc/cpuinfo")
-            .is_ok_and(|info| info.split_whitespace().any(|flag| flag == "avx2"))
-}
-
 fn verified(path: &Path, expected: &str) -> bool {
     path.is_file() && sha256(path).is_ok_and(|digest| digest == expected)
 }
@@ -236,7 +229,8 @@ fn readable(path: &Path) -> Result<(), Failure> {
 /// Install missing or damaged bundle files into `home`, staging in `staging` (same file system).
 pub(crate) async fn install(home: &Path, staging: &Path) -> Result<(), Failure> {
     use rustix::fs::{FlockOperation, Mode, OFlags, flock, fstatvfs, open};
-    if !supported() {
+    // The model is quantized for AVX2 and runs on every x86_64 processor with SSE4.2 as well (docs/memory/README.md).
+    if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
         return Err(Failure::Refused);
     }
     std::fs::create_dir_all(home).map_err(|_| Failure::Failed)?;

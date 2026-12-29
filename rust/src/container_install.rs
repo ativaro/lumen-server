@@ -56,8 +56,8 @@ messages! {
     InvalidState: "Ungültiger Installationsstand.", "Invalid installation state.";
     Moved: "Datenordner wurde verschoben. Eine geprüfte Wiederherstellung verwenden.",
         "The data folder was moved. Use a verified restore.";
-    NoAvx2: "Diesem Prozessor fehlt AVX2, das Lumen braucht (x86_64 mit AVX2). In einer virtuellen Maschine den Prozessortyp auf „host“ stellen, sonst einen neueren Rechner verwenden.",
-        "The processor lacks AVX2, which Lumen needs (x86_64 with AVX2). In a virtual machine, set the processor type to \"host\"; otherwise use a newer computer.";
+    NoSse42: "Diesem Prozessor fehlt SSE4.2, das Lumen braucht (x86_64 mit SSE4.2). In einer virtuellen Maschine den Prozessortyp auf „host“ stellen, sonst einen neueren Rechner verwenden.",
+        "The processor lacks SSE4.2, which Lumen needs (x86_64 with SSE4.2). In a virtual machine, set the processor type to \"host\"; otherwise use a newer computer.";
     KernelOld: "Der Linux-Kern dieses Rechners ({0}) ist zu alt für Lumens Abschirmung (Landlock ABI 6, ab Linux 6.12). Eine neuere Linux-Version verwenden, zum Beispiel Ubuntu Server 26.04 LTS.",
         "The Linux kernel of this computer ({0}) is too old for the isolation Lumen uses (Landlock ABI 6, from Linux 6.12). Use a newer Linux version, for example Ubuntu Server 26.04 LTS.";
     NoNetwork: "Kein freies internes Netz gefunden.", "No free internal network found.";
@@ -276,11 +276,11 @@ fn landlock_abi6(release: &str) -> bool {
 }
 
 fn preflight() -> Result<(), Failure> {
-    let avx2 = fs::read_to_string("/proc/cpuinfo")?
+    let sse42 = fs::read_to_string("/proc/cpuinfo")?
         .split_whitespace()
-        .any(|flag| flag == "avx2");
-    if !(cfg!(all(target_os = "linux", target_arch = "x86_64")) && avx2) {
-        return refuse(Msg::NoAvx2);
+        .any(|flag| flag == "sse4_2");
+    if !(cfg!(all(target_os = "linux", target_arch = "x86_64")) && sse42) {
+        return refuse(Msg::NoSse42);
     }
     let release = rustix::system::uname()
         .release()

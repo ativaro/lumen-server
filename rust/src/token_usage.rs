@@ -118,10 +118,7 @@ async fn write(
 }
 
 /// The signed-in person's own usage: the current UTC month and the twelve before it.
-pub(crate) async fn get(
-    State(db): State<Database>,
-    headers: HeaderMap,
-) -> Result<Json<Value>, ApiError> {
+pub async fn get(State(db): State<Database>, headers: HeaderMap) -> Result<Json<Value>, ApiError> {
     let mut tx = crate::provider::browser(&db, &headers, &Method::GET).await?;
     let (current, rows): (String, SqlJson<Value>) = sqlx::query_as("WITH now AS (SELECT date_trunc('month',clock_timestamp() AT TIME ZONE 'UTC')::date AS month) SELECT to_char((SELECT month FROM now),'YYYY-MM'),coalesce(jsonb_agg(jsonb_build_object('month',to_char(month,'YYYY-MM'),'provider',provider,'model',model,'sessions',sessions,'measured',measured,'input',input,'output',output,'reasoning',reasoning,'cache_read',cache_read,'cache_write',cache_write) ORDER BY month DESC,input+output+reasoning+cache_read+cache_write DESC,provider,model),'[]') FROM (SELECT month,provider,model,count(*) AS sessions,count(*) FILTER (WHERE measured) AS measured,sum(input) AS input,sum(output) AS output,sum(reasoning) AS reasoning,sum(cache_read) AS cache_read,sum(cache_write) AS cache_write FROM (SELECT month,provider,model,bool_and(measured) AS measured,sum(input) AS input,sum(output) AS output,sum(reasoning) AS reasoning,sum(cache_read) AS cache_read,sum(cache_write) AS cache_write FROM token_usage WHERE user_id=lumen_uid() AND month>=(SELECT month FROM now)-interval '12 months' GROUP BY month,provider,model,split_part(session,'#',1)) sessions GROUP BY month,provider,model) rows")
         .fetch_one(tx.connection()).await?;

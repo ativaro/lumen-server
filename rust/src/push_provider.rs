@@ -22,7 +22,7 @@ use std::{
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-pub(crate) struct Provider {
+pub struct Provider {
     key: EcdsaKeyPair,
     team: String,
     key_id: String,
@@ -36,7 +36,7 @@ fn identifier(value: &str) -> bool {
             .bytes()
             .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
 }
-pub(crate) fn load() -> Option<Provider> {
+pub fn load() -> Option<Provider> {
     let path = PathBuf::from(env::var_os("LUMEN_APNS_KEY_FILE")?);
     let team = env::var("LUMEN_APNS_TEAM_ID").ok()?;
     let key_id = env::var("LUMEN_APNS_KEY_ID").ok()?;

@@ -51,6 +51,7 @@ async (page, screenshot) => {
       runs: [{ task: '80000000-0000-4000-8000-000000000001', key: 'k', message: null, created: began, state: 'completed', question: 'Wo steht das?', result: `Im [Protokoll](/?app=reader&file=${file}).` }] });
     if (path === '/chats/' + other) return send({ ...head(other, 'Werkstatt'), admin: false, messages: [], reactions: [], links: [], project: null, names, pins: [], older: false, more: false, runs: [] });
     if (path === '/chats/people') return send({ people: [] });
+    if (path === '/chats/' + room + '/shared') return send({ messages: [{ id: said[2].id, seq: 3, sender: anna.id, created: began, file: { name: 'Plan.pdf', mime: 'application/pdf', size: 2000 }, links: [] }], more: false, names });
     if (path === '/chats/' + room + '/forward') return send({ to: other });
     if (path.includes('/things/')) return send({ kind: 'note', id: file, title: 'Angebot', fields: {}, text: 'Dach', updated: began, next: null });
     if (path === '/search') return send({ groups: [{ hits: [{ seq: 3 }], next: null }] });
@@ -469,6 +470,42 @@ async (page, screenshot) => {
     await plain(); await inThread(); await openCard(); await goTo(room, message(2));
     await walk('sheet in a thread, told', 'Gartenhaus', 'conversations');
   });
+  // „Geteiltes“ waits behind the chat after a jump; a meeting beside it neither opens it by itself nor by „Zurück“ from
+  // a thread above the meeting's step.
+  const listInfo = page.locator('.ch-side .lk-in'), side = page.locator('.ch-side');
+  const wayBack = page.getByRole('button', { name: 'Zurück zu „Geteiltes“', exact: true });
+  const jumpFromList = async () => {
+    await page.locator('.ch-page .ch-who').click();
+    await listInfo.getByText('Geteiltes').click();
+    await listInfo.getByRole('button', { name: /Plan\.pdf/ }).click();
+    await side.waitFor({ state: 'detached' });
+    await settle();
+  };
+  const intoList = async what => {
+    asked.length = 0;
+    await back();
+    await listInfo.waitFor({ timeout: 4000 });
+    await settle();
+    check(await side.count() === 1 && !asked.length, what + ': not back in the list ' + asked);
+    await back();
+    check(await page.locator('.ch-page[data-open=false]').count() === 1, what + ': the chat list is not next: ' + await view());
+  };
+  await trial('the meeting ends while „Geteiltes“ waits', async () => {
+    await from(); await chatBeside(); await jumpFromList(); await end();
+    check(!await side.count() && await wayBack.count() === 1, 'The list opened by itself');
+    await intoList('after the meeting');
+  });
+  await trial('a meeting begins while „Geteiltes“ waits, then a thread', async () => {
+    await plain(); await jumpFromList(); await join(); await openThread();
+    asked.length = 0;
+    await back();
+    check(!await side.count() && !asked.length && await wayBack.count() === 1, 'Out of the thread the list opened over the chat ' + asked);
+    check(!await page.evaluate(() => window.left), 'Out of the thread she left the meeting');
+    answer = 'accept';
+    await end();
+    check(!await side.count(), 'The list opened by itself');
+    await intoList('after a meeting begun later');
+  });
   await trial('forwarded out of a thread', async () => {
     await plain(); await inThread();
     await page.locator('.ch-message .ch-more').first().click();
@@ -530,6 +567,43 @@ async (page, screenshot) => {
   check(await field.inputValue() === 'Für den Garten', 'The share that waited in the first chat: ' + JSON.stringify(await field.inputValue()));
   check(!posted.length, 'Something was sent without her: ' + posted);
   person = anna;
+
+  // What arrives while the history is hidden under a meeting is not passed over: opened beside it or after leaving, the
+  // page takes her only so far that the first one she has not seen stays in view.
+  const ben = '40000000-0000-4000-8000-000000000002';
+  const long = upTo => { for (let seq = said.length + 1; seq <= upTo; seq++) said.push({ ...said[0], id: 'a0000000-0000-4000-8000-' + String(seq).padStart(12, '0'), seq, sender: ben, text: 'Neu ' + seq }); };
+  names[ben] = 'Ben';
+  answer = 'accept';
+  const reads = [];
+  page.on('request', request => { if (request.url().endsWith('/chats/' + room + '/read')) reads.push(request.postDataJSON().seq); });
+  for (const [width, height, leave] of [[1440, 900, false], [1440, 900, true], [390, 844, false], [390, 844, true]]) {
+    const where = (leave ? 'verlassen ' : 'daneben ') + width;
+    said.length = 3; long(40); members[0].read = 40;
+    await page.setViewportSize({ width, height });
+    await page.goto(origin + '/?app=chat&chat=' + room);
+    await page.locator('[data-message$="000000000040"]').waitFor();
+    await settle();
+    await join();
+    long(80);
+    await page.evaluate(() => window.dispatchEvent(new Event('online')));
+    await page.locator('[data-message$="000000000080"]').waitFor({ state: 'attached' });
+    await settle();
+    reads.length = 0;
+    if (leave) {
+      await page.getByRole('button', { name: 'Besprechung verlassen' }).click();
+      await over.waitFor();
+      await page.getByRole('button', { name: 'Zum Chat' }).click();
+    } else await page.getByRole('button', { name: 'Chat', exact: true }).click();
+    await settle();
+    const at = await page.locator('.ch-stream').evaluate(box => {
+      const row = box.querySelector('[data-message$="000000000041"]').getBoundingClientRect(), view = box.getBoundingClientRect();
+      return { top: Math.round(row.top - view.top), below: Math.round(view.bottom - row.bottom) };
+    });
+    check(at.top >= -5 && at.below >= 0, where + ': the first new one is not in view ' + JSON.stringify(at));
+    await page.getByRole('button', { name: 'Zu den neuesten', exact: true }).waitFor({ timeout: 3000 });
+    check(!reads.includes(80), where + ': read without having been seen ' + reads);
+    await screenshot?.(where.replace(' ', '-') + '-neues');
+  }
 
   // A guest.
   await page.setViewportSize({ width: 390, height: 844 });

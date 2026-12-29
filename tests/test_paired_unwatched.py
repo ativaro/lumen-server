@@ -57,6 +57,8 @@ def change_arguments(name):
             values[key] = str(uuid4())
         elif key in {"entry", "contact", "changes"}:
             values[key] = {"title": "Prüfung"}
+        elif key == "change":
+            values[key] = {"event": {"id": str(uuid4()), "revision": 1}}
         elif kind == "boolean":
             values[key] = True
         elif kind == "integer":

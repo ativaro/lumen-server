@@ -26,7 +26,7 @@ struct Choice {
     files: Vec<Reference>,
 }
 
-pub(crate) async fn read(
+pub async fn read(
     State(db): State<Database>,
     Path((project, turn)): Path<(String, String)>,
     uri: Uri,
@@ -39,7 +39,7 @@ pub(crate) async fn read(
     tx.commit().await?;
     Ok(Json(result))
 }
-pub(crate) async fn choose(
+pub async fn choose(
     State(db): State<Database>,
     Path((project, turn)): Path<(String, String)>,
     request: Request,
@@ -79,7 +79,7 @@ pub(crate) async fn choose(
     .map(Json)
 }
 
-pub(crate) async fn authorize(
+pub async fn authorize(
     tx: &mut RequestTransaction,
     origin: &str,
     project: Uuid,

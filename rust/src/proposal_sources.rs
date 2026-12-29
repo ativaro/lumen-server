@@ -1222,7 +1222,7 @@ pub(crate) async fn closed(
 
 /// Whether her next question can go on from `turn`: what its run would be refused for (`staged`), asked before that
 /// run exists and on the device she asks from now. Its connected services are asked by the run itself.
-pub(crate) async fn carries_on(
+pub async fn carries_on(
     db: &Database,
     tx: &mut RequestTransaction,
     turn: Uuid,

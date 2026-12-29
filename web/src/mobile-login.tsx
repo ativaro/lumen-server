@@ -1,20 +1,21 @@
 import { useEffect, useState } from "react";
 import { Check, QrCode, Smartphone, X } from "lucide-react";
-import qrcode from "qrcode-generator";
+import { useQrImage } from "./qr-image";
 import { api } from "./api";
 import { tr, locale } from "./i18n";
 import "./mobile-login.css";
 
 type Ticket = { id: string; token: string; expires: string };
 type State = { state: "waiting" | "claimed" | "approved" | "connected"; check_code: string | null };
-export function MobileLogin({ device, onConnected }: { device?: { id: string; name: string }; onConnected?: () => Promise<void> } = {}) {
+/** `headless`: inside a dialog that already names it. */
+export function MobileLogin({ device, onConnected, headless }: { device?: { id: string; name: string }; onConnected?: () => Promise<void>; headless?: boolean } = {}) {
   const [ticket, setTicket] = useState<Ticket | null>(null);
   const [status, setStatus] = useState<State>({ state: "waiting", check_code: null });
   const [sessions, setSessions] = useState<{ id: string; expires: string }[]>([]);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [remaining, setRemaining] = useState(0);
-  const [image, setImage] = useState("");
+  const image = useQrImage(ticket ? "lumen://connect?server=" + encodeURIComponent(location.origin) + "#" + ticket.token : "");
   const loadSessions = () => api<typeof sessions>("/auth/mobile/sessions").then(setSessions);
   useEffect(() => { loadSessions().catch(e => setError(e.message)); }, []);
   useEffect(() => {
@@ -38,23 +39,14 @@ export function MobileLogin({ device, onConnected }: { device?: { id: string; na
     void poll();
     return () => { stopped = true; clearTimeout(timer); };
   }, [ticket, status.state === "connected"]);
-  useEffect(() => {
-    if (!ticket) { setImage(""); return; }
-    const qr = qrcode(0, "M");
-    qr.addData("lumen://connect?server=" + encodeURIComponent(location.origin) + "#" + ticket.token);
-    qr.make();
-    const bytes = Uint8Array.from(atob(qr.createDataURL(5, 20).split(",")[1]), c => c.charCodeAt(0));
-    const url = URL.createObjectURL(new Blob([bytes], { type: "image/gif" }));
-    setImage(url);
-    return () => URL.revokeObjectURL(url);
-  }, [ticket]);
   async function run(fn: () => Promise<void>) {
     setBusy(true); setError("");
     try { await fn(); } catch (e: any) { setError(e.message); }
     finally { setBusy(false); }
   }
-  return <section className="panel form-panel mobile-login">
-    <div className="mobile-login-heading"><Smartphone size={24}/><div><h2>{tr("Lumen Mobile verbinden")}</h2><p>{tr("Mit dem iPhone anmelden, ohne dein Passwort abzutippen.")}</p></div></div>
+  return <section className={headless ? "mobile-login" : "panel form-panel mobile-login"}>
+    <div className="mobile-login-heading"><Smartphone size={24}/><div>{!headless && <h2>{tr("Lumen Mobile verbinden")}</h2>}<p>{tr("Mit dem iPhone anmelden, ohne dein Passwort abzutippen.")}</p></div></div>
+    <p className="muted">{tr("Die iPhone-App gibt es derzeit nur in einem geschlossenen Test. Auf jedem Handy kannst du Lumen im Browser öffnen und auf den Home-Bildschirm legen.")}</p>
     {device && <p>{device.name} · {device.id.slice(0, 8)}<br/>{tr("Der bestehende Geräteeintrag und seine Freigaben bleiben erhalten. Nach deiner Bestätigung wird die bisherige Anmeldung beendet.")}</p>}
     {!ticket && <button className="primary" disabled={busy} onClick={() => run(async () => {
       const value = await api<Ticket>("/auth/mobile", { target_device_id: device?.id });

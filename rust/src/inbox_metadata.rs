@@ -12,7 +12,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::types::Json as SqlJson;
 
-pub(crate) async fn lock(tx: &mut RequestTransaction) -> Result<(), ApiError> {
+pub async fn lock(tx: &mut RequestTransaction) -> Result<(), ApiError> {
     sqlx::query("SELECT lumen_lock_inbox_task($1)")
         .bind(crate::task_read::device(tx))
         .execute(tx.connection())
@@ -20,7 +20,7 @@ pub(crate) async fn lock(tx: &mut RequestTransaction) -> Result<(), ApiError> {
         .map_err(|e| crate::task_read::policy(e, crate::task_read::DENIED))?;
     Ok(())
 }
-pub(crate) async fn account_values(tx: &mut RequestTransaction) -> Result<Vec<Value>, ApiError> {
+pub async fn account_values(tx: &mut RequestTransaction) -> Result<Vec<Value>, ApiError> {
     lock(tx).await?;
     let rows:Vec<SqlJson<Value>>=sqlx::query_scalar("SELECT jsonb_build_object('id',id,'title',title,'address',address,'imap_target',imap_target,'smtp_target',smtp_target,'preferences',preferences,'revision',revision,'checked_at',checked_at,'connection_error',connection_error,'auth_provider',auth_provider,'service_id',service_id) FROM mail_accounts WHERE user_id=lumen_uid() AND NOT revoked ORDER BY created").fetch_all(tx.connection()).await?;
     let mut rows: Vec<Value> = rows.into_iter().map(crate::drive::public_row).collect();
@@ -37,7 +37,7 @@ pub(crate) async fn account_values(tx: &mut RequestTransaction) -> Result<Vec<Va
 }
 
 #[derive(Default, Deserialize)]
-pub(crate) struct TasksQuery {
+pub struct TasksQuery {
     trash: Option<String>,
     #[serde(default)]
     pub(crate) offset: i64,
@@ -96,7 +96,7 @@ pub(crate) async fn task_values(
     )
 }
 
-pub(crate) async fn tasks(
+pub async fn tasks(
     State(db): State<Database>,
     Query(query): Query<TasksQuery>,
     headers: HeaderMap,
@@ -109,7 +109,7 @@ pub(crate) async fn tasks(
     Ok(Json(result))
 }
 
-pub(crate) async fn accounts(
+pub async fn accounts(
     State(db): State<Database>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {

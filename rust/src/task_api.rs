@@ -29,7 +29,7 @@ pub(crate) async fn begin(
     Ok(tx)
 }
 
-pub(crate) async fn result(
+pub async fn result(
     tx: &mut RequestTransaction,
     id: Uuid,
     origin: &str,
@@ -338,7 +338,7 @@ async fn plain_rows(
     Ok(rows)
 }
 
-pub(crate) async fn details(
+pub async fn details(
     State(db): State<Database>,
     Path(id): Path<String>,
     uri: Uri,
@@ -359,7 +359,7 @@ pub(crate) async fn details(
     Ok(Json(row))
 }
 
-pub(crate) async fn list(
+pub async fn list(
     State(db): State<Database>,
     uri: Uri,
     headers: HeaderMap,
@@ -418,7 +418,7 @@ pub(crate) async fn list(
     Ok(Json(json!(result)))
 }
 
-pub(crate) async fn conversations(
+pub async fn conversations(
     State(db): State<Database>,
     uri: Uri,
     headers: HeaderMap,
@@ -465,7 +465,7 @@ pub(crate) async fn conversations(
     Ok(Json(json!({"items":items,"next":next})))
 }
 
-pub(crate) async fn latest(
+pub async fn latest(
     State(db): State<Database>,
     Path(id): Path<String>,
     uri: Uri,
@@ -492,7 +492,7 @@ pub(crate) async fn latest(
 }
 
 const CHAIN: &str = "WITH RECURSIVE chain AS (SELECT id,parent_id,1 AS depth FROM tasks WHERE id=$1 UNION ALL SELECT t.id,t.parent_id,c.depth+1 FROM tasks t JOIN chain c ON t.id=c.parent_id WHERE c.depth<10) SELECT id,parent_id FROM chain ORDER BY id";
-pub(crate) async fn history(
+pub async fn history(
     State(db): State<Database>,
     Path(id): Path<String>,
     uri: Uri,
@@ -536,7 +536,7 @@ pub(crate) async fn history(
     Ok(Json(json!(values)))
 }
 
-pub(crate) async fn history_values(
+pub async fn history_values(
     tx: &mut RequestTransaction,
     id: Uuid,
     origin: &str,
@@ -559,7 +559,7 @@ pub(crate) async fn history_values(
             "Gesprächsverlauf inzwischen geändert. Bitte neu laden.",
         ));
     }
-    let mut rows:Vec<SqlJson<Value>>=sqlx::query_scalar("WITH RECURSIVE chain AS (SELECT id,parent_id,prompt,result,state,history_snapshot,said,nullif(jsonb_strip_nulls(jsonb_build_object('woken',CASE WHEN jsonb_exists(engine_trace,'woken') THEN true END,'shortened',engine_trace->'shortened','fallback',CASE WHEN actor_id=lumen_uid() THEN engine_trace->'fallback' END,'stood_in',CASE WHEN actor_id=lumen_uid() THEN engine_trace->'stood_in' END)),'{}') AS engine_trace,1 AS depth FROM tasks WHERE id=$1 UNION ALL SELECT t.id,t.parent_id,t.prompt,t.result,t.state,t.history_snapshot,t.said,nullif(jsonb_strip_nulls(jsonb_build_object('woken',CASE WHEN jsonb_exists(t.engine_trace,'woken') THEN true END,'shortened',t.engine_trace->'shortened','fallback',CASE WHEN t.actor_id=lumen_uid() THEN t.engine_trace->'fallback' END,'stood_in',CASE WHEN t.actor_id=lumen_uid() THEN t.engine_trace->'stood_in' END)),'{}'),c.depth+1 FROM tasks t JOIN chain c ON t.id=c.parent_id WHERE c.depth<10) SELECT to_jsonb(chain)-'depth' FROM chain ORDER BY depth DESC")
+    let mut rows:Vec<SqlJson<Value>>=sqlx::query_scalar("WITH RECURSIVE chain AS (SELECT id,parent_id,prompt,result,state,history_snapshot,said,asked,nullif(jsonb_strip_nulls(jsonb_build_object('model',CASE WHEN actor_id=lumen_uid() THEN engine_trace->'model' END,'composed',CASE WHEN jsonb_exists_any(engine_trace,ARRAY['words','event_from']) THEN true END,'woken',CASE WHEN jsonb_exists(engine_trace,'woken') THEN true END,'waited',CASE WHEN actor_id=lumen_uid() AND jsonb_exists(engine_trace,'waited') THEN true END,'shortened',engine_trace->'shortened','fallback',CASE WHEN actor_id=lumen_uid() THEN engine_trace->'fallback' END,'stood_in',CASE WHEN actor_id=lumen_uid() THEN engine_trace->'stood_in' END)),'{}') AS engine_trace,1 AS depth FROM tasks WHERE id=$1 UNION ALL SELECT t.id,t.parent_id,t.prompt,t.result,t.state,t.history_snapshot,t.said,t.asked,nullif(jsonb_strip_nulls(jsonb_build_object('model',CASE WHEN t.actor_id=lumen_uid() THEN t.engine_trace->'model' END,'composed',CASE WHEN jsonb_exists_any(t.engine_trace,ARRAY['words','event_from']) THEN true END,'woken',CASE WHEN jsonb_exists(t.engine_trace,'woken') THEN true END,'waited',CASE WHEN t.actor_id=lumen_uid() AND jsonb_exists(t.engine_trace,'waited') THEN true END,'shortened',t.engine_trace->'shortened','fallback',CASE WHEN t.actor_id=lumen_uid() THEN t.engine_trace->'fallback' END,'stood_in',CASE WHEN t.actor_id=lumen_uid() THEN t.engine_trace->'stood_in' END)),'{}'),c.depth+1 FROM tasks t JOIN chain c ON t.id=c.parent_id WHERE c.depth<10) SELECT to_jsonb(chain)-'depth' FROM chain ORDER BY depth DESC")
         .bind(id).fetch_all(tx.connection()).await?;
     let mut values = rows
         .first()
@@ -581,7 +581,7 @@ pub(crate) async fn history_values(
     Ok(values)
 }
 
-pub(crate) async fn activity(
+pub async fn activity(
     State(db): State<Database>,
     Path(id): Path<String>,
     uri: Uri,
@@ -601,7 +601,7 @@ pub(crate) async fn activity(
     )))
 }
 
-pub(crate) async fn receipt(
+pub async fn receipt(
     State(db): State<Database>,
     Path(key): Path<String>,
     uri: Uri,

@@ -161,7 +161,7 @@ pub struct State {
     pub plan: Option<crate::update_window::Window>,
     /// The previous confirmation is part of the next offer, even after cancellation.
     pub offer_nonce: String,
-    /// Older Docker services only ever persisted manual bookings.
+    /// The booking, or else the last one, is the daily one. Older Docker services only ever persisted manual bookings.
     pub automatic_plan: bool,
     pub last_plan: Option<crate::update_window::Window>,
     pub outcome: String,
@@ -242,7 +242,6 @@ impl State {
             self.hold(sequence, false);
         }
         self.outcome = outcome.into();
-        self.automatic_plan = false;
     }
 
     // A return from an older release must not lift a hold on a newer one.

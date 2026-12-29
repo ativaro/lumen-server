@@ -508,20 +508,17 @@ async fn write(db: Database, request: Request, id: Option<Uuid>) -> Result<Json<
     .await
     .map(Json)
 }
-pub(crate) async fn create(
-    State(db): State<Database>,
-    request: Request,
-) -> Result<Json<Value>, ApiError> {
+pub async fn create(State(db): State<Database>, request: Request) -> Result<Json<Value>, ApiError> {
     write(db, request, None).await
 }
-pub(crate) async fn edit(
+pub async fn edit(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
     write(db, request, Some(id)).await
 }
-pub(crate) async fn read(
+pub async fn read(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
@@ -531,7 +528,7 @@ pub(crate) async fn read(
     tx.commit().await?;
     Ok(Json(value))
 }
-pub(crate) async fn content(
+pub async fn content(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
@@ -586,7 +583,7 @@ struct Status {
     done: bool,
     trashed: bool,
 }
-pub(crate) async fn status(
+pub async fn status(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     request: Request,

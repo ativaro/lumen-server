@@ -15,7 +15,7 @@ use uuid::Uuid;
 
 #[derive(Deserialize, Serialize, Default)]
 #[serde(default, deny_unknown_fields)]
-pub(crate) struct Search {
+pub struct Search {
     pub query: String,
     pub sender: String,
     pub recipient: String,
@@ -145,7 +145,7 @@ impl Search {
         }))
     }
 }
-pub(crate) async fn search(
+pub async fn search(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,

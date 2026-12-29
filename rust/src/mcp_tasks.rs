@@ -1079,7 +1079,7 @@ async fn proxy(
     .await
 }
 
-pub(crate) async fn vault_proxy(
+pub async fn vault_proxy(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     method: Method,
@@ -1088,7 +1088,7 @@ pub(crate) async fn vault_proxy(
 ) -> Result<Response<Body>, ApiError> {
     proxy(db, id, method, headers, body, "vault-mcp").await
 }
-pub(crate) async fn remote_proxy(
+pub async fn remote_proxy(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     method: Method,

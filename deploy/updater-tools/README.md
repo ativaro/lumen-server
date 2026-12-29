@@ -8,7 +8,7 @@ copied from images whose bundled dependencies failed the container scan.
 |---|---|---|
 | Docker CLI | `docker/cli` v29.9.3 | `29.9.3-lumen.3` |
 | Docker Compose | `docker/compose` v5.7.0 | `v5.7.0-lumen.4` |
-| restic | `restic/restic` v0.19.1 | `0.19.1-lumen.5` |
+| restic | `restic/restic` v0.19.1 | `0.19.1-lumen.6` |
 | kubectl | `kubernetes/kubernetes` v1.36.2 | `v1.36.2-lumen.1` |
 
 `kubectl` is what the service works with in a Kubernetes cluster. It is built from the release's own source archive,
@@ -32,9 +32,11 @@ go-jose 4.1.6, compression and OpenTelemetry dependencies. restic is built witho
 its optional self-update command and with its upstream `disable_grpc_modules`
 tag. Lumen owns release installation; restic does not download replacement code.
 
-restic is the one tool with a source change: `restic/expect-snapshots.patch` lets `prune` know how many snapshots there
-are. `prune` deletes what no listed snapshot uses, so a storage that answers one listing empty or short would cost the
-data of every snapshot it left out. The build of the image tries exactly that.
+restic is the one tool with a source change: `restic/expect-snapshots.patch` tells `prune` which snapshots there are.
+`prune` deletes what no listed snapshot uses, so a storage that answers one listing empty or short would cost the data of
+every snapshot it left out. The update service keeps the ID of every snapshot it has made or seen; `prune` loads each one
+a listing leaves out by its ID and removes nothing where that fails for another reason than the file being gone. The
+build of the image tries exactly that.
 
 The Go advisory for the old OpenPGP package is
 [GO-2026-5932](https://pkg.go.dev/vuln/GO-2026-5932). The fixed module separates

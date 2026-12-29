@@ -6,7 +6,7 @@ async page => {
   const file={id:'20000000-0000-4000-8000-000000000001',name:'Lumen Garantie.pdf',version:7};
   const available={id:'20000000-0000-4000-8000-000000000002',name:'Lumen neuer Beleg.pdf',version:3};
   const plain={id:'10000000-0000-4000-8000-000000000001',can_write:true,kind:'device',title:'Lumen Testgerät',provider:'',reference:'',starts:null,due:null,remind_days:30,notes:'',file_ids:[],linked_files:[],archived:false,revision:1};
-  const linked={...plain,id:'10000000-0000-4000-8000-000000000002',title:'Lumen Gerät mit Beleg',file_ids:[file.id],linked_files:[file]};
+  const linked={...plain,id:'10000000-0000-4000-8000-000000000002',title:'Lumen Gerät mit Beleg',due:'2027-06-30',file_ids:[file.id],linked_files:[file]};
   let device=true,areas=['household'],fileStatus=200,records=[plain,linked],holdFiles=false,releaseFiles;
   const profile=()=>({user:{id:'30000000-0000-4000-8000-000000000001',name:'Lumen QA',email:'fixture@example.test',admin:false,csrf:'synthetic',...(device?{device_kind:'mobile',capabilities:areas}:{})},can_create:true});
   page.setDefaultTimeout(12000);
@@ -56,6 +56,9 @@ async page => {
   const filesCount=()=>calls.filter(c=>c.path==='/api/files').length;
   // Actual App profile wiring: household alone never reads or selects Drive files.
   await page.goto(origin+'/?app=household&presentation=mobile');await title.waitFor();
+  // A due date in the list stands as the person writes dates, not as it is stored.
+  const due=page.locator('.household-due').first();await due.waitFor();
+  assert((await due.innerText()).includes('30.06.2027')&&!(await due.innerText()).includes('2027-06-30'),'Stored date in the list: '+await due.innerText());
   await page.getByText('Belege und Fristen bleiben in deinem persönlichen Haushalt. Eine Erinnerung daran gibt es nur, wenn du unter Routinen eine einrichtest oder Lumen sich selbst weckt; beides siehst du dort und kannst es beenden.',{exact:true}).waitFor();
   assert(await page.getByText(/bleiben in diesem Projekt/).count()===0,'Household copy still claims project ownership');
   await select('Lumen Testgerät');

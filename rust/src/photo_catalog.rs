@@ -1,4 +1,4 @@
-pub(crate) const FORMATS: &[(&str, &str)] = &[
+pub const FORMATS: &[(&str, &str)] = &[
     (".jpg", "image/jpeg"),
     (".jpeg", "image/jpeg"),
     (".png", "image/png"),
@@ -26,7 +26,7 @@ pub(crate) const FORMATS: &[(&str, &str)] = &[
     (".avi", "video/x-msvideo"),
     (".mkv", "video/x-matroska"),
 ];
-pub(crate) const ALIASES: &[(&str, &str)] = &[
+pub const ALIASES: &[(&str, &str)] = &[
     ("image/x-ms-bmp", "image/bmp"),
     ("image/x-tiff", "image/tiff"),
     ("image/dng", "image/x-adobe-dng"),
@@ -35,7 +35,7 @@ pub(crate) const ALIASES: &[(&str, &str)] = &[
     ("video/x-m4v", "video/mp4"),
 ];
 
-pub(crate) fn mimes() -> Vec<&'static str> {
+pub fn mimes() -> Vec<&'static str> {
     FORMATS
         .iter()
         .map(|v| v.1)
@@ -59,9 +59,9 @@ use sqlx::{Postgres, QueryBuilder, types::Json as SqlJson};
 use std::collections::HashMap;
 use uuid::Uuid;
 
-pub(crate) const CATALOG: &str = "f.current AND f.purpose='user' AND f.mime=ANY($2) AND lumen_photo_contains(f.data_owner,f.folder_id)";
-pub(crate) const ANALYSIS_MODEL: &str = "dlib-resnet-v1-siglip2-b16-224-v1";
-pub(crate) const CATEGORIES: &[&str] = &[
+pub const CATALOG: &str = "f.current AND f.purpose='user' AND f.mime=ANY($2) AND lumen_photo_contains(f.data_owner,f.folder_id)";
+pub const ANALYSIS_MODEL: &str = "dlib-resnet-v1-siglip2-b16-224-v1";
+pub const CATEGORIES: &[&str] = &[
     "pet",
     "vehicle",
     "food",
@@ -73,18 +73,18 @@ pub(crate) const CATEGORIES: &[&str] = &[
     "portrait",
     "screenshot",
 ];
-pub(crate) const ELIGIBLE: &str = "f.current AND f.purpose='user' AND f.mime=ANY($1) AND NOT f.trashed AND lumen_photo_contains(f.data_owner,f.folder_id)";
+pub const ELIGIBLE: &str = "f.current AND f.purpose='user' AND f.mime=ANY($1) AND NOT f.trashed AND lumen_photo_contains(f.data_owner,f.folder_id)";
 /// `ELIGIBLE` for queries over the whole library in a person's request: the folders are asked for once,
 /// not once per photo.
-pub(crate) const LISTED: &str = "f.current AND f.purpose='user' AND f.mime=ANY($1) AND NOT f.trashed AND f.folder_id=ANY(ARRAY(SELECT lumen_photo_folders()))";
+pub const LISTED: &str = "f.current AND f.purpose='user' AND f.mime=ANY($1) AND NOT f.trashed AND f.folder_id=ANY(ARRAY(SELECT lumen_photo_folders()))";
 
 /// A visible face of one of the people bound right after it, followed by `))`; on a query whose files are `f`.
 pub(crate) const FACE: &str = "EXISTS(SELECT 1 FROM photo_faces x WHERE x.file_id=f.id AND x.data_owner=f.data_owner AND NOT x.hidden AND x.person_id=ANY(";
 
-pub(crate) const PROJECTION: &str = "SELECT f.id,lumen_data_role(f.data_owner) IN ('manager','editor') AS can_write,f.name,f.mime,f.size,f.created,f.version,f.family,f.revision,f.folder_id,f.trashed,EXISTS(SELECT FROM file_favorites v WHERE v.family=f.family) AS favorite,p.width,p.height,p.metadata,p.processed_at,p.thumbnail_id IS NOT NULL AS ready FROM files f LEFT JOIN photos p ON p.file_id=f.id";
+pub const PROJECTION: &str = "SELECT f.id,lumen_data_role(f.data_owner) IN ('manager','editor') AS can_write,f.name,f.mime,f.size,f.created,f.version,f.family,f.revision,f.folder_id,f.trashed,EXISTS(SELECT FROM file_favorites v WHERE v.family=f.family) AS favorite,p.width,p.height,p.metadata,p.processed_at,p.thumbnail_id IS NOT NULL AS ready FROM files f LEFT JOIN photos p ON p.file_id=f.id";
 
-pub(crate) const CAPTURE_DAY: &str = "CASE WHEN left(p.metadata->>'captured_local',10) ~ '^[0-9]{4}[:-][0-9]{2}[:-][0-9]{2}$' AND pg_input_is_valid(replace(left(p.metadata->>'captured_local',10),':','-'),'date') THEN replace(left(p.metadata->>'captured_local',10),':','-')::date END";
-pub(crate) const SERIES: &str = "CASE WHEN p.metadata->>'captured_local' ~ '^[0-9]{4}[:-][0-9]{2}[:-][0-9]{2}[ T][0-9]{2}:[0-9]{2}:[0-9]{2}$' AND pg_input_is_valid(replace(left(p.metadata->>'captured_local',10),':','-') || substring(p.metadata->>'captured_local',11),'timestamp') THEN md5(jsonb_build_array(f.storage_target,f.folder_id,replace(left(p.metadata->>'captured_local',10),':','-') || replace(substring(p.metadata->>'captured_local',11),'T',' '),p.width,p.height,coalesce(p.metadata->>'make',''),coalesce(p.metadata->>'model',''))::text) END";
+pub const CAPTURE_DAY: &str = "CASE WHEN left(p.metadata->>'captured_local',10) ~ '^[0-9]{4}[:-][0-9]{2}[:-][0-9]{2}$' AND pg_input_is_valid(replace(left(p.metadata->>'captured_local',10),':','-'),'date') THEN replace(left(p.metadata->>'captured_local',10),':','-')::date END";
+pub const SERIES: &str = "CASE WHEN p.metadata->>'captured_local' ~ '^[0-9]{4}[:-][0-9]{2}[:-][0-9]{2}[ T][0-9]{2}:[0-9]{2}:[0-9]{2}$' AND pg_input_is_valid(replace(left(p.metadata->>'captured_local',10),':','-') || substring(p.metadata->>'captured_local',11),'timestamp') THEN md5(jsonb_build_array(f.storage_target,f.folder_id,replace(left(p.metadata->>'captured_local',10),':','-') || replace(substring(p.metadata->>'captured_local',11),'T',' '),p.width,p.height,coalesce(p.metadata->>'make',''),coalesce(p.metadata->>'model',''))::text) END";
 
 pub(crate) fn processor_ready() -> bool {
     let path = std::path::PathBuf::from(
@@ -101,7 +101,7 @@ pub(crate) fn ocr_ready() -> bool {
 
 /// The photo models are ready with their program (`lumen-photo-ai`), its ONNX Runtime library and the
 /// model files of the analysis or of editing.
-pub(crate) fn models_ready(editing: bool) -> bool {
+pub fn models_ready(editing: bool) -> bool {
     use std::path::PathBuf;
     let path = |variable: &str, fallback: &str| {
         PathBuf::from(std::env::var_os(variable).unwrap_or_else(|| fallback.into()))
@@ -131,7 +131,7 @@ pub(crate) fn models_ready(editing: bool) -> bool {
         && names.iter().all(|name| root.join(name).is_file())
 }
 
-pub(crate) async fn editing(
+pub async fn editing(
     State(db): State<Database>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
@@ -152,7 +152,7 @@ pub(crate) async fn editing(
     ))
 }
 
-pub(crate) async fn library(
+pub async fn library(
     State(db): State<Database>,
     uri: Uri,
     headers: HeaderMap,
@@ -375,7 +375,7 @@ pub(crate) async fn library(
     ))
 }
 
-pub(crate) async fn original(
+pub async fn original(
     tx: &mut crate::access::RequestTransaction,
     identity: Uuid,
 ) -> Result<Value, ApiError> {
@@ -405,7 +405,7 @@ pub(crate) async fn original(
     Ok(row)
 }
 
-pub(crate) async fn detail(
+pub async fn detail(
     State(db): State<Database>,
     uri: Uri,
     headers: HeaderMap,

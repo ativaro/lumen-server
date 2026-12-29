@@ -50,7 +50,7 @@ pub(crate) async fn locking(
     ))
 }
 
-pub(crate) async fn edit(
+pub async fn edit(
     State(db): State<Database>,
     Path((project, id)): Path<(String, String)>,
     request: Request,
@@ -173,7 +173,7 @@ struct Create {
     from_message: Option<Uuid>,
 }
 
-pub(crate) async fn create(
+pub async fn create(
     State(db): State<Database>,
     Path(project): Path<String>,
     request: Request,
@@ -305,7 +305,7 @@ pub(crate) async fn values(
         .collect())
 }
 
-pub(crate) async fn list(
+pub async fn list(
     State(db): State<Database>,
     Path(project): Path<String>,
     uri: Uri,
@@ -322,7 +322,7 @@ pub(crate) async fn list(
     Ok(Json(json!({"items":rows})))
 }
 
-pub(crate) async fn read(
+pub async fn read(
     State(db): State<Database>,
     Path((project, identity)): Path<(String, String)>,
     uri: Uri,
@@ -343,7 +343,7 @@ pub(crate) async fn read(
     Ok(Json(row))
 }
 
-pub(crate) async fn actions(
+pub async fn actions(
     State(db): State<Database>,
     Path(project): Path<String>,
     uri: Uri,

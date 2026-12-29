@@ -733,6 +733,21 @@ def test_pieces_working_side_by_side_count_against_the_one_rule_while_they_run(m
     assert failed["state"] == "failed" and "5 Millionen Token" in failed["error"], failed["error"]
 
 
+def test_a_subtask_near_a_limit_is_told_to_report_and_not_to_wake(monkeypatch, tmp_path, isolated_database, rust_server):
+    seen = {}
+
+    def answer(task):
+        from test_taskexec_tools import call, notices
+        task["_trace"]([message("part", 4_500_000)], "test/model")
+        seen["notices"] = notices(call(task["_native"], "lumen_tasks_list", {}, 9))
+        return ANSWER
+
+    client, user, main, made, _ = several(monkeypatch, tmp_path, orders=SIDE[:1], answer=answer)
+    native_worker.execute(made[0])
+    [notice] = seen["notices"]
+    assert "lumen_wake" not in notice and "report" in notice, notice
+
+
 def test_a_call_whose_outcome_is_unclear_is_never_made_again():
     client, user = account()
     main = running(client, user)

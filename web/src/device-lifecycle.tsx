@@ -84,6 +84,7 @@ export function DeviceLifecycle({ device, revoked, onChanged }: {
       <h3>{tr("Das fällt für diesen Desktop weg")}</h3>
       {data ? <ul>{data.capabilities.map(c => <li key={c}>{tr(deviceRights[c] ?? c)}</li>)}</ul> : !error && <p role="status">{tr("Datenübersicht wird geladen …")}</p>}
       <p>{tr("Der Desktop kann diese Serverfunktionen nicht mehr nutzen. Bereits gestartete Serveraufträge und serverseitige Automationen laufen weiter; prüfe sie bei Bedarf gesondert.")}</p>
+      <p>{tr("Noch nicht gesendete Chat-Nachrichten und Chat-Entwürfe auf diesem Gerät gehen dabei verloren.")}</p>
       <h3>{tr("Das bleibt erhalten")}</h3><p>{retained}</p>
       <p>{tr("Vorhandene Sicherungen bleiben auf dem Server. Das Gerät bleibt als verwaist sichtbar. Über Behalten, Wiederherstellen oder Löschen entscheidest du danach.")}</p>
       {error && <p role="alert">{error}</p>}

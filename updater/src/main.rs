@@ -6,6 +6,7 @@ mod meetings;
 mod model;
 #[path = "../../rust/src/object_format.rs"]
 mod object_format;
+mod remote;
 mod renewal;
 mod runtime;
 mod snapshot;
@@ -39,6 +40,9 @@ use tokio::{
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 enum Request {
+    Remote {
+        request: remote::Command,
+    },
     Status,
     PauseBackups,
     Backup {
@@ -109,11 +113,25 @@ async fn perform(
         Request::Policy { mode, hour } => {
             ensure!(hour < 24, "Ungültiges Wartungsfenster.");
             runtime.change(|s| {
+                // Nobody chose the hour of a daily installation: without that mode its miss says nothing. An hour
+                // chosen by hand stays reported.
+                if mode != Mode::Automatic && s.automatic_plan && s.outcome == "missed" {
+                    s.last_plan = None;
+                    s.outcome.clear();
+                    s.reason = None;
+                    if s.phase == "missed" {
+                        s.phase = "ready".into();
+                    }
+                }
                 s.mode = mode;
                 s.hour = hour;
             })
         }
-        Request::Status | Request::Check | Request::PauseBackups | Request::Backup { .. } => Ok(()),
+        Request::Remote { .. }
+        | Request::Status
+        | Request::Check
+        | Request::PauseBackups
+        | Request::Backup { .. } => Ok(()),
     }
 }
 
@@ -146,6 +164,15 @@ async fn failure(runtime: &Runtime, error: anyhow::Error) {
 }
 
 async fn answer(runtime: &Arc<Runtime>, request: Request) -> Value {
+    if let Request::Remote { request } = request {
+        return match runtime.remote_request(request).await {
+            Ok(data) => json!({"ok":true,"data":data}),
+            // Only fixed service text crosses the API. Never echo input, a
+            // filesystem path or the output of the provider program.
+            Err(e) => json!({"ok":false,"error":e.downcast_ref::<&'static str>().copied()
+                .unwrap_or("Die Änderung konnte nicht gespeichert werden. Prüfe den freien Speicherplatz.")}),
+        };
+    }
     if matches!(request, Request::Status) {
         json!({"ok": true, "data": runtime.status()})
     } else if runtime.state.lock().unwrap().phase == "recovery_failed" {
@@ -554,6 +581,7 @@ async fn run() -> Result<()> {
         .context("Befehl fehlt: configure, serve oder call")?;
     // These commands run in a short-lived container of their own, without the data folder.
     match command.as_str() {
+        "forward-web" => return remote::forward::run(&args.collect::<Vec<_>>()).await,
         "snapshot" => return snapshot::run(&args.collect::<Vec<_>>()).await,
         "spawn" => {
             let mut value = || args.next().context("Wert fehlt.");
@@ -686,6 +714,7 @@ async fn run() -> Result<()> {
                 tokio::spawn(network(tcp, token.into(), runtime.clone()));
             }
             tokio::spawn(finish(runtime.clone(), held));
+            runtime.resume_remote();
             tokio::spawn(scheduled(runtime.clone()));
             let mut end =
                 tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
@@ -847,6 +876,49 @@ mod tests {
             Runtime::open(runtime.root.clone()).unwrap().status()["mode"],
             "download"
         );
+        fs::remove_dir_all(&runtime.root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn leaving_the_daily_mode_takes_its_missed_hour_back() {
+        let runtime = data_folder("missed-daily", 1);
+        let missed = |daily: bool| {
+            runtime
+                .change(|s| {
+                    s.mode = if daily {
+                        Mode::Automatic
+                    } else {
+                        Mode::Download
+                    };
+                    s.automatic_plan = daily;
+                    s.plan = update_window::Window::new("p".into(), "offer".into(), None, 1, 4000);
+                })
+                .unwrap();
+            runtime.finish_plan("missed").unwrap();
+        };
+        let choose = async |mode| {
+            let request = Request::Policy { mode, hour: 4 };
+            assert_eq!(answer(&runtime, request).await["ok"], true);
+            let status = runtime.status();
+            (
+                status["outcome"].clone(),
+                status["phase"].clone(),
+                status["last_plan"].is_null(),
+            )
+        };
+        missed(true);
+        assert_eq!(
+            choose(Mode::Download).await,
+            (json!(""), json!("ready"), true)
+        );
+        // An hour somebody chose stays reported, also after a detour over the daily mode.
+        missed(false);
+        for mode in [Mode::Notify, Mode::Automatic, Mode::Notify] {
+            assert_eq!(
+                choose(mode).await,
+                (json!("missed"), json!("missed"), false)
+            );
+        }
         fs::remove_dir_all(&runtime.root).unwrap();
     }
 
@@ -1176,6 +1248,11 @@ if [ "$1" = check ] && [ -e ROOT/check-says ]; then cat ROOT/check-says >&2; exi
             fails(&runtime, true).await;
             assert_eq!(runtime.status()["phase"], "recovery_failed");
             assert!(marker.exists() && !calls(&runtime).contains(" up "));
+            // restic ran well here, so nothing else notes why.
+            let diagnosis =
+                fs::read_to_string(runtime.root.join("updater/diagnostic.json")).unwrap();
+            let missing = format!("restic lists no snapshot {}", "1".repeat(64));
+            assert!(diagnosis.contains(&missing), "{diagnosis}");
             assert!(
                 Runtime::open(runtime.root.clone())
                     .unwrap()
@@ -1249,6 +1326,27 @@ if [ "$1" = check ] && [ -e ROOT/check-says ]; then cat ROOT/check-says >&2; exi
     }
 
     #[tokio::test]
+    async fn a_full_disk_does_not_swallow_that_the_way_back_is_tried_again() {
+        let runtime = left_open("full-disk", after_the_backup());
+        // Neither the diagnosis nor the state can be written.
+        for name in ["diagnostic.new", "state.new"] {
+            fs::create_dir(runtime.root.join("updater").join(name)).unwrap();
+        }
+        runtime
+            .recovery_failure(&anyhow::anyhow!("no space left"))
+            .unwrap();
+        let status = runtime.status();
+        assert_eq!(status["phase"], "recovering");
+        assert!(
+            status["message"]
+                .as_str()
+                .unwrap()
+                .starts_with("Noch nicht gelungen.")
+        );
+        fs::remove_dir_all(&runtime.root).unwrap();
+    }
+
+    #[tokio::test]
     async fn only_a_backup_that_cannot_be_read_stops_the_way_back() {
         let runtime = left_open("unreadable", after_the_backup());
         fs::create_dir_all(runtime.root.join("db")).unwrap();
@@ -1261,6 +1359,12 @@ if [ "$1" = check ] && [ -e ROOT/check-says ]; then cat ROOT/check-says >&2; exi
         fails(&runtime, false).await;
         assert_eq!(runtime.status()["phase"], "recovery_failed");
         assert!(runtime.root.join("db").is_dir());
+        // The updates command sends a person to this file: what restic said is in it.
+        let diagnosis = fs::read_to_string(runtime.root.join("updater/diagnostic.json")).unwrap();
+        assert!(
+            diagnosis.contains("repository contains errors"),
+            "{diagnosis}"
+        );
         let worker = tokio::spawn(finish(runtime.clone(), None));
         tokio::time::sleep(Duration::from_millis(200)).await;
         worker.abort();
@@ -1491,3 +1595,6 @@ if [ "$1" = check ] && [ -e ROOT/check-says ]; then cat ROOT/check-says >&2; exi
         assert!(ask(probe.into()).await.starts_with("HTTP/1.1 200"));
     }
 }
+
+#[cfg(test)]
+mod remote_tests;

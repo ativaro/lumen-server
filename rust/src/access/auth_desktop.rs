@@ -105,10 +105,7 @@ async fn live_device(
         .ok_or(ApiError(StatusCode::FORBIDDEN, "Die App-Gerätefreigabe ist nicht verfügbar."))
 }
 
-pub(crate) async fn ticket(
-    State(db): State<Database>,
-    request: Request,
-) -> Result<Response, ApiError> {
+pub async fn ticket(State(db): State<Database>, request: Request) -> Result<Response, ApiError> {
     // The device token, or the person's own key of this desktop: the key marks the session as hers. A first proof
     // turns a stranger away before the body is read; the one the ticket rests on is made in the transaction that
     // writes it, so that a new pairing in between cannot leave a ticket marked by a key that is no longer valid.
@@ -153,10 +150,7 @@ fn has_session_cookie(headers: &HeaderMap) -> bool {
 
 /// A one-time ticket becomes a session that only its caller receives: with no caller it stays unused
 /// (`telemetry::with_the_page`).
-pub(crate) async fn exchange(
-    State(db): State<Database>,
-    request: Request,
-) -> Result<Response, ApiError> {
+pub async fn exchange(State(db): State<Database>, request: Request) -> Result<Response, ApiError> {
     crate::telemetry::with_the_page(exchange_run(db, request)).await
 }
 
@@ -231,10 +225,7 @@ async fn exchange_run(db: Database, request: Request) -> Result<Response, ApiErr
     ))
 }
 
-pub(crate) async fn renew(
-    State(db): State<Database>,
-    request: Request,
-) -> Result<Response, ApiError> {
+pub async fn renew(State(db): State<Database>, request: Request) -> Result<Response, ApiError> {
     // The device token alone: a renewal keeps the session as it was issued, seated or not.
     let (user, device, _) = device_user(&db, request.headers(), false).await?;
     let body = object(request, false).await?;

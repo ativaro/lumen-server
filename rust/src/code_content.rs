@@ -115,7 +115,7 @@ pub(crate) async fn device(
 }
 
 #[derive(Clone, Copy, Default)]
-pub(crate) struct Principal {
+pub struct Principal {
     pub device: Option<Uuid>,
     pub bound: bool,
 }
@@ -137,11 +137,7 @@ impl Principal {
         Ok(())
     }
     /// The picker also holds the plain device capability of a bound note, as Python's grant did.
-    pub(crate) async fn pick(
-        &self,
-        tx: &mut RequestTransaction,
-        kind: &str,
-    ) -> Result<(), ApiError> {
+    pub async fn pick(&self, tx: &mut RequestTransaction, kind: &str) -> Result<(), ApiError> {
         if self.bound && kind == "note" {
             self.area(tx, "notes").await.map_err(|e| {
                 if e.0 == StatusCode::FORBIDDEN {
@@ -156,7 +152,7 @@ impl Principal {
         }
         Ok(())
     }
-    pub(crate) async fn source(
+    pub async fn source(
         &self,
         tx: &mut RequestTransaction,
         kind: &str,
@@ -185,7 +181,7 @@ impl Principal {
     }
 }
 
-pub(crate) fn validate(blocks: &Value) -> Result<&Vec<Value>, ApiError> {
+pub fn validate(blocks: &Value) -> Result<&Vec<Value>, ApiError> {
     let blocks = blocks
         .as_array()
         .filter(|v| (1..=6).contains(&v.len()))
@@ -427,7 +423,7 @@ pub(crate) async fn resolve(
 }
 
 /// Resolves a selection; the picker keeps Python's selection errors and source grants.
-pub(crate) async fn select(
+pub async fn select(
     tx: &mut RequestTransaction,
     principal: Principal,
     blocks: &Value,

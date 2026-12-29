@@ -243,7 +243,7 @@ A wake-up with `on: external` needs an address and a key; the person sets them u
 ## Looking first, without a model, and running once by hand (2026-12-27)
 
 A routine or wake-up that starts by the clock (`interval`, `schedule`; `at`, `every`) may carry `routines.check_command`
-(migration 472): the field “Look first” in the editor, `check_command` of `lumen_routine_prepare`, `lumen_routine_edit`
+(migration 472): the field “Look first” in the editor (folded, optional), `check_command` of `lumen_routine_prepare`, `lumen_routine_edit`
 and `lumen_wake`. When the start is due, the server runs exactly this command on Lumen's computer (`rust/src/look.rs`),
 without a model or AI budget. With “Only when there is something new”, the clock skips even this command
 if there are no new events, except before the first automatic run of the day or after a failed or interrupted run.

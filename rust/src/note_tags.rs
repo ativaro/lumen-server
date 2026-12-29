@@ -419,7 +419,7 @@ fn tokens(text: &str) -> Vec<(Range<usize>, String)> {
     result
 }
 
-pub(crate) fn tags(text: &str) -> Vec<String> {
+pub fn tags(text: &str) -> Vec<String> {
     let mut values: Vec<_> = tokens(text).into_iter().map(|(_, v)| v).collect();
     if let Some(front) = front(text)
         && let Ok(meta) = metadata(&text[front.yaml])
@@ -596,10 +596,7 @@ struct Draft {
     tag: String,
     action: String,
 }
-pub(crate) async fn draft(
-    State(db): State<Database>,
-    request: Request,
-) -> Result<Json<Value>, ApiError> {
+pub async fn draft(State(db): State<Database>, request: Request) -> Result<Json<Value>, ApiError> {
     let (headers, value, slot) = crate::notes::browser_input(&db, request).await?;
     let draft: Draft = serde_json::from_value(value).map_err(|_| invalid())?;
     if draft.body.chars().count() > 200000

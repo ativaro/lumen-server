@@ -14,14 +14,14 @@ use sha2::{Digest, Sha256};
 use sqlx::types::Json as SqlJson;
 use uuid::Uuid;
 
-pub(crate) enum Access {
+pub enum Access {
     Read,
     Write,
     Owner,
     Membership,
 }
 
-pub(crate) async fn begin(
+pub async fn begin(
     db: &Database,
     headers: &HeaderMap,
     method: &Method,
@@ -38,7 +38,7 @@ fn stamp(value: &Value) -> Result<String, ApiError> {
     )
 }
 
-pub(crate) async fn overview(
+pub async fn overview(
     State(db): State<Database>,
     Query(input): Query<crate::calendar_read::CalendarList>,
     headers: HeaderMap,
@@ -93,7 +93,7 @@ pub(crate) async fn overview_in(
     Ok(items)
 }
 
-pub(crate) async fn guard(
+pub async fn guard(
     tx: &mut RequestTransaction,
     id: Uuid,
     access: Access,
@@ -181,11 +181,11 @@ const SHARE_CHANGED: ApiError = ApiError(
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Create {
+pub struct Create {
     id: Uuid,
     title: String,
 }
-pub(crate) async fn create(
+pub async fn create(
     State(db): State<Database>,
     headers: HeaderMap,
     Json(body): Json<Create>,
@@ -226,13 +226,13 @@ pub(crate) async fn create(
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Edit {
+pub struct Edit {
     revision: i32,
     title: String,
     #[serde(default)]
     archived: bool,
 }
-pub(crate) async fn edit(
+pub async fn edit(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
@@ -253,7 +253,7 @@ pub(crate) async fn edit(
     Ok(Json(calendar(row.0)))
 }
 
-pub(crate) async fn shares(
+pub async fn shares(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
@@ -297,7 +297,7 @@ pub(crate) async fn shares(
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Invite {
+pub struct Invite {
     email: String,
     #[serde(default = "reader")]
     role: String,
@@ -306,7 +306,7 @@ pub(crate) struct Invite {
 fn reader() -> String {
     "reader".into()
 }
-pub(crate) async fn invite(
+pub async fn invite(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
@@ -358,11 +358,11 @@ pub(crate) async fn invite(
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct ShareEdit {
+pub struct ShareEdit {
     role: String,
     revision: i32,
 }
-pub(crate) async fn edit_share(
+pub async fn edit_share(
     State(db): State<Database>,
     Path((id, grant)): Path<(Uuid, Uuid)>,
     headers: HeaderMap,
@@ -380,10 +380,10 @@ pub(crate) async fn edit_share(
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Revision {
+pub struct Revision {
     revision: i32,
 }
-pub(crate) async fn remove_share(
+pub async fn remove_share(
     State(db): State<Database>,
     Path((id, grant)): Path<(Uuid, Uuid)>,
     Query(body): Query<Revision>,
@@ -413,11 +413,11 @@ pub(crate) async fn remove_share(
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Membership {
+pub struct Membership {
     grant_id: Uuid,
     action: String,
 }
-pub(crate) async fn membership(
+pub async fn membership(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,

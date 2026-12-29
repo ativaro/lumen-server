@@ -12,6 +12,9 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
+/// How long one request waits for the account's turn behind another read or the background sync.
+pub(crate) const TURN: std::time::Duration = std::time::Duration::from_secs(30);
+
 pub(crate) async fn slot() -> Result<tokio::sync::SemaphorePermit<'static>, ApiError> {
     let busy = || {
         ApiError(
@@ -48,7 +51,7 @@ pub(crate) async fn state(
     Ok((row, cfg, target))
 }
 #[derive(Deserialize)]
-pub(crate) struct Window {
+pub struct Window {
     pub calendar: String,
     pub start: String,
     pub end: String,
@@ -88,12 +91,12 @@ pub(crate) async fn read(
     // As for mail: one request per person and per account at a time, everybody waits their turn behind the background
     // sync, and the sync holds the account's place itself and reads within its own bound.
     let sync = matches!(principal, Principal::Sync(_));
-    let seconds = match principal {
-        _ if sync => 0,
-        crate::mail_folders::Principal::Held(_) => 5,
-        _ => 30,
+    let wait = match principal {
+        _ if sync => std::time::Duration::ZERO,
+        crate::mail_folders::Principal::Held(_) => std::time::Duration::from_secs(5),
+        _ => TURN,
     };
-    let until = tokio::time::Instant::now() + std::time::Duration::from_secs(seconds);
+    let until = tokio::time::Instant::now() + wait;
     let (_slot, _guard, row, cfg, target, provider_token) = loop {
         // Only a caller that keeps a transaction open counts against the pool's places.
         let slot = if matches!(principal, crate::mail_folders::Principal::Held(_)) {
@@ -199,7 +202,7 @@ pub(crate) async fn read(
     tx.commit().await?;
     Ok(value)
 }
-pub(crate) async fn calendars(
+pub async fn calendars(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
@@ -213,7 +216,7 @@ pub(crate) async fn calendars(
     .await
     .map(Json)
 }
-pub(crate) async fn events(
+pub async fn events(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,

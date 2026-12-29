@@ -8,11 +8,14 @@ from pathlib import Path
 from uuid import uuid4
 
 import pytest
+from fastapi import HTTPException
 
 import notification_fixtures as notifications
 import tool_dispatch
 from database import connection
 from code_plans import node, plan
+from native_worker import running_task
+from test_chat_devices import phone_of, rights
 from test_chat_lumen import people  # noqa: F401
 from test_code_folder_triggers import folder, source, upload
 from test_code_runtime_v3 import entry
@@ -148,6 +151,20 @@ def test_her_yes_makes_the_change_of_the_tool_once(people, name):
     allowed_once(anna, ben, name, arguments, seen)
 
 
+def test_a_run_of_her_phone_steers_an_automation_only_with_code(people):
+    """The app asks her phone for Code as well as tasks before it stops a run of an automation: so does a run from there."""
+    _, anna, identity = phone_of("Anna")
+    arguments, seen = code_control(anna)
+    rights(anna.client, identity, ["tasks"])
+    with pytest.raises(HTTPException) as refused:
+        tool_dispatch.invoke(running_task(anna.account, identity), "lumen_code_control", arguments)
+    assert (refused.value.status_code, refused.value.detail) == (403, "Code ist für dieses Gerät nicht freigegeben.")
+    assert seen() == "running"
+    rights(anna.client, identity, ["code", "tasks"])
+    tool_dispatch.invoke(running_task(anna.account, identity), "lumen_code_control", arguments)
+    assert seen() == "paused"
+
+
 def speak(anna):
     return (dict(text="Guten Morgen", language="de"),
             lambda: count("SELECT count(*) n FROM tasks WHERE actor_id=%s AND kind='speech'", anna.account["id"]))
@@ -173,10 +190,6 @@ def test_her_yes_queues_the_transcription_of_her_recording_once(people, configur
 
 
 def test_a_foreign_recording_is_refused_before_asking_in_the_tools_own_words(people, configured):
-    from fastapi import HTTPException
-
-    from native_worker import running_task
-
     anna, ben, _ = people
     arguments = dict(file_id=recording_of(ben))
     with pytest.raises(HTTPException) as refused:

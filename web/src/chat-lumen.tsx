@@ -1,10 +1,10 @@
 // "@Lumen" in a chat: the text of the task her page makes of her words, and how her own runs show among the messages.
 // A run is an ordinary task; nobody else is shown it.
 import { useEffect, useRef, type RefObject } from "react";
-import { api, stateLabel, waitsForProvider, type Task } from "./api";
+import { api, stateLabel, waitsForProvider, type Task, needsAI } from "./api";
 import { useEngine } from "./engine-program";
 import { Answer } from "./answer";
-import { AgainButton, Shortened, useRerun } from "./conversations";
+import { AgainButton, ConnectAI, Shortened, useRerun } from "./conversations";
 import { Way } from "./chat-links";
 import { tr } from "./i18n";
 import { LumenHalo } from "./lumen-halo";
@@ -33,6 +33,8 @@ export type Run = {
   /** Set where this run failed or was stopped and may be repeated from here („Erneut versuchen“); `retried`: it was,
       and the new one stands in its place. */
   revision?: number | null; retried?: boolean;
+  /** Set by the page, not the server: files of her question are still on their way into the Drive. */
+  upload?: { progress?: string; stop?: () => void };
   /** The cards of this run that wait for her yes (their question) or that her yes carried out (a message sent, messages marked,
       a guest let in): `effect.line` says what was done; `effect.marked` are the messages it marked, `sent` the message it sent while it
       stands: the ways back. Missing in a session that cannot read her conversations. */
@@ -137,7 +139,13 @@ export function LumenRun({ chat, run, newest, turn, again, answer, take, unmark,
   const body = <>
     <Asked words={question} names={run.attachments} />
     {run.job ? <p className="muted">{fill("Auftrag „{0}“", run.job)}</p> : run.woken && <p className="muted">{tr("Automatisch fortgesetzt")}</p>}
-    {works(run) && <p role="status">{engine || tr(waitsForProvider(run) ? "Wartet auf das Modell" : "Lumen arbeitet …")}</p>}
+    {run.upload ? <div className="ch-uploading">
+      <progress className="ch-progress" max={100} value={parseInt(run.upload.progress ?? "0")} aria-label={tr("Hochladen")} />
+      {/* The column is read aloud as it changes: the bar carries how far it is. */}
+      <span aria-hidden="true">{run.upload.progress}</span>
+      {run.upload.stop && <button type="button" className="secondary" onClick={run.upload.stop}>{tr("Abbrechen")}</button>}
+    </div>
+      : works(run) && <p role="status">{engine || tr(waitsForProvider(run) ? "Wartet auf das Modell" : "Lumen arbeitet …")}</p>}
     {run.result && <Answer text={run.result} headings={3} />}
     {run.cards?.map(card => card.effect?.notice && <p role="status" key={card.id}>{card.effect.notice}</p>)}
     <Shortened task={run}/>
@@ -149,6 +157,7 @@ export function LumenRun({ chat, run, newest, turn, again, answer, take, unmark,
     {run.steps == null && !!run.waiting && <p role="status">{tr("Wartet auf deine Erlaubnis im Browser oder am Handy")}</p>}
     {/* A run that was repeated stands only for what it still asks. */}
     {!works(run) && !asks && !run.result && !run.steps && !run.waiting && !run.retried && <p role="status">{tr(run.error || stateLabel(run))}</p>}
+    {needsAI(run) && !run.retried && <ConnectAI />}
     {/* In the Lumen column, at its last answer, as in the conversation page. */}
     {again && !!run.revision && <AgainButton run={() => rerun({ id: run.task, revision: run.revision! }).then(changed, failed)} />}
     {run.task && <div className="ch-lumenacts">

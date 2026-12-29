@@ -532,14 +532,19 @@ pub(crate) async fn insert(
     }
     pin_zone(tx, &mut body.definition, None).await?;
     bindings(origin, tx, &body, None).await?;
-    let plan_version = truthy(&body.definition, "flow")
+    let blocks = truthy(&body.definition, "flow")
         .as_deref()
         .map(version)
-        .transpose()?;
-    let row: SqlJson<Value> = sqlx::query_scalar("INSERT INTO code_library(id,owner_id,kind,title,description,definition,project_id,surely_hers) VALUES($1,lumen_uid(),$2,$3,$4,$5,$6,$7) RETURNING to_jsonb(code_library)-'owner_id'")
-        .bind(id.unwrap_or_else(Uuid::new_v4)).bind(&body.kind).bind(&body.title).bind(&body.description).bind(SqlJson(Value::Object(body.definition))).bind(body.project_id).bind(surely_hers)
+        .transpose()?
+        .is_some_and(|v| v == 3);
+    let zone = match blocks {
+        true => Some(crate::code_workflow::zone_name(tx, None).await?),
+        false => None,
+    };
+    let row: SqlJson<Value> = sqlx::query_scalar("INSERT INTO code_library(id,owner_id,kind,title,description,definition,project_id,surely_hers,condition_zone) VALUES($1,lumen_uid(),$2,$3,$4,$5,$6,$7,$8) RETURNING to_jsonb(code_library)-'owner_id'")
+        .bind(id.unwrap_or_else(Uuid::new_v4)).bind(&body.kind).bind(&body.title).bind(&body.description).bind(SqlJson(Value::Object(body.definition))).bind(body.project_id).bind(surely_hers).bind(zone)
         .fetch_one(tx.connection()).await?;
-    if plan_version.is_some_and(|v| v == 3) {
+    if blocks {
         reset_trigger(tx, identity(row.0["id"].as_str().unwrap_or(""))?, 1).await?;
     }
     Ok(crate::drive::public_row(row))
@@ -656,7 +661,7 @@ async fn current(db: &Database, tx: &mut RequestTransaction) -> Result<(), ApiEr
     Ok(())
 }
 
-pub(crate) async fn create(
+pub async fn create(
     State(db): State<Database>,
     Query(params): Query<HashMap<String, String>>,
     request: Request,
@@ -740,10 +745,7 @@ fn template(value: &Value) -> Result<Map<String, Value>, ApiError> {
     Ok(body)
 }
 
-pub(crate) async fn import(
-    State(db): State<Database>,
-    request: Request,
-) -> Result<Json<Value>, ApiError> {
+pub async fn import(State(db): State<Database>, request: Request) -> Result<Json<Value>, ApiError> {
     let (headers, uri, value) = input(&db, request, Route::Import).await?;
     let body = template(&value)?;
     let mut tx = begin(&db, &headers, &Method::POST, &uri, Route::Import).await?;
@@ -753,7 +755,7 @@ pub(crate) async fn import(
     Ok(Json(row))
 }
 
-pub(crate) async fn from_task(
+pub async fn from_task(
     State(db): State<Database>,
     Path(id): Path<String>,
     request: Request,
@@ -972,7 +974,11 @@ pub(crate) async fn edit_in(
         pin_zone(tx, &mut body.definition, Some(&old["definition"])).await?;
     }
     bindings(Some(origin), tx, &body, Some(&old)).await?;
-    let new_version = new_flow.as_deref().map(version).transpose()?;
+    let blocks = new_flow
+        .as_deref()
+        .map(version)
+        .transpose()?
+        .is_some_and(|v| v == 3);
     if archived || old["archived"] == true {
         let new_routine = body
             .definition
@@ -988,6 +994,11 @@ pub(crate) async fn edit_in(
                 .bind(identity(&routine)?).execute(tx.connection()).await?;
         }
     }
+    // A saved flow takes the zone of who saves it; a new name, a star or the bin leaves the one it has.
+    let zone = match blocks && truthy(&body.definition, "flow") != old_flow {
+        true => Some(crate::code_workflow::zone_name(tx, None).await?),
+        false => None,
+    };
     let rewritten = mark_foreign(&old["definition"], &mut body.definition, foreign);
     // A run and its trigger read the definition and whether the entry is archived, never its name, description, project
     // or star: a save that leaves those two as they are breaks nothing off.
@@ -1007,18 +1018,18 @@ pub(crate) async fn edit_in(
             .await?;
         return Ok(());
     }
-    let saved: i64 = sqlx::query_scalar("UPDATE code_library SET title=$1,description=$2,definition=$3,project_id=$4,favorite=$5,archived=$6,surely_hers=surely_hers AND NOT $8,revision=revision+1,updated=now() WHERE id=$7 RETURNING revision::bigint")
-        .bind(&body.title).bind(&body.description).bind(SqlJson(Value::Object(body.definition.clone()))).bind(body.project_id).bind(favorite).bind(archived).bind(id).bind(rewritten)
+    let saved: i64 = sqlx::query_scalar("UPDATE code_library SET title=$1,description=$2,definition=$3,project_id=$4,favorite=$5,archived=$6,surely_hers=surely_hers AND NOT $8,condition_zone=coalesce($9,condition_zone),revision=revision+1,updated=now() WHERE id=$7 RETURNING revision::bigint")
+        .bind(&body.title).bind(&body.description).bind(SqlJson(Value::Object(body.definition.clone()))).bind(body.project_id).bind(favorite).bind(archived).bind(id).bind(rewritten).bind(zone)
         .fetch_one(tx.connection()).await?;
     if same_flow {
         carry_over(tx, id, revision, saved).await?;
-    } else if new_version.is_some_and(|v| v == 3) {
+    } else if blocks {
         reset_trigger(tx, id, saved).await?;
     }
     Ok(())
 }
 
-pub(crate) async fn edit(
+pub async fn edit(
     State(db): State<Database>,
     Path(id): Path<String>,
     request: Request,

@@ -161,14 +161,14 @@ async fn task_in(
     .await
 }
 
-pub(crate) async fn task_plan(
+pub async fn task_plan(
     State(db): State<Database>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
     task_write(db, request, None).await
 }
 
-pub(crate) async fn task_automation(
+pub async fn task_automation(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     request: Request,
@@ -260,10 +260,7 @@ pub(crate) async fn begin(
     crate::code_library::authority(&mut tx).await?;
     Ok(tx)
 }
-pub(crate) async fn create(
-    State(db): State<Database>,
-    request: Request,
-) -> Result<Json<Value>, ApiError> {
+pub async fn create(State(db): State<Database>, request: Request) -> Result<Json<Value>, ApiError> {
     let (headers, value, slot) = crate::notes::input(
         &db,
         request,
@@ -284,13 +281,13 @@ pub(crate) async fn create(
     .map(Json)
 }
 #[derive(Default, Deserialize)]
-pub(crate) struct List {
+pub struct List {
     #[serde(default)]
     offset: i64,
     #[serde(default)]
     archived: bool,
 }
-pub(crate) async fn list(
+pub async fn list(
     State(db): State<Database>,
     Query(query): Query<List>,
     headers: HeaderMap,
@@ -300,7 +297,7 @@ pub(crate) async fn list(
     tx.commit().await?;
     Ok(Json(value))
 }
-pub(crate) async fn detail(
+pub async fn detail(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,

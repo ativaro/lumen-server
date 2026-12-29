@@ -64,7 +64,7 @@ pub(crate) async fn valid_reference(tx: &mut RequestTransaction, id: Uuid) -> Re
     Ok(())
 }
 #[derive(Deserialize)]
-pub(crate) struct Page {
+pub struct Page {
     #[serde(default = "inbox")]
     folder: String,
     #[serde(default)]
@@ -73,7 +73,7 @@ pub(crate) struct Page {
 fn inbox() -> String {
     "INBOX".into()
 }
-pub(crate) async fn status(
+pub async fn status(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
@@ -129,7 +129,7 @@ pub(crate) async fn status(
     tx.commit().await?;
     Ok(Json(result))
 }
-pub(crate) async fn request(
+pub async fn request(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,

@@ -9,81 +9,9 @@ use axum::{
 use serde_json::{Value, json};
 use sqlx::Row;
 
+pub use lumen_backend::api::{ApiError, invalid};
+
 use crate::access::{Database, Device, Error, Scope};
-
-pub struct ApiError(pub StatusCode, pub &'static str);
-
-/// An error whose text arrived at run time (a native route's or the private runtime's own
-/// bounded detail). Each distinct text is kept once for the life of the process.
-pub(crate) fn carried(status: StatusCode, detail: &str, fallback: &'static str) -> ApiError {
-    static TEXTS: std::sync::Mutex<std::collections::BTreeSet<&'static str>> =
-        std::sync::Mutex::new(std::collections::BTreeSet::new());
-    let Ok(mut texts) = TEXTS.lock() else {
-        return ApiError(status, fallback);
-    };
-    if let Some(known) = texts.get(detail) {
-        return ApiError(status, known);
-    }
-    // 4,096 distinct texts of at most 2,000 characters; beyond that the fallback.
-    if detail.is_empty() || detail.chars().count() > 2000 || texts.len() >= 4096 {
-        return ApiError(status, fallback);
-    }
-    let kept: &'static str = Box::leak(detail.to_owned().into_boxed_str());
-    texts.insert(kept);
-    ApiError(status, kept)
-}
-
-impl From<lumen_engine::Error> for ApiError {
-    fn from(error: lumen_engine::Error) -> Self {
-        Self(error.0, error.1)
-    }
-}
-impl From<Error> for ApiError {
-    fn from(value: Error) -> Self {
-        let (status, detail) = value.response();
-        Self(status, detail)
-    }
-}
-impl From<sqlx::Error> for ApiError {
-    fn from(error: sqlx::Error) -> Self {
-        crate::telemetry::database_failure(&error);
-        Error::Database.into()
-    }
-}
-impl IntoResponse for ApiError {
-    fn into_response(self) -> Response {
-        // A busy authority or a transient database wait: the caller may simply try again.
-        let busy = self.1 == crate::task_read::BUSY
-            || (self.0 == StatusCode::SERVICE_UNAVAILABLE
-                && self.1 == crate::document_source::BUSY)
-            || (self.0 == StatusCode::SERVICE_UNAVAILABLE
-                && self.1 == "Der Dienst ist vorübergehend nicht verfügbar.");
-        let mut response = (
-            self.0,
-            [("cache-control", "no-store")],
-            Json(json!({"detail":self.1})),
-        )
-            .into_response();
-        if busy {
-            response
-                .headers_mut()
-                .insert("retry-after", "1".parse().expect("constant header"));
-        }
-        response
-    }
-}
-pub(crate) fn invalid() -> ApiError {
-    ApiError(
-        StatusCode::UNPROCESSABLE_ENTITY,
-        "Bitte prüfe deine Eingaben.",
-    )
-}
-
-impl IntoResponse for Error {
-    fn into_response(self) -> Response {
-        ApiError::from(self).into_response()
-    }
-}
 
 pub fn router(database: Database) -> Router {
     #[cfg(debug_assertions)]
@@ -658,7 +586,7 @@ pub fn router(database: Database) -> Router {
         )
         .route(
             "/api/infrastructure/tasks",
-            axum::routing::post(crate::infrastructure::start),
+            axum::routing::post(crate::infrastructure::start_route),
         )
         .route(
             "/api/infrastructure/systems/{id}/metrics",
@@ -1091,6 +1019,10 @@ pub fn router(database: Database) -> Router {
         .route(
             "/api/meetings/{meeting}/recording/{id}/finish",
             axum::routing::post(crate::meeting_recording::finish),
+        )
+        .route(
+            "/api/meetings/{meeting}/answer",
+            axum::routing::post(crate::chat_meetings::reply),
         )
         .route(
             "/api/meetings/{meeting}/later",
@@ -2169,10 +2101,6 @@ pub fn router(database: Database) -> Router {
             axum::routing::post(crate::calendar_series::undo),
         )
         .route(
-            "/api/calendar/local/{identity}/proposals",
-            axum::routing::post(crate::calendar_proposals::propose_local),
-        )
-        .route(
             "/api/calendar/invitations/preview",
             axum::routing::post(crate::calendar_invitations::preview),
         )
@@ -2185,14 +2113,8 @@ pub fn router(database: Database) -> Router {
             axum::routing::post(crate::calendar_invitations::draft),
         )
         .route(
-            "/api/calendar/local/{identity}/events/{event}/proposals",
-            axum::routing::post(crate::calendar_proposals::propose_change),
-        )
-        .route(
             "/api/calendar/proposals",
-            get(crate::calendar_proposals::list)
-                .post(crate::calendar_proposals::propose_external)
-                .head(not_allowed),
+            get(crate::calendar_proposals::list).head(not_allowed),
         )
         .route(
             "/api/calendar/proposals/{identity}/approve",
@@ -3035,6 +2957,10 @@ pub fn router(database: Database) -> Router {
                 .head(not_allowed),
         )
         .route(
+            "/api/server-remote",
+            axum::routing::post(crate::access::server_addresses::remote::page),
+        )
+        .route(
             "/api/server-updates",
             get(crate::server_updates::status)
                 .post(crate::server_updates::action)
@@ -3543,3 +3469,6 @@ async fn profile(database: &Database, headers: &HeaderMap) -> Result<Value, Erro
     request.commit().await?;
     Ok(value)
 }
+
+#[cfg(all(test, debug_assertions))]
+mod tests;

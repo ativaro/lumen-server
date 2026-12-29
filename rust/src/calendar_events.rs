@@ -40,10 +40,10 @@ impl Default for Recurrence {
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Event {
-    pub(crate) id: Uuid,
+pub struct Event {
+    pub id: Uuid,
     #[serde(default = "one")]
-    pub(crate) revision: i32,
+    pub revision: i32,
     title: String,
     start: Value,
     end: Value,
@@ -140,7 +140,7 @@ fn moment(value: &Value, zone: &TimeZone, local: bool) -> Result<Moment, ApiErro
 }
 
 impl Event {
-    pub(crate) fn from_payload(payload: &Value, id: Uuid, revision: i32) -> Result<Self, ApiError> {
+    pub fn from_payload(payload: &Value, id: Uuid, revision: i32) -> Result<Self, ApiError> {
         let mut value = payload
             .as_object()
             .ok_or_else(invalid)?
@@ -152,11 +152,11 @@ impl Event {
         value.insert("revision".into(), json!(revision));
         serde_json::from_value(value.into()).map_err(|_| invalid())
     }
-    pub(crate) fn normalized(self) -> Result<Self, ApiError> {
+    pub fn normalized(self) -> Result<Self, ApiError> {
         let (id, revision, payload, _, _) = self.payload()?;
         Self::from_payload(&payload, id, revision)
     }
-    pub(crate) fn payload(self) -> Result<(Uuid, i32, Value, String, String), ApiError> {
+    pub fn payload(self) -> Result<(Uuid, i32, Value, String, String), ApiError> {
         self.payload_with_title_limit(200)
     }
     pub(crate) fn payload_with_title_limit(
@@ -254,11 +254,12 @@ const CHANGED: ApiError = ApiError(
     "Termin inzwischen geändert. Bitte neu laden.",
 );
 const MISSING: ApiError = ApiError(StatusCode::NOT_FOUND, "Termin nicht gefunden.");
-pub(crate) async fn row(
+pub async fn row(
     tx: &mut RequestTransaction,
     calendar: Uuid,
     id: Uuid,
 ) -> Result<Option<Value>, ApiError> {
+    crate::chat_meeting_dates::chat_first(tx, id).await?;
     let row: Option<SqlJson<Value>> = sqlx::query_scalar(
         "SELECT to_jsonb(e) FROM inbox_calendar_events e WHERE id=$1 AND calendar_id=$2 FOR UPDATE",
     )
@@ -268,10 +269,10 @@ pub(crate) async fn row(
     .await?;
     Ok(row.map(crate::drive::public_row))
 }
-pub(crate) fn public(row: &Value, actor: Uuid) -> Result<Value, ApiError> {
+pub fn public(row: &Value, actor: Uuid) -> Result<Value, ApiError> {
     crate::calendar_read::public(row, &row["payload"], actor)
 }
-pub(crate) async fn save(
+pub async fn save(
     tx: &mut RequestTransaction,
     calendar: Uuid,
     event: Event,
@@ -352,7 +353,7 @@ pub(crate) async fn save(
     }
 }
 
-pub(crate) async fn create(
+pub async fn create(
     State(db): State<Database>,
     Path(calendar): Path<Uuid>,
     headers: HeaderMap,
@@ -363,7 +364,7 @@ pub(crate) async fn create(
     tx.commit().await?;
     Ok(Json(value))
 }
-pub(crate) async fn edit(
+pub async fn edit(
     State(db): State<Database>,
     Path((calendar, id)): Path<(Uuid, Uuid)>,
     headers: HeaderMap,
@@ -380,7 +381,7 @@ pub(crate) async fn edit(
     tx.commit().await?;
     Ok(Json(value))
 }
-pub(crate) async fn detail(
+pub async fn detail(
     State(db): State<Database>,
     Path((calendar, id)): Path<(Uuid, Uuid)>,
     headers: HeaderMap,
@@ -404,7 +405,7 @@ pub(crate) async fn detail(
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Revision {
+pub struct Revision {
     revision: i32,
 }
 async fn trash_change(
@@ -466,7 +467,7 @@ pub(crate) async fn move_to_bin(
     crate::events::account(tx, "calendar.changed", json!({"id":calendar})).await?;
     Ok(result)
 }
-pub(crate) async fn remove(
+pub async fn remove(
     State(db): State<Database>,
     Path((calendar, id)): Path<(Uuid, Uuid)>,
     Query(body): Query<Revision>,
@@ -474,7 +475,7 @@ pub(crate) async fn remove(
 ) -> Result<Json<Value>, ApiError> {
     trash_change(db, calendar, id, headers, body.revision, false).await
 }
-pub(crate) async fn restore(
+pub async fn restore(
     State(db): State<Database>,
     Path((calendar, id)): Path<(Uuid, Uuid)>,
     headers: HeaderMap,
@@ -483,10 +484,10 @@ pub(crate) async fn restore(
     trash_change(db, calendar, id, headers, body.revision, true).await
 }
 #[derive(Deserialize)]
-pub(crate) struct Page {
+pub struct Page {
     after: Option<Uuid>,
 }
-pub(crate) async fn bin(
+pub async fn bin(
     State(db): State<Database>,
     Path(calendar): Path<Uuid>,
     Query(page): Query<Page>,

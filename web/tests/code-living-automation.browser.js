@@ -46,10 +46,21 @@ async (page, origin) => {
   });
   const button=(text,root=page)=>root.getByRole('button',{name:text,exact:true});
   const nav=page.getByRole('navigation',{name:'Sammlungsbereiche'});
+  const editor=page.locator('.lc-living-editor');
+  const sentence=async()=>(await editor.locator('.ls-prose').innerText()).replace(/\s+/g,' ');
+  // The sentence is one sentence: each language puts its parts where they belong.
+  await page.goto(origin+'/?app=code');
+  await page.evaluate(()=>localStorage.setItem('lumen-language','en'));
+  await page.reload();
+  await button('Create automation').click();
+  await editor.waitFor();
+  check((await sentence()).startsWith('On demand, Lumen should use the supplied text and notify me.'),'English sentence: '+await sentence());
+  await page.screenshot({path:'output/playwright/sentence-en.png'});
+  await page.evaluate(()=>localStorage.setItem('lumen-language','de'));
   await page.goto(origin+'/?app=code');
   await button('Automation erstellen').click();
-  const editor=page.locator('.lc-living-editor');
   await editor.waitFor();
+  check((await sentence()).startsWith('Auf Knopfdruck soll Lumen den eingegebenen Text verwenden und mir Bescheid geben.'),'German sentence: '+await sentence());
   check((await nav.getByRole('button').allTextContents()).join('|')==='Werkzeuge|Automationen|Code-Projekte|Eigene Dienste ','side navigation');
   await button('Routinen').waitFor();
   check(creates===0,'opening editor must not create an empty entry');
@@ -65,6 +76,7 @@ async (page, origin) => {
   acknowledgeCreate();
   await editor.getByText('Pausiert · Gespeichert',{exact:true}).waitFor();
   check(creates===1&&updates===1&&entry.description==='mein Team informiert ist','edits during save survived');
+  check((await sentence()).includes('mir Bescheid geben, damit mein Team informiert ist.'),'purpose in the sentence: '+await sentence());
   await button('mir Bescheid geben',editor).click();
   const dialog=page.locator('.ls-dialog[open]');
   const search=dialog.getByRole('searchbox');await search.fill('Zusammenfassen');
@@ -121,6 +133,28 @@ async (page, origin) => {
     await page.setViewportSize({width,height:940});
     check(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),'overflow of the waiting run at '+width);
     await page.screenshot({path:`output/playwright/waiting-${width}.png`});
+  }
+  // With a condition and two actions the English sentence is still one sentence in its own order.
+  const long=JSON.parse(entry.definition.flow),row=(n,kind,title,config='')=>({id:String(n).repeat(32),kind,title,config});
+  long.nodes=[long.nodes[0],row(7,'condition','Bedingung prüfen',JSON.stringify({field:'text',op:'contains',value:'offer'})),row(8,'ai','Zusammenfassen'),row(9,'notify','Mich informieren')];
+  entry={...entry,description:'my team is informed',definition:{flow:JSON.stringify(long)}};trigger.enabled=false;
+  await page.evaluate(()=>localStorage.setItem('lumen-language','en'));
+  await page.goto(origin+'/?app=code');
+  await page.locator('[data-select-entry]').first().click();await editor.locator('.ls-prose').waitFor();
+  const english=await sentence();
+  check(/^Every day at .*, Lumen should use the supplied text and summarize and then notify me, only if .*offer.*, so that my team is informed\./.test(english),'English long sentence: '+english);
+  // A condition on the weekday names its zone where that is not the browser's: the remembered one, else the old one.
+  const here=await page.evaluate(()=>Intl.DateTimeFormat().resolvedOptions().timeZone),away=here==='Asia/Kolkata'?'Asia/Tokyo':'Asia/Kolkata';
+  const said=editor.getByText('Time and weekday in conditions are read in the');
+  long.nodes[1].config=JSON.stringify({field:'weekday',op:'equals',value:0});
+  const mail={kind:'message',text:'',trigger:{kind:'message',account_id:id,mailbox:'INBOX',sender:''}};
+  for(const [own,source,zone] of [[away,{kind:'text',text:''},away],[here,{kind:'text',text:''},''],[null,mail,here==='UTC'?'':'UTC']]){
+    long.nodes[0].config=JSON.stringify(source);
+    entry={...entry,condition_zone:own,definition:{flow:JSON.stringify(long)}};
+    await page.goto(origin+'/?app=code');
+    await page.locator('[data-select-entry]').first().click();await editor.locator('.ls-prose').waitFor();
+    if(zone){await said.filter({hasText:' '+zone+' time zone.'}).waitFor();await page.screenshot({path:`output/playwright/condition-zone-${own||'old'}.png`.replace('Asia/',''),fullPage:true});}
+    else check(await said.count()===0,'the browser zone is not named');
   }
   return {creates,updates,activation,errors};
 }

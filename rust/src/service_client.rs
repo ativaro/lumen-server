@@ -206,7 +206,7 @@ impl Authority for Gate {
 }
 
 /// An initialized client of one connection.
-pub(crate) struct Service {
+pub struct Service {
     pub(crate) row: Value,
     client: Client,
     gate: Arc<Gate>,
@@ -289,7 +289,7 @@ impl Service {
     }
 
     /// Every tool the service offers, with its annotations. A call by name needs no list.
-    pub(crate) async fn tools(&mut self) -> Result<Vec<Value>, ApiError> {
+    pub async fn tools(&mut self) -> Result<Vec<Value>, ApiError> {
         self.client.catalogue().await
     }
 
@@ -387,7 +387,7 @@ async fn usable(
 
 /// The connection `service` of `user`, for one piece of work of an app. The app has checked that the person may use
 /// it here; the service's sign-in is renewed now if it has to be, so a `Service` is not kept for later.
-pub(crate) async fn connect(db: &Database, user: Uuid, service: Uuid) -> Result<Service, ApiError> {
+pub async fn connect(db: &Database, user: Uuid, service: Uuid) -> Result<Service, ApiError> {
     let owned = db.clone();
     let current: Current = Arc::new(move |expected| {
         let db = owned.clone();

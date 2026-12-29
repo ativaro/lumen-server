@@ -13,7 +13,7 @@ use sqlx::types::Json;
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
-pub(crate) async fn search(
+pub async fn search(
     State(db): State<Database>,
     uri: Uri,
     headers: HeaderMap,
@@ -412,11 +412,7 @@ pub(crate) fn area(kind: &str) -> Result<&'static str, ApiError> {
     }
 }
 
-pub(crate) async fn require(
-    tx: &mut RequestTransaction,
-    kind: &str,
-    id: Uuid,
-) -> Result<(), ApiError> {
+pub async fn require(tx: &mut RequestTransaction, kind: &str, id: Uuid) -> Result<(), ApiError> {
     let mut area = area(kind)?;
     let grants = tx.project_resource_grants().await?;
     if tx.session.device.phone_like() && matches!(kind, "file" | "folder") {
@@ -445,7 +441,7 @@ pub(crate) async fn require(
     Ok(())
 }
 
-pub(crate) async fn resolve(
+pub async fn resolve(
     tx: &mut RequestTransaction,
     references: &[(String, Uuid)],
 ) -> Result<HashMap<(String, Uuid), Value>, ApiError> {

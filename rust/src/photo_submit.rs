@@ -304,7 +304,7 @@ async fn mobile(tx: &mut RequestTransaction, origin: &str) -> Result<(), ApiErro
 }
 
 /// The reviewed Mobile route grants (always including `tasks`) and the live current session.
-pub(crate) async fn mobile_grants(
+pub async fn mobile_grants(
     tx: &mut RequestTransaction,
     origin: &str,
     areas: &[&str],
@@ -380,10 +380,7 @@ async fn latest_preview(
         .bind(id).bind(active_only).fetch_optional(tx.connection()).await.map_err(Into::into)
 }
 
-pub(crate) async fn create(
-    State(db): State<Database>,
-    request: Request,
-) -> Result<Json<Value>, ApiError> {
+pub async fn create(State(db): State<Database>, request: Request) -> Result<Json<Value>, ApiError> {
     let uri = request.uri().clone();
     let headers = request.headers().clone();
     let mut access = db
@@ -545,7 +542,7 @@ pub(crate) async fn create(
     Ok(Json(result))
 }
 
-pub(crate) async fn import_start(
+pub async fn import_start(
     State(db): State<Database>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
@@ -675,7 +672,7 @@ pub(crate) async fn import_source(
     Ok(owner)
 }
 
-pub(crate) async fn compare(
+pub async fn compare(
     State(db): State<Database>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {

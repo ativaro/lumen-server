@@ -516,7 +516,7 @@ struct Stream {
     unsent: Vec<i64>,
     door: Door,
 }
-pub(crate) async fn stream(
+pub async fn stream(
     State(db): State<Database>,
     uri: Uri,
     headers: HeaderMap,

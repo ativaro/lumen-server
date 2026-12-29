@@ -102,7 +102,7 @@ fn nearby(cells: &Cells, latitude: f64, longitude: f64) -> Value {
     }
     best
 }
-pub(crate) async fn places(
+pub async fn places(
     State(db): State<Database>,
     uri: Uri,
     headers: HeaderMap,

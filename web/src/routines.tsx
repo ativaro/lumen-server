@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Clock, Plus } from "lucide-react";
 import type { Entry } from "./code-library";
-import { api, states } from "./api";
+import { api, stateLabel } from "./api";
 import { AutomationBudget } from "./automation-budget";
 import { tr, locale } from "./i18n";
 import { Empty, PageTitle } from "./ui";
@@ -22,7 +22,7 @@ export type Routine = {
   /** For a start on a chat message: the one chat it watches, and words of the message it is narrowed to. */
   chat_id?: string | null; words?: string[];
   code_entry_id?: string | null; event_key: boolean;
-  event_last?: { at: string; event: string; outcome: string } | null; last_run?: { state: string; created: string } | null;
+  event_last?: { at: string; event: string; outcome: string } | null; last_run?: { state: string; waits_for_part?: boolean; created: string } | null;
   /** "lumen": a wake Lumen set for itself in the conversation `wake_conversation`; otherwise set up by the person. */
   origin?: string; wake_conversation?: string | null; once?: boolean; until?: string | null;
   /** What a wake waits for: a computer or a command; `name` is empty for Lumen's own computer. */
@@ -169,7 +169,7 @@ export function Routines({ canCreate, action, openCode, openConversation, ask, o
                         <th scope="row">{r.name}{r.project_error && <small role="status">{tr(r.project_error)}</small>}</th>
                         <td>{start}<small>{detail}</small>{r.check_command && <small><code className="routine-wake-check">{r.check_command}</code></small>}</td>
                         <td>
-                          {event ? tr(eventOutcomes[event.outcome] || event.outcome) : r.last_run ? tr(states[r.last_run.state] || r.last_run.state) : tr(isEvent(r) ? "Noch kein Ereignis" : "Noch kein Lauf")}
+                          {event ? tr(eventOutcomes[event.outcome] || event.outcome) : r.last_run ? tr(stateLabel(r.last_run)) : tr(isEvent(r) ? "Noch kein Ereignis" : "Noch kein Lauf")}
                           <small>{event ? new Date(event.at).toLocaleString(locale()) : r.last_run ? new Date(r.last_run.created).toLocaleString(locale())
                             : ""}{!isEvent(r) && !onNews(r) && r.enabled && !r.schedule_invalid && r.next_run ? (r.last_run ? " · " : "") + tr("Nächster Lauf: ") + routineTime(r.next_run, r.timezone) : ""}</small>
                         </td>

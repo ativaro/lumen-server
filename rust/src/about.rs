@@ -110,7 +110,7 @@ async fn account(call: &mut ToolCall) -> Result<Value, ApiError> {
     // The last own run the provider limited, in the fixed words the app shows (never the quote).
     // Older runs without a provider trace can only be identified by the previous wording.
     let limited = crate::taskexec_engine::LIMITED;
-    let provider: Option<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('state',coalesce(engine_trace->'provider'->>'state','refused'),'at',updated,'text',CASE WHEN state='failed' THEN CASE WHEN error=$2 THEN $1 ELSE error END END) FROM tasks WHERE actor_id=lumen_uid() AND (engine_trace ? 'provider' OR error IN ($1,$2)) ORDER BY updated DESC LIMIT 1")
+    let provider: Option<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('state',coalesce(engine_trace->'provider'->>'state','refused'),'at',updated,'text',CASE WHEN state='failed' THEN CASE WHEN error=$2 THEN $1 ELSE error END END) FROM tasks WHERE actor_id=lumen_uid() AND (engine_trace ? 'provider' OR error IN ($1,$2)) AND engine_trace#>>'{provider,state}' IS DISTINCT FROM 'setup' ORDER BY updated DESC LIMIT 1")
         .bind(limited).bind(limited.replace("KI und Modelle", "KI & Modelle")).fetch_optional(call.request.connection()).await?;
     // A paired desktop without device control sees itself only, as in `lumen_devices_list`.
     let only = match call.request.session.device {
@@ -238,12 +238,12 @@ mod tests {
             ("Daten und Sicherung", "usage photos apps"),
             (
                 "Verwaltung",
-                "administration people server-addresses microsoft storage server-backup updates code-build",
+                "administration people server-addresses remote microsoft storage server-backup updates code-build",
             ),
         ] {
             expected.extend(ids.split_whitespace().map(|id| (group, id)));
         }
-        for (admin, count) in [(false, 18), (true, 26)] {
+        for (admin, count) in [(false, 18), (true, expected.len())] {
             let result = settings(admin, "");
             let links = result["links"].as_array().unwrap();
             assert_eq!(links.len(), 3);
@@ -267,7 +267,10 @@ mod tests {
                 );
             }
         }
-        assert_eq!(ABOUT["settings"]["sections"].as_array().unwrap().len(), 26);
+        assert_eq!(
+            ABOUT["settings"]["sections"].as_array().unwrap().len(),
+            expected.len()
+        );
     }
 
     #[test]

@@ -27,7 +27,7 @@ async fn browser(
     Ok(tx)
 }
 
-pub(crate) async fn admin(
+pub async fn admin(
     db: &Database,
     headers: &HeaderMap,
     method: &Method,
@@ -81,7 +81,7 @@ fn host(stat: &str, meminfo: &str) -> Option<Value> {
     }))
 }
 
-pub(crate) async fn system(
+pub async fn system(
     State(db): State<Database>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
@@ -101,7 +101,7 @@ const NO_SETUP: ApiError = ApiError(
     "Für dieses Konto ist keine Ersteinrichtung offen.",
 );
 
-pub(crate) async fn installation(
+pub async fn installation(
     State(db): State<Database>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
@@ -126,7 +126,7 @@ struct Change {
     complete: bool,
 }
 
-pub(crate) async fn advance(
+pub async fn advance(
     State(db): State<Database>,
     headers: HeaderMap,
     body: Bytes,

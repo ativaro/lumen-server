@@ -16,7 +16,7 @@ use sqlx::types::Json as SqlJson;
 use std::collections::HashMap;
 use uuid::Uuid;
 
-pub(crate) fn public(row: SqlJson<Value>) -> Value {
+pub fn public(row: SqlJson<Value>) -> Value {
     let mut row = crate::drive::public_row(row);
     for key in [
         "created",
@@ -48,7 +48,7 @@ pub(crate) fn public(row: SqlJson<Value>) -> Value {
 /// `origin.item_id` in an answer names a thing by its UUID, or is absent: the iPhone app reads it as one and drops
 /// the whole page of notices otherwise. A word that names a place in an app is `origin.item_ref`. Notices stored
 /// before that field carry their word in `item_id`; they are answered right and stay as stored.
-pub(crate) fn public_origin(origin: &mut Value) {
+pub fn public_origin(origin: &mut Value) {
     let Some(fields) = origin.as_object_mut() else {
         return;
     };
@@ -81,10 +81,7 @@ struct Reminder {
     idempotency_key: Uuid,
 }
 
-pub(crate) async fn remind(
-    State(db): State<Database>,
-    request: Request,
-) -> Result<Json<Value>, ApiError> {
+pub async fn remind(State(db): State<Database>, request: Request) -> Result<Json<Value>, ApiError> {
     let method = request.method().clone();
     let uri = request.uri().clone();
     let bridge = uri.path().starts_with("/bridge/notifications");
@@ -166,18 +163,14 @@ pub(crate) async fn remind_value(
     Ok(public(row))
 }
 
-pub(crate) fn identity(value: &str) -> Result<i64, ApiError> {
+pub fn identity(value: &str) -> Result<i64, ApiError> {
     value
         .parse::<i64>()
         .ok()
         .filter(|v| *v > 0)
         .ok_or_else(invalid)
 }
-pub(crate) async fn owned(
-    tx: &mut RequestTransaction,
-    id: i64,
-    lock: bool,
-) -> Result<Value, ApiError> {
+pub async fn owned(tx: &mut RequestTransaction, id: i64, lock: bool) -> Result<Value, ApiError> {
     if id < 1 {
         return Err(invalid());
     }
@@ -195,7 +188,7 @@ pub(crate) async fn owned(
         .0)
 }
 
-pub(crate) async fn page(
+pub async fn page(
     State(db): State<Database>,
     headers: HeaderMap,
     uri: Uri,
@@ -289,7 +282,7 @@ pub(crate) async fn unread(tx: &mut RequestTransaction) -> Result<i64, ApiError>
     Ok(ordinary + crate::notification_sources::calendar_unread(tx).await?)
 }
 
-pub(crate) async fn count(
+pub async fn count(
     State(db): State<Database>,
     headers: HeaderMap,
     uri: Uri,
@@ -304,7 +297,7 @@ pub(crate) async fn count(
     ))
 }
 
-pub(crate) async fn single(
+pub async fn single(
     State(db): State<Database>,
     Path(id): Path<String>,
     headers: HeaderMap,
@@ -317,7 +310,7 @@ pub(crate) async fn single(
     Ok(Json(public(SqlJson(rows.remove(0)))))
 }
 
-pub(crate) async fn feed(
+pub async fn feed(
     State(db): State<Database>,
     headers: HeaderMap,
     uri: Uri,
@@ -410,7 +403,7 @@ pub(crate) async fn feed(
     Ok(Json(response))
 }
 
-pub(crate) async fn change(
+pub async fn change(
     State(db): State<Database>,
     Path(id): Path<String>,
     request: Request,
@@ -579,7 +572,7 @@ pub(crate) async fn shown(
     Ok(())
 }
 
-pub(crate) async fn context(
+pub async fn context(
     State(db): State<Database>,
     Path(id): Path<String>,
     headers: HeaderMap,
@@ -592,7 +585,7 @@ pub(crate) async fn context(
     Ok(Json(value))
 }
 
-pub(crate) async fn context_value(
+pub async fn context_value(
     db: &Database,
     tx: &mut RequestTransaction,
     id: i64,

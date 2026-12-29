@@ -96,7 +96,7 @@ priority. Missing or faulty services keep text search.
 Memory settings and AI approvals are not activated by this.
 The desktop has its own local search; the server encoder is native
 (`rust/src/memory_encoder.rs`), the Python service `memory_service.py` has been removed.
-The standard image is built on a supported Linux x86_64 AVX2 build host;
+The standard image is built on a Linux x86_64 build host;
 otherwise the build aborts instead of shipping an incomplete search package.
 The database supplies
 sources that are currently accessible and approved for AI; for shared answers,

@@ -313,6 +313,13 @@ pub(crate) async fn rerun(
     crate::task_control::original(&db, &mut tx, id, &old, db.origin(), true).await?;
     let mut history = crate::task_api::history_values(&mut tx, id, db.origin()).await?;
     history.pop();
+    // Trying again what did not get through quotes what came before cut, as the next turn does
+    // (`taskexec_context`): the failed turn itself is not among what the repeat quotes.
+    if crate::taskexec_context::unfit(&old)
+        && let Some(last) = history.last_mut()
+    {
+        last["engine_trace"]["unfit"] = json!(true);
+    }
     let carries = !history.is_empty() || old["checkpoint"].as_str().is_some_and(|v| !v.is_empty());
     let confirmed = crate::task_create::confirmed_since(&mut tx, id).await?;
     let fresh = crate::task_create::repeat(

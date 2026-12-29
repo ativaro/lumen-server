@@ -167,7 +167,7 @@ pub(crate) fn network() {
     }
 }
 
-pub(crate) trait Watched {
+pub trait Watched {
     /// `network` in the chain of a request, just before it is sent.
     fn watched(self) -> Self;
 }

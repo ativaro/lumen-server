@@ -131,10 +131,7 @@ async fn active(tx: &mut RequestTransaction, owner: &str) -> Result<bool, ApiErr
     Ok(found.is_some())
 }
 
-pub(crate) async fn list(
-    State(db): State<Database>,
-    headers: HeaderMap,
-) -> Result<Response, ApiError> {
+pub async fn list(State(db): State<Database>, headers: HeaderMap) -> Result<Response, ApiError> {
     operator(&db, &headers, &Method::GET)
         .await?
         .commit()
@@ -256,14 +253,11 @@ async fn change(
     Ok(Json(result).into_response())
 }
 
-pub(crate) async fn create(
-    State(db): State<Database>,
-    request: Request,
-) -> Result<Response, ApiError> {
+pub async fn create(State(db): State<Database>, request: Request) -> Result<Response, ApiError> {
     change(db, request, "", "").await
 }
 
-pub(crate) async fn remove(
+pub async fn remove(
     State(db): State<Database>,
     Path(identity): Path<String>,
     request: Request,
@@ -271,7 +265,7 @@ pub(crate) async fn remove(
     change(db, request, &identity, "").await
 }
 
-pub(crate) async fn operate(
+pub async fn operate(
     State(db): State<Database>,
     Path((identity, operation)): Path<(String, String)>,
     request: Request,

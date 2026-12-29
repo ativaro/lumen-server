@@ -107,7 +107,7 @@ fn next_time(plan: &Value, now: Timestamp) -> Result<Option<Timestamp>, ApiError
     )
 }
 
-pub(crate) async fn status(
+pub async fn status(
     State(db): State<Database>,
     Path(id): Path<String>,
     headers: HeaderMap,
@@ -205,7 +205,7 @@ async fn admit(
     Ok(selected)
 }
 
-pub(crate) async fn enable(
+pub async fn enable(
     State(db): State<Database>,
     Path(id): Path<String>,
     request: Request,

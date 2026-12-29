@@ -50,7 +50,7 @@ build reports are in [deploy/updater-tools](deploy/updater-tools/README.md);
 transitive module notices are in
 [licenses/updater-tools/manifest.json](licenses/updater-tools/manifest.json).
 License texts, amended locks, build information and the build recipe, which names
-each upstream source archive with its checksum, also accompany the image. These builds carry the suffix `lumen.3` (Docker), `lumen.4` (Compose) or `lumen.5` (restic, with the source change
+each upstream source archive with its checksum, also accompany the image. These builds carry the suffix `lumen.3` (Docker), `lumen.4` (Compose) or `lumen.6` (restic, with the source change
 `deploy/updater-tools/restic/expect-snapshots.patch`) and are
 not unmodified upstream binaries. Sources: https://github.com/docker/cli,
 https://github.com/docker/compose and https://github.com/restic/restic.

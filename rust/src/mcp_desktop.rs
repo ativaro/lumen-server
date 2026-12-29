@@ -40,7 +40,7 @@ use uuid::Uuid;
 
 /// The kind of a saved connection to such a program. A release without programs does not know it and
 /// offers it to no run, instead of failing every run of the person on a connection without an address.
-pub(crate) const KIND: &str = "desktop_mcp";
+pub const KIND: &str = "desktop_mcp";
 /// A desktop asks again at once; after a longer silence it is not there.
 const SEEN: Duration = Duration::from_secs(60);
 /// How long a question stays open while nothing waits (the desktop gives up after 40 seconds).
@@ -261,7 +261,7 @@ fn desks() -> MutexGuard<'static, HashMap<Key, Desk>> {
 }
 
 /// The server starts.
-pub(crate) fn started() {
+pub fn started() {
     LazyLock::force(&STARTED);
 }
 
@@ -281,7 +281,7 @@ fn failure(id: &Value, code: i64, text: &str) -> Value {
 
 /// The program a connection reaches: one entry on one paired desktop of one person.
 #[derive(Clone)]
-pub(crate) struct Program {
+pub struct Program {
     user: Uuid,
     pub device: Uuid,
     id: String,
@@ -598,9 +598,7 @@ pub(crate) fn running_since(user: Uuid, device: Uuid, since: Timestamp) -> Optio
 }
 
 /// The person's paired desktops that are not revoked, by name.
-pub(crate) async fn desktops(
-    tx: &mut RequestTransaction,
-) -> Result<HashMap<Uuid, String>, ApiError> {
+pub async fn desktops(tx: &mut RequestTransaction) -> Result<HashMap<Uuid, String>, ApiError> {
     let user = tx.session.id;
     // Device rows are server-owned.
     sqlx::query("RESET ROLE").execute(tx.connection()).await?;
@@ -698,10 +696,7 @@ async fn cancelled_of(
 
 /// `POST /bridge/programs/poll`: the open question of a desktop. It hands out each request once, to its caller alone, so
 /// with no caller it stops (`telemetry::with_the_page`) instead of taking a request for nobody.
-pub(crate) async fn poll(
-    State(db): State<Database>,
-    request: Request,
-) -> Result<Json<Value>, ApiError> {
+pub async fn poll(State(db): State<Database>, request: Request) -> Result<Json<Value>, ApiError> {
     crate::telemetry::with_the_page(poll_run(db, request)).await
 }
 
@@ -828,10 +823,7 @@ struct Reply {
     message: serde_json::Map<String, Value>,
 }
 
-pub(crate) async fn reply(
-    State(db): State<Database>,
-    request: Request,
-) -> Result<Json<Value>, ApiError> {
+pub async fn reply(State(db): State<Database>, request: Request) -> Result<Json<Value>, ApiError> {
     let headers = request.headers().clone();
     let (key, seated) = match looked_up(&headers) {
         Some(key) => (key, true),
@@ -913,7 +905,7 @@ async fn pass_on(
 }
 
 /// `GET /api/services/mcp/programs`: what the person's desktops offer, as each last said it.
-pub(crate) async fn listing(
+pub async fn listing(
     State(db): State<Database>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {

@@ -1,6 +1,8 @@
 from uuid import uuid4
 
+import tool_dispatch
 from database import connection
+from native_worker import running_task
 from test_auth import account
 
 
@@ -138,36 +140,21 @@ def test_recurring_calendar_wall_time_multi_day_and_restore():
     assert owner.get(path + "/events?start=2026-10-26&end=2026-11-03").json()["items"]
 
 
-def test_native_calendar_proposal_requires_exact_personal_confirmation_and_current_role(isolated_database):
-    owner, user = account()
-    calendar = owner.post("/api/calendar/local", json=dict(id=str(uuid4()), title="Proposal calendar")).json()
-    proposal = owner.post("/api/calendar/local/" + calendar["id"] + "/proposals",
-                          json=dict(id=str(uuid4()), title="Reviewed", start="2026-10-28", end="2026-10-29")).json()
-    assert proposal["state"] == "pending" and proposal["account_id"] is None
-    path = "/api/calendar/local/" + calendar["id"] + "/events?start=2026-10-01&end=2026-11-01"
-    assert owner.get(path).json()["items"] == []
-    response = owner.post("/api/calendar/proposals/" + str(proposal["id"]) + "/approve", json={})
-    assert response.status_code == 200, response.text
-    assert owner.get(path).json()["items"][0]["title"] == "Reviewed"
-    assert (
-        owner.post("/api/calendar/proposals/" + str(proposal["id"]) + "/approve", json={}).status_code == 409
-    )
-
-
-def test_native_proposal_cannot_publish_after_share_revocation(isolated_database):
+def test_a_waiting_appointment_cannot_publish_after_share_revocation(isolated_database):
     owner, _ = account()
     editor, user = account()
-    calendar = owner.post("/api/calendar/local", json=dict(id=str(uuid4()), title="Shared proposal")).json()
+    calendar = owner.post("/api/calendar/local", json=dict(id=str(uuid4()), title="Shared card")).json()
     path = "/api/calendar/local/" + calendar["id"]
     share = owner.post(path + "/shares", json=dict(email=user["email"], role="editor", revision=1)).json()
     assert (
         editor.post(path + "/membership", json=dict(grant_id=share["id"], action="accept")).status_code == 200
     )
-    proposal = editor.post(path + "/proposals",
-                           json=dict(id=str(uuid4()), title="Not published", start="2026-10-29", end="2026-10-30")).json()
-    current=owner.get(path+"/shares").json()[0]
-    assert owner.delete(path + "/shares/" + share["id"] + "?revision="+str(current["revision"])).status_code == 200
-    assert editor.post(
-        "/api/calendar/proposals/" + str(proposal["id"]) + "/approve", json={}
-    ).status_code in (403, 404)
+    held = tool_dispatch.invoke(running_task(user, watched=False), "lumen_inbox_calendar_propose", dict(
+        calendar_id=calendar["id"], title="Not published", start="2026-10-29", end="2026-10-30"))
+    assert held["done"] is False
+    step, = editor.get("/api/acts").json()
+    current = owner.get(path + "/shares").json()[0]
+    assert owner.delete(path + "/shares/" + share["id"] + "?revision=" + str(current["revision"])).status_code == 200
+    answer = editor.post(f"/api/acts/{step['id']}/decision", json=dict(allow=True))
+    assert answer.status_code in (403, 404) or answer.json()["state"] == "failed", answer.text
     assert owner.get(path + "/events?start=2026-10-01&end=2026-11-01").json()["items"] == []

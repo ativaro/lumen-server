@@ -27,7 +27,7 @@ pub(crate) const CONFIRMATION_NEEDED: ApiError = ApiError(
 /// The person's yes comes from the person. Over a paired device (the bridge) or an app session of her desktop it
 /// counts only with her own key (`RequestTransaction::person_key`); her browser and her phone are her. Every route that
 /// confirms, releases or sends for her through a session of the desktop asks here first.
-pub(crate) async fn needs_key(tx: &mut RequestTransaction) -> Result<(), ApiError> {
+pub async fn needs_key(tx: &mut RequestTransaction) -> Result<(), ApiError> {
     if matches!(
         tx.session.device,
         Device::Paired(_) | Device::Desktop { .. }
@@ -70,7 +70,7 @@ pub(crate) async fn receiver(
     Ok(tx)
 }
 
-pub(crate) async fn list(
+pub async fn list(
     State(db): State<Database>,
     Path(id): Path<String>,
     headers: HeaderMap,

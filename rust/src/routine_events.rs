@@ -131,7 +131,7 @@ async fn record(
 }
 
 /// Bearer only: no cookie, no session, no answer that tells a caller without the key anything.
-pub(crate) async fn receive(
+pub async fn receive(
     State(db): State<Database>,
     Path(id): Path<String>,
     headers: HeaderMap,
@@ -197,7 +197,7 @@ pub(crate) async fn receive(
 }
 
 /// The events of the caller's own routine, newest first, each with the state of the run it started.
-pub(crate) async fn history(
+pub async fn history(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
@@ -212,7 +212,7 @@ pub(crate) async fn history(
     if !own {
         return Err(ApiError(StatusCode::NOT_FOUND, "Routine nicht gefunden."));
     }
-    let rows: Vec<sqlx::types::Json<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',e.id,'at',e.at,'event',e.event,'outcome',e.outcome,'data',e.data,'task_id',e.task_id,'task_state',t.state,'task_error',t.error) FROM routine_events e LEFT JOIN tasks t ON t.id=e.task_id WHERE e.routine_id=$1 ORDER BY e.id DESC LIMIT 100")
+    let rows: Vec<sqlx::types::Json<Value>> = sqlx::query_scalar(concat!("SELECT jsonb_build_object('id',e.id,'at',e.at,'event',e.event,'outcome',e.outcome,'data',e.data,'task_id',e.task_id,'task_state',t.state,'task_waits_for_part',",crate::task_read::waits_for_part!("t"),",'task_error',t.error) FROM routine_events e LEFT JOIN tasks t ON t.id=e.task_id WHERE e.routine_id=$1 ORDER BY e.id DESC LIMIT 100"))
         .bind(id).fetch_all(tx.connection()).await?;
     tx.commit().await?;
     Ok(Json(json!(
@@ -248,7 +248,7 @@ struct Revision {
 }
 
 /// A new key, shown once; the previous one stops working with this call.
-pub(crate) async fn renew(
+pub async fn renew(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     request: Request,
@@ -299,7 +299,7 @@ pub(crate) async fn sampled(
 
 /// One real run with a test event from the signed-in owner, to check a connection: a paused routine takes none, as
 /// it takes no outside event. The sender's side is not involved.
-pub(crate) async fn test(
+pub async fn test(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     request: Request,
@@ -326,7 +326,7 @@ pub(crate) async fn test(
 }
 
 /// Withdraws the key; later events are refused like a wrong key.
-pub(crate) async fn revoke(
+pub async fn revoke(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,

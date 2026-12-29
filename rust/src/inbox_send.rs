@@ -59,7 +59,7 @@ pub(crate) fn complete(row: &Value) -> Result<(), ApiError> {
     Ok(())
 }
 
-pub(crate) async fn calendar(tx: &mut RequestTransaction, row: &Value) -> Result<(), ApiError> {
+pub async fn calendar(tx: &mut RequestTransaction, row: &Value) -> Result<(), ApiError> {
     let Some(reference) = row["details"]["calendar"]
         .as_object()
         .filter(|v| !v.is_empty())
@@ -108,12 +108,12 @@ pub(crate) async fn calendar(tx: &mut RequestTransaction, row: &Value) -> Result
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Approval {
+pub struct Approval {
     revision: i32,
     send_at: Option<String>,
 }
 
-pub(crate) async fn approve(
+pub async fn approve(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,

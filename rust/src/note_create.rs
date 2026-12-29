@@ -33,10 +33,13 @@ pub(crate) async fn create(call: &mut ToolCall, operation: Uuid) -> Result<Value
     }
     let collection = args.collection.unwrap_or_default();
     crate::infrastructure_guides::note_scope(call, Some(&collection), None).await?;
-    let body = Write::parse(
+    let mut body = Write::parse(
         json!({"operation_id":operation,"kind":"note","title":args.title,"body":args.body,"collection":collection,"ai_allowed":true}),
         true,
     )?;
+    // Only a card reserves the id, also in rehearsal. For a direct write the recovery
+    // notice may name the receipt without disclosing the note's id.
+    body.id = call.allowed().then_some(operation);
     let (row, created) = create_in(&mut call.request, body).await?;
     if row["deleted"] != false || row["title"] != args.title || row["body"] != args.body {
         return Err(ApiError(

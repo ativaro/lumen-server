@@ -115,8 +115,9 @@ class SourceInstallerTests(unittest.TestCase):
         docker.chmod(0o755)
         # Only the launcher's processor question is answered here; every other search is the real grep.
         grep = self.bin / "grep"
-        grep.write_text('#!/bin/sh\n[ "$*" = "-qw avx2 /proc/cpuinfo" ] && { [ ! -e '
-                        + str(self.root / "no-avx2") + ' ]; exit; }\nexec /usr/bin/grep "$@"\n')
+        grep.write_text('#!/bin/sh\n[ "$*" = "-qw sse4_2 /proc/cpuinfo" ] && { [ ! -e '
+                        + str(self.root / "no-sse42") + ' ]; exit; }\n[ "$*" = "-qw avx2 /proc/cpuinfo" ] && exit 0\n'
+                        'exec /usr/bin/grep "$@"\n')
         grep.chmod(0o755)
         self.data = self.root / "instance"
         # The messages follow the system language; the assertions below read the German ones.
@@ -199,10 +200,10 @@ class SourceInstallerTests(unittest.TestCase):
         result = self.run_installer("install", "--build")
         self.assertEqual(result.returncode, 0, result.stderr)
 
-    def test_processor_without_avx2_stops_before_the_long_build(self):
-        (self.root / "no-avx2").touch()
+    def test_processor_without_sse42_stops_before_the_long_build(self):
+        (self.root / "no-sse42").touch()
         self.assert_stopped_before_anything(
-            self.run_installer("install", "--build"), "fehlt AVX2", "„host“")
+            self.run_installer("install", "--build"), "fehlt SSE4.2", "„host“")
 
     def test_kernel_older_than_6_12_stops_before_anything(self):
         for release in ("6.8.0-147-generic", "6.11.9", "5.15.0-1-generic"):

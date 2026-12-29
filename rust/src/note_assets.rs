@@ -114,7 +114,7 @@ async fn receipt(
     Ok(row)
 }
 
-pub(crate) async fn upload(
+pub async fn upload(
     State(db): State<Database>,
     Path(checksum): Path<String>,
     request: Request,

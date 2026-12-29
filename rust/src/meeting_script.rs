@@ -177,7 +177,7 @@ pub(crate) struct Switching {
 }
 
 /// Any member of the chat switches the transcript. `first` says that this meeting had none until now.
-pub(crate) async fn switch(
+pub async fn switch(
     State(db): State<Database>,
     Path(meeting): Path<Uuid>,
     request: Request,
@@ -241,7 +241,7 @@ impl Guard for Hearing<'_> {
 }
 
 #[derive(Deserialize)]
-pub(crate) struct Aged {
+pub struct Aged {
     /// How long ago what is in the recording began.
     #[serde(default)]
     age_ms: i64,
@@ -528,7 +528,7 @@ pub async fn resumed(db: &Database) {
 /// are, so members and guests hand in alike and nobody speaks as another. Once taken, it is written however long the
 /// recognizer takes; a full line says „later“ (429) and the page sends it again. While it waits, the answer gives the
 /// page a receipt: with it the page asks after the sentence, and hands it in again where the server has started anew.
-pub(crate) async fn speech(
+pub async fn speech(
     State(db): State<Database>,
     Path(meeting): Path<Uuid>,
     Query(query): Query<Aged>,
@@ -678,7 +678,7 @@ pub(crate) async fn speech(
 }
 
 /// The transcript of a meeting for a member of its chat, running or over, in the order it was said.
-pub(crate) async fn lines(
+pub async fn lines(
     State(db): State<Database>,
     Path(meeting): Path<Uuid>,
     headers: HeaderMap,

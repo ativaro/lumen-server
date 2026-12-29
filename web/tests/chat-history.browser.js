@@ -74,7 +74,13 @@ async page => {
   });
 
   const stream = page.locator('.ch-stream');
-  const toEnd = () => stream.evaluate(element => { element.scrollTop = element.scrollHeight; });
+  // Reads down to the end, less than a screenful at a time: a dragged scrollbar passes over what lies between.
+  const toEnd = () => stream.evaluate(async element => {
+    const drawn = () => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
+    for (let last = -1; element.scrollTop > last && element.scrollHeight - element.scrollTop - element.clientHeight >= 1;) {
+      last = element.scrollTop; element.scrollTop += element.clientHeight * .8; await drawn();
+    }
+  });
   const gap = () => stream.evaluate(element => element.scrollHeight - element.scrollTop - element.clientHeight);
   const top = () => stream.evaluate(element => element.scrollTop);
   /** Where an element stands, counted from the upper edge of the history, and how high the history is. */
@@ -123,6 +129,17 @@ async page => {
       assert(!readOf(long).length, 'gelesen, bevor das Ende im Bild war: ' + readOf(long));
       await toEnd(); await rest();
       assert(readOf(long).at(-1) === long.messages.length, 'am Ende nicht gelesen: ' + readOf(long));
+    });
+    await point('2 Taste Ende ' + label, size, async () => {
+      long.members[0].read = 10; reads.length = 0;
+      await open(long); await page.locator('.ch-new').waitFor(); await rest();
+      const line = await stream.evaluate(element => element.scrollTop);
+      await stream.focus(); await page.keyboard.press('End'); await rest();
+      assert(await gap() < 2, 'die Taste führt nicht ans Ende: ' + await gap());
+      assert(!readOf(long).length, 'Übersprungenes gilt als gelesen: ' + readOf(long));
+      await stream.evaluate((element, top) => { element.scrollTop = top; }, line); await rest();
+      await toEnd(); await rest();
+      assert(readOf(long).at(-1) === long.messages.length, 'danach nicht mehr gelesen: ' + readOf(long));
     });
     await point('2 wenige neue ' + label, size, async () => {
       few.members[0].read = 10; reads.length = 0;

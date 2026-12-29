@@ -11,6 +11,7 @@ async page => {
   const code = "0123456789ABCDEF01234567", made = "FEDCBA9876543210FEDCBA98";
   let signedIn = true, codes = 0, twoFactor = false, admin = false, language = "de", log = [];
   const link = origin + "/#recover=" + made;
+  const kept = ["AAAAAAAAAAAAAAAAAAAAAAAA", "BBBBBBBBBBBBBBBBBBBBBBBB", "CCCCCCCCCCCCCCCCCCCCCCCC"];
   const person = (id, name, more) => ({id, name, email: name.toLowerCase().replace(" ", ".") + "@lumen.invalid", admin: false, active: true, version: 0, actions: [], ...more});
   const at = "2026-12-28T09:30:00Z";
   const notice = {id: 1, task_id: null, kind: "message", source_key: "password-link:1", created: at, origin: {}, read: false, archived: false, resolved: false, snoozed_until: null, state_revision: 1, attention: false, proactive: false,
@@ -23,6 +24,8 @@ async page => {
       sent.push([path, request.postDataJSON()]);
       if (path === "/api/security/recovery-codes") { codes++; return route.fulfill({json: {recovery_codes: [made]}}); }
       if (path === "/api/security/password") codes = 0;
+      if (path === "/api/security/totp/start") return route.fulfill({json: {secret: "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP"}});
+      if (path === "/api/security/totp/activate") { twoFactor = true; return route.fulfill({json: {recovery_codes: kept}}); }
       if (path === "/api/people/p/password-link") return route.fulfill({json: {link}});
       // The server does not say whether the address or the code was wrong.
       if (path === "/api/auth/recover" && request.postDataJSON().email.startsWith("typo")) return route.fulfill({status: 403, json: {detail: "Wiederherstellung nicht möglich. Eingaben prüfen."}});
@@ -103,6 +106,22 @@ async page => {
   await shot("settings-second-factor");
   await makeCode("the new and longer phrase");
   check(same(last("/api/security/recovery-codes"), {password: "the new and longer phrase", code: "123456"}), "the second factor is not sent");
+
+  // A kept code that makes the next one is used up: the list still on screen loses it, typed in small letters too.
+  twoFactor = false;
+  codes = 0;
+  await page.goto(origin + "/?app=settings&section=security&theme=graphite");
+  const protect = panel("Anmeldung schützen");
+  await protect.getByLabel("Aktuelles Passwort").fill("the new and longer phrase");
+  await protect.getByRole("button", {name: "Zweiten Faktor einrichten"}).click();
+  await protect.getByLabel("Code aus deiner App").fill("123456");
+  await protect.getByRole("button", {name: "Aktivieren"}).click();
+  const list = protect.locator(".secret-once:not(.full) code");
+  await list.waitFor();
+  check(await list.textContent() === kept.join("\n"), "not all new codes are listed");
+  await recovery.getByLabel("Code aus deiner App").fill(" " + kept[1].toLowerCase() + " ");
+  await makeCode("the new and longer phrase");
+  check(await list.textContent() === [kept[0], kept[2]].join("\n"), "the used code stays listed: " + await list.textContent());
   twoFactor = false;
 
   // Signed out: the page without a link says whom to ask, and the new password is a new one for the password manager.

@@ -80,7 +80,9 @@ def test_invitation_page_is_first_in_administration_and_stays_admin_only():
 
 def test_settings_links_are_not_sections():
     settings = ABOUT["settings"]
-    assert len(settings["sections"]) == 26
+    assert len(settings["sections"]) == 27
+    assert [s["scope"] for s in settings["sections"] if s["id"] == "remote"] == ["server"]
+    assert [g["id"] for g in settings["groups"] if "remote" in g["sections"]] == ["admin"]
     assert sum(item["scope"] != "server" for item in settings["sections"]) == 18
     assert [(link["after"], link["title"], link["href"]) for link in settings["links"]] == [
         ("permissions", "Mail und Kalender", "/?app=inbox&area=accounts"),
@@ -173,6 +175,12 @@ def test_own_failure_reason_is_readable_and_a_foreign_one_is_not(isolated_databa
     assert "sk-live-secret" not in json.dumps(personal) and "Fremder Grund" not in json.dumps(personal)
     limit = section(running_task(user), "account")["provider_limit"]
     assert limit["state"] == "refused" and limit["text"] == LIMITED and "sk-live" not in json.dumps(limit)
+    # A later run that found no AI set up is no limit of a provider.
+    with connection() as db:
+        unset = running_task(user)
+        db.execute("UPDATE tasks SET state='failed',error='unset',engine_trace=%s,updated=now()+interval '1 second' WHERE id=%s",
+                   (json.dumps({"provider": {"state": "setup"}}), unset["id"]))
+    assert section(running_task(user), "account")["provider_limit"]["state"] == "refused"
 
 
 def test_provider_limit_before_the_settings_rename_is_still_found(isolated_database):

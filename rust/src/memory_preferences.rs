@@ -15,7 +15,7 @@ use sqlx::types::Json as SqlJson;
 use std::collections::{BTreeMap, HashSet};
 use uuid::Uuid;
 
-pub(crate) async fn load(tx: &mut RequestTransaction) -> Result<Value, ApiError> {
+pub async fn load(tx: &mut RequestTransaction) -> Result<Value, ApiError> {
     let actor = tx.session.id;
     let row: Option<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('enabled',enabled,'learn',learn,'solutions',solutions,'automatic',false,'revision',revision) FROM memory_preferences WHERE user_id=$1")
         .bind(actor).fetch_optional(tx.connection()).await?;
@@ -30,10 +30,7 @@ pub(crate) async fn load(tx: &mut RequestTransaction) -> Result<Value, ApiError>
     Ok(json!({"enabled":enabled,"learn":false,"solutions":true,"automatic":false,"revision":0}))
 }
 
-pub(crate) async fn read(
-    State(db): State<Database>,
-    headers: HeaderMap,
-) -> Result<Json<Value>, ApiError> {
+pub async fn read(State(db): State<Database>, headers: HeaderMap) -> Result<Json<Value>, ApiError> {
     let mut tx = db
         .begin(&headers, &Method::GET, Scope::Area("memory_sync"))
         .await?;
@@ -54,10 +51,7 @@ struct Preferences {
     revision: i64,
 }
 
-pub(crate) async fn update(
-    State(db): State<Database>,
-    request: Request,
-) -> Result<Json<Value>, ApiError> {
+pub async fn update(State(db): State<Database>, request: Request) -> Result<Json<Value>, ApiError> {
     let (headers, value, _slot) = crate::notes::input(
         &db,
         request,
@@ -96,7 +90,7 @@ struct Review {
     include_items: Option<bool>,
 }
 
-pub(crate) async fn review(
+pub async fn review(
     State(db): State<Database>,
     uri: Uri,
     headers: HeaderMap,
@@ -141,7 +135,7 @@ struct Permissions {
     confirmed: bool,
 }
 
-pub(crate) async fn permissions(
+pub async fn permissions(
     State(db): State<Database>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {

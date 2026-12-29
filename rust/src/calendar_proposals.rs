@@ -1,9 +1,12 @@
-//! Private immutable change proposals use the current calendar authority at approval.
+//! Writing in connected calendars. Her own saving waits in a private, immutable preview until she allows it in the
+//! calendar (`approve`); Lumen's tool writes like every other change of hers (`tool`, `acts`). Both end in `send`.
 use crate::{
-    access::{Database, RequestTransaction},
+    access::{Database, RequestTransaction, ToolCall},
     api::{ApiError, invalid},
-    calendar_events::{self as events, Event},
-    calendar_shared::{self as shared, Access},
+    calendar_events::Event,
+    calendar_shared as shared,
+    held::Watched as _,
+    mail_folders::Principal,
 };
 use axum::{
     Json,
@@ -14,100 +17,19 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::types::Json as SqlJson;
-use std::collections::BTreeMap;
 use uuid::Uuid;
 
-/// What a read of an appointment shows of it and a change may name.
-const FIELDS: [&str; 11] = [
-    "title",
-    "start",
-    "end",
-    "description",
-    "location",
-    "source_id",
-    "repeat",
-    "recurrence",
-    "timezone",
-    "reminder_minutes",
-    "attendees",
-];
-fn fields(view: &Value) -> serde_json::Map<String, Value> {
-    FIELDS
-        .iter()
-        .filter_map(|key| Some(((*key).to_owned(), view.get(*key)?.clone())))
-        .collect()
-}
-/// An appointment as a read shows it, without what belongs to the whole series.
-fn one_time(view: &Value) -> serde_json::Map<String, Value> {
-    let mut event = fields(view);
-    event.remove("repeat");
-    event.remove("recurrence");
-    event
-}
-
-/// The same inside a rule: a part not named stays, `null` is gone. A series ends by a count or by a date, so naming
-/// one takes the other.
-fn merge_rule(rule: &mut serde_json::Map<String, Value>, parts: &serde_json::Map<String, Value>) {
-    for (part, value) in parts {
-        if value.is_null() {
-            rule.remove(part);
-            continue;
-        }
-        match part.as_str() {
-            "count" => drop(rule.remove("until")),
-            "until" => drop(rule.remove("count")),
-            _ => {}
-        }
-        rule.insert(part.clone(), value.clone());
-    }
-}
-
-/// What an appointment comes to: two spellings of the same time are one.
-fn gist(event: serde_json::Map<String, Value>) -> Option<Value> {
-    let event: Event = serde_json::from_value(event.into()).ok()?;
-    let (_, _, mut payload, start, end) = event.payload().ok()?;
-    for (key, stamp) in [("start", start), ("end", end)] {
-        if payload[key].as_str()?.len() > 10 {
-            payload[key] = json!(stamp);
-        }
-    }
-    Some(payload)
-}
-
-/// What a proposal is made of: a whole appointment (a new one, or a stored one as the editor sends it), or what a call
-/// names of a stored one: not named stays as it is, `null` is gone.
-// Made once per call and passed on at once: a box would only add an allocation.
-#[allow(clippy::large_enum_variant)]
-pub(crate) enum Asked {
-    Whole(Event),
-    Named {
-        revision: i32,
-        fields: BTreeMap<String, Value>,
-    },
-}
-/// The stored appointment a proposal is about.
-pub(crate) struct Target {
-    pub(crate) id: Uuid,
-    pub(crate) whole_series: bool,
-    /// One time of a series, by its `occurrence_key`.
-    pub(crate) occurrence: Option<String>,
-    pub(crate) cancel: bool,
-}
+const READ_ONLY: ApiError = ApiError(
+    StatusCode::FORBIDDEN,
+    "Dieser Kalender ist nur zum Ansehen freigegeben.",
+);
 
 fn public(row: Value) -> Value {
     let row = crate::drive::public_row(SqlJson(row));
-    let mut result = [
-        "id",
-        "account_id",
-        "native_calendar_id",
-        "state",
-        "created",
-        "expires",
-        "detail",
-    ]
-    .into_iter()
-    .map(|key| (key.to_owned(), row[key].clone()))
-    .collect::<serde_json::Map<_, _>>();
+    let mut result = ["id", "account_id", "state", "created", "expires", "detail"]
+        .into_iter()
+        .map(|key| (key.to_owned(), row[key].clone()))
+        .collect::<serde_json::Map<_, _>>();
     for key in ["before", "after"] {
         result.insert(key.into(), row["payload"][key].clone());
     }
@@ -134,194 +56,6 @@ async fn lock(tx: &mut RequestTransaction) -> Result<(), ApiError> {
         .await?;
     Ok(())
 }
-pub(crate) async fn prepare_local(
-    tx: &mut RequestTransaction,
-    calendar: Uuid,
-    asked: Asked,
-    operation: Option<Uuid>,
-    mut target: Option<Target>,
-) -> Result<Value, ApiError> {
-    let asked = match asked {
-        Asked::Whole(body) => Asked::Whole(body.normalized()?),
-        named => named,
-    };
-    let id = match (operation, &asked) {
-        (Some(id), _) => id,
-        (None, Asked::Whole(body)) => body.id,
-        (None, Asked::Named { .. }) => return Err(invalid()),
-    };
-    let part = target.as_ref().map_or_else(String::new, |target| {
-        format!(
-            "{}{}{}{}",
-            target.id,
-            if target.whole_series { "True" } else { "False" },
-            target.occurrence.as_deref().unwrap_or(""),
-            if target.cancel { "cancel" } else { "" }
-        )
-    });
-    // What was asked, as it was asked: the same request finds its proposal, whatever is stored meanwhile.
-    let serialized = format!(
-        "{calendar}{part}{}",
-        match &asked {
-            Asked::Whole(body) => serde_json::to_string(body),
-            Asked::Named { revision, fields } => serde_json::to_string(&(revision, fields)),
-        }
-        .map_err(|_| invalid())?
-    );
-    let digest = Sha256::digest(serialized.as_bytes())
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect::<String>();
-    shared::guard(tx, calendar, Access::Write, false).await?;
-    lock(tx).await?;
-    let old: Option<SqlJson<Value>> = sqlx::query_scalar(
-        "SELECT to_jsonb(p) FROM calendar_proposals p WHERE id=$1 AND user_id=lumen_uid()",
-    )
-    .bind(id)
-    .fetch_optional(tx.connection())
-    .await?;
-    let conflict = ApiError(
-        StatusCode::CONFLICT,
-        "Diese Vorschlagskennung wurde bereits anders verwendet.",
-    );
-    if let Some(old) = old {
-        if old.0["request_hash"] != digest {
-            return Err(conflict);
-        }
-        return Ok(public(old.0));
-    }
-    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM calendar_proposals WHERE user_id=lumen_uid() AND created>now()-interval '1 day'").fetch_one(tx.connection()).await?;
-    if count >= 100 {
-        return Err(ApiError(
-            StatusCode::TOO_MANY_REQUESTS,
-            "Maximal 100 Terminvorschläge pro Tag.",
-        ));
-    }
-    let revision = match &asked {
-        Asked::Whole(body) => body.revision,
-        Asked::Named { revision, .. } => *revision,
-    };
-    let before = if let Some(target) = &mut target {
-        let row = events::row(tx, calendar, target.id)
-            .await?
-            .ok_or(ApiError(StatusCode::NOT_FOUND, "Termin nicht gefunden."))?;
-        if row["payload"]["_trashed"] == true {
-            return Err(ApiError(StatusCode::NOT_FOUND, "Termin nicht gefunden."));
-        }
-        if row["revision"] != revision {
-            return Err(ApiError(
-                StatusCode::CONFLICT,
-                "Termin inzwischen geändert. Beide Fassungen bleiben erhalten.",
-            ));
-        }
-        let series = row["payload"]["repeat"] != "none";
-        // A read gives every appointment a key; it names one time only in a series.
-        if !series {
-            target.occurrence = None;
-        }
-        // One time of a series, or all of it: a series is never changed by a guess.
-        if row["payload"]["_closed"] == true
-            || series && target.occurrence.is_some() == target.whole_series
-        {
-            return Err(ApiError(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "Bei einer Serie ausdrücklich wählen: ein einzelnes Mal oder die ganze Serie.",
-            ));
-        }
-        match &target.occurrence {
-            Some(key) => {
-                crate::calendar_read::local_value(tx, calendar, target.id, Some(key)).await?
-            }
-            None => events::public(&row, tx.session.id)?,
-        }
-    } else {
-        Value::Null
-    };
-    let event = match asked {
-        Asked::Whole(body) => body,
-        Asked::Named {
-            revision,
-            fields: named,
-        } => {
-            let target = target.as_ref().ok_or_else(invalid)?;
-            let mut event = if target.occurrence.is_some() {
-                one_time(&before)
-            } else {
-                fields(&before)
-            };
-            event.insert("id".into(), json!(target.id));
-            event.insert("revision".into(), json!(revision));
-            let was = event.clone();
-            if !target.cancel {
-                // A rule belongs to its kind of repeating.
-                if named
-                    .get("repeat")
-                    .is_some_and(|kind| event.get("repeat") != Some(kind))
-                {
-                    event.remove("recurrence");
-                }
-                for (key, value) in named {
-                    if value.is_null() {
-                        // Gone would be their default here: UTC, one single event. The paired computer's calls pass
-                        // no schema that refuses it.
-                        if key == "repeat" || key == "timezone" {
-                            return Err(invalid());
-                        }
-                        event.remove(&key);
-                    } else if key == "recurrence"
-                        && let Some(parts) = value.as_object()
-                        && let Some(rule) = event.get_mut(&key).and_then(Value::as_object_mut)
-                    {
-                        merge_rule(rule, parts);
-                    } else {
-                        event.insert(key, value);
-                    }
-                }
-                if target.occurrence.is_some()
-                    && event.get("repeat").is_some_and(|kind| kind != "none")
-                {
-                    return Err(invalid());
-                }
-                // Her card would not say that nothing changes, and allowing it would still pin that time of a series.
-                if gist(event.clone()).is_some_and(|now| gist(was) == Some(now)) {
-                    return Err(ApiError(
-                        StatusCode::UNPROCESSABLE_ENTITY,
-                        "Der Vorschlag ändert nichts am Termin. Die neuen Angaben nennen oder zum Absagen cancel=true setzen. Ein schon offener Vorschlag bleibt, bis die Person ihn ablehnt.",
-                    ));
-                }
-            }
-            serde_json::from_value(event.into()).map_err(|_| invalid())?
-        }
-    };
-    let (_, revision, mut after, _, _) = event.payload()?;
-    // A link that stays, with a cancellation too, may lead to a mail since deleted or moved: only one named anew must
-    // be there.
-    if after["source_id"] != before["source_id"]
-        && let Some(id) = crate::drive_edit::id(&after, "source_id")?
-    {
-        crate::inbox_messages::reference(tx, id, false).await?;
-    }
-    // Both marks stand inside `after`: a version that does not know them refuses the whole proposal at approval
-    // (`Event` takes no unknown field) instead of writing one time over the whole series.
-    if let Some(target) = &target {
-        if target.occurrence.is_some() {
-            after["occurrence_key"] = before["occurrence_key"].clone();
-        }
-        if target.cancel {
-            after["cancelled"] = json!(true);
-        }
-    }
-    let mut payload = json!({"before":before,"after":after});
-    if let Some(target) = &target {
-        payload["target_id"] = json!(target.id);
-        payload["expected_revision"] = json!(revision);
-    }
-    let owner = crate::file_upload::Owner(tx.session.id, None);
-    let row: SqlJson<Value> = sqlx::query_scalar("INSERT INTO calendar_proposals(id,user_id,data_owner,native_calendar_id,request_hash,payload) VALUES($1,lumen_uid(),$2::text::lumen_data_owner,$3,$4,$5) ON CONFLICT DO NOTHING RETURNING to_jsonb(calendar_proposals)")
-        .bind(id).bind(owner.sql()).bind(calendar).bind(digest).bind(SqlJson(payload)).fetch_optional(tx.connection()).await?.ok_or(conflict)?;
-    Ok(public(row.0))
-}
-
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct External {
@@ -376,27 +110,13 @@ impl External {
         Ok(self)
     }
 }
-pub(crate) async fn propose_external(
-    State(db): State<Database>,
-    headers: HeaderMap,
-    Json(mut body): Json<External>,
-) -> Result<Json<Value>, ApiError> {
-    // The page names every field; one it leaves out is empty.
-    body.description.get_or_insert_default();
-    body.location.get_or_insert_default();
-    shared::begin(&db, &headers, &Method::POST)
-        .await?
-        .commit()
-        .await?;
-    prepare_external(&db, crate::mail_folders::Principal::Inbox(&headers), body)
-        .await
-        .map(Json)
-}
-pub(crate) async fn prepare_external(
+/// The preview of her own saving, kept for her to allow.
+async fn prepare_external(
     db: &Database,
-    principal: crate::mail_folders::Principal<'_>,
+    headers: &HeaderMap,
     body: External,
 ) -> Result<Value, ApiError> {
+    let principal = Principal::Inbox(headers);
     let body = body.normalize()?;
     let raw = serde_json::to_value(&body).map_err(|_| invalid())?;
     let digest = Sha256::digest(serde_json::to_vec(&body).map_err(|_| invalid())?)
@@ -456,31 +176,7 @@ pub(crate) async fn prepare_external(
             StatusCode::TOO_MANY_REQUESTS,
             "Eine Kalenderanfrage läuft bereits.",
         ))?;
-    let mut payload = tokio::time::timeout(std::time::Duration::from_secs(35), async {
-        if let Some(service) = service {
-            crate::calendar_google::Client::new(db, actor, service)
-                .await?
-                .prepare(&raw)
-                .await
-        } else if let Some(token) = token {
-            crate::calendar_provider::Client::new(token)
-                .await?
-                .prepare(&raw)
-                .await
-        } else {
-            crate::calendar_dav::Client::new(&target, &cfg)
-                .await?
-                .prepare(cfg["path"].as_str().ok_or_else(invalid)?, &raw)
-                .await
-        }
-    })
-    .await
-    .map_err(|_| {
-        ApiError(
-            StatusCode::GATEWAY_TIMEOUT,
-            "Der Kalender antwortet nicht rechtzeitig.",
-        )
-    })??;
+    let mut payload = look(db, actor, service, token, &target, &cfg, &raw).await?;
     let mut tx = principal.begin(db).await?;
     let (current, _, destination) = crate::calendar_remote::state(&mut tx, body.account_id).await?;
     if current["revision"] != account["revision"]
@@ -537,19 +233,7 @@ pub(crate) async fn prepare_external(
     tx.commit().await?;
     Ok(value)
 }
-pub(crate) async fn propose_local(
-    State(db): State<Database>,
-    Path(calendar): Path<Uuid>,
-    headers: HeaderMap,
-    Json(body): Json<Event>,
-) -> Result<Json<Value>, ApiError> {
-    let mut tx = shared::begin(&db, &headers, &Method::POST).await?;
-    let result = prepare_local(&mut tx, calendar, Asked::Whole(body), None, None).await?;
-    tx.commit().await?;
-    Ok(Json(result))
-}
-
-pub(crate) async fn propose_collection(
+pub async fn propose_collection(
     State(db): State<Database>,
     Path(calendar): Path<Uuid>,
     headers: HeaderMap,
@@ -579,10 +263,7 @@ pub(crate) async fn propose_collection(
             "Externer Kalender nicht verfügbar.",
         ))?;
     if selected["writable"] != true {
-        return Err(ApiError(
-            StatusCode::FORBIDDEN,
-            "Dieser Kalender ist nur zum Ansehen freigegeben.",
-        ));
+        return Err(READ_ONLY);
     }
     tx.commit().await?;
     let fields = values.as_object_mut().ok_or_else(invalid)?;
@@ -601,64 +282,20 @@ pub(crate) async fn propose_collection(
     fields.insert("path".into(), path);
     fields.insert("etag".into(), etag);
     let body = serde_json::from_value(values).map_err(|_| invalid())?;
-    propose_external(State(db), headers, Json(body)).await
+    prepare_external(&db, &headers, body).await.map(Json)
 }
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Change {
-    request_id: Uuid,
-    event: Event,
-    #[serde(default)]
-    whole_series: bool,
-}
-pub(crate) async fn propose_change(
-    State(db): State<Database>,
-    Path((calendar, id)): Path<(Uuid, Uuid)>,
-    headers: HeaderMap,
-    Json(body): Json<Change>,
-) -> Result<Json<Value>, ApiError> {
-    if body.event.id != id {
-        return Err(ApiError(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "Die Zielkennung stimmt nicht zum Termin.",
-        ));
-    }
-    let mut tx = shared::begin(&db, &headers, &Method::POST).await?;
-    let result = prepare_local(
-        &mut tx,
-        calendar,
-        Asked::Whole(body.event),
-        Some(body.request_id),
-        Some(Target {
-            id,
-            whole_series: body.whole_series,
-            occurrence: None,
-            cancel: false,
-        }),
-    )
-    .await?;
-    tx.commit().await?;
-    Ok(Json(result))
-}
-pub(crate) async fn list(
-    State(db): State<Database>,
-    headers: HeaderMap,
-) -> Result<Json<Value>, ApiError> {
+pub async fn list(State(db): State<Database>, headers: HeaderMap) -> Result<Json<Value>, ApiError> {
     let mut tx = shared::begin(&db, &headers, &Method::GET).await?;
     crate::inbox_metadata::lock(&mut tx).await?;
     sqlx::query("UPDATE calendar_proposals SET state='uncertain' WHERE user_id=lumen_uid() AND state='sending' AND started<now()-interval '2 minutes'")
         .execute(tx.connection()).await?;
-    let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT to_jsonb(p) FROM calendar_proposals p WHERE user_id=lumen_uid() ORDER BY created DESC LIMIT 100").fetch_all(tx.connection()).await?;
-    let mut proposals: Vec<_> = rows.into_iter().map(|row| public(row.0)).collect();
-    crate::chat_meeting_dates::show_moves(
-        &mut tx,
-        proposals.iter_mut().filter_map(|p| p.get_mut("before")),
-    )
-    .await?;
+    // Only her own saving in connected calendars: what a proposal for a calendar of Lumen is left of is not shown.
+    let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT to_jsonb(p) FROM calendar_proposals p WHERE user_id=lumen_uid() AND native_calendar_id IS NULL ORDER BY created DESC LIMIT 100").fetch_all(tx.connection()).await?;
+    let proposals: Vec<_> = rows.into_iter().map(|row| public(row.0)).collect();
     tx.commit().await?;
     Ok(Json(json!(proposals)))
 }
-pub(crate) async fn decline(
+pub async fn decline(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
@@ -671,7 +308,7 @@ pub(crate) async fn decline(
     tx.commit().await?;
     Ok(Json(json!({"ok":true})))
 }
-pub(crate) async fn approve(
+pub async fn approve(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
@@ -699,7 +336,7 @@ async fn approve_action(db: Database, id: Uuid, headers: HeaderMap) -> Result<Va
     // The calendar is written in her name: through her desktop only with her key (`task_approvals::needs_key`).
     crate::task_approvals::needs_key(&mut tx).await?;
     crate::inbox_metadata::lock(&mut tx).await?;
-    let row: Option<SqlJson<Value>> = sqlx::query_scalar("SELECT to_jsonb(p) FROM calendar_proposals p WHERE id=$1 AND user_id=lumen_uid() AND state='pending' AND expires>now() FOR UPDATE")
+    let row: Option<SqlJson<Value>> = sqlx::query_scalar("SELECT to_jsonb(p) FROM calendar_proposals p WHERE id=$1 AND user_id=lumen_uid() AND native_calendar_id IS NULL AND state='pending' AND expires>now() FOR UPDATE")
         .bind(id).fetch_optional(tx.connection()).await?;
     let row = row
         .ok_or(ApiError(
@@ -707,162 +344,325 @@ async fn approve_action(db: Database, id: Uuid, headers: HeaderMap) -> Result<Va
             "Dieser Vorschlag ist nicht mehr offen.",
         ))?
         .0;
-    if crate::drive_edit::id(&row, "native_calendar_id")?.is_none() {
-        let account_id = crate::drive_edit::id(&row, "account_id")?.ok_or_else(invalid)?;
-        let (account, cfg, target) = crate::calendar_remote::state(&mut tx, account_id).await?;
-        if row["payload"]
-            .get("account_revision")
-            .is_some_and(|v| *v != account["revision"])
-        {
-            return Err(ApiError(
-                StatusCode::CONFLICT,
-                "Kalenderkonto inzwischen geändert. Erneut vorbereiten.",
-            ));
-        }
-        if let Some(source) = crate::drive_edit::id(&row["payload"], "source_id")? {
-            crate::inbox_messages::reference(&mut tx, source, false).await?;
-        }
-        let actor = tx.session.id;
-        let service = crate::calendar_google::service(&account);
-        let token = if target.is_null() && service.is_none() {
-            Some(crate::calendar_oauth::access_token(&mut tx, &account).await?)
-        } else {
-            None
-        };
-        let _slot = crate::calendar_remote::slot().await?;
-        let _guard = db
-            .source_read_guard("calendar", account_id)
-            .await?
-            .ok_or(ApiError(
-                StatusCode::TOO_MANY_REQUESTS,
-                "Eine Kalenderanfrage läuft bereits.",
-            ))?;
-        sqlx::query("UPDATE calendar_proposals SET state='sending',started=now() WHERE id=$1")
-            .bind(id)
-            .execute(tx.connection())
-            .await?;
-        tx.commit().await?;
-        let effect = async {
-            let mut proof = shared::begin(&db, &headers, &Method::POST).await?;
-            sqlx::query("SET LOCAL idle_in_transaction_session_timeout='45s'")
-                .execute(proof.connection())
-                .await?;
-            let (current, _, destination) =
-                crate::calendar_remote::state(&mut proof, account_id).await?;
-            if current["revision"] != account["revision"]
-                || current["config_cipher"] != account["config_cipher"]
-                || destination != target
-            {
-                return Err(ApiError(
-                    StatusCode::CONFLICT,
-                    "Kalenderkonto inzwischen geändert. Erneut laden.",
-                ));
-            }
-            if let Some(source) = crate::drive_edit::id(&row["payload"], "source_id")? {
-                crate::inbox_messages::reference(&mut proof, source, false).await?;
-            }
-            if let Some(service) = service {
-                // The connection reads itself anew in transactions of its own: none of ours stays open over them.
-                proof.commit().await?;
-                return match crate::calendar_google::Client::new(&db, actor, service).await {
-                    Ok(mut client) => client.apply(&row["payload"]).await,
-                    // Nothing was sent.
-                    Err(_) => Ok(409),
-                };
-            }
-            let code = if let Some(token) = token {
-                crate::calendar_provider::Client::new(token)
-                    .await?
-                    .apply(&row["payload"])
-                    .await?
-            } else {
-                crate::calendar_dav::Client::new(&target, &cfg)
-                    .await?
-                    .apply(cfg["path"].as_str().ok_or_else(invalid)?, &row["payload"])
-                    .await?
-            };
-            proof.commit().await?;
-            Ok::<_, ApiError>(code)
-        };
-        let status = match tokio::time::timeout(std::time::Duration::from_secs(35), effect).await {
-            Ok(Ok(200 | 201 | 204)) => "accepted",
-            Ok(Ok(403 | 404 | 409 | 412)) => "conflict",
-            Ok(Err(error)) if matches!(error.0.as_u16(), 403 | 404 | 409 | 412) => "conflict",
-            _ => "uncertain",
-        };
-        db.calendar_outcome(id, actor, status).await?;
-        // The write and its outcome stand; a cache that stays for five minutes is no reason to say otherwise.
-        if service.is_some()
-            && let Err(error) = crate::calendar_google::stale(&db, actor, account_id).await
-        {
-            crate::worker::log("sync.calendar_failed", &error.0.as_u16().to_string());
-        }
-        return Ok(json!({"id":id,"state":status}));
+    let account_id = crate::drive_edit::id(&row, "account_id")?.ok_or_else(invalid)?;
+    let (account, cfg, target) = crate::calendar_remote::state(&mut tx, account_id).await?;
+    if row["payload"]
+        .get("account_revision")
+        .is_some_and(|v| *v != account["revision"])
+    {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Kalenderkonto inzwischen geändert. Erneut vorbereiten.",
+        ));
     }
-    let calendar = crate::drive_edit::id(&row, "native_calendar_id")?.ok_or_else(invalid)?;
     if let Some(source) = crate::drive_edit::id(&row["payload"], "source_id")? {
         crate::inbox_messages::reference(&mut tx, source, false).await?;
     }
-    let target = crate::drive_edit::id(&row["payload"], "target_id")?;
-    let revision = row["payload"]
-        .get("expected_revision")
-        .and_then(Value::as_i64)
-        .unwrap_or(1);
-    let revision = i32::try_from(revision).map_err(|_| invalid())?;
-    let mut after = row["payload"]["after"].clone();
-    let marks = after.as_object_mut().ok_or_else(invalid)?;
-    let cancel = marks.remove("cancelled") == Some(json!(true));
-    let occurrence = marks.remove("occurrence_key");
-    let mut series = None;
-    if let Some((target, key)) = target.zip(occurrence.as_ref().and_then(Value::as_str)) {
-        // What counts is that this time is still as she saw it: another one of the series may have changed since, as
-        // when she allows two of them one after the other.
-        let stored = events::row(&mut tx, calendar, target)
-            .await?
-            .ok_or(ApiError(StatusCode::NOT_FOUND, "Termin nicht gefunden."))?;
-        let now = crate::calendar_read::local_value(&mut tx, calendar, target, Some(key)).await?;
-        if one_time(&now) != one_time(&row["payload"]["before"]) {
-            return Err(ApiError(
-                StatusCode::CONFLICT,
-                "Termin inzwischen geändert. Beide Fassungen bleiben erhalten.",
-            ));
-        }
-        let revision = stored["revision"]
-            .as_i64()
-            .and_then(|n| i32::try_from(n).ok())
-            .ok_or_else(invalid)?;
-        let event = (!cancel)
-            .then(|| Event::from_payload(&after, target, revision))
-            .transpose()?;
-        let change = crate::calendar_series::Change::one(id, revision, key, event);
-        // Her way back starts from the series as it stands now.
-        series = Some(crate::calendar_series::apply(&mut tx, calendar, target, change).await?);
-    } else if let Some(target) = target.filter(|_| cancel) {
-        events::move_to_bin(&mut tx, calendar, target, revision, false).await?;
+    let actor = tx.session.id;
+    let service = crate::calendar_google::service(&account);
+    let token = if target.is_null() && service.is_none() {
+        Some(crate::calendar_oauth::access_token(&mut tx, &account).await?)
     } else {
-        let event = Event::from_payload(&after, target.unwrap_or(id), revision)?;
-        events::save(&mut tx, calendar, event, target.is_some()).await?;
-    }
-    // A new event Lumen proposed in a run about a message leads back to it from her yes on: the proposal is the call's
-    // own id, so its run is found by it.
-    if target.is_none()
-        && let Some(task) = sqlx::query_scalar::<_, Uuid>(
-            "SELECT task_id FROM assistant_tool_calls WHERE id=$1 AND actor_id=lumen_uid()",
-        )
-        .bind(id)
-        .fetch_optional(tx.connection())
+        None
+    };
+    let _slot = crate::calendar_remote::slot().await?;
+    let _guard = db
+        .source_read_guard("calendar", account_id)
         .await?
-    {
-        crate::chat_links::made_in_run(&mut tx, task, "event", id).await?;
-    }
-    sqlx::query("UPDATE calendar_proposals SET state='accepted' WHERE id=$1")
+        .ok_or(ApiError(
+            StatusCode::TOO_MANY_REQUESTS,
+            "Eine Kalenderanfrage läuft bereits.",
+        ))?;
+    sqlx::query("UPDATE calendar_proposals SET state='sending',started=now() WHERE id=$1")
         .bind(id)
         .execute(tx.connection())
         .await?;
     tx.commit().await?;
-    let mut done = json!({"id":id,"state":"accepted"});
-    if let Some(mut series) = series {
-        done["event"] = series["event"].take();
+    let status = send(
+        &db,
+        shared::begin(&db, &headers, &Method::POST),
+        account_id,
+        actor,
+        (&account, &cfg, &target),
+        token,
+        &row["payload"],
+    )
+    .await
+    // Not sent at all changed as little as turned down.
+    .unwrap_or("conflict");
+    db.calendar_outcome(id, actor, status).await?;
+    Ok(json!({"id":id,"state":status}))
+}
+
+/// The event at the calendar's server as it stands, with the version the write names, and what is to be sent for `raw`.
+async fn look(
+    db: &Database,
+    actor: Uuid,
+    service: Option<Uuid>,
+    token: Option<String>,
+    target: &Value,
+    cfg: &Value,
+    raw: &Value,
+) -> Result<Value, ApiError> {
+    tokio::time::timeout(std::time::Duration::from_secs(35), async {
+        if let Some(service) = service {
+            crate::calendar_google::Client::new(db, actor, service)
+                .await?
+                .prepare(raw)
+                .await
+        } else if let Some(token) = token {
+            crate::calendar_provider::Client::new(token)
+                .await?
+                .prepare(raw)
+                .await
+        } else {
+            crate::calendar_dav::Client::new(target, cfg)
+                .await?
+                .prepare(cfg["path"].as_str().ok_or_else(invalid)?, raw)
+                .await
+        }
+    })
+    .await
+    .map_err(|_| {
+        ApiError(
+            StatusCode::GATEWAY_TIMEOUT,
+            "Der Kalender antwortet nicht rechtzeitig.",
+        )
+    })?
+}
+
+/// What is ready to be sent to a calendar's server.
+enum Write {
+    Request(Box<reqwest::RequestBuilder>),
+    /// With whether the event still stood as the card read it.
+    Connection(Box<crate::calendar_google::Client>, bool),
+}
+
+/// The one write at a calendar's server and what came of it: `accepted`, `conflict` (turned down, nothing was changed)
+/// or `uncertain`; an error where it was not sent at all. Never sent again. `proof` proves the write once more; `seen`
+/// is the account as it was looked at (`calendar_remote::state`).
+async fn send(
+    db: &Database,
+    proof: impl std::future::Future<Output = Result<RequestTransaction, ApiError>>,
+    account_id: Uuid,
+    actor: Uuid,
+    seen: (&Value, &Value, &Value),
+    token: Option<String>,
+    payload: &Value,
+) -> Result<&'static str, ApiError> {
+    let (account, cfg, target) = seen;
+    let service = crate::calendar_google::service(account);
+    let until = tokio::time::Instant::now() + std::time::Duration::from_secs(35);
+    // Everything before the write: what fails here, or takes too long, has changed nothing.
+    let ready = async {
+        let mut proof = proof.await?;
+        let (current, _, destination) =
+            crate::calendar_remote::state(&mut proof, account_id).await?;
+        if current["revision"] != account["revision"]
+            || current["config_cipher"] != account["config_cipher"]
+            || destination != *target
+        {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "Kalenderkonto inzwischen geändert. Erneut laden.",
+            ));
+        }
+        if let Some(source) = crate::drive_edit::id(payload, "source_id")? {
+            crate::inbox_messages::reference(&mut proof, source, false).await?;
+        }
+        // Proven: no transaction stays open while the calendar's server is asked.
+        proof.commit().await?;
+        Ok::<_, ApiError>(if let Some(service) = service {
+            let mut client = crate::calendar_google::Client::new(db, actor, service).await?;
+            let stands = client.stands(payload).await;
+            Write::Connection(Box::new(client), stands)
+        } else if let Some(token) = token {
+            let client = crate::calendar_provider::Client::new(token).await?;
+            Write::Request(Box::new(client.write(payload).await?))
+        } else {
+            let client = crate::calendar_dav::Client::new(target, cfg).await?;
+            let root = cfg["path"].as_str().ok_or_else(invalid)?;
+            Write::Request(Box::new(client.write(root, payload).await?))
+        })
+    };
+    let write = tokio::time::timeout_at(until, ready).await.map_err(|_| {
+        ApiError(
+            StatusCode::GATEWAY_TIMEOUT,
+            "Der Kalender antwortet nicht rechtzeitig.",
+        )
+    })??;
+    // The answer's code; none where it got lost.
+    let answer = async {
+        match write {
+            Write::Request(request) => request
+                .watched()
+                .send()
+                .await
+                .ok()
+                .map(|response| response.status().as_u16()),
+            Write::Connection(mut client, true) => client.apply(payload).await.ok(),
+            Write::Connection(_, false) => Some(412),
+        }
+    };
+    let status = match tokio::time::timeout_at(until, answer).await {
+        Ok(Some(200 | 201 | 204)) => "accepted",
+        // Turned down. After another server error, a time-out or no answer it may have been written.
+        Ok(Some(400..=407 | 409..=499 | 507)) => "conflict",
+        _ => "uncertain",
+    };
+    // The write and its outcome stand; a cache that stays for five minutes is no reason to say otherwise.
+    if service.is_some()
+        && let Err(error) = crate::calendar_google::stale(db, actor, account_id).await
+    {
+        crate::worker::log("sync.calendar_failed", &error.0.as_u16().to_string());
     }
-    Ok(done)
+    Ok(status)
+}
+
+/// What a write of Lumen's is checked on without asking the calendar's server: this is also what is tried before a
+/// card (`acts::staged`).
+pub(crate) struct Plan {
+    body: External,
+    account: Value,
+    cfg: Value,
+    target: Value,
+}
+pub(crate) async fn plan(
+    db: &Database,
+    call: &mut ToolCall,
+    operation: Option<Uuid>,
+) -> Result<Plan, ApiError> {
+    call.workflow(db).await?;
+    let mut given = call.arguments.clone();
+    given
+        .as_object_mut()
+        .ok_or_else(invalid)?
+        .insert("id".into(), json!(operation.ok_or_else(invalid)?));
+    let body = serde_json::from_value::<External>(given)
+        .map_err(|_| invalid())?
+        .normalize()?;
+    let tx = &mut call.request;
+    let (account, cfg, target) = crate::calendar_remote::state(tx, body.account_id).await?;
+    if crate::calendar_google::service(&account).is_some() {
+        crate::calendar_google::writable(tx, body.account_id, &body.calendar).await?;
+    } else {
+        // Refused only where the last reading of the account's calendars says so; the write asks its server again.
+        let writable: Option<bool> = sqlx::query_scalar("SELECT writable FROM calendar_external_collections WHERE account_id=$1 AND path=$2 AND active")
+            .bind(body.account_id)
+            .bind(&body.calendar)
+            .fetch_optional(tx.connection())
+            .await?;
+        if writable == Some(false) {
+            return Err(READ_ONLY);
+        }
+    }
+    Ok(Plan {
+        body,
+        account,
+        cfg,
+        target,
+    })
+}
+
+/// `lumen_calendar_propose`: one appointment written in a connected calendar, at once in a conversation the person
+/// watches, else on her yes (`acts`). Nothing takes it back.
+pub(crate) async fn tool(
+    db: &Database,
+    call: ToolCall,
+    operation: Option<Uuid>,
+    proof: &[u8],
+) -> Result<Value, ApiError> {
+    crate::acts::staged(
+        db,
+        call,
+        operation,
+        |db, call| Box::pin(plan(db, call, operation)),
+        |call, plan| deliver(db, call, proof, plan),
+    )
+    .await
+}
+
+const UNCHANGED: &str = "Der Kalender hat das nicht angenommen, etwa weil der Termin inzwischen geändert ist oder der Kalender gerade nichts annimmt. Nichts wurde geändert.";
+const UNCLEAR: &str = "Der Kalender hat nicht eindeutig geantwortet. Ob der Termin gespeichert ist, ist unklar; Lumen versucht es nicht noch einmal.";
+
+async fn deliver(
+    db: &Database,
+    call: ToolCall,
+    proof: &[u8],
+    plan: Plan,
+) -> Result<Value, ApiError> {
+    let Plan {
+        body,
+        account,
+        cfg,
+        target,
+    } = plan;
+    let allowed = call.allowed();
+    let actor = call.request.session.id;
+    // From here the calendar's server may have it: the receipt stands first.
+    call.release().await?;
+    let who = Principal::Call(proof);
+    let service = crate::calendar_google::service(&account);
+    let looked = async {
+        crate::mail_oauth::renew(db, who, crate::mail_oauth::Store::Calendar, body.account_id)
+            .await?;
+        let token = if target.is_null() && service.is_none() {
+            let mut tx = who.begin(db).await?;
+            let token = crate::calendar_oauth::access_token(&mut tx, &account).await?;
+            tx.commit().await?;
+            Some(token)
+        } else {
+            None
+        };
+        // Behind a read or the sync of this account, as long as a read waits for its own turn: her yes is
+        // not spent on a busy moment.
+        let until = tokio::time::Instant::now() + crate::calendar_remote::TURN;
+        let guard = loop {
+            if let Some(guard) = db.source_read_guard("calendar", body.account_id).await? {
+                break guard;
+            }
+            if tokio::time::Instant::now() >= until {
+                return Err(ApiError(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "Eine Kalenderanfrage läuft bereits.",
+                ));
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        };
+        let slot = crate::calendar_remote::slot().await?;
+        let raw = serde_json::to_value(&body).map_err(|_| invalid())?;
+        let payload = look(db, actor, service, token.clone(), &target, &cfg, &raw).await?;
+        Ok::<_, ApiError>((token, payload, slot, guard))
+    };
+    // Nothing was sent yet, so what fails here is no unclear outcome, which a 5xx on her yes would say.
+    let (token, payload, _slot, _guard) = looked.await.map_err(|error| {
+        if error.0.is_server_error() {
+            ApiError(StatusCode::FAILED_DEPENDENCY, error.1)
+        } else {
+            error
+        }
+    })?;
+    let seen = (&account, &cfg, &target);
+    match send(
+        db,
+        who.begin(db),
+        body.account_id,
+        actor,
+        seen,
+        token,
+        &payload,
+    )
+    .await
+    {
+        Ok("accepted") => Ok(
+            json!({"state":"accepted","title":body.title,"start":body.start,"end":body.end,
+            "note":"Der Termin steht im verbundenen Kalender. Lumen kann das nicht zurücknehmen."}),
+        ),
+        // Not sent, and the reason says itself what to do.
+        Err(error) if error.0.is_client_error() => Err(error),
+        Ok("conflict") | Err(_) => Err(ApiError(StatusCode::CONFLICT, UNCHANGED)),
+        // Unclear whether it is saved: her yes ends so (5xx), and a watched run's receipt says it.
+        _ if allowed => Err(ApiError(StatusCode::BAD_GATEWAY, UNCLEAR)),
+        _ => Ok(json!({"state":"uncertain","uncertain":true,"note":UNCLEAR})),
+    }
 }

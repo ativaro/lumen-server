@@ -51,7 +51,7 @@ async fn folder_reader(
     Ok(tx)
 }
 
-pub(crate) async fn folders(
+pub async fn folders(
     State(database): State<Database>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
@@ -75,7 +75,7 @@ pub(crate) async fn folder_rows(
     Ok(json!(rows.into_iter().map(public_row).collect::<Vec<_>>()))
 }
 
-pub(crate) async fn files(
+pub async fn files(
     State(database): State<Database>,
     uri: Uri,
     headers: HeaderMap,
@@ -141,7 +141,7 @@ pub(crate) async fn files(
     )))
 }
 
-pub(crate) async fn destinations(
+pub async fn destinations(
     State(database): State<Database>,
     uri: Uri,
     headers: HeaderMap,
@@ -222,7 +222,7 @@ pub(crate) async fn destinations(
     )))
 }
 
-pub(crate) async fn storage(
+pub async fn storage(
     State(database): State<Database>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {

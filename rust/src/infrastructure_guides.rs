@@ -835,7 +835,7 @@ struct Approve {
 
 /// `POST /api/infrastructure/guides`: the owner approves a guide as it is shown right now. The
 /// approval keeps the note's revision, the hash of its content and the commands read from it.
-pub(crate) async fn approve(
+pub async fn approve(
     State(db): State<Database>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
@@ -893,7 +893,7 @@ pub(crate) async fn approve(
 }
 
 /// `DELETE /api/infrastructure/guides/{id}`: the owner takes an approval back.
-pub(crate) async fn withdraw(
+pub async fn withdraw(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     uri: Uri,

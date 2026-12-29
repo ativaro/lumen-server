@@ -12,7 +12,7 @@ use sqlx::types::Json as SqlJson;
 use uuid::Uuid;
 
 #[derive(Deserialize)]
-pub(crate) struct Proposal {
+pub struct Proposal {
     #[serde(default = "remember")]
     pub operation: String,
     pub memory_meta: Option<Metadata>,

@@ -1,5 +1,5 @@
 //! File families and folder trees mutate under the same owner fence as uploads and shares.
-pub(crate) mod trash;
+pub mod trash;
 use crate::{
     access::{Database, Device, RequestTransaction, Scope},
     api::{ApiError, invalid},
@@ -43,7 +43,7 @@ pub(crate) fn name(body: &Value) -> Result<&str, ApiError> {
     }
     Ok(name)
 }
-pub(crate) fn id(body: &Value, key: &str) -> Result<Option<Uuid>, ApiError> {
+pub fn id(body: &Value, key: &str) -> Result<Option<Uuid>, ApiError> {
     if body[key].is_null() {
         return Ok(None);
     }
@@ -53,13 +53,13 @@ pub(crate) fn id(body: &Value, key: &str) -> Result<Option<Uuid>, ApiError> {
         .map(Some)
         .ok_or_else(invalid)
 }
-pub(crate) fn revision(body: &Value) -> Result<i64, ApiError> {
+pub fn revision(body: &Value) -> Result<i64, ApiError> {
     body["revision"]
         .as_i64()
         .filter(|n| *n >= 1)
         .ok_or_else(invalid)
 }
-pub(crate) fn boolean(body: &Value, key: &str, default: Option<bool>) -> Result<bool, ApiError> {
+pub fn boolean(body: &Value, key: &str, default: Option<bool>) -> Result<bool, ApiError> {
     match body.get(key) {
         None => default.ok_or_else(invalid),
         Some(Value::Bool(v)) => Ok(*v),
@@ -174,7 +174,7 @@ pub(crate) async fn row(
         row.try_get::<SqlJson<Value>, _>("value")?.0,
     ))
 }
-pub(crate) async fn event(
+pub async fn event(
     tx: &mut RequestTransaction,
     owner: &Owner,
     kind: &str,
@@ -198,7 +198,7 @@ fn public(mut row: Value) -> Value {
     public_row(SqlJson(row))
 }
 
-pub(crate) async fn handle(
+pub async fn handle(
     State(database): State<Database>,
     route: MatchedPath,
     request: Request,

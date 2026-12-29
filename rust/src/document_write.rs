@@ -23,9 +23,10 @@ fn policy(error: sqlx::Error) -> ApiError {
         crate::task_read::policy(error, "Dieser Bereich ist nicht freigegeben.")
     }
 }
-pub(crate) struct Write {
+pub struct Write {
     payload: Value,
     operation: Option<Uuid>,
+    pub(crate) id: Option<Uuid>,
     override_present: bool,
     /// A note's edit that says nothing about `confirmed` leaves it as it is.
     confirmed_present: bool,
@@ -63,7 +64,7 @@ pub(crate) async fn version(
         .await?)
 }
 impl Write {
-    pub(crate) fn parse(value: Value, create: bool) -> Result<Self, ApiError> {
+    pub fn parse(value: Value, create: bool) -> Result<Self, ApiError> {
         let fields = value.as_object().ok_or_else(invalid)?;
         let allowed = [
             "operation_id",
@@ -179,6 +180,7 @@ impl Write {
         Ok(Self {
             payload,
             operation,
+            id: None,
             override_present: fields.contains_key("ai_override"),
             confirmed_present: fields
                 .get("confirmed")
@@ -369,10 +371,7 @@ async fn response(
     tx.commit().await?;
     Ok(Json(result))
 }
-pub(crate) async fn create(
-    State(db): State<Database>,
-    request: Request,
-) -> Result<Json<Value>, ApiError> {
+pub async fn create(State(db): State<Database>, request: Request) -> Result<Json<Value>, ApiError> {
     let (headers, mut value, slot) = crate::notes::document_input(&db, request).await?;
     // "Daraus anlegen" in Chat & Meet: the message whose words the note or memory takes, recorded with it.
     let from = crate::chat_links::take_origin(&mut value)?;
@@ -408,7 +407,7 @@ pub(crate) async fn create(
     response(&db, &headers, &Method::POST, area, row, slot).await
 }
 
-pub(crate) async fn create_in(
+pub async fn create_in(
     tx: &mut RequestTransaction,
     mut body: Write,
 ) -> Result<(Value, bool), ApiError> {
@@ -423,7 +422,7 @@ pub(crate) async fn create_in(
         return Ok((row, false));
     }
     lock(tx, &owner).await?;
-    let id = Uuid::new_v4();
+    let id = body.id.unwrap_or_else(Uuid::new_v4);
     let path = if kind == "note" {
         path(
             tx,
@@ -453,7 +452,7 @@ pub(crate) async fn create_in(
     finish(tx, &body, None, &row.0).await?;
     Ok((row.0, true))
 }
-pub(crate) async fn edit(
+pub async fn edit(
     State(db): State<Database>,
     Path(identity): Path<String>,
     request: Request,
@@ -605,7 +604,7 @@ pub(crate) async fn edit_in(
 }
 
 /// Ticks or unticks one checklist item of a note, found on the revision its line number belongs to.
-pub(crate) async fn check(
+pub async fn check(
     State(db): State<Database>,
     Path(identity): Path<String>,
     request: Request,
@@ -644,7 +643,7 @@ pub(crate) async fn check(
     tx.commit().await?;
     response(&db, &headers, &Method::POST, area, row, slot).await
 }
-pub(crate) async fn delete(
+pub async fn delete(
     State(db): State<Database>,
     Path(identity): Path<String>,
     uri: Uri,

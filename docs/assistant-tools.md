@@ -153,6 +153,8 @@ Task-list metadata and the bounded `lumen_wait` operation use the fixed native
 `task-context` worker command. Actor and destination come from the stored task.
 Waiting releases each short authority transaction before sleeping, checks task
 state, generation, lease and device again, and exits if its parent process dies.
+With `task` instead of `seconds` it does not sleep: it notes the work on the run,
+which waits like for a subtask (`docs/agent-continuity.md`).
 
 `lumen_conversation_read` also uses `task-context`. It returns paged original
 turns and receipts of the stored conversation. With `view=search` it also finds the

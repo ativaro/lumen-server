@@ -33,8 +33,9 @@ and starts the Compose services. Existing keys and data are not replaced.
 The default is HTTPS on `127.0.0.1:18443`. The database and the Restic service have no
 published host port; the API entry point is reachable only through Caddy.
 For a VM, pass `--origin https://HOST:PORT --bind IP`. Without `--email`,
-Caddy creates a local CA. Trust only its **public** root certificate on clients,
-or pass it to the connector with `--ca-file`. Never distribute `root.key`.
+Caddy creates a local CA. Trust only its **public** root certificate on clients.
+Lumen Desktop (1.2.0-280 or newer) receives it with its connection link; the
+command-line connector takes it with `--ca-file`. Never distribute `root.key`.
 For a public domain, use `--email` for ACME; DNS and port 443 must
 fit. A reverse proxy needs the same canonical `LUMEN_ORIGIN` and must not
 publish a second, unprotected API entry point.

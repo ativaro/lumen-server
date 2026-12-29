@@ -197,6 +197,10 @@ async fn prepare(
 ) -> Result<Change, ApiError> {
     use crate::code_block_runs as runs;
     call.workflow(db).await?;
+    // The signed route takes her phone for a paired program (`code_library::tool`): what the app asks of the phone is asked here.
+    if matches!(call.request.session.device, Device::Mobile(_)) {
+        crate::code_library::authority(&mut call.request).await?;
+    }
     let args: Args = serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
     let caller = Caller::of(call).await?;
     let entry = || args.entry_id.ok_or_else(invalid);

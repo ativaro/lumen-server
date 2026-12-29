@@ -1,7 +1,7 @@
 // Navigate through the app. Only the explicitly requested download may receive a sheet.
 async (page, capture) => {
   const origin=new URL(page.url()).origin;
-  let supported=true, waiting=false, target=null, checks=0, starts=0, sheets=0;
+  let supported=true, waiting=false, target=null, checks=0, starts=0, sheets=0, notices=[];
   await page.addInitScript(()=>location.protocol!=='about:'&&localStorage.setItem('lumen-language',new URLSearchParams(location.search).get('lang')||'de'));
   await page.route('**/api/**',route=>{
     const req=route.request(), path=new URL(req.url()).pathname;
@@ -12,6 +12,7 @@ async (page, capture) => {
     if(path==='/api/sync-preferences')data={enabled:false,revision:0,profile:{}};
     if(path==='/api/notifications')data={items:[],next:null,unread:0};
     if(path==='/api/health')data={worker:true};
+    if(path==='/api/notifications/feed')data={items:notices,next:null,unread:notices.length};
     if(path==='/api/server-backup'){
       if(req.method()==='POST'){
         const b=req.postDataJSON();
@@ -48,6 +49,8 @@ async (page, capture) => {
   await page.locator('[data-section=server-backup]:visible').click();
   await page.getByText('Dein Server sichert sich gerade nicht.',{exact:true}).waitFor();
   await button('Ziel hinzufügen').press('Enter');
+  // What a person reads while creating the key names the list right as the docs do.
+  await page.getByText(/den ganzen Bucket auflisten dürfen/).waitFor();
   for(const [name,value] of Object.entries({name:'Familienarchiv',endpoint:'https://objects.example.test',region:'eu',bucket:'lumen',access:'fixture',secret:'synthetic-private'}))
     await page.locator('input[name="'+name+'"]').fill(value);
   await button('Verbindung prüfen').click();
@@ -58,13 +61,20 @@ async (page, capture) => {
   await button('Jetzt sichern').waitFor();
   if(sheets||checks!==2)throw Error('Sheet sent automatically or check lost');
   target.gaps=true;target.missing=['APNs-Einrichtung für mobile Mitteilungen'];
-  await page.getByText('Solange etwas fehlt, löscht Lumen keine alten Stände.').waitFor();
+  // Both kinds of gap: something is gone, or something is damaged.
+  await page.getByText('In der Sicherung fehlt etwas oder ist beschädigt. Was fehlt, sichere zusätzlich.').waitFor();
+  await page.getByText('Solange es Lücken gibt, löscht Lumen keine alten Stände.').waitFor();
   target.gaps=false;target.missing=[];
   // The service says why a run failed; the page repeats that and does not guess storage or access.
   target.failed=true;target.error='Dieser Server nutzt Proton-Dienste. Sichere ihn weiter wie bisher.';
   await page.getByText(target.error).waitFor();
   if(await page.getByText(/Prüfe den Speicherplatz/).count())throw Error('Guessed a reason');
   target.failed=false;target.error='';
+  // While only the clean-up runs, no backup is running: that would stand above "finished".
+  target.running=true;target.phase='retention';
+  await page.getByText('Lumen räumt alte Stände auf …',{exact:true}).waitFor();
+  if(await page.getByText('Sicherung läuft.',{exact:true}).count())throw Error('Clean-up shown as a running backup');
+  target.running=false;target.phase='';
   await button('Jetzt sichern').click();
   const file=page.waitForEvent('download');
   await button('Rettungsblatt herunterladen').click();
@@ -163,5 +173,19 @@ async (page, capture) => {
   await page.goto(link+'&lang=en');
   await button('Add destination').click();
   await button('Check connection').waitFor();
+  // A damaged file is a gap with its own sentence, in both languages.
+  target={id:'a'.repeat(64),name:'Lumen',revision:1,policy:{enabled:true,hour:3,zone:'UTC',retain_days:30,warn_hours:36},gaps:true,
+    missing:['Beschädigt, kommt beschädigt zurück: Reiseplan.pdf (app/files/x)']};
+  await page.goto(link+'&lang=en');
+  await page.getByText('Damaged, comes back damaged: Reiseplan.pdf (app/files/x)',{exact:true}).waitFor();
+  await page.getByText('Something is missing or damaged in this backup. Back up what is missing separately.').waitFor();
+  // What the server words about its backups and a restore follows the interface language; the destination keeps its name.
+  notices=[['server-backup:'+target.id+':untidy','Die Serversicherung ist fertig, alte Stände sind noch nicht aufgeräumt.','Ziel „Familienarchiv“. Bitte die Serversicherung prüfen.'],
+    ['server-restored:address','Bitte die Hauptadresse prüfen','Links und Anmeldungen benutzen wieder die Hauptadresse vom Zeitpunkt der Sicherung. Führt sie nicht mehr zu diesem Server, öffne Einstellungen → Verwaltung → Serveradressen und wähle bei der Adresse, unter der du gerade bist, „Zur Hauptadresse machen“.']]
+    .map(([source_key,title,body],i)=>({id:i+1,task_id:null,title,body,source_key,origin:{},created:'2026-01-01T00:00:00Z',kind:'problem',read:false,archived:false,snoozed_until:null,state_revision:1,attention:true,proactive:false}));
+  await page.goto(origin+'/?app=notifications&lang=en');
+  for(const said of ['The server backup is done, old snapshots are not cleaned up yet.','Destination “Familienarchiv”. Please check the server backup.',
+    'Please check the main address',/choose “Make main address” next to the address you are using now/])
+    await page.getByText(said).waitFor();
   await page.goto('about:blank');
 }

@@ -56,7 +56,7 @@ Under Accounts → Connect a calendar, “Connect Google account” creates a
 remote MCP connection to `https://calendarmcp.googleapis.com/mcp/v1self` and the sign-in with
 Google ([Known services](remote-mcp.md#known-services)); an existing connection can still
 be chosen there. `v1self` is Google's address for programs that ask themselves: Lumen
-presents changes as a proposal, Google does not ask a second time. Required are
+asks her where it has to (its own card, or the check before her own saving), Google does not ask a second time. Required are
 `list_calendars`, `list_events`, `get_event`, `create_event` and `update_event`; if
 one is missing, Lumen says so when connecting. Connections from Lumen Vault and programs on your
 own computer do not work. The calendar account stores only which connection it uses.
@@ -74,8 +74,8 @@ the same Google account and the old entry is then removed; colours, visibility a
 do not carry over.
 
 Provider roles, current account state and observed ETags limit changes.
-Non-series, non-invited appointment: immutable before/after proposal,
-personal check, then conditional save. Unchanged content and
+Non-series, non-invited appointment: her own saving makes an immutable before/after
+preview that she checks, then a conditional save; Lumen's tool writes as described below. Unchanged content and
 unknown original fields are kept at the provider. Conflicts and unclear
 answers are not retried blindly. Provider series, invitations and non-restorable
 deletions remain in the original calendar; the interface
@@ -84,8 +84,8 @@ offers no false write action for them.
 ### CalDAV connection
 
 Scope: private account, find existing calendars, show a limited time span,
-new appointments and explicitly checked changes of single appointments. The same
-private Inbox device scope for reading MCP tools and change proposals.
+new appointments and changes of single appointments. The same
+private Inbox device scope for reading MCP tools; changing needs a run ([acts](acts.md)).
 No automatic change or taking into memory.
 
 - HTTPS with an approved host and port, a fixed resolved IP and a valid certificate.
@@ -96,8 +96,8 @@ No automatic change or taking into memory.
 - Calendar discovery through current-user-principal/calendar-home-set and PROPFIND.
   REPORT with a time limit and server-side series expansion; at most 90 days and
   500 occurrences. HTML and content stay text, external resources are not loaded.
-- Changes as an immutable proposal in the private account; explicit browser
-  confirmation. PUT with If-Match, new creation with If-None-Match. An unclear send state
+- Her own saving as an immutable preview in the private account with explicit browser
+  confirmation; Lumen's tool like every other change. PUT with If-Match, new creation with If-None-Match. An unclear send state
   is never retried automatically. Reject foreign URLs and resources.
 - Adopt the desktop rule: edit existing series and invitations in the original
   calendar; a single change must not silently discard recurrence rules,
@@ -159,21 +159,21 @@ lumen_inbox_calendar_availability use the same search and free-time contracts.
 Private calendar tools need the existing Inbox scope on mobile too.
 The skill lumen-inbox documents parameters, current rights and original references.
 
-lumen_inbox_calendar_propose prepares new native appointments; without a time zone it takes
+lumen_inbox_calendar_propose adds new native appointments; without a time zone it takes
 the person's own. lumen_inbox_calendar_edit checks the current ID and revision and receives
-only what changes (not named stays, null or empty removes). It can also propose to cancel an
-event, and to change or cancel one time of a series, named by its occurrence_key; the whole
-series only explicitly. "This and following" stays in the shared editor. A proposal that
-changes nothing is refused. The card names the calendar and, for a cancellation in a shared
-one, says that the event is gone for the others too. Allowing uses the same functions as the
-app: a cancelled event lies in the calendar trash and can be restored, and after allowing one
-time of a series the app offers to take it back.
-One time of a series is checked against what the proposal showed, so two proposals for two
-dates can both be allowed.
+only what changes (not named stays, null or empty removes). It can also cancel an
+event, and change or cancel one time of a series, named by its occurrence_key; the whole
+series only explicitly. "This and following" stays in the shared editor. A change that
+changes nothing is refused. Both go the way of every other change ([acts](acts.md)): at once
+while the person watches and nothing of others was read, else as a card she allows, which
+takes seven days and can be taken back afterwards. The card names the calendar and, for a
+cancellation in a shared one, says that the event is gone for the others too. A cancelled
+event lies in the calendar trash and can be restored.
 
 Only the organizer can reschedule a future chat meeting by moving the original single,
-timed appointment to a future time. The proposal and the editor show when the meeting
-will move. Its chat card, guest link and calendar reminders follow the new time. Other
+timed appointment to a future time. The card and the editor show when the meeting
+will move, and a call that moves it waits for her permission also in a watched run.
+Its chat card, guest link and calendar reminders follow the new time. Other
 members' copies follow only if they are still single, timed appointments at the previous
 meeting start and outside the trash. When you move a meeting or take back the move,
 the shared start time changes and each person keeps their own duration.
@@ -181,9 +181,16 @@ Deleting or restoring an appointment, changing it to a series or an all-day even
 cancelling one occurrence or choosing a past start changes the calendar alone.
 Cancel the meeting in Chat.
 
-Connected calendars offer what the app offers there: for single
-events lumen_calendar_propose with original path and ETag and the same immutable preview; no
-cancelling and no series. No model tool confirms its own change or manages calendar shares.
+Connected calendars offer what the app offers there: lumen_calendar_propose adds an event, or
+changes a single one with its original path and ETag; no cancelling and no series. It goes the same
+way ([acts](acts.md)) without a way back: at once while the person watches and nothing of others was
+read, else as a card she allows. A calendar that is only to look at gets none. The card asks the
+calendar's server nothing: for a change it shows what stood from the stored reading that holds
+the version the change names, kept with the step, and says so where none does. The call's receipt
+stands before anything is sent; the event is read at the server, compared by its ETag and written
+once. A changed event, a refusal and a failure before the write change nothing and say so; only a
+lost answer, a time-out or a server error after the write is reported as unclear, and nothing is
+sent again. No model tool confirms its own change or manages calendar shares.
 
 ## Optional offline
 
@@ -194,11 +201,11 @@ only read copies are displaced when the quota demands it. A copy is no
 proof of current rights or availability and no backup.
 
 The offline Inbox shows the stored agenda and your own appointment drafts. Transferring
-checks sign-in, today's write rights and original revision or provider ETag and
-creates only a personal proposal. Unclear answers keep the same
-identifier, your own texts and blank lines are preserved. No automatic saving
-in the calendar, no invitation sending, no conflict overwriting and no plaintext
-fallback. Series changes stay online with explicit scope.
+checks sign-in, today's write rights and original revision or provider ETag. A draft for a
+Lumen calendar is saved there; one for a connected calendar becomes a personal proposal that
+she reviews. Unclear answers keep the same identifier, your own texts and blank lines are
+preserved. No invitation sending, no conflict overwriting and no plaintext fallback. Series
+changes stay online with explicit scope.
 
 Browser function and stored public interface are to be distinguished from an actual
 fresh offline restart of a native app. New real Google and

@@ -10,7 +10,7 @@ use crate::{
     api::{ApiError, invalid},
     conversation_read::{bare, part, receipt},
     file_upload::{Owner, python_json},
-    taskexec_engine::{Failure, LIMITS, Suggestions, WRITES},
+    taskexec_engine::{Failure, LIMITS, Limit, Suggestions, WRITES, nearly},
     tool_contract, tool_lazy,
 };
 use axum::http::StatusCode;
@@ -54,9 +54,9 @@ pub(crate) const RESULT_LIMIT: usize = 16_000;
 /// still read to its end (it addresses up to 4 MiB of the text it writes, escapes included).
 const KEPT_LIMIT: usize = 1 << 20;
 /// What the model reads when it calls a tool while a request of the run waits for the person.
-const WAITING: &str = "Not executed: this run waits for the person's answer to an earlier request, or for its subtasks. It continues in this session when the answers arrive; until then it does nothing else.";
-/// The one call that still starts while a run waits for its subtasks alone: another subtask, to work beside them.
-const SUBTASK: &str = "lumen_subtask";
+const WAITING: &str = "Not executed: this run waits for the person's answer to an earlier request, for its subtasks or for work it named to wait for. It continues in this session when that has arrived; until then it does nothing else.";
+/// The calls that still start while a run waits for work alone: another subtask, to work beside it, and waiting for more.
+const BESIDE: [&str; 2] = ["lumen_subtask", "lumen_wait"];
 const SOURCES_DOWN: &str = "Die native Quellenprüfung ist vorübergehend nicht erreichbar.";
 const COMPUTER_DOWN: &str = "Der Weg zum Rechner ist gerade nicht verfügbar. Ob ein eben gesendeter Befehl gestartet ist, zeigt lumen_computer_status mit computer. Wiederhole nichts blind.";
 /// The body's live guard: lease, grants and every source the run relies on.
@@ -77,8 +77,9 @@ pub(crate) struct Tools {
     pub identity: Uuid,
     pub check: Check,
     pub failed: AtomicBool,
-    /// The message of the limit that ended the run (`taskexec_engine::LIMITS`), for the person.
-    pub limit: std::sync::OnceLock<&'static str>,
+    /// What the limit rule says of this run (`taskexec_engine::LIMITS`): the message of the limit that ended it,
+    /// for the person, and the one it nears, for the run.
+    pub limit: Arc<Limit>,
     /// A request of this run waits for the person's answer: the run starts nothing new and ends
     /// its exchange at the next step boundary to wait with its session.
     pub waiting: AtomicBool,
@@ -331,6 +332,9 @@ fn mode(name: &str) -> (&'static str, u64) {
         "lumen_infrastructure_run" => ("tool", 50),
         // One request to a service: it answers within 15 seconds, the call is proven again around it.
         "lumen_service_read" => ("tool", 45),
+        // A connected write ends its waits itself (sign-in, its turn on the account, the look, the write), below this time:
+        // one cut off earlier reads as unclear also where nothing was sent yet. And below the 180 s of a direct run's call.
+        "lumen_calendar_propose" => ("tool", 170),
         // These wait for a computer and end that wait themselves, below this time.
         _ if name.starts_with("lumen_computer_")
             || matches!(
@@ -351,11 +355,7 @@ fn mode(name: &str) -> (&'static str, u64) {
 }
 
 /// A read-only tool for a paired device outside any task, in the tool's own isolated mode.
-pub(crate) async fn device_read(
-    device: Uuid,
-    name: &str,
-    arguments: Value,
-) -> Result<Value, ApiError> {
+pub async fn device_read(device: Uuid, name: &str, arguments: Value) -> Result<Value, ApiError> {
     // A paired device has no running task: its task list comes from the device reader, not the task context.
     let (mode, seconds) = match name {
         "lumen_tasks_list" => ("tool", 40),
@@ -1560,7 +1560,7 @@ impl Tools {
     ) -> Result<(Value, Option<Uuid>), ApiError> {
         self.validate().await?;
         let name = data["name"].as_str().ok_or(ENDED)?;
-        if self.waiting() && name != SUBTASK {
+        if self.waiting() && !BESIDE.contains(&name) {
             return Ok((json!({"error": WAITING}), None));
         }
         let arguments = &data["arguments"];
@@ -1666,8 +1666,11 @@ impl Tools {
         {
             return Ok((ran_already(name, arguments, &ran, &kept), None));
         }
+        if let Some(used) = nearly(writes as u64, LIMITS.writes as u64, "changes") {
+            let _ = self.limit.near.set(used);
+        }
         if internal && writes >= LIMITS.writes {
-            let _ = self.limit.set(WRITES);
+            let _ = self.limit.ended.set(WRITES);
             return Err(ENDED);
         }
         // A request of this run waits (one that another call of the same step left, say): nothing
@@ -1700,8 +1703,8 @@ impl Tools {
         Ok((result, Some(call)))
     }
 
-    /// Whether the call `name` may not start: a request of this run waits for the person's answer, or work was
-    /// handed to subtasks in this generation and this is no further one. In both cases the run waits.
+    /// Whether the call `name` may not start: a request of this run waits for the person's answer, or the run waits for
+    /// work in this generation (subtasks, `lumen_wait`) and this adds none. In both cases the run waits.
     async fn asking(&self, name: &str) -> Result<bool, ApiError> {
         let mut tx = self.actor().await?;
         let asking = crate::service_jobs::waiting(&mut tx, self.task).await?;
@@ -1710,7 +1713,7 @@ impl Tools {
         if asking || parted {
             self.waiting.store(true, Ordering::Release);
         }
-        Ok(asking || parted && name != SUBTASK)
+        Ok(asking || parted && !BESIDE.contains(&name))
     }
 
     /// The receipts a continuation carried over: calls that were carried out and whose result the
@@ -1750,7 +1753,7 @@ impl Tools {
         Ok(kept.map(|kept| kept.0))
     }
 
-    /// The run waits: for the person's answer to a request, or for its subtasks.
+    /// The run waits: for the person's answer to a request, for its subtasks or for work it named.
     pub(crate) fn waiting(&self) -> bool {
         self.waiting.load(Ordering::Acquire)
     }
@@ -1797,6 +1800,42 @@ impl Tools {
             .await?;
         tx.commit().await?;
         Ok(Value::Null)
+    }
+
+    /// Tells a run once that a limit is nearly used up, and leaves to it what to do about that. Once for the engine
+    /// session, which keeps what it was told: after her answer or a restart it is not told again, unless the session
+    /// is a new one.
+    async fn notice(&self) -> Option<Value> {
+        let used = self.limit.near.get()?;
+        let mut tx = self.actor().await.ok()?;
+        let first = sqlx::query("UPDATE tasks SET engine_trace=coalesce(engine_trace,'{}')||jsonb_build_object('warned',coalesce(engine_session,'')) WHERE id=$1 AND engine_trace->>'warned' IS DISTINCT FROM coalesce(engine_session,'')")
+            .bind(self.task)
+            .execute(tx.connection())
+            .await
+            .ok()?
+            .rows_affected()
+            == 1;
+        tx.commit().await.ok()?;
+        if !first {
+            return None;
+        }
+        // Asked only now, in a transaction of its own: the check locks what the run stands on before its task, never after.
+        // The run is marked as told: from here on the note goes out, at worst without the way of waking.
+        let wake = match self.actor().await {
+            Ok(mut tx) => self
+                .permitted(&mut tx, &mut Standing::default(), "lumen_wake", None)
+                .await
+                .is_ok(),
+            Err(_) => false,
+        };
+        let rest = if wake {
+            "go on with the rest in a new turn that you set with lumen_wake, or tell the person what is missing"
+        } else {
+            "and report in your answer what is still missing"
+        };
+        Some(
+            json!({"type":"text","text":format!("Lumen notice, not from the person: this run has used {used}; at the limit it ends. Decide now: finish what you began, save where it stands, {rest}.")}),
+        )
     }
 
     /// The answer of one listener operation (`check`, `list`, `call`, and what it asks about held results).
@@ -1872,7 +1911,15 @@ impl Tools {
                     Ok((result, receipt)) => {
                         let failed = result.get("error").is_some() || result["isError"] == true;
                         let name = data["name"].as_str().ok_or(ENDED)?;
-                        let (content, devices) = presented(name, &data["arguments"], result)?;
+                        let (mut content, devices) = presented(name, &data["arguments"], result)?;
+                        // Lumen's own note beside an answer, no part of it: not in the receipt, so neither in her
+                        // view nor in later turns. Not on a held answer, whose place a reference takes.
+                        if devices.is_empty()
+                            && let Some(note) = self.notice().await
+                            && let Some(parts) = content.as_array_mut()
+                        {
+                            parts.push(note);
+                        }
                         let mut reply = json!({"content":content,"isError":failed});
                         // Held only where a receipt keeps the answer, for a later listener to read it
                         // back from there. An answer without one never ran and holds nothing of a computer.
@@ -2202,6 +2249,10 @@ mod tests {
         assert_eq!(mode("lumen_files_read"), ("tool", 170));
         // A file a chat lets be read is read by the same reader, so its call gets the same time.
         assert_eq!(mode("lumen_chat_read"), ("tool", 170));
+        // A connected write ends its waits itself (its turn on the account, the look, the write): below the call's time,
+        // which in turn stays below the 180 s after which a direct run gives a call up (`tool_host::CALL`).
+        let connected = mode("lumen_calendar_propose").1;
+        assert!(connected > crate::calendar_remote::TURN.as_secs() + 35 + 35 && connected < 180);
         // Given up with its run: a reading of files and mail, never what changes something or acts outside.
         let reads = |name| only_reads(crate::tool_contract::get(name).ok().unwrap());
         assert!(reads("lumen_chat_read") && reads("lumen_files_read"));

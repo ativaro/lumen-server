@@ -297,7 +297,12 @@ impl Client {
         value["ics"] = json!(document);
         Ok(value)
     }
-    pub(crate) async fn apply(&self, root: &str, payload: &Value) -> Result<u16, ApiError> {
+    /// The write of an allowed payload, checked against the calendars as they are now and not yet sent.
+    pub(crate) async fn write(
+        &self,
+        root: &str,
+        payload: &Value,
+    ) -> Result<reqwest::RequestBuilder, ApiError> {
         let path = self.path(payload["path"].as_str().ok_or_else(invalid)?)?;
         if !self.collections(root).await?.iter().any(|calendar| {
             calendar["writable"] != false
@@ -323,7 +328,6 @@ impl Client {
         } else {
             request = request.header("If-Match", etag);
         }
-        let response = request.watched().send().await.map_err(|_| invalid())?;
-        Ok(response.status().as_u16())
+        Ok(request)
     }
 }

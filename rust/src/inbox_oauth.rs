@@ -44,7 +44,7 @@ pub(crate) fn scope(provider: &str, purpose: &str) -> Result<&'static str, ApiEr
 pub(crate) fn callback(main: &str, provider: &str) -> String {
     format!("{}/api/inbox/oauth/callback/{provider}", main)
 }
-pub(crate) async fn begin(
+pub async fn begin(
     db: &Database,
     headers: &HeaderMap,
     method: &Method,
@@ -72,7 +72,7 @@ fn metadata(row: &Value) -> Result<Value, ApiError> {
     }
     Ok(result)
 }
-pub(crate) async fn own(tx: &mut RequestTransaction, id: Uuid) -> Result<Value, ApiError> {
+pub async fn own(tx: &mut RequestTransaction, id: Uuid) -> Result<Value, ApiError> {
     let row:Option<SqlJson<Value>>=sqlx::query_scalar("SELECT to_jsonb(f)||jsonb_build_object('expired',expires<now()) FROM inbox_oauth_flows f WHERE id=$1 AND user_id=lumen_uid() FOR UPDATE")
         .bind(id).fetch_optional(tx.connection()).await?;
     let row = row
@@ -95,7 +95,7 @@ pub(crate) async fn own(tx: &mut RequestTransaction, id: Uuid) -> Result<Value, 
     }
     Ok(row)
 }
-pub(crate) async fn providers(
+pub async fn providers(
     State(db): State<Database>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
@@ -124,7 +124,7 @@ struct Registration {
 
 /// The application the server administration registered at the provider, entered in Settings (PUT) or removed
 /// (DELETE). The secret is never given out again.
-pub(crate) async fn register(
+pub async fn register(
     State(db): State<Database>,
     Path(provider): Path<String>,
     request: Request,
@@ -148,7 +148,7 @@ pub(crate) async fn register(
     Ok(Json(json!({})))
 }
 
-pub(crate) async fn unregister(
+pub async fn unregister(
     State(db): State<Database>,
     Path(provider): Path<String>,
     headers: HeaderMap,
@@ -250,7 +250,7 @@ fn page(english: bool, message: &'static str) -> axum::response::Response {
     ([("cache-control","no-store"),("referrer-policy","no-referrer"),("content-security-policy","default-src 'none'; frame-ancestors 'none'; base-uri 'none'")],
         axum::response::Html(format!("<!doctype html><html lang={language}><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>Lumen Inbox</title><main><h1>Lumen Inbox</h1><p>{message}</p><p>{hint}</p><a href=\"/?app=inbox&amp;area=accounts&amp;oauth=review\">{open}</a></main></html>"))).into_response()
 }
-pub(crate) async fn returned(headers: HeaderMap) -> axum::response::Response {
+pub async fn returned(headers: HeaderMap) -> axum::response::Response {
     page(english(&headers), IN_ENGLISH[0].0)
 }
 // Check both the saved and current address before launch or consuming a callback.
@@ -271,7 +271,7 @@ async fn on_main(
     Ok((main, cfg))
 }
 
-pub(crate) async fn launch(
+pub async fn launch(
     State(db): State<Database>,
     Path(value): Path<String>,
     headers: HeaderMap,
@@ -396,7 +396,7 @@ async fn finish(
     Ok(json!({"credentials":credentials,"app_return":cfg["app_return"]}))
 }
 
-pub(crate) async fn callback_return(
+pub async fn callback_return(
     State(db): State<Database>,
     Path(provider): Path<String>,
     request: Request,
@@ -509,7 +509,7 @@ async fn callback_with(
         }
     }
 }
-pub(crate) async fn start(
+pub async fn start(
     State(db): State<Database>,
     Path(provider): Path<String>,
     request: Request,
@@ -556,7 +556,7 @@ pub(crate) async fn start(
         Ok(Json(json!({"id":id,"launch_url":format!("{}/api/inbox/oauth/launch/{state}",main)})))
     }).await
 }
-pub(crate) async fn ready(
+pub async fn ready(
     State(db): State<Database>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
@@ -570,7 +570,7 @@ pub(crate) async fn ready(
     tx.commit().await?;
     Ok(Json(json!(result)))
 }
-pub(crate) async fn status(
+pub async fn status(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
@@ -580,7 +580,7 @@ pub(crate) async fn status(
     tx.commit().await?;
     Ok(Json(result))
 }
-pub(crate) async fn cancel(
+pub async fn cancel(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,

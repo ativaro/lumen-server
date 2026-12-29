@@ -16,7 +16,7 @@ use uuid::Uuid;
 
 const CONFLICT: ApiError = ApiError(StatusCode::CONFLICT, "Projektkennung bereits verwendet.");
 
-pub(crate) async fn begin(
+pub async fn begin(
     db: &Database,
     headers: &HeaderMap,
     method: &Method,
@@ -51,7 +51,7 @@ pub(crate) async fn begin(
     }
 }
 
-pub(crate) async fn current(tx: &mut RequestTransaction, id: Uuid) -> Result<Value, ApiError> {
+pub async fn current(tx: &mut RequestTransaction, id: Uuid) -> Result<Value, ApiError> {
     if !tx.lock_project(id).await? {
         return Err(ApiError(
             StatusCode::NOT_FOUND,
@@ -67,7 +67,7 @@ pub(crate) async fn current(tx: &mut RequestTransaction, id: Uuid) -> Result<Val
     Ok(crate::drive::public_row(result))
 }
 
-pub(crate) fn paired_tasks(tx: &RequestTransaction, uri: &Uri) -> Result<(), ApiError> {
+pub fn paired_tasks(tx: &RequestTransaction, uri: &Uri) -> Result<(), ApiError> {
     if uri.path().starts_with("/bridge/") && !tx.session.capabilities.iter().any(|v| v == "tasks") {
         return Err(ApiError(
             StatusCode::FORBIDDEN,
@@ -77,7 +77,7 @@ pub(crate) fn paired_tasks(tx: &RequestTransaction, uri: &Uri) -> Result<(), Api
     Ok(())
 }
 
-pub(crate) async fn writable(tx: &mut RequestTransaction, id: Uuid) -> Result<Value, ApiError> {
+pub async fn writable(tx: &mut RequestTransaction, id: Uuid) -> Result<Value, ApiError> {
     let row: Option<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',id,'title',title,'notes',notes,'archived',archived,'revision',revision,'created',created,'updated',updated,'role',lumen_collection_role(id)) FROM project_collections WHERE id=$1 FOR UPDATE")
         .bind(id).fetch_optional(tx.connection()).await?;
     let row = row
@@ -96,10 +96,7 @@ pub(crate) async fn writable(tx: &mut RequestTransaction, id: Uuid) -> Result<Va
 }
 
 /// Writers acquire the exclusive project lock directly, avoiding shared-lock upgrade deadlocks.
-pub(crate) async fn editable_or_current(
-    tx: &mut RequestTransaction,
-    id: Uuid,
-) -> Result<Value, ApiError> {
+pub async fn editable_or_current(tx: &mut RequestTransaction, id: Uuid) -> Result<Value, ApiError> {
     let editable:bool=sqlx::query_scalar("SELECT coalesce((SELECT NOT archived AND lumen_collection_role(id) IN ('manager','editor') FROM project_collections WHERE id=$1),false)").bind(id).fetch_one(tx.connection()).await?;
     if editable {
         writable(tx, id).await
@@ -108,7 +105,7 @@ pub(crate) async fn editable_or_current(
     }
 }
 
-pub(crate) async fn editing(
+pub async fn editing(
     tx: &mut RequestTransaction,
     id: Uuid,
     revision: i64,
@@ -123,11 +120,7 @@ pub(crate) async fn editing(
     Ok(row)
 }
 
-pub(crate) async fn changed(
-    tx: &mut RequestTransaction,
-    project: Uuid,
-    id: Uuid,
-) -> Result<(), ApiError> {
+pub async fn changed(tx: &mut RequestTransaction, project: Uuid, id: Uuid) -> Result<(), ApiError> {
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
         .bind(format!("project:{project}"))
         .execute(tx.connection())
@@ -141,7 +134,7 @@ pub(crate) async fn changed(
     Ok(())
 }
 
-pub(crate) fn title(raw: &str) -> Result<String, ApiError> {
+pub fn title(raw: &str) -> Result<String, ApiError> {
     let value = raw.trim_matches(lumen_memory::unicode::whitespace);
     if value.is_empty() || raw.chars().count() > 160 || raw.contains('\0') {
         return Err(invalid());
@@ -149,7 +142,7 @@ pub(crate) fn title(raw: &str) -> Result<String, ApiError> {
     Ok(value.to_owned())
 }
 
-pub(crate) fn revision(value: &Value) -> Result<i64, ApiError> {
+pub fn revision(value: &Value) -> Result<i64, ApiError> {
     item_revision(value).and_then(|v| (v >= 1).then_some(v).ok_or_else(invalid))
 }
 
@@ -171,7 +164,7 @@ pub(crate) fn item_revision(value: &Value) -> Result<i64, ApiError> {
     .ok_or_else(invalid)
 }
 
-pub(crate) async fn read(
+pub async fn read(
     State(db): State<Database>,
     Path(identity): Path<String>,
     uri: Uri,
@@ -229,7 +222,7 @@ pub(crate) async fn details(
 
 /// The conversations of a project, newest first: those linked to it (its sources) and the asker's own
 /// conversations held in it. A conversation removed as a source stays listed with `source: false`.
-pub(crate) async fn conversations(
+pub async fn conversations(
     State(db): State<Database>,
     Path(identity): Path<String>,
     uri: Uri,
@@ -270,14 +263,11 @@ struct Create {
     notes: String,
 }
 
-pub(crate) async fn create(
-    State(db): State<Database>,
-    request: Request,
-) -> Result<Json<Value>, ApiError> {
+pub async fn create(State(db): State<Database>, request: Request) -> Result<Json<Value>, ApiError> {
     create_request(db, request, None).await
 }
 
-pub(crate) async fn create_paired(
+pub async fn create_paired(
     State(db): State<Database>,
     Path(identity): Path<String>,
     request: Request,
@@ -354,7 +344,7 @@ pub(crate) fn integer(value: &str) -> Result<i64, ApiError> {
         .map_err(|_| invalid())
 }
 
-pub(crate) async fn list(
+pub async fn list(
     State(db): State<Database>,
     uri: Uri,
     headers: HeaderMap,

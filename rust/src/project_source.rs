@@ -35,14 +35,14 @@ pub(crate) fn projects<'a>(
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Source {
+pub struct Source {
     pub id: Uuid,
     pub kind: String,
     pub revision: Value,
 }
 
 /// Holds a source in the version it was chosen in.
-pub(crate) async fn check(
+pub async fn check(
     tx: &mut RequestTransaction,
     project: Option<Uuid>,
     source: &Source,
@@ -130,7 +130,7 @@ pub(crate) async fn hold(
         ))
 }
 
-pub(crate) fn decoder(error: Error) -> Result<Response, ApiError> {
+pub fn decoder(error: Error) -> Result<Response, ApiError> {
     match error {
         Error::Access(error) => Err(error),
         Error::Decoder(code) => {
@@ -147,7 +147,7 @@ pub(crate) fn decoder(error: Error) -> Result<Response, ApiError> {
     }
 }
 
-pub(crate) async fn preview(
+pub async fn preview(
     State(db): State<Database>,
     Path(project): Path<String>,
     request: Request,

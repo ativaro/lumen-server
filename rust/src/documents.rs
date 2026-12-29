@@ -62,7 +62,7 @@ pub(crate) async fn context(
     Ok((id, area))
 }
 
-pub(crate) async fn list(
+pub async fn list(
     State(db): State<Database>,
     uri: Uri,
     headers: HeaderMap,
@@ -190,7 +190,7 @@ pub(crate) async fn list(
     crate::document_page::response(db, headers, ids, area, kind, encoded, slot).await
 }
 
-pub(crate) async fn read(
+pub async fn read(
     State(db): State<Database>,
     Path(identity): Path<String>,
     uri: Uri,
@@ -350,7 +350,7 @@ fn references(body: &str, base: Option<&str>) -> (Vec<Uuid>, Vec<String>) {
     (ids, paths)
 }
 
-pub(crate) async fn connections(
+pub async fn connections(
     State(db): State<Database>,
     Path(identity): Path<String>,
     headers: HeaderMap,

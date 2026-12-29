@@ -46,10 +46,7 @@ fn allowed(role: &str, path: &str, method: &Method) -> bool {
                                 .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
                     })))
 }
-pub(crate) async fn serve(
-    State(db): State<Database>,
-    mut request: Request,
-) -> Result<Response, ApiError> {
+pub async fn serve(State(db): State<Database>, mut request: Request) -> Result<Response, ApiError> {
     let parts = request
         .uri()
         .path()

@@ -75,7 +75,7 @@ fn raise(card: Value) {
 }
 
 /// The layer of the API: the answer to a request that ran into a question carries its card.
-pub(crate) async fn carry(request: Request, next: Next) -> Response {
+pub async fn carry(request: Request, next: Next) -> Response {
     let (response, card) = raised(next.run(request)).await;
     match card {
         Some(card) if response.status() == ASKED.0 => (
@@ -323,7 +323,7 @@ async fn tell(
 }
 
 /// An open question of hers, for the page that opens it from the Mitteilung.
-pub(crate) async fn show(
+pub async fn show(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
@@ -339,14 +339,14 @@ pub(crate) async fn show(
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Reply {
+pub struct Reply {
     allow: bool,
     /// What she filled in, one object per form of the question.
     values: Option<Value>,
 }
 
 /// Her answer. It runs nothing by itself: the same call is made again and takes it along (`before`).
-pub(crate) async fn reply(
+pub async fn reply(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,

@@ -127,6 +127,13 @@ export function patchTree(items:TreeNode[],id:string,patch:(n:TreeNode)=>TreeNod
   return [{...n,...(n.steps?{steps:patchTree(n.steps,id,patch)}:{}),...(n.cases?{cases:n.cases.map(c=>({...c,steps:patchTree(c.steps,id,patch)})),otherwise:patchTree(n.otherwise!,id,patch)}:{})}];
  });
 }
+/** Where a condition reads hour and weekday: the rule of the server's `code_workflow::condition_zone`. */
+export function conditionZone(trigger:{kind?:string;timezone?:string}|undefined,own:string|null):string{
+ if(own&&trigger?.kind!=='clock')return own;
+ return ['message','calendar','service'].includes(trigger?.kind||'')?'UTC':trigger?.timezone||'Europe/Zurich';
+}
+/** Whether a condition, also one of a branch, asks for the hour or the weekday. */
+export const readsClock=(plan:SentencePlan)=>plan.nodes.some(n=>/"field":\s*"(hour|weekday)"/.test(n.config));
 export function available(plan:SentencePlan,index:number):string[]{
  const result=new Set(['weekday','hour','success']);
  const sourceFields:Record<string,string[]>={text:['text'],file:['text','filename','extension','size'],message:['text','sender','recipient','subject','attachment_names','has_attachment'],calendar:['text','subject'],project:['text','project_id','project_status']};

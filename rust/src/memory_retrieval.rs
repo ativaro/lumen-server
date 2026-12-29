@@ -17,7 +17,7 @@ use std::collections::HashMap;
 use uuid::Uuid;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Kind {
+pub enum Kind {
     Note,
     Memory,
 }
@@ -27,20 +27,20 @@ impl Kind {
     }
 }
 #[derive(Clone, Copy)]
-pub(crate) enum Shape {
+pub enum Shape {
     Metadata,
     Context,
     Prompt,
     Human,
 }
-pub(crate) struct Selection<'a> {
+pub struct Selection<'a> {
     pub query: &'a str,
     pub offset: usize,
     pub limit: usize,
     pub category: Option<&'a str>,
     pub shape: Shape,
 }
-pub(crate) struct Matches {
+pub struct Matches {
     pub rows: Vec<Value>,
     pub mode: String,
 }
@@ -273,7 +273,7 @@ async fn selected(
     Ok(Matches { rows: result, mode })
 }
 
-pub(crate) async fn query(
+pub async fn query(
     tx: &mut RequestTransaction,
     kind: Kind,
     owners: Option<&[String]>,
@@ -460,7 +460,7 @@ struct Human {
     category: Option<String>,
 }
 
-pub(crate) async fn search(
+pub async fn search(
     State(db): State<Database>,
     uri: Uri,
     headers: HeaderMap,

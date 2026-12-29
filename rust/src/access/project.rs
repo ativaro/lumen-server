@@ -3,11 +3,7 @@ use uuid::Uuid;
 
 impl RequestTransaction {
     /// The caller selects a visible source first; only that source is held through publication.
-    pub(crate) async fn lock_project_material(
-        &mut self,
-        kind: &str,
-        id: Uuid,
-    ) -> Result<(), Error> {
+    pub async fn lock_project_material(&mut self, kind: &str, id: Uuid) -> Result<(), Error> {
         let query = match kind {
             "note" => {
                 "SELECT data_owner::text FROM documents WHERE id=$1 AND kind='note' AND NOT deleted AND ai_allowed"
@@ -86,7 +82,7 @@ impl RequestTransaction {
         }
     }
 
-    pub(crate) async fn project_owner(&mut self, project: Uuid) -> Result<Uuid, Error> {
+    pub async fn project_owner(&mut self, project: Uuid) -> Result<Uuid, Error> {
         Ok(
             sqlx::query_scalar("SELECT owner_id FROM project_collections WHERE id=$1")
                 .bind(project)
@@ -94,7 +90,7 @@ impl RequestTransaction {
                 .await?,
         )
     }
-    pub(crate) async fn project_people(
+    pub async fn project_people(
         &mut self,
         project: Uuid,
     ) -> Result<(Uuid, Vec<serde_json::Value>), Error> {
@@ -108,7 +104,7 @@ impl RequestTransaction {
         Ok((owner, rows.into_iter().map(|r| r.0).collect()))
     }
 
-    pub(crate) async fn project_invitee(
+    pub async fn project_invitee(
         &mut self,
         project: Uuid,
         email: &str,
@@ -163,7 +159,7 @@ impl RequestTransaction {
     }
 
     /// Project source metadata uses the device's real grants, within the held project-app session.
-    pub(crate) async fn project_resource_grants(&mut self) -> Result<Option<Vec<String>>, Error> {
+    pub async fn project_resource_grants(&mut self) -> Result<Option<Vec<String>>, Error> {
         if matches!(self.session.device, Device::Browser | Device::Worker) {
             return Ok(None);
         }

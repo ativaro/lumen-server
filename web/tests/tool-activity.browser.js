@@ -59,6 +59,7 @@ async page => {
  assert(await said('Create note')==='Waiting for permission: 1','A change that waits for her yes is not counted as executed');
  assert(await said('Create reminder')==='Executed: 1','A change she allowed is executed');
  assert(await said('Save task')==='Declined: 1','A change she declined is neither executed nor failed');
+ assert(await said('Change event')==='Withdrawn: 1','A step Lumen withdrew is neither executed nor declined');
  assert(await said('Change project')==='Failed: 1','A change that failed is a failure');
  assert(await said('Search notes and projects')==='Executed: 1','A call that held nothing counts as before');
  assert(await said('Delete note')==='Expired: 1','A change that ran out is neither waiting nor executed');

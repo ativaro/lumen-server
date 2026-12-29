@@ -17,7 +17,7 @@ use tokio_stream::StreamExt;
 use crate::api::ApiError;
 
 use crate::object_format::{self, CHUNK, HEADER, TAG};
-pub(crate) const DAMAGED: ApiError = ApiError(
+pub const DAMAGED: ApiError = ApiError(
     StatusCode::SERVICE_UNAVAILABLE,
     "Speicherobjekt beschädigt oder Schlüssel nicht verfügbar.",
 );
@@ -93,7 +93,7 @@ pub(crate) fn connector() -> Result<Connector, ApiError> {
 }
 
 #[derive(Clone)]
-pub(crate) struct Location {
+pub struct Location {
     pub target: String,
     pub kind: String,
     pub checked: bool,
@@ -136,7 +136,7 @@ pub(crate) fn decrypt_secret(cipher: &str) -> Result<zeroize::Zeroizing<Vec<u8>>
     Ok(zeroize::Zeroizing::new(plain))
 }
 
-pub(crate) fn encrypt_config(raw: &[u8]) -> Result<String, ApiError> {
+pub fn encrypt_config(raw: &[u8]) -> Result<String, ApiError> {
     let key =
         base64::engine::general_purpose::URL_SAFE.encode(Sha256::digest(secret()?.as_bytes()));
     Ok(fernet::Fernet::new(&key).ok_or(UNAVAILABLE)?.encrypt(raw))
@@ -463,7 +463,7 @@ struct Encryption {
     cached: Option<(u64, Vec<u8>)>,
 }
 
-pub(crate) struct Object {
+pub struct Object {
     raw: Raw,
     encryption: Option<Encryption>,
     pub size: u64,

@@ -104,14 +104,14 @@ pub(crate) async fn row(
 }
 
 #[derive(Default, Deserialize)]
-pub(crate) struct List {
+pub struct List {
     #[serde(default)]
     search: String,
     after: Option<Uuid>,
     favorite: Option<String>,
     trash: Option<String>,
 }
-pub(crate) async fn list(
+pub async fn list(
     State(db): State<Database>,
     Query(input): Query<List>,
     headers: HeaderMap,
@@ -174,7 +174,7 @@ pub(crate) async fn list_in(
         .collect::<Result<Vec<_>, _>>()?;
     Ok(json!({"items":items,"next":next}))
 }
-pub(crate) async fn read(
+pub async fn read(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
@@ -270,13 +270,10 @@ async fn write(
     .await
     .map(Json)
 }
-pub(crate) async fn create(
-    State(db): State<Database>,
-    request: Request,
-) -> Result<Json<Value>, ApiError> {
+pub async fn create(State(db): State<Database>, request: Request) -> Result<Json<Value>, ApiError> {
     write(db, request, None).await
 }
-pub(crate) async fn edit(
+pub async fn edit(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     request: Request,
@@ -286,7 +283,7 @@ pub(crate) async fn edit(
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Revision {
+pub struct Revision {
     revision: i32,
 }
 async fn archive(
@@ -326,7 +323,7 @@ pub(crate) async fn archive_in(
     let value = record(value)?;
     Ok(value)
 }
-pub(crate) async fn remove(
+pub async fn remove(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     Query(input): Query<Revision>,
@@ -343,7 +340,7 @@ pub(crate) async fn remove(
     .await
     .map(Json)
 }
-pub(crate) async fn restore(
+pub async fn restore(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     request: Request,

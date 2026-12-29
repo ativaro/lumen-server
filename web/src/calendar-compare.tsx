@@ -117,7 +117,7 @@ export function CalendarCompare({
         </button>
       </header>
       <p>
-        {before.title} · {tr("Der Termin wurde auf beiden Seiten geändert.")}
+        {before.title} · {tr("Dein Stand und der im Kalender unterscheiden sich.")}
       </p>
       <p className="muted">
         {tr("Letzter gemeinsamer Stand")} · {calendarDateTime(before.start)}

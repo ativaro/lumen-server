@@ -14,7 +14,7 @@ use sqlx::types::Json as SqlJson;
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
-pub(crate) async fn sources(
+pub async fn sources(
     State(db): State<Database>,
     Path(project): Path<String>,
     uri: Uri,
@@ -30,7 +30,7 @@ pub(crate) async fn sources(
     Ok(Json(result))
 }
 
-pub(crate) async fn page(
+pub async fn page(
     tx: &mut RequestTransaction,
     project: Uuid,
     offset: i64,
@@ -86,7 +86,7 @@ pub(crate) async fn page(
 }
 
 /// A source as a conversation keeps it: the model reads sources, not the assignment they came from.
-pub(crate) fn kept(source: &Value) -> Value {
+pub fn kept(source: &Value) -> Value {
     let mut source = source.clone();
     if let Some(fields) = source.as_object_mut() {
         fields.remove("link");
@@ -97,19 +97,19 @@ pub(crate) fn kept(source: &Value) -> Value {
 /// A source (or web link) left out of "all" sources.
 #[derive(serde::Deserialize, serde::Serialize, PartialEq, Eq, Hash)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Excluded {
+pub struct Excluded {
     kind: String,
     id: Uuid,
 }
 impl Excluded {
-    pub(crate) fn valid(&self) -> bool {
+    pub fn valid(&self) -> bool {
         matches!(self.kind.as_str(), "note" | "file" | "conversation" | "url")
     }
 }
 
 /// The left-out sources as (kind, id). With `versions`, a left-out file also covers its other versions,
 /// so a follow-up keeps it out after a new upload.
-pub(crate) async fn excluded(
+pub async fn excluded(
     tx: &mut RequestTransaction,
     list: &[Excluded],
     versions: bool,
@@ -136,7 +136,7 @@ pub(crate) async fn excluded(
     Ok(out)
 }
 
-pub(crate) fn left_out(excluded: &HashSet<(String, String)>, source: &Value) -> bool {
+pub fn left_out(excluded: &HashSet<(String, String)>, source: &Value) -> bool {
     match (source["kind"].as_str(), source["id"].as_str()) {
         (Some(kind), Some(id)) => excluded.contains(&(kind.to_owned(), id.to_owned())),
         _ => false,

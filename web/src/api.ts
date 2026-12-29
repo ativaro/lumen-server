@@ -120,7 +120,7 @@ async function requestBody<T>(path: string, body: unknown, method: string, signa
       continue;
     }
     if ((response.status === 401 || response.status === 403) &&
-        /^\/(people|storage|server-backup|server-updates|code-build-targets)([/?]|$)/.test(path)) {
+        /^\/(people|storage|server-backup|server-remote|server-updates|code-build-targets)([/?]|$)/.test(path)) {
       window.dispatchEvent(new CustomEvent("lumen-management-denied", {detail: response.status}));
     }
     if (!response.ok)
@@ -169,7 +169,7 @@ export type Task = {
     /** A script the Audio Studio asked for. */
     audio?: "meeting" | "radio";
     /** The provider's limit on the run: the engine waits until `until`, or the refusal stands. */
-    provider?: { state: "waiting" | "refused"; until?: string; quote?: string | null; lumen?: string };
+    provider?: { state: "waiting" | "refused" | "setup"; until?: string; quote?: string | null; lumen?: string };
     /** Her replacement model stood in for `from` (`active`), or it could not take the task over (`failed`). */
     fallback?: { active: boolean; failed?: boolean; why: "limit" | "down" | "quota"; model: string; from: string };
     /** Her replacement model really answered in this run: it did stand in, whatever `fallback` says now. */
@@ -243,7 +243,7 @@ export const states: Record<string, string> = {
   waiting_device: "Wartet auf Desktop",
   waiting_approval: "Wartet auf Erlaubnis",
 };
-/** A run that waits for a subtask it handed work to: it waits for no Yes (the server says it in every row). */
+/** A run that waits for work it started (a subtask, a transcription): it waits for no Yes (the server says it in every row). */
 export const waitsForPart = (task: Pick<Task, "waits_for_part">) => !!task.waits_for_part;
 /** The turn of a running automation step that waits for her answer: what it holds stands in that conversation. */
 export const waitingTurn = (run: { state: string; cursor?: number; value?: { steps?: { state: string; waiting?: string | null }[] } }) => {
@@ -262,9 +262,12 @@ export const mayRerun = (task: Task) =>
   (["completed", "failed", "cancelled", "interrupted"].includes(task.state) || task.state === "paused" && !task.routine_id);
 /** The server's label of an automation step: its own words come first, behind the „·“ stands the person's. */
 export const stepLabel = (label = "") => label.replace(/^(In Ordner verschieben|Label hinzufügen|Wichtig markieren|Als gelesen markieren|Als ungelesen markieren|Später vorlegen|Antwortentwurf vorbereiten|Anhänge in Drive ablegen|Im Projekt verknüpfen|Persönliche Dateien|Persönliche Lumen-Benachrichtigungen|Persönliche Mitteilungen)(?= ·|$)/, part => tr(part));
+/** A run that found no AI to ask (the server's mark, `taskexec_engine::exchange`): the pages offer the way to set one up. */
+export const needsAI = (task: Pick<Task, "state" | "engine_trace">) =>
+  task.state === "failed" && task.engine_trace?.provider?.state === "setup";
 /** A run that is queued again because the model provider takes no request for now (`ProviderNote` says until when). */
 export const waitsForProvider = (task: Pick<Task, "state" | "engine_trace">) =>
   task.state === "queued" && task.engine_trace?.provider?.state === "waiting";
 /** The state of a run in words (the key of `states`, or of what it waits for). */
 export const stateLabel = (task: Pick<Task, "state" | "waits_for_part" | "engine_trace">) =>
-  waitsForPart(task) ? "Wartet auf Teilaufträge" : waitsForProvider(task) ? "Wartet auf das Modell" : states[task.state] ?? task.state;
+  waitsForPart(task) ? "Wartet, bis die Arbeit fertig ist" : waitsForProvider(task) ? "Wartet auf das Modell" : states[task.state] ?? task.state;

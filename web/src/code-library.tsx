@@ -19,7 +19,7 @@ import {isDesktopPresentation} from "./app-routes";
 
 export type Kind = "app" | "tool" | "automation" | "code";
 export type CreationKind = "tool" | "routine" | "automation" | "code";
-export type Entry = { id:string; kind:Kind; editor?:"routine"|null; title:string; description:string; definition:Record<string,string>; project_id:string|null; favorite:boolean; archived:boolean; revision:number; last_task:string|null; task_state?:string|null; has_content?:boolean; routine_enabled?:boolean|null;manual_blocks?:boolean;block_trigger_enabled?:boolean|null;block_state?:string|null };
+export type Entry = { id:string; kind:Kind; editor?:"routine"|null; title:string; description:string; definition:Record<string,string>; project_id:string|null; favorite:boolean; archived:boolean; revision:number; last_task:string|null; task_state?:string|null; has_content?:boolean; routine_enabled?:boolean|null;manual_blocks?:boolean;block_trigger_enabled?:boolean|null;block_state?:string|null;condition_zone?:string|null };
 export type Project = {id:string;title:string};
 export const names: Record<Kind,string> = {app:"Meine Apps",tool:"Werkzeuge",automation:"Automationen",code:"Code-Projekte"};
 const creationLabels:Record<CreationKind,string>={tool:"Werkzeug erstellen",routine:"Routine erstellen",automation:"Automation erstellen",code:"Code-Projekt erstellen"};

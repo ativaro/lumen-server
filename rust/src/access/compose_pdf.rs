@@ -33,6 +33,7 @@ impl Database {
             transaction: tx,
             automation_origin: vec![],
             tool_scope: None,
+            closed: Default::default(),
             _held: Default::default(),
         };
         sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")

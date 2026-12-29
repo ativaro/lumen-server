@@ -29,7 +29,7 @@ use crate::{
 };
 
 pub(crate) mod admin;
-pub(crate) use admin::{admin, advance, installation, system};
+pub use admin::{admin, advance, installation, system};
 
 const KINDS: [&str; 5] = ["data", "index", "keys", "locks", "snapshots"];
 const LIMIT: ApiError = ApiError(
@@ -83,7 +83,7 @@ async fn owner(
     Ok(db.begin(headers, method, Scope::Area("backup")).await?)
 }
 
-pub(crate) async fn devices(
+pub async fn devices(
     State(db): State<Database>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
@@ -93,7 +93,7 @@ pub(crate) async fn devices(
     Ok(Json(rows))
 }
 
-pub(crate) async fn catalogue(
+pub async fn catalogue(
     State(db): State<Database>,
     headers: HeaderMap,
     Query(params): Query<HashMap<String, String>>,
@@ -138,7 +138,7 @@ struct Mark {
     label: String,
 }
 
-pub(crate) async fn mark(
+pub async fn mark(
     State(db): State<Database>,
     Path((device, snapshot)): Path<(String, String)>,
     headers: HeaderMap,
@@ -174,7 +174,7 @@ fn quota() -> Result<i64, ApiError> {
     }
 }
 
-pub(crate) async fn overview(
+pub async fn overview(
     State(db): State<Database>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
@@ -270,7 +270,7 @@ async fn rest_usage(client: &reqwest::Client, prefix: &str) -> Result<i64, ()> {
     Ok(total)
 }
 
-pub(crate) async fn usage(
+pub async fn usage(
     State(db): State<Database>,
     Path(device): Path<String>,
     headers: HeaderMap,
@@ -306,7 +306,7 @@ pub(crate) async fn usage(
     ))
 }
 
-pub(crate) async fn retention(
+pub async fn retention(
     State(db): State<Database>,
     Path(device): Path<String>,
     headers: HeaderMap,
@@ -330,7 +330,7 @@ struct Grant {
     target_device: Uuid,
 }
 
-pub(crate) async fn grant(
+pub async fn grant(
     State(db): State<Database>,
     Path(source): Path<String>,
     headers: HeaderMap,
@@ -362,7 +362,7 @@ pub(crate) async fn grant(
     Ok(Json(row))
 }
 
-pub(crate) async fn grants(
+pub async fn grants(
     State(db): State<Database>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
@@ -372,7 +372,7 @@ pub(crate) async fn grants(
     Ok(Json(rows))
 }
 
-pub(crate) async fn revoke(
+pub async fn revoke(
     State(db): State<Database>,
     Path(identity): Path<String>,
     headers: HeaderMap,
@@ -384,7 +384,7 @@ pub(crate) async fn revoke(
     Ok(Json(json!({"ok": true})))
 }
 
-pub(crate) async fn targets(
+pub async fn targets(
     State(db): State<Database>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
@@ -450,7 +450,7 @@ fn snapshots(body: &[u8]) -> Result<Vec<Snapshot>, ApiError> {
         .collect()
 }
 
-pub(crate) async fn report_catalogue(
+pub async fn report_catalogue(
     State(db): State<Database>,
     headers: HeaderMap,
     body: Bytes,
@@ -464,7 +464,7 @@ pub(crate) async fn report_catalogue(
     ))
 }
 
-pub(crate) async fn recovery_catalogue(
+pub async fn recovery_catalogue(
     State(db): State<Database>,
     Path(identity): Path<String>,
     headers: HeaderMap,
@@ -523,7 +523,7 @@ fn report(body: &[u8], operations: &[&str]) -> Result<Report, ApiError> {
     })
 }
 
-pub(crate) async fn status(
+pub async fn status(
     State(db): State<Database>,
     headers: HeaderMap,
     body: Bytes,
@@ -535,7 +535,7 @@ pub(crate) async fn status(
     Ok(ok())
 }
 
-pub(crate) async fn recovery_status(
+pub async fn recovery_status(
     State(db): State<Database>,
     Path(identity): Path<String>,
     headers: HeaderMap,
@@ -640,7 +640,7 @@ fn credentials(headers: &HeaderMap, device: Uuid) -> Option<String> {
     (user == device.to_string()).then(|| token.to_owned())
 }
 
-pub(crate) async fn repository_root(
+pub async fn repository_root(
     state: State<Database>,
     Path(device): Path<String>,
     method: Method,
@@ -659,7 +659,7 @@ pub(crate) async fn repository_root(
     .await
 }
 
-pub(crate) async fn repository(
+pub async fn repository(
     State(db): State<Database>,
     Path((device, path)): Path<(String, String)>,
     method: Method,

@@ -14,6 +14,7 @@ import { api } from "./api";
 import { tr, locale, uiLanguage } from "./i18n";
 import about from "../../server/lumen_about.json";
 import { News } from "./news-list";
+import { UpdateCommand } from "./update-setup";
 import "./server-updates.css";
 
 type BridgeVersions = Record<"proton_mail" | "proton_dav", { version: string }>;
@@ -267,7 +268,9 @@ export function ServerUpdates({ active: visible = true, before }: {
   // A cluster names one phase until its last check is through: once the new version answers, Lumen is open.
   const reopened = !!s?.reopened && !offline;
   const step = reopened ? 2 : (steps[phase] ?? (switching ? (plan ? 0 : 1) : -1));
-  const missed = phase === "missed" || (!plan && !!candidate && s?.outcome === "missed");
+  const lapsed = phase === "missed" || (!plan && !!candidate && s?.outcome === "missed");
+  // Installed daily, Lumen tries again tomorrow by itself (as for the notice, server_updates.rs): nothing is wrong.
+  const missed = lapsed && !automatic;
   const notes = candidate?.notes ?? "";
   // Release metadata is part of the signed notes. Ordinary prose is never interpreted as a version.
   const metadata = /^Lumen-Desktop-Minimum: (\d+\.\d+\.\d+-\d+)$/m;
@@ -390,7 +393,7 @@ export function ServerUpdates({ active: visible = true, before }: {
     }
     if (phase === "changed")
       return [tr("Auf dem Server läuft eine andere Version"), tr("Sie wurde nicht über diese Seite installiert. Du musst nichts tun.")];
-    if (candidate) return [tr("Neue Version da"), ...(phase === "deferred" ? [tr(s?.message)] : [])];
+    if (candidate) return [tr("Neue Version da"), ...(phase === "deferred" ? [tr(s?.message)] : lapsed && why ? [why] : [])];
     return [tr("Lumen ist aktuell"), ...(phase === "complete" ? [tr("Das Update ist installiert.")] : [])];
   }
   const [title, ...lines] = told();
@@ -471,7 +474,7 @@ export function ServerUpdates({ active: visible = true, before }: {
       {s && !s.available && (
         <div className="su-setup">
           <p>{tr(docker ? "Updates sind noch nicht eingerichtet. Einmalig am Server starten:" : "Es liegt noch kein Update vor.")}</p>
-          {docker && <code>sudo /srv/lumen/lumen updates start</code>}
+          {docker && <UpdateCommand />}
           {(s.revision || docker) && (
             <details className="su-tech">
               <summary>{tr("Technische Details")}</summary>
@@ -496,7 +499,7 @@ export function ServerUpdates({ active: visible = true, before }: {
                   "Einmal ist noch ein Befehl am Server nötig. Danach installierst du jedes Update von hier aus.",
                 )}
               </p>
-              <code>wget -nv -O- https://raw.githubusercontent.com/ativaro/lumen-server/main/install.sh | bash</code>
+              <UpdateCommand outdated />
             </>
           )}
           <section className="su-hero">
@@ -649,7 +652,7 @@ export function ServerUpdates({ active: visible = true, before }: {
               {fact(
                 "Letzter Termin",
                 s.last_plan &&
-                  slot(s.last_plan) + " · " + tr(missed && why ? "Nicht installiert" : (outcomes[s.outcome || phase] ?? "Läuft")),
+                  slot(s.last_plan) + " · " + tr(lapsed && why ? "Nicht installiert" : (outcomes[s.outcome || phase] ?? "Läuft")),
               )}
               {fact(
                 "Mehr dazu",

@@ -84,10 +84,7 @@ pub(crate) async fn save(
 }
 
 /// GET /api/code-git-access: the hosts with a saved access and the user name, never the token.
-pub(crate) async fn list(
-    State(db): State<Database>,
-    headers: HeaderMap,
-) -> Result<Json<Value>, ApiError> {
+pub async fn list(State(db): State<Database>, headers: HeaderMap) -> Result<Json<Value>, ApiError> {
     let mut tx = db.begin(&headers, &Method::GET, Scope::Profile).await?;
     let rows: Vec<(String, String)> = sqlx::query_as(
         "SELECT origin,config_cipher FROM code_git_access WHERE user_id=lumen_uid() ORDER BY origin",
@@ -107,7 +104,7 @@ pub(crate) async fn list(
 }
 
 /// DELETE /api/code-git-access `{origin}`
-pub(crate) async fn remove(
+pub async fn remove(
     State(db): State<Database>,
     headers: HeaderMap,
     body: Bytes,

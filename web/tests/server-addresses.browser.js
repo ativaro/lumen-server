@@ -77,7 +77,7 @@ async (page, capture) => {
   }
   await shot("wide");
   await button("Entfernen").click();
-  await screen.getByText(/Kein Gerät muss/).waitFor();
+  await screen.getByText(/In Lumen Desktop trennst du dafür zuerst die Verbindung und verbindest ihn dann mit einem neuen Link/).waitFor();
   await button("Abbrechen").click();
   check(edits.join() === "add,add,main", "Cancel wrote changes");
   await button("Entfernen").click();

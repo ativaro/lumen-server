@@ -12,6 +12,7 @@ import hashlib
 import http.client
 import io
 import json
+import math
 import os
 import platform
 import re
@@ -26,6 +27,7 @@ import subprocess
 import sys
 import time
 import tempfile
+import threading
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -38,6 +40,16 @@ ROOT = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "lumen
 CONFIG = ROOT / "connection.json"
 # The pairing the service itself uses; a connector profile of its own (`--config-dir`) is another one.
 DEFAULT_CONFIG = CONFIG
+
+
+def t(de, en):
+    """The sentence in the person's language. The Server ships this module to Desktops of other versions, so both
+    sentences travel with it; loaded without a Desktop, as by the Server's own tests, the German one stands."""
+    try:
+        from lumen_i18n import language
+    except ImportError:
+        return de
+    return de if language() == "de" else en
 
 
 def seat_path():
@@ -66,6 +78,32 @@ def forget_seat():
     seat_path().unlink(missing_ok=True)
 
 
+def announce_chat(count):
+    """The number of unread chat messages, on the icon of Lumen Chat & Meet in the task manager (the service sends it
+    to the session). No service, no session bus: no number, and the connector goes on."""
+    try:
+        lumen_service.ask({"op": "launcher.count", "app": "lumen-chat", "count": count}, timeout=2)
+    except (OSError, ValueError, OverflowError):
+        pass
+
+
+def forget_kept():
+    """What Chat & Meet kept for this pairing (the words of its drafts and its unsent messages, in a folder beside the
+    pairing that the service writes) goes with it, and so does the number on its icon. Another profile's pairing
+    (`--config-dir`) has none of its own."""
+    if CONFIG != DEFAULT_CONFIG:
+        return
+    announce_chat(0)
+    try:
+        if lumen_service.ask(dict(op="kept.forget")).get("ok") is True:
+            return
+    except (OSError, ValueError):
+        pass
+    # The pairing has ended all the same.
+    print(t("Gespeicherte Chat-Entwürfe ließen sich nicht entfernen.", "Saved chat drafts could not be removed."),
+          file=sys.stderr)
+
+
 def has_seat(config):
     """Whether this desktop holds a usable key for the server of `config`. The service answers yes or no from its
     own folder and keeps the key; an older service answers `unknown_op`, which is no."""
@@ -83,44 +121,68 @@ def save_private(path, text):
     os.replace(temp, path)
 
 
-def read_config():
+def read_config(path=None):
     """The pairing in CONFIG, read by the service alone (`pairing.read`: the user's own file, 0600, no link,
     at most 64 KiB, a plain HTTPS address, device ID and token). FileNotFoundError without one, ValueError
     when it cannot be used."""
-    answer = lumen_service.ask(dict(op="pairing.read", path=str(CONFIG.absolute())))
+    path = CONFIG if path is None else path
+    answer = lumen_service.ask(dict(op="pairing.read", path=str(path.absolute())))
     if "failed" in answer:
-        raise ValueError("Die Serververbindung ist nicht lesbar. Bitte neu verbinden.")
+        raise ValueError(t("Die Serververbindung ist nicht lesbar. Bitte neu verbinden.",
+                           "The server connection cannot be read. Please connect again."))
     if answer["pairing"] is None:
-        raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), str(CONFIG))
+        raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), str(path))
     return json.loads(answer["pairing"])
 
 
 def stop_computer():
-    """Turns "Lumen may use this computer" off, which also ends its running commands. The switch itself lives in the
-    service (native/service/src/computer.rs)."""
+    """Turns "Lumen may use this computer" off, which also ends its running commands, and with it "Lumen may use this
+    computer's AI model". The switches themselves live in the service (native/service/src/computer.rs, model.rs)."""
     try:
         subprocess.run([lumen_service.program(), "computer", "off"], check=True, capture_output=True, timeout=30)
     except (OSError, ValueError, subprocess.SubprocessError):
-        print("Lumen an diesem Rechner ließ sich nicht ausschalten.", file=sys.stderr)
+        print(t("„Befehle auf diesem Rechner“ ließ sich nicht ausschalten.",
+                "“Commands on this computer” could not be turned off."), file=sys.stderr)
 
 
-def disconnect(config):
-    """Keep the old backup coordinates; detach locally only after the server confirms."""
+def save_disconnected(config):
+    archive = ROOT / ("disconnected-" + str(UUID(config["device_id"])) + ".json")
+    if archive.exists() and config.get("sync_binding"):
+        try:
+            from drive_sync import disconnected_config
+            config = disconnected_config(config)
+        except (ImportError, OSError, ValueError, KeyError, TypeError):
+            # A standalone connector or unreadable Drive state must still be able to detach.
+            pass
+    save_private(archive, json.dumps(config))
+
+
+def disconnect(config, local=False):
+    """Keep the old backup coordinates; detach locally only after the server confirms. `local`: the person's own
+    choice in the window where it cannot confirm (silent, installed anew, another certificate authority); the
+    same here, without its answer."""
     with (ROOT / "pairing.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         if CONFIG.exists() and read_config() != config:
-            raise ValueError("Die Serververbindung wurde geändert. Bitte erneut öffnen.")
-        result = request(config, "/bridge/disconnect", {})
-        if result.get("ok") is not True or result.get("device_id") != config["device_id"]:
-            raise ValueError("Der Server hat die Trennung nicht bestätigt.")
-        save_private(ROOT / ("disconnected-" + str(UUID(config["device_id"])) + ".json"), json.dumps(config))
+            raise ValueError(t("Die Serververbindung wurde geändert. Bitte erneut öffnen.",
+                               "The server connection changed. Please open again."))
+        result = None
+        if not local:
+            result = request(config, "/bridge/disconnect", {})
+            if result.get("ok") is not True or result.get("device_id") != config["device_id"]:
+                raise ValueError(t("Der Server hat die Trennung nicht bestätigt.",
+                                   "The server did not confirm the disconnection."))
+        save_disconnected(config)
         if CONFIG.exists():
             if read_config() != config:
-                raise ValueError("Die Serververbindung wurde geändert. Bitte erneut öffnen.")
+                raise ValueError(t("Die Serververbindung wurde geändert. Bitte erneut öffnen.",
+                                   "The server connection changed. Please open again."))
             if CONFIG == DEFAULT_CONFIG:
                 stop_computer()
             CONFIG.unlink()
             forget_seat()
+            # After the pairing: a window still open then keeps nothing more, so nothing comes back.
+            forget_kept()
     return result
 
 
@@ -130,7 +192,19 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 def _connection(config):
-    return dict(server=config["server"], token=config.get("token") or "", ca_file=config.get("ca_file") or "")
+    """What every request through the service names: the server, the token, the CA and the language of this window,
+    which the service sends as `Accept-Language`, so that the Server can answer the words it writes in it."""
+    from lumen_i18n import language
+    return dict(server=config["server"], token=config.get("token") or "", ca_file=config.get("ca_file") or "",
+                language=language())
+
+
+class Incomplete(ConnectionResetError, http.client.IncompleteRead):
+    """An answer that broke off: urllib's IncompleteRead and, like its RemoteDisconnected, an OSError too, so
+    that no thread or loop which waits out a broken network ends by it."""
+
+    def __init__(self):
+        http.client.IncompleteRead.__init__(self, b"")
 
 
 def _failure(answer, url):
@@ -154,8 +228,22 @@ def _failure(answer, url):
     if kind == "closed":
         return http.client.RemoteDisconnected(reason)
     if kind == "incomplete":
-        return http.client.IncompleteRead(b"")
+        return Incomplete()
     return cause if kind in ("ca", "file") else ValueError(reason)
+
+
+class TooLarge(ValueError):
+    """The Server's answer is more than the service reads. The Server is there, and what was sent has arrived."""
+    too_large = 'too_large'
+
+
+def server_reason(error):
+    """The Server's own sentence for a refusal (`detail`), or '' where something else answered, as a proxy does."""
+    try:
+        detail = json.loads(error.read(65536)).get("detail")
+    except (AttributeError, KeyError, ValueError, OSError):
+        return ""
+    return detail if isinstance(detail, str) else ""
 
 
 def tls_context(config):
@@ -194,7 +282,7 @@ def _ask(config, path, body, timeout, seat=False):
         if answer.get("seat") == "stale":
             answer = send(False)
     if answer.get("failure") == "too_large":
-        raise ValueError("Serverantwort ist zu groß.")
+        raise TooLarge(t("Serverantwort ist zu groß.", "The server’s answer is too large."))
     if not 200 <= answer.get("status", 0) < 300:
         raise _failure(answer, config["server"] + path)
     return answer
@@ -209,7 +297,7 @@ class Answer(dict):
 def request(config, path, body=None, *, timeout=15, seat=False):
     """`body` as JSON to the server (POST, or GET without one) through the service's client, and the JSON
     answer. Raises what urllib raised: HTTPError for a status outside 2xx (a redirect too), URLError when no
-    connection comes about, TimeoutError, and ValueError for an answer above 4 MiB. `seat`: the service sends
+    connection comes about, TimeoutError, and TooLarge for an answer above the service's limit. `seat`: the service sends
     its seat key as the bearer when it holds one, so that the server counts what follows as the person's own; it
     takes this only for the ticket of an app session, a task and a decision, and for any other path refuses. The
     key never comes back; the answer says only what the service did (`Answer.seat`)."""
@@ -247,15 +335,21 @@ def _receive(config, path, file, limit, check, timeout=20):
             if "received" in answer:
                 continue
             if answer.get("failure") == "too_large":
-                raise ValueError("Die Datei wurde verändert.")
+                raise ValueError(t("Die Datei wurde verändert.", "The file was changed."))
             if not 200 <= answer.get("status", 0) < 300:
                 raise _failure(answer, config["server"] + path)
             return answer
 
 
+class Unverified(ValueError):
+    """The Server's certificate cannot be verified, neither as the system does it nor with the one a link brings."""
+
+
 def parse_pairing_uri(uri):
-    if len(uri) > 2048:
-        raise ValueError("Ungültige Verbindungsanfrage.")
+    """The server's address and the request's ID and key. `ca`, where the Server issued its certificate itself: the
+    public root of that authority (Base64 DER), returned as `certificate` (PEM) beside the address."""
+    if len(uri) > 8192:  # A certificate travels in the link; a larger one than Lumen's own authority too.
+        raise ValueError(t("Ungültige Verbindungsanfrage.", "Invalid connection request."))
     link = urlsplit(uri)
     params = parse_qs(link.query, strict_parsing=True)
     if (
@@ -263,10 +357,10 @@ def parse_pairing_uri(uri):
         or link.netloc != "pair"
         or link.path
         or link.fragment
-        or set(params) != {"server", "id", "code"}
+        or set(params) - {"ca"} != {"server", "id", "code"}
         or any(len(v) != 1 for v in params.values())
     ):
-        raise ValueError("Ungültige Verbindungsanfrage.")
+        raise ValueError(t("Ungültige Verbindungsanfrage.", "Invalid connection request."))
     server = params["server"][0]
     origin = urlsplit(server)
     if (
@@ -279,40 +373,73 @@ def parse_pairing_uri(uri):
         or origin.fragment
         or any(c.isspace() for c in server)
     ):
-        raise ValueError("Die Serveradresse muss eine reine HTTPS-Adresse sein.")
+        raise ValueError(t("Die Serveradresse muss eine reine HTTPS-Adresse sein.",
+                           "The server address must be a plain HTTPS address."))
     origin.port  # Validate the port before opening any network connection.
     if not re.fullmatch(r"[A-Za-z0-9_-]{43}", params["code"][0]):
-        raise ValueError("Ungültiger Anfrageschlüssel.")
-    return {"server": server}, {"id": str(UUID(params["id"][0])), "code": params["code"][0]}
+        raise ValueError(t("Ungültiger Anfrageschlüssel.", "Invalid request key."))
+    config = {"server": server}
+    if "ca" in params:
+        config["certificate"] = ssl.DER_cert_to_PEM_cert(base64.b64decode(params["ca"][0], validate=True))
+    return config, {"id": str(UUID(params["id"][0])), "code": params["code"][0]}
 
 
 def pairing_request(uri, action, capabilities=None):
     if action not in ("preview", "approve", "decline"):
-        raise ValueError("Ungültige Aktion.")
+        raise ValueError(t("Ungültige Aktion.", "Invalid action."))
     config, body = parse_pairing_uri(uri)
+    certificate = config.pop("certificate", None)
     if action == "approve" and capabilities is not None:
         body["capabilities"] = capabilities
     if action == "approve":
         # The person's own key of the conversation here; an older server ignores the request and issues none.
         body["seat"] = True
-    result = request(config, "/bridge/pairings/" + action, body)
+    path = "/bridge/pairings/" + action
+
+    def send():
+        try:
+            return request(config, path, body)
+        except urllib.error.URLError as error:
+            if not isinstance(error.reason, ssl.SSLCertVerificationError):
+                raise
+            raise Unverified(t("Das Zertifikat des Servers kann nicht geprüft werden.",
+                               "The server’s certificate cannot be verified.")) from None
+
+    try:
+        # First as always, with the certificates the system trusts. Only where those cannot verify the Server, the
+        # link's counts, for this connection alone. A handshake that fails sends nothing: the key has not left.
+        result = send()
+    except Unverified:
+        if not certificate:
+            raise
+        # Beside the pairing, named by its content. Only `ca_file` in `connection.json` makes it trusted.
+        kept = CONFIG.parent.absolute() / ("ca-" + hashlib.sha256(certificate.encode()).hexdigest()[:16] + ".pem")
+        save_private(kept, certificate)
+        config["ca_file"] = str(kept)
+        result = send()
     if not isinstance(result, dict):
-        raise ValueError("Ungültige Serverantwort.")
+        raise ValueError(t("Ungültige Serverantwort.", "Invalid server answer."))
+    # Which certificate a connection trusts is this desktop's decision, never the answer's.
+    result.pop("ca_file", None)
+    if "ca_file" in config:
+        result["ca_file"] = config["ca_file"]
     if action != "decline":
         if result.get("protocol", 1) != 1:
-            raise ValueError("Diese Serverversion benötigt ein neueres Lumen Desktop.")
+            raise ValueError(t("Diese Serverversion benötigt ein neueres Lumen Desktop.",
+                               "This server version needs a newer Lumen Desktop."))
         if result.get("server") != config["server"]:
-            raise ValueError("Die Serveradresse der Antwort stimmt nicht mit der Anfrage überein.")
+            raise ValueError(t("Die Serveradresse der Antwort stimmt nicht mit der Anfrage überein.",
+                               "The server address in the answer does not match the request."))
         fields = ("account", "email", "name") + (
             ("device_id", "token", "backup_token") if action == "approve" else ()
         )
         if not all(isinstance(result.get(k), str) and 0 < len(result[k]) <= 1000 for k in fields):
-            raise ValueError("Unvollständige Serverantwort.")
+            raise ValueError(t("Unvollständige Serverantwort.", "Incomplete server answer."))
         key = result.get("seat_token")
         if action == "approve" and key is not None and not (
             isinstance(key, str) and 32 <= len(key) <= 200 and all(33 <= ord(c) <= 126 for c in key)
         ):
-            raise ValueError("Unvollständige Serverantwort.")
+            raise ValueError(t("Unvollständige Serverantwort.", "Incomplete server answer."))
     return result
 
 
@@ -362,7 +489,7 @@ def initialize_system_access(config):
         fcntl.flock(lock, fcntl.LOCK_EX)
         local = read_config()
         if not all(local.get(key) == config.get(key) for key in ("server", "device_id", "token")):
-            raise ValueError("Die Serververbindung wurde geändert.")
+            raise ValueError(t("Die Serververbindung wurde geändert.", "The server connection has changed."))
         if "system_access" in local:
             return
         # In 1.3, disabling a granted pairing removed this marker. Preserve that choice.
@@ -424,13 +551,14 @@ def system_snapshot():
 
 def snapshot_request(config, identity):
     if not system_access_allowed(config):
-        raise ValueError("Systemabfragen sind in der Serververbindung deaktiviert.")
+        raise ValueError(t("Systemabfragen sind in der Serververbindung deaktiviert.",
+                           "System queries are turned off for the server connection."))
     me = request(config, "/bridge/me")
     if not {"desktop", "system_read"} <= set(me.get("capabilities", [])):
-        raise ValueError("Systemabfragen sind nicht freigegeben.")
+        raise ValueError(t("Systemabfragen sind nicht freigegeben.", "System queries are not allowed."))
     action = request(config, "/bridge/actions/" + identity)
     if action.get("app") != "system_snapshot" or action.get("state") != "pending":
-        raise ValueError("Ungültige Systemabfrage.")
+        raise ValueError(t("Ungültige Systemabfrage.", "Invalid system query."))
     claimed = request(
         config, "/bridge/actions/" + identity, dict(state="claimed", revision=action["revision"])
     )
@@ -439,10 +567,10 @@ def snapshot_request(config, identity):
     result = system_snapshot()
     # Recheck both local and remote consent immediately before disclosure.
     if not system_access_allowed(config):
-        raise ValueError("Systemfreigabe wurde widerrufen.")
+        raise ValueError(t("Systemfreigabe wurde widerrufen.", "System access was withdrawn."))
     me = request(config, "/bridge/me")
     if not {"desktop", "system_read"} <= set(me.get("capabilities", [])):
-        raise ValueError("Systemfreigabe wurde widerrufen.")
+        raise ValueError(t("Systemfreigabe wurde widerrufen.", "System access was withdrawn."))
     request(
         config,
         "/bridge/actions/" + identity,
@@ -462,7 +590,7 @@ def report_inventory(config):
 def connection_scope(config):
     """Bind private mirrors to credentials as well as origin; never persist the token."""
     if not isinstance(config.get("token"), str) or not config["token"]:
-        raise ValueError("Geräteschlüssel fehlt.")
+        raise ValueError(t("Geräteschlüssel fehlt.", "The device key is missing."))
     return hashlib.sha256(json.dumps(
         [config["server"], config.get("device_id", ""), config["token"]]
     ).encode()).hexdigest()
@@ -471,7 +599,7 @@ def connection_scope(config):
 def synchronize(config):
     scope = connection_scope(config)
     if connection_scope(read_config()) != scope:
-        raise ValueError("Die Serververbindung wurde geändert.")
+        raise ValueError(t("Die Serververbindung wurde geändert.", "The server connection has changed."))
     try:
         data = request(config, "/bridge/sync")
         cursor = data.get("memory_cursor")
@@ -482,11 +610,14 @@ def synchronize(config):
                 params["memory_version"] = version
             page = request(config, "/bridge/sync?" + urlencode(params))
             if page.get("memory_version") != version:
-                raise ValueError("Gedächtnis während des Abgleichs geändert.")
+                raise ValueError(t("Gedächtnis während des Abgleichs geändert.", "Memory changed during synchronization."))
             data["memories"].extend(page["memories"])
             cursor = page.get("memory_cursor")
     except urllib.error.HTTPError as error:
         if error.code in (401, 403) and CONFIG.exists() and connection_scope(read_config()) == scope:
+            # First: nothing below, as on a full disk, may leave commands running.
+            if CONFIG == DEFAULT_CONFIG:
+                stop_computer()
             if (ROOT / "memory.sqlite3").exists():
                 with closing(sqlite3.connect(ROOT / "memory.sqlite3")) as db, db:
                     db.execute("BEGIN IMMEDIATE")
@@ -497,11 +628,10 @@ def synchronize(config):
                                 db.execute("DELETE FROM " + table)
             if CONFIG.exists() and read_config().get("token") == config.get("token"):
                 # Preserve the old backup coordinates/key; a revoked connection can be paired again in the UI.
-                save_private(
-                    ROOT / ("disconnected-" + str(UUID(config["device_id"])) + ".json"), json.dumps(config)
-                )
+                save_disconnected(config)
                 CONFIG.unlink()
                 forget_seat()
+                forget_kept()
         raise
     unified_notifications = False
     if ROOT == Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "lumen-server":
@@ -510,12 +640,13 @@ def synchronize(config):
         if files is not None:
             if str(files) not in sys.path: sys.path.insert(0,str(files))
             from notification_sync import synchronize as synchronize_notifications
-            unified_notifications = synchronize_notifications(config,data,request)
+            unified_notifications = synchronize_notifications(config,data,request,announce=announce_chat)
     notify = False
     with closing(sqlite3.connect(ROOT / "memory.sqlite3")) as db, db:
         db.execute("BEGIN IMMEDIATE")
         if connection_scope(read_config()) != scope:
-            raise ValueError("Die Serververbindung wurde während des Abgleichs geändert.")
+            raise ValueError(t("Die Serververbindung wurde während des Abgleichs geändert.",
+                               "The server connection changed during synchronization."))
         db.execute("CREATE TABLE IF NOT EXISTS memory_owner(scope TEXT NOT NULL)")
         db.execute("CREATE TABLE IF NOT EXISTS sync_state(source TEXT PRIMARY KEY,version TEXT)")
         previous_owner = db.execute("SELECT scope FROM memory_owner").fetchone()
@@ -529,12 +660,12 @@ def synchronize(config):
         if version:
             incoming = tuple(int(x) for x in version.split(":"))
             if len(incoming) != 2:
-                raise ValueError("Ungültige Abgleich-Version.")
+                raise ValueError(t("Ungültige Abgleich-Version.", "Invalid synchronization version."))
             previous = db.execute(
                 "SELECT version FROM sync_state WHERE source=?", (scope,)
             ).fetchone()
             if previous and any(a < b for a, b in zip(incoming, map(int, previous[0].split(":")))):
-                raise ValueError("Veralteter Abgleich wurde verworfen.")
+                raise ValueError(t("Veralteter Abgleich wurde verworfen.", "An outdated synchronization was discarded."))
             db.execute("INSERT OR REPLACE INTO sync_state VALUES (?,?)", (scope, version))
         db.execute(
             "CREATE TABLE IF NOT EXISTS memories(id TEXT PRIMARY KEY,title TEXT,body TEXT,revision INT,source TEXT)"
@@ -557,7 +688,7 @@ def synchronize(config):
         # The inbox is committed before the best-effort OS notification and server acknowledgement.
         try:
             subprocess.run(
-                ["notify-send", "Lumen Server", "Ein neuer Bericht ist bereit."],
+                ["notify-send", "Lumen Server", t("Ein neuer Bericht ist bereit.", "A new report is ready.")],
                 check=False,
                 timeout=3,
                 stdout=subprocess.DEVNULL,
@@ -591,7 +722,7 @@ def receive_artifact(config, action, *, job=None):
         "image/gif": ".gif",
     }
     if action.get("mime") not in extensions or not 0 <= action.get("size", -1) <= 64 * 1024**2:
-        raise ValueError("Dateityp oder Größe ist nicht freigegeben.")
+        raise ValueError(t("Dateityp oder Größe ist nicht freigegeben.", "This file type or size is not allowed."))
     identity = str(UUID(action["id"]))
     file_id = str(UUID(action["file_id"]))
     action_revision = action["revision"]
@@ -606,11 +737,12 @@ def receive_artifact(config, action, *, job=None):
         if not replayed:
             revision = claimed["revision"]
             if type(revision) is not int or type(action_revision) is not int or revision != action_revision + 1:
-                raise ValueError("Die Übernahme wurde nicht bestätigt.")
+                raise ValueError(t("Die Übernahme wurde nicht bestätigt.", "Claiming the request was not confirmed."))
             fresh_claim = True
         check()
         if replayed:
-            raise ValueError("Diese Anfrage wurde bereits übernommen. Bitte neu senden.")
+            raise ValueError(t("Diese Anfrage wurde bereits übernommen. Bitte neu senden.",
+                               "This request was already claimed. Please send it again."))
         folder = ROOT / "received"
         folder.mkdir(mode=0o700, exist_ok=True)
         target = folder / (file_id + extensions[action["mime"]])
@@ -620,12 +752,13 @@ def receive_artifact(config, action, *, job=None):
         received = _receive(config, "/bridge/artifacts/" + file_id, temporary, action["size"], check)
         check()
         if received["size"] != action["size"] or received["sha256"] != action["sha256"]:
-            raise ValueError("Die Datei wurde verändert.")
+            raise ValueError(t("Die Datei wurde verändert.", "The file was changed."))
         check()
         latest = request(config, "/bridge/actions/" + identity)
         check()
         if latest.get("state") != "claimed" or latest.get("revision") != revision:
-            raise ValueError("Die Freigabe ist nicht mehr aktuell.")
+            from lumen_i18n import tr
+            raise ValueError(tr("Die Erlaubnis ist nicht mehr gültig."))
         check()
         os.replace(temporary, target)
         temporary = None
@@ -793,7 +926,7 @@ def management_result(data):
         revision = data.get("revision")
         if not isinstance(revision, str) or not re.fullmatch(r"[a-f0-9]{40}", revision):
             raise ValueError("Missing checked revision")
-        command += ["--revision", revision, "--components", "lumen"]
+        command += ["--revision", revision]
     # Reuse the updater's lock, revision check and installation paths. No OS updates.
     with tempfile.TemporaryFile() as output:
         proc = subprocess.Popen(
@@ -809,21 +942,37 @@ def management_result(data):
             os.killpg(proc.pid, signal.SIGKILL)
             proc.wait()
             raise
-        if code:
-            raise ValueError("Update operation did not complete")
         output.seek(0)
         raw = output.read(2 * 1024 * 1024 + 1)
     if len(raw) > 2 * 1024 * 1024:
         raise ValueError("Update result too large")
     version = data.get("revision")
-    if operation == "update-check":
-        for line in raw.splitlines():
-            try:
-                value = json.loads(line)
-            except ValueError:
-                continue
-            if isinstance(value, dict) and isinstance(value.get("plan"), dict):
-                version = value["plan"].get("revision")
+    reason = None
+    for line in raw.splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(event, dict):
+            continue
+        if code:
+            # The connector runs in the background. Show the worker's terminal
+            # message on this PC; private paths do not belong in a server receipt.
+            reason = event.get("error")
+            if isinstance(reason, str) and reason:
+                break
+            if event.get("finished") and event.get("success") is False and isinstance(event.get("message"), str):
+                raise ValueError(event["message"])  # apply already posted the local notification
+        elif operation == "update-check" and isinstance(event.get("plan"), dict):
+            version = event["plan"].get("revision")
+    if code:
+        from lumen_i18n import tr
+        if not isinstance(reason, str) or not reason.strip():
+            reason = tr('Der Update-Vorgang wurde mit Code {0} beendet.', code)
+        from lumen_notifications import announce
+        announce("Lumen Updater", operation, tr('Aktualisierung braucht deine Aufmerksamkeit'), reason,
+                 target="app:updater", attention=True, revision=time.time_ns())
+        raise ValueError(reason)
     if not isinstance(version, str) or not re.fullmatch(r"[a-f0-9]{40}", version):
         raise ValueError("Missing update receipt")
     return dict(operation=operation, version=version)
@@ -836,7 +985,7 @@ def management_access(config, action):
         and system_access_allowed(config)
         and action.get("management", {}).get("operation") in ("services", "update-check")
     ):
-        raise ValueError("Verwaltungsaktion nicht freigegeben.")
+        raise ValueError(t("Verwaltungsaktion nicht freigegeben.", "This management action is not allowed."))
 
 
 def management_request(config, identity):
@@ -924,12 +1073,13 @@ def desktop_requests(config, tasks=(), *, wait=False):
         previous = _delivery_children.get(key)
         if previous is not None and previous.poll() is None:
             continue
+        # Only the child acknowledges; a crash here leaves a retryable intent, and duplicate children cannot both claim it.
         if option == "--management":
             arguments = [sys.executable, str(Path(__file__).resolve()), "--config-dir", str(ROOT), "manage-action", identity, "--delivery", key]
+            _delivery_children[key] = subprocess.Popen(arguments, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         else:
             arguments = [sys.executable, str(Path(__file__).with_name("lumen_connect_gui.py")), "--config-dir", str(ROOT), "--delivery", key, option, identity]
-        # Only the child acknowledges; a crash here leaves a retryable intent, and duplicate children cannot both claim it.
-        _delivery_children[key] = subprocess.Popen(arguments, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            _delivery_children[key] = lumen_service.window(arguments)
     for key in list(_delivery_children):
         if _delivery_children[key].poll() is not None:
             del _delivery_children[key]
@@ -940,12 +1090,14 @@ def desktop_requests(config, tasks=(), *, wait=False):
             else:
                 wake_request(config, identity)
         except (OSError, ValueError, KeyError, subprocess.SubprocessError):
-            print("Systemanfrage nicht abgeschlossen; Freigabe und Verbindung prüfen. Kein ungeprüfter Wiederholungsversuch.", file=sys.stderr)
+            print(t("Systemanfrage nicht abgeschlossen; Freigabe und Verbindung prüfen. Kein ungeprüfter Wiederholungsversuch.",
+                    "System request not completed; check the permission and the connection. It is not retried unchecked."),
+                  file=sys.stderr)
 
 
 def restic(config, args):
     if not shutil.which("restic"):
-        raise RuntimeError("Bitte restic installieren, um Sicherungen zu nutzen.")
+        raise RuntimeError(t("Bitte restic installieren, um Sicherungen zu nutzen.", "Please install restic to use backups."))
     env = os.environ.copy()
     env.update(
         RESTIC_REPOSITORY="rest:" + config["server"] + "/backup/" + config["device_id"] + "/",
@@ -1033,6 +1185,43 @@ def sync_memory():
     )
 
 
+def watch_notices():
+    """Notices the moment the Server has them, between the full synchronizations: a thread for the event channel
+    that lumen-service holds. None where notification_sync has not run or the account sees no notices."""
+    sync = sys.modules.get("notification_sync")
+    if sync is None or not sync.live():
+        return None
+    thread = threading.Thread(target=follow_events, args=(sync,), daemon=True)
+    thread.start()
+    return thread
+
+
+def follow_events(sync):
+    """Runs the notification synchronization for every change `bridge.events` reports. Returns when the channel
+    ends (the network, a Server without it, a changed or removed pairing); the caller starts the next one after a
+    full synchronization."""
+    try:
+        opened = CONFIG.stat().st_mtime_ns
+        config = read_config()
+
+        def same():
+            if CONFIG.stat().st_mtime_ns != opened:
+                raise ConnectionAbortedError("The server connection changed")
+
+        with closing(lumen_service.stream(dict(op="bridge.events", **_connection(config)), math.inf, same)) as lines:
+            for line in lines:
+                if not line.get("changed"):
+                    return
+                same()
+                try:
+                    sync.changed(config, request, announce=announce_chat)
+                # The channel stays; the next change or full synchronization brings it.
+                except (OSError, ValueError, KeyError, TypeError, sqlite3.Error, http.client.HTTPException):
+                    pass
+    except (OSError, ValueError):
+        pass
+
+
 def serve_programs(running):
     """The programs the person entered for Lumen: the service's own command passes the Server's requests to them
     (native/service/src/programs.rs). It ends when its input closes, so with this watcher; one that ended is
@@ -1050,7 +1239,7 @@ def main():
     p.add_argument("--config-dir", type=Path)
     sub = p.add_subparsers(dest="command", required=True)
     pair = sub.add_parser("pair")
-    pair.add_argument("--file", type=Path, help="Exportierter Verbindungsschlüssel (JSON)")
+    pair.add_argument("--file", type=Path, help=t("Exportierter Verbindungsschlüssel (JSON)", "Exported connection key (JSON)"))
     pair.add_argument("--ca-file", type=Path)
     sub.add_parser("sync")
     sub.add_parser("watch")
@@ -1080,12 +1269,12 @@ def main():
         raw = (
             args.file.read_text()
             if args.file
-            else getpass.getpass("Verbindungsschlüssel (JSON, Eingabe verborgen): ")
+            else getpass.getpass(t("Verbindungsschlüssel (JSON, Eingabe verborgen): ", "Connection key (JSON, input hidden): "))
         )
         cfg = json.loads(raw)
         for key in ("server", "device_id", "token", "backup_token"):
             if not isinstance(cfg.get(key), str):
-                raise ValueError("Unvollständiger Verbindungsschlüssel.")
+                raise ValueError(t("Unvollständiger Verbindungsschlüssel.", "Incomplete connection key."))
         if args.ca_file:
             cfg["ca_file"] = str(args.ca_file.resolve())
         # Validate before touching an existing connection.
@@ -1099,11 +1288,12 @@ def main():
             or url.query
             or url.fragment
         ):
-            raise ValueError("Eine HTTPS-Adresse ist erforderlich.")
+            raise ValueError(t("Eine HTTPS-Adresse ist erforderlich.", "An HTTPS address is required."))
         if request(cfg, "/bridge/me")["device_id"] != cfg["device_id"]:
-            raise ValueError("Gerätekennung stimmt nicht.")
+            raise ValueError(t("Gerätekennung stimmt nicht.", "The device ID does not match."))
         if CONFIG.exists():
-            raise ValueError("Bereits verbunden. Für ein weiteres Profil --config-dir verwenden.")
+            raise ValueError(t("Bereits verbunden. Für ein weiteres Profil --config-dir verwenden.",
+                               "Already connected. Use --config-dir for another profile."))
         cfg["system_access"] = dict(
             server=cfg["server"],
             device_id=cfg["device_id"],
@@ -1113,7 +1303,7 @@ def main():
         save_private(CONFIG, json.dumps(cfg))
         # An exported key has no conversation key of its own; one of an earlier pairing must not outlive it.
         forget_seat()
-        print("Verbunden.")
+        print(t("Verbunden.", "Connected."))
         return
     cfg = read_config()
     if args.command == "manage-action":
@@ -1123,7 +1313,7 @@ def main():
     elif args.command == "sync":
         print(json.dumps(synchronize(cfg)))
     elif args.command == "watch":
-        programs = None
+        programs = notices = None
         while True:
             # Custom connector profiles must never sync the default personal data, nor offer the programs
             # entered for it.
@@ -1134,20 +1324,28 @@ def main():
                 cfg = read_config()
                 report_inventory(cfg)
                 synchronize(cfg)
+                if not (notices and notices.is_alive()):
+                    notices = watch_notices()
             except urllib.error.HTTPError as error:
                 if error.code in (401, 403):
-                    print("Serverzugriff beendet. Erneutes Verbinden ist im Server möglich.", file=sys.stderr)
+                    if CONFIG == DEFAULT_CONFIG:
+                        stop_computer()
+                    print(t("Serverzugriff beendet. Erneutes Verbinden ist im Server möglich.",
+                            "Server access ended. You can connect again on the server."), file=sys.stderr)
                     return
-                print("Server nicht erreichbar; neuer Versuch in 30 Sekunden.", file=sys.stderr)
-            except (urllib.error.URLError, OSError, ValueError):
-                print("Verbindung unterbrochen; neuer Versuch in 30 Sekunden.", file=sys.stderr)
+                print(t("Server nicht erreichbar; neuer Versuch in 30 Sekunden.",
+                        "Server unreachable; trying again in 30 seconds."), file=sys.stderr)
+            # sqlite3.Error: a full disk must not end the connection, and with it the commands' answers.
+            except (urllib.error.URLError, OSError, ValueError, sqlite3.Error):
+                print(t("Verbindung unterbrochen; neuer Versuch in 30 Sekunden.",
+                        "Connection interrupted; trying again in 30 seconds."), file=sys.stderr)
             # Keep the ordinary action queue responsive between full synchronizations.
             next_sync = time.monotonic() + 30
             while time.monotonic() < next_sync:
                 started = time.monotonic()
                 try:
                     desktop_requests(read_config(), wait=True)
-                except (urllib.error.URLError, OSError, ValueError):
+                except (urllib.error.URLError, OSError, ValueError, sqlite3.Error):
                     time.sleep(max(0, next_sync - time.monotonic()))
                     break
                 # Earlier servers return immediately. Bound their request rate as well.
@@ -1185,22 +1383,23 @@ def main():
                 indent=2,
             ),
         )
-        print("MCP-Konfiguration gespeichert: " + str(path))
+        print(t("MCP-Konfiguration gespeichert: ", "MCP configuration saved: ") + str(path))
     elif args.command == "backup-init":
         key = ROOT / "backup.key"
         if not key.exists():
             save_private(key, secrets.token_urlsafe(48))
         restic(cfg, ["init"])
-        print("Wiederherstellungsschlüssel separat sicher verwahren: " + str(key))
+        print(t("Wiederherstellungsschlüssel separat sicher verwahren: ", "Keep the recovery key safe, in a separate place: ")
+              + str(key))
     elif args.command == "backup":
         paths = [str(path.resolve(strict=True)) for path in args.paths]
         restic(cfg, ["backup", "--"] + paths)
         request(cfg, "/bridge/backup-complete", {})
-        print("Sicherung abgeschlossen.")
+        print(t("Sicherung abgeschlossen.", "Backup completed."))
     elif args.command == "restore":
         target = args.target.resolve()
         if target.exists() and any(target.iterdir()):
-            raise ValueError("Wiederherstellungsziel muss leer sein.")
+            raise ValueError(t("Wiederherstellungsziel muss leer sein.", "The restore target must be empty."))
         restic(cfg, ["restore", args.snapshot, "--target", str(target)])
     elif args.command == "snapshots":
         restic(cfg, ["snapshots"])
@@ -1213,8 +1412,9 @@ if __name__ == "__main__":
         main()
     except (ValueError, RuntimeError, OSError, urllib.error.URLError, subprocess.CalledProcessError) as e:
         print(
-            "Lumen-Verbindung: "
-            + (str(e) if not isinstance(e, urllib.error.HTTPError) else f"Server meldet HTTP {e.code}."),
+            t("Lumen-Verbindung: ", "Lumen connection: ")
+            + (str(e) if not isinstance(e, urllib.error.HTTPError)
+               else t(f"Server meldet HTTP {e.code}.", f"The server answered HTTP {e.code}.")),
             file=sys.stderr,
         )
         sys.exit(1)

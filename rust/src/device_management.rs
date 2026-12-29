@@ -34,7 +34,7 @@ async fn owned(conn: &mut PgConnection, device: Uuid, user: Uuid) -> Result<(), 
         .ok_or(ApiError(StatusCode::NOT_FOUND, "Gerät nicht gefunden."))
 }
 
-pub(crate) async fn managers(
+pub async fn managers(
     State(db): State<Database>,
     Path(device): Path<String>,
     headers: HeaderMap,
@@ -78,7 +78,7 @@ fn only(body: &Value, keys: &[&str]) -> Result<(), ApiError> {
     }
 }
 
-pub(crate) async fn grant(
+pub async fn grant(
     State(db): State<Database>,
     Path(device): Path<String>,
     headers: HeaderMap,
@@ -111,7 +111,7 @@ pub(crate) async fn grant(
     Ok(Json(row.0))
 }
 
-pub(crate) async fn withdraw(
+pub async fn withdraw(
     State(db): State<Database>,
     Path((device, id)): Path<(String, String)>,
     headers: HeaderMap,
@@ -151,7 +151,7 @@ pub(crate) async fn managed_of(
     Ok(rows.into_iter().map(|r| r.0).collect())
 }
 
-pub(crate) async fn managed(
+pub async fn managed(
     State(db): State<Database>,
     headers: HeaderMap,
     uri: Uri,
@@ -287,7 +287,7 @@ pub(crate) async fn manage_as(
     Ok(json!({"id":request,"actions":actions}))
 }
 
-pub(crate) async fn manage(
+pub async fn manage(
     State(db): State<Database>,
     headers: HeaderMap,
     uri: Uri,
@@ -316,7 +316,7 @@ pub(crate) async fn status_as(tx: &mut RequestTransaction, id: Uuid) -> Result<V
     Ok(json!({"id":id,"actions":actions}))
 }
 
-pub(crate) async fn status(
+pub async fn status(
     State(db): State<Database>,
     Path(id): Path<String>,
     headers: HeaderMap,
@@ -330,7 +330,7 @@ pub(crate) async fn status(
 }
 
 // Paired desktops use the same receipts, grants and queue as the web client.
-pub(crate) async fn bridge_devices(
+pub async fn bridge_devices(
     State(db): State<Database>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
@@ -374,7 +374,7 @@ pub(crate) async fn bridge_devices(
     Ok(Json(json!(rows)))
 }
 
-pub(crate) async fn bridge_manage(
+pub async fn bridge_manage(
     State(db): State<Database>,
     headers: HeaderMap,
     body: Bytes,
@@ -385,7 +385,7 @@ pub(crate) async fn bridge_manage(
     Ok(Json(value))
 }
 
-pub(crate) async fn bridge_status(
+pub async fn bridge_status(
     State(db): State<Database>,
     Path(id): Path<String>,
     headers: HeaderMap,
@@ -397,7 +397,7 @@ pub(crate) async fn bridge_status(
     Ok(Json(value))
 }
 
-pub(crate) async fn bridge_wake(
+pub async fn bridge_wake(
     State(db): State<Database>,
     Path(id): Path<String>,
     headers: HeaderMap,
@@ -410,7 +410,7 @@ pub(crate) async fn bridge_wake(
     Ok(Json(value))
 }
 
-pub(crate) async fn bridge_wake_status(
+pub async fn bridge_wake_status(
     State(db): State<Database>,
     Path(id): Path<String>,
     headers: HeaderMap,
@@ -429,7 +429,7 @@ pub(crate) async fn bridge_wake_status(
     Ok(Json(value))
 }
 
-pub(crate) async fn schedules(
+pub async fn schedules(
     State(db): State<Database>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
@@ -448,7 +448,7 @@ pub(crate) async fn schedules(
 }
 
 /// Fixed target snapshot per schedule; the worker tick creates one receipt per due run.
-pub(crate) async fn save_schedule(
+pub async fn save_schedule(
     State(db): State<Database>,
     Path(id): Path<String>,
     headers: HeaderMap,
@@ -540,7 +540,7 @@ pub(crate) async fn save_schedule(
     Ok(Json(row.0))
 }
 
-pub(crate) async fn remove_schedule(
+pub async fn remove_schedule(
     State(db): State<Database>,
     Path(id): Path<String>,
     headers: HeaderMap,

@@ -79,7 +79,7 @@ fn identity(value: &Value) -> Result<Uuid, ApiError> {
         .parse()
         .map_err(|_| invalid())
 }
-pub(crate) async fn listing(
+pub async fn listing(
     State(db): State<Database>,
     Path(task): Path<Uuid>,
     headers: HeaderMap,
@@ -138,7 +138,7 @@ pub(crate) async fn open_memory(
         .fetch_all(tx.connection()).await?;
     readable(db, tx, rows, |status| status.is_client_error()).await
 }
-pub(crate) async fn create(
+pub async fn create(
     State(db): State<Database>,
     Path(task): Path<Uuid>,
     request: Request,
@@ -153,7 +153,7 @@ pub(crate) async fn create(
     Ok(Json(result))
 }
 /// Shared by the HTTP route and paired MCP; the caller commits.
-pub(crate) async fn create_in(
+pub async fn create_in(
     db: &Database,
     tx: &mut crate::access::RequestTransaction,
     task: Uuid,
@@ -171,7 +171,7 @@ pub(crate) async fn create_in(
     crate::proposal_decision::authorize(db, tx, task, &visible, true, false).await?;
     crate::memory_proposals::create(tx, task, body).await
 }
-pub(crate) async fn approve(
+pub async fn approve(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
@@ -191,7 +191,7 @@ pub(crate) async fn approve(
     tx.commit().await?;
     Ok(Json(result))
 }
-pub(crate) async fn revoke(
+pub async fn revoke(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
@@ -271,7 +271,7 @@ async fn memory_edits(
     Ok((next == 0, edits))
 }
 
-pub(crate) async fn undo(
+pub async fn undo(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,

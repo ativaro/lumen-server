@@ -64,7 +64,7 @@ pub(crate) fn patterns(query: &str) -> Vec<String> {
         .collect()
 }
 
-pub(crate) async fn search(
+pub async fn search(
     State(db): State<Database>,
     uri: Uri,
     headers: HeaderMap,

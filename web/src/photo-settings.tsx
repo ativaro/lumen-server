@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, type Profile } from "./api";
+import { isDesktopPresentation } from "./app-routes";
 import { tr } from "./i18n";
 import "./photo-settings.css";
 
@@ -89,11 +90,20 @@ export default function PhotoSettings({ library, changed, onDirty, onLibraryDirt
           {folder && !folders.some(f => f.id === folder) && <option value={folder} disabled>{tr("Verzeichnis nicht verfügbar")}</option>}
           {folders.filter(f => f.can_write || f.id === saved.folder_id).map(f => <option key={f.id} value={f.id}>{photoFolderPath(f, folders)}</option>)}
         </select></label>
+        {/* A new folder lands in her own Drive, which a project's library does not take; a window of Lumen Desktop may make none. */}
+        {writable && !folders.some(f => f.can_write) && (library.id || isDesktopPresentation()
+          ? <p>{tr("Erstelle zuerst einen Ordner in Lumen Drive.")}</p>
+          : <button type="button" className="secondary" onClick={async () => {
+            setBusy(true); setError("");
+            try {
+              const made = await api<PhotoFolder>("/file-folders", { name: tr("Fotos"), parent_id: null });
+              setFolders(old => [...old, { ...made, can_write: true }]); setFolder(made.id);
+            } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
+          }}>{tr("Ordner „Fotos“ erstellen")}</button>)}
         <div>
           <label><input type="checkbox" checked={autoAnalysis} aria-describedby={`photo-analysis-${key}`} onChange={e => setAutoAnalysis(e.target.checked)}/>{tr("Personen und Motive automatisch lokal erkennen")}</label>
           <p id={`photo-analysis-${key}`} className="muted">{tr("Lumen analysiert vorhandene und neue Fotos dieser Bibliothek im Hintergrund auf deinem Server. Gesperrte Fotos bleiben ausgeschlossen. Ausschalten entfernt keine bisherigen Zuordnungen.")}</p>
         </div>
-        {!folders.length && <p>{tr("Erstelle zuerst einen Ordner in Lumen Drive.")}</p>}
         <p>{tr("Ein Wechsel verschiebt oder löscht keine Dateien. Alben und Bearbeitungen bleiben erhalten. Der gesperrte Ordner bleibt separat verschlüsselt.")}</p>
         {saved.enabled && !saved.available && <p role="alert">{tr("Das bisherige Photos-Verzeichnis ist nicht verfügbar. Bitte einen gültigen Ordner auswählen.")}</p>}
         {writable && <button className="primary" disabled={busy || !dirty || (enabled && !folder)}>{tr(busy ? "Wird gespeichert …" : "Speichern")}</button>}

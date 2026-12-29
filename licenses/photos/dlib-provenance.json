@@ -7,5 +7,5 @@
     "license": "BSL-1.0 (dlib-LICENSE.txt)"
   },
   "program": "lumen-photo-ai",
-  "build": "rust/photo-ai/build.rs: dlib/all/source.cpp and src/dlib.cpp with g++ -std=gnu++14 -O3 -DNDEBUG -DDLIB_NO_GUI_SUPPORT, -mavx on x86_64; no BLAS, LAPACK, CUDA, JPEG or PNG support"
+  "build": "rust/photo-ai/build.rs: dlib/all/source.cpp and src/dlib.cpp with g++ -std=gnu++14 -O3 -DNDEBUG -DDLIB_NO_GUI_SUPPORT, -msse4.2 on x86_64; no BLAS, LAPACK, CUDA, JPEG or PNG support"
 }

@@ -13,11 +13,11 @@ use crate::database_budget::{API_POOL, HELPER_POOL, RUNS, WORKER_POOL, WRITER_PL
 mod backups_admin;
 pub(crate) use backups_admin::{BackupStore, CatalogueFilter, Principal, Report, Snapshot, Target};
 // auth: session creation, renewal, revocation, pairing, desktop apps and second factor.
-pub(crate) mod auth_desktop;
-pub(crate) mod auth_mobile;
-pub(crate) mod auth_pairing;
-pub(crate) mod auth_security;
-pub(crate) mod auth_sessions;
+pub mod auth_desktop;
+pub mod auth_mobile;
+pub mod auth_pairing;
+pub mod auth_security;
+pub mod auth_sessions;
 pub use auth_security::password_link;
 pub(crate) use auth_sessions::token as secret; // taskexec: bearer of a task-bound tool listener
 pub use auth_sessions::trust_forwarding_proxy; // auth: login budget behind the gateway
@@ -32,7 +32,7 @@ mod inbox_oauth;
 mod inbox_sync;
 mod mcp_paired;
 pub(crate) mod meetings; // chat_meetings: guests and ended meetings // chat_guests: a guest's requests under their own role
-pub(crate) use mcp_paired::{McpIdentity, PROGRAM_PREFIX};
+pub use mcp_paired::{McpIdentity, PROGRAM_PREFIX};
 mod photo_import;
 mod photo_locked;
 mod photo_producer;
@@ -40,10 +40,12 @@ mod photo_publish;
 mod project;
 mod push;
 mod routine_jobs;
-pub(crate) mod server_addresses;
+pub mod server_addresses;
 mod share;
 mod tool;
-pub(crate) use tool::{ToolCall, Yes, confirmation_authority, leased, outlives, unstopped};
+pub(crate) use tool::{
+    ToolCall, Yes, confirmation_authority, current_routine, leased, outlives, unstopped,
+};
 pub(crate) use worker::StepLock;
 mod transfer;
 mod upload;
@@ -148,7 +150,7 @@ impl Device {
     /// Her phone, or the chat window of her desktop: it holds what its device holds and passes where her phone
     /// passes, never further. Whatever keeps the phone out asks this, not `Mobile` alone
     /// (`tests/test_chat_window_like_phone.py`).
-    pub(crate) fn phone_like(&self) -> bool {
+    pub fn phone_like(&self) -> bool {
         matches!(self, Self::Mobile(_))
             || matches!(self, Self::Desktop { app, .. } if app == "chat")
     }
@@ -180,6 +182,9 @@ pub struct RequestTransaction {
     transaction: Transaction<'static, Postgres>,
     automation_origin: Vec<String>,
     pub(crate) tool_scope: Option<crate::subtask::ToolScope>,
+    /// Turns elsewhere whose last open step this transaction closed along with another one
+    /// (`acts::decline_dependents`): their conversations are woken once it is committed.
+    pub(crate) closed: std::collections::HashSet<Uuid>,
     _held: crate::held::Held,
 }
 
@@ -188,7 +193,7 @@ impl RequestTransaction {
     /// (`Database::begin_seat`), or in an app session issued with it, within 30 days of her last confirmation of the
     /// device (`devices.confirmed_until`). The device token alone, which every program on the computer may hold,
     /// never is. `task_create::mark` and the decisions of approvals read it.
-    pub(crate) async fn person_key(&mut self) -> Result<bool, Error> {
+    pub async fn person_key(&mut self) -> Result<bool, Error> {
         Ok(self.seat().await? == "on")
     }
 
@@ -226,8 +231,39 @@ impl RequestTransaction {
         Ok(Some(result?.ok_or(Error::Device)?.0))
     }
 
+    /// The rights of the device a stored task of this actor is bound to, `None` without one: a plain read for what a
+    /// card says. A revoked device holds none.
+    pub(crate) async fn task_device_rights(
+        &mut self,
+        task: Uuid,
+    ) -> Result<Option<Vec<String>>, Error> {
+        let device = sqlx::query_scalar::<_, Option<Uuid>>(
+            "SELECT tool_device_id FROM tasks WHERE id=$1 AND actor_id=lumen_uid()",
+        )
+        .bind(task)
+        .fetch_optional(self.connection())
+        .await?
+        .flatten();
+        let Some(device) = device else {
+            return Ok(None);
+        };
+        let actor = self.session.id;
+        sqlx::query("RESET ROLE").execute(self.connection()).await?;
+        let rights = sqlx::query_scalar::<_, Vec<String>>(
+            "SELECT capabilities FROM devices WHERE id=$1 AND user_id=$2 AND NOT revoked",
+        )
+        .bind(device)
+        .bind(actor)
+        .fetch_optional(self.connection())
+        .await;
+        sqlx::query("SET LOCAL ROLE lumen_app")
+            .execute(self.connection())
+            .await?;
+        Ok(Some(rights?.unwrap_or_default()))
+    }
+
     /// Read only the revision of the authenticated device already locked by begin_device.
-    pub(crate) async fn paired_revision(&mut self) -> Result<i32, Error> {
+    pub async fn paired_revision(&mut self) -> Result<i32, Error> {
         let Device::Paired(device) = self.session.device else {
             return Err(Error::Device);
         };
@@ -266,7 +302,7 @@ impl RequestTransaction {
             .await?;
         Ok(name)
     }
-    pub(crate) fn event_payload(&self, mut payload: serde_json::Value) -> serde_json::Value {
+    pub fn event_payload(&self, mut payload: serde_json::Value) -> serde_json::Value {
         if let Some(object) = payload.as_object_mut() {
             object.remove("automation_origin");
             if !self.automation_origin.is_empty() {
@@ -279,7 +315,7 @@ impl RequestTransaction {
         payload
     }
     /// Resolve only a file already visible to this actor; never accept caller-chosen storage locators.
-    pub(crate) async fn file_storage(
+    pub async fn file_storage(
         &mut self,
         identity: Uuid,
     ) -> Result<crate::file_storage::Location, Error> {
@@ -307,7 +343,7 @@ impl RequestTransaction {
         })
     }
     /// Resolve backend headers for the RLS-visible variant IDs, not client-provided paths.
-    pub(crate) async fn photo_locations(
+    pub async fn photo_locations(
         &mut self,
         ids: &[Uuid],
     ) -> Result<std::collections::HashMap<Uuid, crate::file_storage::Location>, Error> {
@@ -425,7 +461,21 @@ impl RequestTransaction {
     }
 
     pub async fn commit(self) -> Result<(), Error> {
-        self.transaction.commit().await.map_err(Into::into)
+        let Self {
+            session,
+            transaction,
+            closed,
+            _held,
+            ..
+        } = self;
+        transaction.commit().await?;
+        drop(_held);
+        if let Some(db) = Database::process() {
+            for turn in closed {
+                crate::acts::wake_turn(&db, session.id, turn, serde_json::Value::Null).await;
+            }
+        }
+        Ok(())
     }
 
     pub(crate) async fn rollback(self) -> Result<(), Error> {
@@ -464,7 +514,7 @@ static GOING_ON: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 static COPIERS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// One of those places, held until it is dropped.
-pub(crate) struct DocumentPlace {
+pub struct DocumentPlace {
     database: Database,
     /// As `read_in_line`.
     first_only: bool,
@@ -701,10 +751,7 @@ impl Database {
         }))
     }
     /// A place to hand out, copy or check a file, as `reading_place`.
-    pub(crate) async fn copying_place(
-        &self,
-        wait: Duration,
-    ) -> Result<Option<DocumentPlace>, Error> {
+    pub async fn copying_place(&self, wait: Duration) -> Result<Option<DocumentPlace>, Error> {
         self.document_place(&COPYING, None, &COPIERS, wait).await
     }
     /// Who stands behind in line holds no database connection; the one in front holds one for each look and, where the
@@ -754,7 +801,7 @@ impl Database {
             tx.rollback().await?;
         }
     }
-    pub(crate) fn origin(&self) -> &str {
+    pub fn origin(&self) -> &str {
         &self.origin
     }
     /// Bearer credentials are accepted only by explicitly registered bridge routes.
@@ -767,7 +814,7 @@ impl Database {
     }
 
     /// devices: `None` only for bridge routes that historically checked no capability.
-    pub(crate) async fn begin_paired(
+    pub async fn begin_paired(
         &self,
         headers: &HeaderMap,
         capability: Option<&str>,
@@ -920,6 +967,7 @@ impl Database {
             transaction: tx,
             automation_origin: vec![],
             tool_scope: None,
+            closed: Default::default(),
             _held: Default::default(),
         })
     }
@@ -1060,6 +1108,18 @@ impl Database {
         Ok(())
     }
 
+    /// For the contract test of the routes in the program: it looks at the one socket after each request.
+    #[cfg(debug_assertions)]
+    pub fn contract_pool(&self) -> &PgPool {
+        &self.pool
+    }
+
+    /// For the same test: a database with one socket. `connect_with` itself stays private.
+    #[cfg(debug_assertions)]
+    pub async fn contract_connect(url: &str, origin: &str) -> Result<Self, Error> {
+        Self::connect_with(url, origin, 1, Duration::from_secs(2)).await
+    }
+
     async fn connect_with(
         url: &str,
         origin: &str,
@@ -1169,7 +1229,7 @@ impl Database {
     }
 
     /// A configured service may only deliver to its own current input; it never gains a session.
-    pub(crate) async fn service_event(
+    pub async fn service_event(
         &self,
         service: Uuid,
         token: &str,
@@ -1249,6 +1309,7 @@ impl Database {
             transaction: tx,
             automation_origin: vec![],
             tool_scope: None,
+            closed: Default::default(),
             _held: Default::default(),
         })
     }
@@ -1438,6 +1499,7 @@ impl Database {
             transaction: tx,
             automation_origin: vec![],
             tool_scope: None,
+            closed: Default::default(),
             _held: Default::default(),
         })
     }
@@ -1465,7 +1527,7 @@ pub(crate) fn paired_hash(headers: &HeaderMap) -> Result<String, Error> {
     Ok(digest(token))
 }
 
-pub(crate) fn single_header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+pub fn single_header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     let mut values = headers.get_all(name).iter();
     let value = values.next()?.to_str().ok()?;
     if values.next().is_some() {
@@ -1483,7 +1545,7 @@ fn digest_text(proof: &[u8]) -> String {
     proof.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-pub(crate) fn session_hash(headers: &HeaderMap) -> Result<String, Error> {
+pub fn session_hash(headers: &HeaderMap) -> Result<String, Error> {
     Ok(digest(session_cookie(headers)?))
 }
 

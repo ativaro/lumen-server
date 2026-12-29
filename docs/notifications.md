@@ -216,7 +216,8 @@ unread notifications for the app's icon (the same count as `/api/notifications/c
 equal for all devices of a person, 0 clears the icon), the notification ID and the public
 server origin, no private title and no content. Only for a notification about a
 chat message or a meeting does a name appear instead of the sentence: the name of the chat (group) or of the other person (one-to-one conversation), for
-a meeting the person who started or scheduled it (also in a group); the
+a meeting the person who started or scheduled it (also in a group), and once its
+set time has come the group or the other person again (“… has started”), never the meeting's title; the
 chat name is the one the chat has now. Message text, preview and file names never go to Apple,
 names in the hint text are cut to at most 60 characters. In the digest and after a chat that the person
 has left, the fixed sentence appears again. The call to an iPhone with a VoIP identifier (PushKit)

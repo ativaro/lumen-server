@@ -9,14 +9,14 @@ from database import connection
 pytestmark=pytest.mark.usefixtures('isolated_database')
 
 
-def project_tasks(client):
+def project_tasks(client,dues=None):
     pid=str(uuid4())
     response=client.post('/api/project-collections',json=dict(id=pid,title='Renovierung Küche'))
     assert response.status_code==200,response.text
     parent=str(uuid4())
     assert client.post(f'/api/projects/{pid}/items',json=dict(id=parent,parent_id=pid,kind='initiative',title='Küche')).status_code==200
     tasks=[]
-    for title,due in [('Budget abstimmen',date.today()+timedelta(days=3)),('Fronten wählen',date.today()+timedelta(days=20))]:
+    for title,due in dues or [('Budget abstimmen',date.today()+timedelta(days=3)),('Fronten wählen',date.today()+timedelta(days=20))]:
         response=client.post(f'/api/projects/{pid}/items',json=dict(id=str(uuid4()),parent_id=parent,kind='manual',title=title))
         assert response.status_code==200,response.text
         item=response.json()

@@ -24,7 +24,7 @@ struct Replacement {
     links: Vec<Reference>,
 }
 
-pub(crate) async fn replace(
+pub async fn replace(
     State(db): State<Database>,
     Path(identity): Path<String>,
     request: Request,
@@ -108,7 +108,7 @@ struct WebLink {
     url: String,
 }
 
-pub(crate) async fn web_link(
+pub async fn web_link(
     State(db): State<Database>,
     Path(identity): Path<String>,
     request: Request,
@@ -166,7 +166,7 @@ pub(crate) async fn web_link(
     .map(Json)
 }
 
-pub(crate) async fn save_web_link(
+pub async fn save_web_link(
     tx: &mut RequestTransaction,
     id: Uuid,
     link: Uuid,
@@ -222,7 +222,7 @@ pub(crate) async fn save_web_link(
 
 /// The project's web links the public reader can open: HTTPS, default port, no credentials.
 /// `chosen` narrows them to an explicit selection.
-pub(crate) async fn readable(
+pub async fn readable(
     tx: &mut RequestTransaction,
     project: Uuid,
     chosen: Option<&[Uuid]>,
@@ -300,7 +300,7 @@ pub(crate) async fn permit_search(call: &mut crate::access::ToolCall) -> Result<
     }
 }
 
-pub(crate) async fn anchored(
+pub async fn anchored(
     tx: &mut RequestTransaction,
     project: Uuid,
     file: Uuid,
@@ -308,7 +308,7 @@ pub(crate) async fn anchored(
     Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM project_collection_links l JOIN files a ON a.id=l.resource_id JOIN files f ON f.family=a.family AND f.data_owner=a.data_owner WHERE l.project_id=$1 AND l.kind='file' AND f.id=$2 AND a.purpose='user' AND NOT a.trashed AND f.purpose='user' AND NOT f.trashed AND f.current)").bind(project).bind(file).fetch_one(tx.connection()).await?)
 }
 
-pub(crate) async fn change(
+pub async fn change(
     State(db): State<Database>,
     Path(identity): Path<String>,
     request: Request,
@@ -437,7 +437,7 @@ struct FolderFile {
 
 /// POST leaves one file (all its versions) of a linked folder out of the project, DELETE takes it back.
 /// The folder link and the file stay as they are.
-pub(crate) async fn folder_exclusion(
+pub async fn folder_exclusion(
     State(db): State<Database>,
     Path(identity): Path<String>,
     request: Request,

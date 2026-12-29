@@ -156,7 +156,7 @@ pub(crate) async fn let_read(
     .await
 }
 
-pub(crate) async fn handle(
+pub async fn handle(
     State(database): State<Database>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {

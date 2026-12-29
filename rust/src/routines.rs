@@ -547,13 +547,10 @@ async fn save(db: Database, request: Request, id: Option<Uuid>) -> Result<Json<V
     tx.commit().await?;
     Ok(Json(value))
 }
-pub(crate) async fn create(
-    State(db): State<Database>,
-    request: Request,
-) -> Result<Json<Value>, ApiError> {
+pub async fn create(State(db): State<Database>, request: Request) -> Result<Json<Value>, ApiError> {
     save(db, request, None).await
 }
-pub(crate) async fn edit(
+pub async fn edit(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     request: Request,
@@ -561,7 +558,7 @@ pub(crate) async fn edit(
     save(db, request, Some(id)).await
 }
 
-pub(crate) async fn preview(
+pub async fn preview(
     State(db): State<Database>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
@@ -651,7 +648,7 @@ struct ManualRun {
     idempotency_key: Uuid,
 }
 
-pub(crate) async fn manual_run(
+pub async fn manual_run(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     request: Request,
@@ -768,7 +765,7 @@ pub(crate) async fn manual_run(
     Ok(Json(result))
 }
 
-pub(crate) async fn enable(
+pub async fn enable(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     request: Request,
@@ -823,7 +820,7 @@ async fn enable_value(
     Ok(json!({"ok":true}))
 }
 
-pub(crate) async fn delete(
+pub async fn delete(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
@@ -834,6 +831,37 @@ pub(crate) async fn delete(
     if row["origin"] == "lumen" {
         crate::wake::stop(&mut tx, id).await?;
     } else {
+        // Deleting a routine clears tasks.routine_id. Stop its open cards and pending
+        // continuations while we still know which runs are hers. Clock cleanup is separate.
+        // Only what the routine itself brought up: its runs, what they woke (which carries its origin) and what went on
+        // after her yes to one of these. What she asked herself in such a conversation stays.
+        let roots: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT root.id FROM tasks root WHERE root.routine_id=$1 AND root.actor_id=lumen_uid()
+               AND (EXISTS(SELECT 1 FROM tasks t JOIN acts a ON a.task_id=t.id AND a.user_id=lumen_uid() AND a.state='proposed' WHERE t.conversation_id=root.id)
+                 OR EXISTS(SELECT 1 FROM routines w WHERE w.wake_conversation=root.id AND w.ended IS NULL))")
+            .bind(id).fetch_all(tx.connection()).await?;
+        let user = tx.session.id;
+        let token = crate::automation_policy::token(user, id);
+        let mut turns = vec![];
+        for root in roots {
+            turns.extend(crate::code_flow::turns(&mut tx, root).await?);
+            let woken: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM tasks WHERE conversation_id=$1 AND actor_id=lumen_uid() AND jsonb_exists(engine_trace->'automation_origin',$2)")
+                .bind(root).bind(&token).fetch_all(tx.connection()).await?;
+            turns.extend(woken);
+        }
+        let wakes: Vec<Uuid> = turns
+            .iter()
+            .map(|turn| crate::wake::allowed_wake(user, *turn))
+            .collect();
+        crate::wake::end_open(&mut tx, &wakes).await?;
+        let waiting: Vec<Uuid> = sqlx::query_scalar("SELECT DISTINCT task_id FROM acts WHERE task_id=ANY($1) AND user_id=lumen_uid() AND state='proposed'")
+            .bind(&turns).fetch_all(tx.connection()).await?;
+        for run in waiting {
+            crate::acts::stopped(&mut tx, run).await?;
+            crate::acts::over(&mut tx, Some(run)).await?;
+        }
+        // Nothing of the routine's own goes on.
+        tx.closed.retain(|turn| !turns.contains(turn));
         // A look under way ends with its routine; the clock can no longer find it.
         look = sqlx::query_scalar::<_, Option<SqlJson<Value>>>(
             "DELETE FROM routines WHERE id=$1 RETURNING check_pending",
@@ -1012,7 +1040,7 @@ fn public(mut value: Value) -> Value {
     value
 }
 pub(crate) async fn list_value(tx: &mut RequestTransaction) -> Result<Value, ApiError> {
-    let rows:Vec<SqlJson<Value>>=sqlx::query_scalar("SELECT to_jsonb(r)||jsonb_build_object('can_write',lumen_data_role(r.data_owner) IN ('manager','editor'),'looking',r.check_pending IS NOT NULL AND NOT jsonb_exists(r.check_pending,'after'),'waiting',coalesce(jsonb_exists(r.check_pending,'after'),false),'code_entry_id',(SELECT e.id FROM code_library e WHERE e.definition->>'routine_id'=r.id::text AND NOT e.archived ORDER BY e.updated DESC LIMIT 1),'event_key',EXISTS(SELECT 1 FROM routine_event_inputs i WHERE i.routine_id=r.id),'event_last',(SELECT jsonb_build_object('at',i.last_at,'event',i.last_event,'outcome',i.last_outcome) FROM routine_event_inputs i WHERE i.routine_id=r.id AND i.last_at IS NOT NULL),'last_run',(SELECT jsonb_build_object('state',t.state,'created',t.created) FROM tasks t WHERE t.routine_id=r.id ORDER BY t.created DESC,t.id DESC LIMIT 1))||CASE WHEN r.chat_id IS NOT NULL AND r.user_id=lumen_uid() AND lumen_chat_since(r.chat_id) IS NULL THEN jsonb_build_object('project_error','Chat nicht mehr erreichbar') ELSE '{}'::jsonb END FROM routines r WHERE ended IS NULL ORDER BY created,id")
+    let rows:Vec<SqlJson<Value>>=sqlx::query_scalar(concat!("SELECT to_jsonb(r)||jsonb_build_object('can_write',lumen_data_role(r.data_owner) IN ('manager','editor'),'looking',r.check_pending IS NOT NULL AND NOT jsonb_exists(r.check_pending,'after'),'waiting',coalesce(jsonb_exists(r.check_pending,'after'),false),'code_entry_id',(SELECT e.id FROM code_library e WHERE e.definition->>'routine_id'=r.id::text AND NOT e.archived ORDER BY e.updated DESC LIMIT 1),'event_key',EXISTS(SELECT 1 FROM routine_event_inputs i WHERE i.routine_id=r.id),'event_last',(SELECT jsonb_build_object('at',i.last_at,'event',i.last_event,'outcome',i.last_outcome) FROM routine_event_inputs i WHERE i.routine_id=r.id AND i.last_at IS NOT NULL),'last_run',(SELECT jsonb_build_object('state',t.state,'created',t.created,'waits_for_part',",crate::task_read::waits_for_part!("t"),") FROM tasks t WHERE t.routine_id=r.id ORDER BY t.created DESC,t.id DESC LIMIT 1))||CASE WHEN r.chat_id IS NOT NULL AND r.user_id=lumen_uid() AND lumen_chat_since(r.chat_id) IS NULL THEN jsonb_build_object('project_error','Chat nicht mehr erreichbar') ELSE '{}'::jsonb END FROM routines r WHERE ended IS NULL ORDER BY created,id"))
         .fetch_all(tx.connection()).await?;
     Ok(json!(
         rows.into_iter()
@@ -1025,10 +1053,7 @@ pub(crate) async fn list_value(tx: &mut RequestTransaction) -> Result<Value, Api
             .collect::<Vec<_>>()
     ))
 }
-pub(crate) async fn list(
-    State(db): State<Database>,
-    headers: HeaderMap,
-) -> Result<Json<Value>, ApiError> {
+pub async fn list(State(db): State<Database>, headers: HeaderMap) -> Result<Json<Value>, ApiError> {
     let mut tx = begin(&db, &headers, &Method::GET).await?;
     let result = list_value(&mut tx).await?;
     tx.commit().await?;
@@ -1045,7 +1070,7 @@ pub(crate) async fn history_value(
         return Err(ApiError(StatusCode::NOT_FOUND, "Routine nicht gefunden."));
     }
     // The answer of a run is its result; a longer one stays whole in the file (`artifact_id`).
-    let rows:Vec<SqlJson<Value>>=sqlx::query_scalar("SELECT jsonb_build_object('id',id,'state',state,'error',error,'created',created,'artifact_id',artifact_id,'result',left(result,$2),'result_cut',char_length(result)>$2)||CASE WHEN engine_trace->>'shortened'='true' THEN jsonb_build_object('engine_trace',jsonb_build_object('shortened',true)) ELSE '{}'::jsonb END FROM tasks WHERE routine_id=$1 ORDER BY created DESC,id DESC LIMIT 30")
+    let rows:Vec<SqlJson<Value>>=sqlx::query_scalar(concat!("SELECT jsonb_build_object('waits_for_part',",crate::task_read::waits_for_part!("t"),",'id',id,'state',state,'error',error,'created',created,'artifact_id',artifact_id,'result',left(result,$2),'result_cut',char_length(result)>$2)||CASE WHEN engine_trace->>'shortened'='true' THEN jsonb_build_object('engine_trace',jsonb_build_object('shortened',true)) WHEN engine_trace#>>'{provider,state}'='setup' THEN jsonb_build_object('engine_trace',jsonb_build_object('provider',engine_trace->'provider')) ELSE '{}'::jsonb END FROM tasks t WHERE routine_id=$1 ORDER BY created DESC,id DESC LIMIT 30"))
         .bind(id).bind(ANSWER_SHOWN).fetch_all(tx.connection()).await?;
     let mut runs = json!(rows.into_iter().map(|v| public(v.0)).collect::<Vec<_>>());
     withhold(tx, &mut runs).await?;
@@ -1080,7 +1105,7 @@ async fn withhold(tx: &mut RequestTransaction, runs: &mut Value) -> Result<(), A
     }
     Ok(())
 }
-pub(crate) async fn history(
+pub async fn history(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
@@ -1544,7 +1569,7 @@ async fn change(call: &mut ToolCall, server: &str) -> Result<Value, ApiError> {
     Ok(start_only(answer))
 }
 
-pub(crate) async fn read_budget(
+pub async fn read_budget(
     State(db): State<Database>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
@@ -1564,7 +1589,7 @@ struct Budget {
     limit: i64,
 }
 
-pub(crate) async fn change_budget(
+pub async fn change_budget(
     State(db): State<Database>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {

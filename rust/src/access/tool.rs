@@ -16,6 +16,23 @@ macro_rules! unstopped {
 }
 pub(crate) use unstopped;
 
+/// A routine's own tool calls, pending cards and continuations need the same revision.
+/// A manual start also runs while its schedule is off.
+macro_rules! current_routine {
+    ($id:literal, $manual:literal, $revision:literal) => {
+        concat!(
+            "SELECT true FROM routines r WHERE r.id=",
+            $id,
+            " AND (r.enabled OR ",
+            $manual,
+            ") AND r.revision=",
+            $revision,
+            " FOR SHARE"
+        )
+    };
+}
+pub(crate) use current_routine;
+
 /// SQL: a card `c` her yes still carries out although its run `t` failed or was interrupted: the yes is the call itself
 /// (`runs_on_yes`, their names bound at `$names`), so the run need not go on. Her own stop ends it.
 macro_rules! outlives {
@@ -70,7 +87,7 @@ pub(crate) async fn mark(
     Ok(marked.rows_affected() == 1)
 }
 
-pub(crate) struct ToolCall {
+pub struct ToolCall {
     pub request: RequestTransaction,
     pub name: String,
     pub arguments: Value,
@@ -113,7 +130,7 @@ impl Database {
         Ok(self.mcp_actor(actor).await?)
     }
 
-    pub(crate) async fn reader_tool(
+    pub async fn reader_tool(
         &self,
         device: Uuid,
         name: String,
@@ -321,6 +338,7 @@ impl Database {
                 transaction: tx,
                 automation_origin: vec![],
                 tool_scope: None,
+                closed: Default::default(),
                 _held: Default::default(),
             },
             name,
@@ -706,7 +724,7 @@ impl ToolCall {
         Ok(())
     }
     /// Commits the change: it stands.
-    pub(crate) async fn finish(mut self) -> Result<(), ApiError> {
+    pub async fn finish(mut self) -> Result<(), ApiError> {
         self.note(serde_json::json!({"stands":true})).await?;
         self.pause().await
     }
@@ -760,8 +778,9 @@ fn specification(tool: &str) -> Result<(&'static str, bool, &'static [&'static s
         | "lumen_code_prepare"
         | "lumen_code_preview"
         | "lumen_code_start"
-        | "lumen_code_control"
         | "lumen_code_activation" => ("tasks", true, &[]),
+        // A run of her phone withdraws what waits with it (`calendar_tool::alone`).
+        "lumen_code_control" => ("tasks", true, &["tasks"]),
         "lumen_code_ports"
         | "lumen_code_git"
         | "lumen_code_result"
@@ -921,6 +940,7 @@ async fn assembled(
             transaction: tx,
             automation_origin,
             tool_scope: None,
+            closed: Default::default(),
             _held: Default::default(),
         },
         name,
@@ -962,14 +982,12 @@ async fn task_authority(
 ) -> Result<(), ApiError> {
     let (capability, private, mobile_areas) = specification(tool)?;
     if let Some(routine) = row.try_get::<Option<Uuid>, _>("routine_id")? {
-        let open: Option<bool> = sqlx::query_scalar(
-            "SELECT true FROM routines WHERE id=$1 AND (enabled OR $2) AND revision=$3 FOR SHARE",
-        )
-        .bind(routine)
-        .bind(row.try_get::<bool, _>("manual_run")?)
-        .bind(row.try_get::<Option<i32>, _>("routine_revision")?)
-        .fetch_optional(&mut **tx)
-        .await?;
+        let open: Option<bool> = sqlx::query_scalar(current_routine!("$1", "$2", "$3"))
+            .bind(routine)
+            .bind(row.try_get::<bool, _>("manual_run")?)
+            .bind(row.try_get::<Option<i32>, _>("routine_revision")?)
+            .fetch_optional(&mut **tx)
+            .await?;
         if open.is_none() {
             return Err(ROUTINE_MOVED);
         }

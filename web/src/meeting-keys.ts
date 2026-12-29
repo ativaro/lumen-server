@@ -7,17 +7,19 @@ let step = 0;
 let asking: ((event: PopStateEvent) => void) | undefined;
 let closing: (() => void) | undefined;
 /** Whether she stands on the step of the meeting with this mark itself. */
-const own = (id: number) => history.state?.chMeeting === id && history.state.chThread === false && history.state.chRead === false;
+const own = (id: number) => history.state?.chMeeting === id && history.state.chThread === false && history.state.chRead === false
+  && !history.state.chShared;
 
 const nothing = () => false;
-let shows = nothing;
-/** The Chat page says whether it shows a thread. Answers how to end that. */
-export function tellShown(thread: typeof nothing) { shows = thread; return () => { shows = nothing; }; }
-/** A step that shows nothing of its own: a sheet's (every „Zurück“ and „Vorwärts“ closes it), a thread's without it (it
- *  does not come back by itself), or that of a meeting that is over, which is the one below it once more. „Zurück“ and
- *  „Vorwärts“ pass over it. */
+let shows = nothing, waits = nothing;
+/** The Chat page says whether it shows a thread, and whether „Geteiltes“ waits behind the chat. Answers how to end
+ *  that. */
+export function tellShown(thread: typeof nothing, shared: typeof nothing) { shows = thread; waits = shared; return () => { shows = waits = nothing; }; }
+/** A step that shows nothing of its own: a sheet's (every „Zurück“ and „Vorwärts“ closes it), a thread's without it or
+ *  that of a list that no longer waits (neither comes back by itself), or that of a meeting that is over, which is the
+ *  one below it once more. „Zurück“ and „Vorwärts“ pass over it. */
 const empty = () => !!history.state?.chRead || (history.state?.chThread ? !shows()
-  : !step && !!history.state?.chMeeting && own(history.state.chMeeting));
+  : history.state?.chShared ? !waits() : !step && !!history.state?.chMeeting && own(history.state.chMeeting));
 // Which way the last step led, where the browser says (`navigation`); else it counts as back.
 const way = (globalThis as { navigation?: Navigation }).navigation;
 let forth = false;
@@ -55,7 +57,7 @@ export function holdMeeting(leave: () => void) {
   const id = Date.now(), mark = () => history.state?.chMeeting === id;
   // It does not take over the marks of the chat's own steps (thread, sheet): those stay below it, and the chat closes
   // them by itself instead of going back, which would ask about the meeting.
-  history.pushState({ ...history.state, chMeeting: id, chThread: false, chRead: false }, "");
+  history.pushState({ ...history.state, chMeeting: id, chThread: false, chRead: false, chShared: false }, "");
   step = id;
   const at: number = history.state.position ?? 0;
   // An event a page sends itself is nobody leaving: the chat window of Lumen Desktop probes for a draft with one.

@@ -11,7 +11,7 @@ fn denied() -> ApiError {
     )
 }
 
-pub(crate) fn scope(provider: &str) -> Result<&'static str, ApiError> {
+pub fn scope(provider: &str) -> Result<&'static str, ApiError> {
     match provider {
         "microsoft" => Ok(
             "openid email profile offline_access https://graph.microsoft.com/Calendars.ReadWrite",

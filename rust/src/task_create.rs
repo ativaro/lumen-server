@@ -23,7 +23,7 @@ const CONFLICT: ApiError = ApiError(
 const MISSING: ApiError = ApiError(StatusCode::NOT_FOUND, "Gespräch nicht gefunden.");
 /// What a request with an order or a question to Lumen may weigh. Its text has no length of its own: how much a model
 /// takes in is the model's, and a run says so (`taskexec_engine::TOO_LONG`).
-pub(crate) const PROMPT_BODY: usize = 8 * 1024 * 1024;
+pub const PROMPT_BODY: usize = 8 * 1024 * 1024;
 pub(crate) const TOO_HEAVY: ApiError = ApiError(
     StatusCode::PAYLOAD_TOO_LARGE,
     "Das ist zu groß für eine Anfrage an den Server (höchstens 8 MB). Teile den Text oder hänge ihn als Datei an.",
@@ -354,7 +354,7 @@ async fn submit(
 /// can be watched; both answers are written once, here (`mark`: `tasks.asked`, `tasks.watched`), and read
 /// from the task everywhere else.
 #[derive(Clone, Copy)]
-pub(crate) enum Start {
+pub enum Start {
     Person,
     /// A repeat, by the person, of something she asked for and nobody watched (a program began it in her name):
     /// it is hers and stays listed, and it stays unwatched, whoever presses „Wiederholen“ and where.
@@ -401,10 +401,7 @@ pub(crate) async fn confirmed_desktops(tx: &mut RequestTransaction) -> Result<Ve
 }
 
 /// Whether the task `id` is such a question, so that „Wiederholen“ takes it as one she typed.
-pub(crate) async fn confirmed_since(
-    tx: &mut RequestTransaction,
-    id: Uuid,
-) -> Result<bool, ApiError> {
+pub async fn confirmed_since(tx: &mut RequestTransaction, id: Uuid) -> Result<bool, ApiError> {
     let desktops = confirmed_desktops(tx).await?;
     Ok(sqlx::query_scalar("SELECT coalesce(device_confirmation_expired AND tool_device_id=ANY($2),false) FROM tasks WHERE id=$1")
         .bind(id)
@@ -817,7 +814,7 @@ pub(crate) async fn part(
 
 /// A repeat is the same kind of start as its original: a run Lumen began on its own is repeated as its
 /// own (`start`, from the original's `asked`), whoever presses „Wiederholen“.
-pub(crate) async fn repeat(
+pub async fn repeat(
     tx: &mut RequestTransaction,
     saved: &Value,
     snapshots: &Value,
@@ -920,7 +917,7 @@ pub(crate) async fn repeat(
     .await
 }
 
-pub(crate) async fn inbox_discussion(
+pub async fn inbox_discussion(
     tx: &mut RequestTransaction,
     source: Uuid,
     operation: Uuid,
@@ -1197,10 +1194,7 @@ pub(crate) async fn read_attachments(
     }
 }
 
-pub(crate) async fn lock_submission(
-    tx: &mut RequestTransaction,
-    owner: &Owner,
-) -> Result<(), ApiError> {
+pub async fn lock_submission(tx: &mut RequestTransaction, owner: &Owner) -> Result<(), ApiError> {
     for key in [
         format!("task-user:{}", tx.session.id),
         format!("task-owner:{}", owner.key()),
@@ -1218,7 +1212,7 @@ pub(crate) async fn lock_submission(
     Ok(())
 }
 
-pub(crate) async fn notification_reply(
+pub async fn notification_reply(
     tx: &mut RequestTransaction,
     parent: Option<Uuid>,
     prompt: String,
@@ -1269,10 +1263,7 @@ async fn refuse_mobile(tx: &mut RequestTransaction, intent: &Intent, origin: &st
     ))
 }
 
-pub(crate) async fn create(
-    State(db): State<Database>,
-    request: Request,
-) -> Result<Response, ApiError> {
+pub async fn create(State(db): State<Database>, request: Request) -> Result<Response, ApiError> {
     let paired = request.uri().path().starts_with("/bridge/");
     let seat = paired;
     let (headers, value, slot) = if seat {
@@ -1298,7 +1289,7 @@ pub(crate) async fn create(
 }
 
 /// An MCP caller is already authenticated and never supplies a personal seat.
-pub(crate) async fn create_by_program(
+pub async fn create_by_program(
     db: &Database,
     caller: crate::access::McpIdentity,
     value: Value,
@@ -1826,7 +1817,7 @@ async fn services(
     Ok(json!(result))
 }
 
-pub(crate) async fn begin(
+pub async fn begin(
     db: &Database,
     headers: &axum::http::HeaderMap,
 ) -> Result<RequestTransaction, ApiError> {
@@ -1905,7 +1896,7 @@ async fn request_admission(
 
 /// One personal queued task for a project question, a saved tool or a flow step; its key replays it.
 #[allow(clippy::too_many_arguments)]
-pub(crate) async fn queue(
+pub async fn queue(
     tx: &mut RequestTransaction,
     prompt: &str,
     title: Option<&str>,

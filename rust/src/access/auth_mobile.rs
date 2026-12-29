@@ -144,10 +144,7 @@ async fn revoke_device(
     Ok(())
 }
 
-pub(crate) async fn password(
-    State(db): State<Database>,
-    request: Request,
-) -> Result<Response, ApiError> {
+pub async fn password(State(db): State<Database>, request: Request) -> Result<Response, ApiError> {
     let secure = secure_flag(request.headers());
     let (owner, session, csrf) = sign_in(&db, request).await?;
     let mut tx = db.transaction().await?;
@@ -175,7 +172,7 @@ pub(crate) async fn password(
     ))
 }
 
-pub(crate) async fn revocation(
+pub async fn revocation(
     State(db): State<Database>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
@@ -194,10 +191,7 @@ pub(crate) async fn revocation(
     Ok(reply(StatusCode::OK, json!({"revoke_token":revoke}), None))
 }
 
-pub(crate) async fn revoke(
-    State(db): State<Database>,
-    request: Request,
-) -> Result<Response, ApiError> {
+pub async fn revoke(State(db): State<Database>, request: Request) -> Result<Response, ApiError> {
     let peer = anonymous(&db, &request).await?;
     let body = object(request, false).await?;
     let receipt = text(&body, "token", 0, 64, None)?;
@@ -226,10 +220,7 @@ pub(crate) async fn revoke(
     Ok(reply(StatusCode::OK, json!({"ok":true}), None))
 }
 
-pub(crate) async fn enrol(
-    State(db): State<Database>,
-    headers: HeaderMap,
-) -> Result<Response, ApiError> {
+pub async fn enrol(State(db): State<Database>, headers: HeaderMap) -> Result<Response, ApiError> {
     let mut tx = user(&db, &headers, &Method::POST, Mobile::Deny, false).await?;
     let (owner, csrf) = (tx.session.id, tx.session.csrf.clone());
     let bound: Option<Option<Uuid>> = sqlx::query_scalar(
@@ -264,10 +255,7 @@ fn check_code() -> Result<String, ApiError> {
     }
 }
 
-pub(crate) async fn create(
-    State(db): State<Database>,
-    request: Request,
-) -> Result<Response, ApiError> {
+pub async fn create(State(db): State<Database>, request: Request) -> Result<Response, ApiError> {
     let headers = request.headers().clone();
     let mut tx = user(&db, &headers, &Method::POST, Mobile::Deny, false).await?;
     let peer = super::auth_sessions::peer(&request);
@@ -324,10 +312,7 @@ async fn pending(db: &mut PgConnection, ticket: &str) -> Result<PgRow, ApiError>
         .bind(ticket).fetch_optional(&mut *db).await?.ok_or(EXPIRED)
 }
 
-pub(crate) async fn claim(
-    State(db): State<Database>,
-    request: Request,
-) -> Result<Response, ApiError> {
+pub async fn claim(State(db): State<Database>, request: Request) -> Result<Response, ApiError> {
     let peer = anonymous(&db, &request).await?;
     let body = claim_body(&object(request, false).await?)?;
     let windows = limit(&db, &peer, "mobile-claim").await?;
@@ -362,10 +347,7 @@ pub(crate) async fn claim(
 
 /// An approved login becomes a session that only its caller receives: with no caller it stays unused
 /// (`telemetry::with_the_page`).
-pub(crate) async fn exchange(
-    State(db): State<Database>,
-    request: Request,
-) -> Result<Response, ApiError> {
+pub async fn exchange(State(db): State<Database>, request: Request) -> Result<Response, ApiError> {
     crate::telemetry::with_the_page(exchange_run(db, request)).await
 }
 
@@ -408,7 +390,7 @@ async fn exchange_run(db: Database, request: Request) -> Result<Response, ApiErr
     ))
 }
 
-pub(crate) async fn sessions(
+pub async fn sessions(
     State(db): State<Database>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
@@ -420,7 +402,7 @@ pub(crate) async fn sessions(
     Ok(reply(StatusCode::OK, rows, None))
 }
 
-pub(crate) async fn end_session(
+pub async fn end_session(
     State(db): State<Database>,
     Path(identity): Path<String>,
     headers: HeaderMap,
@@ -460,7 +442,7 @@ async fn owned(
         .bind(identity).bind(owner).bind(parent).fetch_optional(&mut *db).await?.ok_or(EXPIRED)
 }
 
-pub(crate) async fn ticket(
+pub async fn ticket(
     State(db): State<Database>,
     Path(identity): Path<String>,
     headers: HeaderMap,
@@ -488,7 +470,7 @@ pub(crate) async fn ticket(
     ))
 }
 
-pub(crate) async fn approve(
+pub async fn approve(
     State(db): State<Database>,
     Path(identity): Path<String>,
     headers: HeaderMap,
@@ -511,7 +493,7 @@ pub(crate) async fn approve(
     Ok(reply(StatusCode::OK, json!({"ok":true}), None))
 }
 
-pub(crate) async fn cancel(
+pub async fn cancel(
     State(db): State<Database>,
     Path(identity): Path<String>,
     headers: HeaderMap,
@@ -555,7 +537,7 @@ async fn lock_device(db: &mut PgConnection, owner: Uuid, device: Uuid) -> Result
     Ok(())
 }
 
-pub(crate) async fn register_renewal(
+pub async fn register_renewal(
     State(db): State<Database>,
     request: Request,
 ) -> Result<Response, ApiError> {
@@ -574,10 +556,7 @@ pub(crate) async fn register_renewal(
     Ok(reply(StatusCode::OK, json!({"ok":true}), None))
 }
 
-pub(crate) async fn renew(
-    State(db): State<Database>,
-    request: Request,
-) -> Result<Response, ApiError> {
+pub async fn renew(State(db): State<Database>, request: Request) -> Result<Response, ApiError> {
     let secure = secure_flag(request.headers());
     let peer = anonymous(&db, &request).await?;
     let body = object(request, false).await?;

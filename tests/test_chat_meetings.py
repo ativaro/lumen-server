@@ -23,6 +23,7 @@ from fastapi.testclient import TestClient
 from database import connection
 from native_worker import running_task
 from gateway_app import app
+import tool_dispatch
 from test_chat import CHATS, changed, cursor, group, ok, person
 from test_held_changes import decide, steps
 
@@ -315,8 +316,10 @@ def test_set_for_a_time_and_what_an_empty_room_ends(livekit, people):
     # Also not once its time has come: whoever hosts ends it.
     with connection() as db:
         db.execute("UPDATE chat_meetings SET starts=now()-interval '1 hour' WHERE id=%s", (planned,))
+    before = cursor(ben)
     ok(report(planned))
-    assert not ended(planned) and planned in meetings(ben)
+    # It stays, but the chat's open pages read again: with the room empty it may no longer be the one that is on.
+    assert not ended(planned) and planned in meetings(ben) and changed(ben, before) == [chat]
     ok(act(anna, planned, "end"))
     assert ended(planned)
 
@@ -511,3 +514,55 @@ def test_muting_settles_a_waiting_call_only_for_the_person_who_muted(livekit, pe
     assert notices(ben, meeting)[0]["resolved"]
     assert not notices(cleo, meeting)[0]["resolved"]
     assert meetings(ben)[meeting]["ring"] is None
+
+
+def begun(meeting, minutes):
+    """A set meeting whose time came this long ago."""
+    with connection() as db:
+        db.execute("UPDATE chat_meetings SET starts=now()-make_interval(mins=>%s) WHERE id=%s", (minutes, meeting))
+
+
+def test_starting_leads_into_the_set_meeting_that_is_on(livekit, people):
+    anna, ben, cleo = people
+    chat = group(anna, ben, cleo)
+    planned = ok(start(anna, chat, starts=(datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()))["id"]
+    # Not yet its time: „starten“ begins another room.
+    other = ok(start(ben, chat))["id"]
+    assert other != planned
+    ok(act(ben, other, "end"))
+    assert meetings(ben)[planned]["on"] is False and 3500 + 1800 < meetings(ben)[planned]["ends_in"] <= 3600 + 1800
+
+    # Its time lasts: everyone who starts comes into it, nobody is rung and LiveKit is not asked.
+    begun(planned, 5)
+    told = notices(cleo, planned)
+    livekit.calls.clear()
+    assert ok(start(ben, chat))["id"] == planned and ok(start(cleo, chat))["id"] == planned
+    row = meetings(ben)[planned]
+    assert (row["on"], row["ring"]) == (True, None) and 1400 < row["ends_in"] <= 1500
+    assert notices(cleo, planned) == told and livekit.calls == []
+
+    # Its time is over and nobody is there: no way back into an old empty room.
+    begun(planned, 45)
+    assert meetings(ben)[planned]["on"] is False and meetings(ben)[planned]["ends_in"] <= 0
+    fresh = ok(start(ben, chat))["id"]
+    assert fresh != planned
+    ok(act(ben, fresh, "end"))
+
+    # Somebody is still in it: it runs on, however long.
+    livekit.answers = {"ListParticipants": {"participants": [{"identity": anna.id, "state": "ACTIVE"}]}}
+    assert meetings(ben)[planned]["on"] is True
+    assert ok(start(ben, chat))["id"] == planned
+    ok(act(anna, planned, "end"))
+    assert ok(start(ben, chat))["id"] != planned
+
+
+def test_lumen_begins_no_second_room_beside_the_set_one_that_is_on(livekit):
+    from test_chat_lumen import person as with_account
+    anna, ben = with_account("Anna"), with_account("Ben")
+    chat = group(anna, ben)
+    planned = ok(start(anna, chat, starts=(datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()))["id"]
+    begun(planned, 5)
+    task = running_task(ben.account, tools_enabled=True)
+    said = tool_dispatch.invoke(task, "lumen_chat_write", dict(chat=chat, meeting=dict(title="")))
+    assert said["asked"] is False and "already on" in said["status"]
+    assert steps(ben, task) == []

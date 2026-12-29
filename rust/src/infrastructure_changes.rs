@@ -614,10 +614,7 @@ struct Allow {
 /// `POST /api/infrastructure/allowances`: the person allows one step that ran with a yes and
 /// passed its check to run without asking from now on, on this system, exactly as it ran. The line
 /// must still be the one its approved task gives.
-pub(crate) async fn allow(
-    State(db): State<Database>,
-    request: Request,
-) -> Result<Json<Value>, ApiError> {
+pub async fn allow(State(db): State<Database>, request: Request) -> Result<Json<Value>, ApiError> {
     let (headers, uri, body): (_, _, Allow) = input(&db, request).await?;
     let (mut tx, person) = begin(&db, &headers, &Method::POST, &uri, Need::Manage).await?;
     let row: Option<SqlJson<Value>> = sqlx::query_scalar("SELECT to_jsonb(p) FROM infrastructure_proposals p WHERE id=$1 AND user_id=lumen_uid() AND state='completed' AND NOT unasked AND decided_by IS NOT NULL")
@@ -674,7 +671,7 @@ pub(crate) async fn allow(
 
 /// `POST /api/infrastructure/allowances/{id}/renew`: the person allows a resting allowance again,
 /// after a run that did not end well. Only while its task still has the content it was allowed for.
-pub(crate) async fn renew(
+pub async fn renew(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     uri: Uri,
@@ -704,7 +701,7 @@ pub(crate) async fn renew(
 }
 
 /// `DELETE /api/infrastructure/allowances/{id}`: the person takes an allowance back, at once.
-pub(crate) async fn revoke(
+pub async fn revoke(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     uri: Uri,
@@ -1590,7 +1587,7 @@ async fn recheck(
 /// phone, for this one proposal. If anything it rests on no longer holds, the proposal is closed and
 /// nothing runs. Otherwise it is taken once (`executing`) and sent; the answer does not wait for the
 /// system, the page shows the outcome when it is there.
-pub(crate) async fn approve(
+pub async fn approve(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     request: Request,
@@ -1879,10 +1876,7 @@ async fn insert(
 /// Without `line` the answer shows what would run. With the line and the content the owner saw,
 /// the request is the yes: the proposal is made from the click, checked like every yes and sent
 /// at once. No model is asked on the way.
-pub(crate) async fn act(
-    State(db): State<Database>,
-    request: Request,
-) -> Result<Json<Value>, ApiError> {
+pub async fn act(State(db): State<Database>, request: Request) -> Result<Json<Value>, ApiError> {
     let (headers, uri, body): (_, _, Act) = input(&db, request).await?;
     let (mut tx, person) = begin(&db, &headers, &Method::POST, &uri, Need::Change).await?;
     expire(&mut tx).await?;
@@ -1920,7 +1914,7 @@ pub(crate) async fn act(
 /// several parts, each as the owner saw it, one after the other. The parts of one system are one
 /// plan; the plans of several systems are one run, as after an „approve-series“. The first step
 /// that does not end well ends it all: what follows is not sent.
-pub(crate) async fn act_series(
+pub async fn act_series(
     State(db): State<Database>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
@@ -2485,7 +2479,7 @@ async fn settle_part(
 /// as one run over several systems. Every open plan of the run is checked like a single one; if
 /// the guard refuses one, nothing runs. Then the plans run one after the other in the order they
 /// were proposed. A plan that does not end well ends the run: the following ones are not sent.
-pub(crate) async fn approve_series(
+pub async fn approve_series(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     request: Request,
@@ -2760,7 +2754,7 @@ async fn log(tx: &mut RequestTransaction, note: Uuid, entry: &str) -> Result<(),
 }
 
 /// `POST /api/infrastructure/proposals/{id}/decline`: the owner says no. Nothing runs.
-pub(crate) async fn decline(
+pub async fn decline(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     uri: Uri,
@@ -2823,10 +2817,7 @@ async fn input<T: serde::de::DeserializeOwned>(
 /// `POST /api/infrastructure/stop`: the emergency stop of the account, switched on by a person in
 /// the browser or on their phone, off again in the browser. Switched on, every open proposal is
 /// closed and nothing changing starts until it is switched off again. Reading stays possible. An execution already sent is not called back.
-pub(crate) async fn stop(
-    State(db): State<Database>,
-    request: Request,
-) -> Result<Json<Value>, ApiError> {
+pub async fn stop(State(db): State<Database>, request: Request) -> Result<Json<Value>, ApiError> {
     let (headers, uri, body): (_, _, Stop) = input(&db, request).await?;
     // Switched on also from her phone; off again only in the browser.
     let (mut tx, person) = if body.stopped {
@@ -2849,7 +2840,7 @@ pub(crate) async fn stop(
 /// `POST /api/infrastructure/systems/{id}/level`: "nur lesen" or "mit Erlaubnis ändern", for a system
 /// reached over SSH or a web interface, set by its owner in the browser. Back on "nur lesen",
 /// the system's open proposals are closed.
-pub(crate) async fn level(
+pub async fn level(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     request: Request,

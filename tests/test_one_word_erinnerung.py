@@ -14,7 +14,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 BARE = re.compile(r"""(["'`])Erinnerung\1""")
 # The pages that mean a reminder at a time when they say the bare word.
-REMINDER_PAGES = {"calendar-proposal.tsx", "calendar-reminder.tsx", "chat-links.tsx", "notifications.tsx",
+REMINDER_PAGES = {"acts.tsx", "calendar-reminder.tsx", "chat-links.tsx", "notifications.tsx",
                   "project-notebook-tools.tsx", "project-tasks.tsx"}
 
 

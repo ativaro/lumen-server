@@ -573,10 +573,17 @@ impl S3<'_> {
             {
                 fallback.insert(path, row["size"].as_u64().unwrap_or(0));
             } else {
-                // Missing bytes are a named gap. Never install known wrong
-                // bytes from the later snapshot in their place.
-                ensure!(!last.contains_key(&path), DIFFERENT);
-                found.missing.insert(format!("{} ({path})", item.name));
+                // Missing bytes are a named gap. Where the later snapshot has the
+                // name with other bytes, they are restored as they are (as with a
+                // code history without proof): the gap says so, nothing is lost.
+                found.missing.insert(if last.contains_key(&path) {
+                    format!(
+                        "Beschädigt, kommt beschädigt zurück: {} ({path})",
+                        item.name
+                    )
+                } else {
+                    format!("{} ({path})", item.name)
+                });
             }
         }
         Ok((found.missing, fallback))
@@ -855,6 +862,51 @@ disk	f
         }
         let asked = std::fs::read_to_string(rt.root.join("asked")).unwrap();
         assert_eq!(asked.lines().count(), 2);
+        std::fs::remove_dir_all(&rt.root).unwrap();
+    }
+
+    // A file that no longer has the length the directory names is a gap like any other: the rest is saved.
+    #[tokio::test]
+    async fn a_file_of_another_length_is_a_named_gap() {
+        use std::os::unix::fs::PermissionsExt;
+        let (rt, sheet) = crate::runtime::server_backup::schedule::tests::fixture("wrong-length");
+        let docker = "#!/bin/sh\ncat >/dev/null; cat dump.copy\n";
+        let restic = "#!/bin/sh\ncase \"$7\" in ls) cat listing;; dump) echo x;; esac\n";
+        for (name, script) in [("docker", docker), ("restic", restic)] {
+            std::fs::write(rt.root.join(name), script).unwrap();
+            std::fs::set_permissions(rt.root.join(name), std::fs::Permissions::from_mode(0o700))
+                .unwrap();
+        }
+        std::fs::write(rt.root.join("dump.copy"), COPY).unwrap();
+        let listing: String = [
+            ("keys/key", 9),
+            ("keys/meetings/key", 9),
+            ("app/files/f", 2),
+        ]
+        .map(|(path, size)| {
+            format!(
+                "{}\n",
+                json!({"type":"file","path":format!("/{path}"),"size":size})
+            )
+        })
+        .concat();
+        std::fs::write(rt.root.join("listing"), listing).unwrap();
+        let repo = S3::new(&rt, &sheet).unwrap();
+        let (missing, _) = repo
+            .compare(
+                "db",
+                "before",
+                "after",
+                "secret",
+                &mut json!({}),
+                &mut BTreeMap::new(),
+            )
+            .await
+            .unwrap();
+        // It is restored as it is, so it must not read like a file that is gone.
+        assert!(missing.contains("Beschädigt, kommt beschädigt zurück: First.txt (app/files/f)"));
+        assert!(!missing.contains("First.txt (app/files/f)"));
+        assert!(missing.contains("Second.txt (app/files/new)"));
         std::fs::remove_dir_all(&rt.root).unwrap();
     }
 

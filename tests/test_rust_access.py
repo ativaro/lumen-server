@@ -63,13 +63,16 @@ def test_rust_session_and_rls_contract(tmp_path):
     fixture.write_text(json.dumps(dict(url=url, a=session(a, first), b=session(b, second), desktop=session(desktop, desktop_user), mobile=session(mobile, mobile_user), native={'id':device['id'],'token':device['token']}, seat=seat, documents=identities, project=project['id'])))
     env = {**os.environ, 'LUMEN_RUST_TEST_FIXTURE': str(fixture)}
     try:
-        result = subprocess.run(['cargo', 'test', '--locked', '--manifest-path', str(root / 'rust/Cargo.toml'), '--lib', 'postgres_contract', '--', '--ignored', '--test-threads=1'],
-                                cwd=root, env=env, capture_output=True, text=True, timeout=240)
-        output = result.stdout + result.stderr
-        for secret in (url, config['password'], device['token'], keyed['seat_token'], keyed['token'], *[client.cookies.get('lumen_session') for client in (a, b, desktop, mobile, seated, plain)], *[client.headers['X-Lumen-CSRF'] for client in (a, b, desktop, mobile, seated, plain)]):
-            assert secret not in output, 'Rust test output exposed a credential.'
-        assert result.returncode == 0, output
-        assert '1 passed' in output, output
-        print(output)
+        # The routes are in the program, the access layer in the library. The routes come first: the library's
+        # contract ends by revoking what it was given.
+        for target, contract in (('--bins', 'postgres_contract_routes'), ('--lib', 'postgres_contract')):
+            result = subprocess.run(['cargo', 'test', '--locked', '--manifest-path', str(root / 'rust/Cargo.toml'), target, contract, '--', '--ignored', '--test-threads=1'],
+                                    cwd=root, env=env, capture_output=True, text=True, timeout=240)
+            output = result.stdout + result.stderr
+            for secret in (url, config['password'], device['token'], keyed['seat_token'], keyed['token'], *[client.cookies.get('lumen_session') for client in (a, b, desktop, mobile, seated, plain)], *[client.headers['X-Lumen-CSRF'] for client in (a, b, desktop, mobile, seated, plain)]):
+                assert secret not in output, 'Rust test output exposed a credential.'
+            assert result.returncode == 0, output
+            assert '1 passed' in output, output
+            print(output)
     finally:
         fixture.unlink(missing_ok=True)

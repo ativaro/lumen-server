@@ -301,7 +301,13 @@ impl Repository {
                 }
             }
             descriptor =
-                openat(&descriptor, *component, DIRECTORY, Mode::empty()).map_err(unsafe_path)?;
+                openat(&descriptor, *component, DIRECTORY, Mode::empty()).map_err(|error| {
+                    match error {
+                        // Gone is not unsafe: the page keeps what she wrote for a file below a folder that is gone.
+                        Errno::NOENT => Failure::Missing,
+                        _ => unsafe_path(error),
+                    }
+                })?;
         }
         Ok((descriptor, parts[parts.len() - 1]))
     }
@@ -794,6 +800,28 @@ mod tests {
         assert_eq!(status(write(&repo, "outside", b"overwrite", None)), 409);
         assert_eq!(std::fs::read_to_string(outside).expect("kept"), "private");
         assert!(matches!(repo.read("absent.txt"), Err(Failure::Missing)));
+    }
+
+    #[test]
+    fn a_folder_that_is_gone_is_missing_and_anything_in_its_place_stays_refused() {
+        let (root, repo) = project();
+        repo.create(None, None, None).expect("create");
+        assert!(matches!(repo.list("gone"), Err(Failure::Missing)));
+        assert!(matches!(repo.read("gone/notes.txt"), Err(Failure::Missing)));
+        assert!(matches!(
+            repo.read("gone/deeper/notes.txt"),
+            Err(Failure::Missing)
+        ));
+        symlink(root.path(), repo.working.join("link")).expect("link");
+        write(&repo, "file", b"x", None).expect("file");
+        for name in ["link", "file"] {
+            assert_eq!(status(repo.list(name)), 409, "{name}");
+            assert_eq!(
+                status(repo.read(&format!("{name}/notes.txt"))),
+                409,
+                "{name}"
+            );
+        }
     }
 
     #[test]

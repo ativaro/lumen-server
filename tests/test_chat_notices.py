@@ -80,6 +80,34 @@ def test_news_with_unread_messages_before_it_opens_at_the_new_line_a_name_at_its
     assert "new" not in origins()[False]
 
 
+def test_who_joined_after_she_stopped_reading_and_writes_first_still_opens_at_the_new_line():
+    """The writer sees nothing from before they joined; what waits for the recipient counts all the same."""
+    anna, ben, cleo = person("Anna"), person("Ben"), person("Cleo")
+    chat = group(anna, ben)
+
+    def origin():
+        with connection() as db:
+            return db.execute("SELECT origin FROM notifications WHERE user_id=%s AND source_key=%s",
+                              (ben.id, f"chat:{chat}")).fetchone()["origin"]
+
+    read = lambda: ok(ben.client.post(f"{CHATS}/{chat}/read", json=dict(seq=10**12)))
+    add = lambda: ok(anna.client.post(f"{CHATS}/{chat}/members", json=dict(people=[cleo.id])))
+    ok(send(anna, chat, "Erstens"))
+    add()
+    ok(send(cleo, chat, "Hallo"))
+    assert origin()["new"] is True
+    read()
+    ok(send(cleo, chat, "Noch was"))
+    assert "new" not in origin(), "nothing unread before it: at the message"
+    # Removed and added again: what was written in between is as hidden from the writer as before a first join.
+    read()
+    ok(anna.client.delete(f"{CHATS}/{chat}/members/{cleo.id}"))
+    ok(send(anna, chat, "Ohne Cleo"))
+    add()
+    ok(send(cleo, chat, "Wieder da"))
+    assert origin()["new"] is True
+
+
 def test_reading_part_of_a_chat_keeps_what_still_waits():
     """A chat that opens at „Neu ab hier“ is read piece by piece: the notices stay for what lies further down."""
     anna, ben = person("Anna"), person("Ben")

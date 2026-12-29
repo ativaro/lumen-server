@@ -13,10 +13,15 @@ async page=>{
   ['iPhone und iPad','Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)',5],['iPhone und iPad','Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)',5]]){
   await page.goto(`${fixture}?own&page&touch=${touch}&agent=${encodeURIComponent(agent)}`);
   await page.getByRole('heading',{name:'Dieses Gerät einrichten'}).waitFor();
+  // Whoever wants to restore a backup on this server must not create an account first.
+  await page.getByText('Willst du eine Sicherung zurückholen, dann lege kein Konto an, sondern hebe den Einrichtungslink aus der Installation auf.').waitFor();
+  // The advice to create an account is for everyone else, so the two do not contradict each other.
+  await page.getByText('Willst du nichts zurückholen und hast noch kein Konto? Dann lege es zuerst an, im Tab davor.').waitFor();
   const open=await page.locator('details[open]>summary').allTextContents();
   if(name==='Linux'){
    const text=await page.locator('details[open]').innerText();
    if(!/Arch Linux.*CachyOS.*KDE Plasma.*Browser/s.test(text)||/Ubuntu|Debian/.test(text))throw Error('Desktop prerequisites and browser alternative');
+   if(!text.includes('Lumen Desktop braucht das nicht: Er bekommt das Zertifikat mit dem Verbindungslink.')||/sudo|trust anchor/.test(text))throw Error('Lumen Desktop needs no command');
   }
   if(open.join()!==name)throw Error(`${agent}: opened ${open}`);
   if(await page.locator('details').count()!==5)throw Error('A guide is missing');

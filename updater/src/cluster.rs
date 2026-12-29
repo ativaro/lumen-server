@@ -34,6 +34,9 @@ pub struct Cluster {
     /// The release name of the installation.
     pub name: String,
     pub namespace: String,
+    pub origin: String,
+    pub node: String,
+    pub pull_secrets: Value,
     /// Last observation, never proof of ownership.
     busy: Mutex<Option<Reason>>,
 }
@@ -341,7 +344,12 @@ impl Runtime {
     }
 
     /// One `kubectl` call in the namespace of the installation, with the time limit of its kind.
-    async fn kube(&self, verb: &str, args: &[&str], input: Option<&[u8]>) -> Result<Output> {
+    pub(crate) async fn kube(
+        &self,
+        verb: &str,
+        args: &[&str],
+        input: Option<&[u8]>,
+    ) -> Result<Output> {
         let namespace = format!("--namespace={}", self.cluster().namespace);
         let all = [&[verb, namespace.as_str()][..], args].concat();
         let answer = self.output("kubectl", &all, &[], input).await?;
@@ -352,7 +360,7 @@ impl Runtime {
         Ok(answer)
     }
 
-    async fn kubectl(&self, verb: &str, args: &[&str]) -> Result<String> {
+    pub(crate) async fn kubectl(&self, verb: &str, args: &[&str]) -> Result<String> {
         let output = self.kube(verb, args, None).await?;
         ensure!(
             output.status.success(),
@@ -544,10 +552,10 @@ impl Runtime {
         Ok(Some(digests))
     }
 
-    pub(crate) async fn cluster_verify(&self) -> Result<()> {
-        self.get(&[&self.part("statefulset", "app")]).await?;
+    pub(crate) async fn cluster_verify(&self) -> Result<Value> {
+        let app = self.get(&[&self.part("statefulset", "app")]).await?;
         self.get(&[&self.part("statefulset", "db")]).await?;
-        Ok(())
+        Ok(app)
     }
 
     pub(crate) async fn cluster_probe(&self, what: &str) -> Result<String> {
@@ -860,8 +868,8 @@ impl Runtime {
             self.cluster_probe("protocol").await?.trim() == "1",
             NOT_STARTED
         );
-        self.cluster_probe("health").await.context(NOT_STARTED)?;
-        Ok(())
+        let health = self.cluster_probe("health").await.context(NOT_STARTED)?;
+        self.check_remote_support(&health).await
     }
 
     pub(crate) async fn cluster_open(&self) -> Result<()> {
@@ -977,7 +985,7 @@ impl Runtime {
             .kube("create", &["-f", "-"], Some(pod.to_string().as_bytes()))
             .await?;
         ensure!(created.status.success(), REFUSED);
-        self.loaded(&format!("pod/{name}")).await?;
+        self.loaded(&format!("pod/{name}"), "engine").await?;
         let logs = self.kubectl("logs", &[&name, "-c", "engine"]).await?;
         engine_said(&logs)
     }
@@ -989,8 +997,8 @@ impl Runtime {
         Ok(())
     }
 
-    /// Waits until every image of the pull pod is there and the engine is fetched.
-    async fn loaded(&self, object: &str) -> Result<()> {
+    /// Wait until every image is present and the selected command has completed.
+    pub(crate) async fn loaded(&self, object: &str, program: &str) -> Result<()> {
         let started = Instant::now();
         let mut failing = None;
         loop {
@@ -1012,8 +1020,8 @@ impl Runtime {
                         })
                 })
                 .count();
-            let engine = statuses(&pod).find(|s| s["name"] == "engine");
-            if let Some(done) = engine.map(|s| &s["state"]["terminated"])
+            let completed = statuses(&pod).find(|s| s["name"] == program);
+            if let Some(done) = completed.map(|s| &s["state"]["terminated"])
                 && !done.is_null()
             {
                 ensure!(done["exitCode"] == 0, NOT_LOADED);
@@ -1205,6 +1213,9 @@ pub async fn take_over(
         runtime.cluster = Some(Cluster {
             name: name.clone(),
             namespace: namespace.trim().to_owned(),
+            origin: String::new(),
+            node: String::new(),
+            pull_secrets: Value::Null,
             busy: Mutex::default(),
         });
         let own = runtime.get(&[&format!("pod/{pod}")]).await?;
@@ -1218,7 +1229,20 @@ pub async fn take_over(
             image: image.to_owned(),
             package: None,
         });
-        runtime.cluster_verify().await?;
+        let app = runtime.cluster_verify().await?;
+        let cluster = runtime.cluster.as_mut().expect("cluster");
+        cluster.node = own["spec"]["nodeName"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        cluster.pull_secrets = own["spec"]["imagePullSecrets"].clone();
+        // Read the existing web configuration even on an image-only upgrade.
+        cluster.origin = containers(&app["spec"]["template"]["spec"], "containers")
+            .find(|c| c["name"] == "web")
+            .and_then(|web| containers(web, "env").find(|e| e["name"] == "LUMEN_ORIGIN"))
+            .and_then(|e| e["value"].as_str())
+            .unwrap_or_default()
+            .to_owned();
         Ok(runtime)
     };
     loop {

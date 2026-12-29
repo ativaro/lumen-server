@@ -219,6 +219,30 @@ def test_a_subtask_is_a_step_of_its_run_and_listed_only_where_it_needs_the_perso
         assert [row["waits_for_part"] for row in history if row["id"] == identity] == [waits]
 
 
+def test_a_routine_whose_run_waits_for_work_does_not_say_it_waits_for_her(rust_server):
+    """The routine's list, its runs and what it received say `waits_for_part` like every row of a task: a run that only
+    waits for a transcription or a subtask waits for no permission of hers."""
+    client, _ = account()
+    routine, run = routine_run(client)
+    with connection() as db:
+        db.execute("INSERT INTO routine_events(routine_id,event,outcome,task_id) VALUES(%s,'klingel','started',%s)", (routine, run))
+
+    def said():
+        def get(path):
+            return rust_server.get("/api/routines" + path, headers=auth(client)).json()
+
+        last = next(row for row in get("") if row["id"] == str(routine))["last_run"]
+        return (last.get("waits_for_part"), get(f"/{routine}/history")[0].get("waits_for_part"),
+                get(f"/{routine}/events")[0].get("task_waits_for_part"))
+
+    with connection() as db:
+        db.execute("UPDATE tasks SET state='waiting_approval',engine_trace=jsonb_build_object('awaits',jsonb_build_object('generation',generation)) WHERE id=%s", (run,))
+    assert said() == (True, True, True)
+    with connection() as db:
+        db.execute("UPDATE tasks SET engine_trace='{}' WHERE id=%s", (run,))
+    assert said() == (False, False, False)
+
+
 def test_a_step_of_a_run_and_a_paired_computer_say_why_a_run_waits(rust_server):
     """Where a run is only named (as a step of the run that handed it work, in the connection window of a computer), its
     row says what it waits for as its own row does: a subtask, or the model provider with its words."""

@@ -170,7 +170,7 @@ pub(crate) async fn shown(
 }
 
 /// Takes away a mark the caller set.
-pub(crate) async fn remove(
+pub async fn remove(
     State(db): State<Database>,
     Path((chat, message)): Path<(Uuid, Uuid)>,
     headers: HeaderMap,

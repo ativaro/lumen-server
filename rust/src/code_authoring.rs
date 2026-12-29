@@ -22,10 +22,7 @@ fn text(value: &str, limit: usize) -> bool {
     (1..=limit).contains(&value.chars().count()) && !value.contains('\0')
 }
 
-pub(crate) async fn input(
-    db: &Database,
-    request: Request,
-) -> Result<(HeaderMap, Uri, Value), ApiError> {
+pub async fn input(db: &Database, request: Request) -> Result<(HeaderMap, Uri, Value), ApiError> {
     let uri = request.uri().clone();
     let (headers, value, _slot) = if request.headers().contains_key("x-lumen-code-tool") {
         // A signed Code agent-tool caller is authenticated by its exact route ticket.
@@ -102,7 +99,7 @@ struct Goal {
     idempotency_key: String,
 }
 
-pub(crate) async fn creation_plan(
+pub async fn creation_plan(
     State(db): State<Database>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
@@ -176,7 +173,7 @@ fn recommendation(text: &str) -> Result<Value, ApiError> {
     Ok(value)
 }
 
-pub(crate) async fn planned(
+pub async fn planned(
     State(db): State<Database>,
     Path(id): Path<String>,
     headers: HeaderMap,
@@ -253,7 +250,7 @@ pub(crate) fn instructions(raw: &str, english: bool) -> Result<String, ApiError>
     Ok(prompt)
 }
 
-pub(crate) async fn tool_test(
+pub async fn tool_test(
     State(db): State<Database>,
     Path(id): Path<String>,
     request: Request,
@@ -482,7 +479,7 @@ pub(crate) async fn source_access(
     Ok(())
 }
 
-pub(crate) async fn run(
+pub async fn run(
     State(db): State<Database>,
     Path(id): Path<String>,
     request: Request,

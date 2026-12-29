@@ -1,5 +1,6 @@
 """A watched run that has read what others wrote changes only with her yes, where the change can wait as a step she
 can also take back (`rust/src/acts.rs`)."""
+import hashlib
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from uuid import UUID, uuid4, uuid5
@@ -13,6 +14,9 @@ from database import connection
 from native_worker import running_task
 from test_chat import group, ok, person, send
 from test_inbox_tasks import inbox_target  # noqa: F401
+from test_rust_api import rust_server  # noqa: F401
+from test_rust_task_rerun import hears
+from test_taskexec import submit
 from test_chat_lumen import asks_after, asks_alone, claimed, finished, people, turns  # noqa: F401
 from test_drive_sharing import create as stored_file
 from test_inbox import setup
@@ -1108,3 +1112,540 @@ def test_a_value_only_repeated_leaves_the_earlier_step_of_a_mail_standing(monkey
     assert card(11, dict(followup_at=later, snoozed_until=later),
                 dict(wait_for_reply=True, followup_at=read, snoozed_until="2027-01-10T09:00:00Z"),
                 hers=dict(followup_at=read, snoozed_until=read)) == [old, ([], True, now, now), new, old]
+
+
+def test_waiting_creations_already_name_what_the_next_call_can_use(people):
+    anna, ben, _ = people
+    task = others_words_read(anna, ben)
+    project = tool_dispatch.invoke(task, "lumen_project_create", dict(title="Umzug"))
+    assert project["id"] == project["act"] and project["revision"] == 1
+    ids = [project["act"]]
+    for title in ("Kisten", "Übergabe"):
+        note = tool_dispatch.invoke(task, "lumen_notes_create", dict(title=title, body="Küche"))
+        assert note["id"] == note["act"] and note["revision"] == 1
+        link = tool_dispatch.invoke(task, "lumen_project_link", dict(
+            project_id=project["id"], revision=project["revision"], kind="note", resource_id=note["id"]))
+        assert link["done"] is False and "id" not in link and notes(anna) == []
+        ids.extend([note["act"], link["act"]])
+    item = tool_dispatch.invoke(task, "lumen_project_task_create", dict(project_id=project["id"], title="Packen"))
+    assert item["id"] == item["act"] and item["revision"] == 1
+    ids.append(item["act"])
+    ended(task)
+    ok(anna.client.post("/api/acts/decision", json=dict(ids=ids, allow=True)))
+    assert [row["state"] for row in steps(anna, task)] == ["done"] * len(ids)
+    assert notes(anna) == ["Kisten", "Übergabe"]
+    with connection() as db:
+        linked = db.execute("SELECT kind,resource_id FROM project_collection_links WHERE project_id=%s", (project["id"],))
+        assert {(row["kind"], str(row["resource_id"])) for row in linked} == {
+            ("note", ids[1]), ("note", ids[3]), ("project_task", item["id"])}
+
+
+def test_waiting_project_gives_its_link_a_real_rehearsal(people):
+    anna, ben, _ = people
+    task = others_words_read(anna, ben)
+    project = tool_dispatch.invoke(task, "lumen_project_create", dict(title="Umzug"))["act"]
+    with pytest.raises(HTTPException) as error:
+        tool_dispatch.invoke(task, "lumen_project_link", dict(
+            project_id=project, revision=1, kind="note", resource_id=str(uuid4())))
+    assert error.value.status_code == 404
+    assert [row["id"] for row in steps(anna, task)] == [project]
+    with connection() as db:
+        assert not db.execute("SELECT id FROM project_collections WHERE id=%s", (project,)).fetchone()
+
+
+def test_unasked_change_waits_for_the_creation_it_needs(people):
+    from test_tool_rights import autonomous, levels, routine_task
+
+    anna, _, _ = people
+    note = tool_dispatch.invoke(running_task(anna.account, tools_enabled=True), "lumen_notes_create", dict(title="Kisten", body="x"))
+    levels(anna.client, tasks="unasked")
+    autonomous(anna.client, True)
+    run = routine_task(anna.client, anna.account)
+    project = tool_dispatch.invoke(run, "lumen_project_create", dict(title="Umzug"))["act"]
+    link = tool_dispatch.invoke(run, "lumen_project_link", dict(
+        project_id=project, revision=1, kind="note", resource_id=note["id"]))
+    assert link["done"] is False
+    assert steps(anna, run)[-1]["why"] == ["Baut auf einem Schritt auf, der noch auf dich wartet."]
+
+
+def moving_card(anna, ben):
+    run = others_words_read(anna, ben)
+    project = tool_dispatch.invoke(run, "lumen_project_create", dict(title="Umzug"))["act"]
+    note = tool_dispatch.invoke(run, "lumen_notes_create", dict(title="Kisten", body="x"))["act"]
+    tool_dispatch.invoke(run, "lumen_project_link", dict(project_id=project, revision=1, kind="note", resource_id=note))
+    tool_dispatch.invoke(run, "lumen_project_task_create", dict(project_id=project, title="Packen"))
+    ended(run)
+    return run, steps(anna, run)
+
+
+def test_card_names_its_waiting_creations(people):
+    anna, ben, _ = people
+    _, (project, note, link, task) = moving_card(anna, ben)
+    assert link["names"] == {project["id"]: "Umzug", note["id"]: "Kisten"}
+    assert task["names"] == {project["id"]: "Umzug"}
+
+
+@pytest.mark.parametrize("making_project", [False, True])
+def test_allowing_a_link_first_leaves_it_open(people, making_project):
+    anna, ben, _ = people
+    run, (project, note, link, _) = moving_card(anna, ben)
+    if making_project:
+        assert decide(anna, note)["state"] == "done"
+        with connection() as db:
+            db.execute("UPDATE acts SET state='executing',decided=now() WHERE id=%s", (project["id"],))
+    response = anna.client.post(f"/api/acts/{link['id']}/decision", json=dict(allow=True))
+    assert response.status_code == 409 and "Umzug" in response.json()["detail"]
+    assert steps(anna, run)[2]["state"] == "proposed"
+
+
+def test_declining_a_creation_closes_its_dependents_and_all_can_still_be_declined(people):
+    anna, ben, _ = people
+    run, (project, note, link, task) = moving_card(anna, ben)
+    decide(anna, project, False)
+    assert [row["state"] for row in steps(anna, run)] == ["declined", "proposed", "declined", "declined"]
+    result = ok(anna.client.post("/api/acts/decision", json=dict(ids=[note["id"], link["id"], task["id"]], allow=False)))
+    assert [row["state"] for row in result] == ["declined"] * 3
+    assert result[1]["error"] == "Baut auf einem abgelehnten Schritt auf."
+    with connection() as db:
+        prompt = db.execute("SELECT prompt FROM tasks WHERE parent_id=%s", (run["id"],)).fetchone()["prompt"]
+    assert prompt.count("she declined it") == 2 and "not done: Baut auf" in prompt
+
+
+def test_two_runs_of_a_routine_refer_to_one_open_card(people):
+    from test_tool_rights import routine_task
+
+    anna, _, _ = people
+    first = routine_task(anna.client, anna.account)
+    proposal = tool_dispatch.invoke(first, "lumen_notes_create", dict(title="Kisten", body="x"))
+    ended(first)
+    other = running_task(anna.account, routine_id=first["routine_id"], routine_revision=first["routine_revision"], watched=False)
+    again = tool_dispatch.invoke(other, "lumen_notes_create", dict(title="Kisten", body="x"))
+    assert again["act"] == proposal["act"] == again["id"] and "already waiting under Heute" in again["status"]
+    assert len(steps(anna, first)) == 1 and steps(anna, other) == []
+
+
+@pytest.mark.parametrize("decision", ["first", "decline", "fail"])
+def test_a_waiting_creation_on_another_card_is_named_and_both_turns_hear_the_outcome(people, decision):
+    from test_woken_after_allowed import turns
+
+    anna, ben, _ = people
+    first = others_words_read(anna, ben)
+    folder = "lumen_drive_create_folder"
+    parent = tool_dispatch.invoke(first, folder, dict(name="Umzug"))
+    ended(first)
+    second = others_words_read(anna, ben)
+    same = tool_dispatch.invoke(second, folder, dict(name="Umzug"))
+    assert same["id"] == parent["id"]
+    tool_dispatch.invoke(second, folder, dict(name="Rechnungen", parent_id=same["id"]))
+    ended(second)
+    child, = steps(anna, second)
+    if decision == "first":
+        result = anna.client.post(f"/api/acts/{child['id']}/decision", json=dict(allow=True))
+        assert result.status_code == 409
+        assert result.json()["detail"] == "Erlaube zuerst „Umzug“. Das wartet unter Heute auf einer anderen Karte."
+        return
+    failure = decision == "fail"
+    if failure:
+        tool_dispatch.invoke(running_task(anna.account, tools_enabled=True), folder, dict(name="Umzug"))
+    expected = "failed" if failure else "declined"
+    assert decide(anna, steps(anna, first)[0], failure)["state"] == expected
+    assert steps(anna, second)[0]["state"] == expected
+    assert decide(anna, child, failure)["state"] == expected
+    assert len(turns(first)) == 2
+    _, answer = turns(second)
+    assert "not done: Baut auf" in answer["prompt"] and "she declined it" not in answer["prompt"]
+    if failure:
+        assert "1 not done" in answer["prompt"] and "1 declined" not in answer["prompt"]
+
+
+def test_a_follow_up_before_permission_brings_the_project_onto_its_card_and_back(people):
+    anna, ben, _ = people
+    first = others_words_read(anna, ben)
+    project = tool_dispatch.invoke(first, "lumen_project_create", dict(title="Umzug"))["id"]
+    tool_dispatch.invoke(first, "lumen_project_task_create", dict(project_id=project, title="Packen"))
+    ended(first)
+    second = running_task(anna.account, tools_enabled=True, conversation_id=first["id"], parent_id=first["id"])
+    note = tool_dispatch.invoke(second, "lumen_notes_create", dict(title="Kisten", body="x"))
+    tool_dispatch.invoke(second, "lumen_project_link", dict(
+        project_id=project, revision=1, kind="note", resource_id=note["id"]))
+    ended(second)
+    # What the later question builds on stands on one card with it, with the rest of that card.
+    assert steps(anna, first) == []
+    ids = [step["id"] for step in steps(anna, second)]
+    assert len(ids) == 4
+    ok(anna.client.post("/api/acts/decision", json=dict(ids=ids, allow=True)))
+    made = steps(anna, second)
+    assert [step["state"] for step in made] == ["done"] * 4
+    # Creating a project itself has no undo in the contract.
+    assert [step["can_undo"] for step in made] == [False, True, True, True]
+    for step in reversed(made[1:]):
+        assert ok(anna.client.post(f"/api/acts/{step['id']}/undo", json={}))["state"] == "undone"
+    assert not notes(anna)
+
+
+def test_a_waiting_creation_explains_how_to_reuse_its_revision_before_permission(people):
+    anna, ben, _ = people
+    task = others_words_read(anna, ben)
+    status = tool_dispatch.invoke(task, "lumen_project_create", dict(title="Umzug"))["status"]
+    assert "same revision" in status and "cannot read" in status
+
+
+def test_another_card_cannot_overwrite_project_notes_but_can_follow_a_link(people):
+    from test_woken_after_allowed import turns
+
+    anna, ben, _ = people
+    for link in (True, False):
+        project = collection(anna.client, "Haus" if link else "Hof")["id"]
+        ok(anna.client.put(f"/api/project-collections/{project}", json=dict(
+            revision=revision_of(project), title="Haus" if link else "Hof", notes="alt", archived=False)))
+        at = revision_of(project)
+        title = "Haus" if link else "Hof"
+        first = others_words_read(anna, ben)
+        if link:
+            note = ok(anna.client.post("/api/documents", json=dict(kind="note", title="Plan", body="x", ai_allowed=True)))
+            tool_dispatch.invoke(first, "lumen_project_link", dict(
+                project_id=project, revision=at, kind="note", resource_id=note["id"]))
+        else:
+            tool_dispatch.invoke(first, "lumen_project_update", dict(
+                project_id=project, revision=at, title=title, notes="alt + Keller", archived=False))
+        ended(first)
+        second = running_task(anna.account, tools_enabled=True, watched=False,
+                              conversation_id=first["id"], parent_id=first["id"])
+        tool_dispatch.invoke(second, "lumen_project_update", dict(
+            project_id=project, revision=at, title=title, notes="alt + Dach", archived=False))
+        ended(second)
+        one, = steps(anna, first)
+        two, = steps(anna, second)
+        assert decide(anna, one)["state"] == "done"
+        ended(turns(first)[-1])
+        result = decide(anna, two)
+        with connection() as db:
+            stored = db.execute("SELECT notes FROM project_collections WHERE id=%s", (project,)).fetchone()
+        if link:
+            assert result["state"] == "done" and stored["notes"] == "alt + Dach"
+            ok(anna.client.post(f"/api/acts/{two['id']}/undo", json={}))
+            ok(anna.client.post(f"/api/acts/{one['id']}/undo", json={}))
+        else:
+            assert result["state"] == "failed" and result["error"]
+            assert stored["notes"] == "alt + Keller"
+            last = turns(first)[-1]
+            assert last["state"] == "queued" and "not done:" in last["prompt"] and "Finish now" in last["prompt"]
+
+
+@pytest.mark.parametrize("action", ["stop", "delete"])
+def test_stopping_the_source_closes_dependent_steps_on_another_card(people, action):
+    from test_tool_rights import routine_task
+
+    anna, ben, _ = people
+    first = routine_task(anna.client, anna.account) if action == "delete" else others_words_read(anna, ben)
+    parent = tool_dispatch.invoke(first, "lumen_project_create", dict(title="Umzug"))
+    second = others_words_read(anna, ben)
+    tool_dispatch.invoke(second, "lumen_project_task_create", dict(project_id=parent["id"], title="Packen"))
+    tool_dispatch.invoke(second, "lumen_notes_create", dict(title="Andere", body="x"))
+    ended(second)
+    if action == "stop":
+        ok(anna.client.post(f"/api/tasks/{first['id']}/cancel"))
+    else:
+        ended(first)
+        ok(anna.client.delete(f"/api/routines/{first['routine_id']}"))
+    assert steps(anna, first)[0]["state"] == "declined"
+    dependent, independent = steps(anna, second)
+    assert dependent["state"] == "declined" and independent["state"] == "proposed"
+
+
+def second_card(user, first):
+    """Another run of the same conversation: the cards of the two are not one card."""
+    return running_task(user, tools_enabled=True, watched=False, conversation_id=first["id"], parent_id=first["id"])
+
+
+@pytest.mark.parametrize("thing", ["album", "bin", "added"])
+def test_only_what_another_card_added_is_carried_over_to_a_card(people, thing):
+    """What a second card changes is what its run saw. A change another card made to it is not carried over, the second
+    one fails where she sees it; what another card only added to it is."""
+    from test_woken_after_allowed import turns
+
+    anna, ben, _ = people
+    first = others_words_read(anna, ben)
+    if thing == "album":
+        album = ok(anna.client.post("/api/photos/albums", json=dict(title="Alt")))
+        one, two = [("lumen_drive_edit", dict(kind="album", action="rename", id=album["id"], name=name, revision=album["revision"]))
+                    for name in ("Sommer", "Winter")]
+    elif thing == "bin":
+        file = stored_file(anna.account, "Alt.txt")
+        one = ("lumen_trash", dict(action="trash", items=[dict(kind="file", id=str(file["id"]), revision=file["revision"])]))
+        two = ("lumen_drive_edit", dict(id=str(file["id"]), revision=file["revision"], action="rename", name="neu.txt"))
+    else:
+        project = collection(anna.client, "Haus")["id"]
+        one = ("lumen_project_task_create", dict(project_id=project, title="Packen"))
+        two = ("lumen_project_update", dict(project_id=project, revision=revision_of(project), title="Haus", notes="Dach", archived=False))
+    tool_dispatch.invoke(first, *one)
+    ended(first)
+    second = second_card(anna.account, first)
+    tool_dispatch.invoke(second, *two)
+    ended(second)
+    (early,), (late,) = steps(anna, first), steps(anna, second)
+    assert decide(anna, early)["state"] == "done"
+    ended(turns(first)[-1])
+    assert decide(anna, late)["state"] == ("done" if thing == "added" else "failed")
+
+
+def test_a_change_of_a_mail_is_not_carried_over_from_another_card(imap_server, monkeypatch, tmp_path):
+    from test_woken_after_allowed import turns
+
+    owner, user, cfg, arrive = filled(imap_server, monkeypatch, tmp_path)
+    writable(imap_server)
+    her = SimpleNamespace(client=owner, id=str(user["id"]), account=user)
+    ben = person("Ben")
+    chat = group(her, ben)
+    ok(send(ben, chat, "Bitte erledigen."))
+    mail = reference(user, cfg, 2)
+    with connection(user["id"]) as db:
+        revision = db.execute("SELECT revision FROM inbox_message_states WHERE id=%s", (mail,)).fetchone()["revision"]
+    first = running_task(user, tools_enabled=True)
+    tool_dispatch.invoke(first, "lumen_chat_read", dict(chat=chat))
+    tool_dispatch.invoke(first, "lumen_inbox_change", dict(message_id=mail, revision=revision, action="unstar"))
+    ended(first)
+    second = second_card(user, first)
+    tool_dispatch.invoke(second, "lumen_inbox_change", dict(message_id=mail, revision=revision, action="star"))
+    ended(second)
+    (early,), (late,) = steps(her, first), steps(her, second)
+    assert decide(her, early)["state"] == "done"
+    ended(turns(first)[-1])
+    assert decide(her, late)["state"] == "failed"
+    assert b"\\Flagged" not in flags(imap_server, 2)
+
+
+@pytest.mark.parametrize("action", ["stop", "delete"])
+def test_the_chat_whose_last_step_a_stop_closed_goes_on(people, action):
+    """As after her „Nicht jetzt“ there. Nothing is woken in the conversation that was stopped."""
+    from accounts import no_quiet
+    from test_tool_rights import routine_task
+    from test_woken_after_allowed import turns, wakes
+
+    anna, ben, _ = people
+    no_quiet(anna.client)
+    first = routine_task(anna.client, anna.account) if action == "delete" else others_words_read(anna, ben)
+    parent = tool_dispatch.invoke(first, "lumen_project_create", dict(title="Umzug"))
+    second = others_words_read(anna, ben)
+    tool_dispatch.invoke(second, "lumen_project_task_create", dict(project_id=parent["id"], title="Packen"))
+    ended(second)
+    beside = second_card(anna.account, first)
+    tool_dispatch.invoke(beside, "lumen_project_task_create", dict(project_id=parent["id"], title="Tragen"))
+    ended(beside)
+    if action == "stop":
+        ok(anna.client.post(f"/api/tasks/{first['id']}/cancel"))
+    else:
+        ended(first)
+        ok(anna.client.delete(f"/api/routines/{first['routine_id']}"))
+    assert steps(anna, second)[0]["state"] == "declined" == steps(anna, beside)[0]["state"]
+    _, woken = turns(second)
+    assert woken["state"] == "queued" and "Packen" in woken["prompt"]
+    assert [turn["id"] for turn in turns(first)] == [first["id"], beside["id"]] and not wakes(first)
+
+
+def test_a_stop_locks_every_step_it_closes_elsewhere_before_the_row_of_a_run(people):
+    """Her „Nicht jetzt“ on such a step holds the step's row and then takes the row of its run: the stop takes them in the
+    same order, so neither waits for the other in a circle."""
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+
+    anna, ben, _ = people
+    first = others_words_read(anna, ben)
+    parent = tool_dispatch.invoke(first, "lumen_project_create", dict(title="Umzug"))
+    second = others_words_read(anna, ben)
+    for title in ("Packen", "Tragen"):
+        tool_dispatch.invoke(second, "lumen_project_task_create", dict(project_id=parent["id"], title=title))
+    ended(second)
+    _, later = steps(anna, second)
+    blocked = "SELECT count(*) AS n FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock'"
+    with ThreadPoolExecutor(1) as pool:
+        with connection() as answer:
+            answer.execute("SELECT 1 FROM acts WHERE id=%s FOR UPDATE", (later["id"],))
+            stop = pool.submit(anna.client.post, f"/api/tasks/{first['id']}/cancel")
+            for _ in range(100):
+                with connection() as db:
+                    if db.execute(blocked).fetchone()["n"]:
+                        break
+                time.sleep(0.05)
+            else:
+                pytest.fail("the stop did not wait for the held step")
+            answer.execute("SET LOCAL lock_timeout='500ms'")
+            answer.execute("SELECT 1 FROM tasks WHERE id=%s FOR NO KEY UPDATE", (second["id"],))
+        ok(stop.result(10))
+    assert [step["state"] for step in steps(anna, second)] == ["declined"] * 2
+
+
+def test_a_stop_never_waits_for_a_step_of_its_run_that_she_is_just_answering(people):
+    """Her answer holds the row of that step and wants the row of the run next, which the stop holds."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    anna, ben, _ = people
+    run = others_words_read(anna, ben)
+    parent = tool_dispatch.invoke(run, "lumen_project_create", dict(title="Umzug"))
+    tool_dispatch.invoke(run, "lumen_project_task_create", dict(project_id=parent["id"], title="Packen"))
+    _, child = steps(anna, run)
+    with ThreadPoolExecutor(1) as pool, connection() as answer:
+        answer.execute("SELECT 1 FROM acts WHERE id=%s FOR UPDATE", (child["id"],))
+        stop = pool.submit(anna.client.post, f"/api/tasks/{run['id']}/cancel")
+        try:
+            ok(stop.result(5))
+        finally:
+            answer.rollback()
+    assert [step["state"] for step in steps(anna, run)] == ["declined", "proposed"]
+
+
+def test_deleting_a_routine_also_ends_what_a_later_turn_took_over(people):
+    from test_tool_rights import routine_task
+
+    anna, _, _ = people
+    first = routine_task(anna.client, anna.account)
+    # The mark that a routine's runs and what they wake carry (`automation_policy::origin`): by it the deletion finds them.
+    token = hashlib.sha256(f"{anna.id}:{first['routine_id']}".encode()).hexdigest()[:24]
+    trace = Jsonb(dict(automation_origin=[token]))
+    with connection() as db:
+        db.execute("UPDATE tasks SET engine_trace=%s WHERE id=%s", (trace, first["id"]))
+    project = tool_dispatch.invoke(first, "lumen_project_create", dict(title="Umzug"))
+    ended(first)
+    second = running_task(anna.account, tools_enabled=True, watched=False, routine_id=first["routine_id"],
+                          routine_revision=first["routine_revision"], conversation_id=first["conversation_id"],
+                          parent_id=first["id"], engine_trace=trace)
+    # It builds on the waiting project: the card comes over to this turn.
+    tool_dispatch.invoke(second, "lumen_project_task_create", dict(project_id=project["id"], title="Packen"))
+    ended(second)
+    assert steps(anna, first) == [] and len(steps(anna, second)) == 2
+    ids = {row["id"] for row in steps(anna, second)}
+    ok(anna.client.delete(f"/api/routines/{first['routine_id']}"))
+    assert [row["state"] for row in ok(anna.client.get("/api/acts")) if row["id"] in ids] == ["declined"] * 2
+
+
+def undo(task, step):
+    return tool_dispatch.invoke(task, "lumen_code_control", dict(action="undo", step=step))
+
+
+def follow_up(who, first):
+    return running_task(who.account, tools_enabled=True, conversation_id=first["conversation_id"], parent_id=first["id"])
+
+
+def held_note(task, title):
+    held = tool_dispatch.invoke(task, "lumen_notes_create", dict(title=title, body="x"))
+    assert held["done"] is False, held
+    return held["act"]
+
+
+def woken(run):
+    """The wakes her answers left in the conversation of this run."""
+    with connection() as db:
+        return db.execute("SELECT 1 FROM routines WHERE origin='lumen' AND wake_conversation=%s", (run["conversation_id"],)).fetchall()
+
+
+def notice(step):
+    with connection() as db:
+        return db.execute("SELECT resolved,body FROM notifications WHERE source_key=%s", (f"act:{step}",)).fetchone()
+
+
+def test_a_waiting_step_is_withdrawn_and_proposed_anew(people):
+    anna, ben, _ = people
+    first = others_words_read(anna, ben)
+    old = held_note(first, "Zehn")
+    ended(first)
+    second = follow_up(anna, first)
+    answer = undo(second, old)
+    assert (answer["state"], answer["error"]) == ("declined", "Von Lumen zurückgezogen."), answer
+    assert undo(second, old) == answer
+    held_note(second, "Elf")
+    ended(second)
+    # Withdrawing asks nothing, also after others' words: the new note is the only card of the follow-up.
+    [gone], [fresh] = steps(anna, first), steps(anna, second)
+    assert (gone["state"], gone["withdrawn"], gone["can_decide"], fresh["withdrawn"]) == ("declined", True, False, False)
+    assert (notice(old)["resolved"], notice(old)["body"]) == (True, "Von Lumen zurückgezogen. Nichts wurde geändert.")
+    # Her tap on the old card does no harm and makes nothing, whichever button it is.
+    assert [decide(anna, gone, allow)["state"] for allow in (True, False)] == ["declined"] * 2
+    # Nothing is woken for what Lumen took back itself; her yes to the new one is told as ever.
+    assert woken(first) == []
+    assert decide(anna, fresh)["state"] == "done" and notes(anna) == ["Elf"] and len(woken(first)) == 1
+
+
+def test_her_yes_to_an_old_card_makes_what_still_waits_on_it(people):
+    anna, ben, _ = people
+    first = others_words_read(anna, ben)
+    gone, stays = held_note(first, "Zehn"), held_note(first, "Liste")
+    ended(first)
+    second = follow_up(anna, first)
+    assert undo(second, gone)["state"] == "declined"
+    ended(second)
+    done = ok(anna.client.post("/api/acts/decision", json=dict(ids=[gone, stays], allow=True)))
+    assert [row["state"] for row in done] == ["declined", "done"] and notes(anna) == ["Liste"], done
+    with connection() as db:
+        [told] = [row["prompt"] for row in db.execute("SELECT prompt FROM tasks WHERE conversation_id=%s AND id NOT IN (%s,%s)",
+                                                      (first["conversation_id"], first["id"], second["id"]))]
+    assert "1 withdrawn by you, 1 done." in told and "you withdrew it: not done" in told, told
+    assert "do not prepare it again, it may already be replaced" in told and "and what you withdrew" in told, told
+
+
+def test_withdrawing_the_last_open_step_of_an_answered_card_wakes_its_conversation(people):
+    anna, ben, _ = people
+    first = others_words_read(anna, ben)
+    allowed, gone = held_note(first, "Zehn"), held_note(first, "Liste")
+    ended(first)
+    assert decide(anna, dict(id=allowed))["state"] == "done" and woken(first) == []
+    second = follow_up(anna, first)
+    assert undo(second, gone)["state"] == "declined" and len(woken(first)) == 1
+    # The ended wake is purged after two days; asking for the withdrawal once more wakes nothing.
+    with connection() as db:
+        db.execute("DELETE FROM routines WHERE origin='lumen' AND wake_conversation=%s", (first["conversation_id"],))
+    assert undo(second, gone)["state"] == "declined" and woken(first) == []
+
+
+def test_what_lumen_may_not_withdraw_stays(people):
+    anna, ben, _ = people
+    first = others_words_read(anna, ben)
+    folder = tool_dispatch.invoke(first, "lumen_drive_create_folder", dict(name="Alt"))["act"]
+    inside = tool_dispatch.invoke(first, "lumen_drive_create_folder", dict(name="Neu", parent_id=folder))["act"]
+    ended(first)
+    elsewhere = running_task(anna.account, tools_enabled=True)
+    unwatched = running_task(anna.account, tools_enabled=True, watched=False, conversation_id=first["conversation_id"], parent_id=first["id"])
+    second = follow_up(anna, unwatched)
+    for task, arguments, status in (
+        (second, dict(action="cancel", step=inside), 422),
+        (elsewhere, dict(action="undo", step=inside), 409),
+        (unwatched, dict(action="undo", step=inside), 409),
+        (second, dict(action="undo", step=folder), 409),
+    ):
+        with pytest.raises(HTTPException) as refusal:
+            tool_dispatch.invoke(task, "lumen_code_control", arguments)
+        assert refusal.value.status_code == status, refusal.value.detail
+    # The last refusal names what has to go first.
+    assert inside in refusal.value.detail, refusal.value.detail
+    assert [row["state"] for row in steps(anna, first)] == ["proposed"] * 2
+    assert [undo(second, step)["state"] for step in (inside, folder)] == ["declined"] * 2
+    # A run nobody watches still takes back what it prepared itself.
+    own = running_task(anna.account, tools_enabled=True, watched=False)
+    assert undo(own, held_note(own, "Eigenes"))["state"] == "declined"
+
+
+def test_a_step_she_answered_first_is_named_and_not_withdrawn(people):
+    anna, ben, _ = people
+    first = others_words_read(anna, ben)
+    no, yes = held_note(first, "Nein"), held_note(first, "Ja")
+    ended(first)
+    second = follow_up(anna, first)
+    decide(anna, dict(id=no), False)
+    with connection() as db:
+        db.execute("UPDATE acts SET state='executing',decided=now() WHERE id=%s", (yes,))
+    for step, said in ((no, "schon abgelehnt"), (yes, "gerade erlaubt")):
+        with pytest.raises(HTTPException) as refusal:
+            undo(second, step)
+        assert refusal.value.status_code == 409 and said in refusal.value.detail, refusal.value.detail
+
+
+def test_a_follow_up_she_watches_is_told_which_steps_wait(monkeypatch, rust_server, people):
+    anna, ben, _ = people
+    first = others_words_read(anna, ben)
+    held = held_note(first, "Zehn")
+    ended(first)
+    follow = submit(anna.client, "Doch lieber elf.", tools=True, parent_id=str(first["id"]))
+    context = hears(monkeypatch, follow)["context"]
+    assert "still wait for her yes" in context and f"- lumen_notes_create: step {held}" in context, context
+    # What is withdrawn is for her to want, not for the model.
+    assert "anything else she wants different" in context, context
+    assert "Zehn" not in context

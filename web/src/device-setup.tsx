@@ -13,7 +13,7 @@ import "./device-setup.css";
 const certificate = "/lumen-server-ca.crt";
 
 /** The certificate as text; "" where Lumen did not issue it itself, undefined while asking. */
-function useOwnCertificate() {
+export function useOwnCertificate() {
   const [pem, setPem] = useState<string>();
   useEffect(() => {
     void fetch(certificate, { cache: "no-store" })
@@ -30,9 +30,12 @@ export function DeviceSetupLink() {
     <a href="/geraet-einrichten" target="_blank" rel="noopener">{tr("Dieses Gerät einrichten")}</a></p> : null;
 }
 
+/** The certificate itself as Base64 (DER), without the PEM frame. */
+export const certificateBase64 = (pem: string) => pem.split("-----")[2].replace(/\s/g, "");
+
 /** SHA-256 of the certificate itself, written as the installer and the systems show it. */
 async function fingerprintOf(pem: string) {
-  const bytes = Uint8Array.from(atob(pem.split("-----")[2].replace(/\s/g, "")), c => c.charCodeAt(0));
+  const bytes = Uint8Array.from(atob(certificateBase64(pem)), c => c.charCodeAt(0));
   return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)), b => b.toString(16).padStart(2, "0")).join(":").toUpperCase();
 }
 
@@ -65,7 +68,7 @@ function guides(): { id: string; name: string; steps: string[] }[] {
       tr("Chrome oder Chromium: Öffne die Einstellungen, suche nach „Zertifikate“ und importiere die Datei „lumen-server-ca.crt“ bei den vertrauenswürdigen Zertifikaten."),
       tr("Firefox: Öffne die Einstellungen, suche nach „Zertifikate“, klicke auf „Zertifikate anzeigen“ und importiere die Datei unter „Zertifizierungsstellen“. Setze den Haken, um damit Websites zu identifizieren."),
       desktopRequirements(),
-      tr("Nur für Lumen Desktop öffnest du zusätzlich im Ordner der Datei ein Terminal und gibst „sudo trust anchor lumen-server-ca.crt“ ein."),
+      tr("Lumen Desktop braucht das nicht: Er bekommt das Zertifikat mit dem Verbindungslink."),
     ] },
     { id: "android", name: "Android", steps: [
       tr("Tippe oben auf „Zertifikat herunterladen“."),
@@ -106,7 +109,8 @@ export function DeviceSetup() {
       </details>)}
       <h2>{tr("3. Browser neu starten")}</h2>
       <p>{tr("Schließe den Browser ganz und öffne Lumen wieder. Auf jedem weiteren Gerät machst du dasselbe.")}</p>
-      <p>{tr("Noch kein Konto? Dann lege es zuerst an, im Tab davor. Sonst brauchst du nach dem Neustart wieder den Einrichtungslink aus der Installation.")}</p>
+      <p>{tr("Willst du eine Sicherung zurückholen, dann lege kein Konto an, sondern hebe den Einrichtungslink aus der Installation auf.")}</p>
+      <p>{tr("Willst du nichts zurückholen und hast noch kein Konto? Dann lege es zuerst an, im Tab davor. Sonst brauchst du nach dem Neustart wieder den Einrichtungslink aus der Installation.")}</p>
     </div>
   </main>;
 }

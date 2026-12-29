@@ -469,7 +469,7 @@ pub(crate) fn compact(rows: &Value) -> Value {
 }
 
 /// `GET /api/infrastructure/systems/{id}/metrics`: the Messwerte of one system with their course.
-pub(crate) async fn history(
+pub async fn history(
     State(db): State<Database>,
     uri: Uri,
     headers: HeaderMap,
@@ -1046,10 +1046,7 @@ struct Set {
 /// of every system of a group, in the browser. It replaces the one there was, and a proposal of
 /// Lumen for the same takes its place. It holds from the next reading on; set to open a Störfall
 /// („Was dann?“), a breach opens one.
-pub(crate) async fn set(
-    State(db): State<Database>,
-    request: Request,
-) -> Result<Json<Value>, ApiError> {
+pub async fn set(State(db): State<Database>, request: Request) -> Result<Json<Value>, ApiError> {
     let uri = request.uri().clone();
     let (headers, value, _slot) = crate::notes::input(
         &db,
@@ -1122,7 +1119,7 @@ pub(crate) async fn set(
 
 /// `DELETE /api/infrastructure/thresholds/{id}`: a Schwelle no longer holds, or a proposal of Lumen
 /// is declined. A breach it held settles at the next reading.
-pub(crate) async fn remove_threshold(
+pub async fn remove_threshold(
     State(db): State<Database>,
     uri: Uri,
     headers: HeaderMap,
@@ -1148,7 +1145,7 @@ pub(crate) async fn remove_threshold(
 
 /// `DELETE /api/infrastructure/metrics/{id}`: the server stops reading a Messwert; its history goes
 /// with it and its notice is settled.
-pub(crate) async fn remove_metric(
+pub async fn remove_metric(
     State(db): State<Database>,
     uri: Uri,
     headers: HeaderMap,

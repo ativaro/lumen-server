@@ -194,7 +194,8 @@ def test_tool_rules_by_kind_of_run():
     assert set(re.findall(r"crate::(\w+::[A-Z_]+)\b", permitted)) - {"task_read::DENIED"} == set(), HINT
     fields = set(re.findall(r"^    pub (\w+):", block(production("tool_dispatch.rs"), "pub(crate) struct Tools {", "\n}\n"), re.M))
     # `limit` is the message of the one limit rule that ended the run (`taskexec_engine::LIMITS`). The field already stood in
-    # `Tools` before this check was written and belongs to no kind of run: no new special way.
+    # `Tools` before this check was written and belongs to no kind of run: no new special way. Since 28.12.2026 it is what
+    # that rule says of the run (`taskexec_engine::Limit`), also the limit the run nears, so this check sees no field for that.
     # `waiting` remembers that a request of this run waits for the person's answer (guardrail "one yes per plan", the same
     # for every run; came with "continue and wait"). No special way; entered as a general field.
     caller = {"db", "task", "actor", "generation", "owner", "identity", "check", "failed", "limit", "waiting", "remote", "device", "mobile"}

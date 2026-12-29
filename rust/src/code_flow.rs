@@ -173,7 +173,7 @@ pub(crate) fn shown(mut run: Value, checked: Result<(), ApiError>) -> Result<Val
 
 /// Ends `tx` where a mailbox or calendar has to be asked, so that nothing is held while it answers; `reopen` proves
 /// the viewer again and the database is asked once more.
-pub(crate) async fn public(
+pub async fn public(
     db: &Database,
     mut tx: RequestTransaction,
     reopen: Reopen<'_, '_>,
@@ -911,6 +911,19 @@ pub(crate) async fn turns(tx: &mut RequestTransaction, first: Uuid) -> Result<Ve
     Ok(turns)
 }
 
+/// Whether an automation waits for what this turn holds for her: a turn of the step of one of its blocks, the one it
+/// queued or one that went on after her answer (`turns`). A question of her own in that conversation is none of them.
+pub(crate) async fn awaits_turn(tx: &mut RequestTransaction, turn: Uuid) -> Result<bool, ApiError> {
+    let step: Option<(Uuid, Uuid)> = sqlx::query_as("SELECT conversation_id,id FROM tasks t WHERE t.id=lumen_root($1) AND EXISTS(SELECT 1 FROM code_block_runs b WHERE b.owner_id=lumen_uid() AND b.value->'steps' @> jsonb_build_array(jsonb_build_object('task_id',t.conversation_id)))")
+        .bind(turn)
+        .fetch_optional(tx.connection())
+        .await?;
+    Ok(match step {
+        Some((first, root)) => turns(tx, first).await?.contains(&root),
+        None => false,
+    })
+}
+
 /// Where the step of an agent or tool block stands.
 pub(crate) enum Standing {
     Works,
@@ -963,7 +976,7 @@ pub(crate) async fn standing(
         .fetch_optional(tx.connection())
         .await?;
     if waiting.is_none() {
-        crate::wake::allowed(tx, turn, server, true).await?;
+        crate::wake::allowed(tx, turn, server, crate::wake::Answer::Automation).await?;
         // Made now, started or not: the next look finds the turn or the wake.
         waiting = sqlx::query_scalar::<_, bool>(open)
             .bind(wake)
@@ -976,8 +989,9 @@ pub(crate) async fn standing(
     }
     // No next turn and none to come. Where she had answered something here, this turn's answer was given before that: it is
     // not the step's result. A next turn that started just now is no such case.
-    let answered: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM acts WHERE user_id=lumen_uid() AND task_id=$1 AND kind='tool' AND asked AND (state IN ('done','failed','uncertain','declined','undone','undo_failed') OR state='proposed' AND expires<=now()))")
+    let answered: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM acts WHERE user_id=lumen_uid() AND task_id=$1 AND kind='tool' AND asked AND error<>$2 AND (state IN ('done','failed','uncertain','declined','undone','undo_failed') OR state='proposed' AND expires<=now()))")
         .bind(turn)
+        .bind(crate::acts::WITHDRAWN)
         .fetch_one(tx.connection())
         .await?;
     if !answered {

@@ -13,7 +13,7 @@ use serde_json::Value;
 use std::{collections::HashMap, sync::LazyLock};
 
 /// An explicit choice wins over the first browser report. Unvisited accounts keep German.
-pub(crate) async fn chosen(tx: &mut RequestTransaction) -> Result<bool, sqlx::Error> {
+pub async fn chosen(tx: &mut RequestTransaction) -> Result<bool, sqlx::Error> {
     sqlx::query_scalar(
         "SELECT coalesce((SELECT profile->>'language' FROM sync_preferences WHERE user_id=lumen_uid()),
                          (SELECT language FROM notification_preferences WHERE user_id=lumen_uid()), 'de') = 'en'",
@@ -23,7 +23,7 @@ pub(crate) async fn chosen(tx: &mut RequestTransaction) -> Result<bool, sqlx::Er
 }
 
 /// A text of the program in the person's language.
-pub(crate) fn say(english: bool, german: &str) -> String {
+pub fn say(english: bool, german: &str) -> String {
     if english {
         tr(german)
     } else {
@@ -279,9 +279,18 @@ fn translate(value: &mut Value, keys: &[&str]) {
     match value {
         Value::Array(items) => items.iter_mut().for_each(|item| translate(item, keys)),
         Value::Object(fields) => {
+            // The body of the notice that a meeting has begun, or that somebody is not coming to it, is its title, the
+            // person's own words (`chat_meetings.rs`).
+            let own = fields
+                .get("origin")
+                .is_some_and(|origin| origin["begun"] == true || origin["declined"].is_string());
             for (name, value) in fields {
                 match value {
-                    Value::String(text) if keys.contains(&name.as_str()) => *text = tr(text),
+                    Value::String(text)
+                        if keys.contains(&name.as_str()) && !(own && name == "body") =>
+                    {
+                        *text = tr(text)
+                    }
                     _ => translate(value, keys),
                 }
             }
@@ -291,7 +300,7 @@ fn translate(value: &mut Value, keys: &[&str]) {
 }
 
 /// Error messages, notices and the state of tasks reach the iPhone app in the language of the device.
-pub(crate) async fn for_the_app(request: Request, next: Next) -> Response {
+pub async fn for_the_app(request: Request, next: Next) -> Response {
     if !app_in_english(request.headers()) {
         return next.run(request).await;
     }

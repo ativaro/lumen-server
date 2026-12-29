@@ -40,7 +40,7 @@ impl Database {
     }
     /// One of the two transfers that run at once; who finds both taken waits in line. Only for a caller that holds no
     /// transaction: whoever waits must not keep a connection of the pool.
-    pub(crate) async fn upload_slot(&self) -> Result<tokio::sync::OwnedSemaphorePermit, ApiError> {
+    pub async fn upload_slot(&self) -> Result<tokio::sync::OwnedSemaphorePermit, ApiError> {
         // Leave pool capacity for readers and each publisher's separate committed GC marker.
         crate::waiting::turn(&self.upload_slots, &UPLOAD_LINE, crate::waiting::WAIT)
             .await
@@ -53,7 +53,7 @@ impl Database {
             .try_acquire_owned()
             .map_err(|_| UPLOADS_BUSY)
     }
-    pub(crate) async fn register_upload(&self, target: &str, id: Uuid) -> Result<(), ApiError> {
+    pub async fn register_upload(&self, target: &str, id: Uuid) -> Result<(), ApiError> {
         let mut tx = self.transaction().await?;
         let occupied: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM files WHERE id=$1)
@@ -77,7 +77,7 @@ impl Database {
         Ok(())
     }
 
-    pub(crate) async fn write_upload(
+    pub async fn write_upload(
         &self,
         target: &str,
         id: Uuid,
@@ -88,7 +88,7 @@ impl Database {
 }
 
 impl RequestTransaction {
-    pub(crate) async fn app_data_target(&mut self) -> Result<String, ApiError> {
+    pub async fn app_data_target(&mut self) -> Result<String, ApiError> {
         sqlx::query("RESET ROLE").execute(self.connection()).await?;
         let target: Option<String> =
             sqlx::query_scalar("SELECT target_id FROM storage_classes WHERE name='app_data'")
@@ -230,7 +230,7 @@ impl RequestTransaction {
         Ok(())
     }
 
-    pub(crate) async fn upload_quota(
+    pub async fn upload_quota(
         &mut self,
         owner: &Owner,
         size: u64,
@@ -252,7 +252,7 @@ impl RequestTransaction {
         Ok(())
     }
 
-    pub(crate) async fn upload_target(&mut self, photos: bool) -> Result<String, ApiError> {
+    pub async fn upload_target(&mut self, photos: bool) -> Result<String, ApiError> {
         sqlx::query("RESET ROLE").execute(self.connection()).await?;
         let target: Option<String> =
             sqlx::query_scalar("SELECT target_id FROM storage_classes WHERE name=$1")
@@ -272,7 +272,7 @@ impl RequestTransaction {
         ))
     }
 
-    pub(crate) async fn upload_publication_lock(
+    pub async fn upload_publication_lock(
         &mut self,
         target: &str,
         id: Uuid,
@@ -301,7 +301,7 @@ impl RequestTransaction {
         Ok(())
     }
 
-    pub(crate) async fn complete_upload(&mut self, target: &str, id: Uuid) -> Result<(), ApiError> {
+    pub async fn complete_upload(&mut self, target: &str, id: Uuid) -> Result<(), ApiError> {
         // Resolve the result through RLS before retiring the committed recovery marker.
         let row = sqlx::query(
             "SELECT storage_target,coalesce(storage_key,id::text) AS key FROM files WHERE id=$1",

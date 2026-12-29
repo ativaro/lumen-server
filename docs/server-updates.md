@@ -213,16 +213,15 @@ channel, is recognised, and offers resume. The service discards any older offer 
 download status as soon as it identifies the installed release. Only a higher sequence
 can be an update. Use **Return to …** to go back to a compatible previous version.
 If the installed release remains unknown on Docker, the operator can install it manually.
-After each step, repeat `updates status` until `busy` is `false`. Replace `NUMBER` with the
-sequence in `downloaded` only if it matches the one you checked in `withheld`.
+Each command waits until its step is done. While the installed release is unknown, `install`
+needs the number: replace `NUMBER` with the sequence in `withheld` once you have checked that it
+is the version you want.
 
 ```sh
 sudo /srv/lumen/lumen updates check
 sudo /srv/lumen/lumen updates status
 sudo /srv/lumen/lumen updates download
-sudo /srv/lumen/lumen updates status
 sudo /srv/lumen/lumen updates install --sequence NUMBER
-sudo /srv/lumen/lumen updates status
 ```
 
 That switch has no way back to a release, only the automatic one to the previous images if it fails.
@@ -278,7 +277,10 @@ text once Lumen has opened.
 
 ### Cluster with the update service
 
-The Kubernetes updater has not yet been tested on a real cluster. Try it on a test cluster first.
+The Kubernetes updater has been tried on one real cluster (Kubernetes 1.36, December 2026): installing with a click,
+going back, and eight failures on the way, after each of which Lumen came back by itself. The trial versions held the
+same application, so an update that changes the database structure has not been tried there, and the service was set up
+by hand, not with the chart. Try it on a test cluster first.
 The chart carries the update service as a Deployment of its own (`updater.enabled`, off by default).
 It works with `kubectl` where the Docker host has Compose and the data folder.
 
@@ -482,8 +484,8 @@ restore. The service runs in a container that sees only the data folder of the h
 From a release package, one command is enough, without a question and without sign-in:
 
 ```sh
-./lumen updates start --directory /srv/lumen
-./lumen updates status --directory /srv/lumen
+./lumen updates start --directory /srv/lumen/instance
+./lumen updates status --directory /srv/lumen/instance
 ```
 
 It sets up the update service with the channel, registry and verification key of the package and
@@ -503,7 +505,7 @@ with `--public-key`: what the operator names takes precedence over the package.
 Own channel, own registry:
 
 ```sh
-./lumen updates configure --directory /srv/lumen \
+./lumen updates configure --directory /srv/lumen/instance \
   --channel https://updates.example.org/stable/release.json \
   --registry images.example.org/lumen --public-key /path/release.pub
 ```
@@ -528,25 +530,33 @@ is unknown before the services stop. If the disk fills up during backup, Lumen m
 closed until there is room to write again.
 
 If the web interface is unreachable, run these host commands one at a time.
-After the check and again after the download, repeat `updates status` until
-`busy` is `false` and check that the step succeeded. Replace `NUMBER` with the
-sequence in `downloaded` for the version you want.
+Each one first confirms acceptance, then waits until its step is done and says whether it
+worked; if not, it prints the reason and fails. `install` takes the downloaded version;
+`--sequence NUMBER` still names one and is required while the installed version is unknown.
 
 ```sh
-./lumen updates check --directory /srv/lumen
-./lumen updates status --directory /srv/lumen
-./lumen updates download --directory /srv/lumen
-./lumen updates status --directory /srv/lumen
-./lumen updates install --sequence NUMBER --directory /srv/lumen
-./lumen updates status --directory /srv/lumen
+./lumen updates check --directory /srv/lumen/instance
+./lumen updates download --directory /srv/lumen/instance
+./lumen updates install --directory /srv/lumen/instance
 ```
 
-The installation first confirms acceptance. Repeat `updates status` to check completion.
-For a separate rollback, use `./lumen updates rollback --sequence NUMBER --directory /srv/lumen`
+For a separate rollback, use `./lumen updates rollback --sequence NUMBER --directory /srv/lumen/instance`
 with the sequence of the previous version. Interrupted transactions are resumed on
 restart of the updater container and then tried again by themselves. On `recovery_failed`, do not
-force any manual release of web access: check the backup on the host (the cause is in
-`updater/diagnostic.json`) and then restart the updater.
+force any manual release of web access, and running the same command again alone changes
+nothing. Repair the backup in `updater/backups` in the data folder, which opens with
+`updater/backup.key` (the cause is in `updater/diagnostic.json`), and then restart the updater
+with `sudo /srv/lumen/lumen updates start --directory /srv/lumen/instance`. To read the backup as the updater does,
+before or after a repair, run this on the host:
+
+```sh
+sudo docker exec lumen-server-updater restic --no-cache -r /srv/lumen/instance/updater/backups -p /srv/lumen/instance/updater/backup.key check --read-data
+```
+
+Both commands are for an installation with `install.sh` in its standard folder. If Lumen is in another folder, put
+that in place of `/srv/lumen`; with a data folder of your own, put it in place of `/srv/lumen/instance` (from a
+source tree, the program is `./lumen`); with an installation name of your own, the container is
+`<installation name>-updater`.
 
 ### Without a channel, and without Internet
 

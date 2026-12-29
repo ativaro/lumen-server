@@ -121,7 +121,7 @@ pub(crate) async fn state(
     ))
 }
 
-pub(crate) async fn folders(
+pub async fn folders(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
@@ -131,7 +131,7 @@ pub(crate) async fn folders(
     Ok(Json(result))
 }
 
-pub(crate) enum Read {
+pub enum Read {
     Folders,
     Headers(crate::mail_transport::HeaderPage),
     Search(crate::inbox_search::Search),
@@ -147,7 +147,7 @@ pub(crate) enum Read {
     Original(crate::mail_transport::MessagePage),
 }
 
-pub(crate) async fn request(
+pub async fn request(
     db: &Database,
     headers: &HeaderMap,
     id: Uuid,
@@ -157,7 +157,7 @@ pub(crate) async fn request(
 }
 
 #[derive(Clone, Copy)]
-pub(crate) enum Principal<'a> {
+pub enum Principal<'a> {
     Inbox(&'a HeaderMap),
     InboxProject(&'a HeaderMap, Uuid),
     Code(&'a HeaderMap, crate::project_code::ActionSource),
@@ -184,7 +184,7 @@ pub(crate) enum Principal<'a> {
     Call(&'a [u8]),
 }
 impl Principal<'_> {
-    pub(crate) async fn begin(&self, db: &Database) -> Result<RequestTransaction, ApiError> {
+    pub async fn begin(&self, db: &Database) -> Result<RequestTransaction, ApiError> {
         match self {
             Self::Code(headers, source) => {
                 let scope = if source.project.is_some() {
@@ -251,7 +251,7 @@ impl Turn {
     }
 }
 
-pub(crate) async fn request_as(
+pub async fn request_as(
     db: &Database,
     principal: Principal<'_>,
     id: Uuid,

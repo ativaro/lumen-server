@@ -168,6 +168,31 @@ def test_people_history_starts_empty_on_fresh_and_existing_accounts(databases):
             assert not db.execute("SELECT has_table_privilege('lumen_app','people_history','SELECT,INSERT,UPDATE,DELETE')").fetchone()[0]
 
 
+def test_meetings_set_for_a_time_past_count_as_begun(databases):
+    """Migration 487: after the update nobody is called to what was set for a time that has passed."""
+    from pathlib import Path
+
+    existing = databases[0]
+    with psycopg.connect(existing) as db:
+        db.execute("CREATE TABLE schema_migrations(version text PRIMARY KEY)")
+        for path in sorted((Path(__file__).parents[1] / "server/migrations").glob("*.sql")):
+            if path.name >= "487":
+                break
+            db.execute(path.read_text())
+            db.execute("INSERT INTO schema_migrations VALUES(%s)", (path.name,))
+        user = db.execute("INSERT INTO users(id,name,email,password_hash,admin,active) "
+                          "VALUES(gen_random_uuid(),'Alex','a@example.invalid','-',false,true) RETURNING id").fetchone()[0]
+        chat = db.execute("INSERT INTO chats(id,kind,name,icon,created_by) VALUES(gen_random_uuid(),'group','Garten','house',%s) "
+                          "RETURNING id", (user,)).fetchone()[0]
+        for title, starts in (("past", "-1 hour"), ("ahead", "1 hour"), ("at once", None)):
+            db.execute("INSERT INTO chat_meetings(id,chat_id,created_by,title,starts) "
+                       "VALUES(gen_random_uuid(),%s,%s,%s,now()+%s::interval)", (chat, user, title, starts))
+    assert native(existing).returncode == 0
+    with psycopg.connect(existing) as db:
+        assert db.execute("SELECT title,begun=starts FROM chat_meetings ORDER BY title").fetchall() == [
+            ("ahead", None), ("at once", None), ("past", True)]
+
+
 def test_source_selection_is_nullable_and_accepts_only_arrays(databases):
     url = databases[0]
     assert native(url).returncode == 0

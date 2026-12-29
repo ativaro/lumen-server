@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum Format {
+pub enum Format {
     Summary,
     Comparison,
     Research,
@@ -29,7 +29,7 @@ pub(crate) enum Format {
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum Length {
+pub enum Length {
     Short,
     #[default]
     Standard,
@@ -37,7 +37,7 @@ pub(crate) enum Length {
 }
 
 impl Format {
-    pub(crate) fn research(self) -> bool {
+    pub fn research(self) -> bool {
         self == Self::Research
     }
 

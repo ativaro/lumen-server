@@ -1,6 +1,6 @@
 """Conditional CalDAV writes use a real TLS peer, including lost acknowledgements."""
 
-from uuid import uuid4
+from uuid import UUID, uuid4, uuid5
 
 import pytest
 from icalendar import Calendar
@@ -29,15 +29,24 @@ def proposal(account, **changes):
     )
 
 
+def saving(rust_server, owner, body):
+    """Her own saving in a connected calendar: the preview its view makes for her to allow."""
+    body = dict(body)
+    account, calendar = body.pop("account_id"), body.pop("calendar")
+    rust_server.post("/api/calendar/accounts/" + account + "/sync", headers=auth(owner)).raise_for_status()
+    path = f"/api/calendar/view/{uuid5(UUID(account), calendar)}/proposals"
+    return rust_server.post(path, headers=auth(owner), json=body)
+
+
 def test_native_new_dav_proposal_needs_approval_and_cannot_send_twice(calendar_account, rust_server):
     owner, _, saved, peer = calendar_account
     body = proposal(saved)
-    prepared = rust_server.post("/api/calendar/proposals", headers=auth(owner), json=body)
+    prepared = saving(rust_server, owner, body)
     assert prepared.status_code == 200, prepared.text
     assert prepared.json()["state"] == "pending" and prepared.json()["before"] is None
     assert not peer["writes"]
     assert (
-        rust_server.post("/api/calendar/proposals", headers=auth(owner), json=body).json() == prepared.json()
+        saving(rust_server, owner, body).json() == prepared.json()
     )
     path = "/api/calendar/proposals/" + prepared.json()["id"] + "/approve"
     approved = rust_server.post(path, headers=auth(owner))
@@ -54,7 +63,7 @@ def test_native_new_dav_proposal_needs_approval_and_cannot_send_twice(calendar_a
 @pytest.mark.parametrize("login", [None, "another-user"])
 def test_a_new_password_keeps_an_open_proposal_and_another_login_does_not(calendar_account, rust_server, login):
     owner, _, saved, peer = calendar_account
-    prepared = rust_server.post("/api/calendar/proposals", headers=auth(owner), json=proposal(saved))
+    prepared = saving(rust_server, owner, proposal(saved))
     prepared.raise_for_status()
     [current] = rust_server.get("/api/calendar/accounts", headers=auth(owner)).json()
     path = "/api/calendar/accounts/" + saved["id"] + "/settings"
@@ -84,7 +93,7 @@ def test_native_dav_title_edit_preserves_unknown_properties_and_original_time(
     original = original.replace("DTSTART;TZID=Europe/Zurich:20261029T090000", start_line)
     peer["data"]["get_handler"] = lambda path, headers: (200, {"ETag": '"one"'}, original.encode())
     body = proposal(saved, path="/cal/item.ics", etag='"one"')
-    prepared = rust_server.post("/api/calendar/proposals", headers=auth(owner), json=body)
+    prepared = saving(rust_server, owner, body)
     assert prepared.status_code == 200, prepared.text
     assert prepared.json()["before"]["title"] == "Before"
     result = rust_server.post("/api/calendar/proposals/" + body["id"] + "/approve", headers=auth(owner))
@@ -105,10 +114,32 @@ def test_native_dav_title_edit_preserves_unknown_properties_and_original_time(
     assert str(event["UID"]) == "preserved@example.test" and str(event["SUMMARY"]) == body["title"]
 
 
+def test_native_dav_write_holds_no_transaction_while_the_calendar_is_asked(calendar_account, rust_server, tmp_path):
+    owner, _, saved, peer = calendar_account
+    body = proposal(saved)
+    saving(rust_server, owner, body).raise_for_status()
+    result = rust_server.post("/api/calendar/proposals/" + body["id"] + "/approve", headers=auth(owner))
+    assert result.status_code == 200 and result.json()["state"] == "accepted", result.text
+    assert "lumen-backend held:" not in (tmp_path / "rust.log").read_text()
+
+
+@pytest.mark.parametrize("fault,state,writes", [
+    # Its server fails before the write, or turns it down: nothing was changed. After a server error it may have it.
+    (dict(status=503), "conflict", 0), (dict(put_status=429), "conflict", 1), (dict(put_status=503), "uncertain", 1)])
+def test_native_dav_says_where_nothing_was_changed(calendar_account, rust_server, fault, state, writes):
+    owner, _, saved, peer = calendar_account
+    body = proposal(saved)
+    saving(rust_server, owner, body).raise_for_status()
+    peer["data"].update(fault)
+    result = rust_server.post("/api/calendar/proposals/" + body["id"] + "/approve", headers=auth(owner))
+    assert result.status_code == 200 and result.json()["state"] == state, result.text
+    assert len(peer["writes"]) == writes
+
+
 def test_native_dav_uncertain_write_is_not_replayed(calendar_account, rust_server):
     owner, _, saved, peer = calendar_account
     body = proposal(saved)
-    prepared = rust_server.post("/api/calendar/proposals", headers=auth(owner), json=body)
+    prepared = saving(rust_server, owner, body)
     assert prepared.status_code == 200, prepared.text
     peer["data"]["drop_put_response"] = True
     path = "/api/calendar/proposals/" + body["id"] + "/approve"
@@ -122,7 +153,7 @@ def test_native_dav_uncertain_write_is_not_replayed(calendar_account, rust_serve
 def test_native_dav_conditional_conflict_is_final(calendar_account, rust_server):
     owner, _, saved, peer = calendar_account
     body = proposal(saved)
-    prepared = rust_server.post("/api/calendar/proposals", headers=auth(owner), json=body)
+    prepared = saving(rust_server, owner, body)
     assert prepared.status_code == 200, prepared.text
     peer["data"]["put_status"] = 412
     path = "/api/calendar/proposals/" + body["id"] + "/approve"

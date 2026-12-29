@@ -6,7 +6,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 /// The longest anyone waits in a line or for a lock. Below what the apps wait for an answer (iPhone: 20 s without a
 /// byte, desktop service: 15 s, web: 30 s), with room for a second wait in one request: whoever is not served in time
 /// gets "ausgelastet" instead of a time error, and the server never works for a call nobody expects any more.
-pub(crate) const WAIT: Duration = Duration::from_secs(6);
+pub const WAIT: Duration = Duration::from_secs(6);
 
 /// How long a tool of a run waits for a place of the document reader (`access::DocumentPlace`): one slice of a long
 /// reading, and with the reader's own 150 s still within the 180 s the tool host gives a call.

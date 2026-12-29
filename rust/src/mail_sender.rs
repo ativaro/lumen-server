@@ -538,7 +538,7 @@ pub(crate) async fn of(
 }
 
 /// `GET /api/inbox/messages/{id}/sender`: the quiet line under an opened mail. Empty while nothing can be said.
-pub(crate) async fn read(
+pub async fn read(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,

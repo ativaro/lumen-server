@@ -273,7 +273,7 @@ pub(crate) async fn keys(tx: &mut RequestTransaction) -> Result<Vec<String>, Api
     Ok(keys)
 }
 
-pub(crate) async fn account(
+pub async fn account(
     tx: &mut RequestTransaction,
     kind: &str,
     payload: Value,
@@ -316,7 +316,7 @@ async fn rows(
         .collect())
 }
 
-pub(crate) async fn list(
+pub async fn list(
     State(db): State<Database>,
     uri: Uri,
     headers: HeaderMap,
@@ -341,7 +341,7 @@ struct Stream {
     follow: Follow,
 }
 
-pub(crate) async fn stream(
+pub async fn stream(
     State(db): State<Database>,
     uri: Uri,
     headers: HeaderMap,

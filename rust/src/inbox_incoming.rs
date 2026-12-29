@@ -16,18 +16,18 @@ use uuid::Uuid;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Part {
+pub struct Part {
     operation_id: Uuid,
     source_id: Uuid,
     revision: i32,
 }
 
 #[derive(Deserialize)]
-pub(crate) struct Compose {
+pub struct Compose {
     mode: String,
 }
 
-pub(crate) async fn compose(
+pub async fn compose(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     Query(query): Query<Compose>,
@@ -98,7 +98,7 @@ pub(crate) async fn start(
     Ok(result)
 }
 
-pub(crate) async fn forward_part(
+pub async fn forward_part(
     State(db): State<Database>,
     Path((draft, part)): Path<(Uuid, usize)>,
     headers: HeaderMap,

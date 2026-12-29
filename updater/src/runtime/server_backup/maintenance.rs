@@ -57,11 +57,64 @@ pub(super) struct Runs {
     pub keep: BTreeSet<String>,
     pub booked: bool,
     pub damaged: bool,
+    /// Known snapshots that the listing all of this was read from leaves out.
+    pub unlisted: BTreeSet<String>,
 }
 impl S3<'_> {
-    pub(super) async fn runs(&self, day: &str) -> Result<Runs> {
+    /// Every snapshot this service has made or seen listed at this target, one ID per line. A storage may leave one
+    /// out of a listing; only `prune` takes an ID off, once the storage surely has the snapshot no more.
+    fn known_file(&self) -> PathBuf {
+        self.runtime
+            .backup_dir()
+            .join(format!("{}.known.ids", self.sheet.repository))
+    }
+    pub(super) fn known(
+        &self,
+        change: impl FnOnce(&mut BTreeSet<String>),
+    ) -> Result<BTreeSet<String>> {
+        // A page view reads the listing while a run saves: without this one writer would undo the other's ID.
+        static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _writing = WRITING.lock().unwrap();
+        let path = self.known_file();
+        let mut ids: BTreeSet<String> = match fs::read_to_string(&path) {
+            Ok(text) => text.lines().map(str::to_owned).collect(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => BTreeSet::new(),
+            Err(error) => return Err(error.into()),
+        };
+        change(&mut ids);
+        let text: String = ids.iter().map(|id| format!("{id}\n")).collect();
+        atomic(&path, text.as_bytes())?;
+        Ok(ids)
+    }
+    /// The listing, and the known snapshots it leaves out.
+    pub(super) async fn known_rows(&self) -> Result<(Vec<Value>, BTreeSet<String>)> {
         let rows = self.rows().await?;
-        let mut result = Runs::default();
+        let listed = || rows.iter().filter_map(|row| row["id"].as_str());
+        let mut unlisted = self.known(|ids| ids.extend(listed().map(str::to_owned)))?;
+        for id in listed() {
+            unlisted.remove(id);
+        }
+        Ok((rows, unlisted))
+    }
+    /// `prune` deletes what no snapshot uses, so it gets every known ID and loads those the storage leaves out: one
+    /// that loads keeps its data, one the storage has no more is named and struck here, and any other failure removes
+    /// nothing. Returns what is still known.
+    async fn prune(&self) -> Result<BTreeSet<String>> {
+        let file = self.known_file();
+        let file = file.to_str().context(BAD)?;
+        let out = self.restic(&["prune", "--expect-snapshots", file]).await?;
+        self.known(|ids| {
+            for gone in out.lines().filter_map(|line| line.strip_prefix("gone ")) {
+                ids.remove(gone);
+            }
+        })
+    }
+    pub(super) async fn runs(&self, day: &str) -> Result<Runs> {
+        let (rows, unlisted) = self.known_rows().await?;
+        let mut result = Runs {
+            unlisted,
+            ..Runs::default()
+        };
         let mut complete: Option<(&str, i64)> = None;
         for row in rows
             .iter()
@@ -103,15 +156,9 @@ impl S3<'_> {
         let Some(proven) = proof else { return Ok(()) };
         validate_id(proven)?;
         self.runtime.check_sheet(self.sheet)?;
-        let rows = self.rows().await?;
+        let (rows, mut unlisted) = self.known_rows().await?;
+        unlisted.extend(runs.unlisted.iter().cloned());
         let host = &self.sheet.host;
-        if !rows.iter().any(|row| {
-            row["hostname"] == *host
-                && tag(row, "run:") == Some(proven)
-                && tag(row, "part:") == Some("commit")
-        }) {
-            return Ok(());
-        }
         let mut keep = runs.keep.clone();
         keep.insert(proven.into());
         // This is an operation marker, not a second catalog. If power
@@ -121,7 +168,29 @@ impl S3<'_> {
             .home
             .join("server-backup")
             .join(format!("{}.prune", self.sheet.repository));
-        let mut left = rows.len();
+        // What a listing leaves out could be exactly what keeps a run. `prune` looks each one up; unless the storage
+        // has them no more, nothing is chosen for removal in this pass.
+        if !unlisted.is_empty() {
+            atomic(&pending, b"prune")?;
+            let known = self.prune().await?;
+            ensure!(
+                unlisted.is_disjoint(&known),
+                "Der Speicher listet nicht alle Stände."
+            );
+        }
+        // Without the proven stand in the listing nothing leaves and nothing is cleared. The note goes too: kept, it
+        // would start a pass at every tick. The next `forget` writes it again, and `prune` then frees all that is unused.
+        if !rows.iter().any(|row| {
+            row["hostname"] == *host
+                && tag(row, "run:") == Some(proven)
+                && tag(row, "part:") == Some("commit")
+        }) {
+            if pending.try_exists()? {
+                fs::remove_file(&pending)?;
+                sync_parent(&pending)?;
+            }
+            return Ok(());
+        }
         for (run, ids) in expired(&rows, host, &keep, until)? {
             let cmd = [
                 "forget",
@@ -147,12 +216,9 @@ impl S3<'_> {
                     self.restic(&cmd).await?;
                 }
             }
-            left -= ids.len();
         }
         if pending.try_exists()? {
-            // `prune` deletes what no listed snapshot uses. A storage may list too few for once: then it removes nothing.
-            self.restic(&["prune", "--expect-snapshots", &left.to_string()])
-                .await?;
+            self.prune().await?;
             fs::remove_file(&pending)?;
             sync_parent(&pending)?;
         }

@@ -30,7 +30,7 @@ async (page, screenshot) => {
     if (route.request().method() !== 'GET') throw Error('Display of a pending approval must be read-only');
     let json = {items:[],sources:[],changes:[]};
     if (['/api/acts','/api/documents','/api/files','/api/services','/api/vault/assistant/requests','/api/vault/assistant/catalogue','/api/translate/pdf'].includes(pathname)
-        || ['/tools','/history','/proposals'].some(s => pathname.endsWith(s))) json = [];
+        || ['/tools','/history','/proposals','/events','/devices','/handoffs'].some(s => pathname.endsWith(s))) json = [];
     if (pathname === '/api/notifications') json = {items:[],next:null,unread:0};
     if (pathname === '/api/health') json = {worker:true};
     if (pathname === '/api/me') json = {user:{id:'30000000-0000-4000-8000-000000000001',name:'Lumen QA',email:'fixture@example.test',csrf:'synthetic'},can_create:true};
@@ -147,8 +147,31 @@ async (page, screenshot) => {
   await page.reload();
   await page.getByRole('link', {name: 'Dienstanfrage prüfen'}).waitFor();
   task = {...task, waits_for_part: true};
-  await page.reload(); await page.getByText('Wartet auf Teilaufträge', {exact:true}).first().waitFor();
-  assert(await page.getByText('Lumen wartet auf deine Entscheidung.', {exact:true}).count() === 0, 'Waiting for a child is not a human decision');
+  await page.reload(); await page.getByText('Wartet, bis die Arbeit fertig ist', {exact:true}).first().waitFor();
+  assert(await page.getByText('Lumen wartet auf deine Entscheidung.', {exact:true}).count() === 0, 'Waiting for work is not a human decision');
+  // In the conversation and where the task is looked at it says what it waits for, light and dark, wide and narrow.
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.stack ?? error.message));
+  page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
+  for (const [theme, look] of [['atelier', 'light'], ['graphite', 'dark']]) {
+    await page.evaluate(value => localStorage.setItem('lumen-appearance', value), theme);
+    for (const [width, height, size] of [[1440, 900, 'wide'], [390, 844, 'small']]) {
+      await page.setViewportSize({width, height});
+      await page.goto(origin + '/?app=conversations&task=' + id);
+      await page.getByText('Wartet, bis die Arbeit fertig ist', {exact:true}).first().waitFor();
+      await page.evaluate(() => document.fonts.ready);
+      if (typeof screenshot === 'function') await screenshot('waiting-conversation-' + look + '-' + size);
+      await page.goto(origin + '/?app=tasks&task=' + id);
+      await page.getByText('Dieser Lauf wartet, bis die angestoßene Arbeit fertig ist, und macht danach selbst weiter.', {exact:true}).waitFor();
+      await page.waitForTimeout(1500);
+      assert(errors.length === 0, 'The task page broke: ' + errors.join(' | '));
+      assert(await page.getByText('Dieser Auftrag wartet auf deine Entscheidung', {exact:false}).count() === 0, 'Waiting for work is not a human decision');
+      await page.evaluate(() => document.fonts.ready);
+      if (typeof screenshot === 'function') await screenshot('waiting-task-' + look + '-' + size);
+    }
+  }
+  await page.setViewportSize({width:1440,height:900});
+  await page.goto(origin + '/?app=conversations&task=' + id);
   approvals = [decision];
   task = {...task, waits_for_part:false, can_write:false};
   await page.reload(); await page.getByText(decision.device_name, {exact:false}).first().waitFor();

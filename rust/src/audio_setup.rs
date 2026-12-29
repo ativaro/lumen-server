@@ -169,7 +169,7 @@ async fn admin(db: &Database, headers: &HeaderMap) -> Result<Uuid, ApiError> {
     Ok(user)
 }
 
-pub(crate) async fn speech_setup(
+pub async fn speech_setup(
     State(db): State<Database>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
@@ -200,7 +200,7 @@ pub(crate) async fn speech_setup(
     Ok(Json(media_catalog::speech_status()))
 }
 
-pub(crate) async fn voice_setup(
+pub async fn voice_setup(
     State(db): State<Database>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
@@ -355,7 +355,7 @@ pub(crate) async fn recording(
 }
 
 /// Short-lived audio in a private folder, never a stored file or a model prompt.
-pub(crate) async fn dictate(
+pub async fn dictate(
     State(db): State<Database>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {

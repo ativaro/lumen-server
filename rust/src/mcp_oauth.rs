@@ -608,7 +608,7 @@ struct Start {
     token_auth: Option<String>,
 }
 
-pub(crate) async fn start(
+pub async fn start(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     request: Request,
@@ -760,7 +760,7 @@ pub(crate) async fn start(
     });
     Ok(Json(json!({"status":"starting"})))
 }
-pub(crate) async fn status(
+pub async fn status(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
@@ -801,10 +801,10 @@ pub(crate) async fn status(
     Ok(Json(value))
 }
 /// Where the service sends the person back; an own client has to name it.
-pub(crate) fn redirect_uri(main: &str) -> String {
+pub fn redirect_uri(main: &str) -> String {
     format!("{}/api/services/mcp/oauth/callback", main)
 }
-pub(crate) async fn callback(
+pub async fn callback(
     State(db): State<Database>,
     uri: Uri,
     headers: HeaderMap,

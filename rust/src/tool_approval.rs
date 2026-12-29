@@ -48,7 +48,7 @@ const NO_REPEAT: &str = "no new permission to repeat this operation. Do not retr
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Answer {
+pub struct Answer {
     allow: bool,
     /// Echoed from a card that was asked again: who it names now.
     renewed: Option<String>,
@@ -370,7 +370,7 @@ pub(crate) async fn ask_again(call: &mut ToolCall, plan: &Value) -> Result<(), A
     Ok(())
 }
 
-pub(crate) async fn listing(
+pub async fn listing(
     State(db): State<Database>,
     Path(task): Path<Uuid>,
     headers: HeaderMap,
@@ -407,7 +407,7 @@ pub(crate) async fn listing(
     )))
 }
 
-pub(crate) async fn reply(
+pub async fn reply(
     State(db): State<Database>,
     Path((task, id)): Path<(Uuid, Uuid)>,
     headers: HeaderMap,

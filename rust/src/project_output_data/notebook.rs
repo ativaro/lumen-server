@@ -2,7 +2,7 @@ use super::{Mindmap, count, refs, text, valid_map};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Detail {
+pub struct Detail {
     pub node: String,
     pub term: String,
     pub example: String,
@@ -11,7 +11,7 @@ pub(crate) struct Detail {
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Explanation {
+pub struct Explanation {
     pub diagram: Mindmap,
     pub details: Vec<Detail>,
 }
@@ -40,7 +40,7 @@ use std::collections::HashSet;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Finding {
+pub struct Finding {
     pub kind: String,
     pub title: String,
     pub evidence: String,
@@ -49,7 +49,7 @@ pub(crate) struct Finding {
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Findings {
+pub struct Findings {
     pub findings: Vec<Finding>,
 }
 impl Findings {
@@ -72,13 +72,13 @@ impl Findings {
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Criterion {
+pub struct Criterion {
     pub title: String,
     pub weight: u8,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct OptionScore {
+pub struct OptionScore {
     pub title: String,
     pub eligibility: String,
     pub benefit: String,
@@ -89,7 +89,7 @@ pub(crate) struct OptionScore {
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Decision {
+pub struct Decision {
     pub criteria: Vec<Criterion>,
     pub options: Vec<OptionScore>,
 }
@@ -153,7 +153,7 @@ fn unique<'a>(items: impl Iterator<Item = &'a str>) -> bool {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Parameter {
+pub struct Parameter {
     pub title: String,
     pub unit: String,
     pub base: f64,
@@ -164,19 +164,19 @@ pub(crate) struct Parameter {
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Term {
+pub struct Term {
     pub coefficient: f64,
     pub factors: Vec<usize>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct ScenarioEvidence {
+pub struct ScenarioEvidence {
     pub source: usize,
     pub quote: String,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Scenario {
+pub struct Scenario {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub basis: Vec<ScenarioEvidence>,
     pub parameters: Vec<Parameter>,

@@ -5,8 +5,8 @@ import { DeviceSetupLink } from "./device-setup";
 import { Devices } from "./devices";
 import { LanguageSwitch, tr } from "./i18n";
 import { LumenHalo } from "./lumen-halo";
-import { ProviderSetup } from "./provider-setup";
-import { StorageSettings } from "./storage";
+import { ProviderSetup, works } from "./provider-setup";
+import { StorageSettings, type Storage } from "./storage";
 import "./installation-setup.css";
 
 type Progress = { step: number; completed: boolean; revision: number };
@@ -16,6 +16,8 @@ export function InstallationSetup({ done }: { done: () => void }) {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [verified, setVerified] = useState(false);
+  // What the server knows of the steps behind: a step that was passed without doing it keeps its number.
+  const [made, setMade] = useState([false, false]);
   const title = useRef<HTMLHeadingElement>(null);
   async function load() {
     try {
@@ -27,6 +29,12 @@ export function InstallationSetup({ done }: { done: () => void }) {
   }
   useEffect(() => { void load(); }, []);
   useEffect(() => { if (progress) title.current?.focus(); }, [progress?.step]);
+  useEffect(() => {
+    if (!progress?.step) return;
+    void Promise.all([api<Parameters<typeof works>[0]>("/provider"), api<Storage>("/storage")])
+      .then(([ai, storage]) => setMade([works(ai), storage.targets.some(t => t.kind === "filesystem" || t.kind === "s3")]))
+      .catch(() => {});
+  }, [progress?.step]);
   async function advance(step: number, complete = false) {
     if (!progress || busy) return;
     setBusy(true); setError("");
@@ -45,7 +53,7 @@ export function InstallationSetup({ done }: { done: () => void }) {
         <h1>{tr("Einrichten und loslegen.")}</h1>
         <p>{tr("Dein Administratorkonto ist bereit. Verbinde jetzt, was du verwenden möchtest.")}</p>
         <DeviceSetupLink />
-        <ol>{steps.map((label, i) => <li key={label} aria-current={progress?.step === i ? "step" : undefined}><span>{progress && progress.step > i ? <Check size={16}/> : i + 1}</span>{tr(label)}</li>)}</ol>
+        <ol>{steps.map((label, i) => <li key={label} aria-current={progress?.step === i ? "step" : undefined}><span>{progress && progress.step > i && made[i] ? <Check size={16}/> : i + 1}</span>{tr(label)}</li>)}</ol>
         <p className="muted">{tr("Du kannst jeden Schritt später in den Einstellungen ergänzen. Dein Fortschritt bleibt auf diesem Server gespeichert.")}</p>
       </aside>
       <section className="installation-body" aria-busy={busy}>

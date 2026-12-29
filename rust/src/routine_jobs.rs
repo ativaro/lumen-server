@@ -76,7 +76,7 @@ struct Input {
     places: Option<usize>,
 }
 
-pub(crate) async fn internal(
+pub async fn internal(
     State(db): State<Database>,
     request: Request,
 ) -> Result<ResponseJson<Value>, ApiError> {
@@ -289,7 +289,7 @@ async fn due(
         // An unconfirmed wake must leave neither a task nor an outbox entry.
         // Pause only this occurrence after rollback. A concurrent edit, stop or
         // successful start takes precedence. Busy and transient errors can retry.
-        Err(ApiError(StatusCode::FORBIDDEN, why)) if row["origin"] == "lumen" => {
+        Err(ApiError(StatusCode::FORBIDDEN, _)) if row["origin"] == "lumen" => {
             tx.rollback().await?;
             let mut retry = db.mcp_actor(actor).await?;
             let current: Option<Uuid> = sqlx::query_scalar(
@@ -303,10 +303,9 @@ async fn due(
             .fetch_optional(retry.connection())
             .await?;
             if current.is_some() {
-                let why = unconfirmed(why);
-                policy::pause(&mut retry, &row, why).await?;
+                policy::pause(&mut retry, &row, UNCONFIRMED).await?;
                 let title = format!("„{}“ angehalten", row["name"].as_str().unwrap_or_default());
-                crate::wake::stopped_notice(&mut retry, id, &title, why, "stopped").await?;
+                crate::wake::stopped_notice(&mut retry, id, &title, UNCONFIRMED, "stopped").await?;
             }
             retry.commit().await?;
             return Ok(0);
@@ -317,16 +316,7 @@ async fn due(
     Ok(usize::from(queued))
 }
 
-/// What she reads of a wake that may not start: the reason where there is one of its own.
-pub(crate) fn unconfirmed(why: &'static str) -> &'static str {
-    if why == crate::wake::CUT_OFF {
-        why
-    } else {
-        UNCONFIRMED
-    }
-}
-
-const UNCONFIRMED: &str = "Lumen konnte die Berechtigung für dieses Wecken nicht mehr bestätigen. Prüfe den Auftrag und richte das Wecken bei Bedarf neu ein.";
+pub(crate) const UNCONFIRMED: &str = "Lumen konnte die Berechtigung für dieses Wecken nicht mehr bestätigen. Prüfe den Auftrag und richte das Wecken bei Bedarf neu ein.";
 
 pub(crate) fn busy(error: &sqlx::Error) -> bool {
     error
@@ -781,7 +771,7 @@ pub(crate) async fn external(
                     External::Duplicate
                 }
             }
-            crate::wake::Hold::Over | crate::wake::Hold::Idle => {
+            crate::wake::Hold::Over | crate::wake::Hold::Idle | crate::wake::Hold::Cut => {
                 crate::wake::hold(tx, id, hold).await?;
                 External::Closed
             }

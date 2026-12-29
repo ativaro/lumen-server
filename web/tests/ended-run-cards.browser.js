@@ -13,7 +13,7 @@ async (page, screenshot) => {
   const id = n => '90000000-0000-4000-8000-00000000000' + n;
   const run = (n, state, more = {}) => ({ task: id(n), key: 'k' + n, message: null, created, state, question: 'Frage ' + n, error: null, result: null, steps: 0, waiting: 0, woken: false, about: null, cards: [], revision: null, retried: false, ...more });
   const step = (task, state, title, more = {}) => ({ id: 'a' + task + title, task_id: id(task), title, why: [], step: { kind: 'tool', tool: 'lumen_notes_create', arguments: { title: 'Zettel', body: 'Text' }, back: 'notes_trash' }, names: {}, state, error: '', can_decide: state === 'proposed', can_undo: false, ...more });
-  let steps, answered, held, asks = [];
+  let steps, answered, held, asks = [], withdraws = false;
   const ask = { id: 'card-1', title: 'Nachricht an „Kantine“ senden?', body: 'Komme um acht.', together: true };
   page.on('pageerror', e => errors.push(e.message));
   await page.addInitScript(() => localStorage.setItem('lumen-language', 'de'));
@@ -32,12 +32,12 @@ async (page, screenshot) => {
     ] });
     if (path.endsWith('/read') && method === 'POST') return send({ id: chat });
     if (path === '/api/acts') return send(steps.filter(row => (url.searchParams.get('tasks') ?? '').split(',').includes(row.task_id)));
-    if (path === '/api/acts/decision' && method === 'POST') { held = request.postDataJSON(); steps = steps.map(row => held.ids.includes(row.id) ? { ...row, state: 'done', can_decide: false } : row); return send([]); }
+    if (path === '/api/acts/decision' && method === 'POST') { held = request.postDataJSON(); steps = steps.map(row => held.ids.includes(row.id) ? { ...row, ...withdraws ? { state: 'declined', withdrawn: true, error: 'Von Lumen zurückgezogen.' } : { state: 'done' }, can_decide: false } : row); return send([]); }
     if (path === '/api/tasks/' + id(2) + '/tool-approvals') return send(answered ? [] : [{ ...ask, together: true }]);
     if (path === '/api/tasks/' + turn.id + '/tool-approvals') return send(asks);
     if (path.endsWith('/approvals/tool/card-1') && method === 'POST') { answered = request.postDataJSON(); return send({ state: 'queued' }); }
     if (path === '/api/tasks') return send([turn]);
-    if (path === '/api/tasks/' + turn.id) return send({ ...turn, asks_before: [{ id: id(1), state: before }] });
+    if (path === '/api/tasks/' + turn.id) return send({ ...turn, asks_before: before ? [{ id: id(1), state: before }] : [] });
     if (path === '/api/conversations') return send({ items: [turn], next: null });
     if (path === '/api/conversations/' + turn.conversation_id) return send(turn);
     if (path === '/api/tasks/' + turn.id + '/history') return send(turn.parent_id ? [{ id: turn.parent_id, state: 'failed', prompt: 'Leg den Zettel an.', result: '' }] : []);
@@ -108,6 +108,66 @@ async (page, screenshot) => {
       await page.getByText(turn.error).first().waitFor({ timeout: 20000 });
       await page.getByText(ask.title).waitFor({ state: 'detached', timeout: 4000 });
       await shot(width + '-waiting-then-failed');
+    });
+
+    // She writes while a card waits: what waits of it moves to the run that goes on (`acts.rs` `join_cards`). The card
+    // above reads its steps again, goes with its heading once nothing is left, and keeps what she answered there.
+    for (const [name, answered] of [['a moved card', []], ['a moved card beside an answered step', [step(1, 'done', 'Mappe anlegen', { can_undo: true })]]]) await check(width + ' ' + name, async () => {
+      steps = [step(1, 'proposed', 'Notiz anlegen'), ...answered]; asks = []; before = 'completed';
+      turn = { ...task, parent_id: id(1), state: 'running', result: null };
+      await page.goto(origin + '/?app=conversations&task=' + turn.id);
+      const heading = page.getByText('Aus einem früheren Lauf'), asked = page.getByText('Soll ich das tun?');
+      await heading.waitFor({ timeout: 10000 });
+      await asked.waitFor({ timeout: 4000 });
+      steps = [{ ...steps[0], task_id: turn.id }, ...answered]; before = null; turn = { ...turn, state: 'completed', result: 'Gern.', revision: 2 };
+      await page.getByText('Gern.').first().waitFor({ timeout: 20000 });
+      await page.waitForTimeout(500);
+      assert(await asked.count() === 1, 'the same step on ' + await asked.count() + ' cards');
+      assert(await heading.isVisible() === !!answered.length, answered.length ? 'the answered step lost its heading' : 'a heading over nothing');
+      if (answered.length) {
+        await page.getByText('Erledigt: Mappe anlegen', { exact: false }).waitFor({ timeout: 4000 });
+        assert(await page.getByRole('button', { name: 'Zurücknehmen' }).isVisible(), 'no way back');
+      }
+      await shot(width + '-' + name.replace(/ /g, '-'));
+    });
+
+    // Lumen withdrew the step while her card stood open: her yes does nothing, and the card says what was withdrawn.
+    await check(width + ' withdrawn under an open card', async () => {
+      steps = [step(9, 'proposed', 'Notiz anlegen')]; asks = []; held = undefined; turn = task; withdraws = true;
+      await page.goto(origin + '/?app=conversations&task=' + turn.id);
+      await page.getByRole('button', { name: 'Erlauben', exact: true }).click({ timeout: 10000 });
+      await page.getByText('Zurückgezogen: Notiz anlegen').waitFor({ timeout: 4000 });
+      assert(held?.allow === true && await page.getByText('Soll ich das tun?').count() === 0, 'the card still asks');
+      await shot(width + '-withdrawn');
+      withdraws = false;
+    });
+
+    // Lumen withdrew it in a later turn: that turn says so, also the one her yes woke, which alone keeps what she made.
+    for (const [name, more] of [['a follow-up', {}], ['a woken turn', { woken: true }]]) await check(width + ' withdrawn before ' + name, async () => {
+      // The other one that turn took back itself, before she wrote again: it is said there and not here.
+      steps = [step(1, 'declined', 'Notiz anlegen', { withdrawn: true, decided: new Date().toISOString() }), step(1, 'done', 'Mappe anlegen'),
+        step(1, 'declined', 'Zettel anlegen', { withdrawn: true, decided: new Date(Date.parse(created) - 60000).toISOString() })];
+      before = null; turn = { ...task, parent_id: id(1), ...more };
+      await page.goto(origin + '/?app=conversations&task=' + turn.id);
+      await page.getByText('Zurückgezogen: Notiz anlegen').waitFor({ timeout: 10000 });
+      assert(await page.getByText('Erledigt: Mappe anlegen', { exact: false }).count() === (turn.woken ? 1 : 0), 'what she made before');
+      assert(await page.getByText('Zettel anlegen').count() === 0, 'what the turn before took back itself');
+      await shot(width + '-withdrawn-before-' + name.split(' ')[1]);
+    });
+
+    // Withdrawn while its card stands in the column of the chat: the card goes without a tap of hers.
+    await check(width + ' withdrawn under the card in the chat', async () => {
+      steps = [step(1, 'proposed', 'Notiz anlegen')]; answered = undefined;
+      await page.goto(origin + '/?app=chat&chat=' + chat);
+      await page.getByRole('button', { name: 'Lumen öffnen' }).click();
+      const side = page.locator('.ch-side[aria-label=Lumen]');
+      const card = side.locator('article.approval-card', { hasText: 'Notiz anlegen' });
+      await card.waitFor({ timeout: 10000 });
+      steps = [step(1, 'declined', 'Notiz anlegen', { withdrawn: true })];
+      // The page reads the chat again, as after any news of it.
+      await page.evaluate(() => window.dispatchEvent(new Event('lumen:steps-decided')));
+      await side.getByText('Zurückgezogen: Notiz anlegen').waitFor({ timeout: 6000 });
+      assert(await card.count() === 0, 'the card still asks');
     });
   }
   if (errors.length) failures.push('Page errors: ' + errors.join('; '));

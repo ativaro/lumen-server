@@ -212,13 +212,16 @@ conversation once that is done (while it still works, a new conversation begins)
 nothing: what was closed to Lumen in that chat stays closed to it until they ask from there themselves
 (`chat::asked_here`, `tests/test_chat_jobs.py`, `web/tests/chat-job.browser.js`). After they leave the chat, the
 notification leads to the task again. An image opens large in the chat, with “Save” and “Close” (the image view of
-Photos, `web/tests/chat-stage1.browser.js`).
+Photos, `web/tests/chat-stage1.browser.js`), and steps through the other pictures of the messages the chat has loaded,
+in their order, by arrow keys, buttons or a swipe (`web/tests/chat-pictures.browser.js`); taken-back messages and Drive
+pictures the person may not see are not among them.
 
 In a group, the menu of a message has “Reply” and “Reply in thread” side by side. “Reply”
 quotes the message in the chat. “Reply in thread” opens its thread with the input active: the first message and
 all replies to it, including replies to replies. In the chat there is one line per thread at the newest reply (beginning
 of the first message, who wrote what last, number of replies, “new” and, on a mention, “@”), and under
-the first message the number. A tap opens the thread at that place in the chat, with the same input; “Back”
+the first message the number. A tap opens the thread at that place in the chat, with the same input, at its first
+unread answer (with its own “New from here” line), else at its end; “Back”
 leads to the place in the chat. What is written there, also a question to Lumen, belongs to the thread and is visible to everyone in
 the group; “Reply” quotes there within the same thread. Whoever quotes the first message of a thread in the chat
 writes into the chat. Search, pinned items, “Shared” and the address of a message open its thread at it.
@@ -228,6 +231,11 @@ One-to-one chats and the guest page have no threads; there it stays with the quo
 message belongs in the thread is said by the sender (`in_thread` when sending); the database sets the number when
 saving (migration 445), earlier replies stay where they are (`tests/test_chat_threads.py`,
 `web/tests/chat-threads.browser.js`).
+
+A chat with more unread messages than one portion opens at “New from here”. Whoever reads to the end of what is
+loaded gets the next messages by themselves, below, without the page moving, and only what was on the screen counts as
+read; this works the same after a jump to an old message. “Load newer messages” stays for the keyboard and for a read
+that failed. Older messages still come with “Load older messages” (`web/tests/chat-far-unread.browser.js`).
 
 A message of your own stands in the chat immediately when sent, with a clock (“sending”), afterwards with ticks. If the server does not
 accept it, “Send again” and “Discard” stand under it; sending again stores nothing twice (`client_key`). The
@@ -251,6 +259,11 @@ where it is and the same file continues there. If “Cancel” is pressed at the
 completing the file, it stays in Drive and nothing is sent (`web/src/drive-upload.ts`, probe
 `web/tests/chat-upload.browser.js`).
 
+A question to Lumen for yourself alone with a file from the device shows the same bar, percentage and “Cancel” in
+Lumen’s column while the file is on its way. “Cancel” takes that file out of the question; your words and the other
+attachments stay together in the column, where you can ask again or discard them, and nothing is asked until you do.
+“Change” is offered once no file from the device is left to upload (`web/tests/chat-lumen-unasked.browser.js`).
+
 Without a connection nothing is rejected: the message waits with a clock (“Waiting for the connection; it then goes by
 itself.”), can be changed and discarded for that long and goes out by itself, with the same `client_key`, so at most
 once. What is not yet on the server the browser keeps on this device, file and voice message too
@@ -264,7 +277,7 @@ local copies of the messages. Once a chat is in the list, Send and Enter work ev
 is loading. New messages wait behind the restored outbox. Only a valid message number or task ID
 confirms delivery. For a correction the server must also confirm the new words, either in the receipt
 or in the history under the same key. The outbox shows the message until the chat shows it in its place. A private question
-waits only in Lumen’s column. The list alone never marks messages as read.
+waits only in Lumen’s column. The list alone never marks messages as read, apart from “Completed” under “What needs me?”.
 For missing images, files and further messages the browser needs the connection.
 
 Before sending, text, links and reply reference stay per account and chat on the device. Chosen files,
@@ -366,9 +379,12 @@ the owner's earlier versions are the way back, not a button at the card. The ver
 
 “Shared” in the info of a chat is the list of its messages with a file or link, newest first, 30
 messages per portion, each entry with a jump to the message (`GET /api/chats/{chat}/shared?before=<seq>`, right “Chat
-& Meet”). Every entry is the same card as on the message: what you may not see or what has ended stands as a
+& Meet”). A picture opens large first: the viewer steps through the pictures of the entries read so far, in the
+list's order, and “Show in chat” leads to the message of the one shown. Every entry is the same card as on the message: what you may not see or what has ended stands as a
 locked card without title. Taken-back messages are missing, whoever joined later does not see older ones, guests do not have the
-list. Voice messages are not in it.
+list. Voice messages are not in it. On a phone the info makes way for the message you jump to; “Back to “Shared””
+above the input and the phone’s “Back” lead into the list again, at the same place, with what had been read
+(`web/tests/chat-read.browser.js`).
 
 @Lumen reads the same in this chat with `lumen_chat_read` (`number` of the message and `item`, as they appear under `readable`
 on the message). Of a file it gets the text that the document reader finds (of an image the words
@@ -485,9 +501,11 @@ instead a separate notification that leads to the mention. Reading settles each 
 it covers remains unread. Leaving, editing and withdrawing can also clear it. Viewing the chat settles
 a mention added to words already read. Writing in a chat or thread, replying from a notification and sending
 through Lumen advance the read mark only when no unread message from someone else would be skipped.
-Writing alone never settles notifications. Jumping to a message or to the newest page leaves unread
-messages alone, as do gaps above the page and unread replies hidden behind a thread preview. Open the
-thread to see its replies. The browser reports an individual Lumen answer when it comes into view.
+Writing alone never settles notifications. Except with “Completed” under “What needs me?”, what was never on the
+screen stays unread: what a jump, a dragged scroll bar or a very wide swipe skipped, gaps above the page and unread
+replies hidden behind a thread preview (open the thread to see them). What ran through the screen counts as read, however fast it was scrolled; there is
+no minimum time. Where more arrives at once than the screen holds, whoever stood at the end is taken along only
+so far that the first unseen message stays in view. The browser reports an individual Lumen answer when it comes into view.
 Fetching a chat in the background does not clear the notification. Own messages, withdrawals and
 system notes never count as unread. A private question to Lumen does not read the chat.
 To the iPhone, into the
@@ -498,6 +516,14 @@ a thread. A group is made quiet with “Mute”: it then only speaks up when som
 
 Tapping the notification about new messages opens the chat at “New from here” when unread messages stand before the
 newest one (`origin.new`, `message=new`); a mention and a notification about a Lumen answer lead to their message.
+
+**Left unread.** “Mark as unread” in the menu of a message and in the info of a chat keeps a chat for later
+(`POST /api/chats/{chat}/read` with `{"unread": true}`, migration 489, `chat_members.left_unread`). With nothing new in
+it the chat counts as one in the person's list and at “Chat & Meet”, also on older apps; muted and archived chats count
+for no badge as before. It is a switch of her own: the read mark and with it everybody's ticks stay, nobody else learns
+of it, no notification arises, it is not listed under “What needs me?”, and Lumen reads no new message in it. It goes
+when she opens the chat again, writes there or says “Mark as read” (`{"unread": false}`, or a read `{"seq": …}` as older
+apps send it on opening); a browser that has the chat open sends `"stays": true` with its reads and leaves it standing.
 
 **Archive.** “Archive” in the info of a chat takes it out of one person's list, like “Mute” a switch of their own
 (`POST /api/chats/{chat}/archive`, migration 474): nothing is deleted and nobody else notices. Archived chats stand
@@ -536,11 +562,46 @@ verifies LiveKit's reports. The addresses accept browsers and paired devices wit
 
 A meeting belongs to a chat (migration 293, `chat_meetings.rs`): “Start meeting” opens the lobby,
 it arises only on joining, one per chat at a time; “Schedule” creates one for a time, cancelling means ending.
+While a meeting of the chat is on, starting leads into it and rings nobody again (`chat_meetings::running`): one begun at
+once and not ended, or a scheduled one whose time has come and lasts (30 minutes), or longer while LiveKit names
+somebody in its room. The page then offers only “Join”; before that time and afterwards “Start meeting” begins its own.
 The others get a notification, unless they have muted the chat. Every member may join.
 Whoever invited or manages the group ends it for everyone, renews the guest link, mutes and removes.
 During the meeting the group's chat is its side view. It ends through “End for everyone”; one started at once
 also through LiveKit's report that the room is empty, a scheduled one that way only if its time is reached
 and something was transcribed. Otherwise it drops off one day after the start or the scheduled time.
+
+**When its time comes** (`chat_meetings.rs`, a step of the worker's clock; migration 487, `chat_meetings.begun`). Everyone
+in the chat with an account gets one notification, also who scheduled it, without switching anything on: “The meeting in
+“…” has started”, in a one-to-one conversation “Your meeting with … has started”; a title of the meeting is the text below
+it. It takes the place of the invitation and goes to the phone at once; it does not ring, and quiet hours and “Quiet
+until” hold as usual. Who is a member and has not muted the chat is decided at that moment, so a move, a cancellation,
+muting, leaving and joining later need nothing of their own; guests get none. Left out is who is in the room already
+(where LiveKit answers within two seconds) and whom the calendar's reminder of this time calls: the one a minute
+before, delivered to the phone at once or after their quiet time. It does not count while “Quiet until” still holds it
+back and this notification would reach the phone because the chat gets through. Any other reminder of this time (kept in Lumen, sent in a digest, set
+earlier) is marked done when this notification takes its place, so nobody is told twice and one card stays open. A
+server that was off says it while the appointment still lasts (30 minutes), after that no more. Who said they are not
+coming is left out, and who scheduled it too once all the others said so, unless a guest is in the chat or someone
+else is in the room already (below). Meetings whose time had
+passed before the update are not called together. The card in the chat shows “has started” with “Join” as its main
+button, on an open page by itself at the time.
+
+**Who is coming** (`chat_meetings::answer`, migration 490, `meeting_answers`, `POST /api/meetings/{meeting}/answer`).
+Until a scheduled meeting begins, every member of the chat answers on its card with “I’m coming” or “I’m not coming”, and
+may change that; the card shows everyone “Coming · Not coming · No answer” with the names (members with an active
+account). Who scheduled it counts as coming and has no buttons. Only “not coming” tells anyone, and only them: one
+notification under the meeting’s key that names the latest person who said so, renewed by a new no and taken back or
+rewritten when that person comes after all; it follows their delivery choice, quiet hours and muting, and the hint on a
+locked screen names nobody. “I’m coming” tells nobody. “Not coming” puts this person’s appointment of the
+meeting into the calendar’s trash, “I’m coming” makes sure it stands at the meeting’s time, also for someone who joined
+the chat later; an appointment that stands stays as it is. A calendar that cannot follow leaves the answer in place, and
+the card says so. The page sends back the time it showed, so an answer to a moved meeting is refused. Moving the meeting
+opens every answer again and gives back the appointment to whoever had said no; leaving the chat takes the answer along.
+Before the reminder minute, every way to the meeting (notification, “Open meeting” in the calendar) ends at its card in
+the chat, from then on at the lobby. Guests see and answer nothing. Lumen reads the answers with `lumen_chat_read`
+(`meetings`; not where a guest reads along) and answers with `lumen_chat_write` (`meeting` with `id` and `coming`), each
+time only after the person allowed the card; moved since she looked, she is asked again.
 
 **Event in the calendar** (`chat_meeting_dates.rs`, no new timer, no table). “Schedule” creates, for every member of the
 chat with an account, an ordinary appointment in their own calendar, also for the person scheduling and also with the chat
@@ -549,23 +610,26 @@ is in the first calendar not hidden that the person created themselves; if they 
 “Calendar” arises. It carries the title of the meeting (without a title “Meeting”), the start, 30 minutes duration (a meeting
 has no end), in the person's time zone and in their language, and the calendar's reminder with one minute
 lead time, the smallest value it knows (0 means “off” there). It comes, like every appointment reminder, only where the person
-has switched appointment reminders on (default: off); their setting is not changed by this. The payload contains
+has switched appointment reminders on (default: off); their setting is not changed by this. It reaches a phone only as the
+person has set up reminders, and only then stands in place of “has started” (above). The payload contains
 `_meeting` (chat and meeting), and the calendar outputs it as `meeting`: in the appointment, “Open meeting” leads
 back, in the meeting card of the chat, “Event in the calendar” (`date` in `GET /api/meetings`) leads to the appointment. The
 identifier of the appointment is derived from meeting and person; the same request again creates nothing twice. If
 someone cancels the meeting before its time begins, or someone leaves or loses the group, this person's appointment
-goes into the calendar's trash (restorable there). A meeting that has begun leaves its appointment
+goes into the calendar's trash (restorable there). Who leaves or loses the group also has
+the notifications of its meetings marked done. A meeting that has begun leaves its appointment
 in place. An error in one calendar leaves the meeting and the invitation in the chat intact. The scheduling
 dialog names the people whose calendar entries failed (`calendar_failed`). When Lumen schedules the meeting
 after approval, the organizer sees those names in the private response and receipt. They are never part
-of the shared invitation. There is no automatic retry. There is no declining an invitation.
-Whoever joins the chat later gets no appointment.
+of the shared invitation. There is no automatic retry. Whoever joins the chat later gets an appointment only by
+answering “I’m coming” (above).
 
 The organizer can move a scheduled meeting by moving the original single, timed appointment to another
 future time. The chat card and reminders follow the move, and the other members are told each time
 unless they have muted the chat. The start time is shared, but each person
 keeps their own duration, even when the organizer changes theirs first. Other members' copies follow
-only if they are still single, timed appointments at the previous meeting start and outside the trash.
+only if they are still single, timed appointments at the previous meeting start and outside the trash. Only who had said
+they are not coming gets theirs back out of the trash, at the new time; a move makes no appointment for anyone.
 The same rules apply when you take back a move. Deleting or restoring the appointment, making it a series
 or an all-day event, cancelling one occurrence or moving it into the past affects only the calendar.
 To cancel for everyone, use the meeting's cancel button in Chat.

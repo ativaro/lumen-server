@@ -155,7 +155,7 @@ fn query_uuid(uri: &Uri, name: &str) -> Result<Option<Uuid>, ApiError> {
     Ok(value)
 }
 
-pub(crate) async fn history(
+pub async fn history(
     State(db): State<Database>,
     headers: HeaderMap,
     uri: Uri,
@@ -171,7 +171,7 @@ pub(crate) async fn history(
     )))
 }
 
-pub(crate) async fn dismiss(
+pub async fn dismiss(
     State(db): State<Database>,
     Path(id): Path<String>,
     headers: HeaderMap,
@@ -205,7 +205,7 @@ pub(crate) async fn dismiss(
     Ok(Json(json!({"ok":true})))
 }
 
-pub(crate) async fn pending(
+pub async fn pending(
     State(db): State<Database>,
     headers: HeaderMap,
     uri: Uri,
@@ -396,7 +396,7 @@ async fn finish(db: &Database, tx: &mut RequestTransaction, row: &Value) -> Resu
     Ok(())
 }
 
-pub(crate) async fn preview(
+pub async fn preview(
     State(db): State<Database>,
     Path(id): Path<String>,
     headers: HeaderMap,
@@ -432,7 +432,7 @@ fn only(map: &Map<String, Value>, keys: &[&str]) -> Result<(), ApiError> {
     }
 }
 
-pub(crate) async fn progress(
+pub async fn progress(
     State(db): State<Database>,
     Path(id): Path<String>,
     headers: HeaderMap,
@@ -587,7 +587,7 @@ pub(crate) fn checked_revision(value: &str) -> bool {
             .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-pub(crate) async fn decision(
+pub async fn decision(
     State(db): State<Database>,
     Path(id): Path<String>,
     headers: HeaderMap,
@@ -706,7 +706,7 @@ fn launch_app(value: &Value) -> Result<&str, ApiError> {
     literal(&value["app"], &["system", "system_snapshot"])
 }
 
-pub(crate) async fn launch(
+pub async fn launch(
     State(db): State<Database>,
     Path(id): Path<String>,
     headers: HeaderMap,
@@ -732,7 +732,7 @@ pub(crate) async fn status_of(tx: &mut RequestTransaction, id: Uuid) -> Result<V
     Ok(row.0)
 }
 
-pub(crate) async fn action_status(
+pub async fn action_status(
     State(db): State<Database>,
     Path(id): Path<String>,
     headers: HeaderMap,
@@ -772,7 +772,7 @@ fn ids(rows: &[Value]) -> Vec<Option<Uuid>> {
     rows.iter().map(|r| uuid(&r["device_id"])).collect()
 }
 
-pub(crate) async fn diagnose(
+pub async fn diagnose(
     State(db): State<Database>,
     headers: HeaderMap,
     uri: Uri,
@@ -817,7 +817,7 @@ async fn batch(conn: &mut PgConnection, user: Uuid, id: Uuid) -> Result<Vec<Valu
     rows(conn, "SELECT to_jsonb(a)||jsonb_build_object('expired',expires<=now() AND state IN ('pending','claimed')) FROM desktop_actions a WHERE user_id=$1 AND batch_id=$2::uuid ORDER BY device_id", user, &id.to_string()).await
 }
 
-pub(crate) async fn diagnostic_status(
+pub async fn diagnostic_status(
     State(db): State<Database>,
     Path(id): Path<String>,
     headers: HeaderMap,
@@ -885,7 +885,7 @@ async fn wake_relay(conn: &mut PgConnection, relay: Uuid, user: Uuid) -> Result<
     ))
 }
 
-pub(crate) async fn configure_wake(
+pub async fn configure_wake(
     State(db): State<Database>,
     Path(id): Path<String>,
     headers: HeaderMap,
@@ -913,7 +913,7 @@ pub(crate) async fn configure_wake(
     Ok(Json(target.0))
 }
 
-pub(crate) async fn disable_wake(
+pub async fn disable_wake(
     State(db): State<Database>,
     Path(id): Path<String>,
     headers: HeaderMap,
@@ -1000,7 +1000,7 @@ pub(crate) async fn wake_as(
     Ok(row.0)
 }
 
-pub(crate) async fn wake(
+pub async fn wake(
     State(db): State<Database>,
     Path(id): Path<String>,
     headers: HeaderMap,

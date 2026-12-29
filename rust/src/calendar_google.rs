@@ -236,20 +236,21 @@ impl Client {
     }
     /// Carries an approved proposal out: 200 done, 409 or 412 nothing was changed, an error where the service may
     /// have done it. The event is read again first, and nothing is sent twice.
-    pub(crate) async fn apply(&mut self, payload: &Value) -> Result<u16, ApiError> {
-        let calendar = payload["calendar"].as_str().ok_or_else(invalid)?;
-        let path = payload["path"].as_str().ok_or_else(invalid)?;
-        if payload["provider"] != "google" {
-            return Ok(409);
-        }
-        if !path.is_empty()
-            && !self
+    /// The half of a write that changes nothing: whether an event to be changed still stands as the card read it.
+    pub(crate) async fn stands(&mut self, payload: &Value) -> bool {
+        match (payload["calendar"].as_str(), payload["path"].as_str()) {
+            _ if payload["provider"] != "google" => false,
+            (Some(_), Some("")) => true,
+            (Some(calendar), Some(path)) => self
                 .get(calendar, path)
                 .await
-                .is_ok_and(|now| now["etag"] == payload["etag"])
-        {
-            return Ok(412);
+                .is_ok_and(|now| now["etag"] == payload["etag"]),
+            _ => false,
         }
+    }
+    /// The write itself, after `stands`.
+    pub(crate) async fn apply(&mut self, payload: &Value) -> Result<u16, ApiError> {
+        let path = payload["path"].as_str().ok_or_else(invalid)?;
         let tool = if path.is_empty() {
             "create_event"
         } else {
@@ -329,13 +330,13 @@ fn event(row: &Value) -> Result<Value, ApiError> {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Connect {
+pub struct Connect {
     id: Uuid,
     service_id: Uuid,
     title: String,
 }
 /// A calendar account over one of her connections: it must offer what reading and writing take. The connection stays as it is.
-pub(crate) async fn connect(
+pub async fn connect(
     State(db): State<Database>,
     headers: HeaderMap,
     Json(body): Json<Connect>,

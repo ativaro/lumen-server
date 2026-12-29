@@ -123,7 +123,7 @@ fn login(title: &str, username: &str, password: Option<&str>) -> Result<(), ApiE
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Create {
+pub struct Create {
     id: Uuid,
     title: String,
     target_id: Uuid,
@@ -132,7 +132,7 @@ pub(crate) struct Create {
     password: String,
     store_credentials: bool,
 }
-pub(crate) async fn create(
+pub async fn create(
     State(db): State<Database>,
     headers: HeaderMap,
     Json(body): Json<Create>,
@@ -241,10 +241,7 @@ async fn insert(
         .bind(body.id).bind(owner.sql()).bind(body.title).bind(body.target_id).bind(path).bind(crate::service_config::encrypt(&cfg)?).fetch_optional(tx.connection()).await?.ok_or(conflict)?;
     Ok(public(row.0))
 }
-pub(crate) async fn list(
-    State(db): State<Database>,
-    headers: HeaderMap,
-) -> Result<Json<Value>, ApiError> {
+pub async fn list(State(db): State<Database>, headers: HeaderMap) -> Result<Json<Value>, ApiError> {
     let mut tx = calendar_shared::begin(&db, &headers, &Method::GET).await?;
     let rows = list_in(&mut tx).await?;
     tx.commit().await?;
@@ -258,7 +255,7 @@ pub(crate) async fn list_in(
         .fetch_all(tx.connection()).await?;
     Ok(rows.into_iter().map(|r| public(r.0)).collect())
 }
-pub(crate) async fn settings(
+pub async fn settings(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
@@ -279,7 +276,7 @@ pub(crate) async fn settings(
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Edit {
+pub struct Edit {
     revision: i32,
     title: String,
     target_id: Uuid,
@@ -287,7 +284,7 @@ pub(crate) struct Edit {
     username: String,
     password: Option<String>,
 }
-pub(crate) async fn edit(
+pub async fn edit(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
@@ -351,7 +348,7 @@ pub(crate) async fn edit(
     tx.commit().await?;
     Ok(Json(public(row.0)))
 }
-pub(crate) async fn revoke(
+pub async fn revoke(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
@@ -406,7 +403,7 @@ async fn discover(
         crate::calendar_remote::read(db, principal, id, None).await,
     ))
 }
-pub(crate) async fn check(
+pub async fn check(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
@@ -433,7 +430,7 @@ pub(crate) async fn check(
     tx.commit().await?;
     Ok(Json(value))
 }
-pub(crate) async fn sync(
+pub async fn sync(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,

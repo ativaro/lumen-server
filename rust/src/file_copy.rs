@@ -59,7 +59,7 @@ pub(crate) fn reserve(file: &std::fs::File, size: u64) -> Result<(), ApiError> {
     }
     Ok(())
 }
-pub(crate) async fn verified(
+pub async fn verified(
     mut original: Object,
     row: &Value,
     output: Option<std::fs::File>,
@@ -118,7 +118,7 @@ pub(crate) async fn verified(
     Ok(output)
 }
 
-pub(crate) async fn restore(
+pub async fn restore(
     State(database): State<Database>,
     Path(identity): Path<Uuid>,
     uri: Uri,
@@ -287,7 +287,7 @@ async fn copy_actor(
     }
     Ok(tx)
 }
-pub(crate) async fn copy(
+pub async fn copy(
     State(database): State<Database>,
     Path(identity): Path<Uuid>,
     request: Request,
@@ -515,7 +515,7 @@ pub(crate) async fn publish_copy(
     tx.complete_upload(&target, identity).await?;
     Ok(file_upload::public(saved))
 }
-pub(crate) async fn insert(
+pub async fn insert(
     tx: &mut RequestTransaction,
     identity: Uuid,
     name: &str,

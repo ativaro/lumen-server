@@ -10,10 +10,14 @@ pub(super) async fn command() -> Result<(), Box<dyn std::error::Error>> {
     let (day, next) = super::backup_clock::night(zone, hour, now)?;
     let mut response = json!({"day":day.to_string(),"next":next});
     if request["check"].is_object() {
-        crate::storage_admin::probe_backup(&request["check"])
-            .await
-            .map_err(|_| REJECTED)?;
-        response["checked"] = json!(true);
+        // A refusal is an answer too: the update service says its sentence. An older one reads only `checked`.
+        match crate::storage_admin::probe_backup(&request["check"]).await {
+            Ok(()) => response["checked"] = json!(true),
+            Err(cause) => {
+                response["checked"] = json!(false);
+                response["cause"] = json!(cause);
+            }
+        }
     } else if let Some(cipher) = request["cipher"].as_str() {
         let value = crate::service_config::decrypt(cipher).map_err(|_| REJECTED)?;
         if value["purpose"] != "lumen-server-backup" || !value["sheet"].is_object() {
@@ -40,13 +44,18 @@ fn problems(row: &Value, online: bool, now: i64) -> Vec<(&'static str, &'static 
             "Der Dienst für die Serversicherung ist nicht erreichbar.",
         ));
     }
-    if row["failed"] == true {
+    if row["untidy"] == true {
+        found.push((
+            "untidy",
+            "Die Serversicherung ist fertig, alte Stände sind noch nicht aufgeräumt.",
+        ));
+    } else if row["failed"] == true {
         found.push(("failed", "Die Serversicherung ist fehlgeschlagen."));
     }
     if row["gaps"] == true {
         found.push((
             "gaps",
-            "In der letzten Serversicherung fehlen Dateien oder externe Speicher.",
+            "In der letzten Serversicherung fehlt etwas oder ist beschädigt.",
         ));
     }
     if row["damaged"] == true {
@@ -61,7 +70,9 @@ fn problems(row: &Value, online: bool, now: i64) -> Vec<(&'static str, &'static 
             "Die wöchentliche Probe der Serversicherung ist fehlgeschlagen.",
         ));
     }
-    if row["warn_at"].as_i64().is_some_and(|due| now >= due) {
+    // The last backup is there while only its clean-up waits: until the next night is due nothing is overdue.
+    let saved = row["untidy"] == true && row["next"].as_i64().is_some_and(|next| now < next);
+    if !saved && row["warn_at"].as_i64().is_some_and(|due| now >= due) {
         found.push(("late", "Die Serversicherung ist überfällig."));
     }
     found
@@ -139,6 +150,23 @@ pub(super) async fn notify(db: &Database, online: bool) -> Result<(), ApiError> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    // The service keeps `failed` while old snapshots wait to be cleared; the backup itself is there.
+    #[test]
+    fn a_clean_up_that_waits_is_not_a_failed_backup() {
+        let causes = |untidy, next| {
+            let row =
+                json!({"enabled":true,"failed":true,"untidy":untidy,"warn_at":10,"next":next});
+            problems(&row, true, 20)
+                .iter()
+                .map(|found| found.0)
+                .collect::<Vec<_>>()
+        };
+        // The last backup is there: until the next night is due, nothing is overdue.
+        assert_eq!(causes(true, 30), ["untidy"]);
+        // That night has come and brought nothing yet.
+        assert_eq!(causes(true, 15), ["untidy", "late"]);
+        assert_eq!(causes(false, 30), ["failed", "late"]);
+    }
     #[test]
     fn causes_are_independent_and_clear_when_disabled() {
         let mut row =

@@ -175,7 +175,7 @@ async fn calendars(tx: &mut RequestTransaction) -> Result<Vec<Value>, ApiError> 
         .collect())
 }
 
-pub(crate) async fn catalog(
+pub async fn catalog(
     State(db): State<Database>,
     headers: HeaderMap,
     uri: Uri,
@@ -488,7 +488,7 @@ async fn asked(
     }
 }
 
-pub(crate) async fn sources(
+pub async fn sources(
     State(db): State<Database>,
     Query(params): Query<HashMap<String, String>>,
     headers: HeaderMap,
@@ -703,13 +703,11 @@ async fn input(
             crate::document_read::detail(code),
         ),
     };
-    let zone = jiff::tz::TimeZone::get(
-        source["trigger"]["timezone"]
-            .as_str()
-            .unwrap_or("Europe/Zurich"),
-    )
-    .map_err(|_| invalid())?;
-    let now = jiff::ZonedDateTime::now().with_time_zone(zone);
+    let remote = matches!(
+        source["trigger"]["kind"].as_str(),
+        Some("message" | "calendar" | "service")
+    );
+    let now = crate::code_workflow::condition_time(&mut tx, proof.entry, source, remote).await?;
     let mut output =
         json!({"weekday":now.weekday().to_monday_zero_offset(),"hour":now.hour(),"success":true});
     for key in [
@@ -724,10 +722,7 @@ async fn input(
             output[key] = value.clone();
         }
     }
-    if matches!(
-        source["trigger"]["kind"].as_str(),
-        Some("message" | "calendar" | "service")
-    ) {
+    if remote {
         let seen =
             crate::code_workflow::event_lookup(&mut tx, source, &Value::Null, principal).await?;
         let snapshot = match seen {
@@ -742,7 +737,6 @@ async fn input(
                 value
             }
         };
-        let now = jiff::ZonedDateTime::now().with_time_zone(jiff::tz::TimeZone::UTC);
         output = snapshot["data"].clone();
         output["weekday"] = json!(now.weekday().to_monday_zero_offset());
         output["hour"] = json!(now.hour());
@@ -818,7 +812,7 @@ async fn input(
 }
 
 /// Explain mode never qualifies a trigger; run mode starts the ordinary saved test run.
-pub(crate) async fn test(
+pub async fn test(
     State(db): State<Database>,
     Path(id): Path<String>,
     request: Request,
@@ -991,7 +985,7 @@ struct Fence {
     run: Uuid,
 }
 /// The Python worker guard of a typed run's child task: its event source still holds.
-pub(crate) async fn internal(
+pub async fn internal(
     State(db): State<Database>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {

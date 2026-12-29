@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use sqlx::types::Json as SqlJson;
 use uuid::Uuid;
 
-pub(crate) async fn organize(
+pub async fn organize(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     request: Request,
@@ -104,7 +104,7 @@ pub(crate) async fn organize_in(
     )
 }
 
-pub(crate) async fn account(tx: &mut RequestTransaction, id: Uuid) -> Result<(), ApiError> {
+pub async fn account(tx: &mut RequestTransaction, id: Uuid) -> Result<(), ApiError> {
     sqlx::query("SELECT lumen_lock_inbox_task($1)")
         .bind(crate::task_read::device(tx))
         .execute(tx.connection())
@@ -134,7 +134,7 @@ pub(crate) fn organized_before<'a>(
         .collect()
 }
 
-pub(crate) async fn reference(
+pub async fn reference(
     tx: &mut RequestTransaction,
     id: Uuid,
     write: bool,
@@ -204,7 +204,7 @@ async fn begin(db: &Database, headers: &HeaderMap) -> Result<RequestTransaction,
         .begin(headers, &Method::GET, Scope::Area("inbox"))
         .await?)
 }
-pub(crate) async fn read_reference(
+pub async fn read_reference(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
@@ -216,7 +216,7 @@ pub(crate) async fn read_reference(
     tx.commit().await?;
     Ok(Json(result))
 }
-pub(crate) async fn read(
+pub async fn read(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
@@ -270,12 +270,12 @@ pub(crate) fn page(
     ))
 }
 #[derive(Deserialize)]
-pub(crate) struct Ahead {
+pub struct Ahead {
     ids: String,
 }
 /// Up to eight listed messages of one folder, read in one mailbox session, so that opening one of them
 /// afterwards needs no mailbox. Rights are those of reading each message alone; nothing is marked read.
-pub(crate) async fn ahead(
+pub async fn ahead(
     State(db): State<Database>,
     headers: HeaderMap,
     Query(query): Query<Ahead>,
@@ -316,12 +316,12 @@ pub(crate) async fn ahead(
     Ok(Json(json!({"messages":messages})))
 }
 #[derive(Deserialize)]
-pub(crate) struct Organization {
+pub struct Organization {
     view: String,
     after: Option<Uuid>,
     label: Option<String>,
 }
-pub(crate) async fn organized(
+pub async fn organized(
     State(db): State<Database>,
     headers: HeaderMap,
     Query(query): Query<Organization>,
@@ -372,10 +372,10 @@ pub(crate) async fn organized_in(
     Ok(result)
 }
 #[derive(Deserialize)]
-pub(crate) struct Labels {
+pub struct Labels {
     account: Option<Uuid>,
 }
-pub(crate) async fn labels(
+pub async fn labels(
     State(db): State<Database>,
     headers: HeaderMap,
     Query(query): Query<Labels>,
@@ -386,7 +386,7 @@ pub(crate) async fn labels(
     Ok(Json(value))
 }
 /// Shared by the HTTP route and paired MCP; the caller commits.
-pub(crate) async fn labels_in(
+pub async fn labels_in(
     tx: &mut RequestTransaction,
     account_id: Option<Uuid>,
 ) -> Result<Value, ApiError> {
@@ -421,7 +421,7 @@ pub(crate) fn sent_time(value: &Value) -> i128 {
         .map(|time| i128::from(time.to_timestamp()) * 1_000_000_000)
         .unwrap_or(0)
 }
-pub(crate) async fn thread(
+pub async fn thread(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
@@ -438,7 +438,7 @@ pub(crate) async fn thread(
 }
 /// Where a referenced mail lies if a service connection carries its mailbox: Google then tells the conversation,
 /// with no transaction open.
-pub(crate) async fn carried(
+pub async fn carried(
     tx: &mut RequestTransaction,
     id: Uuid,
 ) -> Result<Option<(Uuid, crate::mail_transport::MessagePage)>, ApiError> {
@@ -446,7 +446,7 @@ pub(crate) async fn carried(
     let carried = crate::mail_google::carries(tx, account).await?;
     Ok(carried.then_some((account, page)))
 }
-pub(crate) async fn carried_thread(
+pub async fn carried_thread(
     db: &Database,
     principal: crate::mail_folders::Principal<'_>,
     account: Uuid,
@@ -463,7 +463,7 @@ pub(crate) async fn carried_thread(
     )
 }
 /// Shared by the HTTP route and paired MCP; the caller commits.
-pub(crate) async fn thread_in(tx: &mut RequestTransaction, id: Uuid) -> Result<Value, ApiError> {
+pub async fn thread_in(tx: &mut RequestTransaction, id: Uuid) -> Result<Value, ApiError> {
     let selected = reference(tx, id, false).await?;
     let account = selected["account_id"]
         .as_str()

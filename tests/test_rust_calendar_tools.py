@@ -25,7 +25,7 @@ def invoke(task, name, arguments, call=None):
     return assistant_tools.invoke(task, name, arguments, call or receipt(task, name, arguments))
 
 
-def test_native_calendar_task_read_search_and_reviewed_proposal(drive_tools):
+def test_native_calendar_task_read_search_and_changes(drive_tools):
     owner, user = account()
     identity = owner.post("/api/calendar/local", json={"id": str(uuid4()), "title": "Tool calendar"}).json()[
         "id"
@@ -48,22 +48,21 @@ def test_native_calendar_task_read_search_and_reviewed_proposal(drive_tools):
     assert invoke(task, "lumen_inbox_calendar_availability", {"filters": filters})["complete"]
     args = {
         "calendar_id": identity,
-        "title": "Reviewed task proposal",
+        "title": "Task appointment",
         "start": "2026-11-01T08:00:00Z",
         "end": "2026-11-01T09:00:00Z",
     }
+    # A run that has read her calendar waits for her; one that read nothing writes at once.
+    task = running(owner, user)
     call = receipt(task, "lumen_inbox_calendar_propose", args)
-    proposed = invoke(task, "lumen_inbox_calendar_propose", args, call)
-    assert proposed["state"] == "pending" and proposed["id"] == str(call)
-    assert invoke(task, "lumen_inbox_calendar_propose", args, call) == proposed
+    added = invoke(task, "lumen_inbox_calendar_propose", args, call)
+    assert added["id"] == str(call) and added["revision"] == 1
+    assert invoke(task, "lumen_inbox_calendar_propose", args, call) == added
     with connection(user["id"]) as db:
-        assert db.execute("SELECT count(*) n FROM inbox_calendar_events").fetchone()["n"] == 1
-    change = {
-        "calendar_id": identity,
-        "change": {"request_id": str(uuid4()), "event": {**event, "revision": 1, "title": "Reviewed edit"}},
-    }
-    edited = invoke(task, "lumen_inbox_calendar_edit", change)
-    assert edited["state"] == "pending" and edited["before"]["title"] == event["title"]
+        assert db.execute("SELECT count(*) n FROM inbox_calendar_events").fetchone()["n"] == 2
+    change = {"calendar_id": identity, "change": {"event": {**event, "revision": 1, "title": "Reviewed edit"}}}
+    assert invoke(task, "lumen_inbox_calendar_edit", change)["revision"] == 2
+    assert owner.get("/api/calendar/local/" + identity + "/events/" + event["id"]).json()["title"] == "Reviewed edit"
     other, foreign = account()
     denied = running(other, foreign)
     with pytest.raises(HTTPException) as failure:
@@ -75,7 +74,7 @@ def test_native_calendar_task_read_search_and_reviewed_proposal(drive_tools):
     assert failure.value.status_code == 404
 
 
-def test_native_calendar_device_permissions_and_proposal_without_task(drive_tools):
+def test_native_calendar_device_permissions_and_no_change_without_task(drive_tools):
     owner, _ = account()
     identity = owner.post(
         "/api/calendar/local", json={"id": str(uuid4()), "title": "Device calendar"}
@@ -84,10 +83,9 @@ def test_native_calendar_device_permissions_and_proposal_without_task(drive_tool
     context = mcp.caller.set(token_user(device["token"]))
     try:
         assert [row["id"] for row in mcp.lumen_inbox_calendars()] == [identity]
-        proposed = mcp.lumen_inbox_calendar_propose(
-            str(uuid4()), identity, "From MCP", "2026-11-02", "2026-11-03"
-        )
-        assert proposed["state"] == "pending" and proposed["after"]["start"] == "2026-11-02"
+        with pytest.raises(HTTPException) as refused:
+            mcp.lumen_inbox_calendar_propose(str(uuid4()), identity, "From MCP", "2026-11-02", "2026-11-03")
+        assert refused.value.status_code == 403
         assert mcp.lumen_inbox_calendar_events(identity, "2026-11-01", "2026-11-04")["items"] == []
         owner.put(
             "/api/devices/" + device["id"] + "/permissions", json={"capabilities": []}
@@ -99,7 +97,7 @@ def test_native_calendar_device_permissions_and_proposal_without_task(drive_tool
         mcp.caller.reset(context)
 
 
-def test_native_connected_tools_use_real_provider_and_leave_effect_pending(calendar_account, drive_tools):
+def test_native_connected_tools_use_real_provider_and_change_nothing_without_task(calendar_account, drive_tools):
     owner, user, saved, peer = calendar_account
     task = running(owner, user)
     assert [row["id"] for row in invoke(task, "lumen_calendar_accounts", {})] == [saved["id"]]
@@ -112,11 +110,9 @@ def test_native_connected_tools_use_real_provider_and_leave_effect_pending(calen
     try:
         rows = mcp.lumen_calendar_events(saved["id"], "/cal/", "2026-10-01", "2026-11-01")
         assert rows and rows[0]["title"] == "Expanded occurrence"
-        proposed = mcp.lumen_calendar_propose(
-            str(uuid4()), saved["id"], "/cal/", "Pending only", "2026-11-02", "2026-11-03"
-        )
-        assert proposed["state"] == "pending"
-        assert not peer["writes"]
+        with pytest.raises(HTTPException) as refused:
+            mcp.lumen_calendar_propose(str(uuid4()), saved["id"], "/cal/", "From MCP", "2026-11-02", "2026-11-03")
+        assert refused.value.status_code == 403 and not peer["writes"]
     finally:
         mcp.caller.reset(context)
 

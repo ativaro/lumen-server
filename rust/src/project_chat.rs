@@ -112,10 +112,7 @@ pub(crate) async fn shared(tx: &mut RequestTransaction, task: Uuid) -> Result<bo
     Ok(readers(tx, task).await?.others())
 }
 
-pub(crate) async fn lookup(
-    tx: &mut RequestTransaction,
-    parent: Uuid,
-) -> Result<Option<Value>, ApiError> {
+pub async fn lookup(tx: &mut RequestTransaction, parent: Uuid) -> Result<Option<Value>, ApiError> {
     Ok(sqlx::query_scalar::<_, Json<Value>>(
         "SELECT to_jsonb(p) FROM project_chat_contexts p WHERE task_id=$1",
     )
@@ -141,7 +138,7 @@ async fn held(
     crate::project_source::hold(tx, None, &source, (kind != "note").then_some(given)).await
 }
 
-pub(crate) async fn inputs(
+pub async fn inputs(
     tx: &mut RequestTransaction,
     parent: Uuid,
     origin: &str,
@@ -226,7 +223,7 @@ pub(crate) async fn prepared(
     Ok(json!(values))
 }
 
-pub(crate) async fn inherit(
+pub async fn inherit(
     tx: &mut RequestTransaction,
     id: Uuid,
     parent: &Value,

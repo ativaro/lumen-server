@@ -105,7 +105,7 @@ async fn response(tx: &mut RequestTransaction, id: Uuid, origin: &str) -> Result
 
 /// How much the caller may still set going. What waits for her (her permission, her computer) takes no place; what is
 /// queued, running or about to pause does, and every new task counts towards the hour, which ends a loop.
-pub(crate) async fn limits(tx: &mut RequestTransaction, owner: &Owner) -> Result<(), ApiError> {
+pub async fn limits(tx: &mut RequestTransaction, owner: &Owner) -> Result<(), ApiError> {
     let actor = tx.session.id;
     let counts=sqlx::query("SELECT (SELECT count(*) FROM tasks WHERE actor_id=$1 AND NOT photo_background AND state IN ('queued','running','device_running','pause_requested')) AS actor,(SELECT count(*) FROM tasks WHERE data_owner=$2::text::lumen_data_owner AND NOT photo_background AND state IN ('queued','running','device_running','pause_requested')) AS owner,(SELECT count(*) FROM tasks WHERE actor_id=$1 AND NOT photo_background AND created>now()-interval '1 hour') AS recent")
         .bind(actor).bind(owner.sql()).fetch_one(tx.connection()).await?;
@@ -188,10 +188,7 @@ async fn submit(tx: &mut RequestTransaction, body: Body, origin: &str) -> Result
     response(tx, id, origin).await
 }
 
-pub(crate) async fn create(
-    State(db): State<Database>,
-    request: Request,
-) -> Result<Json<Value>, ApiError> {
+pub async fn create(State(db): State<Database>, request: Request) -> Result<Json<Value>, ApiError> {
     let mut tx = db
         .begin(request.headers(), &Method::POST, Scope::Area("translate"))
         .await?;
@@ -205,7 +202,7 @@ pub(crate) async fn create(
 }
 
 /// Paired devices submit through their saved tool grant, as the MCP endpoint does.
-pub(crate) async fn paired(db: &Database, device: Uuid, body: Value) -> Result<Value, ApiError> {
+pub async fn paired(db: &Database, device: Uuid, body: Value) -> Result<Value, ApiError> {
     let parsed: Body = serde_json::from_value(body.clone()).map_err(|_| invalid())?;
     let mut call = db
         .reader_tool(device, "lumen_server_translate".into(), body, false)

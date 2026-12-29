@@ -17,7 +17,7 @@ use std::collections::HashMap;
 use uuid::Uuid;
 
 #[derive(Deserialize)]
-pub(crate) struct Page {
+pub struct Page {
     before: Option<u32>,
     #[serde(default = "inbox")]
     folder: String,
@@ -33,7 +33,7 @@ fn inbox() -> String {
     "INBOX".into()
 }
 
-pub(crate) async fn headers(
+pub async fn headers(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
@@ -69,7 +69,7 @@ pub(crate) async fn headers(
     Ok(Json(result))
 }
 
-pub(crate) async fn remember(
+pub async fn remember(
     tx: &mut RequestTransaction,
     id: Uuid,
     messages: &mut [Value],
@@ -154,12 +154,12 @@ async fn remember_in(
 }
 
 #[derive(Deserialize)]
-pub(crate) struct MessageQuery {
+pub struct MessageQuery {
     validity: u32,
     #[serde(default = "inbox")]
     folder: String,
 }
-pub(crate) async fn body(
+pub async fn body(
     State(db): State<Database>,
     Path((id, uid)): Path<(Uuid, u32)>,
     headers: HeaderMap,

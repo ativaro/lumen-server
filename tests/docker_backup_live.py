@@ -184,6 +184,7 @@ def test_live_backup(tmp_path):
         sheet = initialize(first, network)
         first.sql("""
 UPDATE storage_targets SET encryption_enabled=true WHERE kind='local';
+INSERT INTO server_addresses(address,main) VALUES ('https://old.invalid',true);
 INSERT INTO users(id,email,name,password_hash)
 SELECT gen_random_uuid(),'test'||i||'@k1.invalid','Test '||i,(SELECT password_hash FROM users WHERE admin) FROM generate_series(0,69) i;
 INSERT INTO sessions(token_hash,user_id,csrf,expires)
@@ -285,6 +286,8 @@ mkdir -p "$dir" && printf '{"over":true}' > "$dir/meta.json" && printf synthetic
                 )
                 == "1"
             )
+            # The stored main address came back with the snapshot, so the person is asked about it too.
+            assert second.sql("SELECT count(*) FROM notifications WHERE source_key='server-restored:address'") == "1"
             folder = "/data/meeting-recordings/" + recording
             assert second.compose("exec", "-T", "api", "cat", folder + "/" + recording) == "synthetic"
             assert json.loads(second.compose("exec", "-T", "api", "cat", folder + "/meta.json"))["recovered"]

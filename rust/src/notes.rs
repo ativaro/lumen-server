@@ -29,7 +29,7 @@ static BODIES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
 
 /// The wait outlasts a whole server writing at the same moment (70 people into one chat are done within a few seconds)
 /// and stays below the web client's 30 s and the database's 15 s for an idle transaction.
-pub(crate) async fn work_slot() -> Result<tokio::sync::SemaphorePermit<'static>, ApiError> {
+pub async fn work_slot() -> Result<tokio::sync::SemaphorePermit<'static>, ApiError> {
     let busy = || {
         ApiError(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -87,7 +87,7 @@ pub(crate) async fn thin_versions(db: &Database) -> Result<u64, ApiError> {
     Ok(gone)
 }
 
-pub(crate) async fn history(
+pub async fn history(
     State(db): State<Database>,
     Path(path): Path<HashMap<String, String>>,
     uri: Uri,
@@ -161,7 +161,7 @@ pub(crate) async fn history(
     Ok(Json(result))
 }
 
-pub(crate) async fn trash(
+pub async fn trash(
     State(db): State<Database>,
     uri: Uri,
     headers: HeaderMap,
@@ -233,7 +233,7 @@ struct Restore {
     revision: i64,
     version: Option<i64>,
 }
-pub(crate) async fn restore(
+pub async fn restore(
     State(db): State<Database>,
     Path(identity): Path<String>,
     request: Request,
@@ -321,7 +321,7 @@ pub(crate) async fn restore_in(
     Ok(row)
 }
 
-pub(crate) async fn paired_input(
+pub async fn paired_input(
     db: &Database,
     request: Request,
     limit: usize,
@@ -329,7 +329,7 @@ pub(crate) async fn paired_input(
     input(db, request, limit, None, "notes").await
 }
 
-pub(crate) async fn browser_input(
+pub async fn browser_input(
     db: &Database,
     request: Request,
 ) -> Result<(HeaderMap, Value, tokio::sync::SemaphorePermit<'static>), ApiError> {
@@ -350,7 +350,7 @@ pub(crate) async fn document_input(
     input(db, request, 4 * 1024 * 1024, Some(Scope::Profile), "notes").await
 }
 
-pub(crate) async fn input(
+pub async fn input(
     db: &Database,
     request: Request,
     limit: usize,
@@ -388,7 +388,7 @@ pub(crate) async fn seat_input(
 }
 
 /// A bounded JSON object body of an already authenticated request, with one of the places for bodies.
-pub(crate) async fn body(
+pub async fn body(
     request: Request,
     limit: usize,
 ) -> Result<(HeaderMap, Value, tokio::sync::SemaphorePermit<'static>), ApiError> {
@@ -437,7 +437,7 @@ pub(crate) async fn bytes(body: axum::body::Body, limit: usize) -> Result<Vec<u8
     Ok(bytes)
 }
 
-pub(crate) fn valid_path(value: &str) -> bool {
+pub fn valid_path(value: &str) -> bool {
     !value.is_empty()
         && value.chars().count() <= 512
         && !value.starts_with('/')
@@ -500,7 +500,7 @@ fn policy(error: sqlx::Error) -> ApiError {
     }
 }
 
-pub(crate) async fn change(
+pub async fn change(
     State(db): State<Database>,
     Path(identity): Path<String>,
     request: Request,
@@ -670,7 +670,7 @@ struct Cursor {
     after: Option<Uuid>,
 }
 
-pub(crate) async fn listing(
+pub async fn listing(
     State(db): State<Database>,
     uri: Uri,
     headers: HeaderMap,
@@ -691,7 +691,7 @@ pub(crate) async fn listing(
     ))
 }
 
-pub(crate) async fn read(
+pub async fn read(
     State(db): State<Database>,
     Path(identity): Path<String>,
     headers: HeaderMap,

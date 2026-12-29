@@ -1,7 +1,10 @@
 //! A job can be cancelled at any await. Keep its processes waitable even
 //! after their pipe readers are dropped. Drain them before a switch.
 use super::*;
-use tokio::{io::AsyncReadExt, process::Child};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncReadExt, BufReader},
+    process::Child,
+};
 
 pub(crate) struct Process<'a> {
     child: Option<Child>,
@@ -41,16 +44,29 @@ impl Drop for Process<'_> {
 }
 impl Process<'_> {
     pub(super) async fn capture(mut self) -> Result<Vec<u8>> {
+        const FAILED: &str = "Die Serversicherung konnte nicht abgeschlossen werden.";
         let mut data = vec![];
-        self.stdout
-            .take()
-            .context(DIFFERENT)?
-            .read_to_end(&mut data)
-            .await?;
-        ensure!(
-            self.wait().await?.success(),
-            "Die Serversicherung konnte nicht abgeschlossen werden."
-        );
+        let mut stdout = self.stdout.take().context(DIFFERENT)?;
+        // Only a restore pipes stderr. restic fails anyway once it gave up on a file, but first
+        // retries every other one for minutes: the first such line ends it.
+        let stderr = self.stderr.take();
+        let output = async {
+            stdout.read_to_end(&mut data).await?;
+            Ok::<_, anyhow::Error>(())
+        };
+        let given_up = async {
+            if let Some(stderr) = stderr {
+                let mut lines = BufReader::new(stderr).split(b'\n');
+                while let Some(line) = lines.next_segment().await? {
+                    let error = serde_json::from_slice::<Value>(&line)
+                        .is_ok_and(|row| row["message_type"] == "error");
+                    ensure!(!error, FAILED);
+                }
+            }
+            Ok(())
+        };
+        tokio::try_join!(output, given_up)?;
+        ensure!(self.wait().await?.success(), FAILED);
         Ok(data)
     }
 }

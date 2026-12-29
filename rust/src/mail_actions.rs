@@ -327,10 +327,7 @@ pub(crate) async fn deliver(
     }
     Ok(receipt)
 }
-pub(crate) async fn action(
-    State(db): State<Database>,
-    request: Request,
-) -> Result<Json<Value>, ApiError> {
+pub async fn action(State(db): State<Database>, request: Request) -> Result<Json<Value>, ApiError> {
     let (headers, value, _) =
         crate::notes::input(&db, request, 65536, Some(Scope::Area("inbox")), "inbox").await?;
     let body = serde_json::from_value(value).map_err(|_| invalid())?;
@@ -340,7 +337,7 @@ pub(crate) async fn action(
         .await
         .map(Json)
 }
-pub(crate) async fn receipt(
+pub async fn receipt(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,

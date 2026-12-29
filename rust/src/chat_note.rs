@@ -214,7 +214,7 @@ async fn state(
     Ok(row)
 }
 
-pub(crate) async fn read(
+pub async fn read(
     State(db): State<Database>,
     Path(at): At,
     headers: HeaderMap,
@@ -247,7 +247,7 @@ fn header(text: &str) -> &str {
     &text[..crate::note_tags::front(text).map_or(0, |front| front.end)]
 }
 
-pub(crate) async fn write(
+pub async fn write(
     State(db): State<Database>,
     Path(at): At,
     request: Request,
@@ -649,7 +649,7 @@ async fn look(s: &mut Watch) -> Result<Option<Value>, ApiError> {
     Ok(Some(said))
 }
 
-pub(crate) async fn live(
+pub async fn live(
     State(db): State<Database>,
     Path(at): At,
     headers: HeaderMap,

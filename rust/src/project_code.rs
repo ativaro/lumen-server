@@ -22,7 +22,7 @@ fn changed() -> ApiError {
     )
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) struct CodeTask {
+pub struct CodeTask {
     pub entry: Uuid,
     pub revision: i32,
     pub device: Option<(Uuid, i32)>,
@@ -63,7 +63,7 @@ impl CodeTask {
     }
 }
 #[derive(Clone, Copy)]
-pub(crate) struct ActionSource {
+pub struct ActionSource {
     /// The linked project and to-do; `None` for a run started from the Code library.
     pub project: Option<(Uuid, Uuid)>,
     pub proof: CodeTask,
@@ -227,7 +227,7 @@ async fn entry(
     };
     Ok((collection, current.0, item, proof))
 }
-pub(crate) async fn preview(
+pub async fn preview(
     State(db): State<Database>,
     Path((project, id)): Path<(Uuid, Uuid)>,
     headers: HeaderMap,
@@ -284,7 +284,7 @@ async fn remember(
     sqlx::query("INSERT INTO project_task_actions(item_id,project_id,user_id,entry_id,kind,run_id) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(item_id,user_id) DO UPDATE SET entry_id=excluded.entry_id,kind=excluded.kind,run_id=excluded.run_id").bind(id).bind(project).bind(tx.session.id).bind(entry).bind(kind).bind(run).execute(tx.connection()).await?;
     Ok(())
 }
-pub(crate) async fn start(
+pub async fn start(
     State(db): State<Database>,
     Path((project, id)): Path<(Uuid, Uuid)>,
     request: Request,
@@ -506,7 +506,7 @@ async fn publish(
     let result = json!({"kind":"task","run":crate::file_read::public(run.0)});
     Ok(result)
 }
-pub(crate) async fn result(
+pub async fn result(
     State(db): State<Database>,
     Path((project, id)): Path<(Uuid, Uuid)>,
     headers: HeaderMap,
@@ -743,7 +743,7 @@ struct Advance {
     revision: i64,
     action: String,
 }
-pub(crate) async fn advance(
+pub async fn advance(
     State(db): State<Database>,
     Path((project, id)): Path<(Uuid, Uuid)>,
     request: Request,

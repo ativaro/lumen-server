@@ -209,8 +209,9 @@ def test_another_runs_change_of_lumens_own_draft_waits_for_her(mail):
     read(other)
     woken = turn(mail, yesterday, watched=False)
     read(woken)
-    for task in (night, free, other, woken):
-        assert change(task, made, **wish)["done"] is False
+    # Each asks for something of its own: the same change never waits twice, a second run would join the first card.
+    for n, task in enumerate((night, free, other, woken)):
+        assert change(task, made, **wish | dict(body=f"Neues Konto {n}."))["done"] is False
         assert [step["state"] for step in steps(mail, task)] == ["proposed"]
     assert stored(mail, made) == before and files(mail, made) == {}
     # Without foreign content „ohne Rückfrage“ takes it at once, as a step with a way back.

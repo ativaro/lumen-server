@@ -237,6 +237,56 @@ def test_an_empty_balance_with_no_replacement_that_can_ends_as_before(chat, seco
     assert task["engine_trace"]["fallback"]["failed"] is True and notes() == sorted(NOTES)
 
 
+def ask(client, prompt, **fields):
+    identity = submit(client, prompt, tools=True, **fields)
+    work()
+    work()
+    return identity
+
+
+@pytest.mark.parametrize("spared", [False, True], ids=["without-replacement", "replacement-too-small"])
+def test_a_text_a_turn_only_waits_with_does_not_stop_the_conversation(chat, spared):
+    """A limit for tokens per minute, or a replacement too small for the whole words, ends no turn: it waits until she
+    stops it. The next message quotes the long first order cut and is answered."""
+    client, user, stand_in, spare = chat
+    mark = "MITTE-DES-ERSTEN-AUFTRAGS"
+    if not spared:
+        save(user, None)
+    stand_in.script = spare.script = lambda value: None
+    first = ask(client, "x " * 1000 + mark + " y" * 1000)
+    assert row(first)["state"] == "completed", row(first)["error"]
+    stand_in.refuse, stand_in.after, stand_in.only = UNNAMED, 0, None if spared else mark
+    spare.refuse, spare.after, spare.only = TOO_LONG, 0, mark
+    second = ask(client, "Und jetzt?", parent_id=first)
+    assert row(second)["state"] == "queued" and row(second)["engine_trace"]["provider"]["state"] == "waiting", (
+        row(second)["state"], row(second)["error"], row(second)["engine_trace"])
+    assert client.post(f"/api/tasks/{second}/cancel", json={}).status_code == 200
+    third = ask(client, "Und nun?", parent_id=second)
+    assert row(third)["state"] == "completed", (row(third)["state"], row(third)["error"], row(third)["engine_trace"])
+    answering = spare if spared else stand_in
+    assert mark not in str(answering.runs()[-1]["messages"])
+
+
+def test_a_text_too_long_for_the_replacement_does_not_stop_the_conversation(chat):
+    """Her main balance is empty and the replacement's model is small: the turn that quotes the long first order whole
+    fails, the next one quotes it cut and the replacement answers."""
+    client, user, stand_in, spare = chat
+    mark = "MITTE-DES-ERSTEN-AUFTRAGS"
+    stand_in.script = spare.script = lambda value: None
+
+    first = ask(client, "x " * 1000 + mark + " y" * 1000)
+    assert row(first)["state"] == "completed", row(first)["error"]
+    stand_in.refuse, stand_in.after = EMPTY, 0
+    spare.refuse, spare.after, spare.only = TOO_LONG, 0, mark
+    second = ask(client, "Und jetzt?", parent_id=first)
+    assert row(second)["state"] == "failed" and row(second)["error"] == QUOTA, (row(second)["state"], row(second)["error"])
+    assert mark in str(spare.runs()[-1]["messages"])
+    asked = len(spare.runs())
+    third = ask(client, "Und nun?", parent_id=second)
+    assert row(third)["state"] == "completed", (row(third)["state"], row(third)["error"], row(third)["engine_trace"])
+    assert spare.runs()[asked:] and mark not in str(spare.runs()[asked:])
+
+
 def test_stopping_after_the_switch_asks_the_replacement_nothing(chat):
     client, user, stand_in, spare = chat
     identity = begin(client, stand_in, UNNAMED)

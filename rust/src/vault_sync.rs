@@ -23,19 +23,18 @@ use crate::{
 };
 
 pub(crate) const MAX_FILE: u64 = 64 * 1024 * 1024;
-pub(crate) const FIELDS: &str = "id,parent,current,sha256,size,created";
-pub(crate) const MISSING: ApiError =
-    ApiError(StatusCode::NOT_FOUND, "Tresorfassung nicht gefunden.");
-pub(crate) const REUSED: ApiError = ApiError(
+pub const FIELDS: &str = "id,parent,current,sha256,size,created";
+pub const MISSING: ApiError = ApiError(StatusCode::NOT_FOUND, "Tresorfassung nicht gefunden.");
+pub const REUSED: ApiError = ApiError(
     StatusCode::CONFLICT,
     "Uploadkennung bereits anders verwendet.",
 );
-pub(crate) const TAKEN: ApiError = ApiError(StatusCode::CONFLICT, "Uploadkennung nicht verfügbar.");
-pub(crate) const FULL: ApiError = ApiError(
+pub const TAKEN: ApiError = ApiError(StatusCode::CONFLICT, "Uploadkennung nicht verfügbar.");
+pub const FULL: ApiError = ApiError(
     StatusCode::PAYLOAD_TOO_LARGE,
     "Tresorspeicher voll. Frühere Fassungen prüfen und gezielt entfernen.",
 );
-pub(crate) const CURRENT: ApiError = ApiError(
+pub const CURRENT: ApiError = ApiError(
     StatusCode::CONFLICT,
     "Aktuellen Stand nicht als frühere Fassung löschen.",
 );
@@ -47,11 +46,11 @@ const ADMIN: ApiError = ApiError(StatusCode::FORBIDDEN, "Nur für die Serververw
 
 /// Which paired session kinds the existing route allowlists admit besides the plain browser.
 #[derive(Clone, Copy)]
-pub(crate) struct Clients {
+pub struct Clients {
     pub desktop: bool,
     pub mobile: bool,
 }
-pub(crate) const ALL: Clients = Clients {
+pub const ALL: Clients = Clients {
     desktop: true,
     mobile: true,
 };
@@ -64,7 +63,7 @@ pub(crate) fn admit(session: &Session, clients: Clients) -> Result<(), ApiError>
     }
 }
 
-pub(crate) async fn browser(
+pub async fn browser(
     db: &Database,
     headers: &HeaderMap,
     method: &Method,
@@ -76,7 +75,7 @@ pub(crate) async fn browser(
 }
 
 /// Re-authenticate after a long body transfer. Rights revoked meanwhile fail like the old commit fence.
-pub(crate) async fn reauthorize(
+pub async fn reauthorize(
     db: &Database,
     headers: &HeaderMap,
     bridge: bool,
@@ -104,23 +103,23 @@ pub(crate) async fn reauthorize(
     }
 }
 
-pub(crate) fn uuid(value: &str) -> Result<Uuid, ApiError> {
+pub fn uuid(value: &str) -> Result<Uuid, ApiError> {
     Uuid::parse_str(value).map_err(|_| invalid())
 }
 
 /// Last value wins, as in the previous query parser; malformed UUIDs are rejected.
-pub(crate) fn query(uri: &Uri, name: &str) -> Option<String> {
+pub fn query(uri: &Uri, name: &str) -> Option<String> {
     form_urlencoded::parse(uri.query().unwrap_or("").as_bytes())
         .filter(|(key, _)| key == name)
         .last()
         .map(|(_, value)| value.into_owned())
 }
 
-pub(crate) fn optional_uuid(uri: &Uri, name: &str) -> Result<Option<Uuid>, ApiError> {
+pub fn optional_uuid(uri: &Uri, name: &str) -> Result<Option<Uuid>, ApiError> {
     query(uri, name).map(|v| uuid(&v)).transpose()
 }
 
-pub(crate) async fn advisory(tx: &mut RequestTransaction, key: String) -> Result<(), ApiError> {
+pub async fn advisory(tx: &mut RequestTransaction, key: String) -> Result<(), ApiError> {
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
         .bind(key)
         .execute(tx.connection())
@@ -128,7 +127,7 @@ pub(crate) async fn advisory(tx: &mut RequestTransaction, key: String) -> Result
     Ok(())
 }
 
-pub(crate) struct Upload {
+pub struct Upload {
     pub file: std::fs::File,
     pub size: u64,
     pub sha: String,
@@ -136,7 +135,7 @@ pub(crate) struct Upload {
 }
 
 /// Bounded temporary ciphertext; one transfer at a time, KDBX4 outer header required.
-pub(crate) async fn receive(db: &Database, body: Body) -> Result<Upload, ApiError> {
+pub async fn receive(db: &Database, body: Body) -> Result<Upload, ApiError> {
     db.vault_destination().await?;
     let slot = db.vault_slot().await?;
     let file = tempfile::tempfile().map_err(io_error)?;
@@ -191,7 +190,7 @@ pub(crate) fn hex(bytes: &[u8]) -> String {
 
 /// Writes the object under a committed GC marker held by this actor transaction.
 /// The caller inserts the referencing row, then `tx.vault_publish` clears the marker.
-pub(crate) async fn store(
+pub async fn store(
     db: &Database,
     tx: &mut RequestTransaction,
     file: std::fs::File,
@@ -213,7 +212,7 @@ pub(crate) async fn store(
 }
 
 /// Re-proves a browser session after object I/O; expiry or revocation meanwhile cannot publish.
-pub(crate) async fn refence(
+pub async fn refence(
     db: &Database,
     tx: RequestTransaction,
     headers: &HeaderMap,
@@ -232,7 +231,7 @@ pub(crate) async fn refence(
         })
 }
 
-pub(crate) async fn row(
+pub async fn row(
     tx: &mut RequestTransaction,
     sql: String,
     binds: &[Uuid],
@@ -282,7 +281,7 @@ fn object_body(object: Object) -> Body {
 }
 
 /// Streams a version visible to `tx`; `table` and `vault` come from the router, never the client.
-pub(crate) async fn download(
+pub async fn download(
     mut tx: RequestTransaction,
     table: &'static str,
     id: Uuid,
@@ -360,7 +359,7 @@ pub(crate) async fn download(
     Ok(kdbx(size, Body::from_stream(stream)))
 }
 
-pub(crate) async fn gc(
+pub async fn gc(
     tx: &mut RequestTransaction,
     target: Option<String>,
     key: Option<String>,
@@ -528,54 +527,54 @@ async fn remove(
     Ok(Json(json!({"ok": true})))
 }
 
-pub(crate) async fn bridge_list(
+pub async fn bridge_list(
     State(db): State<Database>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
     list(db, headers, true).await
 }
-pub(crate) async fn browser_list(
+pub async fn browser_list(
     State(db): State<Database>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
     list(db, headers, false).await
 }
-pub(crate) async fn bridge_content(
+pub async fn bridge_content(
     State(db): State<Database>,
     Path(id): Path<String>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     content(db, headers, id, true).await
 }
-pub(crate) async fn browser_content(
+pub async fn browser_content(
     State(db): State<Database>,
     Path(id): Path<String>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     content(db, headers, id, false).await
 }
-pub(crate) async fn bridge_upload(
+pub async fn bridge_upload(
     State(db): State<Database>,
     Path(id): Path<String>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
     upload(db, request, id, true).await
 }
-pub(crate) async fn browser_upload(
+pub async fn browser_upload(
     State(db): State<Database>,
     Path(id): Path<String>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
     upload(db, request, id, false).await
 }
-pub(crate) async fn bridge_remove(
+pub async fn bridge_remove(
     State(db): State<Database>,
     Path(id): Path<String>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
     remove(db, headers, id, true).await
 }
-pub(crate) async fn browser_remove(
+pub async fn browser_remove(
     State(db): State<Database>,
     Path(id): Path<String>,
     headers: HeaderMap,
@@ -585,7 +584,7 @@ pub(crate) async fn browser_remove(
 
 // `/api/vault/storage`: destination readiness and the explicit, verified legacy migration.
 
-pub(crate) async fn status(
+pub async fn status(
     State(db): State<Database>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
@@ -632,7 +631,7 @@ async fn administrator(
     Ok(())
 }
 
-pub(crate) async fn migrate(
+pub async fn migrate(
     State(db): State<Database>,
     Path((kind, id)): Path<(String, String)>,
     headers: HeaderMap,
@@ -736,7 +735,7 @@ pub(crate) async fn object_digest(mut object: Object) -> Result<String, ApiError
     Ok(hex(&digest.finalize()))
 }
 
-pub(crate) async fn migration(
+pub async fn migration(
     State(db): State<Database>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {

@@ -63,7 +63,7 @@ struct Discovery {
 
 /// Only the person who can enter new targets can ask for suggestions. No transaction
 /// stays open during DNS or HTTPS and nothing here grants access to a target.
-pub(crate) async fn discover(
+pub async fn discover(
     State(db): State<Database>,
     request: Request,
 ) -> Result<Json<crate::mail_discovery::Discovery>, ApiError> {
@@ -82,7 +82,7 @@ pub(crate) async fn discover(
     Ok(Json(crate::mail_discovery::lookup(&domain).await))
 }
 
-pub(crate) async fn allow_target(
+pub async fn allow_target(
     State(db): State<Database>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
@@ -144,7 +144,7 @@ pub(crate) async fn allow_target(
     Ok(Json(crate::drive::public_row(row)))
 }
 
-pub(crate) async fn revoke_target(
+pub async fn revoke_target(
     State(db): State<Database>,
     Path(id): Path<String>,
     headers: HeaderMap,
@@ -249,7 +249,7 @@ async fn prior(tx: &mut RequestTransaction, id: Uuid) -> Result<Option<Value>, A
     Ok(row.map(|v| v.0))
 }
 
-pub(crate) async fn analyses(
+pub async fn analyses(
     State(db): State<Database>,
     Path(source): Path<String>,
     headers: HeaderMap,
@@ -304,7 +304,7 @@ fn prompt(source: Uuid, purpose: &str, mail: &Value) -> String {
     prompt
 }
 
-pub(crate) async fn analyze(
+pub async fn analyze(
     State(db): State<Database>,
     Path(source): Path<String>,
     request: Request,

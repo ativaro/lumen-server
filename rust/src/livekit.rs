@@ -348,6 +348,27 @@ impl LiveKit {
         serde_json::from_slice(&bytes).map_err(|_| Missed::Unreachable)
     }
 
+    /// Who is in a meeting's room now, coming in too; nobody where LiveKit does not say within two seconds.
+    pub(crate) async fn present(&self, meeting: Uuid) -> Vec<String> {
+        let room = room(meeting);
+        let answer = self
+            .list(
+                "ListParticipants",
+                json!({"room": room}),
+                json!({"room": room, "roomAdmin": true}),
+                Instant::now() + Duration::from_secs(2),
+            )
+            .await;
+        let people = answer
+            .as_ref()
+            .and_then(|answer| answer["participants"].as_array());
+        people
+            .into_iter()
+            .flatten()
+            .filter_map(|person| person["identity"].as_str().map(str::to_owned))
+            .collect()
+    }
+
     /// A pass, an open window or even a participant still joining is not a conversation.
     async fn conversation(&self, room: &str, deadline: Instant) -> Option<Uuid> {
         let meeting = meeting_of(room)?;

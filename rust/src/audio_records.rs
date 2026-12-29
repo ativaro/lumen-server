@@ -19,7 +19,7 @@ use std::{collections::HashMap, io::Write};
 use uuid::Uuid;
 
 /// The longest text of a record: as long as a note may be, so that a long recording's text fits both.
-pub(crate) const TEXT: usize = 200_000;
+pub const TEXT: usize = 200_000;
 /// A record as it is stored and as it is sent: that text in any script, and what stands beside it.
 const MAX_PAYLOAD: usize = 1 << 20;
 const AREAS: &[&str] = &["tasks", "media"];
@@ -131,11 +131,7 @@ fn metadata(row: &Value) -> Value {
     crate::drive::public_row(SqlJson(Value::Object(value)))
 }
 
-pub(crate) async fn row(
-    tx: &mut RequestTransaction,
-    id: Uuid,
-    write: bool,
-) -> Result<Value, ApiError> {
+pub async fn row(tx: &mut RequestTransaction, id: Uuid, write: bool) -> Result<Value, ApiError> {
     let row: SqlJson<Value> = sqlx::query_scalar(if write {
         "SELECT to_jsonb(r) FROM audio_records r WHERE id=$1 FOR UPDATE"
     } else {
@@ -153,7 +149,7 @@ fn uuid(row: &Value, key: &str) -> Result<Uuid, ApiError> {
 }
 
 /// Verify the immutable payload of this exact record revision before returning its content.
-pub(crate) async fn load(
+pub async fn load(
     tx: &mut RequestTransaction,
     value: &Value,
     origin: &str,
@@ -354,7 +350,7 @@ async fn input(
     Ok((headers, content(value, create)?))
 }
 
-pub(crate) async fn listing(
+pub async fn listing(
     State(db): State<Database>,
     uri: Uri,
     headers: HeaderMap,
@@ -384,7 +380,7 @@ pub(crate) async fn listing(
     Ok(Json(json!(result)))
 }
 
-pub(crate) async fn detail(
+pub async fn detail(
     State(db): State<Database>,
     Path(id): Path<String>,
     headers: HeaderMap,
@@ -398,10 +394,7 @@ pub(crate) async fn detail(
     Ok(Json(result))
 }
 
-pub(crate) async fn create(
-    State(db): State<Database>,
-    request: Request,
-) -> Result<Json<Value>, ApiError> {
+pub async fn create(State(db): State<Database>, request: Request) -> Result<Json<Value>, ApiError> {
     let (headers, body) = input(&db, request, true).await?;
     let id = body.id.unwrap_or_else(Uuid::new_v4);
     let hash = fingerprint(&body, id);
@@ -453,7 +446,7 @@ pub(crate) async fn create(
     Ok(Json(result))
 }
 
-pub(crate) async fn edit(
+pub async fn edit(
     State(db): State<Database>,
     Path(id): Path<String>,
     request: Request,
@@ -485,7 +478,7 @@ pub(crate) async fn edit(
     Ok(Json(result))
 }
 
-pub(crate) async fn archive(
+pub async fn archive(
     State(db): State<Database>,
     Path(id): Path<String>,
     request: Request,

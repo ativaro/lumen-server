@@ -32,6 +32,41 @@ pub(crate) async fn account_today(
     Ok((name, jiff::Timestamp::now().to_zoned_datetime(zone).date()))
 }
 
+/// Where a condition reads hour and weekday: a schedule's own zone, else the zone the entry remembers
+/// (`code_library.condition_zone`). An entry from before that column keeps the zones it always had.
+fn condition_zone<'a>(trigger: &'a Value, own: Option<&'a str>, remote: bool) -> &'a str {
+    match own {
+        Some(own) if trigger["kind"] != "clock" => own,
+        _ if remote => "UTC",
+        _ => trigger["timezone"].as_str().unwrap_or("Europe/Zurich"),
+    }
+}
+/// The zone this entry reads its days and hours in. `remote`: the input came from outside.
+pub(crate) async fn entry_zone(
+    tx: &mut RequestTransaction,
+    entry: Uuid,
+    source: &Value,
+    remote: bool,
+) -> Result<String, ApiError> {
+    let own: Option<String> =
+        sqlx::query_scalar("SELECT condition_zone FROM code_library WHERE id=$1")
+            .bind(entry)
+            .fetch_one(tx.connection())
+            .await?;
+    Ok(condition_zone(&source["trigger"], own.as_deref(), remote).to_owned())
+}
+/// Now, as the conditions of this entry read it.
+pub(crate) async fn condition_time(
+    tx: &mut RequestTransaction,
+    entry: Uuid,
+    source: &Value,
+    remote: bool,
+) -> Result<jiff::ZonedDateTime, ApiError> {
+    let zone = jiff::tz::TimeZone::get(&entry_zone(tx, entry, source, remote).await?)
+        .map_err(|_| invalid())?;
+    Ok(jiff::Timestamp::now().to_zoned_datetime(zone))
+}
+
 fn changed() -> ApiError {
     code_content::changed()
 }

@@ -37,7 +37,7 @@ fn key(row: &Value) -> Result<(Uuid, i32), ApiError> {
             .ok_or_else(invalid)?,
     ))
 }
-pub(crate) fn unlocked(row: &Value, cfg: &Value) -> Result<bool, ApiError> {
+pub fn unlocked(row: &Value, cfg: &Value) -> Result<bool, ApiError> {
     if cfg["always_on"] == true {
         return Ok(true);
     }
@@ -52,10 +52,7 @@ fn grant(row: &Value) -> Result<(), ApiError> {
     values.insert((id, revision), Instant::now() + Duration::from_secs(900));
     Ok(())
 }
-pub(crate) async fn owned(
-    tx: &mut RequestTransaction,
-    id: Uuid,
-) -> Result<(Value, Value), ApiError> {
+pub async fn owned(tx: &mut RequestTransaction, id: Uuid) -> Result<(Value, Value), ApiError> {
     let row:Option<SqlJson<Value>>=sqlx::query_scalar("SELECT to_jsonb(s)||jsonb_build_object('data_owner',lumen_data_key(data_owner)) FROM service_access s WHERE id=$1 AND user_id=lumen_uid() AND NOT revoked FOR SHARE")
         .bind(id).fetch_optional(tx.connection()).await?;
     let row = row
@@ -73,7 +70,7 @@ pub(crate) async fn owned(
     }
     Ok((row, cfg))
 }
-pub(crate) async fn begin(
+pub async fn begin(
     db: &Database,
     headers: &HeaderMap,
     method: &Method,
@@ -85,17 +82,14 @@ pub(crate) async fn begin(
     }
     Ok(tx)
 }
-pub(crate) async fn list(
-    State(db): State<Database>,
-    headers: HeaderMap,
-) -> Result<Json<Value>, ApiError> {
+pub async fn list(State(db): State<Database>, headers: HeaderMap) -> Result<Json<Value>, ApiError> {
     let mut tx = begin(&db, &headers, &Method::GET).await?;
     let values = entries(&mut tx, true).await?;
     tx.commit().await?;
     Ok(Json(values))
 }
 
-pub(crate) async fn list_values(tx: &mut RequestTransaction) -> Result<Value, ApiError> {
+pub async fn list_values(tx: &mut RequestTransaction) -> Result<Value, ApiError> {
     entries(tx, false).await
 }
 
@@ -530,10 +524,7 @@ async fn plan(tx: &mut RequestTransaction, body: &Service) -> Result<Plan, ApiEr
     })
 }
 
-pub(crate) async fn save(
-    State(db): State<Database>,
-    request: Request,
-) -> Result<Json<Value>, ApiError> {
+pub async fn save(State(db): State<Database>, request: Request) -> Result<Json<Value>, ApiError> {
     let method = request.method().clone();
     let (headers, value, slot) = crate::notes::input(
         &db,
@@ -675,7 +666,7 @@ struct Unlock {
     password: String,
 }
 
-pub(crate) async fn unlock(
+pub async fn unlock(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     request: Request,
@@ -747,7 +738,7 @@ pub(crate) async fn unlock(
     Ok(Json(json!({"ok":true})))
 }
 
-pub(crate) async fn revoke(
+pub async fn revoke(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,

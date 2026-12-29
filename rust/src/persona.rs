@@ -42,10 +42,7 @@ async fn account_access(tx: &mut RequestTransaction) -> Result<(), ApiError> {
     }
     Ok(())
 }
-pub(crate) async fn read(
-    State(db): State<Database>,
-    headers: HeaderMap,
-) -> Result<Json<Value>, ApiError> {
+pub async fn read(State(db): State<Database>, headers: HeaderMap) -> Result<Json<Value>, ApiError> {
     let mut tx = db.begin(&headers, &Method::GET, Scope::Profile).await?;
     account_access(&mut tx).await?;
     let mut result = value(&mut tx).await?;
@@ -54,7 +51,7 @@ pub(crate) async fn read(
     tx.commit().await?;
     Ok(Json(result))
 }
-pub(crate) async fn bridge(
+pub async fn bridge(
     State(db): State<Database>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
@@ -69,10 +66,7 @@ struct Save {
     revision: i64,
     profile: Value,
 }
-pub(crate) async fn save(
-    State(db): State<Database>,
-    request: Request,
-) -> Result<Json<Value>, ApiError> {
+pub async fn save(State(db): State<Database>, request: Request) -> Result<Json<Value>, ApiError> {
     let (headers, body, _slot) =
         crate::notes::input(&db, request, 8192, Some(Scope::Profile), "tasks").await?;
     let body: Save = serde_json::from_value(body).map_err(|_| invalid())?;

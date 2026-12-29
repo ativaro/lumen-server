@@ -66,10 +66,7 @@ fn capabilities(
 
 /// A direct pairing by the signed-in browser account: the desktop credential pair is returned
 /// once; only its hashes are stored.
-pub(crate) async fn pair(
-    State(db): State<Database>,
-    request: Request,
-) -> Result<Response, ApiError> {
+pub async fn pair(State(db): State<Database>, request: Request) -> Result<Response, ApiError> {
     let headers = request.headers().clone();
     let mut tx = db
         .begin(&headers, &Method::POST, super::Scope::Profile)
@@ -119,10 +116,7 @@ pub(crate) async fn pair(
     ))
 }
 
-pub(crate) async fn start(
-    State(db): State<Database>,
-    request: Request,
-) -> Result<Response, ApiError> {
+pub async fn start(State(db): State<Database>, request: Request) -> Result<Response, ApiError> {
     let headers = request.headers().clone();
     let mut tx = user(
         &db,
@@ -196,7 +190,7 @@ pub(crate) async fn start(
     ))
 }
 
-pub(crate) async fn status(
+pub async fn status(
     State(db): State<Database>,
     Path(identity): Path<String>,
     headers: HeaderMap,
@@ -218,7 +212,7 @@ pub(crate) async fn status(
     Ok(reply(StatusCode::OK, row, None))
 }
 
-pub(crate) async fn cancel(
+pub async fn cancel(
     State(db): State<Database>,
     Path(identity): Path<String>,
     headers: HeaderMap,
@@ -292,10 +286,7 @@ fn offer(address: &str, row: &PgRow, rights: &[String]) -> Result<Value, ApiErro
     }))
 }
 
-pub(crate) async fn preview(
-    State(db): State<Database>,
-    request: Request,
-) -> Result<Response, ApiError> {
+pub async fn preview(State(db): State<Database>, request: Request) -> Result<Response, ApiError> {
     let address = db.request_address(request.headers()).await?;
     let body = confirmation(&db, request).await?;
     let mut tx = db.transaction().await?;
@@ -363,10 +354,7 @@ async fn issue_device(
     Ok((identity, token, backup, seat))
 }
 
-pub(crate) async fn approve(
-    State(db): State<Database>,
-    request: Request,
-) -> Result<Response, ApiError> {
+pub async fn approve(State(db): State<Database>, request: Request) -> Result<Response, ApiError> {
     let address = db.request_address(request.headers()).await?;
     let body = confirmation(&db, request).await?;
     let mut tx = db.transaction().await?;
@@ -422,10 +410,7 @@ pub(crate) async fn approve(
     Ok(reply(StatusCode::OK, value, None))
 }
 
-pub(crate) async fn decline(
-    State(db): State<Database>,
-    request: Request,
-) -> Result<Response, ApiError> {
+pub async fn decline(State(db): State<Database>, request: Request) -> Result<Response, ApiError> {
     let body = confirmation(&db, request).await?;
     let mut tx = db.transaction().await?;
     pending(&mut tx, &body).await?;
@@ -445,7 +430,7 @@ async fn replace_program(db: &mut PgConnection, device: Uuid) -> Result<String, 
 }
 
 /// A connected desktop may obtain a separate program credential without re-pairing or changing its Drive binding.
-pub(crate) async fn program_access(
+pub async fn program_access(
     State(db): State<Database>,
     method: Method,
     headers: HeaderMap,

@@ -41,13 +41,13 @@ pub(crate) fn hide_sources(row: &mut Value) {
 /// The text of a task that Lumen wrote is no word of the person: a woken turn and a subtask (`lumen_wrote_text`, the one
 /// definition, which the SQL of the outflow guard asks as well). Such a task is not repeated and, as a subtask, not
 /// continued as a conversation: its text would stand as the person's, outside the family that read what it rests on.
-pub(crate) const LUMENS_TEXT: ApiError = ApiError(
+pub const LUMENS_TEXT: ApiError = ApiError(
     StatusCode::CONFLICT,
     "Ein Auftrag, den Lumen selbst geschrieben hat (ein geweckter Zug oder ein Teilauftrag), lässt sich nicht erneut ausführen oder fortsetzen: Ein Wecken startet von selbst, wenn es fällig ist, und einen Teilauftrag stellt der Lauf, der ihn braucht.",
 );
 
 /// Whether Lumen wrote the text of the task (`lumen_wrote_text`).
-pub(crate) async fn lumens_text(tx: &mut RequestTransaction, task: Uuid) -> Result<bool, ApiError> {
+pub async fn lumens_text(tx: &mut RequestTransaction, task: Uuid) -> Result<bool, ApiError> {
     Ok(
         sqlx::query_scalar("SELECT lumen_wrote_text(t) FROM tasks t WHERE t.id=$1")
             .bind(task)
@@ -92,6 +92,7 @@ pub(crate) use not_trashed;
 /// soon as one of these is not so, and a list that can show everything (`include_dismissed`) still does. What
 /// the person began herself, or a program in her name, is always listed. Not `dismissed`: that is the person's
 /// own removal.
+#[macro_export]
 macro_rules! listed {
     ($t:literal) => {
         concat!(
@@ -119,33 +120,39 @@ macro_rules! listed {
         )
     };
 }
-pub(crate) use listed;
+pub use listed;
 
-/// Whether a run waits for a subtask it handed work to, not for the person's Yes (`$t` names the table or its alias): it
-/// has the state `waiting_approval` and a subtask was handed work in its generation, whatever state that is in already,
-/// and no request of a service waits for her answer. That is the condition on which the clock continues the run by itself
+/// Whether a run waits for work, not for the person's Yes (`$t` names the table or its alias): it has the state
+/// `waiting_approval` and, in its generation, a subtask was handed work or work was named to wait for
+/// (`engine_trace.awaits`), whatever state that is in already, and no request of a service waits for her answer. That is the condition on which the clock continues the run by itself
 /// (`subtask::tick`, which asks the same): until it has, the run waits for its resumption, not for the person. Its next
 /// generation is no longer that of the subtask, so a Yes it asks for later shows as one. The one definition of every row
 /// of a task: the list, the conversations, the history and the full row.
+#[macro_export]
 macro_rules! waits_for_part {
     ($t:literal) => {
         concat!(
             "(",
             $t,
-            ".state='waiting_approval' AND EXISTS(SELECT 1 FROM tasks x WHERE x.delegated_by=",
+            ".state='waiting_approval' AND (EXISTS(SELECT 1 FROM tasks x WHERE x.delegated_by=",
             $t,
             ".id AND x.delegated_generation=",
             $t,
-            ".generation) AND NOT EXISTS(SELECT 1 FROM service_calls c WHERE c.task_id=",
+            ".generation) OR ",
+            $t,
+            ".engine_trace#>'{awaits,generation}' IS NOT DISTINCT FROM to_jsonb(",
+            $t,
+            ".generation)) AND NOT EXISTS(SELECT 1 FROM service_calls c WHERE c.task_id=",
             $t,
             ".id AND c.state IN ('pending','executing')))"
         )
     };
 }
-pub(crate) use waits_for_part;
+pub use waits_for_part;
 
 /// Why a run waits for its model provider or was refused by it, at the place its own row has that
 /// (`engine_trace.provider`): for the rows that only name a run. For its owner, as on the full row.
+#[macro_export]
 macro_rules! provider_note {
     ($t:literal) => {
         concat!(
@@ -159,7 +166,7 @@ macro_rules! provider_note {
         )
     };
 }
-pub(crate) use provider_note;
+pub use provider_note;
 
 // One projection for task details and the authenticated conversation history.
 // Archived notices stay with their turn. Receipt IDs are never part of the display.
@@ -171,9 +178,9 @@ macro_rules! outcomes {
 }
 pub(crate) use outcomes;
 
-pub(crate) const DENIED: &str = "Die App-Sitzung oder Auftragsfreigabe wurde entzogen.";
+pub const DENIED: &str = "Die App-Sitzung oder Auftragsfreigabe wurde entzogen.";
 pub(crate) const BUSY: &str = "Die Lesefreigabe ist gerade beschäftigt. Bitte erneut versuchen.";
-pub(crate) fn policy(error: sqlx::Error, detail: &'static str) -> ApiError {
+pub fn policy(error: sqlx::Error, detail: &'static str) -> ApiError {
     match error.as_database_error().and_then(|e| e.code()).as_deref() {
         Some("42501") => ApiError(StatusCode::FORBIDDEN, detail),
         Some("55P03") => ApiError(StatusCode::SERVICE_UNAVAILABLE, BUSY),
@@ -183,7 +190,7 @@ pub(crate) fn policy(error: sqlx::Error, detail: &'static str) -> ApiError {
 fn denied(detail: &'static str) -> ApiError {
     ApiError(StatusCode::FORBIDDEN, detail)
 }
-pub(crate) fn device(request: &RequestTransaction) -> Option<Uuid> {
+pub fn device(request: &RequestTransaction) -> Option<Uuid> {
     match request.session.device {
         Device::Browser | Device::Worker => None,
         Device::Mobile(id) | Device::Paired(id) | Device::Desktop { id, .. } => Some(id),
@@ -258,7 +265,7 @@ macro_rules! own_row {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Columns {
+pub enum Columns {
     Id,
     Full,
     /// The full row for a list: of what a person wrote or gave to read the beginning only, the task has it whole.
@@ -439,7 +446,7 @@ pub(crate) async fn check_reader(
     check_reader_area(request, origin, "artifacts").await
 }
 
-pub(crate) async fn check_reader_area(
+pub async fn check_reader_area(
     request: &mut RequestTransaction,
     origin: &str,
     area: &str,
@@ -543,7 +550,7 @@ pub(crate) async fn result(
     result_area(request, id, origin, "artifacts").await
 }
 
-pub(crate) async fn result_area(
+pub async fn result_area(
     request: &mut RequestTransaction,
     id: Uuid,
     origin: &str,
@@ -724,10 +731,7 @@ pub(crate) async fn audience(
     Ok(())
 }
 
-pub(crate) async fn audio_sources(
-    request: &mut RequestTransaction,
-    id: Uuid,
-) -> Result<(), ApiError> {
+pub async fn audio_sources(request: &mut RequestTransaction, id: Uuid) -> Result<(), ApiError> {
     let task = sqlx::query(
         "SELECT context_ids,attachments,data_owner::text AS owner FROM tasks WHERE id=$1",
     )

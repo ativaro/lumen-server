@@ -87,7 +87,12 @@ export function AccountSecurity({ action }: { action: Action }) {
           {state && (state.codes ? tr("Gültige Codes: {0}.").replace("{0}", () => String(state.codes)) : tr("Du hast noch keinen."))}
         </p>
         <form className="form-grid" onSubmit={send(async data => {
-          setMade((await api("/security/recovery-codes", data)).recovery_codes);
+          const next = (await api("/security/recovery-codes", data)).recovery_codes;
+          // A code that stood in for the second factor is used up: the list still on screen loses it (typed as the
+          // server reads it).
+          const used = String(data.code ?? "").trim().toUpperCase();
+          setCodes(old => old.filter(code => code !== used));
+          setMade(next);
           await read();
         })}>
           {current}

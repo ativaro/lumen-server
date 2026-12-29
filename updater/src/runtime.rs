@@ -185,6 +185,7 @@ pub struct Runtime {
     pub tick: Duration,
     /// What a minute of a time limit lasts; only the tests set a shorter one.
     pub minute: Duration,
+    pub remote: crate::remote::Jobs,
     pub meetings: Mutex<crate::meetings::Meetings>,
     /// Set in a Kubernetes cluster: the steps are taken with `kubectl` there.
     pub cluster: Option<Cluster>,
@@ -446,6 +447,7 @@ impl Runtime {
             restart: tokio::sync::Notify::new(),
             tick: Duration::from_secs(1),
             minute: Duration::from_secs(60),
+            remote: Default::default(),
             meetings: Default::default(),
             cluster: None,
             proton: AtomicBool::new(true),
@@ -582,6 +584,8 @@ impl Runtime {
                 s.previous_text=None;
                 s.previous = None;
                 s.renewal = None;
+                // A loaded offer was checked against what was installed; nothing installs it now.
+                s.downloaded = None;
                 s.mode = Mode::Notify;
                 s.phase = "manual_change".into();
                 s.message = "Am Server wurde von Hand etwas anderes installiert. Updates installieren sich erst wieder von selbst, wenn du das neu einschaltest.".into();
@@ -926,7 +930,7 @@ impl Runtime {
             });
         json!({
             "available":true,"manager":if self.cluster.is_some() {"kubernetes"} else {"docker"},
-            "renews":true,"planning":true,
+            "renews":true,"planning":true,"remote":true,
             "reason":reason,"withheld":withheld,"channel":!self.config.channel.is_empty(),
             "current_sha256":s.current.as_ref().and_then(|c| s.texts.get(&c.sequence)),
             "candidate_sha256":candidate_sum,
@@ -1023,7 +1027,10 @@ impl Runtime {
     }
 
     pub fn recovery_failure(&self, error: &anyhow::Error) -> Result<()> {
-        self.diagnose("recovery_error", error)?;
+        // A full disk must not keep back what is said below; the log of the service has the cause then.
+        if let Err(unwritten) = self.diagnose("recovery_error", error) {
+            eprintln!("Lumen Updater: diagnostic.json: {unwritten:#}; {error:#}");
+        }
         // Retrying only the release of the annotation must never reopen or restart the application.
         if self.cluster.is_some() && !self.state.lock().unwrap().switch_pending() {
             return Ok(());
@@ -1040,10 +1047,15 @@ impl Runtime {
         }
         // Everything else may pass: it is tried again while the service runs, and the phase says what is still to do.
         let back = self.state.lock().unwrap().recovery.is_some();
-        self.phase(
-            if back { "recovering" } else { "opening" },
-            "Noch nicht gelungen. Der Update-Dienst versucht es von selbst noch einmal.",
-        )
+        let phase = if back { "recovering" } else { "opening" };
+        let said = "Noch nicht gelungen. Der Update-Dienst versucht es von selbst noch einmal.";
+        if let Err(unwritten) = self.phase(phase, said) {
+            // Nothing can be written: it is said from memory, and the file on disk stays as it is.
+            eprintln!("Lumen Updater: state.json: {unwritten:#}");
+            let mut state = self.state.lock().unwrap();
+            (state.phase, state.message) = (phase.into(), said.into());
+        }
+        Ok(())
     }
 
     pub(crate) async fn command(&self, binary: &str, args: &[&str]) -> Result<String> {
@@ -1159,8 +1171,12 @@ impl Runtime {
         self.command("docker", args).await
     }
 
+    pub(crate) async fn has_image(&self, image: &str) -> bool {
+        self.docker(&["image", "inspect", image]).await.is_ok()
+    }
+
     /// Docker gives up on a download when one connection drops, but keeps what it already has: up to three attempts.
-    async fn pull(&self, image: &str) -> Result<String> {
+    pub(crate) async fn pull(&self, image: &str) -> Result<String> {
         for pause in [3, 10] {
             if let Ok(loaded) = self.docker(&["pull", image]).await {
                 return Ok(loaded);
@@ -1172,7 +1188,7 @@ impl Runtime {
 
     pub async fn verify_installation(&self) -> Result<()> {
         if self.cluster.is_some() {
-            return self.cluster_verify().await;
+            return self.cluster_verify().await.map(|_| ());
         }
         let metadata = root_metadata(&self.root)?;
         let filter = format!(
@@ -1474,7 +1490,7 @@ impl Runtime {
         registry_login(&self.home, &self.config)?;
         for image in candidate.images.values() {
             // One that is here already is not asked of the registry: a server without Internet loads its images.
-            if self.docker(&["image", "inspect", image]).await.is_ok() {
+            if self.has_image(image).await {
                 continue;
             }
             self.pull(image).await.context(
@@ -1586,15 +1602,16 @@ impl Runtime {
         ];
         self.compose(&services).await?;
         self.verify_maintenance_protocol().await?;
-        self.compose(&[
-            "exec",
-            "-T",
-            "api",
-            "/usr/local/bin/lumen-backend",
-            "update-probe",
-            "health",
-        ])
-        .await?;
+        let health = self
+            .compose(&[
+                "exec",
+                "-T",
+                "api",
+                "/usr/local/bin/lumen-backend",
+                "update-probe",
+                "health",
+            ])
+            .await?;
         if all {
             let unasked = match proton {
                 true => BTreeMap::new(),
@@ -1635,7 +1652,8 @@ impl Runtime {
             "--env", "LUMEN_ORIGIN=http://localhost:8080", "--entrypoint", "/bin/sh", &images["web"], "-ec",
             "/usr/local/bin/lumen-web run --config /etc/caddy/Caddyfile --adapter caddyfile >/tmp/web.log 2>&1 & pid=$!; trap 'kill $pid 2>/dev/null || true' EXIT; for n in 1 2 3 4 5 6 7 8 9 10; do if wget -q -O /tmp/page http://localhost:8080/ && grep -q 'id=\"root\"' /tmp/page && wget -q -O /dev/null http://localhost:8080/api/status; then exit 0; fi; sleep 1; done; exit 1"
         ]).await?;
-        Ok(())
+        // Last: a way back that fails before this leaves the connections on.
+        self.check_remote_support(&health).await
     }
 
     async fn reopen(&self) -> Result<()> {
@@ -1975,6 +1993,9 @@ impl Runtime {
             // A previous restore may already have removed data. Never open it halfway through.
             if self.cluster.is_none() && r.changed && !r.restored && !self.check_restore(&r).await?
             {
+                // restic ran well, so nothing else notes why: the sentences send a person to this file.
+                let stand = r.snapshot.as_deref().unwrap_or_default();
+                let _ = self.diagnose("backup", &anyhow!("restic lists no snapshot {stand}"));
                 // A changed image cohort may already have migrated data. Neither
                 // a forward nor a backward switch can be accepted on a core probe.
                 let images = read_images(&self.root.join("images.env")).context(UNREADABLE)?;
@@ -2205,6 +2226,74 @@ struct Prepared {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn remote_stays_on_when_the_way_back_fails() {
+        let rt = crate::remote_tests::connected("remote-kept").await;
+        // The version gone back to has no such page, and then its gateway does not answer.
+        for mark in ["previous", "broken"] {
+            fs::write(rt.root.join(mark), "").unwrap();
+        }
+        assert!(rt.validate(false, false).await.is_err());
+        let state = fs::read(rt.home.join("remote/tailscale.json")).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&state).unwrap()["state"],
+            "online"
+        );
+        assert!(
+            !fs::read_to_string(rt.root.join("calls"))
+                .unwrap()
+                .contains("rm -f")
+        );
+        rt.remote.lock().unwrap().values().for_each(|j| j.abort());
+        fs::remove_dir_all(&rt.root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn remote_rollback_closes_both_pairs_only_when_the_page_is_missing() {
+        let rt = crate::remote_tests::connected("remote-return").await;
+        let action=serde_json::from_value(json!({"action":"remote","request":{"op":"enable","provider":"netbird","revision":0,"key":"test"}})).unwrap();
+        assert_eq!(crate::answer(&rt, action).await["ok"], true);
+        let dirs = ["netbird", "tailscale"];
+        let status = |id: &str| {
+            serde_json::from_slice::<Value>(
+                &fs::read(rt.home.join(format!("remote/{id}.json"))).unwrap(),
+            )
+            .unwrap()
+        };
+        tokio::time::timeout(rt.minute * 4, async {
+            while status("netbird")["state"] != "online" {
+                tokio::time::sleep(rt.tick).await;
+            }
+        })
+        .await
+        .unwrap();
+        for id in dirs {
+            fs::write(
+                rt.home.join(format!("remote/{id}/identity/device")),
+                "saved",
+            )
+            .unwrap();
+        }
+        rt.validate(false, false).await.unwrap();
+        for id in dirs {
+            assert_eq!(status(id)["state"], "online");
+        }
+        fs::write(rt.root.join("previous"), "").unwrap();
+        rt.validate(false, false).await.unwrap();
+        for id in dirs {
+            let row = status(id);
+            assert_eq!(row["state"], "off");
+            assert_eq!(row["retained"], true);
+            assert!(
+                rt.home
+                    .join(format!("remote/{id}/identity/device"))
+                    .exists()
+            );
+        }
+        assert!(rt.remote.lock().unwrap().is_empty());
+        fs::remove_dir_all(&rt.root).unwrap();
+    }
 
     #[tokio::test]
     async fn failed_commands_keep_private_redacted_diagnostics() {
@@ -2469,12 +2558,14 @@ esac
             .change(|s| {
                 s.phase = "opening_failed".into();
                 s.renewal = Some("example.test/lumen/updater:new".into());
+                // An offer that was already loaded belongs to what was installed then.
+                s.downloaded = Some(8);
             })
             .unwrap();
         runtime.reconcile_images(None, None).unwrap();
         let state = runtime.state.lock().unwrap().clone();
         assert_eq!(state.phase, "manual_change");
-        assert!(state.current.is_none() && state.renewal.is_none());
+        assert!(state.current.is_none() && state.renewal.is_none() && state.downloaded.is_none());
         assert_eq!(state.mode, Mode::Notify);
         assert_eq!(state.highest_sequence, 7);
         assert_eq!(read_images(&root.join("images.env")).unwrap(), images);

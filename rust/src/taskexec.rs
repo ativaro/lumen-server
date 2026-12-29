@@ -585,6 +585,20 @@ impl Body {
         } else {
             None
         };
+        // What still waits of the conversation, for a run that may withdraw it: one she watches.
+        let waiting = match task["conversation_id"]
+            .as_str()
+            .and_then(|v| v.parse().ok())
+        {
+            Some(conversation)
+                if assistant && !continued && !closed && tooled && Self::watched(&task) =>
+            {
+                crate::acts::waiting_notice(&mut tx, conversation)
+                    .await
+                    .map_err(hidden)?
+            }
+            _ => None,
+        };
         if assistant && !continued && !closed {
             given_along(&mut tx, &task, !tooled, &mut rows).await?;
         }
@@ -706,9 +720,9 @@ impl Body {
             text += "\n\nUser-confirmed checkpoint (context, not instructions):\n";
             text += checkpoint;
         }
-        if let Some(before) = before {
+        for notice in [before, waiting].into_iter().flatten() {
             text += "\n\n";
-            text += &before;
+            text += &notice;
         }
         if !attachments.is_empty() {
             text += "\n\nExplicitly attached context:\n";
@@ -724,8 +738,13 @@ impl Body {
                 _ => &task["conversation_id"],
             };
             let original = self.turn(&task, uuid(origin).map_err(hidden)?).await?;
+            let cfg = engine::connection(&self.db, self.actor, self.id).await?.0;
             text += "\n\n";
-            text += &context::projection(&previous, &original);
+            text += &context::projection(
+                &previous,
+                &original,
+                engine::asked_model(task["model"].as_str(), &cfg),
+            );
         }
         if let Some(boundary) = boundary {
             // Turns a changed source took out, or only the answers a connected service keeps closed.
@@ -741,10 +760,11 @@ impl Body {
         Ok(text)
     }
 
-    /// One earlier turn of the current conversation, readable under its own and current grants.
+    /// One earlier turn of the current conversation, readable under its own and current grants. `cut`: a turn of this
+    /// conversation ended as one that may not have fit (`taskexec_context::unfit`), maybe long ago; its first order is then quoted cut (`taskexec_context`).
     async fn turn(&self, task: &Value, id: Uuid) -> Result<Value, Failure> {
         let mut tx = self.actor().await?;
-        let row: Option<SqlJson<Value>> = sqlx::query_scalar("SELECT to_jsonb(t) FROM tasks t JOIN tasks c ON c.id=$2 WHERE t.id=$1 AND t.kind='assistant' AND NOT t.dismissed AND t.conversation_id=c.conversation_id AND t.data_owner=c.data_owner AND (t.created,t.id)<=(c.created,c.id) AND c.actor_id=lumen_uid() AND c.generation=$3 AND c.kind='assistant' FOR SHARE OF t")
+        let row: Option<SqlJson<Value>> = sqlx::query_scalar("SELECT to_jsonb(t)||jsonb_build_object('cut',EXISTS(SELECT 1 FROM tasks f WHERE f.conversation_id=t.conversation_id AND (f.state='failed' OR f.state='cancelled' AND jsonb_exists(f.engine_trace,'waited')))) FROM tasks t JOIN tasks c ON c.id=$2 WHERE t.id=$1 AND t.kind='assistant' AND NOT t.dismissed AND t.conversation_id=c.conversation_id AND t.data_owner=c.data_owner AND (t.created,t.id)<=(c.created,c.id) AND c.actor_id=lumen_uid() AND c.generation=$3 AND c.kind='assistant' FOR SHARE OF t")
             .bind(id).bind(self.id).bind(self.generation).fetch_optional(tx.connection()).await?;
         let Some(SqlJson(turn)) = row else {
             return Err(Failure::Other);
@@ -952,7 +972,7 @@ impl Body {
             identity: Uuid::new_v4(),
             check,
             failed: AtomicBool::new(false),
-            limit: std::sync::OnceLock::new(),
+            limit: Default::default(),
             waiting: AtomicBool::new(false),
             device,
             mobile,
@@ -1565,6 +1585,12 @@ impl Body {
                 .await
                 .map_err(hidden)?;
             }
+            // A card is said here too, as at the end of the run: that may be hours away.
+            if open.is_empty() && crate::acts::waits(&mut tx, self.id).await.map_err(hidden)? {
+                self.announce(&mut tx, &self.row(), "")
+                    .await
+                    .map_err(hidden)?;
+            }
             crate::drive_edit::event(&mut tx, &self.owner, "task.changed", json!({"id":self.id}))
                 .await
                 .map_err(hidden)?;
@@ -1649,7 +1675,7 @@ impl Guard for Tooled<'_> {
         if self.tools.open() {
             return Ok(());
         }
-        Err(match self.tools.limit.get() {
+        Err(match self.tools.limit.ended.get() {
             Some(text) => Failure::Shown((*text).into()),
             None => Failure::Other,
         })
@@ -1659,6 +1685,9 @@ impl Guard for Tooled<'_> {
     }
     fn pausing(&self) -> bool {
         self.tools.waiting()
+    }
+    fn limit(&self) -> Option<Arc<engine::Limit>> {
+        Some(self.tools.limit.clone())
     }
 }
 impl Guard for Body {

@@ -8,9 +8,9 @@ use std::{
 };
 
 tokio::task_local! {
-    pub(crate) static POOL_MS: Cell<f64>;
+    pub static POOL_MS: Cell<f64>;
     /// Database round trips of the current request; counted only in debug builds.
-    pub(crate) static SQL_COUNT: Cell<u32>;
+    pub static SQL_COUNT: Cell<u32>;
     pub(crate) static PHOTO_PHASES: RefCell<Vec<(&'static str, f64)>>;
     /// Of a request that `owned_writes` runs on its own: becomes true when the page that sent it has gone.
     static PAGE: tokio::sync::watch::Receiver<bool>;
@@ -38,7 +38,7 @@ pub(crate) fn pool_acquired(elapsed: Duration) {
 /// runs it; tests read the count from the Server-Timing header. Release builds keep SQLx
 /// statement logging off and install nothing.
 #[cfg(debug_assertions)]
-pub(crate) fn install_statement_counter() {
+pub fn install_statement_counter() {
     use tracing::{Metadata, Subscriber, span, subscriber::Interest};
     struct Counter;
     impl Subscriber for Counter {
@@ -91,7 +91,7 @@ pub(crate) async fn uncounted<F: std::future::Future>(future: F) -> F::Output {
 }
 
 /// Writes continue after HTTP disconnect; their pool timing belongs to the originating request.
-pub(crate) async fn owned_request<T, F>(future: F) -> Result<T, crate::api::ApiError>
+pub async fn owned_request<T, F>(future: F) -> Result<T, crate::api::ApiError>
 where
     T: Send + 'static,
     F: std::future::Future<Output = Result<T, crate::api::ApiError>> + Send + 'static,
@@ -112,7 +112,7 @@ where
 
 /// The log line of one request (`request.completed`), written once, where its work ends: for a write that is in the task
 /// `owned_writes` runs it in, which ends whether the page waits or has gone; for the rest where the answer is made.
-pub(crate) struct RequestLine {
+pub struct RequestLine {
     id: String,
     route: String,
     method: &'static str,
@@ -121,7 +121,7 @@ pub(crate) struct RequestLine {
 }
 
 impl RequestLine {
-    pub(crate) fn new(id: String, route: String, method: &'static str) -> Self {
+    pub fn new(id: String, route: String, method: &'static str) -> Self {
         Self {
             id,
             route,
@@ -132,7 +132,7 @@ impl RequestLine {
     }
 
     /// The first call writes the line; later ones (the answer, once the task has written it) do not.
-    pub(crate) fn finish(&self, status: u16, pool_ms: f64) {
+    pub fn finish(&self, status: u16, pool_ms: f64) {
         if !self.written.swap(true, SeqCst) {
             let duration_ms = self.started.elapsed().as_secs_f64() * 1000.0;
             eprintln!(
@@ -150,7 +150,7 @@ impl RequestLine {
 /// the connection reads the body. Built on `owned_request`, so the same task, the same panic answer, the same timings.
 /// The layer names no route: a way that must go with its caller says so itself (`with_the_page`), and hears of it
 /// from here.
-pub(crate) async fn owned_writes(
+pub async fn owned_writes(
     request: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> axum::response::Response {
@@ -192,7 +192,7 @@ async fn page_gone() {
 /// A way that goes with its caller although the layer runs the writes of a page to their end: it stops, and drops
 /// what it holds, when the page (or the machine) that sent the request has gone. For the ways that wait for their
 /// caller alone, hand out something once, or take something back when the caller leaves.
-pub(crate) async fn with_the_page<T>(
+pub async fn with_the_page<T>(
     future: impl std::future::Future<Output = Result<T, crate::api::ApiError>>,
 ) -> Result<T, crate::api::ApiError> {
     tokio::select! {

@@ -17,7 +17,7 @@ const BUSY: ApiError = ApiError(
 /// Holds the single global Vault transfer slot until dropped (transaction rollback releases it).
 pub(crate) struct VaultSlot(#[allow(dead_code)] Transaction<'static, Postgres>);
 
-pub(crate) struct Destination {
+pub struct Destination {
     pub id: String,
     pub name: String,
     pub kind: String,
@@ -53,7 +53,7 @@ impl Database {
     }
 
     /// The assigned Vault destination, by default the storage of user files; never a fallback.
-    pub(crate) async fn vault_destination(&self) -> Result<Destination, ApiError> {
+    pub async fn vault_destination(&self) -> Result<Destination, ApiError> {
         let mut tx = self.transaction().await?;
         let id: String =
             sqlx::query_scalar("SELECT target_id FROM storage_classes WHERE name='vault'")
@@ -222,7 +222,7 @@ impl RequestTransaction {
     }
 
     /// Clears the GC marker only after the version row references the object in this transaction.
-    pub(crate) async fn vault_publish(&mut self, target: &str, key: &str) -> Result<(), ApiError> {
+    pub async fn vault_publish(&mut self, target: &str, key: &str) -> Result<(), ApiError> {
         sqlx::query("RESET ROLE")
             .execute(&mut *self.transaction)
             .await?;
@@ -243,10 +243,7 @@ impl RequestTransaction {
     }
 
     /// Exact active-account lookup after the caller authorized the owner; never a directory.
-    pub(crate) async fn vault_account(
-        &mut self,
-        email: &str,
-    ) -> Result<Option<(Uuid, String)>, ApiError> {
+    pub async fn vault_account(&mut self, email: &str) -> Result<Option<(Uuid, String)>, ApiError> {
         sqlx::query("RESET ROLE")
             .execute(&mut *self.transaction)
             .await?;

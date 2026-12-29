@@ -140,10 +140,7 @@ fn template(builtin: &str, english: bool) -> Option<&'static str> {
     })
 }
 
-pub(crate) async fn draft(
-    State(db): State<Database>,
-    request: Request,
-) -> Result<Json<Value>, ApiError> {
+pub async fn draft(State(db): State<Database>, request: Request) -> Result<Json<Value>, ApiError> {
     let (headers, value, slot) = crate::notes::browser_input(&db, request).await?;
     let draft: TemplateDraft = serde_json::from_value(value).map_err(|_| invalid())?;
     if draft.title.is_empty()
@@ -221,10 +218,7 @@ pub(crate) async fn draft(
 struct Daily {
     day: Value,
 }
-pub(crate) async fn daily(
-    State(db): State<Database>,
-    request: Request,
-) -> Result<Json<Value>, ApiError> {
+pub async fn daily(State(db): State<Database>, request: Request) -> Result<Json<Value>, ApiError> {
     let (headers, value, slot) = crate::notes::browser_input(&db, request).await?;
     let daily: Daily = serde_json::from_value(value).map_err(|_| invalid())?;
     let date = local_time(&daily.day)?;
@@ -281,7 +275,7 @@ pub(crate) async fn daily(
     Ok(Json(result))
 }
 
-pub(crate) async fn templates(
+pub async fn templates(
     State(db): State<Database>,
     uri: Uri,
     headers: HeaderMap,

@@ -1150,9 +1150,19 @@ pub(crate) async fn notice(
         .bind(crate::subtask::RESULT as i32)
         .fetch_all(tx.connection())
         .await?;
+    // The work this run named to wait for (`lumen_wait`), of the same generations. No title and no word of what it made:
+    // that is read by its tool, and what is foreign in it stays foreign.
+    let awaited: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',named.id,'kind',w.kind,'state',w.state,'error',w.error) FROM tasks m CROSS JOIN LATERAL jsonb_array_elements_text(m.engine_trace#>'{awaits,tasks}') WITH ORDINALITY AS named(id,n) LEFT JOIN tasks w ON w.id=named.id::uuid AND w.actor_id=lumen_uid() WHERE m.id=$1 AND CASE WHEN $3 THEN (m.engine_trace#>>'{awaits,generation}')::int<=$2 ELSE (m.engine_trace#>>'{awaits,generation}')::int=$2 END ORDER BY named.n")
+        .bind(task)
+        .bind(earlier)
+        .bind(restarted)
+        .fetch_all(tx.connection())
+        .await?;
     tx.commit().await?;
     let mut text = if restarted {
         "Lumen server notice, not a message from the person: the server restarted while this run was working, and the run continues in this session. Everything above is your own earlier work. Tool calls that were open at that moment have been closed in your history with what is true of them: carried out with the recorded result, not carried out, interrupted without effect, or outcome unclear. Do not start over. Do not repeat a call whose outcome is unclear, nor one that was carried out unless its result says it may be made again. Continue the original task.".to_owned()
+    } else if calls.is_empty() && decisions.is_empty() && plans.is_empty() && !awaited.is_empty() {
+        "Lumen server notice, not a message from the person: this run was waiting for work it started and now continues in this session. Everything above is your own earlier work. Do not start over and do not repeat finished steps.".to_owned()
     } else if calls.is_empty() && !ended.is_empty() {
         "Lumen server notice, not a message from the person: this run was waiting for the subtasks it started and now continues in this session. Everything above is your own earlier work. Do not start over and do not repeat finished steps.".to_owned()
     } else {
@@ -1246,6 +1256,31 @@ pub(crate) async fn notice(
                     "was interrupted"
                 }
             ),
+        };
+    }
+    if !awaited.is_empty() {
+        let over = awaited.iter().all(|SqlJson(work)| {
+            work["state"]
+                .as_str()
+                .is_none_or(|state| crate::wake::TERMINAL.contains(&state))
+        });
+        text += if over {
+            "\nThe work you waited for has ended."
+        } else {
+            "\nThe work you waited for:"
+        };
+        text += " This notice holds nothing of what it made: read a result with the tool for it (lumen_media_result for a transcription or speech).";
+    }
+    for SqlJson(work) in awaited {
+        let (id, kind) = (&work["id"], work["kind"].as_str().unwrap_or("work"));
+        text += &match work["state"].as_str() {
+            Some("failed") => format!(
+                "\n- {kind} (task {id}): failed. Reason: {}",
+                work["error"].as_str().unwrap_or("not given")
+            ),
+            Some("cancelled") => format!("\n- {kind} (task {id}): was stopped."),
+            Some(state) => format!("\n- {kind} (task {id}): {state}."),
+            None => format!("\n- task {id}: is gone."),
         };
     }
     if !restarted {
@@ -1391,7 +1426,7 @@ pub(crate) async fn since_then(
 /// - in a Code conversation, the turns that ended since its last completed one: its history goes on from that turn
 ///   (`code_runtime::history`) and holds nothing of them;
 /// - the subtasks of all of these. A subtask asks for the run that handed it its work.
-pub(crate) async fn earlier_runs(
+pub async fn earlier_runs(
     tx: &mut RequestTransaction,
     task: Uuid,
 ) -> Result<Vec<(Uuid, Uuid)>, ApiError> {
@@ -1465,10 +1500,7 @@ pub(crate) async fn asking_before(
 /// versuchen“, a handoff to a device) or the next one of the conversation (a follow-up, a woken turn), and holds nothing
 /// of what was done there. As in `missing`, only the server's ids and words cross, and a tool's name only where the
 /// contract knows it: what a call was and gave is read under today's grants. A word to the model, no lock.
-pub(crate) async fn earlier(
-    tx: &mut RequestTransaction,
-    task: Uuid,
-) -> Result<Option<String>, ApiError> {
+pub async fn earlier(tx: &mut RequestTransaction, task: Uuid) -> Result<Option<String>, ApiError> {
     let runs: Vec<Uuid> = earlier_runs(tx, task)
         .await?
         .into_iter()

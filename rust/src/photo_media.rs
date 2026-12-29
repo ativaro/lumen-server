@@ -31,14 +31,14 @@ const TRACKED: &[&str] = &[
     "storage_key",
     "saved_from",
 ];
-pub(crate) struct Variant {
+pub struct Variant {
     pub id: Uuid,
     pub row: Value,
     pub stamp: Value,
     pub binding: Option<Uuid>,
     pub bound: bool,
 }
-pub(crate) async fn snapshot(
+pub async fn snapshot(
     tx: &mut RequestTransaction,
     ids: &[Uuid],
     kind: &str,

@@ -48,7 +48,7 @@ async fn owner_lock(tx: &mut RequestTransaction, owner: &Owner) -> Result<(), Ap
     Ok(())
 }
 
-pub(crate) async fn reply(
+pub async fn reply(
     State(db): State<Database>,
     Path((task, id)): Path<(String, String)>,
     request: Request,

@@ -90,6 +90,120 @@ async page=>{
  const replaced=await add('accept');
  assert(replaced===JSON.stringify([['index.html','new'],['liste.txt','new'],['index.html','replace']]),'A yes replaces it: '+replaced);
  await shots('dateien',page.locator('.cs-file-add'));
+ // Added over a file she is working on: saving is refused, the current state takes the editor and her own text stays
+ // beside it, also over a reload. Nothing is lost and she goes on in the same window.
+ await page.goto(origin+'/tests/code-chat.html?usual');
+ if(!await page.locator('#cs-tab-files').isVisible())await page.locator('#cs-output-toggle').click();
+ await page.locator('#cs-tab-files').click();
+ await page.locator('.cs-tree-row',{hasText:'index.html'}).click();
+ const editor=page.locator('.cs-source-editor'),save=page.getByRole('button',{name:'Speichern',exact:true});
+ const load=page.getByRole('button',{name:'Aktuellen Stand laden',exact:true}),own=page.getByRole('textbox',{name:'Dein nicht gespeicherter Text',exact:true});
+ await editor.fill('<h1>meins</h1>');
+ await add('accept');
+ assert(await editor.inputValue()==='<h1>meins</h1>','Her text stays in the editor');
+ await save.click();
+ await page.getByRole('alert').filter({hasText:'Die Datei wurde inzwischen geändert.'}).waitFor();
+ await shots('dateien-abgelehnt',load);
+ await load.click({timeout:5000});
+ await own.waitFor({timeout:5000});
+ assert(await editor.inputValue()==='<h1>neu</h1>'&&await own.inputValue()==='<h1>meins</h1>','The current state and her own text: '+await editor.inputValue()+' / '+await own.inputValue());
+ assert(await save.isDisabled()&&!await load.count(),'Nothing open to save any more');
+ await shots('dateien-eigener-text',own);
+ await page.reload();
+ if(!await page.locator('#cs-tab-files').isVisible())await page.locator('#cs-output-toggle').click();
+ await page.locator('.cs-tree-row',{hasText:'index.html'}).click();
+ assert(await own.inputValue()==='<h1>meins</h1>','Her text is kept over a reload');
+ await editor.fill('<h1>neu und meins</h1>');
+ await page.evaluate(()=>window.fileWrites.length=0);
+ await save.click();
+ await page.getByText('Datei in der privaten Projektkopie gespeichert.').waitFor();
+ assert(await own.inputValue()==='<h1>meins</h1>','Her text stays until she drops it');
+ await page.getByRole('button',{name:'Verwerfen',exact:true}).click();
+ await own.waitFor({state:'detached'});
+ // A run or another window removed the file: what she had not saved stays in the tree, to be saved or dropped.
+ const row=name=>page.locator('.cs-tree-row',{hasText:name}),drop=page.locator('.cs-editor-bar').getByRole('button',{name:'Verwerfen',exact:true});
+ const start=async query=>{
+  await page.goto(origin+'/tests/code-chat.html?usual'+query);
+  if(!await page.locator('#cs-tab-files').isVisible())await page.locator('#cs-output-toggle').click();
+  await page.locator('#cs-tab-files').click();
+ };
+ const remove=async()=>{await page.evaluate(()=>window.dropIndex());await page.getByRole('button',{name:'Dateibaum aktualisieren'}).click();await page.waitForTimeout(500);};
+ // Edited and removed: her words are there, also after a reload, and saving writes the file anew.
+ await start('');
+ await row('index.html').click();
+ await editor.fill('<h1>nur meins</h1>');
+ await remove();
+ assert(await row('index.html').count()===1,'The removed file with her words left the tree');
+ await start('&gone');
+ await row('index.html').click({timeout:5000});
+ assert(await editor.inputValue()==='<h1>nur meins</h1>','Her words: '+await editor.inputValue());
+ await shots('dateien-entfernt',drop);
+ await page.evaluate(()=>window.fileWrites.length=0);
+ await save.click();
+ await page.getByText('Datei in der privaten Projektkopie gespeichert.').waitFor({timeout:5000});
+ const anew=JSON.stringify(await page.evaluate(()=>window.fileWrites));
+ assert(anew===JSON.stringify([['index.html','new']]),'Saved anew: '+anew);
+ // Edited, removed and not wanted any more: dropped, and the row goes.
+ await editor.fill('<h1>weg</h1>');
+ await remove();
+ await row('index.html').click({timeout:5000});
+ await drop.click({timeout:5000});
+ await row('index.html').waitFor({state:'detached',timeout:5000});
+ assert(!await editor.count(),'The dropped file stays open');
+ // Removed while it is open and edited: the refused save leads to the current state, and as there is none her text
+ // stays in the editor, to be saved anew.
+ const refuseAndLoad=async()=>{await save.click();await load.click({timeout:5000});await load.waitFor({state:'detached'});};
+ const saveAnew=async()=>{
+  await page.evaluate(()=>window.fileWrites.length=0);
+  await save.click({timeout:5000});
+  await page.getByText('Datei in der privaten Projektkopie gespeichert.').waitFor({timeout:5000});
+  const written=JSON.stringify(await page.evaluate(()=>window.fileWrites));
+  assert(written===JSON.stringify([['index.html','new']]),'Saved anew: '+written);
+ };
+ await start('');
+ await row('index.html').click();
+ await editor.fill('<h1>offen</h1>');
+ await remove();
+ await refuseAndLoad();
+ assert(await editor.inputValue()==='<h1>offen</h1>'&&!await own.count(),'Her text stays in the editor: '+await editor.inputValue());
+ await saveAnew();
+ // Only the kept text is left of it (an earlier refused save): it is what she edits now, to be saved or dropped.
+ const keep=async()=>{
+  await start('');
+  await row('index.html').click();
+  await editor.fill('<h1>meins</h1>');
+  await add('accept');
+  await refuseAndLoad();
+  await own.waitFor({timeout:5000});
+ };
+ const gone=async()=>{
+  await remove();
+  assert(await row('index.html').count()===1,'The removed file with her kept text left the tree');
+  await start('&gone');
+  await row('index.html').click({timeout:5000});
+  await drop.waitFor({timeout:5000});
+  assert(await editor.inputValue()==='<h1>meins</h1>'&&!await own.count(),'Her kept text in the editor: '+await editor.inputValue());
+ };
+ await keep();await gone();await saveAnew();
+ await keep();await gone();
+ await drop.click();
+ await row('index.html').waitFor({state:'detached',timeout:5000});
+ // Kept text and a newer edit of a removed file: both survive.
+ await keep();
+ await editor.fill('<h1>neuer</h1>');
+ await remove();
+ await refuseAndLoad();
+ assert(await editor.inputValue()==='<h1>neuer</h1>'&&await own.inputValue()==='<h1>meins</h1>','Both texts: '+await editor.inputValue()+' / '+await own.inputValue());
+ await drop.click();
+ await page.getByRole('button',{name:'Verwerfen',exact:true}).click();
+ await row('index.html').waitFor({state:'detached',timeout:5000});
+ // Also below a folder that is gone.
+ await page.addInitScript(()=>{if(location.search.includes('folder'))sessionStorage.setItem('lumen:code-draft:fixture-user:11111111-1111-4111-8111-111111111111',JSON.stringify({version:1,draft:{input:'',mode:'build',materials:[],target:'',unsaved:{'alt/notiz.txt':'meins'}}}));});
+ await start('&folder');
+ await row('alt').click({timeout:5000});
+ await row('notiz.txt').click({timeout:5000});
+ await drop.waitFor({timeout:5000});
+ assert(await editor.inputValue()==='meins'&&!await page.locator('.cs-file-tree [role=alert]').count(),'Her text below the gone folder, without a complaint');
  assert(errors.length===0,errors.join('\n'));
  return {passed:true,clone:true,removed:true,files:true};
 }

@@ -184,17 +184,18 @@ def test_a_draft_and_an_event_of_a_run_lead_back_to_the_message(monkeypatch, tmp
     chat, number, task = asked_about(anna, ben, "Schreib Lea eine Antwort und trag das Treffen ein.")
     calendar = ok(owner.post("/api/calendar/local", json=dict(id=str(uuid.uuid4()), title="Büro")))["id"]
     draft = tool_dispatch.invoke(task, "lumen_inbox_draft", dict(account_id=cfg["id"], recipients=["lea@example.test"], subject="Treffen", body="Gern."))
-    proposal = tool_dispatch.invoke(task, "lumen_inbox_calendar_propose", dict(
-        calendar_id=calendar, title="Treffen mit Lea", start="2026-11-01T08:00:00Z", end="2026-11-01T09:00:00Z"))
+    assert tool_dispatch.invoke(task, "lumen_inbox_calendar_propose", dict(
+        calendar_id=calendar, title="Treffen mit Lea", start="2026-11-01T08:00:00Z", end="2026-11-01T09:00:00Z"))["done"] is False
     # The draft exists at once and leads back; the event only exists with her yes in the calendar.
     assert made(anna, chat, number) == ([("mail_draft", draft["id"])], 0)
     assert places(anna, "mail_draft", draft["id"]) == [(chat, "made")]
-    ok(owner.post("/api/calendar/proposals/" + proposal["id"] + "/approve"))
-    assert made(anna, chat, number) == (sorted([("mail_draft", draft["id"]), ("event", proposal["id"])]), 0)
-    assert places(anna, "event", proposal["id"]) == [(chat, "made")]
+    decide(anna, steps(anna, task)[-1])
+    event, = ok(owner.get(f"/api/calendar/local/{calendar}/events", params=dict(start="2026-11-01", end="2026-11-02")))["items"]
+    assert made(anna, chat, number) == (sorted([("mail_draft", draft["id"]), ("event", event["id"])]), 0)
+    assert places(anna, "event", event["id"]) == [(chat, "made")]
     # One she declines leaves no record, and Ben sees locks only.
-    declined = tool_dispatch.invoke(task, "lumen_inbox_calendar_propose", dict(
-        calendar_id=calendar, title="Anderer Termin", start="2026-11-02T08:00:00Z", end="2026-11-02T09:00:00Z"))
-    ok(owner.post("/api/calendar/proposals/" + declined["id"] + "/decline"))
-    assert made(anna, chat, number)[0] == sorted([("mail_draft", draft["id"]), ("event", proposal["id"])])
+    assert tool_dispatch.invoke(task, "lumen_inbox_calendar_propose", dict(
+        calendar_id=calendar, title="Anderer Termin", start="2026-11-02T08:00:00Z", end="2026-11-02T09:00:00Z"))["done"] is False
+    decide(anna, steps(anna, task)[-1], allow=False)
+    assert made(anna, chat, number)[0] == sorted([("mail_draft", draft["id"]), ("event", event["id"])])
     assert made(ben, chat, number) == ([], 2)

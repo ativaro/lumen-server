@@ -1,7 +1,7 @@
 // Adapted from Pictus 9c532102 web/src/components/Lightbox.tsx:
 // identity-bound preview decoding, bounded adjacent preloads, rotation and pointer swipe.
 // Lumen owns the selected photo, authorized URLs and mutations; the dialog is native.
-// Chat shows a picture of a message in it: one picture, without details.
+// Chat shows the pictures of its messages in it, without details.
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Camera, ChevronLeft, ChevronRight, Info, RotateCcw, RotateCw, X } from "lucide-react";
 import { tr } from "./i18n";

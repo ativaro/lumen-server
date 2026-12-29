@@ -23,8 +23,8 @@ text() { # key [value ...]
   en.docker_socket) fmt='The update service needs the local Docker socket /var/run/docker.sock.';;
   de.install_first) fmt='Zuerst Lumen installieren.';;
   en.install_first) fmt='Install Lumen first.';;
-  de.compose_missing) fmt='compose.yaml fehlt im Datenordner. Zuerst %s install mit diesem Paket oder Quellstand ausführen.';;
-  en.compose_missing) fmt='compose.yaml is missing in the data folder. First run %s install with this package or source version.';;
+  de.compose_missing) fmt='compose.yaml fehlt im Datenordner. Zuerst %s install%s mit diesem Paket oder Quellstand ausführen.';;
+  en.compose_missing) fmt='compose.yaml is missing in the data folder. First run %s install%s with this package or source version.';;
   de.image_missing) fmt='Updater-Image fehlt. Ein vollständiges Releasepaket verwenden oder im Quellrepository configure starten.';;
   en.image_missing) fmt='The update service image is missing. Use a complete release package, or run configure in the source repository.';;
   de.image_invalid) fmt='Ungültiges Updater-Image.';;
@@ -43,8 +43,8 @@ text() { # key [value ...]
   en.prompt_token) fmt='Read-only package token: ';;
   de.flock_missing) fmt='flock fehlt; den Update-Dienst nicht während eines Updatevorgangs ersetzen.';;
   en.flock_missing) fmt='flock is missing; do not replace the update service during an update.';;
-  de.update_running) fmt='Ein Updatevorgang läuft. Zuerst %s updates status ausführen.';;
-  en.update_running) fmt='An update is in progress. Run %s updates status first.';;
+  de.update_running) fmt='Ein Updatevorgang läuft. Zuerst %s updates status%s ausführen.';;
+  en.update_running) fmt='An update is in progress. Run %s updates status%s first.';;
   de.running) fmt='Update-Dienst läuft bereits. Verwaltung: Einstellungen → Verwaltung → Serverupdates.';;
   en.running) fmt='The update service is already running. Manage it under Settings → Administration → Server updates.';;
   de.replaced) fmt='Bisherigen Update-Dienst ersetzt.';;
@@ -57,6 +57,24 @@ text() { # key [value ...]
   en.unfinished) fmt='The last update could not be finished. Your data and the backup are kept. Check the free storage (df -h), restart the server and run the same command again. The cause is in %s/updater/diagnostic.json';;
   de.sequence_needed) fmt='--sequence mit geprüfter Versionsnummer angeben.';;
   en.sequence_needed) fmt='Give --sequence with a checked version number.';;
+  de.nothing_downloaded) fmt='Noch ist keine neue Version geladen. Zuerst %s updates download%s ausführen.';;
+  en.nothing_downloaded) fmt='No new version is downloaded yet. First run %s updates download%s.';;
+  de.version_unknown) fmt='Welche Version hier läuft, ist nicht bekannt, die geladene kann also älter sein. Die Nummer bei withheld in %s updates status%s prüfen und mit --sequence angeben.';;
+  en.version_unknown) fmt='Which version runs here is not known, so the downloaded one may be older. Check the number at withheld in %s updates status%s and give it with --sequence.';;
+  de.closed) fmt='Lumen bleibt geschlossen: Die Sicherung vor dem Update lässt sich nicht lesen. Ein neuer Versuch allein ändert daran nichts. Zuerst die Sicherung in %s/updater/backups in Ordnung bringen (die Ursache steht in %s/updater/diagnostic.json), dann den Update-Dienst neu starten: %s updates start --directory "%s"';;
+  en.closed) fmt='Lumen stays closed: the backup from before the update cannot be read. Trying again alone changes nothing. First repair the backup in %s/updater/backups (the cause is in %s/updater/diagnostic.json), then restart the update service: %s updates start --directory "%s"';;
+  de.retrying) fmt='Noch nicht gelungen: Der Update-Dienst versucht es selbst weiter, und dieser Befehl wartet mit. Freien Speicher prüfen (df -h). Die Ursache steht in %s/updater/diagnostic.json';;
+  en.retrying) fmt='Not successful yet: the update service keeps trying by itself and this command waits with it. Check the free storage (df -h). The cause is in %s/updater/diagnostic.json';;
+  de.waiting) fmt='Der Schritt läuft, das kann einige Minuten dauern …';;
+  en.waiting) fmt='The step is running, this can take a few minutes …';;
+  de.up_to_date) fmt='Es gibt keine neue Version: Lumen ist aktuell.';;
+  en.up_to_date) fmt='There is no new version: Lumen is up to date.';;
+  de.done) fmt='Fertig.';;
+  en.done) fmt='Done.';;
+  de.step_failed) fmt='Das hat nicht geklappt, warum steht in der Zeile darüber. Danach denselben Befehl noch einmal ausführen.';;
+  en.step_failed) fmt='This did not work, the line above says why. Then run the same command again.';;
+  de.silent) fmt='Der Update-Dienst antwortet nicht. Später mit %s updates status%s nachsehen.';;
+  en.silent) fmt='The update service does not answer. Look again later with %s updates status%s.';;
   de.commands) fmt='Befehle: configure, start, status, check, download, install, rollback';;
   en.commands) fmt='Commands: configure, start, status, check, download, install, rollback';;
  esac
@@ -84,13 +102,14 @@ registry=
 key=
 login=
 sequence=
+here=
 while [ "$#" -gt 0 ]; do
  case "$1" in
  --login) login=1; shift;;
  --directory|--public-key|--channel|--registry|--sequence)
   [ "$#" -ge 2 ] || fail option_value "$1"
   case "$1" in
-   --directory) directory=$2;; --public-key) key=$2;; --channel) channel=$2;;
+   --directory) directory=$2; here=1;; --public-key) key=$2;; --channel) channel=$2;;
    --registry) registry=$2;; --sequence) sequence=$2;;
   esac
   shift 2;;
@@ -98,6 +117,8 @@ while [ "$#" -gt 0 ]; do
  esac
 done
 directory=$(CDPATH= cd -- "$directory" && pwd -P)
+# Who named the folder has to name it again in the command a message gives.
+[ -z "$here" ] || here=" --directory \"$directory\""
 endpoint=$(docker context inspect --format '{{.Endpoints.docker.Host}}')
 [ "${DOCKER_HOST:-$endpoint}" = unix:///var/run/docker.sock ] || fail docker_socket
 [ -f "$directory/.lumen-install.json" ] || fail install_first
@@ -106,7 +127,7 @@ image_file="$directory/updater.image"
 # configure and start set up the update service that this package or source brings; the other commands only talk to
 # the one that runs. A self-built one is built again (from Docker's cache while the source is unchanged).
 case "$action" in configure|start)
- [ -f "$directory/compose.yaml" ] || fail compose_missing "$self"
+ [ -f "$directory/compose.yaml" ] || fail compose_missing "$self" "$here"
  if [ -n "$source_root" ]; then
   build_image="lumen-server-updater:building-$$"
   docker build -f "$source_root/deploy/Dockerfile.updater" -t "$build_image" "$source_root"
@@ -160,6 +181,56 @@ configure_service() {
 unfinished() {
  [ -e "$directory/updater-api/maintenance" ] || grep -Eqs '"phase":"(recovering|recovery_failed|opening|opening_failed)"' "$directory/updater/state.json"
 }
+# Where the service has given up, running a command again leads nowhere: say what does.
+given_up() { fail closed "$directory" "$directory" "$self" "$directory"; }
+# It refuses every step from then on: asked before a step, so that the refusal is not all the person reads.
+stop_if_given_up() { ! grep -qs '"phase":"recovery_failed"' "$directory/updater/state.json" || given_up; }
+# Asks the service; it prints its answer and fails where it refuses.
+ask() { docker exec "$container" lumen-updater call "$directory" "$1"; }
+# The sequence number of the version that the status `$state` names under a key, nothing where it names none.
+version_of() { # key
+ case $state in *"\"$1\":{"*) part=${state#*"\"$1\":{"}; part=${part#*'"sequence":'}; printf '%s' "${part%%[!0-9]*}";; esac
+}
+# Whether the channel names the installed version: there is nothing to load then.
+up_to_date() { installed=$(version_of current); [ -n "$installed" ] && [ "$installed" = "$(version_of candidate)" ]; }
+# A step goes on in the service after it was accepted: wait until the service is at rest again. While it renews itself it
+# does not answer for a while; only a service that stays silent is given up on, however long a step takes.
+wait_for_step() {
+ say waiting
+ tries=0
+ told=
+ while :; do
+  sleep 5
+  if state=$(ask '{"action":"status"}' 2>/dev/null); then
+   case $state in *'"busy":false'*) break;; esac
+   tries=0
+   # A try that did not get through is repeated without end: say so once, the command stays busy with it.
+   case $told$state in '{'*'"message":"Noch nicht gelungen'*) say retrying "$directory"; told=1;; esac
+  else
+   tries=$((tries + 1))
+   [ "$tries" -lt 360 ] || fail silent "$self" "$here"
+  fi
+ done
+ ok=1
+ case $action in
+  check|download)
+   case $state in
+    # With the installed version unknown, the status reads as failed only to say so, in this sentence.
+    *'"message":"Welche Version hier l'*) ;;
+    *'"phase":"failed"'*) ok=;;
+   esac
+   case $action$state in download*'"downloaded":null'*) ok=;; esac;;
+  *) case $state in *'"phase":"complete"'*) ;; *) ok=;; esac;;
+ esac
+ if [ -z "$ok" ]; then
+  # The sentence of the service alone; the whole status only where it has none.
+  why=$(printf '%s\n' "$state" | sed -n 's/\\"/`/g; s/.*"message":"\([^"]*\)".*/\1/p')
+  printf '%s\n' "${why:-$state}"
+  case $state in *'"phase":"recovery_failed"'*) given_up;; esac
+  fail step_failed
+ fi
+ if [ "$action" = check ] && up_to_date; then say up_to_date; else say done; fi
+}
 case "$action" in
  configure)
   configure_service
@@ -180,9 +251,9 @@ case "$action" in
    # The service holds this lock while it switches or recovers; it is never replaced in the middle of that.
    command -v flock >/dev/null 2>&1 || fail flock_missing
    exec 9>"$directory/updater-api/operation.lock"
-   flock -n 9 || fail update_running "$self"
+   flock -n 9 || fail update_running "$self" "$here"
    if [ -d "$directory/updater/server-backup" ] && [ "${state%% *}" = running ] && [ -z "$stuck" ]; then
-    docker exec "$container" lumen-updater call "$directory" '{"action":"pause_backups"}' >/dev/null || fail update_running "$self"
+    docker exec "$container" lumen-updater call "$directory" '{"action":"pause_backups"}' >/dev/null || fail update_running "$self" "$here"
    fi
    docker rm -f "$container" >/dev/null
    # Released before the new service starts: it takes the lock itself.
@@ -206,12 +277,35 @@ case "$action" in
     [ "$tries" -lt 360 ] || break
     sleep 5
    done
-   ! unfinished || fail unfinished "$directory"
+   if unfinished; then
+    stop_if_given_up
+    fail unfinished "$directory"
+   fi
   fi;;
- status|check|download)
-  docker exec "$container" lumen-updater call "$directory" "{\"action\":\"$action\"}";;
+ status)
+  ask '{"action":"status"}';;
+ check|download)
+  stop_if_given_up
+  # Asked first: the service refuses to load what is installed, and the page would show that as a failure.
+  if [ "$action" = download ]; then
+   state=$(ask '{"action":"status"}') || state=
+   if up_to_date; then say up_to_date; exit 0; fi
+  fi
+  ask "{\"action\":\"$action\"}"
+  wait_for_step;;
  install|rollback)
+  stop_if_given_up
+  # Without a number, install takes the version that is downloaded.
+  if [ "$action" = install ] && [ -z "$sequence" ]; then
+   state=$(ask '{"action":"status"}')
+   sequence=$(printf '%s\n' "$state" | sed -n 's/.*"downloaded":\([0-9][0-9]*\).*/\1/p')
+   # Asked first: the service installs only what is loaded, whichever number is named.
+   [ -n "$sequence" ] || fail nothing_downloaded "$self" "$here"
+   # With the installed version unknown, what is loaded may be older: a person names it.
+   case $state in *'"withheld":'[0-9]*) fail version_unknown "$self" "$here";; esac
+  fi
   case "$sequence" in ''|*[!0-9]*) fail sequence_needed;; esac
-  docker exec "$container" lumen-updater call "$directory" "{\"action\":\"$action\",\"sequence\":$sequence}";;
+  ask "{\"action\":\"$action\",\"sequence\":$sequence}"
+  wait_for_step;;
  *) fail commands;;
 esac

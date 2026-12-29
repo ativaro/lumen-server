@@ -63,8 +63,24 @@ fn program(variable: &str, default: &str) -> PathBuf {
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(default))
 }
-fn binary(variable: &str, default: &str) -> bool {
-    program(variable, default).is_file()
+/// The image carries each speech program twice (deploy/Dockerfile): the build for AVX2, FMA, F16C and BMI2, and next to
+/// it `-sse42`, which needs none of them.
+fn fitting(path: &str) -> String {
+    #[cfg(target_arch = "x86_64")]
+    if !(is_x86_feature_detected!("avx2")
+        && is_x86_feature_detected!("fma")
+        && is_x86_feature_detected!("f16c")
+        && is_x86_feature_detected!("bmi2"))
+    {
+        return format!("{path}-sse42");
+    }
+    path.to_owned()
+}
+fn recognizer() -> PathBuf {
+    program("LUMEN_WHISPER_BIN", &fitting("/usr/local/bin/whisper-cli"))
+}
+fn speaker() -> PathBuf {
+    program("LUMEN_TTS_BIN", &fitting("/usr/local/bin/llama-tts"))
 }
 /// The scratch root of running recognitions or renderings, next to the model folders.
 pub(crate) fn jobs(directory: &str) -> PathBuf {
@@ -73,7 +89,7 @@ pub(crate) fn jobs(directory: &str) -> PathBuf {
 /// The pinned recognizer: program, model and the model's expected digest.
 pub(crate) fn speech() -> (PathBuf, PathBuf, &'static str) {
     (
-        program("LUMEN_WHISPER_BIN", "/usr/local/bin/whisper-cli"),
+        recognizer(),
         root("speech-models").join(&CATALOG.speech.filename),
         &CATALOG.speech.model_hash,
     )
@@ -81,7 +97,7 @@ pub(crate) fn speech() -> (PathBuf, PathBuf, &'static str) {
 /// The pinned voice: program and each model file with its expected digest.
 pub(crate) fn voice() -> (PathBuf, Vec<(PathBuf, &'static str)>) {
     (
-        program("LUMEN_TTS_BIN", "/usr/local/bin/llama-tts"),
+        speaker(),
         CATALOG
             .voice
             .models
@@ -142,7 +158,7 @@ pub(crate) fn onnx_runtime() -> PathBuf {
 }
 
 pub(crate) fn speech_ready() -> bool {
-    binary("LUMEN_WHISPER_BIN", "/usr/local/bin/whisper-cli")
+    recognizer().is_file()
         && file(
             &root("speech-models").join(&CATALOG.speech.filename),
             CATALOG.speech.model_size,
@@ -152,7 +168,7 @@ pub(crate) fn language(value: &str) -> bool {
     CATALOG.voice.languages.iter().any(|l| l == value)
 }
 fn voice_files_ready() -> bool {
-    binary("LUMEN_TTS_BIN", "/usr/local/bin/llama-tts")
+    speaker().is_file()
         && CATALOG
             .voice
             .models
@@ -196,4 +212,28 @@ pub(crate) fn voice_status() -> Value {
         "languages": CATALOG.voice.languages,
         "local": true,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    /// Against the kernel's own list of the processor, on every computer the tests run on.
+    #[test]
+    fn speech_programs_fit_the_processor() {
+        let processor = std::fs::read_to_string("/proc/cpuinfo").unwrap();
+        let ending = if ["avx2", "fma", "f16c", "bmi2"]
+            .iter()
+            .all(|flag| processor.split_whitespace().any(|word| word == *flag))
+        {
+            ""
+        } else {
+            "-sse42"
+        };
+        for (program, name) in [
+            (super::speech().0, "whisper-cli"),
+            (super::voice().0, "llama-tts"),
+        ] {
+            let expected = format!("/usr/local/bin/{name}{ending}");
+            assert_eq!(program, std::path::Path::new(&expected));
+        }
+    }
 }

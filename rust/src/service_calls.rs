@@ -16,7 +16,7 @@ use std::collections::HashMap;
 use uuid::Uuid;
 
 #[derive(Clone)]
-pub(crate) enum Caller {
+pub enum Caller {
     Http(HeaderMap),
     Mcp(Uuid),
     Worker(Uuid, i32),
@@ -89,7 +89,7 @@ fn changed() -> ApiError {
         "Die Anfrage ist abgelaufen, geändert oder bereits übernommen.",
     )
 }
-pub(crate) async fn owned(tx: &mut RequestTransaction, id: Uuid) -> Result<Value, ApiError> {
+pub async fn owned(tx: &mut RequestTransaction, id: Uuid) -> Result<Value, ApiError> {
     Ok(sqlx::query_scalar::<_,SqlJson<Value>>("SELECT to_jsonb(c)||jsonb_build_object('valid',expires>clock_timestamp()) FROM service_calls c WHERE id=$1 AND user_id=lumen_uid() FOR UPDATE")
         .bind(id).fetch_optional(tx.connection()).await?.ok_or(ApiError(StatusCode::NOT_FOUND,"Dienstanfrage nicht gefunden."))?.0)
 }
@@ -206,7 +206,7 @@ fn operation<'a>(cfg: &'a Value, call: &Value) -> Result<&'a Value, ApiError> {
         ))
 }
 
-pub(crate) async fn execute(
+pub async fn execute(
     db: Database,
     caller: Caller,
     id: Uuid,
@@ -257,13 +257,13 @@ pub(crate) async fn execute(
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Call {
+pub struct Call {
     id: Uuid,
     operation: String,
     #[serde(default)]
     body: serde_json::Map<String, Value>,
 }
-pub(crate) async fn propose(
+pub async fn propose(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     request: Request,
@@ -281,7 +281,7 @@ pub(crate) async fn propose(
         propose_as(db, Caller::Http(headers), id, body, _slot).await?,
     ))
 }
-pub(crate) async fn propose_as(
+pub async fn propose_as(
     db: Database,
     caller: Caller,
     id: Uuid,
@@ -475,14 +475,14 @@ async fn overdue(db: &Database) -> Result<(usize, usize), ApiError> {
     Ok((declined, unclear))
 }
 
-pub(crate) async fn approve(
+pub async fn approve(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
     Ok(Json(execute(db, Caller::Http(headers), id, false).await?))
 }
-pub(crate) async fn decline(
+pub async fn decline(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
@@ -490,11 +490,7 @@ pub(crate) async fn decline(
     decline_action(&db, &headers, id).await?;
     Ok(Json(json!({"ok":true})))
 }
-pub(crate) async fn decline_action(
-    db: &Database,
-    headers: &HeaderMap,
-    id: Uuid,
-) -> Result<(), ApiError> {
+pub async fn decline_action(db: &Database, headers: &HeaderMap, id: Uuid) -> Result<(), ApiError> {
     let mut tx = service_access::begin(db, headers, &Method::POST).await?;
     let call = owned(&mut tx, id).await?;
     if let Some(task) = call["task_id"].as_str() {
@@ -516,10 +512,7 @@ pub(crate) async fn decline_action(
     tx.commit().await?;
     Ok(())
 }
-pub(crate) async fn list(
-    State(db): State<Database>,
-    headers: HeaderMap,
-) -> Result<Json<Value>, ApiError> {
+pub async fn list(State(db): State<Database>, headers: HeaderMap) -> Result<Json<Value>, ApiError> {
     let mut tx = service_access::begin(&db, &headers, &Method::GET).await?;
     let expired: Vec<SqlJson<Value>> = sqlx::query_scalar(OVERDUE)
         .fetch_all(tx.connection())

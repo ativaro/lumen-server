@@ -437,7 +437,7 @@ pub(crate) async fn begun(
 
 /// `POST /api/infrastructure/wishes/{id}/decline`: „Ablehnen“ (a person in the browser). Nothing is
 /// prepared, and nobody is answered.
-pub(crate) async fn decline(
+pub async fn decline(
     State(db): State<Database>,
     headers: HeaderMap,
     uri: Uri,

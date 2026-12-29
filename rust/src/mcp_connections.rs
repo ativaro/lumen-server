@@ -13,10 +13,7 @@ use serde_json::{Value, json};
 use sqlx::types::Json as SqlJson;
 use uuid::Uuid;
 
-pub(crate) async fn list(
-    State(db): State<Database>,
-    headers: HeaderMap,
-) -> Result<Json<Value>, ApiError> {
+pub async fn list(State(db): State<Database>, headers: HeaderMap) -> Result<Json<Value>, ApiError> {
     let mut tx = db
         .begin(&headers, &Method::GET, Scope::Area("services"))
         .await?;
@@ -101,10 +98,7 @@ pub(crate) async fn metadata(tx: &mut RequestTransaction) -> Result<Vec<Value>, 
     Ok(values)
 }
 
-pub(crate) async fn values(
-    db: &Database,
-    tx: &mut RequestTransaction,
-) -> Result<Vec<Value>, ApiError> {
+pub async fn values(db: &Database, tx: &mut RequestTransaction) -> Result<Vec<Value>, ApiError> {
     let mut values = metadata(tx).await?;
     let main = Database::main_on(tx.connection(), db.origin()).await?;
     for value in &mut values {

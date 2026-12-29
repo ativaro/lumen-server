@@ -69,7 +69,7 @@ async fn cache(
     Ok(())
 }
 
-pub(crate) async fn sync(
+pub async fn sync(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     request: Request,

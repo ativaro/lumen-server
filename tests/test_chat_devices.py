@@ -499,6 +499,17 @@ def test_the_desktop_hears_how_a_chat_notice_goes_and_that_it_is_new_again():
     assert number() == 1
     ok(carl.client.post(f'{CHATS}/{room}/mute', json=dict(muted=True)))
     assert number() == 0
+    # One she read and left unread counts as one.
+    ok(carl.client.post(f'{CHATS}/{room}/mute', json=dict(muted=False)))
+    ok(carl.client.post(f'{CHATS}/{room}/read', json=dict(seq=10**12)))
+    assert number() == 0
+    ok(carl.client.post(f'{CHATS}/{room}/read', json=dict(unread=True)))
+    assert number() == 1
+    for what, body in (('mute', 'muted'), ('archive', 'archived')):
+        ok(carl.client.post(f'{CHATS}/{room}/{what}', json={body: True}))
+        assert number() == 0, what
+        ok(carl.client.post(f'{CHATS}/{room}/{what}', json={body: False}))
+        assert number() == 1, what
     rights(owner, device['id'], ['notifications'])
     assert 'chat_unread' not in ok(native.get('/bridge/notifications'))
 

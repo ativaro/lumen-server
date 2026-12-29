@@ -496,7 +496,7 @@ pub(crate) async fn listed(tx: &mut RequestTransaction) -> Result<Value, ApiErro
 }
 
 /// `GET /api/infrastructure/incidents/{id}`: one Störfall with its Zeitleiste.
-pub(crate) async fn get(
+pub async fn get(
     State(db): State<Database>,
     uri: Uri,
     headers: HeaderMap,
@@ -513,7 +513,7 @@ pub(crate) async fn get(
 
 /// `POST /api/infrastructure/incidents/{id}/close`: the owner closes a Störfall, in the browser.
 /// Its Mitteilung is settled, and Lumen writes the report from the Zeitleiste in a run of its own.
-pub(crate) async fn close(
+pub async fn close(
     State(db): State<Database>,
     uri: Uri,
     headers: HeaderMap,
@@ -700,7 +700,7 @@ pub(crate) async fn tool(call: &mut ToolCall, operation: Option<Uuid>) -> Result
 
 /// `POST /api/infrastructure/systems/{id}/event-key`: a new key for the system's events, shown
 /// once; the one before stops working with this call.
-pub(crate) async fn renew(
+pub async fn renew(
     State(db): State<Database>,
     uri: Uri,
     headers: HeaderMap,
@@ -739,7 +739,7 @@ pub(crate) async fn renew(
 }
 
 /// `DELETE /api/infrastructure/systems/{id}/event-key`: the system's key stops working at once.
-pub(crate) async fn revoke(
+pub async fn revoke(
     State(db): State<Database>,
     uri: Uri,
     headers: HeaderMap,
@@ -760,7 +760,7 @@ pub(crate) async fn revoke(
     Ok(Json(json!({"ok":true})))
 }
 
-pub(crate) async fn report_systems(
+pub async fn report_systems(
     State(db): State<Database>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
@@ -778,11 +778,11 @@ pub(crate) async fn report_systems(
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct ChatReport {
+pub struct ChatReport {
     from_message: Uuid,
 }
 
-pub(crate) async fn report(
+pub async fn report(
     State(db): State<Database>,
     uri: Uri,
     headers: HeaderMap,
@@ -843,7 +843,7 @@ pub(crate) async fn report(
 /// `POST /api/infrastructure-events/{id}`: an event a system sends, with its key as bearer only.
 /// It is data for Lumen: it opens a Störfall or joins the open one of that system, and allows
 /// nothing. A repeated event id adds nothing.
-pub(crate) async fn receive(
+pub async fn receive(
     State(db): State<Database>,
     Path(id): Path<String>,
     headers: HeaderMap,

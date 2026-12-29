@@ -32,7 +32,7 @@ type Connection = {
 type Model = { id: string; name: string; new?: boolean };
 const option = (m: Model) => <option key={m.id} value={m.id}>{m.name}</option>;
 /** Saved, answered once and still usable: the address is one the administration has not withdrawn. */
-const works = (connection: Connection) => Boolean(connection.configured && connection.verified_at && connection.address_approved !== false);
+export const works = (connection: Pick<Connection, "configured" | "verified_at" | "address_approved">) => Boolean(connection.configured && connection.verified_at && connection.address_approved !== false);
 export function ProviderSetup({
   admin = false,
   onVerified,

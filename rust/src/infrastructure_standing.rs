@@ -558,10 +558,7 @@ async fn begin(
 
 /// `POST /api/infrastructure/standing`: the person gives a Dauerfreigabe, in the browser, for a task
 /// they read, exactly as the page showed it at each chosen system. Every limit is fixed here.
-pub(crate) async fn grant(
-    State(db): State<Database>,
-    request: Request,
-) -> Result<Json<Value>, ApiError> {
+pub async fn grant(State(db): State<Database>, request: Request) -> Result<Json<Value>, ApiError> {
     let uri = request.uri().clone();
     let (headers, value, _slot) = crate::notes::input(
         &db,
@@ -713,7 +710,7 @@ pub(crate) async fn grant(
 /// `POST /api/infrastructure/standing/{id}/resume`: the person takes up a Dauerfreigabe that rests
 /// after a run that did not end well, while its task has the content it was given for. Who takes it
 /// up vouches for it from then on (`granted_by`; `granted_name` stays who gave it first).
-pub(crate) async fn resume(
+pub async fn resume(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     uri: Uri,
@@ -764,7 +761,7 @@ pub(crate) async fn resume(
 
 /// `DELETE /api/infrastructure/standing/{id}`: the person takes a Dauerfreigabe back, at once. A run
 /// under it asks before its next step and sends nothing more.
-pub(crate) async fn revoke(
+pub async fn revoke(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     uri: Uri,

@@ -6,6 +6,8 @@
   "lumen_drive_create_folder": "file_folders",
   "lumen_drive_edit": "files",
   "lumen_household_save": "household",
+  "lumen_inbox_calendar_edit": "inbox_calendar_events",
+  "lumen_inbox_calendar_propose": "inbox_calendar_events",
   "lumen_inbox_contact_archive": "inbox_contacts",
   "lumen_inbox_contact_save": "inbox_contacts",
   "lumen_inbox_organize": "inbox_message_states",

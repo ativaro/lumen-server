@@ -271,7 +271,7 @@ impl<G: crate::taskexec_engine::Guard> crate::taskexec_engine::Guard for Evidenc
     }
 }
 
-pub(crate) async fn document(tx: &mut RequestTransaction, turn: Uuid) -> Result<Output, ApiError> {
+pub async fn document(tx: &mut RequestTransaction, turn: Uuid) -> Result<Output, ApiError> {
     let value:Option<SqlJson<Value>>=sqlx::query_scalar("SELECT o.document FROM project_outputs o JOIN tasks t ON t.id=o.task_id AND t.generation=o.generation WHERE t.id=$1 AND t.state='completed'").bind(turn).fetch_optional(tx.connection()).await?;
     serde_json::from_value(
         value
@@ -344,7 +344,7 @@ pub(crate) async fn living_baseline(
     scope["metadata"]["previous_findings"] = json!(claims);
     Ok(())
 }
-pub(crate) async fn read(
+pub async fn read(
     State(db): State<Database>,
     Path((project, turn)): Path<(Uuid, Uuid)>,
     Query(query): Query<HashMap<String, String>>,
@@ -448,7 +448,7 @@ struct Adoption {
     index: usize,
     reminder: Option<String>,
 }
-pub(crate) async fn adopt(
+pub async fn adopt(
     State(db): State<Database>,
     Path((project, turn)): Path<(Uuid, Uuid)>,
     request: Request,
@@ -546,7 +546,7 @@ fn grade(output: &Output, answers: &[Option<usize>]) -> Result<Value, ApiError> 
         json!({"score":results.iter().filter(|r|r["passed"]==true).count(),"total":results.len(),"results":results}),
     )
 }
-pub(crate) async fn check(
+pub async fn check(
     State(db): State<Database>,
     Path((project, turn)): Path<(Uuid, Uuid)>,
     request: Request,

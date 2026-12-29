@@ -1,17 +1,54 @@
-//! Exercise the worker dispatcher and the browser routes without a model or a network listener.
-use axum::{
-    body::{Body, to_bytes},
-    http::Request,
-};
-use lumen_backend::{access::Database, api};
+//! Exercise the worker dispatcher and the browser routes without a model; the routes are those of the started program.
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     io::Write,
-    process::{Command, Stdio},
+    net::TcpListener,
+    process::{Child, Command, Stdio},
+    time::{Duration, Instant},
 };
-use tower_service::Service;
 use uuid::Uuid;
+
+/// The API of the program on a free port.
+struct Api(Child, String, #[allow(dead_code)] tempfile::TempDir);
+impl Drop for Api {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+async fn api(url: &str) -> Api {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    drop(listener);
+    let data = tempfile::tempdir().unwrap();
+    let child = Command::new(env!("CARGO_BIN_EXE_lumen-backend"))
+        .arg("api")
+        .env("LUMEN_RUST_LISTEN", &address)
+        .env("LUMEN_DATABASE_URL", url)
+        .env("LUMEN_ORIGIN", "http://testserver")
+        .env(
+            "LUMEN_SECRET_KEY",
+            "synthetic-memory-secret-key-of-32-characters",
+        )
+        .env("LUMEN_DATA", data.path())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut api = Api(child, address, data);
+    let ready = format!("http://{}/readyz", api.1);
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !reqwest::get(&ready).await.is_ok_and(|r| r.status() == 204) {
+        assert!(
+            api.0.try_wait().unwrap().is_none() && Instant::now() < deadline,
+            "API not ready"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    api
+}
 
 fn tool(url: &str, task: Uuid, name: &str, args: Value) -> Value {
     let mut child = Command::new(env!("CARGO_BIN_EXE_lumen-backend"))
@@ -36,25 +73,22 @@ fn tool(url: &str, task: Uuid, name: &str, args: Value) -> Value {
     reply.get("result").cloned().unwrap_or(reply)
 }
 
-async fn browser(
-    app: &mut axum::Router,
-    token: &str,
-    method: &str,
-    path: &str,
-    body: &str,
-) -> Value {
-    let request = Request::builder()
-        .method(method)
-        .uri(format!("/api/{path}"))
+async fn browser(api: &Api, token: &str, method: &str, path: &str, body: &str) -> Value {
+    let response = reqwest::Client::new()
+        .request(
+            method.parse().unwrap(),
+            format!("http://{}/api/{path}", api.1),
+        )
         .header("cookie", format!("lumen_session={token}"))
         .header("origin", "http://testserver")
         .header("x-lumen-csrf", token)
         .header("content-type", "application/json")
-        .body(Body::from(body.to_owned()))
+        .body(body.to_owned())
+        .send()
+        .await
         .unwrap();
-    let response = app.call(request).await.unwrap();
     let status = response.status();
-    let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+    let bytes = response.bytes().await.unwrap();
     assert!(status.is_success(), "{path}: {status} {bytes:?}");
     if bytes.is_empty() {
         Value::Null
@@ -87,8 +121,7 @@ async fn direct_memory_and_legacy_review() {
     sqlx::query("INSERT INTO sessions(token_hash,user_id,csrf,expires) VALUES ($1,$2,$3,now()+interval '1 hour')")
         .bind(Sha256::digest(token.as_bytes()).iter().map(|b|format!("{b:02x}")).collect::<String>()).bind(user).bind(&token).execute(&pool).await.unwrap();
     sqlx::query("INSERT INTO memory_preferences(user_id,enabled,learn,solutions) VALUES ($1,false,false,false)").bind(user).execute(&pool).await.unwrap();
-    let db = Database::connect(&url, "http://testserver").await.unwrap();
-    let mut app = api::router(db.clone());
+    let app = api(&url).await;
     let call = |name, args| tool(&url, task, name, args);
     let save = |args| call("lumen_memory_propose", args);
     let list = || call("lumen_memory_list", json!({}));
@@ -118,7 +151,7 @@ async fn direct_memory_and_legacy_review() {
     );
     assert_eq!(list(), json!([]));
     let old = browser(
-        &mut app,
+        &app,
         &token,
         "POST",
         &format!("tasks/{task}/proposals"),
@@ -140,7 +173,7 @@ async fn direct_memory_and_legacy_review() {
     assert_eq!(second["status"], "gemerkt", "{second}");
     let document = second["id"].as_str().unwrap();
     browser(
-        &mut app,
+        &app,
         &token,
         "DELETE",
         &format!("documents/{document}?revision=1"),
@@ -148,16 +181,10 @@ async fn direct_memory_and_legacy_review() {
     )
     .await;
     assert!(
-        browser(
-            &mut app,
-            &token,
-            "GET",
-            &format!("tasks/{task}/sources"),
-            ""
-        )
-        .await
-        .get("remembered")
-        .is_none()
+        browser(&app, &token, "GET", &format!("tasks/{task}/sources"), "")
+            .await
+            .get("remembered")
+            .is_none()
     );
     let saved = save(fact);
     assert_eq!(saved["status"], "gemerkt", "{saved}");
@@ -178,7 +205,7 @@ async fn direct_memory_and_legacy_review() {
     assert_eq!(edited["revision"], 2, "{edited}");
     assert_eq!(save(change)["refused"], 409);
     let sources = format!("tasks/{task}/sources");
-    let shown = browser(&mut app, &token, "GET", &sources, "").await;
+    let shown = browser(&app, &token, "GET", &sources, "").await;
     assert_eq!(shown["remembered"][0]["title"], "Length");
     assert_eq!(shown["remembered"][0]["id"], id);
     assert_eq!(shown["remembered"][0]["revision"], 2);
@@ -191,23 +218,16 @@ async fn direct_memory_and_legacy_review() {
     assert_eq!(gone["id"], id);
     assert_eq!(list(), json!([]));
     assert!(
-        browser(&mut app, &token, "GET", &sources, "")
+        browser(&app, &token, "GET", &sources, "")
             .await
             .get("remembered")
             .is_none()
     );
-    let cards = browser(
-        &mut app,
-        &token,
-        "GET",
-        &format!("tasks/{task}/proposals"),
-        "",
-    )
-    .await;
+    let cards = browser(&app, &token, "GET", &format!("tasks/{task}/proposals"), "").await;
     assert_eq!(cards.as_array().unwrap().len(), 1);
     assert_eq!(cards[0]["id"], old["id"]);
     let approved = browser(
-        &mut app,
+        &app,
         &token,
         "POST",
         &format!("proposals/{}/approve", old["id"].as_str().unwrap()),
@@ -227,7 +247,6 @@ async fn direct_memory_and_legacy_review() {
         .await
         .unwrap();
     assert_eq!(list()["status"], 503);
-    db.close().await;
 }
 
 #[tokio::test]

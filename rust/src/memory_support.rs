@@ -70,7 +70,7 @@ async fn count(root: &Path) -> Result<(i64, i64), ApiError> {
     }
     Ok((ready, total))
 }
-pub(crate) async fn status(
+pub async fn status(
     State(db): State<Database>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {

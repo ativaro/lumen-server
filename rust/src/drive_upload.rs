@@ -163,7 +163,7 @@ fn metadata(value: Value, request: Uuid) -> Result<Value, ApiError> {
     Ok(Value::Object(value))
 }
 
-pub(crate) async fn begin(
+pub async fn begin(
     State(database): State<Database>,
     Path(intent): Path<Uuid>,
     request: Request,
@@ -236,7 +236,7 @@ pub(crate) fn stage_keys() -> Result<Vec<Uuid>, ApiError> {
     Ok(keys)
 }
 
-pub(crate) async fn status(
+pub async fn status(
     State(database): State<Database>,
     Path(id): Path<Uuid>,
     uri: Uri,
@@ -254,7 +254,7 @@ pub(crate) async fn status(
     Ok(Json(row.result()))
 }
 
-pub(crate) async fn append(
+pub async fn append(
     State(database): State<Database>,
     Path(id): Path<Uuid>,
     Query(query): Query<HashMap<String, String>>,
@@ -317,7 +317,7 @@ pub(crate) async fn append(
     .await
 }
 
-pub(crate) async fn finish(
+pub async fn finish(
     State(database): State<Database>,
     Path(id): Path<Uuid>,
     uri: Uri,
@@ -467,7 +467,7 @@ pub(crate) fn write_chunk(
     Ok(())
 }
 
-pub(crate) async fn cancel(
+pub async fn cancel(
     State(database): State<Database>,
     Path(id): Path<Uuid>,
     uri: Uri,

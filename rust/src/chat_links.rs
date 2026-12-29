@@ -85,7 +85,7 @@ const NOT_VISIBLE: ApiError = ApiError(
 /// (`writable`, a note of the sender's own); with `open_up` and `close` it says which of the two is meant.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Thing {
+pub struct Thing {
     kind: String,
     id: Uuid,
     #[serde(default)]
@@ -159,7 +159,7 @@ pub(crate) async fn writing(
     Ok(theirs.contains(&note).then_some(sender))
 }
 
-pub(crate) type Key = (String, Uuid);
+pub type Key = (String, Uuid);
 
 /// What a kind that can be read in a chat is, for who it belongs to (their own, or of a project they manage) and
 /// until its app takes it away: `id`, `title`, `updated`, whether it is closed to Lumen (`locked`), the few facts its
@@ -874,10 +874,7 @@ pub(crate) async fn chosen(
 
 /// Of these things those the caller may see; the others they cannot pass on (a reference of someone else's message,
 /// forwarded, keeps only what its forwarder sees).
-pub(crate) async fn visible(
-    tx: &mut RequestTransaction,
-    keys: Vec<Key>,
-) -> Result<Vec<Key>, ApiError> {
+pub async fn visible(tx: &mut RequestTransaction, keys: Vec<Key>) -> Result<Vec<Key>, ApiError> {
     let seen = cards(tx, &keys).await?;
     Ok(keys
         .into_iter()
@@ -1104,14 +1101,14 @@ const SHARED: usize = 30;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Before {
+pub struct Before {
     before: Option<i64>,
 }
 
 /// "Geteiltes" in the info of a chat: its messages that carry a file or name a thing, newest first, in pages, each with
 /// what the caller may see of it. Row security keeps who joined later from what was written before; what was taken
 /// back is not listed.
-pub(crate) async fn shared(
+pub async fn shared(
     State(db): State<Database>,
     Path(chat): Path<Uuid>,
     Query(page): Query<Before>,
@@ -1158,13 +1155,13 @@ pub(crate) async fn shared(
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Search {
+pub struct Search {
     #[serde(default)]
     query: String,
 }
 
 /// "Aus Lumen": what the caller can link, the newest of each kind or those whose name holds `query`.
-pub(crate) async fn things(
+pub async fn things(
     State(db): State<Database>,
     Query(search): Query<Search>,
     headers: HeaderMap,
@@ -1214,7 +1211,7 @@ async fn versions(
 
 /// "In Chat & Meet", next to a thing in its own app: where in the caller's chats it comes up, and the chats it could
 /// go into. Whoever may not see the thing learns of no place.
-pub(crate) async fn linked(
+pub async fn linked(
     State(db): State<Database>,
     Query(thing): Query<Thing>,
     headers: HeaderMap,
@@ -1306,7 +1303,7 @@ fn recipients<'de, D: serde::Deserializer<'de>>(
 /// "Zum Lesen freigeben" for a folder in one's own message: lets those read it who can read the message and not the
 /// folder, as a share of Drive. "Hier lesen lassen" for a thing that is read in the chat (`reading`): no share, only
 /// the sender's word for this message.
-pub(crate) async fn open_up(
+pub async fn open_up(
     State(db): State<Database>,
     Path((chat, message)): Path<(Uuid, Uuid)>,
     request: Request,
@@ -1384,7 +1381,7 @@ pub(crate) async fn open_up(
 }
 
 /// "Nicht mehr lesen lassen": ends everything the caller let be read of this thing in this chat.
-pub(crate) async fn close(
+pub async fn close(
     State(db): State<Database>,
     Path((chat, message)): Path<(Uuid, Uuid)>,
     request: Request,
@@ -1477,13 +1474,13 @@ fn portion(text: &str, from: usize) -> (&str, Option<usize>) {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Part {
+pub struct Part {
     #[serde(default)]
     from: usize,
 }
 
 /// The reading view: one thing a message lets the caller read, in portions.
-pub(crate) async fn read(
+pub async fn read(
     State(db): State<Database>,
     Path((chat, message, kind, id)): Path<(Uuid, Uuid, String, Uuid)>,
     Query(part): Query<Part>,
@@ -1546,7 +1543,7 @@ pub(crate) struct Binding {
 }
 
 /// Who manages a group links it to one project they see, or to none. It gives nobody a right in that project.
-pub(crate) async fn bind(
+pub async fn bind(
     State(db): State<Database>,
     Path(chat): Path<Uuid>,
     request: Request,
@@ -1763,7 +1760,7 @@ pub(crate) async fn unmake(tx: &mut RequestTransaction, made: &Value) -> Result<
 
 /// "Daraus anlegen": a reader records what they made from a message with an app's own way, so that message and
 /// thing lead to each other. The chat creates nothing itself.
-pub(crate) async fn made(
+pub async fn made(
     State(db): State<Database>,
     Path((chat, message)): Path<(Uuid, Uuid)>,
     request: Request,

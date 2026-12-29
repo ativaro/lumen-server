@@ -217,7 +217,7 @@ async page => {
   for(const ended of [true,false]){
     over=ended;await open('browser',{width:1280,height:900});
     await page.evaluate(([id,meeting])=>window.dispatchEvent(new CustomEvent('lumen-open',{detail:{page:'chat',jump:{kind:'chat',id,meeting}}})),[room,photo]);
-    await page.waitForTimeout(700);
+    await(ended?page.waitForTimeout(700):page.locator('.mt').waitFor({timeout:15000}).catch(()=>{}));
     check(await page.locator('.mt').count()===(ended?0:1),`notice of a meeting ${ended?'that is over':'that is on'}: ${await page.locator('.mt').count()} entrances`);
   }
 

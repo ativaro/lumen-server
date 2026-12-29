@@ -221,6 +221,13 @@ def example(name, anna, ben, monkeypatch, tmp_path):
         return anna, dict(id=str(routine["id"]), revision=routine["revision"], chat_id=chat, words=["neu"])
     if name == "lumen_household_save":
         return anna, dict(entry=dict(kind="device", title="Heizung", due="2028-12-26"))
+    if name.startswith("lumen_inbox_calendar_"):
+        club = ok(anna.client.post("/api/calendar/local", json=dict(id=str(uuid4()), title="Verein")))["id"]
+        event = dict(title="Probe", start="2028-12-26T18:00:00+01:00", end="2028-12-26T19:00:00+01:00")
+        if name == "lumen_inbox_calendar_propose":
+            return anna, dict(calendar_id=club, **event)
+        saved = ok(anna.client.post(f"/api/calendar/local/{club}/events", json=dict(id=str(uuid4()), **event)))
+        return anna, dict(calendar_id=club, change=dict(event=dict(id=saved["id"], revision=1, title="Konzert")))
     if name == "lumen_inbox_contact_save":
         return anna, dict(contact=contact())
     if name == "lumen_inbox_contact_archive":

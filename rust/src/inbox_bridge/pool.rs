@@ -271,7 +271,7 @@ async fn authorized(db: &Database, headers: &HeaderMap) -> Result<RequestTransac
     lock(&mut tx).await?;
     Ok(tx)
 }
-pub(crate) async fn prepare(
+pub async fn prepare(
     State(db): State<Database>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {

@@ -158,7 +158,7 @@ fn format(input: &str) -> Result<&str, ApiError> {
     })
 }
 
-pub(crate) fn detail(code: &str) -> &'static str {
+pub fn detail(code: &str) -> &'static str {
     match code {
         "password_required" => {
             "Diese Datei benötigt ein Öffnungspasswort. Der Dokumentleser hat keinen Zugriff auf dieses Passwort."
@@ -578,7 +578,7 @@ pub(crate) async fn decode(
     Ok(result)
 }
 
-pub(crate) async fn read(
+pub async fn read(
     State(database): State<Database>,
     request: Request,
 ) -> Result<Response, ApiError> {

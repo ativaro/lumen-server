@@ -79,7 +79,7 @@ pub(crate) async fn rows(tx: &mut RequestTransaction, id: Uuid) -> Result<Value,
     ))
 }
 
-pub(crate) async fn read(
+pub async fn read(
     State(db): State<Database>,
     Path(identity): Path<String>,
     headers: HeaderMap,
@@ -105,7 +105,7 @@ struct Mark {
     note: String,
 }
 
-pub(crate) async fn edit(
+pub async fn edit(
     State(db): State<Database>,
     Path(identity): Path<String>,
     request: Request,
@@ -176,7 +176,7 @@ pub(crate) async fn edit(
     Ok(Json(public(result)))
 }
 
-pub(crate) async fn delete(
+pub async fn delete(
     State(db): State<Database>,
     Path((identity, mark)): Path<(String, String)>,
     headers: HeaderMap,

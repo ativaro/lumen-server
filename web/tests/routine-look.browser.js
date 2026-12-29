@@ -30,6 +30,8 @@ async (page, screenshot) => {
     if(path.endsWith('/history'))return send(history);
     if(path.endsWith('/events'))return send([]);
     if(path==='/api/chats')return send({chats:[],names:{}});
+    if(path==='/api/acts/levels')return send({levels:[],house_service:null,houses:[],autonomous:false,revision:1});
+    if(path==='/api/notifications/preferences')return send({revision:1,proactive_push:false});
     if(path==='/api/automation-budget')return send({used:0,remaining:480000000,limit:480000000,max_limit:480000000,revision:1});
     if(path==='/api/notifications/delivery')return send({quiet_from:22,quiet_until:7,timezone:'Europe/Zurich'});
     if(path==='/api/me')return send({user:{id:'40000000-0000-4000-8000-000000000001',name:'QA',csrf:'synthetic',admin:false},can_create:true});
@@ -74,6 +76,10 @@ async (page, screenshot) => {
   const field=main.getByLabel('Vorher nachsehen (freiwillig)',{exact:false});
   assert(await field.inputValue()===command,'The editor has the command');
   await shots('editor',field);
+  // The quiet time in the person's clock, and the way to change it, one click away.
+  assert((await main.innerText()).includes('In deiner Ruhezeit (22:00–07:00) läuft die Routine trotzdem'),'Quiet time: '+await main.innerText());
+  const change=main.getByRole('link',{name:'Ruhezeit ändern'});
+  assert(await change.getAttribute('href')==='/?app=home&section=quiet'&&await change.getAttribute('target')==='_blank','The quiet time is not one click away');
   assert((await main.innerText()).includes('Auch wenn es nichts Neues gibt, muss er ohne Fehler enden'),'The editor says how a command ends: '+await main.innerText());
   await field.fill('curl -fsS https://example.org/neu');
   await main.getByRole('button',{name:'Speichern und aktivieren'}).click();
@@ -90,6 +96,26 @@ async (page, screenshot) => {
   await main.getByRole('button',{name:'Routine jetzt einmal ausführen'}).click();
   await main.getByText('Der Preis ist gefallen.').waitFor({timeout:20000});
   assert(!(await main.innerText()).includes('Der Lauf startet später.'),'The page follows what waited until it has started');
+  // A run that found no AI set up offers the way to it in the history, as the task does.
+  history=[{...history[0],state:'failed',result:'',error:'Bitte zuerst eine KI-Anbindung einrichten und ein Modell auswählen.',engine_trace:{provider:{state:'setup'}}}];
+  await page.goto(origin+'/?app=routines');
+  await main.getByRole('table').getByRole('button',{name:'Öffnen'}).click();
+  await main.getByRole('link',{name:'KI verbinden'}).waitFor({timeout:8000});
+  // For a new routine „Vorher nachsehen“ lies folded: one everyday sentence first, the command and its rules below.
+  await page.goto(origin+'/?app=routines');
+  await main.getByRole('button',{name:'Neue Routine'}).click();
+  await main.getByRole('button',{name:'Herzschlag'}).click();
+  const look=main.locator('details').filter({hasText:'Vorher nachsehen (freiwillig)'});
+  await look.locator('summary').waitFor();
+  assert(await look.getAttribute('open')===null&&!await main.getByRole('textbox',{name:'Vorher nachsehen (freiwillig)'}).isVisible(),'Open for everyone');
+  await look.locator('summary').click();
+  assert((await look.innerText()).includes('So startet die Routine nur, wenn es wirklich etwas zu tun gibt.'),'No everyday sentence: '+await look.innerText());
+  await shots('neu',look);
+  // The link lands at the quiet time itself.
+  await page.goto(origin+'/?app=home&section=quiet');
+  await page.locator('#watch-quiet').waitFor();
+  await page.waitForFunction(()=>document.activeElement?.id==='watch-quiet');
+  await shots('ruhezeit',page.locator('#watch-quiet'));
   // The notice about a look that fails, in English: the program's words are translated, what the command printed stays.
   language='en';
   await page.evaluate(()=>localStorage.setItem('lumen-language','en'));

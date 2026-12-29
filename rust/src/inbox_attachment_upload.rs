@@ -30,14 +30,14 @@ const SPACE: ApiError = ApiError(
 );
 
 #[derive(Deserialize)]
-pub(crate) struct Options {
+pub struct Options {
     revision: i32,
     name: String,
     size: u64,
     inline: Option<String>,
 }
 
-pub(crate) struct Upload {
+pub struct Upload {
     pub draft: Uuid,
     pub id: Uuid,
     pub revision: i32,
@@ -49,7 +49,7 @@ pub(crate) struct Upload {
     pub source: Option<Value>,
 }
 
-pub(crate) fn reserve(file: &std::fs::File, size: u64) -> Result<(), ApiError> {
+pub fn reserve(file: &std::fs::File, size: u64) -> Result<(), ApiError> {
     let stat = rustix::fs::fstatvfs(file).map_err(|_| SPACE)?;
     if stat
         .f_bavail
@@ -62,7 +62,7 @@ pub(crate) fn reserve(file: &std::fs::File, size: u64) -> Result<(), ApiError> {
     Ok(())
 }
 
-pub(crate) async fn capacity(
+pub async fn capacity(
     tx: &mut RequestTransaction,
     target: &str,
     size: u64,
@@ -181,7 +181,7 @@ pub(crate) async fn image(
     })
 }
 
-pub(crate) async fn upload(
+pub async fn upload(
     State(db): State<Database>,
     Path((draft, id)): Path<(Uuid, Uuid)>,
     Query(options): Query<Options>,
@@ -309,7 +309,7 @@ pub(crate) async fn upload(
     .await
 }
 
-pub(crate) async fn save(
+pub async fn save(
     db: &Database,
     headers: &HeaderMap,
     upload: Upload,

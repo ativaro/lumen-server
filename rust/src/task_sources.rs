@@ -14,7 +14,7 @@ use sqlx::types::Json as SqlJson;
 use uuid::Uuid;
 
 #[derive(Clone, Deserialize, Serialize)]
-pub(crate) struct Source {
+pub struct Source {
     pub id: Uuid,
     pub kind: String,
     pub revision: Value,
@@ -29,7 +29,7 @@ impl Source {
     pub(crate) fn named(&self) -> bool {
         self.kind == "note" && self.mode == "reference"
     }
-    pub(crate) fn normalize(&mut self) -> Result<(), ApiError> {
+    pub fn normalize(&mut self) -> Result<(), ApiError> {
         let revision = crate::project_collections::revision(&self.revision)?;
         if revision > i64::from(i32::MAX)
             || !matches!(self.kind.as_str(), "note" | "conversation" | "file")
@@ -66,7 +66,7 @@ pub(crate) const CARRIED_TOO_HEAVY: ApiError = ApiError(
     "Mit den früheren Inhalten dieses Gesprächs sind es mehr als 8 MB. Beginne ein neues Gespräch oder hänge Inhalte als Verknüpfung an.",
 );
 
-pub(crate) fn weigh(bytes: usize) -> Result<(), ApiError> {
+pub fn weigh(bytes: usize) -> Result<(), ApiError> {
     if bytes > crate::task_create::PROMPT_BODY {
         return Err(TOO_HEAVY);
     }
@@ -227,7 +227,7 @@ pub(crate) async fn file_row(
     source_file(tx, source, destination, origin).await
 }
 
-pub(crate) async fn source_file(
+pub async fn source_file(
     tx: &mut RequestTransaction,
     source: &Source,
     destination: &Owner,
@@ -279,7 +279,7 @@ pub(crate) async fn source_file(
     Ok(current)
 }
 
-pub(crate) async fn paired_file(
+pub async fn paired_file(
     tx: &mut RequestTransaction,
     task: &Value,
     source: &Source,
@@ -307,7 +307,7 @@ pub(crate) async fn paired_file(
     source_file(tx, source, &Owner(tx.session.id, None), origin).await
 }
 
-pub(crate) async fn scalar_copy(
+pub async fn scalar_copy(
     tx: &mut RequestTransaction,
     source: &Source,
     origin: &str,
@@ -325,7 +325,7 @@ pub(crate) async fn scalar_copy(
     Ok(scalars(tx, &[source], &[], &Owner(tx.session.id, None), origin).await?[0].clone())
 }
 
-pub(crate) fn metadata_fallback(
+pub fn metadata_fallback(
     row: &Value,
     mut result: Result<Value, crate::document_source::Error>,
     supported: bool,

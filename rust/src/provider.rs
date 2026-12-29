@@ -37,7 +37,7 @@ pub(crate) struct Configuration {
 fn default_provider() -> String {
     "opencode".into()
 }
-pub(crate) fn text<'a>(cfg: &'a Value, key: &str) -> &'a str {
+pub fn text<'a>(cfg: &'a Value, key: &str) -> &'a str {
     cfg[key].as_str().unwrap_or("")
 }
 fn trim(value: &str) -> &str {
@@ -104,10 +104,7 @@ pub(crate) async fn browser(
     Ok(tx)
 }
 
-pub(crate) async fn config(
-    tx: &mut RequestTransaction,
-    lock: bool,
-) -> Result<(bool, Value), ApiError> {
+pub async fn config(tx: &mut RequestTransaction, lock: bool) -> Result<(bool, Value), ApiError> {
     let user = tx.session.id;
     sqlx::query("RESET ROLE").execute(tx.connection()).await?;
     let raw: Option<String> = sqlx::query_scalar(if lock {
@@ -149,10 +146,7 @@ pub(crate) fn refusal(address: &str) -> &'static str {
     }
 }
 
-pub(crate) async fn address_allowed(
-    tx: &mut RequestTransaction,
-    address: &str,
-) -> Result<bool, ApiError> {
+pub async fn address_allowed(tx: &mut RequestTransaction, address: &str) -> Result<bool, ApiError> {
     // Her own computer, reached through Lumen Desktop, needs no approval: it has to be hers and not revoked.
     if let Some(device) = crate::own_model::computer(address) {
         return Ok(crate::mcp_desktop::desktops(tx)
@@ -264,10 +258,7 @@ pub(crate) async fn input(
     Ok((headers, body))
 }
 
-pub(crate) async fn get(
-    State(db): State<Database>,
-    headers: HeaderMap,
-) -> Result<Json<Value>, ApiError> {
+pub async fn get(State(db): State<Database>, headers: HeaderMap) -> Result<Json<Value>, ApiError> {
     let mut tx = browser(&db, &headers, &Method::GET).await?;
     let (_, cfg) = config(&mut tx, false).await?;
     let approved = approved(&mut tx, &cfg).await?;
@@ -290,10 +281,7 @@ pub(crate) async fn get(
     )))
 }
 
-pub(crate) async fn save(
-    State(db): State<Database>,
-    request: Request,
-) -> Result<Json<Value>, ApiError> {
+pub async fn save(State(db): State<Database>, request: Request) -> Result<Json<Value>, ApiError> {
     let (headers, body) = input(&db, request).await?;
     let mut tx = browser(&db, &headers, &Method::POST).await?;
     let (exists, previous) = config(&mut tx, true).await?;

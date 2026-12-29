@@ -18,8 +18,25 @@ The native connection dialog offers the same entry point. It fetches the preview
 from the server and archives the previous connection settings only after the
 server's confirmation. No confirmed answer means no claimed success. After a lost
 response, repeating is safe; a connection profile that has changed in the
-meantime is not disconnected. Old servers without this endpoint have to be
-updated first. Offline there is no silent local disconnect fallback.
+meantime is not disconnected. There is no silent local disconnect. Where the
+server does not confirm (it does not answer, was installed anew or has another
+certificate authority), the window offers **Disconnect on this desktop only**:
+the same local steps without the server's answer. The device keeps its access on
+the server until it is removed under Devices. Either way, the unsent messages and
+drafts Chat & Meet keeps on this desktop are deleted, commands on this computer
+are turned off and so is the use of its AI model.
+
+## The certificate of the server
+
+A server that issued its certificate itself puts the public root certificate into
+the desktop link (`ca`). Lumen Desktop (1.2.0-280 or newer) verifies the server
+with the system's certificates first. Only where those fail, it trusts the one
+from the link, for this connection; nothing is added to the system or the
+browser. The desktop's AI engine trusts it for other addresses too, as long as
+the connection exists (`NODE_EXTRA_CA_CERTS`, inherited by the programs it
+starts). After a change of the certificate authority, or to a public
+certificate, disconnect and connect again with a new link. Other programs you
+connect over MCP manage their own certificate trust.
 
 ## Reconnecting and removing
 
@@ -46,9 +63,9 @@ restores the connection this way gets it.
 `target_device_id`. Migration `142_device_reconnect.sql` binds the short-lived
 request to device and permission revision. Targets that belong to someone else,
 are removed or have changed in the meantime are rejected. Outdated requests and
-duplicate confirmations cannot create a further entry. Mobile QR links and
-desktop links keep their format; the target assignment lives exclusively on the
-server.
+duplicate confirmations cannot create a further entry. Reconnecting adds nothing
+to mobile QR links or desktop links; the target assignment lives exclusively on
+the server.
 
 Migration `143_mobile_push_device_binding.sql` aligns the push checks with the
 binding `sessions.device_id`: the new QR request has its own `mobile_id`. Owner,

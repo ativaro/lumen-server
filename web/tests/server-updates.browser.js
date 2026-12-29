@@ -156,6 +156,13 @@ async page => {
  check(!/Zeit ist vorbei|eingeschaltet/.test(await hero.innerText()),'A refused update is said to have run out of time');
  check(/Letzter Termin[\s\S]*Nicht installiert/.test(await facts()),'The details call it a time that passed');
  const busy={de:'Auf dem Server war noch nicht alles bereit.',en:'Not everything on the server was ready yet.',wait:true};
+ // Installed daily, Lumen tries again by itself: a missed night is no problem. Why it was missed stays said.
+ const night={phase:'missed',outcome:'missed',mode:'automatic',hour:3,offer:'pin',last_plan:{id:'w',start:1798100000,end:1798103600}};
+ for(const why of [undefined,busy]){
+  await failed('docker',{...night,reason:why},'Neue Version da',...(why?[why.de]:[]));
+  check(await hero.locator('.su-warn').count()===0,'A missed daily installation shows a warning');
+  check(!/nicht installiert|Zeit ist vorbei/.test(await hero.innerText()),'A missed daily installation is told as a failure');
+ }
  await failed('helm',{...window_(now-60),phase:'waiting',reason:busy},'Das Update wartet noch',busy.de,'Danach geht es von selbst weiter.');
  await box.getByRole('button',{name:'Update abbrechen',exact:true}).waitFor();
  await failed('helm',window_(now-5),'Update beginnt gleich','Meist geht es innerhalb einer Minute los.','Der Rechner, der die Updates einspielt, muss dafür eingeschaltet sein.');
@@ -192,6 +199,14 @@ async page => {
  await mount({available:false,manager:'kubernetes'});
  await page.getByText('Es liegt noch kein Update vor.').waitFor({timeout:6000});
  check(!onlyDocker.test(await shown())&&!(await shown()).includes('einzurichten'),'Docker setup in a cluster');
+ // Without the service one command to copy, and what to change where Lumen lies elsewhere or there is no sudo.
+ await page.goto(origin+'/tests/server-updates.html');
+ await mount({available:false,manager:'docker'});
+ await page.getByText('Updates sind noch nicht eingerichtet.',{exact:false}).waitFor({timeout:6000});
+ await box.locator('summary',{hasText:'Technische Details'}).click();
+ const setup=await box.innerText();
+ check(setup.includes('sudo /srv/lumen/lumen updates start')&&setup.includes('in einem anderen Ordner')&&
+  setup.includes('als Administrator (root)')&&setup.includes('sudo /srv/lumen/lumen updates configure'),'Setup of the update service: '+setup);
  // Nothing new: said, with when Lumen last looked.
  await failed('docker',{phase:'ready',candidate:one},'Lumen ist aktuell','Zuletzt nachgesehen');
  // The same dates on the English page, with English headings.
@@ -296,7 +311,7 @@ async page => {
   await says('Dieses Update lässt sich nicht installieren',manager==='helm'?'Es ist abgelaufen.':'Die Prüfung ist fehlgeschlagen.');
   check(await button('Jetzt installieren').count()===0&&await page.evaluate(()=>window.actions.length===4),'Invalid release accepted');
  }
- // The real settings page drops its admin subtree when /me goes away.
+ // The real settings page keeps the card while no answer comes at all: that says nothing about her role.
  // After reconnection, reload the new bundle once without booking again.
  let role='admin', documents=0, bookings=0;
  const pending={available:true,manager:'docker',planning:true,renews:true,mode:'download',offer:'fixture',
@@ -330,9 +345,12 @@ async page => {
  await box.getByRole('dialog').getByRole('button',{name:'Jetzt installieren',exact:true}).click();
  await box.getByRole('button',{name:'Update abbrechen'}).waitFor();
  role=null;
+ const unanswered=page.waitForEvent('requestfailed',{predicate:req=>new URL(req.url()).pathname==='/api/me',timeout:10000});
  await focus();
- await box.waitFor({state:'detached'});
- check(page.url()===url,'Lost route while offline');
+ await unanswered;
+ await says('Update wird installiert','Lumen ist gerade kurz nicht erreichbar. Diese Seite macht von selbst weiter.');
+ await page.getByText('Verbindung unterbrochen. Lumen verbindet sich automatisch erneut.').waitFor();
+ check(await hero.isVisible()&&page.url()===url,'Lost the card or its route while offline');
  status={...pending,phase:'complete',candidate:null,current:pending.candidate,message:'Das Update ist installiert und Lumen ist bereit.'};
  role='admin';
  await Promise.all([page.waitForEvent('load',{timeout:10000}),focus()]);

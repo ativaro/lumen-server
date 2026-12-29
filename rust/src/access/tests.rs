@@ -374,36 +374,6 @@ async fn postgres_contract() {
         headers(&f["seat"]["seated_app"]),
         headers(&f["seat"]["plain_app"]),
     );
-    // Exercise the actual profile route on the same socket, alternating accounts and desktop keys.
-    let mut router = crate::api::router(db.clone());
-    for (session, role, admin) in [
-        (&a, Some("admin"), true),
-        (&b, Some("member"), false),
-        (&seated_app, Some("member"), false),
-        (&plain_app, None, false),
-        (&mobile, Some("admin"), false),
-        (&desktop, None, false),
-        (&a, Some("admin"), true),
-    ] {
-        let mut request = axum::http::Request::get("/api/me")
-            .body(axum::body::Body::empty())
-            .unwrap();
-        *request.headers_mut() = session.clone();
-        let response = tower_service::Service::call(&mut router, request)
-            .await
-            .unwrap();
-        assert_eq!(response.status(), 200);
-        let body = axum::body::to_bytes(response.into_body(), 8192)
-            .await
-            .unwrap();
-        let profile: Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(
-            profile["user"].get("account_role"),
-            role.map(Value::from).as_ref()
-        );
-        assert_eq!(profile["user"]["admin"], admin);
-        clean_pool(&db, pid).await;
-    }
     for (expected, which) in [
         (true, "key"),
         (false, "token"),

@@ -565,6 +565,97 @@ def test_the_write_after_the_limit_ends_the_run_with_its_message_and_keeps_what_
         assert db.execute("SELECT count(*) AS n FROM documents WHERE title LIKE 'Synthetic note %'").fetchone()["n"] == 1
 
 
+TOLD = "Lumen notice, not from the person: "
+
+
+def used(steps=0, tokens=0):
+    """The run's session as the engine reports it (`_trace`): one answer that used this much."""
+    return [{"info": {"id": "run", "role": "assistant", "tokens": {"input": tokens, "output": 0, "reasoning": 0, "cache": {"read": 0, "write": 0}}},
+             "parts": [{"type": "step-start"}] * steps}]
+
+
+def notices(result):
+    return [part["text"] for part in result["content"][1:] if part["text"].startswith(TOLD)]
+
+
+@pytest.mark.parametrize("below,near,over,told,ends", [
+    (dict(steps=449), dict(steps=450), dict(steps=501), "450 of 500 model steps", "nach 500 Schritten"),
+    (dict(tokens=4_499_999), dict(tokens=4_500_000), dict(tokens=5_000_001), "4500000 of 5000000 tokens", "nach 5 Millionen Token"),
+])
+def test_a_run_is_told_once_at_nine_tenths_of_a_limit_and_ends_at_it_as_before(monkeypatch, isolated_database, rust_server, below, near, over, told, ends):
+    client, user = account()
+    seen = {}
+
+    def respond(task, context, check, progress):
+        native = task["_native"]
+        task["_trace"](used(**below), "test/model")
+        seen["below"] = call(native, "lumen_tasks_list", {}, 2)
+        task["_trace"](used(**near), "test/model")
+        seen["near"] = call(native, "lumen_tasks_list", {}, 3)
+        seen["after"] = call(native, "lumen_tasks_list", {}, 4)
+        task["_trace"](used(**over), "test/model")
+        return "Never published"
+
+    monkeypatch.setattr(native_worker, "respond", respond)
+    identity = submit(client, tools=True)
+    step, task = run(identity)
+    assert not notices(seen["below"]) and not notices(seen["after"])
+    [notice] = notices(seen["near"])
+    assert told in notice and "lumen_wake" in notice, notice
+    # It is Lumen's note beside the answer of the tool: neither her message nor part of what is kept of the call.
+    assert value(seen["near"]) is not None and task["said"] == []
+    assert not any(TOLD in json.dumps(row["result"]) for row in receipts(identity))
+    assert task["state"] == "failed" and ends in task["error"], task["error"]
+
+
+def test_a_run_is_told_once_before_the_write_limit(monkeypatch, isolated_database, rust_server):
+    client, user = account()
+    seen = {}
+
+    def respond(task, context, check, progress):
+        native = task["_native"]
+        earlier_writes(task["id"], 449)
+        seen["writes"] = [write(native, number) for number in range(3)]
+        return "Done"
+
+    monkeypatch.setattr(native_worker, "respond", respond)
+    identity = submit(client, tools=True)
+    step, task = run(identity)
+    first, second, third = seen["writes"]
+    assert not notices(first) and not notices(third)
+    [notice] = notices(second)
+    assert "450 of 500 changes" in notice, notice
+    assert task["state"] == "completed" and task["result"] == "Done", task["error"]
+
+
+def test_a_later_attempt_in_the_same_engine_session_is_not_told_again(monkeypatch, tmp_path, isolated_database, rust_server):
+    """After a restart, as after her answer, the run goes on in its session, which keeps what it was told."""
+    from test_run_continuity import folder, keep
+    monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
+    client, user = account()
+    identity = submit(client, tools=True)
+    keep(folder(tmp_path, user, identity))
+    seen = []
+
+    def respond(task, context, check, progress):
+        with connection() as db:  # as the engine keeps its session (`SESSION`)
+            db.execute("UPDATE tasks SET engine_session='ses_synthetic' WHERE id=%s", (task["id"],))
+        task["_trace"](used(steps=450), "test/model")
+        seen.append(notices(call(task["_native"], "lumen_tasks_list", {}, 2 + len(seen))))
+        return "Done"
+
+    monkeypatch.setattr(native_worker, "respond", respond)
+    native_worker.execute(identity)
+    with connection() as db:
+        db.execute("UPDATE tasks SET state='queued',generation=2,result='',engine_trace=engine_trace||%s WHERE id=%s",
+                   (Jsonb({"resume": {"count": 1}}), identity))
+    keep(folder(tmp_path, user, identity))  # the first attempt was over, the engine's session store with it
+    native_worker.execute(identity, generation=2)
+    with connection() as db:
+        task = db.execute("SELECT * FROM tasks WHERE id=%s", (identity,)).fetchone()
+    assert [len(told) for told in seen] == [1, 0], (seen, task["state"], task["error"])
+
+
 def test_task_context_tools_resources_and_interrupted_receipts(monkeypatch, isolated_database, rust_server):
     client, user = account()
     seen = {}

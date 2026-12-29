@@ -143,7 +143,7 @@ pub(crate) fn groups(given: &[String]) -> Option<Vec<String>> {
 /// `POST /api/infrastructure/systems/{id}/general`: where the system stands, what kind it is and
 /// the groups it stands in. The name is not changed here: the system's note and the sections of
 /// its tasks carry it.
-pub(crate) async fn general(
+pub async fn general(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     request: Request,
@@ -190,7 +190,7 @@ struct Standard {
 
 /// `POST /api/infrastructure/systems/{id}/standard`: the sentence one state is graded by. It holds
 /// from the next check on; what is shown now stays as it was graded.
-pub(crate) async fn set_standard(
+pub async fn set_standard(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     request: Request,
@@ -473,7 +473,7 @@ pub(crate) fn ssh_reader(access: &Value, account: &Account) -> Value {
 /// `POST /api/infrastructure/accesses/{id}/check`: what the server reads of an SSH account of the
 /// caller before it becomes a Lesezugang: its user ID and groups, shown to the person before
 /// anything is saved; or why it is none. Nothing is kept here.
-pub(crate) async fn check_access(
+pub async fn check_access(
     State(db): State<Database>,
     Path(id): Path<String>,
     uri: Uri,
@@ -560,7 +560,7 @@ async fn pending(
 /// system's address, to become its Lesezugang; `confirm` takes it after a login with it passed, then removes the old one. Over
 /// a web interface, `pin` shows the certificate the system shows now and, with the fingerprint
 /// the person compared, holds it.
-pub(crate) async fn access(
+pub async fn access(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     request: Request,
@@ -1005,7 +1005,7 @@ async fn taken(
 /// lesen“. Over SSH, `access` is a second account at the same address with the held host key;
 /// over a web interface, `service_id` a second service access to the same origin. An SSH account
 /// is checked first (`read_only`): if it fails, nothing changes and the reason is said.
-pub(crate) async fn reader(
+pub async fn reader(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     request: Request,
@@ -1166,7 +1166,7 @@ pub(crate) async fn drop_reader(
 
 /// `DELETE /api/infrastructure/systems/{id}/reader`: the system has no Lesezugang any more and is
 /// read again only with the lines of its approved tasks.
-pub(crate) async fn remove_reader(
+pub async fn remove_reader(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     uri: Uri,
@@ -1200,7 +1200,7 @@ struct Notify {
 }
 
 /// `POST /api/infrastructure/systems/{id}/notify`: how the owner hears of a check's findings.
-pub(crate) async fn notify(
+pub async fn notify(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     request: Request,
@@ -1237,7 +1237,7 @@ struct Wake {
 /// `POST /api/infrastructure/systems/{id}/wake`: „Weckt dich“ for a system, set by the person in
 /// the browser. A Störfall there that Lumen has not settled in 15 minutes then reaches the owner
 /// also in the quiet hours. Off unless set.
-pub(crate) async fn wake(
+pub async fn wake(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     request: Request,
@@ -1264,7 +1264,7 @@ pub(crate) async fn wake(
 
 /// `POST /api/infrastructure/groups/wake`: „Weckt dich“ for every system of a group, as it stands
 /// now and later. Only a group one of the owner's systems is in.
-pub(crate) async fn wake_group(
+pub async fn wake_group(
     State(db): State<Database>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
@@ -1307,7 +1307,7 @@ struct Secret {
 /// `POST /api/infrastructure/systems/{id}/secret`: a new key for a system reached over a web
 /// interface, by whoever manages the Bestand. It replaces the credential of the system's service
 /// access; nobody reads the old one, and the new one is not shown again.
-pub(crate) async fn secret(
+pub async fn secret(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     request: Request,

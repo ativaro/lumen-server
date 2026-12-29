@@ -13,7 +13,7 @@ fn unavailable() -> ApiError {
     )
 }
 
-pub(crate) async fn revoke(data: &Path) -> Result<(), ApiError> {
+pub async fn revoke(data: &Path) -> Result<(), ApiError> {
     purge(data, None).await
 }
 

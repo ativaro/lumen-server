@@ -4,7 +4,7 @@ import { api } from './api';
 import { tr } from './i18n';
 
 export function DeviceConnectionActions({ device, onReconnect, onChanged }: {
-  device: { id: string; name: string }; onReconnect: () => void; onChanged: () => Promise<void>;
+  device: { id: string; name: string; kind?: string; revoked: boolean }; onReconnect: () => void; onChanged: () => Promise<void>;
 }) {
   const [open, setOpen] = useState(false), [busy, setBusy] = useState(false), [error, setError] = useState('');
   const dialog = useRef<HTMLDialogElement>(null), trigger = useRef<HTMLButtonElement>(null);
@@ -20,6 +20,8 @@ export function DeviceConnectionActions({ device, onReconnect, onChanged }: {
       <h2 id="remove-device-title">{tr('Gerät entfernen')} · {device.name}</h2>
       <p>{tr('Der Eintrag verschwindet aus deiner Geräteliste. Die bisherige Verbindung und ihre Anmeldungen verlieren sofort den Zugriff.')}</p>
       <p>{tr('Deine Dateien, Notizen, Projekte und Gerätesicherungen bleiben erhalten. Vorhandene Sicherungen findest du weiterhin unter Sicherungen.')}</p>
+      {/* Lumen Desktop drops what it kept of the chat once its connection ends; a disconnected one has done so. */}
+      {device.kind !== 'mobile' && !device.revoked && <p>{tr('Noch nicht gesendete Chat-Nachrichten und Chat-Entwürfe auf diesem Gerät gehen dabei verloren.')}</p>}
       <p className="muted">{tr('Möchtest du dieses Gerät weiterverwenden? Wähle stattdessen Verbindung wiederherstellen.')}</p>
       {error && <p role="alert">{error}</p>}
       <div className="inline-actions">

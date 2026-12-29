@@ -62,6 +62,10 @@ pub(crate) trait Guard: Sync {
     fn pausing(&self) -> bool {
         false
     }
+    /// What the run's tools keep of the limit rule, so that its count reaches them; none without Lumen's tools.
+    fn limit(&self) -> Option<Arc<Limit>> {
+        None
+    }
 }
 
 /// What the person lets this run suggest without being asked.
@@ -292,6 +296,13 @@ pub(crate) async fn connection(
         true => (main_connection(saved), mark),
         false => (own, mark),
     })
+}
+
+/// The model a run asks: the one its task names, else that of the connection it works with (`connection`).
+pub(crate) fn asked_model<'a>(named: Option<&'a str>, cfg: &'a Value) -> &'a str {
+    named
+        .filter(|model| !model.is_empty())
+        .unwrap_or(crate::provider::text(cfg, "model"))
 }
 
 /// The model of a connection as a person reads it: without its provider.
@@ -886,8 +897,25 @@ pub(crate) const STEPS: &str = "Lumen hat den Lauf nach 500 Schritten beendet, d
 pub(crate) const TOKENS: &str = "Lumen hat den Lauf nach 5 Millionen Token beendet, der Grenze für einen Lauf; erneut gelesener Text zählt zu einem Zehntel. Was der Lauf bis dahin gespeichert hat, bleibt erhalten. Für den Rest bitte einen neuen, kleineren Auftrag geben.";
 pub(crate) const WRITES: &str = "Lumen hat den Lauf nach 500 Schreibaufrufen beendet, der Grenze für einen Lauf. Was der Lauf bis dahin gespeichert hat, bleibt erhalten. Für den Rest bitte einen neuen, kleineren Auftrag geben.";
 
+/// What the limit rule says of one run, between the rule that counts (`Progress`) and the run's tools.
+#[derive(Default)]
+pub(crate) struct Limit {
+    /// The message of the limit that ended the run, for the person.
+    pub(crate) ended: OnceLock<&'static str>,
+    /// The first limit nine tenths used, with how much: the run itself is told of it before it ends
+    /// (`tool_dispatch`).
+    pub(crate) near: OnceLock<String>,
+}
+
+/// What a run is told of a limit once nine tenths of it are used.
+pub(crate) fn nearly(used: u64, limit: u64, of: &str) -> Option<String> {
+    (used * 10 >= limit * 9).then(|| format!("{used} of {limit} {of}"))
+}
+
 /// What one run has done so far, measured against the rule.
 pub(crate) struct Progress {
+    /// Where the count notes a limit nearly used up; that of the run's tools, where it has them.
+    state: Arc<Limit>,
     limits: Limits,
     moved: Instant,
     /// The digest of the messages seen last: only changed messages are progress.
@@ -906,12 +934,18 @@ impl Default for Progress {
 impl Progress {
     pub(crate) fn new(limits: Limits) -> Self {
         Self {
+            state: Default::default(),
             limits,
             moved: Instant::now(),
             seen: Vec::new(),
             used: HashMap::new(),
             shared: (0, 0),
         }
+    }
+    /// The same rule, noting a limit nearly used up where the run's tools read it.
+    pub(crate) fn noting(mut self, state: Arc<Limit>) -> Self {
+        self.state = state;
+        self
     }
     /// The rule is one for a run and the subtasks it handed work to: what the others of the family used (`lumen_spent`)
     /// is gone from it, so that many subtasks one after the other reach it together, and a subtask has what its run has
@@ -943,12 +977,18 @@ impl Progress {
             }
         }
         // Checked even where no message changed: an answer that breaks off (`shared`) changes none.
-        if self.shared.0 + self.used.values().map(|used| used.0).sum::<usize>() > self.limits.steps
-        {
+        let steps = self.shared.0 + self.used.values().map(|used| used.0).sum::<usize>();
+        let tokens = self.shared.1 + self.used.values().map(|used| used.1).sum::<u64>();
+        if steps > self.limits.steps {
             return Err(STEPS);
         }
-        if self.shared.1 + self.used.values().map(|used| used.1).sum::<u64>() > self.limits.tokens {
+        if tokens > self.limits.tokens {
             return Err(TOKENS);
+        }
+        if let Some(used) = nearly(steps as u64, self.limits.steps as u64, "model steps")
+            .or_else(|| nearly(tokens, self.limits.tokens, "tokens"))
+        {
+            let _ = self.state.near.set(used);
         }
         Ok(changed)
     }
@@ -2007,6 +2047,9 @@ async fn reply(
 ) -> Result<String, Failure> {
     // The one rule of every run, for the run and what its family used already.
     let mut progress = Progress::default();
+    if let Some(state) = guard.limit() {
+        progress = progress.noting(state);
+    }
     progress.share(family(db, run).await?);
     #[cfg(debug_assertions)]
     if let Some(socket) = std::env::var_os("LUMEN_TEST_ENGINE") {
@@ -2018,11 +2061,7 @@ async fn reply(
         Some((_, saved)) => (**saved).clone(),
         None => cfg,
     };
-    let model = run
-        .model
-        .filter(|model| !model.is_empty())
-        .unwrap_or(crate::provider::text(&cfg, "model"))
-        .to_owned();
+    let model = asked_model(run.model, &cfg).to_owned();
     let session = Session {
         db,
         run,
@@ -2173,18 +2212,21 @@ async fn scripted(
 
 async fn exchange<G: Guard>(session: &Session<'_, G>) -> Result<String, Failure> {
     let (db, run, cfg, model) = (session.db, session.run, session.cfg, session.model);
-    if model.is_empty() {
-        return Err(Failure::Shown(
-            "Bitte zuerst eine KI-Anbindung einrichten und ein Modell auswählen.".into(),
-        ));
-    }
-    if anonymous(cfg, model) {
-        return Err(Failure::Shown("Der anonyme OpenCode-Zugang ist derzeit deaktiviert. Bitte eine eigene KI-Anbindung mit Schlüssel oder freigegebener Anbieteradresse einrichten.".into()));
-    }
-    if crate::provider::text(cfg, "provider").is_empty() {
-        return Err(Failure::Shown(
-            "Bitte in Einstellungen → KI und Modelle den Anbieter erneut wählen.".into(),
-        ));
+    // No AI she could use is set up. The run says why, and carries the mark the pages offer „KI verbinden“ for.
+    let unset = if model.is_empty() {
+        Some("Bitte zuerst eine KI-Anbindung einrichten und ein Modell auswählen.")
+    } else if anonymous(cfg, model) {
+        Some(
+            "Der anonyme OpenCode-Zugang ist derzeit deaktiviert. Bitte eine eigene KI-Anbindung mit Schlüssel oder freigegebener Anbieteradresse einrichten.",
+        )
+    } else if crate::provider::text(cfg, "provider").is_empty() {
+        Some("Bitte in Einstellungen → KI und Modelle den Anbieter erneut wählen.")
+    } else {
+        None
+    };
+    if let Some(why) = unset {
+        session.provider(Some(json!({"state": "setup"}))).await;
+        return Err(Failure::Shown(why.into()));
     }
     let slot = engine(db, run, cfg, session.guard, false).await?;
     session.mark("engine_ready");

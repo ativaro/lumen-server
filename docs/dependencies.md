@@ -42,7 +42,7 @@ built in a scratch image. Docker CLI, Compose, restic and `kubectl` are rebuilt 
 sources bound by SHA-256, with the verified module states in
 `deploy/updater-tools/`; build information, the build recipe with the addresses
 of the source archives and licence texts are included in the image. The changed tool versions carry
-the suffix `lumen.1` (`kubectl`), `lumen.3` (Docker), `lumen.4` (Compose) or `lumen.5` (restic, with one small source change). Details and known scan findings are in
+the suffix `lumen.1` (`kubectl`), `lumen.3` (Docker), `lumen.4` (Compose) or `lumen.6` (restic, with one small source change). Details and known scan findings are in
 [deploy/updater-tools/README.md](../deploy/updater-tools/README.md).
 
 `scripts/notices.py` adds the Rust licence texts under `licenses/updater/`.

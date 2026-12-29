@@ -4,6 +4,7 @@ import {api} from "./api";
 import {locale, tr} from "./i18n";
 import {bytes} from "./chat-links";
 import {destination, exportSheet, SheetInput, TargetFields, warning, type Sheet} from "./backup-sheet";
+import {UpdateCommand} from "./update-setup";
 
 type Policy = {enabled:boolean; hour:number; zone:string; retain_days:number; warn_hours:number};
 type Target = {id:string; revision:number; name:string; confirmed:boolean; policy:Policy; last?:number; last_probe?:number;
@@ -49,7 +50,7 @@ function NewTarget({busy, send, close}:{busy:boolean;send:Command;close:()=>void
   }
   return <section className="panel form-panel">
     <h2>{tr("Ziel hinzufügen")}</h2>
-    <p>{tr("Du brauchst einen S3-Speicher außerhalb dieses Servers. Der Zugang muss Dateien lesen, schreiben und löschen dürfen.")}</p>
+    <p>{tr("Du brauchst einen S3-Speicher außerhalb dieses Servers. Der Zugang muss Dateien lesen, schreiben und löschen und den ganzen Bucket auflisten dürfen.")}</p>
     <details onToggle={event=>{if(!event.currentTarget.open)reset();}}>
       <summary>{tr("Vorhandenes Ziel mit Rettungsblatt verbinden")}</summary>
       <SheetInput onSheet={reset}/>
@@ -106,16 +107,16 @@ function TargetRow({item,busy,send}:{item:Target;busy:boolean;send:Command}) {
   return <section className="panel form-panel backup-target">
     <div className="settings-row">
       <span><h2><Cloud size={20}/>{item.name}</h2>
-        {item.running?<small role="status">{tr(item.phase==="probe"?"Lumen prüft die Rückholung …":"Sicherung läuft.")} {!!item.bytes&&bytes(item.bytes)}</small>:
+        {item.running?<small role="status">{tr(item.phase==="probe"?"Lumen prüft die Rückholung …":item.phase==="retention"?"Lumen räumt alte Stände auf …":"Sicherung läuft.")} {!!item.bytes&&bytes(item.bytes)}</small>:
           <small>{tr(item.policy.enabled?"Jede Nacht sichern":"Zeitplan pausiert")} · {item.policy.retain_days} {tr("Tage")}</small>}
       </span>
       <button className="primary" disabled={locked} onClick={()=>send({action:"run",...change})}><RefreshCw size={16}/>{tr("Jetzt sichern")}</button>
     </div>
     {issue&&<p role="alert">{issue}</p>}
     {item.damaged&&<p role="alert">{tr("Ein älterer Stand ist beschädigt. Bewahre ihn auf und prüfe den nächsten Stand.")}</p>}
-    {item.gaps&&<details open><summary>{tr("Die Sicherung hat Lücken. Sichere diese Daten zusätzlich.")}</summary>
+    {item.gaps&&<details open><summary>{tr("In der Sicherung fehlt etwas oder ist beschädigt. Was fehlt, sichere zusätzlich.")}</summary>
       <ul>{item.missing.map(value=><li key={value}>{tr(value)}</li>)}</ul>
-      <p>{tr("Solange etwas fehlt, löscht Lumen keine alten Stände.")}</p></details>}
+      <p>{tr("Solange es Lücken gibt, löscht Lumen keine alten Stände.")}</p></details>}
     <dl className="backup-facts">
       <div><dt>{tr("Letzter Stand")}</dt><dd>{when(item.last)}</dd></div>
       <div><dt>{tr("Letzte Rückspielprobe")}</dt><dd>{when(item.last_probe)}
@@ -207,7 +208,7 @@ export function ServerBackup({active}: {active:boolean}) {
     {(error||readError)&&<p className="error" role="alert">{error||readError}</p>}
     {!status?!error&&!readError&&<p role="status">{tr("Sicherungsstand wird geladen …")}</p>:
       status.waiting?<><p>{tr("Die Sicherung braucht den Update-Dienst, und der antwortet gerade nicht. Am Server starten:")}</p>
-        <code>sudo /srv/lumen/lumen updates start</code></>:
+        <UpdateCommand/></>:
       !status.available?<p>{tr("Dieser Server sichert sich noch nicht selbst. Die Sicherung wird hier noch von Hand eingerichtet.")}</p>:
       adding?<NewTarget busy={busy} send={send} close={()=>setAdding(false)}/>:<>
         {!status.targets.length&&<section className="panel form-panel">

@@ -17,7 +17,7 @@ use uuid::Uuid;
 
 impl Database {
     /// A connection of its own, outside the request pool: for the listeners and the sender of the commit hints.
-    pub(crate) async fn side_pool(&self) -> Result<PgPool, Error> {
+    pub async fn side_pool(&self) -> Result<PgPool, Error> {
         let options = sqlx::postgres::PgConnectOptions::from_str(&self.storage_url)?
             .disable_statement_logging();
         Ok(PgPoolOptions::new()

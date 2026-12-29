@@ -109,7 +109,7 @@ PACKAGE_LAUNCHER = r'''#!/bin/sh
 echo "lumen $* (in $PWD)" >> "$FIXTURE_LOG"
 case "$1" in
  check) echo "${LC_ALL:-${LC_MESSAGES:-${LANG:-}}}" > "$FIXTURE_LOG.language"
-  [ -z "${FIXTURE_CHECK_FAIL:-}" ] || { echo 'Lumen: Dem Prozessor fehlt AVX2, das Lumen braucht.' >&2; exit 1; } ;;
+  [ -z "${FIXTURE_CHECK_FAIL:-}" ] || { echo 'Lumen: Dem Prozessor fehlt SSE4.2, das Lumen braucht.' >&2; exit 1; } ;;
  install) cat >/dev/null; mkdir -p instance; [ -z "${FIXTURE_INSTALL_FAIL:-}" ] || { echo 'Lumen: Ein Dienst ist nicht gestartet.' >&2; exit 1; }
   case "$*" in *--email*) tls=me@example.org ;; *) tls=internal ;; esac
   printf 'LUMEN_TLS="%s"\nLUMEN_ORIGIN="%s"\n' "$tls" "${3%/}" > instance/.env
@@ -309,7 +309,7 @@ class InstallScriptTests(unittest.TestCase):
             (self.bin / name).symlink_to(shutil.which(name))
         self.stub("nproc", "echo 2")
         (self.bin / "grep").unlink()
-        self.stub("grep", f'[ "$*" = "-qw avx2 /proc/cpuinfo" ] && exit 0\nexec {shutil.which("grep")} "$@"')
+        self.stub("grep", f'case "$*" in "-qw sse4_2 /proc/cpuinfo"|"-qw avx2 /proc/cpuinfo") exit 0;; esac\nexec {shutil.which("grep")} "$@"')
         self.stub("docker", PackageHintTests.DOCKER.replace("@STATE@", str(self.root)))
         (self.root / "meminfo").write_text("MemTotal: 2097152 kB\n")
         self.publish(package({
@@ -476,7 +476,7 @@ class InstallScriptTests(unittest.TestCase):
     def test_a_machine_that_cannot_run_lumen_is_refused_before_docker_is_installed(self):
         result = self.run_script(extra={"FIXTURE_CHECK_FAIL": "1"})
         self.assertEqual(result.returncode, 1)
-        self.assertIn("fehlt AVX2", self.text(result))
+        self.assertIn("fehlt SSE4.2", self.text(result))
         self.assertEqual([c.split(" (in ")[0] for c in self.calls()], ["lumen check"])
 
     def test_windows_and_mac_are_explained_before_asking_for_a_password_or_downloading(self):
@@ -648,7 +648,7 @@ class InstallScriptTests(unittest.TestCase):
     def test_the_installation_guides_match_the_messages_before_the_command(self):
         # The public tree replaces the German introduction with an English summary linking to the full guide.
         readme = (ROOT / "README.md").read_text().split("wget -nv", 1)[0]
-        for requirement in (f"{RAM_GB} GB", "6.12", "AVX2"):
+        for requirement in (f"{RAM_GB} GB", "6.12", "SSE4.2"):
             self.assertIn(requirement, readme)
         guides = [("en", ROOT / "docs/README.md")]
         if "### Install with one command" in readme:
@@ -661,12 +661,28 @@ class InstallScriptTests(unittest.TestCase):
                 guide = document.split("wget -nv", 1)[0].casefold()
                 self.assertIn("docker-compose-plugin", guide)
                 self.assertIn(render(merged("install.sh")[lang]["root_command"], "/srv/lumen") + " status", document)
+                # Without AVX2 not only long recordings reach their bound in time: the guides name what can.
+                for word in {"de": ("Vorlesen", "Diktat", "Sprachnachrichten", "Mitschrift"),
+                             "en": ("reading aloud", "dictation", "voice messages", "meeting transcripts")}[lang]:
+                    self.assertIn(word.casefold(), guide, word)
                 messages = merged("lumen")[lang]
                 for key in ("linux_only", "kernel_ubuntu", "kernel_debian", "wsl", "low_memory", "reserve_ip"):
                     sentence = render(messages[key], "192.168.1.20" if key == "reserve_ip" else str(RAM_GB))
                     self.assertIn(sentence.casefold(), guide, key)
         for lang in ("de", "en"):
             self.assertEqual(merged("install.sh")[lang]["reserve_ip"], merged("lumen")[lang]["reserve_ip"])
+
+    def test_the_update_guide_names_the_data_folder_of_the_standard_installation(self):
+        # install.sh runs the package from its folder without --directory, so the data folder is `instance` in there. It is the
+        # only folder of Lumen that the update service has inside its container.
+        standard = re.search(r"^directory=(\S+)$", INSTALL.read_text(), re.M)[1]
+        name = re.search(r"^name=(\S+)$", LAUNCHER.read_text(), re.M)[1]
+        self.assertIn('directory="$package/instance"', UPDATES.read_text())
+        guide = " ".join((ROOT / "docs/server-updates.md").read_text().replace("\\\n", " ").split())
+        self.assertEqual(set(re.findall(rf"--directory ({standard}[\w/]*)", guide)), {f"{standard}/instance"})
+        self.assertIn(f"`sudo {standard}/lumen updates start --directory {standard}/instance`", guide)
+        self.assertIn(f"sudo docker exec {name}-updater restic --no-cache -r {standard}/instance/updater/backups"
+                      f" -p {standard}/instance/updater/backup.key check --read-data", guide)
 
     def test_packaged_instructions_link_to_the_public_installation_guide(self):
         readme = (ROOT / "deploy/container/README.md").read_text()
@@ -698,16 +714,17 @@ class MachineCheckTests(unittest.TestCase):
             (self.bin / name).symlink_to(shutil.which(name))
         (self.bin / "uname").write_text('#!/bin/sh\ncase "$1" in -s) echo "$FIXTURE_SYSTEM";; -m) echo "$FIXTURE_ARCH";; -r) echo "$FIXTURE_KERNEL";; esac\n')
         (self.bin / "nproc").write_text('#!/bin/sh\necho "$FIXTURE_CORES"\n')
-        (self.bin / "grep").write_text('#!/bin/sh\n[ "$*" = "-qw avx2 /proc/cpuinfo" ] && [ -n "$FIXTURE_NO_AVX2" ] && exit 1\nexit 0\n')
+        (self.bin / "grep").write_text('#!/bin/sh\n[ "$*" = "-qw sse4_2 /proc/cpuinfo" ] && [ -n "$FIXTURE_NO_SSE42" ] && exit 1\n[ "$*" = "-qw avx2 /proc/cpuinfo" ] && [ -n "$FIXTURE_NO_AVX2" ] && exit 1\nexit 0\n')
         for name in ("uname", "nproc", "grep"):
             (self.bin / name).chmod(0o755)
         self.package = self.root / "package"
         self.package.mkdir()
         (self.package / "lumen").write_text(with_machine_files(LAUNCHER, self.root))
 
-    def check(self, arch="x86_64", cores="2", kernel="6.12.0", avx2=True, language=GERMAN, system="Linux"):
+    def check(self, arch="x86_64", cores="2", kernel="6.12.0", sse42=True, avx2=True, language=GERMAN, system="Linux"):
         env = {"PATH": str(self.bin), "HOME": str(self.root), "LANG": language, "FIXTURE_ARCH": arch, "FIXTURE_CORES": cores,
-               "FIXTURE_KERNEL": kernel, "FIXTURE_NO_AVX2": "" if avx2 else "1", "FIXTURE_SYSTEM": system}
+               "FIXTURE_KERNEL": kernel, "FIXTURE_NO_SSE42": "" if sse42 else "1",
+               "FIXTURE_NO_AVX2": "" if avx2 else "1", "FIXTURE_SYSTEM": system}
         result = subprocess.run(["sh", str(self.package / "lumen"), "check"], env=env, capture_output=True, text=True)
         return result.returncode, result.stdout + result.stderr
 
@@ -731,6 +748,16 @@ class MachineCheckTests(unittest.TestCase):
                     else:
                         self.assertEqual(output, "", total)
 
+    def test_without_avx2_the_slow_speech_recognition_is_named_and_setup_still_allowed(self):
+        # A virtual machine often has SSE4.2 without AVX2 although its host has it: one setting changes that.
+        for lang, locale, setting in (("de", GERMAN, "„host“"), ("en", ENGLISH, '"host"')):
+            with self.subTest(lang=lang):
+                code, output = self.check(avx2=False, language=locale)
+                self.assertEqual(code, 0, output)
+                self.assertIn("AVX2", output)
+                self.assertIn(setting, output)
+                self.assertEqual(foreign("lumen", output, lang), [])
+
     def test_wsl2_warns_about_other_devices_and_still_allows_setup(self):
         for lang, locale, phrase in (("de", GERMAN, "andere Geräte"), ("en", ENGLISH, "other devices")):
             for kernel in ("6.18.0-microsoft-standard-WSL2", "6.12.0-microsoft-standard"):
@@ -752,7 +779,7 @@ class MachineCheckTests(unittest.TestCase):
     def test_each_failing_rule_explains_what_to_do(self):
         for arguments, sentence in (
             ({"cores": "1"}, "beim Anbieter einen zweiten Kern zuteilen, dann denselben Befehl noch einmal."),
-            ({"avx2": False}, "sonst einen neueren Rechner verwenden. Danach denselben Befehl noch einmal."),
+            ({"sse42": False}, "sonst einen neueren Rechner verwenden. Danach denselben Befehl noch einmal."),
             ({"kernel": "6.8.0-45-generic"}, "Linux-Kern dieses Rechners (6.8.0-45-generic) ist zu alt"),
             ({"kernel": "5.15.0"}, "Ubuntu Server 26.04 LTS"),
             ({"arch": "aarch64"}, "Intel- oder AMD-Prozessor (x86_64). ARM geht noch nicht."),
@@ -764,8 +791,8 @@ class MachineCheckTests(unittest.TestCase):
                 self.assertTrue(text.startswith("Lumen: ") and text.count("\n") == 1, text)
 
     def test_the_first_failing_rule_is_the_one_reported(self):
-        self.assertIn("Prozessorkern", self.check(cores="1", avx2=False, kernel="5.4.0")[1])
-        self.assertIn("AVX2", self.check(avx2=False, kernel="5.4.0")[1])
+        self.assertIn("Prozessorkern", self.check(cores="1", sse42=False, kernel="5.4.0")[1])
+        self.assertIn("SSE4.2", self.check(sse42=False, kernel="5.4.0")[1])
 
     def test_non_linux_hosts_need_a_linux_server(self):
         for system in ("Darwin", "MSYS_NT-10.0"):
@@ -806,7 +833,7 @@ class MachineCheckTests(unittest.TestCase):
     def test_the_same_sentences_in_english_for_a_system_that_is_not_german(self):
         for arguments, sentence in (
             ({"cores": "1"}, "only one processor core, and Lumen needs at least two"),
-            ({"avx2": False}, "The processor lacks AVX2"),
+            ({"sse42": False}, "The processor lacks SSE4.2"),
             ({"kernel": "6.8.0-45-generic"}, "The Linux kernel of this computer (6.8.0-45-generic) is too old"),
             ({"kernel": "5.15.0"}, "Ubuntu Server 26.04 LTS"),
             ({"arch": "aarch64"}, "x86_64"),
@@ -866,7 +893,7 @@ esac
         for name in ("sh", "env", "dirname", "cat", "mkdir", "cp", "mv", "rm", "id", "uname", "sed", "base64", "sha256sum", "tr"):
             (self.bin / name).symlink_to(shutil.which(name))
         stubs = {"docker": self.DOCKER.replace("@STATE@", str(self.state)), "flock": "#!/bin/sh\nexit 1\n",
-                 "grep": f'#!/bin/sh\n[ "$*" = "-qw avx2 /proc/cpuinfo" ] && exit 0\nexec {shutil.which("grep")} "$@"\n'}
+                 "grep": f'#!/bin/sh\ncase "$*" in "-qw sse4_2 /proc/cpuinfo"|"-qw avx2 /proc/cpuinfo") exit 0;; esac\nexec {shutil.which("grep")} "$@"\n'}
         for name, body in stubs.items():
             (self.bin / name).write_text(body)
             (self.bin / name).chmod(0o755)
@@ -907,7 +934,7 @@ esac
                  for line in path.read_text().splitlines() if re.search(r"\./lumen [a-z]", line) and not line.lstrip().startswith("//")]
         self.assertEqual(shown, [])
         self.assertIn("sudo /srv/lumen/lumen updates configure", (ROOT / "updater/src/runtime.rs").read_text())
-        self.assertIn("sudo /srv/lumen/lumen updates start", (ROOT / "web/src/server-updates.tsx").read_text())
+        self.assertIn("sudo /srv/lumen/lumen updates start", (ROOT / "web/src/update-setup.tsx").read_text())
 
     def test_an_unknown_command_names_the_help_of_the_package(self):
         self.hint("unknown_command", "nope")
@@ -1049,11 +1076,12 @@ esac
         maintenance = self.instance / "updater-api/maintenance"
         (self.bin / "flock").write_text("#!/bin/sh\nexit 0\n")
         (self.bin / "sleep").symlink_to(shutil.which("true"))
-        for finishes in (True, False):
+        for finishes, phase in ((True, ""), (False, "recovering"), (False, "recovery_failed")):
             for path in (maintenance, self.instance / "updater-api/operation.lock", self.instance / "updater/config.json",
                          self.instance / "updater/state.json", self.instance / ".lumen-install.json", self.instance / "compose.yaml"):
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.touch()
+            (self.instance / "updater/state.json").write_text(f'{{"phase":"{phase}"}}')
             answers = f'"exec lumen-server-updater "*) {f"rm -f {maintenance}" if finishes else ":"};;\n *" spawn "*) : > {self.state}/spawned;;\n'
             (self.bin / "docker").write_text(self.DOCKER.replace("@STATE@", str(self.state)).replace('case "$*" in\n', 'case "$*" in\n ' + answers))
             code, output = self.run_launcher(self.package / "lumen", "install", LUMEN_INSTALL_SH="1")
@@ -1064,17 +1092,157 @@ esac
                 self.assertIn("Lumen Server is ready", output)
             else:
                 self.assertEqual(code, 1, output)
-                self.assertIn(render(merged("updates")["en"]["unfinished"], str(self.instance)), output)
+                # Where the service has given up, running the same command again leads nowhere.
+                messages = merged("updates")["en"]
+                repeat = render(messages["unfinished"], str(self.instance))
+                if phase == "recovery_failed":
+                    self.assertNotIn(repeat, output)
+                    self.assertIn(render(messages["closed"], str(self.instance), str(self.instance), self.command, str(self.instance)), output)
+                else:
+                    self.assertIn(repeat, output)
                 self.assertNotIn("Lumen Server is ready", output)
 
     def test_the_update_service_names_the_command_of_the_package_too(self):
         (self.instance / "updater-api").mkdir(parents=True)
         (self.instance / ".lumen-install.json").touch()
-        self.hint("compose_missing", "updates", "start", program="updates")
+        self.hint("compose_missing", "updates", "start", program="updates", values=("",))
         for path in (self.instance / "compose.yaml", self.instance / "updater/config.json", self.instance / "updater-api/operation.lock"):
             path.parent.mkdir(exist_ok=True)
             path.touch()
-        self.hint("update_running", "updates", "start", program="updates")
+        self.hint("update_running", "updates", "start", program="updates", values=("",))
+
+    def test_the_update_steps_wait_and_install_takes_the_loaded_version(self):
+        """No number to search for in the status, and no status command to type in between."""
+        self.instance.mkdir()
+        (self.instance / ".lumen-install.json").touch()
+        (self.bin / "sleep").symlink_to(shutil.which("true"))
+        calls, status = self.state / "calls", self.state / "status"
+        # Every status call takes the next line, the last one stays; SILENT is a service that does not answer.
+        answers = (f'"exec lumen-server-updater "*\'"status"\'*) read -r line < {status}; [ -z "$(sed -n 2p {status})" ] || sed -i 1d {status}\n'
+                   f'  [ "$line" != SILENT ] || exit 1; echo "$line";;\n "exec lumen-server-updater "*) echo "$6" >> {calls};;\n')
+        (self.bin / "docker").write_text(self.DOCKER.replace("@STATE@", str(self.state)).replace('case "$*" in\n', 'case "$*" in\n ' + answers))
+
+        def rest(busy=False, downloaded=7, phase="complete", withheld=None, message="said by the service"):
+            return json.dumps({"busy": busy, "downloaded": downloaded, "message": message, "phase": phase, "withheld": withheld},
+                              ensure_ascii=False, separators=(",", ":"))
+
+        # What the service says where it does not know the installed version; the script knows the sentence by its start.
+        service = (ROOT / "updater/src/runtime.rs").read_text(encoding="utf-8")
+        unknown = re.search(r'const UNKNOWN: &str = "([^"]+)', service)[1]
+        # What it says after a try that did not get through; it goes on by itself and stays busy.
+        retry = re.search(r'"(Noch nicht gelungen\.[^"]*)"', service)[1]
+
+        def run(replies, *arguments):
+            calls.unlink(missing_ok=True)
+            status.write_text("".join(reply + "\n" for reply in replies))
+            code, output = self.run_launcher(self.package / "lumen", "updates", *arguments)
+            return code, output, calls.read_text().splitlines() if calls.exists() else []
+
+        messages = merged("updates")["en"]
+        running = [rest(busy=True, phase="installing"), "SILENT", rest()]
+
+        # Nothing newer is said in one sentence, told by the version numbers of the status. The notes of a version are
+        # free text, and the service writes its keys in this order.
+        def at(current, candidate, **fields):
+            def version(sequence):
+                return sequence and {"images": {"api": "x"}, "notes": 'not "sequence":99', "sequence": sequence, "version": "1"}
+
+            return json.dumps({**json.loads(rest(**fields)), "candidate": version(candidate), "candidate_sha256": None,
+                               "current": version(current), "current_sha256": None}, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+
+        for language, locale in (("en", ENGLISH), ("de", GERMAN)):
+            for arguments, replies, sent, key in (
+                    (["check"], [at(7, 7, phase="ready")], ['{"action":"check"}'], "up_to_date"),
+                    # Nothing is asked for: the service would refuse it, and the page would show a failure.
+                    (["download"], [at(7, 7, phase="ready")], [], "up_to_date"),
+                    (["check"], [at(7, 8, phase="ready")], ['{"action":"check"}'], "done"),
+                    (["download"], [at(7, 8, phase="ready"), at(7, 8, phase="downloaded")], ['{"action":"download"}'], "done")):
+                with self.subTest(arguments=arguments, replies=replies, language=language):
+                    calls.unlink(missing_ok=True)
+                    status.write_text("".join(reply + "\n" for reply in replies))
+                    code, output = self.run_launcher(self.package / "lumen", "updates", *arguments, language=locale)
+                    self.assertEqual((code, calls.read_text().splitlines() if calls.exists() else []), (0, sent), output)
+                    self.assertTrue(output.endswith(render(merged("updates")[language][key]) + "\n"), output)
+        # A service that does not answer the question ahead is asked to load as before: it says itself what is wrong.
+        code, output, asked = run(["SILENT", rest(phase="downloaded")], "download")
+        self.assertEqual((code, asked), (0, ['{"action":"download"}']), output)
+        # What the last check left over is no answer to a check that failed.
+        code, output, _ = run([at(7, 7, phase="failed")], "check")
+        self.assertEqual(code, 1, output)
+        self.assertIn(render(messages["step_failed"]), output)
+        for arguments, replies, sent in (
+                (["install"], [rest(phase="downloaded"), *running], '{"action":"install","sequence":7}'),
+                (["install", "--sequence", "5"], running, '{"action":"install","sequence":5}'),
+                (["rollback", "--sequence", "4"], running, '{"action":"rollback","sequence":4}'),
+                (["check"], [rest(busy=True, phase="checking"), rest(downloaded=None, phase="ready")], '{"action":"check"}'),
+                # An unknown installed version reads as failed, whatever the step did.
+                (["check"], [rest(downloaded=None, phase="failed", withheld=7, message=unknown)], '{"action":"check"}'),
+                (["download"], [rest(phase="failed", withheld=7, message=unknown)], '{"action":"download"}'),
+                (["download"], [rest(busy=True, phase="downloading"), rest(phase="downloaded")], '{"action":"download"}'),
+                # A way back that is on its way is an ordinary step.
+                (["rollback", "--sequence", "4"], [rest(busy=True, phase="recovering", message="on the way back"), rest()],
+                 '{"action":"rollback","sequence":4}')):
+            with self.subTest(arguments=arguments, replies=replies):
+                code, output, asked = run(replies, *arguments)
+                self.assertEqual((code, asked), (0, [sent]), output)
+                self.assertTrue(output.endswith(render(messages["done"]) + "\n"), output)
+                self.assertEqual(status.read_text().count("\n"), 1, "it did not wait until the service was at rest")
+                self.assertNotIn("diagnostic.json", output)
+        for arguments, last in ((["check"], rest(phase="failed")), (["check"], rest(phase="failed", withheld=7)),
+                                # An older download that is still there is no sign that this one worked.
+                                (["download"], rest(phase="failed")), (["download"], rest(downloaded=None, phase="ready")),
+                                (["install", "--sequence", "7"], rest(phase="recovered")), (["install", "--sequence", "7"], rest(phase="failed")),
+                                (["install", "--sequence", "7"], rest(phase="deferred")), (["rollback", "--sequence", "4"], rest(phase="opening"))):
+            with self.subTest(arguments=arguments, last=last):
+                code, output, _ = run([last], *arguments)
+                self.assertEqual(code, 1, output)
+                # The sentence of the service alone, not the whole status to search it in.
+                self.assertIn("\nsaid by the service\n", output)
+                self.assertNotIn(last, output)
+                self.assertIn(render(messages["step_failed"]), output)
+        code, output, _ = run([rest(phase="recovery_failed")], "install", "--sequence", "7")
+        self.assertEqual(code, 1, output)
+        self.assertNotIn(render(messages["step_failed"]), output)
+        self.assertIn(render(messages["closed"], str(self.instance), str(self.instance), self.command, str(self.instance)), output)
+        # Without the folder the command would start the service of the default one.
+        self.assertIn(f'{self.command} updates start --directory "{self.instance}"', output)
+        # A service that has given up refuses every step: the advice comes without asking for one.
+        (self.instance / "updater").mkdir()
+        (self.instance / "updater/state.json").write_text('{"phase":"recovery_failed"}')
+        for arguments in (["check"], ["install"]):
+            with self.subTest(arguments=arguments):
+                code, output, asked = run([rest(phase="recovery_failed")], *arguments)
+                self.assertEqual((code, asked), (1, []), output)
+                self.assertIn(render(messages["closed"], str(self.instance), str(self.instance), self.command, str(self.instance)), output)
+        (self.instance / "updater/state.json").unlink()
+        for said, shown in (('failed: invalid "x" here', "failed: invalid `x` here"), ("", None)):
+            with self.subTest(said=said):
+                last = rest(phase="failed", message=said)
+                code, output, _ = run([last], "check")
+                self.assertEqual(code, 1, output)
+                self.assertIn("\n" + (shown or last) + "\n", output)
+        # A try that did not get through is said once, while the command goes on waiting with the service.
+        stuck = [rest(busy=True, phase="recovering", message=retry)] * 2 + [rest(busy=True, phase="opening", message=retry),
+                                                                             rest(phase="recovered")]
+        code, output, _ = run(stuck, "install", "--sequence", "7")
+        self.assertEqual(code, 1, output)
+        self.assertEqual(output.count(render(messages["retrying"], str(self.instance))), 1, output)
+        # With the installed version unknown, what is loaded may be older: a person names it.
+        code, output, asked = run([rest(phase="failed", withheld=7, message=unknown)], "install")
+        self.assertEqual((code, asked), (1, []), output)
+        self.assertIn(render(messages["version_unknown"], self.command, ""), output)
+        # After a change by hand nothing is loaded any more: a number alone would be refused, so loading comes first.
+        code, output, asked = run([rest(downloaded=None, phase="failed", withheld=8, message=unknown)], "install")
+        self.assertEqual((code, asked), (1, []), output)
+        self.assertIn(render(messages["nothing_downloaded"], self.command, ""), output)
+        folder = ["--directory", str(self.instance)]
+        for arguments, key, values in ((["install"], "nothing_downloaded", [self.command, ""]), (["rollback"], "sequence_needed", []),
+                                       # Without the folder the command would look at the default installation.
+                                       (["install", *folder], "nothing_downloaded", [self.command, f' --directory "{self.instance}"'])):
+            with self.subTest(arguments=arguments):
+                code, output, asked = run([rest(downloaded=None)], *arguments)
+                self.assertEqual((code, asked), (1, []), output)
+                self.assertIn(render(messages[key], *values), output)
 
     def test_in_the_source_tree_the_messages_still_name_dot_slash_lumen(self):
         instance = self.data / "lumen-server/instance"
@@ -1082,7 +1250,7 @@ esac
         (instance / ".lumen-install.json").touch()
         code, output = self.run_launcher(ROOT / "deploy/container/updates", "start")
         self.assertEqual(code, 1, output)
-        self.assertIn(render(merged("updates")["en"]["compose_missing"], "./lumen"), output)
+        self.assertIn(render(merged("updates")["en"]["compose_missing"], "./lumen", ""), output)
 
     def test_the_steps_of_the_package_count_from_one_to_two(self):
         for language, locale in (("en", ENGLISH), ("de", GERMAN)):

@@ -42,7 +42,7 @@ pub(crate) fn get(name: &str) -> Result<&'static Value, ApiError> {
 
 /// The device grants of which any one gives a paired computer the tool: `capability`, and `or_capability` where the
 /// contract names a second (one file search for Drive and for the result files). `capability` twice otherwise.
-pub(crate) fn grants(name: &str, capability: &'static str) -> [&'static str; 2] {
+pub fn grants(name: &str, capability: &'static str) -> [&'static str; 2] {
     let other = get(name)
         .ok()
         .and_then(|spec| spec["or_capability"].as_str());
@@ -170,7 +170,7 @@ fn classified(spec: &Value) -> bool {
 }
 
 // assistant-tools: the complete builtin catalogue for native listings.
-pub(crate) fn all() -> &'static serde_json::Map<String, Value> {
+pub fn all() -> &'static serde_json::Map<String, Value> {
     &CONTRACTS.runs
 }
 
@@ -639,7 +639,7 @@ mod policy_tests {
                 assert!(spec.get("undo").is_none(), "{name}");
             }
         }
-        assert_eq!(named, 15);
+        assert_eq!(named, 17);
         let nothing = serde_json::json!({});
         assert_eq!(super::undo("lumen_drive_copy", &nothing), Some("file"));
         assert_eq!(super::undo("lumen_drive_edit", &nothing), None);
@@ -688,7 +688,6 @@ mod policy_tests {
             only,
             [
                 "lumen_bookmarks_save",
-                "lumen_calendar_propose",
                 "lumen_chat_write",
                 "lumen_code_activation",
                 "lumen_code_control",
@@ -696,8 +695,6 @@ mod policy_tests {
                 "lumen_code_start",
                 "lumen_desktop_wake",
                 "lumen_files_transfer",
-                "lumen_inbox_calendar_edit",
-                "lumen_inbox_calendar_propose",
                 "lumen_inbox_draft",
                 "lumen_inbox_draft_edit",
                 "lumen_inbox_rule_prepare",

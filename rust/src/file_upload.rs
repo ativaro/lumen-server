@@ -6,9 +6,11 @@ use crate::{
 };
 use axum::{
     Json,
+    body::Body,
     extract::{FromRequest, Multipart, Request, State},
     http::{HeaderMap, Method, StatusCode},
 };
+use futures_util::StreamExt;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::{Row, types::Json as SqlJson};
@@ -28,23 +30,23 @@ const UNAVAILABLE: ApiError = ApiError(
 );
 
 #[derive(Clone, PartialEq, Eq)]
-pub(crate) struct Owner(pub(crate) Uuid, pub(crate) Option<Uuid>);
+pub struct Owner(pub Uuid, pub Option<Uuid>);
 impl Owner {
-    pub(crate) fn sql(&self) -> String {
+    pub fn sql(&self) -> String {
         format!(
             "({},{})",
             self.0,
             self.1.map(|v| v.to_string()).unwrap_or_default()
         )
     }
-    pub(crate) fn key(&self) -> String {
+    pub fn key(&self) -> String {
         format!(
             "{}{}",
             self.0,
             self.1.map(|v| format!("/{v}")).unwrap_or_default()
         )
     }
-    pub(crate) fn row(row: &sqlx::postgres::PgRow) -> Result<Self, ApiError> {
+    pub fn row(row: &sqlx::postgres::PgRow) -> Result<Self, ApiError> {
         Ok(Self(row.try_get("owner")?, row.try_get("project")?))
     }
 }
@@ -74,7 +76,7 @@ fn io(error: std::io::Error) -> ApiError {
         UNAVAILABLE
     }
 }
-pub(crate) fn quota() -> Result<u64, ApiError> {
+pub fn quota() -> Result<u64, ApiError> {
     match std::env::var("LUMEN_USER_QUOTA_BYTES") {
         Ok(v) => v
             .parse::<u64>()
@@ -149,7 +151,16 @@ async fn actor(
     Ok(tx)
 }
 
-pub(crate) async fn upload(
+/// multer (3.1.0) calls a whole body cut off when its first boundary is not there at the first look and all the rest,
+/// with the end, is there at the second, as happens under load. The end of this one never comes together with its last
+/// data.
+fn apart(body: Body) -> Body {
+    let later = futures_util::stream::once(tokio::task::yield_now())
+        .filter_map(|()| std::future::ready(None));
+    Body::from_stream(body.into_data_stream().chain(later))
+}
+
+pub async fn upload(
     State(database): State<Database>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
@@ -158,7 +169,7 @@ pub(crate) async fn upload(
     let initial = actor(&database, &headers, bridge).await?;
     initial.commit().await?;
     let slot = database.upload_slot().await?;
-    let mut multipart = Multipart::from_request(request, &database)
+    let mut multipart = Multipart::from_request(request.map(apart), &database)
         .await
         .map_err(|_| invalid())?;
     let limit = quota()?;
@@ -284,7 +295,7 @@ pub(crate) async fn upload(
     .map(Json)
 }
 
-pub(crate) async fn lock_project_owner(
+pub async fn lock_project_owner(
     tx: &mut RequestTransaction,
     owner: &Owner,
 ) -> Result<(), ApiError> {
@@ -414,9 +425,9 @@ pub(crate) fn fingerprint_fields(
     python_digest(&text)
 }
 // Python's `json.dumps` text, shared with the desktop through the engine crate.
-pub(crate) use lumen_engine::python::{python_ascii, python_compact, python_json};
+pub use lumen_engine::python::{python_ascii, python_compact, python_json};
 
-pub(crate) fn python_digest(text: &str) -> String {
+pub fn python_digest(text: &str) -> String {
     Sha256::digest(python_ascii(text).as_bytes())
         .iter()
         .map(|b| format!("{b:02x}"))
@@ -437,7 +448,7 @@ pub(crate) async fn named(
 }
 
 /// The name asked for, or with the next free number, "plan (2).txt", if that folder of the Drive has one of that name.
-pub(crate) async fn free_name(
+pub async fn free_name(
     tx: &mut RequestTransaction,
     owner: &Owner,
     folder: Option<Uuid>,
@@ -476,7 +487,7 @@ async fn publish(
     publish_in_tx(&database, tx, body, None).await
 }
 
-pub(super) async fn destination(
+pub async fn destination(
     tx: &mut RequestTransaction,
     folder: &mut Option<Uuid>,
     replaces: Option<Uuid>,
@@ -818,7 +829,7 @@ pub(crate) async fn next_version(
     };
     publish_into(database, tx, body, None).await
 }
-pub(crate) fn public(mut row: Value) -> Value {
+pub fn public(mut row: Value) -> Value {
     for field in ["data_owner", "owner_user_id", "owner_project_id"] {
         row.as_object_mut()
             .expect("database file row")
@@ -847,6 +858,41 @@ pub(crate) fn photo_mime(name: &str, declared: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The body in these pieces, one at each look; `None`: nothing there yet. The end comes right after the last.
+    async fn first_field<const N: usize>(
+        pieces: [Option<&'static str>; N],
+        kept: bool,
+    ) -> Option<String> {
+        let mut pieces = pieces.into_iter();
+        let body = Body::from_stream(futures_util::stream::poll_fn(move |context| {
+            match pieces.next() {
+                Some(None) => {
+                    context.waker().wake_by_ref();
+                    std::task::Poll::Pending
+                }
+                piece => std::task::Poll::Ready(piece.flatten().map(Ok::<_, std::io::Error>)),
+            }
+        }));
+        let request = Request::builder()
+            .header("content-type", "multipart/form-data; boundary=x")
+            .body(if kept { apart(body) } else { body })
+            .unwrap();
+        let mut multipart = Multipart::from_request(request, &()).await.unwrap();
+        multipart.next_field().await.ok()??.text().await.ok()
+    }
+
+    #[tokio::test]
+    async fn a_whole_body_that_comes_late_with_its_end_is_read() {
+        const BODY: &str = "--x\r\nContent-Disposition: form-data; name=\"file\"; filename=\"Plan.txt\"\r\n\r\nHausgarten\r\n--x--\r\n";
+        let read = Some("Hausgarten".to_owned());
+        assert_eq!(first_field([Some(BODY)], true).await, read);
+        assert_eq!(first_field([None, Some(BODY)], true).await, read);
+        assert_eq!(first_field([None, Some(&BODY[..40])], true).await, None);
+        // The fault itself: once multer reads this, `apart` can go.
+        assert_eq!(first_field([None, Some(BODY)], false).await, None);
+    }
+
     #[test]
     fn fingerprints_match_python_receipts() {
         for (name, expected) in [

@@ -25,7 +25,7 @@ fn uuid(value: &Value) -> Result<Uuid, ApiError> {
         .ok_or_else(denied)
 }
 
-pub(crate) async fn reader(
+pub async fn reader(
     tx: &mut RequestTransaction,
     origin: &str,
     action: &str,
@@ -187,7 +187,7 @@ async fn inbox_source(
     ))
 }
 
-pub(crate) async fn original(
+pub async fn original(
     db: &Database,
     tx: &mut RequestTransaction,
     id: Uuid,
@@ -386,10 +386,7 @@ pub(crate) async fn code_run(
 }
 
 /// A task the caller may read but not change answers 403, as the former owner did; an invisible one 404.
-pub(crate) async fn unwritable(
-    tx: &mut RequestTransaction,
-    id: Uuid,
-) -> Result<ApiError, ApiError> {
+pub async fn unwritable(tx: &mut RequestTransaction, id: Uuid) -> Result<ApiError, ApiError> {
     let visible: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM tasks WHERE id=$1)")
         .bind(id)
         .fetch_one(tx.connection())
@@ -404,7 +401,7 @@ pub(crate) async fn unwritable(
     })
 }
 
-pub(crate) async fn change(
+pub async fn change(
     State(db): State<Database>,
     Path(id): Path<String>,
     uri: Uri,
@@ -461,7 +458,7 @@ async fn held(
     Ok((task, owner))
 }
 
-pub(crate) async fn change_in(
+pub async fn change_in(
     db: &Database,
     mut tx: RequestTransaction,
     id: Uuid,
@@ -499,6 +496,7 @@ pub(crate) async fn change_in(
         if changed {
             if action == "cancel" {
                 crate::notification_delivery::settle_approval(&mut tx, id).await?;
+                crate::acts::hand_back(&mut tx, id).await?;
                 crate::acts::stopped(&mut tx, id).await?;
             }
             ran = action == "cancel"
@@ -529,14 +527,14 @@ pub(crate) async fn change_in(
     Ok(Json(output))
 }
 
-/// What stops with a run of hers: the cards that wait for her (also those of its subtasks, which end with it), the wakes
-/// her permissions left in its conversation and whether it started commands on a computer.
+/// What stops with a run of hers: the cards that wait for her (also those of its subtasks, which end with it, not those
+/// that go back to an earlier question, `acts::hand_back`), the wakes her permissions left in its conversation and whether it started commands on a computer.
 pub(crate) async fn ends(
     tx: &mut RequestTransaction,
     id: Uuid,
 ) -> Result<(i64, i64, bool), ApiError> {
     let wakes = crate::wake::left_behind(tx, id).await?;
-    Ok(sqlx::query_as("SELECT (SELECT count(*) FROM acts WHERE user_id=lumen_uid() AND state='proposed' AND expires>clock_timestamp() AND (task_id=$1 OR lumen_root(task_id)=$1))+(SELECT count(*) FROM assistant_tool_calls WHERE actor_id=lumen_uid() AND decision_state='pending' AND decision_expires>clock_timestamp() AND (task_id=$1 OR lumen_root(task_id)=$1)),(SELECT count(*) FROM routines WHERE id=ANY($2) AND ended IS NULL),EXISTS(SELECT 1 FROM assistant_tool_calls WHERE task_id IN (SELECT lumen_family($1)) AND name='lumen_computer_run')")
+    Ok(sqlx::query_as("SELECT (SELECT count(*) FROM acts WHERE user_id=lumen_uid() AND state='proposed' AND expires>clock_timestamp() AND (task_id=$1 OR lumen_root(task_id)=$1) AND NOT (task_id=$1 AND EXISTS(SELECT 1 FROM assistant_tool_calls c JOIN tasks o ON o.id=lumen_root(c.task_id) WHERE c.id=acts.id AND o.id<>$1 AND o.state<>'cancelled')))+(SELECT count(*) FROM assistant_tool_calls WHERE actor_id=lumen_uid() AND decision_state='pending' AND decision_expires>clock_timestamp() AND (task_id=$1 OR lumen_root(task_id)=$1)),(SELECT count(*) FROM routines WHERE id=ANY($2) AND ended IS NULL),EXISTS(SELECT 1 FROM assistant_tool_calls WHERE task_id IN (SELECT lumen_family($1)) AND name='lumen_computer_run')")
         .bind(id)
         .bind(wakes)
         .fetch_one(tx.connection())
@@ -636,7 +634,7 @@ const SAID_CLOSED: ApiError = ApiError(
 /// Dazwischenreden: what the person writes while a run of theirs works. It is kept at the run (`tasks.said`), and the
 /// run reads it before its next model step (`taskexec_said`). Only from the person's own browser, so no program can put
 /// words into a run that someone watches; the same key a second time is the same message.
-pub(crate) async fn say(
+pub async fn say(
     State(db): State<Database>,
     Path(id): Path<String>,
     request: Request,
@@ -738,7 +736,7 @@ async fn message_reference(tx: &mut RequestTransaction, id: Uuid) -> Result<(), 
     Ok(())
 }
 
-pub(crate) async fn inbox_analysis(
+pub async fn inbox_analysis(
     tx: &mut RequestTransaction,
     task: &Value,
     executing: bool,

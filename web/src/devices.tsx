@@ -900,7 +900,7 @@ export function Devices({
       )}
       {(modal === "add" || modal === "mobile") && <dialog ref={dialog} className="dw-dialog" aria-label={tr("Gerät hinzufügen")} onCancel={() => setModal(null)}>
         <div className="dw-dialog-heading"><h2>{tr(reconnecting ? "Verbindung wiederherstellen" : modal === "mobile" ? "Lumen Mobile verbinden" : "Gerät hinzufügen")}</h2><button aria-label={tr("Schließen")} onClick={() => { setModal(null); void load().catch(e => setError(e.message)); }}><X size={22}/></button></div>
-        {modal === "mobile" ? <MobileLogin device={reconnecting ?? undefined} onConnected={load} /> : <>
+        {modal === "mobile" ? <MobileLogin headless device={reconnecting ?? undefined} onConnected={load} /> : <>
         {!!rows.length && <div className="dw-existing-devices"><h3>{tr("Schon einmal verbunden?")}</h3><p className="muted">{tr("Wähle den bisherigen Eintrag, damit kein Duplikat entsteht. Die neue Verbindung ersetzt den alten Zugang.")}</p>
           <label>{tr("Bestehendes Gerät wiederverbinden")}<select value="" onChange={e => { const d = rows.find(d => d.id === e.target.value); if (d) reconnect(d); }}>
             <option value="" disabled>{tr("Gerät auswählen …")}</option>

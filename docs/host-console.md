@@ -4,8 +4,8 @@ Update management is now in Lumen under **Settings → Administration → Server
 The separate Rust service stays reachable even when the application restarts:
 
 ```sh
-./lumen updates status --directory /srv/lumen
-./lumen updates check --directory /srv/lumen
+./lumen updates status --directory /srv/lumen/instance
+./lumen updates check --directory /srv/lumen/instance
 ```
 
 [Setup, further commands, private releases and recovery](server-updates.md).

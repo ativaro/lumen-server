@@ -26,6 +26,12 @@ let uploadFixture:any=null,uploadCount=0;
 // `?fresh`: a project without a folder yet. Saved Git accesses and file writes are recorded for the checks.
 let folderCreated=!new URLSearchParams(location.search).has('fresh'),gitAccess:{origin:string;username:string}[]=[];
 Object.assign(window,{createBody:null,fileWrites:[]});
+// The one file that is there from the start: whoever writes it names the state they saw of it.
+let indexFile={etag:'b'.repeat(64),text:'<!doctype html><title>Vier gewinnt</title>'},indexVersion=0;
+// `?gone`, or `dropIndex()`: it was removed from the project (a run, another window).
+let indexGone=new URLSearchParams(location.search).has('gone');
+Object.assign(window,{dropIndex:()=>{indexGone=true;}});
+const missing=()=>Response.json({detail:'Projektdatei noch nicht vorhanden.'},{status:404});
 const streams=new Set<ReadableStreamDefaultController<Uint8Array>>();
 function emit(type:string,id?:string){for(const stream of streams)stream.enqueue(new TextEncoder().encode('data: '+JSON.stringify({type,properties:{sessionID:session.id,messageID:id}})+'\n\n'));}
 if(new URLSearchParams(location.search).has('wake')){
@@ -151,9 +157,13 @@ window.fetch=async(input,init={})=>{
  if(path==='/api/tasks/task_behind')return Response.json({id:'task_behind',session_id:session.id,state:'queued',revision:1,created:new Date().toISOString(),prompt:'Und dann die Punkte.'});
  if(path==='/api/tasks/task_fixture/cancel'){task.state='cancelled';return Response.json(task);}
  if(path.endsWith('/runtime/diff'))return denied?Response.json({detail:'Zugriff entzogen'},{status:403}):Response.json({head:'a'.repeat(40),tree:(changed?'c':'b').repeat(40),output:'diff --git a/index.html b/index.html\n--- a/index.html\n+++ b/index.html\n@@ -1 +1,2 @@\n-<title>Spiel</title>\n+<title>Vier gewinnt</title>\n+<main>Spielbrett</main>\ndiff --git a/bild.png b/bild.png\nBinary files a/bild.png and b/bild.png differ\n'});
- if(path.endsWith('/runtime/tree'))return Response.json({items:[{name:'index.html',directory:false,size:100}]});
- if(path.endsWith('/runtime/file')&&method==='PUT'){const name=url.searchParams.get('path'),match=new Headers(init.headers).get('If-Match');(window as any).fileWrites.push([name,match?'replace':'new']);return name==='index.html'&&!match?Response.json({detail:'Die Datei wurde inzwischen geändert.'},{status:409}):Response.json({sha256:'c'.repeat(64)});}
- if(path.endsWith('/runtime/file'))return new Response('<!doctype html><title>Vier gewinnt</title>',{headers:{ETag:'b'.repeat(64)}});
+ if(path.endsWith('/runtime/tree'))return url.searchParams.get('path')?missing():Response.json({items:indexGone?[]:[{name:'index.html',directory:false,size:100}]});
+ if(path.endsWith('/runtime/file')&&method==='PUT'){const name=url.searchParams.get('path'),match=new Headers(init.headers).get('If-Match');(window as any).fileWrites.push([name,match?'replace':'new']);
+  if(name!=='index.html')return Response.json({sha256:'c'.repeat(64)});
+  if(match!==(indexGone?null:indexFile.etag))return Response.json({detail:'Die Datei wurde inzwischen geändert. Bitte neu laden.'},{status:409});
+  indexGone=false;indexFile={etag:String(++indexVersion).padStart(64,'0'),text:await new Response(init.body).text()};return Response.json({sha256:indexFile.etag});}
+ if(path.endsWith('/runtime/file')&&(indexGone&&url.searchParams.get('path')==='index.html'||url.searchParams.get('path')?.includes('/')))return missing();
+ if(path.endsWith('/runtime/file'))return new Response(url.searchParams.get('path')==='index.html'?indexFile.text:'<!doctype html><title>Vier gewinnt</title>',{headers:{ETag:url.searchParams.get('path')==='index.html'?indexFile.etag:'b'.repeat(64)}});
  if(path.endsWith('/applications'))return Response.json({items:[]});
  if(path.endsWith('/runtime/mode'))return Response.json({mode:'build'});
  if(path.endsWith('/runtime/evidence'))return Response.json({current:'d'.repeat(64)});

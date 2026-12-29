@@ -14,18 +14,27 @@ async page => {
   const files = [file('a','Grüße aus Zürich.txt'), file('b','Packliste.txt')];
   const folders = [{id:'trip',name:'Reise nach Zürich',parent_id:null,revision:1,trashed:false,can_write:true,count:2}];
   const target = {id:'local-data',name:'Lumen Server',kind:'local',checked_at:now,files:2,devices:0,budget_bytes:5e10,reserve_bytes:1e9,reserve_percent:5,encryption_enabled:false,capacity:{used:800,budget:5e10,state:'ok',dedicated:false}};
-  let setup = false, own = [], full = false;
+  // The destination every installation starts with: nothing can be stored there any more (kind rest).
+  const old = {...target,id:'local-backup',name:'Lokaler Sicherungsspeicher',kind:'rest',files:0,capacity:{state:'legacy',dedicated:false}};
+  let setup = false, own = [], full = false, kept = 0, desktop = false, shared = false;
+  const made = [];
   await page.route('**/api/**', async route => {
-    const p = new URL(route.request().url()).pathname, json = value => route.fulfill({json:value});
-    if(p==='/api/events/stream') return route.fulfill({contentType:'text/event-stream',body:': fixture\n\n'});
-    if(p==='/api/me') return json({user:{id:'u',name:'Synthetic',email:'one@test.invalid',csrf:'x',admin:true},can_create:true,installation_pending:setup});
+    const url = new URL(route.request().url()), p = url.pathname, json = value => route.fulfill({json:value});
+    if(p==='/api/events/stream' || p==='/api/desktop/events/stream') return route.fulfill({contentType:'text/event-stream',body:': fixture\n\n'});
+    if(p==='/api/me') return json({user:{id:'u',name:'Synthetic',email:'one@test.invalid',csrf:'x',admin:true,...(desktop?{desktop_app:'photos',capabilities:['photos']}:{})},can_create:true,installation_pending:setup});
     if(p==='/api/installation') return json({revision:1,step:2,completed:false});
     if(p==='/api/sync-preferences') return json({enabled:false,revision:1,profile:{language:'de',appearance:'graphite'}});
     if(p==='/api/drive/browse') return json({items:files,folders,next_offset:null,can_empty:false,matches:[]});
     if(p==='/api/files-storage') return json({used:800,limit:100000,files:800,application:0});
-    if(p==='/api/photos/settings') return json({supported_mimes:[],libraries:[],can_create:true});
-    if(p==='/api/storage') return json({targets:[target,{...target,id:'nas',name:'NAS',kind:'filesystem',capacity:{...target.capacity,dedicated:true}}],
-      classes:{data:'local-data',photos:own.includes('photos')?'nas':'local-data',app_data:'local-data',vault:own.includes('vault')?'nas':'local-data'},roots:[],origins:[]});
+    // The library of a project whose folder was deleted.
+    const project = {id:'p1',can_manage:true,enabled:true,auto_analysis:true,folder_id:'gone',revision:1,available:false};
+    if(p==='/api/photos/settings') return json(url.searchParams.has('library_id') ? project
+      : {supported_mimes:[],libraries:shared?[project]:[],can_create:!shared});
+    if(p==='/api/storage') return json({targets:[target,{...target,id:'nas',name:'NAS',kind:'filesystem',capacity:{...target.capacity,dedicated:true}},{...old,devices:kept}],
+      classes:{data:'local-data',photos:own.includes('photos')?'nas':'local-data',app_data:'local-data',vault:own.includes('vault')?'nas':'local-data',backup:'local-backup'},roots:[],origins:[]});
+    // No AI yet: the setup step before the storage was skipped.
+    if(p==='/api/provider') return json({configured:false,verified_at:null,provider:'',base_url:'',model:'',has_key:false});
+    if(p==='/api/file-folders') { if(route.request().method()==='POST') { made.push(route.request().postDataJSON()); return json({id:'f1',name:'Fotos',parent_id:null,can_write:true}); } return json([]); }
     if(p==='/api/vault/storage') return json(full?{ready:false,configured:true,state:'full',name:'Lumen Server',legacy:0,admin:false}
       :{ready:true,configured:true,state:'ok',name:'Lumen Server',legacy:0,admin:true,one_storage:true});
     // A download the server refuses: the app must stay.
@@ -90,7 +99,13 @@ async page => {
   await gone('Separat vom Drive-Speicher');
   const choices = await page.getByRole('combobox',{name:'Standardziel für Tresore'}).locator('option').allTextContents();
   assert(choices.includes('Lumen Server') && choices.includes('NAS'),'the vault may use normal storage: ' + choices);
-  assert(!(await page.getByRole('combobox',{name:'Standardziel für Backups'}).locator('option').allTextContents()).includes('Lumen Server'),'backups need their own');
+  assert(!(await page.getByRole('combobox',{name:'Standardziel für Gerätesicherungen'}).locator('option').allTextContents()).includes('Lumen Server'),'backups need their own');
+  // A new installation has no earlier backup destination: the empty one is not shown, and backups are not set up.
+  await gone('Bisheriges Sicherungsziel');
+  await gone('Lokaler Sicherungsspeicher');
+  const backups = page.locator('.storage-purpose-summary div').filter({hasText:'Gerätesicherungen'});
+  assert((await backups.innerText()).includes('Noch nicht eingerichtet'), 'Backups are said to be set up: ' + await backups.innerText());
+  assert(await page.getByRole('combobox',{name:'Standardziel für Gerätesicherungen'}).inputValue()!=='local-backup', 'The old destination is offered');
   await page.getByText('Zuordnung ändern').click();
   await page.getByText('Ohne Sicherung').scrollIntoViewIfNeeded();
   await look('storage');
@@ -103,6 +118,55 @@ async page => {
     if (note) await sees(note); else await gone('keine zweite Kopie');
   }
   own = [];
+  // Where backups really lie there, it stays, under its true name.
+  kept = 1;
+  await page.goto(origin+'/?app=settings&section=storage');
+  await sees('Bisheriges Sicherungsziel · nur Wiederherstellung');
+  kept = 0;
+
+  // Lumen Mobile: one heading, the button on its own line, and the honest word about the app.
+  for (const [section, open] of [['security', async () => {}], ['devices', async () => {
+      await page.getByRole('button',{name:'Gerät hinzufügen'}).click();
+      await page.getByRole('button',{name:'Lumen Mobile'}).click(); }]]) {
+    await page.goto(origin+'/?app=settings&section=' + section);
+    await open();
+    const connect = page.getByRole('button',{name:'iPhone verbinden'});
+    await connect.waitFor();
+    assert(await page.getByRole('heading',{name:'Lumen Mobile verbinden'}).count()===1, section + ': the heading stands twice');
+    const word = page.getByText('Die iPhone-App gibt es derzeit nur in einem geschlossenen Test.',{exact:false});
+    await word.waitFor();
+    for (const width of [1440, 390]) {
+      await page.setViewportSize({width,height:width<500?844:1000});
+      const button = await connect.boundingBox(), above = await word.boundingBox(), below = await page.getByText('Der Code ist zwei Minuten gültig',{exact:false}).boundingBox();
+      assert(button.y >= above.y + above.height && below.y >= button.y + button.height, section + ' ' + width + ': the button does not stand on its own line');
+    }
+    await connect.scrollIntoViewIfNeeded();
+    await look('mobile-' + section);
+  }
+
+  // Photos without a folder: one is made right here.
+  await page.goto(origin+'/?app=settings&section=photos');
+  await page.getByRole('button',{name:'Ordner „Fotos“ erstellen'}).click();
+  const folderChoice = page.getByRole('combobox',{name:'Verzeichnis in Lumen Drive'});
+  await page.waitForFunction(()=>document.querySelector('.photo-settings select')?.value==='f1');
+  assert(made.length===1 && made[0].name==='Fotos' && made[0].parent_id===null, 'Folder asked for: ' + JSON.stringify(made));
+  assert((await folderChoice.locator('option:checked').innerText())==='Fotos', 'The new folder is not chosen');
+  await page.getByRole('checkbox',{name:'Photos aktivieren'}).check();
+  assert(await page.getByRole('button',{name:'Speichern',exact:true}).isEnabled(), 'Nothing to save');
+  await look('photos');
+  // A window of Lumen Desktop may not make folders, and a project's library takes none of her own: both say where to.
+  const make = page.getByRole('button',{name:'Ordner „Fotos“ erstellen'}), elsewhere = page.getByText('Erstelle zuerst einen Ordner in Lumen Drive.');
+  desktop = true;
+  await page.goto(origin+'/?app=photos&presentation=desktop');
+  await elsewhere.or(make).first().waitFor();
+  assert(await make.count()===0 && await elsewhere.count()===1, 'A window of Lumen Desktop offers a folder it may not make');
+  await look('photos-desktop');
+  desktop = false; shared = true;
+  await page.goto(origin+'/?app=settings&section=photos');
+  await elsewhere.or(make).first().waitFor();
+  assert(await make.count()===0 && await elsewhere.count()===1, 'A project library offers a folder of her own');
+  shared = false;
+  assert(made.length===1, 'Folders asked for: ' + JSON.stringify(made));
 
   await page.goto(origin+'/?app=vault');
   await sees('Dein Tresor liegt auf demselben Speicher wie deine Dateien.');
@@ -138,6 +202,10 @@ async page => {
   await page.goto(origin+'/');
   await sees('Geräte sind optional.');
   await sees('Für Lumen selbst genügt der Browser.');
+  // A step that was skipped carries its number, not a check mark.
+  const stepsShown = page.locator('.installation-setup aside ol li');
+  await stepsShown.nth(1).locator('svg').waitFor();
+  assert(await stepsShown.nth(0).locator('svg').count()===0 && (await stepsShown.nth(0).innerText()).includes('1'), 'A skipped step is checked off');
   await look('setup');
   assert(errors.length===0, errors.join('\n'));
   return {passed:true};

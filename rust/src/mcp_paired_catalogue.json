@@ -1922,7 +1922,7 @@
   "name": "lumen_inbox_calendar_availability"
  },
  {
-  "description": "Propose a change or cancellation of a Lumen event for Inbox review:change={request_id,event:{id,revision,changed fields only},occurrence?:occurrence_key of one time of a series,whole_series?,cancel?}. No approval, no invitation, nobody is informed.",
+  "description": "Change or cancel a Lumen event:change={event:{id,revision,changed fields only},occurrence?:occurrence_key of one time of a series,whole_series?,cancel?}. No invitation is sent.",
   "inputSchema": {
    "properties": {
     "calendar_id": {
@@ -1945,7 +1945,7 @@
   "name": "lumen_inbox_calendar_edit"
  },
  {
-  "description": "Prepare a native appointment for exact personal Inbox review, never send. Reuse request_id. Recurrence:interval,weekdays0Monday..6Sunday,count OR until ISO date. Reminder0off or1..43200minutes before start.",
+  "description": "Add one appointment to a Lumen calendar, never send an invitation. Reuse request_id. Recurrence:interval,weekdays0Monday..6Sunday,count OR until ISO date. Reminder0off or1..43200minutes before start.",
   "inputSchema": {
    "properties": {
     "request_id": {
@@ -2098,7 +2098,7 @@
   "name": "lumen_calendar_events"
  },
  {
-  "description": "Propose a single event; does NOT write to the provider. User reviews and approves in Inbox. Dates require timezone or all-day ISO date. Editing needs original path and observed ETag; series/invitations cannot be edited; description and location you leave out stay. Reuse request_id on retry.",
+  "description": "Add or change one event of a connected calendar, never send an invitation; nothing takes it back. Dates require timezone or all-day ISO date. A change needs the original path and observed ETag; series and invitations cannot be changed; description and location you leave out stay. Reuse request_id on retry.",
   "inputSchema": {
    "properties": {
     "request_id": {
@@ -2142,18 +2142,6 @@
      "default": "",
      "title": "Etag",
      "type": "string"
-    },
-    "source_id": {
-     "anyOf": [
-      {
-       "type": "string"
-      },
-      {
-       "type": "null"
-      }
-     ],
-     "default": null,
-     "title": "Source Id"
     }
    },
    "required": [

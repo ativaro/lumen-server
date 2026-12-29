@@ -221,10 +221,7 @@ pub(crate) async fn begin(
     crate::inbox_metadata::lock(&mut tx).await?;
     Ok(tx)
 }
-pub(crate) async fn read(
-    State(db): State<Database>,
-    headers: HeaderMap,
-) -> Result<Json<Value>, ApiError> {
+pub async fn read(State(db): State<Database>, headers: HeaderMap) -> Result<Json<Value>, ApiError> {
     let mut tx = begin(&db, &headers, &Method::GET).await?;
     let value = read_in(&mut tx).await?;
     tx.commit().await?;
@@ -255,7 +252,7 @@ async fn contact_service(tx: &mut RequestTransaction) -> Result<Option<Uuid>, Ap
     Ok(chosen.flatten())
 }
 
-pub(crate) async fn calendar_read(
+pub async fn calendar_read(
     State(db): State<Database>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
@@ -266,7 +263,7 @@ pub(crate) async fn calendar_read(
     Ok(Json(calendar))
 }
 
-pub(crate) async fn calendar_save(
+pub async fn calendar_save(
     State(db): State<Database>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
@@ -307,10 +304,7 @@ pub(crate) async fn calendar_save(
     }).await.map(Json)
 }
 
-pub(crate) async fn save(
-    State(db): State<Database>,
-    request: Request,
-) -> Result<Json<Value>, ApiError> {
+pub async fn save(State(db): State<Database>, request: Request) -> Result<Json<Value>, ApiError> {
     let (headers, value, slot) = crate::notes::input(
         &db,
         request,
