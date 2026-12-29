@@ -351,6 +351,11 @@ mod tests {
     }
 
     #[test]
+    fn a_due_date_in_a_notice_is_written_as_english_writes_it() {
+        assert_eq!(tr("Fällig am 05.09.2026"), "Due on 5 Sept 2026");
+    }
+
+    #[test]
     fn texts_and_composed_sentences_come_out_in_english() {
         assert_eq!(
             tr("Lumen: Neue Mitteilungen warten auf dich."),
@@ -381,7 +386,7 @@ mod tests {
             "From the recording [“Plan”](?app=audio) of 30 Nov 2026\n\nJa\n"
         );
         let photo = tr(
-            "Brot\n\n---\n\nQuelle: [Foto in Lumen Fotos öffnen](?app=photos&photo=7) · Dateiversion 1\n\nLokal erkannt am: heute · Tesseract (Deutsch/Englisch). Text vor Übernahme bearbeitbar.\n",
+            "Brot\n\n---\n\nQuelle: [Foto in Lumen Fotos öffnen](?app=photos&photo=7) · Dateiversion 1\n\nLokal erkannt am: heute · Tesseract. Text vor Übernahme bearbeitbar.\n",
         );
         assert!(
             photo.starts_with(

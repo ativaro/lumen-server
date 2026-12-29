@@ -100,6 +100,9 @@ def test_recovery_covers_worker_claims():
         "infrastructure_wake_groups",
         "web_push_key",
         "lumen_mobile_push_recipients",
+        # taskexec_inbox::dates reads them; on the day of a restore it rings nothing.
+        "household",
+        "inbox_tasks",
     }
     assert not sources - stopped - context - records, sorted(sources - stopped - context - records)
     # Calendar notifications are materialised per occurrence. A restored
@@ -110,6 +113,7 @@ def test_recovery_covers_worker_claims():
         "cleanup",
         "photos",
         "meetings",
+        "dates",
         "mail_watch",
         "heartbeat",
         "outbox",

@@ -7,7 +7,7 @@ async (page, screenshot) => {
   const stand = `
     export const Track = { Source: { Microphone: 'microphone', Camera: 'camera', ScreenShare: 'screen_share', ScreenShareAudio: 'screen_share_audio' } };
     export const RoomEvent = new Proxy({}, { get: (_, name) => name });
-    export const DisconnectReason = { CLIENT_INITIATED: 1 };
+    export const DisconnectReason = { CLIENT_INITIATED: 1, ROOM_DELETED: 5 };
     const picture = color => {
       const canvas = Object.assign(document.createElement('canvas'), { width: 320, height: 180 }), paint = canvas.getContext('2d');
       setInterval(() => { paint.fillStyle = color; paint.fillRect(0, 0, 320, 180); }, 100);
@@ -267,6 +267,14 @@ async (page, screenshot) => {
     check(!await button('Nur Ton').count(), 'nothing left to say');
   });
 
+  // Somebody else closed the room: the meeting may still be set for later, so nothing says that it is over.
+  await part('the room closed by somebody else', async () => {
+    await join();
+    await page.evaluate(() => window.room.emit('Disconnected', 5));
+    await page.getByRole('heading', { name: 'Der Raum wurde geschlossen' }).waitFor({ timeout: 5000 });
+    await button('Wieder beitreten').waitFor({ timeout: 5000 });
+  });
+
   await part('hold large, hide oneself', async () => {
     await join();
     const hold = button('Carl groß halten');
@@ -377,7 +385,7 @@ async (page, screenshot) => {
       if (path === '/chats') return send({ chats: [{ ...head, unread: 0, mentioned: false, last: null }], names });
       if (path === '/chats/' + chat) return send({ ...head, admin: false, messages: [], reactions: [], links: [], project: null, names, pins: [], older: false, more: false, runs: [] });
       if (path === '/chats/people') return send({ people: [] });
-      if (path === '/meetings') return send({ on: true, meetings: [{ id: meeting, chat, title: '', starts: null, created: '2026-12-19T09:00:00Z', by: anna.id, host: true, key: 'k', script: false, recording: true }] });
+      if (path === '/meetings') return send({ on: true, meetings: [{ id: meeting, chat, title: '', starts: null, created: '2026-12-19T09:00:00Z', by: anna.id, host: true, key: 'k', script: false, recording: true, series: meeting, repeat: 'weekly', recurrence: { interval: 1, weekdays: [], count: null, until: null }, zone: 'Europe/Berlin' }] });
       if (path === `/meetings/${meeting}/join`) return send({ url: 'ws://127.0.0.1:1', token: 't', meeting, ticket: 'k', script: false, host: true });
       if (path.endsWith('/finish')) return send({ state: filed ? 'chat' : 'saving' });
       if (path.includes('/recording/')) return send(request.method() === 'PUT' ? { offset: ++pieces } : {});
@@ -399,6 +407,10 @@ async (page, screenshot) => {
       await page.getByRole('heading', { name: 'Bereit?' }).waitFor();
       await page.getByText('Aufnahme läuft – alle sehen das').waitFor();
       await button('Beitreten').click();
+      // In the room too the guest link of a series is said to be for every time.
+      await button('Personen').click();
+      await page.getByText('kommt ohne Konto zu jedem Mal').waitFor({ timeout: 5000 });
+      await button('Personen').click();
       await button('Aufnehmen').click();
       await button('Aufnahme beenden').waitFor();
       check(await warned(), 'closing while it records is asked about');

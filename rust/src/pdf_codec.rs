@@ -113,7 +113,7 @@ pub async fn process(root: &Path, request: &Value) -> Result<Output, ApiError> {
     let expected: &[&str] = match action {
         "inspect" => &["action"],
         "write" => &["action", "manifest", "translations"],
-        "export" => &["action", "pages", "ocr", "dpi"],
+        "export" => &["action", "pages", "ocr", "dpi", "languages"],
         _ => return Err(invalid()),
     };
     if request.as_object().is_none_or(|v| {
@@ -208,7 +208,7 @@ pub async fn process(root: &Path, request: &Value) -> Result<Output, ApiError> {
             (
                 "pdf-export",
                 json!({"pages":pages,"target":text(&target)?,"dpi":request["dpi"],
-                    "ocr":recognise.then_some("deu+eng")}),
+                    "ocr":recognise.then_some(request["languages"].as_str().ok_or_else(invalid)?)}),
             )
         }
     };

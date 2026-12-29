@@ -70,9 +70,7 @@ pub(crate) async fn overview(
     if tx.session.device.phone_like() {
         return Err(Error::Scope.into());
     }
-    let sql = include_str!("photo_overview.sql")
-        .replace("{state}", crate::photo_producer::ANALYSIS_STATE)
-        .replace("{history}", crate::photo_producer::HISTORY);
+    let sql = crate::photo_producer::with_history(include_str!("photo_overview.sql"), "true");
     let mut value = sqlx::query_scalar::<_, SqlJson<Value>>(sqlx::AssertSqlSafe(sql))
         .bind(mimes())
         .fetch_one(tx.connection())

@@ -42,6 +42,8 @@ enum Browser {
         target: Target,
         name: String,
         policy: Policy,
+        #[serde(default)]
+        locations: bool,
     },
     Inspect {
         sheet: Sheet,
@@ -51,6 +53,8 @@ enum Browser {
         sheet: Sheet,
         name: String,
         policy: Policy,
+        #[serde(default)]
+        locations: bool,
     },
     Sheet {
         id: String,
@@ -73,6 +77,8 @@ enum Browser {
         id: String,
         revision: u64,
         policy: Policy,
+        /// Left out, the switch stays as it is.
+        locations: Option<bool>,
     },
     Remove {
         id: String,
@@ -127,11 +133,14 @@ impl Runtime {
             };
             targets.push(json!({"id":id,"name":state.name,"revision":state.revision,"policy":state.policy,
                 "confirmed":state.confirmed,"last":state.last,"last_probe":state.last_probe,"next":state.next,
-                "failed":failed,"error":error,"probe_failed":state.probe_failed,"damaged":state.damaged,"missing":state.missing,"gaps":state.gaps,
+                "failed":failed,"error":error,"probe_failed":state.probe_failed,"damaged":state.damaged,"missing":state.missing,"gaps":state.gaps,"left":state.left,
+                "locations":state.locations,
                 "late":state.warn_at<=now,"running":jobs.get(&path).is_some_and(|t|!t.is_finished()),
                 "phase":phase,"bytes":current["bytes"],"files":current["files"]}));
         }
-        Ok(json!({"available":true,"targets":targets}))
+        // `storage_locations`: whether there are any is for the application to say, which has them. Named here so that
+        // the page shows the switch only where this service knows it.
+        Ok(json!({"available":true,"targets":targets,"storage_locations":null}))
     }
     async fn check_target(&self, target: &mut Target, policy: &Policy) -> Result<()> {
         target.endpoint = origin(&target.endpoint)?;
@@ -224,7 +233,9 @@ impl Runtime {
         );
         let now = Utc::now().timestamp();
         match request {
-            Browser::Policy { policy, .. } => {
+            Browser::Policy {
+                policy, locations, ..
+            } => {
                 ensure!(
                     policy.hour < 24 && policy.retain_days > 0 && policy.warn_hours > 0,
                     BAD
@@ -237,10 +248,12 @@ impl Runtime {
                 if state.next > now || !state.policy.enabled {
                     state.next = next;
                 }
-                if !policy.enabled {
+                // Pausing ends a backup still owed. The switch for storage locations pauses nothing.
+                if !policy.enabled && locations.is_none() {
                     state.manual = None;
                 }
                 state.policy = policy;
+                state.locations = locations.unwrap_or(state.locations);
             }
             Browser::Credentials {
                 id, access, secret, ..
@@ -271,6 +284,7 @@ impl Runtime {
                     sync_parent(&status)?;
                 }
                 let _ = fs::remove_file(path.with_extension("histories"));
+                let _ = fs::remove_dir_all(path.with_extension("work"));
                 fs::remove_file(&path)?;
                 return sync_parent(&path);
             }
@@ -306,7 +320,7 @@ impl Runtime {
                 return Ok(json!(config.missing));
             }
             Browser::Check { mut target } => {
-                self.backup_release().await?;
+                self.proof()?;
                 self.check_target(&mut target, &Policy::default()).await?;
                 return Ok(json!({"checked":true}));
             }
@@ -370,6 +384,7 @@ impl Runtime {
                 mut target,
                 name,
                 policy,
+                locations,
             } => {
                 ensure!(
                     !name.trim().is_empty()
@@ -378,24 +393,27 @@ impl Runtime {
                         && policy.warn_hours > 0,
                     BAD
                 );
-                self.backup_release().await?;
+                self.proof()?;
                 self.check_target(&mut target, &policy).await?;
                 let sheet = self.init_backup(target).await?;
-                self.configure_backup(&sheet, name, policy).await?;
+                self.configure_backup(&sheet, name, policy, locations)
+                    .await?;
             }
             Browser::Reconnect {
                 review,
                 sheet,
                 name,
                 policy,
+                locations,
             } => {
                 ensure!(!self.target_file(&sheet.repository)?.exists(), CHANGED);
                 ensure!(review == self.history(&sheet).await?, CHANGED);
-                self.backup_release().await?;
+                self.proof()?;
                 // As when adding: access that cannot write and delete would only fail at night.
                 self.check_target(&mut sheet.target.clone(), &policy)
                     .await?;
-                self.configure_backup(&sheet, name, policy).await?;
+                self.configure_backup(&sheet, name, policy, locations)
+                    .await?;
             }
             other => self.edit_target(other).await?,
         }
@@ -418,13 +436,12 @@ impl Runtime {
 }
 
 /// The sentences of the service that a person may read.
-const SENTENCES: [&str; 13] = [
+const SENTENCES: [&str; 12] = [
     BAD,
     DIFFERENT,
     NOT_EMPTY,
     VERSION,
     NEWER,
-    PROTON,
     BUSY,
     CHANGED,
     UNTIDY,
@@ -436,6 +453,9 @@ const SENTENCES: [&str; 13] = [
 
 // Do not interpolate storage errors, submitted JSON or child diagnostics.
 fn public_error(error: &anyhow::Error, fallback: &'static str) -> String {
+    if let Some(lost) = error.downcast_ref::<restore::Lost>() {
+        return lost.to_string();
+    }
     if let Some(missing) = error.downcast_ref::<restore::MissingSpace>() {
         return missing.to_string();
     }
@@ -511,8 +531,9 @@ async fn names_prerequisites_before_saving() {
 
 #[cfg(test)]
 #[tokio::test]
-async fn names_the_proton_services_before_saving() {
-    let (rt, sheet) = super::tests::fixture("proton-precheck");
+async fn proton_services_are_no_reason_to_refuse_a_backup() {
+    let (mut rt, sheet) = super::tests::fixture("proton-precheck");
+    let _ = crate::runtime::server_backup::tests::installed(Arc::get_mut(&mut rt).unwrap(), 1);
     fs::write(
         rt.root.join("reply"),
         r#"{"checked":true,"services":{"bridge":{"labels":{"org.lumen.bridge":"proton_mail"}}}}"#,
@@ -520,11 +541,7 @@ async fn names_the_proton_services_before_saving() {
     .unwrap();
     let check = json!({"action":"check","target":sheet.target});
     let reply = rt.browser_backup(check).await;
-    assert!(
-        reply["error"]
-            .as_str()
-            .is_some_and(|s| s.contains("Proton"))
-    );
+    assert!(!reply.to_string().contains("Proton"), "{reply}");
     fs::remove_dir_all(&rt.root).unwrap();
 }
 

@@ -562,10 +562,11 @@ def test_every_other_change_waits_for_one_yes_after_others_words_and_cannot_be_t
     with connection() as db:
         assert db.execute("SELECT name FROM files WHERE id=%s", (file["id"],)).fetchone()["name"] == "Angebot neu.txt"
         assert db.execute("SELECT count(*) n FROM project_collections WHERE title='Sanierung'").fetchone()["n"] == 1
-    # No way back: the list says it, and asking is refused. The card of the run does not offer it either.
+    # A new folder goes into the bin again. The others have no way back: the list says it, and asking is refused. The card of
+    # the run does not offer it either.
     done = steps(anna, task)
-    assert [row["can_undo"] for row in done] == [False] * 4
-    for row in done:
+    assert [row["can_undo"] for row in done] == [True, False, False, False]
+    for row in done[1:]:
         assert anna.client.post(f"/api/acts/{row['id']}/undo", json={}).status_code == 409
     assert folder_names(anna) == ["Ablage", "Eigener Ordner"]
     # What was allowed once is not allowed again.
@@ -646,14 +647,14 @@ def test_a_change_whose_tool_brings_its_way_back_says_so_before_the_yes_and_is_t
         ("lumen_drive_copy", dict(id=str(file["id"]), revision=file["revision"], name="Kopie.txt")),
         ("lumen_project_unlink", dict(project_id=project, revision=revision_of(project), kind="note", resource_id=note)),
         ("lumen_project_task_archive", dict(project_id=project, item_id=item["id"], revision=item["revision"], archived=True)),
-        ("lumen_drive_create_folder", dict(name="Ablage")),
+        ("lumen_bookmarks_save", dict(tiles=[dict(url="https://abnahme.example", name="Abnahme")])),
     ):
         assert tool_dispatch.invoke(task, name, arguments)["done"] is False, name
     waiting = steps(anna, task)
     # The card says before the yes what the contract says: the way back, or none.
     assert [(row["step"]["tool"], row["step"]["back"]) for row in waiting] == [
         ("lumen_drive_copy", "file"), ("lumen_project_unlink", "project_link"), ("lumen_project_task_archive", "project_task"),
-        ("lumen_drive_create_folder", False)]
+        ("lumen_bookmarks_save", False)]
     assert [row["can_undo"] for row in waiting] == [False] * 4
     ended(task)
     assert [decide(anna, row)["state"] for row in waiting] == ["done"] * 4
@@ -679,6 +680,34 @@ def test_a_change_whose_tool_brings_its_way_back_says_so_before_the_yes_and_is_t
     # A step of a tool without a way back still says so, and a step that was taken back is not taken back twice.
     assert anna.client.post(f"/api/acts/{done[3]['id']}/undo", json={}).status_code == 409
     assert anna.client.post(f"/api/acts/{done[0]['id']}/undo", json={}).status_code == 409
+
+
+def test_a_new_folder_goes_back_into_the_bin_only_while_it_is_empty_and_unchanged(people):
+    anna, ben, _ = people
+    file = stored_file(anna.account, "Angebot.txt")
+    task = others_words_read(anna, ben)
+    make = "lumen_drive_create_folder"
+    parent = tool_dispatch.invoke(task, make, dict(name="Umzug"))
+    tool_dispatch.invoke(task, make, dict(name="Rechnungen", parent_id=parent["id"]))
+    tool_dispatch.invoke(task, make, dict(name="Alt"))
+    tool_dispatch.invoke(task, make, dict(name="Voll"))
+    waiting = steps(anna, task)
+    assert [row["step"]["back"] for row in waiting] == ["bin"] * 4
+    ended(task)
+    assert [decide(anna, row)["state"] for row in waiting] == ["done"] * 4
+    assert [row["can_undo"] for row in steps(anna, task)] == [True] * 4
+    # Since then she renamed one and put a file into another.
+    folders = {row["name"]: row for row in ok(anna.client.get("/api/file-folders"))}
+    ok(anna.client.patch(f"/api/file-folders/{folders['Alt']['id']}", json=dict(revision=folders["Alt"]["revision"], name="Neuer", parent_id=None, trashed=False)))
+    ok(anna.client.patch(f"/api/files/{file['id']}", json=dict(revision=file["revision"], name="Angebot.txt", folder_id=folders["Voll"]["id"], trashed=False)))
+    # The whole card, newest first: the child before its parent; what changed or holds something stays.
+    answer = anna.client.post("/api/acts/undo", json=dict(ids=[row["id"] for row in waiting][::-1]))
+    assert answer.status_code == 409, answer.text
+    assert [row["state"] for row in steps(anna, task)] == ["undone", "undone", "done", "done"]
+    with connection(anna.id) as db:
+        assert {row["name"]: row["trashed"] for row in db.execute("SELECT name,trashed FROM file_folders")} == {
+            "Umzug": True, "Rechnungen": True, "Neuer": False, "Voll": False}
+        assert db.execute("SELECT trashed FROM files WHERE id=%s", (file["id"],)).fetchone()["trashed"] is False
 
 
 def test_what_somebody_else_changed_since_keeps_a_step_with_its_own_way_back(people, copies_to):
@@ -1563,6 +1592,17 @@ def test_a_waiting_step_is_withdrawn_and_proposed_anew(people):
     # Nothing is woken for what Lumen took back itself; her yes to the new one is told as ever.
     assert woken(first) == []
     assert decide(anna, fresh)["state"] == "done" and notes(anna) == ["Elf"] and len(woken(first)) == 1
+
+
+def test_a_step_taken_back_off_a_card_of_two_says_so_in_its_own_mitteilung(people):
+    """The count of the card had closed the step's own Mitteilung: under „Verlauf“ it still says what became of it."""
+    anna, ben, _ = people
+    first = others_words_read(anna, ben)
+    gone = held_note(first, "Zehn")
+    held_note(first, "Liste")
+    assert notice(gone)["resolved"] is True
+    undo(first, gone)
+    assert notice(gone)["body"] == "Von Lumen zurückgezogen. Nichts wurde geändert."
 
 
 def test_her_yes_to_an_old_card_makes_what_still_waits_on_it(people):

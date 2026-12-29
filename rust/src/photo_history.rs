@@ -4,7 +4,7 @@ use crate::{
     api::{ApiError, invalid},
     drive::public_row,
     file_read,
-    photo_catalog::{ELIGIBLE, mimes, original},
+    photo_catalog::{ELIGIBLE, LISTED, mimes, original},
 };
 use axum::{
     Json,
@@ -59,7 +59,7 @@ pub async fn imports(
         .bind(id).fetch_optional(tx.connection()).await?.map_or(Value::Null,|v|v.0);
     // The shared eligibility fragment is compiled; IDs and MIME values remain parameters.
     let sql = format!(
-        "SELECT count(DISTINCT i.file_id) FROM photo_import_items i JOIN files f ON f.id=i.file_id LEFT JOIN photos p ON p.file_id=f.id WHERE i.import_id=$2 AND {ELIGIBLE} AND p.file_id IS NULL"
+        "SELECT count(DISTINCT i.file_id) FROM photo_import_items i JOIN files f ON f.id=i.file_id LEFT JOIN photos p ON p.file_id=f.id WHERE i.import_id=$2 AND {LISTED} AND p.file_id IS NULL"
     );
     let pending: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
         .bind(mimes())
@@ -94,7 +94,7 @@ pub async fn variants(
         .ok_or_else(invalid)?;
     original(&mut tx, id).await?;
     let sql = format!(
-        "WITH RECURSIVE descendants(id,depth) AS (SELECT $2::uuid,0 UNION ALL SELECT v.file_id,d.depth+1 FROM photo_variants v JOIN descendants d ON v.source_id=d.id JOIN files source ON source.id=$2 WHERE v.data_owner=source.data_owner AND d.depth<16) SELECT jsonb_build_object('file_id',v.file_id,'source_id',v.source_id,'task_id',v.task_id,'recipe',v.recipe,'created',v.created,'name',f.name,'current',f.current,'trashed',f.trashed) FROM photo_variants v JOIN descendants d ON d.id=v.file_id JOIN files f ON f.id=v.file_id JOIN files source ON source.id=$2 WHERE v.data_owner=source.data_owner AND {ELIGIBLE} ORDER BY v.created DESC LIMIT 100"
+        "WITH RECURSIVE descendants(id,depth) AS (SELECT $2::uuid,0 UNION ALL SELECT v.file_id,d.depth+1 FROM photo_variants v JOIN descendants d ON v.source_id=d.id JOIN files source ON source.id=$2 WHERE v.data_owner=source.data_owner AND d.depth<16) SELECT jsonb_build_object('file_id',v.file_id,'source_id',v.source_id,'task_id',v.task_id,'recipe',v.recipe,'created',v.created,'name',f.name,'current',f.current,'trashed',f.trashed) FROM photo_variants v JOIN descendants d ON d.id=v.file_id JOIN files f ON f.id=v.file_id JOIN files source ON source.id=$2 WHERE v.data_owner=source.data_owner AND {LISTED} ORDER BY v.created DESC LIMIT 100"
     );
     let rows = sqlx::query_scalar::<_, SqlJson<Value>>(sqlx::AssertSqlSafe(sql))
         .bind(mimes())
@@ -144,12 +144,15 @@ pub async fn text_capabilities(
     State(db): State<Database>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    let tx = db
+    let mut tx = db
         .begin(&headers, &Method::GET, Scope::Area("photos"))
         .await?;
     if tx.session.device.phone_like() {
         return Err(Error::Scope.into());
     }
+    let languages = crate::text_languages::of_person(&mut tx).await?;
     let ready = crate::photo_catalog::ocr_ready();
-    Ok(Json(json!({"ready":ready,"languages":["deu","eng"]})))
+    Ok(Json(
+        json!({"ready":ready,"languages":languages.as_str().split('+').collect::<Vec<_>>()}),
+    ))
 }

@@ -86,6 +86,10 @@ pub fn router(database: Database) -> Router {
             axum::routing::post(crate::access::auth_sessions::disable),
         )
         .route(
+            "/api/people/{person}/enable",
+            axum::routing::post(crate::access::auth_sessions::enable),
+        )
+        .route(
             "/api/people/{person}/password-link",
             axum::routing::post(crate::access::auth_sessions::password_link_for),
         )
@@ -1316,6 +1320,12 @@ pub fn router(database: Database) -> Router {
         .route(
             "/api/tasks/{task}/approvals/tool/{id}",
             axum::routing::post(crate::tool_approval::reply),
+        )
+        // Her own hands on the browser of a hand-over, not offered to any paired device.
+        .route(
+            "/api/tasks/{task}/approvals/tool/{id}/browser",
+            axum::routing::post(crate::own_computer::view)
+                .layer(axum::extract::DefaultBodyLimit::max(64 * 1024)),
         )
         .route(
             "/bridge/tasks/{task}/approvals/tool/{id}",
@@ -2563,6 +2573,12 @@ pub fn router(database: Database) -> Router {
         )
         .route("/api/me", get(me).head(not_allowed))
         .route(
+            "/api/me/text-languages",
+            get(crate::text_languages::read)
+                .put(crate::text_languages::change)
+                .head(not_allowed),
+        )
+        .route(
             "/api/me/timezone",
             axum::routing::put(crate::notification_preferences::device_zone),
         )
@@ -3427,7 +3443,8 @@ async fn profile(database: &Database, headers: &HeaderMap) -> Result<Value, Erro
                 CASE WHEN $3 AND lumen_uid()=$1 THEN lumen_admin() END AS account_admin,
                 (SELECT delivery->>'timezone' FROM notification_preferences WHERE user_id=$1) AS time_zone,
                 NOT EXISTS(SELECT 1 FROM sync_preferences WHERE user_id=$1 AND profile ? 'language')
-                AND NOT EXISTS(SELECT 1 FROM notification_preferences WHERE user_id=$1 AND language IS NOT NULL) AS language_missing",
+                AND NOT EXISTS(SELECT 1 FROM notification_preferences WHERE user_id=$1 AND language IS NOT NULL) AS language_missing,
+                NOT EXISTS(SELECT 1 FROM document_preferences WHERE user_id=$1 AND languages IS NOT NULL) AS text_languages_missing",
     )
     .bind(id)
     .bind(admin)
@@ -3459,6 +3476,9 @@ async fn profile(database: &Database, headers: &HeaderMap) -> Result<Value, Erro
     crate::server_updates::name_build(&mut value, crate::server_updates::running());
     if row.try_get("language_missing")? {
         value["language_missing"] = json!(true);
+    }
+    if row.try_get("text_languages_missing")? {
+        value["text_languages_missing"] = json!(true);
     }
     // Editors start on her clock. Only while she has none does the device supply it.
     if let Some(zone) = row.try_get::<Option<String>, _>("time_zone")? {

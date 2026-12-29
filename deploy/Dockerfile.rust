@@ -23,6 +23,7 @@ COPY server/lumen_about.json ./server/lumen_about.json
 COPY server/infrastructure_orders.json ./server/infrastructure_orders.json
 COPY server/audio_orders.json ./server/audio_orders.json
 COPY server/service_directory.json ./server/service_directory.json
+COPY server/text_languages.txt ./server/text_languages.txt
 COPY server/migrations ./server/migrations
 # The web interface's dictionary, for the texts the iPhone app shows as sent (rust/src/english.rs).
 COPY web/src/en.json ./web/src/en.json
@@ -61,10 +62,13 @@ FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad
 ARG LUMEN_SOURCE_REVISION
 LABEL org.opencontainers.image.revision=$LUMEN_SOURCE_REVISION
 WORKDIR /app
+# The languages of text recognition, one Debian package each.
+COPY server/text_languages.txt /tmp/text_languages.txt
 # No versions, as in deploy/Dockerfile: Debian removes a version from its archive with every security update. Only
 # avifdec stays at the libavif version whose output `photo_raster.rs` expects, in any of Debian's revisions.
 RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends \
-    ca-certificates netbase tzdata libseccomp2 tesseract-ocr tesseract-ocr-deu tesseract-ocr-eng \
+    ca-certificates netbase tzdata libseccomp2 tesseract-ocr \
+    $(awk '/^[a-z]/{print "tesseract-ocr-" $1}' /tmp/text_languages.txt | tr _ -) \
     imagemagick libjxl-tools libavif-bin=0.11.1-* \
     fonts-liberation2 fonts-dejavu-core fonts-noto-core && rm -rf /var/lib/apt/lists/*
 COPY server/skills /app/server/skills

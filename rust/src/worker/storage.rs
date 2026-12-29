@@ -2,7 +2,7 @@
 //! never guessed orphans. A publication always wins over a stale cleanup marker.
 use crate::{
     api::ApiError,
-    file_storage::{Location, config, local_target, s3_target},
+    file_storage::{Location, config, in_s3, local_target, s3_target},
 };
 use axum::http::StatusCode;
 use sqlx::Row;
@@ -22,7 +22,7 @@ fn valid(key: &str) -> bool {
 
 async fn delete(location: Location, hold: std::fs::File) -> Result<(), ApiError> {
     let settings = config(location.config.as_deref())?;
-    if location.kind == "s3" {
+    if in_s3(&location.kind, &settings) {
         use object_store::ObjectStoreExt;
         let (store, path) = s3_target(&location, &settings)?;
         return match store.delete(&path).await {

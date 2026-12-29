@@ -35,6 +35,8 @@ pub async fn begin(
 /// The zone of the device she opened Lumen on holds until she chooses one herself: stored only where she has none.
 /// Both device hints share one revision, so an already open delivery form must refresh before saving.
 /// Whoever is signed in may say it, with or without the right "notifications": every run of hers is told the time.
+/// Beside it, the browser's first word about the language of her scans and photos (`text_languages`), likewise kept
+/// only where she has none; a language nobody carries refuses nothing.
 pub async fn device_zone(
     State(db): State<Database>,
     request: Request,
@@ -68,6 +70,12 @@ pub async fn device_zone(
     .bind(language)
     .fetch_optional(tx.connection())
     .await?;
+    if let Some(tag) = value["text_language"].as_str() {
+        sqlx::query("INSERT INTO document_preferences AS p(user_id,languages) VALUES(lumen_uid(),$1) ON CONFLICT(user_id) DO UPDATE SET languages=excluded.languages WHERE p.languages IS NULL")
+            .bind(crate::text_languages::reported(tag))
+            .execute(tx.connection())
+            .await?;
+    }
     let zone = if let Some(zone) = stored {
         crate::events::account(&mut tx, "notification.settings", json!({})).await?;
         zone

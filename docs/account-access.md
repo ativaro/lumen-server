@@ -38,6 +38,19 @@ The person gets a notification and finds the entry under **Settings → Sign-in 
 Your sign-in log**, with who made the link and when. The change log under **People and
 roles** keeps it too. Administrators change their own password under **Password** above.
 
+## Locking and unlocking an account
+
+On the same page **Lock** ends the person's sessions; the person can no longer sign in. Data and
+sharing settings stay. Invitations they created that nobody has used yet end when they are locked
+or lose the role. **Unlock** on the same row lets the person in again with the same role.
+Sessions, connected devices, push registrations, unconfirmed computers and an open link for a
+new password do not come back: the person signs in again, or an administrator creates a link for
+a new password, and connects devices anew. Everything else that was set up works again: routines
+and other automatic jobs run again. A scheduled mail that was confirmed in the browser and has not
+gone out is sent, at once where its time has passed; one confirmed on the iPhone or in Lumen
+Desktop goes back to the drafts, and the person confirms it again. The change log names who locked
+and who unlocked.
+
 ## Nobody can sign in: a command on the server
 
 Whoever operates the server creates a link with which the person sets a new password.

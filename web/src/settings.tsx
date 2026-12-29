@@ -31,6 +31,7 @@ import { ServerUpdates } from "./server-updates";
 import { DiagnosticsSettings } from "./diagnostics";
 import { TokenUsage } from "./token-usage";
 import { MicrosoftSetup } from "./inbox-oauth";
+import { TextLanguages } from "./text-languages";
 
 type Props = {
   selection: {kind: string; id: string} | null;
@@ -263,6 +264,7 @@ export function SettingsPage(props: Props) {
                 </span>
                 <LanguageSwitch />
               </div>
+              {current?.id === "general" && <TextLanguages />}
               {current?.id === "general" && <AppearanceChoice />}
               {current?.id === "general" && <InstallApp />}
             </section>

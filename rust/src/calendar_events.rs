@@ -51,7 +51,7 @@ pub struct Event {
     description: String,
     #[serde(default)]
     location: String,
-    source_id: Option<Uuid>,
+    pub source_id: Option<Uuid>,
     #[serde(default = "none")]
     repeat: String,
     #[serde(default)]
@@ -59,7 +59,7 @@ pub struct Event {
     #[serde(default = "utc")]
     timezone: String,
     #[serde(default)]
-    reminder_minutes: i64,
+    pub reminder_minutes: i64,
     #[serde(default)]
     attendees: Vec<String>,
     #[serde(default, skip_serializing)]
@@ -82,7 +82,7 @@ struct Moment {
     json: Value,
 }
 
-pub(crate) fn json_time(stamp: Timestamp, offset: Offset) -> String {
+pub fn json_time(stamp: Timestamp, offset: Offset) -> String {
     let value = crate::calendar_recurrence::iso(stamp, offset);
     value
         .strip_suffix("+00:00")
@@ -427,7 +427,7 @@ async fn trash_change(
     Ok(Json(value))
 }
 /// Into the calendar's bin or out of it, for the app and for a cancellation she allows.
-pub(crate) async fn move_to_bin(
+pub async fn move_to_bin(
     tx: &mut RequestTransaction,
     calendar: Uuid,
     id: Uuid,

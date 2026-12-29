@@ -3,8 +3,9 @@
 Uploads are stored on the server as immutable UUID objects. The same name is
 a conflict; a confirmed new version needs the current file ID.
 Parallel changes do not overwrite each other. Earlier versions stay
-downloadable and still count towards the user file quota
-(`LUMEN_USER_QUOTA_BYTES`, 10 GiB by default). Failed uploads
+downloadable. By default there is no per-account file quota. Set
+`LUMEN_USER_QUOTA_BYTES` to impose one in bytes, including earlier versions.
+The storage target's budget and disk reserve still apply. Failed uploads
 remove their temporary content.
 File and folder shares are described in [Lumen Drive](files.md).
 

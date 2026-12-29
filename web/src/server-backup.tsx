@@ -1,16 +1,17 @@
-import {useEffect, useRef, useState} from "react";
+import {useEffect, useRef, useState, type InputHTMLAttributes} from "react";
 import {CalendarClock, CheckCircle2, Cloud, Download, Plus, Printer, RefreshCw, ShieldCheck} from "lucide-react";
 import {api} from "./api";
 import {locale, tr} from "./i18n";
 import {bytes} from "./chat-links";
-import {destination, exportSheet, SheetInput, TargetFields, warning, type Sheet} from "./backup-sheet";
+import {destination, exportSheet, LeftOut, SheetInput, TargetFields, warning, type Sheet} from "./backup-sheet";
 import {UpdateCommand} from "./update-setup";
 
 type Policy = {enabled:boolean; hour:number; zone:string; retain_days:number; warn_hours:number};
 type Target = {id:string; revision:number; name:string; confirmed:boolean; policy:Policy; last?:number; last_probe?:number;
   next:number; failed:boolean; error?:string; gaps:boolean; late:boolean; damaged:boolean; probe_failed:boolean;
-  running:boolean; phase:string; bytes?:number; missing:string[]};
-type Status = {available:boolean; waiting?:boolean; targets:Target[]};
+  running:boolean; phase:string; bytes?:number; missing:string[]; left?:string[]; locations?:boolean};
+// `storage_locations`: whether there are any to save. An update service from before the switch does not name it.
+type Status = {available:boolean; waiting?:boolean; targets:Target[]; storage_locations?:boolean};
 type History = {count:number;oldest:number|null;damaged:number};
 type Command = (request:object, complete?:(data:History)=>void)=>Promise<void>;
 
@@ -36,7 +37,14 @@ function Schedule({value,onDays}:{value:Policy;onDays?:(days:number)=>void}) {
   </fieldset>;
 }
 
-function NewTarget({busy, send, close}:{busy:boolean;send:Command;close:()=>void}) {
+function Locations(input:InputHTMLAttributes<HTMLInputElement>) {
+  return <div>
+    <label className="backup-check"><input type="checkbox" name="locations" {...input}/>{tr("Dateien aus Speicherorten mitsichern")}</label>
+    <small>{tr("Das Ziel braucht dafür Platz. Was dort einmal gespeichert ist, räumt Lumen noch nicht wieder ab.")}</small>
+  </div>;
+}
+
+function NewTarget({locations, busy, send, close}:{locations?:boolean;busy:boolean;send:Command;close:()=>void}) {
   const [checked,setChecked]=useState(false);
   const [sheet,setSheet]=useState<Sheet>();
   const [history,setHistory]=useState<History>();
@@ -59,12 +67,14 @@ function NewTarget({busy, send, close}:{busy:boolean;send:Command;close:()=>void
         void send({action:"inspect",sheet},data=>{if(revision.current===version)setHistory(data);});
       }}>{tr("Stände prüfen")}</button> : <form className="backup-fields" onSubmit={e=>{
         e.preventDefault();
-        if(confirmed)void send({action:"reconnect",sheet,name:sheet.target.bucket,review:history,policy:policy(new FormData(e.currentTarget),initial.zone)},close);
+        const data=new FormData(e.currentTarget);
+        if(confirmed)void send({action:"reconnect",sheet,name:sheet.target.bucket,review:history,policy:policy(data,initial.zone),locations:data.has("locations")||undefined},close);
       }}>
         <p><strong>{sheet.target.bucket}</strong> · {history.count} {tr(history.count===1?"Sicherungsstand":"Stände")}</p>
         {history.oldest!=null && <p>{tr("Ältester Stand")} {when(history.oldest)}</p>}
         {history.damaged>0 && <p role="alert">{tr("Beschädigte Stände, sie bleiben erhalten:")} {history.damaged}</p>}
         <Schedule value={initial} onDays={value=>{setDays(value);confirm(false);}}/>
+        {locations&&<Locations defaultChecked/>}
         {history.count>0 && days>0 && Number.isFinite(cutoff.getTime()) && <p>
           {tr("Nach der ersten erfolgreichen Rückspielprobe löscht Lumen ältere, ungeschützte Stände. Heute betrifft das Stände vor dem")} {cutoff.toLocaleString(locale())}.
         </p>}
@@ -77,7 +87,7 @@ function NewTarget({busy, send, close}:{busy:boolean;send:Command;close:()=>void
       event.preventDefault();
       const data=new FormData(event.currentTarget), target=destination(data), current=revision.current;
       if(!checked)void send({action:"check",target},()=>{if(current===revision.current)setChecked(true);});
-      else void send({action:"add",name:data.get("name"),target,policy:policy(data,initial.zone)},close);
+      else void send({action:"add",name:data.get("name"),target,policy:policy(data,initial.zone),locations:data.has("locations")||undefined},close);
     }}>
       <label>{tr("Name des Ziels")}<input name="name" required autoComplete="off"/>
         <small>{tr("Wähle selbst einen Namen, damit du das Ziel wiedererkennst.")}</small></label>
@@ -85,6 +95,7 @@ function NewTarget({busy, send, close}:{busy:boolean;send:Command;close:()=>void
       {checked&&<>
         <strong role="status" className="backup-ok"><CheckCircle2 size={18}/>{tr("Verbindung geprüft. Wenn der Zeitplan aktiv ist, startet die erste Sicherung beim Speichern.")}</strong>
         <Schedule value={initial}/>
+        {locations&&<Locations defaultChecked/>}
       </>}
       <div className="inline-actions">
         <button className="primary" disabled={busy}>{tr(checked?"Speichern":"Verbindung prüfen")}</button>
@@ -94,7 +105,7 @@ function NewTarget({busy, send, close}:{busy:boolean;send:Command;close:()=>void
   </section>;
 }
 
-function TargetRow({item,busy,send}:{item:Target;busy:boolean;send:Command}) {
+function TargetRow({item,locations,busy,send}:{item:Target;locations?:boolean;busy:boolean;send:Command}) {
   const [form,setForm]=useState<{edit:"policy"|"credentials"|"remove";target:Target}>();
   const edit=form?.edit;
   const original=form?.target??item;
@@ -116,6 +127,7 @@ function TargetRow({item,busy,send}:{item:Target;busy:boolean;send:Command}) {
     {item.damaged&&<p role="alert">{tr("Ein älterer Stand ist beschädigt. Bewahre ihn auf und prüfe den nächsten Stand.")}</p>}
     {item.gaps&&<details open><summary>{tr("In der Sicherung fehlt etwas oder ist beschädigt. Was fehlt, sichere zusätzlich.")}</summary>
       <ul>{item.missing.map(value=><li key={value}>{tr(value)}</li>)}</ul>
+      {locations&&!item.locations&&<p>{tr("Die Dateien aus Speicherorten fehlen, solange „Dateien aus Speicherorten mitsichern“ aus ist.")}</p>}
       <p>{tr("Solange es Lücken gibt, löscht Lumen keine alten Stände.")}</p></details>}
     <dl className="backup-facts">
       <div><dt>{tr("Letzter Stand")}</dt><dd>{when(item.last)}</dd></div>
@@ -124,6 +136,9 @@ function TargetRow({item,busy,send}:{item:Target;busy:boolean;send:Command}) {
       <div><dt>{tr("Nächste Sicherung")}</dt><dd>{item.policy.enabled?when(item.next):tr("Pausiert")}</dd></div>
     </dl>
     {item.probe_failed&&<p role="alert">{tr("Die Rückspielprobe ist fehlgeschlagen. Prüfe den freien Platz auf dem Server.")}</p>}
+    {/* An open form holds the revision it was filled for; the switch would make its save fail. */}
+    {locations&&<Locations checked={!!item.locations} disabled={locked||!!form}
+      onChange={e=>send({action:"policy",...change,policy:item.policy,locations:e.target.checked})}/>}
     {edit==="policy"?<form className="backup-fields" onSubmit={e=>{
       e.preventDefault();void send({action:"policy",...editing,policy:policy(new FormData(e.currentTarget),original.policy.zone)},clear);
     }}>
@@ -210,16 +225,17 @@ export function ServerBackup({active}: {active:boolean}) {
       status.waiting?<><p>{tr("Die Sicherung braucht den Update-Dienst, und der antwortet gerade nicht. Am Server starten:")}</p>
         <UpdateCommand/></>:
       !status.available?<p>{tr("Dieser Server sichert sich noch nicht selbst. Die Sicherung wird hier noch von Hand eingerichtet.")}</p>:
-      adding?<NewTarget busy={busy} send={send} close={()=>setAdding(false)}/>:<>
+      adding?<NewTarget locations={status.storage_locations} busy={busy} send={send} close={()=>setAdding(false)}/>:<>
         {!status.targets.length&&<section className="panel form-panel">
           <h2>{tr("Dein Server sichert sich gerade nicht.")}</h2>
           <p>{tr("Mit einer verschlüsselten Kopie außerhalb des Servers kannst du Lumen auf einem neuen Rechner zurückholen.")}</p>
         </section>}
-        {status.targets.map(item=><TargetRow key={item.id} item={item} busy={busy} send={send}/>)}
+        {status.targets.map(item=><TargetRow key={item.id} item={item} locations={status.storage_locations} busy={busy} send={send}/>)}
+        <LeftOut left={status.targets.flatMap(item=>item.left??[])}/>
         <button className={status.targets.length?"secondary":"primary"} disabled={busy} onClick={()=>setAdding(true)}>
           <Plus size={16}/>{tr("Ziel hinzufügen")}</button>
         <details><summary>{tr("Was gehört zur Sicherung?")}</summary>
-          <p>{tr("Lumen sichert Konten, Datenbank, lokale Dateien und Gerätesicherungen. Externe Speicher sicherst du zusätzlich. Geöffnete Arbeitskopien können sich während der Sicherung ändern.")}</p>
+          <p>{tr("Lumen sichert Konten, Datenbank, Gerätesicherungen und Dateien auf dem Server. Was in deinen Speicherorten liegt, kommt nur bei einem Ziel mit, bei dem du es einschaltest; was ein Zurückholen auf diesen Server gebracht hat, ist immer dabei. Geöffnete Arbeitskopien können sich während der Sicherung ändern.")}</p>
           <p>{tr("Öffne zum Zurückholen den Einrichtungslink eines leeren Servers mit der aktuellen Version. Halte dein Rettungsblatt bereit.")}</p>
         </details>
       </>}

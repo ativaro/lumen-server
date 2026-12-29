@@ -127,7 +127,7 @@ pub(crate) async fn save(
     let mut timestamp = json!({"updated":row.try_get::<String,_>("updated")?});
     timestamp = crate::drive::public_row(SqlJson(timestamp));
     let content = format!(
-        "{}\n\n---\n\nQuelle: [Foto in Lumen Fotos öffnen](?app=photos&photo={source}) · Dateiversion {version}\n\nLokal erkannt am: {} · Tesseract (Deutsch/Englisch). Text vor Übernahme bearbeitbar.\n",
+        "{}\n\n---\n\nQuelle: [Foto in Lumen Fotos öffnen](?app=photos&photo={source}) · Dateiversion {version}\n\nLokal erkannt am: {} · Tesseract. Text vor Übernahme bearbeitbar.\n",
         text.trim_end(),
         timestamp["updated"].as_str().ok_or(Error::Database)?
     );

@@ -40,6 +40,8 @@ type Props = {
   missed?: () => void;
   /** The current guest link, for members. */
   link?: string;
+  /** Whether that link is for every time of a repeating meeting. */
+  repeats?: boolean;
   changed?: () => void;
 };
 
@@ -113,7 +115,7 @@ function Toggle({ on, label, click, children, pressed }: { on?: boolean; label: 
   return <button type="button" className={"mt-round" + (on === false ? " off" : "")} aria-label={label} title={label} aria-pressed={pressed} onClick={click}>{children}</button>;
 }
 
-export function MeetingRoom({ title, invite, enter, back, talk, setTalk, link, changed, scripted, hears, recorded, look, missed }: Props) {
+export function MeetingRoom({ title, invite, enter, back, talk, setTalk, link, repeats, changed, scripted, hears, recorded, look, missed }: Props) {
   const room = useRef<Room | null>(null);
   const alive = useRef(true);
   const entry = useRef<{ id?: string; host?: boolean; meeting?: string; ticket?: string }>({});
@@ -137,6 +139,8 @@ export function MeetingRoom({ title, invite, enter, back, talk, setTalk, link, c
   const preview = useRef<HTMLVideoElement>(null);
   const [phase, setPhase] = useState<"before" | "joining" | "in" | "after">("before");
   const [reason, setReason] = useState<DisconnectReason>();
+  /** „Für alle beenden“ closed only the room: the time of a repeating meeting is still to come. */
+  const [stays, setStays] = useState(false);
   const [mic, setMic] = useState(true), [cam, setCam] = useState(true);
   const [blocked, setBlocked] = useState(false);
   const [devices, setDevices] = useState<MediaDeviceInfo[]>([]);
@@ -344,7 +348,8 @@ export function MeetingRoom({ title, invite, enter, back, talk, setTalk, link, c
     ended.current = true;
     try {
       await saidAll();
-      const done = await api<{ closed: boolean }>(`/meetings/${entry.current.id}/end`, {});
+      const done = await api<{ closed: boolean; stays?: boolean }>(`/meetings/${entry.current.id}/end`, {});
+      setStays(!!done.stays);
       await room.current?.disconnect();
       if (!done.closed) setError(tr("Der Besprechungsdienst antwortet nicht."));
       changed?.();
@@ -406,7 +411,7 @@ export function MeetingRoom({ title, invite, enter, back, talk, setTalk, link, c
     } catch { setError(tr("Das kleine Fenster lässt sich nicht öffnen.")); }
   }
   async function copy() {
-    try { await navigator.clipboard.writeText(link!); setSaid(tr("Gastlink kopiert. Wer ihn hat, kommt ohne Konto in diese Besprechung.")); }
+    try { await navigator.clipboard.writeText(link!); setSaid(tr(repeats ? "Gastlink kopiert. Wer ihn hat, kommt ohne Konto zu jedem Mal, bis der Link erneuert wird." : "Gastlink kopiert. Wer ihn hat, kommt ohne Konto in diese Besprechung.")); }
     catch { setSaid(say("Kopieren ging nicht. Der Gastlink: {0}", link!)); }
   }
 
@@ -467,13 +472,13 @@ export function MeetingRoom({ title, invite, enter, back, talk, setTalk, link, c
     return <div className="mt">
       {brand}
       <div className="mt-after">
-        <h1>{tr(over ? "Die Besprechung ist beendet" : removed ? "Du wurdest aus der Besprechung entfernt"
+        <h1>{tr(over ? stays ? "Der Raum ist zu, die Besprechung bleibt angesetzt" : ended.current ? "Die Besprechung ist beendet" : "Der Raum wurde geschlossen" : removed ? "Du wurdest aus der Besprechung entfernt"
           : reason === DisconnectReason.DUPLICATE_IDENTITY ? "Du bist jetzt auf einem anderen Gerät dabei"
           : reason === DisconnectReason.CLIENT_INITIATED ? "Du hast die Besprechung verlassen" : "Die Verbindung ist abgebrochen")}</h1>
         {error && <p className="mt-error" role="alert">{error}</p>}
         {recordingNote}
         <div className="mt-actions">
-          {!over && !removed && <button type="button" className="mt-primary" autoFocus onClick={() => setPhase("before")}>{tr("Wieder beitreten")}</button>}
+          {!ended.current && !removed && <button type="button" className="mt-primary" autoFocus onClick={() => setPhase("before")}>{tr("Wieder beitreten")}</button>}
           {back && <button type="button" onClick={back}>{tr("Zum Chat")}</button>}
         </div>
       </div>
@@ -575,7 +580,7 @@ export function MeetingRoom({ title, invite, enter, back, talk, setTalk, link, c
           </li>)}</ul>
           {said && <p className="mt-hint" role="status">{said}</p>}
           {link && <div className="mt-part">
-            <p className="mt-hint">{tr("Wer den Gastlink hat, kommt ohne Konto in diese Besprechung und sieht sonst nichts aus Lumen.")}</p>
+            <p className="mt-hint">{tr(repeats ? "Wer den Gastlink hat, kommt ohne Konto zu jedem Mal, bis der Link erneuert wird, und sieht sonst nichts aus Lumen." : "Wer den Gastlink hat, kommt ohne Konto in diese Besprechung und sieht sonst nichts aus Lumen.")}</p>
             <div className="mt-actions">{copyButton}{entry.current.host && <button type="button" onClick={() => manage("link", {})}>{tr("Link erneuern")}</button>}</div>
           </div>}
           {entry.current.host && <div className="mt-part"><button type="button" className="mt-danger" onClick={() => void end()}>{tr("Für alle beenden")}</button></div>}

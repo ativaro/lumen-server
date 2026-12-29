@@ -175,7 +175,31 @@ fn voice_files_ready() -> bool {
             .iter()
             .all(|(name, size, _)| file(&root("voice-models").join(name), *size))
 }
-pub(crate) fn voice_resources() -> bool {
+/// What speech needs of the worker, and the one sentence where it may use less.
+pub(crate) const VOICE_MEMORY: u64 = 6 << 30;
+pub(crate) const VOICE_MEMORY_SHORT: &str = "Die Sprachausgabe geht auf diesem Server noch nicht: Lumen darf hier weniger als die nötigen 6 GB Arbeitsspeicher nutzen.";
+
+/// A size as Compose writes it („4g“, „6144m“, „4GiB“, bytes); „0“ sets no limit.
+fn size(text: &str) -> Option<u64> {
+    let text = text.trim().to_ascii_lowercase();
+    let text = text.strip_suffix('b').unwrap_or(&text);
+    let text = text.strip_suffix('i').unwrap_or(text);
+    let unit = text
+        .find(|c: char| "kmgt".contains(c))
+        .unwrap_or(text.len());
+    let power = match &text[unit..] {
+        "" => 0,
+        "k" => 1,
+        "m" => 2,
+        "g" => 3,
+        "t" => 4,
+        _ => return None,
+    };
+    let number: f64 = text[..unit].trim().parse().ok()?;
+    Some((number * 1024_f64.powi(power)) as u64).filter(|bytes| *bytes > 0)
+}
+
+fn host_large_enough() -> bool {
     std::fs::read_to_string("/proc/meminfo")
         .ok()
         .and_then(|text| {
@@ -189,8 +213,22 @@ pub(crate) fn voice_resources() -> bool {
         })
         .is_some_and(|kb| kb >= 8 * 1024 * 1024)
 }
+
+/// Why this server cannot speak, said to whoever asks; `None`: it can, once the voice is there. The host needs 8 GB,
+/// and the limit of the worker (`LUMEN_WORKER_MEMORY` of the Compose file) must leave it what speech needs. Where no
+/// limit is named (the chart), the worker asks its control group (`taskexec_audio`).
+pub(crate) fn voice_lacks() -> Option<&'static str> {
+    if !host_large_enough() {
+        return Some("Die lokale Sprachausgabe benötigt mindestens 8 GB Server-RAM.");
+    }
+    std::env::var("LUMEN_WORKER_MEMORY")
+        .ok()
+        .and_then(|limit| size(&limit))
+        .is_some_and(|bytes| bytes < VOICE_MEMORY)
+        .then_some(VOICE_MEMORY_SHORT)
+}
 pub(crate) fn voice_ready() -> bool {
-    voice_files_ready() && voice_resources()
+    voice_files_ready() && voice_lacks().is_none()
 }
 pub(crate) fn speech_status() -> Value {
     json!({
@@ -204,9 +242,13 @@ pub(crate) fn speech_status() -> Value {
     })
 }
 pub(crate) fn voice_status() -> Value {
+    let lacks = voice_lacks();
     json!({
         "ready": voice_files_ready(),
-        "resources": voice_resources(),
+        "resources": lacks.is_none(),
+        "lacks": lacks,
+        // Where the administration finds the limit, where the limit is the reason.
+        "setting": (lacks == Some(VOICE_MEMORY_SHORT)).then_some("LUMEN_WORKER_MEMORY"),
         "engine": format!("llama.cpp {}", CATALOG.voice.version),
         "download_bytes": CATALOG.voice.models.iter().map(|(_, size, _)| size).sum::<u64>(),
         "languages": CATALOG.voice.languages,
@@ -234,6 +276,18 @@ mod tests {
         ] {
             let expected = format!("/usr/local/bin/{name}{ending}");
             assert_eq!(program, std::path::Path::new(&expected));
+        }
+    }
+
+    #[test]
+    fn a_memory_limit_is_read_as_compose_writes_it() {
+        let size = super::size;
+        for four in ["4g", "4G", "4gb", "4GiB", "4096m", "4294967296", " 4 g "] {
+            assert_eq!(size(four), Some(4 << 30), "{four}");
+        }
+        assert_eq!(size("1.5g"), Some(3 << 29));
+        for none in ["", "0", "much", "4x"] {
+            assert_eq!(size(none), None, "{none}");
         }
     }
 }

@@ -10,6 +10,8 @@ import pypdfium2 as pdfium
 from test_compose_pdf_jobs import ready as ready, environment as environment
 from test_pdf_workshop import document
 from test_rust_api import rust_server as rust_server, auth
+from test_auth import account
+from test_rust_isolate import PYTHON
 from rust_tool_fixture import running,invoke
 from database import connection
 from file_fixtures import immutable_file
@@ -203,3 +205,24 @@ def test_an_export_after_others_words_waits_and_is_made_by_her_yes(export_ready)
     with connection() as db:
         made, = db.execute("SELECT id FROM files WHERE name='Derived.pdf'").fetchall()
     assert 'SECOND' in text(ready['owner'].get('/api/files/'+str(made['id'])+'/content').content)
+
+
+def test_native_export_recognises_in_the_languages_of_whoever_starts_it(request,monkeypatch,tmp_path):
+    # Stands in for the document core: the "PDF" it writes says which languages it was told.
+    reader=tmp_path/'reader'
+    reader.write_text('#!'+PYTHON+' -I\nimport json,sys\norder=json.load(sys.stdin)\n'
+                      'open(order["target"],"w").write("%PDF-1.7\\n"+str(order["ocr"]))\n')
+    reader.chmod(0o700)
+    monkeypatch.setenv('LUMEN_DOCUMENT_BIN',str(reader))
+    rust,ready,rows=request.getfixturevalue('export_ready')
+    owner=auth(ready['owner'])
+    other,uploader=account()
+    for headers,language in ((owner,'fra'),(auth(other),'rus')):
+        answer=rust.put('/api/me/text-languages',headers=headers,json={'languages':[language]})
+        assert answer.status_code==200,answer.text
+    # Uploaded by somebody else: the file's languages are not the clicking person's.
+    with connection() as db:
+        db.execute('UPDATE files SET author_id=%s WHERE id=ANY(%s)',(uploader['id'],[row['id'] for row,_ in rows]))
+    made=rust.post('/api/drive/documents/export',headers=owner,json=dict(plan(rows),ocr=True,operation_id=str(uuid4())))
+    assert made.status_code==200,made.text
+    assert ready['owner'].get('/api/files/'+made.json()['file']['id']+'/content').content==b'%PDF-1.7\nfra+eng'

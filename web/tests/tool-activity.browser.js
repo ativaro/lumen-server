@@ -63,6 +63,7 @@ async page => {
  assert(await said('Change project')==='Failed: 1','A change that failed is a failure');
  assert(await said('Search notes and projects')==='Executed: 1','A call that held nothing counts as before');
  assert(await said('Delete note')==='Expired: 1','A change that ran out is neither waiting nor executed');
+ assert(await said('Hand the browser to you')==='Executed: 1 · Allowed: 1','A call that only asked her is not counted as executed');
  const ticks=label=>activity.locator('li',{has:page.locator('strong',{hasText:label})}).locator('svg.lucide-check').count();
  assert(await said('Move to the trash or take back')==='Partly done: 1','A change done only in part is not counted as executed');
  assert(await ticks('Create reminder')===1&&await ticks('Move to the trash or take back')===0,'A change done only in part has no tick');

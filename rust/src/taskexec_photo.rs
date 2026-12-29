@@ -109,6 +109,12 @@ impl<G: Guard> Photo<'_, G> {
         mode: &str,
     ) -> Result<(i32, Value), Failure> {
         let mime = row["mime"].as_str().ok_or(Failure::Other)?;
+        // The photo button reads in the languages of the person who pressed it.
+        let mut tx = self.db.mcp_actor(self.actor).await?;
+        let languages = crate::text_languages::of_person(&mut tx)
+            .await
+            .map_err(other)?;
+        tx.commit().await?;
         let mut child = tokio::process::Command::new(std::env::current_exe().map_err(other)?)
             .arg("photo-codec")
             .arg(directory)
@@ -139,6 +145,7 @@ impl<G: Guard> Photo<'_, G> {
                 "LUMEN_PHOTO_EDIT_MODELS",
                 program("LUMEN_PHOTO_EDIT_MODELS", "/opt/photo-edit-models")?,
             )
+            .env("LUMEN_OCR_LANGUAGES", languages.as_str())
             .env(
                 "LUMEN_PHOTO_OCR_BIN",
                 std::env::var_os("LUMEN_PHOTO_OCR_BIN")
@@ -213,7 +220,7 @@ impl<G: Guard> Photo<'_, G> {
                 "edit_source" => "Bildbearbeitung wird farbtreu und speicherschonend vorbereitet …",
                 "preview_source" => "Vorschau wird speicherschonend vorbereitet …",
                 "model" => "Bild wird mit lokalen Modellen bearbeitet …",
-                "ocr" => "Text wird lokal erkannt (Deutsch und Englisch) …",
+                "ocr" => "Text wird lokal erkannt …",
                 _ => continue,
             };
             self.guard.progress(stage).await?;

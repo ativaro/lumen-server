@@ -7,6 +7,9 @@
 //! Termin where it is: it happened. A meeting that begins at once is no Termin.
 //! Whoever says they are not coming has theirs taken back, and "Ich komme" sees to it that one stands (`answer`).
 //! A calendar that fails for one person never fails the meeting.
+//! A repeating meeting is one series in the zone of its rule, `_meeting.id` the series: a time called off, or one she is
+//! not coming to, is cancelled in it (`stay`), and what is taken back begins with the next time (`cut`). Her Termine are
+//! found by `_meeting` among the events she made herself (`copies`): a shared calendar shows those of others.
 //! The calendar's reminder is not how a meeting calls: at its time the meeting itself tells everyone in the chat that it
 //! has begun, without anything switched on (`chat_meetings::begin`), except whom this reminder calls on the phone
 //! (`reminded`). Any other reminder of that time gives way to the meeting's own Mitteilung (`replaced`).
@@ -15,7 +18,7 @@ use crate::{
     access::RequestTransaction,
     api::{ApiError, invalid},
     calendar_events::Event,
-    chat,
+    calendar_recurrence, calendar_series, chat,
     chat_meetings::Told,
     infrastructure_shares::act_as,
     notification_delivery as delivery,
@@ -41,22 +44,218 @@ fn id(meeting: Uuid, person: Uuid) -> Uuid {
     Uuid::new_v5(&meeting, person.as_bytes())
 }
 
-/// The event as the calendar takes it, with the way back: its id, payload and the two times it is stored by.
+/// The event as the calendar takes it, with the way back: its id, payload and the two times it is stored by. With the
+/// `rule` of a repeating meeting it is that series, in its zone, and `meeting` its key.
 fn termin(
     (chat, meeting, person): (Uuid, Uuid, Uuid),
     (title, text, zone): (&str, &str, &str),
     starts: Timestamp,
+    rule: Option<&Value>,
 ) -> Result<(Uuid, Value, String, String), ApiError> {
     let end = starts
         .checked_add(SignedDuration::from_mins(MINUTES))
         .map_err(|_| invalid())?;
     let zone = TimeZone::get(zone).map_or("UTC", |_| zone);
-    let event = json!({"title": title, "start": starts.to_string(), "end": end.to_string(),
+    let mut event = json!({"title": title, "start": starts.to_string(), "end": end.to_string(),
         "description": text, "timezone": zone, "reminder_minutes": REMIND});
+    if let Some(rule) = rule {
+        for key in ["start", "end", "timezone", "repeat", "recurrence"] {
+            event[key] = rule[key].clone();
+        }
+    }
     let (id, _, mut payload, from, to) =
         Event::from_payload(&event, id(meeting, person), 1)?.payload()?;
     payload["_meeting"] = json!({"chat": chat, "id": meeting});
+    if let Some(rule) = rule {
+        payload["_exceptions"] = rule["_exceptions"].clone();
+    }
     Ok((id, payload, from, to))
+}
+
+/// The time of `event` that begins at `at`, cancelled or not: its key and its number in the series.
+fn time_at(event: &Value, at: Timestamp) -> Option<(String, i64)> {
+    let time = first_from(event, at)?;
+    (time.0 == at).then_some((time.1, time.2))
+}
+
+/// The first time of `event` at or after `from`, also a cancelled one: when, its key and its number.
+fn first_from(event: &Value, from: Timestamp) -> Option<(Timestamp, String, i64)> {
+    let mut plain = event.clone();
+    plain["_exceptions"] = json!({});
+    let time = calendar_recurrence::next(&plain, from).ok()??;
+    Some((
+        time["start"].as_str()?.parse().ok()?,
+        time["occurrence_key"].as_str()?.to_owned(),
+        time["series_sequence"].as_i64()?,
+    ))
+}
+
+/// `rule` as it stands from its time at `from` on, for who gets the series only now: what a `count` still allows, and the
+/// times called off from there. `None` where nothing is left.
+fn from_next(rule: &Value, from: Timestamp) -> Option<Value> {
+    let (at, _, sequence) = first_from(rule, from)?;
+    let before = sequence - 1;
+    let mut plain = rule.clone();
+    plain["_exceptions"] = json!({});
+    let time = calendar_recurrence::next(&plain, at).ok()??;
+    let mut left = rule.clone();
+    left["start"] = time["start"].clone();
+    left["end"] = time["end"].clone();
+    if let Some(count) = rule["recurrence"]["count"].as_i64() {
+        left["recurrence"]["count"] = json!(count - before);
+    }
+    left["_exceptions"] = rule["_exceptions"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter_map(|(key, value)| {
+            let number = value["sequence"].as_i64()? - before;
+            (number > 0).then(|| {
+                let mut value = value.clone();
+                value["sequence"] = json!(number);
+                (key.clone(), value)
+            })
+        })
+        .collect::<serde_json::Map<_, _>>()
+        .into();
+    Some(left)
+}
+
+fn repeats(payload: &Value) -> bool {
+    payload["repeat"] != "none"
+}
+
+/// The Termine of the meeting `meeting` (of a repeating one: its series) that the person the transaction acts for made
+/// and that stand: the series, a half of it that she split off, or a single time put there again. Who writes them
+/// `hold`s them; who only reads them locks nothing.
+async fn copies(
+    tx: &mut RequestTransaction,
+    meeting: Uuid,
+    hold: bool,
+) -> Result<Vec<Value>, ApiError> {
+    let lock = if hold { " FOR UPDATE" } else { "" };
+    let rows: Vec<SqlJson<Value>> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT to_jsonb(e) FROM inbox_calendar_events e WHERE payload->'_meeting'->>'id'=$1 AND creator_id=lumen_uid() AND NOT coalesce((payload->>'_trashed')::boolean,false) AND NOT coalesce((payload->>'_closed')::boolean,false) ORDER BY id{lock}")))
+        .bind(meeting.to_string())
+        .fetch_all(tx.connection())
+        .await?;
+    Ok(rows.into_iter().map(|row| row.0).collect())
+}
+
+/// Takes a Termin out, as a person does: into the Papierkorb of its calendar.
+async fn trash(tx: &mut RequestTransaction, row: &Value) -> Result<(), ApiError> {
+    let mut payload = row["payload"].clone();
+    payload["_trashed"] = json!(true);
+    payload["_trashed_from"] = row["revision"].clone();
+    calendar_series::write(tx, row, payload).await?;
+    Ok(())
+}
+
+/// She is not at the time of the series that begins at `at`: it is cancelled in her series, or her single Termin of it
+/// is taken out. One she moved or turned into something else is left.
+async fn stay(tx: &mut RequestTransaction, series: Uuid, at: Timestamp) -> Result<(), ApiError> {
+    for row in copies(tx, series, true).await? {
+        let mut payload = row["payload"].clone();
+        if !repeats(&payload) {
+            if begins(&payload) == Some(at) {
+                trash(tx, &row).await?;
+            }
+            continue;
+        }
+        let Some((key, sequence)) = time_at(&payload, at) else {
+            continue;
+        };
+        if payload["_exceptions"][&key]["cancelled"] == true {
+            continue;
+        }
+        payload["_exceptions"][&key]["sequence"] = json!(sequence);
+        payload["_exceptions"][&key]["cancelled"] = json!(true);
+        calendar_series::write(tx, &row, payload).await?;
+    }
+    Ok(())
+}
+
+fn begins(payload: &Value) -> Option<Timestamp> {
+    payload["start"].as_str()?.parse().ok()
+}
+
+/// She comes to the time at `starts` after all: it is no longer cancelled in her series. Where no series of hers has that
+/// time (taken out, cut short before it, or none) that one time stands as a Termin of its own.
+async fn come(
+    tx: &mut RequestTransaction,
+    (chat, series, meeting): (Uuid, Uuid, Uuid),
+    (title, text, zone): (&str, &str, &str),
+    starts: Timestamp,
+) -> Result<(), ApiError> {
+    let (mut held, me) = (false, tx.session.id);
+    for row in copies(tx, series, true).await? {
+        let mut payload = row["payload"].clone();
+        if !repeats(&payload) {
+            held |= begins(&payload) == Some(starts);
+            continue;
+        }
+        let Some((key, _)) = time_at(&payload, starts) else {
+            continue;
+        };
+        held = true;
+        let Some(exceptions) = payload["_exceptions"].as_object_mut() else {
+            continue;
+        };
+        if exceptions
+            .get(&key)
+            .is_none_or(|one| one["cancelled"] != true)
+        {
+            continue;
+        }
+        if exceptions[&key]["event"].is_object() {
+            if let Some(one) = exceptions[&key].as_object_mut() {
+                one.remove("cancelled");
+            }
+        } else {
+            exceptions.remove(&key);
+        }
+        calendar_series::write(tx, &row, payload).await?;
+    }
+    if held {
+        return Ok(());
+    }
+    let once = Uuid::new_v5(&id(meeting, me), b"once");
+    put(
+        tx,
+        (chat, series, me),
+        Some(once),
+        (title, text),
+        zone,
+        starts,
+        None,
+    )
+    .await
+}
+
+/// Nothing of the series is left to her from `from` on: what had begun before stays.
+async fn cut(tx: &mut RequestTransaction, series: Uuid, from: Timestamp) -> Result<(), ApiError> {
+    for row in copies(tx, series, true).await? {
+        let mut payload = row["payload"].clone();
+        if !repeats(&payload) {
+            if begins(&payload).is_some_and(|starts| starts >= from) {
+                trash(tx, &row).await?;
+            }
+            continue;
+        }
+        let Some((_, _, sequence)) = first_from(&payload, from) else {
+            continue;
+        };
+        if sequence == 1 {
+            trash(tx, &row).await?;
+            continue;
+        }
+        payload["recurrence"]["count"] = json!(sequence - 1);
+        payload["recurrence"]["until"] = Value::Null;
+        if let Some(exceptions) = payload["_exceptions"].as_object_mut() {
+            exceptions.retain(|_, one| one["sequence"].as_i64().is_some_and(|n| n < sequence));
+        }
+        calendar_series::write(tx, &row, payload).await?;
+    }
+    Ok(())
 }
 
 /// Moves an appointment to the start `$2`, with its own length, and `payload` as it then says. The length is added in
@@ -120,6 +319,7 @@ pub(crate) async fn set(
     (chat, meeting): (Uuid, Uuid),
     (title, group): (&str, Option<&str>),
     starts: Timestamp,
+    rule: Option<&Value>,
 ) -> Result<Vec<String>, ApiError> {
     let known = chat::names(tx).await?;
     let me = tx.session.id;
@@ -137,7 +337,7 @@ pub(crate) async fn set(
         };
         act_as(tx, person).await?;
         savepoint(tx).await?;
-        let written = write(tx, (chat, meeting, person), (title, &text), starts).await;
+        let written = write(tx, (chat, meeting, person), (title, &text), starts, rule).await;
         if !kept(tx, written).await? {
             failed.push(name.clone());
         }
@@ -146,15 +346,30 @@ pub(crate) async fn set(
     Ok(failed)
 }
 
-/// One person's Termin, in the first calendar they made that is still shown, or in one made now.
+/// One person's Termin of a meeting, or of a repeating one its series, in the zone of its `rule`.
 async fn write(
     tx: &mut RequestTransaction,
     who: (Uuid, Uuid, Uuid),
     (title, text): (&str, &str),
     starts: Timestamp,
+    rule: Option<&Value>,
+) -> Result<(), ApiError> {
+    let zone = delivery::settings(tx).await?.quiet().2.to_owned();
+    put(tx, who, None, (title, text), &zone, starts, rule).await
+}
+
+/// `write` into the first calendar they made that is still shown, or into one made now; `under` another id than the one
+/// of meeting and person.
+async fn put(
+    tx: &mut RequestTransaction,
+    who: (Uuid, Uuid, Uuid),
+    under: Option<Uuid>,
+    (title, text): (&str, &str),
+    zone: &str,
+    starts: Timestamp,
+    rule: Option<&Value>,
 ) -> Result<(), ApiError> {
     let person = who.2;
-    let prefs = delivery::settings(tx).await?;
     let english = crate::english::chosen(tx).await?;
     let said = |german: &str| crate::english::say(english, german);
     let title = if title.is_empty() {
@@ -162,7 +377,8 @@ async fn write(
     } else {
         title.to_owned()
     };
-    let (id, payload, from, to) = termin(who, (&title, &said(text), prefs.quiet().2), starts)?;
+    let (id, payload, from, to) = termin(who, (&title, &said(text), zone), starts, rule)?;
+    let id = under.unwrap_or(id);
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('lumen-meeting-date:'||$1,0))")
         .bind(person.to_string())
         .execute(tx.connection())
@@ -193,6 +409,9 @@ async fn write(
         .rows_affected();
     if made > 0 {
         crate::events::account(tx, "calendar.changed", json!({"id": calendar})).await?;
+    } else if under.is_some() {
+        // Her single Termin of that time lies in the Papierkorb.
+        restore(tx, id, starts).await?;
     }
     Ok(())
 }
@@ -213,7 +432,7 @@ async fn stand(
     .fetch_optional(tx.connection())
     .await?;
     match there {
-        None => write(tx, who, (title, text), starts).await,
+        None => write(tx, who, (title, text), starts, None).await,
         Some(_) => restore(tx, event, starts).await,
     }
 }
@@ -245,17 +464,21 @@ async fn restore(
 pub(crate) async fn answer(
     tx: &mut RequestTransaction,
     (chat, meeting): (Uuid, Uuid),
+    series: Option<(Uuid, &str)>,
     coming: bool,
     (title, group, sender): (&str, Option<&str>, &str),
     starts: Timestamp,
 ) -> Result<bool, ApiError> {
     let me = tx.session.id;
     savepoint(tx).await?;
-    let written = if coming {
-        let text = described(group, sender);
-        stand(tx, (chat, meeting, me), (title, &text), starts).await
-    } else {
-        take_back(tx, me, &[meeting]).await
+    let text = described(group, sender);
+    let written = match series {
+        Some((series, zone)) if coming => {
+            come(tx, (chat, series, meeting), (title, &text, zone), starts).await
+        }
+        Some((series, _)) => stay(tx, series, starts).await,
+        None if coming => stand(tx, (chat, meeting, me), (title, &text), starts).await,
+        None => take_back(tx, me, &[meeting]).await,
     };
     kept(tx, written).await
 }
@@ -309,7 +532,8 @@ pub(crate) async fn mark_moves<'a>(
     if candidates.is_empty() {
         return Ok(());
     }
-    let scheduled: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM chat_meetings WHERE id=ANY($1) AND created_by=lumen_uid() AND ended IS NULL AND starts>clock_timestamp()")
+    // A repeating one is not moved over the calendar: a change of its series stays her own.
+    let scheduled: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM chat_meetings WHERE id=ANY($1) AND series IS NULL AND created_by=lumen_uid() AND ended IS NULL AND starts>clock_timestamp()")
         .bind(candidates.iter().map(|(meeting, _)| *meeting).collect::<Vec<_>>())
         .fetch_all(tx.connection()).await?;
     for (meeting, event) in candidates {
@@ -418,6 +642,15 @@ pub(crate) async fn follow(
     Ok(true)
 }
 
+/// The events of the person the transaction acts for that are Termine of this meeting (of a repeating one: of its
+/// series), as their reminders name them.
+async fn own(tx: &mut RequestTransaction, meeting: Uuid) -> Result<Vec<String>, ApiError> {
+    Ok(sqlx::query_scalar("SELECT id::text FROM inbox_calendar_events WHERE creator_id=lumen_uid() AND payload->'_meeting'->>'id'=(SELECT coalesce(series,id)::text FROM chat_meetings WHERE id=$1)")
+        .bind(meeting)
+        .fetch_all(tx.connection())
+        .await?)
+}
+
 /// Whether the calendar's reminder of the Termin of this meeting at `starts` calls the person the transaction acts for:
 /// one that still holds (reminders on, the Termin in place), is the meeting's own (a minute before, not an earlier one
 /// she chose) and goes to her phone at once, also after her quiet time. Not one her "Ruhe bis" still holds back while
@@ -437,8 +670,9 @@ pub(crate) async fn reminded(
         Some(delivery::Mode::Immediate)
     )
     .then_some(chat);
-    let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT to_jsonb(n) FROM notifications n WHERE user_id=lumen_uid() AND origin->>'kind'='calendar_event' AND origin->>'item_id'=$1 AND (origin->>'starts_at')::timestamptz=$2::text::timestamptz AND push_mode='immediate' AND (origin->>'due')::timestamptz>=$2::text::timestamptz-make_interval(mins=>$3::int) AND NOT ($4::uuid IS NOT NULL AND push_pending AND lumen_quiet_until(origin) IS NOT NULL AND lumen_quiet_until(jsonb_build_object('kind','chat','id',$4::uuid)) IS NULL)")
-        .bind(id(meeting, tx.session.id).to_string())
+    let termine = own(tx, meeting).await?;
+    let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT to_jsonb(n) FROM notifications n WHERE user_id=lumen_uid() AND origin->>'kind'='calendar_event' AND origin->>'item_id'=ANY($1) AND (origin->>'starts_at')::timestamptz=$2::text::timestamptz AND push_mode='immediate' AND (origin->>'due')::timestamptz>=$2::text::timestamptz-make_interval(mins=>$3::int) AND NOT ($4::uuid IS NOT NULL AND push_pending AND lumen_quiet_until(origin) IS NOT NULL AND lumen_quiet_until(jsonb_build_object('kind','chat','id',$4::uuid)) IS NULL)")
+        .bind(termine)
         .bind(starts)
         .bind(REMIND)
         .bind(passes)
@@ -457,8 +691,9 @@ pub(crate) async fn replaced(
     meeting: Uuid,
     starts: &str,
 ) -> Result<(), ApiError> {
-    let done: Vec<i64> = sqlx::query_scalar("UPDATE notifications SET read=true,resolved=true,push_pending=false WHERE user_id=lumen_uid() AND origin->>'kind'='calendar_event' AND origin->>'item_id'=$1 AND (origin->>'starts_at')::timestamptz=$2::text::timestamptz AND NOT (read AND resolved) RETURNING id")
-        .bind(id(meeting, tx.session.id).to_string())
+    let termine = own(tx, meeting).await?;
+    let done: Vec<i64> = sqlx::query_scalar("UPDATE notifications SET read=true,resolved=true,push_pending=false WHERE user_id=lumen_uid() AND origin->>'kind'='calendar_event' AND origin->>'item_id'=ANY($1) AND (origin->>'starts_at')::timestamptz=$2::text::timestamptz AND NOT (read AND resolved) RETURNING id")
+        .bind(termine)
         .bind(starts)
         .fetch_all(tx.connection())
         .await?;
@@ -490,6 +725,33 @@ async fn take_back(
     Ok(())
 }
 
+/// The time of a series that begins at `at` is called off (`all`: every time from `at` on), in every member's calendar.
+pub(crate) async fn series_off(
+    tx: &mut RequestTransaction,
+    chat: Uuid,
+    series: Uuid,
+    at: Timestamp,
+    all: bool,
+) -> Result<(), ApiError> {
+    let me = tx.session.id;
+    let people: Vec<Uuid> =
+        sqlx::query_scalar("SELECT user_id FROM chat_members WHERE chat_id=$1 ORDER BY user_id")
+            .bind(chat)
+            .fetch_all(tx.connection())
+            .await?;
+    for person in people {
+        act_as(tx, person).await?;
+        savepoint(tx).await?;
+        let written = if all {
+            cut(tx, series, at).await
+        } else {
+            stay(tx, series, at).await
+        };
+        kept(tx, written).await?;
+    }
+    act_as(tx, me).await
+}
+
 /// The meeting is called off before it begins: its Termin leaves every member's calendar.
 pub(crate) async fn called_off(
     tx: &mut RequestTransaction,
@@ -510,14 +772,15 @@ pub(crate) async fn called_off(
 }
 
 /// A member leaves the chat or is taken out of it, and the caller is still in it: the Termine of the meetings
-/// of the chat that are yet to begin leave that person's calendar.
+/// of the chat that are yet to begin leave that person's calendar, those of a repeating one from its next time on.
 pub(crate) async fn left(
     tx: &mut RequestTransaction,
     chat: Uuid,
     person: Uuid,
 ) -> Result<(), ApiError> {
-    let ahead: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT id FROM chat_meetings WHERE chat_id=$1 AND ended IS NULL AND starts>clock_timestamp()",
+    // Of a series also the time that has come and of which the clock has told nobody yet: more follow it.
+    let ahead: Vec<(Uuid, Option<Uuid>)> = sqlx::query_as(
+        "SELECT id,series FROM chat_meetings WHERE chat_id=$1 AND ended IS NULL AND (starts>clock_timestamp() OR series IS NOT NULL AND begun IS NULL) ORDER BY starts,id",
     )
     .bind(chat)
     .fetch_all(tx.connection())
@@ -527,8 +790,101 @@ pub(crate) async fn left(
     }
     let me = tx.session.id;
     act_as(tx, person).await?;
-    take_back(tx, person, &ahead).await?;
+    let once: Vec<Uuid> = ahead
+        .iter()
+        .filter(|(_, series)| series.is_none())
+        .map(|(meeting, _)| *meeting)
+        .collect();
+    take_back(tx, person, &once).await?;
+    for series in ahead.iter().filter_map(|(_, series)| *series) {
+        savepoint(tx).await?;
+        let written = cut(tx, series, Timestamp::now()).await;
+        kept(tx, written).await?;
+    }
     act_as(tx, me).await
+}
+
+/// Someone came into the chat: the set meetings that are yet to begin are a Termin in their calendar too, a repeating
+/// one from its next time on.
+pub(crate) async fn joined(
+    tx: &mut RequestTransaction,
+    chat: Uuid,
+    person: Uuid,
+) -> Result<(), ApiError> {
+    type Row = (
+        Uuid,
+        Option<Uuid>,
+        String,
+        Uuid,
+        Option<String>,
+        String,
+        Option<SqlJson<Value>>,
+    );
+    let ahead: Vec<Row> = sqlx::query_as("SELECT m.id,m.series,m.title,m.created_by,CASE WHEN c.kind='group' THEN c.name END,to_jsonb(m.starts)#>>'{}',m.rule FROM chat_meetings m JOIN chats c ON c.id=m.chat_id WHERE m.chat_id=$1 AND m.ended IS NULL AND (m.starts>clock_timestamp() OR m.series IS NOT NULL AND m.begun IS NULL) ORDER BY m.starts")
+        .bind(chat)
+        .fetch_all(tx.connection())
+        .await?;
+    if ahead.is_empty() {
+        return Ok(());
+    }
+    let known = chat::names(tx).await?;
+    if !known.contains_key(&person) {
+        return Ok(());
+    }
+    let me = tx.session.id;
+    act_as(tx, person).await?;
+    for (meeting, series, title, by, group, starts, rule) in ahead {
+        let starts: Timestamp = starts.parse().map_err(|_| invalid())?;
+        let text = described(group.as_deref(), known.get(&by).map_or("", String::as_str));
+        savepoint(tx).await?;
+        let written = match series.zip(rule) {
+            None => stand(tx, (chat, meeting, person), (&title, &text), starts).await,
+            // From the next time of the rule: what has passed, after a server that was off, is not theirs.
+            Some((series, rule)) => match first_from(&rule.0, starts.max(Timestamp::now())) {
+                Some((at, ..)) => {
+                    follow_on(tx, (chat, series, person), (&title, &text), at, &rule.0).await
+                }
+                None => Ok(()),
+            },
+        };
+        kept(tx, written).await?;
+    }
+    act_as(tx, me).await
+}
+
+/// The series from its time at `starts` on, for who has none of it that reaches that far. An earlier one of theirs, cut
+/// short or taken out, keeps its place; this one gets an id of its own then.
+async fn follow_on(
+    tx: &mut RequestTransaction,
+    (chat, series, person): (Uuid, Uuid, Uuid),
+    (title, text): (&str, &str),
+    starts: Timestamp,
+    rule: &Value,
+) -> Result<(), ApiError> {
+    let held = copies(tx, series, true)
+        .await?
+        .iter()
+        .any(|row| time_at(&row["payload"], starts).is_some());
+    let Some(rule) = from_next(rule, starts).filter(|_| !held) else {
+        return Ok(());
+    };
+    let taken: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM inbox_calendar_events WHERE id=$1)")
+            .bind(id(series, person))
+            .fetch_one(tx.connection())
+            .await?;
+    let zone = rule["timezone"].as_str().unwrap_or("UTC").to_owned();
+    let under = taken.then(Uuid::new_v4);
+    put(
+        tx,
+        (chat, series, person),
+        under,
+        (title, text),
+        &zone,
+        starts,
+        Some(&rule),
+    )
+    .await
 }
 
 /// Says in each meeting row of the list, for the caller, where their Termin stands (`date`), or `null`.
@@ -540,17 +896,36 @@ pub(crate) async fn mark(
     let by_event: HashMap<Uuid, usize> = meetings
         .iter()
         .enumerate()
-        .filter(|(_, row)| !row["starts"].is_null())
+        .filter(|(_, row)| !row["starts"].is_null() && row["series"].is_null())
         .filter_map(|(at, row)| Some((id(row["id"].as_str()?.parse().ok()?, me), at)))
         .collect();
     let standing: Vec<(Uuid, Uuid)> = sqlx::query_as("SELECT id,calendar_id FROM inbox_calendar_events WHERE id=ANY($1) AND NOT coalesce((payload->>'_trashed')::boolean,false)")
         .bind(by_event.keys().copied().collect::<Vec<_>>())
         .fetch_all(tx.connection())
         .await?;
-    let standing: HashMap<usize, (Uuid, Uuid)> = standing
+    let mut standing: HashMap<usize, (Uuid, Uuid)> = standing
         .into_iter()
         .filter_map(|(event, calendar)| Some((*by_event.get(&event)?, (calendar, event))))
         .collect();
+    for (at, row) in meetings.iter().enumerate() {
+        let series: Option<Uuid> = row["series"].as_str().and_then(|one| one.parse().ok());
+        let starts: Option<Timestamp> = row["starts"].as_str().and_then(|one| one.parse().ok());
+        let Some((series, starts)) = series.zip(starts) else {
+            continue;
+        };
+        let held = copies(tx, series, false).await?.into_iter().find(|copy| {
+            let payload = &copy["payload"];
+            if !repeats(payload) {
+                return begins(payload) == Some(starts);
+            }
+            time_at(payload, starts)
+                .is_some_and(|(key, _)| payload["_exceptions"][key]["cancelled"] != true)
+        });
+        let place = |name: &str| held.as_ref()?[name].as_str()?.parse().ok();
+        if let Some(pair) = place("calendar_id").zip(place("id")) {
+            standing.insert(at, pair);
+        }
+    }
     for (at, row) in meetings.iter_mut().enumerate() {
         row["date"] = standing.get(&at).map_or(
             Value::Null,
@@ -580,6 +955,7 @@ mod tests {
             (chat, meeting, person),
             ("Besprechung", "Angesetzt von Anna.", "Europe/Zurich"),
             starts,
+            None,
         )
         .map_err(|refused| refused.1)
         .unwrap();
@@ -595,6 +971,7 @@ mod tests {
             (chat, meeting, person),
             ("Plan", "", "Nirgendwo/Nie"),
             starts,
+            None,
         )
         .map_err(|refused| refused.1)
         .unwrap();

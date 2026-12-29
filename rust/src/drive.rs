@@ -366,9 +366,9 @@ pub async fn changes(
     }
     let hidden =
         tx.session.device.phone_like() && !tx.session.capabilities.iter().any(|v| v == "photos");
-    let items:Vec<SqlJson<Value>>=sqlx::query_scalar("SELECT (to_jsonb(f)-'data_owner'-'owner_user_id'-'owner_project_id')||jsonb_build_object('can_write',coalesce(lumen_data_role(data_owner) IN ('manager','editor'),false) OR family IN(SELECT family FROM lumen_drive_shared_families(true))) FROM files f WHERE purpose='user' AND current AND family=ANY($1) AND (NOT $2 OR NOT lumen_photo_contains(data_owner,folder_id))")
+    let items:Vec<SqlJson<Value>>=sqlx::query_scalar("SELECT (to_jsonb(f)-'data_owner'-'owner_user_id'-'owner_project_id')||jsonb_build_object('can_write',coalesce(lumen_data_role(data_owner) IN ('manager','editor'),false) OR family IN(SELECT family FROM lumen_drive_shared_families(true))) FROM files f WHERE purpose='user' AND current AND family=ANY($1) AND (NOT $2 OR (folder_id=ANY(ARRAY(SELECT lumen_photo_folders()))) IS NOT TRUE)")
         .bind(families).bind(hidden).fetch_all(tx.connection()).await?;
-    let dirs:Vec<SqlJson<Value>>=sqlx::query_scalar("SELECT (to_jsonb(f)-'data_owner'-'owner_user_id'-'owner_project_id')||jsonb_build_object('can_write',coalesce(lumen_data_role(data_owner) IN ('manager','editor'),false) OR id IN(SELECT id FROM lumen_drive_shared_folders(true))) FROM file_folders f WHERE id=ANY($1) AND (NOT $2 OR NOT lumen_photo_contains(data_owner,id))")
+    let dirs:Vec<SqlJson<Value>>=sqlx::query_scalar("SELECT (to_jsonb(f)-'data_owner'-'owner_user_id'-'owner_project_id')||jsonb_build_object('can_write',coalesce(lumen_data_role(data_owner) IN ('manager','editor'),false) OR id IN(SELECT id FROM lumen_drive_shared_folders(true))) FROM file_folders f WHERE id=ANY($1) AND (NOT $2 OR (id=ANY(ARRAY(SELECT lumen_photo_folders()))) IS NOT TRUE)")
         .bind(folders).bind(hidden).fetch_all(tx.connection()).await?;
     tx.commit().await?;
     Ok(Json(
@@ -983,7 +983,7 @@ pub(crate) async fn pictures(
     };
     let ids: Vec<Uuid> = rows.iter().filter_map(id).collect();
     let images = sqlx::query(r#"SELECT f.id,f.name,p.file_id IS NOT NULL AS photo FROM files f
-        LEFT JOIN photos p ON p.file_id=f.id AND lumen_photo_contains(f.data_owner,f.folder_id)
+        LEFT JOIN photos p ON p.file_id=f.id AND f.folder_id=ANY(ARRAY(SELECT lumen_photo_folders()))
         WHERE f.id=ANY($1) AND f.current AND NOT f.trashed AND f.purpose='user' AND f.mime LIKE 'image/%'
         AND (p.file_id IS NOT NULL OR f.mime IN ('image/png','image/jpeg','image/webp','image/gif'))"#)
         .bind(ids)

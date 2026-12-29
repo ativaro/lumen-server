@@ -1,6 +1,6 @@
 //! iTIP import preserves the original document and requires an exact local revision.
 use crate::{
-    access::Database,
+    access::{Database, RequestTransaction},
     api::ApiError,
     calendar_events::{self as events, Event},
     calendar_ical::{moment, property},
@@ -11,11 +11,13 @@ use axum::{
     extract::{Path, State},
     http::{HeaderMap, Method, StatusCode},
 };
-use jiff::{Timestamp, civil::Date, tz::TimeZone};
+use icalendar::parser::{Component, Property};
+use jiff::{SignedDuration, Timestamp, civil::Date, tz::TimeZone};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::types::Json as SqlJson;
+use std::collections::{BTreeMap, HashSet};
 use tokio::io::{AsyncSeekExt, AsyncWriteExt};
 use uuid::Uuid;
 
@@ -26,6 +28,51 @@ const INVALID: ApiError = ApiError(
 const CHANGED: ApiError = ApiError(
     StatusCode::CONFLICT,
     "UID, Absender oder Terminstand passen nicht zur Einladung. Es wurde nichts geändert.",
+);
+const fn refused(sentence: &'static str) -> ApiError {
+    ApiError(StatusCode::UNPROCESSABLE_ENTITY, sentence)
+}
+const SEVERAL: ApiError = refused(
+    "Diese Datei enthält mehrere Termine, etwa eine Serie mit verschobenen Malen. Das kann Lumen noch nicht übernehmen.",
+);
+const ONE_TIME: ApiError = refused(
+    "Diese Datei betrifft nur ein einzelnes Mal einer Serie. Das kann Lumen noch nicht übernehmen: dieses Mal im Kalender selbst ändern.",
+);
+const SKIPPED: ApiError = refused(
+    "Diese Serie hat ausgelassene oder zusätzliche Male. Das kann Lumen noch nicht übernehmen: die Termine selbst eintragen.",
+);
+const RULE: ApiError = refused(
+    "Diese Wiederholung kann Lumen noch nicht übernehmen, etwa „jeden zweiten Dienstag im Monat“. Die Termine selbst eintragen.",
+);
+const ZONE: ApiError = refused(
+    "Die Datei nennt eine unbekannte Zeitzone, ohne deren Regeln mitzuschicken. Den Termin selbst eintragen.",
+);
+const CLOCK: ApiError = refused(
+    "Diese Serie läuft in einer Zeitzone, deren Uhr anders geht als deine. Das kann Lumen noch nicht übernehmen: die Termine selbst eintragen.",
+);
+const fn kept(sentence: &'static str) -> ApiError {
+    ApiError(StatusCode::CONFLICT, sentence)
+}
+const NOT_NEWER: ApiError =
+    kept("Diese Datei ist nicht neuer als der Stand im Kalender. Es wurde nichts geändert.");
+const OWN_TIMES: ApiError = kept(
+    "Einzelne Male dieser Serie sind hier schon geändert. Die neue Datei würde das überschreiben, darum wurde nichts geändert.",
+);
+const THERE: ApiError = kept(
+    "Dieser Termin steht schon in diesem Kalender. Zum Ändern den Termin öffnen und die Datei dort übernehmen.",
+);
+const THERE_OTHERS: ApiError = kept(
+    "Dieser Termin steht schon in diesem Kalender. Die Datei dort übernehmen kann nur, wer ihn eingetragen hat.",
+);
+const IN_BIN: ApiError =
+    kept("Dieser Termin liegt im Papierkorb dieses Kalenders. Dort zuerst wiederherstellen.");
+const IN_BIN_OTHERS: ApiError = kept(
+    "Dieser Termin liegt im Papierkorb dieses Kalenders. Die Datei dort übernehmen kann nur, wer ihn eingetragen hat.",
+);
+const GONE: ApiError =
+    kept("Dieser Termin liegt schon im Papierkorb dieses Kalenders. Es gibt nichts zu ändern.");
+const NOT_THERE: ApiError = kept(
+    "In diesem Kalender stammt kein Termin aus dieser Einladung. Einen selbst oder von Lumen eingetragenen Termin dort selbst löschen.",
 );
 
 #[derive(Deserialize)]
@@ -273,7 +320,12 @@ fn date(value: &str) -> Result<String, ApiError> {
         .map(|d| d.to_string())
         .map_err(|_| INVALID)
 }
-fn parse(raw: &str) -> Result<(Option<Event>, Value), ApiError> {
+/// The file as it reads for this person: her time zone, and her own addresses first among many invitees.
+fn parse(
+    raw: &str,
+    person: &str,
+    own: &HashSet<String>,
+) -> Result<(Option<Event>, Value), ApiError> {
     if raw.is_empty() || raw.chars().count() > 262144 || raw.contains('\0') {
         return Err(INVALID);
     }
@@ -283,7 +335,10 @@ fn parse(raw: &str) -> Result<(Option<Event>, Value), ApiError> {
     for line in unfolded.lines() {
         if line.to_ascii_uppercase().starts_with("BEGIN:") {
             depth += 1;
-            count += 1;
+            // The count bounds the rules of zones that are worked through, not the times a cancellation names.
+            let time = ["BEGIN:VEVENT", "BEGIN:VALARM"]
+                .contains(&line.trim_end().to_ascii_uppercase().as_str());
+            count += usize::from(!time);
         }
         if depth > 12 || count > 12 {
             return Err(INVALID);
@@ -300,22 +355,40 @@ fn parse(raw: &str) -> Result<(Option<Event>, Value), ApiError> {
         return Err(INVALID);
     }
     let root = &roots[0];
-    let parts = root
-        .components
-        .iter()
-        .filter(|v| v.name.as_str().eq_ignore_ascii_case("VEVENT"))
-        .collect::<Vec<_>>();
-    if parts.len() != 1 {
-        return Err(INVALID);
-    }
-    let part = parts[0];
-    let field = |name| property(part, name).map_err(|_| INVALID);
-    let text = |name| field(name).map(|p| p.map(|p| p.val.as_str()).unwrap_or(""));
     let method = property(root, "METHOD")
         .map_err(|_| INVALID)?
         .map(|p| p.val.as_str())
         .unwrap_or("PUBLISH")
         .to_ascii_uppercase();
+    let parts = root
+        .components
+        .iter()
+        .filter(|v| v.name.as_str().eq_ignore_ascii_case("VEVENT"))
+        .collect::<Vec<_>>();
+    let part = match parts[..] {
+        [] => return Err(INVALID),
+        [part] => part,
+        // A cancellation of a series with moved times names those beside the series itself: the series goes.
+        _ => {
+            let mut whole = parts
+                .iter()
+                .filter(|part| matches!(property(part, "RECURRENCE-ID"), Ok(None)));
+            match (whole.next(), whole.next()) {
+                (Some(series), None)
+                    if method == "CANCEL"
+                        && parts.iter().all(|other| {
+                            matches!((property(series, "UID"), property(other, "UID")),
+                                (Ok(Some(a)), Ok(Some(b))) if a.val.as_str() == b.val.as_str())
+                        }) =>
+                {
+                    *series
+                }
+                _ => return Err(SEVERAL),
+            }
+        }
+    };
+    let field = |name| property(part, name).map_err(|_| INVALID);
+    let text = |name| field(name).map(|p| p.map(|p| p.val.as_str()).unwrap_or(""));
     let uid = text("UID")?;
     let sequence = text("SEQUENCE")?;
     let sequence = if sequence.is_empty() {
@@ -338,9 +411,6 @@ fn parse(raw: &str) -> Result<(Option<Event>, Value), ApiError> {
         .iter()
         .filter(|p| p.name.as_str().eq_ignore_ascii_case("ATTENDEE"))
         .collect::<Vec<_>>();
-    if people.len() > 100 {
-        return Err(INVALID);
-    }
     let mut meta =
         json!({"uid":uid,"organizer":organizer,"sequence":sequence,"method":method,"ics":raw});
     if method == "REPLY" {
@@ -370,16 +440,65 @@ fn parse(raw: &str) -> Result<(Option<Event>, Value), ApiError> {
     {
         return Err(INVALID);
     }
-    for name in ["RECURRENCE-ID", "EXRULE", "RDATE", "EXDATE"] {
-        if field(name)?.is_some() {
-            return Err(INVALID);
-        }
+    // A file about one time of a series is not about the series: cancelling that time must not take all of them.
+    if field("RECURRENCE-ID")?.is_some() {
+        return Err(ONE_TIME);
+    }
+    let event = appointment(root, part, &people, person, own);
+    // A cancellation only has to say which appointment it takes away: its times are there to be shown.
+    if method == "CANCEL" {
+        return Ok((event.ok(), meta));
+    }
+    Ok((Some(event?), meta))
+}
+
+fn zone_name<'a>(of: &'a Property<'_>) -> Option<&'a str> {
+    of.params
+        .iter()
+        .find(|p| p.key.as_str().eq_ignore_ascii_case("TZID"))
+        .and_then(|p| p.val.as_ref())
+        .map(|v| v.as_str())
+}
+
+/// Whether two zones show the same time for a year from `from` on. Hour by hour: after the last change of a zone
+/// read from a file, jiff names that change again and again, so its changes are not walked.
+fn same_clock(a: &TimeZone, b: &TimeZone, from: Timestamp) -> bool {
+    (0..366 * 24).all(|hour| {
+        from.checked_add(SignedDuration::from_hours(hour))
+            .is_ok_and(|at| a.to_offset(at) == b.to_offset(at))
+    })
+}
+
+/// The appointment a file describes, as Lumen keeps one.
+fn appointment(
+    root: &Component<'_>,
+    part: &Component<'_>,
+    people: &[&Property<'_>],
+    person: &str,
+    own: &HashSet<String>,
+) -> Result<Event, ApiError> {
+    let field = |name| property(part, name).map_err(|_| INVALID);
+    let text = |name| field(name).map(|p| p.map(|p| p.val.as_str()).unwrap_or(""));
+    if part.properties.iter().any(|p| {
+        ["EXRULE", "RDATE", "EXDATE"]
+            .iter()
+            .any(|name| p.name.as_str().eq_ignore_ascii_case(name))
+    }) {
+        return Err(SKIPPED);
     }
     if field("DTEND")?.is_some() && field("DURATION")?.is_some() {
         return Err(INVALID);
     }
     let start_property = field("DTSTART")?.ok_or(INVALID)?;
     let zones = crate::calendar_timezone::embedded(root, 2100).map_err(|_| INVALID)?;
+    if [Some(start_property), field("DTEND")?]
+        .into_iter()
+        .flatten()
+        .filter_map(zone_name)
+        .any(|name| !zones.contains_key(name) && TimeZone::get(name).is_err())
+    {
+        return Err(ZONE);
+    }
     let start = moment(start_property, &zones).map_err(|_| INVALID)?;
     let end = if let Some(value) = field("DTEND")? {
         moment(value, &zones).map_err(|_| INVALID)?
@@ -398,22 +517,40 @@ fn parse(raw: &str) -> Result<(Option<Event>, Value), ApiError> {
     } else {
         return Err(INVALID);
     };
-    let timezone = start_property
-        .params
-        .iter()
-        .find(|p| p.key.as_str().eq_ignore_ascii_case("TZID"))
-        .and_then(|p| p.val.as_ref())
-        .map(|v| v.as_str())
-        .unwrap_or("UTC");
+    let named = zone_name(start_property).unwrap_or("UTC");
+    // Outlook calls zones its own way ("W. Europe Standard Time") and sends their rules along: such an appointment
+    // is kept in her zone, at the same moment.
+    let theirs = zones.get(named).filter(|_| TimeZone::get(named).is_err());
+    let timezone = if theirs.is_some() { person } else { named };
     let zone = TimeZone::get(timezone).map_err(|_| INVALID)?;
-    let mut rule = std::collections::BTreeMap::new();
+    let value = |at: &crate::calendar_ical::Moment| -> Result<String, ApiError> {
+        let value = at.value().map_err(|_| INVALID)?;
+        Ok(match value.parse::<Timestamp>() {
+            Ok(stamp) if theirs.is_some() => events::json_time(stamp, zone.to_offset(stamp)),
+            _ => value,
+        })
+    };
+    let (starts, ends) = (value(&start)?, value(&end)?);
+    let begins = match starts.parse::<Timestamp>() {
+        Ok(stamp) => zone.to_datetime(stamp),
+        Err(_) => starts.parse::<Date>().map_err(|_| INVALID)?.at(0, 0, 0, 0),
+    };
+    if let (Some(theirs), Ok(from)) = (theirs, starts.parse::<Timestamp>())
+        && field("RRULE")?.is_some()
+        && !same_clock(theirs, &zone, from)
+    {
+        return Err(CLOCK);
+    }
+    let mut rule = BTreeMap::new();
     if let Some(value) = field("RRULE")? {
         for piece in value.val.as_str().split(';') {
-            let (key, value) = piece.split_once('=').ok_or(INVALID)?;
-            if !matches!(key, "FREQ" | "INTERVAL" | "BYDAY" | "COUNT" | "UNTIL")
-                || rule.insert(key, value).is_some()
+            let (key, value) = piece.split_once('=').ok_or(RULE)?;
+            if !matches!(
+                key,
+                "FREQ" | "INTERVAL" | "BYDAY" | "COUNT" | "UNTIL" | "WKST" | "BYMONTHDAY"
+            ) || rule.insert(key, value).is_some()
             {
-                return Err(INVALID);
+                return Err(RULE);
             }
         }
     }
@@ -435,12 +572,25 @@ fn parse(raw: &str) -> Result<(Option<Event>, Value), ApiError> {
                     ["MO", "TU", "WE", "TH", "FR", "SA", "SU"]
                         .iter()
                         .position(|d| *d == s)
-                        .ok_or(INVALID)
+                        .ok_or(RULE)
                 })
                 .collect::<Result<Vec<_>, _>>()
         })
         .transpose()?
         .unwrap_or_default();
+    let interval = number("INTERVAL", 1)?;
+    // Where a week begins matters only when weeks are skipped and a listed day is not the one the series begins on.
+    // The day of the month says nothing new when it is that day.
+    let first = begins.weekday().to_monday_zero_offset() as usize;
+    if rule.get("WKST").is_some_and(|day| *day != "MO")
+        && interval > 1
+        && weekdays.iter().any(|day| *day != first)
+        || rule
+            .get("BYMONTHDAY")
+            .is_some_and(|day| frequency != "monthly" || day.parse() != Ok(begins.day()))
+    {
+        return Err(RULE);
+    }
     let until = rule
         .get("UNTIL")
         .map(|value| {
@@ -459,19 +609,80 @@ fn parse(raw: &str) -> Result<(Option<Event>, Value), ApiError> {
             )
             .parse::<Timestamp>()
             .map_err(|_| INVALID)?;
+            // The last moment a time of the series may begin: the last day whose beginning is not after it.
             let local = zone.to_datetime(stamp);
-            if local.time() != jiff::civil::time(23, 59, 59, 0) {
-                return Err(INVALID);
-            }
-            Ok(local.date().to_string())
+            let last = if local.time() < begins.time() {
+                local.date().yesterday().map_err(|_| INVALID)?
+            } else {
+                local.date()
+            };
+            Ok(last.to_string())
         })
         .transpose()?;
+    let mut invited = people
+        .iter()
+        .map(|p| address(p.val.as_str()))
+        .collect::<Result<Vec<_>, _>>()?;
+    // Lumen keeps 100 names, hers first; the file stays whole beside the appointment.
+    if invited.len() > 100 {
+        invited.sort_by_key(|name| !own.contains(&name.to_lowercase()));
+        invited.truncate(100);
+    }
     let body = json!({"id":Uuid::new_v4(),"title":if text("SUMMARY")?.is_empty(){"Termin"}else{text("SUMMARY")?},
-        "start":start.value().map_err(|_|INVALID)?,"end":end.value().map_err(|_|INVALID)?,"description":text("DESCRIPTION")?,"location":text("LOCATION")?,"repeat":frequency,"timezone":timezone,
-        "attendees":people.iter().map(|p|address(p.val.as_str())).collect::<Result<Vec<_>,_>>()?,
-        "recurrence":{"interval":number("INTERVAL",1)?,"weekdays":weekdays,"count":rule.get("COUNT").map(|v|v.parse::<i64>().map_err(|_|INVALID)).transpose()?,"until":until}});
+        "start":starts,"end":ends,"description":text("DESCRIPTION")?,"location":text("LOCATION")?,"repeat":frequency,"timezone":timezone,
+        "attendees":invited,
+        "recurrence":{"interval":interval,"weekdays":weekdays,"count":rule.get("COUNT").map(|v|v.parse::<i64>().map_err(|_|INVALID)).transpose()?,"until":until}});
     let event: Event = serde_json::from_value(body).map_err(|_| INVALID)?;
-    Ok((Some(event.normalized().map_err(|_| INVALID)?), meta))
+    event.normalized().map_err(|_| INVALID)
+}
+
+/// When a file was written: with its SEQUENCE this says which of two files of one appointment is the newer one.
+/// Of several blocks the newest one counts.
+fn written(ics: &str) -> String {
+    icalendar::parser::unfold(ics)
+        .lines()
+        .filter_map(|line| line.strip_prefix("DTSTAMP:"))
+        .max()
+        .unwrap_or_default()
+        .to_owned()
+}
+
+/// `parse` with the zone and the mail addresses of who asks.
+async fn read(tx: &mut RequestTransaction, raw: &str) -> Result<(Option<Event>, Value), ApiError> {
+    let zone = crate::notification_delivery::settings(tx)
+        .await?
+        .zone()
+        .to_owned();
+    let own = crate::inbox_recipients::own_addresses(tx).await?;
+    parse(raw, &zone, &own)
+}
+
+/// Whether a series that "this and following" has split no longer runs as the file taken last says. Its later times go on
+/// in a row of their own, or are deleted: a newer file would run them twice or bring them back.
+async fn reshaped(
+    tx: &mut RequestTransaction,
+    calendar: Uuid,
+    id: Uuid,
+    stands: &Value,
+    origin: &Value,
+) -> Result<bool, ApiError> {
+    let split = stands["_series_parent"].is_string()
+        || sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM inbox_calendar_events WHERE calendar_id=$1 AND payload->>'_series_parent'=$2)")
+            .bind(calendar)
+            .bind(id.to_string())
+            .fetch_one(tx.connection())
+            .await?;
+    if !split {
+        return Ok(false);
+    }
+    let rule = |event: Event| {
+        let payload = event.payload()?.2;
+        Ok::<_, ApiError>([payload["repeat"].clone(), payload["recurrence"].clone()])
+    };
+    let stands = rule(Event::from_payload(stands, id, 1)?)?;
+    // A file that can no longer be read for her cannot vouch for the series.
+    let said = read(tx, origin["ics"].as_str().unwrap_or_default()).await;
+    Ok(said.ok().and_then(|(event, _)| rule(event?).ok()) != Some(stands))
 }
 
 pub(crate) async fn preview(
@@ -479,8 +690,8 @@ pub(crate) async fn preview(
     headers: HeaderMap,
     Json(body): Json<Document>,
 ) -> Result<Json<Value>, ApiError> {
-    let tx = shared::begin(&db, &headers, &Method::POST).await?;
-    let (event, mut meta) = parse(&body.ics)?;
+    let mut tx = shared::begin(&db, &headers, &Method::POST).await?;
+    let (event, mut meta) = read(&mut tx, &body.ics).await?;
     meta.as_object_mut().ok_or(INVALID)?.remove("ics");
     meta["event"] = serde_json::to_value(event).map_err(|_| INVALID)?;
     tx.commit().await?;
@@ -496,8 +707,8 @@ pub(crate) async fn import(
     if body.revision < 0 {
         return Err(INVALID);
     }
-    let (event, meta) = parse(&body.ics)?;
     let mut tx = shared::begin(&db, &headers, &Method::POST).await?;
+    let (event, meta) = read(&mut tx, &body.ics).await?;
     shared::guard(&mut tx, calendar, Access::Write, false).await?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
         .bind(format!(
@@ -571,35 +782,59 @@ pub(crate) async fn import(
             || old["revision"] != body.revision
             || origin["uid"] != meta["uid"]
             || origin["organizer"] != meta["organizer"]
-            || meta["sequence"].as_i64().unwrap_or(0) <= origin["sequence"].as_i64().unwrap_or(-1)
-            || old["payload"]["_exceptions"]
-                .as_object()
-                .is_some_and(|v| !v.is_empty())
         {
             return Err(CHANGED);
         }
+        let age = |meta: &Value, ics: &str| (meta["sequence"].as_i64().unwrap_or(0), written(ics));
+        if age(&meta, &body.ics) <= age(origin, origin["ics"].as_str().unwrap_or_default()) {
+            return Err(NOT_NEWER);
+        }
+        // A cancellation takes the whole series, changed times and all.
+        if meta["method"] != "CANCEL"
+            && (old["payload"]["_exceptions"]
+                .as_object()
+                .is_some_and(|v| !v.is_empty())
+                || reshaped(&mut tx, calendar, body.id, &old["payload"], origin).await?)
+        {
+            return Err(OWN_TIMES);
+        }
     } else {
-        if body.revision != 0 || meta["method"] == "CANCEL" {
-            return Err(CHANGED);
+        let found: Option<(bool, bool, bool)> = sqlx::query_as("SELECT coalesce((payload->>'_trashed')::boolean,false),coalesce((payload->>'_closed')::boolean,false),coalesce(creator_id=lumen_uid(),false) FROM inbox_calendar_events WHERE calendar_id=$1 AND payload->'_invitation'->>'uid'=$2 ORDER BY 1,2,3 DESC LIMIT 1").bind(calendar).bind(meta["uid"].as_str().ok_or(INVALID)?).fetch_optional(tx.connection()).await?;
+        if let Some((binned, closed, hers)) = found {
+            return Err(match (binned, meta["method"] == "CANCEL") {
+                (true, true) => GONE,
+                (true, false) if hers => IN_BIN,
+                (true, false) => IN_BIN_OTHERS,
+                // Changed from its first time on without the invitation: nobody can open that row.
+                (false, _) if closed => OWN_TIMES,
+                (false, _) if hers => THERE,
+                (false, _) => THERE_OTHERS,
+            });
         }
-        let duplicate:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM inbox_calendar_events WHERE calendar_id=$1 AND payload->'_invitation'->>'uid'=$2)").bind(calendar).bind(meta["uid"].as_str().ok_or(INVALID)?).fetch_one(tx.connection()).await?;
-        if duplicate {
+        if meta["method"] == "CANCEL" {
+            return Err(NOT_THERE);
+        }
+        if body.revision != 0 {
             return Err(CHANGED);
         }
     }
-    let mut event = event.ok_or(INVALID)?;
-    event.id = body.id;
-    event.revision = body.revision.max(1);
-    events::save(&mut tx, calendar, event, old.is_some()).await?;
-    let mut payload = events::row(&mut tx, calendar, body.id)
-        .await?
-        .ok_or(CHANGED)?["payload"]
-        .clone();
     if meta["method"] == "CANCEL" {
-        payload["_trashed"] = json!(true);
+        // Only into the bin: what stands in the appointment stays, her own changes with it.
+        events::move_to_bin(&mut tx, calendar, body.id, body.revision, false).await?;
+    } else {
+        let mut event = event.ok_or(INVALID)?;
+        event.id = body.id;
+        event.revision = body.revision.max(1);
+        // Her reminder and the mail it came from are hers, not the file's.
+        if let Some(old) = &old {
+            event.reminder_minutes = old["payload"]["reminder_minutes"].as_i64().unwrap_or(0);
+            event.source_id = old["payload"]["source_id"]
+                .as_str()
+                .and_then(|id| id.parse().ok());
+        }
+        events::save(&mut tx, calendar, event, old.is_some()).await?;
     }
-    payload["_invitation"] = meta;
-    let row:SqlJson<Value>=sqlx::query_scalar("UPDATE inbox_calendar_events SET payload=$2 WHERE id=$1 RETURNING to_jsonb(inbox_calendar_events)").bind(body.id).bind(SqlJson(payload)).fetch_one(tx.connection()).await?;
+    let row: SqlJson<Value> = sqlx::query_scalar("UPDATE inbox_calendar_events SET payload=jsonb_set(payload,'{_invitation}',$2) WHERE id=$1 RETURNING to_jsonb(inbox_calendar_events)").bind(body.id).bind(SqlJson(meta)).fetch_one(tx.connection()).await?;
     let value = events::public(&crate::drive::public_row(row), tx.session.id)?;
     tx.commit().await?;
     Ok(Json(value))

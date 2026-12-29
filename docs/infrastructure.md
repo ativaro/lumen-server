@@ -1712,6 +1712,14 @@ is known if a contact or account has exactly that name. An account only makes a 
 or, without one, by its exact name; its address is shown only where the request already carries it, and no
 “Look-alike sender” is derived from accounts.
 
+**What is not certain is said.** “Sender known” stands on a mail only if the sender check (`mail_sender`, the result
+stored with the mail) confirms the address; otherwise the request shows “Sender not checked”, also for the person's own
+address, and a request from a mail never shows “From you”. A request without a mail recorded by a run that had read
+foreign content, and whose words do not stand in a message the person wrote in that conversation, shows “Origin
+unknown” instead of “From you” or “Sender known” (`origin_unknown`, migration
+`497_wish_origin.sql`). Both are `checked.unconfirmed`. It changes what is shown, not what may be prepared: the rules
+below follow the address and name as before, and the plan waits for the permission as before.
+
 **Never a permission:** a request allows nothing, and its wording is data; recording it starts no run.
 
 **Working on it** (since 26.12.2026): for the person themselves and for a known sender, the run that records a

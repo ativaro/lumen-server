@@ -937,6 +937,8 @@ pub async fn add(
             // The first thing the new member reads is that they were added.
             let seq = note(&mut tx, chat, "added", Some(person), "").await?;
             enter(&mut tx, chat, person, false, seq - 1).await?;
+            crate::chat_meetings::lock(&mut tx, chat).await?;
+            crate::chat_meeting_dates::joined(&mut tx, chat, person).await?;
         }
     }
     tx.chat_announce(chat, None).await?;
@@ -1056,11 +1058,13 @@ pub async fn remove(
     }
     // Still a member here, so the meetings of the chat can be read: their Termine leave the calendar of the one who goes.
     crate::chat_meeting_dates::left(&mut tx, chat, person).await?;
+    let declined = crate::chat_meetings::said_no(&mut tx, chat, person).await?;
     sqlx::query("DELETE FROM chat_members WHERE chat_id=$1 AND user_id=$2")
         .bind(chat)
         .bind(person)
         .execute(tx.connection())
         .await?;
+    crate::chat_meetings::gone(&mut tx, declined, person).await?;
     if person != me {
         note(&mut tx, chat, "removed", Some(person), "").await?;
     }
@@ -1387,7 +1391,7 @@ async fn settle(tx: &mut RequestTransaction, chat: Uuid, what: Settle) -> Result
          WHERE user_id=lumen_uid() AND NOT (read AND resolved) AND (
             (source_key=$1 AND NOT EXISTS(SELECT 1 FROM waiting))
             OR (NOT $5 AND source_key=$2 AND NOT EXISTS(SELECT 1 FROM waiting WHERE named))
-            OR ($5 AND origin->>'kind'='chat' AND origin->>'id'=$4::uuid::text AND source_key='meeting:'||(origin->>'meeting'))
+            OR ($5 AND origin->>'kind'='chat' AND origin->>'id'=$4::uuid::text AND source_key LIKE 'meeting:'||(origin->>'meeting')||'%')
          ) RETURNING id"))
         .bind(format!("chat:{chat}"))
         .bind(format!("chat:{chat}:mention"))

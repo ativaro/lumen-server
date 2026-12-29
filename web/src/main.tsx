@@ -161,7 +161,9 @@ function Auth({ done, token = "", setup = "", recovery = "", note }: { done: () 
                 : tr("Willkommen zurück.")}
         </h2>
         <p>
-          {registering
+          {ready === false && restore.choice
+            ? tr("Lege dein persönliches Lumen-Konto an. Willst du eine Sicherung zurückholen, dann lege keines an.")
+            : registering
             ? tr("Lege dein persönliches Lumen-Konto an.")
             : recover
               ? tr("Danach wirst du überall abgemeldet, verbundene Geräte werden getrennt, zweiter Faktor und alte Codes verfallen; dein Tresor behält seine eigene Passphrase.")
@@ -606,9 +608,10 @@ function App() {
       if (keeps) languageUser(p.user.id);
       const [, reported] = await Promise.all([
         keeps && accountLanguage(signal),
-        (p.time_zone_missing || p.language_missing) && api<{timezone: string}>("/me/timezone", {
+        (p.time_zone_missing || p.language_missing || p.text_languages_missing) && api<{timezone: string}>("/me/timezone", {
           timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
           language: p.language_missing ? browserLanguage : undefined,
+          text_language: p.text_languages_missing ? navigator.language : undefined,
         }, "PUT", AbortSignal.any([signal, AbortSignal.timeout(4000)])).catch(() => undefined),
       ]);
       if (reported && reported.timezone) p.time_zone = reported.timezone;
@@ -1091,7 +1094,7 @@ function App() {
             else if(origin.kind==='inbox_message'){if(go('inbox'))setJump({id:origin.id,kind:origin.kind});}
             else if(origin.kind==='inbox_draft'){if(go('inbox'))setJump({id:origin.id,kind:origin.kind});}
             else if(origin.kind==='calendar_event'){if(go('inbox'))setJump({id:origin.id,kind:origin.kind,task:origin.item_id,occurrence:origin.occurrence});}
-            else if(go(({project:'projects',file:'files',note:'note',code_run:'code'} as Record<string,string>)[origin.kind])){
+            else if(go(({project:'projects',file:'files',note:'note',code_run:'code',household:'household'} as Record<string,string>)[origin.kind])){
               setJump({id:origin.id,kind:origin.kind,...(origin.kind==='project'&&origin.item_id?{task:origin.item_id}:{})});
             }
           }}/>);

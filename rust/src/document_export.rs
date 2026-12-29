@@ -283,7 +283,7 @@ async fn select(
 async fn export(
     db: &Database,
     proof: Proof,
-    actor: Actor,
+    mut actor: Actor,
     plan: Plan,
     operation: Uuid,
     selection: Selection,
@@ -304,6 +304,7 @@ async fn export(
         StatusCode::SERVICE_UNAVAILABLE,
         "Ein PDF-Auftrag läuft bereits. Bitte später erneut versuchen.",
     ))?;
+    let languages = crate::text_languages::of_person(actor.tx()).await?;
     actor.pause().await?;
     let probe = tokio::task::spawn_blocking(crate::file_content::scratch_file)
         .await
@@ -335,7 +336,8 @@ async fn export(
         }
         crate::pdf_codec::process(
             directory.path(),
-            &json!({"action":"export","pages":plan.pages,"ocr":plan.ocr,"dpi":plan.dpi}),
+            &json!({"action":"export","pages":plan.pages,"ocr":plan.ocr,"dpi":plan.dpi,
+                "languages":languages.as_str()}),
         )
         .await
     };

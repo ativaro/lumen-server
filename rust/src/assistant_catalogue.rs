@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 /// Tools that need a stored task, conversation or project chat are never offered here, nor those that need the turn of a
 /// Code project or the submission of an output (`needs: code` and `needs: output` in the contract: `outside`).
-const TASK_BOUND: [&str; 25] = [
+const TASK_BOUND: [&str; 26] = [
     "lumen_chat_write",
     "lumen_conversation_read",
     "lumen_wake",
@@ -22,6 +22,7 @@ const TASK_BOUND: [&str; 25] = [
     "lumen_drive_update",
     "lumen_computer_status",
     "lumen_computer_stop",
+    "lumen_computer_hand_over",
     "lumen_house_read",
     "lumen_house_call",
     "lumen_service_read",

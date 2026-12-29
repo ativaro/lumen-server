@@ -138,7 +138,7 @@ async page => {
     runs = [{ task: waitingTask, key: 'r2', message: null, created: at(21), state: 'waiting_approval', steps: 2, question: 'Hak „Terrasse“ ab.' }];
     await page.goto(origin + '/?app=chat&chat=' + chat);
     await page.getByRole('button', { name: 'Lumen öffnen' }).click();
-    const stored = page.locator('.approval-card pre.words[aria-label^="Projekt"]');
+    const stored = page.locator('.approval-card li', { has: page.locator('strong', { hasText: /^Projekt/ }) }).locator('pre.words');
     await stored.waitFor();
     assert((await stored.textContent()).includes(note), 'the card shows the notes exactly as they are stored');
     await stored.evaluate(box => { box.scrollTop = box.scrollHeight; });

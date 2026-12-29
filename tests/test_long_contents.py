@@ -231,6 +231,13 @@ def test_a_long_list_is_cut_before_it_reaches_the_server_process(monkeypatch, tm
                                                       idempotency_key=str(uuid4())))
         assert response.status_code == 200, response.text[:500]
 
+    # Test builds prove every row of a page against the row reader, which loads one whole text after the other
+    # (`LUMEN_TEST_TASK_PAGE`, scripts/test-server.sh): up to 30 MB. Here the list alone is measured. Off in both
+    # places: with the next request the gateway route (conftest) hands this environment on to the server.
+    monkeypatch.delenv("LUMEN_TEST_TASK_PAGE", raising=False)
+    rust_server.rust_env.pop("LUMEN_TEST_TASK_PAGE", None)
+    rust_server.rust_restart()
+
     def memory(name):
         status = Path(f"/proc/{rust_server.rust_pid()}/status").read_text()
         return int(re.search(rf"{name}:\s+(\d+) kB", status)[1])

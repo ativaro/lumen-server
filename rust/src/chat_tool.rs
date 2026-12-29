@@ -87,9 +87,10 @@ const CREATING: &str = "Not created yet: the person is asked to allow exactly th
 const MEETING: &str = "Not set yet: the person is asked to allow exactly this meeting, in this chat and at this time. It is set when she allows it. The run waits and you learn the outcome when it goes on. Do not make this call again.";
 const HALF_ANSWER: ApiError = ApiError(
     StatusCode::UNPROCESSABLE_ENTITY,
-    "Zum Antworten gehören genau id und coming, zum Ansetzen title und starts, nie beides. Nichts wurde vorgelegt.",
+    "Zum Antworten gehören genau id und coming, zum Absagen genau id und cancel, zum Ansetzen title und starts, nie zwei davon. Nichts wurde vorgelegt.",
 );
 const ANSWERING: &str = "Not answered yet: the person is asked to allow exactly this answer to this meeting. It counts when she allows it. The run waits and you learn the outcome when it goes on. Do not make this call again.";
+const CANCELLING: &str = "Not called off yet: the person is asked to allow exactly this, in this chat and for these times. It counts when she allows it. The run waits and you learn the outcome when it goes on. Do not make this call again.";
 const STILL_ON: &str = "A meeting is already on in this chat, so nobody was asked and nobody is rung again. She joins it in the chat.";
 const ASKED: &str = "Not sent yet: the person is asked to allow exactly this text, with the message it answers and the file. It is sent when she allows it. The run waits and you learn the outcome when it goes on. Do not make this call again.";
 
@@ -135,6 +136,11 @@ struct Meeting {
     /// Instead of the two, an answer to a meeting that is set in this chat: which one, and whether she comes.
     id: Option<Uuid>,
     coming: Option<bool>,
+    /// With `starts`: the meeting repeats, as a Termin of the calendar says it, in her zone.
+    repeat: Option<String>,
+    recurrence: Option<Value>,
+    /// With `id` alone: a repeating meeting is called off, "all" still to come or the one on a date (YYYY-MM-DD).
+    cancel: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -278,11 +284,18 @@ pub(crate) async fn execute(
             return Err(ONE_THING);
         }
         let name = chat::called(&mut call.request, chat, &known).await?;
-        let new = meeting.title.is_some() || meeting.starts.is_some();
-        return match (meeting.id, meeting.coming) {
-            (None, None) => new_meeting(call, receipt, (chat, &name), meeting, english).await,
-            (Some(id), Some(coming)) if !new => {
+        let new = meeting.title.is_some()
+            || meeting.starts.is_some()
+            || meeting.repeat.is_some()
+            || meeting.recurrence.is_some();
+        return match (meeting.id, meeting.coming, meeting.cancel.as_deref()) {
+            (None, None, None) => new_meeting(call, receipt, (chat, &name), meeting, english).await,
+            (Some(id), Some(coming), None) if !new => {
                 new_answer(call, receipt, (chat, &name), (id, coming), english).await
+            }
+            (Some(id), None, Some(cancel)) if !new => {
+                let day = off_day(cancel)?;
+                new_cancel(call, receipt, (chat, &name), (id, day), english).await
             }
             // Never on to a meeting of its own: without starts that would begin one and ring everybody.
             _ => Err(HALF_ANSWER),
@@ -430,7 +443,18 @@ async fn new_meeting(
         }
         None => None,
     };
-    let plan = meeting_card(tx, (chat, name), &title, starts, english).await?;
+    // A repeating one begins with the first time of its rule from what was asked for; her card names that day.
+    let (starts, rule) = match (&meeting.repeat, starts) {
+        (None, starts) if meeting.recurrence.is_none() => (starts, None),
+        (Some(repeat), Some(at)) => {
+            let zone = crate::notification_delivery::settings(tx).await?;
+            let (rule, first) =
+                chat_meetings::rule(at, repeat, meeting.recurrence.clone(), zone.zone())?;
+            (Some(first), Some(rule))
+        }
+        _ => return Err(NO_TIME),
+    };
+    let plan = meeting_card(tx, (chat, name), &title, (starts, rule.as_ref()), english).await?;
     crate::tool_approval::ask(call, receipt, &plan).await?;
     Ok(json!({"set": false, "status": MEETING}))
 }
@@ -441,7 +465,7 @@ async fn meeting_card(
     tx: &mut RequestTransaction,
     (chat, name): (Uuid, &str),
     title: &str,
-    starts: Option<jiff::Timestamp>,
+    (starts, rule): (Option<jiff::Timestamp>, Option<&Value>),
     english: bool,
 ) -> Result<Value, ApiError> {
     let say = |german: &str| crate::english::say(english, german);
@@ -454,6 +478,9 @@ async fn meeting_card(
         None => say("Sofort, und es klingelt bei allen im Chat."),
     };
     lines.push(json!({"label": say("Beginn"), "text": when}));
+    if let Some(rule) = rule {
+        lines.push(json!({"label": say("Wiederholung"), "text": repeated(rule, english)}));
+    }
     let guests = crate::chat_guests::listed(tx, chat).await?;
     let each = |field: &str| {
         guests
@@ -479,12 +506,135 @@ async fn meeting_card(
         json!({"title": say(&question), "body": say(body), "lines": lines, "guests": ids,
         "note": say("Mit deiner Erlaubnis steht die Besprechung in deinem Namen im Chat."),
         "chat": chat, "name": name, "together": true, "window": true,
-        "meeting": {"title": title, "starts": starts.map(|at| at.to_string())},
+        "meeting": {"title": title, "starts": starts.map(|at| at.to_string()), "repeat": rule.map(|rule| &rule["repeat"]),
+            "recurrence": rule.map(|rule| &rule["recurrence"]), "zone": rule.map(|rule| &rule["timezone"])},
         "notice": {"title": "Eine Besprechung wartet auf deine Erlaubnis", "body": format!("Lumen möchte eine Besprechung in „{name}“ ansetzen{more}. Offen bis {until}; ohne deine Erlaubnis entsteht sie nicht.", more = "{more}", until = "{until}")},
         "outcome": {"allowed": "she allowed it and the meeting stands in the chat. Do not set it again",
             "declined": "she declined; no meeting. Do not ask again unless she wants it",
             "expired": "no answer arrived within seven days; no meeting was set"}}),
     )
+}
+
+/// How often a repeating meeting is, the zone its hour is kept in and where it ends, as her card says it.
+fn repeated(rule: &Value, english: bool) -> String {
+    let say = |german: &str| crate::english::say(english, german);
+    let (one, many) = match rule["repeat"].as_str() {
+        Some("daily") => ("täglich", "alle {0} Tage"),
+        Some("weekly") => ("wöchentlich", "alle {0} Wochen"),
+        Some("monthly") => ("monatlich", "alle {0} Monate"),
+        _ => ("jährlich", "alle {0} Jahre"),
+    };
+    let recurrence = &rule["recurrence"];
+    let every = recurrence["interval"].as_i64().unwrap_or(1);
+    let mut text = if every == 1 {
+        say(one)
+    } else {
+        say(many).replace("{0}", &every.to_string())
+    };
+    let days: Vec<String> = recurrence["weekdays"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|day| {
+            ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"].get(usize::try_from(day.as_i64()?).ok()?)
+        })
+        .map(|day| say(day))
+        .collect();
+    if !days.is_empty() {
+        text = format!("{text}: {}", days.join(", "));
+    }
+    if let Some(count) = recurrence["count"].as_i64() {
+        text = format!(
+            "{text}, {}",
+            say("{0} Mal").replace("{0}", &count.to_string())
+        );
+    }
+    if let Some(until) = recurrence["until"]
+        .as_str()
+        .and_then(|until| until.parse::<jiff::civil::Date>().ok())
+    {
+        let until = until.strftime("%d.%m.%Y").to_string();
+        text = format!("{text}, {}", say("bis {0}").replace("{0}", &until));
+    }
+    format!("{text} ({})", rule["timezone"].as_str().unwrap_or("UTC"))
+}
+
+/// What `cancel` names: `None` for every time still to come, else the day of one.
+fn off_day(cancel: &str) -> Result<Option<jiff::civil::Date>, ApiError> {
+    match cancel {
+        "all" => Ok(None),
+        day => day.parse().map(Some).map_err(|_| NO_TIME),
+    }
+}
+
+/// Calling times of a repeating meeting off, prepared: nothing is called off before her yes.
+async fn new_cancel(
+    call: &mut ToolCall,
+    receipt: Uuid,
+    (chat, name): (Uuid, &str),
+    (meeting, day): (Uuid, Option<jiff::civil::Date>),
+    english: bool,
+) -> Result<Value, ApiError> {
+    let tx = &mut call.request;
+    crate::livekit::load().ok_or(chat_meetings::OFF)?;
+    let off = chat_meetings::callable(tx, meeting, day).await?;
+    if off.chat != chat {
+        return Err(chat_meetings::GONE);
+    }
+    let say = |german: &str| crate::english::say(english, german);
+    let mut lines = vec![json!({"label": say("Chat"), "text": name})];
+    if !off.title.is_empty() {
+        lines.push(json!({"label": say("Titel"), "text": off.title}));
+    }
+    let when = match day {
+        None if !off.once => say("Alle künftigen"),
+        _ => day_and_time(tx, off.at, english).await?,
+    };
+    lines.push(json!({"label": say("Fällt aus"), "text": when}));
+    let question = match day {
+        None if !off.once => format!("Alle künftigen Besprechungen in „{name}“ absagen?"),
+        _ => format!("Besprechung in „{name}“ an diesem Tag absagen?"),
+    };
+    let body = if off.once {
+        "Die Besprechung verschwindet aus den Kalendern aller im Chat."
+    } else {
+        "Die anderen bekommen eine Mitteilung, sofern sie den Chat nicht stumm geschaltet haben, und was ausfällt, verschwindet aus den Kalendern."
+    };
+    let plan = json!({"title": say(&question),
+        "body": say(body),
+        "lines": lines,
+        "note": say("Mit deiner Erlaubnis sagst du in deinem Namen ab."),
+        "chat": chat, "name": name, "together": true, "window": true,
+        "meeting": {"id": off.series, "cancel": day.map_or_else(|| "all".to_owned(), |day| day.to_string())},
+        "notice": {"title": "Eine Absage wartet auf deine Erlaubnis", "body": format!("Lumen möchte in „{name}“ eine Besprechung absagen{more}. Offen bis {until}; ohne deine Erlaubnis findet sie statt.", more = "{more}", until = "{until}")},
+        "outcome": {"allowed": "she allowed it and these times are called off. Do not call them off again",
+            "declined": "she declined; nothing was called off. Do not ask again unless she wants it",
+            "expired": "no answer arrived within seven days; nothing was called off"}});
+    crate::tool_approval::ask(call, receipt, &plan).await?;
+    Ok(json!({"cancelled": false, "status": CANCELLING}))
+}
+
+/// Her yes to calling times off (`carry`): only while she still may, and the day is still one that can be.
+async fn say_off(call: &mut ToolCall, plan: &Value, receipt: Uuid) -> Result<Value, ApiError> {
+    let live = crate::livekit::load().ok_or(chat_meetings::OFF)?;
+    let shown = &plan["meeting"];
+    let id = shown["id"].as_str().and_then(|id| id.parse::<Uuid>().ok());
+    let id = id.ok_or_else(invalid)?;
+    let day = off_day(shown["cancel"].as_str().ok_or_else(invalid)?)?;
+    let tx = &mut call.request;
+    let off = chat_meetings::callable(tx, id, day).await?;
+    let room = chat_meetings::call_off(tx, &off, day).await?;
+    if let Some(room) = room {
+        // Who is in the room of a time that is off early is put out; a room that cannot be closed stays until it empties.
+        let _ = live.call("DeleteRoom", room, json!({})).await;
+    }
+    let subject = match off.title.as_str() {
+        "" => plan["name"].as_str().unwrap_or_default(),
+        title => title,
+    };
+    let effect = json!({"line": {"what": "Besprechung absagen", "subject": beginning(subject)}});
+    crate::tool_approval::effect(tx, receipt, effect).await?;
+    Ok(json!({"done": true}))
 }
 
 /// A meeting's day and time as her cards say it, in her zone.
@@ -1003,6 +1153,9 @@ async fn carry(call: &mut ToolCall) -> Result<Value, ApiError> {
         }
         (false, true, false, false, false) => chat_marks::set(tx, &plan, receipt).await?,
         (false, false, false, true, false) => make_group(call, &plan, receipt).await?,
+        (false, false, false, false, true) if plan["meeting"]["cancel"].is_string() => {
+            return say_off(call, &plan, receipt).await;
+        }
         (false, false, false, false, true) if plan["meeting"]["id"].is_string() => {
             return say_coming(call, &plan, receipt, renewed.as_deref()).await;
         }
@@ -1015,10 +1168,21 @@ async fn carry(call: &mut ToolCall) -> Result<Value, ApiError> {
             let starts = starts
                 .map(|at| at.parse().map_err(|_| invalid()))
                 .transpose()?;
+            // The rule as her card said it, from the first time it named.
+            let repeat = plan["meeting"]["repeat"].as_str();
+            let rule = match (repeat, starts) {
+                (Some(repeat), Some(at)) => {
+                    let zone = plan["meeting"]["zone"].as_str().ok_or_else(invalid)?;
+                    let recurrence = Some(plan["meeting"]["recurrence"].clone());
+                    Some(chat_meetings::rule(at, repeat, recurrence, zone)?.0)
+                }
+                _ => None,
+            };
             // Only with the company she saw, as a message goes only to the readers she saw.
             let english = crate::english::chosen(tx).await?;
             let name = plan["name"].as_str().unwrap_or_default();
-            let mut now = meeting_card(tx, (chat, name), title, starts, english).await?;
+            let set = (starts, rule.as_ref());
+            let mut now = meeting_card(tx, (chat, name), title, set, english).await?;
             if now["guests"] != plan["guests"] || renewed.as_deref() != plan["renewed"].as_str() {
                 now["renewed"] = now["guests"].clone();
                 crate::tool_approval::ask_again(call, &now).await?;
@@ -1026,7 +1190,7 @@ async fn carry(call: &mut ToolCall) -> Result<Value, ApiError> {
             }
             // One that somebody began meanwhile is not hers: nothing is written, and her card stays.
             let (_, already, failed) =
-                chat_meetings::open(tx, chat, title, starts, Some(receipt)).await?;
+                chat_meetings::open(tx, chat, title, set, Some(receipt)).await?;
             if already {
                 return Err(ALREADY_ON);
             }

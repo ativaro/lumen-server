@@ -399,10 +399,10 @@ async page => {
   const received=main.getByRole('region',{name:'Was dein Haus gemeldet hat'}).getByRole('article');
   await received.first().waitFor();
   assert((await received.first().innerText()).includes(busy),'What was received says it too: '+await received.first().innerText());
-  // Deleting declines the prepared steps of its runs that still wait for her and leaves a message that asks her: it says so before she does it.
+  // Deleting declines every question of its runs that is still open: it says so before she does it.
   await main.getByRole('button',{name:'Routine löschen'}).click();
   const sure=main.getByRole('alertdialog');
-  assert((await sure.innerText()).includes('Vorbereitete Schritte aus ihren Läufen, die noch auf deine Erlaubnis warten, werden abgelehnt. Andere offene Fragen, zum Beispiel vor dem Senden einer Nachricht, bleiben stehen.'),'The confirmation says what it declines: '+await sure.innerText());
+  assert((await sure.innerText()).includes('Alle offenen Fragen aus ihren Läufen gelten damit als abgelehnt.'),'The confirmation says what it declines: '+await sure.innerText());
   await sure.getByRole('button',{name:'Abbrechen'}).click();
   assert(errors.length===0,'No browser errors: '+errors.join(','));
   return {passed:true,created:posts.length,changed:puts.length,runOnce:tests.length,wakes:deletes.length};

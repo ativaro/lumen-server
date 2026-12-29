@@ -354,7 +354,7 @@ pub async fn library(
         held = Some(revision(&mut tx, device, None).await?);
         areas = Some(source_areas(&mut tx, device).await?);
     }
-    let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',id,'name',name,'mime',mime,'size',size,'created',created,'version',version,'sha256',sha256,'area',CASE WHEN lumen_photo_contains(data_owner,folder_id) OR purpose='photo_locked' THEN 'photos' WHEN purpose='note_asset' THEN 'notes' WHEN purpose='context' THEN 'tasks' WHEN purpose='task_result' THEN 'artifacts' ELSE 'drive' END) FROM files WHERE current AND NOT trashed AND mime=ANY($1) ORDER BY created DESC LIMIT 200")
+    let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',id,'name',name,'mime',mime,'size',size,'created',created,'version',version,'sha256',sha256,'area',CASE WHEN folder_id=ANY(ARRAY(SELECT lumen_photo_folders())) OR purpose='photo_locked' THEN 'photos' WHEN purpose='note_asset' THEN 'notes' WHEN purpose='context' THEN 'tasks' WHEN purpose='task_result' THEN 'artifacts' ELSE 'drive' END) FROM files WHERE current AND NOT trashed AND mime=ANY($1) ORDER BY created DESC LIMIT 200")
         .bind(AUDIO_MIMES)
         .fetch_all(tx.connection())
         .await?;
@@ -591,13 +591,13 @@ pub async fn upload(
     .map_err(|_| crate::file_storage::UNAVAILABLE)?
     {
         let chunk = chunk.map_err(|_| invalid())?;
-        size += chunk.len() as u64;
-        if size > most {
+        if chunk.len() as u64 > most - size {
             return Err(ApiError(
                 StatusCode::INSUFFICIENT_STORAGE,
                 "Der Verarbeitungs- oder Zielspeicher ist voll.",
             ));
         }
+        size += chunk.len() as u64;
         file.write_all(&chunk).await.map_err(full)?;
     }
     if size == 0 {

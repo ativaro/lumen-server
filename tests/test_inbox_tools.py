@@ -116,6 +116,50 @@ def test_mail_view_and_attachment_text_come_from_the_selected_message(imap_serve
         invoke(task_for(stranger), 'lumen_inbox_read', dict(area='mail', resource=str(row['reference_id'])))
 
 
+@pytest.mark.parametrize('mime,given,listed', [('text/calendar', None, 'einladung.ics'), ('application/ics', 'invite.ics', 'invite.ics')])
+def test_a_run_reads_an_invitation_and_proposes_the_appointment_with_the_tools_it_has(imap_server, rust_server, monkeypatch, tmp_path, mime, given, listed):
+    import native_worker
+    from test_rust_mail_body import leaf
+    from test_taskexec import submit
+    from test_taskexec_tools import call, run, value
+    plain = b'Come to the parents evening.'
+    invitation = (b'BEGIN:VCALENDAR\r\nVERSION:2.0\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\nUID:parents@example.invalid\r\n'
+        b'DTSTART;TZID=Europe/Zurich:20261110T190000\r\nDTEND;TZID=Europe/Zurich:20261110T200000\r\n'
+        b'SUMMARY:Elternabend\r\nORGANIZER:mailto:erika@example.invalid\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n')
+    imap_server['messages'] = {1: b'From: Erika <erika@example.invalid>\r\nTo: Reader <reader@example.test>\r\nSubject: Elternabend\r\nDate: Fri, 6 Nov 2026 10:00:00 +0100\r\n\r\n'}
+    imap_server['body_parts'] = {'1': plain, '2': invitation}
+    imap_server['bodystructure'] = b'(' + leaf('text/plain', plain) + leaf(mime, invitation, name=given) + b' "MIXED" NIL NIL NIL NIL)'
+    client, user, cfg, _ = account_mailbox(imap_server, monkeypatch, tmp_path)
+    calendar = client.post('/api/calendar/local', json=dict(id=str(uuid4()), title='Family')).json()['id']
+    seen = {}
+
+    # The model is scripted; it reaches the run's tools exactly as an engine would.
+    def model(task, context, check, progress):
+        def tool(number, name, arguments):
+            return value(call(task['_native'], name, arguments, number))
+        reference = str(tool(2, 'lumen_inbox_search', dict(account_id=cfg['id']))['messages'][0]['reference_id'])
+        mail = json.loads(tool(3, 'lumen_inbox_read', dict(area='mail', resource=reference))['text'])
+        seen['files'] = [(file['id'], file['name']) for file in mail['attachments']]
+        seen['text'] = tool(4, 'lumen_inbox_attachment_read', dict(message_id=reference, part=0))['text']
+        seen['calendars'] = [row['id'] for row in tool(5, 'lumen_inbox_calendars', {})]
+        seen['proposed'] = tool(6, 'lumen_inbox_calendar_propose', dict(calendar_id=calendar, title='Elternabend',
+            start='2026-11-10T19:00:00+01:00', end='2026-11-10T20:00:00+01:00', timezone='Europe/Zurich', source_id=reference))
+        check()
+        return 'The appointment waits for you.'
+
+    monkeypatch.setattr(native_worker, 'respond', model)
+    _, task = run(submit(client, 'Trag die Einladung zum Elternabend ein', tools=True))
+    assert task['state'] == 'completed', task['error']
+    assert seen['files'] == [(0, listed)] and 'DTSTART;TZID=Europe/Zurich:20261110T190000' in seen['text']
+    assert calendar in seen['calendars']
+    # A run that read mail waits for her.
+    assert seen['proposed']['done'] is False
+    events = '/api/calendar/local/' + calendar + '/events?start=2026-11-10&end=2026-11-11'
+    assert client.get(events).json()['items'] == []
+    assert client.post(f"/api/acts/{seen['proposed']['act']}/decision", json=dict(allow=True)).json()['state'] == 'done'
+    assert [event['title'] for event in client.get(events).json()['items']] == ['Elternabend']
+
+
 def test_rule_tool_is_paused_idempotent_and_preserves_source(imap_server, monkeypatch, tmp_path):
     client, _, cfg, task, row = mailbox(imap_server, monkeypatch, tmp_path)
     request = uuid4()

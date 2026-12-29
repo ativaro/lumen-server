@@ -7,6 +7,9 @@
 //! of everyone in the chat (`chat_meeting_dates.rs`), and when that time comes a step of the worker's clock tells them
 //! that it has begun (`begin`). Until then everyone but who set it says whether they come (`answer`, migration 490):
 //! who does not has no Termin and is not called, and who set it is told (`missed`).
+//! One that repeats („jeden Montag um neun“, migration 491) is one row for each time under one series: the row ahead
+//! holds the rule of a calendar series, the next one is made as one begins (`access/meetings.rs`), one guest link leads
+//! to the time that counts (`counting`), and one time or all still to come are called off (`call_off`).
 //! Sound, picture and screen go through LiveKit (`livekit.rs`); where it is not set up there are no meetings. The
 //! transcript is `meeting_script.rs`.
 //! No run, no model, no tool.
@@ -14,7 +17,8 @@
 use crate::{
     access::{Database, RequestTransaction, meetings::Invitation},
     api::{ApiError, invalid},
-    chat, chat_meeting_dates as dates,
+    calendar_events::Event,
+    calendar_recurrence, chat, chat_meeting_dates as dates,
     infrastructure_shares::act_as,
     livekit::{self, LiveKit, Missed},
     media_catalog, meeting_recording,
@@ -26,6 +30,7 @@ use axum::{
     extract::{Path, Request, State, rejection::JsonRejection},
     http::{HeaderMap, Method, StatusCode},
 };
+use jiff::{SignedDuration, Timestamp, civil::Date, tz::TimeZone};
 use percent_encoding::percent_decode_str;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -78,6 +83,22 @@ const ORGANIZED: ApiError = ApiError(
 const NOT_SET: ApiError = ApiError(
     StatusCode::BAD_REQUEST,
     "Diese Besprechung ist nicht angesetzt.",
+);
+const NEVER: ApiError = ApiError(
+    StatusCode::BAD_REQUEST,
+    "Diese Wiederholung ergibt keinen Termin.",
+);
+const NO_DAY: ApiError = ApiError(
+    StatusCode::BAD_REQUEST,
+    "An diesem Tag findet die Besprechung nicht statt.",
+);
+const REPEATS: ApiError = ApiError(
+    StatusCode::CONFLICT,
+    "Diese Besprechung wiederholt sich. Lade die Seite neu, um sie abzusagen.",
+);
+const FULL: ApiError = ApiError(
+    StatusCode::UNPROCESSABLE_ENTITY,
+    "Höchstens 200 einzelne Ausnahmen pro Serie.",
 );
 const BEGUN: ApiError = ApiError(StatusCode::CONFLICT, "Die Besprechung hat schon begonnen.");
 pub(crate) const MOVED: ApiError = ApiError(
@@ -171,7 +192,93 @@ type Found = (
     Uuid,
     Option<String>,
     Option<bool>,
+    Option<Uuid>,
+    Option<String>,
 );
+
+/// A repeating meeting is one row for each time. Of its open rows, the earliest first, this one counts: the one that is
+/// on, else the one whose time is nearest, so that who starts late is still in today's (a weekly one for the day a
+/// meeting held once stays, a daily one until halfway to the next). `rows`: see `Due`.
+fn counting(rows: &[Due]) -> usize {
+    rows.iter()
+        .rposition(|row| row.0)
+        .or_else(|| (0..rows.len()).min_by_key(|&at| rows[at].1.unsigned_abs()))
+        .unwrap_or_default()
+}
+
+/// Whether a row is on, and in how many seconds its time comes (less than zero once it has).
+type Due = (bool, i64);
+
+/// The open rows of all series that do not count: (series, row, state), each series' own the earliest first.
+fn passed(times: &[(Uuid, Uuid, Due)]) -> HashSet<Uuid> {
+    let mut series: HashMap<Uuid, Vec<(Uuid, Due)>> = HashMap::new();
+    for &(one, meeting, state) in times {
+        series.entry(one).or_default().push((meeting, state));
+    }
+    series
+        .values()
+        .flat_map(|rows| {
+            let states: Vec<_> = rows.iter().map(|row| row.1).collect();
+            let kept = rows[counting(&states)].0;
+            rows.iter()
+                .map(|row| row.0)
+                .filter(move |meeting| *meeting != kept)
+        })
+        .collect()
+}
+
+/// The rule of a repeating meeting as a series of the calendar holds it, from its first time, and when that is: the
+/// first of the rule at or after what was entered. What the calendar takes as a series is taken here.
+pub(crate) fn rule(
+    starts: Timestamp,
+    repeat: &str,
+    recurrence: Option<Value>,
+    zone: &str,
+) -> Result<(Value, Timestamp), ApiError> {
+    if repeat == "none" {
+        return Err(invalid());
+    }
+    let end = starts
+        .checked_add(SignedDuration::from_mins(dates::MINUTES))
+        .map_err(|_| invalid())?;
+    let mut event = json!({"title": "-", "start": starts.to_string(), "end": end.to_string(),
+        "repeat": repeat, "timezone": zone});
+    if let Some(recurrence) = recurrence {
+        event["recurrence"] = recurrence;
+    }
+    let (_, _, payload, _, _) = Event::from_payload(&event, Uuid::nil(), 1)?.payload()?;
+    let mut rule = json!({"_exceptions": {}});
+    for key in ["start", "end", "timezone", "repeat", "recurrence"] {
+        rule[key] = payload[key].clone();
+    }
+    let first = calendar_recurrence::next(&rule, starts)?.ok_or(NEVER)?;
+    rule["start"] = first["start"].clone();
+    rule["end"] = first["end"].clone();
+    let starts = first["start"]
+        .as_str()
+        .and_then(|first| first.parse().ok())
+        .ok_or_else(invalid)?;
+    Ok((rule, starts))
+}
+
+/// Whether a meeting set for `starts` is on (its time has come and lasts, or somebody is in it, as `running` has it) and
+/// in how many seconds that time comes. One without a time began at once.
+async fn state(live: Option<&LiveKit>, meeting: Uuid, starts: Option<Timestamp>) -> Due {
+    let Some(starts) = starts else {
+        return (true, 0);
+    };
+    let wait = starts.as_second() - Timestamp::now().as_second();
+    if wait > 0 {
+        return (false, wait);
+    }
+    if -wait < dates::MINUTES * 60 {
+        return (true, wait);
+    }
+    match live {
+        Some(live) => (!live.present(meeting).await.is_empty(), wait),
+        None => (false, wait),
+    }
+}
 
 /// The meetings set in a chat that are on or ahead, with who is coming by name and what the caller said
 /// (`lumen_chat_read`).
@@ -179,10 +286,22 @@ pub(crate) async fn set_in(
     tx: &mut RequestTransaction,
     chat: Uuid,
 ) -> Result<Vec<Value>, ApiError> {
-    let rows: Vec<(Uuid, String, Uuid, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!("SELECT m.id,m.title,m.created_by,to_jsonb(m.starts)#>>'{{}}' FROM chat_meetings m WHERE m.chat_id=$1 AND m.starts IS NOT NULL AND {OPEN} ORDER BY m.starts,m.id")))
+    type Row = (Uuid, String, Uuid, String, Option<Uuid>, Option<String>);
+    let mut rows: Vec<Row> = sqlx::query_as(sqlx::AssertSqlSafe(format!("SELECT m.id,m.title,m.created_by,to_jsonb(m.starts)#>>'{{}}',m.series,m.rule->>'repeat' FROM chat_meetings m WHERE m.chat_id=$1 AND m.starts IS NOT NULL AND {OPEN} ORDER BY m.starts,m.id")))
         .bind(chat)
         .fetch_all(tx.connection())
         .await?;
+    // Of a series the time that counts.
+    let live = livekit::load();
+    let mut times = Vec::new();
+    for row in &rows {
+        if let Some(series) = row.4 {
+            let state = state(live.as_ref(), row.0, row.3.parse().ok()).await;
+            times.push((series, row.0, state));
+        }
+    }
+    let past = passed(&times);
+    rows.retain(|row| !past.contains(&row.0));
     if rows.is_empty() {
         return Ok(Vec::new());
     }
@@ -198,7 +317,7 @@ pub(crate) async fn set_in(
     };
     Ok(rows
         .into_iter()
-        .map(|(id, title, by, starts)| {
+        .map(|(id, title, by, starts, _, repeat)| {
             let one = said.remove(&id).unwrap_or_default();
             let you = if by == me {
                 "organizer"
@@ -209,8 +328,12 @@ pub(crate) async fn set_in(
             } else {
                 "open"
             };
-            json!({"id": id, "title": title, "starts": starts, "you": you, "coming": names(&one.coming),
-                "not_coming": names(&one.not), "open": names(&one.open)})
+            let mut meeting = json!({"id": id, "title": title, "starts": starts, "you": you, "coming": names(&one.coming),
+                "not_coming": names(&one.not), "open": names(&one.open)});
+            if let Some(repeat) = repeat {
+                meeting["repeat"] = json!(repeat);
+            }
+            meeting
         })
         .collect())
 }
@@ -222,17 +345,20 @@ pub(crate) struct Ahead {
     /// The name of the group it is in; `None` between two.
     pub(crate) group: Option<String>,
     pub(crate) by: Uuid,
-    pub(crate) starts: jiff::Timestamp,
+    pub(crate) starts: Timestamp,
+    /// Of one time of a series: the series and the zone its times are kept in.
+    pub(crate) series: Option<Uuid>,
+    pub(crate) zone: Option<String>,
 }
 
 /// The meeting as the caller may answer it: they are in its chat and did not set it, and its time is yet to come.
 pub(crate) async fn ahead(tx: &mut RequestTransaction, meeting: Uuid) -> Result<Ahead, ApiError> {
     #[rustfmt::skip]
-    let found: Option<Found> = sqlx::query_as(sqlx::AssertSqlSafe(format!("SELECT m.chat_id,m.title,CASE WHEN c.kind='group' THEN c.name END,m.created_by,to_jsonb(m.starts)#>>'{{}}',m.starts>clock_timestamp() FROM chat_meetings m JOIN chats c ON c.id=m.chat_id WHERE m.id=$1 AND {OPEN}")))
+    let found: Option<Found> = sqlx::query_as(sqlx::AssertSqlSafe(format!("SELECT m.chat_id,m.title,CASE WHEN c.kind='group' THEN c.name END,m.created_by,to_jsonb(m.starts)#>>'{{}}',m.starts>clock_timestamp(),m.series,m.rule->>'timezone' FROM chat_meetings m JOIN chats c ON c.id=m.chat_id WHERE m.id=$1 AND {OPEN}")))
         .bind(meeting)
         .fetch_optional(tx.connection())
         .await?;
-    let (chat, title, group, by, starts, yet) = found.ok_or(GONE)?;
+    let (chat, title, group, by, starts, yet, series, zone) = found.ok_or(GONE)?;
     let starts = starts.ok_or(NOT_SET)?;
     if by == tx.session.id {
         return Err(ORGANIZED);
@@ -246,6 +372,8 @@ pub(crate) async fn ahead(tx: &mut RequestTransaction, meeting: Uuid) -> Result<
         group,
         by,
         starts: starts.parse().map_err(|_| invalid())?,
+        series,
+        zone,
     })
 }
 
@@ -282,10 +410,14 @@ pub(crate) async fn answer(
     }
     let sender = chat::names(tx).await?.remove(&set.by).unwrap_or_default();
     let meant = (set.title.as_str(), set.group.as_deref(), sender.as_str());
-    let held = dates::answer(tx, (set.chat, meeting), coming, meant, set.starts).await?;
+    let of = set
+        .series
+        .map(|series| (series, set.zone.as_deref().unwrap_or("UTC")));
+    let held = dates::answer(tx, (set.chat, meeting), of, coming, meant, set.starts).await?;
     if changed {
         answered(tx, set.chat, meeting, true).await?;
-        missed(tx, meeting, &set, coming).await?;
+        let me = tx.session.id;
+        missed(tx, meeting, &set, coming.then_some(me)).await?;
         tx.chat_announce(set.chat, None).await?;
     }
     Ok(held)
@@ -293,21 +425,40 @@ pub(crate) async fn answer(
 
 /// Who set the meeting hears of a „nicht“, and nobody else: one Mitteilung under the meeting's key that names the latest
 /// one (`origin.declined`, with the time of that answer, so that a later „nicht“ of the same person is news to them).
-/// After a „doch“ of the one it names it names another who still is not coming, or is done with.
+/// `back` is one whose „nicht“ no longer counts, who comes after all or has left the chat: what names them names another
+/// who still is not coming, or is done with. Without it the „nicht“ is new. All of it is read as who set the meeting:
+/// who has just left the chat can read none of it.
 async fn missed(
     tx: &mut RequestTransaction,
     meeting: Uuid,
     set: &Ahead,
-    doch: bool,
+    back: Option<Uuid>,
 ) -> Result<(), ApiError> {
-    let muted: Option<bool> =
-        sqlx::query_scalar("SELECT muted FROM chat_members WHERE chat_id=$1 AND user_id=$2")
-            .bind(set.chat)
-            .bind(set.by)
-            .fetch_optional(tx.connection())
-            .await?;
     let known = chat::accounts(tx).await?;
-    if muted != Some(false) || !known.contains_key(&set.by) {
+    if !known.contains_key(&set.by) {
+        return Ok(());
+    }
+    let me = tx.session.id;
+    act_as(tx, set.by).await?;
+    word(tx, meeting, set, back, &known).await?;
+    act_as(tx, me).await
+}
+
+/// `missed`, while the transaction acts for who set the meeting.
+async fn word(
+    tx: &mut RequestTransaction,
+    meeting: Uuid,
+    set: &Ahead,
+    back: Option<Uuid>,
+    known: &HashMap<Uuid, String>,
+) -> Result<(), ApiError> {
+    let muted: Option<bool> = sqlx::query_scalar(
+        "SELECT muted FROM chat_members WHERE chat_id=$1 AND user_id=lumen_uid()",
+    )
+    .bind(set.chat)
+    .fetch_optional(tx.connection())
+    .await?;
+    if muted != Some(false) {
         return Ok(());
     }
     let not: Vec<(Uuid, String)> = sqlx::query_as("SELECT user_id,to_jsonb(answered)#>>'{}' FROM meeting_answers WHERE meeting_id=$1 AND NOT coming ORDER BY answered DESC,user_id")
@@ -317,52 +468,99 @@ async fn missed(
     let latest = not
         .into_iter()
         .find_map(|(person, at)| known.get(&person).map(|name| (person, name, at)));
-    let (me, key) = (tx.session.id, format!("meeting:{meeting}"));
-    act_as(tx, set.by).await?;
-    // A „doch“ takes back only what names the one who comes after all.
-    let meant = !doch
-        || sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM notifications WHERE user_id=lumen_uid() AND source_key=$1 AND NOT (read AND resolved) AND origin->>'declined'=$2)")
+    let key = format!("meeting:{meeting}");
+    // Taking a „nicht“ back touches only what names the one whose it was.
+    if let Some(back) = back {
+        let named: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM notifications WHERE user_id=lumen_uid() AND source_key=$1 AND NOT (read AND resolved) AND origin->>'declined'=$2)")
             .bind(&key)
-            .bind(me.to_string())
+            .bind(back.to_string())
             .fetch_one(tx.connection())
             .await?;
-    match latest {
-        _ if !meant => {}
-        None => answered(tx, set.chat, meeting, true).await?,
-        Some((person, name, at)) => {
-            let name: String = name.chars().take(100).collect();
-            let title = match &set.group {
-                Some(group) => format!("{name} kommt nicht zur Besprechung in „{group}“"),
-                None => format!("{name} kommt nicht zu deiner Besprechung"),
-            };
-            let origin = json!({"kind": "chat", "id": set.chat, "meeting": meeting, "declined": person, "answered": at});
-            if doch {
-                // No news to her: what stands names another one now, stays read or unread, and calls no device.
-                let id: i64 = sqlx::query_scalar("UPDATE notifications SET title=$2,origin=$3 WHERE user_id=lumen_uid() AND source_key=$1 RETURNING id")
-                    .bind(&key)
-                    .bind(&title)
-                    .bind(SqlJson(&origin))
-                    .fetch_one(tx.connection())
-                    .await?;
-                crate::events::account(tx, "notification.changed", json!({"id": id})).await?;
-            } else {
-                let prefs = delivery::settings(tx).await?;
-                let notice = Notice {
-                    task_id: None,
-                    title: &title,
-                    body: &set.title,
-                    kind: "message",
-                    key: &key,
-                    origin,
-                    attention: false,
-                    proactive: false,
-                    visible: jiff::Timestamp::now(),
-                };
-                delivery::publish(tx, notice, &prefs).await?;
-            }
+        if !named {
+            return Ok(());
         }
     }
-    act_as(tx, me).await
+    let Some((person, name, at)) = latest else {
+        return answered(tx, set.chat, meeting, true).await;
+    };
+    let name: String = name.chars().take(100).collect();
+    let title = match &set.group {
+        Some(group) => format!("{name} kommt nicht zur Besprechung in „{group}“"),
+        None => format!("{name} kommt nicht zu deiner Besprechung"),
+    };
+    let origin = json!({"kind": "chat", "id": set.chat, "meeting": meeting, "declined": person, "answered": at});
+    if back.is_some() {
+        // No news to her: what stands names another one now, stays read or unread, and calls no device.
+        let id: i64 = sqlx::query_scalar("UPDATE notifications SET title=$2,origin=$3 WHERE user_id=lumen_uid() AND source_key=$1 RETURNING id")
+            .bind(&key)
+            .bind(&title)
+            .bind(SqlJson(&origin))
+            .fetch_one(tx.connection())
+            .await?;
+        crate::events::account(tx, "notification.changed", json!({"id": id})).await?;
+        return Ok(());
+    }
+    let prefs = delivery::settings(tx).await?;
+    let notice = Notice {
+        task_id: None,
+        title: &title,
+        body: &set.title,
+        kind: "message",
+        key: &key,
+        origin,
+        attention: false,
+        proactive: false,
+        visible: jiff::Timestamp::now(),
+    };
+    delivery::publish(tx, notice, &prefs).await?;
+    Ok(())
+}
+
+/// The set meetings of a chat that are yet to begin to which this person said they are not coming, read while they are
+/// still in it: their answers go with the membership.
+pub(crate) async fn said_no(
+    tx: &mut RequestTransaction,
+    chat: Uuid,
+    person: Uuid,
+) -> Result<Vec<(Uuid, Ahead)>, ApiError> {
+    #[rustfmt::skip]
+    let found: Vec<(Uuid, String, Option<String>, Uuid, String)> = sqlx::query_as("SELECT m.id,m.title,CASE WHEN c.kind='group' THEN c.name END,m.created_by,to_jsonb(m.starts)#>>'{}' FROM meeting_answers a JOIN chat_meetings m ON m.id=a.meeting_id JOIN chats c ON c.id=m.chat_id WHERE m.chat_id=$1 AND a.user_id=$2 AND NOT a.coming AND m.ended IS NULL AND m.starts>clock_timestamp() ORDER BY m.id")
+        .bind(chat)
+        .bind(person)
+        .fetch_all(tx.connection())
+        .await?;
+    found
+        .into_iter()
+        .map(|(meeting, title, group, by, starts)| {
+            let starts = starts.parse().map_err(|_| invalid())?;
+            // The word about a „nicht“ asks nothing of the series.
+            let (series, zone) = (None, None);
+            Ok((
+                meeting,
+                Ahead {
+                    chat,
+                    title,
+                    group,
+                    by,
+                    starts,
+                    series,
+                    zone,
+                },
+            ))
+        })
+        .collect()
+}
+
+/// They are out of the chat: what told who set one of these meetings of their „nicht“ names another, or is done with.
+pub(crate) async fn gone(
+    tx: &mut RequestTransaction,
+    meetings: Vec<(Uuid, Ahead)>,
+    person: Uuid,
+) -> Result<(), ApiError> {
+    for (meeting, set) in meetings {
+        missed(tx, meeting, &set, Some(person)).await?;
+    }
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -391,6 +589,10 @@ pub async fn reply(
     Ok(Json(result))
 }
 
+fn uuid(value: &Value) -> Option<Uuid> {
+    value.as_str()?.parse().ok()
+}
+
 /// The meetings of the caller's chats that are on or set. `on` is false where meetings are not set up, and then
 /// there is nothing to show. `hears`: what is said can be written, so the page offers the transcript.
 pub async fn list(State(db): State<Database>, headers: HeaderMap) -> Result<Json<Value>, ApiError> {
@@ -400,7 +602,7 @@ pub async fn list(State(db): State<Database>, headers: HeaderMap) -> Result<Json
         return Ok(Json(json!({"on": false, "meetings": []})));
     };
     let lasts = dates::MINUTES * 60;
-    let rows: Vec<(Uuid, i32, SqlJson<Value>)> = sqlx::query_as(sqlx::AssertSqlSafe(format!("SELECT m.id,m.link,jsonb_build_object('id',m.id,'chat',m.chat_id,'title',m.title,'starts',m.starts,'begins_in',ceil(extract(epoch FROM m.starts-clock_timestamp()))::bigint,'waits',m.starts-make_interval(mins=>$1::int)>clock_timestamp(),'ends_in',ceil(extract(epoch FROM m.starts-clock_timestamp()))::bigint+{lasts},'created',m.created,'by',m.created_by,'host',{HOST},'script',m.script,'ring',(SELECT jsonb_build_object('seconds',ceil(extract(epoch FROM (n.origin->>'ring')::timestamptz-clock_timestamp()))::int,'group',CASE WHEN c.kind='group' THEN c.name END) FROM notifications n WHERE n.user_id=lumen_uid() AND n.source_key='meeting:'||m.id AND NOT n.read AND NOT n.resolved AND NOT n.archived AND n.snoozed_until IS NULL AND (n.origin->>'ring')::timestamptz>clock_timestamp())) FROM chat_meetings m JOIN chats c ON c.id=m.chat_id WHERE {OPEN} ORDER BY coalesce(m.starts,m.created),m.id")))
+    let rows: Vec<(Uuid, i32, SqlJson<Value>)> = sqlx::query_as(sqlx::AssertSqlSafe(format!("SELECT m.id,m.link,jsonb_build_object('id',m.id,'chat',m.chat_id,'title',m.title,'starts',m.starts,'begins_in',ceil(extract(epoch FROM m.starts-clock_timestamp()))::bigint,'waits',m.starts-make_interval(mins=>$1::int)>clock_timestamp(),'ends_in',ceil(extract(epoch FROM m.starts-clock_timestamp()))::bigint+{lasts},'created',m.created,'by',m.created_by,'host',{HOST},'script',m.script,'series',m.series,'repeat',m.rule->>'repeat','recurrence',m.rule->'recurrence','zone',m.rule->>'timezone','ring',(SELECT jsonb_build_object('seconds',ceil(extract(epoch FROM (n.origin->>'ring')::timestamptz-clock_timestamp()))::int,'group',CASE WHEN c.kind='group' THEN c.name END) FROM notifications n WHERE n.user_id=lumen_uid() AND n.source_key='meeting:'||m.id AND NOT n.read AND NOT n.resolved AND NOT n.archived AND n.snoozed_until IS NULL AND (n.origin->>'ring')::timestamptz>clock_timestamp())) FROM chat_meetings m JOIN chats c ON c.id=m.chat_id WHERE {OPEN} ORDER BY coalesce(m.starts,m.created),m.id")))
         .bind(dates::REMIND)
         .fetch_all(tx.connection())
         .await?;
@@ -409,7 +611,9 @@ pub async fn list(State(db): State<Database>, headers: HeaderMap) -> Result<Json
         .into_iter()
         .map(|(id, link, row)| {
             let mut meeting = row.0;
-            meeting["key"] = json!(live.guest_key(id, link));
+            // One guest link for every time of a series.
+            let of = uuid(&meeting["series"]).unwrap_or(id);
+            meeting["key"] = json!(live.guest_key(of, link));
             meeting["recording"] = json!(taped.contains(&id));
             meeting
         })
@@ -456,6 +660,17 @@ pub async fn list(State(db): State<Database>, headers: HeaderMap) -> Result<Json
         meeting["on"] = json!(on);
     }))
     .await;
+    // A repeating meeting stands once, with the time that counts.
+    let times: Vec<_> = meetings
+        .iter()
+        .filter_map(|meeting| {
+            let wait = meeting["begins_in"].as_i64().unwrap_or_default();
+            let state = (meeting["on"] == true, wait);
+            Some((uuid(&meeting["series"])?, uuid(&meeting["id"])?, state))
+        })
+        .collect();
+    let past = passed(&times);
+    meetings.retain(|meeting| uuid(&meeting["id"]).is_none_or(|id| !past.contains(&id)));
     Ok(Json(
         json!({"on": true, "hears": media_catalog::speech_ready(), "meetings": meetings}),
     ))
@@ -470,6 +685,10 @@ pub(crate) struct Opening {
     starts: Option<String>,
     /// A new one for each meeting that is meant; the same again, after a lost answer, finds that meeting.
     key: Option<Uuid>,
+    /// Of a meeting that repeats, as a Termin of the calendar says it, in the zone `timezone` ("UTC" without one).
+    repeat: Option<String>,
+    recurrence: Option<Value>,
+    timezone: Option<String>,
 }
 
 /// Starts a meeting in a chat, or sets one for a time. Starting while one is on (`running`) answers that one: a chat
@@ -485,9 +704,19 @@ pub async fn start(
         .starts
         .map(|value| value.parse::<jiff::Timestamp>().map_err(|_| invalid()))
         .transpose()?;
+    let (starts, rule) = match (body.repeat, starts) {
+        (None, starts) if body.recurrence.is_none() => (starts, None),
+        (Some(repeat), Some(at)) => {
+            let zone = body.timezone.as_deref().unwrap_or("UTC");
+            let (rule, first) = rule(at, &repeat, body.recurrence, zone)?;
+            (Some(first), Some(rule))
+        }
+        _ => return Err(invalid()),
+    };
     let mut tx = chat::begin(&db, &headers, Method::POST).await?;
     livekit::load().ok_or(OFF)?;
-    let (id, _, failed) = open(&mut tx, chat, &title, starts, body.key).await?;
+    let set = (starts, rule.as_ref());
+    let (id, _, failed) = open(&mut tx, chat, &title, set, body.key).await?;
     tx.commit().await?;
     // Only the organizer's reply, never the meeting shared with the chat.
     let mut result = json!({"id": id});
@@ -536,13 +765,13 @@ pub(crate) async fn lock(tx: &mut RequestTransaction, chat: Uuid) -> Result<(), 
 }
 
 /// Sets a meeting in a chat the person is in for `starts`, or begins one now (`None`), which rings the others. `key`
-/// names one that is meant: the same again finds it. Answers the meeting that is meant and whether that is another one,
+/// names one that is meant: the same again finds it. With a `rule` (and its first time) it repeats. Answers the meeting that is meant and whether that is another one,
 /// already on, so that this one was not made. The last value names calendar writes that failed on this request.
 pub(crate) async fn open(
     tx: &mut RequestTransaction,
     chat: Uuid,
     title: &str,
-    starts: Option<jiff::Timestamp>,
+    (starts, rule): (Option<jiff::Timestamp>, Option<&Value>),
     key: Option<Uuid>,
 ) -> Result<(Uuid, bool, Vec<String>), ApiError> {
     lock(tx, chat).await?;
@@ -572,12 +801,14 @@ pub(crate) async fn open(
         return Ok((id, true, Vec::new()));
     }
     let id = Uuid::new_v4();
-    sqlx::query("INSERT INTO chat_meetings(id,chat_id,created_by,title,starts,client_key) VALUES($1,$2,lumen_uid(),$3,$4::text::timestamptz,$5)")
+    sqlx::query("INSERT INTO chat_meetings(id,chat_id,created_by,title,starts,client_key,series,rule) VALUES($1,$2,lumen_uid(),$3,$4::text::timestamptz,$5,$6,$7)")
         .bind(id)
         .bind(chat)
         .bind(title)
         .bind(starts.map(|time| time.to_string()))
         .bind(key)
+        .bind(rule.map(|_| id))
+        .bind(rule.map(SqlJson))
         .execute(tx.connection())
         .await?;
     let told = if starts.is_some() {
@@ -592,6 +823,7 @@ pub(crate) async fn open(
             (chat, id),
             (title, group.then_some(name.as_str())),
             time,
+            rule,
         )
         .await?
     } else {
@@ -786,9 +1018,32 @@ async fn begins(db: &Database, meeting: Uuid, chat: Uuid, actor: Uuid) -> Result
     };
     let mut tx = db.mcp_actor(actor).await?;
     lock(&mut tx, chat).await?;
-    let Some((title, starts, lasts)) = tx.meeting_begins(meeting, dates::MINUTES).await? else {
+    let Some((title, starts, lasts, unheld)) = tx.meeting_begins(meeting, dates::MINUTES).await?
+    else {
         return Ok(false);
     };
+    // Nobody can call this series off any more: it ends here, in the calendars too.
+    if let Some(series) = unheld {
+        let rule: SqlJson<Value> = sqlx::query_scalar("SELECT rule FROM chat_meetings WHERE id=$1")
+            .bind(meeting)
+            .fetch_one(tx.connection())
+            .await?;
+        let now = Timestamp::now();
+        let next = calendar_recurrence::next(&rule.0, now)?;
+        tx.series_rule(series, None).await?;
+        dates::series_off(&mut tx, chat, series, now, true).await?;
+        // The word names the first time that will not be; of a rule that ends with this one there is none.
+        if let Some(next) = next {
+            let zone = TimeZone::get(rule.0["timezone"].as_str().unwrap_or("UTC"))
+                .unwrap_or(TimeZone::UTC);
+            let at: Timestamp = next["start"]
+                .as_str()
+                .and_then(|start| start.parse().ok())
+                .ok_or_else(invalid)?;
+            let day = at.to_zoned_datetime(zone).date();
+            off(&mut tx, chat, series, (day, at), true, None).await?;
+        }
+    }
     if lasts {
         let (group, name): (bool, String) =
             sqlx::query_as("SELECT kind='group',name FROM chats WHERE id=$1")
@@ -879,33 +1134,376 @@ pub async fn later(
     Ok(Json(json!({"id": meeting})))
 }
 
+/// What „beenden“ and „absagen“ may say of a repeating meeting; a meeting held once reads nothing of it.
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Ending {
+    scope: Option<Scope>,
+    /// With "once": the day of that time in the zone of the series. Without it the day of the meeting asked of.
+    day: Option<String>,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Scope {
+    /// One time of the series.
+    Once,
+    /// All that are still to come.
+    All,
+}
+
 /// Ends a meeting for everyone. It has ended even where LiveKit does not answer; `closed` says whether its room is.
+/// Of a repeating one nothing is called off without a `scope`: ahead of its time only its room closes, so that a page
+/// or an app that knows nothing of series can lose no time of it. With nobody in that room such a page meant „Absagen“,
+/// and is told to load anew.
 pub async fn end(
     State(db): State<Database>,
     Path(meeting): Path<Uuid>,
     headers: HeaderMap,
+    body: Bytes,
 ) -> Result<Json<Value>, ApiError> {
+    let ending: Ending = if body.is_empty() {
+        Ending::default()
+    } else {
+        serde_json::from_slice(&body).map_err(|_| invalid())?
+    };
+    let day = ending
+        .day
+        .map(|day| day.parse::<Date>().map_err(|_| invalid()))
+        .transpose()?;
     let (mut tx, chat) = hosted(&db, &headers, meeting).await?;
     let live = livekit::load().ok_or(OFF)?;
     // Answers and a move of the meeting wait until it has ended, and then find it gone.
     lock(&mut tx, chat).await?;
-    // Called off before it begins: its Termin goes from the calendars. One that has begun leaves it: it happened.
-    let ahead: Option<bool> =
-        sqlx::query_scalar("SELECT starts>clock_timestamp() FROM chat_meetings WHERE id=$1")
-            .bind(meeting)
+    let (series, ahead): (Option<Uuid>, bool) = sqlx::query_as(
+        "SELECT series,coalesce(starts>clock_timestamp(),false) FROM chat_meetings WHERE id=$1",
+    )
+    .bind(meeting)
+    .fetch_one(tx.connection())
+    .await?;
+    let stays = series.is_some() && ahead && ending.scope.is_none();
+    let room = match (series, ending.scope) {
+        (Some(series), Some(Scope::Once)) => once(&mut tx, chat, (series, meeting), day).await?,
+        (Some(series), Some(Scope::All)) => all(&mut tx, chat, series).await?,
+        (Some(_), None) if ahead => Some(meeting),
+        _ => {
+            // Called off before it begins: its Termin goes from the calendars. One that has begun leaves it: it happened.
+            if ahead {
+                dates::called_off(&mut tx, chat, meeting).await?;
+            }
+            tx.end_meeting(meeting).await?;
+            Some(meeting)
+        }
+    };
+    tx.commit().await?;
+    if stays && live.present(meeting).await.is_empty() {
+        return Err(REPEATS);
+    }
+    let closed = match room {
+        Some(room) => !matches!(
+            live.call("DeleteRoom", room, json!({})).await,
+            Err(Missed::Unreachable)
+        ),
+        None => true,
+    };
+    let mut answer = json!({"id": meeting, "closed": closed});
+    if stays {
+        answer["stays"] = json!(true);
+    }
+    Ok(Json(answer))
+}
+
+/// The time of a series on `day` that is still to come (`ahead` is the next one) and not called off.
+fn time_of(
+    rule: &Value,
+    zone: &TimeZone,
+    ahead: Timestamp,
+    day: Date,
+) -> Result<(Timestamp, Value), ApiError> {
+    let midnight = zone
+        .to_ambiguous_timestamp(day.at(0, 0, 0, 0))
+        .compatible()
+        .map_err(|_| invalid())?;
+    let time = calendar_recurrence::next(rule, midnight.max(ahead))?.ok_or(NO_DAY)?;
+    let at: Timestamp = time["start"]
+        .as_str()
+        .and_then(|start| start.parse().ok())
+        .ok_or_else(invalid)?;
+    if at.to_zoned_datetime(zone.clone()).date() != day {
+        return Err(NO_DAY);
+    }
+    Ok((at, time))
+}
+
+/// A set meeting the caller may call off (who set it, or who manages the group), as Lumen's card shows it: one held once,
+/// or a repeating one, named by its series or by one of its open meetings.
+pub(crate) struct Calloff {
+    /// Of one held once, its own id.
+    pub(crate) series: Uuid,
+    pub(crate) once: bool,
+    pub(crate) chat: Uuid,
+    pub(crate) title: String,
+    /// The time that is to be called off: that of the day asked for, else the next one.
+    pub(crate) at: Timestamp,
+}
+
+pub(crate) async fn callable(
+    tx: &mut RequestTransaction,
+    meeting: Uuid,
+    day: Option<Date>,
+) -> Result<Calloff, ApiError> {
+    type Row = (
+        Option<Uuid>,
+        Uuid,
+        String,
+        bool,
+        Option<SqlJson<Value>>,
+        Option<String>,
+        bool,
+    );
+    let rows: Vec<Row> = sqlx::query_as(sqlx::AssertSqlSafe(format!("SELECT m.series,m.chat_id,m.title,{HOST},m.rule,to_jsonb(m.starts)#>>'{{}}',m.begun IS NOT NULL FROM chat_meetings m JOIN chats c ON c.id=m.chat_id WHERE coalesce(m.series,m.id)=(SELECT coalesce(series,id) FROM chat_meetings WHERE id=$1) AND {OPEN} ORDER BY m.starts")))
+        .bind(meeting)
+        .fetch_all(tx.connection())
+        .await?;
+    let first = rows.first().ok_or(GONE)?;
+    if !first.3 {
+        return Err(HOSTS);
+    }
+    let when = |text: &Option<String>| {
+        let text = text.as_deref().ok_or(GONE)?;
+        text.parse::<Timestamp>().map_err(|_| invalid())
+    };
+    let Some(series) = first.0 else {
+        // Held once: it is called off as a whole, while it is still to come; a day must be its own, in her zone.
+        let at = when(&first.5)?;
+        if at <= Timestamp::now() {
+            return Err(GONE);
+        }
+        let mine = crate::notification_delivery::settings(tx).await?;
+        let zone = TimeZone::get(mine.zone()).unwrap_or(TimeZone::UTC);
+        if day.is_some_and(|day| day != at.to_zoned_datetime(zone).date()) {
+            return Err(NO_DAY);
+        }
+        return Ok(Calloff {
+            series: meeting,
+            once: true,
+            chat: first.1,
+            title: first.2.clone(),
+            at,
+        });
+    };
+    let rule = &first.4.as_ref().ok_or(GONE)?.0;
+    let zone = TimeZone::get(rule["timezone"].as_str().unwrap_or("UTC")).unwrap_or(TimeZone::UTC);
+    let next = rows.iter().find(|row| !row.6);
+    let at = match day {
+        None => when(&next.ok_or(GONE)?.5)?,
+        Some(day) => {
+            // One that has begun is not called off, as one held once is not: it is ended in its room or on its card.
+            // So a card asked for before its time, and allowed once it is on, ends nothing.
+            for row in rows.iter().filter(|row| row.6) {
+                if when(&row.5)?.to_zoned_datetime(zone.clone()).date() == day {
+                    return Err(BEGUN);
+                }
+            }
+            let at = time_of(rule, &zone, when(&next.ok_or(NO_DAY)?.5)?, day)?.0;
+            if at <= Timestamp::now() {
+                return Err(BEGUN);
+            }
+            at
+        }
+    };
+    Ok(Calloff {
+        series,
+        once: false,
+        chat: first.1,
+        title: first.2.clone(),
+        at,
+    })
+}
+
+/// Calls off what `callable` says the caller may, as `end` does: the meeting held once, or the time of `day` or all
+/// still to come of a series. Answers the room to close.
+pub(crate) async fn call_off(
+    tx: &mut RequestTransaction,
+    off: &Calloff,
+    day: Option<Date>,
+) -> Result<Option<Uuid>, ApiError> {
+    let (chat, series) = (off.chat, off.series);
+    lock(tx, chat).await?;
+    match day {
+        _ if off.once => {
+            dates::called_off(tx, chat, series).await?;
+            tx.end_meeting(series).await?;
+            Ok(Some(series))
+        }
+        Some(day) => once(tx, chat, (series, series), Some(day)).await,
+        None => all(tx, chat, series).await,
+    }
+}
+
+/// One time of a series is off: the one of `day`, else of the day of `meeting`. One that has begun is ended as it is.
+/// One still to come is cancelled in the rule and in every calendar and everyone is told; where it is the next one, the
+/// one after it is made at once. Answers the room to close.
+async fn once(
+    tx: &mut RequestTransaction,
+    chat: Uuid,
+    (series, meeting): (Uuid, Uuid),
+    day: Option<Date>,
+) -> Result<Option<Uuid>, ApiError> {
+    type Row = (Uuid, String, Option<SqlJson<Value>>, bool);
+    // One that began and was never ended is one no more once it has fallen away (`OPEN`).
+    let rows: Vec<Row> = sqlx::query_as(sqlx::AssertSqlSafe(format!("SELECT m.id,to_jsonb(m.starts)#>>'{{}}',m.rule,m.begun IS NOT NULL FROM chat_meetings m WHERE m.series=$1 AND m.ended IS NULL AND (m.begun IS NULL OR {OPEN}) ORDER BY m.starts")))
+        .bind(series)
+        .fetch_all(tx.connection())
+        .await?;
+    let mut rule = rows
+        .iter()
+        .find_map(|row| row.2.as_ref().map(|rule| rule.0.clone()));
+    let zone = rule
+        .as_ref()
+        .and_then(|rule| TimeZone::get(rule["timezone"].as_str()?).ok())
+        .unwrap_or(TimeZone::UTC);
+    let when = |text: &str| text.parse::<Timestamp>().map_err(|_| invalid());
+    let on = |at: Timestamp| at.to_zoned_datetime(zone.clone()).date();
+    let day = match (day, rows.iter().find(|row| row.0 == meeting)) {
+        (Some(day), _) => day,
+        (None, Some(row)) => on(when(&row.1)?),
+        (None, None) => return Err(NO_DAY),
+    };
+    for row in rows.iter().filter(|row| row.3) {
+        if on(when(&row.1)?) == day {
+            tx.end_meeting(row.0).await?;
+            return Ok(Some(row.0));
+        }
+    }
+    let next = rows.iter().find(|row| !row.3).ok_or(NO_DAY)?;
+    let rule = rule.as_mut().ok_or(NO_DAY)?;
+    let ahead = when(&next.1)?;
+    let (at, time) = time_of(rule, &zone, ahead, day)?;
+    if rule["_exceptions"]
+        .as_object()
+        .is_some_and(|all| all.len() >= 200)
+    {
+        return Err(FULL);
+    }
+    let key = time["occurrence_key"].as_str().ok_or_else(invalid)?;
+    rule["_exceptions"][key] = json!({"sequence": time["series_sequence"], "cancelled": true});
+    tx.series_rule(series, Some(rule)).await?;
+    dates::series_off(tx, chat, series, at, false).await?;
+    let room = if at == ahead {
+        tx.end_meeting(next.0).await?;
+        Some(next.0)
+    } else {
+        None
+    };
+    let me = tx.session.id;
+    off(tx, chat, series, (day, at), false, Some(me)).await?;
+    tx.chat_announce(chat, None).await?;
+    Ok(room)
+}
+
+/// Every time of a series still to come is off: no further one is made, the calendars lose them and everyone is told,
+/// with the time of the first that will not be. The one that is on stays as it is.
+async fn all(
+    tx: &mut RequestTransaction,
+    chat: Uuid,
+    series: Uuid,
+) -> Result<Option<Uuid>, ApiError> {
+    let next: Option<(Uuid, String, Option<String>)> = sqlx::query_as("SELECT id,to_jsonb(starts)#>>'{}',rule->>'timezone' FROM chat_meetings WHERE series=$1 AND ended IS NULL AND begun IS NULL")
+        .bind(series)
+        .fetch_optional(tx.connection())
+        .await?;
+    // Nothing is to come: called off already, or the last time of a series that ends is on. No second word.
+    let Some((next, starts, zone)) = next else {
+        return Ok(None);
+    };
+    tx.series_rule(series, None).await?;
+    let zone = TimeZone::get(zone.as_deref().unwrap_or("UTC")).unwrap_or(TimeZone::UTC);
+    let at: Timestamp = starts.parse().map_err(|_| invalid())?;
+    tx.end_meeting(next).await?;
+    dates::series_off(tx, chat, series, Timestamp::now(), true).await?;
+    let me = tx.session.id;
+    let day = at.to_zoned_datetime(zone).date();
+    off(tx, chat, series, (day, at), true, Some(me)).await?;
+    tx.chat_announce(chat, None).await?;
+    Ok(Some(next))
+}
+
+/// Tells everyone in the chat that the time of a series on `day` (at `at`) is off, or all from `at` on: under the key of
+/// the series, one for each day, so that no later word takes its place. Not who called it off (`skip`), nor who muted
+/// the chat.
+async fn off(
+    tx: &mut RequestTransaction,
+    chat: Uuid,
+    series: Uuid,
+    (day, at): (Date, Timestamp),
+    all: bool,
+    skip: Option<Uuid>,
+) -> Result<(), ApiError> {
+    let known = chat::names(tx).await?;
+    let me = tx.session.id;
+    let (group, name): (bool, String) =
+        sqlx::query_as("SELECT kind='group',name FROM chats WHERE id=$1")
+            .bind(chat)
             .fetch_one(tx.connection())
             .await?;
-    if ahead == Some(true) {
-        dates::called_off(&mut tx, chat, meeting).await?;
+    let members: Vec<(Uuid, bool)> =
+        sqlx::query_as("SELECT user_id,muted FROM chat_members WHERE chat_id=$1 ORDER BY user_id")
+            .bind(chat)
+            .fetch_all(tx.connection())
+            .await?;
+    let key = if all {
+        format!("meeting:{series}:ended")
+    } else {
+        format!("meeting:{series}:{day}")
+    };
+    for &(person, muted) in &members {
+        if muted || !known.contains_key(&person) || skip == Some(person) {
+            continue;
+        }
+        let title = if group {
+            if all {
+                format!("Besprechung in „{name}“ fällt künftig aus")
+            } else {
+                format!("Besprechung in „{name}“ fällt aus")
+            }
+        } else {
+            // Where the account of the other one is gone, the word comes all the same, without a name.
+            let other: Option<String> = members
+                .iter()
+                .find(|(id, _)| *id != person)
+                .and_then(|(id, _)| known.get(id))
+                .map(|name| name.chars().take(100).collect());
+            match (other, all) {
+                (Some(other), true) => format!("Deine Besprechung mit {other} fällt künftig aus"),
+                (Some(other), false) => format!("Deine Besprechung mit {other} fällt aus"),
+                (None, true) => "Deine Besprechung fällt künftig aus".to_owned(),
+                (None, false) => "Deine Besprechung fällt aus".to_owned(),
+            }
+        };
+        act_as(tx, person).await?;
+        let prefs = delivery::settings(tx).await?;
+        let zone = TimeZone::get(prefs.quiet().2).unwrap_or(TimeZone::UTC);
+        let when = at.to_zoned_datetime(zone).strftime("%d.%m.%Y um %H:%M");
+        let body = if all {
+            format!("Ab {when} findet sie nicht mehr statt.")
+        } else {
+            format!("Am {when} findet sie nicht statt.")
+        };
+        let notice = Notice {
+            task_id: None,
+            title: &title,
+            body: &body,
+            kind: "message",
+            key: &key,
+            origin: json!({"kind": "chat", "id": chat, "meeting": series, "skipped": day.to_string()}),
+            attention: false,
+            proactive: false,
+            visible: Timestamp::now(),
+        };
+        delivery::publish(tx, notice, &prefs).await?;
     }
-    // On a connection of its own, which this lock does not hold up; the lock goes with the commit, after the end.
-    db.meeting_end(meeting, false).await?;
-    tx.commit().await?;
-    let closed = !matches!(
-        live.call("DeleteRoom", meeting, json!({})).await,
-        Err(Missed::Unreachable)
-    );
-    Ok(Json(json!({"id": meeting, "closed": closed})))
+    act_as(tx, me).await
 }
 
 /// A new guest link; the earlier one opens nothing from now on. Who is already in stays until removed.
@@ -916,13 +1514,16 @@ pub async fn renew(
 ) -> Result<Json<Value>, ApiError> {
     let (mut tx, chat) = hosted(&db, &headers, meeting).await?;
     let live = livekit::load().ok_or(OFF)?;
-    let link: i32 =
-        sqlx::query_scalar("UPDATE chat_meetings SET link=link+1 WHERE id=$1 RETURNING link")
-            .bind(meeting)
-            .fetch_one(tx.connection())
-            .await?;
+    // The next time of a series is made under this lock or finds the new link on the row it is made of.
+    lock(&mut tx, chat).await?;
+    // Every open time of a series has one link.
+    let renewed: Vec<(i32, Uuid)> = sqlx::query_as("WITH one AS (SELECT series,link+1 AS link FROM chat_meetings WHERE id=$1) UPDATE chat_meetings m SET link=one.link FROM one WHERE m.id=$1 OR m.series=one.series AND m.ended IS NULL RETURNING m.link,coalesce(m.series,m.id)")
+        .bind(meeting)
+        .fetch_all(tx.connection())
+        .await?;
+    let &(link, of) = renewed.first().ok_or(GONE)?;
     tx.chat_announce(chat, None).await?;
-    let mut invitation = json!({"key": live.guest_key(meeting, link)});
+    let mut invitation = json!({"key": live.guest_key(of, link)});
     crate::chat_guests::links(&db, &mut tx, std::slice::from_mut(&mut invitation)).await?;
     tx.commit().await?;
     Ok(Json(invitation))
@@ -1059,12 +1660,24 @@ async fn put_out(live: &LiveKit, meeting: Uuid, identity: &str) {
 
 /// The open meeting a guest link leads to.
 async fn guest(db: &Database, live: &LiveKit, key: &str) -> Result<(Uuid, Invitation), ApiError> {
-    let meeting = livekit::claimed(key).ok_or(LINK)?;
-    let invitation = db.meeting_invitation(meeting).await?.ok_or(LINK)?;
-    if !live.guest_key_fits(key, meeting, invitation.link) {
+    let of = livekit::claimed(key).ok_or(LINK)?;
+    let mut found = db.meeting_invitations(of).await?;
+    // Every open time of a series has the same link: the proof first, then who is where.
+    if !found
+        .first()
+        .is_some_and(|one| live.guest_key_fits(key, of, one.link))
+    {
         return Err(LINK);
     }
-    Ok((meeting, invitation))
+    let mut states = Vec::new();
+    if found.len() > 1 {
+        for one in &found {
+            let starts = one.starts.as_deref().and_then(|starts| starts.parse().ok());
+            states.push(state(Some(live), one.meeting, starts).await);
+        }
+    }
+    let invitation = found.swap_remove(counting(&states));
+    Ok((invitation.meeting, invitation))
 }
 
 #[derive(Deserialize)]

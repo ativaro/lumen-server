@@ -192,7 +192,7 @@ export function Household({
       </div>
       <p className="muted">
         {tr(
-          "Belege und Fristen bleiben in deinem persönlichen Haushalt. Eine Erinnerung daran gibt es nur, wenn du unter Routinen eine einrichtest oder Lumen sich selbst weckt; beides siehst du dort und kannst es beenden.",
+          "Belege und Fristen bleiben in deinem persönlichen Haushalt. An ein Datum unter „Frist / Termin“ erinnert dich Lumen einmal, so viele Tage vorher, wie bei „Vorlauf in Tagen“ steht. Ist dieser Tag schon vorbei, erinnert dich Lumen am Datum selbst.",
         )}
       </p>
       {error && (

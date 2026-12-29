@@ -48,6 +48,43 @@
 .service-question > .error { margin: 16px 56px 0 16px; }
 .service-question .approval-card { margin: 0; border: 0; background: none; box-shadow: none; }
 .service-question .approval-card h3 { padding-inline-end: 40px; }
+/* The browser she signs in with (`browser-view.tsx`): the picture takes what the rows around it leave; on a phone the
+   whole screen. Its buttons are those of the card. */
+.panorama dialog.browser-view { width: min(1100px, calc(100vw - 32px)); height: calc(100dvh - 32px); max-width: none; max-height: none; padding: 0; color: var(--text); background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); overflow: auto; }
+.panorama dialog.browser-view[open] { display: flex; flex-direction: column; gap: 8px; }
+.browser-view::backdrop { background: #0008; }
+.browser-view > :is(header, fieldset, footer) { flex: none; margin: 0; padding-inline: 16px; }
+.browser-view > header { display: flex; align-items: flex-start; gap: 12px; padding-top: 12px; }
+.browser-view > header > div { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.panorama .browser-view h2 { margin: 0; font-size: 22px; font-weight: 500; line-height: 1.3; }
+/* The title is one line, there before the title itself: the picture, and so the real page, keeps its size. */
+.browser-view header p { margin: 2px 0 0; height: 18px; font-size: 12px; line-height: 18px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.browser-view fieldset { display: flex; flex-direction: column; gap: 8px; min-width: 0; border: 0; }
+.browser-view fieldset > p { margin: 0; font-size: 12px; line-height: 18px; }
+.browser-view-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.panorama .browser-view input { flex: 1; width: auto; min-width: 0; min-height: 36px; padding: 6px 11px; font-size: 14px; }
+.panorama .browser-view input.covered { -webkit-text-security: disc; }
+.panorama .browser-view button { min-height: 36px; min-width: 36px; padding: 8px 11px; font-size: 14px; line-height: 1.3; }
+.panorama .browser-view button.secondary { background: var(--button); }
+@media (pointer: coarse) { .panorama .browser-view :is(button, input) { min-height: 44px; min-width: 44px; } }
+/* Safari on a phone zooms into a field below 16 px, and the computer name or the buttons leave the screen. */
+@media (pointer: coarse) { .panorama .browser-view input { font-size: 16px; } }
+.browser-view-screen { position: relative; flex: 1; min-height: 160px; background: var(--window); }
+.browser-view-screen > p { padding: 16px; color: var(--muted); }
+.browser-view-said { position: absolute; z-index: 1; top: 8px; inset-inline: 8px; display: flex; flex-direction: column; gap: 8px; pointer-events: none; }
+.browser-view-said > * { margin: 0; padding: 8px 12px; }
+.browser-view-said > p { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); }
+.browser-view-said > .error { pointer-events: auto; }
+.browser-view-screen canvas { position: absolute; inset: 0; margin: auto; max-width: 100%; max-height: 100%; touch-action: pinch-zoom; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+.browser-view-screen canvas:focus-visible, .browser-view-screen canvas.holding { outline: 2px solid var(--accent); outline-offset: -2px; }
+.browser-view-message { position: absolute; inset: 0; display: grid; place-items: center; padding: 16px; background: #0008; overflow: auto; }
+.browser-view-message > div { display: flex; flex-direction: column; gap: 12px; width: min(420px, 100%); max-height: 100%; overflow: auto; padding: 16px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); }
+.browser-view-message p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.browser-view-message .browser-view-row { justify-content: flex-end; }
+.browser-view > footer { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; padding-bottom: max(12px, env(safe-area-inset-bottom)); }
+@media (max-width: 600px), (max-height: 500px) { .panorama dialog.browser-view { width: 100%; height: 100dvh; margin: 0; border: 0; border-radius: 0; } }
+/* A phone held sideways: the field and the keys share one line, so that the computer name never scrolls away. */
+@media (max-height: 500px) { .browser-view fieldset { flex-direction: row; flex-wrap: wrap; } .browser-view fieldset > :first-child { flex: 1 1 320px; } .browser-view fieldset > p { display: none; } }
 .approval-card h3 { margin: 0 0 12px; }
 .approval-card p { margin: 0 0 12px; }
 .approval-card p:last-child { margin: 12px 0 0; }
@@ -59,9 +96,10 @@
 .approval-card div.words > :last-child { margin-bottom: 0; }
 .approval-card div.words :is(h1, h2, h3, h4, h5, h6) { margin: 0 0 8px; font-size: inherit; }
 .approval-card pre.words, .approval-card div.words { max-height: min(20rem, 35dvh); font: inherit; }
-.approval-card .inline-actions { display: flex; flex-wrap: wrap; gap: 8px; }
-/* Hundreds of steps: the list scrolls in its card, the question and the buttons stay in view. */
+.approval-card .inline-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+/* Hundreds of steps: the list scrolls in its card, the question and the buttons stay in view. No step scrolls inside it. */
 .approval-card ul.approval-steps { max-height: min(24rem, 35dvh); overflow: auto; }
+.approval-card ul.approval-steps pre.words { max-height: none; overflow: visible; }
 .approval-card form { display: flex; flex-direction: column; gap: 12px; }
 .approval-card fieldset { display: flex; flex-direction: column; gap: 4px; margin: 0; padding: 0; border: 0; }
 .approval-card legend { padding: 0; margin: 0 0 8px; font-size: 14px; font-weight: 600; }

@@ -519,6 +519,51 @@ def test_what_waits_for_her_yes_is_said_once_with_the_answer(api, monkeypatch, t
                alert="Lumen hat eine Frage an dich.")
 
 
+@pytest.mark.parametrize("more", [True, False], ids=["a further step", "nothing more"])
+def test_a_step_held_after_she_closed_the_wait_notice_opens_it_again_without_a_ring(api, monkeypatch, tmp_path, more):
+    """The run said that it waits, she closed that Mitteilung, and it held another step before it ended: the words are
+    the same, but the card is not, and no other Mitteilung is open for the new step."""
+    monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
+    anna, chat = others_chat()
+    phone, _ = enrolled(api, anna.account)
+    no_quiet(anna.client)
+
+    def script(task, context, check, progress):
+        if task["delegated_by"]:
+            return ANSWER
+        native = task["_native"]
+        if task["generation"] == 1:
+            value(call(native, "lumen_chat_read", {"chat": chat}, 2))
+            assert value(call(native, "lumen_notes_create", {"title": "Ablage 1", "body": "x"}, 3))["done"] is False
+            value(call(native, "lumen_subtask", ORDER, 4))
+            return "Never published"
+        if more:
+            assert value(call(native, "lumen_notes_create", {"title": "Ablage 2", "body": "x"}, 5))["done"] is False
+        return "Das wartet."
+
+    monkeypatch.setattr(native_worker, "run", script)
+    identity = submit(phone, "Leg alles ab.", tools=True)
+    keep(folder(tmp_path, anna.account, identity))
+    native_worker.execute(identity)
+    assert settle(identity)["state"] == "waiting_approval", settle(identity)["error"]
+    (waits,) = [row for row in notices(anna.account) if row["source_key"] == "task-approval:" + identity]
+    with connection() as db:
+        db.execute("UPDATE notifications SET push_pending=false WHERE user_id=%s", (anna.account["id"],))
+    address = f"/api/notifications/{waits['id']}"
+    revision = anna.client.get(address).json()["state_revision"]
+    anna.client.post(address, json={"revision": revision, "archived": True, "read": True}).raise_for_status()
+
+    native_worker.execute(only_part(identity))
+    assert native_worker.step("subtasks")["continued"] == 1
+    assert native_worker.dispatch() >= 1
+    proceed(identity, 2)
+    assert settle(identity)["state"] == "completed", settle(identity)["error"]
+    row = anna.client.get(address).json()
+    assert (row["archived"], row["read"], row["resolved"]) == (not more, not more, False), row
+    assert open_decisions(anna.account) == ["task-approval:" + identity]
+    assert not [row for row in going_out(anna.account) if row["source_key"].startswith(("act", "task-approval"))]
+
+
 def test_what_waits_reaches_her_also_where_the_run_told_her_itself(api, monkeypatch, tmp_path):
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     anna, chat = others_chat()
@@ -578,7 +623,7 @@ def test_trying_again_says_that_the_same_change_still_waits(api, monkeypatch, tm
     (step,) = [row for row in anna.client.get("/api/acts").json() if row["state"] == "proposed"]
     assert step["task_id"] == second
     assert [row["body"] for row in going_out(anna.account) if row["source_key"] == "task-approval:" + second] == [WAITS]
-    assert sorted(open_decisions(anna.account)) == sorted([f"act:{step['id']}", "task-approval:" + second])
+    assert open_decisions(anna.account) == ["task-approval:" + second]
     api.post(f"/api/acts/{step['id']}/decision", headers=auth(phone), json={"allow": True}).raise_for_status()
     with connection() as db:
         assert db.execute("SELECT count(*) n FROM documents WHERE kind='note' AND title='Ablage 0'").fetchone()["n"] == 1
@@ -773,6 +818,7 @@ def test_her_answer_to_a_held_step_ends_the_wait_notice_and_its_push(api, monkey
 
 def test_the_wait_notice_stays_until_the_last_step_and_stands_for_no_step_of_its_own(api, monkeypatch, tmp_path):
     anna, identity, (first, second), decide = held(api, monkeypatch, tmp_path, 2)
+    assert open_decisions(anna.account) == ["task-approval:" + identity]
     assert len(waiting_for_her(anna.account)) == 2
     decide(first, True)
     assert wait_notice(anna.account, identity) == OPEN
@@ -780,6 +826,28 @@ def test_the_wait_notice_stays_until_the_last_step_and_stands_for_no_step_of_its
     decide(second)
     assert wait_notice(anna.account, identity) == DONE
     assert waiting_for_her(anna.account) == []
+
+
+@pytest.mark.parametrize("count", [1, 2])
+def test_on_her_phone_the_notice_that_speaks_for_the_steps_opens_their_card(api, monkeypatch, tmp_path, count):
+    """The app opens the card by the origin `act` and the run the notice names; by `task` it opens the conversation, which
+    has no card there. A page finds the card in the conversation. Once nothing waits, the phone goes there as well."""
+    anna, identity, steps, decide = held(api, monkeypatch, tmp_path, count)
+    phone = mobile(anna.account)
+    (notice,) = [row["id"] for row in notices(anna.account) if row["source_key"] == "task-approval:" + identity]
+
+    def leads(client, view="open"):
+        ways = [client.get(f"/api/notifications/{notice}").json()]
+        for listed in ("/api/notifications", f"/api/notifications/feed?view={view}"):
+            ways += [row for row in client.get(listed).json()["items"] if row["id"] == notice]
+        assert len(ways) == 3 and {row["task_id"] for row in ways} == {identity}, ways
+        (kind,) = {row["origin"]["kind"] for row in ways}
+        return kind
+
+    assert (leads(phone), leads(anna.client)) == ("act", "task")
+    for step in steps:
+        decide(step)
+    assert (leads(phone, "done"), leads(anna.client, "done")) == ("task", "task")
 
 
 def test_two_steps_decided_at_the_same_time_still_end_the_wait_notice(api, monkeypatch, tmp_path):
@@ -1060,7 +1128,7 @@ def test_a_step_that_ran_out_of_time_takes_its_notice_and_the_wait_notice_along(
             if row["task_id"] == identity} == {first: True, second: False}
     # The other step still waits: the run's notice stays, the one of the step that ran out is done.
     assert wait_notice(anna.account, identity) == OPEN
-    assert sorted(open_decisions(anna.account)) == sorted(["act:" + second, "task-approval:" + identity])
+    assert open_decisions(anna.account) == ["task-approval:" + identity]
     run_out(second)
     assert wait_notice(anna.account, identity) == DONE
     assert open_decisions(anna.account) == [] and waiting_for_her(anna.account) == []

@@ -1,0 +1,39 @@
+# Text recognition: one line per language the images carry. First the Tesseract code, then the language tags
+# (BCP 47) that mean it; the first tag names the language in Settings. The images install tesseract-ocr-<code> for
+# every line (deploy/Dockerfile, deploy/Dockerfile.rust), the server reads the tags (rust/src/text_languages.rs).
+# The languages of the European Union, and Arabic, Chinese, Hebrew, Hindi, Japanese, Korean, Russian, Turkish
+# and Ukrainian: all of Debian's languages would add more than 300 MB to each image.
+ara ar
+bul bg
+ces cs
+chi_sim zh-Hans zh
+chi_tra zh-Hant zh-TW zh-HK zh-MO
+dan da
+deu de
+ell el
+eng en
+est et
+fin fi
+fra fr
+gle ga
+heb he iw
+hin hi
+hrv hr
+hun hu
+ita it
+jpn ja
+kor ko
+lav lv
+lit lt
+mlt mt
+nld nl
+pol pl
+por pt
+ron ro
+rus ru
+slk sk
+slv sl
+spa es
+swe sv
+tur tr
+ukr uk

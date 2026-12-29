@@ -199,7 +199,7 @@ export function RoutineDetail({ routine, action, reload, onBack, onEdit }: {
             {confirming === "delete"
               ? <div role="alertdialog" aria-label={tr("Bestätigung")} className="routine-confirm">
                 <span>{tr("Routine löschen?")}</span>
-                <span>{tr("Vorbereitete Schritte aus ihren Läufen, die noch auf deine Erlaubnis warten, werden abgelehnt. Andere offene Fragen, zum Beispiel vor dem Senden einer Nachricht, bleiben stehen.")}</span>
+                <span>{tr("Alle offenen Fragen aus ihren Läufen gelten damit als abgelehnt.")}</span>
                 <div>
                   <button type="button" className="primary" onClick={() => action(async () => { await api(base, undefined, "DELETE"); await reload(); onBack(); })}>{tr("Löschen")}</button>
                   <button type="button" className="secondary" onClick={() => setConfirming("")}>{tr("Abbrechen")}</button>

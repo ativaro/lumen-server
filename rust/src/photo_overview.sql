@@ -1,8 +1,14 @@
 WITH visible AS MATERIALIZED (SELECT f.* FROM files f WHERE f.current AND f.purpose='user' AND f.mime=ANY($1) AND NOT f.trashed AND f.folder_id=ANY(ARRAY(SELECT lumen_photo_folders()))),
 remaining AS MATERIALIZED (
- SELECT f.id,f.name,analysis_task.id AS task_id,analysis_task.state,analysis_task.error,analysis_task.updated,
+ SELECT f.id,f.name,attempt.id AS task_id,attempt.state,attempt.error,attempt.updated,
  coalesce(lumen_data_role(f.data_owner) IN ('manager','editor'),false) AS can_write,
- CASE WHEN NOT coalesce(lumen_data_role(f.data_owner) IN ('manager','editor'),false) THEN 'read_only' ELSE {state} END AS status
+ CASE WHEN NOT coalesce(lumen_data_role(f.data_owner) IN ('manager','editor'),false) THEN 'read_only'
+      WHEN NOT library.auto_analysis THEN 'disabled'
+      WHEN attempt.state IN ('paused','pause_requested') THEN 'paused'
+      WHEN attempt.state IN ('cancelled','queued','running') THEN attempt.state
+      WHEN attempt.attempts>=3 THEN 'failed'
+      WHEN attempt.waiting THEN 'retry_waiting'
+      ELSE 'pending' END AS status
  FROM visible f JOIN photo_libraries library ON library.data_owner=f.data_owner {history}
  WHERE f.mime NOT LIKE 'video/%' AND NOT EXISTS(SELECT 1 FROM photo_analysis a WHERE a.file_id=f.id)
 )

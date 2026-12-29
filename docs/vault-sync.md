@@ -209,6 +209,8 @@ Passkeys and device PIN/Face ID: [operation and limits](vault-web.md).
 Storage update 061: new vault ciphertext goes to the storage assigned to vaults (since update 478 the
 normal storage unless another target was chosen); old database ciphertext remains readable until verified migration. Additional encryption of ordinary file objects is opt-in per storage target;
 encrypted objects require the original server key. Recovery now requires the object
-catalogue, original LUMEN_SECRET_KEY and all external targets; external targets are
-not copied by the existing server recovery bundle. Do not roll back to pre-061
+catalogue, original LUMEN_SECRET_KEY and the stored objects. The
+[server backup](server-recovery.md) includes those of external targets only for a destination that has
+**Include files from storage locations** switched on; otherwise back up that bucket or folder yourself.
+Do not roll back to pre-061
 images after new encrypted writes or migration. See [storage](storage.md).

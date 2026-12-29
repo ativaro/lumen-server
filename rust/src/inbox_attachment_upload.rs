@@ -98,7 +98,7 @@ pub async fn capacity(
         return Err(SPACE);
     }
     let cfg = crate::file_storage::config(location.config.as_deref())?;
-    if location.kind != "s3" {
+    if !crate::file_storage::in_s3(&location.kind, &cfg) {
         let (dir, _) = crate::file_storage::local_target(&location, &cfg, external, true)?;
         let stat = rustix::fs::fstatvfs(&dir).map_err(|_| SPACE)?;
         let reserve = crate::file_storage::free_floor(

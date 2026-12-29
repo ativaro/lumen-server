@@ -621,11 +621,26 @@ the notifications of its meetings marked done. A meeting that has begun leaves i
 in place. An error in one calendar leaves the meeting and the invitation in the chat intact. The scheduling
 dialog names the people whose calendar entries failed (`calendar_failed`). When Lumen schedules the meeting
 after approval, the organizer sees those names in the private response and receipt. They are never part
-of the shared invitation. There is no automatic retry. Whoever joins the chat later gets an appointment only by
-answering “I’m coming” (above).
+of the shared invitation. There is no automatic retry. Whoever joins the chat later gets the appointments of
+the meetings still to come, of a repeating one from its next time on.
+
+**Repeating** (migration 491, `chat_meetings.series` and `.rule`). “Repeat” in the scheduling dialog is the calendar's own
+repetition; the first time is the first one the rule gives from what was entered, and the dialog names it. A time is a
+meeting of its own (answers, transcript, recording, minutes, note in the chat); the next one is made as one begins, so a
+server that was off makes one time and not every missed one. Each member has one series appointment in the rule's time
+zone, so nine stays nine across clock changes; not coming takes out that day only. One guest link holds for all times.
+Card and link stay with a time that has begun until the next one is nearer (weekly: the day a meeting held once stays),
+so who starts late is still in today's. Card and invitation name how often, on which days and until when.
+The card's “Cancel meeting” takes one time by its date or all still to come; who only ends the room of a time still ahead
+(“End for everyone”) cancels nothing, and a page from before that finds the room empty is told to reload. What is
+cancelled leaves the calendars, and everyone who has not muted the chat is told, by date. Changes a person makes to the
+series in their calendar stay theirs: to move it, cancel all and schedule it anew. A series ends when nobody who may
+cancel it is left. Lumen schedules and cancels with `lumen_chat_write` (`repeat`, `recurrence`, `cancel`), each time only
+after the person allowed the card; a time that has begun it does not call off. A client that knows nothing of this sees
+one time as an ordinary meeting, and nothing it sends cancels a time it did not name.
 
 The organizer can move a scheduled meeting by moving the original single, timed appointment to another
-future time. The chat card and reminders follow the move, and the other members are told each time
+future time (not a repeating one, see above). The chat card and reminders follow the move, and the other members are told each time
 unless they have muted the chat. The start time is shared, but each person
 keeps their own duration, even when the organizer changes theirs first. Other members' copies follow
 only if they are still single, timed appointments at the previous meeting start and outside the trash. Only who had said

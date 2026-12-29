@@ -761,12 +761,17 @@ impl Wait {
             Self::Others => HELD_OTHERS,
         }
     }
-    fn held(&self, id: Uuid, step: &Value, elsewhere: bool) -> Value {
-        let status = if elsewhere {
+    fn held(&self, id: Uuid, step: &Value, elsewhere: bool, goes_on: bool) -> Value {
+        let mut status = if elsewhere {
             "Not done yet: already waiting under Heute on another card. Do not repeat this call."
         } else {
             self.told()
-        };
+        }
+        .to_owned();
+        // Only where her answer wakes this conversation (`wake::goes_on`).
+        if goes_on && !elsewhere {
+            status += " Once she has answered, this conversation goes on by itself with what became of each step: do not ask her to write to you.";
+        }
         let mut answer = json!({"done": false, "act": id, "status": status});
         if makes(step) {
             answer["id"] = json!(id);
@@ -1071,9 +1076,15 @@ async fn hold_with<T>(
         if !elsewhere {
             join_cards(&mut call.request, known, turn, &needed).await?;
         }
+        let goes_on = crate::wake::goes_on(&mut call.request, turn).await?;
         // No mark on the receipt: nothing was made, and an answer that gets lost must not read as done.
         call.pause().await?;
-        return Ok(Hold::Taken(wait.held(known, &input.step, elsewhere)));
+        return Ok(Hold::Taken(wait.held(
+            known,
+            &input.step,
+            elsewhere,
+            goes_on,
+        )));
     }
     if let Some(known) = act(&mut call.request, operation, false).await? {
         // A retry gets what the first call left, without trying or making it again.
@@ -1144,10 +1155,16 @@ async fn hold_with<T>(
         }
         join_cards(&mut call.request, operation, turn, &needed).await?;
     }
+    let goes_on = crate::wake::goes_on(&mut call.request, turn).await?;
     // All this commit does is ask her, also for a tool that goes elsewhere.
     call.note(json!({"asked":true})).await?;
     call.finish().await?;
-    Ok(Hold::Taken(wait.held(operation, &input.step, false)))
+    Ok(Hold::Taken(wait.held(
+        operation,
+        &input.step,
+        false,
+        goes_on,
+    )))
 }
 
 /// `step`, which waits on the turn `turn`, builds on `needed`. It can be allowed no longer than those of them that
@@ -1891,7 +1908,8 @@ pub(crate) async fn hand_back(tx: &mut RequestTransaction, run: Uuid) -> Result<
             .execute(tx.connection())
             .await?;
         // A deleted conversation hides its notices, and no notice may be moved to where it is hidden (`notify`).
-        sqlx::query("UPDATE notifications SET task_id=$1 WHERE user_id=lumen_uid() AND source_key='act:'||$2::uuid::text AND NOT EXISTS(SELECT 1 FROM tasks WHERE id=$1 AND conversation_deleted)")
+        // Open again where the count of the stopped run stood for it (`covered`).
+        sqlx::query("UPDATE notifications SET task_id=$1,read=read AND NOT archived,resolved=false,archived=false,attention=true WHERE user_id=lumen_uid() AND source_key='act:'||$2::uuid::text AND NOT EXISTS(SELECT 1 FROM tasks WHERE id=$1 AND conversation_deleted)")
             .bind(back)
             .bind(id)
             .execute(tx.connection())
@@ -2055,11 +2073,38 @@ async fn notify(tx: &mut RequestTransaction, row: &Value) -> Result<(), ApiError
     tally(tx, task, rings, &prefs).await
 }
 
+/// The waiting steps of `task` have one Mitteilung that speaks for them, the run's count (`tally`) or its wait notice
+/// (`taskexec`): their own are done with, and none of them rings any more (`news` still names each). One that somebody is
+/// just answering is left to that answer. Says whether one of their own was still open.
+pub(crate) async fn covered(tx: &mut RequestTransaction, task: Uuid) -> Result<bool, ApiError> {
+    let closed = sqlx::query("UPDATE notifications SET resolved=true,archived=true,read=true,attention=false,push_pending=false WHERE id IN (SELECT id FROM notifications WHERE user_id=lumen_uid() AND kind='decision' AND NOT resolved AND source_key IN (SELECT 'act:'||id::text FROM acts WHERE user_id=lumen_uid() AND task_id=$1 AND state='proposed') FOR UPDATE SKIP LOCKED)")
+        .bind(task)
+        .execute(tx.connection())
+        .await?;
+    Ok(closed.rows_affected() > 0)
+}
+
+/// `covered` for the run's wait notice. Said again in the same words that one stays as she left it (`renewed!` in
+/// `notification_delivery`): where it comes to speak for a step she has not heard of, it is new again, without a ring.
+pub(crate) async fn covered_by_wait(
+    tx: &mut RequestTransaction,
+    task: Uuid,
+) -> Result<(), ApiError> {
+    if covered(tx, task).await? {
+        sqlx::query("UPDATE notifications SET read=false,archived=false WHERE user_id=lumen_uid() AND source_key='task-approval:'||$1::uuid::text AND NOT resolved")
+            .bind(task)
+            .execute(tx.connection())
+            .await?;
+    }
+    Ok(())
+}
+
 /// The Mitteilungen that count a run's steps, one each for what waits for her, what was done without asking and what did
 /// not work there. `rings` (the place in that list): a later step of that kind has come, and her devices may hear of the
-/// count, a minute after the last such step, as she chose for Mitteilungen of its kind. A count that has gone out
-/// already is said once more when the run stops working (`tidy`). Otherwise only the words of a
-/// count that stands are kept true, and one that counts nothing is done.
+/// count, a minute after the last such step, as she chose for Mitteilungen of its kind. Otherwise only the words of a
+/// count that stands are kept true, and one that counts nothing is done. What waits is one card, so its count stands for
+/// the steps' own Mitteilungen (`covered`) and the card rings once; the other counts, gone out already, are said once
+/// more when the run stops working (`tidy`).
 async fn tally(
     tx: &mut RequestTransaction,
     task: Uuid,
@@ -2106,12 +2151,17 @@ async fn tally(
             many.replace("{0}", &count.to_string())
         };
         let rings = rings == Some(place);
+        let waiting = kind == "decision";
         let open: Option<i64> = sqlx::query_scalar(
             "SELECT id FROM notifications WHERE user_id=lumen_uid() AND source_key=$1 AND NOT resolved",
         )
         .bind(&key)
         .fetch_optional(tx.connection())
         .await?;
+        // Also where no later step said so: a step moved over from an earlier turn (`moved`) makes a card of two. In a run
+        // she asked from a device, the run's own wait notice is that one.
+        let due = rings
+            || waiting && count > 1 && open.is_none() && !delivery::from_device(tx, task).await?;
         let shown = match open {
             Some(id) if count == 0 => {
                 sqlx::query("UPDATE notifications SET resolved=true,attention=false,push_pending=false WHERE id=$1")
@@ -2128,7 +2178,7 @@ async fn tally(
                     .await?;
                 id
             }
-            None if rings && count > 0 => {
+            None if due && count > 0 => {
                 let notice = Notice {
                     task_id: Some(task),
                     title: &title,
@@ -2140,20 +2190,36 @@ async fn tally(
                     proactive: true,
                     visible: jiff::Timestamp::now(),
                 };
-                delivery::publish(tx, notice, prefs).await?
+                // The first step's own Mitteilung has gone out already: the card has rung.
+                let rang: bool = waiting && sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM notifications n JOIN acts a ON a.user_id=n.user_id AND n.source_key='act:'||a.id::text WHERE n.user_id=lumen_uid() AND a.task_id=$1 AND a.state='proposed' AND a.expires>clock_timestamp() AND n.push_mode<>'inbox' AND NOT n.push_pending)")
+                    .bind(task)
+                    .fetch_one(tx.connection())
+                    .await?;
+                if rang {
+                    delivery::publish_as(tx, notice, prefs, delivery::Mode::Inbox).await?
+                } else {
+                    delivery::publish(tx, notice, prefs).await?
+                }
             }
             None => continue,
         };
+        if waiting {
+            covered(tx, task).await?;
+        }
         if rings {
             sqlx::query("UPDATE notifications SET push_after=greatest(push_after,clock_timestamp()+interval '1 minute') WHERE id=$1 AND push_pending AND push_mode='immediate'")
                 .bind(shown)
                 .execute(tx.connection())
                 .await?;
-            // It has gone out already, with an earlier number.
-            sqlx::query("UPDATE notifications SET origin=coalesce(origin,'{}')||'{\"again\":true}' WHERE id=$1 AND NOT push_pending AND push_mode<>'inbox'")
-                .bind(shown)
-                .execute(tx.connection())
-                .await?;
+            // The card grew: unread again, without a ring. Another count has gone out already, with an earlier number.
+            sqlx::query(if waiting {
+                "UPDATE notifications SET read=false,archived=false WHERE id=$1"
+            } else {
+                "UPDATE notifications SET origin=coalesce(origin,'{}')||'{\"again\":true}' WHERE id=$1 AND NOT push_pending AND push_mode<>'inbox'"
+            })
+            .bind(shown)
+            .execute(tx.connection())
+            .await?;
         }
     }
     Ok(())
@@ -3120,7 +3186,7 @@ async fn withdraw_step(
             .await?;
         remember(tx, id).await?;
         // Not `notify`: her devices would read „Abgelehnt“. What is done with says why it no longer waits.
-        sqlx::query("UPDATE notifications SET resolved=true,attention=false,push_pending=false,body=$2 WHERE user_id=lumen_uid() AND kind='decision' AND NOT resolved AND source_key='act:'||$1::uuid::text")
+        sqlx::query("UPDATE notifications SET resolved=true,attention=false,push_pending=false,body=$2 WHERE user_id=lumen_uid() AND kind='decision' AND source_key='act:'||$1::uuid::text")
             .bind(id)
             .bind("Von Lumen zurückgezogen. Nichts wurde geändert.")
             .execute(tx.connection())
@@ -3731,6 +3797,7 @@ mod tests {
             "lumen_wake",
             "lumen_subtask",
             "lumen_computer_run",
+            "lumen_computer_hand_over",
             "lumen_files_transfer",
             "lumen_infrastructure_record",
         ] {

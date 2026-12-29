@@ -698,7 +698,8 @@ def test_without_a_watcher_a_new_version_follows_the_level_and_never_counts_as_h
     assert refusal.value.status_code == 403 and "nur lesen" in refusal.value.detail, refusal.value.detail
 
 
-def test_taking_a_new_version_back_says_why_it_cannot(computer):
+def test_taking_a_new_version_back_says_why_it_cannot(computer, monkeypatch):
+    monkeypatch.setenv("LUMEN_USER_QUOTA_BYTES", str(10 << 30))
     client, user = account()
     owner, who = account()
     shared = upload(owner, "tabelle.csv", BEFORE, "text/csv")

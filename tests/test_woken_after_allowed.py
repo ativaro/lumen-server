@@ -20,10 +20,11 @@ import tool_dispatch
 from accounts import no_quiet
 from automation_policy_oracle import RUN
 from database import connection
-from native_worker import running_task
+from native_worker import execute, running_task
 from rust_tool_fixture import invoke
 from test_chat import CHATS, group, ok, send, show, texts
-from test_chat_lumen import asks_alone, claimed, people, person  # noqa: F401
+from test_chat_lumen import asks_alone, claimed, parked, people, person, waiting  # noqa: F401
+from test_chat_lumen import decide as answers
 from test_chat_lumen import turns as chat_turns
 from test_held_changes import decide, ended, folder_names, notes, others_words_read, steps, stored_file
 from test_rust_mail_change import act, flags, revision, silent, writable
@@ -33,6 +34,7 @@ from test_rust_routine_news import filled, reference
 from test_rust_routine_scheduler import clock as clock  # noqa: F401
 from test_rust_api import auth, rust_server as rust_server  # noqa: F401
 from test_taskexec_audio import media, recording, wav  # noqa: F401
+from test_taskexec_tools import call, value
 
 NAME = "lumen_media_transcribe"
 
@@ -863,3 +865,218 @@ def test_deleting_the_routine_leaves_her_own_card_in_its_conversation(isolated_d
     else:
         assert wakes(run) == [dict(over=False)]
     assert notes(anna) == ["Meins"]
+
+
+def state(run):
+    with connection() as db:
+        return db.execute("SELECT state FROM tasks WHERE id=%s", (run["id"],)).fetchone()["state"]
+
+
+def cards(run):
+    with connection() as db:
+        return [row["decision_state"] for row in db.execute(
+            "SELECT decision_state FROM assistant_tool_calls WHERE task_id=%s AND name='lumen_chat_write'", (run["id"],))]
+
+
+def needs_her(run):
+    """Whether a Mitteilung still says that this run needs her."""
+    with connection() as db:
+        return db.execute("SELECT 1 FROM notifications WHERE source_key=%s AND NOT resolved",
+                          (f"task-approval:{run['id']}",)).fetchone() is not None
+
+
+def another_run(who, first):
+    """A further run of the same routine."""
+    return running_task(who.account, tools_enabled=True, watched=False, routine_id=first["routine_id"],
+                        routine_revision=first["routine_revision"])
+
+
+def waits_to_send(monkeypatch, run, chat, text):
+    """The run as the worker runs it: it asks before it sends the message, and then waits for her."""
+    with connection() as db:
+        db.execute("UPDATE tasks SET state='queued',tools_enabled=true,lease_until=NULL WHERE id=%s", (run["id"],))
+
+    def respond(turn, *_):
+        assert value(call(turn["_native"], "lumen_chat_write", dict(chat=chat, text=text), 2))["sent"] is False
+        return "Vorbereitet."
+
+    monkeypatch.setattr(native_worker, "respond", respond)
+    execute(run["id"])
+    assert (state(run), cards(run), needs_her(run)) == ("waiting_approval", ["pending"], True)
+
+
+@pytest.mark.parametrize("how", ["waiting", "failed"])
+def test_deleting_the_routine_declines_the_message_its_run_waits_to_send(isolated_database, rust_server, people, monkeypatch, tmp_path, how):
+    from test_tool_rights import routine_task
+
+    monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
+    anna, ben, _ = people
+    no_quiet(anna.client)
+    chat = group(anna, ben)
+    run = routine_task(anna.client, anna.account, asked=False)
+    waits_to_send(monkeypatch, run, chat, "Ich bringe Brot mit.")
+    request, = [row["id"] for row in waiting(anna, run)]
+    if how == "failed":
+        with connection() as db:
+            db.execute("UPDATE tasks SET state='failed' WHERE id=%s", (run["id"],))
+        assert [row["id"] for row in waiting(anna, run)] == [request], "a message outlives its failed run"
+    ok(anna.client.delete(f"/api/routines/{run['routine_id']}"))
+    assert waiting(anna, run) == [] and answers(anna, run, request, True).status_code == 409 and texts(ben, chat) == []
+    assert not needs_her(run)
+    if how == "waiting":
+        assert state(run) == "cancelled", "as with „Durchlauf stoppen“"
+    else:
+        assert (state(run), cards(run)) == ("failed", ["declined"])
+
+
+def test_deleting_the_routine_leaves_the_message_she_asked_for_in_its_conversation(isolated_database, rust_server, people):
+    from test_tool_rights import routine_task
+
+    anna, ben, _ = people
+    no_quiet(anna.client)
+    chat = group(anna, ben)
+    run = routine_task(anna.client, anna.account, asked=False)
+    tool_dispatch.invoke(run, "lumen_chat_write", dict(chat=chat, text="Von der Routine."))
+    with connection() as db:
+        db.execute("UPDATE tasks SET state='failed',lease_until=NULL WHERE id=%s", (run["id"],))
+    hers = running_task(anna.account, tools_enabled=True, conversation_id=run["id"], parent_id=run["id"])
+    tool_dispatch.invoke(hers, "lumen_chat_write", dict(chat=chat, text="Von ihr."))
+    parked(hers)
+    request, = [row["id"] for row in waiting(anna, hers)]
+    ok(anna.client.delete(f"/api/routines/{run['routine_id']}"))
+    assert (cards(run), cards(hers), state(hers)) == (["declined"], ["pending"], "waiting_approval")
+    ok(answers(anna, hers, request, True))
+    assert texts(ben, chat) == ["Von ihr."]
+
+
+@pytest.mark.parametrize("over", [True, False], ids=["finished", "working"])
+def test_deleting_the_routine_declines_the_plan_of_a_run_that_holds_no_step(isolated_database, rust_server, people, over):
+    """A run that works does not wait for its plan before its turn ends: it works on."""
+    from test_tool_rights import routine_task
+
+    anna, _, _ = people
+    run = routine_task(anna.client, anna.account, asked=False)
+    system = uuid.uuid4()
+    with connection() as db:
+        db.execute("INSERT INTO infrastructure_systems(id,user_id,ssh,name,kind) VALUES(%s,%s,'{}','Speicher','server')",
+                   (system, anna.id))
+        db.execute("INSERT INTO infrastructure_proposals(id,user_id,system_id,task_id,note_id,hash,guide,command,line,reason) "
+                   "VALUES(%s,%s,%s,%s,%s,'','Wartung','x','x','x')", (uuid.uuid4(), anna.id, system, run["id"], uuid.uuid4()))
+    if over:
+        ended(run)
+    was = state(run)
+    ok(anna.client.delete(f"/api/routines/{run['routine_id']}"))
+    assert state(run) == was
+    with connection() as db:
+        assert db.execute("SELECT state FROM infrastructure_proposals WHERE task_id=%s", (run["id"],)).fetchone()["state"] == "declined"
+
+
+@pytest.mark.parametrize("over", [True, False], ids=["finished", "working"])
+def test_deleting_the_routine_declines_the_vault_request_and_the_memory_of_its_run(
+        isolated_database, rust_server, people, monkeypatch, tmp_path, over):
+    """Neither is something a run that works waits for: it works on."""
+    from test_memory_guides import switched_on
+    from test_tool_rights import routine_task
+
+    monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
+    anna, _, _ = people
+    switched_on(anna.client)
+    run = routine_task(anna.client, anna.account, asked=False)
+    memory = dict(title="Kaffee", body="Sie trinkt ihn schwarz.")
+    if over:
+        with connection() as db:
+            db.execute("UPDATE tasks SET state='queued',tools_enabled=true,lease_until=NULL WHERE id=%s", (run["id"],))
+
+        def respond(turn, *_):
+            assert value(call(turn["_native"], "lumen_memory_propose", memory, 2))["state"] == "pending"
+            return "Vorgeschlagen."
+
+        monkeypatch.setattr(native_worker, "respond", respond)
+        execute(run["id"])
+    else:
+        assert tool_dispatch.invoke(run, "lumen_memory_propose", memory)["state"] == "pending"
+    version = uuid.uuid4()
+    with connection() as db:
+        db.execute("INSERT INTO vault_catalogues(user_id,scope,version_id,entries) VALUES(%s,'personal',%s,'[]')", (anna.id, version))
+        db.execute("INSERT INTO vault_use_requests(id,user_id,scope,version_id,entry_id,title,origin,action,reason,task_id,task_generation) "
+                   "VALUES(%s,%s,'personal',%s,'x','Dienst','https://dienst.test.invalid','{}','x',%s,%s)",
+                   (uuid.uuid4(), anna.id, version, run["id"], run["generation"]))
+
+    def open_questions():
+        with connection() as db:
+            return db.execute("SELECT (SELECT state FROM vault_use_requests WHERE task_id=%(run)s) AS vault,"
+                              "(SELECT state FROM proposals WHERE task_id=%(run)s) AS memory", dict(run=run["id"])).fetchone()
+
+    was = "completed" if over else "running"
+    assert (state(run), open_questions()) == (was, dict(vault="pending", memory="pending"))
+    ok(anna.client.delete(f"/api/routines/{run['routine_id']}"))
+    assert (state(run), open_questions()) == (was, dict(vault="declined", memory="revoked"))
+
+@pytest.mark.parametrize("part", ["working", "asking"])
+def test_deleting_the_routine_stops_a_run_that_waits_for_work_only_where_that_work_asks_her(
+        isolated_database, rust_server, people, part):
+    """A run that only waits for its subtask works, and a run that works is left as it is."""
+    from test_tool_rights import routine_task
+
+    anna, ben, _ = people
+    chat = group(anna, ben)
+    works = routine_task(anna.client, anna.account, asked=False)
+    helper = running_task(anna.account, watched=False, delegated_by=works["id"], delegated_generation=works["generation"],
+                          state="running" if part == "working" else "waiting_approval")
+    parked(works)
+    asks = another_run(anna, works)
+    tool_dispatch.invoke(asks, "lumen_chat_write", dict(chat=chat, text="Von der Routine."))
+    parked(asks)
+    ok(anna.client.delete(f"/api/routines/{works['routine_id']}"))
+    assert state(asks) == "cancelled"
+    assert state(works) == ("waiting_approval" if part == "working" else "cancelled"), helper["id"]
+
+
+def test_deleting_the_routine_ends_what_a_waiting_later_turn_took_over(people):
+    """Not handed back to the earlier turn as with the stop of one run (`acts::hand_back`): it ends with the routine."""
+    import hashlib
+    from psycopg.types.json import Jsonb
+    from test_tool_rights import routine_task
+
+    anna, _, _ = people
+    first = routine_task(anna.client, anna.account)
+    token = hashlib.sha256(f"{anna.id}:{first['routine_id']}".encode()).hexdigest()[:24]
+    trace = Jsonb(dict(automation_origin=[token]))
+    with connection() as db:
+        db.execute("UPDATE tasks SET engine_trace=%s WHERE id=%s", (trace, first["id"]))
+    project = tool_dispatch.invoke(first, "lumen_project_create", dict(title="Umzug"))
+    ended(first)
+    second = running_task(anna.account, tools_enabled=True, watched=False, routine_id=first["routine_id"],
+                          routine_revision=first["routine_revision"], conversation_id=first["conversation_id"],
+                          parent_id=first["id"], engine_trace=trace)
+    tool_dispatch.invoke(second, "lumen_project_task_create", dict(project_id=project["id"], title="Packen"))
+    parked(second)
+    ids = {row["id"] for row in steps(anna, second)}
+    assert steps(anna, first) == [] and len(ids) == 2
+    ok(anna.client.delete(f"/api/routines/{first['routine_id']}"))
+    assert state(second) == "cancelled"
+    assert [row["state"] for row in ok(anna.client.get("/api/acts")) if row["id"] in ids] == ["declined"] * 2
+
+
+def test_the_model_hears_that_the_conversation_goes_on_by_itself_only_where_it_does(isolated_database, people):
+    """Else it asks her to write to it, or promises what will not come."""
+    anna, ben, _ = people
+    said = "goes on by itself"
+    run = others_words_read(anna, ben)
+    held = tool_dispatch.invoke(run, "lumen_drive_create_folder", dict(name="Ablage"))
+    assert said in held["status"] and "do not ask her to write" in held["status"], held
+    # The same change from another conversation waits on that card: her answer says nothing here.
+    elsewhere = tool_dispatch.invoke(others_words_read(anna, ben), "lumen_drive_create_folder", dict(name="Ablage"))
+    assert "another card" in elsewhere["status"] and said not in elsewhere["status"], elsewhere
+    # Her window of a chat goes on too.
+    chat = group(anna, ben)
+    ok(send(ben, chat, "Bitte leg alles ab."))
+    ok(asks_alone(anna, chat, "Lies den Chat und leg einen Ordner an."))
+    window = claimed(chat_turns(anna)[-1]["id"])
+    tool_dispatch.invoke(window, "lumen_chat_read", dict(chat=chat))
+    assert said in tool_dispatch.invoke(window, "lumen_drive_create_folder", dict(name="Fenster"))["status"]
+    # She stopped a later turn of this conversation: her answer wakes nothing (`wake::allowed`), so none is promised.
+    stopped = others_words_read(anna, ben)
+    running_task(anna.account, conversation_id=stopped["conversation_id"], parent_id=stopped["id"], state="cancelled")
+    after = tool_dispatch.invoke(stopped, "lumen_drive_create_folder", dict(name="Nach dem Stopp"))
+    assert after["done"] is False and said not in after["status"], after

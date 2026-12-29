@@ -513,6 +513,11 @@ pub(crate) fn media_ready(kind: &str) -> Result<(), ApiError> {
             "Die lokale Spracherkennung ist noch nicht eingerichtet.",
         ));
     }
+    if kind == "speech"
+        && let Some(why) = crate::media_catalog::voice_lacks()
+    {
+        return Err(ApiError(StatusCode::SERVICE_UNAVAILABLE, why));
+    }
     if kind == "speech" && !crate::media_catalog::voice_ready() {
         return Err(ApiError(
             StatusCode::SERVICE_UNAVAILABLE,

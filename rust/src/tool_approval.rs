@@ -184,6 +184,65 @@ pub(crate) async fn computer(
     Ok(Some(ASKED))
 }
 
+/// The newest hand-over of the run of this call that was put to her: its receipt, her answer, and whether a call has
+/// taken it since (`own_computer::hand_over`).
+pub(crate) async fn handover(
+    call: &mut ToolCall,
+) -> Result<Option<(Uuid, String, bool)>, ApiError> {
+    let task = call.run().ok_or(crate::access::Error::Scope)?.0;
+    Ok(sqlx::query_as("SELECT id,decision_state,jsonb_exists(confirmation,'used') FROM assistant_tool_calls WHERE task_id=$1 AND actor_id=lumen_uid() AND name=$2 AND decision_state IS NOT NULL ORDER BY created DESC,id DESC LIMIT 1")
+        .bind(task)
+        .bind(crate::own_computer::HAND_OVER)
+        .fetch_optional(call.request.connection())
+        .await?)
+}
+
+/// Her „Fertig“ on `card` is taken by the call `by`: each one counts once.
+pub(crate) async fn handed(
+    tx: &mut RequestTransaction,
+    card: Uuid,
+    by: Uuid,
+) -> Result<(), ApiError> {
+    sqlx::query("UPDATE assistant_tool_calls SET confirmation=confirmation||jsonb_build_object('used',$2::uuid) WHERE id=$1 AND actor_id=lumen_uid()")
+        .bind(card)
+        .bind(by)
+        .execute(tx.connection())
+        .await?;
+    Ok(())
+}
+
+/// Asks her to take over the browser at `url`: she operates it herself (`own_computer::view`) while the run waits.
+/// `lost`: the browser of her last „Fertig“ runs no more.
+pub(crate) async fn hand_over(
+    call: &mut ToolCall,
+    receipt: Uuid,
+    url: &str,
+    reason: &str,
+    lost: bool,
+) -> Result<(), ApiError> {
+    let english = crate::english::chosen(&mut call.request).await?;
+    let say = |german: &str| crate::english::say(english, german);
+    let alone = "Nur du bedienst diesen Browser. Dein Passwort gibst du selbst ein; bis du „Fertig“ tippst, sieht Lumen nichts davon. Was du dort herunterlädst, liegt aber sofort bei Lumen. Nach „Fertig“ arbeitet Lumen darin weiter und kann dort alles, was du kannst. Mit dem Ende des Auftrags ist die Anmeldung wieder weg.";
+    let note = if lost {
+        format!(
+            "{}\n{}",
+            say("Der Browser von vorhin läuft nicht mehr, darum noch einmal."),
+            say(alone)
+        )
+    } else {
+        say(alone)
+    };
+    let plan = json!({"title": say("Lumen braucht deine Anmeldung"), "body": reason, "url": url,
+        "lines": [{"label": say("Adresse"), "text": url},
+            {"label": say("Browser"), "field": {"at":0, "name":"browser", "type":"browser", "label": say("Browser öffnen")}}],
+        "note": note,
+        "notice": {"title": "Lumen braucht deine Anmeldung", "body": "Eine Anmeldung oder Bestätigung kannst nur du erledigen. Öffne den Auftrag in Lumen im Browser. Offen bis {until}; ohne dich geschieht dort nichts."},
+        "outcome": {"allowed": "she operated the browser herself and handed it back. Call lumen_computer_hand_over again with the same url now: it answers the port of that browser",
+            "declined": "she did not hand the browser back; you got no access through this card, and a browser from an earlier hand-over is no longer yours. What she did there herself is unknown; files downloaded there may be in Downloads/. Do not ask again in this run and say what was not done. If she has a connected computer with a browser program, do it there",
+            "expired": "no answer arrived within seven days; you got no access through this card. What she did there herself is unknown; files downloaded there may be in Downloads/. Do not ask again in this run and say what was not done"}});
+    ask(call, receipt, &plan).await
+}
+
 /// A run that reaches no network (`acts::exposed`, nobody watching) gets none through a look either: her yes to
 /// exactly this command and wake. A refusal still applies to the command, whatever the schedule.
 pub(crate) async fn look(
@@ -462,8 +521,12 @@ pub async fn reply(
         .ok_or(CHANGED)?;
     crate::task_control::original(&db, &mut tx, task, &row.0, db.origin(), true).await?;
     let repeat = plan.0.get("repeat");
+    // The browser she signs in with is shown only where she can operate it (`pending`), and only there answered.
+    let hers = plan.0["lines"]
+        .as_array()
+        .is_some_and(|lines| lines.iter().any(|line| line["field"]["type"] == "browser"));
     if repeat != answer.repeat.map(|v| json!(v)).as_ref()
-        || (repeat.is_some() && tx.session.device != crate::access::Device::Browser)
+        || ((repeat.is_some() || hers) && tx.session.device != crate::access::Device::Browser)
     {
         return Err(CHANGED);
     }

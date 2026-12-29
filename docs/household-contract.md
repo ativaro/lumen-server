@@ -38,10 +38,22 @@ entry with receipts is only saved with the artifacts capability as well.
 A paired program reads with `lumen_household_entries`, only with the household capability;
 saving outside a task is refused like every change.
 
-Deadlines appear in the app with date and lead time. Optionally the user sets up,
-through the existing routines, a daily deadline check: own time zone,
-quiet time, pause and delivery through the existing notification path. No silently
-activated reminders, no automatic mail. A check run is an
+Deadlines appear in the app with date and lead time.
+
+**A date tells of itself**, without a model and without a routine: an entry with a deadline
+brings one reminder notification on the day `remind_days` before it, by the calendar of the
+owner's time zone (notification settings) and after the quiet time. Where nothing was told on that
+day (it had passed when the entry was saved or when the update came, or the server did not run), the
+notification comes on the date itself. A date that has passed is not caught up, also not after an
+update. On the day the server was put back from a backup no date reminds, since the backup
+knows neither what was told nor what was ticked off since. A changed date reminds anew; an archived
+entry never.
+Personal Inbox tasks with a due date do the same on the day itself (done and thrown away ones
+not); no Inbox account or setting is needed. Project tasks keep their own reminder.
+
+For a look that judges, the user sets up, through the existing routines, a daily deadline check: own time zone,
+quiet time, pause and delivery through the existing notification path. No routine is
+set up silently, no automatic mail. A check run is an
 ordinary routine run: it sees what the runs before answered
 (`lumen_routine_history`) and reports a deadline only if it is new
 (`lumen_notification_send`); the server compares no answers. Selected

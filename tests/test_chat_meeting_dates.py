@@ -21,7 +21,7 @@ from database import DataOwner, connection
 from test_chat import CHATS, cursor, group, ok, person
 from test_chat_devices import desktop_of
 from test_chat_guests import invite as add_guest
-from test_chat_meetings import act, delivery, livekit as livekit, meetings, start
+from test_chat_meetings import act, delivery, ended, livekit as livekit, meetings, start
 from test_desktop_app_scopes import app_client
 
 pytestmark = pytest.mark.usefixtures("isolated_database")
@@ -804,3 +804,19 @@ def test_only_the_server_says_that_a_meeting_has_begun(livekit, people):
     meeting = planned(anna, group(anna, ben))
     with connection(anna.id) as db, pytest.raises(psycopg.errors.InsufficientPrivilege):
         db.execute("UPDATE chat_meetings SET begun=now() WHERE id=%s", (meeting,))
+
+
+def test_a_cancel_that_breaks_off_leaves_nothing_half(livekit, people):
+    anna, ben, _ = people
+    meeting = ok(start(anna, group(anna, ben), starts=soon(hours=3).isoformat()))["id"]
+    # The commit fails after every write of the cancel: neither the end nor the Termine may hold then.
+    with connection() as db:
+        db.execute("CREATE FUNCTION break_off() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'broken off'; END $$")
+        db.execute("CREATE CONSTRAINT TRIGGER break_off AFTER UPDATE ON inbox_calendar_events "
+                   "DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION break_off()")
+    assert act(anna, meeting, "end").status_code >= 500
+    assert not ended(meeting) and len(standing(meeting)) == 2
+    with connection() as db:
+        db.execute("DROP TRIGGER break_off ON inbox_calendar_events")
+    ok(act(anna, meeting, "end"))
+    assert ended(meeting) and standing(meeting) == []

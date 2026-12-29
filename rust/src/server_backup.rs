@@ -43,10 +43,13 @@ pub async fn endpoint(
     method: Method,
     body: Bytes,
 ) -> Result<Json<Value>, ApiError> {
-    crate::backups_admin::admin(&db, &headers, &method)
-        .await?
-        .commit()
+    let proof = crate::backups_admin::admin(&db, &headers, &method).await?;
+    let mut tx = db.storage_admin(proof).await?;
+    // The page offers to save storage locations only where there are some. A held one lies on this server.
+    let storage_locations: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM storage_targets WHERE kind IN ('s3','filesystem') AND config_cipher NOT LIKE 'held:%')")
+        .fetch_one(&mut *tx)
         .await?;
+    tx.commit().await?;
     let data = if method == Method::GET {
         json!({"action":"status"})
     } else {
@@ -70,5 +73,10 @@ pub async fn endpoint(
         }
         data
     };
-    Ok(Json(request(data).await?))
+    let mut answer = request(data).await?;
+    // Only an update service that knows the switch names this; an older one would refuse it.
+    if let Some(known) = answer.get_mut("storage_locations") {
+        *known = json!(storage_locations);
+    }
+    Ok(Json(answer))
 }

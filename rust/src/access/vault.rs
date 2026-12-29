@@ -121,7 +121,9 @@ impl Database {
             .bind(&target.id).fetch_one(&mut *tx).await?;
         tx.rollback().await?;
         let mut state = "ok";
-        if matches!(target.kind.as_str(), "local" | "filesystem") {
+        if target.kind != "rest"
+            && !crate::file_storage::in_s3(&target.kind, &config(target.config.as_deref())?)
+        {
             let location = target.location("probe");
             let cfg = config(target.config.as_deref())?;
             let (free, total) = tokio::task::spawn_blocking(move || {

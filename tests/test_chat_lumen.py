@@ -251,7 +251,9 @@ def test_the_steps_of_a_run_count_a_plan_by_her_answer_and_not_by_the_receipt_th
             db.execute("UPDATE assistant_tool_calls SET decision_state=%s WHERE id=%s", (answer, request))
     rows = ok(anna.client.get(f"/api/tasks/{task['id']}/tools"))
     # The words the page already knows for a held change (`acts`): the page counts "Ausgeführt" only where there is none.
-    assert [(row["name"], row["state"], row["step"]) for row in rows] == [("lumen_chat_write", "completed", step)]
+    # A question that ran out never arrives as completed, also where a phone knows nothing of `step`.
+    state = "expired" if step == "expired" else "completed"
+    assert [(row["name"], row["state"], row["step"]) for row in rows] == [("lumen_chat_write", state, step)]
 
 
 def test_the_run_waits_for_her_yes_and_hears_how_it_went(people, monkeypatch, tmp_path):

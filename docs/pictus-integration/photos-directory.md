@@ -40,9 +40,12 @@ and shows finished previews automatically.
 
 Originals, library boundaries, access rights and storage quotas are kept.
 Locked photos, videos and deactivated libraries are not prepared automatically.
-Analysis, OCR and editing remain explicitly started
-actions. A failed image is not repeated endlessly; it can be tried again with
-“Create preview”.
+When automatic analysis is enabled, the worker also looks for missing analyses.
+After a failed automatic preview or analysis it waits one minute, then two minutes.
+From the third failure on, the wait starts at one day and doubles after each
+further failure. Discovery still counts these analyses as failed. A manual attempt
+resets the count. The worker respects pauses and cancellations and leaves missing
+previews to the import while it runs. OCR and editing require a manual request.
 
 The existing image responses stay `200`/`304`; `ready` and `processed_at`
 mark available previews. The browser keeps using its

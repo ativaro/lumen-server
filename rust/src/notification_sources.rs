@@ -185,12 +185,41 @@ pub(crate) async fn calendar_unread(tx: &mut RequestTransaction) -> Result<i64, 
     Ok(count)
 }
 
+/// Her phone opens the card of what waits by the origin `act` and the run a notice names; by `task` it opens the
+/// conversation, which has no card there. The one notice that speaks for a run's steps (`acts::covered`) leads to it
+/// for as long as one of them waits.
+async fn cards_on_phones(tx: &mut RequestTransaction, rows: &mut [Value]) -> Result<(), ApiError> {
+    if !matches!(tx.session.device, Device::Mobile(_)) {
+        return Ok(());
+    }
+    let asks = |row: &Value| {
+        id(&row["task_id"]).filter(|_| row["kind"] == "decision" && row["origin"]["kind"] == "task")
+    };
+    let runs: Vec<Uuid> = rows.iter().filter_map(asks).collect();
+    if runs.is_empty() {
+        return Ok(());
+    }
+    let waiting: HashSet<Uuid> = sqlx::query_scalar("SELECT task_id FROM acts WHERE user_id=lumen_uid() AND task_id=ANY($1) AND state='proposed' AND expires>clock_timestamp()")
+        .bind(&runs)
+        .fetch_all(tx.connection())
+        .await?
+        .into_iter()
+        .collect();
+    for row in rows {
+        if asks(row).is_some_and(|run| waiting.contains(&run)) {
+            row["origin"]["kind"] = json!("act");
+        }
+    }
+    Ok(())
+}
+
 pub(crate) async fn decorate(
     tx: &mut RequestTransaction,
     rows: &mut [Value],
     origin: &str,
 ) -> Result<(), ApiError> {
     chats_left(tx, rows).await?;
+    cards_on_phones(tx, rows).await?;
     // A stored outcome never grants a device or a later reader access to the underlying task.
     let outcomes = rows
         .iter_mut()

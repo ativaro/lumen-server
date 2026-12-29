@@ -847,7 +847,7 @@ pub async fn people(
         "SELECT coalesce(jsonb_agg(to_jsonb(p) ORDER BY name,id),'[]') FROM (
             SELECT id,name,email,admin,active,created,
               coalesce((SELECT max(h.id) FROM people_history h WHERE h.target_id=u.id AND h.kind<>'password_link'),0) AS version,
-              CASE WHEN active AND id<>$1 THEN ARRAY['role','disable','password'] ELSE ARRAY[]::text[] END AS actions
+              CASE WHEN id=$1 THEN ARRAY[]::text[] WHEN active THEN ARRAY['role','disable','password'] ELSE ARRAY['enable'] END AS actions
             FROM users u WHERE $2::uuid IS NULL OR (name,id) > (SELECT name,id FROM users WHERE id=$2)
             ORDER BY name,id LIMIT 200
         ) p")
@@ -965,12 +965,19 @@ fn require_active_admin(count: i64) -> Result<(), ApiError> {
     Ok(())
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Change {
+    Role,
+    Disable,
+    Enable,
+}
+
 pub async fn change_role(
     State(db): State<Database>,
     Path(person): Path<String>,
     request: Request,
 ) -> Result<Response, ApiError> {
-    change(db, person, request, false).await
+    change(db, person, request, Change::Role).await
 }
 
 pub async fn disable(
@@ -978,18 +985,37 @@ pub async fn disable(
     Path(person): Path<String>,
     request: Request,
 ) -> Result<Response, ApiError> {
-    change(db, person, request, true).await
+    change(db, person, request, Change::Disable).await
 }
+
+pub async fn enable(
+    State(db): State<Database>,
+    Path(person): Path<String>,
+    request: Request,
+) -> Result<Response, ApiError> {
+    change(db, person, request, Change::Enable).await
+}
+
+/// What a lock ends and an unlock must not bring back: sessions, devices with their push registrations, computers
+/// asked for and not confirmed, and an open link for a new password. Her own kept codes stay. Ended when she is let
+/// in again, so that this holds for a lock of any age.
+const END_BEFORE_ENABLE: [&str; 5] = [
+    "DELETE FROM sessions WHERE user_id=$1",
+    "DELETE FROM mobile_push_tokens WHERE user_id=$1",
+    "UPDATE devices SET revoked=true,permissions_revision=permissions_revision+1,disconnected_at=coalesce(disconnected_at,now()) WHERE user_id=$1 AND NOT revoked",
+    "UPDATE device_pairings SET state='declined' WHERE user_id=$1 AND state='pending'",
+    "DELETE FROM recovery_codes WHERE user_id=$1 AND expires IS NOT NULL",
+];
 
 async fn change(
     db: Database,
     person: String,
     request: Request,
-    disable: bool,
+    change: Change,
 ) -> Result<Response, ApiError> {
     let headers = request.headers().clone();
     // Read the bounded body before holding any locks. Existing disable clients send no version.
-    let body = object(request, disable).await?;
+    let body = object(request, change == Change::Disable).await?;
     let mut tx = admin(&db, &headers, &Method::POST).await?;
     let person = path_id(&person)?;
     let owner = tx.session.id;
@@ -1006,14 +1032,30 @@ async fn change(
     .await?
     .ok_or(NO_ACCOUNT)?;
     let expected = match body.get("version") {
-        None if disable => version,
+        None if change == Change::Disable => version,
         Some(value) => value.as_i64().filter(|v| *v >= 0).ok_or_else(invalid)?,
         None => return Err(invalid()),
     };
-    if !active || version != expected {
+    if active == (change == Change::Enable) || version != expected {
         return Err(CHANGED);
     }
-    if disable {
+    if change == Change::Enable {
+        for statement in END_BEFORE_ENABLE {
+            sqlx::query(statement)
+                .bind(person)
+                .execute(tx.connection())
+                .await?;
+        }
+        sqlx::query("UPDATE users SET active=true WHERE id=$1")
+            .bind(person)
+            .execute(tx.connection())
+            .await?;
+        sqlx::query("INSERT INTO people_history(actor_id,target_id,kind) VALUES ($1,$2,'enable')")
+            .bind(owner)
+            .bind(person)
+            .execute(tx.connection())
+            .await?;
+    } else if change == Change::Disable {
         sqlx::query("UPDATE users SET active=false WHERE id=$1")
             .bind(person)
             .execute(tx.connection())
@@ -1047,12 +1089,18 @@ async fn change(
         sqlx::query("INSERT INTO people_history(actor_id,target_id,kind,old_admin,new_admin) VALUES ($1,$2,'role',$3,$4)")
             .bind(owner).bind(person).bind(was_admin).bind(promote).execute(tx.connection()).await?;
     }
-    // Who loses the administration takes the links she made and that are still open with her.
+    // Who loses the administration takes the links she made and that are still open with her: for a new password
+    // and to invite somebody. Also when she is let in again, for a lock of an earlier version.
     if was_admin {
-        sqlx::query(super::auth_security::END_HER_LINKS)
-            .bind(person)
-            .execute(tx.connection())
-            .await?;
+        for statement in [
+            super::auth_security::END_HER_LINKS,
+            "DELETE FROM invitations WHERE created_by=$1 AND NOT used",
+        ] {
+            sqlx::query(statement)
+                .bind(person)
+                .execute(tx.connection())
+                .await?;
+        }
     }
     require_active_admin(
         sqlx::query_scalar("SELECT count(*) FROM users WHERE active AND admin")
@@ -1060,7 +1108,7 @@ async fn change(
             .await?,
     )?;
     tx.commit().await?;
-    if disable {
+    if change == Change::Disable {
         crate::chat_meetings::host_gone(&db, person).await;
     }
     Ok(reply(StatusCode::OK, json!({"ok":true}), None))

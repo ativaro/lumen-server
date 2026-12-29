@@ -327,8 +327,9 @@ pub(crate) fn public(row: &Value, payload: &Value, actor: Uuid) -> Result<Value,
                 .into(),
         );
     }
-    if payload["_meeting"].is_object() {
-        result.insert("meeting".into(), payload["_meeting"].clone());
+    // Of the whole event: a time of a series that was changed by itself still leads to its meeting.
+    if row["payload"]["_meeting"].is_object() {
+        result.insert("meeting".into(), row["payload"]["_meeting"].clone());
     }
     if payload["_series_parent"]
         .as_str()

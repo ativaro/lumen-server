@@ -98,6 +98,38 @@ pub(crate) async fn own_words(
     Ok(words.unwrap_or_default())
 }
 
+/// The texts of `WORDS`: what the person wrote herself in the conversation of the task.
+async fn her_texts(tx: &mut RequestTransaction, task: Uuid) -> Result<Vec<String>, sqlx::Error> {
+    sqlx::query_scalar(WORDS)
+        .bind(task)
+        .bind(HANDED_MAIL)
+        .bind(HANDED_NOTICE)
+        .fetch_all(tx.connection())
+        .await
+}
+
+/// Whether `quote` stands word for word in what the person wrote herself in this conversation; case, spacing and
+/// punctuation do not count.
+pub(crate) async fn wrote(
+    tx: &mut RequestTransaction,
+    task: Uuid,
+    quote: &str,
+) -> Result<bool, ApiError> {
+    let plain = |text: &str| {
+        let words: Vec<&str> = text
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|word| !word.is_empty())
+            .collect();
+        format!(" {} ", words.join(" ").to_lowercase())
+    };
+    let quote = plain(quote);
+    Ok(!quote.trim().is_empty()
+        && her_texts(tx, task)
+            .await?
+            .iter()
+            .any(|text| plain(text).contains(&quote)))
+}
+
 /// The tools of the contract that state `key`.
 fn stating(key: &str) -> Vec<&'static str> {
     tool_contract::all()
@@ -1117,12 +1149,7 @@ pub(crate) async fn guard(
     if wanted.is_empty() {
         return Ok(());
     }
-    let requests: Vec<String> = sqlx::query_scalar(WORDS)
-        .bind(task)
-        .bind(HANDED_MAIL)
-        .bind(HANDED_NOTICE)
-        .fetch_all(tx.connection())
-        .await?;
+    let requests = her_texts(tx, task).await?;
     // reads every answer of a tool from outside in the conversation for one address;
     // narrow it in SQL if a long conversation makes a web read slow.
     let calls: Vec<Row> = sqlx::query_as("SELECT c.id,c.name,c.arguments,c.state='completed',CASE WHEN c.state='completed' AND (c.name=ANY($2) OR jsonb_exists(c.result,'_conversation_cipher')) THEN c.result END FROM tasks t JOIN assistant_tool_calls c ON c.task_id=t.id WHERE t.id IN (SELECT lumen_family($1)) ORDER BY c.created,c.id")
@@ -1262,7 +1289,12 @@ mod tests {
         guarded.sort_unstable();
         assert_eq!(
             guarded,
-            ["lumen_weather_places", "lumen_web_read", "lumen_web_search"]
+            [
+                "lumen_computer_hand_over",
+                "lumen_weather_places",
+                "lumen_web_read",
+                "lumen_web_search"
+            ]
         );
         assert!(FOREIGN.contains(&"lumen_inbox_read") && !FOREIGN.contains(&"lumen_about"));
         // What was written by Lumen is never from outside; mail, web and systems are.

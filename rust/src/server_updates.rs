@@ -6,6 +6,7 @@
 mod backup_clock;
 mod backups;
 mod managed;
+mod objects;
 use crate::held::Watched as _;
 pub use managed::running;
 use std::path::PathBuf;
@@ -480,6 +481,8 @@ pub async fn probe(arguments: &[String]) -> Result<(), Box<dyn std::error::Error
             println!("{}", crate::code_runtime::history::archived())
         }
         [what] if what == "server-backup" => backups::command().await?,
+        [what] if what == "server-objects" => objects::command(None).await?,
+        [what, one] if what == "server-objects" => objects::command(Some(one)).await?,
         [what] if what == "protocol" => println!("{PROTOCOL}"),
         [what] if what == "health" => {
             let listen =

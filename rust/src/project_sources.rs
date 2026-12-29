@@ -301,9 +301,9 @@ async fn matching_page(
         }
         if mobile_files {
             sql.push(if *kind == "file" {
-                " AND CASE WHEN lumen_photo_contains(data_owner,folder_id) THEN "
+                " AND CASE WHEN folder_id=ANY(ARRAY(SELECT lumen_photo_folders())) THEN "
             } else {
-                " AND CASE WHEN lumen_photo_contains(data_owner,id) THEN "
+                " AND CASE WHEN id=ANY(ARRAY(SELECT lumen_photo_folders())) THEN "
             });
             sql.push_bind(allowed("photos"))
                 .push(" ELSE ")
@@ -458,12 +458,12 @@ pub async fn resolve(
         (
             "file",
             "drive",
-            "SELECT a.id,jsonb_build_object('id',f.id,'anchor_id',f.family,'title',f.name,'mime',f.mime,'size',f.size,'revision',f.version) FROM files a JOIN files f ON f.family=a.family AND f.data_owner=a.data_owner WHERE a.id=ANY($1) AND a.purpose='user' AND NOT a.trashed AND f.purpose='user' AND f.current AND NOT f.trashed AND (NOT $2 OR CASE WHEN lumen_photo_contains(f.data_owner,f.folder_id) THEN $3 ELSE $4 END)",
+            "SELECT a.id,jsonb_build_object('id',f.id,'anchor_id',f.family,'title',f.name,'mime',f.mime,'size',f.size,'revision',f.version) FROM files a JOIN files f ON f.family=a.family AND f.data_owner=a.data_owner WHERE a.id=ANY($1) AND a.purpose='user' AND NOT a.trashed AND f.purpose='user' AND f.current AND NOT f.trashed AND (NOT $2 OR CASE WHEN f.folder_id=ANY(ARRAY(SELECT lumen_photo_folders())) THEN $3 ELSE $4 END)",
         ),
         (
             "folder",
             "drive",
-            "SELECT id,jsonb_build_object('id',id,'title',name,'revision',revision) FROM file_folders WHERE id=ANY($1) AND NOT trashed AND (NOT $2 OR CASE WHEN lumen_photo_contains(data_owner,id) THEN $3 ELSE $4 END)",
+            "SELECT id,jsonb_build_object('id',id,'title',name,'revision',revision) FROM file_folders WHERE id=ANY($1) AND NOT trashed AND (NOT $2 OR CASE WHEN id=ANY(ARRAY(SELECT lumen_photo_folders())) THEN $3 ELSE $4 END)",
         ),
         (
             "task",

@@ -85,7 +85,22 @@ pub(crate) fn expanded(
     end: Date,
     display_zone: &TimeZone,
 ) -> Result<Vec<Value>, ApiError> {
-    expand(spec, start, end, display_zone, None)
+    expand(spec, start, end, display_zone, None, None)
+}
+
+/// The first time of a repeating `spec` at or after `from` that is not cancelled in its `_exceptions`; `None` once its
+/// `count` or `until` has ended it. Cancelled times are all the exceptions such a `spec` has: none of them is moved.
+pub(crate) fn next(spec: &Value, from: Timestamp) -> Result<Option<Value>, ApiError> {
+    let zone = TimeZone::get(spec["timezone"].as_str().unwrap_or("UTC")).map_err(|_| invalid())?;
+    let day = zone
+        .to_datetime(from)
+        .date()
+        .yesterday()
+        .map_err(|_| range_error())?;
+    let last = Date::new(9998, 12, 31).map_err(|_| range_error())?;
+    Ok(expand(spec, day, last, &zone, None, Some(from))?
+        .into_iter()
+        .next())
 }
 
 fn expand(
@@ -94,6 +109,7 @@ fn expand(
     end: Date,
     display_zone: &TimeZone,
     wanted: Option<&std::collections::HashSet<i64>>,
+    from: Option<Timestamp>,
 ) -> Result<Vec<Value>, ApiError> {
     let (original, first) = parsed(&spec["start"])?;
     let (original_end, last) = parsed(&spec["end"])?;
@@ -106,7 +122,8 @@ fn expand(
     } else {
         TimeZone::get(spec["timezone"].as_str().unwrap_or("UTC")).map_err(|_| invalid())?
     };
-    let (lower, upper) = if wanted.is_some() {
+    // Numbered times and the next one are looked for past the year a window may span.
+    let (lower, upper) = if wanted.is_some() || from.is_some() {
         (
             zone.to_ambiguous_timestamp(start.at(0, 0, 0, 0))
                 .earlier()
@@ -294,6 +311,15 @@ fn expand(
                     count,
                 )
             };
+            if let Some(from) = from {
+                let cancelled = value["occurrence_key"]
+                    .as_str()
+                    .is_some_and(|key| spec["_exceptions"][key]["cancelled"] == true);
+                if ts >= from && !cancelled {
+                    return Ok(vec![value]);
+                }
+                continue;
+            }
             if wanted.is_none_or(|wanted| wanted.contains(&sequence)) {
                 result.push(value);
             }
@@ -339,6 +365,7 @@ pub(crate) fn remap(spec: &Value, exceptions: &Value) -> Result<Value, ApiError>
         Date::new(9998, 12, 31).map_err(|_| range_error())?,
         &zone,
         Some(&requested),
+        None,
     )?;
     let mut mapped = serde_json::Map::new();
     for value in values {
@@ -362,4 +389,62 @@ pub(crate) fn remap(spec: &Value, exceptions: &Value) -> Result<Value, ApiError>
         ));
     }
     Ok(mapped.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn weekly(recurrence: Value, cancelled: &[&str]) -> Value {
+        let exceptions: serde_json::Map<_, _> = cancelled
+            .iter()
+            .map(|key| ((*key).to_owned(), json!({"cancelled": true})))
+            .collect();
+        json!({"start":"2027-03-22T09:00:00+01:00","end":"2027-03-22T09:30:00+01:00","timezone":"Europe/Berlin",
+            "repeat":"weekly","recurrence":recurrence,"_exceptions":exceptions})
+    }
+
+    fn after(spec: &Value, from: &str) -> Option<String> {
+        next(spec, from.parse().unwrap())
+            .map_err(|refused| refused.1)
+            .unwrap()
+            .map(|time| time["start"].as_str().unwrap().to_owned())
+    }
+
+    #[test]
+    fn the_next_time_keeps_its_hour_and_skips_what_is_cancelled() {
+        let spec = weekly(json!({"interval":1}), &[]);
+        let at = |text: &str| Some(text.to_owned());
+        // At its own instant it is itself; a second later the one after, at nine across the change of the clock.
+        assert_eq!(
+            after(&spec, "2027-03-22T08:00:00Z"),
+            at("2027-03-22T09:00:00+01:00")
+        );
+        assert_eq!(
+            after(&spec, "2027-03-22T08:00:01Z"),
+            at("2027-03-29T09:00:00+02:00")
+        );
+        // Years later, past the span a calendar page asks for.
+        assert_eq!(
+            after(&spec, "2031-01-01T00:00:00Z"),
+            at("2031-01-06T09:00:00+01:00")
+        );
+        let spec = weekly(json!({"interval":2}), &["2027-04-05T07:00:00+00:00"]);
+        assert_eq!(
+            after(&spec, "2027-03-22T08:00:01Z"),
+            at("2027-04-19T09:00:00+02:00")
+        );
+    }
+
+    #[test]
+    fn a_rule_that_has_run_out_has_no_next_time() {
+        let twice = weekly(json!({"interval":1,"count":2}), &[]);
+        assert!(after(&twice, "2027-03-23T00:00:00Z").is_some());
+        assert_eq!(after(&twice, "2027-03-29T07:00:01Z"), None);
+        let until = weekly(
+            json!({"interval":1,"until":"2027-03-29"}),
+            &["2027-03-29T07:00:00+00:00"],
+        );
+        assert_eq!(after(&until, "2027-03-22T08:00:01Z"), None);
+    }
 }

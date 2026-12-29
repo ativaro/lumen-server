@@ -1,26 +1,134 @@
 //! Automatic Photos scheduling for the native worker clock; no HTTP or model-callable endpoint.
-use crate::{access::Database, api::ApiError, photo_catalog::ELIGIBLE};
+use crate::{access::Database, api::ApiError, worker::clock::Pace};
+use std::{
+    collections::{HashMap, VecDeque},
+    time::Instant,
+};
+use uuid::Uuid;
 
-pub const HISTORY: &str = "LEFT JOIN LATERAL (SELECT t.*, (SELECT count(*) FROM tasks retry WHERE retry.media_file=f.id AND retry.kind='photo_analyze' AND retry.photo_background AND retry.state IN ('failed','interrupted') AND retry.created>coalesce((SELECT max(manual.created) FROM tasks manual WHERE manual.media_file=f.id AND manual.kind='photo_analyze' AND NOT manual.photo_background),'-infinity')) AS attempts FROM tasks t WHERE t.media_file=f.id AND t.kind='photo_analyze' ORDER BY t.created DESC,t.id DESC LIMIT 1) analysis_task ON true";
-pub const ANALYSIS_STATE: &str = "CASE WHEN NOT library.auto_analysis THEN 'disabled' WHEN analysis_task.state IN ('paused','pause_requested') THEN 'paused' WHEN analysis_task.state='cancelled' THEN 'cancelled' WHEN analysis_task.state IN ('queued','running') THEN analysis_task.state WHEN analysis_task.state IN ('failed','interrupted') AND analysis_task.attempts>=3 THEN 'failed' WHEN analysis_task.state IN ('failed','interrupted') AND analysis_task.updated+interval '1 minute'*power(2,greatest(0,analysis_task.attempts-1))>now() THEN 'retry_waiting' ELSE 'pending' END";
+pub(crate) const IN_LIBRARY: &str = concat!(
+    "f.folder_id IN (",
+    include_str!("access/photo_folders.sql"),
+    ")"
+);
 
-pub(crate) fn candidates_sql() -> String {
-    format!(
-        "SELECT chosen.* FROM (SELECT DISTINCT ON (actor.id) f.id,actor.id AS actor_id,f.created,CASE WHEN p.file_id IS NULL THEN 'photo_process' ELSE 'photo_analyze' END AS kind,CASE WHEN p.file_id IS NULL THEN 0 ELSE 1 END AS priority,(SELECT max(prior.created) FROM tasks prior WHERE prior.actor_id=actor.id AND prior.photo_background) AS last_scheduled FROM files f JOIN photo_libraries library ON library.data_owner=f.data_owner AND library.enabled LEFT JOIN photos p ON p.file_id=f.id LEFT JOIN photo_analysis a ON a.file_id=f.id {HISTORY} JOIN LATERAL (SELECT u.id FROM users u WHERE u.active AND lumen_data_actor_role(f.data_owner,u.id)='manager' ORDER BY (u.id=(f.data_owner).user_id) DESC,u.id LIMIT 1) actor ON true WHERE {ELIGIBLE} AND f.mime LIKE 'image/%' AND ((p.file_id IS NULL AND NOT EXISTS(SELECT 1 FROM tasks t WHERE (t.media_file=f.id AND t.kind IN ('photo_process','photo_analyze','photo_ocr')) OR (t.kind='photo_import' AND EXISTS(SELECT 1 FROM photo_import_items i WHERE i.file_id=f.id AND i.import_id=t.photo_import_id)))) OR (p.file_id IS NOT NULL AND a.file_id IS NULL AND $2 AND ({ANALYSIS_STATE})='pending' AND NOT EXISTS(SELECT 1 FROM tasks t WHERE t.media_file=f.id AND t.kind IN ('photo_process','photo_ocr') AND t.state IN ('queued','running','paused','pause_requested')))) AND NOT EXISTS(SELECT 1 FROM tasks busy WHERE busy.actor_id=actor.id AND busy.photo_background AND busy.state NOT IN ('completed','failed','cancelled','interrupted')) ORDER BY actor.id,priority,f.created,f.id) chosen ORDER BY priority,last_scheduled NULLS FIRST,created,id LIMIT $3"
-    )
+pub fn with_history(sql: &str, analysis: &'static str) -> String {
+    sql.replace("{due}", include_str!("access/photo_due.sql"))
+        .replace("{history}", include_str!("access/photo_history.sql"))
+        .replace("{analysis}", analysis)
 }
 
-pub(crate) async fn produce(db: &Database, analysis: bool) -> Result<bool, ApiError> {
-    let Some(permit) = db.photo_schedule(analysis).await? else {
+pub(crate) fn candidates_sql() -> String {
+    let sql = include_str!("access/photo_candidates.sql")
+        .replace("{open}", include_str!("access/photo_open.sql"))
+        .replace("{folders}", include_str!("access/photo_folders.sql"))
+        .replace("{each}", "50");
+    with_history(&sql, "$3")
+}
+
+/// Photo jobs in work at the same time, each for somebody else.
+const PLACES: usize = 2;
+
+/// Open photos of one person, oldest first. `true`: the preview is there, the analysis is open.
+pub(crate) type Photos = VecDeque<(Uuid, bool)>;
+
+/// What the last look over the libraries found and nobody has begun. A look passes every photo that is done, so it
+/// takes as long as the libraries are large; a photo may not. One look therefore serves many photos. A photo from here
+/// is checked again before it becomes a job (`photo_submit::background`).
+#[derive(Default)]
+pub(crate) struct Open {
+    people: Vec<(Uuid, Photos)>,
+    /// When each person was last served: they take turns, also from one look to the next.
+    served: HashMap<Uuid, Instant>,
+    /// Whether a job ran since the last look. Then more is open once somebody's photos from here are used up: those
+    /// the look did not name any more, or the analysis after the preview.
+    worked: bool,
+    pace: Pace,
+}
+
+impl Open {
+    /// The next photo of somebody without a job: previews before analyses, then whoever has waited longest.
+    fn next(&mut self, busy: &[Uuid]) -> Option<(Uuid, Uuid, bool)> {
+        let Self { people, served, .. } = self;
+        let (actor, photos) = people
+            .iter_mut()
+            .filter(|(actor, photos)| !photos.is_empty() && !busy.contains(actor))
+            .min_by_key(|(actor, photos)| (photos[0].1, served.get(actor).copied()))?;
+        let (file, analysis) = photos.pop_front()?;
+        Some((file, *actor, analysis))
+    }
+
+    fn used_up(&self) -> bool {
+        self.people.is_empty() || self.people.iter().any(|(_, photos)| photos.is_empty())
+    }
+}
+
+pub(crate) async fn produce(
+    db: &Database,
+    analysis: bool,
+    open: &mut Open,
+) -> Result<bool, ApiError> {
+    let Some(mut permit) = db.photo_schedule().await? else {
         return Ok(false);
     };
+    if permit.busy.len() >= PLACES {
+        return Ok(false);
+    }
+    open.worked |= !permit.busy.is_empty();
+    open.pace.busy = open.worked && open.used_up();
+    if open.pace.due(db).await? {
+        let began = Instant::now();
+        let found = permit.look(analysis).await;
+        open.pace = Pace::after(began, false);
+        open.worked = !permit.busy.is_empty();
+        open.people = found?;
+    }
     let mut created = false;
-    for &(file, actor, analysis) in &permit.candidates {
+    while permit.busy.len() < PLACES
+        && let Some((file, actor, analysis)) = open.next(&permit.busy)
+    {
         match crate::photo_submit::background(db, file, actor, analysis).await {
-            Ok(value) => created |= value,
+            Ok(true) => {
+                open.served.insert(actor, Instant::now());
+                open.worked = true;
+                permit.busy.push(actor);
+                created = true;
+            }
+            Ok(false) => {}
             Err(ApiError(code, _)) if matches!(code.as_u16(), 403 | 404 | 409 | 422) => {}
             Err(error) => return Err(error),
         }
     }
     Ok(created)
+}
+
+#[test]
+fn people_take_turns_and_one_look_serves_many_photos() {
+    let [a, b, c] = [1, 2, 3].map(Uuid::from_u128);
+    let photos = |ids: &[u128], analysis| -> Photos {
+        ids.iter()
+            .map(|id| (Uuid::from_u128(*id), analysis))
+            .collect()
+    };
+    let mut open = Open {
+        people: vec![
+            (a, photos(&[10, 11], true)),
+            (b, photos(&[20, 21], false)),
+            (c, photos(&[30], false)),
+        ],
+        ..Open::default()
+    };
+    let mut take = |busy: &[Uuid]| {
+        let (file, actor, _) = open.next(busy)?;
+        open.served.insert(actor, Instant::now());
+        Some((file.as_u128(), open.used_up()))
+    };
+    // Previews first, in turn; nobody has two at once; a person who is busy does not hold up the others.
+    assert_eq!(take(&[]), Some((20, false)));
+    assert_eq!(take(&[b]), Some((30, true)));
+    assert_eq!(take(&[b, c]), Some((10, true)));
+    assert_eq!(take(&[a]), Some((21, true)));
+    assert_eq!(take(&[a, b]), None);
+    assert_eq!(take(&[]), Some((11, true)));
+    assert_eq!(take(&[]), None);
 }

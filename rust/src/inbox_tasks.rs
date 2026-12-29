@@ -186,7 +186,7 @@ pub(crate) fn storage(location: Option<Location>) -> Result<(), ApiError> {
         return Ok(());
     };
     let config = crate::file_storage::config(location.config.as_deref())?;
-    if location.kind == "s3" {
+    if crate::file_storage::in_s3(&location.kind, &config) {
         crate::file_storage::s3_target(&location, &config)?;
     } else {
         crate::file_storage::local_target(

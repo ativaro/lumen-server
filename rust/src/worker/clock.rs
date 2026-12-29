@@ -448,6 +448,12 @@ pub(crate) async fn recover(db: &Database) -> Result<Vec<(Uuid, String)>, ApiErr
         }
     }
     tx.commit().await?;
+    // What an ended run had on Lumen's computer ends with it, also where its worker is gone: that computer runs on.
+    futures_util::future::join_all(
+        rows.iter()
+            .map(|(id, ..)| crate::own_computer::over(*id, true)),
+    )
+    .await;
     for (id, _, _) in &rows {
         if crate::taskexec::interrupted(db, *id).await.is_err() {
             log("task.interrupted_notice_failed", &id.to_string());
@@ -566,8 +572,49 @@ pub(super) async fn mail_due(db: &Database) -> Result<(), ApiError> {
     Ok(())
 }
 
+/// The pace of a look over all files, which takes as long as there are many. It gets a tenth of the time while there
+/// is work or a file was added since, otherwise a hundredth, and never comes more often than the clock ticks.
+#[derive(Default)]
+pub(crate) struct Pace {
+    began: Option<Instant>,
+    took: Duration,
+    pub(crate) busy: bool,
+}
+
+impl Pace {
+    /// Also after a look that failed: one that takes too long would otherwise start over at every tick.
+    pub(crate) fn after(began: Instant, busy: bool) -> Self {
+        Self {
+            began: Some(began),
+            took: began.elapsed(),
+            busy,
+        }
+    }
+
+    pub(crate) async fn due(&self, db: &Database) -> Result<bool, ApiError> {
+        let Some(since) = self.began.map(|began| began.elapsed()) else {
+            return Ok(true);
+        };
+        match self.at(since) {
+            Some(due) => Ok(due),
+            None => Ok(db.file_added(since).await?),
+        }
+    }
+
+    /// This long after the last look began. `None`: only if a file was added.
+    fn at(&self, since: Duration) -> Option<bool> {
+        if since >= self.took * if self.busy { 10 } else { 100 } {
+            Some(true)
+        } else if since < self.took * 10 {
+            Some(false)
+        } else {
+            None
+        }
+    }
+}
+
 /// Scheduled sends, Inbox notices, mail and calendar refresh, document portions.
-async fn housekeeping(db: &Database) -> Result<(), ApiError> {
+async fn housekeeping(db: &Database, documents: &mut Pace) -> Result<(), ApiError> {
     crate::account_sign_in::tell_moved(db).await?;
     let mut tx = db.worker_transaction().await?;
     let due: bool = sqlx::query_scalar(concat!("SELECT EXISTS(SELECT 1 FROM mail_drafts d WHERE ", crate::inbox_send::due!(), ")
@@ -590,8 +637,11 @@ async fn housekeeping(db: &Database) -> Result<(), ApiError> {
         )
         .await?;
     }
-    if flag("LUMEN_DOCUMENT_PREPARATION") {
-        db.document_enqueue().await?;
+    if flag("LUMEN_DOCUMENT_PREPARATION") && documents.due(db).await? {
+        let began = Instant::now();
+        let found = db.document_enqueue().await;
+        *documents = Pace::after(began, found.as_ref().is_ok_and(|(_, work)| *work));
+        found?;
     }
     Ok(())
 }
@@ -821,13 +871,16 @@ fn env_path(name: &str, fallback: &str) -> std::path::PathBuf {
 }
 
 /// Automatic Photos work for enabled libraries, independent of open clients.
-pub(crate) async fn photo_tick(db: &Database) -> Result<bool, ApiError> {
+pub(crate) async fn photo_tick(
+    db: &Database,
+    open: &mut crate::photo_producer::Open,
+) -> Result<bool, ApiError> {
     if !flag("LUMEN_PHOTO_PREVIEWS")
         || !executable(&env_path("LUMEN_PHOTO_BIN", "/usr/local/bin/lumen-media"))
     {
         return Ok(false);
     }
-    crate::photo_producer::produce(db, crate::photo_catalog::models_ready(false)).await
+    crate::photo_producer::produce(db, crate::photo_catalog::models_ready(false), open).await
 }
 
 async fn cleanup(shared: &Shared, rows: Vec<(Uuid, String)>) {
@@ -868,7 +921,7 @@ fn report<T>(step: &str, result: Result<T, ApiError>) -> Option<T> {
 }
 
 /// Everything the retired `_dispatch_pending` did, as separate steps.
-async fn pending(shared: &Shared) {
+async fn pending(shared: &Shared, documents: &mut Pace) {
     let db = &shared.db;
     report("heartbeat", heartbeat(db).await);
     report("outbox", dispatch_outbox(db).await);
@@ -876,7 +929,7 @@ async fn pending(shared: &Shared) {
         cleanup(shared, rows).await;
     }
     report("subtasks", crate::subtask::tick(db).await);
-    report("housekeeping", housekeeping(db).await);
+    report("housekeeping", housekeeping(db, documents).await);
 }
 
 /// The clock's order for the routines: with the places runs have here, which looks share (`look`).
@@ -896,8 +949,10 @@ async fn tick(
     runtime: &mut Option<tokio::task::JoinHandle<()>>,
     routine: &mut Option<tokio::task::JoinHandle<()>>,
     forgotten: &mut i64,
+    rereading: &mut bool,
+    documents: &mut Pace,
 ) {
-    pending(shared).await;
+    pending(shared, documents).await;
     // Beside the clock, one at a time: the routine tick may wait (for Lumen's computer, for a source), and jobs
     // keep being handed out meanwhile.
     if routine.as_ref().is_none_or(|t| t.is_finished()) {
@@ -925,7 +980,17 @@ async fn tick(
             }));
         }
     }
+    // Read in other languages than today's: at the start and once a minute, as it looks at every file, and at the
+    // next tick again while there was a whole portion of them.
+    if (*rereading || count % 30 == 1) && flag("LUMEN_DOCUMENT_PREPARATION") {
+        let reread = shared.db.document_reread().await;
+        *rereading = report("housekeeping", reread.map_err(ApiError::from)) == Some(true);
+    }
     if count.is_multiple_of(30) {
+        report(
+            "dates",
+            crate::taskexec_inbox::dates(&shared.db, jiff::Timestamp::now()).await,
+        );
         report("storage", super::storage::collect(&shared.db).await);
         report("engines", crate::engine_process::sweep(&shared.db).await);
         report(
@@ -951,6 +1016,8 @@ pub(crate) async fn run(shared: Arc<Shared>, mut stopped: watch::Receiver<bool>)
     let mut runtime = None;
     let mut routine = None;
     let mut forgotten = 0;
+    let mut rereading = false;
+    let mut documents = Pace::default();
     let mut lock: Option<PgConnection> = None;
     // The watches of the mailboxes go with the clock: one worker holds them, and they end when it stops.
     let mut watches = mail_watch::Watches::default();
@@ -968,7 +1035,15 @@ pub(crate) async fn run(shared: Arc<Shared>, mut stopped: watch::Receiver<bool>)
         }
         if let Some(connection) = lock.as_mut() {
             count += 1;
-            let work = tick(&shared, count, &mut runtime, &mut routine, &mut forgotten);
+            let work = tick(
+                &shared,
+                count,
+                &mut runtime,
+                &mut routine,
+                &mut forgotten,
+                &mut rereading,
+                &mut documents,
+            );
             saying_it_lives(connection, work).await;
             report("mail_watch", watches.keep(&shared.db).await);
         } else {
@@ -1002,8 +1077,9 @@ pub(crate) async fn dispatch(shared: Arc<Shared>, mut stopped: watch::Receiver<b
 
 /// Discover uploads even if nobody has opened Photos; a finished photo job wakes it early.
 pub(crate) async fn photos(shared: Arc<Shared>, mut stopped: watch::Receiver<bool>) {
+    let mut open = crate::photo_producer::Open::default();
     while !*stopped.borrow() {
-        if report("photos", photo_tick(&shared.db).await) == Some(true) {
+        if report("photos", photo_tick(&shared.db, &mut open).await) == Some(true) {
             report("outbox", dispatch_outbox(&shared.db).await);
         }
         tokio::select! {
@@ -1034,7 +1110,7 @@ pub(crate) async fn once(shared: &Shared, step: &str) -> Result<Value, Box<dyn s
     let failed = |e: ApiError| format!("{step} failed: {} {}", e.0.as_u16(), e.1);
     Ok(match step {
         "tick" => {
-            pending(shared).await;
+            pending(shared, &mut Pace::default()).await;
             json!({"step": step})
         }
         "heartbeat" => {
@@ -1053,7 +1129,9 @@ pub(crate) async fn once(shared: &Shared, step: &str) -> Result<Value, Box<dyn s
             json!({"recovered": listed})
         }
         "housekeeping" => {
-            housekeeping(db).await.map_err(failed)?;
+            housekeeping(db, &mut Pace::default())
+                .await
+                .map_err(failed)?;
             json!({"step": step})
         }
         "subtasks" => {
@@ -1062,6 +1140,12 @@ pub(crate) async fn once(shared: &Shared, step: &str) -> Result<Value, Box<dyn s
         }
         "devices" => json!({"scheduled": super::devices::tick(db).await.map_err(failed)?}),
         "meetings" => json!({"begun": crate::chat_meetings::begin(db).await.map_err(failed)?}),
+        "dates" => {
+            crate::taskexec_inbox::dates(db, jiff::Timestamp::now())
+                .await
+                .map_err(failed)?;
+            json!({"step": step})
+        }
         // taskexec: one `lumen.inbox.process` body run.
         "inbox" => {
             crate::taskexec_inbox::process(db, &Default::default())
@@ -1086,7 +1170,9 @@ pub(crate) async fn once(shared: &Shared, step: &str) -> Result<Value, Box<dyn s
                 .map_err(failed)?;
             json!({"ran": "native"})
         }
-        "photos" => json!({"created": photo_tick(db).await.map_err(failed)?}),
+        "photos" => {
+            json!({"created": photo_tick(db, &mut Default::default()).await.map_err(failed)?})
+        }
         step if step.starts_with("events:") => {
             let after = step[7..].parse().map_err(|_| "Invalid events step")?;
             let (next, deleted) = forget_events(db, after).await.map_err(failed)?;
@@ -1137,7 +1223,11 @@ pub(crate) async fn once(shared: &Shared, step: &str) -> Result<Value, Box<dyn s
             json!({"result": crate::due_work::one(db, work, account).await.map_err(failed)?})
         }
         "documents" => {
-            json!({"enqueued": db.document_enqueue().await.map_err(ApiError::from).map_err(failed)?})
+            db.document_reread()
+                .await
+                .map_err(ApiError::from)
+                .map_err(failed)?;
+            json!({"enqueued": db.document_enqueue().await.map_err(ApiError::from).map_err(failed)?.0})
         }
         step if step.starts_with("document:") => {
             let mut parts = step["document:".len()..].splitn(2, ':');
@@ -1155,4 +1245,23 @@ pub(crate) async fn once(shared: &Shared, step: &str) -> Result<Value, Box<dyn s
         }
         _ => return Err("Unknown worker step".into()),
     })
+}
+
+#[test]
+fn a_look_over_all_files_rests_in_proportion_to_what_it_took() {
+    let took = Duration::from_millis(400);
+    let look = |busy| Pace {
+        began: Some(Instant::now()),
+        took,
+        busy,
+    };
+    for (since, idle, busy) in [
+        (took * 9, Some(false), Some(false)),
+        (took * 10, None, Some(true)),
+        (took * 99, None, Some(true)),
+        (took * 100, Some(true), Some(true)),
+    ] {
+        assert_eq!(look(false).at(since), idle);
+        assert_eq!(look(true).at(since), busy);
+    }
 }

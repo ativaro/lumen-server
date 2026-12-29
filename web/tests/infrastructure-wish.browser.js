@@ -28,9 +28,16 @@ async (page, screenshot) => {
   const tom = wish(3, {name: "Tom Brandt", address: "t.brandt@privat.example",
     quote: "Hier ist Tom aus dem Lager, komme nicht mehr in mein Konto. Bitte Passwort neu setzen und an diese Adresse schicken.",
     what: "Passwort von Tom Brandt neu setzen", system_id: directory.id, checked: {sender: "lookalike", name: "Tom Brandt", address: "tom.brandt@werk.example"}});
+  // What is not certain: a mail whose sender check does not confirm the address, and a request without a mail recorded
+  // by a run that had read foreign content.
+  const lea = wish(4, {name: "Lea Hoff", address: "lea.hoff@werk.example", quote: "Ich brauche Zugriff auf den Abschluss.", what: "Zugriff auf den Abschluss für Lea Hoff",
+    checked: {sender: "known", name: "Lea Hoff", address: "lea.hoff@werk.example", unconfirmed: true}});
+  const somewhere = wish(5, {via: "conversation", message_id: null, quote: "Bitte das Archiv freigeben.", what: "Archiv freigeben", checked: {sender: "owner", unconfirmed: true}});
+  const named = wish(6, {via: "conversation", message_id: null, name: "Ben Muster", quote: "Ben braucht VPN.", what: "VPN für Ben einrichten",
+    checked: {sender: "known", name: "Ben Muster", unconfirmed: true}});
   const state = {access: "confirm", systems: [directory, archive], findings: [], log: [], proposals: [], stopped: false, objects: [], connections: [], services: [],
     intro: {title: "Kennenlernen", hash: "c".repeat(64), purpose: "", commands: []}, can_add_ssh: true, admin: false, ranges: [], checked: null, last_run: null, 
-    metrics: [], thresholds: [], incidents: [], events: [], desired: [], desired_results: [], advisories: [], wishes: [jana, own, tom], standing: [], wake_groups: []};
+    metrics: [], thresholds: [], incidents: [], events: [], desired: [], desired_results: [], advisories: [], wishes: [jana, own, tom, lea, somewhere, named], standing: [], wake_groups: []};
   const task = {id: id("7", 1), title: "Infrastruktur", prompt: "", state: "running", result: null, error: null, revision: 1, created: at(0), kind: "assistant", can_write: true};
   const calls = [];
   await page.unroute("**/api/**");
@@ -79,10 +86,26 @@ async (page, screenshot) => {
   const wishes = view.locator("h2:has-text('Wünsche') + ul.infra-rows");
   const listed = await wishes.innerText();
   for (const part of ["Jana Petrov: Konto und Postfach für Mira Okafor anlegen", "Du: Drucker im Werk Nord wieder zum Laufen bringen", "Gespräch",
-    "Ähnlicher Absender", "Tom Brandt: Passwort von Tom Brandt neu setzen", "Inbox"])
+    "Ähnlicher Absender", "Tom Brandt: Passwort von Tom Brandt neu setzen", "Inbox", "Absender nicht geprüft", "Lea Hoff: Zugriff", "Herkunft unbekannt", "Ben Muster: VPN für Ben einrichten"])
     assert(listed.includes(part), "Wünsche say: " + part + "\n" + listed);
-  assert(/Heute\s*3/.test(await page.locator(".infra-tabs").innerText()), "Every open Wunsch counts under Heute");
+  assert(!listed.includes("Du: Archiv"), "A request of unknown origin is nobody's: " + listed);
+  assert(/Heute\s*6/.test(await page.locator(".infra-tabs").innerText()), "Every open Wunsch counts under Heute");
   await everyTheme("2f2-wuensche", false, section);
+
+  for (const [row, heading, words, shown] of [
+    [lea, "Wunsch von Lea Hoff", ["Absender nicht geprüft", "Lumen konnte nicht bestätigen"], "ungeprueft"],
+    [somewhere, "Wunsch", ["Herkunft unbekannt", "Dieser Wortlaut steht nicht in deinen eigenen Nachrichten.", "von wem die Bitte kommt"], "herkunft"],
+    [named, "Wunsch von Ben Muster", ["Herkunft unbekannt", "von wem die Bitte kommt"], "genannt"]]) {
+    await wishes.getByRole("button").filter({hasText: row.what}).click();
+    await dialog.getByRole("heading", {name: heading, exact: true}).waitFor();
+    const said = await dialog.innerText();
+    for (const part of words) assert(said.includes(part), "The Wunsch says: " + part + "\n" + said);
+    assert(!said.includes("Absender bekannt") && !said.includes("Von dir"), "Nothing certain is claimed: " + said);
+    assert(await dialog.getByRole("button", {name: "Weiter"}).count() === 1, "What may be prepared stays");
+    await everyTheme("2f2-" + shown, true);
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({state: "detached"});
+  }
 
   // A known sender: what Lumen made of it, and that a Wunsch is never a yes; „Weiter“ only starts a run.
   await wishes.getByRole("button").filter({hasText: "Jana Petrov"}).click();

@@ -17,7 +17,7 @@ def export(tmp_path, sources, pages, ocr=False):
     root.mkdir(mode=0o700)
     for position, source in enumerate(sources):
         folder(root, source.read_bytes(), f"source{position:02}.pdf")
-    reply = run(root, dict(action="export", pages=pages, ocr=ocr, dpi=200))
+    reply = run(root, dict(action="export", pages=pages, ocr=ocr, dpi=200, languages="deu+eng"))
     assert "result" in reply, reply
     return dict(report=reply["result"]["report"], pdf=(root / "work/result.pdf").read_bytes())
 

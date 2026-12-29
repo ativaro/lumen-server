@@ -433,7 +433,9 @@ pub(crate) async fn prepare(
             if source.mode == "copy" {
                 // A copy is the whole text.
                 let reading = document_source::capability(&row);
-                let mut held = document_source::held(&mut tx, &row, reading.format).await?;
+                let languages = crate::text_languages::of_file(tx.connection(), &row).await?;
+                let mut held =
+                    document_source::held(&mut tx, &row, reading.format, &languages).await?;
                 let mut result = if let Some(value) = held.take() {
                     Ok(value)
                 } else if reading.supported || reading.format == "wav" {

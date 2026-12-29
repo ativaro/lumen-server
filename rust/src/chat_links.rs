@@ -283,16 +283,20 @@ async fn file_words(
     }
     let location = tx.file_storage(version).await?;
     let prepared = document_index::prepared(&mut tx, &row, reading.format, offset).await?;
+    let languages = crate::text_languages::of_file(tx.connection(), &row).await?;
     tx.commit().await?;
     // With the bookmark of the portion before, a long PDF does not start at its first page again.
-    let (cached, resume) = document_source::cached(&row, reading.format, offset, None);
+    let (cached, resume) = document_source::cached(&row, reading.format, offset, None, &languages);
     // Without its bookmark a long PDF is read from page one again, and can run out of the reader's time doing so.
     let lost = reading.format == "pdf" && offset > 0 && resume.is_none();
     let part = match prepared.or(cached) {
         Some(part) => Ok(part),
         None if reading.supported => {
             let wait = crate::waiting::RUN_WAIT;
-            document_source::extract(db, location, &row, &reading, offset, None, resume, wait).await
+            document_source::extract(
+                db, location, &row, &reading, offset, None, resume, wait, &languages,
+            )
+            .await
         }
         None => Ok(json!({"text": ""})),
     };

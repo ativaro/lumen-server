@@ -45,10 +45,47 @@ def prepare(client, user, name='Photo.png'):
     return photo
 
 
+@pytest.mark.parametrize("analysis", [False, True], ids=["preview", "analysis"])
+def test_automatic_retries_keep_backing_off_until_a_manual_attempt(analysis):
+    client, user = account()
+    photo = prepare(client, user) if analysis else upload(client, private_owner(user))
+    kind = "photo_analyze" if analysis else "photo_process"
 
+    def fail(identity, seconds):
+        with connection() as db:
+            db.execute("UPDATE tasks SET state='failed',updated=now()-make_interval(secs=>%s) WHERE id=%s",
+                       (seconds, identity))
 
+    def queued():
+        tick()
+        return [t for t in tasks(photo) if t["kind"] == kind and t["state"] == "queued"]
 
+    task, = queued()
+    for count, delay in enumerate([60, 120, 86400, 2*86400, 4*86400, 8*86400], 1):
+        fail(task["id"], delay - 30)
+        assert not queued()
+        if analysis:
+            overview = client.get("/api/photos/discover").json()
+            assert overview["analysis"]["failed" if count >= 3 else "retry_waiting"] == 1
+            assert overview["retry"][0]["id"] == str(task["id"])
+        fail(task["id"], delay + 1)
+        previous = task
+        ready = queued()
+        assert len(ready) == 1, (kind, count, delay)
+        task, = ready
+        assert task["idempotency_key"] != previous["idempotency_key"]
+        assert client.get("/api/photos/" + photo["id"]).json()["task"]["id"] == str(task["id"])
 
+    fail(task["id"], 0)
+    path = "/api/photos/discover/analyze/" + photo["id"] if analysis else "/api/photos/" + photo["id"] + "/process"
+    manual = client.post(path, json={"request_id": str(uuid4())})
+    manual.raise_for_status()
+    fail(manual.json()["id"], 61)
+    task, = queued()
+    fail(task["id"], 61)
+    recovered, = queued()
+    task_execution.execute(str(recovered["id"]))
+    assert tasks(photo)[-1]["state"] == "completed"
 
 
 @pytest.mark.parametrize('state', ['paused', 'cancelled'])

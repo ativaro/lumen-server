@@ -1,12 +1,52 @@
 //! Global selection stays behind the access boundary; writers receive a rechecked manager actor.
 use super::{Database, Device, Error, RequestTransaction, Session};
-use crate::photo_catalog::mimes;
-use sqlx::{Postgres, Row, Transaction};
+use crate::{photo_catalog::mimes, photo_producer::Photos};
+use sqlx::{Postgres, Transaction};
+use std::time::Duration;
 use uuid::Uuid;
 
+/// Only one worker chooses at a time, for as long as it holds this.
 pub(crate) struct PhotoSchedule {
-    _guard: Transaction<'static, Postgres>,
-    pub(crate) candidates: Vec<(Uuid, Uuid, bool)>,
+    guard: Transaction<'static, Postgres>,
+    /// Who has an automatic photo job that is not finished.
+    pub(crate) busy: Vec<Uuid>,
+}
+
+impl PhotoSchedule {
+    /// What is open in all libraries, oldest first per person: previews and, for whoever has none open, analyses.
+    pub(crate) async fn look(
+        &mut self,
+        analysis_ready: bool,
+    ) -> Result<Vec<(Uuid, Photos)>, Error> {
+        // It rests in proportion to what it takes (`Pace`). With the usual five seconds a library that needs longer
+        // would never get any further.
+        sqlx::query("SET LOCAL statement_timeout='60s'")
+            .execute(&mut *self.guard)
+            .await?;
+        let mut people: Vec<(Uuid, Photos)> = Vec::new();
+        for analysis in [false, true] {
+            if analysis && !analysis_ready {
+                break;
+            }
+            let known: Vec<Uuid> = people.iter().map(|(actor, _)| *actor).collect();
+            // Planned with the values each time: only so does Postgres know which of the two kinds is meant.
+            let rows: Vec<(Uuid, Uuid)> =
+                sqlx::query_as(sqlx::AssertSqlSafe(crate::photo_producer::candidates_sql()))
+                    .persistent(false)
+                    .bind(mimes())
+                    .bind(known)
+                    .bind(analysis)
+                    .fetch_all(&mut *self.guard)
+                    .await?;
+            for (actor, file) in rows {
+                match people.iter_mut().find(|(known, _)| *known == actor) {
+                    Some((_, photos)) => photos.push_back((file, analysis)),
+                    None => people.push((actor, [(file, analysis)].into())),
+                }
+            }
+        }
+        Ok(people)
+    }
 }
 
 impl Database {
@@ -17,10 +57,16 @@ impl Database {
         Ok(row.map(|name| name == "photos-producer-paused"))
     }
 
-    pub(crate) async fn photo_schedule(
-        &self,
-        analysis_ready: bool,
-    ) -> Result<Option<PhotoSchedule>, Error> {
+    /// Whether a file was added in this time: two seconds more, for one whose upload ended while the last look ran.
+    pub(crate) async fn file_added(&self, within: Duration) -> Result<bool, Error> {
+        let mut tx = self.transaction().await?;
+        let added = sqlx::query_scalar("SELECT EXISTS(SELECT FROM files WHERE current AND purpose='user' AND created>now()-make_interval(secs=>$1))")
+            .bind(within.as_secs_f64() + 2.0).fetch_one(&mut *tx).await?;
+        tx.commit().await?;
+        Ok(added)
+    }
+
+    pub(crate) async fn photo_schedule(&self) -> Result<Option<PhotoSchedule>, Error> {
         let mut tx = self.transaction().await?;
         let locked: bool = sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(86249053)")
             .fetch_one(&mut *tx)
@@ -28,30 +74,9 @@ impl Database {
         if !locked {
             return Ok(None);
         }
-        let active:i64=sqlx::query_scalar("SELECT count(*) FROM tasks WHERE photo_background AND state NOT IN ('completed','failed','cancelled','interrupted')").fetch_one(&mut *tx).await?;
-        if active >= 2 {
-            return Ok(None);
-        }
-        let rows = sqlx::query(sqlx::AssertSqlSafe(crate::photo_producer::candidates_sql()))
-            .bind(mimes())
-            .bind(analysis_ready)
-            .bind(2 - active)
-            .fetch_all(&mut *tx)
-            .await?;
-        let candidates = rows
-            .into_iter()
-            .map(|r| {
-                Ok((
-                    r.try_get("id")?,
-                    r.try_get("actor_id")?,
-                    r.try_get::<&str, _>("kind")? == "photo_analyze",
-                ))
-            })
-            .collect::<Result<Vec<_>, sqlx::Error>>()?;
-        Ok(Some(PhotoSchedule {
-            _guard: tx,
-            candidates,
-        }))
+        let busy = sqlx::query_scalar("SELECT actor_id FROM tasks WHERE photo_background AND state NOT IN ('completed','failed','cancelled','interrupted')")
+            .fetch_all(&mut *tx).await?;
+        Ok(Some(PhotoSchedule { guard: tx, busy }))
     }
 
     pub(crate) async fn begin_photo_background(

@@ -10,14 +10,14 @@ def isolated_case(isolated_database):
     yield
 
 
-def leaf(mime,body,encoding='8BIT',charset='utf-8',name=None,size=None):
+def leaf(mime,body,encoding='8BIT',charset='utf-8',name=None,size=None,attached=False):
     kind,subtype=mime.upper().split('/')
     params=[]
     if charset and kind=='TEXT':params+=['CHARSET',charset]
     if name:params+=['NAME',name]
     quoted=lambda v:json.dumps(v,ensure_ascii=False).encode()
     parameters=b'('+b' '.join(quoted(v) for v in params)+b')' if params else b'NIL'
-    disposition=b'("ATTACHMENT" ("FILENAME" '+quoted(name)+b'))' if name else b'NIL'
+    disposition=b'("ATTACHMENT" ("FILENAME" '+quoted(name)+b'))' if name else b'("ATTACHMENT" NIL)' if attached else b'NIL'
     return b'('+quoted(kind)+b' '+quoted(subtype)+b' '+parameters+b' NIL NIL '+quoted(encoding)+b' '+str(len(body) if size is None else size).encode()+(b' 1' if kind=='TEXT' else b'')+b' NIL '+disposition+b' NIL NIL)'
 
 
@@ -137,3 +137,46 @@ def test_recursive_mime_has_a_protocol_budget(imap_server,rust_server,monkeypatc
     result=rust_server.get(path,headers=auth(owner),params={'validity':7})
     assert result.status_code==502,result.text
     assert imap_server.get('parts_read',[])==[]
+
+
+INVITATION=(b'BEGIN:VCALENDAR\r\nVERSION:2.0\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\nUID:parents@example.invalid\r\n'
+    b'DTSTART:20261110T180000Z\r\nDTEND:20261110T190000Z\r\nSUMMARY:Elternabend\r\n'
+    b'ORGANIZER:mailto:erika@example.invalid\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n')
+
+
+def multi(kind,*parts):
+    return b'('+b''.join(parts)+b' "'+kind+b'" NIL NIL NIL NIL)'
+
+
+@pytest.mark.parametrize('layout',['outlook','google','attached'])
+def test_an_invitation_without_a_file_name_is_a_file_behind_the_others(imap_server,rust_server,monkeypatch,tmp_path,layout):
+    plain,html,pdf=b'Come along.',b'<p>Come along.</p>',b'%PDF synthetic'
+    encoded=base64.b64encode(INVITATION)
+    texts=[leaf('text/plain',plain),leaf('text/html',html)]
+    invitation=leaf('text/calendar',encoded,'BASE64')
+    imap_server['messages']={1:b'Subject: Invitation\r\n\r\n'}
+    if layout=='outlook':
+        # The invitation stands before the PDF in the mail; the PDF keeps its number.
+        imap_server['bodystructure']=multi(b'MIXED',multi(b'ALTERNATIVE',*texts,invitation),leaf('application/pdf',pdf,name='report.pdf'))
+        imap_server['body_parts']={'1.1':plain,'1.2':html,'1.3':encoded,'2':pdf}
+        expected=[('report.pdf',len(pdf),pdf),('einladung.ics',len(encoded),INVITATION)]
+    elif layout=='google':
+        # A named calendar file beside it says the same: one file, not two.
+        imap_server['bodystructure']=multi(b'MIXED',multi(b'ALTERNATIVE',*texts,invitation),leaf('application/ics',INVITATION,name='invite.ics'))
+        imap_server['body_parts']={'1.1':plain,'1.2':html,'1.3':encoded,'2':INVITATION}
+        expected=[('invite.ics',len(INVITATION),INVITATION)]
+    else:
+        # Already listed as an attachment: it keeps its place and gets the name.
+        imap_server['bodystructure']=multi(b'MIXED',texts[0],leaf('text/calendar',encoded,'BASE64',attached=True),leaf('application/pdf',pdf,name='report.pdf'))
+        imap_server['body_parts']={'1':plain,'2':encoded,'3':pdf}
+        expected=[('einladung.ics',len(encoded),INVITATION),('report.pdf',len(pdf),pdf)]
+    owner,_,cfg,_=mailbox(imap_server,monkeypatch,tmp_path)
+    path='/api/inbox/accounts/'+cfg['id']+'/messages/1'
+    mail=rust_server.get(path,headers=auth(owner),params={'validity':7})
+    assert mail.status_code==200,mail.text
+    assert mail.json()['attachments']==[{'id':number,'name':name,'size':size} for number,(name,size,_) in enumerate(expected)]
+    assert mail.json()['body']=='Come along.'
+    for number,(_,_,content) in enumerate(expected):
+        reply=rust_server.get(path+'/attachments/'+str(number),headers=auth(owner),params={'validity':7})
+        assert reply.status_code==200,reply.text
+        assert reply.content==content

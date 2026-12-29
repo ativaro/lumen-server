@@ -376,8 +376,12 @@ async fn latest_preview(
     id: Uuid,
     active_only: bool,
 ) -> Result<Option<Uuid>, ApiError> {
-    sqlx::query_scalar("SELECT t.id FROM tasks t WHERE ((t.media_file=$1 AND t.kind IN ('photo_process','photo_analyze','photo_ocr')) OR (t.kind='photo_import' AND EXISTS(SELECT 1 FROM photo_import_items i WHERE i.file_id=$1 AND i.import_id=t.photo_import_id))) AND (NOT $2 OR t.state IN ('queued','running','paused','pause_requested')) ORDER BY (t.state IN ('queued','running','paused','pause_requested')) DESC,t.created DESC,t.id DESC LIMIT 1")
-        .bind(id).bind(active_only).fetch_optional(tx.connection()).await.map_err(Into::into)
+    sqlx::query_scalar(include_str!("photo_latest_preview.sql"))
+        .bind(id)
+        .bind(active_only)
+        .fetch_optional(tx.connection())
+        .await
+        .map_err(Into::into)
 }
 
 pub async fn create(State(db): State<Database>, request: Request) -> Result<Json<Value>, ApiError> {
@@ -759,60 +763,38 @@ pub(crate) async fn background(
         return Ok(false);
     }
     let owner = Owner::row(&row)?;
-    let (job, key, existing) = if analysis {
-        let sql = format!(
-            "SELECT EXISTS(SELECT 1 FROM files f JOIN photo_libraries library ON library.data_owner=f.data_owner {} WHERE f.id=$1 AND library.enabled AND library.auto_analysis AND ({})='pending' AND NOT EXISTS(SELECT 1 FROM photo_analysis a WHERE a.file_id=f.id))",
-            crate::photo_producer::HISTORY,
-            crate::photo_producer::ANALYSIS_STATE
-        );
-        let pending: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
-            .bind(id)
-            .fetch_one(tx.connection())
-            .await?;
-        if !pending {
-            return Ok(false);
-        }
-        let existing=sqlx::query_scalar("SELECT id FROM tasks WHERE media_file=$1 AND kind='photo_analyze' AND state IN ('queued','running','paused','pause_requested') ORDER BY created DESC,id DESC LIMIT 1")
-            .bind(id).fetch_optional(tx.connection()).await?;
-        (
-            PhotoJob::Analyze,
-            format!("photo-auto-analysis:{}", Uuid::new_v4()),
-            existing,
-        )
-    } else {
-        let ready: bool =
-            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM photos WHERE file_id=$1)")
-                .bind(id)
-                .fetch_one(tx.connection())
-                .await?;
-        if ready {
-            return Ok(false);
-        }
-        (
-            PhotoJob::Preview,
-            format!("photo-auto-v1:{id}"),
-            latest_preview(&mut tx, id, false).await?,
-        )
-    };
-    let task = if let Some(task) = existing {
-        task
-    } else {
-        submit(
-            &mut tx,
-            Submission {
-                job,
-                owner: &owner,
-                photo: id,
-                name: row.try_get("name")?,
-                key: &key,
-                origin: db.origin(),
-                background: true,
-                recipe: None,
-                prompt: None,
+    let sql = crate::photo_producer::with_history(
+        "SELECT EXISTS(SELECT FROM files f JOIN photo_libraries library ON library.data_owner=f.data_owner
+         {history} WHERE f.id=$1 AND library.enabled AND {due})",
+        "$2",
+    );
+    let due: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+        .bind(id)
+        .bind(analysis)
+        .fetch_one(tx.connection())
+        .await?;
+    if !due {
+        return Ok(false);
+    }
+    let task = submit(
+        &mut tx,
+        Submission {
+            job: if analysis {
+                PhotoJob::Analyze
+            } else {
+                PhotoJob::Preview
             },
-        )
-        .await?
-    };
+            owner: &owner,
+            photo: id,
+            name: row.try_get("name")?,
+            key: &format!("photo-auto:{}", Uuid::new_v4()),
+            origin: db.origin(),
+            background: true,
+            recipe: None,
+            prompt: None,
+        },
+    )
+    .await?;
     let automatic: bool = sqlx::query_scalar("SELECT photo_background FROM tasks WHERE id=$1")
         .bind(task)
         .fetch_optional(tx.connection())

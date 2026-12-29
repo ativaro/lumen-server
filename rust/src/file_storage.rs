@@ -122,8 +122,24 @@ pub(crate) fn config(cipher: Option<&str>) -> Result<Value, ApiError> {
     let Some(cipher) = cipher.filter(|s| !s.is_empty()) else {
         return Ok(serde_json::json!({}));
     };
+    // A server restore marks a destination whose objects it brought back (`updater/`): they lie in the server data.
+    let (cipher, held) = match cipher.strip_prefix(HELD) {
+        Some(cipher) => (cipher, true),
+        None => (cipher, false),
+    };
     let plain = decrypt_secret(cipher)?;
-    serde_json::from_slice(&plain).map_err(|_| UNAVAILABLE)
+    let mut value: Value = serde_json::from_slice(&plain).map_err(|_| UNAVAILABLE)?;
+    if held {
+        value["held"] = Value::Bool(true);
+    }
+    Ok(value)
+}
+
+const HELD: &str = "held:";
+
+/// Whether the objects of a destination are read from and written to S3.
+pub(crate) fn in_s3(kind: &str, config: &Value) -> bool {
+    kind == "s3" && config["held"] != true
 }
 
 pub(crate) fn decrypt_secret(cipher: &str) -> Result<zeroize::Zeroizing<Vec<u8>>, ApiError> {
@@ -158,7 +174,32 @@ pub(crate) fn local_target(
     create: bool,
 ) -> Result<(OwnedFd, String), ApiError> {
     let data = PathBuf::from(env::var_os("LUMEN_DATA").unwrap_or_else(|| ".runtime/data".into()));
-    let (directory, name) = if location.kind == "local" {
+    let hashed = || -> String {
+        Sha256::digest(location.key.as_bytes())
+            .iter()
+            .map(|v| format!("{v:02x}"))
+            .collect()
+    };
+    let (directory, name) = if config["held"] == true {
+        // Brought back by a restore: `held/<destination>/<hash of the key>`, whatever the kind of the destination.
+        // What separate storage is for, the administration asks for again (`storage_admin`).
+        if location.target.is_empty()
+            || location.target.contains('/')
+            || location.target.contains("..")
+        {
+            return Err(UNAVAILABLE);
+        }
+        let folder = data.join("held").join(&location.target);
+        if create {
+            use std::os::unix::fs::DirBuilderExt;
+            std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(&folder)
+                .map_err(|_| UNAVAILABLE)?;
+        }
+        (open_dir(folder)?, hashed())
+    } else if location.kind == "local" {
         if dedicated {
             return Err(ApiError(
                 StatusCode::CONFLICT,
@@ -252,13 +293,7 @@ pub(crate) fn local_target(
                 ));
             }
         }
-        (
-            child,
-            Sha256::digest(location.key.as_bytes())
-                .iter()
-                .map(|v| format!("{v:02x}"))
-                .collect(),
-        )
+        (child, hashed())
     } else {
         return Err(UNAVAILABLE);
     };
@@ -499,7 +534,7 @@ impl Object {
             return Err(UNAVAILABLE);
         }
         let config = config(location.config.as_deref())?;
-        let (raw, length) = if location.kind == "s3" {
+        let (raw, length) = if in_s3(&location.kind, &config) {
             let (store, path) = s3_target(&location, &config)?;
             let meta = store.head(&path).await.map_err(|e| {
                 if matches!(e, object_store::Error::NotFound { .. }) {

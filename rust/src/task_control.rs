@@ -487,34 +487,15 @@ pub async fn change_in(
             .await?;
         json!({"ok":true})
     } else {
-        let changed = if action == "cancel" {
-            sqlx::query("UPDATE tasks SET state='cancelled',revision=revision+1,updated=now() WHERE id=$1 AND state NOT IN ('completed','cancelled','failed','interrupted')").bind(id).execute(tx.connection()).await?.rows_affected()>0
+        if action == "cancel" {
+            if !terminal {
+                // What an earlier turn had prepared goes back to it: only the stop of one run does that.
+                crate::acts::hand_back(&mut tx, id).await?;
+                ran = cancel(&mut tx, &owner, id).await?;
+            }
         } else {
             sqlx::query("UPDATE tasks SET state=CASE WHEN state IN ('queued','waiting_device') THEN 'paused' ELSE 'pause_requested' END,revision=revision+1 WHERE id=$1 AND state IN ('queued','running','device_running','waiting_device')").bind(id).execute(tx.connection()).await?;
-            true
-        };
-        if changed {
-            if action == "cancel" {
-                crate::notification_delivery::settle_approval(&mut tx, id).await?;
-                crate::acts::hand_back(&mut tx, id).await?;
-                crate::acts::stopped(&mut tx, id).await?;
-            }
-            ran = action == "cancel"
-                && sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM assistant_tool_calls WHERE task_id IN (SELECT lumen_family($1)) AND name='lumen_computer_run')")
-                    .bind(id)
-                    .fetch_one(tx.connection())
-                    .await?;
-            crate::drive_edit::event(
-                &mut tx,
-                &owner,
-                "task.changed",
-                if action == "cancel" {
-                    json!({"id":id,"state":"cancelled"})
-                } else {
-                    json!({"id":id})
-                },
-            )
-            .await?;
+            crate::drive_edit::event(&mut tx, &owner, "task.changed", json!({"id":id})).await?;
         }
         crate::task_api::result(&mut tx, id, db.origin(), task_read::Columns::Full).await?
     };
@@ -527,6 +508,37 @@ pub async fn change_in(
     Ok(Json(output))
 }
 
+/// Ends a run that still goes on as stopped: its wait notice is done and what it had prepared reads as declined. `true`
+/// where it had started commands on a computer: the caller ends those once it committed (`own_computer::cancelled`).
+/// Who may stop it is the caller's to check (`change_in`, `routines::delete`).
+pub(crate) async fn cancel(
+    tx: &mut RequestTransaction,
+    owner: &Owner,
+    id: Uuid,
+) -> Result<bool, ApiError> {
+    let changed = sqlx::query("UPDATE tasks SET state='cancelled',revision=revision+1,updated=now() WHERE id=$1 AND state NOT IN ('completed','cancelled','failed','interrupted')")
+        .bind(id)
+        .execute(tx.connection())
+        .await?;
+    if changed.rows_affected() == 0 {
+        return Ok(false);
+    }
+    crate::notification_delivery::settle_approval(tx, id).await?;
+    crate::acts::stopped(tx, id).await?;
+    let ran = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM assistant_tool_calls WHERE task_id IN (SELECT lumen_family($1)) AND name IN ('lumen_computer_run','lumen_computer_hand_over'))")
+        .bind(id)
+        .fetch_one(tx.connection())
+        .await?;
+    crate::drive_edit::event(
+        tx,
+        owner,
+        "task.changed",
+        json!({"id":id,"state":"cancelled"}),
+    )
+    .await?;
+    Ok(ran)
+}
+
 /// What stops with a run of hers: the cards that wait for her (also those of its subtasks, which end with it, not those
 /// that go back to an earlier question, `acts::hand_back`), the wakes her permissions left in its conversation and whether it started commands on a computer.
 pub(crate) async fn ends(
@@ -534,7 +546,7 @@ pub(crate) async fn ends(
     id: Uuid,
 ) -> Result<(i64, i64, bool), ApiError> {
     let wakes = crate::wake::left_behind(tx, id).await?;
-    Ok(sqlx::query_as("SELECT (SELECT count(*) FROM acts WHERE user_id=lumen_uid() AND state='proposed' AND expires>clock_timestamp() AND (task_id=$1 OR lumen_root(task_id)=$1) AND NOT (task_id=$1 AND EXISTS(SELECT 1 FROM assistant_tool_calls c JOIN tasks o ON o.id=lumen_root(c.task_id) WHERE c.id=acts.id AND o.id<>$1 AND o.state<>'cancelled')))+(SELECT count(*) FROM assistant_tool_calls WHERE actor_id=lumen_uid() AND decision_state='pending' AND decision_expires>clock_timestamp() AND (task_id=$1 OR lumen_root(task_id)=$1)),(SELECT count(*) FROM routines WHERE id=ANY($2) AND ended IS NULL),EXISTS(SELECT 1 FROM assistant_tool_calls WHERE task_id IN (SELECT lumen_family($1)) AND name='lumen_computer_run')")
+    Ok(sqlx::query_as("SELECT (SELECT count(*) FROM acts WHERE user_id=lumen_uid() AND state='proposed' AND expires>clock_timestamp() AND (task_id=$1 OR lumen_root(task_id)=$1) AND NOT (task_id=$1 AND EXISTS(SELECT 1 FROM assistant_tool_calls c JOIN tasks o ON o.id=lumen_root(c.task_id) WHERE c.id=acts.id AND o.id<>$1 AND o.state<>'cancelled')))+(SELECT count(*) FROM assistant_tool_calls WHERE actor_id=lumen_uid() AND decision_state='pending' AND decision_expires>clock_timestamp() AND (task_id=$1 OR lumen_root(task_id)=$1)),(SELECT count(*) FROM routines WHERE id=ANY($2) AND ended IS NULL),EXISTS(SELECT 1 FROM assistant_tool_calls WHERE task_id IN (SELECT lumen_family($1)) AND name IN ('lumen_computer_run','lumen_computer_hand_over'))")
         .bind(id)
         .bind(wakes)
         .fetch_one(tx.connection())

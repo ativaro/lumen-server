@@ -257,8 +257,9 @@ local/filesystem/S3 writes. It verifies decoded bytes before publishing metadata
 S3 uses the installed Object Store SDK, with a small signed conditional completion
 request because its public multipart completion defaults to overwrite. HTTP 200
 with an S3 error body is a failure; uncertain replies are resolved by readback.
-Part buffers are capped at 32 MiB (files above roughly 312 GiB are rejected; the
-normal user quota remains 10 GiB). A process kill may leave an unfinished remote
+Part buffers are capped at 32 MiB (files above roughly 312 GiB are rejected).
+The per-account file quota is optional and defaults to unlimited.
+A process kill may leave an unfinished remote
 multipart upload; no complete file metadata is claimed for it. Bucket lifecycle
 cleanup of abandoned multipart parts is not provided by this slice.
 
@@ -366,7 +367,7 @@ The PDF workshop (`src/pdf_codec.rs`: inspect, write a translated copy, export w
 rotation, redaction and recognition) uses the same program with `pdf-translate` and
 `pdf-export`; the Python/Qt workshop and PySide6 are removed.
 The packaged image carries the reader,
-Tesseract (German/English) and HEIC/JXL libraries. Fifteen real formats plus
+Tesseract (the languages in `server/text_languages.txt`) and HEIC/JXL libraries. Fifteen real formats plus
 parallel OCR, protected/corrupt PDFs and device revocation passed over HTTP
 with a read-only root and a 512 MiB limit.
 

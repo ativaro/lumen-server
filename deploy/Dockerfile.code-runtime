@@ -16,7 +16,7 @@ ENV CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld CARGO_TARGET_AARCH64_
 COPY LICENSE ./LICENSE
 COPY rust ./rust
 COPY server/media_models.json server/tool_contract.json server/native_skills.json \
-    server/inbox_templates.json server/code_capabilities.json server/lumen_about.json server/infrastructure_orders.json server/audio_orders.json server/service_directory.json ./server/
+    server/inbox_templates.json server/code_capabilities.json server/lumen_about.json server/infrastructure_orders.json server/audio_orders.json server/service_directory.json server/text_languages.txt ./server/
 COPY server/skills ./server/skills
 COPY server/migrations ./server/migrations
 COPY web/src/en.json ./web/src/en.json

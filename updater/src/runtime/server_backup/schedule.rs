@@ -65,6 +65,13 @@ struct TargetState {
     manual: Option<String>,
     #[serde(default)]
     missing: BTreeSet<String>,
+    /// What no stand holds (`proton`, `apns`), for the page.
+    #[serde(default)]
+    left: BTreeSet<String>,
+    /// The files of storage locations go along. Off until the person switches it on: they need room at the
+    /// destination. Not in `Policy`, which the version before reads strictly.
+    #[serde(default)]
+    locations: bool,
 }
 impl TargetState {
     fn read(path: &Path) -> Result<Self> {
@@ -159,13 +166,16 @@ impl TargetState {
             if !runs.booked {
                 repo.night = Some(format!("night:{day}"));
                 self.publish(rt, path, "saving")?;
-                let saved = repo.save_server().await?;
+                let saved = repo.save_server(self.locations).await?;
                 let id = saved["id"].as_str().context(DIFFERENT)?;
                 let rows = repo.rows().await?;
                 let row = rows.iter().find(|r| r["id"] == id).context(DIFFERENT)?;
                 ensure!(tag(row, "night:") == Some(day.as_str()), DIFFERENT);
                 let run = tag(row, "run:").context(DIFFERENT)?.to_owned();
                 runs.keep.insert(run.clone());
+                self.left = serde_json::from_value(saved["left"].clone())
+                    .ok()
+                    .context(DIFFERENT)?;
                 runs.latest = Some((
                     run,
                     id.into(),
@@ -238,7 +248,7 @@ impl Runtime {
     pub(super) fn backup_dir(&self) -> PathBuf {
         self.home.join("server-backup")
     }
-    fn private_backup_dir(&self) -> Result<PathBuf> {
+    pub(super) fn private_backup_dir(&self) -> Result<PathBuf> {
         let dir = self.backup_dir();
         if !dir.try_exists()? {
             fs::DirBuilder::new().mode(0o700).create(&dir)?;
@@ -314,6 +324,7 @@ impl Runtime {
         sheet: &Sheet,
         name: String,
         policy: Policy,
+        locations: bool,
     ) -> Result<()> {
         ensure!(
             !name.trim().is_empty()
@@ -344,7 +355,7 @@ impl Runtime {
             phase: String::new(),
             failed: false,
             error: String::new(),
-            gaps: !sheet.external.is_empty(),
+            gaps: false,
             probe_failed: false,
             verified: None,
             // Not from 1 again: a form still open on an earlier setup of this repository must not match.
@@ -353,8 +364,10 @@ impl Runtime {
             last: None,
             last_probe: None,
             manual: None,
-            missing: sheet.external.iter().cloned().collect(),
+            missing: BTreeSet::new(),
+            left: BTreeSet::new(),
             damaged: false,
+            locations,
         };
         state.publish(self, &path, "ready")
     }
@@ -1054,13 +1067,14 @@ esac
             json!({"count":2,"oldest":1577836800,"damaged":1})
         );
         let link = json!({"action":"reconnect","sheet":sheet,"name":"test","review":inspect["data"],
-            "policy":{"enabled":false,"retain_days":365}});
+            "locations":true,"policy":{"enabled":false,"retain_days":365}});
         // Access that fails the write and delete trial is not taken.
         assert_eq!(request(&rt, link.clone()).await["ok"], false);
         assert!(rt.backup_files("json").unwrap().is_empty());
         answer(true);
         let first = request(&rt, link.clone()).await;
         assert_eq!(first["ok"], true, "{first}");
+        assert_eq!(first["data"]["targets"][0]["locations"], true);
         let old = json!({"action":"remove","id":sheet.repository,"revision":first["data"]["targets"][0]["revision"]});
         assert_eq!(request(&rt, old.clone()).await["ok"], true);
         let second = request(&rt, link).await;
@@ -1146,6 +1160,25 @@ esac
         fs::remove_dir_all(&rt.root).unwrap();
     }
     #[tokio::test]
+    async fn switching_the_storage_locations_keeps_a_backup_asked_for_by_hand() {
+        let (rt, sheet) = tests::fixture("switch-manual");
+        let path = rt.backup_dir().join(format!("{}.json", sheet.repository));
+        // Paused, and a run asked for by hand failed and waits for its next try.
+        let value = json!({"format":1,"name":"safe","cipher":"c","policy":{"enabled":false},"next":9000,"retry":4000000000u64,"probe_due":1,"warn_at":3,"phase":"ready","failed":true,"gaps":false,"probe_failed":false,"manual":"manual-x"});
+        atomic(&path, &serde_json::to_vec(&value).unwrap()).unwrap();
+        let mut edit = json!({"action":"policy","id":sheet.repository,"revision":0,"policy":{"enabled":false},"locations":true});
+        assert_eq!(request(&rt, edit.clone()).await["ok"], true);
+        let state = TargetState::read(&path).unwrap();
+        assert!(state.locations);
+        assert_eq!(state.manual.as_deref(), Some("manual-x"));
+        // The schedule itself, saved as paused, still ends it.
+        edit.as_object_mut().unwrap().remove("locations");
+        edit["revision"] = json!(state.revision);
+        assert_eq!(request(&rt, edit).await["ok"], true);
+        assert_eq!(TargetState::read(&path).unwrap().manual, None);
+        fs::remove_dir_all(&rt.root).unwrap();
+    }
+    #[tokio::test]
     async fn browser_rotates_only_the_access_of_the_same_repository() {
         let (rt, sheet) = tests::fixture("browser-credentials");
         let path = rt.backup_dir().join(format!("{}.json", sheet.repository));
@@ -1185,6 +1218,36 @@ esac
             request(&rt, edit).await["error"],
             "Das Ziel hat sich geändert. Bitte lade die Seite neu."
         );
+        fs::remove_dir_all(&rt.root).unwrap();
+    }
+    #[tokio::test]
+    async fn a_destination_keeps_its_switch_for_storage_locations_outside_the_schedule() {
+        let (rt, sheet) = tests::fixture("browser-locations");
+        let id = &sheet.repository;
+        let path = rt.backup_dir().join(format!("{id}.json"));
+        let value = json!({"format":1,"name":"safe","cipher":"c","revision":0,"policy":{"enabled":false},"next":9000,"retry":0,"probe_due":1,"warn_at":3,"phase":"ready","failed":false,"gaps":false,"probe_failed":false});
+        atomic(&path, &serde_json::to_vec(&value).unwrap()).unwrap();
+        fs::write(rt.root.join("reply"), r#"{"next":2100000000}"#).unwrap();
+        let status = request(&rt, json!({"action":"status"})).await;
+        assert_eq!(status["data"]["targets"][0]["locations"], false);
+        // The application fills this in. A service without it would refuse the switch, so the page does not show one.
+        assert_eq!(status["data"].get("storage_locations"), Some(&Value::Null));
+        let policy =
+            json!({"enabled":false,"hour":3,"zone":"UTC","retain_days":30,"warn_hours":36});
+        let stored = || -> Value { serde_json::from_slice(&fs::read(&path).unwrap()).unwrap() };
+        for (sent, kept) in [(Some(true), true), (None, true), (Some(false), false)] {
+            let mut edit =
+                json!({"action":"policy","id":id,"revision":stored()["revision"],"policy":policy});
+            if let Some(sent) = sent {
+                edit["locations"] = json!(sent);
+            }
+            let reply = request(&rt, edit).await;
+            assert_eq!(reply["ok"], true, "{reply}");
+            assert_eq!(reply["data"]["targets"][0]["locations"], kept);
+            assert_eq!(stored()["locations"], kept);
+        }
+        // The version before reads a schedule strictly: it must not find the switch in it.
+        assert_eq!(stored()["policy"], policy);
         fs::remove_dir_all(&rt.root).unwrap();
     }
     #[tokio::test]

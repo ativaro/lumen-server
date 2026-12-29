@@ -241,8 +241,9 @@ pub(crate) async fn read(
         } else {
             None
         };
+        let languages = crate::text_languages::of_file(tx.connection(), &initial).await?;
         let (cached, resume) =
-            crate::document_source::cached(&initial, reading.format, offset, None);
+            crate::document_source::cached(&initial, reading.format, offset, None, &languages);
         let result = if let Some(value) = prepared.or(cached) {
             Ok(value)
         } else if reading.supported || reading.format == "wav" {
@@ -257,6 +258,7 @@ pub(crate) async fn read(
                 None,
                 resume,
                 crate::waiting::WAIT,
+                &languages,
             )
             .await;
             tx = begin(&db, &headers, &Method::POST, false).await?;
@@ -361,7 +363,7 @@ pub(crate) async fn list(
     }
     let mut tx = begin(&db, &headers, &Method::GET, true).await?;
     let (notes, drive, photos, artifacts) = areas(&mut tx).await?;
-    let rows:Vec<SqlJson<Value>>=sqlx::query_scalar(concat!("SELECT to_jsonb(s) FROM (SELECT id,title,'note'::text AS kind,revision,updated,''::text AS name,''::text AS mime,0::bigint AS size FROM documents WHERE $1 AND kind='note' AND ai_allowed AND NOT deleted UNION ALL SELECT id,name,'file',version,updated,name,mime,size FROM files WHERE current AND NOT trashed AND ((purpose='user' AND CASE WHEN lumen_photo_contains(data_owner,folder_id) THEN $3 ELSE $2 END) OR (purpose='task_result' AND $4)) UNION ALL SELECT id,title,'conversation',context_revision,updated,'','',0 FROM tasks WHERE kind='assistant' AND state='completed' AND NOT dismissed AND ", crate::task_read::listed!("tasks"), ") s WHERE ($5::text IS NULL OR kind=$5) AND strpos(lower(title),lower($6))>0 ORDER BY updated DESC,id,kind LIMIT 101 OFFSET $7"))
+    let rows:Vec<SqlJson<Value>>=sqlx::query_scalar(concat!("SELECT to_jsonb(s) FROM (SELECT id,title,'note'::text AS kind,revision,updated,''::text AS name,''::text AS mime,0::bigint AS size FROM documents WHERE $1 AND kind='note' AND ai_allowed AND NOT deleted UNION ALL SELECT id,name,'file',version,updated,name,mime,size FROM files WHERE current AND NOT trashed AND ((purpose='user' AND CASE WHEN folder_id=ANY(ARRAY(SELECT lumen_photo_folders())) THEN $3 ELSE $2 END) OR (purpose='task_result' AND $4)) UNION ALL SELECT id,title,'conversation',context_revision,updated,'','',0 FROM tasks WHERE kind='assistant' AND state='completed' AND NOT dismissed AND ", crate::task_read::listed!("tasks"), ") s WHERE ($5::text IS NULL OR kind=$5) AND strpos(lower(title),lower($6))>0 ORDER BY updated DESC,id,kind LIMIT 101 OFFSET $7"))
         .bind(notes).bind(drive).bind(photos).bind(artifacts).bind(kind).bind(query).bind(after as i64).fetch_all(tx.connection()).await?;
     let next = (rows.len() > 100).then_some(after + 100);
     let items = rows
@@ -407,7 +409,7 @@ pub(crate) async fn folder(
         grant(&mut tx, "artifacts").await?;
     }
     let (_, drive, photos, _) = areas(&mut tx).await?;
-    let rows:Vec<SqlJson<Value>>=sqlx::query_scalar("WITH RECURSIVE folders AS (SELECT id,data_owner,1 AS depth FROM file_folders WHERE id=$1 AND NOT trashed UNION SELECT c.id,c.data_owner,p.depth+1 FROM file_folders c JOIN folders p ON c.parent_id=p.id AND c.data_owner=p.data_owner WHERE NOT c.trashed AND p.depth<32) SELECT DISTINCT jsonb_build_object('id',f.id,'kind','file','revision',f.version,'title',f.name,'name',f.name,'mime',f.mime,'size',f.size) AS value,f.name,f.id FROM files f JOIN folders d ON f.folder_id=d.id AND f.data_owner=d.data_owner WHERE f.purpose='user' AND f.current AND NOT f.trashed AND CASE WHEN lumen_photo_contains(f.data_owner,f.folder_id) THEN $3 ELSE $2 END ORDER BY f.name,f.id LIMIT 101 OFFSET $4")
+    let rows:Vec<SqlJson<Value>>=sqlx::query_scalar("WITH RECURSIVE folders AS (SELECT id,data_owner,1 AS depth FROM file_folders WHERE id=$1 AND NOT trashed UNION SELECT c.id,c.data_owner,p.depth+1 FROM file_folders c JOIN folders p ON c.parent_id=p.id AND c.data_owner=p.data_owner WHERE NOT c.trashed AND p.depth<32) SELECT DISTINCT jsonb_build_object('id',f.id,'kind','file','revision',f.version,'title',f.name,'name',f.name,'mime',f.mime,'size',f.size) AS value,f.name,f.id FROM files f JOIN folders d ON f.folder_id=d.id AND f.data_owner=d.data_owner WHERE f.purpose='user' AND f.current AND NOT f.trashed AND CASE WHEN f.folder_id=ANY(ARRAY(SELECT lumen_photo_folders())) THEN $3 ELSE $2 END ORDER BY f.name,f.id LIMIT 101 OFFSET $4")
         .bind(id).bind(drive).bind(photos).bind(after as i64).fetch_all(tx.connection()).await?;
     let next = (rows.len() > 100).then_some(after + 100);
     let items = rows

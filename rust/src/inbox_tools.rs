@@ -209,6 +209,10 @@ async fn attachment(db: &Database, call: ToolCall, proof: &[u8]) -> Result<Value
     .await
     .map_err(|_| invalid())?
     .map_err(crate::file_write::io_error)?;
+    let mut tx = Principal::Tool(proof).begin(db).await?;
+    // A mail attachment is read in the languages of the mailbox's person.
+    let languages = crate::text_languages::of_person(&mut tx).await?;
+    tx.commit().await?;
     use std::io::Seek;
     let mut file = temporary;
     file.rewind().map_err(crate::file_write::io_error)?;
@@ -221,6 +225,7 @@ async fn attachment(db: &Database, call: ToolCall, proof: &[u8]) -> Result<Value
         &root,
         &mut place,
         false,
+        &languages,
     )
     .await
     .map_err(|code| crate::document_source::Error::reading(code).told().0)?;

@@ -463,7 +463,7 @@ async fn done(call: &mut ToolCall, w: &Window) -> Result<Value, ApiError> {
 /// Notification (a step with yes, a plan), oldest first. The notice of a run that no longer waits itself stands for its
 /// steps, which are listed themselves.
 async fn decisions(call: &mut ToolCall) -> Result<Value, ApiError> {
-    let rows = values(sqlx::query_scalar("SELECT jsonb_build_object('kind',kind,'title',title,'body',left(body,500),'at',created) FROM notifications WHERE user_id=lumen_uid() AND kind IN ('decision','question') AND NOT (coalesce(source_key,'') LIKE 'task-approval:%' AND EXISTS(SELECT 1 FROM tasks t WHERE t.id=notifications.task_id AND t.state<>'waiting_approval')) AND NOT resolved AND NOT archived AND visible_after<=now() ORDER BY created,id LIMIT 200")
+    let rows = values(sqlx::query_scalar("SELECT jsonb_build_object('kind',kind,'title',title,'body',left(body,500),'at',created) FROM notifications WHERE user_id=lumen_uid() AND kind IN ('decision','question') AND NOT (coalesce(source_key,'') LIKE 'task-approval:%' AND EXISTS(SELECT 1 FROM tasks t WHERE t.id=notifications.task_id AND t.state<>'waiting_approval')) AND (NOT resolved AND NOT archived OR EXISTS(SELECT 1 FROM acts a WHERE a.user_id=notifications.user_id AND a.id=CASE WHEN starts_with(notifications.source_key,'act:') THEN substr(notifications.source_key,5)::uuid END AND a.state='proposed' AND a.expires>clock_timestamp())) AND visible_after<=now() ORDER BY created,id LIMIT 200")
         .fetch_all(call.request.connection()).await?);
     Ok(page(rows, json!({})))
 }

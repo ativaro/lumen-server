@@ -235,23 +235,23 @@ fn normalise(source: &mut dyn Read, scratch: &Path, target: &Path, most: &str) -
     done
 }
 
-/// The text Tesseract reads in `ocr.png`, which is removed afterwards.
-fn recognise(scratch: &Path) -> Outcome<String> {
+/// The text Tesseract reads in `ocr.png` in these `languages` (its list, `fra+deu+eng`), which is removed afterwards.
+fn recognise(scratch: &Path, languages: &str) -> Outcome<String> {
     let picture = scratch.join("ocr.png");
     let mut command = tool("tesseract")?;
     // A caller that reads several files at once on few cores sets one thread each.
     let threads = std::env::var_os("OMP_THREAD_LIMIT").unwrap_or_else(|| "2".into());
     command.arg(&picture).env("OMP_THREAD_LIMIT", threads);
-    let read = run(command.args(["stdout", "-l", "deu+eng", "--psm", "3"]), 45);
+    let read = run(command.args(["stdout", "-l", languages, "--psm", "3"]), 45);
     let _ = std::fs::remove_file(picture);
     let text = String::from_utf8(read?).map_err(|error| error.to_string())?;
     Ok(strip(&text).to_string())
 }
 
 /// The block of a picture, if any text is seen in it.
-fn seen(source: &mut dyn Read, scratch: &Path) -> Outcome<Option<String>> {
+fn seen(source: &mut dyn Read, scratch: &Path, languages: &str) -> Outcome<Option<String>> {
     normalise(source, scratch, &scratch.join("ocr.png"), "8000000@>")?;
-    let text = recognise(scratch)?;
+    let text = recognise(scratch, languages)?;
     Ok((!text.is_empty()).then(|| format!("Image 1\n{text}\n")))
 }
 
@@ -842,6 +842,7 @@ fn page_text(
     document: &crate::pdf::Document,
     index: usize,
     scratch: &Path,
+    languages: &str,
 ) -> Outcome<Option<(String, &'static str)>> {
     let (mut text, mut method, mut refused) = (String::new(), "text", None);
     let (width, height, scanned) = match Page::words_and_images(document, index) {
@@ -862,7 +863,7 @@ fn page_text(
         let scale = f64::min(200.0 / 72.0, 3200.0 / width.max(height));
         let picture = crate::render::render(document, index, scale)?;
         save(&picture, &scratch.join("ocr.png"))?;
-        let recognised = recognise(scratch)?;
+        let recognised = recognise(scratch, languages)?;
         if !recognised.is_empty() {
             (text, method) = (recognised, "ocr");
         } else if let Some(error) = refused {
@@ -872,12 +873,19 @@ fn page_text(
     Ok((!text.is_empty()).then_some((text, method)))
 }
 
-fn pdf_blocks(input: &mut File, scratch: &Path, first: usize, out: &mut dyn Write) -> Outcome<()> {
+fn pdf_blocks(
+    input: &mut File,
+    scratch: &Path,
+    first: usize,
+    languages: &str,
+    out: &mut dyn Write,
+) -> Outcome<()> {
     let document = pdf(input)?;
     let pages = document.pages.len();
     line(out, &format!("{{\"info\": {{\"pages\": {pages}}}}}"))?;
     for index in first..pages {
-        said(index + 1, page_text(&document, index, scratch), out)?;
+        let read = page_text(&document, index, scratch, languages);
+        said(index + 1, read, out)?;
     }
     Ok(())
 }
@@ -929,12 +937,18 @@ fn input() -> Outcome<File> {
     Ok(file)
 }
 
-fn blocks(format: &str, scratch: &Path, first: usize, out: &mut dyn Write) -> Outcome<()> {
+fn blocks(
+    format: &str,
+    scratch: &Path,
+    first: usize,
+    languages: &str,
+    out: &mut dyn Write,
+) -> Outcome<()> {
     let mut input = input()?;
     match format {
         "text" => plain_text(&mut input, out),
-        "pdf" => pdf_blocks(&mut input, scratch, first, out),
-        "image" => match seen(&mut input, scratch)? {
+        "pdf" => pdf_blocks(&mut input, scratch, first, languages, out),
+        "image" => match seen(&mut input, scratch, languages)? {
             Some(text) => block(out, &text, "{\"image\": 1}", "ocr"),
             None => Ok(()),
         },
@@ -981,7 +995,7 @@ fn blocks(format: &str, scratch: &Path, first: usize, out: &mut dyn Write) -> Ou
                 .collect();
             pictures.sort();
             for name in pictures {
-                if let Some(text) = seen(&mut &pack.bytes(name)?[..], scratch)? {
+                if let Some(text) = seen(&mut &pack.bytes(name)?[..], scratch, languages)? {
                     let location = format!("{{\"embedded_image\": {}}}", quote(name));
                     block(out, &format!("{name}\n{text}"), &location, "ocr")?;
                 }
@@ -1046,6 +1060,7 @@ fn view(kind: &str, scratch: &Path, page: usize) -> Outcome<(u32, u32)> {
 
 /// `blocks <format> <scratch> [<first page>]` and `view <pdf|image> <scratch> <page>`: JSON lines
 /// on standard output, the last one `{"error": ..., "detail": ...}` when the document cannot be read.
+/// `blocks` recognises pictures in `LUMEN_OCR_LANGUAGES`, without it in German and English.
 pub fn command(args: &[String]) -> ExitCode {
     let mut out = std::io::stdout().lock();
     let number = |at: usize| {
@@ -1056,7 +1071,11 @@ pub fn command(args: &[String]) -> ExitCode {
     let done = match (args[0].as_str(), args.len(), number(3)) {
         ("blocks", 3 | 4, Some(first)) => {
             let scratch = Path::new(&args[2]);
-            let done = blocks(&args[1], scratch, first, &mut out);
+            let languages = std::env::var("LUMEN_OCR_LANGUAGES")
+                .ok()
+                .filter(|languages| !languages.is_empty())
+                .unwrap_or_else(|| "deu+eng".into());
+            let done = blocks(&args[1], scratch, first, &languages, &mut out);
             let _ = std::fs::remove_file(scratch.join("ocr.png"));
             done
         }
@@ -1544,7 +1563,7 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         let mut out = Vec::new();
         // Neither page needs a tool: two have a text layer, and one can be neither read nor drawn.
-        pdf_blocks(&mut input, &std::env::temp_dir(), 0, &mut out).unwrap();
+        pdf_blocks(&mut input, &std::env::temp_dir(), 0, "deu+eng", &mut out).unwrap();
         assert_eq!(
             String::from_utf8(out).unwrap().lines().collect::<Vec<_>>(),
             [

@@ -57,7 +57,8 @@ def test_settings_shape_order_and_capacity(monkeypatch, tmp_path, isolated_datab
     assert body["origins"] == ["https://s3.example"] and body["external_only"] is False
     targets = {t["id"]: t for t in body["targets"]}
     assert set(targets["local-data"]) == {"id", "name", "kind", "checked_at", "budget_bytes", "reserve_bytes",
-                                          "reserve_percent", "encryption_enabled", "files", "devices", "capacity"}
+                                          "reserve_percent", "encryption_enabled", "held", "files", "devices", "capacity"}
+    assert not targets["local-data"]["held"]  # only a place whose files a restored server holds
     local = targets["local-data"]["capacity"]
     assert local["dedicated"] is False and local["state"] in ("ok", "warning", "full")
     assert isinstance(local["free"], int) and isinstance(local["total"], int) and local["reserve"] >= 0

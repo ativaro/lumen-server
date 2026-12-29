@@ -1,4 +1,5 @@
 //! Recovery of a single, explicitly selected run into an empty package.
+use super::objects::{Stored, Wanted, holds};
 use super::*;
 use tokio::io::{AsyncBufReadExt, BufReader};
 
@@ -25,6 +26,9 @@ struct Restore {
     /// Host and key of the restored backup. They become this installation's own only once Opening is stored.
     #[serde(default)]
     identity: Option<(String, String)>,
+    /// The files of external storage did not fit: their destinations stay as they were.
+    #[serde(default)]
+    outside_left: bool,
 }
 impl Restore {
     fn persist(&self, rt: &Runtime) -> Result<()> {
@@ -82,8 +86,23 @@ const BEFORE: &str = ".before-restore";
 #[derive(Debug)]
 pub(super) struct Immovable(String);
 
+/// Files a stand should hold and the repository no longer gives back.
 #[derive(Debug)]
-pub(super) struct MissingSpace(u64);
+pub(super) struct Lost(Vec<String>);
+impl std::fmt::Display for Lost {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "In der Sicherung fehlen Dateien dieses Stands ({}), zum Beispiel: {}. Versuche es noch einmal oder wähle einen anderen Stand.",
+            self.0.len(),
+            self.0[..self.0.len().min(3)].join(", ")
+        )
+    }
+}
+impl std::error::Error for Lost {}
+
+#[derive(Debug)]
+pub(super) struct MissingSpace(pub(super) u64);
 impl std::fmt::Display for MissingSpace {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
@@ -406,7 +425,14 @@ impl Runtime {
 impl S3<'_> {
     // Account for each destination filesystem exactly once, including a separate
     // PostgreSQL disk. Stream the tree: a server can have millions of objects.
-    async fn space(&self, id: &str, config: &Configuration) -> Result<()> {
+    // Refuses where the stand does not fit. `false` where only the files of external storage do not: they can stay
+    // where they are, and the server comes back without them.
+    async fn space(
+        &self,
+        id: &str,
+        config: &Configuration,
+        objects: &[(Wanted, String)],
+    ) -> Result<bool> {
         let mut need = self.of_stand(|| self.tree_usage(id)).await?;
         need.insert("db", config.database_bytes);
         for (path, bytes) in &config.fallback {
@@ -416,7 +442,21 @@ impl S3<'_> {
                 .context(DIFFERENT)?;
             *total = total.saturating_add(*bytes);
         }
-        self.reserve(need).await
+        if !objects.is_empty() {
+            let mut all = need.clone();
+            if let Some(app) = all.get_mut("app") {
+                *app = objects
+                    .iter()
+                    .fold(*app, |total, (o, _)| total.saturating_add(o.stored()));
+            }
+            match self.reserve(all).await {
+                Ok(()) => return Ok(true),
+                Err(error) if error.is::<MissingSpace>() => {}
+                Err(error) => return Err(error),
+            }
+        }
+        self.reserve(need).await?;
+        Ok(objects.is_empty())
     }
     async fn tree_usage(&self, id: &str) -> Result<BTreeMap<&'static str, u64>> {
         let mut need = BTreeMap::new();
@@ -529,6 +569,39 @@ impl S3<'_> {
         Ok(())
     }
 
+    /// The files of external storage the stand's repository holds for its database, each with its snapshot. Refuses
+    /// where one the stand does not name as missing is no longer there: before anything is emptied.
+    async fn restorable(
+        &self,
+        database: &str,
+        config: &Configuration,
+    ) -> Result<(Vec<(Wanted, String)>, Stored)> {
+        // The stand says it, not what the repository happens to list: portions that are gone are then noticed.
+        if !config.outside {
+            return Ok(Default::default());
+        }
+        let whole = &config.missing;
+        let mut found = self.inventory(database).await?;
+        found.leave(whole);
+        let stored = if found.external.is_empty() {
+            Default::default()
+        } else {
+            self.stored_objects().await?
+        };
+        let lost = found.lost(&stored, whole);
+        ensure!(lost.is_empty(), Lost(lost));
+        let wanted = found
+            .external
+            .into_iter()
+            .filter(|object| holds(&stored, object))
+            .map(|object| {
+                let snapshot = stored[&object.path()].0.clone();
+                (object, snapshot)
+            })
+            .collect();
+        Ok((wanted, stored))
+    }
+
     pub(super) async fn load_database(&self, id: &str, probe: Option<&str>) -> Result<()> {
         let mut dump = self
             .command(&["dump", id, "/database.dump"])
@@ -585,9 +658,11 @@ impl S3<'_> {
                 fresh_secret: rt.secret()?,
                 saved: BTreeMap::new(),
                 identity: None,
+                outside_left: false,
             }
         };
         let selected = parts(&self.rows().await?, &self.sheet.host, id)?;
+        let mut found = None;
         let config = self.of_stand(|| self.configuration(id)).await?;
         rt.release_matches(&config.release)?;
         if job.phase == Phase::Closing {
@@ -597,7 +672,12 @@ impl S3<'_> {
             check.extend(ROLES.iter().map(|r| images[*r].as_str()));
             rt.docker(&check).await.context(VERSION)?;
             ensure!(rt.proton_services().await?.is_empty(), NOT_EMPTY);
-            self.space(&selected["after"], &config).await?;
+            let (mut objects, stored) = self.restorable(&selected["db"], &config).await?;
+            job.outside_left = !self.space(&selected["after"], &config, &objects).await?;
+            if job.outside_left {
+                objects.clear();
+            }
+            found = Some((objects, stored));
         }
         let retry = job.phase == Phase::Writing;
         job.persist(rt)?;
@@ -607,10 +687,17 @@ impl S3<'_> {
             !restore_tree_for("caddy-data", &config.origin, &target),
         )
         .await?;
-        if retry {
-            // Already checked before the first write. Do not count the partial
-            // copy against itself on resumption.
-            self.space(&selected["after"], &config).await?;
+        let (mut objects, stored) = match found {
+            Some(found) => found,
+            None if !job.outside_left => self.restorable(&selected["db"], &config).await?,
+            None => Default::default(),
+        };
+        // Already checked before the first write. Do not count the partial
+        // copy against itself on resumption.
+        if retry && !self.space(&selected["after"], &config, &objects).await? {
+            objects.clear();
+            job.outside_left = true;
+            job.persist(rt)?;
         }
         for name in TREES {
             if !restore_tree_for(name, &config.origin, &target) {
@@ -644,6 +731,7 @@ impl S3<'_> {
                 DIFFERENT
             );
         }
+        self.restore_objects(&objects, &stored).await?;
         private_recordings(&rt.root.join("app"))?;
         rt.check_keys()?;
         rt.set_secret(&config.secret)?;
@@ -653,6 +741,7 @@ impl S3<'_> {
             "Schema, Rechte oder Bestand stimmen nicht überein."
         );
         rt.migrate_restored().await?;
+        self.hold_targets(&objects).await?;
         rt.backup_sql(include_str!("../../sql/stop-delivery.sql"))
             .await
             .context("Der Versandstopp ist fehlgeschlagen.")?;
@@ -788,6 +877,7 @@ esac
             fresh_secret: "d".repeat(64),
             saved: BTreeMap::from([("app".into(), BEFORE.into())]),
             identity: None,
+            outside_left: false,
         }
         .persist(&rt)
         .unwrap();
@@ -917,6 +1007,7 @@ esac
             fresh_secret: String::new(),
             saved: BTreeMap::new(),
             identity: Some(theirs.clone()),
+            outside_left: false,
         };
         // Stored: opening after a restart takes it over, as often as it is cut off.
         for _ in 0..2 {
@@ -951,6 +1042,7 @@ esac
             fresh_secret: String::new(),
             saved: BTreeMap::new(),
             identity: None,
+            outside_left: false,
         };
         job.plan_moves(&rt, false).unwrap();
         job.move_aside(&rt).unwrap();
@@ -986,6 +1078,7 @@ esac
             fresh_secret: String::new(),
             saved: BTreeMap::new(),
             identity: None,
+            outside_left: false,
         }
         .persist(&rt)
         .unwrap();

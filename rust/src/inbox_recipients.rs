@@ -205,7 +205,7 @@ pub(crate) async fn ask(
     ))
 }
 
-async fn own_addresses(tx: &mut RequestTransaction) -> Result<HashSet<String>, ApiError> {
+pub async fn own_addresses(tx: &mut RequestTransaction) -> Result<HashSet<String>, ApiError> {
     Ok(
         sqlx::query_scalar::<_, String>("SELECT address FROM mail_accounts WHERE NOT revoked")
             .fetch_all(tx.connection())

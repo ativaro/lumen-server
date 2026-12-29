@@ -17,6 +17,8 @@ export type Target = {
   reserve_bytes: number;
   reserve_percent: number;
   encryption_enabled: boolean;
+  /** A restore keeps this destination's files on this server. */
+  held?: boolean;
   capacity: {
     used?: number;
     budget?: number;
@@ -104,6 +106,7 @@ export function StorageSettings({
                       · {t.files} {tr("Dateiversionen")} · {t.devices}{" "}
                       {tr("Geräte")}
                     </small>
+                    {t.held && <small>{tr("Die Dateien dieses Speicherorts liegen seit dem Zurückholen auf diesem Server.")}</small>}
                     <p className={"storage-state " + t.capacity.state} role="status">{tr(t.capacity.state === "full" ? "Schreibpause: Speichergrenze erreicht" : t.capacity.state === "warning" ? "Wenig freier Speicher" : t.capacity.state === "unavailable" ? "Speicher nicht erreichbar" : t.capacity.state === "legacy" ? "Bisheriges Sicherungsziel · nur Wiederherstellung" : "Speicher bereit")}</p>
                     <p className="storage-card-usage">{t.capacity.used !== undefined ? <><strong>{size(t.capacity.used)}</strong> / {size(t.budget_bytes)}<small>{tr("Lumen-Belegung / Budget")}</small></> : <span>{tr("Belegung derzeit nicht verfügbar")}</span>}</p>
                     {t.capacity.used !== undefined && <meter min={0} max={Math.max(1, t.budget_bytes)} value={Math.min(t.capacity.used, t.budget_bytes)} aria-label={tr("Lumen-Belegung")} />}

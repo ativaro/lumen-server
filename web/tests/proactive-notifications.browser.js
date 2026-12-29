@@ -2,7 +2,7 @@ async page => {
   const origin = new URL(page.url()).origin;
   if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(origin)) throw Error('Synthetic loopback fixture required');
   await page.unrouteAll({behavior:'wait'});page.removeAllListeners('pageerror');
-  let taskReads=0;const errors=[],writes=[],assert=(ok,label)=>{if(!ok)throw Error(label);};
+  let taskReads=0,language='de';const errors=[],writes=[],assert=(ok,label)=>{if(!ok)throw Error(label);};
   let preferences={revision:1,modes:{suggestion:'inbox'},timezone:'Europe/Zurich',quiet_from:22,quiet_until:7,digest_hour:8};
   const now=new Date().toISOString(),items=[
     {id:1,task_id:null,title:'Neue relevante Frist',body:'Eine **synthetische Frist** benötigt Aufmerksamkeit.\n\n[Aufgabe öffnen](/?app=inbox&area=tasks)\n\n<script>window.__noticeInjected=true</script>',proactive:true},
@@ -21,7 +21,7 @@ async page => {
     if(path==='/api/me')return send({user:{id:'30000000-0000-4000-8000-000000000001',name:'Lumen QA',email:'fixture@example.test',csrf:'synthetic',admin:false},can_create:true});
     if(path==='/api/health')return send({worker:true});
     if(path==='/api/tasks'){taskReads++;assert(new URL(req.url()).searchParams.get('limit')==='50','Initial diagnostic page is bounded');return send([]);}
-    if(path==='/api/sync-preferences')return send({profile:{language:'de',appearance:'graphite'},enabled:false,revision:0});
+    if(path==='/api/sync-preferences')return send({profile:{language,appearance:'graphite'},enabled:false,revision:0});
     if(path==='/api/notifications/delivery')return send(preferences);
     if(path==='/api/notifications/feed')return send({items,next:null});
     if(path==='/api/notifications')return send({items,next:null,unread:2});
@@ -99,5 +99,14 @@ async page => {
   assert(taskReads===0,'Unrelated pages fetched the full task backlog');
   await Promise.all([page.waitForResponse(r=>new URL(r.url()).pathname==='/api/tasks'),page.goto(origin+'/?app=tasks')]);
   assert(taskReads>0,'Task diagnostics did not fetch its own list');
+  // The one Mitteilung of a card's waiting changes (`acts:<run>:decision`) reads in her language.
+  language='en';
+  await page.addInitScript(()=>localStorage.setItem('lumen-language','en'));
+  items.unshift({id:3,task_id:null,source_key:'acts:30000000-0000-4000-8000-000000000009:decision',kind:'decision',title:'2 Änderungen warten auf deine Erlaubnis',body:'Lumen schlägt das vor und wartet auf deine Erlaubnis.',
+    proactive:true,created:now,read:false,archived:false,snoozed_until:null,state_revision:0,attention:true});
+  await page.setViewportSize({width:1440,height:1080});
+  await page.goto(origin+'/?app=notifications');
+  await main.getByRole('heading',{name:'2 changes are waiting for your permission',exact:true}).waitFor({timeout:10000});
+  await main.getByText('Lumen proposes this and waits for your permission.',{exact:true}).waitFor({timeout:10000});
   return {settingsThemes:true,taskBacklogScoped:true,passed:true,filter:true,findingBody:true,defaultOff:true,persistence:true,optOut:true,skipLink:true,mobileNavigation:true,errors,writes};
 }

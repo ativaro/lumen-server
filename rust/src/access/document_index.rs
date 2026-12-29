@@ -5,6 +5,8 @@ use crate::{
     document_index::{ACCOUNT_BUDGET, FILE_BUDGET, VERSION},
     document_source::capability,
     file_storage::Location,
+    photo_producer::IN_LIBRARY,
+    text_languages::Languages,
 };
 use serde_json::{Value, json};
 use sqlx::{Postgres, Row, Transaction, types::Json};
@@ -15,7 +17,56 @@ pub(crate) struct DocumentInput {
     pub(crate) location: Location,
     pub(crate) resume: Option<Value>,
     pub(crate) offset: i32,
+    /// What this preparation is read in, so that all its portions agree.
+    pub(crate) languages: Languages,
 }
+
+/// Preparations whose languages are no longer today's start over: an unfinished one at any change, a finished one when
+/// a language joined and it has something to recognise (a picture, recognised words, pages without text, nothing at
+/// all). One with nothing to recognise only takes today's list, so that it is not looked at again. The rows stay,
+/// and with them the old words, until the new ones take their place (migration 492). `again`: a second reading, true
+/// where the rows are of one reading (complete, ended early, or a second one that has nothing yet), which is then shown
+/// until the second has its first portion.
+/// Compared against today's every minute (`document_reread`), so a server that was set back and updated again reads
+/// anew too.
+///
+/// `moved` takes a portion by the languages alone; only the sections of those files are then read, each file's by its
+/// key. As an `EXISTS` the planner may instead gather the files of all sections of everybody, at every look.
+const LANGUAGES_MOVED: &str = r#"
+WITH read_in AS MATERIALIZED (
+ SELECT people, lumen_text_languages(people) AS now
+ FROM (SELECT DISTINCT ARRAY[(data_owner).user_id, author_id] AS people FROM files) x
+), moved AS MATERIALIZED (
+ SELECT p.file_id, p.state, p.resume->>'format' AS format, p.error_code, r.now
+ FROM document_preparations p JOIN files f ON f.id=p.file_id
+  JOIN read_in r ON r.people=ARRAY[(f.data_owner).user_id, f.author_id]
+ WHERE p.reader=$1 AND coalesce(p.resume->>'languages','deu+eng')<>r.now
+  AND (p.state IN ('queued','partial') OR p.state IN ('complete','failed','budget')
+   AND NOT string_to_array(r.now,'+') <@ string_to_array(coalesce(p.resume->>'languages','deu+eng'),'+'))
+ LIMIT $2 FOR UPDATE OF p SKIP LOCKED
+), judged AS MATERIALIZED (
+ SELECT file_id, now, state IN ('queued','partial') OR format='image' OR error_code='no_content'
+  OR (SELECT true FROM document_sections s WHERE s.file_id=m.file_id
+   AND (jsonb_path_exists(s.payload, '$.blocks[*] ? (@.method == "ocr")')
+    OR jsonb_path_exists(s.payload, '$.coverage.pages_without_text[0]')
+    OR jsonb_path_exists(s.payload, '$.coverage.pages_unreadable[0]')) LIMIT 1) AS over
+ FROM moved m
+)
+UPDATE document_preparations p SET
+ state=CASE WHEN j.over THEN 'queued' ELSE p.state END,
+ next_offset=CASE WHEN j.over THEN 0 ELSE p.next_offset END,
+ bytes=CASE WHEN j.over THEN 0 ELSE p.bytes END,
+ error_code=CASE WHEN j.over THEN NULL ELSE p.error_code END,
+ updated=CASE WHEN j.over THEN now() ELSE p.updated END,
+ resume=CASE WHEN j.over THEN (p.resume - 'late') || jsonb_build_object('bookmark', NULL, 'languages', j.now)
+   || CASE WHEN p.state='queued' THEN '{}'::jsonb ELSE jsonb_build_object('again', CASE
+    WHEN p.resume->'again' IS NULL THEN p.state<>'partial' ELSE p.next_offset=0 AND p.resume->'again'='true' END) END
+  ELSE p.resume || jsonb_build_object('languages', j.now) END
+FROM judged j WHERE p.file_id=j.file_id
+"#;
+
+/// How many of them one look takes: even where each holds `FILE_BUDGET`, well within the time a statement has.
+const LOOK: i64 = 100;
 
 async fn current(tx: &mut Transaction<'_, Postgres>, id: Uuid) -> Result<Option<Value>, Error> {
     Ok(sqlx::query_scalar::<_, Json<Value>>("SELECT to_jsonb(f) FROM files f JOIN users u ON u.id=(f.data_owner).user_id WHERE f.id=$1 AND f.current AND NOT f.trashed AND f.purpose='user' AND u.active AND NOT lumen_photo_contains(f.data_owner,f.folder_id) AND coalesce((SELECT enabled FROM document_preferences WHERE user_id=u.id),true) FOR SHARE OF f,u")
@@ -80,10 +131,11 @@ async fn refresh(
         }
         return Ok(old);
     }
+    let languages = crate::text_languages::of_file(tx, row).await?;
     let p:Json<Value>=sqlx::query_scalar("INSERT INTO document_preparations AS p(file_id,version,sha256,reader,state,resume) VALUES($1,$2,$3,$4,$5,$6) RETURNING to_jsonb(p)")
         .bind(id).bind(row["version"].as_i64().ok_or(Error::Database)? as i32).bind(row["sha256"].as_str())
         .bind(VERSION).bind(if reading.supported {"queued"} else {"unsupported"})
-        .bind(Json(json!({"format":reading.format,"revision":row["revision"],"bookmark":null}))).fetch_one(&mut **tx).await?;
+        .bind(Json(json!({"format":reading.format,"revision":row["revision"],"bookmark":null,"languages":languages.as_str()}))).fetch_one(&mut **tx).await?;
     Ok(p.0)
 }
 
@@ -157,12 +209,14 @@ impl Database {
             .get("bookmark")
             .filter(|v| !v.is_null())
             .cloned();
+        let languages = Languages::of_preparation(&state["resume"]);
         tx.commit().await?;
         Ok(Some(DocumentInput {
             row,
             location,
             resume,
             offset,
+            languages,
         }))
     }
 
@@ -189,6 +243,7 @@ impl Database {
             || state["sha256"] != input.row["sha256"]
             || state["resume"]["format"] != capability(&row).format
             || state["next_offset"] != input.offset
+            || Languages::of_preparation(&state["resume"]) != input.languages
             || !matches!(state["state"].as_str(), Some("queued" | "partial"))
         {
             return Ok(None);
@@ -258,26 +313,51 @@ impl Database {
                 .as_i64()
                 .map(|v| i32::try_from(v).map_err(|_| Error::Database))
                 .transpose()?;
+            let mut resume = json!({"format":capability(&row).format,"revision":row["revision"],"bookmark":bookmark,"languages":input.languages.as_str()});
+            if next.is_some() && !state["resume"]["again"].is_null() {
+                resume["again"] = state["resume"]["again"].clone();
+            }
             sqlx::query("UPDATE document_preparations SET state=$1,next_offset=$2,resume=$3,bytes=bytes+$4,error_code=NULL,updated=now() WHERE file_id=$5::text::uuid")
                 .bind(if next.is_none(){"complete"}else{"partial"}).bind(next.unwrap_or(input.offset))
-                .bind(Json(json!({"format":capability(&row).format,"revision":row["revision"],"bookmark":bookmark})))
+                .bind(Json(resume))
                 .bind(size).bind(row["id"].as_str()).execute(&mut *tx).await?;
         }
         tx.commit().await?;
         Ok(inserted)
     }
 
-    pub(crate) async fn document_enqueue(&self) -> Result<u32, Error> {
+    /// Starts over what was read in other languages than today's (`LANGUAGES_MOVED`), a portion of the files at a
+    /// time. `true` when the portion was full: more may be waiting.
+    pub(crate) async fn document_reread(&self) -> Result<bool, Error> {
+        let mut tx = self.transaction().await?;
+        let looked = sqlx::query(LANGUAGES_MOVED)
+            .bind(VERSION)
+            .bind(LOOK)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+        tx.commit().await?;
+        Ok(looked == LOOK as u64)
+    }
+
+    /// Number enqueued and whether the look found any work (including files that
+    /// only need their preparation metadata brought up to date).
+    pub(crate) async fn document_enqueue(&self) -> Result<(u32, bool), Error> {
         let mut tx = self.transaction().await?;
         let locked: bool = sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(86249069)")
             .fetch_one(&mut *tx)
             .await?;
         if !locked {
-            return Ok(0);
+            return Ok((0, false));
         }
-        sqlx::query("DELETE FROM document_preparations p WHERE NOT EXISTS(SELECT 1 FROM files f WHERE f.id=p.file_id AND f.current AND NOT f.trashed AND f.purpose='user' AND f.version=p.version AND f.sha256 IS NOT DISTINCT FROM p.sha256 AND NOT lumen_photo_contains(f.data_owner,f.folder_id)) OR EXISTS(SELECT 1 FROM files f JOIN document_preferences c ON c.user_id=(f.data_owner).user_id WHERE f.id=p.file_id AND NOT c.enabled)").execute(&mut *tx).await?;
-        let fresh:Vec<Json<Value>>=sqlx::query_scalar("SELECT to_jsonb(f) FROM files f JOIN users u ON u.id=(f.data_owner).user_id LEFT JOIN document_preparations p ON p.file_id=f.id LEFT JOIN document_preferences c ON c.user_id=u.id WHERE f.current AND NOT f.trashed AND f.purpose='user' AND u.active AND NOT lumen_photo_contains(f.data_owner,f.folder_id) AND coalesce(c.enabled,true) AND (p.file_id IS NULL OR p.reader!=$1 OR p.resume->'revision' IS DISTINCT FROM to_jsonb(f.revision)) ORDER BY f.created,f.id LIMIT 20")
+        // It rests in proportion to what it takes (`Pace`), so an installation with very many files gets there too.
+        sqlx::query("SET LOCAL statement_timeout='60s'")
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query(sqlx::AssertSqlSafe(format!("DELETE FROM document_preparations p WHERE NOT EXISTS(SELECT 1 FROM files f WHERE f.id=p.file_id AND f.current AND NOT f.trashed AND f.purpose='user' AND f.version=p.version AND f.sha256 IS NOT DISTINCT FROM p.sha256 AND ({IN_LIBRARY}) IS NOT TRUE) OR EXISTS(SELECT 1 FROM files f JOIN document_preferences c ON c.user_id=(f.data_owner).user_id WHERE f.id=p.file_id AND NOT c.enabled)"))).execute(&mut *tx).await?;
+        let fresh:Vec<Json<Value>>=sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT to_jsonb(f) FROM files f JOIN users u ON u.id=(f.data_owner).user_id LEFT JOIN document_preparations p ON p.file_id=f.id LEFT JOIN document_preferences c ON c.user_id=u.id WHERE f.current AND NOT f.trashed AND f.purpose='user' AND u.active AND ({IN_LIBRARY}) IS NOT TRUE AND coalesce(c.enabled,true) AND (p.file_id IS NULL OR p.reader!=$1 OR p.resume->'revision' IS DISTINCT FROM to_jsonb(f.revision)) ORDER BY f.created,f.id LIMIT 20")))
             .bind(VERSION).fetch_all(&mut *tx).await?;
+        let mut work = !fresh.is_empty();
         for Json(row) in fresh {
             owner_lock(&mut tx, &row).await?;
             let id: Uuid = row["id"]
@@ -289,17 +369,23 @@ impl Database {
                 refresh(&mut tx, id, &row).await?;
             }
         }
-        let pending=sqlx::query("SELECT p.file_id,p.next_offset FROM document_preparations p JOIN files f ON f.id=p.file_id JOIN users u ON u.id=(f.data_owner).user_id LEFT JOIN document_preferences c ON c.user_id=u.id WHERE p.state IN ('queued','partial') AND p.reader=$1 AND u.active AND coalesce(c.enabled,true) AND f.current AND NOT f.trashed AND f.purpose='user' AND NOT lumen_photo_contains(f.data_owner,f.folder_id) AND p.resume->'revision'=to_jsonb(f.revision) AND (p.resume->'late' IS NULL OR p.updated<now()-interval '10 minutes') ORDER BY p.updated,p.file_id FOR UPDATE OF p SKIP LOCKED LIMIT 20")
+        // First readings before second ones, and with the first what a change of languages cut off halfway (`again`
+        // false: not shown when opened). The next portion of a begun second reading goes ahead of those not begun: here,
+        // as only 20 are looked at, and in the queue, which hands out the higher priority first.
+        let pending=sqlx::query(sqlx::AssertSqlSafe(format!("SELECT p.file_id,p.next_offset,CASE WHEN p.resume->'again' IS NULL OR p.resume->'again'='false' THEN 0 WHEN p.next_offset>0 THEN -1 ELSE -2 END AS priority FROM document_preparations p JOIN files f ON f.id=p.file_id JOIN users u ON u.id=(f.data_owner).user_id LEFT JOIN document_preferences c ON c.user_id=u.id WHERE p.state IN ('queued','partial') AND p.reader=$1 AND u.active AND coalesce(c.enabled,true) AND f.current AND NOT f.trashed AND f.purpose='user' AND ({IN_LIBRARY}) IS NOT TRUE AND p.resume->'revision'=to_jsonb(f.revision) AND (p.resume->'late' IS NULL OR p.updated<now()-interval '10 minutes') ORDER BY priority DESC,p.updated,p.file_id FOR UPDATE OF p SKIP LOCKED LIMIT 20")))
             .bind(VERSION).fetch_all(&mut *tx).await?;
+        // Also those whose portion is being read: the next one follows it.
+        work |= !pending.is_empty();
         let mut count = 0;
         for row in pending {
             let id: Uuid = row.try_get("file_id")?;
             let offset: i32 = row.try_get("next_offset")?;
+            let priority: i32 = row.try_get("priority")?;
             sqlx::query("SAVEPOINT document_enqueue")
                 .execute(&mut *tx)
                 .await?;
-            let result=sqlx::query("SELECT unnest(procrastinate_defer_jobs_v1(ARRAY[ROW('document-previews','lumen.document.prepare',0,NULL,$1,$2::jsonb,NULL)::procrastinate_job_to_defer_v1]))")
-                .bind(format!("document:{id}:{VERSION}:{offset}")).bind(Json(json!({"file_id":id,"offset":offset}))).execute(&mut *tx).await;
+            let result=sqlx::query("SELECT unnest(procrastinate_defer_jobs_v1(ARRAY[ROW('document-previews','lumen.document.prepare',$3,NULL,$1,$2::jsonb,NULL)::procrastinate_job_to_defer_v1]))")
+                .bind(format!("document:{id}:{VERSION}:{offset}")).bind(Json(json!({"file_id":id,"offset":offset}))).bind(priority).execute(&mut *tx).await;
             match result {
                 Ok(_) => count += 1,
                 Err(sqlx::Error::Database(error))
@@ -318,7 +404,7 @@ impl Database {
                 .await?;
         }
         tx.commit().await?;
-        Ok(count)
+        Ok((count, work))
     }
 }
 

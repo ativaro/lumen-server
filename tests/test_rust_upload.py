@@ -47,6 +47,38 @@ def test_upload_auth_isolation_share_and_revocation(destination, request):
         assert not db.execute('SELECT 1 FROM files WHERE author_id=%s', (own['id'],)).fetchone()
 
 
+@pytest.mark.parametrize("chunked", [False, True])
+def test_default_allows_more_than_ten_gib_but_keeps_the_disk_reserve(destination, request, monkeypatch, chunked):
+    import hashlib
+    from test_event_read_rule import file
+
+    owner, user, _ = destination
+    monkeypatch.delenv("LUMEN_USER_QUOTA_BYTES", raising=False)
+    with connection() as db:
+        existing = file(db, DataOwner(UUID(str(user["id"]))))
+        db.execute("UPDATE files SET size=%s WHERE id=%s", (10 << 30, existing))
+    rust = request.getfixturevalue("rust_server")
+
+    def upload(name):
+        if not chunked:
+            return send(rust, owner, name=name)
+        headers = auth(owner)
+        base = "/api/drive/uploads/"
+        body = {"name": name, "size": 3, "sha256": hashlib.sha256(b"one").hexdigest()}
+        begun = rust.post(base + str(uuid4()), json=body, headers=headers)
+        assert begun.status_code == 200, begun.text
+        path = base + begun.json()["id"]
+        rust.put(path, params={"offset": 0}, content=b"one", headers=headers).raise_for_status()
+        return rust.post(path + "/finish", headers=headers)
+
+    uploaded = upload("Next.txt")
+    assert uploaded.status_code == 200, uploaded.text
+    with connection() as db:
+        db.execute("UPDATE storage_targets SET reserve_bytes=%s WHERE id='local-data'", (1 << 62,))
+    refused = upload("Full.txt")
+    assert refused.status_code == 507, refused.text
+
+
 def test_upload_rejects_bad_digest_retired_scope_and_over_quota(destination, request, monkeypatch):
     owner, user, _ = destination
     monkeypatch.setenv('LUMEN_USER_QUOTA_BYTES','32')

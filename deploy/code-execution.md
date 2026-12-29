@@ -131,6 +131,39 @@ Limits:
 - Nothing but this memory limits how many commands run at once: the worker's places count runs, not their
   programs.
 
+### A browser she operates herself
+
+`lumen_computer_hand_over {url, reason}` is for the step only the person can do: a sign-in, a challenge, a second
+factor. The run waits with a card. There she opens a browser inside Lumen (in her web browser, also on a phone; not in a
+paired program), sees a picture of the page and taps, types and scrolls in it herself. After "Done" the run goes on,
+calls the tool again and gets the port of that browser: `$BROWSER_PORT` in commands started from then on, never in a
+subtask's, to drive it over DevTools as above. Before she is asked again about the same browser, the service takes the
+port back and ends the commands that had it; browser, page and sign-in stay, and the port comes back with her next
+"Done". Where such a command cannot be ended for certain, the browser ends instead. What it downloads lands in `Downloads/` of the conversation's folder at once, also while
+she still operates it; a run can read it there before "Done". A file appears under its name once it is complete; one whose
+name is there already gets a number (`rechnung (2).pdf`), nothing is replaced.
+
+- Only in her own conversation while she watches: not in a subtask, routine, wake, shared conversation or Code project.
+  Only `https`.
+- The service of Lumen's computer starts the browser itself behind the boundary of `isolate`, without a shell or
+  `~/.profile` of hers, with a temporary HOME that goes with it. While a card waits for her no command can connect to it.
+  What she types is kept nowhere: no receipt, log or error text holds it.
+- It ends with its run, with "Not now", with a cancel, a restart of the service and after an hour
+  (`LUMEN_BROWSER_SECONDS` of the service), and the sign-in with it. A follow-up asks her again.
+- One browser per task. Asked again in the same run for another address, a new page opens in it. A script that an
+  earlier command put into a page itself stays with that page.
+- After "Done" Lumen can do there what she can. That it sends, buys, changes or deletes only what the task asks for is
+  an instruction to the model, not a lock.
+- `url` may come from a mail or a search result, so a phishing mail can bring a fake sign-in page there, and no password
+  manager warns her by not filling it in. The card and the view name the host.
+- A site that turns the headless browser away cannot be used this way; nothing disguises it. With a connected computer
+  that has a browser program, the run can work there.
+- Select lists are drawn in the page, so a tap chooses an entry. A list in a frame of another site, or inside a page's
+  own component (shadow root), stays the browser's own: there a tap does not choose; type its first letters and press
+  Enter, or use the arrow keys of a keyboard.
+- The memory of such a browser counts into the service's (`LUMEN_CODE_MEMORY`): about 200 MiB with a simple page,
+  more with a heavy one (the limits above); real sign-in pages were not measured.
+
 ### Looking at pictures
 
 `lumen_files_read` with `path` instead of `id` shows the model a PNG or JPG picture from Lumen's

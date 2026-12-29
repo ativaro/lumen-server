@@ -11,7 +11,7 @@ async page => {
   const people = Array.from({length: 201}, (_, i) => {
     const name = names[i] ?? (i === 69 ? names[0] : "Person " + (i + 1));
     const email = i < 8 ? name.toLowerCase().replace(" ", ".") : "p" + (i + 1);
-    return {id: String(i + 1), name, email: email + "@lumen.invalid", admin: [2, 5, 13, 50].includes(i), active: i !== 5, version: 0, actions: [5,13].includes(i) ? [] : ["role","disable","password"]};
+    return {id: String(i + 1), name, email: email + "@lumen.invalid", admin: [2, 5, 13, 50].includes(i), active: i !== 5, version: 0, actions: i === 5 ? ["enable"] : i === 13 ? [] : ["role","disable","password"]};
   });
   let accounts = people.slice(0, 70), admin = true, status = 200, language = "de", hold;
   // Revoked with the next read of the list: what /me says turns with the refusal, not before it.
@@ -20,6 +20,8 @@ async page => {
     const path = new URL(route.request().url()).pathname;
     const params = new URL(route.request().url()).searchParams;
     if (route.request().method() !== "GET") {
+      // Unlocking is only confirmed: the fixture's person stays locked for the checks below.
+      if (path === "/api/people/6/enable" && route.request().postDataJSON().version === 0) return route.fulfill({json:{ok:true}});
       if (!admin || path !== "/api/people/1/role" || route.request().method() !== "POST") return route.abort();
       const body = route.request().postDataJSON();
       if (body.role !== "admin" || body.version !== 0 || conflict) return route.fulfill({status:409,json:{detail:"Conflict"}});
@@ -193,7 +195,21 @@ async page => {
   await search.fill("p14@");
   check(!await rows.getByRole("button").count(), "Own actions");
   await search.fill("ben.muster");
-  check(!await rows.getByRole("button").count(), "Blocked actions");
+  check(await rows.getByRole("button").count() === 1, "Blocked actions");
+  await rows.getByRole("button", {name:/Entsperren/}).click();
+  const unlock = page.getByRole("dialog");
+  await unlock.getByText("Gesperrt → Aktiv").waitFor();
+  const promised = await unlock.innerText();
+  for (const part of ["Geplante Mails, die im Browser bestätigt wurden, werden gesendet",
+    "Am iPhone oder in Lumen Desktop bestätigte muss die Person neu bestätigen."])
+    check(promised.includes(part), "Unlocking says: " + part + "\n" + promised);
+  for (const part of ["Ihre Routinen und Automationen laufen wieder.", "werden gesendet, auch wenn ihr Termin vorbei ist.",
+    "Ihre Gastlinks gelten wieder, soweit sie nicht verfallen sind", "wer ihren Infrastruktur-Bestand mitbetreut, sieht ihn wieder"])
+    check(promised.includes(part), "Unlocking also says: " + part + "\n" + promised);
+  await page.screenshot({path:"output/playwright/unlock.png"});
+  check(!requests.some(([method]) => method !== "GET"), "Write before unlocking was confirmed");
+  await unlock.getByRole("button", {name:"Person entsperren"}).click();
+  await shell.getByText("Ben Muster · Konto entsperrt").waitFor();
   await search.fill("alex.beispiel");
   const edit = rows.getByRole("button", {name:/Rolle ändern/});
   const dialog = page.getByRole("dialog");
@@ -203,7 +219,7 @@ async page => {
   await edit.and(page.locator(":focus")).waitFor();
   await rows.getByRole("button", {name:/Sperren/}).click();
   await dialog.getByRole("button", {name:"Abbrechen"}).click();
-  check(!requests.some(([method]) => method !== "GET"), "Write before confirmation");
+  check(requests.filter(([method]) => method !== "GET").length === 1, "Write before confirmation");
   changes = Array.from({length:8}, (_,i)=>({id:8-i,kind:"disable",actor_id:"14",target_id:"6",created:new Date().toISOString()}));
   await edit.click();
   await page.screenshot({path:"output/playwright/confirm.png"});
@@ -241,7 +257,7 @@ async page => {
   await button("Neu laden").click();
   await heading.waitFor({state:"detached"});
   const writes = requests.filter(([method]) => method !== "GET");
-  check(writes.length === 2 && writes.every(([m,p]) => m === "POST" && p === "/api/people/1/role"), JSON.stringify(writes));
+  check(writes.map(([m,p]) => m + " " + p).join() === "POST /api/people/6/enable,POST /api/people/1/role,POST /api/people/1/role", JSON.stringify(writes));
   check(!errors.length, errors.join("\n"));
   return {first, full, denied, reads:reads(), requests:requests.length, writes};
 }

@@ -59,7 +59,7 @@ async page => {
   // A due date in the list stands as the person writes dates, not as it is stored.
   const due=page.locator('.household-due').first();await due.waitFor();
   assert((await due.innerText()).includes('30.06.2027')&&!(await due.innerText()).includes('2027-06-30'),'Stored date in the list: '+await due.innerText());
-  await page.getByText('Belege und Fristen bleiben in deinem persönlichen Haushalt. Eine Erinnerung daran gibt es nur, wenn du unter Routinen eine einrichtest oder Lumen sich selbst weckt; beides siehst du dort und kannst es beenden.',{exact:true}).waitFor();
+  await page.getByText('Belege und Fristen bleiben in deinem persönlichen Haushalt. An ein Datum unter „Frist / Termin“ erinnert dich Lumen einmal, so viele Tage vorher, wie bei „Vorlauf in Tagen“ steht. Ist dieser Tag schon vorbei, erinnert dich Lumen am Datum selbst.',{exact:true}).waitFor();
   assert(await page.getByText(/bleiben in diesem Projekt/).count()===0,'Household copy still claims project ownership');
   await select('Lumen Testgerät');
   assert(filesCount()===0,'Household-only view requested Drive');

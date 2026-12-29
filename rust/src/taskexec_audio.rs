@@ -1088,6 +1088,15 @@ fn synthesis_budget(cpus: usize) -> (usize, Duration) {
     )
 }
 
+/// Why speech does not run under this memory limit of the control group ("max" or bytes), said to whoever asked.
+fn memory_refusal(limit: &str) -> Option<&'static str> {
+    limit
+        .trim()
+        .parse::<u64>()
+        .is_ok_and(|bytes| bytes < media_catalog::VOICE_MEMORY)
+        .then_some(media_catalog::VOICE_MEMORY_SHORT)
+}
+
 /// The spoken text as one mono 24 kHz WAV.
 pub(crate) async fn render(
     db: &Database,
@@ -1096,6 +1105,9 @@ pub(crate) async fn render(
     spoken_turns: Option<&[String]>,
 ) -> Result<Vec<u8>, Failure> {
     const LIMIT: usize = 64 * 1024 * 1024;
+    if let Some(why) = media_catalog::voice_lacks() {
+        return Err(shown(why));
+    }
     if !media_catalog::voice_ready() {
         return Err(shown("Die lokale Sprachausgabe ist noch nicht bereit."));
     }
@@ -1112,12 +1124,9 @@ pub(crate) async fn render(
         return Err(shown("Text oder Sprache ist für die Vertonung ungültig."));
     }
     if let Ok(limit) = std::fs::read_to_string("/sys/fs/cgroup/memory.max")
-        && limit.trim() != "max"
-        && limit.trim().parse::<u64>().map_err(other)? < 6 * 1024 * 1024 * 1024
+        && let Some(why) = memory_refusal(&limit)
     {
-        return Err(shown(
-            "Die Sprachausgabe benötigt ein Worker-Speicherlimit von mindestens 6 GB.",
-        ));
+        return Err(shown(why));
     }
     let (binary, models) = media_catalog::voice();
     let mut paths = vec![];
@@ -1328,6 +1337,18 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn speech_says_in_plain_words_that_the_memory_does_not_reach() {
+        assert_eq!(
+            memory_refusal("4294967296\n"),
+            Some(
+                "Die Sprachausgabe geht auf diesem Server noch nicht: Lumen darf hier weniger als die nötigen 6 GB Arbeitsspeicher nutzen."
+            )
+        );
+        assert_eq!(memory_refusal("6442450944\n"), None);
+        assert_eq!(memory_refusal("max\n"), None);
     }
 
     #[test]

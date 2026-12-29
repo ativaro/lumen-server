@@ -68,6 +68,18 @@ async page => {
   await voices.waitFor({state:'detached'});
   body=await saved();
   assert(!body.text.includes('**Ben:**')&&(body.text.match(/\*\*Anna:\*\*/g)||[]).length===9,'Merged voices left another name');
+  // Where this server cannot speak, the reason stands there instead of the download; the administration also reads
+  // where the limit is set.
+  const why='Die Sprachausgabe geht auf diesem Server noch nicht: Lumen darf hier weniger als die nötigen 6 GB Arbeitsspeicher nutzen.';
+  for(const admin of [false,true]){
+    await page.goto(origin+'/tests/audio-studio.html'+(admin?'?admin=1':''));
+    await page.getByRole('button',{name:'Hörstücke & Radio',exact:true}).click();
+    const voice=page.locator('details.audio-voice');await voice.locator('summary').click();
+    await voice.getByText(why,{exact:true}).waitFor({timeout:5000});
+    assert(!await voice.getByRole('button',{name:'Stimme installieren',exact:true}).count(),'A voice is offered that cannot speak');
+    assert(await voice.getByText('LUMEN_WORKER_MEMORY').count()===(admin?1:0),'Who reads where the limit is set, admin '+admin);
+    await shoot('cannot-speak'+(admin?'-admin':''));
+  }
   assert(!errors.length,errors.join('\n'));
   return {passed:true,images};
 }

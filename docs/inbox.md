@@ -315,6 +315,9 @@ Header, text and MIME parts are fetched separately. Message text is limited to a
 visibly marked excerpt (512 KiB of encoded MIME part, at most
 120,000 displayed characters). Large attachments do not prevent reading the mail.
 Attachment sizes from the mail structure are transfer sizes including encoding.
+An invitation that came without a file name (Outlook and Google send it as a `text/calendar`
+part) is listed as `einladung.ics` behind the other attachments, unless a calendar file is
+there already. Calendar files are read as text.
 Downloads use fixed blocks, UIDVALIDITY and renewed rights checks.
 
 HTML is displayed in an isolated, script-less mail document. External images
@@ -351,6 +354,8 @@ UIDVALIDITY pause processing for checking.
 Optional notices concern new mail, replies, follow-ups and native
 calendar reminders. The quiet time of Lumen Notification postpones the output, stable source keys
 prevent repeats. Existing delivery categories are not switched over.
+A personal task with a due date reminds once on that day without any opt-in, also without an
+Inbox account ([date reminders](household-contract.md)).
 Automatic analysis is its own opt-in. Polling, time zone, start of week,
 default account and external images can be controlled under Settings.
 

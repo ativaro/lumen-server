@@ -26,7 +26,7 @@
 //! them on this computer (`command`, below) or on the SSH machine the project selected.
 use crate::held::Watched as _;
 use crate::{
-    access::{Database, RequestTransaction, ToolCall},
+    access::{Database, Device, RequestTransaction, ToolCall},
     api::{ApiError, invalid},
     coderun::{
         Failure, Outcome, evidence,
@@ -34,10 +34,16 @@ use crate::{
         ssh,
         workload::{Jobs, Launch},
     },
+    computer_browser::{Action, Browser},
     computer_files,
     mcp_desktop::Silence,
 };
-use axum::{Json, Router, extract::State, http::HeaderMap, http::StatusCode, routing::post};
+use axum::{
+    Json, Router,
+    extract::{Path as Address, State},
+    http::{HeaderMap, Method, StatusCode},
+    routing::post,
+};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use rustix::{
     fs::{Mode, OFlags, mkdirat, openat},
@@ -76,7 +82,7 @@ const WAIT: u64 = 150;
 /// How many commands of a folder the list names, the newest last.
 const LISTED: usize = 30;
 /// What a command reads beside the sandbox's usual paths: static system files that tools expect.
-const READ_ONLY: [&str; 8] = [
+pub(crate) const READ_ONLY: [&str; 8] = [
     "/etc/passwd",
     "/etc/group",
     // pip reads it for its user agent and fails where it may not.
@@ -96,7 +102,20 @@ const _: () = assert!(WINDOW < crate::tool_dispatch::RESULT_LIMIT as u64 && WAIT
 // ---- the browser of Lumen's computer ----
 
 /// Debian's headless browser, as the computer's image installs it.
-const BROWSER: &str = "/usr/lib/chromium/chromium-headless-shell";
+pub(crate) const BROWSER: &str = "/usr/lib/chromium/chromium-headless-shell";
+
+/// What it needs inside the computer's boundary.
+pub(crate) const BROWSER_FLAGS: [&str; 4] = [
+    "--no-sandbox",
+    "--no-zygote",
+    "--in-process-gpu",
+    "--disable-dev-shm-usage",
+];
+
+/// How long a browser lives at most.
+pub(crate) fn browser_seconds() -> String {
+    std::env::var("LUMEN_BROWSER_SECONDS").unwrap_or_else(|_| "3600".into())
+}
 
 /// `chromium` in the image is this program under that name. The browser's own sandbox cannot be set up inside
 /// the computer's, so it starts without it; `--no-zygote --in-process-gpu` keep it from needing the `/proc` of
@@ -104,15 +123,14 @@ const BROWSER: &str = "/usr/lib/chromium/chromium-headless-shell";
 /// browser ends by itself after an hour (`LUMEN_BROWSER_SECONDS` sets another time). Returns only if it could not
 /// start.
 pub fn browser(arguments: impl Iterator<Item = OsString>) -> std::io::Error {
-    let seconds = std::env::var("LUMEN_BROWSER_SECONDS").unwrap_or_else(|_| "3600".into());
     Command::new("/usr/bin/timeout")
-        .args(["--foreground", "--kill-after=5", &seconds, BROWSER])
         .args([
-            "--no-sandbox",
-            "--no-zygote",
-            "--in-process-gpu",
-            "--disable-dev-shm-usage",
+            "--foreground",
+            "--kill-after=5",
+            &browser_seconds(),
+            BROWSER,
         ])
+        .args(BROWSER_FLAGS)
         .args(arguments)
         .exec()
 }
@@ -316,6 +334,23 @@ struct Held {
     started: Vec<Started>,
     /// Tasks the person cancelled: their commands end, also one that arrives only afterwards.
     cancelled: HashSet<Uuid>,
+    /// The browsers started for her (`lumen_computer_hand_over`), the newest of a task last.
+    shown: Vec<Shown>,
+}
+
+/// One browser she operates. Its DevTools port stays taken after it ended while a command of its task runs: such a
+/// command may still connect there.
+struct Shown {
+    task: Uuid,
+    port: u16,
+    /// She is done: commands the task starts from now on get the port (`BROWSER_PORT`).
+    released: bool,
+    /// The commands of its task that were given the port: they end before she is asked about this browser again.
+    given: Vec<(Arc<Desk>, String)>,
+    ended: bool,
+    /// Its own lock, so that a slow page holds up nobody else. Taken before the lock of `Held`, never while that is
+    /// held.
+    browser: Arc<Mutex<Option<Browser>>>,
 }
 
 struct PartPort {
@@ -327,27 +362,62 @@ struct PartPort {
 }
 
 impl Held {
-    /// A port that no folder and no subtask of this service has.
-    fn free_port(&self) -> std::io::Result<u16> {
-        // Bounded, as this holds the lock of all: that many taken in a row means next to none is left.
-        for _ in 0..1000 {
-            let port = std::net::TcpListener::bind(("127.0.0.1", 0))?
-                .local_addr()?
-                .port();
-            if self.desks.values().all(|desk| desk.port != port)
-                && self.ports.values().all(|used| used.port != port)
-            {
-                return Ok(port);
-            }
-        }
-        Err(std::io::Error::other("no free port is left"))
-    }
-
     /// The subtask `task`, or every subtask of the run `task`, ended.
     fn over(&mut self, task: Uuid) {
         for (part, used) in &mut self.ports {
             used.over |= *part == task || used.run == task;
         }
+    }
+
+    /// Forgets the commands that ended and the ports nothing holds any more.
+    fn prune(&mut self, projects: &Projects) {
+        let Held {
+            started,
+            ports,
+            shown,
+            ..
+        } = self;
+        started.retain(|(_, _, desk, job, _)| unfinished(&desk.jobs, job));
+        ports.retain(|part, used| {
+            let kept = !used.over || started.iter().any(|(of, ..)| of[0] == *part);
+            if !kept {
+                projects.free(used.port);
+            }
+            kept
+        });
+        shown.retain(|shown| {
+            let kept = !shown.ended || started.iter().any(|(of, ..)| of[0] == shown.task);
+            if !kept {
+                projects.free(shown.port);
+            }
+            kept
+        });
+    }
+
+    /// The browser of `task` that still counts.
+    fn current(&mut self, task: Uuid) -> Option<&mut Shown> {
+        self.shown
+            .iter_mut()
+            .rfind(|shown| shown.task == task && !shown.ended)
+    }
+
+    /// Whether the browser in `slot` still counts.
+    fn counts(&self, slot: &Arc<Mutex<Option<Browser>>>) -> bool {
+        self.shown
+            .iter()
+            .any(|shown| Arc::ptr_eq(&shown.browser, slot) && !shown.ended)
+    }
+
+    /// The browsers of `task`, or all of them, count no more; `close` ends them.
+    fn end(&mut self, task: Option<Uuid>) -> Vec<Arc<Mutex<Option<Browser>>>> {
+        self.shown
+            .iter_mut()
+            .filter(|shown| !shown.ended && task.is_none_or(|task| shown.task == task))
+            .map(|shown| {
+                shown.ended = true;
+                shown.browser.clone()
+            })
+            .collect()
     }
 }
 
@@ -357,6 +427,23 @@ struct Computer {
     projects: Arc<Projects>,
     held: Mutex<Held>,
     stopping: AtomicBool,
+}
+
+const NOT_RUNNING: &str = "Der Browser läuft nicht mehr.";
+const NO_PICTURE: &str = "Der Browser antwortet nicht. Versuch es gleich noch einmal.";
+const NOT_STARTED: &str = "Der Browser ließ sich nicht starten.";
+const NOT_OPENED: &str = "Die Seite ließ sich nicht öffnen.";
+
+/// Ends a browser once whatever is under way with it is done.
+fn close(browser: &Mutex<Option<Browser>>) {
+    let browser = locked(browser).take();
+    drop(browser);
+}
+
+fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// The folder of a person that stays, `<computers>/<person>/keep`, made when first needed.
@@ -932,7 +1019,7 @@ impl Computer {
                 let _ = std::fs::remove_dir_all(left.path());
             }
         }
-        let port = held.free_port()?;
+        let port = self.projects.port()?;
         let budget = std::env::var("LUMEN_CODE_LOG_BYTES")
             .ok()
             .and_then(|bytes| bytes.parse().ok())
@@ -999,9 +1086,7 @@ impl Computer {
                 ));
             }
         }
-        let Held { started, ports, .. } = &mut *held;
-        started.retain(|(_, _, desk, job, _)| unfinished(&desk.jobs, job));
-        ports.retain(|part, used| !used.over || started.iter().any(|(of, ..)| of[0] == *part));
+        held.prune(&self.projects);
         let mut port = desk.port;
         if desk.project.is_none() {
             // A subtask works in its run's folder on a port of its own, or two of them would drive one
@@ -1010,7 +1095,7 @@ impl Computer {
                 port = match held.ports.get(&of[0]) {
                     Some(used) => used.port,
                     None => {
-                        let port = held.free_port()?;
+                        let port = self.projects.port()?;
                         let used = PartPort {
                             port,
                             run: of[1],
@@ -1021,12 +1106,19 @@ impl Computer {
                     }
                 };
             }
-            desk.jobs
-                .policy(json!({"ports":{"PORT":port,"RUN_PORT":desk.port},"connect":[]}));
+            let mut ports = json!({"PORT":port,"RUN_PORT":desk.port});
+            // Her browser's port: for the run itself, and only once she is done with it.
+            if let Some(shown) = held.current(of[0]).filter(|shown| shown.released) {
+                ports["BROWSER_PORT"] = json!(shown.port);
+            }
+            desk.jobs.policy(json!({"ports":ports,"connect":[]}));
         }
         let identity = desk
             .jobs
             .start_in(command, &desk.folder, None, !network, name)?;
+        if let Some(shown) = held.current(of[0]).filter(|shown| shown.released) {
+            shown.given.push((desk.clone(), identity.clone()));
+        }
         held.started
             .push((of, by, desk.clone(), identity.clone(), network));
         if desk.project.is_none() {
@@ -1041,6 +1133,13 @@ impl Computer {
     fn watch(&self, desk: &Desk, identity: &str) {
         while let Ok(value) = desk.jobs.status(identity, 0, true) {
             if let Some(code) = value["exit_code"].as_i64() {
+                // One whose keeper ended by itself holds nothing: a later withdrawal has nothing to end, also
+                // when the output of other commands has pushed its record out by then (`withdraw`).
+                if code >= 0 {
+                    for shown in &mut self.held().shown {
+                        shown.given.retain(|(_, job)| job != identity);
+                    }
+                }
                 if !self.stopping.load(Ordering::SeqCst) {
                     let receipt = desk.logs.join(format!("{identity}.receipt.json"));
                     keep_exit_code(&self.root, &receipt, code as i32);
@@ -1197,6 +1296,9 @@ impl Computer {
             let mut held = self.held();
             held.cancelled.insert(task);
             held.over(task);
+            for browser in held.end(Some(task)) {
+                std::thread::spawn(move || close(&browser));
+            }
             held.started
                 .iter()
                 .filter(|(of, _, desk, job, _)| of.contains(&task) && unfinished(&desk.jobs, job))
@@ -1214,11 +1316,176 @@ impl Computer {
         self.stopping.store(true, Ordering::SeqCst);
         // The folders of conversations; the commands of Code projects end with their brokers.
         let desks = self.held().desks.values().cloned().collect::<Vec<_>>();
+        let browsers = self.held().end(None);
         std::thread::scope(|scope| {
             for desk in &desks {
                 scope.spawn(move || desk.jobs.shutdown());
             }
+            for browser in &browsers {
+                scope.spawn(move || close(browser));
+            }
         });
+    }
+
+    /// Before she is asked again about a browser the run controls: the port is the run's no longer and the commands
+    /// that had it end, so that what she types next is hers alone. Browser, page and sign-in stay. Where a command
+    /// cannot be ended for certain, the browser ends instead. Names the port while the browser runs.
+    // what an earlier command left inside the page itself (a script of its own) stays with the page.
+    fn withdraw(&self, task: Uuid) -> Value {
+        let (slot, port, given) = {
+            let mut held = self.held();
+            let Some(shown) = held.current(task) else {
+                return json!({});
+            };
+            shown.released = false;
+            (
+                shown.browser.clone(),
+                shown.port,
+                std::mem::take(&mut shown.given),
+            )
+        };
+        std::thread::scope(|scope| {
+            for (desk, job) in &given {
+                scope.spawn(move || desk.jobs.stop(job));
+            }
+        });
+        // Over for certain where the process that keeps a command ended by itself: a killed one leaves what it held.
+        let over = given.iter().all(|(desk, job)| {
+            desk.jobs
+                .status(job, 0, true)
+                .is_ok_and(|value| value["exit_code"].as_i64().is_some_and(|code| code >= 0))
+        });
+        if !over {
+            // Not in the head of the loop: the lock of `Held` would be held while a browser's lock is taken.
+            let ended = self.held().end(Some(task));
+            for browser in ended {
+                close(&browser);
+            }
+            return json!({});
+        }
+        if let Some(browser) = locked(&slot).as_mut()
+            && browser.alive()
+        {
+            // A command that had the port may have taken over where downloads go: hers are saved again.
+            browser.save_downloads(false);
+            return json!({"port":port});
+        }
+        json!({})
+    }
+
+    /// Her browser for the card of `task` (`view`), and `release` once she is done: from then on the run's commands
+    /// get its port.
+    fn browser(&self, owner: Uuid, conversation: Uuid, task: Uuid, body: &Value) -> Outcome<Value> {
+        if body["release"] == true {
+            let Some(slot) = self.held().current(task).map(|shown| shown.browser.clone()) else {
+                return Ok(json!({}));
+            };
+            let mut browser = locked(&slot);
+            if !browser.as_mut().is_some_and(Browser::alive) {
+                return Ok(json!({}));
+            }
+            let mut held = self.held();
+            let Some(shown) = held
+                .current(task)
+                .filter(|shown| Arc::ptr_eq(&shown.browser, &slot))
+            else {
+                return Ok(json!({}));
+            };
+            shown.released = true;
+            return Ok(json!({"port":shown.port}));
+        }
+        if body["withdraw"] == true {
+            return Ok(self.withdraw(task));
+        }
+        // The reason stays here: it could repeat what she typed.
+        let action: Action = serde_json::from_value(body["action"].clone())
+            .map_err(|_| Failure::value("Unreadable browser request"))?;
+        if matches!(action, Action::Close {}) {
+            // Not in the head of the loop: the lock of `Held` would be held while a browser's lock is taken.
+            let ended = self.held().end(Some(task));
+            for browser in ended {
+                close(&browser);
+            }
+            return Ok(json!({"closed":true}));
+        }
+        let look = matches!(action, Action::Look { .. });
+        let desk = self
+            .own_folder(owner, conversation, true)?
+            .ok_or_else(|| Failure::value("Folder is missing"))?;
+        loop {
+            let (slot, port) = {
+                let mut held = self.held();
+                if held.cancelled.contains(&task) || self.stopping.load(Ordering::SeqCst) {
+                    return Err(Failure::http(
+                        409,
+                        "Der Auftrag wurde beendet. Nichts wurde gestartet.",
+                    ));
+                }
+                match held.current(task) {
+                    Some(shown) => (shown.browser.clone(), shown.port),
+                    None if look => {
+                        held.prune(&self.projects);
+                        let port = self.projects.port()?;
+                        let browser = Arc::default();
+                        held.shown.push(Shown {
+                            task,
+                            port,
+                            released: false,
+                            given: Vec::new(),
+                            ended: false,
+                            browser: Arc::clone(&browser),
+                        });
+                        (browser, port)
+                    }
+                    None => return Err(Failure::http(409, NOT_RUNNING)),
+                }
+            };
+            let mut browser = locked(&slot);
+            // Ended meanwhile, or it died (its hour is over): a new one gets a new port, which no command of the run
+            // has yet.
+            if !self.held().counts(&slot) {
+                continue;
+            }
+            if browser.as_mut().is_some_and(|browser| !browser.alive()) {
+                self.held().end(Some(task));
+                browser.take();
+                continue;
+            }
+            let fresh = browser.is_none();
+            if fresh {
+                // The scale of her first look is the browser's for as long as it lives.
+                let Action::Look { scale, .. } = action else {
+                    return Err(Failure::http(409, NOT_RUNNING));
+                };
+                let language = body["language"].as_str().unwrap_or("en-US");
+                let timezone = body["timezone"].as_str();
+                match Browser::start(&desk.folder, port, scale, language, timezone) {
+                    Ok(started) => *browser = Some(started),
+                    Err(error) => {
+                        eprintln!("lumen-backend computer: browser: {error}");
+                        self.held().end(Some(task));
+                        return Err(Failure::http(409, NOT_STARTED));
+                    }
+                }
+            }
+            let Some(browser) = browser.as_mut() else {
+                return Err(Failure::http(409, NOT_RUNNING));
+            };
+            match &action {
+                Action::Look { width, height, .. } => {
+                    let url = body["url"]
+                        .as_str()
+                        .ok_or_else(|| Failure::value("Missing request field"))?;
+                    if !browser.look(*width, *height, url) {
+                        return Err(Failure::http(409, NOT_OPENED));
+                    }
+                }
+                other => browser.act(other),
+            }
+            return browser
+                .view(fresh)
+                .ok_or_else(|| Failure::http(409, NO_PICTURE));
+        }
     }
 
     /// One request of the worker.
@@ -1236,8 +1503,12 @@ impl Computer {
             let task = identity("task")?;
             let mut held = self.held();
             held.over(task);
-            // The run itself ended: nobody takes the calls of its commands any more, and what waits is told.
+            // The run itself ended: nobody takes the calls of its commands any more, and what waits is told. Her
+            // browser ends with it, and what she signed in to with that.
             if body["ended"] == true {
+                for browser in held.end(Some(task)) {
+                    std::thread::spawn(move || close(&browser));
+                }
                 for (of, _, desk, job, _) in &held.started {
                     if of[0] == task {
                         let _ = std::fs::remove_dir_all(calls_folder(&desk.logs, job));
@@ -1251,6 +1522,7 @@ impl Computer {
         let wait = body["wait"].as_u64();
         let job = body["id"].as_str().unwrap_or_default();
         match operation {
+            "browser" => self.browser(owner, conversation, identity("task")?, body),
             "run" => {
                 let command = body["command"]
                     .as_str()
@@ -1852,6 +2124,9 @@ pub(crate) async fn tool(
         StatusCode::FORBIDDEN,
         "Lumens Rechner gibt es nur innerhalb eines Auftrags.",
     ))?;
+    if call.name == HAND_OVER {
+        return hand_over(database, call, proof).await;
+    }
     if let Some(computer) = elsewhere(&call.arguments) {
         let computer = Uuid::parse_str(computer).map_err(|_| UNKNOWN_COMPUTER)?;
         return paired(database, call, proof, computer).await;
@@ -1902,6 +2177,142 @@ pub(crate) async fn tool(
     Ok(answer)
 }
 
+// ---- the browser she operates herself (Zielbild 149) ----
+
+pub(crate) const HAND_OVER: &str = "lumen_computer_hand_over";
+const NOT_HERS: ApiError = ApiError(
+    StatusCode::FORBIDDEN,
+    "Den Browser übergibst du nur in ihrem eigenen Gespräch, dem sie zuschaut: nicht in Teilaufträgen, Routinen, Weckern, geteilten Gesprächen und Code-Projekten. Nichts wurde geöffnet. Sag ihr, was sie selbst tun muss.",
+);
+const NO_ADDRESS: ApiError = ApiError(
+    StatusCode::UNPROCESSABLE_ENTITY,
+    "Der Browser öffnet nur eine vollständige https-Adresse. Nichts wurde geöffnet.",
+);
+const HANDOVER_ASKED: ApiError = ApiError(
+    StatusCode::FORBIDDEN,
+    "Noch nicht übergeben: Die Person wird jetzt gebeten, den Browser in Lumen selbst zu bedienen, und der Lauf wartet bis zu sieben Tage. Beende diesen Schritt. Nach ihrer Antwort rufe lumen_computer_hand_over mit denselben Angaben erneut auf.",
+);
+const HANDOVER_LOST: ApiError = ApiError(
+    StatusCode::FORBIDDEN,
+    "Es läuft kein Browser, den die Person bedient hat (nie geöffnet, neu gestartet oder nach einer Stunde beendet): Eine Anmeldung darin ist weg. Sie wird jetzt erneut gefragt, der Lauf wartet. Beende diesen Schritt und rufe lumen_computer_hand_over nach ihrer Antwort erneut auf.",
+);
+const HANDOVER_REFUSED: ApiError = ApiError(
+    StatusCode::FORBIDDEN,
+    "Nicht übergeben: Sie hat den Browser in diesem Lauf nicht zurückgegeben (abgelehnt oder nicht beantwortet). Frage nicht erneut und sag ihr, was nicht getan wurde. Hat sie einen verbundenen Rechner mit einem Browser-Programm, geht es dort.",
+);
+
+/// `lumen_computer_hand_over`: the card that waits for her, and once she is done the port of the browser she used.
+async fn hand_over(
+    database: &Database,
+    mut call: ToolCall,
+    proof: &[u8],
+) -> Result<Value, ApiError> {
+    let task = call.task_id().ok_or_else(invalid)?;
+    let receipt = receipt(proof)?;
+    let (watched, own, conversation) = her_run(&mut call.request, task).await?;
+    if !watched || !own || crate::code_tools::folder(&mut call, task).await?.is_some() {
+        return Err(NOT_HERS);
+    }
+    let url = call.arguments["url"]
+        .as_str()
+        .and_then(|url| reqwest::Url::parse(url).ok())
+        .filter(|url| url.scheme() == "https" && url.host_str().is_some())
+        .ok_or(NO_ADDRESS)?;
+    let reason = call.arguments["reason"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    // The browser of her last „Fertig“ runs no more.
+    let mut lost = false;
+    match crate::tool_approval::handover(&mut call).await? {
+        Some((_, state, _)) if state == "declined" || state == "expired" => {
+            return Err(HANDOVER_REFUSED);
+        }
+        Some((_, state, _)) if state == "pending" => return Err(HANDOVER_ASKED),
+        // She was done with one. The first call since gets its port, a later one asks her again and takes the port
+        // back first.
+        Some((card, _, taken)) => {
+            let operation = if taken { "withdraw" } else { "release" };
+            let mut body =
+                json!({"owner":call.request.session.id,"conversation":conversation,"task":task});
+            body[operation] = json!(true);
+            let (next, answer) =
+                crate::tool::unlocked(database, call, proof, ask("browser", &body, 30)).await?;
+            call = next;
+            let port = answer["port"].as_u64();
+            if !taken {
+                crate::tool_approval::handed(&mut call.request, card, receipt).await?;
+                if let Some(port) = port {
+                    call.finish().await?;
+                    return Ok(json!({"handed_back":true,"browser_port":port,
+                        "next":"She says she is done. Commands you start from now on have $BROWSER_PORT: drive that browser over DevTools there, do not start another for this site. First check that the page is signed in; if it is not, say so or hand over again. What it downloads lands in Downloads/ of your folder. Send, buy, change or delete only if the task asks for it, else ask her first. Never ask for or type a password."}));
+                }
+            }
+            lost = port.is_none();
+        }
+        None => {}
+    }
+    crate::tool_approval::hand_over(&mut call, receipt, url.as_str(), &reason, lost).await?;
+    call.finish().await?;
+    Err(if lost { HANDOVER_LOST } else { HANDOVER_ASKED })
+}
+
+const NO_CARD: ApiError = ApiError(StatusCode::NOT_FOUND, "Diese Frage wartet nicht mehr.");
+const NO_VIEW: ApiError = ApiError(
+    StatusCode::CONFLICT,
+    "Lumens Rechner ist gerade nicht erreichbar. Versuch es gleich noch einmal.",
+);
+
+/// `POST /api/tasks/{task}/approvals/tool/{id}/browser`: her own hands on the browser of her open card, one action a
+/// request. What she types goes to that browser and nowhere else: no receipt, no log, no error text.
+pub async fn view(
+    State(db): State<Database>,
+    Address((task, id)): Address<(Uuid, Uuid)>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
+    let (mut tx, window) = crate::proposal_api::begin_step(&db, &headers, &Method::POST).await?;
+    // A browser of hers, nothing paired: what the page shows is for her eyes.
+    if window || tx.session.device != Device::Browser {
+        return Err(NO_CARD);
+    }
+    // A task that is not hers reads as no question.
+    crate::task_read::result_area(&mut tx, task, db.origin(), "tasks")
+        .await
+        .map_err(|error| match error.0 {
+            StatusCode::FORBIDDEN => NO_CARD,
+            _ => error,
+        })?;
+    // Not the reason: it could repeat what she typed.
+    let action: Action = serde_json::from_value(body).map_err(|_| invalid())?;
+    let card: Option<(String, Uuid)> = sqlx::query_as("SELECT c.confirmation->>'url',t.conversation_id FROM assistant_tool_calls c JOIN tasks t ON t.id=c.task_id WHERE c.id=$1 AND c.task_id=$2 AND c.actor_id=lumen_uid() AND c.name=$3 AND c.decision_state='pending' AND c.decision_expires>clock_timestamp() AND t.state='waiting_approval' AND t.generation=c.decision_generation")
+        .bind(id)
+        .bind(task)
+        .bind(HAND_OVER)
+        .fetch_optional(tx.connection())
+        .await?;
+    let (url, conversation) = card.ok_or(NO_CARD)?;
+    let language = if crate::english::chosen(&mut tx).await? {
+        "en-US"
+    } else {
+        "de-DE"
+    };
+    let timezone: Option<String> = sqlx::query_scalar::<_, Option<String>>(
+        "SELECT delivery->>'timezone' FROM notification_preferences WHERE user_id=lumen_uid()",
+    )
+    .fetch_optional(tx.connection())
+    .await?
+    .flatten();
+    let owner = tx.session.id;
+    tx.commit().await?;
+    let body = json!({"owner":owner,"conversation":conversation,"task":task,"url":url,"language":language,"timezone":timezone,"action":action});
+    match ask("browser", &body, 60).await {
+        Ok(view) => Ok(Json(view)),
+        Err(error) if error.0 == StatusCode::CONFLICT => Err(error),
+        Err(_) => Err(NO_VIEW),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1915,21 +2326,5 @@ mod tests {
         std::os::unix::fs::symlink("/nowhere", folder.join(format!("{link}.call"))).unwrap();
         assert_eq!(waiting_calls(&folder), [file, link]);
         std::fs::remove_dir_all(folder).unwrap();
-    }
-
-    #[test]
-    fn the_search_for_a_free_port_ends_when_none_is_left() {
-        let taken = |port: u16| PartPort {
-            port,
-            run: Uuid::nil(),
-            over: false,
-        };
-        let held = Held {
-            ports: (0..=u16::MAX)
-                .map(|port| (Uuid::from_u128(port.into()), taken(port)))
-                .collect(),
-            ..Held::default()
-        };
-        assert!(held.free_port().is_err());
     }
 }

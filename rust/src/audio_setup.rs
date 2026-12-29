@@ -212,11 +212,8 @@ pub async fn voice_setup(
             "Die Sprachausgabe fehlt im Server-Image. Bitte aktualisieren.",
         ));
     }
-    if !media_catalog::voice_resources() {
-        return Err(ApiError(
-            StatusCode::CONFLICT,
-            "Die lokale Sprachausgabe benötigt mindestens 8 GB Server-RAM.",
-        ));
+    if let Some(why) = media_catalog::voice_lacks() {
+        return Err(ApiError(StatusCode::CONFLICT, why));
     }
     let items = media_catalog::voice_downloads();
     let folder = items

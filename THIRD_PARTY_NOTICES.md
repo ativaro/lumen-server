@@ -419,12 +419,14 @@ atlas, which is in the public domain; Natural Earth asks for no credit
   the architecture sources. They run in `lumen-photo-ai` on ONNX Runtime. No model
   downloading at runtime.
 
-## Local photo text recognition
+## Local text recognition
 
-Tesseract OCR (Apache-2.0) and official German/English trained data run locally.
-Documentation: https://tesseract-ocr.github.io/tessdoc/. They come from Debian
-bookworm (engine 5.3.0-2, language data 1:4.1.0-2); package copyright and dependency notices remain in the container's
-/usr/share/doc/. Leptonica and image codec libraries are supplied by Debian.
+Tesseract OCR (Apache-2.0) runs locally with the official trained data (Apache-2.0,
+Debian source package tesseract-lang) of the languages in `server/text_languages.txt`
+and the script data `osd`. Documentation: https://tesseract-ocr.github.io/tessdoc/.
+They come from Debian bookworm (engine 5.3.0-2, language data 1:4.1.0-2); package
+copyright and dependency notices remain in the container's /usr/share/doc/.
+Leptonica and image codec libraries are supplied by Debian.
 No OCR service or runtime language download is used.
 
 - qrcode-generator 2.0.4 — MIT; local QR rendering for mobile login. License: licenses/qrcode-generator/LICENSE.

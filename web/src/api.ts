@@ -3,7 +3,7 @@ import { tr } from "./i18n";
 import { forgetReads, invalidateReads, readRequest } from "./read-requests";
 // Questions that are asked by POST (do these addresses answer, which tags does this text hold, how would this draft or
 // source look), and what changes only chat or mail, which are never kept. A page sends some of these by itself.
-const quiet = /^\/(bookmarks\/check|note-drafts\/(tags|template)|context\/(preview|capability)|code-library\/content\/preview|chats\/[^/]+\/read|inbox\/targets\/discover|inbox\/accounts\/[^/]+\/(sync|check))$/;
+const quiet = /^\/(bookmarks\/check|note-drafts\/(tags|template)|context\/(preview|capability)|code-library\/content\/preview|chats\/[^/]+\/read|inbox\/targets\/discover|inbox\/accounts\/[^/]+\/(sync|check)|tasks\/[^/]+\/approvals\/tool\/[^/]+\/browser)$/;
 export let csrf = "";
 export function setCsrf(value: string, owner = "") {
   if (value !== csrf || owner !== person) {
@@ -133,6 +133,7 @@ export type Profile = {
   time_zone?: string;
   time_zone_missing?: boolean;
   language_missing?: boolean;
+  text_languages_missing?: boolean;
   /** The commit the server was built from, where its build knows it. */
   revision?: string;
   user: {

@@ -234,6 +234,10 @@
   width: 160px;
   background: var(--surface);
 }
+.text-languages ul { list-style: none; margin: 0 0 8px; padding: 0; }
+.text-languages li { display: flex; justify-content: space-between; align-items: center; gap: 16px; font-size: 14px; }
+.text-languages-add { display: flex; gap: 8px; }
+.text-languages select { flex: 1; min-width: 0; }
 .settings-tag {
   background: color-mix(in srgb, var(--accent) 7%, transparent);
   color: var(--accent);
@@ -367,6 +371,7 @@ a.settings-destination {
   .settings-entry { padding: 12px 0; gap: 12px; }
   .settings-overview h2 { margin-top: 20px; }
   .settings-overview .settings-row select { min-height: 44px; max-width: 100%; }
+  .text-languages button, .text-languages select { min-height: 44px; }
   .settings-layout .panel,
   .settings-layout :is(.knowledge-memory-resources, .sync-preferences-fields) {
     padding: 17px;

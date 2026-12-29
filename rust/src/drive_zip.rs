@@ -108,9 +108,9 @@ async fn plan(
         let rows = sqlx::query(
             "WITH RECURSIVE tree(id,parent_id,name) AS (
                SELECT id,NULL::uuid,name FROM file_folders WHERE id=$1 AND NOT trashed
-                 AND ($2 AND lumen_photo_contains(data_owner,id)) IS NOT TRUE
+                 AND ($2 AND id=ANY(ARRAY(SELECT lumen_photo_folders()))) IS NOT TRUE
                UNION SELECT d.id,d.parent_id,d.name FROM file_folders d JOIN tree t ON d.parent_id=t.id
-                 WHERE NOT d.trashed AND ($2 AND lumen_photo_contains(d.data_owner,d.id)) IS NOT TRUE)
+                 WHERE NOT d.trashed AND ($2 AND d.id=ANY(ARRAY(SELECT lumen_photo_folders()))) IS NOT TRUE)
              SELECT id,parent_id,name FROM tree ORDER BY name,id",
         )
         .bind(folder)
@@ -132,7 +132,7 @@ async fn plan(
     let rows = sqlx::query(
         "SELECT id,folder_id,name,size,to_char(updated AT TIME ZONE 'UTC','YYYYMMDDHH24MISS')::bigint AS changed
            FROM files WHERE purpose='user' AND (current AND NOT trashed AND folder_id=ANY($1) OR id=ANY($2))
-             AND ($3 AND lumen_photo_contains(data_owner,folder_id)) IS NOT TRUE ORDER BY name,id",
+             AND ($3 AND folder_id=ANY(ARRAY(SELECT lumen_photo_folders()))) IS NOT TRUE ORDER BY name,id",
     )
     .bind(&ids)
     .bind(&files)

@@ -15,10 +15,14 @@ use uuid::Uuid;
 
 /// `step` says what became of the change a call held for her yes: of a held change (`acts`) its state, of a plan that
 /// asked (`assistant_tool_calls.decision_state`, a message, a mark or an invitation in a chat) the same words. Her yes
-/// (`queued`) and a call that asked for nothing say none: those the page counts as executed. `expired`: nobody answered
-/// in time, nothing was done. `partly`: a done change that went through only in part (`acts::settle`). `withdrawn`: Lumen
-/// took its proposal back before she answered (`acts::WITHDRAWN`).
-const RECEIPTS: &str = "SELECT jsonb_build_object('id',id,'name',name,'state',state,'created',created,'finished',finished,'error',error,'uncertain',CASE WHEN result->>'settled' IN ('cut','stopping') THEN 'true'::jsonb ELSE result->'uncertain' END,'step',coalesce((SELECT CASE WHEN a.state='proposed' AND a.expires<=now() THEN 'expired' WHEN a.state='done' AND a.error<>'' THEN 'partly' WHEN a.state='declined' AND a.error=$2 THEN 'withdrawn' ELSE a.state END FROM acts a WHERE a.id=assistant_tool_calls.id),CASE decision_state WHEN 'pending' THEN CASE WHEN decision_expires<=now() THEN 'expired' ELSE 'proposed' END WHEN 'declined' THEN 'declined' WHEN 'expired' THEN 'expired' WHEN 'changed' THEN 'failed' WHEN 'unreachable' THEN 'failed' END),'remote',CASE WHEN jsonb_typeof(source_revisions)='object' AND source_revisions ? '_remote_mcp' THEN coalesce(source_revisions->'_remote_mcp','{}'::jsonb) END) FROM assistant_tool_calls WHERE task_id=$1 ORDER BY created,id";
+/// (`queued`) to a call that carries itself out on it and a call that asked for nothing say none: those the page counts as
+/// executed. `allowed`: the call only asked and she said yes; what she allowed is done by the call made once more, on a
+/// receipt of its own. `expired`: nobody answered
+/// in time, nothing was done, and `state` says so too: an app that knows no such step must not show it as completed.
+/// `partly`: a done change that went through only in part (`acts::settle`). `withdrawn`: Lumen
+/// took its proposal back before she answered (`acts::WITHDRAWN`). A call that asked her ends refused on its receipt,
+/// so that the run makes it again (`tool_approval`): that is no failure, and its refusal is said to the model, not to her.
+const RECEIPTS: &str = "SELECT jsonb_build_object('id',id,'name',name,'state',CASE WHEN s.step='expired' THEN 'expired' WHEN state='failed' AND decision_state IN ('pending','queued','declined','expired') THEN 'completed' ELSE state END,'created',created,'finished',finished,'error',CASE WHEN decision_state IN ('pending','queued','declined','expired') THEN NULL ELSE error END,'uncertain',CASE WHEN result->>'settled' IN ('cut','stopping') THEN 'true'::jsonb ELSE result->'uncertain' END,'step',s.step,'remote',CASE WHEN jsonb_typeof(source_revisions)='object' AND source_revisions ? '_remote_mcp' THEN coalesce(source_revisions->'_remote_mcp','{}'::jsonb) END) FROM assistant_tool_calls CROSS JOIN LATERAL (SELECT coalesce((SELECT CASE WHEN a.state='proposed' AND a.expires<=now() THEN 'expired' WHEN a.state='done' AND a.error<>'' THEN 'partly' WHEN a.state='declined' AND a.error=$2 THEN 'withdrawn' ELSE a.state END FROM acts a WHERE a.id=assistant_tool_calls.id),CASE decision_state WHEN 'pending' THEN CASE WHEN decision_expires<=now() THEN 'expired' ELSE 'proposed' END WHEN 'queued' THEN CASE WHEN state='failed' THEN 'allowed' END WHEN 'declined' THEN 'declined' WHEN 'expired' THEN 'expired' WHEN 'changed' THEN 'failed' WHEN 'unreachable' THEN 'failed' END) AS step) s WHERE task_id=$1 ORDER BY created,id";
 
 pub async fn tools(
     State(db): State<Database>,

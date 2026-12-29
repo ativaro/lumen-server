@@ -32,6 +32,18 @@ appointment revision and rights are checked again immediately before sending.
 Simple single and series import supports1900–2099; complex ICS exceptions
 remain the original and are not converted lossily.
 
+Import by hand reads what Outlook and Google write. A zone name of their own that comes
+with its `VTIMEZONE` puts a single appointment into the person's zone at the same moment,
+a series only if both zones show the same time for a year. `WKST`, `UNTIL` as the last
+moment a time may begin and `BYMONTHDAY` on the day the series begins are understood;
+more than 100 invitees are cut, the person's own addresses first. Of two files about one
+appointment the newer one has the higher `SEQUENCE`, then the later `DTSTAMP`; the
+person's reminder stays. A cancellation of the whole series moves the appointment to the
+calendar's trash, even if single times were changed here or the file names moved times
+beside the series; a later part split off here with "this and following" is an appointment
+of its own and stays. A file about a single time of a series, and any other file with
+`EXDATE` or several events, is refused with a sentence that says why.
+
 A mail text taken over is a copy and visible in a shared calendar.
 The private reference to the original mail stays with the creator. A Notes or project link
 to the calendar gives others no calendar rights. Conversations and back-references

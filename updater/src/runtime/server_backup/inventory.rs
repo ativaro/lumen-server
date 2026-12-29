@@ -1,10 +1,11 @@
 //! Read the selected custom archive, never a second view of a moving database.
 //! Keep only published references and storage metadata, not object bodies.
+use super::objects::{Stored, Wanted, held_path, holds};
 use super::*;
 use crate::object_format::{self, CHUNK, HEADER, TAG};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, BufReader};
 
-fn relative(path: &str) -> bool {
+pub(super) fn relative(path: &str) -> bool {
     path.split('/').all(|p| {
         !matches!(p, "" | "." | "..")
             && p.bytes()
@@ -70,14 +71,12 @@ impl SourceErrors {
     }
 }
 
-pub(super) const APNS: &str = "APNs-Einrichtung für mobile Mitteilungen";
-const TABLES: &[&str] = &[
+pub(super) const TABLES: &[&str] = &[
     "users",
     "files",
     "storage_objects",
     "devices",
     "storage_targets",
-    "storage_classes",
     "storage_backup_objects",
     "backup_snapshots",
     "mobile_push_tokens",
@@ -91,16 +90,70 @@ const TABLES: &[&str] = &[
 ];
 
 #[derive(Default)]
-struct Inventory {
+pub(super) struct Inventory {
     users: u64,
     files: u64,
     paths: BTreeMap<String, Object>,
     missing: BTreeSet<String>,
+    /// Phones are enrolled: the APNs key they need is not part of any stand.
+    pub(super) apns: bool,
+    /// Every object of a destination outside the folders of the installation.
+    pub(super) external: Vec<Wanted>,
+    /// What refers to one, per destination: the sentence for a gap, and the object where the catalogue has it.
+    outside: BTreeMap<String, Vec<(String, Option<Wanted>)>>,
 }
+impl Inventory {
+    /// A destination a stand names as missing as a whole is not brought back from it: its files stay where they are.
+    pub(super) fn leave(&mut self, whole: &BTreeSet<String>) {
+        let targets: BTreeSet<&String> = self
+            .outside
+            .iter()
+            .filter(|(name, _)| whole.contains(*name))
+            .flat_map(|(_, files)| files.iter().filter_map(|(_, o)| Some(&o.as_ref()?.target)))
+            .collect();
+        self.external.retain(|o| !targets.contains(&o.target));
+    }
+
+    /// Where nothing of a destination is in the repository, its name is the gap; else each file that is not. A
+    /// destination in `whole`, named so by the stand under test, keeps its one name while any file of it is missing.
+    pub(super) fn name_gaps(&mut self, stored: &Stored, whole: &BTreeSet<String>) {
+        for (name, files) in std::mem::take(&mut self.outside) {
+            let lost: Vec<&String> = files
+                .iter()
+                .filter(|(_, object)| !object.as_ref().is_some_and(|o| holds(stored, o)))
+                .map(|(label, _)| label)
+                .collect();
+            if lost.len() == files.len() || (!lost.is_empty() && whole.contains(&name)) {
+                self.missing.insert(name);
+            } else {
+                self.missing.extend(lost.into_iter().cloned());
+            }
+        }
+    }
+    /// The names of the destinations with these IDs.
+    pub(super) fn named(&self, targets: &BTreeSet<String>) -> BTreeSet<String> {
+        self.outside
+            .iter()
+            .filter(|(_, files)| {
+                files
+                    .iter()
+                    .any(|(_, o)| o.as_ref().is_some_and(|o| targets.contains(&o.target)))
+            })
+            .map(|(name, _)| name.clone())
+            .collect()
+    }
+
+    /// What the repository cannot give back although a stand that names `named` as missing should hold it.
+    pub(super) fn lost(&mut self, stored: &Stored, named: &BTreeSet<String>) -> Vec<String> {
+        self.name_gaps(stored, named);
+        self.missing.difference(named).cloned().collect()
+    }
+}
+
 #[derive(Default)]
 struct Dump {
-    targets: BTreeMap<String, (String, String)>,
-    used: BTreeSet<String>,
+    /// Kind, name and whether a restore holds its objects on this server.
+    targets: BTreeMap<String, (String, String, bool)>,
     objects: BTreeMap<(String, String), (u64, String, Option<String>)>,
     references: Vec<Object>,
     devices: BTreeMap<String, (String, String)>,
@@ -190,12 +243,12 @@ impl Dump {
             "storage_targets" => {
                 self.targets.insert(
                     get("id")?.into(),
-                    (get("kind")?.into(), decode(get("name")?)?),
+                    (
+                        get("kind")?.into(),
+                        decode(get("name")?)?,
+                        get("config_cipher")?.starts_with("held:"),
+                    ),
                 );
-                None
-            }
-            "storage_classes" => {
-                self.used.insert(get("target_id")?.into());
                 None
             }
             "storage_objects" => {
@@ -248,7 +301,7 @@ impl Dump {
             "mobile_push_tokens"
                 if opt("token_cipher")?.is_some() || opt("voip_cipher")?.is_some() =>
             {
-                self.result.missing.insert(APNS.into());
+                self.result.apns = true;
                 None
             }
             "code_native_turns" => {
@@ -318,7 +371,6 @@ impl Dump {
         }
         for (device, snapshot) in self.snapshots {
             let (user, target) = self.devices.get(&device).context(DIFFERENT)?;
-            self.used.insert(target.clone());
             let kind = &self.targets.get(target).context(DIFFERENT)?.0;
             if matches!(kind.as_str(), "rest" | "local") {
                 validate_id(&snapshot)?;
@@ -351,17 +403,26 @@ impl Dump {
             self.references.push(item);
         }
         for mut item in self.references {
-            self.used.insert(item.target.clone());
-            let kind = &self.targets.get(&item.target).context(DIFFERENT)?.0;
+            let (kind, name, held) = self.targets.get(&item.target).context(DIFFERENT)?;
+            let object = self.objects.get(&(item.target.clone(), item.key.clone()));
             let path = match kind.as_str() {
+                _ if *held => held_path(&item.target, &item.key),
                 "local" => format!("app/files/{}", item.key),
                 "rest" if item.key.starts_with("backups/") => item.key.clone(),
-                _ => continue,
+                "rest" => continue,
+                _ => {
+                    let label = format!("{} ({name}/{})", item.name, item.key);
+                    let wanted = object.map(|row| wanted(&item.target, &item.key, row));
+                    self.result
+                        .outside
+                        .entry(name.clone())
+                        .or_default()
+                        .push((label, wanted));
+                    continue;
+                }
             };
             ensure!(relative(&path), DIFFERENT);
-            if let Some((size, hash, header)) =
-                self.objects.get(&(item.target.clone(), item.key.clone()))
-            {
+            if let Some((size, hash, header)) = object {
                 // The size of the object is the catalogue's: a locked photo leaves rows of size 0 that point at it.
                 ensure!(hash == &item.hash, DIFFERENT);
                 item.size = Some(*size);
@@ -381,13 +442,28 @@ impl Dump {
             }
             self.result.paths.insert(path, item);
         }
-        for id in self.used {
-            let (kind, name) = self.targets.get(&id).context(DIFFERENT)?;
-            if !matches!(kind.as_str(), "local" | "rest") {
-                self.result.missing.insert(name.clone());
+        // Everything the catalogue has outside goes into the portions, referred to or not, as the folders go whole
+        // into the other snapshots. Lock files of device backups come and go.
+        for ((target, key), row) in &self.objects {
+            let (kind, _, held) = self.targets.get(target).context(DIFFERENT)?;
+            let lock = key.starts_with("backups/") && key.split('/').nth(3) == Some("locks");
+            if !matches!(kind.as_str(), "local" | "rest") && !held && !lock {
+                self.result.external.push(wanted(target, key, row));
             }
         }
         Ok(self.result)
+    }
+}
+
+fn wanted(target: &str, key: &str, (size, hash, header): &(u64, String, Option<String>)) -> Wanted {
+    Wanted {
+        target: target.into(),
+        key: key.into(),
+        size: *size,
+        sha256: hash.clone(),
+        header: header
+            .as_deref()
+            .map(|h| h.strip_prefix(r"\\x").unwrap_or(h).to_owned()),
     }
 }
 
@@ -433,7 +509,7 @@ async fn inventory(input: impl AsyncBufRead + Unpin) -> Result<Inventory> {
     dump.finish().context("Zuordnung")
 }
 impl S3<'_> {
-    async fn inventory(&self, id: &str) -> Result<Inventory> {
+    pub(super) async fn inventory(&self, id: &str) -> Result<Inventory> {
         let mut dump = self
             .command(&["dump", id, "/database.dump"])
             .stdout(Stdio::piped())
@@ -505,14 +581,13 @@ impl S3<'_> {
     }
     pub(super) async fn compare(
         &self,
-        db: &str,
+        mut found: Inventory,
         before: &str,
         after: &str,
         secret: &str,
         contract: &mut Value,
         proven: &mut BTreeMap<String, Value>,
     ) -> Result<(BTreeSet<String>, BTreeMap<String, u64>)> {
-        let mut found = self.inventory(db).await?;
         contract["users"] = json!(found.users);
         contract["files"] = json!(found.files);
         let first = self.listing(before, &found).await?;
@@ -672,7 +747,8 @@ pub(super) fn safe_fallback(path: &str) -> bool {
     relative(path)
         && (path.starts_with("app/files/")
             || path.starts_with("backups/")
-            || path.starts_with("app/engines/"))
+            || path.starts_with("app/engines/")
+            || path.starts_with("app/held/"))
 }
 
 #[cfg(test)]
@@ -681,13 +757,10 @@ mod tests {
     const COPY: &str = r#"COPY public.users (id) FROM stdin;
 u
 \.
-COPY public.storage_targets (id, kind, name) FROM stdin;
-disk	local	Local
-other	s3	External store
-rest	rest	Local backup
-\.
-COPY public.storage_classes (target_id) FROM stdin;
-other
+COPY public.storage_targets (id, kind, name, config_cipher) FROM stdin;
+disk	local	Local	
+other	s3	External store	sealed
+rest	rest	Local backup	
 \.
 COPY public.files (storage_target, storage_key, id, name, size, sha256) FROM stdin;
 disk	\N	f	First.txt	3	hash
@@ -773,7 +846,35 @@ disk	f
         ] {
             assert!(found.paths.contains_key(path), "{path}");
         }
-        assert!(found.missing.contains("External store"));
+        // Storage outside is saved in portions: one that holds nothing is no gap.
+        assert!(found.missing.is_empty() && found.external.is_empty());
+    }
+    #[tokio::test]
+    async fn everything_outside_goes_into_portions_unless_a_restore_holds_it() {
+        let outside = COPY
+            .replace(
+                "disk\tnew\tf2\tSecond.txt\t4\thash",
+                "other\tnew\tf2\tSecond.txt\t4\thash",
+            )
+            .replace(
+                "disk\treserved\t8\thash\t\\N",
+                "other\tnew\t4\thash\t\\N\nother\tunnamed\t8\thash\t\\N\nother\tbackups/u/d/locks/l\t8\thash\t\\N",
+            );
+        let found = inventory(outside.as_bytes()).await.unwrap();
+        // Referred to or not, as a folder goes whole; only the lock files of device backups are left out.
+        let keys: Vec<&str> = found.external.iter().map(|o| o.key.as_str()).collect();
+        assert_eq!(keys, ["new", "unnamed"]);
+        assert_eq!(found.outside["External store"].len(), 1);
+        assert_eq!(
+            found.outside["External store"][0].0,
+            "Second.txt (External store/new)"
+        );
+        // Held by a restore: the same rows name files in the server data.
+        let held = outside.replace("External store\tsealed", "External store\theld:sealed");
+        let found = inventory(held.as_bytes()).await.unwrap();
+        assert!(found.external.is_empty() && found.outside.is_empty());
+        let place = &found.paths[&super::super::objects::held_path("other", "new")];
+        assert_eq!((place.target.as_str(), place.size), ("other", Some(4)));
     }
     #[tokio::test]
     async fn rest_catalogue_demands_config_and_every_snapshot() {
@@ -795,15 +896,15 @@ disk	f
         )));
     }
     #[tokio::test]
-    async fn missing_push_configuration_is_visible() {
-        assert!(
-            inventory(COPY.as_bytes())
-                .await
-                .unwrap()
-                .missing
-                .iter()
-                .any(|m| m.contains("APNs"))
-        );
+    async fn enrolled_phones_need_the_push_key_again_which_is_no_gap() {
+        let found = inventory(COPY.as_bytes()).await.unwrap();
+        assert!(found.apns && found.missing.is_empty());
+    }
+    // A file a restore holds can change between the two passes like any other, and comes back from the first one.
+    #[test]
+    fn what_a_restore_holds_can_come_back_from_the_first_pass() {
+        assert!(safe_fallback(&held_path("target", "key")));
+        assert!(!safe_fallback("app/held/../../keys/key") && !safe_fallback("app/memory"));
     }
     #[test]
     fn pending_recordings_survive() {
@@ -849,7 +950,7 @@ disk	f
             std::fs::write(rt.root.join("listing"), listing).unwrap();
             let (missing, _) = repo
                 .compare(
-                    "db",
+                    repo.inventory("db").await.unwrap(),
                     "before",
                     "after",
                     "secret",
@@ -894,7 +995,7 @@ disk	f
         let repo = S3::new(&rt, &sheet).unwrap();
         let (missing, _) = repo
             .compare(
-                "db",
+                repo.inventory("db").await.unwrap(),
                 "before",
                 "after",
                 "secret",

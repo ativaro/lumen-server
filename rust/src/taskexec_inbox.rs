@@ -626,6 +626,65 @@ async fn reminders(
     Ok(tx.commit().await?)
 }
 
+/// A date tells of itself, without a model and without a set-up Inbox: an entry of „Geräte & Verträge“ as many days
+/// before its date as it says, a personal task on its day; by the person's own calendar and only outside her quiet
+/// time, so that what she does until then still counts. An entry not told on that day (it was past when the entry was
+/// saved or the update came, or the server stood still) tells on the date itself instead; a date that has passed is not
+/// caught up. On the day the server was put back from a backup nothing rings: the backup knows neither the notice given
+/// nor what was ticked off since. One notice for each thing and date; an archived entry and a done or thrown away task
+/// never ring.
+pub(crate) async fn dates(db: &Database, now: Timestamp) -> Result<(), ApiError> {
+    let mut tx = db.worker_transaction().await?;
+    // A person's day is within one of the day by UTC in every time zone.
+    type Dated = (Uuid, String, Uuid, String, String, String, String);
+    let near: Vec<Dated> = sqlx::query_as(
+        r#"SELECT d.owner,d.kind,d.id,d.title,to_char(d.due,'DD.MM.YYYY'),d.day::text,d.due::text
+        FROM (SELECT owner_user_id AS owner,'household' AS kind,id,title,due,due-remind_days AS day FROM household WHERE NOT archived
+          UNION ALL SELECT owner_id,'inbox_task',id,title,due,due FROM inbox_tasks WHERE state='ready' AND NOT done AND NOT trashed) d
+        JOIN users u ON u.id=d.owner AND u.active
+        CROSS JOIN (SELECT ($1::text::timestamptz AT TIME ZONE 'UTC')::date AS utc) t
+        WHERE (d.day BETWEEN t.utc-1 AND t.utc+1 OR d.due BETWEEN t.utc-1 AND t.utc+1)
+          AND NOT EXISTS(SELECT 1 FROM notifications n WHERE n.user_id=d.owner AND n.source_key='due:'||d.kind||':'||d.id||':'||to_char(d.due,'DD.MM.YYYY'))"#,
+    )
+    .bind(now.to_string())
+    .fetch_all(&mut *tx)
+    .await?;
+    let cut = restored(&mut tx).await?;
+    tx.commit().await?;
+    let mut all = Ok(());
+    for (actor, kind, id, title, due, day, date) in near {
+        let told = async {
+            let mut tx = db.mcp_actor(actor).await?;
+            let settings = notification_delivery::settings(&mut tx).await?;
+            let zone = TimeZone::get(settings.quiet().2).map_err(|_| invalid())?;
+            let day_of = |at: Timestamp| at.to_zoned_datetime(zone.clone()).date().to_string();
+            let today = day_of(now);
+            // Its day, or else the date itself (the key of the notice keeps it to one).
+            if (today == day || today == date)
+                && cut.is_none_or(|cut| day_of(cut) != today)
+                && notification_delivery::after_quiet(&mut tx, now)
+                    .await?
+                    .is_none()
+            {
+                notify(
+                    &mut tx,
+                    now,
+                    &format!("Fällig am {due}"),
+                    &title,
+                    &format!("due:{kind}:{id}:{due}"),
+                    json!({"kind":kind,"id":id}),
+                    "reminder",
+                )
+                .await?;
+            }
+            Ok::<_, ApiError>(tx.commit().await?)
+        };
+        // One person's broken setting holds up nobody else's date.
+        all = told.await.and(all);
+    }
+    all
+}
+
 async fn account_owner(
     db: &Database,
     actor: Uuid,
@@ -655,6 +714,15 @@ async fn account_owner(
     Ok(())
 }
 
+/// When this server was last put back from a backup (`updater/src/sql/stop-delivery.sql`).
+async fn restored(tx: &mut sqlx::PgConnection) -> Result<Option<Timestamp>, ApiError> {
+    sqlx::query_scalar::<_,String>(r#"SELECT to_char(seen AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') FROM service_health WHERE name='server-restored'"#)
+        .fetch_optional(tx)
+        .await?
+        .map(|t| t.parse().map_err(|_| invalid()))
+        .transpose()
+}
+
 async fn notices(db: &Database, now: Timestamp) -> Result<(), ApiError> {
     let mut tx = db.worker_transaction().await?;
     let users: Vec<(Uuid, SqlJson<Value>, i32)> = sqlx::query_as(concat!("SELECT p.owner_id,p.payload,p.revision FROM inbox_preferences p JOIN users u ON u.id=p.owner_id WHERE u.active AND (p.processed_at IS NULL OR p.processed_at<$1::text::timestamptz-interval '1 minute' OR ", new_mail!(), ") AND (coalesce((p.payload->>'notify_mail')::boolean,false) OR coalesce((p.payload->>'notify_calendar')::boolean,false) OR coalesce((p.payload->>'notify_followup')::boolean,false) OR coalesce((p.payload->>'auto_analyze')::boolean,false)) ORDER BY p.processed_at NULLS FIRST,p.owner_id LIMIT 20"))
@@ -664,8 +732,7 @@ async fn notices(db: &Database, now: Timestamp) -> Result<(), ApiError> {
     let restored = if users.is_empty() {
         None
     } else {
-        sqlx::query_scalar::<_,String>(r#"SELECT to_char(seen AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') FROM service_health WHERE name='server-restored'"#)
-            .fetch_optional(&mut *tx).await?.map(|t| t.parse().map_err(|_|invalid())).transpose()?
+        restored(&mut tx).await?
     };
     tx.commit().await?;
     for (actor, payload, revision) in users {

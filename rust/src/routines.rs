@@ -828,19 +828,29 @@ pub async fn delete(
     let mut tx = begin(&db, &headers, &Method::DELETE).await?;
     let (row, _) = writable(&mut tx, id).await?;
     let mut look = None;
+    // Runs stopped here that had started commands on a computer.
+    let mut commands = vec![];
+    let user = tx.session.id;
     if row["origin"] == "lumen" {
         crate::wake::stop(&mut tx, id).await?;
     } else {
-        // Deleting a routine clears tasks.routine_id. Stop its open cards and pending
-        // continuations while we still know which runs are hers. Clock cleanup is separate.
+        // Deleting a routine ends every question of its runs that is still open and every pending continuation, while
+        // we still know which runs are hers: it clears tasks.routine_id, and her yes would then no longer ask for the
+        // routine. Clock cleanup is separate.
         // Only what the routine itself brought up: its runs, what they woke (which carries its origin) and what went on
         // after her yes to one of these. What she asked herself in such a conversation stays.
         let roots: Vec<Uuid> = sqlx::query_scalar(
-            "SELECT root.id FROM tasks root WHERE root.routine_id=$1 AND root.actor_id=lumen_uid()
-               AND (EXISTS(SELECT 1 FROM tasks t JOIN acts a ON a.task_id=t.id AND a.user_id=lumen_uid() AND a.state='proposed' WHERE t.conversation_id=root.id)
+            "WITH asking AS (
+               SELECT id AS task FROM tasks WHERE actor_id=lumen_uid() AND state='waiting_approval'
+               UNION SELECT task_id FROM acts WHERE user_id=lumen_uid() AND state='proposed'
+               UNION SELECT task_id FROM assistant_tool_calls WHERE actor_id=lumen_uid() AND decision_state='pending'
+               UNION SELECT task_id FROM infrastructure_proposals WHERE user_id=lumen_uid() AND state='pending'
+               UNION SELECT task_id FROM vault_use_requests WHERE user_id=lumen_uid() AND state='pending'
+               UNION SELECT task_id FROM proposals WHERE state='pending')
+             SELECT root.id FROM tasks root WHERE root.routine_id=$1 AND root.actor_id=lumen_uid()
+               AND (EXISTS(SELECT 1 FROM tasks t JOIN asking a ON a.task=t.id WHERE t.conversation_id=root.conversation_id)
                  OR EXISTS(SELECT 1 FROM routines w WHERE w.wake_conversation=root.id AND w.ended IS NULL))")
             .bind(id).fetch_all(tx.connection()).await?;
-        let user = tx.session.id;
         let token = crate::automation_policy::token(user, id);
         let mut turns = vec![];
         for root in roots {
@@ -854,12 +864,8 @@ pub async fn delete(
             .map(|turn| crate::wake::allowed_wake(user, *turn))
             .collect();
         crate::wake::end_open(&mut tx, &wakes).await?;
-        let waiting: Vec<Uuid> = sqlx::query_scalar("SELECT DISTINCT task_id FROM acts WHERE task_id=ANY($1) AND user_id=lumen_uid() AND state='proposed'")
-            .bind(&turns).fetch_all(tx.connection()).await?;
-        for run in waiting {
-            crate::acts::stopped(&mut tx, run).await?;
-            crate::acts::over(&mut tx, Some(run)).await?;
-        }
+        commands = stop_waiting(&mut tx, &turns).await?;
+        decline_open(&mut tx, &turns).await?;
         // Nothing of the routine's own goes on.
         tx.closed.retain(|turn| !turns.contains(turn));
         // A look under way ends with its routine; the clock can no longer find it.
@@ -872,10 +878,78 @@ pub async fn delete(
         .flatten();
     }
     tx.commit().await?;
+    for run in commands {
+        crate::own_computer::cancelled(user, run).await;
+    }
     if let Some(look) = look {
         crate::look::called_off(&row, &look.0).await;
     }
     Ok(Json(json!({"ok":true})))
+}
+
+/// A run that still waits ends as with „Durchlauf stoppen“. One that only waits for work is a run that works, and stays
+/// as it is, unless something of it or of that work asks her. Returns those that had started commands on a computer.
+async fn stop_waiting(tx: &mut RequestTransaction, turns: &[Uuid]) -> Result<Vec<Uuid>, ApiError> {
+    let waiting: Vec<SqlJson<Value>> = sqlx::query_scalar(concat!(
+        "SELECT to_jsonb(t) FROM tasks t WHERE t.id=ANY($1) AND t.actor_id=lumen_uid() AND t.state='waiting_approval' AND (NOT ",
+        crate::task_read::waits_for_part!("t"),
+        " OR EXISTS(SELECT 1 FROM tasks p WHERE p.id IN (SELECT lumen_family(t.id)) AND p.id<>t.id AND p.state='waiting_approval') OR EXISTS(SELECT 1 FROM assistant_tool_calls c WHERE c.task_id=t.id AND c.actor_id=lumen_uid() AND c.decision_state='pending') OR EXISTS(SELECT 1 FROM infrastructure_proposals p WHERE p.task_id=t.id AND p.user_id=lumen_uid() AND p.state='pending')) ORDER BY t.created,t.id"
+    ))
+    .bind(turns)
+    .fetch_all(tx.connection())
+    .await?;
+    let mut commands = vec![];
+    for SqlJson(run) in waiting {
+        let id = run["id"]
+            .as_str()
+            .and_then(|v| v.parse().ok())
+            .ok_or_else(invalid)?;
+        let owner = crate::photo_publish::owner(&run)?;
+        if crate::task_control::cancel(tx, &owner, id).await? {
+            commands.push(id);
+        }
+    }
+    Ok(commands)
+}
+
+/// Declines what these turns still ask her. Of a run that is over that is everything: nothing goes on, her no is all of
+/// it. Of one that still works it is the steps it holds, its plans, its requests to the vault and its suggestions, and
+/// it works on. What she is just answering is left to that answer.
+async fn decline_open(tx: &mut RequestTransaction, turns: &[Uuid]) -> Result<(), ApiError> {
+    let over: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM tasks WHERE id=ANY($1) AND state IN ('completed','failed','cancelled','interrupted')")
+        .bind(turns)
+        .fetch_all(tx.connection())
+        .await?;
+    // A message stays hers to send after its run ended badly.
+    sqlx::query(concat!("UPDATE assistant_tool_calls SET decision_state='declined' WHERE id IN (SELECT c.id FROM assistant_tool_calls c JOIN tasks t ON t.id=c.task_id WHERE t.id=ANY($1) AND c.actor_id=lumen_uid() AND c.decision_state='pending' AND ", crate::access::outlives!("$2"), " FOR UPDATE OF c SKIP LOCKED)"))
+        .bind(&over)
+        .bind(crate::tool_contract::on_yes())
+        .execute(tx.connection())
+        .await?;
+    sqlx::query("UPDATE vault_use_requests SET state='declined' WHERE id IN (SELECT id FROM vault_use_requests WHERE task_id=ANY($1) AND user_id=lumen_uid() AND state='pending' FOR UPDATE SKIP LOCKED)")
+        .bind(turns)
+        .execute(tx.connection())
+        .await?;
+    let revoked: Vec<SqlJson<Value>> = sqlx::query_scalar("UPDATE proposals SET before=jsonb_set(before,'{decision}',jsonb_build_object('action','revoked','at',now())),state='revoked' WHERE id IN (SELECT id FROM proposals WHERE task_id=ANY($1) AND state='pending' FOR UPDATE SKIP LOCKED) RETURNING to_jsonb(proposals)")
+        .bind(turns)
+        .fetch_all(tx.connection())
+        .await?;
+    for SqlJson(proposal) in revoked {
+        let owner = crate::photo_publish::owner(&proposal)?;
+        crate::drive_edit::event(tx, &owner, "proposal.revoked", json!({"id":proposal["id"]}))
+            .await?;
+    }
+    // Held steps and plans of a run (`acts::stopped`), and its notice that it needs her (`acts::over`).
+    let asking: Vec<Uuid> = sqlx::query_scalar("SELECT unnest($2::uuid[]) UNION SELECT task_id FROM acts WHERE task_id=ANY($1) AND user_id=lumen_uid() AND state='proposed' UNION SELECT task_id FROM infrastructure_proposals WHERE task_id=ANY($1) AND user_id=lumen_uid() AND state='pending'")
+        .bind(turns)
+        .bind(&over)
+        .fetch_all(tx.connection())
+        .await?;
+    for run in asking {
+        crate::acts::stopped(tx, run).await?;
+        crate::acts::over(tx, Some(run)).await?;
+    }
+    Ok(())
 }
 
 pub(crate) async fn begin(

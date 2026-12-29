@@ -234,7 +234,7 @@ async fn apply(
             .await?;
         json!({"deleted":true})
     } else {
-        let rows=sqlx::query("SELECT id,family,(data_owner).user_id AS owner,(data_owner).project_id AS project FROM files f WHERE id=ANY($1) AND f.current AND f.purpose='user' AND f.mime=ANY($2) AND NOT f.trashed AND lumen_photo_contains(f.data_owner,f.folder_id)").bind(ids).bind(mimes()).fetch_all(tx.connection()).await?;
+        let rows=sqlx::query("SELECT id,family,(data_owner).user_id AS owner,(data_owner).project_id AS project FROM files f WHERE id=ANY($1) AND f.current AND f.purpose='user' AND f.mime=ANY($2) AND NOT f.trashed AND f.folder_id=ANY(ARRAY(SELECT lumen_photo_folders()))").bind(ids).bind(mimes()).fetch_all(tx.connection()).await?;
         if rows.len() != ids.iter().collect::<std::collections::HashSet<_>>().len() {
             return Err(ApiError(
                 StatusCode::NOT_FOUND,

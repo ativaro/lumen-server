@@ -47,7 +47,7 @@ pub async fn status(
         .begin(&headers, &Method::GET, Scope::Area("drive"))
         .await?;
     let enabled = enabled(&mut tx).await?;
-    let rows=sqlx::query_scalar::<_,SqlJson<Value>>("SELECT jsonb_build_object('state',CASE WHEN p.reader=3 AND p.resume->'revision'=to_jsonb(f.revision) THEN p.state ELSE 'queued' END,'count',count(*),'bytes',coalesce(sum(p.bytes),0)) FROM files f LEFT JOIN document_preparations p ON p.file_id=f.id WHERE f.current AND NOT f.trashed AND f.purpose='user' AND NOT lumen_photo_contains(f.data_owner,f.folder_id) GROUP BY CASE WHEN p.reader=3 AND p.resume->'revision'=to_jsonb(f.revision) THEN p.state ELSE 'queued' END")
+    let rows=sqlx::query_scalar::<_,SqlJson<Value>>("SELECT jsonb_build_object('state',CASE WHEN p.reader=3 AND p.resume->'revision'=to_jsonb(f.revision) THEN p.state ELSE 'queued' END,'count',count(*),'bytes',coalesce(sum(p.bytes),0)) FROM files f LEFT JOIN document_preparations p ON p.file_id=f.id WHERE f.current AND NOT f.trashed AND f.purpose='user' AND (f.folder_id=ANY(ARRAY(SELECT lumen_photo_folders()))) IS NOT TRUE GROUP BY CASE WHEN p.reader=3 AND p.resume->'revision'=to_jsonb(f.revision) THEN p.state ELSE 'queued' END")
         .fetch_all(tx.connection()).await?;
     tx.commit().await?;
     Ok(Json(
@@ -169,7 +169,7 @@ pub async fn prepared(
     let id = crate::drive_edit::id(row, "id")?.ok_or_else(invalid)?;
     let version = row["version"].as_i64().ok_or_else(invalid)?;
     let value:Option<SqlJson<Value>> =
-        sqlx::query_scalar("SELECT s.payload FROM document_sections s JOIN document_preparations p ON p.file_id=s.file_id WHERE p.resume->>'format'=$6 AND s.file_id=$1 AND s.offset_start=$2 AND p.reader=$3 AND p.version=$4 AND p.sha256 IS NOT DISTINCT FROM $5")
+        sqlx::query_scalar("SELECT s.payload FROM document_sections s JOIN document_preparations p ON p.file_id=s.file_id WHERE p.resume->>'format'=$6 AND s.file_id=$1 AND s.offset_start=$2 AND p.reader=$3 AND p.version=$4 AND p.sha256 IS NOT DISTINCT FROM $5 AND (p.resume->'again' IS NULL OR s.offset_start<p.next_offset OR (p.next_offset=0 AND p.resume->'again'='true'::jsonb))")
             .bind(id).bind(offset as i32).bind(VERSION).bind(version as i32).bind(row["sha256"].as_str()).bind(format).fetch_optional(tx.connection()).await?;
     Ok(value.map(|v| v.0))
 }
@@ -242,7 +242,9 @@ pub async fn content(
     } else {
         None
     };
-    let (cached, resume) = crate::document_source::cached(&row, reading.format, offset, page);
+    let languages = crate::text_languages::of_file(tx.connection(), &row).await?;
+    let (cached, resume) =
+        crate::document_source::cached(&row, reading.format, offset, page, &languages);
     let parsed = if let Some(value) = prepared.or(cached) {
         Ok(value)
     } else {
@@ -250,7 +252,7 @@ pub async fn content(
         tx.commit().await?;
         let wait = crate::waiting::WAIT;
         let parsed = crate::document_source::extract(
-            &db, location, &row, &reading, offset, page, resume, wait,
+            &db, location, &row, &reading, offset, page, resume, wait, &languages,
         )
         .await;
         tx = db

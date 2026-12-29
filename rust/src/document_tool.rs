@@ -272,6 +272,7 @@ async fn picture(
     let receipt = crate::own_computer::receipt(proof)?;
     let computer = crate::file_transfer::computer(&mut call, receipt, task, "").await??;
     let (name, arguments) = (call.name.clone(), call.arguments.clone());
+    let languages = crate::text_languages::of_person(&mut call.request).await?;
     // Nothing stays locked while the computer answers.
     call.finish().await?;
     let (root, output) = tokio::task::spawn_blocking(crate::file_content::scratch)
@@ -311,6 +312,7 @@ async fn picture(
         &root,
         &mut place,
         false,
+        &languages,
     )
     .await
     .map_err(Error::Decoder)?;
@@ -482,7 +484,9 @@ pub(crate) async fn execute(
     };
     // What is kept from one call to the next, the place in a long file too, is this person's own.
     row["reader"] = json!(call.request.session.id);
-    let (cached, resume) = document_source::cached(&row, reading.format, args.offset, args.page);
+    let languages = crate::text_languages::of_file(call.request.connection(), &row).await?;
+    let (cached, resume) =
+        document_source::cached(&row, reading.format, args.offset, args.page, &languages);
     let location =
         if prepared.is_none() && cached.is_none() && (reading.supported || reading.format == "wav")
         {
@@ -504,6 +508,7 @@ pub(crate) async fn execute(
             args.page,
             resume,
             wait,
+            &languages,
         )
         .await
     } else {

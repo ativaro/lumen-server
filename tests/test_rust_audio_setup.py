@@ -121,6 +121,24 @@ def test_speech_model_is_installed_only_with_its_exact_size_and_digest(upstream)
     assert missing.status_code == 503 and "fehlt im Server-Image" in missing.json()["detail"]
 
 
+def test_a_worker_that_may_not_use_enough_memory_is_offered_no_voice(upstream, monkeypatch):
+    """The Compose limit of the worker decides it before anything is downloaded."""
+    monkeypatch.setenv("LUMEN_WORKER_MEMORY", "4g")
+    plain = "Die Sprachausgabe geht auf diesem Server noch nicht: Lumen darf hier weniger als die nötigen 6 GB Arbeitsspeicher nutzen."
+    owner, _ = admin()
+    status = owner.get("/api/voice/status").json()
+    assert (status["resources"], status.get("lacks"), status.get("setting")) == (False, plain, "LUMEN_WORKER_MEMORY"), status
+    refused = owner.post("/api/voice/setup", json={})
+    assert refused.status_code == 409 and refused.json()["detail"] == plain, refused.text
+    assert upstream["hits"] == []
+    root = Path(__file__).resolve().parents[1]
+    for name in ("compose.yaml", "deploy/container/compose.yaml"):
+        assert "    LUMEN_WORKER_MEMORY: ${LUMEN_WORKER_MEMORY:-4g}\n" in (root / name).read_text(), name
+    monkeypatch.setenv("LUMEN_WORKER_MEMORY", "6144m")
+    status = owner.get("/api/voice/status").json()
+    assert (status["resources"], status["lacks"], status["setting"]) == (True, None, None), status
+
+
 def test_speech_setup_leaves_the_routine_clock_its_lock(upstream):
     """It holds its lock during the whole download: on the clock's key no routine and no wake would start."""
     owner, _ = admin()

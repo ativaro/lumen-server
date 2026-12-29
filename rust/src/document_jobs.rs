@@ -30,6 +30,7 @@ pub(crate) async fn prepare(
         source.resume.clone(),
         // A job does not stand in line: a busy reader puts it back for later.
         std::time::Duration::ZERO,
+        &source.languages,
     )
     .await;
     // A page, or the whole reading, that ran out of its time is tried again later, a bounded number of times

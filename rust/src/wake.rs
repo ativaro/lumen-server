@@ -995,6 +995,45 @@ async fn followed_expiry(
         .bind(previous).bind(crate::acts::WITHDRAWN).fetch_one(tx.connection()).await?)
 }
 
+/// The conversation of `turn`, the chain its wake carries on and whether an automation step began it: nothing where an
+/// answer to its held changes cannot continue it (`allowed`).
+async fn answerable(
+    tx: &mut RequestTransaction,
+    turn: Uuid,
+    automation: bool,
+) -> Result<Option<(Uuid, Json<Vec<String>>, bool)>, ApiError> {
+    Ok(sqlx::query_as(
+        "SELECT t.conversation_id,coalesce(t.engine_trace->'automation_origin','[]'::jsonb),
+            EXISTS(SELECT 1 FROM code_block_runs b WHERE b.owner_id=lumen_uid()
+                AND b.value->'steps' @> jsonb_build_array(jsonb_build_object('task_id',root.id)))
+         FROM tasks t JOIN tasks root ON root.id=t.conversation_id AND root.data_owner=t.data_owner
+         WHERE t.id=$1 AND t.actor_id=lumen_uid() AND (t.data_owner).user_id=lumen_uid()
+           AND (t.data_owner).project_id IS NULL AND t.state<>'cancelled' AND NOT t.conversation_deleted
+           AND ($2 OR coalesce((SELECT l.state<>'cancelled' FROM tasks l
+                 WHERE l.conversation_id=t.conversation_id AND l.kind='assistant'
+                   AND NOT EXISTS(SELECT 1 FROM tasks c WHERE c.parent_id=l.id)
+                 ORDER BY l.created DESC,l.id DESC LIMIT 1),true))
+           AND NOT EXISTS(SELECT 1 FROM chat_runs c WHERE c.task_id=t.id
+                 AND (c.message_id IS NOT NULL OR lumen_chat_since(c.chat_id) IS NULL))")
+        .bind(turn)
+        .bind(automation)
+        .fetch_optional(tx.connection())
+        .await?)
+}
+
+/// Whether her answer to what this turn holds now will continue the conversation by itself (`allowed`), so that the run
+/// asks for no message and promises none that will not come.
+pub(crate) async fn goes_on(tx: &mut RequestTransaction, turn: Uuid) -> Result<bool, ApiError> {
+    let Some((conversation, _, in_step)) = answerable(tx, turn, false).await? else {
+        return Ok(false);
+    };
+    let step = in_step
+        && crate::code_flow::turns(tx, conversation)
+            .await?
+            .contains(&turn);
+    Ok(step || card_current(tx, conversation).await?)
+}
+
 /// Tell the conversation once all its held changes have settled. A stopped answer, a deleted
 /// conversation, a shared question or a chat she left cannot be continued. Her private chat
 /// window stays private. Only the automation's own tick continues its step, after recording
@@ -1016,24 +1055,7 @@ pub(crate) async fn allowed(
     // A person may ask her own question in a step's conversation. Only the turns
     // the automation follows belong to it, even after a pause, failure or change of cursor.
     let automation = answer == Answer::Automation;
-    let conversation: Option<(Uuid, Json<Vec<String>>, bool)> = sqlx::query_as(
-        "SELECT t.conversation_id,coalesce(t.engine_trace->'automation_origin','[]'::jsonb),
-            EXISTS(SELECT 1 FROM code_block_runs b WHERE b.owner_id=lumen_uid()
-                AND b.value->'steps' @> jsonb_build_array(jsonb_build_object('task_id',root.id)))
-         FROM tasks t JOIN tasks root ON root.id=t.conversation_id AND root.data_owner=t.data_owner
-         WHERE t.id=$1 AND t.actor_id=lumen_uid() AND (t.data_owner).user_id=lumen_uid()
-           AND (t.data_owner).project_id IS NULL AND t.state<>'cancelled' AND NOT t.conversation_deleted
-           AND ($2 OR coalesce((SELECT l.state<>'cancelled' FROM tasks l
-                 WHERE l.conversation_id=t.conversation_id AND l.kind='assistant'
-                   AND NOT EXISTS(SELECT 1 FROM tasks c WHERE c.parent_id=l.id)
-                 ORDER BY l.created DESC,l.id DESC LIMIT 1),true))
-           AND NOT EXISTS(SELECT 1 FROM chat_runs c WHERE c.task_id=t.id
-                 AND (c.message_id IS NOT NULL OR lumen_chat_since(c.chat_id) IS NULL))")
-        .bind(turn)
-        .bind(automation)
-        .fetch_optional(tx.connection())
-        .await?;
-    let Some((conversation, Json(chain), in_step)) = conversation else {
+    let Some((conversation, Json(chain), in_step)) = answerable(tx, turn, automation).await? else {
         return Ok(());
     };
     let step = in_step

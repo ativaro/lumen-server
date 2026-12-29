@@ -358,6 +358,7 @@ pub(crate) async fn decode(
     root: &Path,
     place: &mut DocumentPlace,
     whole: bool,
+    languages: &crate::text_languages::Languages,
 ) -> Result<Value, &'static str> {
     if page.is_some_and(|p| p == 0 || offset != 0 || !matches!(format, "pdf" | "image")) {
         return Err("parse_failed");
@@ -411,7 +412,8 @@ pub(crate) async fn decode(
             "argv": [binary, mode, format, folder, position],
             // One thread for Tesseract: two readings run side by side on the two CPUs of a pod.
             "env": {"HOME": folder, "TMPDIR": folder, "MAGICK_TEMPORARY_PATH": folder,
-                "LANG": "C.UTF-8", "PATH": "/usr/bin:/bin", "OMP_THREAD_LIMIT": "1"},
+                "LANG": "C.UTF-8", "PATH": "/usr/bin:/bin", "OMP_THREAD_LIMIT": "1",
+                "LUMEN_OCR_LANGUAGES": languages.as_str()},
             "parent": std::process::id(),
             "chdir": true,
             "limits": {"memory": 1536u64 << 20, "file": 32u64 << 20, "cpu": 120},
@@ -583,11 +585,10 @@ pub async fn read(
     request: Request,
 ) -> Result<Response, ApiError> {
     let headers = request.headers().clone();
-    database
-        .begin_device(&headers, "drive")
-        .await?
-        .commit()
-        .await?;
+    let mut tx = database.begin_device(&headers, "drive").await?;
+    // A file of the desktop is read in the languages of the device's person.
+    let languages = crate::text_languages::of_person(&mut tx).await?;
+    tx.commit().await?;
     let Query(input) =
         Query::<Input>::try_from_uri(request.uri()).map_err(|_| crate::api::invalid())?;
     let format = format(&input.format)?.to_owned();
@@ -667,6 +668,7 @@ pub async fn read(
         &root,
         &mut place,
         false,
+        &languages,
     )
     .await;
     drop(place);

@@ -250,6 +250,7 @@ pub mod task_create;
 pub mod task_read;
 pub mod task_sources;
 pub mod telemetry;
+pub mod text_languages;
 mod tls_pin;
 pub mod tool;
 pub mod tool_approval;
@@ -345,6 +346,7 @@ pub mod devices_registry;
 mod code_tools; // r24: Code automation tools of the assistant and paired MCP
 pub mod coderun;
 use lumen_computer_files as computer_files; // one shared implementation for both computers
+mod computer_browser; // the browser she operates herself on Lumen's computer
 pub mod device_actions;
 pub mod device_management;
 mod file_transfer; // a file from one of the person's places to another

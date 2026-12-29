@@ -59,7 +59,7 @@ use sqlx::{Postgres, QueryBuilder, types::Json as SqlJson};
 use std::collections::HashMap;
 use uuid::Uuid;
 
-pub const CATALOG: &str = "f.current AND f.purpose='user' AND f.mime=ANY($2) AND lumen_photo_contains(f.data_owner,f.folder_id)";
+pub const CATALOG: &str = "f.current AND f.purpose='user' AND f.mime=ANY($2) AND f.folder_id=ANY(ARRAY(SELECT lumen_photo_folders()))";
 pub const ANALYSIS_MODEL: &str = "dlib-resnet-v1-siglip2-b16-224-v1";
 pub const CATEGORIES: &[&str] = &[
     "pet",

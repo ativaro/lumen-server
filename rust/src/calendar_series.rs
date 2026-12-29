@@ -372,6 +372,23 @@ pub(crate) async fn apply(
         }
         values["_exceptions"] = mapped;
         values["_series_parent"] = json!(id);
+        // From her first time on the whole series goes on in the new row, and the invitation it came from with it.
+        // Somebody else's change leaves it with her: the new row is theirs. It stays, too, once she has sent from this
+        // row: what goes out is numbered by the row's revisions, which start over in a new one.
+        if creator
+            && sequence == 1
+            && payload["_sequence"].is_null()
+            && let Some(invitation) = payload
+                .as_object_mut()
+                .and_then(|v| v.remove("_invitation"))
+        {
+            values["_invitation"] = invitation;
+        }
+        // The later half of her own Termin of a meeting is still hers of that meeting. Who splits another's is the
+        // creator of the new half, and it is none of theirs.
+        if creator && spec["_meeting"].is_object() {
+            values["_meeting"] = spec["_meeting"].clone();
+        }
         if body.action == "cancel" {
             values["_trashed"] = json!(true);
         }

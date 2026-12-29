@@ -94,9 +94,10 @@ export function ToolActivity({ task, expanded = false, tools, openPart }: { task
     </ul>}
     <ol aria-label={tr("Werkzeugverlauf")}>
       {[...groups].map(([name, steps]) => {
-        const completed = steps.filter(row => row.state === "completed" && row.source !== "engine" && !["proposed", "declined", "withdrawn", "expired", "failed", "uncertain", "executing", "partly"].includes(row.step ?? "")).length;
+        const completed = steps.filter(row => row.state === "completed" && row.source !== "engine" && !["proposed", "allowed", "declined", "withdrawn", "expired", "failed", "uncertain", "executing", "partly"].includes(row.step ?? "")).length;
         const reported = steps.filter(row => row.state === "completed" && row.source === "engine").length;
         const waiting = steps.filter(row => row.step === "proposed").length;
+        const allowed = steps.filter(row => row.step === "allowed").length;
         const declined = steps.filter(row => row.step === "declined").length;
         const withdrawn = steps.filter(row => row.step === "withdrawn").length;
         const expired = steps.filter(row => row.step === "expired").length;
@@ -104,11 +105,12 @@ export function ToolActivity({ task, expanded = false, tools, openPart }: { task
         const unclear = steps.filter(unclearRow).length;
         const failures = steps.filter(row => failedRow(row) && !unclearRow(row)).length;
         const queued = steps.filter(row => row.state === "queued").length;
-        const pending = steps.length - completed - reported - failures - unclear - waiting - declined - withdrawn - expired - partly;
+        const pending = steps.length - completed - reported - failures - unclear - waiting - allowed - declined - withdrawn - expired - partly;
         const working = active && pending > 0;
         const Icon = working ? LoaderCircle : failures || pending || unclear || waiting || partly ? CircleAlert : Check;
         const statuses = [
           completed ? `${tr("Ausgeführt")}: ${completed}` : "",
+          allowed ? `${tr("Erlaubt")}: ${allowed}` : "",
           partly ? `${tr("Teilweise erledigt")}: ${partly}` : "",
           waiting ? `${tr("Wartet auf Erlaubnis")}: ${waiting}` : "",
           declined ? `${tr("Abgelehnt")}: ${declined}` : "",
@@ -125,7 +127,7 @@ export function ToolActivity({ task, expanded = false, tools, openPart }: { task
           <div><strong>{tr(steps[0].label || "Serverwerkzeug")}</strong><small>{statuses}</small>
             <details className="tool-evidence"><summary>{tr("Ausführungsbelege")}</summary><ul>
               {steps.map(step => <li key={step.id}>
-                <span>{tr(step.source === "engine" ? "Laufzeitmeldung" : "Serverbeleg")} · {tr(unclearRow(step) ? "Ergebnis unklar" : step.step === "proposed" ? "Wartet auf Erlaubnis" : step.step === "declined" ? "Abgelehnt" : step.step === "withdrawn" ? "Zurückgezogen" : step.step === "expired" ? "Abgelaufen" : step.step === "partly" ? "Teilweise erledigt" : failedRow(step) ? "Fehlgeschlagen" : step.state === "completed" ? "Werkzeug abgeschlossen" : active ? step.state === "queued" ? "Wird vorbereitet" : "Lumen arbeitet" : "Ergebnis prüfen")}</span>
+                <span>{tr(step.source === "engine" ? "Laufzeitmeldung" : "Serverbeleg")} · {tr(unclearRow(step) ? "Ergebnis unklar" : step.step === "proposed" ? "Wartet auf Erlaubnis" : step.step === "allowed" ? "Erlaubt" : step.step === "declined" ? "Abgelehnt" : step.step === "withdrawn" ? "Zurückgezogen" : step.step === "expired" ? "Abgelaufen" : step.step === "partly" ? "Teilweise erledigt" : failedRow(step) ? "Fehlgeschlagen" : step.state === "completed" ? "Werkzeug abgeschlossen" : active ? step.state === "queued" ? "Wird vorbereitet" : "Lumen arbeitet" : "Ergebnis prüfen")}</span>
                 {step.created && <time dateTime={step.created}>{new Date(step.created).toLocaleTimeString(locale(), { hour: "2-digit", minute: "2-digit", second: "2-digit" })}</time>}
               </li>)}
             </ul></details>

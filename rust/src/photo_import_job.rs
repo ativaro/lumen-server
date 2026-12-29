@@ -59,7 +59,7 @@ async fn check(
 pub(crate) async fn summary(tx: &mut RequestTransaction, task: &Value) -> Result<String, ApiError> {
     let identity = id(task, "photo_import_id")?;
     let counts:Json<Value>=sqlx::query_scalar("SELECT coalesce(jsonb_object_agg(state,n),'{}'::jsonb) FROM (SELECT state,count(*) AS n FROM photo_import_items WHERE import_id=$1 GROUP BY state) x").bind(identity).fetch_one(tx.connection()).await?;
-    let pending:i64=sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT count(DISTINCT i.file_id) FROM photo_import_items i JOIN files f ON f.id=i.file_id LEFT JOIN photos p ON p.file_id=f.id WHERE i.import_id=$2 AND {} AND p.file_id IS NULL",crate::photo_catalog::ELIGIBLE))).bind(crate::photo_catalog::mimes()).bind(identity).fetch_one(tx.connection()).await?;
+    let pending:i64=sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT count(DISTINCT i.file_id) FROM photo_import_items i JOIN files f ON f.id=i.file_id LEFT JOIN photos p ON p.file_id=f.id WHERE i.import_id=$2 AND {} AND p.file_id IS NULL",crate::photo_catalog::LISTED))).bind(crate::photo_catalog::mimes()).bind(identity).fetch_one(tx.connection()).await?;
     let n = |k: &str| counts.0[k].as_i64().unwrap_or(0);
     Ok(format!(
         "Fotoimport: {} übernommen, {} bereits vorhanden, {} übersprungen, {} fehlgeschlagen; {pending} Vorschauen noch offen. Der Importbericht bleibt in Lumen Fotos verfügbar.",
@@ -263,7 +263,7 @@ async fn process(input: Input) -> Result<Value, ApiError> {
     let (mut tx, _) = db
         .begin_photo_publication(input.task, input.generation, None)
         .await?;
-    let pending:Vec<Uuid>=sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT DISTINCT i.file_id FROM photo_import_items i JOIN files f ON f.id=i.file_id LEFT JOIN photos p ON p.file_id=f.id WHERE i.import_id=$2 AND {} AND p.file_id IS NULL LIMIT 10000",crate::photo_catalog::ELIGIBLE))).bind(crate::photo_catalog::mimes()).bind(identity).fetch_all(tx.connection()).await?;
+    let pending:Vec<Uuid>=sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT DISTINCT i.file_id FROM photo_import_items i JOIN files f ON f.id=i.file_id LEFT JOIN photos p ON p.file_id=f.id WHERE i.import_id=$2 AND {} AND p.file_id IS NULL LIMIT 10000",crate::photo_catalog::LISTED))).bind(crate::photo_catalog::mimes()).bind(identity).fetch_all(tx.connection()).await?;
     tx.commit().await?;
     for file in pending {
         check(

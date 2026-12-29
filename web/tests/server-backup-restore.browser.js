@@ -23,7 +23,7 @@ async (page, capture) => {
       // Once empty, as a store may answer: the next try lists the snapshots.
       if(body.action==='list'&&empty){empty=false;return route.fulfill({json:[]});}
       if(body.action==='list')return route.fulfill({json:[{id,time:'2026-12-28T02:00:00Z',size:4294967296,missing:1,version:'1.2',compatible:true},
-        {id:other,time:'2026-12-27T02:00:00Z',size:4294967296,missing:0,version:'1.2',compatible:true},
+        {id:other,time:'2026-12-27T02:00:00Z',size:4294967296,missing:0,version:'1.2',compatible:true,left:['proton']},
         {id:'5'.repeat(64),time:'2026-12-26T02:00:00Z',size:4294967296,missing:0,version:'1.3',compatible:false}]});
       if(body.action==='details'&&[id,other].includes(body.id)){asked.push(body.id);return route.fulfill({json:body.id===id?['Reiseplan.pdf']:[]});}
       if(body.action!=='restore'||body.id!==id)throw Error('Wrong selection');
@@ -41,6 +41,8 @@ async (page, capture) => {
   if(sentCookie)throw Error('Old session sent');
   const notice=page.getByText('Zum Zurückholen aus einer Sicherung muss der Update-Dienst laufen. Sobald er läuft, erscheint die Auswahl hier.');
   await notice.waitFor();
+  // Whoever wants to restore is not told to create an account first.
+  await page.getByText('Willst du eine Sicherung zurückholen, dann lege keines an.').waitFor();
   const above=await button('Konto erstellen').boundingBox();
   if((await notice.boundingBox()).y-above.y-above.height<8)throw Error('Notice sticks to the button');
   // Nobody gets stuck here: the command is one tap away and shown only then.
@@ -49,6 +51,14 @@ async (page, capture) => {
   await page.locator('.restore-wait summary').click();
   await command.waitFor();
   available=true;
+  await button('Aus einer Sicherung zurückholen').waitFor();
+  for(const theme of ['graphite','atelier']) for(const width of [1440,390]){
+    await page.setViewportSize({width,height:920});
+    await page.evaluate(t=>{document.documentElement.dataset.theme=t},theme);
+    await page.waitForTimeout(350);
+    if(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth))throw Error('Clipped setup');
+    if(capture)await capture('setup-'+theme+'-'+width);
+  }
   await button('Aus einer Sicherung zurückholen').press('Enter');
   if(page.url().includes(token))throw Error('Setup fragment remained');
   await button('Angaben abtippen').click();
@@ -61,6 +71,7 @@ async (page, capture) => {
   await page.getByText('Kein lesbarer Stand gefunden. Versuche es noch einmal. Bleibt die Liste leer, prüfe, ob du das richtige Blatt gewählt hast.').waitFor();
   await button('Stände anzeigen').click();
   await page.getByText(/Lücken.*1/).waitFor();
+  await page.getByText('Die Proton-Verbindung kommt nicht mit. Verbinde Proton nach dem Zurückholen neu.',{exact:true}).waitFor();
   // A newer snapshot needs a newer server, and an account would make this one refuse the restore: host commands.
   if((await page.locator('.restore-form code').innerText()).split('\n').join('|')!=='check|download|install|link'.split('|').map(s=>'sudo /srv/lumen/lumen '+(s==='link'?s:'updates '+s)).join('|'))throw Error('Host commands');
   await page.getByText(/sudo \/srv\/lumen\/lumen link/).waitFor();
@@ -70,6 +81,7 @@ async (page, capture) => {
   await page.getByText('Reiseplan.pdf').waitFor();
   await page.getByText('Das fehlt oder ist beschädigt').waitFor();
   await button('Jetzt zurückholen').waitFor();
+  await page.getByText('Fehlen Speicherorte in diesem Stand oder reicht der Platz nicht für ihre Dateien, holt Lumen alles andere zurück. Diese Speicherorte brauchen dann weiter ihren Bucket oder Ordner.',{exact:true}).waitFor();
   if(starts)throw Error('Missing confirmation');
   for(const theme of ['graphite','atelier']) for(const width of [1440,390]){
     await page.setViewportSize({width,height:920});
@@ -111,6 +123,7 @@ async (page, capture) => {
   ready=true;running=false;
   await button('Anmelden').waitFor();
   ready=false;await page.goto(origin+'/?lang=en#setup='+token);
+  await page.getByText('If you want to restore a backup, do not create one.').waitFor();
   await button('Restore from a backup').click();
   await button('Enter details manually').waitFor();
   for(const name of ['Destination','Snapshot'])await page.locator('.restore-steps').getByText(name).waitFor();

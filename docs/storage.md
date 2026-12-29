@@ -125,13 +125,15 @@ Access keys are encrypted with the existing server secret and never returned thr
 
 ## Backups, capacity and recovery
 
-The external backup connection provides the [restic REST protocol](https://restic.readthedocs.io/en/stable/100_references.html#rest-backend). The desktop keeps its previous device credentials; S3 keys do not leave the server. Deleting stays limited to restic locks, existing backup blocks cannot be overwritten. `LUMEN_BACKUP_QUOTA_BYTES` applies per device repository, by default 100 GiB. The user file quota `LUMEN_USER_QUOTA_BYTES` is by default 10 GiB and does not show any physical capacity. A larger target does not raise it automatically.
+The external backup connection provides the [restic REST protocol](https://restic.readthedocs.io/en/stable/100_references.html#rest-backend). The desktop keeps its previous device credentials. S3 keys do not leave the server. Deleting stays limited to restic locks, existing backup blocks cannot be overwritten. `LUMEN_BACKUP_QUOTA_BYTES` applies per device repository, by default 100 GiB.
+
+Files have no per-account quota by default. To set one, give `LUMEN_USER_QUOTA_BYTES` (in bytes) to both `api` and `worker`; with Docker, add it to `environment` of both in [`compose.override.yaml`](server-updates.md#your-own-composeoverrideyaml). The storage target's budget and the disk reserve apply independently.
 
 Direct file uploads stay limited to 64 MiB and backup blocks to 128 MiB. Larger Drive files use the resumable upload in chunks of up to 4 MiB; the logical file limit and the shared intermediate and target storage budget continue to apply. S3 reads are done by ranges: at first and after a position jump 1 MiB, during continuous reading 2 and then 4 MiB. The retained range cache is limited to 4 MiB per stream; transport and caller buffers come on top. The object is not fully loaded into temporary storage for this. The storage assignment itself activates no background sync and no
 automatic migration of existing data. The separately set up Drive synchronization
 remains its own [contract](drive-sync.md).
 
-**For disaster recovery, PostgreSQL including the object catalog, LUMEN_SECRET_KEY and all used storage targets belong together.** External NAS folders/buckets must be backed up separately. The [server backup](server-recovery.md) lists external storage as a gap and covers the local files. On a restore, the same targets, markers and approvals must be available again. External object files are not a restic file system folder that can be read on its own; the server provides them based on the database catalog.
+**For disaster recovery, PostgreSQL including the object catalog, LUMEN_SECRET_KEY and the stored files belong together.** The [server backup](server-recovery.md) saves all of them; the files of S3 and folder targets only for a destination that has them switched on. After a restore of such a snapshot those targets keep their files on the new server and nothing is written to the bucket or folder they came from; [server recovery](server-recovery.md) says when a target comes back as it was instead. A backup made by other means must include external folders and buckets, and restoring it needs the same targets, markers and approvals. External object files are not a restic file system folder that can be read on its own; the server provides them based on the database catalog.
 
 ## Check
 
@@ -246,12 +248,15 @@ more space for a short time; no data is discarded for this.
 One buffered HTTP upload at a time (further ones receive 503), max. 180 seconds.
 Docker logs: 3 × 10 MB per service. Memory ceilings API 1 GiB and worker 4 GiB can be
 adjusted through `LUMEN_API_MEMORY`/`LUMEN_WORKER_MEMORY`; these are limits, not
-reserved RAM and no promise that local language models fit into a small VM.
+reserved RAM and no promise that local language models fit into a small VM. Local speech output
+asks for a worker limit of at least 6 GB; below that Lumen offers no voice and says why.
 
 Lumen's computer (service `code-runtime`) has in Compose 2 GiB of memory and one CPU for all commands together,
 adjustable through `LUMEN_CODE_MEMORY` and `LUMEN_CODE_CPUS`. Measured with a simple local page: about
 60 MiB per open browser, plus once up to about 300 MiB for the program itself; four at once fit into the
-2 GiB. Real web pages can need considerably more. If memory runs short, the kernel ends programs in this
+2 GiB. Real web pages can need considerably more. A browser a person operates herself
+(`lumen_computer_hand_over`, up to one per task) took about 200 MiB in all (PSS) with a simple page; real sign-in
+pages were not measured. If memory runs short, the kernel ends programs in this
 service, including those of other tasks.
 
 **Tasks at the same time:** how many tasks the worker runs at once follows from its memory:
@@ -283,9 +288,10 @@ immediately on the database notification; if it does not arrive, the two-second 
 takes effect.
 
 **Recovery:** keep database catalog, unchanged `LUMEN_SECRET_KEY` and all
-object targets together. The existing server recovery package contains local
-volumes and keys, but no copy of external buckets/NAS. Back up external targets
-separately and mount them identically before putting them back into operation. Key rotation without
+object targets together. The [server backup](server-recovery.md) holds them all
+for a destination that has the files of storage locations switched on.
+A backup made by other means must include external buckets/NAS and mount them
+identically before putting them back into operation. Key rotation without
 re-encryption is not supported. After migration/encrypted writes,
 no rollback to servers before 061: either use a storage-compatible version
 or restore a complete consistent state from before the switch.

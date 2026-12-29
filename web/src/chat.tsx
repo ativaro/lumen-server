@@ -2456,6 +2456,7 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
           </li>)}
         </ul>
         {view.admin && <button className="secondary" onClick={() => void show("add")}>{tr("Person dazu")}</button>}
+        {view.admin && meet.series && <small>{tr("Wer entfernt wird und den Gastlink der sich wiederholenden Besprechung kennt, kommt damit weiter hinein, bis du ihn erneuerst: in der Besprechung unter „Personen“ mit „Link erneuern“.")}</small>}
         <small>{tr("Wer verwaltet: Name, Bild, Projekt, Personen dazu und raus, weitere Verwalter. Alle: schreiben, reagieren, stumm schalten und gehen. Wer neu dazukommt, liest ab seinem Beitritt, wer wiederkommt auch den Verlauf von früher.")}</small>
         <h3>{tr("Gäste")}</h3>
         {!guests.length && <small>{tr("Niemand ohne Konto liest hier mit.")}</small>}

@@ -2,11 +2,11 @@ import {useEffect, useState} from "react";
 import {ArrowLeft, Check, Database, HardDriveDownload} from "lucide-react";
 import {api} from "./api";
 import {tr, locale} from "./i18n";
-import {SheetInput, type Sheet} from "./backup-sheet";
+import {LeftOut, SheetInput, type Sheet} from "./backup-sheet";
 import {bytes} from "./chat-links";
 import {UpdateCommand} from "./update-setup";
 
-type Stand = {id:string; time:string; size:number; missing:number; version:string; compatible:boolean};
+type Stand = {id:string; time:string; size:number; missing:number; version:string; compatible:boolean; left?:string[]};
 type State = {available:boolean; waiting?:boolean; running:boolean; error?:string};
 
 // An empty server has no account to update it with, and with one it is no longer empty.
@@ -74,6 +74,7 @@ function StandDetails({stand,names}:{stand: Stand;names?:string[]}) {
     {stand.missing>0 ? <span className="backup-warning">{names ? tr("Das fehlt oder ist beschädigt") : <>{tr("Lücken")} · {stand.missing}</>}
       {names&&<span>{names.map(item=><small key={item}>{tr(item)}</small>)}</span>}</span>
       : <small>{tr("Keine bekannten Lücken.")}</small>}
+    <LeftOut left={stand.left}/>
   </span>;
 }
 
@@ -126,6 +127,7 @@ function ServerRestore({token,state,close,started}:{token:string;state?:State;cl
           <h3>{tr("Bevor du beginnst")}</h3>
           <ul>
             <li>{tr("Schalte den bisherigen Server ab. Der neue Server muss leer sein und genügend freien Platz haben.")}</li>
+            <li>{tr("Fehlen Speicherorte in diesem Stand oder reicht der Platz nicht für ihre Dateien, holt Lumen alles andere zurück. Diese Speicherorte brauchen dann weiter ihren Bucket oder Ordner.")}</li>
             <li>{tr("Änderungen nach diesem Stand fehlen. Es gelten wieder die Passwörter, Wiederherstellungscodes und Geräte vom Zeitpunkt der Sicherung.")}</li>
             <li>{tr("Geplante Sendungen und Routinen bleiben angehalten. Prüfe sie vor dem nächsten Start.")}</li>
           </ul>

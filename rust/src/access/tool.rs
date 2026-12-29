@@ -806,9 +806,10 @@ fn specification(tool: &str) -> Result<(&'static str, bool, &'static [&'static s
         | "lumen_notification_state"
         | "lumen_notification_remind" => ("notifications", true, &["notifications"]),
         "lumen_wake" | "lumen_subtask" => ("tasks", true, &["tasks"]),
-        "lumen_computer_run" | "lumen_computer_status" | "lumen_computer_stop" => {
-            ("tasks", true, &["tasks"])
-        }
+        "lumen_computer_run"
+        | "lumen_computer_status"
+        | "lumen_computer_stop"
+        | "lumen_computer_hand_over" => ("tasks", true, &["tasks"]),
         // Their places ask for their own grants on top (`file_transfer`).
         "lumen_files_transfer" | "lumen_drive_update" => ("tasks", true, &["tasks"]),
         "lumen_tasks_list"

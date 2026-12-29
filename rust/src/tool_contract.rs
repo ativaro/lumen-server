@@ -639,7 +639,7 @@ mod policy_tests {
                 assert!(spec.get("undo").is_none(), "{name}");
             }
         }
-        assert_eq!(named, 17);
+        assert_eq!(named, 18);
         let nothing = serde_json::json!({});
         assert_eq!(super::undo("lumen_drive_copy", &nothing), Some("file"));
         assert_eq!(super::undo("lumen_drive_edit", &nothing), None);
@@ -693,6 +693,7 @@ mod policy_tests {
                 "lumen_code_control",
                 "lumen_code_prepare",
                 "lumen_code_start",
+                "lumen_computer_hand_over",
                 "lumen_desktop_wake",
                 "lumen_files_transfer",
                 "lumen_inbox_draft",

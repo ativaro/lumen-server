@@ -52,6 +52,7 @@ export function StorageEditor({ target, storage, close, changed }: {
             {!location ? <p>{tr("Verbindungsdetails werden geladen …")}</p> : <dl className="storage-location">
               {target.kind === "s3" ? <>{[["S3-Adresse", location.endpoint], ["Bucket", location.bucket], ["Präfix (optional)", location.prefix || "—"], ["Region", location.region]].map(([label, value]) => <div key={label}><dt>{tr(label)}</dt><dd>{value}</dd></div>)}</> : <div><dt>{tr("Am Server verfügbar")}</dt><dd>{storage.roots.find(r => r.id === location.root)?.name || location.root || target.name}</dd></div>}
             </dl>}
+            {target.held && <p>{tr("Die Dateien dieses Speicherorts liegen seit dem Zurückholen auf diesem Server.")}</p>}
             <p className="muted">{tr("Die Ablage bleibt fest mit vorhandenen Daten verbunden. Für einen anderen Speicherort richte ein neues Ziel ein; Umbenennen verschiebt keine Dateien.")}</p>
           </section>
           <h3>{tr("Speichergrenzen")}</h3>
@@ -61,7 +62,7 @@ export function StorageEditor({ target, storage, close, changed }: {
           <p className="muted">{tr("Das Budget begrenzt neue Schreibvorgänge. Vorhandene Daten werden auch bei einem kleineren Budget nicht gelöscht.")}</p>
           <label className="storage-check"><input name="encryption" type="checkbox" defaultChecked={target.encryption_enabled}/><span>{tr("Zusätzliche Dateiverschlüsselung")}</span></label>
           <p className="muted">{tr("Standardmäßig aus. Gilt für neue Dateien auf diesem Ziel. Bereits verschlüsselte Dateien bleiben geschützt. Tresore und Restic-Backups behalten ihre eigene Verschlüsselung.")}</p>
-          {target.kind === "s3" && <><label className="storage-check"><input type="checkbox" checked={rotate} onChange={e => setRotate(e.target.checked)}/><span>{tr("Zugangsschlüssel erneuern")}</span></label>
+          {target.kind === "s3" && !target.held && <><label className="storage-check"><input type="checkbox" checked={rotate} onChange={e => setRotate(e.target.checked)}/><span>{tr("Zugangsschlüssel erneuern")}</span></label>
             {rotate && <><p>{tr("Beide neuen Schlüssel werden vor dem Speichern geprüft. Ohne Änderung bleiben die gespeicherten Schlüssel erhalten.")}</p><div className="storage-two-fields">
               <label>{tr("Zugriffsschlüssel")}<input name="access_key" type="password" autoComplete="new-password" required maxLength={256}/></label>
               <label>{tr("Geheimer Schlüssel")}<input name="secret_key" type="password" autoComplete="new-password" required maxLength={512}/></label>

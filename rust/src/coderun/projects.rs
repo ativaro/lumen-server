@@ -305,7 +305,8 @@ impl Projects {
     }
 
     fn allocate(state: &mut State) -> Outcome<u16> {
-        loop {
+        // Bounded, as this holds a lock: that many taken in a row means next to none is left.
+        for _ in 0..1000 {
             let port = std::net::TcpListener::bind(("127.0.0.1", 0))?
                 .local_addr()?
                 .port();
@@ -314,6 +315,18 @@ impl Projects {
                 return Ok(port);
             }
         }
+        Err(Failure::value("no free port is left"))
+    }
+
+    /// A port that nothing else of this runtime has until `free`: no project gets it, by name or to connect to. The
+    /// conversations, subtasks and browsers of Lumen's computer take theirs here too (`own_computer`): a command may
+    /// connect to every port of its own, listening or not.
+    pub(crate) fn port(&self) -> Outcome<u16> {
+        Self::allocate(&mut self.state())
+    }
+
+    pub(crate) fn free(&self, port: u16) {
+        self.state().allocated.remove(&port);
     }
 
     fn scope_in(&self, state: &mut State, repo: &Repository) -> Outcome<Scope> {
@@ -1622,6 +1635,20 @@ impl Archive {
         // Each tool part says what the person calls its tool (`tool_contract::label`).
         crate::tool_contract::label_parts(&mut messages);
         Ok(messages)
+    }
+}
+
+#[cfg(test)]
+mod port_tests {
+    use super::*;
+
+    #[test]
+    fn the_search_for_a_free_port_ends_when_none_is_left() {
+        let mut state = State {
+            allocated: (0..=u16::MAX).collect(),
+            ..State::default()
+        };
+        assert!(Projects::allocate(&mut state).is_err());
     }
 }
 

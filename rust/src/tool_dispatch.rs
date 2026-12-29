@@ -315,7 +315,7 @@ fn mode(name: &str) -> (&'static str, u64) {
         // A reading ends, its wait for a place of the reader included, before the tool host gives up on the run's
         // tools (`tool_host::CALL`). A file of Drive or a project, one a chat lets be read and one attached to a mail
         // go through the same reader, in this process: there its bookmark in a long file lasts from call to call.
-        // A mail that is read and a search for checked mails fetch originals to check their sender.
+        // A mail that is read, a search for checked mails and a Wunsch from a mail fetch originals to check the sender.
         "lumen_files_read"
         | "lumen_files_describe"
         | "lumen_project_source_read"
@@ -324,7 +324,8 @@ fn mode(name: &str) -> (&'static str, u64) {
         | "lumen_chat_read"
         | "lumen_inbox_attachment_read"
         | "lumen_inbox_read"
-        | "lumen_inbox_search" => ("tool", 170),
+        | "lumen_inbox_search"
+        | "lumen_infrastructure_wish" => ("tool", 170),
         "lumen_drive_pdf_export" => ("pdf-export", 420),
         "lumen_drive_copy" => ("tool", 260),
         "lumen_inbox_task_create" => ("tool", 100),

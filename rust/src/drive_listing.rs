@@ -188,7 +188,7 @@ pub async fn destinations(
         .collect();
     if !unique.is_empty() {
         // Check all source IDs together; no per-file query for a large selection.
-        let rows=sqlx::query("SELECT (data_owner).user_id AS owner,(data_owner).project_id AS project FROM files WHERE id=ANY($1) AND purpose='user' AND current AND (NOT $2 OR NOT lumen_photo_contains(data_owner,folder_id))")
+        let rows=sqlx::query("SELECT (data_owner).user_id AS owner,(data_owner).project_id AS project FROM files WHERE id=ANY($1) AND purpose='user' AND current AND (NOT $2 OR (folder_id=ANY(ARRAY(SELECT lumen_photo_folders()))) IS NOT TRUE)")
             .bind(&unique).bind(hidden).fetch_all(request.connection()).await?;
         if rows.len() != unique.len() {
             return Err(ApiError(StatusCode::NOT_FOUND, "Datei nicht verfügbar."));

@@ -22,7 +22,7 @@ def run(client, photo):
     task = response.json()
     execute(task["id"])
     done = client.get("/api/tasks/" + task["id"]).json()
-    assert done["state"] == "completed", done
+    assert done["state"] == "completed", done["error"]
     return done
 
 
@@ -32,6 +32,41 @@ def setup(monkeypatch, tmp_path):
     analysis_runtime(monkeypatch, tmp_path, result())
 
 
+def test_two_faces_match_distinct_people_beyond_ten_thousand_visible_faces(monkeypatch, tmp_path):
+    from test_event_read_rule import folder
+
+    monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
+    data = result()
+    data["faces"].append({"box": [0.6, 0.1, 0.2, 0.2], "embedding": [0.02] * 128})
+    analysis_runtime(monkeypatch, tmp_path, data)
+    client, user = account()
+    owner = private_owner(user)
+    seed, trash, outside, photo = [upload(client, owner, f"{name}.png")
+                                  for name in ("Seed", "Trash", "Outside", "New")]
+    first, second, other = uuid4(), uuid4(), uuid4()
+    with connection() as db:
+        db.execute("UPDATE files SET trashed=true WHERE id=%s", (trash["id"],))
+        db.execute("UPDATE files SET folder_id=%s WHERE id=%s", (folder(db, owner), outside["id"]))
+        db.execute("INSERT INTO photo_people(id,data_owner) SELECT unnest(%s::uuid[]),%s",
+                   ([first, second, other], owner))
+        # The many faces of one person must not crowd out the second closest person.
+        db.execute("""INSERT INTO photo_faces(id,data_owner,file_id,person_id,box,embedding)
+                      SELECT gen_random_uuid(),%s,%s,%s,ARRAY[0,0,1,1],array_fill(0.02::real,ARRAY[128])
+                      FROM generate_series(1,10001)""", (owner, seed["id"], first))
+        # A tie goes to the smaller face ID, regardless of insertion order. Better invisible matches lose.
+        ids = sorted(uuid4() for _ in range(5))
+        for face, file, person, value, hidden in [
+            (ids[1], seed, second, 0.01, False), (ids[0], seed, first, 0.01, False),
+            (ids[2], seed, other, 0, True), (ids[3], trash, other, 0, False), (ids[4], outside, other, 0, False),
+        ]:
+            db.execute("""INSERT INTO photo_faces(id,data_owner,file_id,person_id,box,embedding,hidden)
+                          VALUES(%s,%s,%s,%s,ARRAY[0,0,1,1],array_fill(%s::real,ARRAY[128]),%s)""",
+                       (face, owner, file["id"], person, value, hidden))
+    run(client, photo)
+    with connection() as db:
+        matches = db.execute("SELECT person_id FROM photo_faces WHERE file_id=%s ORDER BY box[1]",
+                             (photo["id"],)).fetchall()
+        assert [row["person_id"] for row in matches] == [first, second]
 
 
 def test_merge_is_revision_bound_scoped_and_reader_cannot_analyze(setup, monkeypatch, tmp_path):

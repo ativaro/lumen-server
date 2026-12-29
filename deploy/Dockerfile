@@ -10,7 +10,7 @@ ADD --checksum=sha256:7cb2a09467de032332c743bc967007f016598c66c9c9ebc54a5b66d3d9
 COPY LICENSE ./LICENSE
 COPY rust ./rust
 COPY server/media_models.json server/tool_contract.json server/native_skills.json \
-    server/inbox_templates.json server/code_capabilities.json server/lumen_about.json server/infrastructure_orders.json server/audio_orders.json server/service_directory.json ./server/
+    server/inbox_templates.json server/code_capabilities.json server/lumen_about.json server/infrastructure_orders.json server/audio_orders.json server/service_directory.json server/text_languages.txt ./server/
 COPY server/skills ./server/skills
 COPY server/migrations ./server/migrations
 COPY web/src/en.json ./web/src/en.json
@@ -117,9 +117,11 @@ COPY --from=photo-models /opt/photo-edit-models /opt/photo-edit-models
 FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
 ENV LUMEN_DATA=/data LUMEN_OPENCODE_BIN=/usr/local/bin/opencode
 WORKDIR /app
+# The languages of text recognition, one Debian package each.
+COPY server/text_languages.txt /tmp/text_languages.txt
 RUN printf 'path-exclude=/usr/share/gcc/python/*\npath-exclude=/usr/share/gdb/auto-load/*\n' > /etc/dpkg/dpkg.cfg.d/lumen-no-python && rm -rf /usr/share/gcc/python /usr/share/gdb/auto-load && apt-get -o APT::Update::Error-Mode=any update && apt-get upgrade -y && \
     for package in login passwd; do dpkg --compare-versions "$(dpkg-query -W -f='${Version}' "$package")" ge '1:4.13.1+dfsg1-0+deb12u1' || exit 1; done && \
-    apt-get install -y --no-install-recommends ca-certificates netbase tzdata ripgrep ffmpeg libjxl-tools libavif-bin=0.11.1-* imagemagick-6.q16 tesseract-ocr tesseract-ocr-deu tesseract-ocr-eng fonts-liberation2 fonts-dejavu-core fonts-noto-core && \
+    apt-get install -y --no-install-recommends ca-certificates netbase tzdata ripgrep ffmpeg libjxl-tools libavif-bin=0.11.1-* imagemagick-6.q16 tesseract-ocr $(awk '/^[a-z]/{print "tesseract-ocr-" $1}' /tmp/text_languages.txt | tr _ -) fonts-liberation2 fonts-dejavu-core fonts-noto-core && \
     dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libexpat1)" ge '2.5.0-1+deb12u6' && \
     mkdir -p /usr/local/share/lumen && dpkg-query -W > /usr/local/share/lumen/os-packages.txt && rm -rf /var/lib/apt/lists/*
 COPY --from=drive-tools /build/rust/target/release/lumen-backend /usr/local/bin/lumen-backend

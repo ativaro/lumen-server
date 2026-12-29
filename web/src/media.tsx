@@ -57,7 +57,7 @@ export function Media({
   const [file, setFile] = useState<Recording | null>(null),
     [audio, setAudio] = useState(""),
     [ready, setReady] = useState(false),
-    [voice, setVoice] = useState<{ ready: boolean; resources: boolean }>({
+    [voice, setVoice] = useState<{ ready: boolean; resources: boolean; lacks?: string | null; setting?: string | null }>({
       ready: false,
       resources: false,
     }),
@@ -439,7 +439,9 @@ export function Media({
           <label htmlFor="audio-instruction">{tr("Mit Lumen nacharbeiten")}</label><div><input id="audio-instruction" value={instruction} placeholder={tr("Was soll Lumen aus diesem Inhalt machen?")} disabled={immutable} onChange={event=>setInstruction(event.target.value)}/><button className="primary" disabled={immutable||!instruction.trim()} aria-label={tr("Auftrag an Lumen senden")}><ArrowRight size={18}/></button></div>
         </form>}
         {!meeting&&<details className="audio-voice"><summary><Headphones size={17}/>{tr("Text vertonen")}</summary><p className="muted">{tr("Die Vertonung läuft lokal auf deinem Server weiter.")}</p>
-          {!voice.ready?<><p>{tr(!voice.resources?"Die lokale Sprachausgabe benötigt mindestens 8 GB Server-RAM.":"Einmalig rund 1,5 GB herunterladen. Keine Cloud-Stimme nötig.")}</p>{admin&&<button disabled={busy||!voice.resources} onClick={()=>void run(async()=>{await api("/voice/setup",{});await refresh();})}>{tr("Stimme installieren")}</button>}</>:<div className="inline-actions"><label>{tr("Gesprochene Sprache")}<select aria-label={tr("Gesprochene Sprache")} value={voiceLanguage} disabled={busy} onChange={event=>setVoiceLanguage(event.target.value)}>{[["de","Deutsch"],["en","English"],["fr","Français"],["it","Italiano"],["es","Español"],["pt","Português"],["ru","Русский"],["zh","中文"],["ja","日本語"],["ko","한국어"]].map(([id,name])=><option key={id} value={id}>{name}</option>)}</select></label><button disabled={immutable||!text.trim()||text.length>SPOKEN||!voice.resources} onClick={()=>void run(async()=>{showTask(await submit("/media/speak",{text,language:voiceLanguage}));await refresh();})}>{tr("Text vertonen")}</button></div>}
+          {!voice.ready||!voice.resources?<><p>{tr(voice.lacks??"Einmalig rund 1,5 GB herunterladen. Keine Cloud-Stimme nötig.")}</p>
+            {admin&&voice.setting&&<p className="muted">{tr("Für die Verwaltung: Die Grenze steht in dieser Einstellung der Installation:")} <code>{voice.setting}</code></p>}
+            {admin&&voice.resources&&<button disabled={busy} onClick={()=>void run(async()=>{await api("/voice/setup",{});await refresh();})}>{tr("Stimme installieren")}</button>}</>:<div className="inline-actions"><label>{tr("Gesprochene Sprache")}<select aria-label={tr("Gesprochene Sprache")} value={voiceLanguage} disabled={busy} onChange={event=>setVoiceLanguage(event.target.value)}>{[["de","Deutsch"],["en","English"],["fr","Français"],["it","Italiano"],["es","Español"],["pt","Português"],["ru","Русский"],["zh","中文"],["ja","日本語"],["ko","한국어"]].map(([id,name])=><option key={id} value={id}>{name}</option>)}</select></label><button disabled={immutable||!text.trim()||text.length>SPOKEN} onClick={()=>void run(async()=>{showTask(await submit("/media/speak",{text,language:voiceLanguage}));await refresh();})}>{tr("Text vertonen")}</button></div>}
           {voice.ready&&text.length>SPOKEN&&<p className="muted" role="status">{tr("Vertonen geht bis 18.000 Zeichen.")}</p>}
         </details>}
         <footer className="audio-editor-footer"><span>{tr(record?"Gespeicherter Inhalt":file&&!dirty?"Ton gespeichert":"Entwurf")}{dirty?" · "+tr("Ungespeicherte Änderungen"):""}</span><span>{tr("Persönlicher Lumen Drive")}</span></footer>

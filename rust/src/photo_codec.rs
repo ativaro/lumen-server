@@ -441,6 +441,8 @@ impl Job<'_> {
             // Offline Tesseract with bounded CPU and memory.
             let ocr = program("LUMEN_PHOTO_OCR_BIN")?;
             self.stage("ocr")?;
+            // Named by the worker, for the person who asked.
+            let languages = env::var("LUMEN_OCR_LANGUAGES").map_err(|_| CONFIG)?;
             self.native(
                 "text.txt",
                 &[
@@ -448,7 +450,7 @@ impl Job<'_> {
                     &format!("{dir}/ocr.png"),
                     "stdout",
                     "-l",
-                    "deu+eng",
+                    &languages,
                     "--psm",
                     "3",
                 ],

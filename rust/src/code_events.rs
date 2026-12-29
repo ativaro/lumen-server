@@ -154,7 +154,7 @@ async fn selections(
     match category {
         "file" => {
             let (drive, photos) = file_areas(tx, principal).await?;
-            let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',id,'title',name,'revision',version) FROM files WHERE purpose='user' AND current AND NOT trashed AND CASE WHEN lumen_photo_contains(data_owner,folder_id) THEN $1 ELSE $2 END ORDER BY name,id LIMIT 100")
+            let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',id,'title',name,'revision',version) FROM files WHERE purpose='user' AND current AND NOT trashed AND CASE WHEN folder_id=ANY(ARRAY(SELECT lumen_photo_folders())) THEN $1 ELSE $2 END ORDER BY name,id LIMIT 100")
                 .bind(photos).bind(drive).fetch_all(tx.connection()).await?;
             Ok(rows.into_iter().map(|r| r.0).collect())
         }
@@ -328,7 +328,7 @@ async fn step(
         let (mut folders, mut folder) = (vec![], None);
         if category == "file" {
             let (drive, photos) = file_areas(tx, principal).await?;
-            let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',id,'title',name,'revision',revision) FROM file_folders WHERE NOT trashed AND CASE WHEN lumen_photo_contains(data_owner,id) THEN $1 ELSE $2 END ORDER BY name,id LIMIT 100")
+            let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',id,'title',name,'revision',revision) FROM file_folders WHERE NOT trashed AND CASE WHEN id=ANY(ARRAY(SELECT lumen_photo_folders())) THEN $1 ELSE $2 END ORDER BY name,id LIMIT 100")
                 .bind(photos).bind(drive).fetch_all(tx.connection()).await?;
             folders = rows.into_iter().map(|r| r.0).collect();
             if let Some(id) = q.folder_id {
@@ -339,7 +339,7 @@ async fn step(
                         .cloned()
                         .ok_or(missing("Drive-Ordner nicht verfügbar."))?,
                 );
-                let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',id,'title',name,'revision',version) FROM files WHERE folder_id=$1 AND purpose='user' AND current AND NOT trashed AND CASE WHEN lumen_photo_contains(data_owner,folder_id) THEN $2 ELSE $3 END ORDER BY name,id LIMIT 100")
+                let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',id,'title',name,'revision',version) FROM files WHERE folder_id=$1 AND purpose='user' AND current AND NOT trashed AND CASE WHEN folder_id=ANY(ARRAY(SELECT lumen_photo_folders())) THEN $2 ELSE $3 END ORDER BY name,id LIMIT 100")
                     .bind(id).bind(photos).bind(drive).fetch_all(tx.connection()).await?;
                 allowed = rows.into_iter().map(|r| r.0).collect();
             }

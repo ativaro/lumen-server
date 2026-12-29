@@ -98,7 +98,30 @@ pub(crate) fn parts(root: &BodyStructure<'_>) -> Result<Vec<Part>, ApiError> {
     }
     let mut result = Vec::new();
     walk(root, Vec::new(), 0, &mut result)?;
+    name_invitation(&mut result);
     Ok(result)
+}
+/// Outlook and Google send an invitation as a `text/calendar` part without a file name. As `einladung.ics` it is a
+/// file like any other: behind the attachments, which keep their numbers (one already listed stays where it is),
+/// unless a calendar file with a name of its own is there.
+fn name_invitation(parts: &mut Vec<Part>) {
+    if parts.iter().any(|p| {
+        !p.name.is_empty()
+            && (matches!(p.mime.as_str(), "text/calendar" | "application/ics")
+                || p.name.to_ascii_lowercase().ends_with(".ics"))
+    }) {
+        return;
+    }
+    let found = (0..parts.len())
+        .filter(|&at| parts[at].mime == "text/calendar")
+        .min_by_key(|&at| !parts[at].attachment);
+    if let Some(at) = found {
+        let mut part = parts.remove(at);
+        let place = if part.attachment { at } else { parts.len() };
+        part.name = "einladung.ics".into();
+        part.attachment = true;
+        parts.insert(place, part);
+    }
 }
 fn common_encoding(value: &ContentEncoding<'_>) -> ContentEncoding<'static> {
     match value {

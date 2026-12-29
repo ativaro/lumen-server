@@ -3,11 +3,13 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { api, type Task } from "./api";
 import { isDesktopPresentation, isMobilePresentation } from "./app-routes";
+import { BrowserHandover } from "./browser-view";
 import { tr } from "./i18n";
 
 /** One field a connected service asks her to fill in (`mcp_questions`): `at` says which of its forms it belongs to,
- *  `options` are exactly the ones the service offers. */
-export type Field = { at: number; name: string; type: "text" | "number" | "integer" | "yesno" | "choice" | "choices"; label: string; help?: string; required?: boolean; value?: unknown; format?: string; min?: number; max?: number; minLength?: number; maxLength?: number; options?: { value: string; label: string }[] };
+ *  `options` are exactly the ones the service offers. `browser`: no
+ *  field to fill in but the button that opens a browser of her own (`browser-view.tsx`). */
+export type Field = { at: number; name: string; type: "text" | "number" | "integer" | "yesno" | "choice" | "choices" | "browser"; label: string; help?: string; required?: boolean; value?: unknown; format?: string; min?: number; max?: number; minLength?: number; maxLength?: number; options?: { value: string; label: string }[] };
 
 /** What the server asks her, said the one way every plan says it: the question, the words themselves, what it adds as
  *  lines (label and text) and what her yes means. `together`: her yes may be given with the steps of the run
@@ -83,12 +85,19 @@ function filled(form: HTMLFormElement, fields: Field[]): Values {
 }
 
 /** The one card of everything Lumen asks her yes for, whatever it is: the plan says it, the card only shows it. */
-export function ApprovalCard({ ask, writable, busy, answer }: { ask: Ask; writable: boolean; busy: boolean; answer: Answer }) {
-  const fields = ask.lines?.flatMap(line => line.field ?? []) ?? [], asks = fields.length > 0;
+export function ApprovalCard({ ask, writable, busy, answer, task }: { ask: Ask; writable: boolean; busy: boolean; answer: Answer; /** Of a run's card. */ task?: string }) {
+  const all = ask.lines?.flatMap(line => line.field ?? []) ?? [];
+  // With a browser there is no „Erlauben“ here: „Fertig“ in that browser is her yes.
+  const browser = task ? all.find(field => field.type === "browser") : undefined;
+  const fields = all.filter(field => field.type !== "browser"), asks = fields.length > 0;
+  const later = () => answer(ask.id, false, ask.repeat);
   const buttons = writable && <div className="inline-actions">
-    {(!!ask.body || asks) && <button type={asks ? "submit" : "button"} className="primary" disabled={busy}
-      onClick={asks ? undefined : () => answer(ask.id, true, ask.repeat, ask.renewed)}>{tr(asks ? "Antwort senden" : "Erlauben")}</button>}
-    <button type="button" className="secondary" disabled={busy} onClick={() => answer(ask.id, false, ask.repeat)}>{tr("Nicht jetzt")}</button>
+    {browser ? <BrowserHandover path={"/tasks/" + task + "/approvals/tool/" + ask.id + "/browser"} label={browser.label} busy={busy}
+      done={() => answer(ask.id, true, ask.repeat, ask.renewed)} decline={later} /> : <>
+      {(!!ask.body || asks) && <button type={asks ? "submit" : "button"} className="primary" disabled={busy}
+        onClick={asks ? undefined : () => answer(ask.id, true, ask.repeat, ask.renewed)}>{tr(asks ? "Antwort senden" : "Erlauben")}</button>}
+      <button type="button" className="secondary" disabled={busy} onClick={later}>{tr("Nicht jetzt")}</button>
+    </>}
   </div>;
   return <article className="panel approval-card">
     <h3>{ask.title}</h3>
@@ -142,6 +151,6 @@ export function ToolApprovals({ task, writable, service, plans, ended }: { task:
       <a href="/?app=settings&section=connections#service-requests">{tr("Dienstanfrage prüfen")}</a>}
     {(isDesktopPresentation() || isMobilePresentation()) && rows?.length === 0 && !message && !service && !held?.length && !ended &&
       <p role="status">{tr("Diesen Schritt erlaubst du in Lumen im Browser.")}</p>}
-    {rows?.map(row => <ApprovalCard key={row.id} ask={row} writable={writable} busy={busy} answer={answer} />)}
+    {rows?.map(row => <ApprovalCard key={row.id} task={task} ask={row} writable={writable} busy={busy} answer={answer} />)}
   </>;
 }

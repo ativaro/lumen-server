@@ -2,8 +2,9 @@
 use super::{Database, Device, Error, RequestTransaction, Session};
 use crate::{api::ApiError, file_upload::Owner};
 use axum::http::StatusCode;
+use futures_util::TryStreamExt;
 use serde_json::Value;
-use sqlx::{Row, types::Json};
+use sqlx::{Connection, Row, types::Json};
 use uuid::Uuid;
 impl Database {
     pub(crate) async fn begin_photo_publication(
@@ -75,6 +76,33 @@ impl Database {
     }
 }
 impl RequestTransaction {
+    /// begin_photo_publication holds this task's writable owner. Its composite foreign key also
+    /// binds each face to a file of that owner. The savepoint restores role and timeout even on error.
+    pub(crate) async fn visit_photo_faces(
+        &mut self,
+        owner: &Owner,
+        mut visit: impl FnMut(Uuid, Uuid, &[f32]),
+    ) -> Result<(), ApiError> {
+        let mut scan = self.connection().begin().await?;
+        sqlx::raw_sql("RESET ROLE; SET LOCAL statement_timeout=0")
+            .execute(&mut *scan)
+            .await?;
+        let mut rows = sqlx::query_as::<_, (Uuid, Uuid, Vec<f32>)>(
+            "SELECT x.id,x.person_id,x.embedding FROM photo_faces x JOIN files f ON f.id=x.file_id
+             WHERE x.data_owner=$1::text::lumen_data_owner AND NOT x.hidden
+             AND f.current AND NOT f.trashed AND f.purpose='user'
+             AND f.folder_id=ANY(ARRAY(SELECT lumen_photo_folders()))",
+        )
+        .bind(owner.sql())
+        .fetch(&mut *scan);
+        while let Some((id, person, embedding)) = rows.try_next().await? {
+            visit(id, person, &embedding);
+        }
+        drop(rows);
+        scan.rollback().await?;
+        Ok(())
+    }
+
     pub(crate) async fn photo_device_current(
         &mut self,
         device: Option<Uuid>,

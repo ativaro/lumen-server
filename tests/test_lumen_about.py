@@ -60,6 +60,21 @@ def test_the_chat_entry_claims_only_what_already_holds():
     assert "now sent" not in entry["text"] and "promptly" not in entry["text"]
 
 
+def test_sender_known_is_claimed_only_of_mails():
+    """Only a mail's address is checked: a person named in a conversation is „bekannt“ by name alone
+    (`test_infrastructure_wishes.py`), and what she typed for someone else is that person's, not hers."""
+    for entry in ABOUT["news"]:
+        if "“Sender known”" in entry["text"]:
+            assert "from a mail" in entry["text"] and "aus einer Mail" in entry["de"], entry["stage"]
+
+
+def test_a_new_language_is_told_with_the_button_of_a_photo_read_before():
+    """Such a photo has its text already, so its button says „again“ (`photo-text.tsx`)."""
+    for entry in ABOUT["news"]:
+        if "“Recognize text" in entry["text"]:
+            assert "“Recognize text again”" in entry["text"] and "„Text erneut erkennen“" in entry["de"], entry["stage"]
+
+
 def test_every_tile_of_all_apps_has_one_short_sentence_in_both_languages():
     """A long description belongs in `detail`: in `text` it pulls the grid of „Alle Apps“ apart, and without
     an English entry the English interface shows it in German."""
@@ -67,6 +82,15 @@ def test_every_tile_of_all_apps_has_one_short_sentence_in_both_languages():
     for key in ABOUT["catalog"] + ABOUT["catalog_full"]:
         text = next(app for app in ABOUT["apps"] if app["id"] == key)["text"]
         assert len(text) <= 90 and text in english and len(english[text]) <= 90, key
+
+
+def test_the_languages_of_scans_are_found_where_they_are_set():
+    """Lumen names ways from this file only, and the settings search looks through the same words."""
+    general, = [item for item in ABOUT["settings"]["sections"] if item["id"] == "general"]
+    english = json.loads((WEB / "en.json").read_text())
+    assert all(word in general["keywords"].split() for word in ("Scans", "Fotos", "Texterkennung", "OCR"))
+    assert "Scans" in general["description"] and "scans" in english[general["description"]]
+    assert "OCR" in english[general["keywords"]]
 
 
 def test_invitation_page_is_first_in_administration_and_stays_admin_only():

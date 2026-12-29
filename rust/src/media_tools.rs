@@ -62,7 +62,7 @@ async fn list(call: &mut ToolCall) -> Result<Value, ApiError> {
         areas = Some(crate::audio_media::source_areas(&mut call.request, device).await?);
     }
     let owners = call.file_owners().await?;
-    let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',id,'name',name,'mime',mime,'size',size,'created',created,'version',version,'sha256',sha256,'area',CASE WHEN lumen_photo_contains(data_owner,folder_id) OR purpose='photo_locked' THEN 'photos' WHEN purpose='note_asset' THEN 'notes' WHEN purpose='context' THEN 'tasks' WHEN purpose='task_result' THEN 'artifacts' ELSE 'drive' END) FROM files WHERE current AND NOT trashed AND mime=ANY($1) AND ($2::text[] IS NULL OR data_owner::text=ANY($2)) ORDER BY created DESC LIMIT 200")
+    let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',id,'name',name,'mime',mime,'size',size,'created',created,'version',version,'sha256',sha256,'area',CASE WHEN folder_id=ANY(ARRAY(SELECT lumen_photo_folders())) OR purpose='photo_locked' THEN 'photos' WHEN purpose='note_asset' THEN 'notes' WHEN purpose='context' THEN 'tasks' WHEN purpose='task_result' THEN 'artifacts' ELSE 'drive' END) FROM files WHERE current AND NOT trashed AND mime=ANY($1) AND ($2::text[] IS NULL OR data_owner::text=ANY($2)) ORDER BY created DESC LIMIT 200")
         .bind(AUDIO_MIMES).bind(owners).fetch_all(call.request.connection()).await?;
     let mobile = matches!(call.request.session.device, Device::Mobile(_));
     let mut result = Vec::new();

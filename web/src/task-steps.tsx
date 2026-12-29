@@ -99,17 +99,19 @@ export function TaskSteps({ task, from, begun, woken, state, waiting, since, chi
     {barred && !!waiting && <p role="status">{tr("Wartet auf deine Erlaubnis im Browser oder am Handy")}</p>}
     {proposed.length ? <article className="panel approval-card">
       <h3>{tr("Soll ich das tun?")}</h3>
-      {proposed.length > 10 && <p className="muted">{tr("Änderungen")}: {proposed.length}</p>}
-      <ul className="approval-steps">
+      {/* The one scroll field of the card, so it takes the keys: one tap allows every step, also the one further down. */}
+      <ul className="approval-steps" tabIndex={0} aria-label={tr("Änderungen")}>
         {proposed.map(step => <li key={step.id}><strong>{stepTitle(step)}</strong>
           {/* Of a quiet time's reason only the chats that still come through say more than its step. */}
-          <pre className="words" tabIndex={0} aria-label={stepTitle(step)}>{step.step.kind === "quiet" && !!(step.step.except as string[]).length && step.why.map(tr).join(" ") + "\n"}{stepText(step.step, step.names)}</pre></li>)}
+          <pre className="words">{step.step.kind === "quiet" && !!(step.step.except as string[]).length && step.why.map(tr).join(" ") + "\n"}{stepText(step.step, step.names)}</pre></li>)}
       </ul>
       {/* Her message stays in view however long the list of steps is. */}
       {message && <ul><li><strong>{message.title}</strong><AskText ask={message} />{message.note?.split("\n").map((part, index) => <small key={index} className="muted">{part}</small>)}</li></ul>}
       <div className="inline-actions">
         <button type="button" className="primary" disabled={busy || !collected} onClick={() => void decide(true)}>{tr("Erlauben")}</button>
         <button type="button" className="secondary" disabled={busy || !collected} onClick={() => void decide(false)}>{tr("Nicht jetzt")}</button>
+        {/* Beside the button that allows them all: the top of a long card may be out of view. */}
+        {proposed.length > 1 && <span className="muted">{tr("Änderungen")}: {proposed.length}</span>}
       </div>
     </article> : children}
     {([["Nicht gelungen", ["failed"]], ["Unsicher, ob es geklappt hat", ["uncertain", "undo_failed"]]] as const).flatMap(([said, states]) =>

@@ -8,7 +8,8 @@ const USAGE: &str = "usage: lumen-document <command> ...
   office <file> [--label German=Translation]...   Office file as reading HTML (JSON)
   office-text <file> <.suffix>                    plain text of an Office file
   blocks <format> <scratch> [<first page>]        read the document on standard input (JSON lines): paragraphs,
-                                                  rows, cells as Blatt!B2 (.xlsx) or Blatt!R2C4 (.ods)
+                                                  rows, cells as Blatt!B2 (.xlsx) or Blatt!R2C4 (.ods);
+                                                  pictures are read in LUMEN_OCR_LANGUAGES (deu+eng)
   view <pdf|image> <scratch> <page>               picture of a page
   replace <file>... --search <text> --replace <text> [--count-only] [--whole-paragraph]
                                                   replace text in .docx and .odt files; per file: vorher, ersetzt, danach

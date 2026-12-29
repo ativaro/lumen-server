@@ -1165,7 +1165,7 @@ async fn objects(
 async fn remove(target: &Target, key: &str) -> Result<(), ApiError> {
     let location = location(target, key.to_owned(), None);
     let config = config(location.config.as_deref())?;
-    if location.kind == "s3" {
+    if crate::file_storage::in_s3(&location.kind, &config) {
         let (store, path) = s3_target(&location, &config)?;
         use object_store::ObjectStoreExt;
         return match store.delete(&path).await {

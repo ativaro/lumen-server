@@ -70,4 +70,13 @@ async (page, screenshot) => {
     check(await begins.inputValue() === await ends.inputValue(), 'Not an appointment without a length');
     check(!await late.count() && await ends.evaluate(e => !e.validity.customError), name + ': a complaint before anything was changed');
   }
+  // A repeating meeting: one time or the whole series, the calendar says that a change stays hers.
+  await page.goto(origin + '/tests/calendar-gap.html?series&meeting&count=1');
+  await page.getByRole('button', {name:'Nächster Tag'}).click();
+  await page.locator('.li-time-event').filter({hasText:'Synthetische Wochenserie'}).first().click();
+  const hers = page.getByText('Änderungen an der Serie bleiben bei dir; die Besprechung im Chat ändert sich nicht.');
+  await hers.waitFor();
+  await page.getByLabel('Änderungen gelten für').selectOption('all');
+  await hers.waitFor();
+  if (screenshot) await screenshot('series-stays-hers');
 }

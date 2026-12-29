@@ -541,6 +541,20 @@ async fn run_one(
         }
         _ => {}
     }
+    // A Wunsch from a mail stands with what the sender check says of it: made here once, as reading the mail makes it.
+    // It asks the mail and name servers, so not inside the call's transaction; the Wunsch never fails for it.
+    if call.name == "lumen_infrastructure_wish"
+        && let Some(mail) = call.arguments["mail"]
+            .as_str()
+            .and_then(|id| id.parse().ok())
+    {
+        let check = async {
+            let principal = crate::mail_folders::Principal::Call(input);
+            let _ = crate::mail_sender::of(database, principal, mail).await;
+            Ok(())
+        };
+        call = unlocked_reading(database, call, input, check).await?.0;
+    }
     // A copy waits for its place before the call's transaction, not inside it.
     let mut place = None;
     if call.name == "lumen_drive_copy" {
@@ -803,13 +817,20 @@ pub(crate) async fn in_transaction(
                     "Ohne Zuschauer legt Lumen nur im eigenen Drive der Person etwas an. Dieser Ordner liegt nicht dort. Nichts wurde angelegt.",
                 ));
             }
-            crate::drive_edit::edit_folder(
+            let mut folder = crate::drive_edit::edit_folder(
                 &mut call.request,
                 None,
                 &json!({"id":operation.ok_or_else(invalid)?,"name":args.name,"parent_id":args.parent_id}),
                 false,
             )
-            .await?
+            .await?;
+            // Back into the bin, which takes it only as it was made and empty (`trash_tool::put`).
+            crate::acts::way_back(
+                call.allowed(),
+                &mut folder,
+                |folder| json!({"op":"bin","trashed":false,"items":[{"kind":"folder","id":folder["id"],"revision":folder["revision"]}]}),
+            );
+            folder
         }
         "lumen_files_versions" | "lumen_drive_info" => {
             let args: File =

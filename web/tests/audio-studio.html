@@ -48,7 +48,7 @@ window.fetch=async(input,init={})=>{const url=new URL(input,location.origin),p=u
  if(p==='/api/media/library'){const name=url.searchParams.get('name');return Response.json(files.filter(row=>!name||row.name===name));}
  if(p==='/api/media/tasks')return Response.json(tasks.map(({result,asked,answer,...row})=>row));
  if(p==='/api/speech/status')return Response.json({ready:true});
- if(p==='/api/voice/status')return Response.json({ready:false,resources:false});
+ if(p==='/api/voice/status')return Response.json({ready:false,resources:false,setting:'LUMEN_WORKER_MEMORY',lacks:'Die Sprachausgabe geht auf diesem Server noch nicht: Lumen darf hier weniger als die nötigen 6 GB Arbeitsspeicher nutzen.'});
  if(p==='/api/media/processing')return Response.json({transcription:{ready:true,model:'small-q5_1',local:true},generation:{model:'local/default',provider:'local'},models:[]});
  if(p==='/api/media/records'){if(method==='POST'){const row={...json(init),revision:1,archived:false,updated:new Date().toISOString()};records=[row,...records];return Response.json(row);}
   return Response.json(records.filter(row=>row.archived===(url.searchParams.get('archived')==='true')).map(({id,title,mode,revision,archived,updated})=>({id,title,mode,revision,archived,updated})));}
@@ -81,5 +81,5 @@ const record=records[0];
 const e=React.createElement;
 createRoot(document.getElementById('root')).render(e('div',{className:'shell panorama','data-page':'media'},e('main',{className:'content'},
  e('p',{style:{color:'var(--muted)',fontSize:12,margin:'0 0 12px'}},'Prüfseite · erfundene Daten · der Ton besteht aus Tönen, nicht aus Sprache'),e(AppearanceChoice),
- e(Media,{canCreate:true,admin:false,account,onDirty:()=>{},openTask:()=>{},initialRecord:record.id}))));
+ e(Media,{canCreate:true,admin:new URLSearchParams(location.search).has('admin'),account,onDirty:()=>{},openTask:()=>{},initialRecord:record.id}))));
 </script></body></html>

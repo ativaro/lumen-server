@@ -167,9 +167,13 @@ type Ist = { name?: string; desired?: string; point: string; holds: "yes" | "no"
 // server and the owner's own addresses.
 type Wish = { id: string; via: "mail" | "conversation"; message_id: string | null; name: string; address: string; quote: string; what: string;
   system_id: string | null; guide: string | null; state: "open" | "prepared" | "declined"; run_task: string | null; asked: string; decided: string | null;
-  checked: { sender: "known" | "owner" | "lookalike" | "unknown"; name?: string; address?: string; reply_to?: string } };
-// Who asked, in a word: the owner, or as the mail or the owner named them.
-const asker = (row: Wish) => row.checked.sender === "owner" ? tr("Du") : row.name || row.address;
+  checked: { sender: "known" | "owner" | "lookalike" | "unknown"; unconfirmed?: boolean; name?: string; address?: string; reply_to?: string } };
+// What is not certain of an owner or a known sender: a mail's signature, or whom a request without a mail is from.
+const unsure = (row: Wish) => row.checked.unconfirmed ? row.via === "mail" ? "Absender nicht geprüft" : "Herkunft unbekannt" : "";
+// Who asked, in a word: the owner, or as the mail or the owner named them; a mail is never „Du“, nor is a request
+// without a mail whose origin is not certain.
+const asker = (row: Wish) => row.checked.sender === "owner" && row.via !== "mail" ? row.checked.unconfirmed ? "" : tr("Du")
+  : row.name || row.address;
 const doubtful = (row: Wish) => row.checked.sender === "lookalike" || row.checked.sender === "unknown";
 type Advisory = { id: string; title: string; text: string; severity: "notice" | "important"; affects: string; fixed: string; url: string; source: string; read: string;
   dismissed: string | null; systems: { system_id: string; version: string; at: string }[] };
@@ -583,11 +587,15 @@ function WishView({ row, system, busy, canCreate, close, decline, prepare }: { r
   const seen = row.checked, open = row.state === "open";
   return <dialog ref={dialog} className="infra-dialog small" aria-labelledby="infra-wish-title" onClose={close}>
     <div className="infra-sheet">
-      <h2 id="infra-wish-title">{tr("Wunsch von")} {asker(row)}</h2>
+      <h2 id="infra-wish-title">{asker(row) ? <>{tr("Wunsch von")} {asker(row)}</> : tr("Wunsch")}</h2>
       <div className="infra-sheet-body">
         <p className="muted">{[row.name && row.address, tr(row.via === "mail" ? "Inbox" : "Gespräch"), when(row.asked)].filter(Boolean).join(" · ")}</p>
         <blockquote className="infra-quote">{row.quote}</blockquote>
-        {seen.sender === "known" ? <p><Status kind="ok">{tr("Absender bekannt")}</Status> <span className="muted">{tr("Bekannt als")} {seen.name}{seen.address && <> &lt;{seen.address}&gt;</>}.</span></p>
+        {seen.unconfirmed ? <><p><Status kind="warn">{tr(unsure(row))}</Status></p>
+            <p className="muted">{tr(row.via === "mail" ? "Lumen konnte nicht bestätigen, dass die Mail wirklich von dieser Adresse kommt."
+              : "Dieser Wortlaut steht nicht in deinen eigenen Nachrichten. Lumen hat in diesem Gespräch auch anderes gelesen und kann nicht sagen, von wem die Bitte kommt.")}</p></>
+          : seen.sender === "known" ? <p><Status kind="ok">{tr("Absender bekannt")}</Status> <span className="muted">{tr("Bekannt als")} {seen.name}{seen.address && <> &lt;{seen.address}&gt;</>}.</span></p>
+          : seen.sender === "owner" && row.via === "mail" ? <p><Status kind="ok">{tr("Absender bekannt")}</Status> <span className="muted">{tr("Deine eigene Adresse")}</span></p>
           : seen.sender === "owner" ? <p><Status kind="ok">{tr("Von dir")}</Status></p>
           : seen.sender === "lookalike" ? <><p><Status kind="bad">{tr("Ähnlicher Absender")}</Status></p>
             <p>{seen.reply_to ? <>{tr("Kommt von")} {seen.address}, {tr("aber Antworten gingen an")} {seen.reply_to}. {tr("Lumen bereitet nichts vor.")}</>
@@ -970,8 +978,9 @@ export function Infrastructure({ canCreate, openNote, jump, onDirty }: { canCrea
       </ul> : <p className="muted">{tr(checked ? "Nichts. Die letzte Prüfung hat keinen Befund festgehalten." : "Noch keine Prüfung. „Jetzt prüfen“ liest deine Systeme ein.")}</p>}
       <h2>{tr("Wünsche")}</h2>
       {openWishes.length ? <ul className="infra-rows">{openWishes.map(row => <li key={row.id}><button className="infra-row" onClick={() => setWish(row.id)}>
-        {doubtful(row) ? <Status kind="bad">{tr(row.checked.sender === "lookalike" ? "Ähnlicher Absender" : "Absender unbekannt")}</Status> : <Status kind="info">{tr("Wunsch")}</Status>}
-        <div><strong>{asker(row)}: {row.what}</strong><small>{tr(row.via === "mail" ? "Inbox" : "Gespräch")} · {when(row.asked)} · „{row.quote.length > 70 ? row.quote.slice(0, 70) + "…" : row.quote}“</small></div>
+        {doubtful(row) ? <Status kind="bad">{tr(row.checked.sender === "lookalike" ? "Ähnlicher Absender" : "Absender unbekannt")}</Status>
+          : unsure(row) ? <Status kind="warn">{tr(unsure(row))}</Status> : <Status kind="info">{tr("Wunsch")}</Status>}
+        <div><strong>{asker(row) && asker(row) + ": "}{row.what}</strong><small>{tr(row.via === "mail" ? "Inbox" : "Gespräch")} · {when(row.asked)} · „{row.quote.length > 70 ? row.quote.slice(0, 70) + "…" : row.quote}“</small></div>
         <small>{tr("Ansehen")}</small></button></li>)}</ul>
         : <p className="muted">{tr("Keine offenen Wünsche. Bitten aus Mails und Gesprächen landen hier.")}</p>}
       <h2>{tr("Steht an")}</h2>

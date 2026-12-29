@@ -13,7 +13,7 @@ use std::collections::HashMap;
 
 #[derive(Clone, Copy, Default, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
-pub(crate) enum Mode {
+pub enum Mode {
     #[default]
     Inbox,
     Immediate,
@@ -33,7 +33,7 @@ impl Mode {
 }
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
-pub(crate) struct Delivery {
+pub struct Delivery {
     pub modes: HashMap<String, Mode>,
     timezone: String,
     quiet_from: i8,
@@ -104,12 +104,12 @@ fn unavailable() -> ApiError {
 
 impl Delivery {
     /// The person's time zone, as the notices name times.
-    pub(crate) fn zone(&self) -> &str {
+    pub fn zone(&self) -> &str {
         &self.timezone
     }
 }
 
-pub(crate) async fn settings(tx: &mut RequestTransaction) -> Result<Delivery, ApiError> {
+pub async fn settings(tx: &mut RequestTransaction) -> Result<Delivery, ApiError> {
     let user = tx.session.id;
     let row: Option<Json<Value>> = sqlx::query_scalar(
         "SELECT delivery FROM notification_preferences WHERE user_id=$1 FOR SHARE",

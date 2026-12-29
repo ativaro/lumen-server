@@ -9,7 +9,7 @@ async (page, screenshot) => {
   const toolSaid=rows=>rows.map(row=>row.step&&row.step.kind==='tool'?{...row,label:({lumen_bookmarks_save:'Lesezeichen speichern',lumen_drive_copy:'Drive-Datei kopieren',lumen_drive_create_folder:'Drive-Ordner anlegen',lumen_drive_edit:'Datei oder Ordner ändern',lumen_drive_pdf_export:'PDF aus Drive-Dateien erstellen',lumen_house_call:'Im Haus schalten',lumen_inbox_change:'Mail im Postfach ändern',lumen_inbox_contact_archive:'Kontakt-Papierkorb ändern',lumen_inbox_contact_save:'Kontakt speichern',lumen_inbox_organize:'Mail in der Inbox sortieren',lumen_inbox_task_create:'Aufgabe speichern',lumen_notes_create:'Notiz anlegen',lumen_notification_remind:'Erinnerung anlegen',lumen_project_create:'Projekt anlegen',lumen_project_link:'In ein Projekt legen',lumen_project_task_archive:'Aufgabe im Projekt in den Papierkorb legen oder wiederherstellen',lumen_project_task_update:'Aufgabe im Projekt ändern',lumen_project_update:'Projekt ändern',lumen_project_task_create:'Aufgabe in einem Projekt',lumen_project_task_remind:'Erinnerung für eine Aufgabe im Projekt setzen',lumen_project_unlink:'Verknüpfung aus einem Projekt entfernen'})[row.step.tool]}:row);
   let acts = [step(1, 'Notiz eins')];
   const decided = [], undone = [];
-  let asked = [], answered;
+  let asked = [], answered, feed = [];
   await page.unrouteAll({behavior:'wait'});
   await page.addInitScript(() => localStorage.setItem('lumen-language', 'de'));
   await page.route('**/api/**', route => {
@@ -28,10 +28,11 @@ async (page, screenshot) => {
     }
     let json = {items:[], sources:[], changes:[]};
     if (['/api/documents', '/api/files', '/api/services', '/api/vault/assistant/requests', '/api/vault/assistant/catalogue', '/api/translate/pdf'].includes(pathname)
-        || ['/tools', '/history', '/proposals', '/tool-approvals'].some(s => pathname.endsWith(s))) json = [];
+        || ['/tools', '/history', '/proposals', '/tool-approvals', '/events', '/devices', '/handoffs'].some(s => pathname.endsWith(s))) json = [];
     if (pathname.endsWith('/tool-approvals')) json = asked;
     if (pathname === '/api/acts') json = toolSaid(acts);
     if (pathname === '/api/notifications') json = {items:[], next:null, unread:0};
+    if (pathname === '/api/notifications/feed') json = {items:feed, next:null};
     if (pathname === '/api/health') json = {worker:true};
     if (pathname === '/api/me') json = {user:{id:'30000000-0000-4000-8000-000000000001', name:'Lumen QA', email:'fixture@example.test', csrf:'synthetic'}, can_create:true};
     if (pathname === '/api/tasks') json = [task];
@@ -170,5 +171,57 @@ async (page, screenshot) => {
   for (let i = 0; i < 50 && !answered; i++) await page.waitForTimeout(100);
   assert(answered === '{"allow":true,"renewed":"r2"}', 'Message answered: ' + answered);
   asked = [];
+  // Two steps of one card, the first with a long text, and one tap allows both: at most one scroll field, the list, never
+  // one inside it, and the card says how many there are.
+  Object.assign(task, {state:'completed'});
+  const long = Array.from({length:40}, (_, i) => 'Zeile ' + i).join('\n');
+  const note = (n, title, body) => ({...step(n, title), label:'Notiz anlegen', step:{kind:'tool', tool:'lumen_notes_create', arguments:{title, body}, back:'note'}});
+  acts = [note(2, 'Notiz zwei', 'Kurz'), note(1, 'Notiz eins', long)];
+  await page.setViewportSize({width, height});
+  await page.reload();
+  await page.getByText('Zeile 39', {exact:false}).waitFor();
+  if (screenshot) for (const theme of ['atelier', 'graphite']) {
+    await page.evaluate(name => document.documentElement.setAttribute('data-theme', name), theme);
+    await yes.scrollIntoViewIfNeeded();
+    await screenshot('karte-zwei-' + theme + '-' + width);
+  }
+  await page.evaluate(() => document.documentElement.removeAttribute('data-theme'));
+  const scrollers = await page.locator('.approval-card').evaluate(card => [card, ...card.querySelectorAll('*')]
+    .filter(el => /auto|scroll/.test(getComputedStyle(el).overflowY) && el.scrollHeight > el.clientHeight + 1).map(el => el.tagName + '.' + el.className));
+  assert(scrollers.join() === 'UL.approval-steps', 'Scroll fields of the card at ' + width + ': ' + scrollers.join());
+  // With the button in view, the number stands there too: on a phone the top of the card is not.
+  await yes.scrollIntoViewIfNeeded();
+  const seen = await page.locator('.approval-card').getByText('Änderungen: 2', {exact:true}).evaluate(el => {
+    const box = el.getBoundingClientRect();
+    return el === document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+  });
+  assert(seen, 'The number of steps is not in view beside the button at ' + width);
+  // The list scrolls with the keys, so it takes the focus.
+  await page.getByRole('list', {name:'Änderungen'}).focus();
+  assert(await page.evaluate(() => document.activeElement.matches('ul.approval-steps')), 'The list of steps takes no focus');
+  // A routine's run at night: the count is the one open Mitteilung of its waiting steps (`acts::covered`), and a push
+  // opens the address of the run. Both lead to the page of the task, which has the card.
+  Object.assign(task, {state:'completed', routine_id:'70000000-0000-4000-8000-000000000001', routine_name:'Nachts'});
+  acts = [step(2, 'Notiz zwei'), step(1, 'Notiz eins')];
+  feed = [{id:7, task_id:id, title:'2 Änderungen warten auf deine Erlaubnis', body:'Lumen schlägt das vor und wartet auf deine Erlaubnis.', kind:'decision', origin:{kind:'task', id}, read:false, archived:false, resolved:false, attention:true, proactive:true, state_revision:1, created:task.created, updated:task.created, snoozed_until:null}];
+  for (const way of ['/?app=notifications', '/?app=conversations&task=' + id]) {
+    decided.length = 0;
+    await page.goto(origin + way);
+    if (way.endsWith('notifications')) await page.getByRole('button', {name:'Anfrage prüfen'}).click();
+    await page.getByRole('button', {name:'Automation öffnen'}).waitFor();
+    await yes.waitFor({timeout:5000}).catch(() => assert(false, 'No yes on the page of the task, from ' + way));
+    if (screenshot) for (const theme of ['atelier', 'graphite']) {
+      await page.evaluate(name => document.documentElement.setAttribute('data-theme', name), theme);
+      await yes.scrollIntoViewIfNeeded();
+      await screenshot('auftrag-karte-' + theme + '-' + width);
+    }
+    await page.evaluate(() => document.documentElement.removeAttribute('data-theme'));
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'Task page wider than the window at ' + width);
+    await yes.click();
+    for (let i = 0; i < 50 && decided.length < 2; i++) await page.waitForTimeout(100);
+    assert(decided.join() === [acts[1].id, acts[0].id].join(), 'Decided from ' + way + ': ' + decided.join());
+  }
+  delete task.routine_id; delete task.routine_name;
+  feed = [];
   }
 }

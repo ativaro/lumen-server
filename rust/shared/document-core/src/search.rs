@@ -25,6 +25,8 @@ pub struct Request {
     pub max_entries: usize,
     pub visual: bool,
     pub ocr: bool,
+    /// What the caller's recognition reads now; a picture is looked at again when a language has joined.
+    pub languages: String,
     pub thumbnails: bool,
     pub kinds: HashMap<String, String>,
     pub texts: Vec<String>,
@@ -73,6 +75,11 @@ impl Request {
             max_entries: count("max_entries", 100_000)?,
             visual: flag("visual"),
             ocr: flag("ocr"),
+            languages: value
+                .get("languages")
+                .and_then(Json::text)
+                .unwrap_or_default()
+                .to_string(),
             thumbnails: flag("thumbnails"),
             kinds: strings("kinds")?,
             texts: value
@@ -544,7 +551,16 @@ fn process(request: &Request, root: &File, job: &Job) -> Outcome {
         let path = request.root.join(job.relative.join("/")).join(&job.name);
         let cache = cached(request, &path, &stamp(&info));
         let has = |key: &str| cache.as_ref().and_then(|c| c.get(key)).is_some();
-        look = (request.ocr && !has("ocr"))
+        // As in lumen_ocr.py; an entry without the field is from 278, which read German and English.
+        let known = cache
+            .as_ref()
+            .and_then(|c| c.get("languages")?.text())
+            .unwrap_or("deu+eng");
+        let joined = request
+            .languages
+            .split('+')
+            .any(|new| !new.is_empty() && !known.split('+').any(|old| old == new));
+        look = (request.ocr && (!has("ocr") || joined))
             || (request.thumbnails && job.kind == "image" && !has("caption"));
         if !look && let Some(cache) = &cache {
             if let Some(found) = cache.get("ocr").and_then(Json::text) {
@@ -952,6 +968,7 @@ fn clone(request: &Request) -> Request {
         max_entries: request.max_entries,
         visual: request.visual,
         ocr: request.ocr,
+        languages: request.languages.clone(),
         thumbnails: request.thumbnails,
         kinds: request.kinds.clone(),
         texts: request.texts.clone(),

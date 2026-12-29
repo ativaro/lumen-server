@@ -1,6 +1,6 @@
 """Real browser sessions and the Rust API against a disposable database."""
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 import os
 from threading import Barrier
 from uuid import uuid4
@@ -58,7 +58,7 @@ def test_change_checks_browser_rights_and_current_version(server):
     assert server.post(f"/api/people/{b}/disable", headers=admin, json={"version": 0}).status_code == 409
     assert server.get("/api/me", headers=member).json()["user"]["admin"]
     rows = {p["id"]: p for p in server.get("/api/people", headers=admin).json()}
-    assert rows[a]["actions"] == rows[inactive]["actions"] == []
+    assert rows[a]["actions"] == [] and rows[inactive]["actions"] == ["enable"]
     assert set(rows[b]["actions"]) == {"role", "disable", "password"} and rows[b]["version"] > 0
     assert change(server, admin, b, "member", rows[b]["version"]).status_code == 200
     assert not server.get("/api/me", headers=member).json()["user"]["admin"]
@@ -69,6 +69,76 @@ def test_change_checks_browser_rights_and_current_version(server):
         (a, b, True, False), (a, b, False, True)]
     assert events[0]["id"] > events[1]["id"] == rows[b]["version"]
     assert all(datetime.fromisoformat(e["created"]).tzinfo for e in events)
+
+
+def test_a_locked_person_is_let_in_again_without_her_old_sessions_and_devices(server):
+    a, admin = person(server, True)
+    b, locked = person(server, True)
+    token = server.post("/api/devices", headers=locked, json={"name": "Rechner"}).json()["token"]
+
+    def from_device():
+        return server.post("/bridge/notifications/reminders", headers={"Authorization": "Bearer " + token}, json={
+            "title": "Erinnern", "due": (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat(),
+            "idempotency_key": str(uuid4())}).status_code
+
+    def enable(actor=admin, **body):
+        return server.post(f"/api/people/{b}/enable", headers=actor, json=body).status_code
+
+    assert from_device() == 200
+    with connection() as db:
+        # Her own kept code stays; a link for a new password that was open when she was locked does not come back.
+        db.execute("INSERT INTO recovery_codes(user_id,code_hash,expires) VALUES(%s,'kept',NULL),(%s,'link',now()+interval '1 hour')", (b, b))
+    assert enable(version=0) == 409
+    assert server.post(f"/api/people/{b}/disable", headers=admin).status_code == 200
+    rows = {p["id"]: p for p in server.get("/api/people", headers=admin).json()}
+    version = rows[b]["version"]
+    assert rows[b]["actions"] == ["enable"] and not rows[b]["active"]
+    assert enable(locked, version=version) == 401
+    assert enable(person(server)[1], version=version) == 403
+    assert enable({**admin, "X-Lumen-CSRF": "wrong"}, version=version) == 403
+    assert enable(version=version - 1) == 409
+    assert enable() == 422
+    assert enable(version=version) == 200
+    assert enable(version=version) == 409
+    assert server.get("/api/me", headers=locked).status_code == 401
+    assert from_device() == 401
+    with connection() as db:
+        assert [row["code_hash"] for row in db.execute("SELECT code_hash FROM recovery_codes WHERE user_id=%s", (b,))] == ["kept"]
+        assert all(row["revoked"] for row in db.execute("SELECT revoked FROM devices WHERE user_id=%s", (b,)))
+        again = browser(server, *new_session(db, b))
+    assert server.get("/api/me", headers=again).json()["user"]["admin"]
+    row = next(p for p in server.get("/api/people", headers=admin).json() if p["id"] == b)
+    assert set(row["actions"]) == {"role", "disable", "password"}
+    newest = history(server, admin)["items"][0]
+    assert (newest["kind"], newest["actor_id"], newest["target_id"], newest["id"]) == ("enable", a, b, row["version"])
+
+
+@pytest.mark.parametrize("how", ["lock", "lock of the version before", "role"])
+def test_a_lock_or_a_lost_role_takes_the_open_invitations_with_it(server, how):
+    _, admin = person(server, True)
+    issuer, second = person(server, True)
+    open_one = server.post("/api/people/invitations", headers=second).json()["token"]
+    other = server.post("/api/people/invitations", headers=admin).json()["token"]
+
+    def version():
+        return next(p for p in server.get("/api/people", headers=admin).json() if p["id"] == issuer)["version"]
+
+    def accept(token):
+        return server.post("/api/auth/accept", headers=ORIGIN, json=dict(
+            name="Alex", email="new@example.invalid", password=PHRASE, token=token)).status_code
+
+    if how == "role":
+        assert change(server, admin, issuer, "member").status_code == 200
+        assert change(server, admin, issuer, "admin", version()).status_code == 200
+    else:
+        if how == "lock":
+            assert server.post(f"/api/people/{issuer}/disable", headers=admin).status_code == 200
+        else:
+            with connection() as db:
+                db.execute("UPDATE users SET active=false WHERE id=%s", (issuer,))
+        assert server.post(f"/api/people/{issuer}/enable", headers=admin, json={"version": version()}).status_code == 200
+    assert accept(open_one) == 400
+    assert accept(other) == 200
 
 
 @pytest.mark.parametrize("disable", [True, False])
@@ -222,6 +292,7 @@ def test_account_role_in_the_same_five_sessions_across_both_changes(server, reco
             # Nothing has said her zone yet (tests/test_account_zone.py): every session is asked for it.
             assert profile.pop("time_zone_missing") is True
             assert profile.pop("language_missing") is True
+            assert profile.pop("text_languages_missing") is True
             assert profile == dict(user=dict(id=uid, name=user["name"], email=user["email"], admin=manages, **binding),
                                    can_create=True, installation_pending=manages)
             assert client.get("/api/documents/" + own).status_code == 200

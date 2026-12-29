@@ -159,8 +159,9 @@ async fn alert(
         return Ok(fixed());
     };
     let meant = key.starts_with("meeting:");
-    // That somebody is not coming: who, is for her to read behind the lock screen.
-    if meant && origin["declined"].is_string() {
+    // That somebody is not coming, or that a time of a series is off: who and when is for her to read behind the lock
+    // screen.
+    if meant && (origin["declined"].is_string() || origin["skipped"].is_string()) {
         return Ok(fixed());
     }
     // That its time has come is said like a message: where, or with whom, and not who calls.

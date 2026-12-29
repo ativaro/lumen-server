@@ -6,7 +6,10 @@
 //! server takes the sender of a mail from the mail itself and checks every sender against the
 //! owner's contacts, the directory of the owner's mail accounts, the accounts of this server (the
 //! people of the house) and the owner's own addresses, each time it is shown: known, the owner,
-//! looking like a known one, or unknown. A Wunsch is never a permission and allows nothing; its
+//! looking like a known one, or unknown. It also says where that is not certain: a mail whose sender check does not
+//! confirm the address, and a request without a mail that a run recorded after it had read foreign content and whose
+//! words the person did not type there herself
+//! (`unconfirmed`; it changes what is said, not what may be prepared). A Wunsch is never a permission and allows nothing; its
 //! words are data. The run that records it may look into it and propose a plan, as may the run a
 //! button starts for it later, which the server refuses for a sender it does not know; a plan
 //! proposed for it notes it as prepared. Only the owner's permission runs a plan.
@@ -263,6 +266,11 @@ pub(crate) async fn tool(call: &mut ToolCall, operation: Option<Uuid>) -> Result
         ),
         named => named.map(str::to_owned),
     };
+    // Without a mail the run says who asked. After it has read foreign content nothing confirms that, unless the
+    // words are hers: they stand in what she typed into this conversation.
+    let origin_unknown = body.mail.is_none()
+        && crate::outflow::foreign(tx, task).await?
+        && !crate::outflow::wrote(tx, task, &body.quote).await?;
     let (via, name, address, reply_to, asked) = match body.mail {
         Some(mail) => {
             let found: Option<(String, String, String)> = sqlx::query_as("SELECT coalesce(m.metadata->>'sender',''),coalesce(m.metadata->>'reply_to',''),m.created::text FROM inbox_message_states m WHERE m.id=$1 AND m.owner_id=lumen_uid() AND EXISTS(SELECT 1 FROM mail_accounts a WHERE a.id=m.account_id AND NOT a.revoked)")
@@ -299,9 +307,9 @@ pub(crate) async fn tool(call: &mut ToolCall, operation: Option<Uuid>) -> Result
     }
     let id = operation.unwrap_or_else(Uuid::new_v4);
     let query = if body.mail.is_some() {
-        "INSERT INTO infrastructure_wishes(id,user_id,via,message_id,task_id,sender_name,sender_address,quote,what,system_id,guide,asked,reply_to) VALUES($1,lumen_uid(),$2,$3,$4,$5,$6,$7,$8,nullif($9,'')::uuid,nullif($10,''),$11::text::timestamptz,$12) ON CONFLICT(user_id,message_id) WHERE message_id IS NOT NULL DO UPDATE SET quote=excluded.quote,what=excluded.what,system_id=nullif(coalesce($9,infrastructure_wishes.system_id::text),'')::uuid,guide=nullif(coalesce($10,infrastructure_wishes.guide),'') WHERE infrastructure_wishes.state='open' RETURNING id"
+        "INSERT INTO infrastructure_wishes(id,user_id,via,message_id,task_id,sender_name,sender_address,quote,what,system_id,guide,asked,reply_to,origin_unknown) VALUES($1,lumen_uid(),$2,$3,$4,$5,$6,$7,$8,nullif($9,'')::uuid,nullif($10,''),$11::text::timestamptz,$12,$13) ON CONFLICT(user_id,message_id) WHERE message_id IS NOT NULL DO UPDATE SET quote=excluded.quote,what=excluded.what,system_id=nullif(coalesce($9,infrastructure_wishes.system_id::text),'')::uuid,guide=nullif(coalesce($10,infrastructure_wishes.guide),'') WHERE infrastructure_wishes.state='open' RETURNING id"
     } else {
-        "INSERT INTO infrastructure_wishes(id,user_id,via,message_id,task_id,sender_name,sender_address,quote,what,system_id,guide,asked,reply_to) VALUES($1,lumen_uid(),$2,$3,$4,$5,$6,$7,$8,nullif($9,'')::uuid,nullif($10,''),$11::text::timestamptz,$12) ON CONFLICT(id) DO NOTHING RETURNING id"
+        "INSERT INTO infrastructure_wishes(id,user_id,via,message_id,task_id,sender_name,sender_address,quote,what,system_id,guide,asked,reply_to,origin_unknown) VALUES($1,lumen_uid(),$2,$3,$4,$5,$6,$7,$8,nullif($9,'')::uuid,nullif($10,''),$11::text::timestamptz,$12,$13) ON CONFLICT(id) DO NOTHING RETURNING id"
     };
     let saved: Option<Uuid> = sqlx::query_scalar(query)
         .bind(id)
@@ -316,6 +324,7 @@ pub(crate) async fn tool(call: &mut ToolCall, operation: Option<Uuid>) -> Result
         .bind(body.guide.as_deref().map(str::trim))
         .bind(&asked)
         .bind(&reply_to)
+        .bind(origin_unknown)
         .fetch_optional(tx.connection())
         .await?;
     sqlx::query("DELETE FROM infrastructure_wishes WHERE user_id=lumen_uid() AND state<>'open' AND id NOT IN (SELECT id FROM infrastructure_wishes WHERE user_id=lumen_uid() ORDER BY created DESC LIMIT $1)")
@@ -332,7 +341,9 @@ pub(crate) async fn tool(call: &mut ToolCall, operation: Option<Uuid>) -> Result
 
 /// The open Wünsche and the latest decided ones, each with how the server sees its sender now.
 pub(crate) async fn listed(tx: &mut RequestTransaction) -> Result<Vec<Value>, ApiError> {
-    let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',w.id,'via',w.via,'message_id',w.message_id,'name',w.sender_name,'address',w.sender_address,'reply_to',w.reply_to,'quote',w.quote,'what',w.what,'system_id',w.system_id,'guide',w.guide,'state',w.state,'run_task',w.run_task,'asked',w.asked,'decided',w.decided) FROM infrastructure_wishes w WHERE w.user_id=lumen_uid() AND (w.state='open' OR w.decided>now()-interval '14 days') ORDER BY w.state='open' DESC,w.asked DESC LIMIT 300")
+    // `confirmed`: a mail's address is the one its signature vouches for; without a mail, the run that recorded it
+    // had read nothing foreign. The stored check is read; none is made here.
+    let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('confirmed',CASE WHEN w.via='mail' THEN EXISTS(SELECT 1 FROM inbox_message_states m WHERE m.id=w.message_id AND m.owner_id=lumen_uid() AND lower(m.sender_check->>'sender')=w.sender_address) ELSE NOT w.origin_unknown END,'id',w.id,'via',w.via,'message_id',w.message_id,'name',w.sender_name,'address',w.sender_address,'reply_to',w.reply_to,'quote',w.quote,'what',w.what,'system_id',w.system_id,'guide',w.guide,'state',w.state,'run_task',w.run_task,'asked',w.asked,'decided',w.decided) FROM infrastructure_wishes w WHERE w.user_id=lumen_uid() AND (w.state='open' OR w.decided>now()-interval '14 days') ORDER BY w.state='open' DESC,w.asked DESC LIMIT 300")
         .fetch_all(tx.connection())
         .await?;
     if rows.is_empty() {
@@ -343,12 +354,18 @@ pub(crate) async fn listed(tx: &mut RequestTransaction) -> Result<Vec<Value>, Ap
         .into_iter()
         .map(|SqlJson(mut row)| {
             let text = |key: &str| row[key].as_str().unwrap_or_default().to_owned();
-            let checked = judged(
+            let mut checked = judged(
                 (&text("name"), &text("address"), &text("reply_to")),
                 &known,
                 &house,
                 &own,
             );
+            // A doubtful sender has its own warning.
+            let confirmed =
+                row.as_object_mut().and_then(|row| row.remove("confirmed")) == Some(json!(true));
+            if !confirmed && matches!(checked["sender"].as_str(), Some("owner" | "known")) {
+                checked["unconfirmed"] = json!(true);
+            }
             row["checked"] = checked;
             row
         })

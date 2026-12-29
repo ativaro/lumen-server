@@ -221,7 +221,7 @@ pub(crate) async fn copy(
         return Err(CHANGED);
     }
     let owner = crate::photo_publish::owner(&task)?;
-    let old:Option<Json<Value>>=sqlx::query_scalar("SELECT jsonb_build_object('id',f.id,'family',f.family) FROM files f WHERE data_owner=$1::text::lumen_data_owner AND current AND NOT trashed AND purpose='user' AND mime=ANY($2::text[]) AND lumen_photo_contains(data_owner,folder_id) AND sha256=$3 ORDER BY created,id LIMIT 1").bind(owner.sql()).bind(crate::photo_catalog::mimes()).bind(&digest).fetch_optional(tx.connection()).await?;
+    let old:Option<Json<Value>>=sqlx::query_scalar("SELECT jsonb_build_object('id',f.id,'family',f.family) FROM files f WHERE data_owner=$1::text::lumen_data_owner AND current AND NOT trashed AND purpose='user' AND mime=ANY($2::text[]) AND folder_id=ANY(ARRAY(SELECT lumen_photo_folders())) AND sha256=$3 ORDER BY created,id LIMIT 1").bind(owner.sql()).bind(crate::photo_catalog::mimes()).bind(&digest).fetch_optional(tx.connection()).await?;
     let duplicate = old.is_some();
     let old = if let Some(v) = old {
         v.0

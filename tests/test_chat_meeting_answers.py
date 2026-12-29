@@ -111,15 +111,16 @@ def test_not_coming_takes_the_termin_and_coming_makes_it_stand_again(livekit, pe
     assert datetime.fromisoformat(mine["payload"]["start"]) == begin
 
 
-def test_who_joined_later_gets_the_termin_with_yes_and_nobody_is_told(livekit, people):
+def test_who_joined_later_has_the_termin_at_once_and_nobody_is_told(livekit, people):
     anna, ben, cleo = people
     chat = group(anna, ben)
     meeting = planned(anna, chat, title="Gartenfest")
     ok(anna.client.post(f"{CHATS}/{chat}/members", json=dict(people=[cleo.id])))
     assert stands(anna, meeting) == ({anna.id}, set(), {ben.id, cleo.id})
-    assert standing(meeting, cleo) == [] and told(cleo) == []
-    ok(answer(cleo, meeting, True))
     row = one(meeting, cleo)
+    assert told(cleo) == []
+    ok(answer(cleo, meeting, True))
+    assert one(meeting, cleo)["id"] == row["id"]
     # It names who set the meeting, not who answered.
     assert row["payload"]["description"] == "Besprechung in „Gartenhaus“. Angesetzt von Anna."
     assert told(cleo) == [] and stands(ben, meeting)[0] == {anna.id, cleo.id}
@@ -229,8 +230,8 @@ def test_who_leaves_takes_their_answer_along_and_comes_back_open(livekit, people
     assert answers(meeting) == [] and stands(anna, meeting) == ({anna.id}, set(), {cleo.id})
     ok(anna.client.post(f"{CHATS}/{chat}/members", json=dict(people=[ben.id])))
     assert stands(ben, meeting) == ({anna.id}, set(), {cleo.id, ben.id})
-    # What she was told of him still stands; his „komme“ takes it back, though his „nicht“ went with him.
-    assert not word(anna, meeting)["resolved"]
+    # Nobody else had said no: what she was told of him was done with as he went, and stays so.
+    assert word(anna, meeting)["resolved"]
     ok(answer(ben, meeting, True))
     assert word(anna, meeting)["resolved"]
 
@@ -384,6 +385,9 @@ def test_a_move_gives_no_termin_to_who_never_had_one(livekit, people):
     chat = group(anna, ben)
     meeting = planned(anna, chat, starts=soon(hours=2).isoformat())
     ok(anna.client.post(f"{CHATS}/{chat}/members", json=dict(people=[cleo.id])))
+    # As where her calendar could not be written when she came.
+    with connection() as db:
+        db.execute("DELETE FROM inbox_calendar_events WHERE creator_id=%s", (cleo.id,))
     ok(answer(cleo, meeting, False))
     move(anna, one(meeting, anna), soon(hours=4))
     assert standing(meeting, cleo) == []
@@ -706,3 +710,28 @@ def test_moved_after_her_card_she_is_asked_again(livekit, people):
     assert decide(ben, task, old["id"], True).status_code == 409 and answers(meeting) == []
     ok(ben.client.post(f"/api/tasks/{task['id']}/approvals/tool/{new['id']}", json=dict(allow=True, renewed=new["renewed"])))
     assert [one["coming"] for one in answers(meeting)] == [False]
+
+
+@pytest.mark.parametrize("how", ["leaves", "removed"])
+def test_who_goes_is_named_no_longer_in_the_word_about_a_no(livekit, people, how):
+    anna, ben, cleo = people
+    chat = group(anna, ben, cleo)
+    meeting = planned(anna, chat)
+
+    def goes(who):
+        by = who if how == "leaves" else anna
+        ok(by.client.delete(f"{CHATS}/{chat}/members/{who.id}"))
+
+    ok(answer(cleo, meeting, False))
+    ok(answer(ben, meeting, False))
+    read(anna, meeting)
+    with connection() as db:
+        db.execute("UPDATE notifications SET push_pending=false WHERE user_id=%s", (anna.id,))
+    assert word(anna, meeting)["title"] == NOT_BEN
+    # Ben goes: what stands names Cleo now, stays read and calls no device.
+    goes(ben)
+    said = word(anna, meeting)
+    assert (said["title"], said["origin"]["declined"], said["read"], said["resolved"]) == (NOT_CLEO, cleo.id, True, False)
+    assert not said["push_pending"]
+    goes(cleo)
+    assert word(anna, meeting)["resolved"]

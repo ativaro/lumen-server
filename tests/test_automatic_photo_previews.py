@@ -72,7 +72,7 @@ def test_operator_hold_leaves_existing_library_untouched_until_enabled(monkeypat
     assert len(attempts(photo)) == 1
 
 
-def test_failed_image_is_not_retried_and_other_images_continue(monkeypatch):
+def test_failed_image_waits_while_other_images_continue(monkeypatch):
     client, user = account()
     broken = upload(client, private_owner(user), "Broken.png", data=b"invalid png")
     good = upload(client, private_owner(user), "Good.png")

@@ -95,7 +95,9 @@ async fn context(
                 } else {
                     None
                 };
-                let (cached, resume) = document_source::cached(&row, reading.format, 0, None);
+                let languages = crate::text_languages::of_file(tx.connection(), &row).await?;
+                let (cached, resume) =
+                    document_source::cached(&row, reading.format, 0, None, &languages);
                 let result = if let Some(value) = prepared.or(cached) {
                     Ok(value)
                 } else if reading.supported || reading.format == "wav" {
@@ -110,6 +112,7 @@ async fn context(
                         None,
                         resume,
                         crate::waiting::WAIT,
+                        &languages,
                     )
                     .await;
                     tx = reenter(db, headers, task).await?;

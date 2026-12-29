@@ -36,3 +36,21 @@ def test_page_and_detail_keep_active_task_priority_and_empty_status(source):
     assert rows[photos[2]['id']]['task'] is None
     assert client.get('/api/photos/'+photos[0]['id']).json()['task'] == rows[photos[0]['id']]['task']
     assert stranger.get('/api/photos/'+photos[0]['id']).status_code == 404
+
+
+def test_clock_leaves_previews_to_the_import_until_it_finishes(source):
+    from native_worker import photo_tick
+
+    client, user, _, _ = source
+    photo = upload(client, private_owner(user))
+    manifest = scan(source)
+    task = start_import(client, manifest)
+    with connection() as db:
+        db.execute("UPDATE photo_import_items SET file_id=%s WHERE import_id=%s AND position=0",
+                   (photo["id"], manifest["id"]))
+    for state in ("running", "paused", "cancelled", "completed"):
+        with connection() as db:
+            db.execute("UPDATE tasks SET state=%s WHERE id=%s", (state, task["id"]))
+        assert bool(photo_tick()) == (state == "completed")
+    current = client.get("/api/photos/" + photo["id"]).json()["task"]
+    assert current["id"] != task["id"] and current["state"] == "queued"

@@ -1,6 +1,7 @@
 """Two disjoint browser authorities, sharing only the local Docker updater."""
 
 from concurrent.futures import ThreadPoolExecutor
+import json
 import os
 from threading import Event
 from pathlib import Path
@@ -172,6 +173,38 @@ def test_only_browser_admin_can_manage_and_only_post_returns_sheet(isolated_data
     assert rust_server.post(ADMIN, json={"action": "sheet"}, headers=auth(admin)).status_code == 503
 
 
+def test_the_application_says_whether_there_are_storage_locations(isolated_database, service, rust_server):
+    owner, _ = admin()
+    known = {"available": True, "targets": [], "storage_locations": None}
+    service.answer = lambda req: {"ok": True, "data": dict(known)}
+    add = {"action": "add", "locations": True}
+
+    def said():
+        answers = [
+            rust_server.get(ADMIN, headers=auth(owner)),
+            rust_server.post(ADMIN, json=add, headers=auth(owner)),
+        ]
+        assert [a.status_code for a in answers] == [200, 200]
+        return [a.json()["storage_locations"] for a in answers]
+
+    # What this server keeps itself is no storage location.
+    assert said() == [False, False]
+    assert service.seen[-1]["request"] == add
+    with connection() as db:
+        db.execute(
+            "INSERT INTO storage_targets(id,name,kind,config_cipher,checked_at) "
+            "VALUES('nas','NAS','filesystem','sealed',now())"
+        )
+    assert said() == [True, True]
+    # One a restore brought back holds its files on this server.
+    with connection() as db:
+        db.execute("UPDATE storage_targets SET config_cipher='held:'||config_cipher WHERE id='nas'")
+    assert said() == [False, False]
+    # An update service from before does not know the switch: nothing is added to what it answers.
+    service.answer = lambda req: {"ok": True, "data": {"available": True, "targets": []}}
+    assert rust_server.get(ADMIN, headers=auth(owner)).json() == {"available": True, "targets": []}
+
+
 def test_removing_the_last_destination_resolves_its_notice(isolated_database, tmp_path):
     admin()
     env = {"LUMEN_UPDATER_SOCKET": str(tmp_path / "control.sock")}
@@ -185,3 +218,10 @@ def test_removing_the_last_destination_resolves_its_notice(isolated_database, tm
     step("updates", env)
     with connection() as db:
         assert not db.execute(query).fetchone()
+
+
+def test_the_vault_documents_promise_external_files_only_with_the_switch():
+    root = Path(__file__).resolve().parents[1]
+    switch = json.loads((root / "web/src/en.json").read_text())["Dateien aus Speicherorten mitsichern"]
+    for name in ("vault-sync.md", "vault-web.md"):
+        assert f"**{switch}**" in " ".join((root / "docs" / name).read_text().split()), name

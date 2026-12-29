@@ -11,10 +11,32 @@ existing HEIF/JXL conversion. Old binary DOC/XLS/PPT files need
 an additional isolated converter that is not part of this reader.
 
 PDFium reads PDF text and renders pages. If the text layer is missing or unusable,
-Tesseract is used locally with German/English. Word tables,
+Tesseract is used locally in the languages of the people the file belongs to (see
+below). Word tables,
 header/footer areas, stored Excel values and formulas as well as embedded
 text in images are read. Macros and external links are not executed;
 formula results are not recalculated. OCR can confuse characters.
+
+### Languages of scans and photos
+
+Each person has the languages their pictures are read in (Settings, Account and appearance,
+"Languages in scans and photos"). The first report of the browser stores its
+language and German; both can be removed. Without a report it is German. English
+is always read as well. A file is read in the languages of its owner and of the
+person who uploaded it; the photo text button and the PDF export use the languages
+of whoever starts them.
+
+When a person's languages change, the search index reads again: a preparation under
+way starts over, and a finished one is read once more if a language joined and the
+file is a picture, has recognised words, has pages without text or had nothing
+to find. The old words stay
+findable until the new ones take their place. First readings go first, and with
+them a reading that the change cut off halfway; the next portion of a second
+reading that has begun goes ahead of second readings that have not. Until a
+second reading has its first portion, opening the file shows what was read before;
+a file whose reading was cut off halfway is read anew as soon as it is opened.
+`server/text_languages.txt` lists the language data the
+images carry.
 
 Every section contains `text`, `blocks` with method/position, `coverage` and
 `next_offset`. For complete answers, keep reading until `next_offset=null`,

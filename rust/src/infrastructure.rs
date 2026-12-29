@@ -2663,11 +2663,15 @@ async fn read(
             let wishes = own.get_mut("wishes").and_then(Value::as_array_mut);
             for wish in wishes.into_iter().flatten() {
                 let sender = wish["checked"]["sender"].take();
+                let unconfirmed = wish["checked"]["unconfirmed"] == true;
                 if let Some(wish) = wish.as_object_mut() {
                     wish.retain(|key, _| {
                         matches!(key.as_str(), "id" | "state" | "via" | "message_id")
                     });
                     wish.insert("sender".into(), sender);
+                    if unconfirmed {
+                        wish.insert("unconfirmed".into(), json!(true));
+                    }
                 }
             }
             one_system(&mut own);

@@ -1,7 +1,7 @@
 # Text from photos into Lumen Notes
 
-As of 2026-10-09. Local Tesseract text recognition (German/English) is connected as a
-controllable task of its own. In the photo details, the result can be
+As of 2026-10-09. Local Tesseract text recognition, in the languages of the person who starts it, is
+connected as a controllable task of its own. In the photo details, the result can be
 checked and corrected. Only “Save as a new note in Lumen Notes” creates
 a new note in the chosen collection. Source, fixed file version and
 recognition time are in the text; the normal note interface shows the time of change.

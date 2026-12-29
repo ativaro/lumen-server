@@ -4,6 +4,7 @@ by the tools of a run."""
 from base64 import b64decode, b64encode
 from concurrent.futures import ThreadPoolExecutor
 import contextlib
+import ctypes
 from datetime import datetime, timezone
 import fcntl
 import hashlib
@@ -32,10 +33,12 @@ from code_fixtures import fake_runtime as fake_runtime
 from rust_tool_fixture import drive_tools as drive_tools
 from test_auth import account
 from test_code_external_execution import AGENT, AGENTS
-from test_paired_computer import done, looked
+from test_mobile_scopes import paired_mobile
+from test_paired_computer import done, looked, parked, resumed
 from test_rust_api import rust_server as rust_server
 from test_rust_subtask import part_of
-from test_run_continuity import session, step
+from test_rust_task_approvals import KEYS, device as paired_desktop
+from test_run_continuity import session, started as worker_died, step
 from test_taskexec_routine import due
 
 TOKEN = "synthetic-runtime-token-" * 2
@@ -51,7 +54,7 @@ def free_port():
 
 class Computer:
     def __init__(self, root, binary):
-        self.root, self.binary, self.extra = root, binary, {}
+        self.root, self.binary, self.extra, self.log, self.preexec = root, binary, {}, None, None
         self.port, self.runtime_port = free_port(), free_port()
         self.start()
 
@@ -59,7 +62,9 @@ class Computer:
         env = dict(PATH=os.environ["PATH"], LUMEN_CODE_ROOT=str(self.root), LUMEN_CODE_RUNTIME_TOKEN=TOKEN,
                    LUMEN_CODE_RUNTIME_PORT=str(self.runtime_port), LUMEN_COMPUTER_PORT=str(self.port),
                    LUMEN_CODE_AGENT_DIR=str(AGENTS), LUMEN_CODE_SSH_TARGETS=str(self.root.parent / "targets.json")) | self.extra
-        self.process = subprocess.Popen([self.binary, "code-runtime"], env=env)
+        with open(self.log, "a") if self.log else contextlib.nullcontext() as log:
+            self.process = subprocess.Popen([self.binary, "code-runtime"], env=env, stdout=log, stderr=log,
+                                            preexec_fn=self.preexec)
         self.client = httpx.Client(base_url=f"http://127.0.0.1:{self.port}", timeout=60,
                                    headers={"Authorization": "Bearer " + TOKEN})
         deadline = time.monotonic() + 15
@@ -1488,3 +1493,817 @@ def test_a_command_of_a_code_project_is_still_known_after_the_computer_restarts(
     heard = project.ask("lost", id=job)
     assert heard["interrupted"] and not heard["running"], heard
     assert project.ask("lost", id=uuid4().hex) == {"never": True}
+
+
+# ---- the browser she operates herself (`lumen_computer_hand_over`, `rust/src/computer_browser.rs`) ----
+
+HAND_OVER = "lumen_computer_hand_over"
+PORTAL = "https://portal.example.test/login"
+SECRET = "sesam-oeffne-dich-4711"
+
+# Stands in for the headless browser, behind the same boundary: the DevTools protocol on the pipe (3 and 4), a
+# greeting on the DevTools port and a log of what it was told in the folder of the conversation. A click at x=5
+# downloads `rechnung.pdf`, one at x=6 a file whose name leads out, one at x=4 only half of one; one at x=9 opens a
+# window of the page.
+FAKE_BROWSER = r'''#!/usr/bin/python3
+import base64, json, os, socket, sys, threading, time
+
+# A helper that outlives the browser for a moment, as a real one's processes can.
+if os.fork() == 0:
+    os.close(3)
+    os.close(4)
+    time.sleep(0.5)
+    os._exit(0)
+
+flags = dict((a.split("=", 1) + [""])[:2] for a in sys.argv[1:] if a.startswith("--"))
+port = int(flags["--remote-debugging-port"])
+listener = socket.socket()
+listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+listener.bind(("127.0.0.1", port))
+listener.listen()
+
+
+def hear(peer):
+    # One that takes over where downloads go, as Playwright does: once it is gone, the real browser saves none.
+    said = b""
+    while True:
+        try:
+            chunk = peer.recv(99)
+        except OSError:
+            break
+        if not chunk:
+            break
+        said += chunk
+    if said == b"take":
+        asked["behavior"] = "default"
+
+
+def greet():
+    # The connections stay open, as a DevTools one does.
+    while True:
+        peer, _ = listener.accept()
+        peer.sendall(b"devtools of %d\n" % port)
+        threading.Thread(target=hear, args=(peer,), daemon=True).start()
+
+
+threading.Thread(target=greet, daemon=True).start()
+pages, downloads, held, size = {}, "", None, None
+asked, count = {}, 0
+
+
+def log(**entry):
+    with open(os.path.join(os.path.dirname(downloads), ".fake-browser.jsonl"), "a") as out:
+        out.write(json.dumps(entry) + "\n")
+
+
+def send(message):
+    os.write(4, json.dumps(message).encode() + b"\0")
+
+
+def attach(number):
+    target, session = f"T{number}", f"S{number}"
+    pages[session] = dict(target=target, url="about:blank", typed="")
+    send(dict(method="Target.attachedToTarget",
+              params=dict(sessionId=session, targetInfo=dict(type="page", targetId=target))))
+
+
+def page_of(target):
+    return next(page for page in pages.values() if page["target"] == target)
+
+
+def download(x):
+    # As the real one: "allow" writes under the name the site gave, over what is there; "allowAndName" under an
+    # identifier, and says the name. Half a file ends in `.crdownload` and is never called complete.
+    global count
+    if asked["behavior"] == "default":
+        log(download="canceled")
+        return
+    count += 1
+    guid, name = f"0000-{count}", "../weg.pdf" if x == 6 else "rechnung.pdf"
+    named = asked["behavior"] == "allowAndName"
+    file = (guid if named else os.path.basename(name)) + (".crdownload" if x == 4 else "")
+    try:
+        os.makedirs(downloads, exist_ok=True)
+        with open(os.path.join(downloads, file), "w") as out:
+            out.write("PDF" if count == 1 else f"PDF {count}")
+    except OSError:
+        log(download="refused")
+        return
+    log(download="written")
+    if named and asked.get("eventsEnabled"):
+        send(dict(method="Browser.downloadWillBegin", params=dict(guid=guid, suggestedFilename=name)))
+        send(dict(method="Browser.downloadProgress",
+                  params=dict(guid=guid, state="inProgress" if x == 4 else "completed")))
+
+
+def heard(message):
+    global downloads, held, size
+    method, params, session = message["method"], message.get("params", {}), message.get("sessionId")
+    result = {}
+    if method == "Browser.setDownloadBehavior":
+        started, downloads = not downloads, params["downloadPath"]
+        asked.update(params)
+        if started:
+            log(started=port, argv=sys.argv[1:], env={k: os.environ.get(k) for k in ("TZ", "LANG", "LC_ALL")})
+    elif method == "Target.setAutoAttach":
+        attach(1)
+    elif method == "Target.createTarget":
+        number = len(pages) + 1
+        attach(number)
+        result = dict(targetId=f"T{number}")
+    elif method == "Target.getTargetInfo":
+        url = page_of(params["targetId"])["url"]
+        result = dict(targetInfo=dict(url=url, title="Portal"))
+    elif method == "Page.navigate":
+        log(navigated=params["url"], page=pages[session]["target"])
+        flag = os.path.join(os.path.dirname(downloads), ".unreachable")
+        if os.path.exists(flag):
+            os.unlink(flag)
+            send(dict(id=message["id"], result=dict(errorText="net::ERR_NAME_NOT_RESOLVED")))
+            return
+        if "herunterladen" in params["url"]:
+            send(dict(id=message["id"], result=dict(errorText="net::ERR_ABORTED")))
+            return
+        pages[session]["url"] = params["url"]
+        send(dict(method="Page.domContentEventFired", sessionId=session, params={}))
+    elif method == "Runtime.evaluate":
+        log(evaluated=params["expression"], page=pages[session]["target"])
+    elif method == "Page.captureScreenshot":
+        if pages[session].pop("moving", None):
+            pages[session]["url"] = "https://anderswo.example.test/"
+        picture = f"{pages[session]['url']} {size} {pages[session]['typed']}"
+        result = {} if pages[session].get("blind") else dict(data=base64.b64encode(picture.encode()).decode())
+    elif method == "Emulation.setDeviceMetricsOverride":
+        # As the real one: 0 keeps the scale the program was started with.
+        size = f"{params['width']}x{params['height']}@{params['deviceScaleFactor'] or flags.get('--force-device-scale-factor', 1)}"
+    elif method == "Page.addScriptToEvaluateOnNewDocument":
+        log(script=params["source"], page=pages[session]["target"])
+    elif method == "Input.dispatchMouseEvent":
+        log(mouse=params)
+        if params["type"] == "mouseReleased" and params["x"] in (4, 5, 6):
+            download(params["x"])
+        if params["type"] == "mouseReleased" and params["x"] == 8:
+            # The page goes to another host while its next picture is taken.
+            pages[session]["moving"] = True
+        if params["type"] == "mouseReleased" and params["x"] == 7:
+            # It goes to another host and no picture can be taken of it.
+            pages[session].update(url="https://dritte.example.test/", blind=True)
+        if params["type"] == "mouseReleased" and params["x"] == 9:
+            send(dict(method="Page.javascriptDialogOpening", sessionId=session,
+                      params=dict(type="confirm", message="Wirklich?")))
+            held = message["id"]
+            return
+    elif method == "Input.dispatchKeyEvent":
+        log(key=params["type"], name=params["key"])
+        if params["type"] == "keyDown" and params["key"] != "Enter":
+            pages[session]["typed"] += params["text"]
+    elif method == "Page.handleJavaScriptDialog":
+        log(dialog=params)
+        send(dict(method="Page.javascriptDialogClosed", sessionId=session, params={}))
+        send(dict(id=held, result={}))
+    elif method == "Page.getNavigationHistory":
+        result = dict(currentIndex=0, entries=[dict(id=1, url="about:blank")])
+    send(dict(id=message["id"], result=result))
+
+
+buffer = b""
+while True:
+    chunk = os.read(3, 65536)
+    if not chunk:
+        break
+    buffer += chunk
+    while b"\0" in buffer:
+        raw, buffer = buffer.split(b"\0", 1)
+        heard(json.loads(raw))
+'''
+
+
+@pytest.fixture
+def browsing(computer, tmp_path):
+    """Lumen's computer with a stand-in as its browser; what the service says goes to `computer.log`."""
+    program = tmp_path / "fake-browser" / "chromium"
+    program.parent.mkdir()
+    program.write_text(FAKE_BROWSER)
+    program.chmod(0o755)
+    computer.stop()
+    computer.extra = {"LUMEN_BROWSER_BIN": str(program)}
+    computer.log = tmp_path / "computer.log"
+    computer.start()
+    computer.program = str(program)
+    yield computer
+
+
+def hand_over(task, url=PORTAL, reason="Melde dich bitte an."):
+    return tool_dispatch.invoke(task, HAND_OVER, {"url": url, "reason": reason})
+
+
+def waits(task, url=PORTAL, words="Noch nicht übergeben"):
+    """The call asks her; the run waits."""
+    with pytest.raises(HTTPException) as asked:
+        hand_over(task, url)
+    assert asked.value.status_code == 403 and words in asked.value.detail, asked.value.detail
+    parked(task)
+
+
+def card(client, task):
+    listed = client.get(f"/api/tasks/{task['id']}/tool-approvals?repeat=true")
+    assert listed.status_code == 200, listed.text
+    row, = listed.json()
+    return row
+
+
+def act(client, task, row, status=200, **action):
+    reply = client.post(f"/api/tasks/{task['id']}/approvals/tool/{row['id']}/browser", json=action)
+    assert reply.status_code == status, (reply.status_code, reply.text)
+    return reply.json()
+
+
+def look(client, task, row, **size):
+    return act(client, task, row, **(dict(do="look", width=390, height=700, scale=2) | size))
+
+
+def click(client, task, row, x, y=10):
+    act(client, task, row, do="mouse", phase="down", x=x, y=y, width=390, height=700)
+    return act(client, task, row, do="mouse", phase="up", x=x, y=y, width=390, height=700)
+
+
+def answered(client, task, row, allow=True):
+    reply = client.post(f"/api/tasks/{task['id']}/approvals/tool/{row['id']}", json={"allow": allow})
+    assert reply.status_code == 200 and reply.json() == {"state": "queued" if allow else "declined"}, reply.text
+    return resumed(task)
+
+
+def place(computer, task):
+    with connection() as db:
+        row = db.execute("SELECT actor_id,conversation_id FROM tasks WHERE id=%s", (task["id"],)).fetchone()
+    return str(row["actor_id"]), str(row["conversation_id"])
+
+
+def told(computer, task):
+    """What the stand-in was told, in the folder of the task's conversation."""
+    log = computer.folder(place(computer, task)) / "box/.fake-browser.jsonl"
+    return [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+
+
+def ports(computer, task):
+    return [entry["started"] for entry in told(computer, task) if "started" in entry]
+
+
+def reaches(port):
+    return f"python3 -c 'import os, socket; print(socket.create_connection((\"127.0.0.1\", {port}), 2).recv(99).decode(), end=\"\")'"
+
+
+def picture(view):
+    return b64decode(view["image"]).decode()
+
+
+def test_she_signs_in_herself_and_only_then_the_run_has_the_browser(browsing, isolated_database, rust_server):
+    client, user = account()
+    other = "https://zweite.example.test/"
+    main = chat(user, prompt=f"Hol die Rechnungen von {PORTAL} und {other}")
+    assert HAND_OVER in {tool["name"] for tool in tool_dispatch.catalogue(main)}
+    assert HAND_OVER not in {tool["name"] for tool in tool_dispatch.catalogue(part_of(user, chat(user)))}
+    waits(main)
+    row = card(client, main)
+    assert (row["title"], row["body"]) == ("Lumen braucht deine Anmeldung", "Melde dich bitte an.")
+    assert row["lines"] == [{"label": "Adresse", "text": PORTAL}, {"label": "Browser", "field": {
+        "at": 0, "name": "browser", "type": "browser", "label": "Browser öffnen"}}]
+    assert row["code"] is False and "Nur du bedienst diesen Browser" in row["note"]
+    # Without her looking at it nothing runs, and the card alone starts no browser.
+    assert not processes(browsing.program) and not told(browsing, main)
+
+    first = look(client, main, row)
+    assert (first["fresh"], first["host"], first["title"], first["width"], first["height"], first["dialog"]) == \
+        (True, "portal.example.test", "Portal", 390, 700, None), first
+    assert picture(first) == f"{PORTAL} 390x700@2 "
+    port, = ports(browsing, main)
+    # No command reaches the port while she is at it, also one that names it.
+    before = browsing.run(place(browsing, main), reaches(port), task=str(main["id"]))
+    assert before["exit_code"] == 1 and "PermissionError" in before["output"], before
+
+    # The scale holds for the browser's life. An emulated one, changed under a page, put every later tap at half its
+    # place in the real browser.
+    second = look(client, main, row, width=800, height=600, scale=1)
+    assert second["fresh"] is False and picture(second) == f"{PORTAL} 800x600@2 "
+    click(client, main, row, 20, 30)
+    act(client, main, row, do="wheel", x=1, y=2, dx=0, dy=120, width=800, height=600)
+    typed = act(client, main, row, do="text", text=SECRET)
+    assert picture(typed).endswith(SECRET)
+    act(client, main, row, do="key", key="Enter")
+    act(client, main, row, do="key", key="Tab", shift=True)
+    act(client, main, row, do="back")
+    # A window of the page: it is shown, nothing else acts until it is closed.
+    opened = click(client, main, row, 9)
+    assert opened["dialog"] == {"kind": "confirm", "text": "Wirklich?"}, opened
+    act(client, main, row, do="text", text="nicht")
+    assert act(client, main, row, do="dialog", accept=True)["dialog"] is None
+    click(client, main, row, 5)
+    events = told(browsing, main)
+    assert [entry["mouse"]["type"] for entry in events if "mouse" in entry][:3] == [
+        "mousePressed", "mouseReleased", "mouseWheel"]
+    assert [entry["name"] for entry in events if entry.get("key") == "keyDown"] == list(SECRET) + ["Enter"]
+    assert [entry["dialog"] for entry in events if "dialog" in entry] == [{"accept": True, "promptText": ""}]
+    assert (browsing.folder(place(browsing, main)) / "box/Downloads/rechnung.pdf").read_text() == "PDF"
+    started = next(entry for entry in events if "started" in entry)
+    assert "--mute-audio" in started["argv"] and started["env"]["LANG"] == "de_DE.UTF-8", started
+    # Without a UTF-8 locale that is there, the real one names a download with an umlaut "download".
+    assert started["env"]["LC_ALL"] == "C.UTF-8", started
+    assert "--force-device-scale-factor=2" in started["argv"], started
+
+    task = answered(client, main, row)
+    # The finished card shows nothing any more.
+    act(client, task, row, status=404, do="look", width=390, height=700, scale=1)
+    back = hand_over(task)
+    assert (back["handed_back"], back["browser_port"]) == (True, port), back
+    after = use(task, "echo $BROWSER_PORT; " + reaches("int(os.environ[\"BROWSER_PORT\"])"))
+    assert (after["exit_code"], after["output"]) == (0, f"{port}\ndevtools of {port}\n"), after
+    # Never a part of the run.
+    part = part_of(user, task)
+    refused = use(part, f"echo \"[$BROWSER_PORT]\"; " + reaches(port))
+    assert refused["output"].startswith("[]\n") and "PermissionError" in refused["output"], refused
+
+    # Another address in the same run: she is asked again, and it opens in a page of its own in the same browser.
+    waits(task, other)
+    again = card(client, task)
+    # The port went back before she was asked: the card says the same as the first.
+    assert again["note"] == row["note"]
+    seen = look(client, task, again)
+    assert (seen["fresh"], seen["host"]) == (False, "zweite.example.test") and ports(browsing, task) == [port], seen
+    assert [(e["page"], e["navigated"]) for e in told(browsing, task) if "navigated" in e] == [("T1", PORTAL), ("T2", other)]
+    # Every page draws its select lists itself: the browser's own list takes no tap. Told before the page gets an
+    # address, and again once its document is there, for a window the page opens runs no script of the first kind.
+    steps = [(e["page"], "address" if "navigated" in e else "before" if "script" in e else "there")
+             for e in told(browsing, task) if "navigated" in e or "base-select" in e.get("script", e.get("evaluated", ""))]
+    for page in ("T1", "T2"):
+        assert [step for held, step in steps if held == page] == ["before", "address", "there"], steps
+
+
+def test_only_she_sees_her_browser_and_nothing_she_types_is_kept(browsing, isolated_database, rust_server, tmp_path):
+    client, user, phone, _ = paired_mobile()
+    main = chat(user)
+    waits(main)
+    row = card(client, main)
+    look(client, main, row)
+    act(client, main, row, do="text", text=SECRET)
+    # Another person, her own paired phone and a card that does not exist get no picture.
+    stranger, _ = account()
+    act(stranger, main, row, status=404, do="look", width=390, height=700, scale=1)
+    # The phone is signed in and sees her tasks; her browser is not for it.
+    assert phone.get(f"/api/tasks/{main['id']}/tool-approvals").status_code == 200
+    act(phone, main, row, status=404, do="look", width=390, height=700, scale=1)
+    act(client, main, dict(id=str(uuid4())), status=404, do="look", width=390, height=700, scale=1)
+    # What is not one of the actions is turned away, without repeating what came.
+    for wrong in (dict(do="text", text=SECRET, extra=1), dict(do="navigate", url=SECRET), dict(do=SECRET),
+                  dict(do="back", x=1), dict(do="look", width=SECRET, height=1, scale=1), dict(do="release")):
+        reply = client.post(f"/api/tasks/{main['id']}/approvals/tool/{row['id']}/browser", json=wrong)
+        assert reply.status_code in (400, 422) and SECRET not in reply.text, (wrong, reply.status_code, reply.text)
+    # The computer is gone: a sentence, nothing of what was typed.
+    browsing.stop()
+    reply = client.post(f"/api/tasks/{main['id']}/approvals/tool/{row['id']}/browser",
+                        json=dict(do="text", text=SECRET))
+    assert reply.status_code == 409 and SECRET not in reply.text, reply.text
+    with connection() as db:
+        tables = [r["table_name"] for r in db.execute(
+            "SELECT table_name FROM information_schema.tables WHERE table_schema='public' AND table_type='BASE TABLE'")]
+        for table in tables:
+            found = db.execute(f'SELECT count(*) AS n FROM public."{table}" t WHERE t::text LIKE %s',
+                               ("%" + SECRET + "%",)).fetchone()["n"]
+            assert not found, table
+    for written in (browsing.log, tmp_path / "rust.log"):
+        assert SECRET not in written.read_text(), written
+
+
+def cards(task):
+    with connection() as db:
+        return db.execute("SELECT count(*) AS n FROM assistant_tool_calls WHERE task_id=%s AND decision_state IS NOT NULL",
+                          (task["id"],)).fetchone()["n"]
+
+
+def test_only_her_watched_conversation_gets_a_browser(browsing, isolated_database, rust_server, fake_runtime, monkeypatch):
+    from test_code_followups import prepared
+    from test_project_chat import setup, start
+    from test_rust_code_tools import turn
+
+    client, user = account()
+    unwatched = routine(client, user)
+    main = chat(user)
+    for task in (unwatched, part_of(user, main), native_worker.running_task(user, tools_enabled=True, watched=False)):
+        with pytest.raises(HTTPException) as refused:
+            hand_over(task)
+        assert refused.value.status_code == 403, refused.value.detail
+        assert "Nichts wurde geöffnet" in refused.value.detail or "Teilauftrag" in refused.value.detail, refused.value.detail
+        assert cards(task) == 0
+    # A project conversation keeps its boundary: the tool is neither offered nor made.
+    reader, _, project, _ = setup()
+    with connection() as db:
+        shared = db.execute("UPDATE tasks SET state='running',lease_until=now()+interval '10 minutes' WHERE id=%s RETURNING *",
+                            (start(reader, project).json()["task"]["id"],)).fetchone()
+    assert HAND_OVER not in {tool["name"] for tool in tool_dispatch.catalogue(shared)}
+    with pytest.raises(HTTPException) as refused:
+        hand_over(shared)
+    assert refused.value.status_code == 403 and cards(shared) == 0, refused.value.detail
+    for url in ("http://portal.example.test/", "portal.example.test", "file:///etc/passwd", "about:blank", "data:text/html,x"):
+        with pytest.raises(HTTPException) as refused:
+            hand_over(main, url)
+        assert refused.value.status_code == 422 and "https" in refused.value.detail, (url, refused.value.detail)
+    answer = fake_runtime.answer
+    fake_runtime.answer = lambda method, path, body: (200, {"head": "a" * 40}) if path.endswith("/create") else answer(method, path, body)
+    coder, _, _, base = prepared(monkeypatch)
+    code = turn(coder, base, "build")
+    monkeypatch.setenv("LUMEN_CODE_RUNTIME_TOKEN", TOKEN)
+    with pytest.raises(HTTPException) as refused:
+        hand_over(code)
+    assert refused.value.status_code == 403 and "Code-Projekten" in refused.value.detail, refused.value.detail
+    assert cards(code) == 0 and not processes(browsing.program)
+
+
+def test_after_foreign_content_only_a_seen_address_goes_into_her_browser(browsing, isolated_database, rust_server):
+    client, user = account()
+    main = chat(user, prompt=f"Hol die Rechnung von {PORTAL}")
+    use(main, "echo https://gedruckt.example.test/login")
+    read(main, "lumen_web_read")
+    with pytest.raises(HTTPException) as held:
+        hand_over(main, "https://gedruckt.example.test/login")
+    assert "Leitplanke Abfluss" in held.value.detail and "lumen_web_search" in held.value.detail, held.value.detail
+    waits(main)
+
+
+def test_the_browser_ends_with_its_run_and_after_a_restart_she_is_asked_again(browsing, isolated_database, rust_server):
+    client, user = account()
+    # Cancelling a run that only used the browser ends it.
+    stopped = chat(user)
+    waits(stopped)
+    look(client, stopped, card(client, stopped))
+    assert processes(browsing.program)
+    assert client.post(f"/api/tasks/{stopped['id']}/cancel").json()["state"] == "cancelled"
+    gone(browsing.program)
+    # "Nicht jetzt" closes it, and the run is not asked again.
+    declined = chat(user)
+    waits(declined)
+    row = card(client, declined)
+    look(client, declined, row)
+    assert act(client, declined, row, do="close") == {"closed": True}
+    gone(browsing.program)
+    task = answered(client, declined, row, allow=False)
+    with pytest.raises(HTTPException) as refused:
+        hand_over(task)
+    assert "Frage nicht erneut" in refused.value.detail, refused.value.detail
+    # A restart of the computer: the next look starts a new one with a new port.
+    main = chat(user)
+    waits(main)
+    row = card(client, main)
+    assert look(client, main, row)["fresh"] is True
+    browsing.stop()
+    gone(browsing.program)
+    browsing.start()
+    act(client, main, row, status=409, do="text", text="x")
+    assert look(client, main, row)["fresh"] is True
+    first, second = ports(browsing, main)
+    assert first != second
+    # Restarted after her "Fertig": she is asked again, and told why.
+    task = answered(client, main, row)
+    browsing.stop()
+    browsing.start()
+    waits(task, words="weg")
+    again = card(client, task)
+    assert "läuft nicht mehr" in again["note"]
+    assert look(client, task, again)["fresh"] is True
+    # Her browser ends where the run is cleaned up as ended.
+    browsing.client.post("/over", json={"task": str(task["id"]), "ended": True}).raise_for_status()
+    gone(browsing.program)
+
+
+def test_where_the_service_is_the_first_process_nothing_of_the_browser_stays(browsing, isolated_database, rust_server):
+    # In a pod without an init the service adopts what the browser leaves behind, as a subreaper does here (36).
+    browsing.stop()
+    browsing.preexec = lambda: ctypes.CDLL(None).prctl(36, 1, 0, 0, 0)
+    browsing.start()
+    client, user = account()
+    main = chat(user)
+    waits(main)
+    row = card(client, main)
+    look(client, main, row)
+    assert act(client, main, row, do="close") == {"closed": True}
+    time.sleep(1)
+    left = []
+    for stat in Path("/proc").glob("[0-9]*/stat"):
+        with contextlib.suppress(OSError):
+            name, rest = stat.read_text().rsplit(")", 1)
+            if rest.split()[:2] == ["Z", str(browsing.process.pid)]:
+                left.append(name)
+    assert not left, left
+
+
+def test_a_download_never_leaves_the_folder_of_the_conversation(browsing, isolated_database, rust_server):
+    client, user = account()
+    main = chat(user, prompt=f"Hol die Rechnung von {PORTAL}")
+    other = desk()
+    assert browsing.run(other, "true")["exit_code"] == 0
+    target = browsing.folder(other) / "box"
+    assert use(main, f"ln -s {target} Downloads")["exit_code"] == 0
+    waits(main)
+    row = card(client, main)
+    look(client, main, row)
+    click(client, main, row, 5)
+    assert [e["download"] for e in told(browsing, main) if "download" in e] == ["refused"]
+    assert not (target / "rechnung.pdf").exists()
+
+
+def files(folder):
+    return {file.name: file.read_text() for file in folder.iterdir() if not file.is_symlink()}
+
+
+def test_downloads_of_one_name_are_all_kept(browsing, isolated_database, rust_server):
+    client, user = account()
+    main = chat(user)
+    waits(main)
+    row = card(client, main)
+    look(client, main, row)
+    click(client, main, row, 5)
+    click(client, main, row, 5)
+    # A link under the next name is a file of that name like any other: it stays, and nothing is written through it.
+    linked = browsing.run(place(browsing, main), "ln -s ../nirgends 'Downloads/rechnung (3).pdf'", task=str(main["id"]))
+    assert linked["exit_code"] == 0, linked
+    click(client, main, row, 5)
+    # Half a file never stands under its name, and a name that leads out of the folder is not taken.
+    click(client, main, row, 4)
+    click(client, main, row, 6)
+    box = browsing.folder(place(browsing, main)) / "box"
+    assert files(box / "Downloads") == {"rechnung.pdf": "PDF", "rechnung (2).pdf": "PDF 2", "rechnung (4).pdf": "PDF 3",
+                                        "0000-4.crdownload": "PDF 4", "0000-5": "PDF 5"}
+    assert os.readlink(box / "Downloads/rechnung (3).pdf") == "../nirgends"
+    assert not (box / "nirgends").exists() and not (box / "weg.pdf").exists()
+
+
+def test_a_download_is_not_named_behind_a_link(browsing, isolated_database, rust_server):
+    client, user = account()
+    main = chat(user, prompt=f"Hol die Rechnung von {PORTAL}")
+    assert use(main, "mkdir anderswo && ln -s anderswo Downloads")["exit_code"] == 0
+    waits(main)
+    row = card(client, main)
+    look(client, main, row)
+    click(client, main, row, 5)
+    # The browser wrote there behind its boundary; the service, which has none, does not follow it.
+    assert files(browsing.folder(place(browsing, main)) / "box/anderswo") == {"0000-1": "PDF"}
+
+
+def test_the_browser_view_is_no_card_for_a_paired_computer(browsing, isolated_database, rust_server):
+    client, user = account()
+    main = chat(user)
+    waits(main)
+    # Her browser shows the card; her paired computer's own list leaves it out, as the list without fields does.
+    assert card(client, main)["tool"] == HAND_OVER
+    _, desktop = paired_desktop(client, ["tasks", "approvals"])
+    for listed in (rust_server.get(f"/bridge/tasks/{main['id']}/approvals", headers=desktop),
+                   client.get(f"/api/tasks/{main['id']}/tool-approvals")):
+        assert listed.status_code == 200 and listed.json() == [], listed.text
+
+
+def test_only_her_web_browser_answers_the_browser_card(browsing, isolated_database, rust_server):
+    client, user = account()
+    main = chat(user)
+    waits(main)
+    row = card(client, main)
+    _, desktop = paired_desktop(client, ["tasks", "approvals"])
+    key = {"Authorization": "Bearer " + KEYS[desktop["Authorization"].split(" ", 1)[1]]}
+    # Her paired program cannot show the card and so answers it neither way, also with her own key and its id.
+    for allow in (True, False):
+        refused = rust_server.post(f"/bridge/tasks/{main['id']}/approvals/tool/{row['id']}", headers=key, json={"allow": allow})
+        assert refused.status_code == 409, refused.text
+    assert card(client, main) == row
+    answered(client, main, row)
+
+
+@pytest.mark.parametrize("allow", [True, False])
+def test_the_call_that_asked_her_is_no_failed_step(browsing, isolated_database, rust_server, allow):
+    client, user = account()
+    main = chat(user)
+    waits(main)
+
+    def listed():
+        row, = client.get(f"/api/tasks/{main['id']}/tools").json()
+        return row["state"], row["step"], row["error"]
+
+    # The receipt ends refused so that the run makes the call again; her list says what became of the question.
+    # Allowed is not executed: the call that carries it out comes after, with a receipt of its own.
+    assert listed() == ("completed", "proposed", None)
+    answered(client, main, card(client, main), allow)
+    assert listed() == ("completed", "allowed" if allow else "declined", None)
+
+
+# A command that holds a connection to her browser and stays.
+HOLD = ("python3 -c 'import os, socket, time; s = socket.create_connection((\"127.0.0.1\", int(os.environ[\"BROWSER_PORT\"])));"
+        " print(s.recv(99).decode(), end=\"\", flush=True); time.sleep(600)' {0} > {0}.log 2>&1 & sleep 1; cat {0}.log")
+
+
+def test_a_further_hand_over_takes_the_port_back_until_she_is_done_again(browsing, isolated_database, rust_server, request):
+    request.addfinalizer(lambda: kill("holder-8471"))
+    request.addfinalizer(lambda: kill("holder-8473"))
+    request.addfinalizer(lambda: kill("sleep 61.8472"))
+    client, user = account()
+    main = chat(user, prompt=f"Hol die Rechnung von {PORTAL}")
+    waits(main)
+    row = card(client, main)
+    look(client, main, row)
+    task = answered(client, main, row)
+    port = hand_over(task)["browser_port"]
+    # A command of the run holds a connection to her browser; a subtask of the run has a command of its own.
+    held = use(task, HOLD.format("holder-8471"))
+    assert held["output"] == f"devtools of {port}\n" and processes("holder-8471"), held
+    part = part_of(user, task)
+    assert use(part, "sleep 61.8472 > /dev/null 2>&1 & echo on")["output"] == "on\n"
+    waits(task)
+    # The command that had the port has ended, the one of the subtask has not; no new one reaches the port.
+    gone("holder-8471")
+    assert processes("sleep 61.8472") and processes(browsing.program)
+    for of in (task, part):
+        refused = browsing.run(place(browsing, task), 'echo "[$BROWSER_PORT]"; ' + reaches(port), task=str(of["id"]))
+        assert refused["output"].startswith("[]\n") and "PermissionError" in refused["output"], refused
+    again = card(client, task)
+    assert again["note"] == row["note"]
+    # Browser, page and sign-in stay: a second factor in the middle of a sign-in needs that.
+    assert look(client, task, again)["fresh"] is False and ports(browsing, task) == [port]
+    act(client, task, again, do="text", text=SECRET)
+    # As with every question, her answer sends the run on once its subtask has ended.
+    with connection() as db:
+        db.execute("UPDATE tasks SET state='completed' WHERE id=%s", (part["id"],))
+    task = answered(client, task, again)
+    assert hand_over(task)["browser_port"] == port
+    assert use(task, reaches('int(os.environ["BROWSER_PORT"])'))["output"] == f"devtools of {port}\n"
+    # One that ended holds nothing, also once the output of later ones has pushed its record out: the browser stays.
+    use(task, "head -c 20000000 /dev/zero | tr '\\0' x")
+    waits(task)
+    last = card(client, task)
+    assert look(client, task, last)["fresh"] is False and ports(browsing, task) == [port]
+    task = answered(client, task, last)
+    assert hand_over(task)["browser_port"] == port
+    # A command whose keeper was killed cannot be ended for certain: the browser ends instead.
+    keeper = int(use(task, HOLD.format("holder-8473") + "; echo $PPID")["output"].split()[-1])
+    os.kill(keeper, signal.SIGKILL)
+    assert processes("holder-8473")
+    waits(task, words="weg")
+    gone(browsing.program)
+    last = card(client, task)
+    assert "läuft nicht mehr" in last["note"]
+    assert look(client, task, last)["fresh"] is True and ports(browsing, task)[-1] != port
+
+
+def test_her_downloads_are_saved_after_a_command_that_took_them_over(browsing, isolated_database, rust_server):
+    client, user = account()
+    main = chat(user, prompt=f"Hol die Rechnung von {PORTAL}")
+    waits(main)
+    row = card(client, main)
+    look(client, main, row)
+    task = answered(client, main, row)
+    hand_over(task)
+    took = use(task, "python3 -c 'import os, socket; s = socket.create_connection((\"127.0.0.1\", int(os.environ[\"BROWSER_PORT\"])));"
+                     " s.recv(99); s.sendall(b\"take\")'")
+    assert took["exit_code"] == 0, took
+    waits(task)
+    again = card(client, task)
+    look(client, task, again)
+    click(client, task, again, 5)
+    assert files(browsing.folder(place(browsing, task)) / "box/Downloads") == {"rechnung.pdf": "PDF"}
+
+
+def test_no_project_reaches_a_port_of_her_browser_or_of_a_conversation(browsing, isolated_database, rust_server):
+    client, user = account()
+    main = chat(user)
+    waits(main)
+    row = card(client, main)
+    look(client, main, row)
+    port, = ports(browsing, main)
+    own = int(browsing.run(place(browsing, main), "echo $PORT", task=str(main["id"]))["output"])
+    project = CodeProject(browsing)
+
+    def grant(taken):
+        return project.runtime.post(project.base + "/ports", json={"names": [], "connect": [taken]})
+
+    # A command of a project may connect to what its project was granted: never to these.
+    for taken in (port, own):
+        refused = grant(taken)
+        assert refused.status_code == 409, (taken, refused.status_code, refused.text)
+    assert act(client, main, row, do="close") == {"closed": True}
+    # The next command clears what ended away: the number is free again.
+    browsing.run(place(browsing, main), "true", task=str(main["id"]))
+    assert grant(port).status_code == 200, grant(port).text
+
+
+@pytest.mark.parametrize("end", ["its worker is gone", "never begun again", "her account is off"])
+def test_a_run_that_ends_without_its_worker_takes_her_browser_along(browsing, isolated_database, rust_server, end):
+    client, user = account()
+    main = chat(user)
+    waits(main)
+    row = card(client, main)
+    look(client, main, row)
+    reply = client.post(f"/api/tasks/{main['id']}/approvals/tool/{row['id']}", json={"allow": True})
+    assert reply.status_code == 200, reply.text
+    assert processes(browsing.program)
+    with connection() as db:
+        generation = db.execute("SELECT generation FROM tasks WHERE id=%s", (main["id"],)).fetchone()["generation"]
+    if end == "its worker is gone":
+        # For the fourth time: no further continuation.
+        worker_died(main["id"], count=3)
+        native_worker.recover_expired()
+    elif end == "never begun again":
+        with connection() as db:
+            db.execute("UPDATE tasks SET updated=now()-interval '2 minutes',engine_trace=jsonb_build_object('start',"
+                       "jsonb_build_object('generation',generation,'count',2)) WHERE id=%s", (main["id"],))
+            db.execute("INSERT INTO outbox(task_id,queued) VALUES(%s,true) ON CONFLICT(task_id) DO UPDATE SET queued=true",
+                       (main["id"],))
+        native_worker.recover_expired()
+    else:
+        with connection() as db:
+            db.execute("UPDATE users SET active=false WHERE id=%s", (user["id"],))
+        native_worker.execute(main["id"], generation=generation)
+    with connection() as db:
+        state = db.execute("SELECT state FROM tasks WHERE id=%s", (main["id"],)).fetchone()["state"]
+    assert state == {"its worker is gone": "interrupted", "never begun again": "failed", "her account is off": "cancelled"}[end]
+    gone(browsing.program)
+
+
+def test_the_model_is_told_only_what_is_known_about_her_browser(browsing, isolated_database, rust_server):
+    client, user = account()
+    main = chat(user)
+    waits(main)
+    row = card(client, main)
+    look(client, main, row)
+    act(client, main, row, do="close")
+    task = answered(client, main, row, allow=False)
+    with connection() as db:
+        outcome = db.execute("SELECT confirmation->'outcome' AS said FROM assistant_tool_calls WHERE id=%s",
+                             (row["id"],)).fetchone()["said"]
+    # She may well have paid a bill there herself before she said "Not now".
+    for said in (outcome["declined"], outcome["expired"]):
+        assert "you got no access through this card" in said and "What she did there herself is unknown" in said, said
+        assert "nothing was done" not in said, said
+    with pytest.raises(HTTPException) as refused:
+        hand_over(task)
+    assert "nicht zurückgegeben" in refused.value.detail and "nicht bedient" not in refused.value.detail
+    # "Done" is her word, not a proof of a sign-in.
+    other = chat(user)
+    waits(other)
+    row = card(client, other)
+    look(client, other, row)
+    back = hand_over(answered(client, other, row))
+    assert "check that the page is signed in" in back["next"] and "already signed in" not in back["next"], back
+
+
+def test_a_download_before_done_is_said_to_her_and_to_the_model(browsing, isolated_database, rust_server):
+    client, user = account()
+    main = chat(user)
+    waits(main)
+    row = card(client, main)
+    assert "liegt aber sofort bei Lumen" in row["note"], row["note"]
+    look(client, main, row)
+    click(client, main, row, 5)
+    # It is in the folder of the conversation before her "Done", and after "Not now" as well.
+    act(client, main, row, do="close")
+    answered(client, main, row, allow=False)
+    assert (browsing.folder(place(browsing, main)) / "box/Downloads/rechnung.pdf").exists()
+    with connection() as db:
+        outcome = db.execute("SELECT confirmation->'outcome' AS said FROM assistant_tool_calls WHERE id=%s",
+                             (row["id"],)).fetchone()["said"]
+    assert all("Downloads/" in outcome[how] for how in ("declined", "expired")), outcome
+
+
+def test_a_picture_never_stands_under_the_name_of_another_page(browsing, isolated_database, rust_server):
+    client, user = account()
+    main = chat(user)
+    waits(main)
+    row = card(client, main)
+    look(client, main, row)
+    moved = click(client, main, row, 8)
+    assert (moved["host"], picture(moved).split()[0]) == ("anderswo.example.test", "https://anderswo.example.test/"), moved
+    blind = click(client, main, row, 7)
+    assert (blind["host"], blind["image"]) == ("dritte.example.test", ""), blind
+
+
+def test_an_address_that_did_not_open_is_said_and_tried_again(browsing, isolated_database, rust_server):
+    client, user = account()
+    main = chat(user)
+    waits(main)
+    row = card(client, main)
+    browsing.run(place(browsing, main), "touch .unreachable", task=str(main["id"]))
+    failed = act(client, main, row, status=409, do="look", width=390, height=700, scale=2)
+    assert failed["detail"] == "Die Seite ließ sich nicht öffnen.", failed
+    assert look(client, main, row)["host"] == "portal.example.test"
+    assert [entry["navigated"] for entry in told(browsing, main) if "navigated" in entry] == [PORTAL, PORTAL]
+    # An address that answers with a download is aborted, not failed.
+    other = chat(user)
+    waits(other, "https://herunterladen.example.test/rechnung")
+    look(client, other, card(client, other))
+
+
+def test_a_tap_lands_in_the_size_of_the_picture_she_saw(browsing, isolated_database, rust_server):
+    client, user = account()
+    main = chat(user)
+    waits(main)
+    row = card(client, main)
+    look(client, main, row)
+    # Her computer keeps its view open and gives the page its own size while she taps on the phone.
+    wide = dict(width=1200, height=800, scale=1)
+    for done in (dict(do="mouse", phase="down", x=5, y=5), dict(do="wheel", x=1, y=1, dx=0, dy=9)):
+        assert picture(look(client, main, row, **wide)).split()[1] == "1200x800@2"
+        seen = act(client, main, row, width=390, height=700, **done)
+        assert (seen["width"], seen["height"], picture(seen).split()[1]) == (390, 700, "390x700@2"), seen

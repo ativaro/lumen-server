@@ -118,7 +118,7 @@ pub async fn put(
             "Bitte zuerst zusätzlichen geprüften Speicher einrichten.",
         ));
     }
-    let local = if location.kind != "s3" {
+    let local = if !crate::file_storage::in_s3(&location.kind, &cfg) {
         Some(local_target(&location, &cfg, dedicated, true)?)
     } else {
         None

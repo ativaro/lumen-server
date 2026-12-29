@@ -56,7 +56,7 @@ def test_native_pdf_exports_real_pages_and_preserves_pinned_sources(ready, redac
     with tempfile.TemporaryDirectory(dir=ready['scratch']) as name:
         root=Path(name)
         source=directory(ready,root,'source00.pdf')
-        reply=run(root,{'action':'export','pages':[page],'ocr':False,'dpi':200})
+        reply=run(root,{'action':'export','pages':[page],'ocr':False,'dpi':200,'languages':'deu+eng'})
         assert reply['result']['report']=={'pages':1,'ocr':False,'originals_unchanged':True,'redacted':redacted},reply
         assert (root/'work/result.pdf').read_bytes().startswith(b'%PDF-')
         assert source.read_bytes()==ready['raw']
@@ -68,9 +68,19 @@ def test_native_pdf_local_ocr_exports_an_actual_searchable_layer(ready):
         root=Path(name)
         directory(ready,root,'source00.pdf')
         page={'source':0,'page':1,'rotation':0,'boxes':[[0,.9,.05,.95]]}
-        reply=run(root,{'action':'export','pages':[page],'ocr':True,'dpi':200})
+        reply=run(root,{'action':'export','pages':[page],'ocr':True,'dpi':200,'languages':'deu+eng'})
         assert reply['result']['report']['ocr'] is True,reply
         assert PdfReader(root/'work/result.pdf').pages[0].extract_text().strip()
+
+
+def test_native_pdf_recognition_reads_in_the_named_languages(ready):
+    # No image carries data of this name: recognition can only fail if the name reaches it.
+    with tempfile.TemporaryDirectory(dir=ready['scratch']) as name:
+        root=Path(name)
+        directory(ready,root,'source00.pdf')
+        page={'source':0,'page':1,'rotation':0,'boxes':[[0,.9,.05,.95]]}
+        reply=run(root,{'action':'export','pages':[page],'ocr':True,'dpi':200,'languages':'nothing'})
+        assert 'result' not in reply,reply
 
 
 def test_native_pdf_parent_death_stops_the_actual_ocr_descendants(ready, tmp_path):
@@ -88,7 +98,7 @@ def test_native_pdf_parent_death_stops_the_actual_ocr_descendants(ready, tmp_pat
     with tempfile.TemporaryDirectory(dir=ready['scratch']) as name:
         root=Path(name)
         source=directory(ready,root,'source00.pdf')
-        request={'action':'export','pages':[{'source':0,'page':1,'rotation':0,'boxes':[[0,.9,.05,.95]]}]*2000,'ocr':True,'dpi':150}
+        request={'action':'export','pages':[{'source':0,'page':1,'rotation':0,'boxes':[[0,.9,.05,.95]]}]*2000,'ocr':True,'dpi':150,'languages':'deu+eng'}
         wrapper=tmp_path/'owned-pdf-parent.py'
         marker=tmp_path/'codec-pid'
         outcome=tmp_path/'codec-outcome.json'

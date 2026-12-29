@@ -131,6 +131,40 @@ Grenzen:
 - Wie viele Befehle zugleich laufen, begrenzt nichts außer diesem Speicher: Die Plätze des Workers zählen
   Läufe, nicht ihre Programme.
 
+### Ein Browser, den sie selbst bedient
+
+`lumen_computer_hand_over {url, reason}` ist für den Schritt, den nur die Person tun kann: eine Anmeldung, eine
+Prüffrage, ein zweiter Faktor. Der Lauf wartet mit einer Karte. Dort öffnet sie einen Browser in Lumen (in ihrem
+Webbrowser, auch am Handy; nicht in einem gekoppelten Programm), sieht ein Bild der Seite und tippt, schreibt und rollt
+selbst darin. Nach „Fertig“ geht der Lauf weiter, ruft das Werkzeug erneut auf und bekommt den Port dieses Browsers:
+`$BROWSER_PORT` in Befehlen, die ab dann starten, nie in denen eines Teilauftrags, um ihn wie oben über DevTools zu
+bedienen. Bevor sie nach demselben Browser erneut gefragt wird, nimmt der Dienst den Port zurück und beendet die
+Befehle, die ihn hatten; Browser, Seite und Anmeldung bleiben, und der Port kommt mit ihrem nächsten „Fertig“ wieder.
+Lässt sich so ein Befehl nicht sicher beenden, endet stattdessen der Browser. Was er herunterlädt, liegt sofort in `Downloads/` des Gesprächsordners, auch während sie
+ihn noch bedient; der Lauf kann es dort vor „Fertig“ lesen. Eine Datei steht erst unter ihrem Namen, wenn sie vollständig
+ist; ist der Name schon vergeben, bekommt sie eine Nummer (`rechnung (2).pdf`), nichts wird ersetzt.
+
+- Nur in ihrem eigenen Gespräch, dem sie zuschaut: nicht in Teilaufträgen, Routinen, Weckern, geteilten Gesprächen oder
+  Code-Projekten. Nur `https`.
+- Der Dienst von Lumens Rechner startet den Browser selbst hinter der Grenze von `isolate`, ohne Shell und `~/.profile`
+  von ihr, mit einem eigenen Wegwerf-HOME. Solange eine Karte auf sie wartet, kann sich kein Befehl mit ihm verbinden.
+  Was sie tippt, wird nirgends aufgehoben: kein Beleg, Protokoll oder Fehlertext enthält es.
+- Er endet mit seinem Lauf, mit „Nicht jetzt“, mit einem Abbruch, einem Neustart des Dienstes und nach einer Stunde
+  (`LUMEN_BROWSER_SECONDS` des Dienstes), und mit ihm die Anmeldung. Eine Nachfrage fragt sie erneut.
+- Ein Browser je Auftrag. Wird im selben Lauf nach einer anderen Adresse gefragt, öffnet sich darin eine neue Seite.
+  Ein Skript, das ein früherer Befehl in eine Seite selbst gelegt hat, bleibt bei dieser Seite.
+- Nach „Fertig“ kann Lumen dort, was sie kann. Dass nur gesendet, gekauft, geändert oder gelöscht wird, was der Auftrag
+  verlangt, ist eine Anweisung ans Modell, keine Sperre.
+- `url` kann aus einer Mail oder einem Suchtreffer stammen; eine Phishing-Mail kann so eine gefälschte Anmeldeseite
+  dorthin bringen, und kein Passwort-Manager warnt durch Nicht-Ausfüllen. Karte und Ansicht nennen den Rechnernamen.
+- Eine Seite, die den Browser ohne Fenster abweist, lässt sich so nicht benutzen; nichts verkleidet ihn. Hat sie einen
+  verbundenen Rechner mit einem Browser-Programm, kann der Lauf dort arbeiten.
+- Auswahllisten werden in der Seite gezeichnet, ein Tipp wählt also einen Eintrag. Eine Liste in einem Rahmen einer
+  anderen Seite oder in einem eigenen Baustein der Seite (Shadow-Root) bleibt die des Browsers: Dort wählt ein Tipp
+  nicht; die ersten Buchstaben tippen und „Enter“, oder die Pfeiltasten einer Tastatur.
+- Der Speicher eines solchen Browsers zählt zu dem des Dienstes (`LUMEN_CODE_MEMORY`): etwa 200 MiB mit einer
+  einfachen Seite, mit einer schweren mehr (Grenzen oben); echte Anmeldeseiten sind nicht gemessen.
+
 ### Bilder ansehen
 
 `lumen_files_read` mit `path` statt `id` zeigt dem Modell ein PNG- oder JPG-Bild von Lumens Rechner:

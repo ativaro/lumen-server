@@ -8,6 +8,7 @@ import { CalendarCheck, CalendarClock, Check, Link2, Mail, Video } from "lucide-
 import { api } from "./api";
 import { isDesktopPresentation } from "./app-routes";
 import { calendarInput } from "./calendar-layout";
+import { CalendarRecurrence, emptyRecurrence, type Recurrence } from "./calendar-recurrence";
 import { openPage } from "./chat-links";
 import type { InboxAccount } from "./inbox-accounts";
 import { movedAway } from "./inbox-provider-settings";
@@ -20,10 +21,29 @@ import { refreshQueue } from "./refresh-queue";
 import { later } from "./ui";
 import "./chat-meetings.css";
 
-type Meeting = { id: string; chat: string; title: string; starts: string | null; created: string; by: string; host: boolean; key: string; main_address?: string; script: boolean; recording: boolean; date: { calendar: string; event: string } | null; begins_in?: number | null; ends_in?: number | null; /** The server's word whether a set one is on: its time has come and lasts, or somebody is in it. */ on?: boolean; /** When a set one begins and its time is over, by this page's clock. */ at?: number; until?: number; /** Of a set one: who of the chat is coming, who is not and who has not said. */ answers?: { coming: string[]; not: string[]; open: string[] }; /** Its reminder minute is yet to come: the way leads to its card. */ waits?: boolean };
+type Meeting = { id: string; chat: string; title: string; starts: string | null; created: string; by: string; host: boolean; key: string; main_address?: string; script: boolean; recording: boolean; date: { calendar: string; event: string } | null; begins_in?: number | null; ends_in?: number | null; /** The server's word whether a set one is on: its time has come and lasts, or somebody is in it. */ on?: boolean; /** When a set one begins and its time is over, by this page's clock. */ at?: number; until?: number; /** Of a set one: who of the chat is coming, who is not and who has not said. */ answers?: { coming: string[]; not: string[]; open: string[] }; /** Its reminder minute is yet to come: the way leads to its card. */ waits?: boolean; /** Of a repeating one, which stands once, with the time that counts: its series, how often, the rule and the zone it is kept in. */ series?: string | null; repeat?: string | null; recurrence?: Recurrence | null; zone?: string | null };
 const MeetingRoom = later(() => import("./meeting").then(module => ({ default: module.MeetingRoom })));
 const say = (text: string, value: string) => tr(text).replace("{0}", () => value);
 const when = (value: string) => new Date(value).toLocaleString(locale(), { weekday: "long", day: "numeric", month: "numeric", hour: "2-digit", minute: "2-digit" });
+const each: Record<string, [string, string]> = { daily: ["täglich", "alle {0} Tage"], weekly: ["wöchentlich", "alle {0} Wochen"], monthly: ["monatlich", "alle {0} Monate"], yearly: ["jährlich", "alle {0} Jahre"] };
+/** „wöchentlich: Mo, Mi, 10 Mal“, „alle 2 Wochen“: how often a repeating meeting is, on which days and where it ends,
+ *  as Lumen's card says it (`repeated` in chat_tool.rs). */
+function cadence(repeat: string, { interval, weekdays, count, until }: Recurrence) {
+  const often = interval === 1 ? tr(each[repeat][0]) : say(each[repeat][1], String(interval));
+  const days = weekdays.map(day => tr(["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"][day])).join(", ");
+  return [days ? `${often}: ${days}` : often, count && say("{0} Mal", String(count)), until && tr(`bis ${until.split("-").reverse().join(".")}`)].filter(Boolean).join(", ");
+}
+/** The day in the zone of a series, as a date field takes it. */
+const dayIn = (value: string, zone: string) => new Intl.DateTimeFormat("en-CA", { timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(value));
+/** The first time of the rule from what was entered, as the server takes it: only chosen weekdays move it, to one of the
+ *  entry's week at or after it, else to the first of the week `interval` later. */
+function firstTime(entered: string, repeat: string, rule: Recurrence) {
+  const at = new Date(entered), days = rule.weekdays;
+  if (repeat !== "weekly" || !days.length || Number.isNaN(at.getTime())) return at;
+  const own = (at.getDay() + 6) % 7;
+  at.setDate(at.getDate() + (days.find(day => day >= own) ?? days[0] + 7 * rule.interval) - own);
+  return at;
+}
 const tomorrow = () => { const at = new Date(); at.setDate(at.getDate() + 1); at.setHours(18, 0, 0, 0); return calendarInput(at.toISOString()); };
 
 /** The Termin of a set meeting in the person's calendar. A window of Lumen Desktop shows its own app only: there it is a link. */
@@ -56,6 +76,9 @@ export function useMeetings(chat: string, title: string, me: string, nameOf: (id
   if (title) named.current[chat] = title;
   const [talk, setTalk] = useState(false);
   const [dialog, setDialog] = useState<"plan" | { failed: string[] } | Meeting | null>(null);
+  const [planned, setPlanned] = useState({ starts: "", repeat: "none", recurrence: emptyRecurrence() });
+  // What „Absagen“ of a repeating meeting takes: one time, the card's own at first, or all still to come.
+  const [off, setOff] = useState({ scope: "once", day: "" });
   const [error, setError] = useState(""), [said, setSaid] = useState<{ id: string; text: string }>(), [busy, setBusy] = useState(false);
 
   // Who may not use this chat (no right "chat") is refused here and so sees no meeting controls.
@@ -130,7 +153,9 @@ export function useMeetings(chat: string, title: string, me: string, nameOf: (id
   function plan(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const data = new FormData(event.currentTarget);
-    const meeting = { title: String(data.get("title")), starts: new Date(String(data.get("starts"))).toISOString() };
+    const { repeat, recurrence } = planned;
+    const meeting = { title: String(data.get("title")), starts: new Date(planned.starts).toISOString(),
+      ...repeat !== "none" && { repeat, recurrence, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone } };
     const what = JSON.stringify([chat, meeting]);
     if (asked.current?.what !== what) asked.current = { what, key: crypto.randomUUID() };
     const { key } = asked.current;
@@ -142,7 +167,7 @@ export function useMeetings(chat: string, title: string, me: string, nameOf: (id
   }
   async function copy(meeting: Meeting) {
     setError("");
-    try { await navigator.clipboard.writeText(guestLink(meeting.key, meeting.main_address)); setSaid({ id: meeting.id, text: tr("Gastlink kopiert. Wer ihn hat, kommt ohne Konto in diese Besprechung.") }); }
+    try { await navigator.clipboard.writeText(guestLink(meeting.key, meeting.main_address)); setSaid({ id: meeting.id, text: tr(meeting.repeat ? "Gastlink kopiert. Wer ihn hat, kommt ohne Konto zu jedem Mal, bis der Link erneuert wird." : "Gastlink kopiert. Wer ihn hat, kommt ohne Konto in diese Besprechung.") }); }
     catch { setError(say("Kopieren ging nicht. Der Gastlink: {0}", guestLink(meeting.key, meeting.main_address))); }
   }
   // A draft in the Inbox, hers to address and to send; asked again with the same words it is the same draft.
@@ -150,7 +175,8 @@ export function useMeetings(chat: string, title: string, me: string, nameOf: (id
   async function invite(meeting: Meeting) {
     const subject = say("Einladung: {0}", meeting.title || tr("Besprechung"));
     const at = new Date(meeting.starts!).toLocaleString(locale(), { weekday: "long", day: "numeric", month: "long", year: "numeric", hour: "2-digit", minute: "2-digit", timeZoneName: "short" });
-    const body = `${subject}\n\n${say("Wann: {0}", at)}\n${say("Teilnehmen, ohne Konto: {0}", guestLink(meeting.key, meeting.main_address))}\n`;
+    const often = meeting.repeat ? `, ${cadence(meeting.repeat, meeting.recurrence!)}` : "";
+    const body = `${subject}\n\n${say("Wann: {0}", at + often)}\n${say("Teilnehmen, ohne Konto: {0}", guestLink(meeting.key, meeting.main_address))}\n`;
     setError(""); setSaid(undefined);
     if (!account) {
       try { await navigator.clipboard.writeText(body); setSaid({ id: meeting.id, text: tr("Einladung kopiert.") }); }
@@ -183,10 +209,11 @@ export function useMeetings(chat: string, title: string, me: string, nameOf: (id
     if (!joined) show();
     const beside = () => { if (joined) show(); };
     void api<{ meetings: Meeting[] }>("/meetings").then(page => {
-      const found = page.meetings.find(row => row.id === meeting);
-      if (joined?.meeting === meeting || !found || found.waits) return beside();
+      // A link of a repeating one (its Termin, an older Mitteilung) leads to the time that counts now.
+      const found = page.meetings.find(row => row.id === meeting) ?? page.meetings.find(row => row.series === meeting);
+      if (!found || joined?.meeting === found.id || found.waits) return beside();
       if (!mayLeaveMeeting()) return;
-      beside(); enter(of, meeting);
+      beside(); enter(of, found.id);
     }, beside);
   };
 
@@ -200,7 +227,16 @@ export function useMeetings(chat: string, title: string, me: string, nameOf: (id
     });
   }
 
-  const scheduling = () => { setError(""); setDialog("plan"); };
+  function callOff(meeting: Meeting) {
+    return act(() => api<void>(`/meetings/${meeting.id}/end`, { scope: off.scope, ...off.scope === "once" && { day: off.day } }));
+  }
+  const absagen = (meeting: Meeting) => {
+    setError("");
+    if (meeting.repeat) setOff({ scope: "once", day: dayIn(meeting.starts!, meeting.zone!) });
+    setDialog(meeting);
+  };
+
+  const scheduling = () => { setError(""); setPlanned({ starts: tomorrow(), repeat: "none", recurrence: emptyRecurrence() }); setDialog("plan"); };
   // A narrow header keeps only the call; planning is in the chat's info too.
   const schedule = on && <button type="button" className="secondary ch-meet-head" onClick={scheduling}><CalendarClock size={18} aria-hidden="true" />{tr("Besprechung ansetzen")}</button>;
   const head = on && <>
@@ -214,6 +250,7 @@ export function useMeetings(chat: string, title: string, me: string, nameOf: (id
       <span>
         <b>{meeting.starts ? meeting.title || tr("Besprechung") : tr("Besprechung läuft")}</b>
         {" · "}{meeting.starts ? when(meeting.starts) : meeting.by === me ? tr("von dir gestartet") : say("von {0} gestartet", nameOf(meeting.by))}
+        {meeting.repeat && <>{" · "}{cadence(meeting.repeat, meeting.recurrence!)}</>}
         {begun(meeting) && <>{" · "}<strong className="ch-live" role="status">{tr("hat begonnen")}</strong></>}
         {meeting.date && <TermLink date={meeting.date} />}
         {meeting.answers && <Coming answers={meeting.answers} nameOf={nameOf} />}
@@ -230,7 +267,7 @@ export function useMeetings(chat: string, title: string, me: string, nameOf: (id
       {meeting.script && <button className="secondary" onClick={() => reading(meeting.id)}>{tr("Mitschrift lesen")}</button>}
       <button className="secondary" onClick={() => void copy(meeting)}><Link2 size={18} aria-hidden="true" />{tr("Gastlink kopieren")}</button>
       {meeting.starts && account !== undefined && <button className="secondary" disabled={busy} onClick={() => void invite(meeting)}><Mail size={18} aria-hidden="true" />{account ? tr("Per Mail einladen") : tr("Einladung kopieren")}</button>}
-      {meeting.starts && meeting.host && <button className="ch-quiet" onClick={() => { setError(""); setDialog(meeting); }}>{tr("Absagen")}</button>}
+      {meeting.starts && meeting.host && <button className="ch-quiet" onClick={() => absagen(meeting)}>{tr("Absagen")}</button>}
       <button className={live(meeting) ? "primary" : "secondary"} onClick={() => open(meeting)}>{tr("Beitreten")}</button>
     </div>)}
     {error && !dialog && <p className="error ch-meeting-error" role="alert">{error}</p>}
@@ -243,21 +280,41 @@ export function useMeetings(chat: string, title: string, me: string, nameOf: (id
       action={<button className="primary" form="ch-plan" disabled={busy}>{tr("Ansetzen")}</button>}>
       <form id="ch-plan" onSubmit={plan}>
         <label className="ch-field">{tr("Titel (wenn du magst)")}<input name="title" maxLength={120} /></label>
-        <label className="ch-field">{tr("Beginn")}<input name="starts" type="datetime-local" required defaultValue={tomorrow()} /></label>
+        <label className="ch-field">{tr("Beginn")}<input name="starts" type="datetime-local" required value={planned.starts} onChange={event => setPlanned({ ...planned, starts: event.target.value })} /></label>
+        <label className="ch-field">{tr("Wiederholung")}<select value={planned.repeat} onChange={event => setPlanned({ ...planned, repeat: event.target.value, recurrence: emptyRecurrence() })}>
+          {([["none", "Nicht wiederholen"], ["daily", "Täglich"], ["weekly", "Wöchentlich"], ["monthly", "Monatlich"], ["yearly", "Jährlich"]] as const).map(([value, label]) => <option key={value} value={value}>{tr(label)}</option>)}
+        </select></label>
+        {planned.repeat !== "none" && planned.starts && <>
+          <CalendarRecurrence repeat={planned.repeat} value={planned.recurrence} start={planned.starts} onChange={recurrence => setPlanned({ ...planned, recurrence })} />
+          <p role="status">{say("Das erste Mal: {0}", when(firstTime(planned.starts, planned.repeat, planned.recurrence).toISOString()))}</p>
+        </>}
         <p className="muted">{tr("Die Einladung erscheint im Chat. Falls ein Kalendereintrag fehlt, erfährst du es hier. Den Gastlink kannst du kopieren, sobald die Besprechung angesetzt ist.")}</p>
         {error && <p className="error" role="alert">{error}</p>}
       </form>
     </Modal> : dialog && "failed" in dialog ? <Modal title={tr("Besprechung angesetzt")} done={tr("Schließen")} close={() => setDialog(null)}>
       <p role="status">{say("Die Einladung ist im Chat angekommen. Bei {0} hat der Kalendereintrag nicht geklappt.", new Intl.ListFormat(locale()).format(dialog.failed))}</p>
+    </Modal> : dialog?.repeat ? <Modal title={tr("Besprechung absagen?")} close={() => setDialog(null)}
+      action={<button className="secondary ch-leave" form="ch-call-off" disabled={busy}>{tr("Absagen")}</button>}>
+      <form id="ch-call-off" onSubmit={event => { event.preventDefault(); void callOff(dialog); }}>
+        <fieldset className="ch-call-off"><legend>{tr("Was fällt aus?")}</legend>
+          <label className="check"><input type="radio" name="scope" checked={off.scope === "once"} onChange={() => setOff({ ...off, scope: "once" })} />{tr("Nur ein Mal")}</label>
+          <label className="ch-field">{tr("Am")}{dialog.zone !== Intl.DateTimeFormat().resolvedOptions().timeZone && ` (${dialog.zone})`}
+            <input type="date" name="day" required disabled={off.scope !== "once"} min={dayIn(dialog.starts!, dialog.zone!)} value={off.day} onChange={event => setOff({ ...off, day: event.target.value })} /></label>
+          <label className="check"><input type="radio" name="scope" checked={off.scope === "all"} onChange={() => setOff({ ...off, scope: "all" })} />{tr("Alle künftigen")}</label>
+        </fieldset>
+        <p className="muted">{off.scope === "once" && begun(dialog) && off.day === dayIn(dialog.starts!, dialog.zone!) ? tr("Dieses Mal hat schon begonnen; es wird nur beendet.")
+          : tr("Die anderen bekommen eine Mitteilung, sofern sie den Chat nicht stumm geschaltet haben, und was ausfällt, verschwindet aus den Kalendern.")}</p>
+        {error && <p className="error" role="alert">{error}</p>}
+      </form>
     </Modal> : dialog && <Modal title={tr("Besprechung absagen?")} close={() => setDialog(null)}
       action={<button className="secondary ch-leave" disabled={busy} onClick={() => void act(() => api<void>(`/meetings/${dialog.id}/end`, {}))}>{tr("Absagen")}</button>}>
-      <p>{tr("Sie verschwindet für alle, auch der Termin im Kalender, und ihr Gastlink gilt nicht mehr.")}</p>
+      <p>{begun(dialog) ? tr("Dieses Mal hat schon begonnen; es wird nur beendet.") : tr("Sie verschwindet für alle, auch der Termin im Kalender, und ihr Gastlink gilt nicht mehr.")}</p>
       {error && <p className="error" role="alert">{error}</p>}
     </Modal>}
     {joined && <Suspense fallback={<div className="ch-meet-loading"><Loading /></div>}>
       <MeetingRoom key={joined.visit} title={current?.title || joined.title || named.current[joined.chat] || ""} back={() => { setJoined(null); setTalk(false); void load(); }} talk={talk && !asking}
         setTalk={next => { entering(); setTalk(next); }} missed={() => missed(joined.chat, began)}
-        link={current && guestLink(current.key, current.main_address)} changed={() => void load()} scripted={current?.script} recorded={current?.recording} hears={hears}
+        link={current && guestLink(current.key, current.main_address)} repeats={!!current?.repeat} changed={() => void load()} scripted={current?.script} recorded={current?.recording} hears={hears}
         enter={async () => {
           // Starting now creates the meeting only here: leaving the entrance leaves nothing behind.
           const id = joined.meeting ?? (await api<{ id: string }>(`/chats/${joined.chat}/meetings`, {})).id;
@@ -272,7 +329,7 @@ export function useMeetings(chat: string, title: string, me: string, nameOf: (id
   // Lumen's column stands beside the meeting while it is open; closed, she is where she was before.
   /** The chat beside the meeting, with its input: there goes what she takes over from Lumen's column. */
   const talking = () => { entering(); setTalk(true); };
-  return { head, schedule, bars, room, arrive, talking, mode: joined ? talk || asking ? "talk" : "on" : undefined, running: (id: string) => meetings.some(row => row.chat === id && live(row)),
+  return { head, schedule, bars, room, arrive, talking, series: here.some(row => !!row.series), mode: joined ? talk || asking ? "talk" : "on" : undefined, running: (id: string) => meetings.some(row => row.chat === id && live(row)),
     /** Since when the meeting of this chat she is in has run, while its transcript is written. */
     written: joined?.chat === chat && current?.script ? began : undefined };
 }

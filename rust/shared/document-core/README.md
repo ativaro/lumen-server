@@ -50,7 +50,8 @@ and shrinking down to 60 % to fit, embedded TrueType fonts with a text map.
 `lumen-document blocks <format> <scratch> [<first page>]` is what the Lumen server reads of a
 document (`src/blocks.rs`). The document is standard input, a regular file that is never opened by
 name; `<scratch>` is a private folder, the only place written to and empty again afterwards.
-`<format>` is one of `text pdf image wav docx docm xlsx xlsm pptx pptm odt ods odp`. JSON lines are
+`<format>` is one of `text pdf image wav docx docm xlsx xlsm pptx pptm odt ods odp`. Pictures are recognised in
+the languages of `LUMEN_OCR_LANGUAGES`, Tesseract's list (`fra+deu+eng`); without it in German and English. JSON lines are
 printed as they are known: `{"info": ...}` with the page count of a PDF or the header of a WAV file,
 `{"text", "location", "method"}` for a block of text, `{"blank": page}` for a PDF page without
 any and `{"unread": page, "detail": message}` for a page the core can neither read nor draw; a page whose

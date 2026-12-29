@@ -276,9 +276,14 @@ impl S3<'_> {
                 }
                 let mut contract = config.contract.clone();
                 let mut proven = self.known_histories(!config.missing.is_empty());
-                let (mut missing, fallback) = self
+                let mut found = self.inventory(&selected["db"]).await?;
+                if !found.external.is_empty() {
+                    let stored = self.stored_objects().await?;
+                    found.name_gaps(&stored, &config.missing);
+                }
+                let (missing, fallback) = self
                     .compare(
-                        &selected["db"],
+                        found,
                         &selected["before"],
                         &selected["after"],
                         &config.secret,
@@ -286,12 +291,10 @@ impl S3<'_> {
                         &mut proven,
                     )
                     .await?;
-                // The API environment belongs to the selected run, not today's live service.
-                if config.missing.contains(inventory::APNS) {
-                    missing.insert(inventory::APNS.into());
-                }
+                // No new gap. What an earlier version also named, storage outside and APNs, is no gap to this one, and
+                // a later run may have brought what this stand's night could not read.
                 ensure!(
-                    missing == config.missing
+                    missing.is_subset(&config.missing)
                         && fallback == config.fallback
                         && contract == config.contract,
                     DIFFERENT

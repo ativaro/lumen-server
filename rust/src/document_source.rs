@@ -3,6 +3,7 @@ use crate::{
     access::{Database, RequestTransaction},
     api::ApiError,
     file_storage::{Location, Object},
+    text_languages::Languages,
 };
 use axum::http::StatusCode;
 use serde_json::{Value, json};
@@ -61,6 +62,7 @@ pub fn capability(row: &Value) -> Reading {
         format
     } else if mime.starts_with("text/")
         || mime == "application/json"
+        || mime == "application/ics"
         || matches!(
             suffix.as_str(),
             "txt"
@@ -79,6 +81,7 @@ pub fn capability(row: &Value) -> Reading {
                 | "html"
                 | "htm"
                 | "css"
+                | "ics"
         )
     {
         "text"
@@ -134,7 +137,13 @@ struct Cached {
     resume: Option<Value>,
 }
 static CACHE: Mutex<VecDeque<Cached>> = Mutex::new(VecDeque::new());
-fn key(row: &Value, format: &str, offset: u64, page: Option<u32>) -> Option<Key> {
+fn key(
+    row: &Value,
+    format: &str,
+    offset: u64,
+    page: Option<u32>,
+    languages: &Languages,
+) -> Option<Key> {
     row["sha256"].as_str()?;
     Some(Key {
         source: serde_json::to_string(&json!([
@@ -144,7 +153,9 @@ fn key(row: &Value, format: &str, offset: u64, page: Option<u32>) -> Option<Key>
             row["sha256"],
             row["size"],
             format,
-            row["reader"]
+            row["reader"],
+            // What recognition found belongs to the languages it looked for.
+            languages.as_str()
         ]))
         .ok()?,
         offset,
@@ -156,8 +167,9 @@ pub fn cached(
     format: &str,
     offset: u64,
     page: Option<u32>,
+    languages: &Languages,
 ) -> (Option<Value>, Option<Value>) {
-    let Some(key) = key(row, format, offset, page) else {
+    let Some(key) = key(row, format, offset, page, languages) else {
         return (None, None);
     };
     let Ok(mut cache) = CACHE.lock() else {
@@ -182,8 +194,15 @@ pub fn cached(
         .and_then(|v| v.resume.clone());
     (None, resume)
 }
-fn remember(row: &Value, format: &str, offset: u64, page: Option<u32>, value: &Value) {
-    let Some(key) = key(row, format, offset, page) else {
+fn remember(
+    row: &Value,
+    format: &str,
+    offset: u64,
+    page: Option<u32>,
+    languages: &Languages,
+    value: &Value,
+) {
+    let Some(key) = key(row, format, offset, page, languages) else {
         return;
     };
     let Ok(raw) = serde_json::to_vec(value) else {
@@ -281,6 +300,8 @@ pub(crate) struct Whole {
     from: u64,
     resume: Option<Value>,
     complete: bool,
+    /// What the rest is read in.
+    languages: Languages,
 }
 
 impl Whole {
@@ -378,8 +399,10 @@ pub(crate) async fn held(
     tx: &mut RequestTransaction,
     row: &Value,
     format: &str,
+    languages: &Languages,
 ) -> Result<Whole, ApiError> {
     let mut whole = Whole {
+        languages: languages.clone(),
         value: None,
         from: 0,
         resume: None,
@@ -387,7 +410,7 @@ pub(crate) async fn held(
     };
     loop {
         let prepared = crate::document_index::prepared(tx, row, format, whole.from).await?;
-        let (cached, resume) = cached(row, format, whole.from, None);
+        let (cached, resume) = cached(row, format, whole.from, None, languages);
         let Some(part) = prepared.or(cached) else {
             whole.resume = match resume {
                 None if whole.from > 0 => {
@@ -421,9 +444,10 @@ pub async fn extract(
     page: Option<u32>,
     resume: Option<Value>,
     wait: Duration,
+    languages: &Languages,
 ) -> Result<Value, Error> {
     read(
-        db, location, row, reading, offset, page, resume, wait, false,
+        db, location, row, reading, offset, page, resume, wait, false, languages,
     )
     .await
 }
@@ -438,7 +462,11 @@ pub(crate) async fn extract_whole(
     wait: Duration,
 ) -> Result<Value, Error> {
     let (from, resume) = (held.from, held.resume.take());
-    let rest = read(db, location, row, reading, from, None, resume, wait, true).await?;
+    let languages = held.languages.clone();
+    let rest = read(
+        db, location, row, reading, from, None, resume, wait, true, &languages,
+    )
+    .await?;
     held.add(rest);
     held.complete = true;
     Ok(held.take().ok_or(crate::file_storage::DAMAGED)?)
@@ -455,6 +483,7 @@ async fn read(
     resume: Option<Value>,
     wait: Duration,
     whole: bool,
+    languages: &Languages,
 ) -> Result<Value, Error> {
     if row["size"].as_u64().is_none_or(|v| v > 512 * 1024 * 1024) {
         return Err(Error::Decoder("resource_limit"));
@@ -481,12 +510,13 @@ async fn read(
         &root,
         &mut place,
         whole,
+        languages,
     )
     .await
     .map_err(Error::reading)?;
     // The cache holds portions: a whole reading is none.
     if !whole {
-        remember(row, reading.format, offset, page, &value);
+        remember(row, reading.format, offset, page, languages, &value);
     }
     Ok(value)
 }
@@ -499,13 +529,16 @@ mod tests {
     fn a_readers_bookmark_is_their_own() {
         let row = |reader: &str| json!({"id":"bookmark","sha256":"s","reader":reader});
         let first = json!({"next_offset":5,"_resume":{"page":2}});
-        remember(&row("anna"), "pdf", 0, None, &first);
+        let read = Languages::of_preparation(&Value::Null);
+        let other = Languages::of_preparation(&json!({"languages":"rus+eng"}));
+        remember(&row("anna"), "pdf", 0, None, &read, &first);
         assert_eq!(
-            cached(&row("anna"), "pdf", 5, None).1,
+            cached(&row("anna"), "pdf", 5, None, &read).1,
             Some(json!({"page":2}))
         );
-        assert_eq!(cached(&row("ben"), "pdf", 0, None), (None, None));
-        assert_eq!(cached(&row("ben"), "pdf", 5, None), (None, None));
+        assert_eq!(cached(&row("anna"), "pdf", 0, None, &other), (None, None));
+        assert_eq!(cached(&row("ben"), "pdf", 0, None, &read), (None, None));
+        assert_eq!(cached(&row("ben"), "pdf", 5, None, &read), (None, None));
     }
 
     #[test]
@@ -520,6 +553,7 @@ mod tests {
             from: 0,
             resume: None,
             complete: false,
+            languages: Languages::of_preparation(&Value::Null),
         };
         held.add(portion(1, 0, json!([]), json!(3)));
         // The gap lies in the second portion, another behind the last page.

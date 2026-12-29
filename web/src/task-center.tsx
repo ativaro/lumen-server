@@ -16,7 +16,7 @@ import { api, isWoken, states, stateLabel, waitsForPart, waitsForProvider, type 
 import { PageTitle, Empty } from "./ui";
 import { Answer, ConversationHistory, ProviderNote, Unread, WakeStatus } from "./conversations";
 import { TaskHandoff } from "./handoffs";
-import { ToolApprovals } from "./tool-approval";
+import { RunSteps } from "./run-cards";
 import { TaskChanges } from "./proposals";
 import { ToolActivity } from "./tool-activity";
 import { MemorySources } from "./memory-sources";
@@ -527,8 +527,7 @@ export function TaskCenter({
                 {writable && <DesktopSend fileId={selected.artifact_id} />}
               </div>
             )}
-          {selected.state === "waiting_approval" && !waitsForPart(selected) && <ToolApprovals key={"approvals-"+selected.id} task={selected.id} writable={writable} plans={selected.infrastructure_plans} service={selected.waits_for_service}/>}
-          {(selected.state === "failed" || selected.state === "interrupted") && <ToolApprovals key={"ended-"+selected.id} task={selected.id} writable={writable} ended/>}
+            <RunSteps key={"steps-" + selected.id} task={selected} writable={writable}/>
             <TaskChanges taskId={selected.id} writable={writable} />
             {writable && <TaskHandoff task={selected} refresh={refresh} />}
             <details className="task-events">

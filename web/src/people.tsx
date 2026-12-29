@@ -4,7 +4,7 @@ import { api } from "./api";
 import { locale, tr } from "./i18n";
 import "./people.css";
 
-type Action = "role" | "disable";
+type Action = "role" | "disable" | "enable";
 type Person = {
   id: string; name: string; email: string; admin: boolean; active: boolean;
   version: number; actions: (Action | "password")[];
@@ -69,7 +69,8 @@ export function People({ userId, invite }: Props) {
       : {version: person.version};
     try {
       await api("/people/" + person.id + "/" + action, body);
-      setNotice(person.name + " · " + (action === "role" ? roleName(!person.admin) : tr("Konto gesperrt")));
+      setNotice(person.name + " · " + (action === "role" ? roleName(!person.admin)
+        : tr(action === "enable" ? "Konto entsperrt" : "Konto gesperrt")));
       reload();
     } catch (error) {
       const code = (error as { status?: number }).status;
@@ -174,10 +175,11 @@ export function People({ userId, invite }: Props) {
               {tr(person.active ? "Aktiv" : "Gesperrt")}
             </span>
             <div className="people-actions">
-              {person.id === userId ? tr("Dein Konto") : !person.active ? tr("Kein Zugang")
-                : person.admin && admins <= 1 ? tr("Letzter aktiver Verwalter")
+              {person.id === userId ? tr("Dein Konto")
+                : person.active && person.admin && admins <= 1 ? tr("Letzter aktiver Verwalter")
                 : person.actions.map(action => {
-                  const title = tr(action === "role" ? "Rolle ändern" : action === "password" ? "Link für neues Passwort" : "Sperren");
+                  const title = tr(action === "role" ? "Rolle ändern" : action === "password" ? "Link für neues Passwort"
+                    : action === "enable" ? "Entsperren" : "Sperren");
                   return <button key={action} className={action === "role" ? "secondary" : ""}
                     aria-label={title + " · " + person.name + " · " + person.email}
                     onClick={event => {
@@ -259,7 +261,8 @@ function Confirmation({ change, busy, cancel, confirm }: {
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const { person, action } = change;
-  const lock = action === "disable";
+  const lock = action === "disable", unlock = action === "enable";
+  const title = tr(lock ? "Person sperren?" : unlock ? "Person entsperren?" : "Rolle ändern?");
   useLayoutEffect(() => {
     const node = dialog.current!;
     node.showModal();
@@ -267,18 +270,19 @@ function Confirmation({ change, busy, cancel, confirm }: {
   }, []);
   return <dialog className="people-confirm" ref={dialog} aria-labelledby="people-confirm-title"
     onCancel={event => { event.preventDefault(); if (!busy) cancel(); }}>
-    <h2 id="people-confirm-title">{tr(lock ? "Person sperren?" : "Rolle ändern?")}</h2>
+    <h2 id="people-confirm-title">{title}</h2>
     <p><strong>{person.name}</strong><br/>{person.email}</p>
     <div>
-      <strong>{lock ? tr("Aktiv") : roleName(person.admin)} → {lock ? tr("Gesperrt") : roleName(!person.admin)}</strong>
-      <p>{lock ? tr("Die Sitzungen enden sofort. Die Person kann sich nicht mehr anmelden. Daten und Freigaben bleiben erhalten.")
+      <strong>{lock ? tr("Aktiv") : unlock ? tr("Gesperrt") : roleName(person.admin)} → {lock ? tr("Gesperrt") : unlock ? tr("Aktiv") : roleName(!person.admin)}</strong>
+      <p>{lock ? tr("Die Sitzungen enden sofort. Die Person kann sich nicht mehr anmelden. Daten und Freigaben bleiben erhalten. Du kannst sie später wieder entsperren.")
+        : unlock ? tr("Die Person kann sich wieder anmelden, mit derselben Rolle wie vorher. Frühere Sitzungen und verbundene Geräte kommen nicht zurück. Ihre Routinen und Automationen laufen wieder. Ihre Gastlinks gelten wieder, soweit sie nicht verfallen sind, und wer ihren Infrastruktur-Bestand mitbetreut, sieht ihn wieder. Geplante Mails, die im Browser bestätigt wurden, werden gesendet, auch wenn ihr Termin vorbei ist. Am iPhone oder in Lumen Desktop bestätigte muss die Person neu bestätigen.")
         : person.admin ? tr("Die Person verliert sofort den Zugriff auf die Verwaltung.")
         : tr("Diese Person kann sofort andere Konten sperren, Rollen vergeben und den Server verwalten.")}</p>
     </div>
     <small>{tr("Projektrollen und private Inhalte bleiben unverändert.")}</small>
     <footer>
       <button className="secondary" disabled={busy} onClick={cancel}>{tr("Abbrechen")}</button>
-      <button className="primary" disabled={busy} onClick={() => confirm(change)}>{tr(lock ? "Person sperren" : "Rolle ändern")}</button>
+      <button className="primary" disabled={busy} onClick={() => confirm(change)}>{tr(lock ? "Person sperren" : unlock ? "Person entsperren" : "Rolle ändern")}</button>
     </footer>
   </dialog>;
 }
@@ -317,7 +321,7 @@ function History({ people }: { people: Person[] }) {
         return <li key={entry.id}>
           <div>{target ? <>{target.name}<small>{target.email}</small></> : entry.target_id || tr("Einladung")}</div>
           <div><strong>{entry.kind === "role" ? roleName(entry.old_admin) + " → " + roleName(entry.new_admin)
-            : tr(entry.kind === "invite" ? "Einladung erstellt" : entry.kind === "password_link" ? "Link für ein neues Passwort erstellt" : "Konto gesperrt")}</strong>
+            : tr(entry.kind === "invite" ? "Einladung erstellt" : entry.kind === "password_link" ? "Link für ein neues Passwort erstellt" : entry.kind === "enable" ? "Konto entsperrt" : "Konto gesperrt")}</strong>
             <small>{tr(entry.kind === "password_link" ? "Erstellt von" : "Geändert von")} {actor ? actor.name + " · " + actor.email : entry.actor_id}</small>
           </div>
           <time dateTime={entry.created}>{format.format(new Date(entry.created))}</time>

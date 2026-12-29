@@ -20,6 +20,14 @@ function identities() {
   return [["host", tr("Server-ID")], ["repository", tr("Ablage-ID")], ["key", tr("Rettungsschlüssel")]] as const;
 }
 
+/** What no stand holds. It is no gap: the person sets it up again after a restore. */
+export function LeftOut({ left = [] }: { left?: string[] }) {
+  return <>
+    {left.includes("proton") && <small>{tr("Die Proton-Verbindung kommt nicht mit. Verbinde Proton nach dem Zurückholen neu.")}</small>}
+    {left.includes("apns") && <small>{tr("Die APNs-Einrichtung für mobile Mitteilungen kommt nicht mit. Richte sie nach dem Zurückholen neu ein.")}</small>}
+  </>;
+}
+
 export function warning() {
   return tr("Wer dieses Blatt hat, kann alles lesen. Bewahre es nicht beim Server auf.");
 }

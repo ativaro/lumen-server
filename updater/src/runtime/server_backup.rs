@@ -8,6 +8,7 @@ pub(crate) mod child;
 use child::Launch;
 mod inventory;
 mod maintenance;
+mod objects;
 mod restore;
 mod schedule;
 pub(crate) use schedule::Jobs;
@@ -39,7 +40,6 @@ const BAD: &str = "Das Rettungsblatt ist unvollständig oder ungültig.";
 const DIFFERENT: &str = "Der Stand gehört nicht zur angegebenen Sicherung oder ist unvollständig.";
 const VERSION: &str =
     "Der signierte Versionsnachweis fehlt. Installiere das signierte Serverpaket.";
-const PROTON: &str = "Dieser Server nutzt Proton-Dienste. Sichere ihn weiter wie bisher.";
 const NEWER: &str = "Dieser Stand ist neuer. Aktualisiere zuerst den Server.";
 const NOT_EMPTY: &str = "Zurückholen geht nur in einer leeren Installation.";
 const UNTIDY: &str = "Die Sicherung ist fertig. Lumen konnte alte Stände noch nicht aufräumen und versucht es wieder.";
@@ -93,6 +93,10 @@ struct Configuration {
     missing: BTreeSet<String>,
     #[serde(default)]
     fallback: BTreeMap<String, u64>,
+    /// Files of external storage lie in portions for this stand. A package that does not know the word refuses the
+    /// stand instead of restoring it without them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    outside: bool,
 }
 
 fn origin(address: &str) -> Result<String> {
@@ -207,6 +211,8 @@ struct S3<'a> {
     location: String,
     password: PathBuf,
     night: Option<String>,
+    /// How long a run reads from external storage before its stand is due.
+    patience: Duration,
 }
 impl Drop for S3<'_> {
     fn drop(&mut self) {
@@ -238,6 +244,9 @@ impl<'a> S3<'a> {
             sheet,
             location: sheet.target.location()?,
             night: None,
+            // twelve hours, so a nightly stand stays younger than the default warning of 36; a setting in
+            // `.env` like the work folder's, if a line should ever need another figure.
+            patience: runtime.minute * 720,
             password: std::env::temp_dir().join(nonce()?),
         };
         fs::OpenOptions::new()
@@ -305,6 +314,19 @@ impl<'a> S3<'a> {
         paths: &[&str],
         input: Option<Vec<u8>>,
     ) -> Result<(String, u64)> {
+        self.upload(Some(run), part, &self.runtime.root, paths, input)
+            .await
+    }
+
+    /// One snapshot from the folder `dir`; without a run it belongs to no stand.
+    async fn upload(
+        &self,
+        run: Option<&str>,
+        part: &str,
+        dir: &Path,
+        paths: &[&str],
+        input: Option<Vec<u8>>,
+    ) -> Result<(String, u64)> {
         self.runtime.check_sheet(self.sheet)?;
         self.progress(part, 0, 0)?;
         let part = format!("part:{part}");
@@ -315,16 +337,20 @@ impl<'a> S3<'a> {
             "--tag",
             "lumen-server",
             "--tag",
-            run,
-            "--tag",
             &part,
         ];
+        if let Some(run) = run {
+            args.splice(5..5, ["--tag", run]);
+        }
         args.extend_from_slice(paths);
-        if let Some(night) = &self.night {
+        if let Some(night) = &self.night
+            && run.is_some()
+        {
             args.splice(1..1, ["--tag", night.as_str()]);
         }
         let mut child = self
             .command(&args)
+            .current_dir(dir)
             .stdin(if input.is_some() {
                 Stdio::piped()
             } else {
@@ -435,19 +461,22 @@ impl<'a> S3<'a> {
             ) else {
                 continue;
             };
+            let left: Vec<&str> =
+                tag(row, "left:").map_or_else(Vec::new, |v| v.split('+').collect());
             list.push((
                 maintenance::timestamp(database)?,
                 json!({"id":id,"time":database["time"],"size":size,
-              "version":version,"compatible":schema <= u64::from(installed.schema),"missing":gaps}),
+              "version":version,"compatible":schema <= u64::from(installed.schema),"missing":gaps,"left":left}),
             ));
         }
         list.sort_by_key(|item| std::cmp::Reverse(item.0));
         Ok(Value::Array(list.into_iter().map(|(_, row)| row).collect()))
     }
 
-    async fn save_server(&self) -> Result<Value> {
+    /// `locations`: the files of storage locations go along, as the person switched it for this destination.
+    async fn save_server(&self, locations: bool) -> Result<Value> {
         let rt = self.runtime;
-        let release = rt.backup_release().await?;
+        let release = rt.proof()?;
         for tree in TREES {
             folder(&rt.root, tree)?;
         }
@@ -494,6 +523,32 @@ impl<'a> S3<'a> {
                 .await
                 .context("Erster Dump")?;
         }
+        // What a run that was killed left in its work folder.
+        if self.work().try_exists()? {
+            fs::remove_dir_all(self.work())?;
+        }
+        // Before the lock, what external storage holds and the repository does not: a first pass may take hours.
+        // What arrived meanwhile takes a second, much shorter pass, so that little is left for the locked one.
+        let mut reading = objects::Reading::new(self.patience);
+        // Destinations the first pass did not finish in time are named as a whole, like one that does not answer: a
+        // restore of this stand then leaves them where they are instead of holding some of their files.
+        let mut late = BTreeSet::new();
+        // Switched off, nothing outside is read and no portion counts: each storage location is a gap as a whole.
+        let passes = if locations { 2 } else { 0 };
+        for pass in 0..passes {
+            let live = self.live_objects().await?;
+            if live.is_empty() {
+                break;
+            }
+            let stored = self.stored_objects().await?;
+            let asked = self.fetch(&live, &stored, &mut reading).await?;
+            if pass == 0 {
+                late.clone_from(&reading.late);
+            }
+            if asked == 0 {
+                break;
+            }
+        }
         let before = self.backup(&run, "before", &paths, None).await?.0;
         let hold = fs::File::open(folder(&rt.root, "app")?)?;
         loop {
@@ -509,19 +564,44 @@ impl<'a> S3<'a> {
             .await?
             .parse()?;
         let database = self.backup(&run, "db", &db, None).await?.0;
-        let (after, tree) = self.backup(&run, "after", &paths, None).await?;
-        drop(hold);
+        // The lock ends with the second pass over the folders, whatever the storage outside still takes: a deletion
+        // in Lumen waits no longer for it.
+        let second = async {
+            let saved = self.backup(&run, "after", &paths, None).await;
+            drop(hold);
+            saved
+        };
+        let rest = async {
+            let found = self.inventory(&database).await?;
+            let mut stored = objects::Stored::new();
+            if locations && !found.external.is_empty() {
+                stored = self.stored_objects().await?;
+                if self.fetch(&found.external, &stored, &mut reading).await? > 0 {
+                    stored = self.stored_objects().await?;
+                }
+            }
+            Ok::<_, anyhow::Error>((found, stored))
+        };
+        let ((after, tree), (mut found, stored)) = tokio::try_join!(second, rest)?;
         self.progress("checking_files", 0, 0)?;
+        // A destination given up on the way is named as a whole like a late one, or a restore would hold it with only
+        // what an earlier night brought. The paths among them name no destination.
+        late.extend(reading.given_up.iter().cloned());
+        let whole = found.named(&late);
+        found.name_gaps(&stored, &whole);
+        let apns = found.apns;
+        let in_portions = found
+            .external
+            .iter()
+            .any(|object| objects::holds(&stored, object));
+        let outside = found
+            .external
+            .iter()
+            .filter(|object| objects::holds(&stored, object))
+            .fold(0u64, |total, object| total.saturating_add(object.stored()));
         let mut proven = self.known_histories(true);
-        let (mut missing, fallback) = self
-            .compare(
-                &database,
-                &before,
-                &after,
-                &secret,
-                &mut contract,
-                &mut proven,
-            )
+        let (missing, fallback) = self
+            .compare(found, &before, &after, &secret, &mut contract, &mut proven)
             .await
             .context("Bestandsvergleich")?;
         // Without the note the next night only checks more.
@@ -546,11 +626,15 @@ impl<'a> S3<'a> {
                 .await?;
             ensure!(data == bytes, DIFFERENT);
         }
-        // A separately mounted APNs key is outside the package. Never fetch
-        // the key or print the settings, even if no phone has enrolled yet.
-        if !rt.service_command("api",&["/bin/sh","-c",r#"if [ -n "${LUMEN_APNS_KEY_FILE-}${LUMEN_APNS_TEAM_ID-}${LUMEN_APNS_KEY_ID-}${LUMEN_APNS_TOPIC-}" ]; then printf configured; fi"#])?
+        // What no stand holds and the person sets up again after a restore. It is no gap. A separately mounted APNs
+        // key is outside the package: never fetch it or print the settings, even if no phone has enrolled yet.
+        let mut left = BTreeSet::new();
+        if apns || !rt.service_command("api",&["/bin/sh","-c",r#"if [ -n "${LUMEN_APNS_KEY_FILE-}${LUMEN_APNS_TEAM_ID-}${LUMEN_APNS_KEY_ID-}${LUMEN_APNS_TOPIC-}" ]; then printf configured; fi"#])?
             .stdout(Stdio::piped()).start_for(rt)?.capture().await?.is_empty(){
-            missing.insert(inventory::APNS.into());
+            left.insert("apns");
+        }
+        if !rt.proton_services().await?.is_empty() {
+            left.insert("proton");
         }
         let config = Configuration {
             origin: rt.installation_origin()?,
@@ -561,22 +645,26 @@ impl<'a> S3<'a> {
             contract,
             missing,
             fallback,
+            outside: in_portions,
         };
         let input = serde_json::to_vec(&config)?;
         // What the list shows. restic separates tags at commas.
         let release = rt.signed(&config.release).context(VERSION)?;
-        let size = config
-            .fallback
-            .values()
-            .fold(tree.saturating_add(config.database_bytes), |total, n| {
-                total.saturating_add(*n)
-            });
-        let shown = [
+        let size = config.fallback.values().fold(
+            tree.saturating_add(config.database_bytes)
+                .saturating_add(outside),
+            |total, n| total.saturating_add(*n),
+        );
+        let mut shown = vec![
             format!("version:{}", release.version.replace(',', " ")),
             format!("schema:{}", release.schema),
             format!("gaps:{}", config.missing.len()),
             format!("size:{size}"),
         ];
+        if !left.is_empty() {
+            let left: Vec<&str> = left.iter().copied().collect();
+            shown.push(format!("left:{}", left.join("+")));
+        }
         let mut commit: Vec<&str> = shown.iter().flat_map(|tag| ["--tag", tag]).collect();
         commit.extend(["--stdin", "--stdin-filename", "stand.json"]);
         let id = self.backup(&run, "commit", &commit, Some(input)).await?.0;
@@ -586,14 +674,14 @@ impl<'a> S3<'a> {
             DIFFERENT
         );
         self.configuration(&id).await?;
-        Ok(json!({"id":id,"missing":config.missing}))
+        Ok(json!({"id":id,"missing":config.missing,"left":left}))
     }
 }
 impl Repository for S3<'_> {
     async fn restic(&self, args: &[&str]) -> Result<String> {
         if !matches!(
             args.first(),
-            Some(&("cat" | "snapshots" | "ls" | "dump" | "restore"))
+            Some(&("cat" | "snapshots" | "ls" | "find" | "dump" | "restore"))
         ) {
             self.runtime.check_sheet(self.sheet)?;
         }
@@ -638,10 +726,6 @@ fn replace_secret(env: &str, secret: &str) -> Result<String> {
 }
 
 impl Runtime {
-    async fn backup_release(&self) -> Result<Envelope> {
-        ensure!(self.proton_services().await?.is_empty(), PROTON);
-        self.proof()
-    }
     fn release_matches(&self, envelope: &Envelope) -> Result<()> {
         let saved = self.signed(envelope).context(VERSION)?;
         let installed = self.signed(&self.proof()?).context(VERSION)?;
@@ -767,21 +851,13 @@ impl Runtime {
             format!("{prefix}/{}", nonce()?)
         };
         let (host, key) = self.backup_identity()?;
-        let external = self
-            .backup_sql(
-                "SELECT coalesce(json_agg(t.name ORDER BY t.name),'[]') FROM storage_targets t
-                WHERE t.kind NOT IN ('local','rest') AND
-                 (EXISTS(SELECT FROM storage_classes WHERE target_id=t.id)
-                  OR EXISTS(SELECT FROM storage_objects WHERE target_id=t.id)
-                  OR EXISTS(SELECT FROM devices WHERE backup_target=t.id))",
-            )
-            .await?;
         let mut sheet = Sheet {
             format: 1,
             target,
             host,
             key,
-            external: serde_json::from_str(&external)?,
+            // Sheets of earlier versions named the storage that was not saved.
+            external: Vec::new(),
             repository: String::new(),
         };
         sheet.repository = {
@@ -845,7 +921,7 @@ pub(crate) async fn run(root: PathBuf, input: &[u8]) -> Result<Value> {
             let repo = S3::new(&rt, sheet)?;
             ensure!(repo.identity().await? == sheet.repository, DIFFERENT);
             match action {
-                Action::Save { .. } => repo.save_server().await,
+                Action::Save { .. } => repo.save_server(false).await,
 
                 _ => repo.stands().await,
             }
@@ -953,8 +1029,8 @@ pub(super) mod tests {
         assert_eq!(
             list,
             json!([
-                {"id":format!("{:064x}", 20),"time":"2026-01-02T00:00:00Z","size":4096,"version":"9.0","compatible":false,"missing":2},
-                {"id":format!("{:064x}", 10),"time":"2026-01-01T00:00:00Z","size":4096,"version":"7.0","compatible":true,"missing":2},
+                {"id":format!("{:064x}", 20),"time":"2026-01-02T00:00:00Z","size":4096,"version":"9.0","compatible":false,"missing":2,"left":[]},
+                {"id":format!("{:064x}", 10),"time":"2026-01-01T00:00:00Z","size":4096,"version":"7.0","compatible":true,"missing":2,"left":[]},
             ])
         );
         fs::remove_dir_all(&rt.root).unwrap();
@@ -986,7 +1062,7 @@ pub(super) mod tests {
         }
         let error = S3::new(&rt, &sheet)
             .unwrap()
-            .save_server()
+            .save_server(false)
             .await
             .unwrap_err();
         let calls = fs::read_to_string(rt.root.join("calls")).unwrap_or_default();

@@ -61,7 +61,8 @@ def check_quota(db, owner, size):
     with db.transaction(force_rollback=True):
         db.execute("RESET ROLE")
         stored = db.execute("SELECT COALESCE(sum(size),0) AS n FROM files WHERE data_owner=%s",(owner,)).fetchone()["n"]
-    if stored + size > int(os.getenv("LUMEN_USER_QUOTA_BYTES", str(10 * 1024**3))):
+    limit = os.getenv("LUMEN_USER_QUOTA_BYTES")
+    if limit is not None and stored + size > int(limit):
         raise HTTPException(413, "Speicherlimit erreicht.")
 
 

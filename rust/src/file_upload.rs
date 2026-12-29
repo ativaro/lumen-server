@@ -76,6 +76,7 @@ fn io(error: std::io::Error) -> ApiError {
         UNAVAILABLE
     }
 }
+pub(crate) const NO_QUOTA: u64 = u64::MAX;
 pub fn quota() -> Result<u64, ApiError> {
     match std::env::var("LUMEN_USER_QUOTA_BYTES") {
         Ok(v) => v
@@ -83,7 +84,7 @@ pub fn quota() -> Result<u64, ApiError> {
             .ok()
             .filter(|v| *v <= i64::MAX as u64)
             .ok_or(UNAVAILABLE),
-        Err(std::env::VarError::NotPresent) => Ok(10 * 1024 * 1024 * 1024),
+        Err(std::env::VarError::NotPresent) => Ok(NO_QUOTA),
         Err(_) => Err(UNAVAILABLE),
     }
 }

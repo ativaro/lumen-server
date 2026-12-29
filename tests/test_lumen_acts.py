@@ -20,6 +20,7 @@ from test_inbox import setup
 from test_projects import collection
 from test_rust_api import rust_server as rust_server  # noqa: F401
 from test_tool_rights import autonomous, levels, make, notes, routine_task, step_of
+from test_vault_remote_unlock import mobile
 
 AREAS = ["mail", "calendar", "tasks", "notes", "files", "household"]
 
@@ -551,8 +552,13 @@ def test_a_step_that_ran_out_is_expired_in_the_tool_history_too():
         db.execute("""INSERT INTO assistant_tool_calls(id,task_id,data_owner,actor_id,name,arguments,state,confirmation,decision_state,decision_generation,decision_expires)
                       SELECT gen_random_uuid(),task_id,data_owner,actor_id,'lumen_chat_send','{}','completed','{}','expired',1,now()
                       FROM assistant_tool_calls WHERE id=%s""", (note,))
+        # A call that asked ends failed on its receipt; its question ran out, before or after the server marked it.
+        db.execute("""INSERT INTO assistant_tool_calls(id,task_id,data_owner,actor_id,name,arguments,state,error,confirmation,decision_state,decision_generation,decision_expires)
+                      SELECT gen_random_uuid(),task_id,data_owner,actor_id,'lumen_chat_send','{}','failed','Warte auf dein Erlauben.','{}',v.said,1,now()-interval '1 minute'
+                      FROM assistant_tool_calls, (VALUES ('pending'),('expired')) v(said) WHERE id=%s""", (note,))
     rows = client.get(f"/api/tasks/{task}/tools").json()
-    assert [row["step"] for row in rows] == ["expired", "expired"], rows
+    # Nothing was done: it never arrives as completed, also where a phone knows nothing of `step`.
+    assert [(row["state"], row["step"], row["error"]) for row in rows] == [("expired", "expired", None)] * 4, rows
 
 
 def step_state(identity):
@@ -728,9 +734,13 @@ def test_a_run_that_holds_changes_rings_for_its_first_step_and_once_for_all():
     task = routine_task(client, user)
     held_steps = [tool_dispatch.invoke(task, "lumen_notes_create", dict(title=f"Wartet {n}", body="x"))["act"] for n in range(5)]
     ringing, all_of_them = rings(user)
-    assert len(ringing) == 2, ringing
     total = f"acts:{task['id']}:decision"
+    # One card, one Mitteilung: the count speaks for the steps, and one ring.
+    assert [row["source_key"] for row in ringing] == [total] and open_notices(user) == [total], (ringing, open_notices(user))
     assert all_of_them[total]["title"] == "5 Änderungen warten auf deine Erlaubnis" and all_of_them[total]["later"], all_of_them[total]
+    # Her phone knows the card of a run by the origin `act`, a page finds it at the run.
+    (there,), (here,) = ([row for row in who.get("/api/notifications/feed?view=open").json()["items"] if row["kind"] == "decision"] for who in (mobile(user), client))
+    assert (there["origin"]["kind"], here["origin"]["kind"]) == ("act", "task") and there["task_id"] == str(task["id"]), (there, here)
     client.post(f"/api/acts/{held_steps[0]}/decision", json=dict(allow=False)).raise_for_status()
     assert rings(user)[1][total]["title"] == "4 Änderungen warten auf deine Erlaubnis"
     answered = client.post("/api/acts/decision", json=dict(ids=held_steps[1:], allow=True))
@@ -739,30 +749,75 @@ def test_a_run_that_holds_changes_rings_for_its_first_step_and_once_for_all():
     assert ringing == [] and all_of_them[total]["resolved"], ringing
 
 
+def open_notices(user):
+    """The keys of the Mitteilungen that are open under Heute."""
+    with connection() as db:
+        return [row["source_key"] for row in db.execute("SELECT source_key FROM notifications WHERE user_id=%s AND NOT resolved AND NOT archived ORDER BY created,id", (user["id"],))]
+
+
+def sent(user):
+    """The push job has handed everything out."""
+    with connection() as db:
+        db.execute("UPDATE notifications SET push_pending=false WHERE user_id=%s", (user["id"],))
+
+
+@pytest.mark.parametrize("first_sent", [False, True], ids=["before the first went out", "after the first went out"])
+def test_a_card_of_two_steps_has_one_open_mitteilung_and_rings_once(first_sent):
+    client, user = heard_on_devices()
+    task = routine_task(client, user)
+    first = tool_dispatch.invoke(task, "lumen_notes_create", dict(title="Erste", body="x"))["act"]
+    total = f"acts:{task['id']}:decision"
+    assert open_notices(user) == [f"act:{first}"] and len(rings(user)[0]) == 1
+    if first_sent:
+        sent(user)
+    second = tool_dispatch.invoke(task, "lumen_notes_create", dict(title="Zweite", body="x"))["act"]
+    assert open_notices(user) == [total]
+    assert [row["source_key"] for row in rings(user)[0]] == ([] if first_sent else [total])
+    assert client.get("/api/notifications/count").json()["unread"] == 1
+    # What waits is still named step by step to a run that asks.
+    news = tool_dispatch.invoke(native_worker.running_task(user, tools_enabled=True), "lumen_news_since", dict(timezone="UTC", area="decisions"))
+    assert [item["title"] for item in news["decisions"]["items"]].count("Notiz anlegen") == 2, news["decisions"]["items"]
+    # Her one tap answers both: nothing is left unread or about to ring.
+    answered = client.post("/api/acts/decision", json=dict(ids=[first, second], allow=True))
+    assert answered.status_code == 200, answered.text
+    assert client.get("/api/notifications/count").json()["unread"] == 0 and rings(user)[0] == []
+    assert total not in open_notices(user)
+
+
+def test_the_next_card_of_a_run_rings_once_again():
+    client, user = heard_on_devices()
+    task = routine_task(client, user)
+    first = tool_dispatch.invoke(task, "lumen_notes_create", dict(title="Erste", body="x"))["act"]
+    sent(user)
+    assert client.post(f"/api/acts/{first}/decision", json=dict(allow=True)).status_code == 200
+    tool_dispatch.invoke(task, "lumen_notes_create", dict(title="Später", body="x"))
+    total = f"acts:{task['id']}:decision"
+    assert open_notices(user) == [total] and [row["source_key"] for row in rings(user)[0]] == [total], (open_notices(user), rings(user)[0])
+
+
 @pytest.mark.parametrize("state", ["completed", "waiting_approval"])
 def test_a_count_that_went_out_while_the_run_still_worked_is_said_once_more_with_the_last_number(state):
     """The count goes out a minute after the last step. A run that pauses longer and then adds more says the number
     again when it stops working, once."""
     client, user = heard_on_devices()
+    levels(client, notes="unasked")
+    autonomous(client, True)
     task = routine_task(client, user)
-    total = f"acts:{task['id']}:decision"
-
-    def sent():
-        with connection() as db:
-            db.execute("UPDATE notifications SET push_pending=false WHERE user_id=%s", (user["id"],))
+    total = f"acts:{task['id']}:result"
 
     for n in range(3):
-        tool_dispatch.invoke(task, "lumen_notes_create", dict(title=f"Vorher {n}", body="x"))
-    sent()
+        make(task, f"Vorher {n}")
+    sent(user)
     for n in range(5):
-        tool_dispatch.invoke(task, "lumen_notes_create", dict(title=f"Nachher {n}", body="x"))
+        make(task, f"Nachher {n}")
     native_worker.step("requests")
     assert rings(user)[0] == [], rings(user)[0]
     ended(task, state)
     native_worker.step("requests")
     ringing, all_of_them = rings(user)
-    assert [row["source_key"] for row in ringing] == [total] and all_of_them[total]["title"] == "8 Änderungen warten auf deine Erlaubnis", ringing
-    sent()
+    # The first step's own Mitteilung is not counted: seven after it, and the first.
+    assert [row["source_key"] for row in ringing] == [total] and all_of_them[total]["title"] == "8 Änderungen ohne Rückfrage erledigt", ringing
+    sent(user)
     native_worker.step("requests")
     assert rings(user)[0] == []
 

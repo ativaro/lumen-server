@@ -237,6 +237,10 @@ impl RequestTransaction {
         limit: u64,
     ) -> Result<(), ApiError> {
         self.transfer_turn(&owner.key()).await?;
+        // Publishers also rely on the owner lock when there is no quota to check.
+        if limit == crate::file_upload::NO_QUOTA {
+            return Ok(());
+        }
         sqlx::query("RESET ROLE").execute(self.connection()).await?;
         let stored: i64 = sqlx::query_scalar("SELECT coalesce(sum(size),0)::bigint FROM files WHERE data_owner=$1::text::lumen_data_owner")
             .bind(owner.sql()).fetch_one(self.connection()).await?;

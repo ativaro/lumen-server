@@ -90,8 +90,15 @@ fn zone(
         let from = offset(field("TZOFFSETFROM")?)?;
         let to = offset(field("TZOFFSETTO")?)?;
         let start = field("DTSTART")?;
-        let mut dates = vec![wall(start)?];
-        if let Some(rule) = property(part, "RRULE")? {
+        let rule = property(part, "RRULE")?;
+        // With a rule its instances are the changes. Exchange anchors both rules in 1601 on a day neither of them
+        // hits, at times that are the same instant: taken as changes they would contradict each other.
+        let mut dates = vec![];
+        let first = wall(start)?;
+        if rule.is_none() {
+            dates.push(first);
+        }
+        if let Some(rule) = rule {
             let mut until = None;
             let mut pieces = vec![];
             let mut keys = HashSet::new();
@@ -135,10 +142,11 @@ fn zone(
         }
         *budget = budget.checked_sub(dates.len()).ok_or_else(invalid)?;
         for date in dates {
-            let state = (from, to, dst);
+            // Two rules that agree on the offsets say the same: Exchange writes a zone without summer time as
+            // STANDARD and as DAYLIGHT.
             if transitions
-                .insert(date - i64::from(from), state)
-                .is_some_and(|old| old != state)
+                .insert(date - i64::from(from), (from, to, dst))
+                .is_some_and(|old| (old.0, old.1) != (from, to))
             {
                 return Err(invalid());
             }

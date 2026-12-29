@@ -15,6 +15,13 @@
 .ch-meeting-answer { display: flex; flex-wrap: wrap; gap: 8px; }
 .panorama .ch-page .ch-meeting button[aria-pressed=true] { border-color: var(--accent); background: var(--soft); color: var(--accent); }
 .ch-meeting-error { margin: 8px 16px 0; overflow-wrap: anywhere; }
+/* „Wiederholung“ in „Besprechung ansetzen“ is the calendar's own control; its grid stands here for the chat. */
+#ch-plan .li-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; align-items: start; }
+/* The repetition reads like the other fields of the dialog (.ch-field). */
+.panorama #ch-plan :is(.ch-field select, .li-recurrence select, .li-recurrence input:not([type="checkbox"])) { width: 100%; min-height: 44px; padding: 8px 12px; border: 1px solid var(--line); color: var(--text); font-size: 14px; }
+#ch-plan .li-recurrence label:not(.check) { display: flex; flex-direction: column; gap: 4px; color: var(--muted); font-size: 12px; }
+#ch-plan .li-weekdays { display: flex; flex-wrap: wrap; gap: 12px; margin: 12px 0; padding: 0; border: 0; }
+.ch-call-off { display: flex; flex-direction: column; gap: 12px; margin: 0; padding: 0; border: 0; }
 .ch-live { color: var(--accent); font-weight: 600; }
 .ch-meet-loading { position: fixed; z-index: 31; inset: 0; display: grid; place-content: center; background: var(--surface); }
 

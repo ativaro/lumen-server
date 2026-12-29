@@ -25,7 +25,7 @@ const LEVELS: [Level, string][] = [["read", "nur lesen"], ["confirm", "mit Erlau
 const STEPS: Record<string, string> = {
   mail: "Labels und Nachfassen setzen, Mails als gelesen oder Favorit markieren und verschieben, Entwürfe ändern und verwerfen, nie senden oder löschen",
   calendar: "Termine in Lumen-Kalendern eintragen, ändern und absagen; in verbundenen Kalendern anlegen und ändern", tasks: "Aufgaben und Erinnerungen anlegen, Aufgaben ändern und abhaken, Projekte ergänzen, Mails und anderes in ein Projekt legen, Werkzeuge und ausgeschaltete Automationen archivieren, Geräte und Verträge eintragen und ändern", notes: "Neue Notizen anlegen",
-  files: "Eine Datei in einen Ordner kopieren oder eine neue Fassung davon speichern", household: "Im Haus schalten, nur mit deiner Erlaubnis; das lässt sich nicht zurücknehmen",
+  files: "Ordner anlegen, eine Datei in einen Ordner kopieren oder eine neue Fassung davon speichern", household: "Im Haus schalten, nur mit deiner Erlaubnis; das lässt sich nicht zurücknehmen",
 };
 /** Why „ohne Rückfrage“ is not offered in an area that never changes without her yes. */
 const ONLY_ASKED: Record<string, string> = {

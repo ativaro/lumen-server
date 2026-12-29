@@ -251,9 +251,10 @@ pub(crate) async fn content(
         json!({"title":row["title"],"text":text,"next_offset":(len>most).then_some(most),"truncated":len>most,"evidence":{"task_id":source.id,"conversation_id":row["conversation_id"],"roles":["user","assistant"],"revision":revision,"sha256":sha,"previous_ai_analysis":true}})
     } else {
         let reading = document_source::capability(&row);
+        let languages = crate::text_languages::of_file(tx.connection(), &row).await?;
         // The whole takes every section held; one portion only the first.
         let (held, stored, resume) = if whole {
-            let mut held = document_source::held(&mut tx, &row, reading.format).await?;
+            let mut held = document_source::held(&mut tx, &row, reading.format, &languages).await?;
             let stored = held.take();
             (Some(held), stored, None)
         } else {
@@ -262,7 +263,8 @@ pub(crate) async fn content(
             } else {
                 None
             };
-            let (cached, resume) = document_source::cached(&row, reading.format, 0, None);
+            let (cached, resume) =
+                document_source::cached(&row, reading.format, 0, None, &languages);
             (None, prepared.or(cached), resume)
         };
         let mut parsed = if let Some(value) = stored {
@@ -281,7 +283,10 @@ pub(crate) async fn content(
             let result = if let Some(held) = held {
                 document_source::extract_whole(db, location, &row, &reading, held, wait).await
             } else {
-                document_source::extract(db, location, &row, &reading, 0, None, resume, wait).await
+                document_source::extract(
+                    db, location, &row, &reading, 0, None, resume, wait, &languages,
+                )
+                .await
             };
             tx = if let Some(actor) = actor {
                 db.mcp_actor(actor).await?

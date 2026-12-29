@@ -7,7 +7,7 @@ use crate::{
 };
 use axum::http::StatusCode;
 use serde_json::{Value, json};
-use sqlx::{Row, types::Json as SqlJson};
+use sqlx::types::Json as SqlJson;
 use std::collections::HashSet;
 use uuid::Uuid;
 const INVALID: ApiError = ApiError(
@@ -99,38 +99,43 @@ pub(crate) async fn publish(
             Ok((box_, embedding))
         })
         .collect::<Result<Vec<_>, ApiError>>()?;
-    let candidates=sqlx::query("SELECT x.person_id,x.embedding FROM photo_faces x JOIN files f ON f.id=x.file_id WHERE x.data_owner=$1::text::lumen_data_owner AND NOT x.hidden AND f.current AND NOT f.trashed AND f.purpose='user' AND lumen_photo_contains(f.data_owner,f.folder_id) ORDER BY x.id LIMIT 10001").bind(owner.sql()).fetch_all(tx.connection()).await?.into_iter().map(|v|Ok((v.try_get::<Uuid,_>("person_id")?,v.try_get::<Vec<f32>,_>("embedding")?))).collect::<Result<Vec<_>,sqlx::Error>>()?;
-    if candidates.len() + faces.len() > 10000 {
-        return Err(ApiError(
-            StatusCode::CONFLICT,
-            "Die Personenerkennung unterstützt derzeit bis zu 10 000 sichtbare Gesichter je Projekt.",
-        ));
+    // At face i, at most i people have been used. Keep only the i+1 closest distinct people,
+    // ordered by squared distance and then face ID, independent of the order of the scan.
+    let mut matches = vec![Vec::new(); faces.len()];
+    if !faces.is_empty() {
+        tx.visit_photo_faces(owner, |id, person, stored| {
+            for (i, ((_, embedding), best)) in faces.iter().zip(&mut matches).enumerate() {
+                let distance = embedding
+                    .iter()
+                    .zip(stored)
+                    .map(|(a, b)| (a - f64::from(*b)).powi(2))
+                    .sum::<f64>();
+                if distance < 0.25 {
+                    let hit = (distance, id, person);
+                    let at = best.partition_point(|old| *old < hit);
+                    if at <= i && !best[..at].iter().any(|&(_, _, p)| p == person) {
+                        best.retain(|&(_, _, p)| p != person);
+                        best.insert(at, hit);
+                        best.truncate(i + 1);
+                    }
+                }
+            }
+        })
+        .await?;
     }
     let mut used = HashSet::new();
     let mut people = Vec::new();
     let mut new_faces = Vec::new();
-    for (box_, embedding) in faces {
-        let mut best = (1.0, None);
-        for (person, candidate) in &candidates {
-            if used.contains(person) {
-                continue;
-            }
-            let distance = embedding
-                .iter()
-                .zip(candidate)
-                .map(|(a, b)| (a - f64::from(*b)).powi(2))
-                .sum::<f64>();
-            if distance < best.0 {
-                best = (distance, Some(*person));
-            }
-        }
-        let person = if best.0 < 0.25 {
-            best.1.ok_or(INVALID)?
-        } else {
-            let id = Uuid::new_v4();
-            people.push(id);
-            id
-        };
+    for ((box_, embedding), best) in faces.into_iter().zip(matches) {
+        let person = best
+            .into_iter()
+            .map(|(_, _, p)| p)
+            .find(|p| !used.contains(p))
+            .unwrap_or_else(|| {
+                let id = Uuid::new_v4();
+                people.push(id);
+                id
+            });
         used.insert(person);
         new_faces
             .push(json!({"id":Uuid::new_v4(),"person":person,"box":box_,"embedding":embedding}));

@@ -22,7 +22,7 @@ use crate::{
     access::Database,
     api::{ApiError, invalid},
     file_storage::{
-        Location, Object, UNAVAILABLE, config, encrypt_config, local_target, s3_target,
+        Location, Object, UNAVAILABLE, config, encrypt_config, in_s3, local_target, s3_target,
     },
 };
 
@@ -173,7 +173,10 @@ async fn blocking<T: Send + 'static>(
 
 /// A checked filesystem or S3 destination on a different volume than the server data.
 async fn dedicated(row: &Target) -> Result<(), ApiError> {
-    if !matches!(row.kind.as_str(), "filesystem" | "s3") || !row.checked {
+    if !matches!(row.kind.as_str(), "filesystem" | "s3")
+        || !row.checked
+        || row.config["held"] == true
+    {
         return Err(NOT_DEDICATED);
     }
     if row.kind == "filesystem" {
@@ -191,7 +194,7 @@ async fn capacity(tx: &mut PgConnection, row: &Target) -> Result<Value, ApiError
     let mut state = "ok";
     let mut result = json!({"used": used, "budget": row.budget, "free": null, "total": null,
         "reserve": null, "dedicated": dedicated(row).await.is_ok()});
-    if matches!(row.kind.as_str(), "local" | "filesystem") {
+    if row.kind != "rest" && !in_s3(&row.kind, &row.config) {
         let (location, cfg) = (row.location("probe"), row.config.clone());
         let (free, total) = blocking(move || {
             let (dir, _) = local_target(&location, &cfg, false, true).map_err(os_text)?;
@@ -481,7 +484,7 @@ async fn probe(id: &str, kind: &str, cfg: &Value) -> Result<(), ApiError> {
         key: format!("probe-{}", Uuid::new_v4().simple()),
         header: None,
     };
-    if kind == "s3" {
+    if in_s3(kind, cfg) {
         return probe_s3(&location, cfg, content).await;
     }
     let cfg = cfg.clone();
@@ -493,7 +496,7 @@ pub async fn settings(
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
     let mut tx = admin(&db, &headers, Method::GET).await?;
-    let SqlJson(mut targets): SqlJson<Value> = sqlx::query_scalar("SELECT coalesce(jsonb_agg(to_jsonb(q)-'created' ORDER BY q.created,q.id),'[]') FROM (SELECT t.id,t.name,t.kind,t.checked_at,t.budget_bytes,t.reserve_bytes,t.reserve_percent,t.encryption_enabled,t.created,(SELECT count(*) FROM files f WHERE f.storage_target=t.id) AS files,(SELECT count(*) FROM devices d WHERE d.backup_target=t.id AND (t.kind<>'rest' OR d.last_backup IS NOT NULL OR EXISTS(SELECT 1 FROM backup_snapshots s WHERE s.device_id=d.id))) AS devices FROM storage_targets t) q")
+    let SqlJson(mut targets): SqlJson<Value> = sqlx::query_scalar("SELECT coalesce(jsonb_agg(to_jsonb(q)-'created' ORDER BY q.created,q.id),'[]') FROM (SELECT t.id,t.name,t.kind,t.checked_at,t.budget_bytes,t.reserve_bytes,t.reserve_percent,t.encryption_enabled,t.created,t.config_cipher LIKE 'held:%' AS held,(SELECT count(*) FROM files f WHERE f.storage_target=t.id) AS files,(SELECT count(*) FROM devices d WHERE d.backup_target=t.id AND (t.kind<>'rest' OR d.last_backup IS NOT NULL OR EXISTS(SELECT 1 FROM backup_snapshots s WHERE s.device_id=d.id))) AS devices FROM storage_targets t) q")
         .fetch_one(&mut *tx)
         .await?;
     let SqlJson(classes): SqlJson<Value> = sqlx::query_scalar(
@@ -735,6 +738,13 @@ impl Credentials {
 
 /// Probe the destination with the new keys; the stored configuration changes only after success.
 async fn rotated(row: &mut Target, keys: &Credentials) -> Result<String, ApiError> {
+    // The stored keys belong to the storage the files came from; nothing is written there any more.
+    if row.config["held"] == true {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "Die Dateien dieses Speicherorts liegen seit dem Zurückholen auf diesem Server.",
+        ));
+    }
     if row.kind != "s3" {
         return Err(S3_ONLY);
     }

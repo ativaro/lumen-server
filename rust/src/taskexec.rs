@@ -1521,6 +1521,10 @@ impl Body {
             &self.owner,
         )
         .await?;
+        // It speaks for the card: the steps' own Mitteilungen are done with.
+        if waits {
+            crate::acts::covered_by_wait(tx, self.id).await?;
+        }
         Ok(())
     }
 
@@ -1791,11 +1795,16 @@ async fn denied(db: &Database, actor: Uuid, id: Uuid, generation: i32) -> Result
     let mut tx = db.worker_actor(actor).await?;
     let owner: Option<String> = sqlx::query_scalar("UPDATE tasks SET state='cancelled',error=$3,lease_until=NULL,updated=now(),revision=revision+1 WHERE id=$1 AND generation=$2 AND state IN ('queued','running') RETURNING data_owner::text")
         .bind(id).bind(generation).bind(DENIED).fetch_optional(tx.connection()).await?;
+    let ended = owner.is_some();
     if let Some(owner) = owner {
         sqlx::query("INSERT INTO events(data_owner,kind,payload) VALUES($1::lumen_data_owner,'task.changed',$2)")
             .bind(owner).bind(SqlJson(json!({"id":id}))).execute(tx.connection()).await?;
     }
     tx.commit().await?;
+    // Also where it is refused before it starts again, which skips the end of `execute`.
+    if ended {
+        crate::own_computer::over(id, true).await;
+    }
     Ok(())
 }
 
@@ -1869,6 +1878,9 @@ async fn tell(
         owner,
     )
     .await?;
+    if waits {
+        crate::acts::covered_by_wait(tx, id).await?;
+    }
     Ok(())
 }
 
@@ -1916,6 +1928,8 @@ pub(crate) async fn never_started(db: &Database, id: Uuid) -> Result<(), ApiErro
     )
     .await?;
     crate::engine_process::discard(actor, id);
+    // An earlier turn of it may have left her browser on Lumen's computer.
+    crate::own_computer::over(id, true).await;
     Ok(())
 }
 
