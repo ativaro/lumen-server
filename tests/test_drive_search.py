@@ -200,7 +200,8 @@ def test_photos_are_found_by_who_is_on_them_where_and_the_day_taken(isolated_dat
         source, _, _ = prepared(owner, user)  # uploaded today, into the photo library
         facts = {"latitude": at[0], "longitude": at[1]} | ({"captured_local": taken} if taken else {})
         with connection() as db:
-            db.execute("UPDATE files SET name=%s WHERE id=%s", (name, source["id"]))
+            db.execute("UPDATE files SET name=%s,taken=%s WHERE id=%s",
+                       (name, taken.replace(":", "-", 2) if taken else None, source["id"]))
             db.execute("UPDATE photos SET metadata=metadata||%s WHERE file_id=%s", (Jsonb(facts), source["id"]))
             if who not in people:
                 people[who] = uuid4()
@@ -211,6 +212,9 @@ def test_photos_are_found_by_who_is_on_them_where_and_the_day_taken(isolated_dat
                        (uuid4(), user["data_owner"], source["id"], people[who], [0.1, 0.1, 0.2, 0.2], [0.0] * 128, hidden))
         return source
 
+    unknown = photo("Unbekannt.png", who="Unbekannt")
+    with connection() as db:
+        db.execute("UPDATE files SET updated='2025-07-14T12:00:00Z' WHERE id=%s", (unknown["id"],))
     beach = photo("Strand.png", "2025:07:12 10:00:00")
     photo("Stadt.png", "2025:07:20 09:00:00", at=BERN)
     photo("Winter.png", "2025:01:05 09:00:00")
@@ -234,6 +238,8 @@ def test_photos_are_found_by_who_is_on_them_where_and_the_day_taken(isolated_dat
 
     summer = {"from": "2025-06-01", "to": "2025-08-31"}
     task = drive_task(owner, user)
+    assert find(task, query="Unbekannt.png")["Unbekannt.png"]["taken"] is None
+    assert not find(task, query="Unbekannt.png", **summer)
     found = find(task, person="anna", **summer)
     assert set(found) == {"Strand.png", "Stadt.png"}, found
     row = found["Strand.png"]

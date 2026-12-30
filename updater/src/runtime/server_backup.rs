@@ -1,4 +1,4 @@
-//! Off-site backups of a running Docker package via the local updater.
+//! Off-site backups of a running installation via the update service.
 //! The only source of selectable runs is the repository.
 use super::*;
 
@@ -8,6 +8,10 @@ pub(crate) mod child;
 use child::Launch;
 mod inventory;
 mod maintenance;
+mod night;
+pub(crate) use night::night;
+#[cfg(test)]
+pub(crate) use night::{open_night, save_night};
 mod objects;
 mod restore;
 mod schedule;
@@ -36,6 +40,9 @@ const EXCLUDES: &[&str] = &[
     "backups/*/*/locks/*",
 ];
 const KEYS: [&str; 2] = ["keys/key", "keys/meetings/key"];
+const LOCKED: &str = "Die Sicherung ist noch gesperrt. Versuche es in einer halben Stunde erneut.";
+const UNSUITABLE: &str =
+    "Der Serverschlüssel lässt sich in dieser Docker-Installation nicht unverändert speichern.";
 const BAD: &str = "Das Rettungsblatt ist unvollständig oder ungültig.";
 const DIFFERENT: &str = "Der Stand gehört nicht zur angegebenen Sicherung oder ist unvollständig.";
 const VERSION: &str =
@@ -97,6 +104,11 @@ struct Configuration {
     /// stand instead of restoring it without them.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     outside: bool,
+}
+
+fn server_key(value: &str) -> Result<()> {
+    ensure!(crate::server_key::valid(value), DIFFERENT);
+    Ok(())
 }
 
 fn origin(address: &str) -> Result<String> {
@@ -220,9 +232,15 @@ impl Drop for S3<'_> {
     }
 }
 impl<'a> S3<'a> {
+    fn notes(&self) -> PathBuf {
+        if self.runtime.in_night_pod() {
+            self.runtime.root.join("app/server-updates")
+        } else {
+            self.runtime.backup_dir()
+        }
+    }
     fn histories_note(&self) -> PathBuf {
-        self.runtime
-            .backup_dir()
+        self.notes()
             .join(format!("{}.histories", self.sheet.repository))
     }
 
@@ -258,14 +276,26 @@ impl<'a> S3<'a> {
         Ok(repo)
     }
 
+    /// The storage as a first read opens it: restic reads nothing while the lock of a dead process stands.
+    async fn open(runtime: &'a Runtime, sheet: &'a Sheet) -> Result<Self> {
+        let repo = Self::new(runtime, sheet)?;
+        let identity = match repo.identity().await {
+            Err(e) if e.downcast_ref::<&str>() == Some(&LOCKED) => {
+                // Only stale locks can be cleared. The second read also covers read-only access.
+                let _ = repo.restic(&["unlock"]).await;
+                repo.identity().await?
+            }
+            result => result?,
+        };
+        ensure!(identity == sheet.repository, DIFFERENT);
+        Ok(repo)
+    }
+
     fn command(&self, args: &[&str]) -> Command {
         let target = &self.sheet.target;
         let mut cmd = Command::new("restic");
-        cmd.env_clear()
-            .env("PATH", &self.runtime.programs)
-            .env("HOME", &self.runtime.home)
-            .env("DOCKER_HOST", "unix:///var/run/docker.sock")
-            .env("DOCKER_CONFIG", self.runtime.home.join("docker"))
+        self.runtime
+            .backup_environment(&mut cmd)
             .env("AWS_ACCESS_KEY_ID", &target.access)
             .env("AWS_SECRET_ACCESS_KEY", &target.secret)
             .env("RESTIC_PROGRESS_FPS", "1")
@@ -279,11 +309,7 @@ impl<'a> S3<'a> {
                 "-o",
                 &format!("s3.region={}", target.region),
             ])
-            .args(args)
-            .current_dir(&self.runtime.root)
-            .kill_on_drop(true)
-            .stdin(Stdio::null())
-            .stderr(Stdio::null());
+            .args(args);
         cmd
     }
 
@@ -430,7 +456,7 @@ impl<'a> S3<'a> {
         let data = self.restic(&["dump", id, "/stand.json"]).await?;
         let config: Configuration = serde_json::from_str(&data).ok().context(DIFFERENT)?;
         ensure!(config.format == 1, DIFFERENT);
-        validate_id(&config.secret)?;
+        server_key(&config.secret)?;
         ensure!(self.runtime.signed(&config.release).is_some(), VERSION);
         Ok(config)
     }
@@ -477,10 +503,11 @@ impl<'a> S3<'a> {
     async fn save_server(&self, locations: bool) -> Result<Value> {
         let rt = self.runtime;
         let release = rt.proof()?;
+        let address = rt.installation_origin()?;
         for tree in TREES {
             folder(&rt.root, tree)?;
         }
-        let secret = rt.secret()?;
+        let secret = rt.backup_secret().await?;
         let keys = rt.key_contents()?;
         let run = format!("run:{}", nonce()?);
         let excludes: Vec<&str> = EXCLUDES
@@ -488,11 +515,10 @@ impl<'a> S3<'a> {
             .flat_map(|exclude| ["--exclude", *exclude])
             .collect();
         let paths = [&excludes[..], &TREES].concat();
-        let dump = rt.compose_command(
-            &rt.root,
+        let dump = rt.service_args(
+            "db",
             &[
-                "exec", "-T", "db", "pg_dump", "-U", "lumen", "-d", "lumen", "-Fc", "-Z0",
-                "--create",
+                "pg_dump", "-U", "lumen", "-d", "lumen", "-Fc", "-Z0", "--create",
             ],
         )?;
         let mut db = vec![
@@ -500,7 +526,6 @@ impl<'a> S3<'a> {
             "--stdin-filename",
             "database.dump",
             "--",
-            "docker",
         ];
         db.extend(dump.iter().map(String::as_str));
         if self
@@ -607,8 +632,9 @@ impl<'a> S3<'a> {
         // Without the note the next night only checks more.
         let _ = atomic(&self.histories_note(), &serde_json::to_vec(&proven)?);
         rt.release_matches(&release)?;
+        rt.verify_running(&release).await?;
         ensure!(
-            secret == rt.secret()? && {
+            secret == rt.backup_secret().await? && {
                 let current = rt.database_contract().await?;
                 ["schema", "relations", "database"]
                     .iter()
@@ -633,11 +659,14 @@ impl<'a> S3<'a> {
             .stdout(Stdio::piped()).start_for(rt)?.capture().await?.is_empty(){
             left.insert("apns");
         }
-        if !rt.proton_services().await?.is_empty() {
+        if rt.cluster.is_none() {
+            rt.proton_services().await?;
+        }
+        if rt.has_proton() {
             left.insert("proton");
         }
         let config = Configuration {
-            origin: rt.installation_origin()?,
+            origin: address,
             format: 1,
             secret,
             release,
@@ -679,10 +708,12 @@ impl<'a> S3<'a> {
 }
 impl Repository for S3<'_> {
     async fn restic(&self, args: &[&str]) -> Result<String> {
-        if !matches!(
-            args.first(),
-            Some(&("cat" | "snapshots" | "ls" | "find" | "dump" | "restore"))
-        ) {
+        if args != ["unlock"]
+            && !matches!(
+                args.first(),
+                Some(&("cat" | "snapshots" | "ls" | "find" | "dump" | "restore"))
+            )
+        {
             self.runtime.check_sheet(self.sheet)?;
         }
         let mut command = self.command(args);
@@ -690,11 +721,12 @@ impl Repository for S3<'_> {
         if args.first() == Some(&"restore") {
             command.stderr(Stdio::piped());
         }
-        let out = command
-            .start_for(self.runtime)?
-            .capture()
-            .await
-            .with_context(|| format!("S3-Sicherung fehlgeschlagen bei {}.", args[0]))?;
+        let out = match command.start_for(self.runtime)?.capture().await {
+            Err(e) if e.downcast_ref::<&str>() == Some(&LOCKED) => return Err(e),
+            result => {
+                result.with_context(|| format!("S3-Sicherung fehlgeschlagen bei {}.", args[0]))?
+            }
+        };
         String::from_utf8(out).ok().context(DIFFERENT)
     }
 }
@@ -702,20 +734,14 @@ impl Repository for S3<'_> {
 // Preserve all settings of the fresh installation, including its setup link,
 // database password and any operator additions. Atomic replacements may repeat.
 fn replace_secret(env: &str, secret: &str) -> Result<String> {
-    validate_id(secret)?;
+    let assignment = crate::server_key::assignment(secret).context(UNSUITABLE)?;
     let mut replaced = false;
     let mut result = String::new();
     for line in env.split_inclusive('\n') {
-        if let Some(value) = line.strip_prefix("LUMEN_SECRET_KEY=") {
+        if crate::server_key::env_name(line) == SECRET {
             ensure!(!replaced, "Doppelter Serverschlüssel.");
-            validate_id(
-                value
-                    .trim_end()
-                    .strip_prefix('"')
-                    .and_then(|s| s.strip_suffix('"'))
-                    .context(BAD)?,
-            )?;
-            result.push_str(&format!("{SECRET}=\"{secret}\"\n"));
+            result.push_str(&assignment);
+            result.push('\n');
             replaced = true;
         } else {
             result.push_str(line);
@@ -736,7 +762,11 @@ impl Runtime {
         let release = self.signed(envelope).context(VERSION)?;
         self.state.lock().unwrap().checked_sum(&release, envelope)?;
         ensure!(
-            release.images == read_images(&self.root.join("images.env"))?,
+            if self.cluster.is_some() {
+                self.state.lock().unwrap().current.as_ref() == Some(&release)
+            } else {
+                release.images == read_images(&self.root.join("images.env"))?
+            },
             VERSION
         );
         Ok(())
@@ -752,58 +782,123 @@ impl Runtime {
             .find(|e| self.installed_matches(e).is_ok())
             .context(VERSION)
     }
+    async fn api_variable(&self, name: &str) -> Result<String> {
+        let bytes = self
+            .service_command("api", &["printenv", name])?
+            .stdout(Stdio::piped())
+            .start_for(self)?
+            .capture()
+            .await?;
+        let value = std::str::from_utf8(&bytes)?;
+        Ok(value.strip_suffix('\n').unwrap_or(value).to_owned())
+    }
+    async fn backup_secret(&self) -> Result<String> {
+        let value = if self.cluster.is_some() {
+            self.api_variable(SECRET).await?
+        } else {
+            self.secret()?
+        };
+        server_key(&value)?;
+        Ok(value)
+    }
     fn secret(&self) -> Result<String> {
         let info = root_metadata(&self.root)?;
         let secret = info["secrets"][SECRET].as_str().context(BAD)?;
         let text = fs::read_to_string(self.root.join(".env"))?;
         ensure!(
-            replace_secret(&text, secret)? == text,
+            text.lines()
+                .filter(|line| crate::server_key::env_name(line) == SECRET)
+                .eq([crate::server_key::assignment(secret).context(UNSUITABLE)?]),
             "Die Servereinstellungen stimmen nicht überein."
         );
         Ok(secret.to_owned())
     }
     fn key_contents(&self) -> Result<Vec<Vec<u8>>> {
-        self.check_keys()?;
-        KEYS.iter()
+        self.check_keys()?
+            .iter()
             .map(|key| Ok(fs::read(self.root.join(key))?))
             .collect()
     }
-    fn check_keys(&self) -> Result<()> {
-        for path in KEYS {
+    fn check_keys(&self) -> Result<&'static [&'static str]> {
+        let paths = if self.cluster.is_some() && !self.root.join(KEYS[1]).try_exists()? {
+            &KEYS[..1]
+        } else {
+            &KEYS[..]
+        };
+        for path in paths {
             let meta = fs::symlink_metadata(self.root.join(path))?;
             ensure!(meta.is_file() && meta.len() > 0, "Dienstschlüssel fehlt.");
         }
-        Ok(())
+        Ok(paths)
+    }
+    fn secret_files(&self, secret: &str) -> Result<(Vec<u8>, String)> {
+        let mut info = root_metadata(&self.root)?;
+        let updated = replace_secret(&fs::read_to_string(self.root.join(".env"))?, secret)?;
+        info["secrets"][SECRET] = json!(secret);
+        let bytes = serde_json::to_vec(&info)?;
+        ensure!(
+            bytes.len() as u64 <= crate::server_key::INSTALL_FILE_LIMIT,
+            UNSUITABLE
+        );
+        Ok((bytes, updated))
     }
     fn set_secret(&self, secret: &str) -> Result<()> {
-        let mut info = root_metadata(&self.root)?;
-        let env = self.root.join(".env");
-        let updated = replace_secret(&fs::read_to_string(&env)?, secret)?;
-        info["secrets"][SECRET] = json!(secret);
-        atomic(
-            &self.root.join(".lumen-install.json"),
-            &serde_json::to_vec(&info)?,
-        )?;
-        atomic(&env, updated.as_bytes())
+        let (info, updated) = self.secret_files(secret)?;
+        atomic(&self.root.join(".lumen-install.json"), &info)?;
+        atomic(&self.root.join(".env"), updated.as_bytes())
     }
     fn database(&self, cmd: &[&str]) -> Result<Command> {
         self.service_command("db", cmd)
     }
+    // Used both directly (including binary pipes) and as restic's --stdin-from-command.
+    fn service_args(&self, service: &str, cmd: &[&str]) -> Result<Vec<String>> {
+        let mut args = if let Some(cluster) = &self.cluster {
+            let (part, container) = match service {
+                "api" => ("app", "api"),
+                "db" => ("db", "postgres"),
+                _ => bail!(BAD),
+            };
+            vec![
+                "kubectl".into(),
+                "exec".into(),
+                format!("--namespace={}", cluster.namespace),
+                "-i".into(),
+                format!("{}-{part}-0", cluster.name),
+                "-c".into(),
+                container.into(),
+                "--".into(),
+            ]
+        } else {
+            let mut args = vec!["docker".to_owned()];
+            args.extend(self.compose_command(&self.root, &["exec", "-T", service])?);
+            args
+        };
+        args.extend(cmd.iter().map(|s| s.to_string()));
+        Ok(args)
+    }
     fn service_command(&self, service: &str, cmd: &[&str]) -> Result<Command> {
-        let mut docker = Command::new("docker");
-        docker
-            .env_clear()
+        let args = self.service_args(service, cmd)?;
+        let mut command = Command::new(&args[0]);
+        self.backup_environment(&mut command).args(&args[1..]);
+        Ok(command)
+    }
+    fn backup_environment<'a>(&self, cmd: &'a mut Command) -> &'a mut Command {
+        cmd.env_clear()
             .env("PATH", &self.programs)
             .env("HOME", &self.home)
             .env("DOCKER_HOST", "unix:///var/run/docker.sock")
             .env("DOCKER_CONFIG", self.home.join("docker"))
+            .envs(std::env::vars().filter(|(name, _)| name.starts_with("KUBERNETES_SERVICE_")))
             .current_dir(&self.root)
-            .args(self.compose_command(&self.root, &["exec", "-T", service])?)
-            .args(cmd)
             .stdin(Stdio::null())
             .stderr(Stdio::null())
-            .kill_on_drop(true);
-        Ok(docker)
+            .kill_on_drop(true)
+    }
+    async fn database_tool(&self, args: &[&str]) -> Result<()> {
+        let command = self.service_args("db", args)?;
+        let args: Vec<_> = command[1..].iter().map(String::as_str).collect();
+        self.command(&command[0], &args).await?;
+        Ok(())
     }
     async fn backup_sql(&self, query: &str) -> Result<String> {
         self.sql_at("lumen", query).await
@@ -914,17 +1009,10 @@ pub(crate) async fn run(root: PathBuf, input: &[u8]) -> Result<Value> {
             Arc::new(rt).once().await
         }
         Action::Restore { sheet, id } => rt.restore_selected(&sheet, &id).await,
-        Action::Save { ref sheet } | Action::List { ref sheet } => {
-            if matches!(action, Action::Save { .. }) {
-                rt.check_sheet(sheet)?;
-            }
-            let repo = S3::new(&rt, sheet)?;
-            ensure!(repo.identity().await? == sheet.repository, DIFFERENT);
-            match action {
-                Action::Save { .. } => repo.save_server(false).await,
-
-                _ => repo.stands().await,
-            }
+        Action::List { ref sheet } => S3::open(&rt, sheet).await?.stands().await,
+        Action::Save { ref sheet } => {
+            rt.check_sheet(sheet)?;
+            S3::open(&rt, sheet).await?.save_server(false).await
         }
     }
 }
@@ -1060,11 +1148,15 @@ pub(super) mod tests {
             fs::create_dir_all(rt.root.join(file).parent().unwrap()).unwrap();
             fs::write(rt.root.join(file), content).unwrap();
         }
-        let error = S3::new(&rt, &sheet)
-            .unwrap()
-            .save_server(false)
-            .await
-            .unwrap_err();
+        // An incomplete installation must be rejected before transferring the key seed.
+        let repo = S3::new(&rt, &sheet).unwrap();
+        assert!(repo.save_server(false).await.is_err());
+        assert!(!rt.root.join("calls").exists());
+        let marker = rt.root.join(".lumen-install.json");
+        let mut metadata = root_metadata(&rt.root).unwrap();
+        metadata["origin"] = json!("https://server.example.test");
+        fs::write(marker, metadata.to_string()).unwrap();
+        let error = repo.save_server(false).await.unwrap_err();
         let calls = fs::read_to_string(rt.root.join("calls")).unwrap_or_default();
         let seed = calls
             .lines()
@@ -1119,6 +1211,32 @@ pub(super) mod tests {
         rows[3]["tags"][1] = json!("run:one");
         rows.push(rows[3].clone());
         assert!(parts(&rows, "ours", &id).is_err());
+    }
+
+    #[tokio::test]
+    async fn both_installations_preserve_the_server_key() {
+        let (rt, _) = schedule::tests::fixture("server-keys");
+        let path = rt.root.join(".lumen-install.json");
+        let mut metadata = root_metadata(&rt.root).unwrap();
+        for key in [
+            "a".repeat(31),
+            "a".repeat(32),
+            BASE64_STANDARD.encode([255; 32]),
+            "Az_-".repeat(16),
+        ] {
+            metadata["secrets"][SECRET] = json!(key);
+            fs::write(&path, metadata.to_string()).unwrap();
+            fs::write(rt.root.join(".env"), format!("{SECRET}=\"{key}\"\n")).unwrap();
+            let result = rt.backup_secret().await;
+            if key.len() < 32 {
+                assert!(result.is_err());
+            } else {
+                assert!(result.unwrap() == key);
+            }
+        }
+        fs::write(rt.root.join("docker"), "#!/bin/sh\nprintf 'line\\n\\n'\n").unwrap();
+        assert_eq!(rt.api_variable(SECRET).await.unwrap(), "line\n");
+        fs::remove_dir_all(&rt.root).unwrap();
     }
 
     #[test]

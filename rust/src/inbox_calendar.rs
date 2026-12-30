@@ -31,7 +31,7 @@ fn ssl() -> String {
     "ssl".into()
 }
 
-/// Test seam: debug builds send provider token/key requests to a loopback fake provider when
+/// Test seam: debug builds send provider token/key requests, and Microsoft calendars, to a loopback fake provider when
 /// `LUMEN_TEST_OAUTH_PROVIDER` names one (`https://host/path` -> `{base}/host/path`). Release builds
 /// compile this out and always use the fixed provider endpoints.
 pub(crate) fn provider_url(url: String) -> String {

@@ -1,6 +1,12 @@
 """Cross-runtime resumable transfer contracts using synthetic actors and storage only."""
 
 import hashlib
+import os
+import shutil
+import socket
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from uuid import UUID, uuid4, uuid5
 
 import pytest
@@ -228,6 +234,10 @@ def test_chunk_budget_and_stranger(resume, request, monkeypatch):
     assert rust.put(path, headers=auth(stranger), params={"offset": 0}, content=b"one").status_code == 404
     assert rust.put(path, headers=auth(owner), params={"offset": 0}, content=b"one").status_code == 507
     assert not upload_stage(key).exists()
+    # Waiting does not help a file that is larger than the set limit on its own: it says so.
+    alone = rust.post("/api/drive/uploads/" + str(uuid4()), headers=auth(owner),
+                      json={"name": "Alone.txt", "size": 6, "sha256": "0" * 64})
+    assert alone.status_code == 507 and "größer" in alone.json()["detail"], alone.text
 
 
 def test_code_app_chunk_uses_original_device_and_requires_artifacts(resume, request):
@@ -556,3 +566,194 @@ def test_retired_drive_migration_routes_are_absent(resume, request):
     for action in ("review", "adopt"):
         path = "/api/drive/uploads/" + identity + "/" + action
         assert rust.post(path, headers=auth(owner), json={}).status_code in (404, 405)
+
+
+def test_one_file_over_ten_gibibytes_may_be_transferred(resume, request):
+    owner, _, _ = resume
+    rust = request.getfixturevalue("rust_server")
+    size = (10 << 30) + 1
+    # Stage and destination share one disk here: finishing needs the file there twice.
+    if shutil.disk_usage(os.environ["LUMEN_DATA"]).free < 2 * size + (1 << 30):
+        pytest.skip("needs 21 GiB free where the server keeps its data")
+    body = {"name": "Large.bin", "size": size, "sha256": "0" * 64}
+
+    def begin():
+        return rust.post("/api/drive/uploads/" + str(uuid4()), headers=auth(owner), json=body)
+
+    begun = begin()
+    assert begun.status_code == 200, begun.text
+    rust.delete("/api/drive/uploads/" + begun.json()["id"], headers=auth(owner)).raise_for_status()
+    # The deployment passes the setting along, empty while nobody set it.
+    rust.rust_env["LUMEN_DRIVE_STAGE_BUDGET_BYTES"] = ""
+    rust.rust_restart()
+    again = begin()
+    assert again.status_code == 200, again.text
+
+
+def test_publishing_a_transfer_has_no_deadline_of_the_database(resume, request):
+    """A large file is read and written while the transaction waits; no timer of the database ends it."""
+    owner, _, _ = resume
+    rust = request.getfixturevalue("rust_server")
+    begun = rust.post("/api/drive/uploads/" + str(uuid4()), headers=auth(owner),
+                      json={"name": "Slow.txt", "size": 3, "sha256": hashlib.sha256(b"one").hexdigest()})
+    path = "/api/drive/uploads/" + begun.json()["id"]
+    rust.put(path, headers=auth(owner), params={"offset": 0}, content=b"one").raise_for_status()
+    with connection() as db:
+        db.execute("CREATE TABLE test_deadline(value text)")
+        db.execute("CREATE FUNCTION test_deadline() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER AS $$ BEGIN "
+                   "INSERT INTO test_deadline VALUES(current_setting('idle_in_transaction_session_timeout'));"
+                   "RETURN NEW; END $$")
+        db.execute("CREATE TRIGGER test_deadline AFTER INSERT ON files FOR EACH ROW EXECUTE FUNCTION test_deadline()")
+    saved = rust.post(path + "/finish", headers=auth(owner))
+    assert saved.status_code == 200, saved.text
+    with connection() as db:
+        assert db.execute("SELECT value FROM test_deadline").fetchall() == [{"value": "0"}]
+
+
+
+@pytest.mark.parametrize("keeps", ["transfers", "destination"])
+def test_a_file_that_fits_once_but_not_twice_is_refused_at_the_start(resume, request, keeps):
+    """Finishing writes the file a second time; where that cannot be, it would be sent for nothing and lie there."""
+    owner, _, _ = resume
+    rust = request.getfixturevalue("rust_server")
+    GiB = 1 << 30
+    free = shutil.disk_usage(os.environ["LUMEN_DATA"]).free
+    if free < 12 * GiB:
+        pytest.skip("needs 12 GiB free where the server keeps its data")
+    # 11 GiB are left beside what stays free, whichever of the two reserves says so.
+    if keeps == "transfers":
+        rust.rust_env["LUMEN_DRIVE_STAGE_RESERVE_BYTES"] = str(free - 11 * GiB)
+    else:
+        with connection() as db:
+            db.execute("UPDATE storage_targets SET reserve_bytes=%s WHERE id='local-data'", (free - 11 * GiB,))
+    # A set limit counts what is being transferred, not the second copy.
+    rust.rust_env["LUMEN_DRIVE_STAGE_BUDGET_BYTES"] = str(8 * GiB)
+    rust.rust_restart()
+
+    def refused_or_begun(size):
+        response = rust.post("/api/drive/uploads/" + str(uuid4()), headers=auth(owner),
+                             json={"name": "Twice.bin", "size": size, "sha256": "0" * 64})
+        if response.status_code == 507:
+            assert "zu wenig Speicherplatz" in response.json()["detail"], response.text
+        return response.status_code
+
+    assert refused_or_begun(6 * GiB) == 507
+    assert refused_or_begun(5 * GiB) == 200
+    # Another one that fits twice begins all the same: a large one that is open or being finished holds nobody else up.
+    assert refused_or_begun(2 * GiB) == 200
+
+
+def received(rust, client, data=b"one"):
+    """A transfer that has all its bytes and waits to be finished."""
+    begun = rust.post("/api/drive/uploads/" + str(uuid4()), headers=auth(client),
+                      json={"name": uuid4().hex + ".txt", "size": len(data), "sha256": hashlib.sha256(data).hexdigest()})
+    assert begun.status_code == 200, begun.text
+    path = "/api/drive/uploads/" + begun.json()["id"]
+    rust.put(path, headers=auth(client), params={"offset": 0}, content=data).raise_for_status()
+    return path
+
+
+@pytest.mark.parametrize("encrypted", [False, True])
+def test_the_disk_is_free_for_others_while_a_file_is_written_to_its_place(resume, request, encrypted):
+    """The room is taken at once, then the writer gives up its turn: the copy of a large file takes minutes."""
+    owner, _, _ = resume
+    rust = request.getfixturevalue("rust_server")
+    size = 256 << 20
+    with connection() as db:
+        db.execute("UPDATE storage_targets SET encryption_enabled=%s WHERE id='local-data'", (encrypted,))
+    digest = hashlib.sha256()
+    for _ in range(size >> 20):
+        digest.update(bytes(1 << 20))
+    begun = rust.post("/api/drive/uploads/" + str(uuid4()), headers=auth(owner),
+                      json={"name": "Large.bin", "size": size, "sha256": digest.hexdigest()})
+    assert begun.status_code == 200, begun.text
+    key = begun.json()["id"]
+    # All of it has arrived: a sparse file of zeros stands for the parts.
+    with upload_stage(key).open("wb") as stage:
+        stage.truncate(size)
+    with connection() as db:
+        db.execute("UPDATE drive_uploads SET received=size WHERE id=%s", (key,))
+    data = Path(os.environ["LUMEN_DATA"])
+    resource = "filesystem:" + str(data.stat().st_dev)
+    free, taken = False, []
+    with ThreadPoolExecutor(1) as pool:
+        finishing = pool.submit(rust.post, "/api/drive/uploads/" + key + "/finish", headers=auth(owner), timeout=120)
+        while not finishing.done():
+            if not free:
+                with connection() as db:
+                    # Reserved first: before that the turn is free because nobody has asked for it yet.
+                    free = bool(db.execute("SELECT 1 FROM storage_objects WHERE key=%s", (key,)).fetchone()) and db.execute(
+                        "SELECT pg_try_advisory_xact_lock(hashtextextended(%s,0)) ok", (resource,)).fetchone()["ok"]
+            if free:
+                for written in (data / "files").glob(".upload-*"):
+                    try:
+                        taken.append(written.stat().st_blocks * 512)
+                    except FileNotFoundError:
+                        pass
+            time.sleep(0.002)
+        saved = finishing.result()
+    assert saved.status_code == 200, saved.text
+    assert taken, "another writer had to wait until the file was written"
+    assert min(taken) >= size, "its room stays taken while it is written"
+
+
+def test_finishing_leaves_the_places_for_parts_to_the_others(resume, request):
+    """Finishing a large file takes minutes; two of them must not hold both places every part is taken in."""
+    rust = request.getfixturevalue("rust_server")
+    people = [account() for _ in range(3)]
+    paths = [received(rust, client) for client, _ in people[:2]]
+    third = people[2][0]
+    begun = rust.post("/api/drive/uploads/" + str(uuid4()), headers=auth(third),
+                      json={"name": "Third.txt", "size": 3, "sha256": hashlib.sha256(b"one").hexdigest()})
+    path = "/api/drive/uploads/" + begun.json()["id"]
+    with ThreadPoolExecutor(2) as pool:
+        with connection() as db:
+            # Holds both finishes where they are: each waits for its owner's turn.
+            for _, user in people[:2]:
+                db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (str(user["id"]),))
+            finishing = [pool.submit(rust.post, waiting + "/finish", headers=auth(client), timeout=30)
+                         for waiting, (client, _) in zip(paths, people)]
+            time.sleep(1)
+            started = time.monotonic()
+            part = rust.put(path, headers=auth(third), params={"offset": 0}, content=b"one")
+            waited = time.monotonic() - started
+        assert part.status_code == 200 and waited < 3, (waited, part.text)
+        assert [done.result().status_code for done in finishing] == [200, 200]
+
+
+def test_a_slow_line_holds_up_no_other_upload(resume, request):
+    """Photos sends three parts at once. On a slow line each takes many seconds, and nobody else may wait for them."""
+    owner, _, _ = resume
+    rust = request.getfixturevalue("rust_server")
+    base, data = "/api/drive/uploads/", b"slow line " * 6400
+
+    def begin(person):
+        body = {"name": f"{uuid4()}.bin", "size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+        begun = rust.post(base + str(uuid4()), json=body, headers=auth(person), timeout=4)
+        assert begun.status_code == 200, begun.text
+        return base + begun.json()["id"]
+
+    slow = [begin(owner) for _ in range(3)]
+    lines = []
+    try:
+        for path in slow:
+            line = socket.create_connection((rust.base_url.host, rust.base_url.port), timeout=10)
+            lines.append(line)
+            head = {"Host": "localhost", "Content-Length": len(data), "Connection": "close", **auth(owner)}
+            wire = f"PUT {path}?offset=0 HTTP/1.1\r\n" + "".join(f"{k}: {v}\r\n" for k, v in head.items())
+            line.sendall(wire.encode() + b"\r\n" + data[:1])
+        time.sleep(1)  # All three are on their way in.
+        other = account()[0]
+        path = begin(other)
+        assert rust.put(path, params={"offset": 0}, content=data, headers=auth(other), timeout=4).status_code == 200
+        assert rust.post(path + "/finish", headers=auth(other), timeout=8).status_code == 200
+        # And both places of an ordinary save are free (Lumen's own saves are refused when they are not).
+        assert rust.post("/api/files", json={}, headers=auth(other), timeout=2).status_code == 422
+        for line in lines:
+            line.sendall(data[1:])
+        for line, path in zip(lines, slow):
+            assert line.recv(4096).startswith(b"HTTP/1.1 200")
+            assert rust.post(path + "/finish", headers=auth(owner), timeout=8).status_code == 200
+    finally:
+        for line in lines:
+            line.close()

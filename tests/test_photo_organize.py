@@ -125,6 +125,8 @@ def test_series_reuses_pictus_grouping_without_crossing_folders_or_access(monkey
             db.execute(
                 "UPDATE photos SET width=16,height=12,metadata=%s WHERE file_id=%s", (Jsonb(base), file["id"])
             )
+            if file != files[5]:
+                db.execute("UPDATE files SET taken='2026-10-09 10:00:00' WHERE id=%s", (file["id"],))
         db.execute("UPDATE files SET folder_id=%s WHERE id=%s", (folder["id"], files[2]["id"]))
         db.execute(
             "UPDATE photos SET metadata=%s WHERE file_id=%s",

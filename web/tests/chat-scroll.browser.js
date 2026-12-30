@@ -4,7 +4,7 @@ async page => {
  const paragraph='Langer Absatz zum Lesen.\n\n'.repeat(60);
  await page.route('**/api/**',route=>{
    const path=new URL(route.request().url()).pathname;
-   route.fulfill({json:path.endsWith('/history')?[{id:'old',prompt:'Frühere Frage',result:paragraph,state:'completed'}]:(path.endsWith("/proposals")||path.endsWith("/tools"))?[]:{items:[],changes:[],sources:[],events:[]}});
+   route.fulfill({json:path.endsWith('/history')?[{id:'old',prompt:'Frühere Frage',result:paragraph,state:'completed'}]:(path.endsWith("/proposals")||path.endsWith("/tools")||path.endsWith("/acts"))?[]:{items:[],changes:[],sources:[],events:[]}});
  });
  await page.goto(origin+'/tests/chat-scroll.html');
  await page.locator('.conversation-current-turn').waitFor();

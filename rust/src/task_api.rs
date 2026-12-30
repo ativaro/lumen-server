@@ -346,6 +346,20 @@ pub async fn details(
 ) -> Result<Json<Value>, ApiError> {
     let mut tx = begin(&db, &headers, &uri).await?;
     let id = id.parse().map_err(|_| invalid())?;
+    let Query(params) =
+        Query::<HashMap<String, String>>::try_from_uri(&uri).map_err(|_| invalid())?;
+    if let Some(offset) = params.get("progress") {
+        let offset = offset.parse::<usize>().map_err(|_| invalid())?;
+        // The very same task, source, device and conversation fences as the full page.
+        // Only the length travels in the URL. A different prefix means a retry or replacement.
+        let row = result(&mut tx, id, db.origin(), task_read::Columns::Progress).await?;
+        let text = row["result"].as_str().unwrap_or_default();
+        let (before, tail) = text.split_at_checked(offset).unwrap_or(("", text));
+        tx.commit().await?;
+        return Ok(Json(
+            json!({"id":id,"state":row["state"],"prefix":crate::access::digest(before),"result":tail}),
+        ));
+    }
     let mut row = result(&mut tx, id, db.origin(), task_read::Columns::Full).await?;
     crate::task_sources::report::attach(&mut tx, &mut row, db.origin()).await?;
     if row["parent_id"].is_string() || row["rerun_of"].is_string() {

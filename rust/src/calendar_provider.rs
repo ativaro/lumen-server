@@ -14,6 +14,11 @@ use serde_json::{Value, json};
 use std::{collections::BTreeSet, time::Duration};
 pub(crate) use write::{conflict, same_time};
 
+pub(crate) const SIGN_IN: ApiError = ApiError(
+    StatusCode::CONFLICT,
+    "Kalenderzugriff beim Anbieter prüfen oder die Kalenderanmeldung erneuern.",
+);
+
 pub(crate) fn invalid() -> ApiError {
     ApiError(
         StatusCode::BAD_GATEWAY,
@@ -34,8 +39,17 @@ pub(crate) struct Client {
 impl Client {
     pub(crate) async fn new(token: String) -> Result<Self, ApiError> {
         let origin = "https://graph.microsoft.com";
-        let (base, addresses) =
-            crate::service_config::target(&format!("{origin}/v1.0"), origin, false).await?;
+        let address = format!("{origin}/v1.0");
+        // Debug builds only: the tests' stand-in for Microsoft answers, as for its sign-in.
+        let stand_in = crate::inbox_calendar::provider_url(address.clone());
+        let (base, addresses) = if stand_in != address {
+            (
+                reqwest::Url::parse(&stand_in).map_err(|_| invalid())?,
+                vec![],
+            )
+        } else {
+            crate::service_config::target(&address, origin, false).await?
+        };
         let http = reqwest::Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
@@ -59,10 +73,7 @@ impl Client {
             .await
             .map_err(|_| invalid())?;
         if matches!(response.status().as_u16(), 401 | 403) {
-            return Err(ApiError(
-                StatusCode::CONFLICT,
-                "Kalenderzugriff beim Anbieter prüfen oder die Kalenderanmeldung erneuern.",
-            ));
+            return Err(SIGN_IN);
         }
         if response.status() != reqwest::StatusCode::OK {
             return Err(invalid());
@@ -246,8 +257,9 @@ pub(crate) fn fields(google: bool, row: &Value) -> Result<Value, ApiError> {
         || if start.len() == 10 {
             end <= start
         } else {
+            // One without a duration is an appointment too, as in a CalDAV calendar.
             end.parse::<Timestamp>().map_err(|_| invalid())?
-                <= start.parse::<Timestamp>().map_err(|_| invalid())?
+                < start.parse::<Timestamp>().map_err(|_| invalid())?
         }
     {
         return Err(invalid());

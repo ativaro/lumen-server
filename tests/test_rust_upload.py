@@ -66,7 +66,9 @@ def test_default_allows_more_than_ten_gib_but_keeps_the_disk_reserve(destination
         base = "/api/drive/uploads/"
         body = {"name": name, "size": 3, "sha256": hashlib.sha256(b"one").hexdigest()}
         begun = rust.post(base + str(uuid4()), json=body, headers=headers)
-        assert begun.status_code == 200, begun.text
+        # A destination without room refuses a transfer before its first byte.
+        if begun.status_code != 200:
+            return begun
         path = base + begun.json()["id"]
         rust.put(path, params={"offset": 0}, content=b"one", headers=headers).raise_for_status()
         return rust.post(path + "/finish", headers=headers)

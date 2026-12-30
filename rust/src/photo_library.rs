@@ -15,6 +15,13 @@ use sqlx::{Row, types::Json as SqlJson};
 use std::collections::HashMap;
 use uuid::Uuid;
 
+/// A library as she is shown it, read or just saved.
+macro_rules! shown {
+    () => {
+        "to_jsonb(l) || jsonb_build_object('can_manage',lumen_data_role(data_owner)='manager','available',lumen_photo_contains(data_owner,folder_id),'can_write',lumen_drive_folder_write(data_owner,folder_id),'folder_name',(SELECT name FROM file_folders WHERE id=l.folder_id),'personal',data_owner=ROW(lumen_uid(),NULL)::lumen_data_owner)"
+    };
+}
+
 pub(crate) async fn settings(
     State(db): State<Database>,
     uri: Uri,
@@ -30,7 +37,7 @@ pub(crate) async fn settings(
         .map(|s| Uuid::parse_str(s))
         .transpose()
         .map_err(|_| invalid())?;
-    let rows=sqlx::query("SELECT to_jsonb(l) || jsonb_build_object('can_manage',lumen_data_role(data_owner)='manager','available',lumen_photo_contains(data_owner,folder_id)) AS body, data_owner=ROW(lumen_uid(),NULL)::lumen_data_owner AS personal FROM photo_libraries l WHERE ($1::uuid IS NULL OR id=$1) ORDER BY id")
+    let rows=sqlx::query(concat!("SELECT ", shown!(), " AS body, data_owner=ROW(lumen_uid(),NULL)::lumen_data_owner AS personal FROM photo_libraries l WHERE ($1::uuid IS NULL OR id=$1) ORDER BY id"))
         .bind(identity).fetch_all(tx.connection()).await?;
     if identity.is_some() {
         let row = rows.into_iter().next().ok_or(ApiError(
@@ -73,12 +80,10 @@ pub(crate) async fn formats(
     State(db): State<Database>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
+    // A fixed list of what Photos takes: her phone reads it too, to offer the same files.
     let _tx = db
         .begin(&headers, &Method::GET, Scope::Area("photos"))
         .await?;
-    if _tx.session.device.phone_like() {
-        return Err(Error::Scope.into());
-    }
 
     Ok(Json(
         json!({"accept":FORMATS.iter().map(|v|v.0).collect::<Vec<_>>().join(","),
@@ -214,7 +219,14 @@ pub(crate) async fn save(
     }
     let saved:Uuid=sqlx::query_scalar("INSERT INTO photo_libraries(data_owner,enabled,folder_id,auto_analysis) VALUES($1::text::lumen_data_owner,$2,$3,coalesce($4,true)) ON CONFLICT(data_owner) DO UPDATE SET enabled=excluded.enabled,folder_id=excluded.folder_id,auto_analysis=coalesce($4,photo_libraries.auto_analysis),revision=photo_libraries.revision+1 RETURNING id")
         .bind(owner.sql()).bind(enabled).bind(folder).bind(auto).fetch_one(tx.connection()).await?;
-    let result:SqlJson<Value>=sqlx::query_scalar("SELECT to_jsonb(l)||jsonb_build_object('can_manage',lumen_data_role(data_owner)='manager','available',lumen_photo_contains(data_owner,folder_id)) FROM photo_libraries l WHERE id=$1").bind(saved).fetch_one(tx.connection()).await?;
+    let result: SqlJson<Value> = sqlx::query_scalar(concat!(
+        "SELECT ",
+        shown!(),
+        " FROM photo_libraries l WHERE id=$1"
+    ))
+    .bind(saved)
+    .fetch_one(tx.connection())
+    .await?;
     drive_edit::event(&mut tx, &owner, "photos.settings", json!({})).await?;
     tx.commit().await?;
     Ok(Json(file_read::public(result.0)))

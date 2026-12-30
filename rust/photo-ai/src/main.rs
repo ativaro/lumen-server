@@ -1,6 +1,7 @@
 //! `lumen-photo-ai analysis <dir> <models>`: faces and categories of `<dir>/analysis-source.png`
 //! (the raster step's upright sRGB picture) as one JSON line on standard output:
 //! `{"faces": [{"box": [x, y, w, h], "embedding": [128 numbers]}], "categories": [{"category", "confidence"}]}`.
+//! `lumen-photo-ai stream <dir> <models>`: one fresh raster per input line, one task per process.
 //! `lumen-photo-ai edit <dir> <models>`: the editing models on `<dir>/edit-source.png` (`edit.rs`).
 //! `lumen-photo-ai check <models>`: the numeric self-check of the models in that folder, run by the
 //! image build.
@@ -67,9 +68,17 @@ fn picture(path: &Path) -> Result<Picture, String> {
     })
 }
 
-fn analysis(directory: &Path, models: &Path) -> Result<Value, String> {
+fn load(models: &Path) -> Result<siglip::Classifier, String> {
     verified(models, LANDMARKS)?;
     verified(models, FACE_MODEL)?;
+    siglip::Classifier::load(models)
+}
+
+fn analysis(
+    directory: &Path,
+    models: &Path,
+    classifier: &mut siglip::Classifier,
+) -> Result<Value, String> {
     let image = pillow::thumbnail(picture(&directory.join("analysis-source.png"))?, 1600);
     let (width, height) = (image.width as i64, image.height as i64);
     let found = faces::detect(
@@ -93,8 +102,22 @@ fn analysis(directory: &Path, models: &Path) -> Result<Value, String> {
             })
         })
         .collect();
-    let categories = siglip::Classifier::load(models)?.predict(&image)?;
+    let categories = classifier.predict(&image)?;
     Ok(json!({"faces": faces, "categories": categories}))
+}
+
+/// A receipt ties every reply to exactly the raster the worker just put in place.
+/// EOF, a broken picture or a model error ends this task's process.
+fn stream(directory: &Path, models: &Path) -> Result<(), String> {
+    use std::io::{self, Write};
+    let mut classifier = load(models)?;
+    for request in io::stdin().lines() {
+        let receipt = request.map_err(|e| e.to_string())?;
+        let result = analysis(directory, models, &mut classifier)?;
+        println!("{receipt} {result}");
+        io::stdout().flush().map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 /// Compare the packaged models with their reference outputs.
@@ -110,11 +133,20 @@ fn main() {
     let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
     let result = match arguments[..] {
         ["prepare", models] => siglip::prepare(Path::new(models)),
-        ["analysis", directory, models] => analysis(Path::new(directory), Path::new(models)),
+        ["analysis", directory, models] => {
+            let models = Path::new(models);
+            load(models)
+                .and_then(|mut classifier| analysis(Path::new(directory), models, &mut classifier))
+        }
+        ["stream", directory, models] => match stream(Path::new(directory), Path::new(models)) {
+            Ok(()) => return,
+            Err(error) => Err(error),
+        },
         ["edit", directory, models] => edit::run(Path::new(directory), Path::new(models)),
         ["check", models] => check(Path::new(models)),
         _ => Err(
-            "Usage: lumen-photo-ai analysis|edit DIR MODELS | check MODELS | prepare MODELS".into(),
+            "Usage: lumen-photo-ai analysis|stream|edit DIR MODELS | check MODELS | prepare MODELS"
+                .into(),
         ),
     };
     match result {

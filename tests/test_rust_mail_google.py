@@ -10,6 +10,7 @@ from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
 import pytest
+from fastapi import HTTPException
 
 import native_worker
 from database import connection
@@ -45,7 +46,7 @@ class Gmail:
         self.asks, self.asked, self.fail = set(), [], {}
         # The whole service is away; a call that is held until the test lets it go; Google says "too much".
         self.down, self.reached, self.go = False, threading.Event(), threading.Event()
-        self.limited = False
+        self.limited, self.words = False, dict(error="synthetic")
 
     def add(self, identity, thread, day, labels=("INBOX",), **extra):
         self.messages[identity] = dict(
@@ -59,7 +60,7 @@ class Gmail:
             handler.reply(503, dict(error="synthetic"))
             return True
         if self.limited and method == "tools/call":
-            handler.reply(429 if self.limited is True else self.limited, dict(error="synthetic"))
+            handler.reply(429 if self.limited is True else self.limited, self.words)
             return True
         if method == "tools/list":
             result = dict(tools=[dict(name=name, inputSchema=dict(type="object")) for name in self.tools])
@@ -170,7 +171,9 @@ class Gmail:
 
     def get_message(self, arguments):
         assert arguments["messageFormat"] == "FULL_CONTENT"
-        return self.messages.get(arguments["messageId"])
+        # Its description does not promise the thread here.
+        found = self.messages.get(arguments["messageId"])
+        return found and {key: value for key, value in found.items() if key != "threadId"}
 
     def relabel(self, identity, add=(), remove=()):
         labels = self.messages[identity]["labelIds"]
@@ -709,6 +712,36 @@ def test_an_ended_sign_in_is_told_once_and_an_outage_is_not(peer, gmail, rust_se
     peer["reject_refresh"] = False
     assert box.list()["messages"]
     assert not marked()
+
+
+@modern
+def test_what_google_refuses_it_says_in_its_own_words(peer, gmail, rust_server):
+    owner, user = account()
+    connected, _ = signed_in(owner, peer, user)
+    box = Box(rust_server, owner, user, connected)
+    assert box.created.status_code == 200, box.created.text
+
+    def refused(status, words):
+        gmail.limited, gmail.words = status, words
+        return box.get(f"/api/inbox/accounts/{box.id}/messages", folder="INBOX")
+
+    off = "Gmail API has not been used in project 7 before or it is disabled."
+    denied = refused(403, dict(error=dict(code=403, message=off, status="PERMISSION_DENIED")))
+    assert (denied.status_code, denied.json()["detail"]) == (502, "Der Dienst hat abgelehnt: " + off)
+    # Only she reads the reason: a refused call does not mark a run as one that has read something from outside.
+    gmail.calls.clear()
+    with pytest.raises(HTTPException) as told:
+        invoke(running(owner, user), "lumen_inbox_search", dict(account_id=box.id))
+    assert "nicht verfügbar" in told.value.detail and "Gmail API" not in told.value.detail, told.value.detail
+    asked = refused(400, dict(jsonrpc="2.0", id=1, result=dict(isError=True, content=[dict(type="text", text="Invalid page size.")])))
+    assert (asked.status_code, asked.json()["detail"]) == (400, "Der Dienst hat abgelehnt: Invalid page size.")
+    # Nothing to quote, or the sign-in itself in the words: only that it failed.
+    for words in ({}, dict(error=dict(message="Bad token synthetic-mcp-secret"))):
+        silent = refused(400, words)
+        assert silent.status_code == 400 and "nicht verfügbar" in silent.json()["detail"], silent.text
+        assert "synthetic" not in silent.text
+    gmail.limited = False
+    assert box.list()["messages"] == []
 
 
 def draft(box, **fields):

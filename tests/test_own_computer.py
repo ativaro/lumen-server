@@ -1629,6 +1629,11 @@ def heard(message):
     elif method == "Runtime.evaluate":
         log(evaluated=params["expression"], page=pages[session]["target"])
     elif method == "Page.captureScreenshot":
+        pause = os.path.join(os.path.dirname(downloads), ".pause")
+        if os.path.exists(pause):
+            log(paused=True)
+            while os.path.exists(pause):
+                time.sleep(0.01)
         if pages[session].pop("moving", None):
             pages[session]["url"] = "https://anderswo.example.test/"
         picture = f"{pages[session]['url']} {size} {pages[session]['typed']}"
@@ -2307,3 +2312,82 @@ def test_a_tap_lands_in_the_size_of_the_picture_she_saw(browsing, isolated_datab
         assert picture(look(client, main, row, **wide)).split()[1] == "1200x800@2"
         seen = act(client, main, row, width=390, height=700, **done)
         assert (seen["width"], seen["height"], picture(seen).split()[1]) == (390, 700, "390x700@2"), seen
+
+
+def test_a_second_window_looks_between_close_and_decline(browsing, isolated_database, rust_server):
+    client, user = account()
+    main = chat(user)
+    waits(main)
+    row = card(client, main)
+    look(client, main, row)
+    act(client, main, row, do="close")
+    # The second window had the same card open before the first one's decision arrived.
+    look(client, main, row)
+    answered(client, main, row, allow=False)
+    act(client, main, row, status=404, do="look", width=390, height=700, scale=2)
+    gone(browsing.program)
+
+
+@contextlib.contextmanager
+def slow_look(computer, client, task, row, status=200):
+    """A look whose picture is not there before the block ends."""
+    pause = computer.folder(place(computer, task)) / "box/.pause"
+    pause.touch()
+    with ThreadPoolExecutor() as pool:
+        pending = pool.submit(act, client, task, row, status=status, do="look", width=390, height=700, scale=2)
+        try:
+            deadline = time.monotonic() + 5
+            while not any(entry.get("paused") for entry in told(computer, task)):
+                assert time.monotonic() < deadline
+                time.sleep(0.01)
+            yield pending
+        finally:
+            pause.unlink()
+
+
+def test_a_slow_look_holds_up_no_decision(browsing, isolated_database, rust_server):
+    client, user = account()
+    main = chat(user)
+    waits(main)
+    row = card(client, main)
+    look(client, main, row)
+    with slow_look(browsing, client, main, row) as pending:
+        # What an answer, a stop or a deletion takes.
+        with connection() as db:
+            assert db.execute("SELECT id FROM tasks WHERE id=%s FOR UPDATE SKIP LOCKED", (main["id"],)).fetchone()
+    assert pending.result()["fresh"] is False
+    task = answered(client, main, row)
+    act(client, main, row, status=404, do="look", width=390, height=700, scale=2)
+    assert [hand_over(task)["browser_port"]] == ports(browsing, task)
+
+
+@pytest.mark.parametrize("state,status", [("declined", 404), ("queued", 200)])
+def test_a_look_that_starts_a_browser_after_the_decision(browsing, isolated_database, rust_server, state, status):
+    client, user = account()
+    main = chat(user)
+    waits(main)
+    row = card(client, main)
+    look(client, main, row)
+    act(client, main, row, do="close")
+    gone(browsing.program)
+    with slow_look(browsing, client, main, row, status) as pending:
+        # Decided, and its close was there before this look.
+        with connection() as db:
+            db.execute("UPDATE assistant_tool_calls SET decision_state=%s WHERE id=%s", (state, row["id"]))
+    pending.result()
+    if state == "declined":
+        gone(browsing.program)
+    else:
+        assert processes(browsing.program)
+
+
+def test_an_expired_question_leaves_no_browser(browsing, isolated_database, rust_server):
+    client, user = account()
+    main = chat(user)
+    waits(main)
+    row = card(client, main)
+    look(client, main, row)
+    with connection() as db:
+        db.execute("UPDATE assistant_tool_calls SET decision_expires=now()-interval '1 second' WHERE id=%s", (row["id"],))
+    assert native_worker.step("requests")["declined"] == 1
+    gone(browsing.program)

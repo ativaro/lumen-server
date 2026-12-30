@@ -56,7 +56,7 @@ spec:
       {{- include "lumen.placement" . | nindent 6 }}
       initContainers:
         - name: web-assets
-          image: {{ .Values.images.web | quote }}
+          image: {{ include "lumen.image" (list $ "web") | quote }}
           imagePullPolicy: {{ .Values.imagePullPolicy }}
           command: [sh, -ec, "cp -R /opt/lumen-diagnostics/web/. /diagnostic-web/"]
           securityContext:
@@ -68,7 +68,7 @@ spec:
             - {name: web, mountPath: /diagnostic-web}
       containers:
         - name: diagnostics
-          image: {{ .Values.images.api | quote }}
+          image: {{ include "lumen.image" (list $ "api") | quote }}
           imagePullPolicy: {{ .Values.imagePullPolicy }}
           command: [/usr/local/bin/lumen-backend, diagnostics, serve, /run/lumen-diagnostics]
           ports: [{name: http, containerPort: 8095}]

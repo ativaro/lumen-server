@@ -197,6 +197,7 @@ async fn remove(tx: &mut RequestTransaction, owner: &Owner, trash: &Trash) -> Re
         .bind(&trash.families)
         .execute(tx.connection())
         .await?;
+    tx.forget_captures(&trash.versions).await?;
     // Keep one durable, nameless reservation for every removed ID. The existing
     // GC worker rechecks storage references before reclaiming any object.
     // A pre-existing marker can be consumed concurrently. Roll back on conflict

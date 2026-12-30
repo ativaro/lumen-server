@@ -466,6 +466,25 @@ def test_move_receipt_distinguishes_a_shared_move_from_a_personal_copy_duration(
     assert move(anna, one(meeting, anna), begin).get("meeting_moved")
 
 
+def test_a_meeting_held_once_waits_for_her_yes_also_when_her_appointment_is_past(livekit, people):
+    anna, ben, _ = people
+    begin = soon(days=1)
+    meeting = ok(start(anna, group(anna, ben), starts=begin.isoformat()))["id"]
+    past = soon(days=-1)
+    move(anna, one(meeting, anna), past)
+    row = one(meeting, anna)
+    assert datetime.fromisoformat(meetings(ben)[meeting]["starts"]) == begin
+    assert shown(anna, row, past)[0].get("can_move_meeting")
+    target = begin + timedelta(hours=4)
+    event = dict(id=str(row["id"]), revision=row["revision"], start=target.isoformat(),
+                 end=(target + timedelta(hours=1)).isoformat())
+    task = native_worker.running_task(dict(id=anna.id, data_owner=DataOwner(uuid.UUID(anna.id))))
+    result = tool_dispatch.invoke(task, "lumen_inbox_calendar_edit",
+                                  dict(calendar_id=str(row["calendar_id"]), change=dict(event=event)))
+    assert result["done"] is False
+    assert datetime.fromisoformat(meetings(ben)[meeting]["starts"]) == begin
+
+
 BEGUN = "Besprechung in „Gartenhaus“ hat begonnen"
 SET = "Besprechung in „Gartenhaus“ angesetzt"
 
@@ -820,3 +839,59 @@ def test_a_cancel_that_breaks_off_leaves_nothing_half(livekit, people):
         db.execute("DROP TRIGGER break_off ON inbox_calendar_events")
     ok(act(anna, meeting, "end"))
     assert ended(meeting) and standing(meeting) == []
+
+
+def test_one_word_per_moved_occurrence_in_the_readers_zone(livekit, people):
+    from test_chat_meeting_series import change_time
+    from zoneinfo import ZoneInfo
+    anna, ben, cleo = people
+    chat = group(anna, ben, cleo)
+    ok(cleo.client.post(f"{CHATS}/{chat}/mute", json=dict(muted=True)))
+    prefs = ok(ben.client.get("/api/notifications/delivery"))
+    ok(ben.client.put("/api/notifications/delivery", json={**prefs, "timezone": "Pacific/Auckland"}))
+    start_at = soon(days=2)
+    meeting = ok(start(anna, chat, starts=start_at.isoformat(), repeat="weekly", timezone="UTC"))["id"]
+    old = start_at
+    for target in [start_at + timedelta(hours=4), start_at]:
+        change_time(anna, one(meeting, anna), start_at, target)
+        word, = told(ben)
+        assert "verschoben" in word["title"]
+        for when in (old, target):
+            assert when.astimezone(ZoneInfo("Pacific/Auckland")).strftime("%d.%m.%Y um %H:%M") in word["body"]
+        assert not told(anna) and not told(cleo)
+        old = target
+
+
+@pytest.mark.parametrize("scope", ["one", "again"])
+def test_lumen_waits_for_a_card_to_move_one_occurrence_and_to_take_it_back(livekit, scope):
+    from test_calendar_steps import EDIT, held, edit, ended as finish, decide
+    from test_chat_lumen import person
+    from native_worker import running_task
+    anna, ben = person("Anna"), person("Ben")
+    begin = soon(days=2)
+    meeting = ok(start(anna, group(anna, ben), starts=begin.isoformat(), repeat="weekly", timezone="UTC"))["id"]
+    before = begin
+    if scope == "again":
+        from test_chat_meeting_series import change_time
+        before += timedelta(hours=1)
+        change_time(anna, one(meeting, anna), begin, before)
+    mine = one(meeting, anna)
+    target = begin + timedelta(hours=2)
+    changes = dict(start=target.isoformat(), end=(target + timedelta(hours=1)).isoformat())
+    task = running_task(anna.account)
+    step = held(anna, task, EDIT, edit(str(mine["calendar_id"]), mine, changes, occurrence=begin.isoformat()))
+    assert step["names"]["appointment"]["moves"] is True
+    assert datetime.fromisoformat(meetings(anna)[meeting]["starts"]) == before
+    finish(task)
+    assert decide(anna, step)["state"] == "done"
+    assert datetime.fromisoformat(meetings(ben)[meeting]["starts"]) == target
+    second = running_task(anna.account)
+    back = held(anna, second, "lumen_code_control", dict(action="undo", step=step["id"]))
+    card = back["names"]["appointment"]
+    assert card["moves"] and card["meeting"] and card["calendar"]
+    assert datetime.fromisoformat(card["after"]["start"]) == before
+    assert datetime.fromisoformat(card["before"]["start"]) == target
+    finish(second)
+    assert decide(anna, back)["state"] == "done"
+    assert datetime.fromisoformat(meetings(ben)[meeting]["starts"]) == before
+    assert meetings(ben)[meeting]["recurrence"]["interval"] == 1

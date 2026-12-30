@@ -806,7 +806,7 @@ enum Asked {
         folders: bool,
     },
     Search(Box<crate::inbox_search::Search>),
-    Message(String),
+    Message(String, String),
     Thread(String),
     Recent(Recent),
 }
@@ -816,7 +816,8 @@ impl Asked {
             Read::Folders => return Ok(Self::Folders),
             Read::Search(search) => return Ok(Self::Search(Box::new(search))),
             Read::Message(page) => {
-                return Ok(Self::Message(known(tx, account, &page).await?.0));
+                let (id, thread) = known(tx, account, &page).await?;
+                return Ok(Self::Message(id, thread));
             }
             Read::Thread(page) => return Ok(Self::Thread(known(tx, account, &page).await?.1)),
             Read::Recent(look) => return Ok(Self::Recent(look)),
@@ -858,14 +859,19 @@ impl Asked {
                 let (messages, more) = recent(google, &look).await?;
                 Got::Recent(messages, more)
             }
-            Self::Message(id) => Got::Message(
-                ask(
+            Self::Message(id, thread) => {
+                let mut message = ask(
                     google,
                     "get_message",
                     json!({"messageId":id,"messageFormat":"FULL_CONTENT"}),
                 )
-                .await?,
-            ),
+                .await?;
+                // Google's description does not promise it here.
+                if message.is_object() {
+                    message["threadId"] = json!(thread);
+                }
+                Got::Message(message)
+            }
             Self::Thread(id) => {
                 let thread = ask(
                     google,

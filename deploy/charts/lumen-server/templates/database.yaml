@@ -31,7 +31,7 @@ spec:
       {{- include "lumen.placement" . | nindent 6 }}
       containers:
         - name: postgres
-          image: {{ .Values.images.database | quote }}
+          image: {{ include "lumen.image" (list $ "database") | quote }}
           imagePullPolicy: {{ .Values.imagePullPolicy }}
           # Room for all the server can hold at once (rust/src/database_budget.rs).
           args: [-c, max_connections=450]

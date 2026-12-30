@@ -58,6 +58,18 @@ async fn mobile_authority(tx: &mut RequestTransaction, id: Uuid) -> Result<(), A
     Ok(())
 }
 
+/// A phone that holds "photos" but not "drive", or the Photos window of a desktop: it adds pictures to a photo library
+/// and nothing else, as `POST /files` admits them. `check` holds that limit for every part of a transfer.
+pub(crate) fn picturing(session: &Session) -> bool {
+    let has = |right: &str| session.capabilities.iter().any(|value| value == right);
+    has("photos")
+        && match &session.device {
+            Device::Mobile(_) => !has("drive"),
+            Device::Desktop { app, .. } => app == "photos",
+            _ => false,
+        }
+}
+
 pub(super) async fn lock_area(tx: &mut RequestTransaction, photo: bool) -> Result<(), ApiError> {
     // The grant of an attachment is locked with its transfer (`mobile_authority`, `lumen_drive_migration_upload`).
     if attaching(&tx.session) {
@@ -94,8 +106,18 @@ pub(crate) async fn check(
     let folder = optional_uuid(meta, "folder")?;
     let replaces = optional_uuid(meta, "replaces")?;
     let request = Uuid::parse_str(string(meta, "request_id")?).map_err(|_| CHANGED)?;
-    let attaching = attaching(&tx.session);
+    let pictures = picturing(&tx.session);
+    // An attachment of a message names no folder: a phone with "chat" and "photos" that names one adds a picture.
+    let attaching = attaching(&tx.session) && !(pictures && folder.is_some());
     if attaching && (folder.is_some() || replaces.is_some()) {
+        return Err(DENIED);
+    }
+    let picture = pictures && !attaching;
+    if picture
+        && (replaces.is_some()
+            || photo_mime(string(meta, "name")?, string(meta, "mime")?).is_none()
+            || !is_photo(tx, &transfer.owner, folder).await?)
+    {
         return Err(DENIED);
     }
     let expected = Uuid::new_v5(
@@ -106,10 +128,15 @@ pub(crate) async fn check(
     if transfer.id != expected {
         return Err(RETIRED);
     }
-    if let Device::Mobile(id) = tx.session.device {
+    // For a picture, the "photos" right is held below (`mobile_lock`), and nothing of "drive" is asked for.
+    if let Device::Mobile(id) = tx.session.device
+        && !picture
+    {
         mobile_authority(tx, id).await?;
     }
-    if let Device::Paired(device) | Device::Desktop { id: device, .. } = tx.session.device {
+    if let Device::Paired(device) | Device::Desktop { id: device, .. } = tx.session.device
+        && !picture
+    {
         let current: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM lumen_drive_migration_upload($1,$2) WHERE data_owner=$3::text::lumen_data_owner AND metadata=$4)")
             .bind(transfer.id).bind(device).bind(transfer.owner.sql()).bind(Json(meta)).fetch_one(tx.connection()).await?;
         if !current {
@@ -118,7 +145,11 @@ pub(crate) async fn check(
     }
     let photo = matches!(tx.session.device, Device::Mobile(_))
         && is_photo(tx, &transfer.owner, folder).await?;
-    lock_area(tx, photo).await?;
+    if picture {
+        mobile_lock(tx, true).await?;
+    } else {
+        lock_area(tx, photo).await?;
+    }
     // Share mutations use this same owner lock; retain it through chunk fsync/publication.
     tx.transfer_turn(&transfer.owner.key()).await?;
     crate::file_upload::lock_project_owner(tx, &transfer.owner).await?;

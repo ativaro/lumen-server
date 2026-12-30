@@ -1,4 +1,4 @@
-async page => {
+async (page,screenshot) => {
  const origin=new URL(page.url()).origin;
  if(!/^http:\/\/127\.0\.0\.1:\d+$/.test(origin))throw Error('Private loopback only');
  page.setDefaultTimeout(10000);
@@ -40,6 +40,28 @@ async page => {
   await page.evaluate(released);
   check(await page.locator('.photos-album img').count()===0,`A late successful ${kind} page cannot restore revoked images`);
  }
+ for(const single of [true,false]){
+  await page.setViewportSize({width:single?1440:390,height:900});
+  await open('feed');
+  await page.evaluate(theme=>document.documentElement.dataset.theme=theme,single?'graphite':'atelier');
+  const tile=page.getByRole('button',{name:'Photo 1.png',exact:true});
+  await tile.waitFor();
+  await page.evaluate(()=>window.__feed.lose(404));
+  if(single)await tile.click();
+  else await page.getByRole('button',{name:'Fixture: reload',exact:true}).click();
+  const gone=page.getByRole('alert').filter({hasText:'Photo is gone'});
+  await gone.waitFor();
+  const again=page.getByText('Neu laden',{exact:true});
+  check(await again.isVisible(),`No visible retry after a missing ${single?'photo':'feed'}`);
+  if(screenshot)await screenshot(single?'single-404':'feed-404');
+  await page.evaluate(()=>window.__feed.lose(0));
+  await again.click();
+  await gone.waitFor({state:'detached'});
+  await tile.waitFor();
+  await tile.click();
+  await page.locator('.photo-lightbox').waitFor();
+ }
+ await page.setViewportSize({width:1440,height:1000});
  // Her album: it was deleted elsewhere, reading it fails once, or her access ends.
  const inAlbum=async()=>{await open('covers');await page.locator('.photos-collections .photos-album').first().click();await page.getByRole('button',{name:'Photo 1.png',exact:true}).waitFor();};
  const reload=async(what,status)=>{await page.evaluate(([what,status])=>window.__feed[what](status),[what,status]);await page.getByRole('button',{name:'Fixture: reload',exact:true}).click();};

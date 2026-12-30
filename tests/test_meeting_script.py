@@ -425,6 +425,14 @@ def test_after_a_start_the_minutes_of_a_meeting_with_a_gap_wait_their_minute_aga
     assert tick() == 0
     aged()
     assert tick() == 1
+    run, = tasks_of(job["id"])
+    with connection() as db:
+        db.execute("UPDATE tasks SET state='failed' WHERE id=%s", (run["id"],))
+    history = anna.client.get(f"/api/routines/{job['id']}/history").json()
+    assert history[0]["arrivals"] == ["Neues in 1 Chat.", "Die neuen Sachen bleiben offen."]
+    second = ok(start(anna, chat))["id"]
+    assert ok(act(anna, second, "script", on=True))["first"]
+    ok(act(anna, second, "end"))
 
 
 def test_the_minutes_are_held_back_only_once_lumen_has_opened(hearing, people, monkeypatch, tmp_path, rust_server):

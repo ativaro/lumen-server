@@ -36,7 +36,7 @@ spec:
       initContainers:
         # Installation keys (once), private folders, the database wait.
         - name: initialize
-          image: {{ .Values.images.api | quote }}
+          image: {{ include "lumen.image" (list $ "api") | quote }}
           imagePullPolicy: {{ .Values.imagePullPolicy }}
           command: [/usr/local/bin/lumen-backend, chart-init]
           securityContext:
@@ -61,7 +61,7 @@ spec:
             {{- end }}
         # The native owner migrates the schema; the API repeats it idempotently at start.
         - name: migrate
-          image: {{ .Values.images.api | quote }}
+          image: {{ include "lumen.image" (list $ "api") | quote }}
           imagePullPolicy: {{ .Values.imagePullPolicy }}
           command: [/usr/local/bin/lumen-backend, migrate]
           securityContext:
@@ -77,7 +77,7 @@ spec:
       containers:
         {{- range $role := list "api" "worker" }}
         - name: {{ $role }}
-          image: {{ $.Values.images.api | quote }}
+          image: {{ include "lumen.image" (list $ "api") | quote }}
           imagePullPolicy: {{ $.Values.imagePullPolicy }}
           securityContext:
             {{- include "lumen.security" $ | nindent 12 }}
@@ -85,7 +85,7 @@ spec:
             {{- include "lumen.env" $ | nindent 12 }}
             - name: LUMEN_DEPLOYMENT_MANAGER
               value: helm
-            {{- if $.Values.updater.enabled }}
+            {{- if include "lumen.updaterEnabled" $ }}
             {{- include "lumen.updaterEnv" $ | nindent 12 }}
             {{- end }}
             {{- if eq $role "api" }}
@@ -127,7 +127,7 @@ spec:
             {{- end }}
         {{- end }}
         - name: code-runtime
-          image: {{ .Values.images.code | quote }}
+          image: {{ include "lumen.image" (list $ "code") | quote }}
           imagePullPolicy: {{ .Values.imagePullPolicy }}
           securityContext:
             {{- include "lumen.security" . | nindent 12 }}
@@ -147,7 +147,7 @@ spec:
             - {name: app, mountPath: /runtime-key, subPath: data/code-runtime, readOnly: true}
             - {name: code-tmp, mountPath: /tmp}
         - name: web
-          image: {{ .Values.images.web | quote }}
+          image: {{ include "lumen.image" (list $ "web") | quote }}
           imagePullPolicy: {{ .Values.imagePullPolicy }}
           securityContext:
             {{- include "lumen.security" . | nindent 12 }}

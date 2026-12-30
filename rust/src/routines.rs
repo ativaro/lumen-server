@@ -1133,6 +1133,90 @@ pub async fn list(State(db): State<Database>, headers: HeaderMap) -> Result<Json
     tx.commit().await?;
     Ok(Json(result))
 }
+/// A history entry describes opens, never whether the model finished with the material.
+/// Count a thing once, even if the run and a part both opened it. A later success
+/// resolves a failed open. A message or a meeting only says which chat has news.
+async fn report(tx: &mut RequestTransaction, run: &Value, en: bool) -> Result<Value, ApiError> {
+    let task = crate::automation_policy::id(run, "id")?;
+    let data = match crate::routine_jobs::arrivals(tx, run, None).await {
+        // Too much to count in time: the run stays listed, without numbers.
+        Err(error) if error.1 == crate::routine_jobs::SLOW.1 => Value::Null,
+        read => read?,
+    };
+    let mut items = std::collections::HashMap::new();
+    let inbox = crate::task_read::device(tx).is_none()
+        || tx.session.capabilities.iter().any(|c| c == "inbox");
+    for event in data["neu"].as_array().into_iter().flatten() {
+        let kind = match event["art"].as_str() {
+            Some("mail.received") if inbox => "mail",
+            Some("file.created" | "file.updated") => "file",
+            Some("document.changed") => "note",
+            Some("chat.message" | "meeting.ended") => "chat",
+            _ => continue,
+        };
+        if let Some(id) = event["id"].as_str() {
+            items.insert((kind, id), None);
+        }
+    }
+    let reads:Vec<(String,String,bool)>=sqlx::query_as(concat!(
+        "WITH RECURSIVE attempts AS (
+            SELECT id,rerun_of FROM tasks WHERE id=$1
+            UNION SELECT t.id,t.rerun_of FROM attempts a JOIN tasks t ON t.id=a.rerun_of
+         ), receipts AS (
+            SELECT CASE WHEN c.name='lumen_inbox_read' AND c.arguments->>'area'='mail' THEN 'mail'
+                      WHEN c.name='lumen_notes_read' THEN 'note'
+                      WHEN c.name IN ('lumen_files_read','lumen_files_describe') THEN 'file' END AS kind,
+                   coalesce(c.arguments->>'id',c.arguments->>'resource',c.result->>'id') AS item,
+                   c.state='completed' AS opened
+              FROM attempts a",
+              crate::taskexec_resume::attempt_calls!("a.id"),
+             "WHERE c.actor_id=lumen_uid() AND c.state IN ('completed','failed')
+         )
+         SELECT kind,item,bool_or(opened) FROM receipts WHERE kind IS NOT NULL AND item IS NOT NULL GROUP BY kind,item"))
+        .bind(task).fetch_all(tx.connection()).await?;
+    for (kind, id, opened) in &reads {
+        if let Some(state) = items.get_mut(&(kind.as_str(), id.as_str())) {
+            *state = Some(*opened);
+        }
+    }
+    let mut lines = Vec::new();
+    for kind in ["mail", "file", "note", "chat"] {
+        let selected = items.iter().filter(|((k, _), _)| *k == kind);
+        let total = selected.clone().count();
+        let count = selected.filter(|(_, state)| **state == Some(true)).count();
+        let sentence = match (kind, total) {
+            (_, 0) => continue,
+            ("mail", 1) => format!("Lumen hat {count} von 1 Mail geöffnet."),
+            ("mail", _) => format!("Lumen hat {count} von {total} Mails geöffnet."),
+            ("file", 1) => format!("Lumen hat {count} von 1 Datei geöffnet."),
+            ("file", _) => format!("Lumen hat {count} von {total} Dateien geöffnet."),
+            ("note", 1) => format!("Lumen hat {count} von 1 Notiz geöffnet."),
+            ("note", _) => format!("Lumen hat {count} von {total} Notizen geöffnet."),
+            (_, 1) => "Neues in 1 Chat.".to_owned(),
+            _ => format!("Neues in {total} Chats."),
+        };
+        lines.push(crate::english::say(en, &sentence));
+    }
+    let failed = items.values().filter(|s| **s == Some(false)).count();
+    if failed > 0 {
+        lines.push(crate::english::say(
+            en,
+            &format!("Nicht zu öffnen: {failed}"),
+        ));
+    }
+    // What the sweep has taken is not open any more; a range too slow to read still is.
+    if (data.is_null() || data["neu"].as_array().is_some_and(|new| !new.is_empty()))
+        && (matches!(run["state"].as_str(), Some("failed"|"interrupted")) || run["state"]=="cancelled" && run["error"]!="")
+        && !sqlx::query_scalar::<_,bool>("WITH RECURSIVE tries AS (
+            SELECT id FROM tasks WHERE id=$1 UNION SELECT t.id FROM tries r JOIN tasks t ON t.rerun_of=r.id
+        ) SELECT EXISTS(SELECT 1 FROM tries r JOIN tasks t ON t.id=r.id
+            WHERE t.dismissed OR t.conversation_deleted OR t.state='completed' OR t.state='cancelled' AND t.error='')")
+        .bind(task).fetch_one(tx.connection()).await? {
+        lines.push(crate::english::say(en,"Die neuen Sachen bleiben offen."));
+    }
+    Ok(json!(lines))
+}
+
 pub(crate) async fn history_value(
     tx: &mut RequestTransaction,
     id: Uuid,
@@ -1144,9 +1228,21 @@ pub(crate) async fn history_value(
         return Err(ApiError(StatusCode::NOT_FOUND, "Routine nicht gefunden."));
     }
     // The answer of a run is its result; a longer one stays whole in the file (`artifact_id`).
-    let rows:Vec<SqlJson<Value>>=sqlx::query_scalar(concat!("SELECT jsonb_build_object('waits_for_part',",crate::task_read::waits_for_part!("t"),",'id',id,'state',state,'error',error,'created',created,'artifact_id',artifact_id,'result',left(result,$2),'result_cut',char_length(result)>$2)||CASE WHEN engine_trace->>'shortened'='true' THEN jsonb_build_object('engine_trace',jsonb_build_object('shortened',true)) WHEN engine_trace#>>'{provider,state}'='setup' THEN jsonb_build_object('engine_trace',jsonb_build_object('provider',engine_trace->'provider')) ELSE '{}'::jsonb END FROM tasks t WHERE routine_id=$1 ORDER BY created DESC,id DESC LIMIT 30"))
+    let rows:Vec<SqlJson<Value>>=sqlx::query_scalar(concat!("SELECT jsonb_build_object('waits_for_part',",crate::task_read::waits_for_part!("t"),",'id',id,'state',state,'error',error,'created',created,'artifact_id',artifact_id,'result',left(result,$2),'result_cut',char_length(result)>$2)
+        ||CASE WHEN actor_id=lumen_uid() AND state IN ('failed','interrupted') THEN jsonb_build_object('retry_revision',revision) ELSE '{}'::jsonb END
+        ||CASE WHEN actor_id=lumen_uid() AND engine_trace ? 'arrived' THEN jsonb_build_object('arrived',engine_trace->'arrived','arrival_source',engine_trace->'arrival_source') ELSE '{}'::jsonb END||CASE WHEN engine_trace->>'shortened'='true' THEN jsonb_build_object('engine_trace',jsonb_build_object('shortened',true)) WHEN engine_trace#>>'{provider,state}'='setup' THEN jsonb_build_object('engine_trace',jsonb_build_object('provider',engine_trace->'provider')) ELSE '{}'::jsonb END FROM tasks t WHERE routine_id=$1 ORDER BY created DESC,id DESC LIMIT 30"))
         .bind(id).bind(ANSWER_SHOWN).fetch_all(tx.connection()).await?;
     let mut runs = json!(rows.into_iter().map(|v| public(v.0)).collect::<Vec<_>>());
+    let en = crate::english::chosen(tx).await?;
+    for run in runs.as_array_mut().into_iter().flatten() {
+        if run["arrived"].is_object() {
+            let lines = report(tx, run, en).await?;
+            let fields = run.as_object_mut().ok_or_else(invalid)?;
+            fields.remove("arrived");
+            fields.remove("arrival_source");
+            fields.insert("arrivals".into(), lines);
+        }
+    }
     withhold(tx, &mut runs).await?;
     Ok(runs)
 }
@@ -1173,6 +1269,9 @@ async fn withhold(tx: &mut RequestTransaction, runs: &mut Value) -> Result<(), A
                 if run["id"] == json!(id) {
                     run["result"] = json!("");
                     run["result_cut"] = json!(false);
+                    if let Some(fields) = run.as_object_mut() {
+                        fields.remove("arrivals");
+                    }
                 }
             }
         }
@@ -1207,6 +1306,17 @@ pub(crate) async fn tool(db: &Database, call: &mut ToolCall) -> Result<Value, Ap
                 .map(|v| start_only(public(v.0)))
                 .collect::<Vec<_>>()
         ));
+    }
+    if call.name == "lumen_routine_history"
+        && let Some(offset) = call.arguments.get("arrival_offset")
+    {
+        crate::code_source::fields(&call.arguments, &["arrival_offset"])?;
+        let offset = offset.as_i64().filter(|n| *n >= 0).ok_or_else(invalid)?;
+        let trace:SqlJson<Value>=sqlx::query_scalar("SELECT jsonb_build_object('created',created,'arrived',engine_trace->'arrived','arrival_source',engine_trace->'arrival_source')
+             FROM tasks WHERE id=(SELECT lumen_root($1)) AND actor_id=lumen_uid() AND engine_trace ? 'arrived'
+                AND ($2::text[] IS NULL OR data_owner::text=ANY($2))")
+            .bind(call.task_id()).bind(owners).fetch_optional(call.request.connection()).await?.ok_or_else(invalid)?;
+        return crate::routine_jobs::arrivals(&mut call.request, &trace.0, Some(offset)).await;
     }
     crate::code_source::fields(&call.arguments, &["id"])?;
     let id = match call.arguments["id"].as_str() {

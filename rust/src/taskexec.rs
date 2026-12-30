@@ -466,7 +466,7 @@ impl Body {
             &mut tx,
             &self.owner,
             "task.changed",
-            json!({"id":self.id,"state":"running"}),
+            json!({"id":self.id,"state":"running","progress":true}),
         )
         .await
         .map_err(hidden)?;
@@ -1793,7 +1793,8 @@ fn native(task: &Value) -> bool {
 
 async fn denied(db: &Database, actor: Uuid, id: Uuid, generation: i32) -> Result<(), ApiError> {
     let mut tx = db.worker_actor(actor).await?;
-    let owner: Option<String> = sqlx::query_scalar("UPDATE tasks SET state='cancelled',error=$3,lease_until=NULL,updated=now(),revision=revision+1 WHERE id=$1 AND generation=$2 AND state IN ('queued','running') RETURNING data_owner::text")
+    let owner: Option<String> = sqlx::query_scalar("UPDATE tasks SET state='cancelled',error=$3,lease_until=NULL,updated=now(),revision=revision+1,
+        engine_trace=CASE WHEN engine_trace ? 'arrived' THEN engine_trace||jsonb_build_object('failure','revoked') ELSE engine_trace END WHERE id=$1 AND generation=$2 AND state IN ('queued','running') RETURNING data_owner::text")
         .bind(id).bind(generation).bind(DENIED).fetch_optional(tx.connection()).await?;
     let ended = owner.is_some();
     if let Some(owner) = owner {
@@ -1821,10 +1822,22 @@ async fn fail(
     task: &Value,
     message: &str,
 ) -> Result<(), ApiError> {
+    // Classify the original failure here, before trimming or translating its message.
+    let class = match message {
+        REVOKED => "revoked",
+        engine::STEPS => "steps",
+        engine::TOKENS => "tokens",
+        crate::taskexec_later::OVER => "over",
+        _ => ["auth", "quota", "busy", "model"]
+            .into_iter()
+            .find(|code| engine::provider_message(Some(code)) == Some(message))
+            .unwrap_or("failed"),
+    };
     let message = head(message, 300);
     let mut tx = db.worker_actor(actor).await?;
-    let failed: Option<Uuid> = sqlx::query_scalar("UPDATE tasks SET state='failed',error=$1,updated=now() WHERE id=$2 AND state=$4 AND generation=$3 AND coalesce((engine_trace#>>'{resume,count}')::int,0)=$5 RETURNING id")
-        .bind(message).bind(id).bind(generation).bind(from).bind(restarts(task)).fetch_optional(tx.connection()).await?;
+    let failed: Option<Uuid> = sqlx::query_scalar("UPDATE tasks SET state='failed',error=$1,updated=now(),
+        engine_trace=CASE WHEN engine_trace ? 'arrived' THEN engine_trace||jsonb_build_object('failure',CASE WHEN engine_trace#>>'{provider,state}'='setup' THEN 'setup' ELSE $6::text END) ELSE engine_trace END WHERE id=$2 AND state=$4 AND generation=$3 AND coalesce((engine_trace#>>'{resume,count}')::int,0)=$5 RETURNING id")
+        .bind(message).bind(id).bind(generation).bind(from).bind(restarts(task)).bind(class).fetch_optional(tx.connection()).await?;
     let quiet = quiet(task);
     if failed.is_some() && task["inbox_notice"] == true {
         sqlx::query("UPDATE tasks SET dismissed=true,lease_until=NULL WHERE id=$1")
@@ -1860,6 +1873,20 @@ async fn tell(
             "task-problem",
         )
     };
+    // Until can advance on unrelated events. The first unconfirmed event
+    // boundary stays the same until a fresh range starts.
+    let open: Option<String> = if waits {
+        None
+    } else {
+        sqlx::query_scalar(
+            "SELECT routine_id::text||':'||(engine_trace#>>'{arrived,from}') FROM tasks
+             WHERE id=$1 AND routine_id IS NOT NULL AND engine_trace ? 'arrived'",
+        )
+        .bind(id)
+        .fetch_optional(tx.connection())
+        .await?
+    };
+    let key = format!("{key}:{}", open.as_deref().unwrap_or(&id.to_string()));
     let delivery = notification_delivery::settings(tx).await?;
     notification_delivery::publish_run(
         tx,
@@ -1868,7 +1895,7 @@ async fn tell(
             title,
             body,
             kind,
-            key: &format!("{key}:{id}"),
+            key: &key,
             origin: json!({"kind":"task","id":id}),
             attention: true,
             proactive: false,
@@ -2086,15 +2113,23 @@ pub(crate) async fn execute(db: &Database, id: Uuid, generation: i32) -> Result<
             body.at("photo");
             // The isolated publisher settles the task; only the follow-ups remain here.
             let granted = body.phone.lock().ok().and_then(|revision| *revision);
-            let run = crate::taskexec_photo::Photo {
-                db,
-                task: &task,
-                actor,
-                owner: &body.owner,
-                guard: &*body,
-            };
-            run.run(granted).await?;
-            return Ok(true);
+            let began = std::time::Instant::now();
+            let mut task = task;
+            let mut stream = None;
+            loop {
+                let run = crate::taskexec_photo::Photo {
+                    db,
+                    task: &task,
+                    actor,
+                    owner: &body.owner,
+                    guard: &*body,
+                };
+                let Some(next) = run.run(granted, began, &mut stream).await? else {
+                    return Ok(true);
+                };
+                task["media_file"] = json!(next);
+                body.task.lock().map_err(|_| Failure::Other)?["media_file"] = json!(next);
+            }
         }
         let result = body.result().await?;
         if body.waiting.load(Ordering::Acquire) {

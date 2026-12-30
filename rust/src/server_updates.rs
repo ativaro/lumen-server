@@ -100,7 +100,7 @@ pub(crate) fn local_installation() -> bool {
 }
 
 pub(crate) fn backup_service() -> bool {
-    local_installation() && socket().exists()
+    !managed_installation() && has_service()
 }
 
 pub(crate) fn restoring() -> bool {
@@ -115,12 +115,12 @@ pub(crate) async fn exchange(body: Value) -> Result<Value, ApiError> {
         match service_address() {
             // Over the network the service asks who calls: its word first, on a line of its own.
             Some(address) => {
-                let word = std::env::var("LUMEN_UPDATER_TOKEN").ok()?;
-                let request = [format!("{}\n", word.trim()).into_bytes(), line].concat();
+                let word = crate::server_key::updater_token()?;
+                let request = [format!("{word}\n").into_bytes(), line].concat();
                 ask(
                     tokio::net::TcpStream::connect(address).await.ok()?,
                     &request,
-                    262_144,
+                    if backup { u64::MAX } else { 262_144 },
                 )
                 .await
             }
@@ -307,7 +307,7 @@ pub async fn policy(
 /// with their own delivery preferences. A newer release or an installed one settles older notices.
 pub(crate) async fn notify_administrators(db: &Database) -> Result<(), ApiError> {
     let status = read_status().await;
-    if local_installation() {
+    if !managed_installation() {
         backups::notify(db, status.as_ref().is_ok_and(|s| s["available"] != false)).await?;
     }
     let Ok(status) = status else {

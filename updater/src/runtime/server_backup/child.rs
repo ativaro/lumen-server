@@ -9,12 +9,14 @@ use tokio::{
 pub(crate) struct Process<'a> {
     child: Option<Child>,
     rt: &'a Runtime,
+    writer: bool,
 }
 
 pub(crate) fn launch<'a>(rt: &'a Runtime, cmd: &mut Command) -> Result<Process<'a>> {
     Ok(Process {
         child: Some(cmd.kill_on_drop(true).spawn()?),
         rt,
+        writer: cmd.as_std().get_program() == "restic",
     })
 }
 impl std::ops::Deref for Process<'_> {
@@ -33,11 +35,27 @@ impl Drop for Process<'_> {
         if let Some(mut child) = self.child.take()
             && child.id().is_some()
         {
-            let _ = child.start_kill();
+            // The child remains waitable here, so its PID cannot be reused before the signal.
+            let graceful = self.writer
+                && std::process::Command::new("kill")
+                    .env_clear()
+                    .env("PATH", &self.rt.programs)
+                    .args(["-TERM", &child.id().unwrap().to_string()])
+                    .stderr(Stdio::null())
+                    .status()
+                    .is_ok_and(|s| s.success());
+            if !graceful {
+                let _ = child.start_kill();
+            }
             let mut pending = self.rt.reaping.lock().unwrap();
             pending.retain(|task| !task.is_finished());
             pending.push(tokio::spawn(async move {
-                let _ = child.wait().await;
+                if tokio::time::timeout(Duration::from_secs(10), child.wait())
+                    .await
+                    .is_err()
+                {
+                    let _ = child.kill().await;
+                }
             }));
         }
     }
@@ -66,7 +84,9 @@ impl Process<'_> {
             Ok(())
         };
         tokio::try_join!(output, given_up)?;
-        ensure!(self.wait().await?.success(), FAILED);
+        let status = self.wait().await?;
+        ensure!(!self.writer || status.code() != Some(11), LOCKED);
+        ensure!(status.success(), FAILED);
         Ok(data)
     }
 }

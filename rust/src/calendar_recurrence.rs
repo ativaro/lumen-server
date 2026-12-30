@@ -88,8 +88,8 @@ pub(crate) fn expanded(
     expand(spec, start, end, display_zone, None, None)
 }
 
-/// The first time of a repeating `spec` at or after `from` that is not cancelled in its `_exceptions`; `None` once its
-/// `count` or `until` has ended it. Cancelled times are all the exceptions such a `spec` has: none of them is moved.
+/// The first actual start at or after "from". A moved time can land on either
+/// side of the next regular time, even outside the week of its original key.
 pub(crate) fn next(spec: &Value, from: Timestamp) -> Result<Option<Value>, ApiError> {
     let zone = TimeZone::get(spec["timezone"].as_str().unwrap_or("UTC")).map_err(|_| invalid())?;
     let day = zone
@@ -98,9 +98,22 @@ pub(crate) fn next(spec: &Value, from: Timestamp) -> Result<Option<Value>, ApiEr
         .yesterday()
         .map_err(|_| range_error())?;
     let last = Date::new(9998, 12, 31).map_err(|_| range_error())?;
-    Ok(expand(spec, day, last, &zone, None, Some(from))?
+    let mut best = expand(spec, day, last, &zone, None, Some(from))?
         .into_iter()
-        .next())
+        .next();
+    let stamp = |time: &Value| time["start"].as_str()?.parse::<Timestamp>().ok();
+    for (key, change) in spec["_exceptions"].as_object().into_iter().flatten() {
+        let event = &change["event"];
+        if change["cancelled"] != true
+            && let Some(at) = stamp(event)
+            && at >= from
+            && best.as_ref().and_then(stamp).is_none_or(|next| at < next)
+        {
+            best = Some(json!({"start":event["start"],"end":event["end"],
+                "occurrence_key":key,"series_sequence":change["sequence"]}));
+        }
+    }
+    Ok(best)
 }
 
 fn expand(
@@ -312,10 +325,10 @@ fn expand(
                 )
             };
             if let Some(from) = from {
-                let cancelled = value["occurrence_key"]
+                let replaced = value["occurrence_key"]
                     .as_str()
-                    .is_some_and(|key| spec["_exceptions"][key]["cancelled"] == true);
-                if ts >= from && !cancelled {
+                    .is_some_and(|key| spec["_exceptions"].get(key).is_some());
+                if ts >= from && !replaced {
                     return Ok(vec![value]);
                 }
                 continue;
@@ -446,5 +459,34 @@ mod tests {
             &["2027-03-29T07:00:00+00:00"],
         );
         assert_eq!(after(&until, "2027-03-22T08:00:01Z"), None);
+    }
+    #[test]
+    fn moved_times_replace_their_original_day_and_sort_by_actual_start() {
+        let mut spec = weekly(json!({"interval":1,"count":2}), &[]);
+        let key = "2027-03-22T08:00:00+00:00";
+        let mut check = |start: &str, from: &str, expected: &str| {
+            spec["_exceptions"][key] = json!({"sequence":1,"event":{"start":start}});
+            assert_eq!(after(&spec, from).as_deref(), Some(expected));
+        };
+        check(
+            "2027-03-20T09:00:00+01:00",
+            "2027-03-19T08:00:00Z",
+            "2027-03-20T09:00:00+01:00",
+        );
+        check(
+            "2027-03-20T09:00:00+01:00",
+            "2027-03-21T08:00:00Z",
+            "2027-03-29T09:00:00+02:00",
+        );
+        check(
+            "2027-03-30T09:00:00+02:00",
+            "2027-03-19T08:00:00Z",
+            "2027-03-29T09:00:00+02:00",
+        );
+        check(
+            "2027-03-30T09:00:00+02:00",
+            "2027-03-29T08:00:00Z",
+            "2027-03-30T09:00:00+02:00",
+        );
     }
 }

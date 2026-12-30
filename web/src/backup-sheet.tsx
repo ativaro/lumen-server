@@ -93,7 +93,7 @@ export function SheetInput({ onSheet }: { onSheet: (sheet?: Sheet) => void }) {
 // No saved form, object URL or hidden copy survives the user's action.
 export function exportSheet(sheet: Sheet, print: boolean) {
   const title = tr("Lumen · Rettungsblatt");
-  const instructions = tr("Schalte den bisherigen Server ab. Öffne den Einrichtungslink der leeren Installation, wähle „Aus einer Sicherung zurückholen“ und dann den gewünschten Stand.");
+  const instructions = tr("Schalte den bisherigen Server ab. Richte eine frische Installation mit Docker ein. Öffne ihren Einrichtungslink, wähle „Aus einer Sicherung zurückholen“ und dann den gewünschten Stand.");
   if (!print) {
     const blob = new Blob([JSON.stringify({title,warning:warning(),instructions,...sheet},null,2)], {type:"application/json"});
     const link = document.createElement("a");

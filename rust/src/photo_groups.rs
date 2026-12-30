@@ -39,7 +39,7 @@ pub(crate) async fn groups(
     // Only compiled grouping expressions are interpolated; request cursors are bound.
     let sql = if series {
         format!(
-            "WITH candidates AS (SELECT {SERIES} AS id,f.size,p.metadata->>'captured_local' AS captured_local FROM files f JOIN photos p ON p.file_id=f.id WHERE {LISTED}) SELECT jsonb_build_object('id',id,'count',count(*),'size',sum(size),'captured_local',min(captured_local)) FROM candidates WHERE id>$2 GROUP BY id HAVING count(*)>1 ORDER BY id LIMIT 41"
+            "WITH candidates AS MATERIALIZED (SELECT {SERIES} AS id,f.size,f.taken AS captured_local FROM files f JOIN photos p ON p.file_id=f.id WHERE {LISTED}) SELECT jsonb_build_object('id',id,'count',count(*),'size',sum(size),'captured_local',to_char(min(captured_local),'YYYY:MM:DD HH24:MI:SS')) FROM candidates WHERE id>$2 GROUP BY id HAVING count(*)>1 ORDER BY id LIMIT 41"
         )
     } else {
         format!(
@@ -100,19 +100,26 @@ pub(crate) async fn similar(
         .as_f64()
         .filter(|v| *v > 0.0)
         .ok_or_else(invalid)?;
-    const DISTANCE: &str = "bit_count((CASE WHEN p.metadata->>'comparison_hash' ~ '^[01]{128}$' THEN (p.metadata->>'comparison_hash')::bit(128) END) # $2::bit(128))";
-    // Only compiled SQL fragments are composed; hashes, identities and aspect limits stay bound.
-    let projection = PROJECTION.replacen(
-        "SELECT f.id",
-        &format!("SELECT {DISTANCE} AS difference,f.id"),
-        1,
-    );
+    // Sort only the IDs, clocks and distances. Compute the distance once per visible
+    // candidate and load the full metadata and per-photo permissions for the winners.
+    let projection = PROJECTION.replacen("SELECT f.id", "SELECT m.difference,f.id", 1);
     let details = include_str!("photo_page_details.sql").replace(
-        "ORDER BY p.created DESC,p.id DESC",
-        "ORDER BY p.difference,p.created DESC,p.id DESC",
+        "ORDER BY p.display_time DESC,p.id DESC",
+        "ORDER BY p.difference,p.display_time DESC,p.id DESC",
     );
     let sql = format!(
-        "WITH page AS MATERIALIZED ({projection} WHERE {LISTED} AND f.id!=$3 AND f.sha256!=$4 AND p.metadata->>'comparison_version'='1' AND p.width::double precision/nullif(p.height,0) BETWEEN $5 AND $6 AND {DISTANCE}<=10 ORDER BY difference,f.created DESC,f.id DESC LIMIT 31{details}"
+        "WITH visible AS MATERIALIZED (
+          SELECT f.id,coalesce(f.taken,f.created AT TIME ZONE 'UTC') AS moment FROM files f
+          WHERE {LISTED} AND f.id!=$3 AND f.sha256!=$4
+        ), nearest AS MATERIALIZED (
+          SELECT v.id,bit_count((CASE WHEN length(p.metadata->>'comparison_hash')=128
+            AND translate(p.metadata->>'comparison_hash','01','')=''
+            THEN (p.metadata->>'comparison_hash')::bit(128) END) # $2::bit(128)) AS difference
+          FROM visible v JOIN photos p ON p.file_id=v.id
+          WHERE p.metadata->>'comparison_version'='1'
+            AND p.width::double precision/nullif(p.height,0) BETWEEN $5 AND $6
+          ORDER BY difference,v.moment DESC,v.id DESC LIMIT 31
+        ), page AS MATERIALIZED ({projection} JOIN nearest m ON m.id=f.id WHERE m.difference<=10{details}"
     );
     let mut rows = sqlx::query_scalar::<_, SqlJson<Value>>(sqlx::AssertSqlSafe(sql))
         .bind(mimes())

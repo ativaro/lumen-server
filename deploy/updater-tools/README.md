@@ -11,6 +11,10 @@ copied from images whose bundled dependencies failed the container scan.
 | restic | `restic/restic` v0.19.1 | `0.19.1-lumen.6` |
 | kubectl | `kubernetes/kubernetes` v1.36.2 | `v1.36.2-lumen.1` |
 
+The scratch image has no shell or signal utility. The Rust builder compiles `term.rs`
+for this image. Its only operation is `kill -TERM` with a single positive child PID.
+The backup pod uses it to let restic release its lock before the pod exits.
+
 `kubectl` is what the service works with in a Kubernetes cluster. It is built from the release's own source archive,
 in the workspace of that release. The vendored module copies of the archive are not used: the build downloads the
 modules that this command and its two tests need and checks them against `go.sum`. The `go.mod` and `go.sum` here are

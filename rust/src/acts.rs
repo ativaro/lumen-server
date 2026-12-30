@@ -1534,6 +1534,7 @@ fn not_done(row: &Value) -> Option<String> {
 /// declined it, so her cards, the work steps and the report after her answer say that instead.
 pub(crate) const WITHDRAWN: &str = "Von Lumen zurückgezogen.";
 const DECLINED_PARENT: &str = "Baut auf einem abgelehnten Schritt auf.";
+const UNDONE_PARENT: &str = "Baut auf einem zurückgenommenen Schritt auf.";
 const FAILED_PARENT: &str = "Baut auf einem Schritt auf, der nicht gelungen ist.";
 
 /// Close only steps that need the missing creation, including indirect uses (a folder in a folder). The steps of
@@ -1543,11 +1544,12 @@ async fn decline_dependents(
     parents: &[Value],
     state: &str,
     run: Option<Uuid>,
-) -> Result<(), ApiError> {
-    let reason = if state == "failed" {
-        FAILED_PARENT
-    } else {
-        DECLINED_PARENT
+) -> Result<bool, ApiError> {
+    let undone = state == "undone";
+    let (state, reason) = match state {
+        "failed" => ("failed", FAILED_PARENT),
+        "undone" => ("declined", UNDONE_PARENT),
+        _ => ("declined", DECLINED_PARENT),
     };
     let pending: Vec<(Uuid, SqlJson<Value>)> = sqlx::query_as("SELECT id,step FROM acts WHERE user_id=lumen_uid() AND kind='tool' AND state='proposed' AND expires>clock_timestamp() AND ($1::uuid IS NULL OR task_id IS DISTINCT FROM $1) ORDER BY created,id")
         .bind(run)
@@ -1574,21 +1576,24 @@ async fn decline_dependents(
         }
         closed.push((child, row));
     }
+    let any = !closed.is_empty();
     for (child, row) in closed {
         remember(tx, child).await?;
         notify(tx, &row).await?;
         read(tx, child).await?;
         if let Some(turn) = row["task_id"].as_str().and_then(|v| v.parse().ok()) {
             over(tx, Some(turn)).await?;
-            if parents
-                .iter()
-                .all(|parent| parent["task_id"] != row["task_id"])
+            // Undo has no separate wake of its own after commit.
+            if undone
+                || parents
+                    .iter()
+                    .all(|parent| parent["task_id"] != row["task_id"])
             {
                 tx.closed.insert(turn);
             }
         }
     }
-    Ok(())
+    Ok(any)
 }
 
 /// Commit the outcome and all its consequences together. Other cards can have lost
@@ -2011,7 +2016,9 @@ async fn notify(tx: &mut RequestTransaction, row: &Value) -> Result<(), ApiError
         "undone" => (
             "result",
             format!("Zurückgenommen: {title}"),
-            if crate::trash_tool::puts_away_automation(&row["step"]["arguments"]) {
+            if !whole {
+                row["error"].as_str().unwrap_or_default()
+            } else if crate::trash_tool::puts_away_automation(&row["step"]["arguments"]) {
                 "Zurückgeholt. Eine Automation bleibt dabei ausgeschaltet."
             } else {
                 "Der alte Stand ist wiederhergestellt."
@@ -2832,7 +2839,9 @@ async fn answer(
     if !open {
         // The card may still contain a step we just closed for its missing prerequisite, or one Lumen withdrew.
         if row["state"] == "failed" && row["error"] == FAILED_PARENT
-            || !body.allow && row["state"] == "declined" && row["error"] == DECLINED_PARENT
+            || !body.allow
+                && row["state"] == "declined"
+                && matches!(row["error"].as_str(), Some(DECLINED_PARENT | UNDONE_PARENT))
             || row["state"] == "declined" && row["error"] == WITHDRAWN
         {
             return Ok(Json(public(row)));
@@ -3406,7 +3415,14 @@ async fn finish_back(
         undo["after"] = json!(after);
         kept = Some(undo);
     }
-    settle(tx, id, "undone", &json!({}), kept.as_ref(), "").await
+    let message = if makes(&row["step"])
+        && decline_dependents(tx, std::slice::from_ref(row), "undone", None).await?
+    {
+        "Wartende Schritte, die davon abhingen, wurden abgelehnt."
+    } else {
+        ""
+    };
+    settle(tx, id, "undone", &json!({}), kept.as_ref(), message).await
 }
 
 /// The way back of one step in Lumen's own areas: the operation (`WAYS`) its tool handed over.

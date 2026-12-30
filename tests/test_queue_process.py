@@ -466,6 +466,7 @@ def test_new_work_starts_on_its_notification_and_the_tick_still_finds_it_without
             with connection() as db:
                 db.execute("DROP TRIGGER outbox_waiting ON outbox")
                 db.execute("DROP TRIGGER lane_freed ON tasks")
+            time.sleep(1)  # the end of the first task was still announced: that look must not find the second one
             second = ask(a, "Without a notification")
             time.sleep(2.5)
             assert state(a, second) == "queued"

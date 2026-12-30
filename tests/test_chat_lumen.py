@@ -96,6 +96,24 @@ def parked(task):
         db.execute("UPDATE tasks SET state='waiting_approval',lease_until=NULL WHERE id=%s", (task["id"],))
 
 
+@pytest.mark.parametrize("end", ["completed", "cancelled", "failed", "interrupted"])
+def test_only_the_asking_person_reads_the_answer_while_lumen_writes(people, end):
+    anna, ben, _ = people
+    chat = group(anna, ben)
+    ok(asks(anna, chat, "@Lumen Wann fahren wir?"))
+    task, = turns(anna)
+    claimed(task["id"])
+    assert show(anna, chat)["runs"][0]["result"] is None
+    half = "Der Zug fährt"
+    for state, words in [("running", half), (end, half + " morgen." if end == "completed" else half)]:
+        with connection() as db:
+            db.execute("UPDATE tasks SET state=%s,result=%s WHERE id=%s", (state, words, task["id"]))
+        run, = show(anna, chat)["runs"]
+        # `result` is a finished answer: a page from before an update shows whatever stands there as one.
+        assert (run["state"], run["result"], run.get("written")) == (state, *((words, None) if state == "completed" else (None, words)))
+        assert show(ben, chat)["runs"] == [] and half not in " ".join(texts(ben, chat))
+
+
 def test_asking_lumen_is_an_ordinary_task_of_the_asking_person(people):
     anna, ben, cleo = people
     chat = group(anna, ben)

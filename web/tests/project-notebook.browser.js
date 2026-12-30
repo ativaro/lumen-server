@@ -63,8 +63,21 @@ async page => {
  await page.goto(origin+'/?app=projects&project='+projectId);
  const article=page.getByRole('article',{name:'Projektinhalt'});await article.getByRole('heading',{name:project.title,exact:true}).waitFor();
  const sidebar=article.getByRole('complementary',{name:/^Quellen/});
+ const note=sidebar.getByRole('checkbox',{name:/Lumen darf lesen: Anforderungen/});
+ await note.waitFor();
+ let resume;
+ const held=new Promise(resolve=>{resume=resolve;});
+ await page.route('**/question-sources',async route=>{await held;await route.fallback();},{times:1});
  sources.push(folderSource);await page.evaluate(()=>dispatchEvent(new Event('lumen-project-files')));
+ await sidebar.locator('.lpn-skeleton').waitFor();
+ try{
+  assert(await note.isEnabled(),'A visible source cannot be changed during refresh');
+  await note.uncheck();
+  assert(await sidebar.getByRole('checkbox',{name:/Private gesperrte Notiz/}).isDisabled(),'Refresh unlocked a private note');
+ }finally{resume();}
  const fromFolder=sidebar.getByRole('checkbox',{name:'Lumen darf lesen: Messreihe 2025.csv',exact:true});await fromFolder.waitFor();await sidebar.getByText('Datei · Version 1 · aus Ordner „Messreihen“',{exact:true}).waitFor();
+ assert(!await note.isChecked(),'The late refresh forgot the exclusion');
+ await note.check();
  await sidebar.getByRole('button',{name:'Aus dem Projekt entfernen: Messreihe 2025.csv',exact:true}).click();await sidebar.getByRole('alertdialog').getByRole('button',{name:'Entfernen',exact:true}).click();await fromFolder.waitFor({state:'detached'});
  await sidebar.getByRole('button',{name:'Zurücknehmen',exact:true}).click();await fromFolder.waitFor();
  const excluded=writes.filter(w=>w.path.endsWith('/folder-exclusions'));assert(excluded.map(w=>w.method).join()==='POST,DELETE'&&!writes.some(w=>w.path.endsWith('/links')),'Folder file was not left out and taken back by its folder');

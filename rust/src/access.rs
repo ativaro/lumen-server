@@ -492,6 +492,9 @@ pub struct Database {
     storage_url: String,
     steps: std::sync::Arc<tokio::sync::Mutex<worker::Steps>>,
     upload_slots: std::sync::Arc<tokio::sync::Semaphore>,
+    finish_slots: std::sync::Arc<tokio::sync::Semaphore>,
+    part_slots: std::sync::Arc<tokio::sync::Semaphore>,
+    arriving_parts: std::sync::Arc<tokio::sync::Semaphore>,
     live: std::sync::Arc<std::sync::OnceLock<crate::events::Live>>,
     reads: std::sync::Arc<tokio::sync::Mutex<Reads>>,
 }
@@ -1158,6 +1161,9 @@ impl Database {
             storage_url: url.to_owned(),
             steps: worker::Steps::new(url),
             upload_slots: std::sync::Arc::new(tokio::sync::Semaphore::new(2)),
+            finish_slots: std::sync::Arc::new(tokio::sync::Semaphore::new(4)),
+            part_slots: std::sync::Arc::new(tokio::sync::Semaphore::new(2)),
+            arriving_parts: std::sync::Arc::new(tokio::sync::Semaphore::new(48)),
             live: Default::default(),
             reads: Default::default(),
         };

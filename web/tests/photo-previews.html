@@ -10,7 +10,7 @@ const h=React.createElement, now='2026-10-20T12:00:00Z';
 let mode=new URLSearchParams(location.search).get('mode')||'normal',posts=[],reads=[],held=[],pageHolds={};
 let items=[];
 const reset=()=>{items=Array.from({length:['pagination','scroll'].includes(mode)?120:12},(_,i)=>({id:String(i+1),mime:'image/png',family:String(i+1),revision:1,name:`Bergreise ${String(i+1).padStart(2,'0')}.png`,favorite:false,folder_id:'pictures',trashed:false,can_write:mode!=='readonly',size:100,created:now,version:1,width:mode==='scroll'?96:null,height:mode==='scroll'?72:null,ready:mode==='scroll',processed_at:mode==='scroll'?now:null,metadata:null,task:mode==='terminal'?{id:'task-'+i,state:'failed',error:'Unsupported image'}:null}));posts=[];reads=[];held=[];pageHolds={};}; reset();
-window.__photos={get posts(){return posts;},get reads(){return reads;},get ready(){return items.filter(p=>p.ready).length;},get pending(){return Object.keys(pageHolds);},mode(value){mode=value;reset();},release(kind){if(kind){const resume=pageHolds[kind];delete pageHolds[kind];resume?.();}else held.shift()?.();},insert(){items.unshift({...items[0],id:'0',family:'0',name:'Neuer Upload.png'});},complete(){for(const p of items){p.ready=true;p.width=16;p.height=12;p.processed_at=now;p.task={id:'task-'+p.id,state:'completed',error:null};}}};
+window.__photos={get posts(){return posts;},get reads(){return reads;},get ready(){return items.filter(p=>p.ready).length;},get pending(){return Object.keys(pageHolds);},mode(value){mode=value;reset();},release(kind,status){if(kind){const resume=pageHolds[kind];delete pageHolds[kind];resume?.(status);}else held.shift()?.();},insert(){items.unshift({...items[0],id:'0',family:'0',name:'Neuer Upload.png'});},complete(){for(const p of items){p.ready=true;p.width=16;p.height=12;p.processed_at=now;p.task={id:'task-'+p.id,state:'completed',error:null};}}};
 const realFetch=window.fetch.bind(window);
 window.fetch=async(input,options={})=>{
  const u=new URL(input,location.origin),p=u.pathname;reads.push({path:p,account:window.__account,view:u.search});
@@ -24,7 +24,8 @@ window.fetch=async(input,options={})=>{
    const after=u.searchParams.get('after'),offset=after?items.findIndex(p=>p.id===after)+1:0,page=items.slice(offset,offset+60);
    const data={items:page.map(p=>({...p})),next_cursor:offset+60<items.length?page.at(-1).id:null,processor_ready:true};
    const kind=after?'more':reads.filter(r=>r.path===p&&!new URLSearchParams(r.view).has('after')).length>1?'poll':null;
-   if(kind)await new Promise(resolve=>{pageHolds[kind]=resolve;});
+   const failed=kind&&await new Promise(resolve=>{pageHolds[kind]=resolve;});
+   if(failed)return Response.json({detail:'Read failed'},{status:failed});
    return Response.json(data);
   }
   const removed=mode==='revoked-empty'&&reads.filter(r=>r.path===p).length>1;

@@ -1,6 +1,7 @@
 //! Complete MCP JSON/SSE frames are checked before any bytes leave the relay. The checks live in the
 //! engine crate shared with the desktop (`lumen_engine::frames`); here they answer with `ApiError`.
 use crate::api::ApiError;
+use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::Value;
 
 pub(crate) use lumen_engine::frames::{LIMIT, reflected, text};
@@ -80,6 +81,22 @@ fn rejected() -> ApiError {
     crate::mcp_client::unavailable()
 }
 
+/// A tool's name as the header `Mcp-Name` repeats it (protocol 2026-07-28): unchanged, and only what a header cannot
+/// hold as `sentinel`.
+pub(crate) fn mirrored(name: &str) -> String {
+    let plain = name.bytes().all(|b| (32..127).contains(&b))
+        && name.trim() == name
+        && !(name.starts_with("=?base64?") && name.ends_with("?="));
+    if plain {
+        name.to_owned()
+    } else {
+        sentinel(name)
+    }
+}
+pub(crate) fn sentinel(name: &str) -> String {
+    format!("=?base64?{}?=", STANDARD.encode(name))
+}
+
 pub(crate) fn json(raw: &[u8]) -> Result<Value, ApiError> {
     Ok(lumen_engine::frames::json(raw)?)
 }
@@ -152,6 +169,20 @@ fn large(lines: Vec<Vec<u8>>, known: &[String]) -> Result<(Vec<u8>, Option<Value
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_tools_name_goes_into_the_header_as_the_protocol_has_it() {
+        for plain in ["search_threads", "a.b/c-d", "two words"] {
+            assert_eq!(mirrored(plain), plain);
+        }
+        // The examples of the specification.
+        for (name, value) in [
+            ("Hello, 世界", "=?base64?SGVsbG8sIOS4lueVjA==?="),
+            (" padded ", "=?base64?IHBhZGRlZCA=?="),
+            ("=?base64?literal?=", "=?base64?PT9iYXNlNjQ/bGl0ZXJhbD89?="),
+        ] {
+            assert_eq!(mirrored(name), value);
+        }
+    }
     #[test]
     fn larger_frames_keep_every_line_end_and_their_own_bound() {
         for end in ["\n", "\r\n", "\r"] {

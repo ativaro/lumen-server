@@ -122,8 +122,16 @@ def test_speech_model_is_installed_only_with_its_exact_size_and_digest(upstream)
 
 
 def test_a_worker_that_may_not_use_enough_memory_is_offered_no_voice(upstream, monkeypatch):
-    """The Compose limit of the worker decides it before anything is downloaded."""
-    monkeypatch.setenv("LUMEN_WORKER_MEMORY", "4g")
+    """The last worker report decides both the status and admission, independent of the API container."""
+    monkeypatch.delenv("LUMEN_WORKER_MEMORY", raising=False)
+    native_worker.step("heartbeat")
+    limit = Path("/sys/fs/cgroup/memory.max")
+    value = limit.read_text().strip() if limit.exists() else "max"
+    short = value != "max" and int(value) < 6 << 30
+    with connection() as db:
+        report = db.execute("SELECT name FROM service_health WHERE name LIKE 'voice-memory-%'").fetchone()
+        assert report and report["name"] == ("voice-memory-short" if short else "voice-memory-ready")
+        db.execute("INSERT INTO service_health(name) VALUES ('voice-memory-short') ON CONFLICT(name) DO UPDATE SET seen=now()")
     plain = "Die Sprachausgabe geht auf diesem Server noch nicht: Lumen darf hier weniger als die nötigen 6 GB Arbeitsspeicher nutzen."
     owner, _ = admin()
     status = owner.get("/api/voice/status").json()
@@ -131,10 +139,16 @@ def test_a_worker_that_may_not_use_enough_memory_is_offered_no_voice(upstream, m
     refused = owner.post("/api/voice/setup", json={})
     assert refused.status_code == 409 and refused.json()["detail"] == plain, refused.text
     assert upstream["hits"] == []
+    from uuid import uuid4
+    refused = owner.post("/api/media/speak", json=dict(text="Test", language="de", idempotency_key=str(uuid4())))
+    assert refused.status_code == 503 and refused.json()["detail"] == plain, refused.text
     root = Path(__file__).resolve().parents[1]
     for name in ("compose.yaml", "deploy/container/compose.yaml"):
-        assert "    LUMEN_WORKER_MEMORY: ${LUMEN_WORKER_MEMORY:-4g}\n" in (root / name).read_text(), name
-    monkeypatch.setenv("LUMEN_WORKER_MEMORY", "6144m")
+        compose = (root / name).read_text()
+        assert "    LUMEN_WORKER_MEMORY:" not in compose and "    mem_limit: ${LUMEN_WORKER_MEMORY:-4g}" in compose, name
+    monkeypatch.setenv("LUMEN_WORKER_MEMORY", "4g")
+    with connection() as db:
+        db.execute("INSERT INTO service_health(name) VALUES ('voice-memory-ready') ON CONFLICT(name) DO UPDATE SET seen=now()")
     status = owner.get("/api/voice/status").json()
     assert (status["resources"], status["lacks"], status["setting"]) == (True, None, None), status
 

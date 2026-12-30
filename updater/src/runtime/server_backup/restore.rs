@@ -232,8 +232,7 @@ impl Runtime {
                 return self.open_restore(&job).await;
             }
         }
-        let repo = S3::new(self, sheet)?;
-        ensure!(repo.identity().await? == sheet.repository, DIFFERENT);
+        let repo = S3::open(self, sheet).await?;
         repo.restore_server(id).await
     }
 
@@ -264,6 +263,9 @@ impl Runtime {
         Ok(())
     }
     pub(super) fn installation_origin(&self) -> Result<String> {
+        if let Some(cluster) = &self.cluster {
+            return origin(&cluster.origin);
+        }
         origin(
             root_metadata(&self.root)?["origin"]
                 .as_str()
@@ -484,11 +486,15 @@ impl S3<'_> {
             if name == path && row["type"] == "dir" {
                 roots.insert(name.to_owned());
             }
+            if KEYS.contains(&path) {
+                ensure!(
+                    row["type"] == "file" && row["size"].as_u64().is_some_and(|n| n > 0),
+                    DIFFERENT
+                );
+                keys.insert(path.to_owned());
+            }
             if row["type"] == "file" {
                 let size = row["size"].as_u64().unwrap_or(0);
-                if KEYS.contains(&path) && size > 0 {
-                    keys.insert(path.to_owned());
-                }
                 let bytes = need.get_mut(name).context(DIFFERENT)?;
                 *bytes = bytes.saturating_add(size);
             }
@@ -499,7 +505,7 @@ impl S3<'_> {
             "Die Serversicherung konnte nicht abgeschlossen werden."
         );
         ensure!(
-            keys.len() == KEYS.len() && roots.len() == TREES.len(),
+            keys.contains(KEYS[0]) && roots.len() == TREES.len(),
             DIFFERENT
         );
         Ok(need)
@@ -507,48 +513,57 @@ impl S3<'_> {
 
     pub(super) async fn reserve(&self, need: BTreeMap<&str, u64>) -> Result<()> {
         let rt = self.runtime;
-        let images = read_images(&rt.root.join("images.env"))?;
-        let mut volumes: BTreeMap<u64, (String, u64)> = BTreeMap::new();
-        for (name, bytes) in need {
-            let path = folder(&rt.root, name)?;
-            let entry = volumes
-                .entry(fs::metadata(path)?.dev())
-                .or_insert((format!("/install/{name}"), 0));
-            entry.1 = entry.1.saturating_add(bytes);
-        }
-        let mount = format!("{}:/install:ro", rt.root.display());
-        let mut args = vec![
-            "run",
-            "--rm",
-            "--pull=never",
-            "--network=none",
-            "--read-only",
-            "-v",
-            &mount,
-            "--entrypoint",
-            "df",
-            &images["db"],
-            "-Pk",
-        ];
-        args.extend(volumes.values().map(|(dir, _)| dir.as_str()));
-        let output = if volumes.len() == 1
-            && volumes
-                .values()
-                .next()
-                .is_some_and(|(path, _)| path == "/install/db")
+        // The probe checks only the running database. It has no local directory in a cluster.
+        let (output, required) = if need.len() == 1
+            && (need.contains_key("db") || rt.cluster.is_some() && need.contains_key("updater"))
         {
-            // Monitor the existing PostgreSQL mount without starting another container.
+            let (service, mount) = if need.contains_key("db") {
+                ("db", "/var/lib/postgresql")
+            } else {
+                // Both disk-backed emptyDirs live on the application node. The updater image has no shell or df.
+                ("api", "/tmp")
+            };
             let child = rt
-                .database(&["df", "-Pk", "/var/lib/postgresql"])?
+                .service_command(service, &["df", "-Pk", mount])?
                 .stdout(Stdio::piped())
                 .start_for(rt)?;
-            String::from_utf8(child.capture().await?)?
+            (
+                String::from_utf8(child.capture().await?)?,
+                need.into_values().collect::<Vec<_>>(),
+            )
         } else {
-            rt.docker(&args).await?
+            let images = read_images(&rt.root.join("images.env"))?;
+            let mut volumes: BTreeMap<u64, (String, u64)> = BTreeMap::new();
+            for (name, bytes) in need {
+                let path = folder(&rt.root, name)?;
+                let entry = volumes
+                    .entry(fs::metadata(path)?.dev())
+                    .or_insert((format!("/install/{name}"), 0));
+                entry.1 = entry.1.saturating_add(bytes);
+            }
+            let mount = format!("{}:/install:ro", rt.root.display());
+            let mut args = vec![
+                "run",
+                "--rm",
+                "--pull=never",
+                "--network=none",
+                "--read-only",
+                "-v",
+                &mount,
+                "--entrypoint",
+                "df",
+                &images["db"],
+                "-Pk",
+            ];
+            args.extend(volumes.values().map(|(dir, _)| dir.as_str()));
+            (
+                rt.docker(&args).await?,
+                volumes.into_values().map(|(_, n)| n).collect(),
+            )
         };
         let mut rows = output.lines().skip(1);
         let mut shortfall = 0u64;
-        for (_, required) in volumes.values() {
+        for required in required {
             let cols: Vec<_> = rows
                 .next()
                 .context("Platzprüfung fehlt.")?
@@ -665,6 +680,7 @@ impl S3<'_> {
         let mut found = None;
         let config = self.of_stand(|| self.configuration(id)).await?;
         rt.release_matches(&config.release)?;
+        rt.secret_files(&config.secret)?;
         if job.phase == Phase::Closing {
             // No pulling an image while the target is already emptying.
             let images = read_images(&rt.root.join("images.env"))?;
@@ -733,6 +749,26 @@ impl S3<'_> {
         }
         self.restore_objects(&objects, &stored).await?;
         private_recordings(&rt.root.join("app"))?;
+        // The cluster may have no meeting service. Keep the fresh key, including on retry.
+        let meeting = rt.root.join(KEYS[1]);
+        if !meeting.try_exists()? {
+            let fresh = folder(&rt.root, "keys")?
+                .join(job.saved.get("keys").context(DIFFERENT)?)
+                .join("meetings/key");
+            if fresh.try_exists()? {
+                let dir = rt.root.join("keys/meetings");
+                if !dir.try_exists()? {
+                    fs::create_dir(&dir)?;
+                }
+                folder(&rt.root, "keys/meetings")?;
+                let meta = fs::symlink_metadata(&fresh)?;
+                ensure!(meta.is_file(), DIFFERENT);
+                fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
+                chown(&dir, Some(meta.uid()), Some(meta.gid()))?;
+                atomic(&meeting, &fs::read(fresh)?)?;
+                chown(&meeting, Some(meta.uid()), Some(meta.gid()))?;
+            }
+        }
         rt.check_keys()?;
         rt.set_secret(&config.secret)?;
         self.load_database(&selected["db"], None).await?;
@@ -817,7 +853,7 @@ esac
             })
             .collect();
         fs::write(root.join("rows"), json!(rows).to_string()).unwrap();
-        let stand = json!({"format":1,"release":signed(7),"secret":"e".repeat(64),"database_bytes":1,"contract":{}});
+        let stand = json!({"format":1,"release":signed(7),"secret":"Az_-".repeat(16),"database_bytes":1,"contract":{}});
         fs::write(root.join("stand"), stand.to_string()).unwrap();
         let listing: String = ["app", "keys", "backups", "caddy-data"]
             .iter()
@@ -829,11 +865,12 @@ esac
         fs::write(root.join("listing"), listing).unwrap();
         let restic = r#"#!/bin/sh
 case "$7" in
-cat) cat ROOT/repository;;
+unlock) test ! -e no-delete && test "$#" = 7 && rm -f dead || exit 1;;
+cat) if test -e dead || test -e fresh; then exit 11; fi; cat ROOT/repository;;
 snapshots) cat ROOT/rows;;
 dump) [ "$9" != /stand.json ] || cat ROOT/stand;;
 ls) cat ROOT/listing;;
-restore) case "$8" in *:/keys) mkdir -p "${10}/meetings"; echo theirs > "${10}/key"; echo theirs > "${10}/meetings/key";; esac;;
+restore) case "$8" in *:/keys) mkdir -p "${10}/meetings"; echo theirs > "${10}/key"; if grep -q meetings ROOT/listing; then echo theirs > "${10}/meetings/key"; fi;; esac;;
 esac
 "#;
         let docker = r#"#!/bin/sh
@@ -855,6 +892,56 @@ esac
             fs::write(root.join(program), script).unwrap();
         }
         (rt, sheet, format!("{:064x}", 0))
+    }
+
+    #[tokio::test]
+    async fn cluster_keys_survive_recovery() {
+        let (rt, sheet, id) = recovery("cluster-keys");
+        let stand = rt.root.join("stand");
+        let mut value: Value = serde_json::from_slice(&fs::read(&stand).unwrap()).unwrap();
+        for bad in ["bad\0".repeat(10), "x".repeat(16384)] {
+            value["secret"] = json!(bad);
+            fs::write(&stand, value.to_string()).unwrap();
+            let err = rt.restore_selected(&sheet, &id).await.unwrap_err();
+            assert_eq!(err.to_string(), UNSUITABLE);
+            assert!(!rt.journal().exists());
+        }
+        let key = r#" $host # \n \" ' "#.repeat(3);
+        value["secret"] = json!(key);
+        fs::write(stand, value.to_string()).unwrap();
+        let listing = rt.root.join("listing");
+        let rows = fs::read_to_string(&listing).unwrap();
+        fs::write(listing, rows.replace("meetings/key", "other")).unwrap();
+        rt.restore_selected(&sheet, &id).await.unwrap();
+        assert_eq!(rt.secret().unwrap(), key);
+        assert_eq!(fs::read(rt.root.join(KEYS[1])).unwrap(), b"ours");
+        fs::remove_dir_all(&rt.root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn recovery_unlocks_only_stale_locks_before_each_read() {
+        let (rt, sheet, id) = recovery("old-host");
+        for request in [
+            json!({"action":"list","sheet":sheet}),
+            json!({"action":"details","sheet":sheet,"id":id}),
+        ] {
+            fs::write(rt.root.join("dead"), "").unwrap();
+            assert_eq!(rt.browser_backup(request.clone()).await["ok"], true);
+            fs::write(rt.root.join("fresh"), "").unwrap();
+            assert_eq!(rt.browser_backup(request).await["error"], LOCKED);
+            let error = rt.restore_selected(&sheet, &id).await.unwrap_err();
+            assert_eq!(error.to_string(), LOCKED);
+            fs::remove_file(rt.root.join("fresh")).unwrap();
+        }
+        // An access that may not delete still brings a server back.
+        fs::write(rt.root.join("no-delete"), "").unwrap();
+        let details = json!({"action":"details","sheet":sheet,"id":id});
+        assert_eq!(rt.browser_backup(details).await["ok"], true);
+        fs::remove_file(rt.root.join("no-delete")).unwrap();
+        fs::write(rt.root.join("dead"), "").unwrap();
+        rt.restore_selected(&sheet, &id).await.unwrap();
+        assert_eq!(rt.secret().unwrap(), "Az_-".repeat(16));
+        fs::remove_dir_all(&rt.root).unwrap();
     }
 
     #[tokio::test]

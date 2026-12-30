@@ -204,6 +204,19 @@ once. A changed event, a refusal and a failure before the write change nothing a
 lost answer, a time-out or a server error after the write is reported as unclear, and nothing is
 sent again. No model tool confirms its own change or manages calendar shares.
 
+An appointment is added once, also where the request is made again after an unclear outcome
+(tried again, followed up or handed on). Lumen then reads the calendar first and writes only where
+it holds no more events with that title, place, start and end than were added before; another place
+is another appointment. Where the one that is there lacks the description asked for, that is
+refused and said, and nothing is changed. Every such attempt also gives the appointment the same
+name (CalDAV path and UID, Microsoft `transactionId`), so the calendar's server knows it too. Where
+it may have known the name, Lumen reads once more and says what stands there; where nothing stands
+there as asked, the earlier one was changed since or is not shown yet: Lumen says so and writes
+nothing more. Microsoft answers alike whether it added the event or already had it, so there Lumen
+asks to look in the calendar before another try. The next request reads again before it adds one
+under a new name. Google's service takes no name from the caller, so there the reading alone
+decides. Once it was added, the same appointment asked for again is a new one.
+
 ## Optional offline
 
 “Save period offline” deliberately selects the calendars and

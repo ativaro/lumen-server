@@ -13,6 +13,7 @@ mod bridge_versions;
 pub mod held;
 mod look;
 pub mod server_backup;
+pub mod server_key;
 mod update_window;
 
 pub mod server_updates; // the admin bridge to the update service and its maintenance marker
@@ -215,7 +216,9 @@ pub mod pdf_codec;
 pub mod persona;
 pub mod photo_albums;
 mod photo_analysis_publish;
+pub mod photo_capture;
 pub mod photo_catalog;
+pub mod photo_codec;
 pub mod photo_history;
 pub mod photo_import;
 mod photo_import_copy;

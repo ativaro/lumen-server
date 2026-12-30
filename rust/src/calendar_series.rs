@@ -311,6 +311,10 @@ pub(crate) async fn apply(
                 let value = exceptions.entry(key.clone()).or_insert_with(|| json!({}));
                 value["sequence"] = json!(sequence);
                 value["cancelled"] = json!(true);
+                // Her own deletion is not her "no" to a meeting, which a move of it takes back.
+                if let Some(value) = value.as_object_mut() {
+                    value.remove("_declined");
+                }
             }
             _ => {
                 exceptions.insert(key.clone(), json!({"sequence":sequence,"event":values}));
@@ -360,7 +364,37 @@ pub(crate) async fn apply(
                 "Die Folgeserie benötigt eine eigene Termin-ID.",
             ));
         }
-        let (next_id, _, mut values, start, end) = next.payload()?;
+        let (next_id, _, mut values, mut start, mut end) = next.payload()?;
+        // Editing details from a moved occurrence keeps the regular clock
+        // for the rest, with the length as it is now. Only the first
+        // occurrence has the exceptional time. A new rhythm is meant to
+        // start where the form says.
+        if body.action == "save"
+            && start != stamp.to_string()
+            && let Some(first) = future.get_mut(&key)
+            && let Some(moved) = first["event"].get("start")
+            && occurrence(moved)?.2.to_string() == start
+            && values["repeat"] == spec["repeat"]
+            && ["interval", "weekdays"]
+                .iter()
+                .all(|k| values["recurrence"][k] == spec["recurrence"][k])
+        {
+            let mut event = values.clone();
+            event["repeat"] = json!("none");
+            event["recurrence"] = json!({});
+            *first = json!({"sequence":1,"event":event});
+            let length = occurrence(&values["start"])?
+                .2
+                .duration_until(occurrence(&values["end"])?.2);
+            let until = stamp.checked_add(length).map_err(|_| invalid())?;
+            values["start"] = instance["start"].clone();
+            values["end"] = if all_day {
+                json!(until.to_zoned_datetime(TimeZone::UTC).date().to_string())
+            } else {
+                json!(until.to_string())
+            };
+            (_, _, values, start, end) = Event::from_payload(&values, next_id, 1)?.payload()?;
+        }
         let mut mapped = crate::calendar_recurrence::remap(&values, &future.into())?;
         if !creator {
             for value in mapped.as_object_mut().ok_or_else(invalid)?.values_mut() {
@@ -403,8 +437,19 @@ pub(crate) async fn apply(
         following = Some(next_id);
     }
     payload["_change"] = json!({"operation_id":body.operation_id,"actor_id":tx.session.id,"request_hash":digest,"revision":body.revision+1,"before":before,"following_id":following,"following_revision":following.map(|_|1)});
-    let row = write(tx, &row, payload).await?;
-    result(tx, &row, following).await
+    if creator
+        && spec["_meeting"].is_object()
+        && body.scope == "one"
+        && matches!(body.action.as_str(), "save" | "reset")
+    {
+        payload["_change"]["key"] = json!(key);
+    }
+    let saved = write(tx, &row, payload).await?;
+    let mut value = result(tx, &saved, following).await?;
+    if crate::chat_meeting_dates::series::follow(tx, &row, &saved, false).await? {
+        value["event"]["meeting_moved"] = json!(true);
+    }
+    Ok(value)
 }
 
 #[derive(Deserialize)]
@@ -465,8 +510,9 @@ pub async fn undo(
     }
     let mut payload = change["before"].clone();
     payload["_undo"] = json!({"operation_id":body.operation_id,"actor_id":tx.session.id,"revision":body.revision+1});
-    let row = write(&mut tx, &row, payload).await?;
-    let value = result(&mut tx, &row, None).await?;
+    let saved = write(&mut tx, &row, payload).await?;
+    crate::chat_meeting_dates::series::follow(&mut tx, &row, &saved, true).await?;
+    let value = result(&mut tx, &saved, None).await?;
     tx.commit().await?;
     Ok(Json(value))
 }

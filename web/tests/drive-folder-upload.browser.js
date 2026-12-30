@@ -25,7 +25,7 @@ async page => {
     if (path === '/api/files' && method === 'GET') return route.fulfill({json:files.filter(f => f.name === url.searchParams.get('name') && f.folder_id === url.searchParams.get('folder'))});
     if (path === '/api/file-folders' && method === 'POST') {
       created.push(body.name+' in '+body.parent_id);
-      if (body.name === 'gesperrt') return route.fulfill({status:409,json:{detail:'Ein Ordner mit diesem Namen ist bereits vorhanden.'}});
+      if (body.name === 'gesperrt') return route.fulfill({status:403,json:{detail:'Dieser Inhalt ist nicht zum Bearbeiten freigegeben.'}});
       const row = folder('new-'+body.name, body.name, body.parent_id); folders.push(row);
       return route.fulfill({json:row});
     }
@@ -35,7 +35,10 @@ async page => {
       transfers.set(upload[1], body);
       return route.fulfill({json:{id:upload[1],offset:0,size:body.size}});
     }
-    if (upload && method === 'PUT') return route.fulfill({json:{id:upload[1],offset:transfers.get(upload[1]).size,size:transfers.get(upload[1]).size}});
+    if (upload && method === 'PUT') {
+      const {size} = transfers.get(upload[1]), from = Number(new URL(route.request().url()).searchParams.get('offset'));
+      return route.fulfill({json:{id:upload[1],offset:Math.min(from + 4 * 1024 ** 2, size),size}});
+    }
     if (upload && upload[2]) {
       const meta = transfers.get(upload[1]), row = file(meta.replaces ?? 'file-'+files.length, meta.name, meta.folder);
       if (meta.replaces) Object.assign(files.find(f => f.id === meta.replaces), {version:2, revision:2}); else files.push(row);
@@ -83,7 +86,7 @@ async page => {
   same(created, ['2026 in photos','roh in new-2026','gesperrt in photos'], 'existing folder reused, each missing folder asked once');
   same(begun, ['notiz.txt in photos','berg.txt in new-2026','see.txt in new-roh'], 'files land in their folders');
   const alert = drive.locator('.lf-main > p.error');
-  assert((await alert.innerText()).includes('Fotos/gesperrt/a.txt: Ein Ordner mit diesem Namen ist bereits vorhanden.'), 'a refused folder names its files');
+  assert((await alert.innerText()).includes('Fotos/gesperrt/a.txt: Dieser Inhalt ist nicht zum Bearbeiten freigegeben.'), 'a refused folder names its files');
   const conflict = drive.getByRole('region',{name:'Dateikonflikt',exact:true});
   assert((await conflict.innerText()).includes('2 Dateien') && (await conflict.innerText()).includes('Fotos/strand.txt'), 'existing files wait for confirmation');
   await page.screenshot({path:'output/playwright/drive-folder-upload-result.png'});
@@ -107,6 +110,25 @@ async page => {
   same(begun, ['a.txt in new-Belege','b.txt in new-Q1','c.txt in new-Belege'], 'dropped files land in their folders');
   assert(await drive.locator('.lf-folders').getByRole('button',{name:/^Belege/}).count() === 1, 'new folder shown after the upload');
   await page.screenshot({path:'output/playwright/drive-folder-upload-dropped.png'});
+
+  // Reading and writing a file takes the server longer the larger it is: the page waits the usual 30 s and a second for each MB.
+  await page.clock.install();
+  let release;
+  const held = new Promise(done => release = done);
+  await page.route('**/api/drive/uploads/*/finish', async route => { await held; await route.fallback(); });
+  const finishing = page.waitForRequest(/\/finish$/);
+  await page.evaluate(() => {
+    const input = document.querySelector('input[webkitdirectory]'), transfer = new DataTransfer();
+    const picked = new File([new Uint8Array(20e6)], 'gross.bin');
+    Object.defineProperty(picked, 'webkitRelativePath', {value:'Gross/gross.bin'});
+    transfer.items.add(picked);
+    input.files = transfer.files;
+    input.dispatchEvent(new Event('change', {bubbles:true}));
+  });
+  await finishing;
+  await page.clock.fastForward('00:45');
+  release();
+  await notice.filter({hasText:'1 / 1 Dateien hochgeladen.'}).waitFor();
 
   await page.setViewportSize({width:390,height:844});
   assert(await drive.evaluate(e => e.getBoundingClientRect().right <= innerWidth+1), 'no horizontal overflow at 390');

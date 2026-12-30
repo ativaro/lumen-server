@@ -102,6 +102,7 @@ def test_texts_and_status_codes_match_the_python_router(monkeypatch, tmp_path, i
     # Credential encryption stays readable by the remaining Python storage library.
     row = storage.target(identity)
     assert row["name"] == "NAS" and row["config"] == {"root": "nas"} and row["checked_at"]
+    assert row["budget_bytes"] == 8388607 << 30, "a mounted folder starts without a budget"
     assert list((tmp_path / "nas").iterdir()) and not list((tmp_path / "nas" / identity).iterdir())
     assert client.get("/api/storage/targets/" + identity).json() == {
         "endpoint": "", "bucket": "", "prefix": "", "region": "", "root": "nas"}

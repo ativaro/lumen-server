@@ -76,8 +76,13 @@ def test_only_processed_events_older_than_14_days_go(clock):
     assert there(nobody_waits) == []
     assert there(unseen) == sorted(unseen), "what a routine has not seen is never deleted"
     assert there(later) == sorted(later) and there(young) == sorted(young)
-    # The three routines run and have seen it all: now it goes, and what is read later still stays.
+    # The three routines run: what a run has not finished may still go to the next one and stays.
     assert clock() == 3
+    forget()
+    assert there(unseen) == sorted(unseen)
+    # They are done: now it goes, and what is read later still stays.
+    with connection() as db:
+        db.execute("UPDATE tasks SET state='completed' WHERE routine_id IS NOT NULL")
     forget()
     assert there(unseen) == []
     assert there(later) == sorted(later) and there(young) == sorted(young)
@@ -90,3 +95,41 @@ def test_a_large_stock_goes_in_small_portions_and_the_newest_of_an_account_stays
     assert len(went) >= 3 and max(went) <= 2000 and sum(went) >= 4499
     # An account that was quiet for longer keeps its newest event: no device's place is then ahead of the server.
     assert there(old) == old[-1:]
+
+
+def test_what_a_failed_run_left_open_stays_until_it_is_done(clock):
+    from test_rust_routine_news import end, tick
+    anna = person("Anna")
+    row = ready(anna.client, trigger="mail.received", prompt="Sieh nach.")
+    ids = add(anna, "mail.received", 3)
+    end(tick(clock, row), "failed")
+    add(anna, "file.created")
+    forget()
+    assert there(ids) == ids
+    add(anna, "mail.received")  # the next occasion of a start on mail is new mail
+    run = tick(clock, row)
+    assert run["rerun_of"] and '"weitere"' not in run["prompt"] and run["prompt"].count('"art":"mail.received"') == 4
+    end(run)
+    forget()
+    assert there(ids) == []
+
+
+def test_nothing_is_called_open_once_the_sweep_has_taken_it(clock):
+    from test_rust_routine_news import end, tick
+    anna = person("Anna")
+    row = ready(anna.client, trigger="mail.received", prompt="Sieh nach.")
+    for _ in range(3):
+        add(anna, "mail.received")
+        last = tick(clock, row)
+        end(last, "failed")
+    add(anna, "mail.received")
+    end(tick(clock, row))  # the fourth start leaves the three tries behind
+    add(anna, "file.created")  # the newest event of an account always stays
+
+    def lines():
+        runs = anna.client.get(f"/api/routines/{row['id']}/history").json()
+        return next(run["arrivals"] for run in runs if run["id"] == str(last["id"]))
+
+    assert lines()[-1] == "Die neuen Sachen bleiben offen."
+    forget()
+    assert lines() == []

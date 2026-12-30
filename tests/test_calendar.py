@@ -142,21 +142,50 @@ def dav_server(monkeypatch, tmp_path):
                 if not data["release"].wait(5):
                     return
             assert b'<c:expand start="' in body
+            if data.get("blind"):
+                return self.respond(b"", 503)
+            items = {} if data.get("late") else data.get("kept", {"/cal/item.ics": data["ics"]})
             self.respond(
                 (
-                    '<d:multistatus xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:response><d:href>/cal/item.ics</d:href><d:propstat><d:prop><d:getetag>"one"</d:getetag><c:calendar-data>'
-                    + escape(data["ics"])
-                    + "</c:calendar-data></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>"
+                    '<d:multistatus xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">'
+                    + "".join(
+                        f'<d:response><d:href>{path}</d:href><d:propstat><d:prop><d:getetag>"one"</d:getetag><c:calendar-data>{escape(ics)}'
+                        "</c:calendar-data></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"
+                        for path, ics in items.items()
+                    )
+                    + "</d:multistatus>"
                 ).encode()
             )
 
+        def keep(self, document):
+            """A calendar that holds what is written (`data["kept"]`). One write can go wrong (`data["fault"]`):
+            "lost" never arrives; "swallowed" and "broke" are carried out, then no answer or a server error. With
+            `data["taken"]` it remembers every name it held and refuses each with that code, with `data["refuse"]`
+            every write; with `data["late"]` it shows nothing yet."""
+            if data.get("refuse"):
+                return self.respond(b"", data["refuse"])
+            fault, status = data.pop("fault", None), 201
+            named = data.setdefault("named", set())
+            if fault != "lost":
+                if self.headers.get("If-None-Match") == "*" and self.path in (named if "taken" in data else data["kept"]):
+                    status = data.get("taken", 412)
+                else:
+                    data["kept"][self.path] = document.decode()
+                    named.add(self.path)
+            if fault in ("lost", "swallowed"):
+                self.close_connection = True
+                self.connection.close()
+                return
+            self.respond(b"", 500 if fault == "broke" else status)
+
         def do_PUT(self):
-            writes.append(
-                (self.headers.get("If-Match"), self.rfile.read(int(self.headers["Content-Length"])))
-            )
+            document = self.rfile.read(int(self.headers["Content-Length"]))
+            writes.append((self.headers.get("If-Match"), document))
             data.setdefault("write_conditions", []).append(
                 {"match": self.headers.get("If-Match"), "create": self.headers.get("If-None-Match")}
             )
+            if "kept" in data:
+                return self.keep(document)
             if data.get("drop_put_response"):
                 self.close_connection = True
                 self.connection.close()

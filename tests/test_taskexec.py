@@ -148,3 +148,14 @@ def test_learning_only_and_device_tasks_are_not_claimed(isolated_database, rust_
         with connection() as db:
             assert db.execute("SELECT state FROM tasks WHERE id=%s", (identity,)).fetchone()["state"] == "queued"
 
+
+
+def test_only_the_result_update_marks_its_event_as_progress(chat):
+    client, _, _ = chat
+    identity = submit(client)
+    run(identity)
+    with connection() as db:
+        events = db.execute("SELECT kind,payload FROM events WHERE payload->>'id'=%s ORDER BY id", (identity,)).fetchall()
+    marked = [e for e in events if e["payload"].get("progress")]
+    assert marked == [dict(kind="task.changed", payload=dict(id=identity, state="running", progress=True))]
+    assert "Teil" not in str(events) and "Synthetic answer" not in str(events)

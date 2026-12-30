@@ -1,7 +1,7 @@
 // Navigate through the app. Only the explicitly requested download may receive a sheet.
 async (page, capture) => {
   const origin=new URL(page.url()).origin;
-  let supported=true, waiting=false, target=null, checks=0, starts=0, sheets=0, notices=[], locations=false, toggles=0;
+  let cluster=false, supported=true, waiting=false, target=null, checks=0, starts=0, sheets=0, notices=[], locations=false, toggles=0;
   await page.addInitScript(()=>location.protocol!=='about:'&&localStorage.setItem('lumen-language',new URLSearchParams(location.search).get('lang')||'de'));
   await page.route('**/api/**',route=>{
     const req=route.request(), path=new URL(req.url()).pathname;
@@ -34,6 +34,7 @@ async (page, capture) => {
         }
         if(b.action==='confirm')target.confirmed=true;
         if(b.action==='run')starts++;
+        if(b.action==='cancel')target={...target,running:false,phase:'idle'};
         if(b.action==='policy'&&'locations' in b){
           if(b.revision!==target.revision||JSON.stringify(b.policy)!==JSON.stringify(target.policy))throw Error('The switch changed more');
           target.locations=b.locations;toggles++;
@@ -43,7 +44,7 @@ async (page, capture) => {
         }
         if(b.action==='remove')target=null;
       }
-      data={available:supported,waiting,targets:target?[target]:[],storage_locations:locations};
+      data={cluster,available:supported,waiting,targets:target?[target]:[],storage_locations:locations};
     }
     return route.fulfill({json:data});
   });
@@ -201,9 +202,36 @@ async (page, capture) => {
   await reviewed.click();
   await connect.click();
   await page.getByText('Wieder verbunden',{exact:true}).waitFor();
+  cluster=true;
+  target={...target,phase:'quota',policy:{...target.policy,enabled:true},running:false};
+  await page.goto(link);
+  await page.getByText("Gesamten Server sichern und mit Docker zurückholen",{exact:true}).waitFor();
+  await page.getByText(/frische Installation mit Docker\. In einem Cluster/).waitFor();
+  await page.getByText(/Kontingent/).waitFor();
+  await page.getByText(/Lumen versucht es erneut/).waitFor();
+  if(capture)await capture('cluster');
+  target={...target,policy:{...target.policy,enabled:false}};
+  await page.goto(link);
+  await page.getByText(/Kontingent/).waitFor();
+  if(await page.getByText(/Lumen versucht es erneut/).count())throw Error('Retry promised while paused');
+  target={...target,policy:{...target.policy,enabled:true},phase:'ready',failed:true,late:true,error:'Die Gerätesicherung läuft nicht auf dem Knoten von Lumen oder ist nicht bereit.'};
+  await page.goto(link);
+  await page.getByText(/Die Gerätesicherung läuft/).waitFor();
+  await page.getByText(/Die Sicherung ist überfällig/).waitFor();
+  supported=false;waiting=true;
+  await page.goto(link);
+  await page.getByText(/Der Update-Dienst antwortet gerade nicht/).waitFor();
+  await page.getByText(/Hilft das nicht, muss nachsehen, wer den Cluster betreut\./).waitFor();
+  if(await page.locator('.backup-page').getByText(/sudo|Docker/).count())throw Error('Local command in cluster');
+  supported=true;waiting=false;
+  target={...target,failed:false,late:false,phase:'db',running:true};
+  await page.goto(link);
+  await button('Sicherung abbrechen').click();
+  await button('Jetzt sichern').waitFor();
+  cluster=false;
   supported=false;
   await page.goto(link);
-  await page.getByText('Dieser Server sichert sich noch nicht selbst. Die Sicherung wird hier noch von Hand eingerichtet.').waitFor();
+  await page.getByText('Für die Serversicherung fehlt der Update-Dienst.').waitFor();
   if(await page.locator('.backup-page button').count())throw Error('Action without service');
   waiting=true;
   await page.goto(link);

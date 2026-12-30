@@ -162,7 +162,7 @@ fn containers<'a>(spec: &'a Value, list: &str) -> impl Iterator<Item = &'a Value
 }
 
 /// The images of a pod as far as they decide: the digest, so that a mirror that renames a registry changes nothing.
-fn images(spec: &Value) -> Vec<String> {
+pub(crate) fn images(spec: &Value) -> Vec<String> {
     containers(spec, "containers")
         .filter_map(|c| c["image"].as_str())
         .map(|image| digest_of(image).unwrap_or(image).to_owned())
@@ -192,7 +192,7 @@ fn live(pods: &Value) -> Vec<&Value> {
 }
 
 impl Runtime {
-    fn cluster(&self) -> &Cluster {
+    pub(crate) fn cluster(&self) -> &Cluster {
         self.cluster.as_ref().expect("cluster")
     }
 
@@ -370,7 +370,7 @@ impl Runtime {
     }
 
     /// What the API server says; it may be gone for a moment, so a read is tried three times.
-    async fn get(&self, what: &[&str]) -> Result<Value> {
+    pub(crate) async fn get(&self, what: &[&str]) -> Result<Value> {
         let args = [what, &["-o", "json"]].concat();
         for pause in [3, 10] {
             if let Ok(said) = self.kubectl("get", &args).await {
@@ -448,7 +448,7 @@ impl Runtime {
     }
 
     /// The pods a set or deployment selects.
-    async fn pods(&self, object: &Value) -> Result<Value> {
+    pub(crate) async fn pods(&self, object: &Value) -> Result<Value> {
         let selected = selector(&object["spec"]["selector"]["matchLabels"])?;
         self.get(&["pods", "-l", &selected]).await
     }
@@ -1182,6 +1182,36 @@ impl Runtime {
     }
 }
 
+pub(crate) fn installation(root: &Path, name: &str) -> Result<()> {
+    let proof = root.join(".lumen-install.json");
+    if !proof.exists() {
+        atomic(
+            &proof,
+            &serde_json::to_vec(&json!({"format": 1, "host_dir": root, "name": name}))?,
+        )?;
+    }
+    Ok(())
+}
+
+pub(crate) fn app_origin(spec: &Value) -> &str {
+    containers(spec, "containers")
+        .find(|c| c["name"] == "api")
+        .and_then(|api| containers(api, "env").find(|e| e["name"] == "LUMEN_ORIGIN"))
+        .and_then(|e| e["value"].as_str())
+        .unwrap_or_default()
+}
+
+pub(crate) fn context(name: String, namespace: String) -> Cluster {
+    Cluster {
+        name,
+        namespace,
+        origin: String::new(),
+        node: String::new(),
+        pull_secrets: Value::Null,
+        busy: Mutex::default(),
+    }
+}
+
 /// Everything `serve` does in a cluster before it answers anyone: set up its volume, say that it is ready once the
 /// cluster answers it, and wait for the lock of the one before. Kubernetes ends that one only when this one is ready.
 pub async fn take_over(
@@ -1191,13 +1221,7 @@ pub async fn take_over(
 ) -> Result<Runtime> {
     let name = std::env::var("LUMEN_UPDATER_NAME").context("LUMEN_UPDATER_NAME fehlt.")?;
     let namespace = fs::read_to_string("/var/run/secrets/kubernetes.io/serviceaccount/namespace")?;
-    let proof = root.join(".lumen-install.json");
-    if !proof.exists() {
-        atomic(
-            &proof,
-            &serde_json::to_vec(&json!({"format": 1, "host_dir": root, "name": name}))?,
-        )?;
-    }
+    installation(root, &name)?;
     let wanted = || Wanted {
         package: package.as_ref().map(Into::into),
         cluster: true,
@@ -1210,14 +1234,7 @@ pub async fn take_over(
     let pod = std::env::var("LUMEN_UPDATER_POD").context("LUMEN_UPDATER_POD fehlt.")?;
     let open = async || -> Result<Runtime> {
         let mut runtime = Runtime::open(root.to_path_buf())?;
-        runtime.cluster = Some(Cluster {
-            name: name.clone(),
-            namespace: namespace.trim().to_owned(),
-            origin: String::new(),
-            node: String::new(),
-            pull_secrets: Value::Null,
-            busy: Mutex::default(),
-        });
+        runtime.cluster = Some(context(name.clone(), namespace.trim().to_owned()));
         let own = runtime.get(&[&format!("pod/{pod}")]).await?;
         let image = containers(&own["spec"], "containers")
             .find(|c| c["name"] == "updater")
@@ -1236,13 +1253,7 @@ pub async fn take_over(
             .unwrap_or_default()
             .to_owned();
         cluster.pull_secrets = own["spec"]["imagePullSecrets"].clone();
-        // Read the existing web configuration even on an image-only upgrade.
-        cluster.origin = containers(&app["spec"]["template"]["spec"], "containers")
-            .find(|c| c["name"] == "web")
-            .and_then(|web| containers(web, "env").find(|e| e["name"] == "LUMEN_ORIGIN"))
-            .and_then(|e| e["value"].as_str())
-            .unwrap_or_default()
-            .to_owned();
+        cluster.origin = app_origin(&app["spec"]["template"]["spec"]).to_owned();
         Ok(runtime)
     };
     loop {
@@ -1253,12 +1264,24 @@ pub async fn take_over(
         tokio::time::sleep(Duration::from_secs(10)).await;
     }
     ready.store(true, Ordering::Relaxed);
-    let folder = root.to_path_buf();
-    let lock = tokio::task::spawn_blocking(move || process_lock(&folder)).await??;
-    configure(root, wanted())?;
+    let lock = claim_volume(root, wanted()).await?;
     let mut runtime = open().await?;
     runtime.process = Mutex::new(Some(lock));
     Ok(runtime)
+}
+
+async fn claim_volume(root: &Path, wanted: Wanted) -> Result<fs::File> {
+    let folder = root.to_path_buf();
+    let lock = tokio::task::spawn_blocking(move || process_lock(&folder)).await??;
+    // Only the owner of the volume may replace the previous pod's installation record.
+    if let Some(package) = &wanted.package {
+        let source = package.join("installed-release.json");
+        if source.try_exists()? {
+            atomic(&root.join("installed-release.json"), &fs::read(source)?)?;
+        }
+    }
+    configure(root, wanted)?;
+    Ok(lock)
 }
 
 #[cfg(test)]

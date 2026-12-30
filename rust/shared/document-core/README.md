@@ -59,8 +59,37 @@ recognition ran out of its time is said the same way with `"late": true`. The pa
 still read. Text files are decoded as UTF-8, as UTF-16 with a byte-order mark, and as Windows-1252 where
 bytes are not UTF-8. PDF pages are read from `<first page>`, counted from 0; a page whose text layer
 is missing or unreliable, or that is a scan under a few words, is drawn and recognised by
-Tesseract. Office files give one line per paragraph, table row, cell or slide paragraph with its
-place, then the text recognised in their embedded pictures. Pictures, also HEIC, AVIF and JPEG XL,
+Tesseract. Both `blocks pdf` and `pdf-cli text` list one entry per visible form widget
+in page annotation order. Each entry uses the PDF tooltip (TU) or field name (T) if available;
+a group's tooltip does not replace the names of its fields.
+The name may be a technical identifier that never appears on the printed page.
+Radio buttons and grouped checkboxes include their option when the PDF supplies one.
+If the appearance differs from the stored text, both are shown, visible text first.
+When the form requests new appearances, only the stored value is used; a button whose value
+names no state keeps the state it shows. Passwords are omitted.
+Pure XFA forms get a notice.
+
+The printed layer determines whether recognition runs, even on a page containing only fields.
+Recognition keeps visible answers beside scanned labels, provided the field chain is complete
+and contains no password flag. Descendants of password fields are excluded even when their
+parent links disagree. A value can occur in the recognised text and again in the form section.
+Desktop search and import use `pdf-cli text --ocr-plan` and `render --for-ocr`. When the additional
+entries would exceed `--characters`, the command returns the printed pages with a notice instead.
+If even the notice would exceed the limit it goes to standard error. Printed text over the limit
+still fails the import. If recognition pushes the result over the limit, import requests
+a smaller text budget and reuses the cached recognition with the new plan.
+Positioned words, ordinary page images, translation spans and PDF export do not use the form text.
+The private index check `blocks pdf-forms` reports only whether the PDF has widgets or XFA.
+It reads the structure without decoding page content or running recognition.
+
+Office files give located paragraphs, table rows, cells and slide text, then the text
+recognised in embedded pictures. Desktop search uses the same text, with formatted Excel
+values. OpenDocument headers and footers are drawn from page styles used by the body.
+The reader does not paginate, so the successor of a used page style counts as used. It also
+reads comments and Calc notes as notes, each slide header and footer declaration in use once and
+speaker notes linked from the slides. A damaged `styles.xml`, speaker-note page or Word header,
+footer or note part is left out of the reading; `replace` then changes nothing in that `.odt`
+or `.docx`. Pictures, also HEIC, AVIF and JPEG XL,
 are told by their first bytes and normalised by ImageMagick and `djxl`, up to 128 megapixels. A failure is the last line,
 `{"error": code, "detail": message}`, with exit code 1; the codes are `password_required`,
 `parser_unavailable`, `resource_limit` and `parse_failed`.
@@ -70,12 +99,18 @@ as `<scratch>/view.jpg`, at most 1600 pixels long and 90000 bytes large, and pri
 `{"width": ..., "height": ...}`. ImageMagick encodes the JPEG.
 
 `lumen-document replace <file>... --search <text> --replace <text> [--count-only] [--whole-paragraph]`
-changes text in `.docx` and `.odt` files (`src/replace.rs`; the files are named one by one, there is no
-recursion, no network and no patterns). The search runs over the text of a paragraph as it reads, not over
-the XML: a search that the text program split over several runs or spans is found, a tab or a run of spaces
-counts as one character each, a line break is never crossed, and a text box, a footnote or a table cell is
-a paragraph of its own. The parts read are the body, headers, footers, footnotes and endnotes of a `.docx`,
-and `content.xml` with `styles.xml` (where an `.odt` keeps its headers and footers); comments, tracked
+changes text in `.docx`, `.odt` and plain text files such as `.txt`, `.md` and `.csv`.
+Name each file separately. The search is literal and local. In text files a paragraph is a line.
+Only the matched bytes change. The byte-order mark and line endings stay intact.
+Valid UTF-8 takes precedence. Otherwise Windows-1252 punctuation identifies that encoding.
+Without such bytes the writer uses the shared Latin-1 range. The charset an XML or HTML
+file names for itself is kept. A file that is mostly UTF-8 with a few other bytes, or a
+replacement that cannot be encoded, leaves the original untouched.
+
+In Office files the search follows the text of each paragraph across runs or spans.
+Each tab and each space counts as one character. A match cannot cross a line break.
+A text box, a footnote or a table cell is a paragraph of its own. The parts read are the body, headers, footers, footnotes and endnotes of a `.docx`,
+and the body and active headers and footers of an `.odt` (`content.xml` and `styles.xml`). Comments, tracked
 deletions, field codes, attributes, metadata and every other entry are left alone. A hit takes the
 formatting of its first run; the other runs lose only the hit's characters, and a run that becomes empty
 stays in place. `--whole-paragraph` finds only a paragraph that is the search, apart from the spaces

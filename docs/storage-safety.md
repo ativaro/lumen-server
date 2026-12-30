@@ -21,10 +21,11 @@ No new daemon, queue, Redis, Docker socket or automatically provisioned disk.
   the reference transactionally. Never remove source bytes before that check.
 - New vault versions store only object location, length/hash and CAS metadata in
   PostgreSQL. Permissions, current-head atomicity, idempotence and rekey rules stay.
-- A target budget plus free-space reserve gate writes. Serialize writes sharing a
-  filesystem using PostgreSQL advisory locks, so simultaneous workers cannot reuse
-  the same free bytes. Refuse busy/full destinations rather than buffer unboundedly.
-  S3 uses a configured byte budget; physical free space is unknown.
+- A set target budget and the free-space reserve gate writes. Writers sharing a
+  filesystem take their room in turn under a PostgreSQL advisory lock, so they cannot reuse
+  the same free bytes; where the disk cannot hold the room for a file at once, the turn lasts
+  until the file is written. Refuse busy/full destinations rather than buffer unboundedly.
+  S3 has only its budget (100 GiB proposed at setup); physical free space is unknown.
 - Minimum reserve defaults to a tenth of the disk, at least 2 GiB and at most 10 GiB; admin can adjust. Usage/warning/full
   state is visible with no recursive filesystem scan. Never fallback to local.
 - Encryption is opt-in per target, default off (migration 062). When enabled, encrypt

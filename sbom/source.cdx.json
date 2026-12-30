@@ -6041,30 +6041,6 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:golang/github.com/rwcarlsen/goexif@v0.0.0-20190401172101-9e8deecbddbd",
-      "name": "github.com/rwcarlsen/goexif",
-      "version": "v0.0.0-20190401172101-9e8deecbddbd",
-      "purl": "pkg:golang/github.com/rwcarlsen/goexif@v0.0.0-20190401172101-9e8deecbddbd",
-      "licenses": [
-        {
-          "license": {
-            "id": "BSD-2-Clause"
-          }
-        }
-      ],
-      "properties": [
-        {
-          "name": "lumen:scope",
-          "value": "offline lumen-media photo processor"
-        },
-        {
-          "name": "lumen:go-module-integrity",
-          "value": "h1:CmH9+J6ZSsIjUK3dcGsnCnO41eRBOnY12zwkn5qVwgc="
-        }
-      ]
-    },
-    {
-      "type": "library",
       "bom-ref": "pkg:golang/golang.org/x/image@v0.45.0",
       "name": "golang.org/x/image",
       "version": "v0.45.0",
@@ -16025,7 +16001,6 @@
         "pkg:generic/mmproj-Qwen3-TTS-12Hz-1.7B-Base-Q8_0.gguf@ca27d74bc954b73dadab5b71ca265d87fc861a7c",
         "pkg:golang/stdlib@1.27.5",
         "pkg:golang/github.com/disintegration/imaging@v1.6.2",
-        "pkg:golang/github.com/rwcarlsen/goexif@v0.0.0-20190401172101-9e8deecbddbd",
         "pkg:golang/golang.org/x/image@v0.45.0",
         "pkg:golang/connectrpc.com/connect@v1.19.1",
         "pkg:golang/github.com/DefangLabs/secret-detector@v0.0.0-20260916192156-3e28d7ed64df",

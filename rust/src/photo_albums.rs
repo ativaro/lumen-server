@@ -19,7 +19,7 @@ use uuid::Uuid;
 /// The photo of an album item `m` as the app's album page counts it.
 macro_rules! shown {
     () => {
-        "f.family=m.family AND f.data_owner=m.data_owner AND f.current AND f.purpose='user' AND f.mime=ANY($1) AND NOT f.trashed AND f.folder_id=ANY(ARRAY(SELECT lumen_photo_folders()))"
+        concat!("f.family=m.family AND f.data_owner=m.data_owner AND f.current AND f.purpose='user' AND f.mime=ANY($1) AND NOT f.trashed AND f.folder_id=ANY(ARRAY(SELECT lumen_photo_folders())) AND ",include_str!("photo_tile.sql"))
     };
 }
 
@@ -52,12 +52,14 @@ pub async fn albums(
             return Err(ApiError(StatusCode::NOT_FOUND, "Album nicht gefunden."));
         }
     }
-    let rows = sqlx::query_scalar::<_, SqlJson<Value>>(include_str!("photo_album_page.sql"))
-        .bind(anchor)
-        .bind(mimes())
-        .bind(detail.is_some())
-        .fetch_all(tx.connection())
-        .await?;
+    let rows = sqlx::query_scalar::<_, SqlJson<Value>>(sqlx::AssertSqlSafe(
+        include_str!("photo_album_page.sql").replace("{tile}", crate::photo_catalog::TILE),
+    ))
+    .bind(anchor)
+    .bind(mimes())
+    .bind(detail.is_some())
+    .fetch_all(tx.connection())
+    .await?;
     let mut rows = rows
         .into_iter()
         .map(|v| file_read::public(v.0))
@@ -87,7 +89,7 @@ pub async fn collections(
     if tx.session.device.phone_like() {
         return Err(Error::Scope.into());
     }
-    let counts:SqlJson<Value>=sqlx::query_scalar("SELECT jsonb_build_object('library',count(*) FILTER(WHERE NOT f.trashed),'trash',count(*) FILTER(WHERE f.trashed),'favorites',count(*) FILTER(WHERE NOT f.trashed AND EXISTS(SELECT 1 FROM file_favorites v WHERE v.family=f.family))) FROM files f WHERE f.purpose='user' AND f.current AND f.mime=ANY($1) AND f.folder_id=ANY(ARRAY(SELECT lumen_photo_folders()))")
+    let counts:SqlJson<Value>=sqlx::query_scalar(concat!("SELECT jsonb_build_object('library',count(*) FILTER(WHERE NOT f.trashed),'trash',count(*) FILTER(WHERE f.trashed),'favorites',count(*) FILTER(WHERE NOT f.trashed AND EXISTS(SELECT 1 FROM file_favorites v WHERE v.family=f.family))) FROM files f WHERE f.purpose='user' AND f.current AND f.mime=ANY($1) AND f.folder_id=ANY(ARRAY(SELECT lumen_photo_folders())) AND ",include_str!("photo_tile.sql")))
         .bind(mimes()).fetch_one(tx.connection()).await?;
     Ok(Json(counts.0))
 }

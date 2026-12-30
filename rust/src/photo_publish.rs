@@ -43,6 +43,8 @@ struct Input {
     import_file: Option<Uuid>,
     #[serde(default)]
     permissions_revision: Option<i32>,
+    #[serde(default)]
+    continue_from: Option<Uuid>,
 }
 struct Output {
     file: File,
@@ -188,6 +190,11 @@ async fn preview(
         .filter(|n| *n > 0 && *n <= i64::from(i32::MAX))
         .ok_or(DAMAGED)?;
     let task_id = Uuid::parse_str(task["id"].as_str().ok_or(DAMAGED)?).map_err(|_| DAMAGED)?;
+    let task_id = if task["photo_background"] == true {
+        Uuid::new_v5(&task_id, source.as_bytes())
+    } else {
+        task_id
+    };
     let generation = task["generation"].as_i64().ok_or(DAMAGED)?;
     let previous = sqlx::query_scalar::<_, SqlJson<Value>>(
         "SELECT to_jsonb(p) FROM photos p WHERE file_id=$1",
@@ -304,7 +311,8 @@ async fn preview(
         }
         identities.push(id);
     }
-    sqlx::query("INSERT INTO photos(file_id,data_owner,thumbnail_id,preview_id,width,height,metadata,processor_version) VALUES($1,$2::text::lumen_data_owner,$3,$4,$5,$6,$7,1) ON CONFLICT(file_id) DO UPDATE SET thumbnail_id=excluded.thumbnail_id,preview_id=excluded.preview_id,width=excluded.width,height=excluded.height,metadata=excluded.metadata,processor_version=excluded.processor_version,processed_at=now()").bind(source).bind(owner.sql()).bind(identities[0]).bind(identities[1]).bind(width as i32).bind(height as i32).bind(SqlJson(&data)).execute(tx.connection()).await?;
+    crate::photo_capture::publish(tx, source, &mut data).await?;
+    sqlx::query("INSERT INTO photos(file_id,data_owner,thumbnail_id,preview_id,width,height,metadata,processor_version) VALUES($1,$2::text::lumen_data_owner,$3,$4,$5,$6,$7,2) ON CONFLICT(file_id) DO UPDATE SET thumbnail_id=excluded.thumbnail_id,preview_id=excluded.preview_id,width=excluded.width,height=excluded.height,metadata=excluded.metadata,processor_version=excluded.processor_version,processed_at=now()").bind(source).bind(owner.sql()).bind(identities[0]).bind(identities[1]).bind(width as i32).bind(height as i32).bind(SqlJson(&data)).execute(tx.connection()).await?;
     crate::drive_edit::event(tx, &owner, "photos.changed", json!({"id":source})).await
 }
 async fn edit(
@@ -642,6 +650,21 @@ async fn publish_with(db: &Database, input: Input) -> Result<Value, ApiError> {
     tx.photo_device_current(device, input.permissions_revision)
         .await?;
     cleanup_input(&input, &root)?;
+    if let Some(expected) = input.continue_from {
+        if expected != source
+            || task["photo_background"] != true
+            || !matches!(kind, "photo_process" | "photo_analyze")
+        {
+            return Err(DAMAGED);
+        }
+        if let Some(next) =
+            crate::photo_submit::advance(&mut tx, &task, source, input.task, input.generation)
+                .await?
+        {
+            tx.commit().await?;
+            return Ok(json!({"next":next}));
+        }
+    }
     let changed=sqlx::query("UPDATE tasks SET state='completed',result=$1,artifact_id=$2,updated=now(),revision=revision+1 WHERE id=$3 AND generation=$4 AND state='running' AND lease_until>clock_timestamp() RETURNING id").bind(result).bind(result_file).bind(input.task).bind(input.generation).fetch_optional(tx.connection()).await?.is_some();
     if !changed {
         return Err(ApiError(
@@ -718,6 +741,7 @@ pub(crate) async fn import_preview(
             models: None,
             import_file: Some(file),
             permissions_revision: None,
+            continue_from: None,
         },
     )
     .await?;

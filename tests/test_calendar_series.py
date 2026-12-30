@@ -346,3 +346,52 @@ def test_unrepresentable_calendar_times_fail_without_modifying_data():
     request["occurrence"] = "9999-12-31T23:59:59Z"
     assert client.patch(path + "/" + body["id"] + "/occurrence", json=request).status_code == 422
     assert client.get(path + "/" + body["id"]).json()["revision"] == 1
+
+
+def test_rename_from_a_moved_occurrence_keeps_the_weekly_clock():
+    client, _, path, body = series()
+    url = path + "/" + body["id"] + "/occurrence"
+    moved = dict(start="2026-10-28T10:00:00+01:00", end="2026-10-28T11:00:00+01:00")
+    assert client.patch(url, json=change(body, moved)).status_code == 200
+    edit = change(body, dict(**moved, id=str(uuid4()), repeat="weekly", recurrence=dict(count=3),
+                             title="New", reminder_minutes=12)) | dict(revision=2, scope="following")
+    assert client.patch(url, json=edit).status_code == 200
+    dates = sorted(occurrences(client, path), key=lambda e: e["start"])
+    assert [e["start"][:16] for e in dates] == [
+        "2026-10-20T09:00", "2026-10-28T10:00", "2026-11-03T09:00", "2026-11-10T09:00"
+    ]
+    assert dates[0]["title"] == body["title"]
+    assert all(e["title"] == "New" and e["reminder_minutes"] == 12 for e in dates[1:])
+
+
+def test_a_new_length_or_rhythm_from_a_moved_occurrence_holds_for_what_follows():
+    moved = dict(start="2026-10-28T10:00:00+01:00", end="2026-10-28T11:00:00+01:00")
+    for edit, later in [
+        (dict(end="2026-10-28T13:00:00+01:00"), ["10-28T10:00-13:00", "11-03T09:00-12:00", "11-10T09:00-12:00"]),
+        (dict(repeat="daily"), ["10-28T10:00-11:00", "10-29T10:00-11:00", "10-30T10:00-11:00"]),
+        (dict(repeat="monthly"), ["10-28T10:00-11:00", "11-28T10:00-11:00"]),
+    ]:
+        client, _, path, body = series()
+        url = path + "/" + body["id"] + "/occurrence"
+        assert client.patch(url, json=change(body, moved)).status_code == 200
+        new = dict(moved, id=str(uuid4()), repeat="weekly", recurrence=dict(count=3)) | edit
+        assert client.patch(url, json=change(body, new) | dict(revision=2, scope="following")).status_code == 200
+        dates = sorted(occurrences(client, path), key=lambda e: e["start"])
+        assert [e["start"][5:16] + "-" + e["end"][11:16] for e in dates[1:]] == later, edit
+
+
+def test_longer_days_from_a_moved_occurrence_keep_the_weekday():
+    client, _, path, body = series()
+    body = body | dict(id=str(uuid4()), title="Days", start="2026-10-20", end="2026-10-21")
+    assert client.post(path, json=body).status_code == 200
+    url = path + "/" + body["id"] + "/occurrence"
+    moved = dict(start="2026-10-28", end="2026-10-29")
+    request = change(body, moved) | dict(occurrence="2026-10-27")
+    assert client.patch(url, json=request).status_code == 200
+    new = dict(moved, id=str(uuid4()), repeat="weekly", recurrence=dict(count=3), end="2026-10-30")
+    request = change(body, new) | dict(revision=2, scope="following", occurrence="2026-10-27")
+    assert client.patch(url, json=request).status_code == 200
+    dates = sorted((e for e in occurrences(client, path) if e["title"] == "Days"), key=lambda e: e["start"])
+    assert [(e["start"], e["end"]) for e in dates[1:]] == [
+        ("2026-10-28", "2026-10-30"), ("2026-11-03", "2026-11-05"), ("2026-11-10", "2026-11-12")
+    ]

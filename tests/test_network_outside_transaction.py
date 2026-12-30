@@ -276,13 +276,9 @@ def test_context_files_waiting_for_the_file_store_take_no_write_place(destinatio
         gate["put"] = release
         sending = [pool.submit(send, number) for number in range(8)]
         try:
-            # One write at a time reaches a bucket; the seven others wait for their turn in the database.
-            assert arrived.acquire(timeout=10), "the file store was not asked"
-            with connection() as db:
-                queued, until = "SELECT count(*) AS n FROM pg_locks WHERE locktype='advisory' AND NOT granted AND database=(SELECT oid FROM pg_database WHERE datname=current_database())", time.monotonic() + 4
-                while db.execute(queued).fetchone()["n"] < 7:
-                    assert time.monotonic() < until, "the other writes did not queue"
-                    time.sleep(0.05)
+            # A bucket needs no turn: all eight wait at the file store at once.
+            for _ in devices:
+                assert arrived.acquire(timeout=10), "the file store was not asked"
             began = time.monotonic()
             made = writer.post("/api/documents", json=dict(kind="note", title="Frei", body="Text"), timeout=12)
             assert made.status_code == 200 and time.monotonic() - began < 2, (made.status_code, made.text)

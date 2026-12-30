@@ -572,6 +572,16 @@ def tool(arguments):
         sources_image(a.output, *a.tag)
 
 
+def write_package(archive, files):
+    with tarfile.open(archive, "w:gz") as output:
+        for name, data in files.items():
+            info = tarfile.TarInfo("lumen-server/" + name)
+            info.size = len(data)
+            info.mode = 0o755 if name in ("lumen", "updates") else 0o644
+            output.addfile(info, io.BytesIO(data))
+    return hashlib.sha256(archive.read_bytes()).hexdigest()
+
+
 def pack(destination, images, revision, release=None, root=ROOT, update_source=None):
     validate(images, revision)
     registry = images["api"].rsplit("/", 1)[0]
@@ -611,14 +621,21 @@ def pack(destination, images, revision, release=None, root=ROOT, update_source=N
     )
     files["release.json"] = (json.dumps(manifest, sort_keys=True, indent=2) + "\n").encode()
     archive = destination / ("lumen-server-" + revision[:12] + ".tar.gz")
-    with tarfile.open(archive, "w:gz") as output:
-        for name, data in files.items():
-            info = tarfile.TarInfo("lumen-server/" + name)
-            info.size = len(data)
-            info.mode = 0o755 if name in ("lumen", "updates") else 0o644
-            output.addfile(info, io.BytesIO(data))
-    checksum = hashlib.sha256(archive.read_bytes()).hexdigest()
+    checksum = write_package(archive, files)
+    # Published copies of install.sh accept exactly this one line, so no other file is listed here.
     (destination / "SHA256SUMS").write_text(checksum + "  " + archive.name + "\n")
+    # A signed Docker package can also be made without a channel or verification key.
+    # Only a complete release brings everything required to start the service in the chart.
+    if release and source_files:
+        chart = root / "deploy/charts/lumen-server"
+        contents = {name: (chart / name).read_bytes() for name in
+                    (".helmignore", "Chart.yaml", "README.md", "values.yaml", "values.schema.json")}
+        for path in sorted((chart / "templates").rglob("*")):
+            if path.is_file():
+                contents[path.relative_to(chart).as_posix()] = path.read_bytes()
+        contents.update(source_files)
+        contents["installed-release.json"] = files["installed-release.json"]
+        write_package(destination / "lumen-server-chart.tgz", contents)
     (destination / "release.json").write_bytes(files["release.json"])
     return dict(archive=str(archive), sha256=checksum, revision=revision, files=len(files))
 

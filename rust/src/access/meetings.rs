@@ -25,12 +25,12 @@ pub(crate) struct Invitation {
 /// that is one time, not all that were missed. Only while somebody can still call it off (who set it, as a member with an
 /// active account, or one who manages the group); else the series ends here, and its key is answered.
 async fn follows(conn: &mut PgConnection, meeting: Uuid) -> Result<Option<Uuid>, ApiError> {
-    type Row = (Uuid, Uuid, Uuid, String, i32, SqlJson<Value>, String);
-    let row: Option<Row> = sqlx::query_as("SELECT series,chat_id,created_by,title,link,rule,to_jsonb(starts)#>>'{}' FROM chat_meetings WHERE id=$1 AND rule IS NOT NULL")
+    type Row = (Uuid, Uuid, Uuid, SqlJson<Value>, String);
+    let row: Option<Row> = sqlx::query_as("SELECT series,chat_id,created_by,rule,to_jsonb(starts)#>>'{}' FROM chat_meetings WHERE id=$1 AND rule IS NOT NULL")
         .bind(meeting)
         .fetch_optional(&mut *conn)
         .await?;
-    let Some((series, chat, by, title, link, rule, starts)) = row else {
+    let Some((series, chat, by, rule, starts)) = row else {
         return Ok(None);
     };
     let held: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM chat_members m JOIN users u ON u.id=m.user_id AND u.active JOIN chats c ON c.id=m.chat_id WHERE m.chat_id=$1 AND (m.user_id=$2 OR c.kind='group' AND m.admin))")
@@ -48,23 +48,43 @@ async fn follows(conn: &mut PgConnection, meeting: Uuid) -> Result<Option<Uuid>,
     let Some(time) = calendar_recurrence::next(&rule.0, after.max(Timestamp::now()))? else {
         return Ok(None);
     };
-    // One time is ahead at any moment (`chat_meetings_ahead`): made already, nothing more happens.
-    sqlx::query("INSERT INTO chat_meetings(id,chat_id,created_by,title,starts,link,series,rule) VALUES($1,$2,$3,$4,$5::text::timestamptz,$6,$7,$8) ON CONFLICT DO NOTHING")
-        .bind(Uuid::new_v4())
-        .bind(chat)
-        .bind(by)
-        .bind(title)
-        .bind(time["start"].as_str())
-        .bind(link)
-        .bind(series)
-        .bind(rule)
-        .execute(&mut *conn)
-        .await?;
+    schedule(
+        conn,
+        meeting,
+        &rule.0,
+        time["start"].as_str().ok_or_else(crate::api::invalid)?,
+    )
+    .await?;
     Ok(None)
 }
 
+/// An earlier time can temporarily displace the one people already answered.
+/// Reuse that meeting, with its own membership-bound answers, when its time
+/// comes to the front again. The series still has exactly one open invitation.
+async fn schedule(
+    conn: &mut PgConnection,
+    previous: Uuid,
+    rule: &Value,
+    at: &str,
+) -> Result<Uuid, sqlx::Error> {
+    let found:Option<Uuid> = sqlx::query_scalar(
+        "UPDATE chat_meetings m SET rule=$2,ended=NULL,link=p.link FROM chat_meetings p
+         WHERE p.id=$1 AND m.series=p.series AND m.starts=$3::text::timestamptz
+           AND m.ended IS NOT NULL AND m.begun IS NULL AND m.rule->>'_waiting'='true' RETURNING m.id")
+        .bind(previous).bind(SqlJson(rule)).bind(at).fetch_optional(&mut *conn).await?;
+    if let Some(id) = found {
+        return Ok(id);
+    }
+    sqlx::query_scalar("INSERT INTO chat_meetings(id,chat_id,created_by,title,starts,link,series,rule)
+         SELECT $2,chat_id,created_by,title,$3::text::timestamptz,link,series,$4 FROM chat_meetings WHERE id=$1
+         ON CONFLICT DO NOTHING RETURNING id")
+        .bind(previous).bind(Uuid::new_v4()).bind(at).bind(SqlJson(rule))
+        .fetch_optional(conn).await.map(|id|id.unwrap_or(previous))
+}
+
 /// A time of a series begins: what told of the times before it is done with, also the word that one of them up to that
-/// day would not be (`meeting:{series}:{day}`). The word about a later day stays.
+/// day would not be (`meeting:{series}:{day}`) or that one was moved to a time that has come by now
+/// (`meeting:{series}:moved:{day}`). The word about a later day stays.
 async fn outdated(conn: &mut PgConnection, meeting: Uuid) -> Result<(), ApiError> {
     let row: Option<(Uuid, String, Option<String>)> = sqlx::query_as("SELECT series,to_jsonb(starts)#>>'{}',rule->>'timezone' FROM chat_meetings WHERE id=$1 AND series IS NOT NULL")
         .bind(meeting)
@@ -76,10 +96,11 @@ async fn outdated(conn: &mut PgConnection, meeting: Uuid) -> Result<(), ApiError
     let starts: Timestamp = starts.parse().map_err(|_| crate::api::invalid())?;
     let zone = TimeZone::get(zone.as_deref().unwrap_or("UTC")).unwrap_or(TimeZone::UTC);
     let day = starts.to_zoned_datetime(zone).date().to_string();
-    sqlx::query("WITH old AS (UPDATE notifications n SET read=true,resolved=true,push_pending=false WHERE NOT (n.read AND n.resolved) AND (n.source_key IN (SELECT 'meeting:'||m.id FROM chat_meetings m WHERE m.series=$1 AND m.id<>$2) OR n.source_key>'meeting:'||$1::text||':' AND n.source_key<='meeting:'||$1::text||':'||$3) RETURNING n.id,n.user_id) INSERT INTO events(data_owner,kind,payload) SELECT ROW(user_id,NULL)::lumen_data_owner,'notification.changed',jsonb_build_object('id',id) FROM old")
+    sqlx::query("WITH old AS (UPDATE notifications n SET read=true,resolved=true,push_pending=false WHERE NOT (n.read AND n.resolved) AND (n.source_key IN (SELECT 'meeting:'||m.id FROM chat_meetings m WHERE m.series=$1 AND m.id<>$2) OR n.source_key>'meeting:'||$1::text||':' AND n.source_key<='meeting:'||$1::text||':'||$3 OR n.source_key LIKE 'meeting:'||$1::text||':moved:%' AND (n.origin->>'moved')::timestamptz<=$4::text::timestamptz) RETURNING n.id,n.user_id) INSERT INTO events(data_owner,kind,payload) SELECT ROW(user_id,NULL)::lumen_data_owner,'notification.changed',jsonb_build_object('id',id) FROM old")
         .bind(series)
         .bind(meeting)
         .bind(day)
+        .bind(starts.to_string())
         .execute(&mut *conn)
         .await?;
     Ok(())
@@ -391,6 +412,64 @@ impl RequestTransaction {
             .execute(self.connection())
             .await?;
         Ok(due.map(|(title, starts, lasts)| (title, starts, lasts, unheld)))
+    }
+
+    /// Keep the answers on a displaced invitation. Only a time that actually
+    /// moves loses its answers, even if it was waiting behind another one.
+    pub(crate) async fn reschedule(
+        &mut self,
+        meeting: Uuid,
+        rule: &Value,
+        next: Timestamp,
+        current: Timestamp,
+        moved: Timestamp,
+    ) -> Result<Uuid, sqlx::Error> {
+        let displaced = current != next && current != moved;
+        sqlx::query("RESET ROLE").execute(self.connection()).await?;
+        let at = next.to_string();
+        sqlx::query(
+            "UPDATE chat_meetings m SET rule=NULL FROM chat_meetings p
+            WHERE p.id=$1 AND p.series=m.series AND m.rule->>'_waiting'='true'
+            AND m.starts=$2::text::timestamptz",
+        )
+        .bind(meeting)
+        .bind(moved.to_string())
+        .execute(self.connection())
+        .await?;
+        let returning: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM chat_meetings m JOIN chat_meetings p ON p.series=m.series
+             WHERE p.id=$1 AND m.rule->>'_waiting'='true' AND m.starts=$2::text::timestamptz)",
+        )
+        .bind(meeting)
+        .bind(&at)
+        .fetch_one(self.connection())
+        .await?;
+        if current == moved {
+            sqlx::query("DELETE FROM meeting_answers WHERE meeting_id=$1")
+                .bind(meeting)
+                .execute(self.connection())
+                .await?;
+        }
+        let id = if displaced || returning {
+            sqlx::query(
+                "UPDATE chat_meetings SET ended=clock_timestamp(),
+                rule=CASE WHEN $2 THEN rule||jsonb_build_object('_waiting',true) END
+                WHERE id=$1 AND begun IS NULL AND created_by=lumen_uid()",
+            )
+            .bind(meeting)
+            .bind(displaced)
+            .execute(self.connection())
+            .await?;
+            schedule(self.connection(), meeting, rule, &at).await?
+        } else {
+            sqlx::query("UPDATE chat_meetings SET rule=$2,starts=$3::text::timestamptz WHERE id=$1 AND begun IS NULL AND created_by=lumen_uid()")
+                .bind(meeting).bind(SqlJson(rule)).bind(at).execute(self.connection()).await?;
+            meeting
+        };
+        sqlx::query("SET LOCAL ROLE lumen_app")
+            .execute(self.connection())
+            .await?;
+        Ok(id)
     }
 
     /// Lock under the organizer's own rights before changing the protected start; the caller holds the meeting lock of

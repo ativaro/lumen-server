@@ -68,7 +68,7 @@ def test_first_listing_does_not_read_the_account_or_reload_the_task_for_each_too
         db.execute("""
             INSERT INTO tasks(id,actor_id,data_owner,title,prompt,idempotency_key,request_hash,conversation_id,state)
             SELECT id,%s,%s,'Synthetic','Synthetic',id::text,'synthetic',id,'completed'
-            FROM (SELECT gen_random_uuid() AS id FROM generate_series(1,512)) AS history
+            FROM (SELECT gen_random_uuid() AS id FROM generate_series(1,50000)) AS history
         """, (user["id"], user["data_owner"]))
         db.execute("ANALYZE tasks")
 
@@ -80,8 +80,9 @@ def test_first_listing_does_not_read_the_account_or_reload_the_task_for_each_too
 
     before = task_reads()
     assert tool_dispatch.listed(chat)
-    # Includes validation on both sides of the listing (35 reads in total).
-    # One scan or even a single task fetch per tool would exceed this budget.
+    # Includes validation on both sides of the listing (40 reads in total).
+    # One scan or even a single task fetch per tool would exceed this budget. The history is long enough that
+    # reading it whole is never the cheaper plan; for a few thousand rows PostgreSQL may well prefer that.
     assert 0 < task_reads() - before < 128
 
 

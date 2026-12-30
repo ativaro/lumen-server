@@ -43,7 +43,9 @@ def test_native_producer_is_globally_bounded_and_shares_python_receipts():
         upload(client, private_owner(user), "Next.png")
     assert produce()
     rows = attempts()
-    assert len(rows) == len({r["actor_id"] for r in rows}) == 2
+    from native_worker import step
+    limit = min(3, step("photos")["places"])
+    assert len(rows) == len({r["actor_id"] for r in rows}) == limit
     assert all(r["dismissed"] and r["kind"] == "photo_process" for r in rows)
     from task_oracle import NewTask
     from task_oracle import submit
@@ -53,11 +55,13 @@ def test_native_producer_is_globally_bounded_and_shares_python_receipts():
         assert replay["id"] == row["id"] and replay["request_hash"] == row["request_hash"]
     assert not produce()
     tick()
-    assert len(attempts()) == 2
+    assert len(attempts()) == limit
     for row in rows:
         execute(str(row["id"]))
-    assert produce()
-    assert len(attempts()) == 4
+    with connection() as db:
+        assert db.execute("SELECT count(*) AS n FROM photos").fetchone()["n"] == 2 * limit
+    assert produce() == (limit < 3)
+    assert len(attempts()) == limit + min(limit, 3-limit)
 
 
 def test_native_producer_honors_the_scheduler_lock_and_operator_hold(monkeypatch):

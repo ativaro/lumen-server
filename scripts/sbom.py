@@ -141,7 +141,6 @@ def main():
     # Photo command: only required modules, not historical go.mod-only sums.
     licenses = {
         "github.com/disintegration/imaging": "MIT",
-        "github.com/rwcarlsen/goexif": "BSD-2-Clause",
         "golang.org/x/image": "BSD-3-Clause",
     }
     sums = dict(

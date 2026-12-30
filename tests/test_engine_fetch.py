@@ -173,7 +173,7 @@ def test_a_run_waits_while_lumen_fetches_the_program_and_then_runs_to_its_end(
     profile.mkdir()
     spec = {"root": str(profile), "binary": str(server), "argv": [str(server), "--version"], "scope": {"network": True}}
     started = subprocess.run([str(native_worker.binary()), "isolate", json.dumps(spec)], capture_output=True, text=True,
-                             timeout=60, env={"HOME": str(profile), "PATH": "/usr/bin:/bin"})
+                             timeout=60, env={"HOME": str(profile), "TMPDIR": str(profile), "PATH": "/usr/bin:/bin"})
     assert started.returncode == 0 and PIN["version"] in started.stdout, started.stderr
 
 

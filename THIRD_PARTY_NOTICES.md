@@ -320,11 +320,11 @@ No GPL/AGPL dependency was added for this feature.
 
 ## Photo processing
 
-The offline `lumen-media` command makes JPEG/PNG thumbnails and reads EXIF data.
+The offline `lumen-media` command makes JPEG/PNG thumbnails. The isolated Rust raster process reads photo and video metadata with
+`nom-exif` 3.8.3 (MIT, see `licenses/media-tools/nom-exif-LICENSE`).
 
 Linked dependencies: Go 1.27.5 standard library (BSD-3-Clause),
 `github.com/disintegration/imaging` v1.6.2 (MIT),
-`github.com/rwcarlsen/goexif` v0.0.0-20190401172101-9e8deecbddbd (BSD-2-Clause),
 and `golang.org/x/image` v0.45.0 (BSD-3-Clause). Exact modules and checksums
 are in `media-tools/go.mod` and `go.sum`; original notices are supplied in
 `licenses/media-tools/`. The builder image is pinned in `deploy/Dockerfile`.

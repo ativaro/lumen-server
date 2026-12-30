@@ -1363,6 +1363,7 @@ async fn standing(
             'asked',c.decision_state IS NOT NULL,
             'held',coalesce(c.result->>'done'='false' AND jsonb_exists(c.result,'act'),false),
             'again',coalesce(a.id<>c.id,false),
+            'act',a.id,
             'stored',coalesce(
                 CASE WHEN c.confirmation->'effect' IS NULL THEN NULL WHEN ",
         crate::chat::taken_back!(),
@@ -1398,6 +1399,151 @@ async fn standing(
     .fetch_all(tx.connection())
     .await?;
     Ok(rows.into_iter().map(|row| row.0).collect())
+}
+
+/// Receipts of one attempt, including its parts. Keep the join on the
+/// indexed parent column for both the effect check and the history reader.
+macro_rules! attempt_calls {
+    ($id:literal) => {
+        concat!(
+            " CROSS JOIN LATERAL (SELECT ",
+            $id,
+            " UNION ALL SELECT id FROM tasks WHERE delegated_by=",
+            $id,
+            ") r JOIN assistant_tool_calls c ON c.task_id=r.id "
+        )
+    };
+}
+pub(crate) use attempt_calls;
+
+/// The tries at one request, as the CTE `attempts`: what `$seed` names, what that was rerun from and what was
+/// rerun from it.
+macro_rules! tries {
+    ($seed:literal) => {
+        concat!(
+            "attempts AS (",
+            $seed,
+            " UNION
+            SELECT o.id FROM attempts a JOIN tasks t ON t.id=a.id CROSS JOIN LATERAL (
+              SELECT t.rerun_of AS id UNION ALL SELECT id FROM tasks WHERE rerun_of=t.id
+            ) o WHERE o.id IS NOT NULL
+         )"
+        )
+    };
+}
+pub(crate) use tries;
+
+/// A repeat of the same request, not every turn of a conversation (which may
+/// contain unrelated wakes). Include other tries and their parts. A click may
+/// repeat a known effect. Neither a click nor the clock may repeat an unknown one.
+/// A call that started a part is none of its own: what the part did stands for itself (as in `standing`).
+pub(crate) async fn prior_write(
+    tx: &mut RequestTransaction,
+    task: Uuid,
+    name: &str,
+    arguments: &Value,
+    remote: Option<&str>,
+) -> Result<Option<(Value, bool)>, ApiError> {
+    let matches: Vec<(Uuid, bool)> = sqlx::query_as(concat!(
+        "WITH RECURSIVE me AS (
+            SELECT id, NOT manual_run AS automatic
+              FROM tasks WHERE id=(SELECT lumen_root($1)) AND rerun_of IS NOT NULL AND engine_trace ? 'arrived'
+         ), ",
+         tries!("SELECT id FROM me"),
+         " SELECT c.id,me.automatic FROM attempts a CROSS JOIN me",
+         attempt_calls!("a.id"),
+         "WHERE a.id<>me.id AND c.actor_id=lumen_uid() AND c.name=$2 AND c.arguments=$3
+           AND (c.source_revisions#>>'{_remote_mcp,request_hash}') IS NOT DISTINCT FROM $4::text
+           AND NOT EXISTS(SELECT 1 FROM tasks d WHERE d.delegated_by=c.task_id AND d.idempotency_key='subtask:'||c.id)"
+    ))
+    .bind(task)
+    .bind(name)
+    .bind(SqlJson(arguments))
+    .bind(remote)
+    .fetch_all(tx.connection())
+    .await?;
+    let Some(&(_, automatic)) = matches.first() else {
+        return Ok(None);
+    };
+    let ids: Vec<_> = matches.into_iter().map(|(id, _)| id).collect();
+    let mut done = None;
+    for row in standing(tx, &[], &ids).await? {
+        match left(&row) {
+            Some(UNCLEAR) => return Ok(Some((row["id"].clone(), true))),
+            Some(DONE | PARTLY) if automatic => done = Some((row["id"].clone(), false)),
+            _ => {}
+        }
+    }
+    Ok(done)
+}
+
+/// A call of one tool in an attempt at one request.
+pub(crate) struct Tried {
+    pub arguments: Value,
+    /// Whether it was carried out; `false` also in part (`PARTLY`, `failed`), and nothing where it may have been.
+    pub done: Option<bool>,
+    /// Made before the call that asks.
+    pub before: bool,
+}
+
+/// The calls of `name` in every attempt at the request of `task`: its run, those it tries again (`rerun_of`), follows
+/// (`parent_id`) or works for (`delegated_by`) and all that hang on these, whatever became of them. Oldest first,
+/// without the call `own` itself and those of which nothing stands. With the oldest of these runs, which all attempts
+/// share.
+pub(crate) async fn tried(
+    tx: &mut RequestTransaction,
+    task: Uuid,
+    name: &str,
+    own: Uuid,
+) -> Result<(Uuid, Vec<Tried>), ApiError> {
+    let runs: Vec<Uuid> = sqlx::query_scalar(
+        "WITH RECURSIVE family AS (
+            SELECT $1::uuid AS id
+            UNION
+            SELECT o.id FROM family f JOIN tasks t ON t.id=f.id CROSS JOIN LATERAL (
+                SELECT t.rerun_of AS id UNION ALL SELECT t.parent_id UNION ALL SELECT t.delegated_by
+                UNION ALL SELECT id FROM tasks WHERE rerun_of=t.id
+                UNION ALL SELECT id FROM tasks WHERE parent_id=t.id
+                UNION ALL SELECT id FROM tasks WHERE delegated_by=t.id
+            ) o WHERE o.id IS NOT NULL
+         )
+         SELECT t.id FROM family JOIN tasks t USING(id) WHERE t.actor_id=lumen_uid() ORDER BY t.created,t.id",
+    )
+    .bind(task)
+    .fetch_all(tx.connection())
+    .await?;
+    let own = json!(own);
+    let mut before = true;
+    let mut found = Vec::new();
+    for row in standing(tx, &runs, &[]).await? {
+        if row["id"] == own || row["act"] == own {
+            before = false;
+        } else if row["name"] == name
+            && let Some(state @ (DONE | PARTLY | UNCLEAR)) = left(&row)
+            && let Some(id) = row["id"].as_str().and_then(|id| id.parse::<Uuid>().ok())
+        {
+            found.push((id, state, before));
+        }
+    }
+    let ids: Vec<Uuid> = found.iter().map(|call| call.0).collect();
+    let mut said: HashMap<Uuid, (SqlJson<Value>, bool)> = sqlx::query_as::<_, (Uuid, SqlJson<Value>, bool)>(
+        "SELECT id,arguments,coalesce(jsonb_exists(result,'failed'),false) FROM assistant_tool_calls WHERE id=ANY($1) AND actor_id=lumen_uid()",
+    )
+    .bind(&ids)
+    .fetch_all(tx.connection())
+    .await?
+    .into_iter()
+    .map(|(id, arguments, failed)| (id, (arguments, failed)))
+    .collect();
+    let calls = found.into_iter().filter_map(|(id, state, before)| {
+        let (arguments, failed) = said.remove(&id)?;
+        Some(Tried {
+            arguments: arguments.0,
+            done: (state != UNCLEAR).then_some(state == DONE && !failed),
+            before,
+        })
+    });
+    Ok((runs.first().copied().unwrap_or(task), calls.collect()))
 }
 
 /// For the reader of receipts: what became of those of `calls` that stored something for her or asked her.

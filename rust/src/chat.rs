@@ -654,7 +654,9 @@ pub async fn show(
     // What she asked Lumen from here, with how far it is: the newest 20 of her own conversation, of what stands under
     // questions in the chat and of the jobs, and whatever waits for her yes however old. Nobody else is told. Its words and its answer only where
     // the session may read her conversations (`tasks`); a device with `chat` alone learns that there is a run, and how many
-    // steps and proposed changes wait for her yes (`waiting`), which only a session with `tasks` can answer. `proposals`: how
+    // steps and proposed changes wait for her yes (`waiting`), which only a session with `tasks` can answer. `result` is the
+    // answer of a finished run and of no other: a page left open over an update shows it as one. The text a run has written
+    // and did not finish is `written`. `proposals`: how
     // many changes the run proposed, decided or not (the rows of `proposal_api::listing`, before it leaves out what this
     // device may not read), so that the page asks for them
     // only where there are some; `sent`: a message of Lumen stands in a
@@ -670,7 +672,7 @@ pub async fn show(
     // window of the desktop), `retried` once one was.
     let repeats = tasks && !matches!(tx.session.device, Device::Desktop { .. });
     let runs: Vec<SqlJson<Value>> = sqlx::query_scalar(concat!(
-        "SELECT jsonb_build_object('task',t.id,'key',substr(t.idempotency_key,6),'message',r.message_id,'created',r.created,'state',t.state,'error',t.error,'result',CASE WHEN $2 AND t.state='completed' THEN t.result END,'question',CASE WHEN $2 AND r.message_id IS NULL AND t.routine_id IS NULL AND NOT coalesce((t.engine_trace->>'woken')::boolean,false) THEN CASE WHEN char_length(t.prompt)>2000 THEN regexp_replace(left(t.prompt,2000),'\\n\\n\\([^\\n]*$','')||'…' ELSE t.prompt END END,'steps',CASE WHEN $2 THEN (SELECT count(*) FROM acts a WHERE a.task_id=t.id) END,'waiting',(SELECT count(*) FROM acts a WHERE a.task_id=t.id AND a.state='proposed' AND a.expires>now())+(SELECT count(*) FROM proposals p WHERE p.task_id=t.id AND p.state='pending' AND p.expires>now() AND NOT p.before ? 'direct_memory'),'proposals',CASE WHEN $2 THEN (SELECT count(*) FROM proposals p WHERE p.task_id=t.id AND NOT p.before ? 'direct_memory' AND NOT (p.state='applied' AND p.title='' AND p.body='' AND p.before='{}')) END,'sent',EXISTS(SELECT 1 FROM chat_messages s JOIN assistant_tool_calls c ON c.id=s.client_key WHERE c.task_id=t.id AND s.sender_id=lumen_uid() AND s.lumen),'marked',(SELECT jsonb_agg(jsonb_build_object('chat',k.chat_id,'message',k.message_id)) FROM assistant_tool_calls c CROSS JOIN LATERAL jsonb_array_elements_text(c.confirmation->'effect'->'marked') x JOIN chat_marks k ON k.message_id=x.value::uuid AND k.added_by=lumen_uid() AND k.label=c.confirmation->'effect'->>'label' WHERE c.task_id=t.id AND c.decision_state='queued'),'revision',CASE WHEN $3 AND (t.state IN ('failed','cancelled','interrupted') OR t.state='paused' AND t.routine_id IS NULL) AND NOT lumen_wrote_text(t) THEN t.revision END,'retried',EXISTS(SELECT 1 FROM tasks n JOIN chat_runs x ON x.task_id=n.id WHERE n.rerun_of=t.id AND x.chat_id=r.chat_id AND NOT n.dismissed),'waits_for_part',",
+        "SELECT jsonb_build_object('task',t.id,'key',substr(t.idempotency_key,6),'message',r.message_id,'created',r.created,'state',t.state,'error',t.error,'result',CASE WHEN $2 AND t.state='completed' THEN t.result END,'written',CASE WHEN $2 AND t.state<>'completed' AND t.result<>'' THEN t.result END,'question',CASE WHEN $2 AND r.message_id IS NULL AND t.routine_id IS NULL AND NOT coalesce((t.engine_trace->>'woken')::boolean,false) THEN CASE WHEN char_length(t.prompt)>2000 THEN regexp_replace(left(t.prompt,2000),'\\n\\n\\([^\\n]*$','')||'…' ELSE t.prompt END END,'steps',CASE WHEN $2 THEN (SELECT count(*) FROM acts a WHERE a.task_id=t.id) END,'waiting',(SELECT count(*) FROM acts a WHERE a.task_id=t.id AND a.state='proposed' AND a.expires>now())+(SELECT count(*) FROM proposals p WHERE p.task_id=t.id AND p.state='pending' AND p.expires>now() AND NOT p.before ? 'direct_memory'),'proposals',CASE WHEN $2 THEN (SELECT count(*) FROM proposals p WHERE p.task_id=t.id AND NOT p.before ? 'direct_memory' AND NOT (p.state='applied' AND p.title='' AND p.body='' AND p.before='{}')) END,'sent',EXISTS(SELECT 1 FROM chat_messages s JOIN assistant_tool_calls c ON c.id=s.client_key WHERE c.task_id=t.id AND s.sender_id=lumen_uid() AND s.lumen),'marked',(SELECT jsonb_agg(jsonb_build_object('chat',k.chat_id,'message',k.message_id)) FROM assistant_tool_calls c CROSS JOIN LATERAL jsonb_array_elements_text(c.confirmation->'effect'->'marked') x JOIN chat_marks k ON k.message_id=x.value::uuid AND k.added_by=lumen_uid() AND k.label=c.confirmation->'effect'->>'label' WHERE c.task_id=t.id AND c.decision_state='queued'),'revision',CASE WHEN $3 AND (t.state IN ('failed','cancelled','interrupted') OR t.state='paused' AND t.routine_id IS NULL) AND NOT lumen_wrote_text(t) THEN t.revision END,'retried',EXISTS(SELECT 1 FROM tasks n JOIN chat_runs x ON x.task_id=n.id WHERE n.rerun_of=t.id AND x.chat_id=r.chat_id AND NOT n.dismissed),'waits_for_part',",
         crate::task_read::waits_for_part!("t"),
         ")||jsonb_build_object('attachments',CASE WHEN $2 AND r.message_id IS NULL AND t.routine_id IS NULL AND NOT coalesce((t.engine_trace->>'woken')::boolean,false) THEN jsonb_path_query_array(t.attachments,'$[*].title') END,'aside',r.aside,'followed',EXISTS(SELECT 1 FROM tasks n WHERE n.parent_id=t.id),'job',CASE WHEN t.routine_id IS NOT NULL AND (r.aside OR NOT coalesce((t.engine_trace->>'woken')::boolean,false)) THEN t.title END,'about',r.about,'engine_trace',jsonb_build_object('provider',jsonb_build_object('state',t.engine_trace#>>'{provider,state}'))||CASE WHEN jsonb_exists(t.engine_trace,'shortened') THEN jsonb_build_object('shortened',true) ELSE '{}'::jsonb END,'woken',coalesce((t.engine_trace->>'woken')::boolean,false),'done',CASE WHEN $2 THEN EXISTS(SELECT 1 FROM acts a WHERE a.task_id IN (t.id,CASE WHEN t.idempotency_key LIKE '%:allowed' THEN t.parent_id END) AND a.state='done') OR EXISTS(SELECT 1 FROM proposals p WHERE p.task_id IN (t.id,CASE WHEN t.idempotency_key LIKE '%:allowed' THEN t.parent_id END) AND p.state='applied' AND NOT p.before ? 'direct_memory' AND NOT (p.title='' AND p.body='' AND p.before='{}')) END,'cards',CASE WHEN $2 THEN coalesce((SELECT jsonb_agg(jsonb_build_object('id',c.id,'created',c.created,'title',left(c.confirmation->>'title',200),'effect',c.confirmation->'effect','sent',(SELECT jsonb_build_object('chat',s.chat_id,'message',s.id) FROM chat_messages s WHERE s.client_key=c.id AND s.sender_id=lumen_uid() AND s.lumen AND s.withdrawn IS NULL),'state',CASE WHEN c.decision_state='pending' THEN 'proposed' WHEN ",
         taken_back!(),
@@ -684,13 +686,20 @@ pub async fn show(
         .fetch_all(tx.connection())
         .await?;
     // A browser fetches other chats, including their private runs, before they are on screen.
-    // The native phone still reports its own results on fetch.
+    // The native phone still reports its own results on fetch. Don't report an answer that
+    // only finished between the read above and the state check in notifications::shown.
     if tasks
         && matches!(tx.session.device, Device::Mobile(_))
         && !headers.contains_key("x-lumen-account")
     {
         let ran: Vec<Uuid> = runs
             .iter()
+            .filter(|run| {
+                matches!(
+                    run.0["state"].as_str(),
+                    Some("completed" | "failed" | "interrupted" | "waiting_approval")
+                )
+            })
             .filter_map(|run| run.0["task"].as_str()?.parse().ok())
             .collect();
         crate::notifications::shown(&mut tx, &ran, false).await?;
@@ -1391,7 +1400,7 @@ async fn settle(tx: &mut RequestTransaction, chat: Uuid, what: Settle) -> Result
          WHERE user_id=lumen_uid() AND NOT (read AND resolved) AND (
             (source_key=$1 AND NOT EXISTS(SELECT 1 FROM waiting))
             OR (NOT $5 AND source_key=$2 AND NOT EXISTS(SELECT 1 FROM waiting WHERE named))
-            OR ($5 AND origin->>'kind'='chat' AND origin->>'id'=$4::uuid::text AND source_key LIKE 'meeting:'||(origin->>'meeting')||'%')
+            OR ($5 AND origin->>'kind'='chat' AND origin->>'id'=$4::uuid::text AND source_key LIKE 'meeting:%')
          ) RETURNING id"))
         .bind(format!("chat:{chat}"))
         .bind(format!("chat:{chat}:mention"))

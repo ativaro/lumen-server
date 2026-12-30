@@ -16,7 +16,7 @@ Check that `docker compose version` works. The old `docker-compose` is not enoug
 ## Server backup
 
 On Docker, use **Settings → Administration → Server backup** to set up off-site copies.
-To [restore a server](../../docs/server-recovery.md), open the setup link on an empty installation before creating an account. Keep using your current backup method on Kubernetes.
+To [restore a server](../../docs/server-recovery.md), open the setup link on an empty installation before creating an account. Server backups omit `.env`, so on the replacement server reapply `LUMEN_STORAGE_ROOTS` for NAS folders and `LUMEN_STORAGE_S3_ORIGINS` for buckets that remain in use. On Kubernetes without the update service, keep using your current backup method. The release package includes that service and Server backup, see the [Helm chart guide](../charts/lumen-server/README.md).
 
 ## Updates through Lumen
 

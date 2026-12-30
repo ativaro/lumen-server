@@ -127,7 +127,7 @@ pub async fn files(
             ));
         }
     }
-    let rows:Vec<SqlJson<Value>>=sqlx::query_scalar(r#"SELECT (to_jsonb(f)-'data_owner'-'owner_user_id'-'owner_project_id') || jsonb_build_object(
+    let rows:Vec<SqlJson<Value>>=sqlx::query_scalar(r#"SELECT (to_jsonb(f)-'data_owner'-'owner_user_id'-'owner_project_id'-'taken') || jsonb_build_object(
         'can_write',coalesce(lumen_data_role(f.data_owner) IN ('manager','editor'),false) OR f.family IN(SELECT family FROM lumen_drive_shared_families(true)),
         'favorite',EXISTS(SELECT 1 FROM file_favorites v WHERE v.family=f.family AND v.user_id=lumen_uid()))
         FROM files f WHERE ($1::uuid IS NULL OR data_owner=ROW($1,$2)::lumen_data_owner) AND purpose='user' AND current AND trashed=$3

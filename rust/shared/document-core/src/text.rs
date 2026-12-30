@@ -212,10 +212,27 @@ impl Rect {
 
 /// A PDF rectangle with a positive size.
 pub(crate) fn rectangle(value: &Value) -> Outcome<Rect> {
+    read_rect(value, false)
+}
+
+/// Annotation rectangles can give either pair of opposite corners.
+pub(crate) fn widget_rectangle(value: &Value) -> Outcome<Rect> {
+    read_rect(value, true)
+}
+
+fn read_rect(value: &Value, unordered: bool) -> Outcome<Rect> {
     let Some(corners) = value.array() else {
         return bad("Ungültiges PDF-Rechteck.");
     };
-    let c = numbers(corners, Some(4))?;
+    let mut c = numbers(corners, Some(4))?;
+    if unordered {
+        if c[0] > c[2] {
+            c.swap(0, 2);
+        }
+        if c[1] > c[3] {
+            c.swap(1, 3);
+        }
+    }
     if c[2] <= c[0] || c[3] <= c[1] {
         return bad("Leeres PDF-Rechteck.");
     }
@@ -1619,7 +1636,29 @@ struct State {
     scale: f64,
     leading: f64,
     rise: f64,
+    // Printed layers include invisible OCR text. Widget appearances only count painted text.
+    painted: Option<bool>,
 }
+
+impl State {
+    fn start(collecting: bool) -> Self {
+        State {
+            fill: [0.0; 3],
+            fill_space: collecting.then_some(crate::render::Space::Gray),
+            ctm: Matrix::IDENTITY,
+            font: None,
+            size: 0.0,
+            charspace: 0.0,
+            wordspace: 0.0,
+            scale: 1.0,
+            leading: 0.0,
+            rise: 0.0,
+            painted: None,
+        }
+    }
+}
+
+pub(crate) const MAX_CHARACTERS: usize = 500_000;
 
 pub struct Page<'d> {
     document: &'d Document,
@@ -1773,21 +1812,36 @@ impl<'d> Page<'d> {
             _ => Rc::new(Dict::new()),
         };
         let content = document.contents(index)?;
-        let state = State {
-            fill: [0.0; 3],
-            fill_space: None,
-            ctm: Matrix::IDENTITY,
-            font: None,
-            size: 0.0,
-            charspace: 0.0,
-            wordspace: 0.0,
-            scale: 1.0,
-            leading: 0.0,
-            rise: 0.0,
-        };
-        page.interpret(&content, &resources, &mut Vec::new(), 0, state)?;
+        page.interpret(
+            &content,
+            &resources,
+            &mut Vec::new(),
+            0,
+            State::start(page.collecting),
+        )?;
         let words = page.build()?;
         Ok((width, height, words, page.image_area))
+    }
+
+    /// One normal widget appearance. Reuse fonts and the operation and character budgets
+    /// across the page's widgets, but never let a broken stream affect the next widget.
+    pub(crate) fn appearance(
+        &mut self,
+        stream: &Rc<Stream>,
+        resources: &Rc<Dict>,
+    ) -> Outcome<String> {
+        self.characters.clear();
+        self.hidden = 0;
+        let mut state = State::start(false);
+        state.painted = Some(true);
+        self.form(stream, resources, &mut Vec::new(), 0, &state)?;
+        // These words are already in line order. Field values occupy a single output line.
+        let words = self.build()?;
+        Ok(words
+            .iter()
+            .map(|w| w.text.as_str())
+            .collect::<Vec<_>>()
+            .join(" "))
     }
 
     /// The page's text-showing operations with their style, and how many images it draws.
@@ -1800,19 +1854,13 @@ impl<'d> Page<'d> {
             _ => Rc::new(Dict::new()),
         };
         let content = document.contents(index)?;
-        let state = State {
-            fill: [0.0; 3],
-            fill_space: Some(crate::render::Space::Gray),
-            ctm: Matrix::IDENTITY,
-            font: None,
-            size: 0.0,
-            charspace: 0.0,
-            wordspace: 0.0,
-            scale: 1.0,
-            leading: 0.0,
-            rise: 0.0,
-        };
-        page.interpret(&content, &resources, &mut Vec::new(), 0, state)?;
+        page.interpret(
+            &content,
+            &resources,
+            &mut Vec::new(),
+            0,
+            State::start(page.collecting),
+        )?;
         Ok((page.spans, page.images))
     }
 
@@ -2006,7 +2054,7 @@ impl<'d> Page<'d> {
                 h: font.ascent - font.descent,
             };
             self.character_units += glyph.text.chars().count();
-            if self.character_units > 500_000 {
+            if self.character_units > MAX_CHARACTERS {
                 return bad("Zu viele PDF-Textzeichen auf einer Seite.");
             }
             if self.collecting {
@@ -2016,7 +2064,7 @@ impl<'d> Page<'d> {
                     letters.push_str(&glyph.text);
                 }
             }
-            if self.hidden == 0 {
+            if self.hidden == 0 && state.painted != Some(false) {
                 let upright = glyph_transform.then(to_normal).then(straight);
                 let mut area = upright.map_rect(rect);
                 // A slanted glyph leans over its neighbours; along the line it is only as wide as its
@@ -2233,7 +2281,11 @@ impl<'d> Page<'d> {
                     if a.len() != 1 {
                         return bad("Ungültiger PDF-Textmodus.");
                     }
-                    if integer(&a[0], 0, 7)? >= 4 {
+                    let mode = integer(&a[0], 0, 7)?;
+                    if let Some(painted) = &mut state.painted {
+                        *painted = mode != 3;
+                    }
+                    if mode >= 4 {
                         return unsupported("PDF-Text-Clipping noch nicht unterstützt.");
                     }
                 }

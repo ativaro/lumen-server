@@ -80,10 +80,59 @@ fn problems(row: &Value, online: bool, now: i64) -> Vec<(&'static str, &'static 
 
 // This projection stays readable if the service or the remote store goes
 // away. It contains no credentials, storage paths or individual filenames.
-pub(super) async fn notify(db: &Database, online: bool) -> Result<(), ApiError> {
+pub(super) async fn notify(db: &Database, mut online: bool) -> Result<(), ApiError> {
     let Some(dir) = socket().parent().map(PathBuf::from) else {
         return Ok(());
     };
+    // With TCP the application and the updater do not share a disk. Keep just the public
+    // notification fields beside the maintenance mark, also when the service goes offline.
+    let mut current = None;
+    if online && service_address().is_some() {
+        let status = exchange(json!({"action":"backup","request":{"action":"status"}}))
+            .await
+            .ok();
+        if let Some(rows) = status.as_ref().and_then(|s| s["targets"].as_array()) {
+            tokio::fs::create_dir_all(&dir)
+                .await
+                .map_err(|_| UNREACHABLE)?;
+            let mut names = std::collections::HashSet::new();
+            for row in rows {
+                let id = row["id"]
+                    .as_str()
+                    .filter(|id| id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+                    .ok_or(UNREACHABLE)?;
+                let mut note = json!({});
+                for key in [
+                    "name",
+                    "enabled",
+                    "next",
+                    "failed",
+                    "untidy",
+                    "gaps",
+                    "damaged",
+                    "probe_failed",
+                    "warn_at",
+                ] {
+                    note[key] = row[key].clone();
+                }
+                let file = dir.join(format!("backup-{id}.json"));
+                let data = note.to_string();
+                if tokio::fs::read_to_string(&file).await.ok().as_ref() != Some(&data) {
+                    let temp = file.with_extension(uuid::Uuid::new_v4().to_string());
+                    tokio::fs::write(&temp, data)
+                        .await
+                        .map_err(|_| UNREACHABLE)?;
+                    tokio::fs::rename(temp, file)
+                        .await
+                        .map_err(|_| UNREACHABLE)?;
+                }
+                names.insert(id.to_owned());
+            }
+            current = Some(names);
+        } else {
+            online = false;
+        }
+    }
     let Ok(mut files) = tokio::fs::read_dir(dir).await else {
         return Ok(());
     };
@@ -98,6 +147,12 @@ pub(super) async fn notify(db: &Database, online: bool) -> Result<(), ApiError> 
         else {
             continue;
         };
+        if current.as_ref().is_some_and(|names| !names.contains(id)) {
+            tokio::fs::remove_file(file.path())
+                .await
+                .map_err(|_| UNREACHABLE)?;
+            continue;
+        }
         if let Ok(data) = tokio::fs::read(file.path()).await
             && let Ok(row) = serde_json::from_slice::<Value>(&data)
         {

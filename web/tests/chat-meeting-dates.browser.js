@@ -85,9 +85,9 @@ async (page, screenshot) => {
       await dialog.waitFor();
       assert((await dialog.innerText()).includes(w.hint), 'The dialog explains calendar feedback: ' + await dialog.innerText());
       await dialog.getByRole('textbox').first().fill(w.title);
-      // Today in the evening, so it stands in the month the calendar opens with on any day of the year (the mock takes any time).
+      // Late today, so it stands in the month the calendar opens with on any day of the year and has not begun whenever this runs (the mock takes any time).
       const day = new Date(), pad = number => String(number).padStart(2, '0');
-      await dialog.locator('input[name=starts]').fill(`${day.getFullYear()}-${pad(day.getMonth() + 1)}-${pad(day.getDate())}T18:00`);
+      await dialog.locator('input[name=starts]').fill(`${day.getFullYear()}-${pad(day.getMonth() + 1)}-${pad(day.getDate())}T23:59`);
       await dialog.getByRole('button', { name: w.set, exact: true }).click();
       if (size.width === 1280) await dialog.waitFor({ state: 'detached', timeout: 4000 });
       else {

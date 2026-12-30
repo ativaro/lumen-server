@@ -218,7 +218,7 @@ fn running_pods(world: &Value, app: &str) -> Vec<Value> {
 }
 
 /// A real `psql` in the container the world names; `None` without one.
-fn real_psql(world: &Value, args: &[String], input: &[u8]) -> Option<(i32, String, String)> {
+fn postgres_output(world: &Value, args: &[String], input: &[u8]) -> Option<std::process::Output> {
     let container = world["postgres"].as_str()?;
     let mut child = std::process::Command::new("/usr/bin/docker")
         .args(["exec", "-i", container])
@@ -230,10 +230,13 @@ fn real_psql(world: &Value, args: &[String], input: &[u8]) -> Option<(i32, Strin
         .spawn()
         .unwrap();
     let _ = child.stdin.take().unwrap().write_all(input);
-    let output = child.wait_with_output().unwrap();
+    child.wait_with_output().ok()
+}
+fn real_psql(world: &Value, args: &[String], input: &[u8]) -> Option<(i32, String, String)> {
+    let output = postgres_output(world, args, input)?;
     Some((
         output.status.code().unwrap_or(1),
-        String::from_utf8_lossy(&output.stdout).into(),
+        String::from_utf8(output.stdout).unwrap(),
         String::from_utf8_lossy(&output.stderr).into(),
     ))
 }
@@ -273,10 +276,7 @@ fn database(world: &mut Value, command: &[String], input: &[u8]) -> (i32, String
         (command[n - 2].clone(), command[n - 1].clone())
     } else {
         let named = command.last().unwrap().strip_prefix("booking=").unwrap();
-        (
-            String::from_utf8_lossy(input).into_owned(),
-            named.to_owned(),
-        )
+        (String::from_utf8(input.to_vec()).unwrap(), named.to_owned())
     };
     let step = if sql.contains("CREATE DATABASE") {
         2
@@ -669,6 +669,28 @@ fn stand_in() {
         .as_array_mut()
         .unwrap()
         .push(json!({"verb": verb, "writes": writes, "args": args[2..].join(" ")}));
+    // A custom-format dump and its restore are binary pipes.
+    if verb == "exec" && world["live"] == true && args[2] == "-i" && args[3] == "synthetic-db-0" {
+        let cmd = &args[args.iter().position(|v| v == "--").unwrap() + 1..];
+        if cmd[0] != "df" {
+            let output = postgres_output(&world, cmd, &input).unwrap();
+            write_world(&dir, &world);
+            if cmd[0] == "pg_dump" && fs::remove_file(dir.join("interrupt")).is_ok() {
+                assert!(output.status.success() && output.stdout.starts_with(b"PGDMP"));
+                fs::write(dir.join("out"), &output.stdout[..output.stdout.len() / 2]).unwrap();
+                fs::write(dir.join("code"), "partial\n").unwrap();
+            } else {
+                fs::write(dir.join("out"), output.stdout).unwrap();
+                fs::write(dir.join("err"), output.stderr).unwrap();
+                fs::write(
+                    dir.join("code"),
+                    format!("{}\n", output.status.code().unwrap_or(1)),
+                )
+                .unwrap();
+            }
+            return;
+        }
+    }
     let (mut code, mut out, mut err) = if world["dead"] == true || world["die_before"] == n {
         if world["die_before"] == n {
             world["dead"] = json!(true);
@@ -699,7 +721,8 @@ fn stand_in() {
                     .push(json!(format!("{verb} without own claim")));
             }
         }
-        answer_call(&mut world, &verb, &args[2..], &input)
+        night::reply(&dir, &mut world, &verb, &args[2..], &input)
+            .unwrap_or_else(|| answer_call(&mut world, &verb, &args[2..], &input))
     };
     if ["die_before", "die_after", "lose"]
         .iter()
@@ -775,7 +798,24 @@ fn installation(name: &str) -> PathBuf {
         fs::create_dir_all(dir.join(folder)).unwrap();
     }
     let script = format!(
-        "#!/bin/sh\ncd '{dir}' || exit 9\nprintf '%s\\0' \"$@\" > args\ncat > stdin\nrm -f code\nFAKE_CLUSTER='{dir}' '{exe}' --exact cluster::tests::stand_in --test-threads=1 >harness.log 2>&1\nread code < code || exit 9\n[ \"$code\" = hang ] && exec sleep 30\ncat out\ncat err >&2\nexit \"$code\"\n",
+        r#"#!/bin/sh
+cd '{dir}' || exit 9
+if [ -d night ]; then exec 8>requests; flock 8; fi
+printf '%s\0' "$@" > args
+cat > stdin
+rm -f code
+FAKE_CLUSTER='{dir}' '{exe}' --exact cluster::tests::stand_in --test-threads=1 8>&- >harness.log 2>&1
+read code < code || exit 9
+[ "$code" = hang ] && exec sleep 30
+cat out
+if [ "$code" = partial ]; then
+    touch dumping
+    while [ ! -e resume ]; do sleep 0.02; done
+    exit 1
+fi
+cat err >&2
+exit "$code"
+"#,
         dir = dir.display(),
         exe = std::env::current_exe().unwrap().display(),
     );
@@ -812,6 +852,40 @@ async fn look(runtime: &Runtime) -> Option<BTreeSet<String>> {
 
 async fn take(runtime: &Runtime, release: &Release) {
     give(runtime, release).await.unwrap();
+}
+
+#[tokio::test]
+async fn taking_over_the_volume_recognizes_the_package_without_an_offer() {
+    let dir = installation("package");
+    let package = dir.join("package");
+    fs::create_dir(&package).unwrap();
+    let mut installed = release(1, OLD);
+    installed.expires = 1; // An installed version is still identifiable when the offer has expired.
+    let text = serde_json::to_vec(&sign(&installed)).unwrap();
+    fs::write(package.join("installed-release.json"), &text).unwrap();
+    let der = [
+        &[48, 42, 48, 5, 6, 3, 43, 101, 112, 3, 33, 0][..],
+        keys().public_key().as_ref(),
+    ]
+    .concat();
+    fs::write(package.join("release.pub"), BASE64_STANDARD.encode(der)).unwrap();
+    fs::write(
+        package.join("update-source.json"),
+        r#"{"channel":"","registry":"example.test/lumen"}"#,
+    )
+    .unwrap();
+    let root = dir.join("root");
+    let wanted = Wanted {
+        cluster: true,
+        package: Some(package),
+        ..Wanted::default()
+    };
+    let _lock = claim_volume(&root, wanted).await.unwrap();
+    let runtime = service(&dir);
+    look(&runtime).await;
+    assert_eq!(runtime.status()["current"]["sequence"], 1);
+    assert_eq!(fs::read(root.join("installed-release.json")).unwrap(), text);
+    fs::remove_dir_all(&dir).unwrap();
 }
 
 /// A signed text handed in, as `offer` does it.
@@ -2079,6 +2153,7 @@ async fn the_automatic_choice_stays_on_when_the_service_books_for_itself() {
 /// each step. `LUMEN_TEST_POSTGRES` names a running container with user and database `lumen`; without it nothing runs.
 #[tokio::test]
 async fn the_database_steps_against_a_real_postgres() {
+    let _db = night::DATABASE.lock().await;
     let Ok(container) = std::env::var("LUMEN_TEST_POSTGRES") else {
         return;
     };
@@ -2745,3 +2820,6 @@ async fn a_failed_return_keeps_both_images_and_the_candidate_until_done() {
     assert_eq!(read_world(&dir)["renewals"], 1);
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[path = "cluster_night_tests.rs"]
+mod night;

@@ -515,7 +515,7 @@ async fn read(
     .await
     .map_err(Error::reading)?;
     // The cache holds portions: a whole reading is none.
-    if !whole {
+    if !whole && reading.format != "pdf-forms" {
         remember(row, reading.format, offset, page, languages, &value);
     }
     Ok(value)

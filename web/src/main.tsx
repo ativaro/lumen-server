@@ -1,3 +1,4 @@
+import { readProgress } from "./running-answer";
 import { setAccountZone } from "./account-zone.ts";
 import {liveChanged, liveRefresh, liveStream} from "./live-refresh";
 import {Loading} from "./loading";
@@ -677,6 +678,7 @@ function App() {
     const controller = new AbortController();
     let photoTimer: ReturnType<typeof setTimeout> | undefined;
     let photoAccessChanged = false;
+    let photoSince = 0;
     const grantKey = (value: unknown) => Array.isArray(value) && value.every(area => typeof area === "string")
       ? JSON.stringify([...new Set(value)].sort()) : undefined;
     const grants = grantKey(profile.user.capabilities);
@@ -711,12 +713,15 @@ function App() {
       if (!active) return;
       photoAccessChanged ||= accessChanged;
       clearTimeout(photoTimer);
+      // Waits for a burst to end, but not for a whole upload: what has arrived shows every few seconds.
+      photoSince ||= Date.now();
       photoTimer = setTimeout(() => {
+        photoSince = 0;
         if (!active) return;
         if (photoAccessChanged) setPhotoRevision(n => n + 1);
         else setPhotoContentRevision(n => n + 1);
         photoAccessChanged = false;
-      }, 250);
+      }, Math.min(250, Math.max(0, photoSince + 4000 - Date.now())));
     };
     // Mobile uses opaque, permission-filtered invalidations, never the global feed.
     const events = liveStream(desktop ? "/api/desktop/events/stream" : "/api/mobile/events/stream", events => {
@@ -730,7 +735,8 @@ function App() {
         try {
           const event = JSON.parse((message as MessageEvent).data);
           liveChanged(true, event.kind);
-          if (["photos", "drive"].includes(event.area)) refreshPhotos(!(event.area === "photos" && event.kind === "photos.changed"));
+          // A new file or folder and a changed photo take no one's access away: the list is read anew, its pictures stay.
+          if (["photos", "drive"].includes(event.area)) refreshPhotos(!["file.created", "folder.created"].includes(event.kind) && !(event.area === "photos" && event.kind === "photos.changed"));
         } catch { /* Invalid frames cannot grant access; ordinary reads still check it. */ }
         updates.request();
       });
@@ -763,6 +769,7 @@ function App() {
     let live = false;
     let photoTimer: ReturnType<typeof setTimeout> | undefined;
     let photoAccessChanged = false;
+    let photoSince = 0;
     const ended = () => {
       if (!active) return;
       active = false;
@@ -847,17 +854,46 @@ function App() {
         if (!active) return;
         photoAccessChanged ||= accessChanged;
         clearTimeout(photoTimer);
+        photoSince ||= Date.now();
         photoTimer = setTimeout(() => {
+          photoSince = 0;
           if (!active) return;
           if (photoAccessChanged) setPhotoRevision(n => n + 1);
           else setPhotoContentRevision(n => n + 1);
           photoAccessChanged = false;
-        }, 250);
+        }, Math.min(250, Math.max(0, photoSince + 4000 - Date.now())));
       };
+      // The short read rechecks this task, but changes to a part or its sources still need the full read.
+      const hasParts = (task: Task) => task.parts?.length || task.delegated_by || task.waits_for_part;
+      const checkSources = () => {
+        const task = selectedRef.current;
+        if (live && task && (hasParts(task) || task.state === "running")) selectionUpdates.request();
+      };
+      let sourceTimer = setInterval(checkSources, 4000);
       events = liveStream("/api/events/stream?tail=true", events => {
         events.onmessage = message => {
           try {
             const event = JSON.parse(message.data);
+            if (event.kind === "task.changed" && event.payload?.progress === true) {
+              // The list shows title, state, origin and creation time, never the running answer.
+              const id = event.payload.id;
+              readProgress(id, {
+                created: event.created,
+                checked() {
+                  const task = selectedRef.current;
+                  if (!active || !task || task.id !== id || hasParts(task)) return;
+                  clearInterval(sourceTimer);
+                  sourceTimer = setInterval(checkSources, 4000);
+                },
+                refresh() {
+                  if (!active) return;
+                  liveChanged(true, event.kind);
+                  updates.request();
+                  if (selectedRef.current?.id === id) selectionUpdates.request(true);
+                },
+              });
+              return;
+            }
             liveChanged(true, event.kind);
             if (typeof event.kind !== "string") return;
             if (event.kind.startsWith("task.")) {
@@ -869,7 +905,7 @@ function App() {
             }
             // A finished answer of a project conversation is listed as a source from then on.
             if (event.kind === "project.changed" || event.kind === "task.completed" || /^(file|folder)\./.test(event.kind) || event.kind === "drive.share_changed") window.dispatchEvent(new Event("lumen-project-files"));
-            if (event.kind === "photos.changed") refreshPhotos(false);
+            if (["photos.changed", "file.created", "folder.created"].includes(event.kind)) refreshPhotos(false);
             else if (event.kind.startsWith("file.") || event.kind.startsWith("folder.") || event.kind === "photos.settings" || event.kind === "drive.share_changed") refreshPhotos();
           } catch { /* A malformed event must not interrupt the existing status polling. */ }
         };
@@ -891,12 +927,6 @@ function App() {
         events.addEventListener("revoked", ended);
       });
       const timer = setInterval(() => { if (!live) { updates.request(); selectionUpdates.request(); statusUpdates.request(); } }, 4000);
-      // Changes to a part or its sources need not change its parent's revision.
-      const sourceTimer = setInterval(() => {
-        const task = selectedRef.current;
-        if (live && task && (task.parts?.length || task.delegated_by || task.waits_for_part || task.state === "running"))
-          selectionUpdates.request();
-      }, 4000);
       const healthTimer = setInterval(statusUpdates.request, 60000);
       return () => {
         active = false; liveChanged(false);

@@ -8,11 +8,11 @@
       "required": ["api", "web", "code", "database", "backups"],
       "additionalProperties": false,
       "properties": {
-        "api": {"type": "string", "minLength": 1},
-        "web": {"type": "string", "minLength": 1},
-        "code": {"type": "string", "minLength": 1},
-        "database": {"type": "string", "minLength": 1},
-        "backups": {"type": "string", "minLength": 1}
+        "api": {"type": "string"},
+        "web": {"type": "string"},
+        "code": {"type": "string"},
+        "database": {"type": "string"},
+        "backups": {"type": "string"}
       }
     },
     "server": {
@@ -54,8 +54,10 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "enabled": {"type": "boolean"},
-        "image": {"type": "string", "minLength": 1},
+        "enabled": {"type": ["boolean", "null"]},
+        "image": {"type": "string"},
+        "backupResources": {"type": ["object", "null"]},
+        "backupWorkBytes": {"type": "integer", "minimum": 0},
         "channel": {"type": "string", "pattern": "^(https://[^\\s]+)?$"},
         "registry": {"type": "string"},
         "publicKey": {"type": "string"},

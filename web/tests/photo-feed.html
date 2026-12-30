@@ -1,8 +1,10 @@
-<!doctype html><html lang="de"><head><meta charset="utf-8"><title>Photos progressive feed regression</title><link rel="icon" href="data:,"></head><body><div id="root"></div><script type="module">
+<!doctype html><html lang="de"><head><meta charset="utf-8"><title>Photos progressive feed regression</title><link rel="icon" href="data:,"></head><body><div class="shell panorama embedded-app" data-page="photos"><main class="content" id="root"></main></div><script type="module">
 import React,{useRef,useState} from 'react';
 import {createRoot} from 'react-dom/client';
+import {textsReady} from '../src/i18n.tsx';
 import Photos from '../src/photos.tsx';
-import '../src/style.css';
+import '../src/style.css';import '../src/appearance.css';import '../src/panorama.css';
+await textsReady;
 const h=React.createElement, mode=new URLSearchParams(location.search).get('mode')||'feed';
 const nativeFetch=window.fetch.bind(window);
 let denied=0, lost=0, revision=0, held={};
@@ -11,12 +13,17 @@ const album={id:'album',title:'Synthetic album',can_write:true,revision:1,count:
 const place={id:'place',title:'Synthetic place',latitude:47,longitude:8,count:1,cover_id:'2'};
 const pause=(key,response)=>new Promise(resolve=>{held[key]=status=>resolve(status?Response.json({detail:'Access revoked'},{status}):Response.json(response));});
 window.__feed={get pending(){return Object.keys(held);},release(key,status){const done=held[key];delete held[key];done?.(status);},deny(status){denied=status;},lose(status){lost=status;}};
+// More than one page per month, and months that can go away: what a month jump leaves behind.
+const jumpFiles=[['2025-07',5],['2025-06',1],['2025-05',2],['2025-04',140],['2019-08',70]].flatMap(([month,count])=>Array(count).fill(month)).map((month,i)=>({...photo(String(i)),display_time:month+'-14T10:00:00'}));
+window.__feed.reads=[];window.__feed.remove=month=>{for(let i=jumpFiles.length-1;i>=0;i--)if(jumpFiles[i].display_time.startsWith(month))jumpFiles.splice(i,1);};
 window.fetch=async(input,options={})=>{
  if(options.signal?.aborted)throw new DOMException('Aborted','AbortError');
  const u=new URL(input,location.origin),p=u.pathname;
  if(/\/(thumbnail|preview)$/.test(p))return nativeFetch(input,options);
+ if(mode==='months' && p.endsWith('/variants'))return Response.json([]);
  if(p==='/api/photos/settings')return Response.json({enabled:true,available:true,supported_mimes:['image/jpeg','image/png','image/webp','image/heic','image/heif'],libraries:[]});
  if(denied)return Response.json({detail:'Access revoked'},{status:denied});
+ if(lost===404&&['/api/photos/1','/api/photos'].includes(p)&&mode==='feed')return Response.json({detail:'Photo is gone'},{status:404});
  const feed=p==='/api/photos'&&u.searchParams.has('album');
  // 404: the album was deleted elsewhere, its feed says so too. 500: only reading its photos fails.
  if(lost===404&&(feed||p==='/api/photos/albums/album'))return Response.json({detail:'Album is gone'},{status:404});
@@ -25,7 +32,24 @@ window.fetch=async(input,options={})=>{
  if(feed)return Response.json({items:[photo('1')],next_cursor:null,processor_ready:true});
  if(p==='/api/photos/albums')return u.searchParams.has('after')?pause('albums',{items:[{...album,id:'late'}],next_cursor:null}):Response.json({items:[album],next_cursor:'next'});
  if(p==='/api/photos/places')return u.searchParams.has('after')?pause('places',{items:[{...place,id:'late'}],next_cursor:null}):Response.json({items:[place],next_cursor:'next'});
- if(p==='/api/photos/collections')return Response.json({library:4,favorites:1,trash:0});
+ if(p==='/api/photos/collections')return Response.json({library:mode==='months'?27:4,favorites:1,trash:0});
+ if(mode==='jump' && p==='/api/photos'){
+  const after=u.searchParams.get('after'),month=u.searchParams.get('month');
+  const found=after?jumpFiles.findIndex(f=>f.id===after)+1:month?jumpFiles.findIndex(f=>f.display_time.slice(0,7)<=month):0;
+  const start=found<0?jumpFiles.length:found,items=jumpFiles.slice(start,start+60);
+  const months=[...new Set(jumpFiles.map(f=>f.display_time.slice(0,7)))].map(month=>({month,count:jumpFiles.filter(f=>f.display_time.startsWith(month)).length}));
+  window.__feed.reads.push(u.search);
+  return Response.json({months,items,previous_cursor:start&&items.length?items[0].id:null,next_cursor:start+60<jumpFiles.length?items.at(-1).id:null,processor_ready:true});
+ }
+ // The single read tells the same of a file as the list: the same revision and date.
+ if(mode==='jump' && /^\/api\/photos\/\d+$/.test(p)){const found=jumpFiles.find(f=>f.id===p.split('/').pop());return found?Response.json(found):Response.json({detail:'Photo is gone'},{status:404});}
+ if(mode==='months' && (p==='/api/photos'||/^\/api\/photos\/\d+$/.test(p))){
+  const months=['2025-07','2024-05','2019-08'].map(month=>({month,count:9}));
+  const index=u.searchParams.has('before')?0:Math.max(0,months.findIndex(v=>v.month===u.searchParams.get('month')));
+  const rows=months.flatMap(({month},i)=>Array.from({length:9},(_,n)=>({...photo(String(i*9+n)),name:['Am See','Bergmorgen','Am Fluss','Abendlicht','Bucht','Unterwegs','Waldweg','Sonnenaufgang','Spaziergang'][n]+'.jpg',display_time:month+'-14T10:32:00',metadata:{captured_local:month.replace('-',':')+':14 10:32:00',captured_source:'file'}})));
+  if(p!=='/api/photos')return Response.json(rows[Number(p.split('/').pop())]);
+  return Response.json({months,items:u.searchParams.has('before')?rows.slice(0,18):rows.slice(index*9),previous_cursor:index?String(index*9):null,next_cursor:null,processor_ready:true});
+ }
  if(p==='/api/photos'){
   if(u.searchParams.get('favorites')==='true')return Response.json({items:[photo('favorite')],next_cursor:null,processor_ready:true});
   const data={items:(u.searchParams.has('after')?['3','4']:['1','2']).map(photo),next_cursor:u.searchParams.has('after')?null:'2',processor_ready:true};
@@ -35,9 +59,10 @@ window.fetch=async(input,options={})=>{
  return Response.json({items:[]});
 };
 function Harness(){
- const [version,setVersion]=useState(0);
+ const [version,setVersion]=useState(0),[arrived,setArrived]=useState(0);
+ window.__feed.arrive=()=>setArrived(n=>n+1);
  const navigation=useRef({scope:mode.startsWith('covers')?'collections':mode.startsWith('places')?'places':'library',album:null,place:null,discovery:null,q:'',query:'',detailMode:false,loaded:4,scrollY:0});
- return h(React.Fragment,null,h('button',{onClick:()=>{revision++;setVersion(revision);}},'Fixture: reload'),h(Photos,{user:'synthetic',canCreate:true,navigation,serverRevision:version,accessRevision:version,openDrive:()=>{},openTask:()=>{},openProject:()=>{}}));
+ return h(React.Fragment,null,mode!=='months'&&h('button',{onClick:()=>{revision++;setVersion(revision);}},'Fixture: reload'),h(Photos,{user:'synthetic',canCreate:true,navigation,serverRevision:version+arrived,accessRevision:version,openDrive:()=>{},openTask:()=>{},openProject:()=>{}}));
 }
 createRoot(document.getElementById('root')).render(h(Harness));
 </script></body></html>

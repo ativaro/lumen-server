@@ -57,6 +57,7 @@ pub(super) struct Runs {
     pub keep: BTreeSet<String>,
     pub booked: bool,
     pub damaged: bool,
+    pub left: BTreeSet<String>,
     /// Known snapshots that the listing all of this was read from leaves out.
     pub unlisted: BTreeSet<String>,
 }
@@ -64,8 +65,7 @@ impl S3<'_> {
     /// Every snapshot this service has made or seen listed at this target, one ID per line. A storage may leave one
     /// out of a listing; only `prune` takes an ID off, once the storage surely has the snapshot no more.
     fn known_file(&self) -> PathBuf {
-        self.runtime
-            .backup_dir()
+        self.notes()
             .join(format!("{}.known.ids", self.sheet.repository))
     }
     pub(super) fn known(
@@ -138,6 +138,11 @@ impl S3<'_> {
             };
             if result.latest.as_ref().is_none_or(|latest| at > latest.2) {
                 result.latest = Some((run.into(), id.into(), at, gaps));
+                result.left = tag(row, "left:")
+                    .into_iter()
+                    .flat_map(|s| s.split('+'))
+                    .map(str::to_owned)
+                    .collect();
             }
             if !gaps && complete.is_none_or(|(_, t)| at > t) {
                 complete = Some((run, at));
@@ -229,11 +234,15 @@ impl S3<'_> {
         let monitor = async {
             loop {
                 tokio::time::sleep(self.runtime.tick).await;
-                tokio::time::timeout(
-                    self.runtime.minute,
-                    self.reserve(BTreeMap::from([("db", 0)])),
-                )
-                .await??;
+                self.runtime
+                    .cluster_read(|| async {
+                        tokio::time::timeout(
+                            self.runtime.minute,
+                            self.reserve(BTreeMap::from([("db", 0)])),
+                        )
+                        .await?
+                    })
+                    .await?;
             }
         };
         tokio::select! {result=work=>result,failed=monitor=>failed}
@@ -247,25 +256,16 @@ impl S3<'_> {
             &format!("{}/52", week.rem_euclid(52) + 1),
         ])
         .await?;
-        self.reserve(BTreeMap::from([("db", config.database_bytes)]))
+        self.runtime
+            .cluster_read(|| self.reserve(BTreeMap::from([("db", config.database_bytes)])))
             .await?;
         let name = format!("lumen_probe_{}", &nonce()?[..32]);
         let rt = self.runtime;
         atomic(record, name.as_bytes())?;
         let result = self
             .monitored(async {
-                rt.compose(&[
-                    "exec",
-                    "-T",
-                    "db",
-                    "createdb",
-                    "-U",
-                    "lumen",
-                    "-T",
-                    "template0",
-                    &name,
-                ])
-                .await?;
+                rt.database_tool(&["createdb", "-U", "lumen", "-T", "template0", &name])
+                    .await?;
                 self.load_database(&selected["db"], Some(&name)).await?;
                 let actual: Value = serde_json::from_str(
                     &rt.sql_at(&name, include_str!("../../sql/backup-contract.sql"))
@@ -321,18 +321,8 @@ impl Runtime {
             id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()),
             DIFFERENT
         );
-        self.compose(&[
-            "exec",
-            "-T",
-            "db",
-            "dropdb",
-            "-U",
-            "lumen",
-            "--if-exists",
-            "--force",
-            &name,
-        ])
-        .await?;
+        self.database_tool(&["dropdb", "-U", "lumen", "--if-exists", "--force", &name])
+            .await?;
         fs::remove_file(record)?;
         sync_parent(record)
     }
@@ -341,6 +331,51 @@ impl Runtime {
 mod tests {
     use super::super::schedule::due;
     use super::*;
+    #[tokio::test]
+    async fn cluster_monitor_retries_only_unanswered_reads() {
+        let (mut rt, sheet) = schedule::tests::fixture("monitor");
+        let service = Arc::get_mut(&mut rt).unwrap();
+        service.cluster = Some(cluster::context("synthetic".into(), "test".into()));
+        service.tick = Duration::from_millis(10);
+        service.minute = Duration::from_millis(100);
+        let file = rt.root.join("kubectl");
+        fs::rename(rt.root.join("docker"), &file).unwrap();
+        let repo = S3::new(&rt, &sheet).unwrap();
+        fs::write(&file,"#!/bin/sh\nif [ ! -f missed ]; then touch missed; exit 1; fi\ntouch recovered; df -Pk .\n").unwrap();
+        // The second read itself is waited for: under load two small programs take longer than any fixed pause.
+        let recovered = rt.root.join("recovered");
+        repo.monitored(async {
+            tokio::time::timeout(Duration::from_secs(20), async {
+                while !recovered.exists() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .context("the read was not tried again")
+        })
+        .await
+        .unwrap();
+        fs::write(
+            &file,
+            "#!/bin/sh\necho header; echo 'disk 100 100 0 100% /'\n",
+        )
+        .unwrap();
+        let wait = || std::future::pending::<Result<()>>();
+        assert!(
+            repo.monitored(wait())
+                .await
+                .unwrap_err()
+                .is::<restore::MissingSpace>()
+        );
+        fs::write(&file, "#!/bin/sh\nexit 1\n").unwrap();
+        let started = std::time::Instant::now();
+        assert_eq!(
+            repo.monitored(wait()).await.unwrap_err().to_string(),
+            night::SILENT
+        );
+        assert!(started.elapsed() >= rt.minute * 5);
+        fs::remove_dir_all(&rt.root).unwrap();
+    }
     #[tokio::test]
     async fn pausing_with_a_stopped_database_leaves_cleanup_for_later() {
         let mut rt = Arc::into_inner(crate::tests::data_folder("paused-db", 1)).unwrap();
@@ -380,16 +415,8 @@ mod tests {
                 .is_err()
         );
         rt.stop_backups().await.unwrap();
-        // A program another test starts at this very moment holds a copy of the lock until it runs; well before the
-        // hung one would have ended by itself, the directory is free.
-        let free = async {
-            while writer.try_lock().is_err() {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        };
-        tokio::time::timeout(Duration::from_secs(2), free)
-            .await
-            .unwrap();
+        // Well before the hung one would have ended by itself.
+        crate::tests::freed(&writer).await;
         fs::remove_dir_all(&rt.root).unwrap();
     }
     #[tokio::test]

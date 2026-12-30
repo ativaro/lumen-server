@@ -148,10 +148,10 @@ def test_tick_has_global_and_per_user_bounds():
         client, user = account()
         photos.append(upload(client, private_owner(user)))
         upload(client, private_owner(user), "Second.png")
+    limit = min(3, native_worker.step("photos")["places"])
+    assert len(attempts()) == limit and len({t["actor_id"] for t in attempts()}) == limit
     tick()
-    assert len(attempts()) == 2 and len({t["actor_id"] for t in attempts()}) == 2
-    tick()
-    assert len(attempts()) == 2
+    assert len(attempts()) == limit
 
 
 @pytest.mark.parametrize("change", ["trashed", "replaced", "locked", "video", "outside", "inactive", "reader"])
@@ -245,3 +245,58 @@ def test_background_preview_fails_closed_when_library_is_revoked():
         assert not db.execute("SELECT 1 FROM photos WHERE file_id=%s", (photo["id"],)).fetchone()
 
 
+
+
+def test_background_walk_commits_each_preview_and_stops_on_its_first_failure():
+    client, user = account()
+    owner = private_owner(user)
+    first = upload(client, owner, "First.png")
+    second = upload(client, owner, "Second.png")
+    broken = upload(client, owner, "Broken.png", data=b"not a picture")
+    last = upload(client, owner, "Last.png")
+    tick()
+    task, = attempts()
+    task_execution.execute(str(task["id"]))
+    failed, = attempts()
+    assert failed["state"] == "failed" and str(failed["media_file"]) == broken["id"]
+    assert "Broken.png" in failed["prompt"] and failed["id"] == task["id"]
+    with connection() as db:
+        done = db.execute("SELECT file_id,thumbnail_id,preview_id FROM photos").fetchall()
+        assert {str(r["file_id"]) for r in done} == {first["id"], second["id"]}
+        assert len({r[k] for r in done for k in ("thumbnail_id", "preview_id")}) == 4
+    for photo in [first, second]:
+        assert client.get("/api/photos/" + photo["id"] + "/preview").status_code == 200
+    tick()
+    assert len(attempts(broken)) == 1 and len(attempts(last)) == 1
+
+
+def test_clock_can_fill_idle_cores_for_one_person_and_narrows_for_manual_work():
+    client, user = account()
+    owner = private_owner(user)
+    for i in range(4):
+        upload(client, owner, f"view-{i}.png")
+    with connection() as db:
+        native_worker.apply_schema(db)
+    if native_worker.step("photos")["places"] < 2:
+        pytest.skip("Only one photo slot available")
+    native_worker.dispatch()
+    first, = attempts()
+    with connection() as db:
+        db.execute("UPDATE tasks SET state='running',lease_until=now()+interval '1 minute' WHERE id=%s", (first["id"],))
+    native_worker.dispatch_ready_photos()
+    rows = attempts()
+    assert len(rows) > 1
+    assert len({r["media_file"] for r in rows}) == len(rows)
+    with connection() as db:
+        assert db.execute("SELECT count(*) AS n FROM procrastinate_jobs WHERE queue_name='photo-previews'").fetchone()["n"] == len(rows)
+    photo = upload(client, owner, "Manual.png")
+    manual = client.post("/api/photos/" + photo["id"] + "/process", json={"request_id": str(uuid4())})
+    manual.raise_for_status()
+    with connection() as db:
+        db.execute("UPDATE tasks SET state='failed' WHERE photo_background")
+    # The manual photo waits in the other queue: these lanes take nothing from it, they only narrow to one.
+    for _ in range(2):
+        other, person = account()
+        upload(other, private_owner(person))
+    tick()
+    assert len(attempts()) == len(rows) + 1

@@ -29,13 +29,14 @@ export const refusal = (status: number, data: { detail?: unknown; question?: unk
   new Error(typeof data.detail === "string" ? tr(data.detail) : tr("Bitte prüfe deine Eingaben.")),
   { status, said: said && typeof data.detail === "string", question: status === 428 ? data.question : undefined });
 
-/** `untimed`: the request has no clock of its own here; only the server and the caller's `signal` end it. */
+/** `untimed`: the request has no clock of its own here; only the server and the caller's `signal` end it.
+ *  `wait`: milliseconds until this page gives up, where the usual time is not enough. */
 export async function api<T = any>(
   path: string,
   body?: unknown,
   method?: string,
   signal?: AbortSignal,
-  options?: { untimed?: boolean; keepalive?: boolean },
+  options?: { untimed?: boolean; keepalive?: boolean; wait?: number },
 ): Promise<T> {
   signal = accountSignal(signal);
   const verb = (method ?? (body === undefined ? "GET" : "POST")).toUpperCase();
@@ -45,7 +46,7 @@ export async function api<T = any>(
   // Any other write may have removed something: no kept list may bring it back.
   const changed = () => { invalidateReads(); if (!quiet.test(path)) forgetReads(); };
   changed();
-  try { return await request<T>(path, body, verb, signal, untimed, keepalive); }
+  try { return await request<T>(path, body, verb, signal, untimed, keepalive, options?.wait); }
   catch (error) {
     // A connected service asks in the middle of her click: with her answer the very same request goes out again.
     const question = (error as { question?: { id: string } }).question;
@@ -63,7 +64,7 @@ export async function api<T = any>(
   }
   finally { changed(); }
 }
-async function request<T>(path: string, body: unknown, method: string, signal?: AbortSignal, untimed?: boolean, keepalive?: boolean): Promise<T> {
+async function request<T>(path: string, body: unknown, method: string, signal?: AbortSignal, untimed?: boolean, keepalive?: boolean, wait?: number): Promise<T> {
   signal?.throwIfAborted();
   const controller = new AbortController();
   const cancel = () => controller.abort(signal?.reason);
@@ -73,7 +74,7 @@ async function request<T>(path: string, body: unknown, method: string, signal?: 
     controller.signal.addEventListener("abort", rejectAbort, { once: true });
   });
   const timer = untimed ? undefined : setTimeout(() => controller.abort(new DOMException(
-    tr("Die Anfrage dauert zu lange. Bitte prüfe den Status, bevor du sie erneut ausführst."), "TimeoutError")), body instanceof FormData ? 180000 : 30000);
+    tr("Die Anfrage dauert zu lange. Bitte prüfe den Status, bevor du sie erneut ausführst."), "TimeoutError")), wait ?? (body instanceof FormData ? 180000 : 30000));
   try {
     return await Promise.race([requestBody<T>(path, body, method, controller.signal, keepalive), interrupted]);
   } finally {
@@ -259,7 +260,8 @@ export const takesWords = (task: Task) =>
   ["queued", "running", "waiting_approval"].includes(task.state);
 /** Whether she may run this once more (`POST /tasks/{id}/rerun`; the server decides again, `task_rerun`). */
 export const mayRerun = (task: Task) =>
-  task.kind !== "compose_pdf" && task.can_control !== false && !task.lumens_text && task.actor_id === person &&
+  task.kind !== "compose_pdf" && task.can_control !== false && task.actor_id === person &&
+  (!task.lumens_text || (isWoken(task) && !!task.routine_id && !task.delegated_by && ["failed", "interrupted"].includes(task.state))) &&
   (["completed", "failed", "cancelled", "interrupted"].includes(task.state) || task.state === "paused" && !task.routine_id);
 /** The server's label of an automation step: its own words come first, behind the „·“ stands the person's. */
 export const stepLabel = (label = "") => label.replace(/^(In Ordner verschieben|Label hinzufügen|Wichtig markieren|Als gelesen markieren|Als ungelesen markieren|Später vorlegen|Antwortentwurf vorbereiten|Anhänge in Drive ablegen|Im Projekt verknüpfen|Persönliche Dateien|Persönliche Lumen-Benachrichtigungen|Persönliche Mitteilungen)(?= ·|$)/, part => tr(part));

@@ -267,6 +267,7 @@ macro_rules! own_row {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Columns {
     Id,
+    Progress,
     Full,
     /// The full row for a list: of what a person wrote or gave to read the beginning only, the task has it whole.
     /// Cut here, so that the long rows never reach the server's memory.
@@ -309,6 +310,7 @@ pub(crate) async fn selected_rows(
                 .map(|id| (id, serde_json::json!({"id":id})))
                 .collect());
         }
+        Columns::Progress => "jsonb_build_object('id',t.id,'state',t.state,'result',t.result)",
         Columns::Full => own_row!(),
         Columns::Listed => concat!(
             own_row!(),

@@ -15,7 +15,7 @@ use std::{
     process::Stdio,
     time::{Duration, Instant},
 };
-use tokio::io::{AsyncBufReadExt, AsyncReadExt};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use uuid::Uuid;
 
 fn shown(text: &str) -> Failure {
@@ -79,6 +79,87 @@ fn output(directory: &Path, name: &str, limit: u64) -> Option<Vec<u8>> {
         .flatten()
 }
 
+/// Exactly one background task and one owner. The model never sees the
+/// originals or the raster decoder's scratch, only a finished PNG at a time.
+pub(crate) struct Analysis {
+    _group: crate::taskexec_audio::Group,
+    _child: tokio::process::Child,
+    input: tokio::process::ChildStdin,
+    replies: BufReader<tokio::process::ChildStdout>,
+    directory: tempfile::TempDir,
+}
+
+const ANALYSIS_ERROR: &str =
+    "Die lokale Fotoanalyse ist fehlgeschlagen. Prüfe Modelle und Serverspeicher.";
+
+impl Analysis {
+    fn start(task: Uuid) -> Result<Self, Failure> {
+        let directory = scratch(task)?;
+        let launcher = std::env::current_exe().map_err(other)?;
+        let ai = program("LUMEN_PHOTO_AI_BIN", "/usr/local/bin/lumen-photo-ai")?;
+        let models = program("LUMEN_PHOTO_MODELS", "/opt/photo-models")?;
+        let runtime = program(
+            "LUMEN_ONNX_RUNTIME",
+            "/opt/onnxruntime/libonnxruntime.so.1.30.0",
+        )?;
+        let mut child = crate::photo_codec::model_command(
+            launcher.to_str().ok_or(Failure::Other)?,
+            directory.path().to_str().ok_or(Failure::Other)?,
+            "stream",
+            [
+                ai.to_str().ok_or(Failure::Other)?,
+                models.to_str().ok_or(Failure::Other)?,
+                runtime.to_str().ok_or(Failure::Other)?,
+            ],
+            crate::photo_codec::ANALYSIS_LIMITS,
+        )
+        .env("LUMEN_PHOTO_BACKGROUND", "19")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|_| shown(ANALYSIS_ERROR))?;
+        Ok(Self {
+            _group: crate::taskexec_audio::Group::of(&child),
+            input: child.stdin.take().ok_or(Failure::Other)?,
+            replies: BufReader::new(child.stdout.take().ok_or(Failure::Other)?),
+            _child: child,
+            directory,
+        })
+    }
+
+    async fn infer(&mut self, work: &Path) -> Result<Value, Failure> {
+        let failed = || shown(ANALYSIS_ERROR);
+        let name = "analysis-source.png";
+        let path = work.join(name);
+        if !std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_file() && m.len() <= 512 << 20) {
+            return Err(failed());
+        }
+        std::fs::rename(path, self.directory.path().join(name)).map_err(|_| failed())?;
+        let receipt = Uuid::new_v4();
+        self.input
+            .write_all(format!("{receipt}\n").as_bytes())
+            .await
+            .map_err(|_| failed())?;
+        let mut line = Vec::new();
+        let limit = 512 * 1024;
+        (&mut self.replies)
+            .take(limit + 1)
+            .read_until(b'\n', &mut line)
+            .await
+            .map_err(|_| failed())?;
+        if line.len() as u64 > limit || !line.ends_with(b"\n") {
+            return Err(failed());
+        }
+        let raw = line
+            .strip_prefix(format!("{receipt} ").as_bytes())
+            .ok_or_else(failed)?;
+        serde_json::from_slice(raw).map_err(|_| failed())
+    }
+}
+
 impl<G: Guard> Photo<'_, G> {
     fn file(&self) -> Result<Uuid, Failure> {
         id(&self.task["media_file"])
@@ -87,6 +168,14 @@ impl<G: Guard> Photo<'_, G> {
     /// The verified original as a private file of this run.
     async fn copy(&self, directory: &Path) -> Result<Value, Failure> {
         let (row, location) = original(self.db, self.actor, self.owner, self.file()?).await?;
+        Self::store_input(directory, row, location).await
+    }
+
+    async fn store_input(
+        directory: &Path,
+        row: Value,
+        location: crate::file_storage::Location,
+    ) -> Result<Value, Failure> {
         let stored = crate::file_storage::Object::open(location)
             .await
             .map_err(other)?;
@@ -115,13 +204,19 @@ impl<G: Guard> Photo<'_, G> {
             .await
             .map_err(other)?;
         tx.commit().await?;
-        let mut child = tokio::process::Command::new(std::env::current_exe().map_err(other)?)
+        let mut command = tokio::process::Command::new(std::env::current_exe().map_err(other)?);
+        command.env_clear();
+        if self.task["photo_background"] == true {
+            // Somebody may be looking at the empty tile: beside a transcription on two cores a preview takes 2 s
+            // with 5 and 40 s with 19.
+            command.env("LUMEN_PHOTO_BACKGROUND", "5");
+        }
+        let mut child = command
             .arg("photo-codec")
             .arg(directory)
             .arg(std::process::id().to_string())
             .arg(mode)
             .arg(mime)
-            .env_clear()
             .env(
                 "LUMEN_PHOTO_AI_BIN",
                 program("LUMEN_PHOTO_AI_BIN", "/usr/local/bin/lumen-photo-ai")?,
@@ -161,7 +256,7 @@ impl<G: Guard> Photo<'_, G> {
         // Everything the codec started ends with this scope, protected or not.
         let _group = crate::taskexec_audio::Group::of(&child);
         let invalid = || shown("Die Bildverarbeitung lieferte ungültige Metadaten.");
-        let analysis = mode == "analysis";
+        let analysis = matches!(mode, "analysis" | "analysis-source");
         let limit = if analysis { 1024 * 1024 } else { 32768 };
         let budget = if analysis {
             180
@@ -246,9 +341,7 @@ impl<G: Guard> Photo<'_, G> {
                     "Die Bildvorschau konnte nicht für die Anzeige aufbereitet werden. Das Original bleibt erhalten."
                 }
                 14 => "Die Texterkennung ist fehlgeschlagen. Prüfe Bild und lokale Sprachdaten.",
-                16 => {
-                    "Die lokale Fotoanalyse ist fehlgeschlagen. Prüfe Modelle und Serverspeicher."
-                }
+                16 => ANALYSIS_ERROR,
                 15 => "Die Bildverarbeitung lieferte ungültige Metadaten.",
                 124 => "Die Bildverarbeitung hat das Zeitlimit erreicht.",
                 _ => "Die sichere Fotoverarbeitung ist nicht verfügbar.",
@@ -387,7 +480,11 @@ impl<G: Guard> Photo<'_, G> {
     }
 
     /// Faces and motifs of a photo that has none yet; names and corrections survive retries.
-    async fn analyse(&self) -> Result<Option<Value>, Failure> {
+    async fn analyse(
+        &self,
+        stream: &mut Option<Analysis>,
+        previewed: bool,
+    ) -> Result<Option<Value>, Failure> {
         let file = self.file()?;
         original(self.db, self.actor, self.owner, file).await?;
         let mut tx = self.db.mcp_actor(self.actor).await?;
@@ -405,14 +502,61 @@ impl<G: Guard> Photo<'_, G> {
             .progress("Personen und Motive werden lokal erkannt …")
             .await?;
         let work = scratch(id(&self.task["id"])?)?;
-        let row = self.copy(work.path()).await?;
-        let (_, result) = self.codec(&row, work.path(), "analysis").await?;
+        let row = if previewed {
+            let mut tx = self.db.mcp_actor(self.actor).await?;
+            let variant =
+                crate::photo_media::snapshot(&mut tx, &[file], "preview", self.db.origin())
+                    .await
+                    .map_err(other)?
+                    .remove(&file)
+                    .ok_or(Failure::Other)?;
+            if crate::photo_publish::owner(&variant.row)
+                .map_err(other)?
+                .sql()
+                != self.owner.sql()
+            {
+                return Err(Failure::Other);
+            }
+            let location = tx.file_storage(variant.id).await?;
+            tx.commit().await?;
+            Self::store_input(work.path(), variant.row, location).await?
+        } else {
+            self.copy(work.path()).await?
+        };
+        let result = if self.task["photo_background"] == true {
+            let began = Instant::now();
+            self.codec(&row, work.path(), "analysis-source").await?;
+            if stream.is_none() {
+                *stream = Some(Analysis::start(id(&self.task["id"])?)?);
+            }
+            let inference = stream.as_mut().ok_or(Failure::Other)?.infer(work.path());
+            tokio::pin!(inference);
+            loop {
+                self.guard.check().await?;
+                original(self.db, self.actor, self.owner, file).await?;
+                if began.elapsed() > Duration::from_secs(180) {
+                    return Err(shown("Die Bildverarbeitung hat das Zeitlimit erreicht."));
+                }
+                if let Ok(value) =
+                    tokio::time::timeout(Duration::from_millis(200), &mut inference).await
+                {
+                    break value?;
+                }
+            }
+        } else {
+            self.codec(&row, work.path(), "analysis").await?.1
+        };
         validate(&result).map_err(shown)?;
         Ok(Some(result))
     }
 
     /// Run the task to its publication. The publisher settles the task itself.
-    pub(crate) async fn run(&self, permissions: Option<i32>) -> Result<(), Failure> {
+    pub(crate) async fn run(
+        &self,
+        permissions: Option<i32>,
+        began: Instant,
+        stream: &mut Option<Analysis>,
+    ) -> Result<Option<Uuid>, Failure> {
         let task = self.task;
         let identity = id(&task["id"])?;
         let directory = scratch(identity)?;
@@ -450,7 +594,7 @@ impl<G: Guard> Photo<'_, G> {
                 if !previewed {
                     publish = self.process(directory.path()).await?;
                 }
-                analysis = self.analyse().await?;
+                analysis = self.analyse(stream, previewed).await?;
             }
             _ => publish = self.process(directory.path()).await?,
         }
@@ -462,13 +606,28 @@ impl<G: Guard> Photo<'_, G> {
         publish["analysis"] = json!(analysis);
         publish["import_file"] = Value::Null;
         publish["permissions_revision"] = json!(permissions);
+        // Give the clock a turn at least once per lease interval.
+        let walking = task["photo_background"] == true
+            && began.elapsed() < Duration::from_secs(60)
+            && self
+                .db
+                .photo_lanes(Some(identity), Instant::now())
+                .await
+                .unwrap_or(0)
+                > 0;
+        if walking {
+            publish["continue_from"] = json!(self.file()?);
+        }
         let result = isolated_mode("photo-publish", &publish, 260, &[])
             .await
             .map_err(|error| shown(error.1))?;
+        if walking && result.get("next").is_some() {
+            return id(&result["next"]).map(Some);
+        }
         if result != json!({"completed":true}) {
             return Err(shown("Ungültiges Ergebnis der Fotoveröffentlichung."));
         }
-        Ok(())
+        Ok(None)
     }
 }
 
@@ -560,12 +719,12 @@ pub(crate) async fn cleanup(db: &Database, task: Uuid) -> Result<(), crate::api:
         }
     }
     let mut tx = db.worker_transaction().await?;
-    let row: Option<(String, i32, Option<Uuid>)> =
-        sqlx::query_as("SELECT kind,generation,photo_import_id FROM tasks WHERE id=$1")
+    let row: Option<(String, i32, Option<Uuid>, Option<Uuid>)> =
+        sqlx::query_as("SELECT kind,generation,photo_import_id,CASE WHEN photo_background THEN media_file END FROM tasks WHERE id=$1")
             .bind(task)
             .fetch_optional(&mut *tx)
             .await?;
-    let Some((kind, generation, import)) = row else {
+    let Some((kind, generation, import, background)) = row else {
         return Ok(());
     };
     let previews = |owner: Uuid| {
@@ -574,6 +733,9 @@ pub(crate) async fn cleanup(db: &Database, task: Uuid) -> Result<(), crate::api:
         })
     };
     let mut keys = previews(task).to_vec();
+    if let Some(source) = background {
+        keys.extend(previews(Uuid::new_v5(&task, source.as_bytes())));
+    }
     if kind == "photo_edit" {
         keys.push(
             Uuid::new_v5(&task, format!("photo-variant:{generation}").as_bytes()).to_string(),

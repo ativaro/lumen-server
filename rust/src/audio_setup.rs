@@ -212,7 +212,8 @@ pub async fn voice_setup(
             "Die Sprachausgabe fehlt im Server-Image. Bitte aktualisieren.",
         ));
     }
-    if let Some(why) = media_catalog::voice_lacks() {
+    let mut slot = single(&db, 86249005).await?;
+    if let Some(why) = media_catalog::voice_lacks(&mut slot).await? {
         return Err(ApiError(StatusCode::CONFLICT, why));
     }
     let items = media_catalog::voice_downloads();
@@ -222,7 +223,6 @@ pub async fn voice_setup(
         .ok_or(UNSAFE)?
         .to_owned();
     std::fs::create_dir_all(&folder).map_err(|_| UNSAFE)?;
-    let slot = single(&db, 86249005).await?;
     private_folder(&folder)?;
     for item in &items {
         if installed(item).await {
@@ -241,8 +241,9 @@ pub async fn voice_setup(
         }
         download(&db, user, item).await?;
     }
+    let lacks = media_catalog::voice_lacks(&mut slot).await?;
     slot.commit().await?;
-    Ok(Json(media_catalog::voice_status()))
+    Ok(Json(media_catalog::voice_status(lacks)))
 }
 
 /// The session of a dictation: its expiry, logout or account loss also stops the recognition.

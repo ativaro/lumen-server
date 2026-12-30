@@ -14,7 +14,7 @@ use uuid::Uuid;
 use crate::{
     access::{Database, Device, RequestTransaction, Scope, ToolCall},
     api::{ApiError, carried, invalid},
-    photo_catalog::{CAPTURE_DAY, FACE, LISTED, mimes},
+    photo_catalog::{CAPTURE_DAY, FACE, LISTED, TILE, mimes},
     photo_places::CELL,
 };
 
@@ -81,7 +81,9 @@ pub async fn browse(
             .replace('%', "\\%")
             .replace('_', "\\_")
     );
-    // Prune unrelated owners via the existing index; RLS still decides every visible row.
+    // Keep the existing page end per owner before the global merge. A later row
+    // already has a whole page ahead of it in the same total order. This lets
+    // files_drive_recent stop early, including when a share adds another owner.
     let mut sql = QueryBuilder::<Postgres>::new(
         r#"SELECT to_jsonb(page) FROM (
         SELECT f.id,f.family,f.name,f.mime,f.size,f.created,f.updated,
@@ -92,11 +94,12 @@ pub async fn browse(
          OR f.family IN(SELECT family FROM lumen_drive_shared_families(true))) AS can_write,
         (f.data_owner).user_id<>lumen_uid() AS shared_with_me,
         EXISTS(SELECT 1 FROM file_favorites v WHERE v.family=f.family AND v.user_id=lumen_uid()) AS favorite
-        FROM files f WHERE f.purpose='user' AND f.current AND f.trashed=$1
-        AND (f.data_owner).user_id=ANY(ARRAY(
-            SELECT (d.data_owner).user_id FROM (SELECT lumen_data_destinations() AS data_owner) d
+        FROM (
+            SELECT (d.data_owner).user_id AS owner FROM (SELECT lumen_data_destinations() AS data_owner) d
             UNION SELECT owner_id FROM drive_shares WHERE recipient_id=lumen_uid()
-        ))
+        ) owners CROSS JOIN LATERAL (
+        SELECT f.* FROM files f WHERE f.purpose='user' AND f.current AND f.trashed=$1
+        AND (f.data_owner).user_id=owners.owner
         AND ($2::uuid IS NULL OR f.folder_id=$2)
         AND ($3!='all' OR (f.data_owner).user_id=lumen_uid())
         AND ($3!='shared' OR (f.data_owner).user_id<>lumen_uid())
@@ -106,7 +109,10 @@ pub async fn browse(
         AND (NOT $8 OR (f.folder_id=ANY(ARRAY(SELECT lumen_photo_folders()))) IS NOT TRUE)
         ORDER BY "#,
     );
-    sql.push(order).push(" LIMIT 101 OFFSET $9) page");
+    sql.push(order)
+        .push(" LIMIT 101::bigint+$9::int) f ORDER BY ")
+        .push(order)
+        .push(" LIMIT 101 OFFSET $9) page");
     let rows: Vec<SqlJson<Value>> = sql
         .build_query_scalar()
         .bind(scope == "trash")
@@ -130,7 +136,8 @@ pub async fn browse(
     let items: Vec<Value> = rows.into_iter().take(100).map(public_row).collect();
     let folders: Vec<SqlJson<Value>> = sqlx::query_scalar(r#"SELECT to_jsonb(folder) FROM (
         SELECT d.id,d.name,d.parent_id,d.revision,d.trashed,
-        (coalesce(lumen_data_role(d.data_owner) IN ('manager','editor'),false)
+        (d.data_owner=ANY(ARRAY(SELECT owner FROM (SELECT lumen_data_destinations() AS owner) s
+           WHERE lumen_data_role(owner) IN ('manager','editor')))
          OR d.id IN(SELECT id FROM lumen_drive_shared_folders(true))) AS can_write,
         (d.data_owner).user_id<>lumen_uid() AS shared_with_me,coalesce(c.n,0) AS count
         FROM file_folders d LEFT JOIN LATERAL (
@@ -366,7 +373,7 @@ pub async fn changes(
     }
     let hidden =
         tx.session.device.phone_like() && !tx.session.capabilities.iter().any(|v| v == "photos");
-    let items:Vec<SqlJson<Value>>=sqlx::query_scalar("SELECT (to_jsonb(f)-'data_owner'-'owner_user_id'-'owner_project_id')||jsonb_build_object('can_write',coalesce(lumen_data_role(data_owner) IN ('manager','editor'),false) OR family IN(SELECT family FROM lumen_drive_shared_families(true))) FROM files f WHERE purpose='user' AND current AND family=ANY($1) AND (NOT $2 OR (folder_id=ANY(ARRAY(SELECT lumen_photo_folders()))) IS NOT TRUE)")
+    let items:Vec<SqlJson<Value>>=sqlx::query_scalar("SELECT (to_jsonb(f)-'data_owner'-'owner_user_id'-'owner_project_id'-'taken')||jsonb_build_object('can_write',coalesce(lumen_data_role(data_owner) IN ('manager','editor'),false) OR family IN(SELECT family FROM lumen_drive_shared_families(true))) FROM files f WHERE purpose='user' AND current AND family=ANY($1) AND (NOT $2 OR (folder_id=ANY(ARRAY(SELECT lumen_photo_folders()))) IS NOT TRUE)")
         .bind(families).bind(hidden).fetch_all(tx.connection()).await?;
     let dirs:Vec<SqlJson<Value>>=sqlx::query_scalar("SELECT (to_jsonb(f)-'data_owner'-'owner_user_id'-'owner_project_id')||jsonb_build_object('can_write',coalesce(lumen_data_role(data_owner) IN ('manager','editor'),false) OR id IN(SELECT id FROM lumen_drive_shared_folders(true))) FROM file_folders f WHERE id=ANY($1) AND (NOT $2 OR (id=ANY(ARRAY(SELECT lumen_photo_folders()))) IS NOT TRUE)")
         .bind(folders).bind(hidden).fetch_all(tx.connection()).await?;
@@ -419,7 +426,7 @@ pub(crate) async fn inventory(
     let cursor: i64 = sqlx::query_scalar("SELECT coalesce(max(id),0) FROM events")
         .fetch_one(request.connection())
         .await?;
-    let rows: Vec<SqlJson<Value>> = sqlx::query_scalar(r#"SELECT (to_jsonb(f)-'data_owner'-'owner_user_id'-'owner_project_id') || jsonb_build_object(
+    let rows: Vec<SqlJson<Value>> = sqlx::query_scalar(r#"SELECT (to_jsonb(f)-'data_owner'-'owner_user_id'-'owner_project_id'-'taken') || jsonb_build_object(
         'can_write',coalesce(lumen_data_role(f.data_owner) IN ('manager','editor'),false) OR f.family IN(SELECT family FROM lumen_drive_shared_families(true)),
         'shared_with_me',(f.data_owner).user_id<>lumen_uid(),
         'favorite',EXISTS(SELECT 1 FROM file_favorites v WHERE v.family=f.family AND v.user_id=lumen_uid()))
@@ -658,13 +665,16 @@ pub(crate) async fn search_files(
         AND ($6::uuid IS NULL OR folder_id=$6)
         AND ($8::timestamptz IS NULL OR updated>=$8::timestamptz) AND ($9::timestamptz IS NULL OR updated<$9::timestamptz)
         AND ($11::bool IS NULL OR (mime LIKE 'image/%')=$11)
-        AND ($12::date IS NULL AND $13::date IS NULL OR coalesce(
-          (SELECT {CAPTURE_DAY} FROM photos p WHERE $10 AND p.file_id=f.id AND {library}),(updated AT TIME ZONE coalesce($14,'UTC'))::date)
+        AND (NOT $10 OR ({library}) IS NOT TRUE OR {TILE})
+        AND ($12::date IS NULL AND $13::date IS NULL OR CASE
+          WHEN $10 AND mime=ANY($18) AND {library} THEN {CAPTURE_DAY}
+          ELSE (updated AT TIME ZONE coalesce($14,'UTC'))::date END
           BETWEEN coalesce($12::date,'-infinity') AND coalesce($13::date,'infinity'))
         AND ($15::uuid[] IS NULL OR {library} AND {FACE}$15)))
         AND ($16::text[] IS NULL OR {library} AND EXISTS(SELECT 1 FROM photos p WHERE p.file_id=f.id AND {CELL}=ANY($16)))
         AND ($17::uuid IS NULL OR {library} AND mime=ANY($18) AND EXISTS(SELECT 1 FROM photo_album_items m WHERE m.album_id=$17 AND m.family=f.family AND m.data_owner=f.data_owner))
-        ORDER BY updated DESC,id LIMIT $7 OFFSET $3) page"
+        ORDER BY CASE WHEN $10 AND mime=ANY($18) AND {library} THEN f.taken
+          ELSE updated AT TIME ZONE coalesce($14,'UTC') END DESC NULLS LAST,id DESC LIMIT $7 OFFSET $3) page"
     );
     let rows: Vec<SqlJson<Value>> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
         .bind(pattern)
@@ -948,9 +958,7 @@ async fn facts(
         let Some(row) = rows.iter_mut().find(|row| id(row) == Some(file)) else {
             continue;
         };
-        if let Some(taken) = photo.try_get::<Option<String>, _>("taken")? {
-            row["taken"] = json!(taken);
-        }
+        row["taken"] = json!(photo.try_get::<Option<String>, _>("taken")?);
         if let Some(town) = cell(photo)?.and_then(|cell| towns.get(&cell)) {
             row["place"] = json!(town);
         }

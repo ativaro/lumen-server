@@ -236,9 +236,10 @@ pub(crate) async fn execute(
                 crate::task_create::media_tool(&mut call.request, db.origin(), intent, audio).await
             })
         },
-        |call, (row, inserted)| async move {
+        |mut call, (row, inserted)| async move {
             if inserted {
-                crate::task_create::media_ready(row["kind"].as_str().ok_or_else(invalid)?)?;
+                let kind = row["kind"].as_str().ok_or_else(invalid)?;
+                crate::task_create::media_ready(&mut call.request, kind).await?;
             }
             call.finish().await?;
             Ok(if paired {

@@ -33,7 +33,8 @@ const MIB: u64 = 1024 * 1024;
 const RUN: u64 = 256 * MIB;
 /// What the worker needs beside its runs: 420 MiB idle (measured), and 2 GiB for the one picture or speech model that
 /// runs beside them (`clock::job_of`).
-const BESIDE: u64 = 2560 * MIB;
+const BASE: u64 = 512 * MIB;
+const BESIDE: u64 = BASE + 2048 * MIB;
 /// The most places a worker takes on its own, however much memory it has: as many as were measured.
 pub(super) const MOST: usize = 32;
 
@@ -80,6 +81,63 @@ fn memory() -> u64 {
     .unwrap_or(machine / 2)
 }
 
+/// The same budget as carried(): reserve the worker and every admitted
+/// foreground run first. The remaining model allowance includes one shared
+/// file cache. A lane holds a resident session plus either its load buffer
+/// or the working raster, which are never needed together.
+fn photo_capacity(memory: u64, runs: usize, models: u64) -> usize {
+    let available = memory
+        .saturating_sub(BASE)
+        .saturating_sub((runs as u64).saturating_mul(RUN))
+        .saturating_sub(models);
+    let lane = models.saturating_add(models.max(RUN));
+    usize::try_from(available / lane).unwrap_or(MOST)
+}
+
+#[test]
+fn photos_leave_room_for_every_admitted_run() {
+    let memory = 4096 * MIB;
+    let runs = carried(memory);
+    assert_eq!(runs, 6);
+    let models = 385 * MIB;
+    let lanes = photo_capacity(memory, runs, models);
+    assert!(lanes > 0);
+    // Even when every model process starts at the same time.
+    assert!((runs as u64) * RUN + (lanes as u64) * 2 * models + models + 512 * MIB <= memory);
+    assert!(photo_capacity(memory, runs + 2, models) < lanes);
+}
+
+/// The process affinity and the container's CPU quota, whichever is smaller.
+/// Some runtimes mount a private cgroup root, some expose the host tree
+/// (which available_parallelism walks from /proc/self/cgroup).
+pub(crate) fn photo_places() -> usize {
+    static PHOTO: LazyLock<usize> = LazyLock::new(|| {
+        let cores = std::thread::available_parallelism().map_or(1, usize::from);
+        let quota = std::fs::read_to_string("/sys/fs/cgroup/cpu.max")
+            .ok()
+            .and_then(|line| {
+                let mut fields = line.split_whitespace();
+                fields
+                    .next()?
+                    .parse::<usize>()
+                    .ok()?
+                    .checked_div(fields.next()?.parse().ok()?)
+            });
+        let root = std::env::var_os("LUMEN_PHOTO_MODELS")
+            .map_or_else(|| std::path::PathBuf::from("/opt/photo-models"), Into::into);
+        let models = std::fs::read_dir(root)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|entry| entry.metadata().ok())
+            .filter(|m| m.is_file())
+            .fold(0u64, |sum, m| sum.saturating_add(m.len()));
+        let fits = photo_capacity(memory(), places(), models);
+        cores.min(quota.unwrap_or(cores)).min(fits).clamp(1, MOST)
+    });
+    *PHOTO
+}
+
 /// The places one person's runs hold at once: all but a quarter, so that whoever asks next finds one free. Below four
 /// places nothing is held back: the next free place still goes to whoever has fewer waiting (`clock::enqueue`).
 pub(crate) fn share(places: usize) -> usize {
@@ -97,7 +155,7 @@ pub(crate) fn specs() -> Vec<Spec> {
         Spec {
             queue: "photo-previews",
             tasks: &["lumen.execute"],
-            concurrency: 1,
+            concurrency: photo_places(),
             delete: false,
         },
         Spec {
@@ -138,7 +196,7 @@ pub(crate) fn queue_connections() -> u32 {
     specs()
         .iter()
         .map(|spec| {
-            connections(if spec.queue == "default" {
+            connections(if matches!(spec.queue, "default" | "photo-previews") {
                 2
             } else {
                 spec.concurrency

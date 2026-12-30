@@ -12,7 +12,7 @@ const USAGE: &str = "usage: lumen-document <command> ...
                                                   pictures are read in LUMEN_OCR_LANGUAGES (deu+eng)
   view <pdf|image> <scratch> <page>               picture of a page
   replace <file>... --search <text> --replace <text> [--count-only] [--whole-paragraph]
-                                                  replace text in .docx and .odt files; per file: vorher, ersetzt, danach
+                                                  replace text in .docx, .odt and plain text files; per file: vorher, ersetzt, danach
   replace <file>... --cell <Blatt!Zelle> --text|--number|--formula <value> [--count-only]
                                                   change cells in .xlsx and .ods files; per cell: vorher, ersetzt, danach
   create <file.xlsx|.ods>                         new spreadsheet from JSON on standard input; never overwrites
@@ -207,7 +207,7 @@ fn pdf_reader(path: &str, page: Option<usize>) -> Result<String, lumen_document:
 
 /// Text, document information and a rendered page for Files, search and the workshop:
 /// `pdf-cli text|info|render <file> [--page n] [--rotation degrees] [--max-scale n] [--pages n] [--scale-to n]
-/// [--output png] [--limit bytes] [--characters n]`.
+/// [--output png] [--limit bytes] [--characters n] [--ocr-plan] [--for-ocr]`.
 fn pdf_cli(args: &[String]) -> ExitCode {
     let [action, path, options @ ..] = args else {
         eprintln!("usage: lumen-document pdf-cli text|info|render <file> [options]");
@@ -251,13 +251,18 @@ fn pdf_cli(args: &[String]) -> ExitCode {
                     .map_err(|error| error.to_string())?;
                 let (width, height, _) = lumen_document::text::Page::words(&document, index)
                     .map_err(|error| error.to_string())?;
-                let picture = lumen_document::render::render_file(
-                    std::path::Path::new(path),
-                    &password(),
-                    index,
-                    f64::min(most, edge / width.max(height)),
-                    turn,
-                )
+                let scale = f64::min(most, edge / width.max(height));
+                let picture = if options.iter().any(|s| s == "--for-ocr") {
+                    lumen_document::render::for_ocr(&document, index, scale)
+                } else {
+                    lumen_document::render::render_file(
+                        std::path::Path::new(path),
+                        &password(),
+                        index,
+                        scale,
+                        turn,
+                    )
+                }
                 .map_err(|error| error.to_string())?;
                 let target =
                     option("--output").ok_or("PDF-Vorschau konnte nicht gespeichert werden.")?;
@@ -267,7 +272,7 @@ fn pdf_cli(args: &[String]) -> ExitCode {
                 Ok(Vec::new())
             }
             "text" => {
-                let mut remaining = whole("--limit", 2 * 1024 * 1024)
+                let limit = whole("--limit", 2 * 1024 * 1024)
                     .filter(|limit| (1..=16 * 1024 * 1024).contains(limit))
                     .ok_or_else(invalid)? as usize;
                 let pages = whole("--pages", 10000)
@@ -283,22 +288,71 @@ fn pdf_cli(args: &[String]) -> ExitCode {
                     ),
                     None => None,
                 };
-                let (mut out, mut characters) = (Vec::new(), 0);
+                let mut out = Vec::new();
+                let mut printed = String::new();
+                let (mut characters, mut extra) = (0, 0);
+                let plan = options.iter().any(|s| s == "--ocr-plan");
+                let (mut recognise, mut keep) = (Vec::new(), Vec::new());
                 for index in 0..document.pages.len().min(pages) {
-                    let (_, _, words) = lumen_document::text::Page::words(&document, index)
+                    let page = lumen_document::blocks::pdf_text(&document, index)
                         .map_err(|error| error.to_string())?;
-                    let value = lumen_document::text::text(&words) + "\u{c}";
-                    characters += value.chars().count();
-                    if let Some(most) = most.filter(|most| characters > *most) {
-                        return Err(format!(
-                            "Mehr als {most} PDF-Textzeichen; bitte einen kürzeren Auszug importieren."
-                        ));
+                    if plan && page.recognise {
+                        recognise.push(index);
                     }
-                    out.extend_from_slice(&value.as_bytes()[..value.len().min(remaining)]);
-                    remaining = remaining.saturating_sub(value.len());
-                    if remaining == 0 {
+                    if plan && page.printed_len != page.text.len() {
+                        keep.push(index);
+                    }
+                    // Keep the printed pages available for a bounded import.
+                    // Drop all form sections together, never half a document.
+                    if let Some(most) = most {
+                        let (plain, fields) = page.text.split_at(page.printed_len);
+                        characters += plain.chars().count() + 1;
+                        if characters > most {
+                            return Err(format!(
+                                "Mehr als {most} PDF-Textzeichen; bitte einen kürzeren Auszug importieren."
+                            ));
+                        }
+                        printed.push_str(plain);
+                        printed.push('\u{c}');
+                        extra += fields.chars().count();
+                        if characters + extra > most {
+                            continue;
+                        }
+                    }
+                    let mut value = page.text;
+                    value.push('\u{c}');
+                    out.extend_from_slice(&value.as_bytes()[..value.len().min(limit - out.len())]);
+                    if out.len() == limit {
                         break;
                     }
+                }
+                if let Some(most) = most.filter(|most| characters + extra > *most) {
+                    const NOTICE: &str = "Form fields omitted because the document is too long.";
+                    keep.clear();
+                    if characters + 2 + NOTICE.len() <= most {
+                        printed.pop();
+                        printed.push_str("\n\n");
+                        printed.push_str(NOTICE);
+                        printed.push('\u{c}');
+                        // Recognition replaces a short final page. Retain its notice.
+                        let last = document.pages.len().min(pages) - 1;
+                        if recognise.last() == Some(&last) {
+                            keep.push(last);
+                        }
+                    } else {
+                        // The printed layer alone can fill the exact character limit.
+                        eprintln!("{NOTICE}");
+                    }
+                    out = printed.into_bytes();
+                    out.truncate(limit);
+                }
+                if plan {
+                    let text = json(&String::from_utf8_lossy(&out));
+                    return Ok(format!(
+                        "{{\"text\":{text},\"pages\":{},\"ocr\":{recognise:?},\"keep\":{keep:?}}}",
+                        document.pages.len()
+                    )
+                    .into_bytes());
                 }
                 Ok(out)
             }

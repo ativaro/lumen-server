@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use roxmltree::Node;
 
-use crate::office::{Pack, R, parse};
+use crate::office::{Pack, R, SVG, TEXT, is, odf, parse, word_parts};
 use crate::search::quote;
 use crate::text::Page;
 
@@ -436,11 +436,40 @@ fn named(node: Node, names: &[&str]) -> bool {
     node.is_element() && names.contains(&node.tag_name().name())
 }
 
-/// All text below a node, as ElementTree's `itertext`.
-fn inner(node: Node) -> String {
-    node.descendants()
-        .filter_map(|n| n.text().filter(|_| n.is_text()))
-        .collect()
+/// The text of an OpenDocument paragraph, including spaces stored as elements.
+/// Nested paragraphs (notes, text frames) are read at their own position.
+fn open_text(node: Node) -> String {
+    let mut text = String::new();
+    let mut skip = None;
+    let _ = walk(node, &mut |n, end| {
+        if end {
+            if skip == Some(n) {
+                skip = None;
+            }
+        } else if skip.is_none() {
+            if n.is_text() {
+                text.push_str(n.text().unwrap_or(""));
+            } else if n != node
+                && (named(n, &["p", "h", "annotation", "note", "frame"])
+                    // The name of a drawing is not text; a title field is.
+                    || is(n, SVG, "title")
+                    || is(n, SVG, "desc")
+                    // Stands for a sheet name or title LibreOffice has not filled in.
+                    || (named(n, &["sheet-name", "title"]) && n.text() == Some("???")))
+            {
+                skip = Some(n);
+            } else if is(n, TEXT, "s") {
+                // The reading view's limit: a stored count must not fill the memory.
+                text.extend(std::iter::repeat_n(' ', odf::spaces(n).min(40)));
+            } else if is(n, TEXT, "tab") {
+                text.push('\t');
+            } else if is(n, TEXT, "line-break") {
+                text.push('\n');
+            }
+        }
+        Ok(())
+    });
+    text
 }
 
 /// The text before a node's first child element, as ElementTree's `text`.
@@ -582,7 +611,11 @@ pub(crate) fn shared_strings(document: &roxmltree::Document) -> Vec<String> {
 /// only: formulas and workbook links are never worked out.
 pub(crate) fn sheet_cell(cell: Node, strings: &[String]) -> Result<String, String> {
     let values = runs(cell, &["v", "t"]);
-    let mut value = values.join(" ");
+    let mut value = if cell.attribute("t") == Some("inlineStr") {
+        values.concat()
+    } else {
+        values.join(" ")
+    };
     if let (Some("s"), Some(first)) = (cell.attribute("t"), values.first()) {
         let index = first.trim().parse::<usize>().ok();
         value = index
@@ -608,9 +641,10 @@ pub(crate) fn sheet_cell(cell: Node, strings: &[String]) -> Result<String, Strin
 /// A cell of an `.ods` sheet as `blocks` writes it.
 pub(crate) fn table_cell(cell: Node) -> String {
     let paragraphs = cell.children().filter(|p| named(*p, &["p"]));
-    let mut value = paragraphs.map(inner).collect::<Vec<_>>().join(" ");
+    let mut value = paragraphs.map(open_text).collect::<Vec<_>>().join(" ");
     if value.is_empty() {
-        value = attribute(cell, "value")
+        value = attribute(cell, "string-value")
+            .or_else(|| attribute(cell, "value"))
             .or_else(|| attribute(cell, "date-value"))
             .unwrap_or_default();
     }
@@ -620,75 +654,234 @@ pub(crate) fn table_cell(cell: Node) -> String {
     value
 }
 
-/// The text of an Office file, one line per paragraph, table row, cell or slide paragraph, each
-/// naming its place. The server's former Python reader is the specification, down to the numbering.
-// a part is parsed into a tree as the reading view does; a streaming reader if sheets
-// near the 64 MiB entry limit matter.
+/// The source location stays separate from the text. The desktop searches the
+/// text alone; the server also needs a citation and a human-readable label.
+pub(crate) enum Place<'a> {
+    SheetStart,
+    SlideStart(usize),
+    Paragraph(&'a str, &'a str, usize),
+    Cell(&'a str, &'a str),
+    Slide(usize, bool),
+}
+
 pub(crate) fn office(
     pack: &Pack,
     format: &str,
-    emit: &mut dyn FnMut(String) -> Outcome<()>,
+    emit: &mut dyn FnMut(String, String) -> Outcome<()>,
 ) -> Outcome<()> {
+    visit_office(pack, format, &mut |place, value| {
+        let (line, location) = match place {
+            Place::SheetStart | Place::SlideStart(_) => return Ok(()),
+            Place::Paragraph("", kind, n) => (format!("{kind} {n}: {value}\n"), "{}".into()),
+            Place::Paragraph(part, kind, n) => (
+                format!("{part} · {kind} {n}: {value}\n"),
+                format!("{{\"part\": {}}}", quote(part)),
+            ),
+            Place::Cell(sheet, cell) => (
+                format!("{sheet}!{cell}: {value}\n"),
+                format!("{{\"sheet\": {}}}", quote(sheet)),
+            ),
+            Place::Slide(n, notes) => {
+                let label = if notes { " · Notes" } else { "" };
+                (
+                    format!("Slide {n}{label}\n{value}\n"),
+                    format!("{{\"slide\": {n}}}"),
+                )
+            }
+        };
+        emit(line, location)
+    })
+}
+
+type Emit<'a> = dyn FnMut(Place, &str) -> Outcome<()> + 'a;
+
+/// A comment, in either namespace LibreOffice writes.
+fn comment(node: Node) -> bool {
+    node.ancestors().any(|a| named(a, &["annotation"]))
+}
+
+fn deleted(node: Node) -> bool {
+    node.ancestors().any(|a| is(a, TEXT, "tracked-changes"))
+}
+
+fn paragraphs(root: Node, part: &str, emit: &mut Emit) -> Outcome<()> {
+    // Comments are numbered apart, so they never shift the paragraphs.
+    let (mut paragraphs, mut notes) = (0, 0);
+    for node in root
+        .descendants()
+        .filter(|n| named(*n, &["p", "h"]) && !deleted(*n))
+    {
+        let (kind, count) = match comment(node) {
+            true => ("Note", &mut notes),
+            false => ("Paragraph", &mut paragraphs),
+        };
+        *count += 1;
+        let mut value = open_text(node);
+        if !strip(&value).is_empty() {
+            // Who wrote a comment and when stand beside its paragraphs, not in them.
+            let said: Vec<&str> = node
+                .ancestors()
+                .find(|n| named(*n, &["annotation"]))
+                .into_iter()
+                .flat_map(|comment| comment.children())
+                .filter(|n| named(*n, &["creator", "date"]))
+                .filter_map(|n| n.text())
+                .collect();
+            if !said.is_empty() {
+                value = format!("{value} ({})", said.join(", "));
+            }
+            emit(Place::Paragraph(part, kind, *count), &value)?;
+        }
+    }
+    Ok(())
+}
+
+fn open_slides(root: Node, emit: &mut Emit) -> Outcome<()> {
+    use odf::PRESENTATION as P;
+    let mut declarations: HashMap<_, _> = root
+        .descendants()
+        .filter(|n| is(*n, P, "header-decl") || is(*n, P, "footer-decl"))
+        .filter_map(|n| Some(((n.tag_name().name(), n.attribute((P, "name"))?), n)))
+        .collect();
+    // The style of a page can switch its header or footer off.
+    let styles: HashMap<_, _> = root
+        .document()
+        .descendants()
+        .filter(|n| named(*n, &["drawing-page-properties"]))
+        .filter_map(|n| Some((attribute(n.parent()?, "name")?, n)))
+        .collect();
+    for (index, page) in outermost(root, &["page"]).into_iter().enumerate() {
+        emit(Place::SlideStart(index + 1), "")?;
+        let (mut values, mut notes) = (Vec::new(), Vec::new());
+        for n in page.descendants().filter(Node::is_element) {
+            if n == page || is(n, P, "notes") {
+                let style = attribute(n, "style-name").and_then(|name| styles.get(&name));
+                for (kind, attr, display) in [
+                    ("header-decl", "use-header-name", "display-header"),
+                    ("footer-decl", "use-footer-name", "display-footer"),
+                ] {
+                    if style.and_then(|s| s.attribute((P, display))) != Some("false")
+                        && let Some(name) = n.attribute((P, attr))
+                        // Once, at the first slide that shows it: slides must not multiply it.
+                        && let Some(decl) = declarations.remove(&(kind, name))
+                    {
+                        values.push(open_text(decl));
+                    }
+                }
+            } else if named(n, &["p", "h"]) && !deleted(n) {
+                match comment(n) {
+                    true => notes.push(open_text(n)),
+                    false => values.push(open_text(n)),
+                }
+            }
+        }
+        for (is_note, values) in [(false, values), (true, notes)] {
+            if values.iter().any(|v| !strip(v).is_empty()) {
+                emit(Place::Slide(index + 1, is_note), &values.join("\n"))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A row is read when it ends, after any table inside it.
+fn open_sheets(root: Node, emit: &mut Emit) -> Outcome<()> {
+    let (mut sheet, mut row) = (String::new(), 0u64);
+    walk(root, &mut |node, ended| {
+        if !ended && named(node, &["table"]) {
+            let name = node.attributes().find(|a| a.name() == "name");
+            (sheet, row) = (name.map_or("", |a| a.value()).to_string(), 0);
+            emit(Place::SheetStart, &sheet)?;
+        }
+        if !ended || !named(node, &["table-row"]) {
+            return Ok(());
+        }
+        let repeats = repeated(node, "number-rows-repeated", 1_048_576)?;
+        let mut column = 1;
+        for cell in node.children() {
+            if !named(cell, &["table-cell", "covered-table-cell"]) {
+                continue;
+            }
+            let count = repeated(cell, "number-columns-repeated", 16384)?;
+            let value = table_cell(cell);
+            if !value.is_empty() {
+                let note = match repeats > 1 || count > 1 {
+                    true => format!(" [repeated rows={repeats}, columns={count}]"),
+                    false => String::new(),
+                };
+                emit(
+                    Place::Cell(&sheet, &format!("R{}C{column}", row + 1)),
+                    &format!("{value}{note}"),
+                )?;
+            }
+            for note in cell.children().filter(|n| named(*n, &["annotation"])) {
+                for p in note.descendants().filter(|n| named(*n, &["p"])) {
+                    emit(
+                        Place::Cell(&sheet, &format!("R{}C{column} · Note", row + 1)),
+                        &open_text(p),
+                    )?;
+                }
+            }
+            column += count;
+        }
+        row += repeats;
+        Ok(())
+    })
+}
+
+/// A text box is its own paragraph. Keep the runs around it together,
+/// just as in replace, without mixing text across the two paragraphs.
+fn word_text(paragraph: Node) -> String {
+    let mut lines = Vec::new();
+    let mut stack = Vec::new();
+    let _ = walk(paragraph, &mut |n, end| {
+        if named(n, &["p"]) {
+            if end {
+                stack.pop();
+            } else {
+                stack.push(lines.len());
+                lines.push(String::new());
+            }
+        } else if !end
+            && n.is_element()
+            && let Some(&index) = stack.last()
+        {
+            match n.tag_name().name() {
+                "t" => lines[index].push_str(&own(n)),
+                "tab" if n.parent().is_some_and(|p| named(p, &["r"])) => lines[index].push('\t'),
+                "br" | "cr" => lines[index].push('\n'),
+                _ => {}
+            }
+        }
+        Ok(())
+    });
+    lines.join("\n")
+}
+
+/// One traversal for the server's located blocks and the desktop's plain text.
+pub(crate) fn visit_office(pack: &Pack, format: &str, emit: &mut Emit) -> Outcome<()> {
     match format {
-        "odp" => {
+        "odt" | "ods" | "odp" => {
             let text = part(pack, "content.xml")?;
             let document = parse(&text)?;
-            let pages = outermost(document.root(), &["page"]);
-            for (index, page) in pages.into_iter().enumerate() {
-                let values: Vec<String> = page
-                    .descendants()
-                    .filter(|n| named(*n, &["p"]))
-                    .map(inner)
-                    .collect();
-                if values.iter().any(|value| !strip(value).is_empty()) {
-                    emit(format!("Slide {}\n{}\n", index + 1, values.join("\n")))?;
+            let root = odf::body(&document);
+            // Headers and footers are extra: a damaged styles.xml does not hide the body.
+            let styles = pack
+                .names
+                .contains("styles.xml")
+                .then(|| part(pack, "styles.xml").ok())
+                .flatten();
+            let styles = styles.as_deref().and_then(|xml| parse(xml).ok());
+            match format {
+                "ods" => open_sheets(root, emit)?,
+                "odp" => open_slides(root, emit)?,
+                _ => paragraphs(root, "", emit)?,
+            }
+            if let Some(styles) = styles {
+                for (name, region) in odf::margins(&document, &styles, format) {
+                    paragraphs(region, name, emit)?;
                 }
             }
-        }
-        "odt" => {
-            let text = part(pack, "content.xml")?;
-            let document = parse(&text)?;
-            let paragraphs = outermost(document.root(), &["p"]);
-            for (index, paragraph) in paragraphs.into_iter().enumerate() {
-                let value = inner(paragraph);
-                if !strip(&value).is_empty() {
-                    emit(format!("Paragraph {}: {value}\n", index + 1))?;
-                }
-            }
-        }
-        "ods" => {
-            let text = part(pack, "content.xml")?;
-            let document = parse(&text)?;
-            let (mut sheet, mut row) = (String::new(), 0u64);
-            walk(document.root(), &mut |node, ended| {
-                if !ended && named(node, &["table"]) {
-                    let name = node.attributes().find(|a| a.name() == "name");
-                    (sheet, row) = (name.map_or("", |a| a.value()).to_string(), 0);
-                }
-                // A row is read when it ends, after any table inside it.
-                if !ended || !named(node, &["table-row"]) {
-                    return Ok(());
-                }
-                let repeats = repeated(node, "number-rows-repeated", 1_048_576)?;
-                let mut column = 1;
-                for cell in node.children() {
-                    if !named(cell, &["table-cell", "covered-table-cell"]) {
-                        continue;
-                    }
-                    let count = repeated(cell, "number-columns-repeated", 16384)?;
-                    let value = table_cell(cell);
-                    if !value.is_empty() {
-                        let note = match repeats > 1 || count > 1 {
-                            true => format!(" [repeated rows={repeats}, columns={count}]"),
-                            false => String::new(),
-                        };
-                        emit(format!("{sheet}!R{}C{column}: {value}{note}\n", row + 1))?;
-                    }
-                    column += count;
-                }
-                row += repeats;
-                Ok(())
-            })?;
         }
         "pptx" | "pptm" => {
             // Without a presentation part the slides come in the order of their numbers.
@@ -719,12 +912,22 @@ pub(crate) fn office(
                 }
             }
             for (index, name) in names.iter().enumerate() {
-                let text = part(pack, name)?;
-                let document = parse(&text)?;
-                for paragraph in outermost(document.root(), &["p"]) {
-                    let value = runs(paragraph, &["t"]).join(" ");
-                    if !strip(&value).is_empty() {
-                        emit(format!("Slide {}\n{value}\n", index + 1))?;
+                emit(Place::SlideStart(index + 1), "")?;
+                // Speaker notes are extra: a damaged or missing page does not hide the slide.
+                let notes = pack.notes(name).unwrap_or_default();
+                for (file, is_note) in std::iter::once((name.as_str(), false))
+                    .chain(notes.as_deref().map(|n| (n, true)))
+                {
+                    let text = part(pack, file);
+                    let document = match text.as_deref().map_err(Clone::clone).and_then(parse) {
+                        Err(_) if is_note => continue,
+                        document => document?,
+                    };
+                    for paragraph in outermost(document.root(), &["p"]) {
+                        let value = word_text(paragraph);
+                        if !strip(&value).is_empty() {
+                            emit(Place::Slide(index + 1, is_note), &value)?;
+                        }
                     }
                 }
             }
@@ -746,40 +949,19 @@ pub(crate) fn office(
                     if !value.is_empty() {
                         let name = sheet.attribute("name").unwrap_or("");
                         let place = cell.attribute("r").unwrap_or("?");
-                        emit(format!("{name}!{place}: {value}\n"))?;
+                        emit(Place::Cell(name, place), &value)?;
                     }
                 }
             }
         }
         _ => {
-            let margin = |name: &String| {
-                let number = name
-                    .strip_prefix("word/header")
-                    .or(name.strip_prefix("word/footer"));
-                number
-                    .and_then(|rest| rest.strip_suffix(".xml"))
-                    .is_some_and(|digits| {
-                        !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
-                    })
-            };
-            let mut margins: Vec<String> =
-                pack.names.iter().filter(|n| margin(n)).cloned().collect();
-            margins.sort();
-            let fixed = [
-                "word/document.xml",
-                "word/footnotes.xml",
-                "word/endnotes.xml",
-            ];
-            for name in fixed
-                .iter()
-                .copied()
-                .chain(margins.iter().map(String::as_str))
-            {
-                if !pack.names.contains(name) {
-                    continue;
-                }
-                let text = part(pack, name)?;
-                let document = parse(&text)?;
+            for name in word_parts(pack.names.iter()) {
+                // Headers, footers and notes are extra: a damaged one does not hide the body.
+                let text = part(pack, name);
+                let document = match text.as_deref().map_err(Clone::clone).and_then(parse) {
+                    Err(_) if name != "word/document.xml" => continue,
+                    document => document?,
+                };
                 let found = outermost(document.root(), &["p", "tr"]);
                 // Empty paragraphs count: the number is the place in the part.
                 for (index, node) in found.into_iter().enumerate() {
@@ -788,14 +970,20 @@ pub(crate) fn office(
                         true => node
                             .children()
                             .filter(|cell| named(*cell, &["tc"]))
-                            .map(|cell| runs(cell, &["t"]).join(" "))
+                            .map(|cell| {
+                                outermost(cell, &["p"])
+                                    .into_iter()
+                                    .map(word_text)
+                                    .collect::<Vec<_>>()
+                                    .join(" ")
+                            })
                             .collect::<Vec<_>>()
                             .join("\t"),
-                        false => runs(node, &["t"]).concat(),
+                        false => word_text(node),
                     };
                     if !strip(&value).is_empty() {
                         let kind = if row { "Table row" } else { "Paragraph" };
-                        emit(format!("{name} · {kind} {}: {value}\n", index + 1))?;
+                        emit(Place::Paragraph(name, kind, index + 1), &value)?;
                     }
                 }
             }
@@ -805,6 +993,41 @@ pub(crate) fn office(
 }
 
 // ---- PDF ----
+
+mod forms;
+pub(crate) use forms::recognise_widget;
+
+// The desktop can replace the printed layer with an earlier scan. The
+// printed layer joins nonempty lines with one LF, the appendix starts after two.
+fn with_fields(mut text: String, fields: String) -> String {
+    if !fields.is_empty() {
+        if !text.is_empty() {
+            text.push_str("\n\n");
+        }
+        text.push_str(&fields);
+    }
+    text
+}
+
+/// Keep the desktop's short-page rule independent of any widget text.
+pub struct PageText {
+    pub text: String,
+    pub recognise: bool,
+    /// Byte boundary before the optional form section, including its separator.
+    pub printed_len: usize,
+}
+
+pub fn pdf_text(document: &crate::pdf::Document, index: usize) -> crate::pdf::Outcome<PageText> {
+    let (_, _, words) = Page::words(document, index)?;
+    let printed = crate::text::text(&words);
+    let recognise = strip(&printed).chars().count() < 20;
+    let fields = forms::section(document, index);
+    Ok(PageText {
+        printed_len: printed.len(),
+        text: with_fields(printed, fields),
+        recognise,
+    })
+}
 
 fn pdf(input: &mut File) -> Outcome<crate::pdf::Document> {
     let mut data = Vec::new();
@@ -861,7 +1084,7 @@ fn page_text(
     };
     if scanned || !reliable(&text) {
         let scale = f64::min(200.0 / 72.0, 3200.0 / width.max(height));
-        let picture = crate::render::render(document, index, scale)?;
+        let picture = crate::render::for_ocr(document, index, scale)?;
         save(&picture, &scratch.join("ocr.png"))?;
         let recognised = recognise(scratch, languages)?;
         if !recognised.is_empty() {
@@ -870,6 +1093,7 @@ fn page_text(
             return Err(error.into());
         }
     }
+    let text = with_fields(text, forms::section(document, index));
     Ok((!text.is_empty()).then_some((text, method)))
 }
 
@@ -947,6 +1171,11 @@ fn blocks(
     let mut input = input()?;
     match format {
         "text" => plain_text(&mut input, out),
+        // Private index probe. No page content, appearance, image or OCR is read.
+        "pdf-forms" => {
+            let fields = forms::present(&pdf(&mut input)?);
+            line(out, &format!("{{\"info\": {{\"fields\": {fields}}}}}"))
+        }
         "pdf" => pdf_blocks(&mut input, scratch, first, languages, out),
         "image" => match seen(&mut input, scratch, languages)? {
             Some(text) => block(out, &text, "{\"image\": 1}", "ocr"),
@@ -965,27 +1194,8 @@ fn blocks(
         }
         "docx" | "docm" | "xlsx" | "xlsm" | "pptx" | "pptm" | "odt" | "ods" | "odp" => {
             let pack = Pack::from_file(input, &HashMap::new())?;
-            office(&pack, format, &mut |text| {
-                let location = match format {
-                    "xlsx" | "xlsm" | "ods" => {
-                        format!(
-                            "{{\"sheet\": {}}}",
-                            quote(text.split('!').next().unwrap_or(""))
-                        )
-                    }
-                    "docx" | "docm" => {
-                        format!(
-                            "{{\"part\": {}}}",
-                            quote(text.split(" · ").next().unwrap_or(""))
-                        )
-                    }
-                    "odt" => "{}".to_string(),
-                    _ => {
-                        let slide = text.lines().next().and_then(|l| l.split(' ').nth(1));
-                        format!("{{\"slide\": {}}}", slide.unwrap_or("0"))
-                    }
-                };
-                block(out, &text, &location, "office")
+            office(&pack, format, &mut |line, location| {
+                block(out, &line, &location, "office")
             })?;
             let mut pictures: Vec<&String> = pack
                 .names
@@ -1140,7 +1350,7 @@ mod tests {
         }
         let pack = Pack::from_file(writer.finish().unwrap(), &HashMap::new())?;
         let mut lines = Vec::new();
-        let read = office(&pack, format, &mut |line| {
+        let read = office(&pack, format, &mut |line, _| {
             lines.push(line);
             Ok(())
         });
@@ -1191,7 +1401,7 @@ mod tests {
                 "word/document.xml · Paragraph 3: Zwei Läufe& mehr\n",
                 "word/document.xml · Table row 4: A1 zweite Zeile\tB1\n",
                 "word/document.xml · Table row 5: außen innen 1 innen 2\t\n",
-                "word/document.xml · Paragraph 7: Rahmenim Textfeld\n",
+                "word/document.xml · Paragraph 7: Rahmen\nim Textfeld\n",
                 "word/document.xml · Paragraph 9: Letzter\n",
                 "word/footnotes.xml · Paragraph 2: Fußnote eins\n",
                 "word/footer1.xml · Paragraph 1: Fuß · eins\n",
@@ -1319,7 +1529,7 @@ mod tests {
         };
         let mut parts = vec![
             ("ppt/slides/slide10.xml", slide(&["zehn"])),
-            ("ppt/slides/slide2.xml", slide(&["zwei", "und mehr"])),
+            ("ppt/slides/slide2.xml", slide(&["zwei", " und mehr"])),
             ("ppt/slides/slide1.xml", slide(&["eins"])),
             ("ppt/slides/slideX.xml", slide(&["keine Folie"])),
         ];
@@ -1352,7 +1562,7 @@ mod tests {
         assert_eq!(
             lines("odp", &[("content.xml", pages)]).unwrap(),
             [
-                "Slide 1\nTitel\n\nPunkt eins\nNotizinnenEnde\ninnen\n",
+                "Slide 1\nTitel\n\nPunkt eins\nNotizEnde\ninnen\n",
                 "Slide 3\nDritte\n"
             ]
         );
@@ -1364,9 +1574,11 @@ mod tests {
         assert_eq!(
             lines("odt", &[("content.xml", text)]).unwrap(),
             [
-                "Paragraph 1: Eins\n",
-                "Paragraph 3: Rahmeninnen danach\n",
-                "Paragraph 4: Zelle\n"
+                "Paragraph 1: Titel\n",
+                "Paragraph 2: Eins\n",
+                "Paragraph 4: Rahmen danach\n",
+                "Paragraph 5: innen\n",
+                "Paragraph 6: Zelle\n"
             ]
         );
     }

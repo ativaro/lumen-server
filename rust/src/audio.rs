@@ -1,6 +1,6 @@
 //! R21 Audio: local speech availability and Audio Studio task producers. Never runs a model here.
 use crate::{
-    access::{Database, Scope},
+    access::{Database, RequestTransaction, Scope},
     api::{ApiError, invalid},
     media_catalog,
 };
@@ -15,19 +15,17 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 /// Same session, Mobile `media` grant and Audio Studio app scope as the former Python reader.
-async fn authorized(db: &Database, headers: &HeaderMap) -> Result<(), ApiError> {
-    db.begin(headers, &Method::GET, Scope::Area("media"))
-        .await?
-        .commit()
-        .await?;
-    Ok(())
+async fn authorized(db: &Database, headers: &HeaderMap) -> Result<RequestTransaction, ApiError> {
+    Ok(db
+        .begin(headers, &Method::GET, Scope::Area("media"))
+        .await?)
 }
 
 pub async fn speech_status(
     State(db): State<Database>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    authorized(&db, &headers).await?;
+    authorized(&db, &headers).await?.commit().await?;
     Ok(Json(media_catalog::speech_status()))
 }
 
@@ -35,8 +33,11 @@ pub async fn voice_status(
     State(db): State<Database>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    authorized(&db, &headers).await?;
-    Ok(Json(media_catalog::voice_status()))
+    let mut tx = authorized(&db, &headers).await?;
+    let lacks = media_catalog::voice_lacks(tx.registry().await?).await?;
+    tx.actor_role().await?;
+    tx.commit().await?;
+    Ok(Json(media_catalog::voice_status(lacks)))
 }
 
 // Audio Studio task producers: the fixed media intents enter the common durable task admission.

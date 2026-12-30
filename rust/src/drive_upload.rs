@@ -9,6 +9,7 @@ use axum::{
     extract::{Path, Query, Request, State},
     http::{HeaderMap, Method, StatusCode, Uri},
 };
+use futures_util::StreamExt;
 use rustix::fs::{AtFlags, Mode, OFlags, fsync, mkdirat, open, openat, unlinkat};
 use serde_json::{Value, json};
 use std::{
@@ -27,6 +28,10 @@ const STAGE: ApiError = ApiError(
 const FULL: ApiError = ApiError(
     StatusCode::INSUFFICIENT_STORAGE,
     "Auf dem Server ist zu wenig Speicherplatz frei. Schaffe dort Platz oder bitte die Serververwaltung darum, dann lässt sich die Übertragung fortsetzen.",
+);
+const TOO_LARGE: ApiError = ApiError(
+    StatusCode::INSUFFICIENT_STORAGE,
+    "Diese Datei ist größer, als dieser Server für eine Übertragung annimmt. Die Serververwaltung kann die Grenze LUMEN_DRIVE_STAGE_BUDGET_BYTES anheben.",
 );
 const OFFSET: ApiError = ApiError(StatusCode::CONFLICT, "Übertragungsstand neu abfragen.");
 
@@ -61,14 +66,19 @@ async fn actor(
         return Ok(database.begin_device(headers, "drive").await?);
     }
     let mut tx = database.begin(headers, &method, Scope::Profile).await?;
+    let pictures = authority::picturing(&tx.session);
     if let Device::Desktop { ref app, .. } = tx.session.device {
-        if app != "code" && app != "chat" {
-            return Err(crate::access::Error::Scope.into());
+        // The Photos window has no area to hold here: its picture is held with the transfer (`authority::check`).
+        if !pictures {
+            if app != "code" && app != "chat" {
+                return Err(crate::access::Error::Scope.into());
+            }
+            authority::lock_area(&mut tx, false).await?;
         }
-        authority::lock_area(&mut tx, false).await?;
     } else if matches!(tx.session.device, Device::Mobile(_))
         && !tx.session.capabilities.iter().any(|v| v == "drive")
         && !authority::attaching(&tx.session)
+        && !pictures
     {
         return Err(crate::access::Error::Scope.into());
     }
@@ -174,7 +184,6 @@ pub async fn begin(
         .await?
         .commit()
         .await?;
-    let slot = database.upload_slot().await?;
     let bytes = tokio::time::timeout(
         Duration::from_secs(60),
         axum::body::to_bytes(request.into_body(), 8192),
@@ -182,10 +191,14 @@ pub async fn begin(
     .await
     .map_err(|_| STAGE)?
     .map_err(|_| crate::api::invalid())?;
-    let meta = metadata(
-        serde_json::from_slice(&bytes).map_err(|_| crate::api::invalid())?,
-        intent,
-    )?;
+    let slot = database.part_slot().await?;
+    let mut body: Value = serde_json::from_slice(&bytes).map_err(|_| crate::api::invalid())?;
+    // A wish about the answer, no part of the transfer: the same request reads the same with or without it.
+    let unless_there = match body.as_object_mut().and_then(|v| v.remove("unless_there")) {
+        None => false,
+        Some(value) => value.as_bool().ok_or_else(crate::api::invalid)?,
+    };
+    let meta = metadata(body, intent)?;
     crate::telemetry::owned_request(async move {
         let _slot=slot;
         database.reconcile_transfers().await?;
@@ -209,16 +222,52 @@ pub async fn begin(
             if previous.try_get::<Option<Uuid>,_>("folder_id")?!=original_folder || meta["revision"]!=i64::from(previous.try_get::<i32,_>("revision")?) { return Err(OFFSET); }
         }
         let row=Transfer{id,user:tx.session.id,owner,size:meta["size"].as_i64().ok_or(OFFSET)?,received:0,completed:false,metadata:meta};
+        // Waiting does not help a file that is larger than a set limit on its own.
+        if row.size as u64 > staging("LUMEN_DRIVE_STAGE_BUDGET_BYTES", u64::MAX)? { return Err(TOO_LARGE); }
         let locked:bool=sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(hashtextextended($1,1))").bind(id.to_string()).fetch_one(tx.connection()).await?;
         if !locked { return Err(OFFSET); }
         tx.insert_transfer(&row).await?;
         authority::check(&mut tx,&row).await?;
+        // Asked after the same checks as the transfer itself, and answered before room is claimed: leaving here takes
+        // the row just written with it.
+        if unless_there && let Some(found) = in_library(&mut tx, &row).await? { return Ok(Json(json!({"existing":found}))); }
         tx.transfer_quota(&row,crate::file_upload::quota()?).await?;
         let directory=tokio::task::spawn_blocking(directory).await.map_err(|_|STAGE)??;
-        check_staging(&mut tx,&directory,0).await?;
+        // Looked at before the server-wide turn of the transfers, so a share that hangs is not waited for under it.
+        let destination=destination_of(&mut tx,&row,folder).await?;
+        let staged=check_staging(&mut tx,&directory,0).await?;
+        if let Some(destination)=destination { check_copy(&directory,row.size,staged,destination)?; }
         tx.commit().await?;
         Ok(Json(row.result()))
     }).await
+}
+
+/// The same bytes, already in sight in the photo library this transfer goes to, in any folder of it: of a type
+/// Photos lists, like the list itself.
+async fn in_library(
+    tx: &mut RequestTransaction,
+    row: &Transfer,
+) -> Result<Option<Value>, ApiError> {
+    // Row security knows the person, not the rights of a device.
+    if tx.session.device != Device::Browser
+        && !tx.session.capabilities.iter().any(|v| v == "photos")
+    {
+        return Ok(None);
+    }
+    let folder = authority::optional_uuid(&row.metadata, "folder")?;
+    if !crate::file_upload::is_photo(tx, &row.owner, folder).await? {
+        return Ok(None);
+    }
+    // The plain owner columns: `data_owner=` would not reach the index under row security.
+    let found: Option<(Uuid, String)> = sqlx::query_as("SELECT id,name FROM files WHERE owner_user_id=$1 AND sha256=$2 AND owner_project_id IS NOT DISTINCT FROM $3 AND size=$4 AND mime=ANY($5) AND current AND NOT trashed AND purpose='user' AND folder_id=ANY(ARRAY(SELECT lumen_photo_folders())) LIMIT 1")
+        .bind(row.owner.0)
+        .bind(row.metadata["sha256"].as_str())
+        .bind(row.owner.1)
+        .bind(row.size)
+        .bind(crate::photo_catalog::mimes())
+        .fetch_optional(tx.connection())
+        .await?;
+    Ok(found.map(|(id, name)| json!({"id":id,"name":name})))
 }
 
 pub(crate) fn stage_keys() -> Result<Vec<Uuid>, ApiError> {
@@ -254,6 +303,26 @@ pub async fn status(
     Ok(Json(row.result()))
 }
 
+/// The bytes of one part, however slow the line is: only `silence` without any of them ends the wait.
+async fn part(body: axum::body::Body, silence: Duration) -> Result<Vec<u8>, ApiError> {
+    let mut stream = body.into_data_stream();
+    let mut data = Vec::new();
+    while let Some(bytes) = tokio::time::timeout(silence, stream.next())
+        .await
+        .map_err(|_| STAGE)?
+    {
+        let bytes = bytes.map_err(|_| STAGE)?;
+        if data.len() + bytes.len() > CHUNK {
+            return Err(ApiError(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "Übertragungsabschnitt zu groß.",
+            ));
+        }
+        data.extend_from_slice(&bytes);
+    }
+    Ok(data)
+}
+
 pub async fn append(
     State(database): State<Database>,
     Path(id): Path<Uuid>,
@@ -271,21 +340,11 @@ pub async fn append(
         .and_then(|v| v.parse::<i64>().ok())
         .filter(|v| *v >= 0)
         .ok_or_else(crate::api::invalid)?;
-    let slot = database.upload_slot().await?;
-    let data = tokio::time::timeout(
-        Duration::from_secs(60),
-        axum::body::to_bytes(request.into_body(), CHUNK),
-    )
-    .await
-    .map_err(|_| STAGE)?
-    .map_err(|_| {
-        ApiError(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "Übertragungsabschnitt zu groß.",
-        )
-    })?;
+    let arriving = database.arriving_part().await?;
+    let data = part(request.into_body(), Duration::from_secs(60)).await?;
+    let slot = database.part_slot().await?;
     crate::telemetry::owned_request(async move {
-        let _slot = slot;
+        let _places = (arriving, slot);
         let mut tx = actor(&database, &headers, Method::PUT, &uri).await?;
         let mut row = tx.transfer(id).await?;
         sqlx::query("SET LOCAL idle_in_transaction_session_timeout='250s'")
@@ -327,39 +386,37 @@ pub async fn finish(
         .await?
         .commit()
         .await?;
-    let slot = database.upload_slot().await?;
+    let slot = database.finish_slot().await?;
     crate::telemetry::owned_request(async move {
         let _slot = slot;
-        tokio::time::timeout(Duration::from_secs(240), async {
-            let mut tx = actor(&database, &headers, Method::POST, &uri).await?;
-            sqlx::query("SET LOCAL idle_in_transaction_session_timeout='250s'")
-                .execute(tx.connection())
-                .await?;
-            let row = tx.transfer(id).await?;
-            let saved = authority::check(&mut tx, &row).await?;
-            if row.received != row.size {
-                return Err(ApiError(
-                    StatusCode::CONFLICT,
-                    "Übertragung noch unvollständig.",
-                ));
-            }
-            let result = if let Some(saved) = saved {
-                tx.complete_transfer(id).await?;
-                tx.commit().await?;
-                crate::file_upload::public(saved)
-            } else {
-                let source = tokio::task::spawn_blocking(move || open_source(id, row.size))
-                    .await
-                    .map_err(|_| STAGE)??;
-                crate::file_upload::publish_staged(&database, tx, &row, source).await?
-            };
-            tokio::task::spawn_blocking(move || discard(id))
+        let mut tx = actor(&database, &headers, Method::POST, &uri).await?;
+        // A large file is read and written several times while this transaction waits: no timer ends that, neither
+        // the database's nor one of the whole request.
+        sqlx::query("SET LOCAL idle_in_transaction_session_timeout=0")
+            .execute(tx.connection())
+            .await?;
+        let row = tx.transfer(id).await?;
+        let saved = authority::check(&mut tx, &row).await?;
+        if row.received != row.size {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "Übertragung noch unvollständig.",
+            ));
+        }
+        let result = if let Some(saved) = saved {
+            tx.complete_transfer(id).await?;
+            tx.commit().await?;
+            crate::file_upload::public(saved)
+        } else {
+            let source = tokio::task::spawn_blocking(move || open_source(id, row.size))
                 .await
                 .map_err(|_| STAGE)??;
-            Ok(Json(result))
-        })
-        .await
-        .map_err(|_| STAGE)?
+            crate::file_upload::publish_staged(&database, tx, &row, source).await?
+        };
+        tokio::task::spawn_blocking(move || discard(id))
+            .await
+            .map_err(|_| STAGE)??;
+        Ok(Json(result))
     })
     .await
 }
@@ -388,33 +445,35 @@ fn open_source(id: Uuid, size: i64) -> Result<std::fs::File, ApiError> {
     Ok(fd.into())
 }
 
+/// A setting of the staging folder; the deployment passes each along, empty while nobody set it.
+fn staging(key: &str, default: u64) -> Result<u64, ApiError> {
+    match std::env::var(key) {
+        Ok(v) if !v.is_empty() => v.parse().map_err(|_| STAGE),
+        Ok(_) | Err(std::env::VarError::NotPresent) => Ok(default),
+        Err(_) => Err(STAGE),
+    }
+}
+
 pub(crate) async fn check_staging(
     tx: &mut RequestTransaction,
     directory: &OwnedFd,
     additional: u64,
-) -> Result<(), ApiError> {
+) -> Result<(u64, u64), ApiError> {
     let dev = rustix::fs::fstat(directory).map_err(|_| STAGE)?.st_dev;
     let (reserved, remaining) = tx.staging_reservations(dev).await?;
     let stats = rustix::fs::fstatvfs(directory).map_err(|_| STAGE)?;
-    let env = |key, default| -> Result<u64, ApiError> {
-        match std::env::var(key) {
-            Ok(v) => v.parse().map_err(|_| STAGE),
-            Err(std::env::VarError::NotPresent) => Ok(default),
-            Err(_) => Err(STAGE),
-        }
-    };
-    let budget = env("LUMEN_DRIVE_STAGE_BUDGET_BYTES", 10 * 1024 * 1024 * 1024)?;
-    let reserve = env("LUMEN_DRIVE_STAGE_RESERVE_BYTES", 10 * 1024 * 1024 * 1024)?;
-    let percent = env("LUMEN_DRIVE_STAGE_RESERVE_PERCENT", 10)?;
+    // Without a set limit only the free space counts.
+    let budget = staging("LUMEN_DRIVE_STAGE_BUDGET_BYTES", u64::MAX)?;
+    let reserve = staging("LUMEN_DRIVE_STAGE_RESERVE_BYTES", 10 * 1024 * 1024 * 1024)?;
+    let percent = staging("LUMEN_DRIVE_STAGE_RESERVE_PERCENT", 10)?;
     if percent > 90 || reserved < 0 || remaining < 0 {
         return Err(STAGE);
     }
     let total = stats.f_blocks.saturating_mul(stats.f_frsize);
     let free = stats.f_bavail.saturating_mul(stats.f_frsize);
-    let needed = (remaining as u64)
-        .saturating_add(additional)
-        .saturating_add(crate::file_storage::free_floor(total, reserve, percent));
-    if free < needed {
+    let coming = (remaining as u64).saturating_add(additional);
+    let floor = crate::file_storage::free_floor(total, reserve, percent);
+    if free < coming.saturating_add(floor) {
         return Err(FULL);
     }
     if (reserved as u64).saturating_add(additional) > budget {
@@ -422,6 +481,40 @@ pub(crate) async fn check_staging(
             StatusCode::INSUFFICIENT_STORAGE,
             "Es sind zu viele oder zu große Übertragungen zugleich offen. Warte, bis eine fertig ist, brich eine ab oder bitte die Serververwaltung um Hilfe.",
         ));
+    }
+    Ok((coming, floor))
+}
+
+/// The disk a transfer's file goes to (`destination_disk`): Photos where it is a picture or a film in her Photos.
+async fn destination_of(
+    tx: &mut RequestTransaction,
+    row: &Transfer,
+    folder: Option<Uuid>,
+) -> Result<Option<(u64, u64, u64)>, ApiError> {
+    let text = |key| row.metadata[key].as_str().unwrap_or_default();
+    let photos = crate::file_upload::photo_mime(text("name"), text("mime")).is_some()
+        && crate::file_upload::is_photo(tx, &row.owner, folder).await?;
+    tx.destination_disk(photos).await
+}
+
+/// Finishing writes the file a second time, into its destination. A transfer that leaves no room for that would be
+/// taken in whole, refused at the end and left lying: it is refused before its first byte.
+// only its own copy. Counting the other open ones too refused everybody while one large file was finished; on a
+// nearly full disk a larger one that was there first can still be refused at its end.
+fn check_copy(
+    directory: &OwnedFd,
+    size: i64,
+    (coming, floor): (u64, u64),
+    (device, free, keep): (u64, u64, u64),
+) -> Result<(), ApiError> {
+    let copy = crate::object_format::stored(size as u64);
+    let needed = if rustix::fs::fstat(directory).map_err(|_| STAGE)?.st_dev == device {
+        copy.saturating_add(coming).saturating_add(keep.max(floor))
+    } else {
+        copy.saturating_add(keep)
+    };
+    if free < needed {
+        return Err(FULL);
     }
     Ok(())
 }
@@ -523,4 +616,34 @@ fn directory() -> Result<OwnedFd, ApiError> {
     fsync(&parent).map_err(|_| STAGE)?;
     let directory = openat(&parent, "drive-uploads", flags, Mode::empty()).map_err(|_| STAGE)?;
     Ok(directory)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A sender of five bytes, one every 300 ms.
+    fn slow() -> axum::body::Body {
+        axum::body::Body::from_stream(futures_util::stream::unfold(0, |sent| async move {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            (sent < 5).then_some((Ok::<_, std::io::Error>(vec![b'x']), sent + 1))
+        }))
+    }
+
+    #[tokio::test]
+    async fn a_part_may_take_as_long_as_its_line_but_not_fall_silent() {
+        // In all longer than the wait, and never silent for as long.
+        let part = super::part(slow(), Duration::from_secs(1)).await;
+        assert_eq!(part.ok().as_deref(), Some(b"xxxxx".as_slice()));
+        let silent = super::part(slow(), Duration::from_millis(100)).await;
+        assert_eq!(
+            silent.err().map(|e| e.0),
+            Some(StatusCode::SERVICE_UNAVAILABLE)
+        );
+        let large = super::part(vec![0; CHUNK + 1].into(), Duration::from_secs(1)).await;
+        assert_eq!(
+            large.err().map(|e| e.0),
+            Some(StatusCode::PAYLOAD_TOO_LARGE)
+        );
+    }
 }

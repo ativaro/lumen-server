@@ -1,7 +1,7 @@
 """A meeting that repeats („jeden Montag um neun“, `rust/src/chat_meetings.rs`, migration 491): one row for each time, the
 rule of the calendar on the row ahead, and one guest link. The next time is made as one begins. In every calendar it is a
 series in the zone of the rule, and each time has its own answers, call, transcript and recording. One time or all that
-are still to come are called off in the chat; a change of the series in a calendar stays that person's own.
+are still to come are called off in the chat. Only the organizer can move one future time in the calendar.
 """
 import json
 import uuid
@@ -57,6 +57,14 @@ def passes(series, span=WEEK):
         return (datetime.fromisoformat(text) - span).isoformat()
 
     def earlier(payload):
+        if "_change" in payload:
+            change = payload["_change"]
+            change["before"] = earlier(change["before"])
+            if "key" in change:
+                change["key"] = back(change["key"])
+        for exception in payload.get("_exceptions", {}).values():
+            if "event" in exception:
+                exception["event"] = earlier(exception["event"])
         payload = dict(payload, start=back(payload["start"]), end=back(payload["end"]))
         if "_exceptions" in payload:
             payload["_exceptions"] = {back(key): value for key, value in payload["_exceptions"].items()}
@@ -70,6 +78,10 @@ def passes(series, span=WEEK):
                               (f"meeting:{series}:2%",)).fetchall():
             day = date.fromisoformat(row["source_key"].rsplit(":", 1)[1]) - timedelta(days=span.days)
             db.execute("UPDATE notifications SET source_key=%s WHERE id=%s", (f"meeting:{series}:{day}", row["id"]))
+        for row in db.execute("SELECT id,origin FROM notifications WHERE source_key LIKE %s",
+                              (f"meeting:{series}:moved:%",)).fetchall():
+            db.execute("UPDATE notifications SET origin=jsonb_set(origin,'{moved}',to_jsonb(%s::text)) WHERE id=%s",
+                       (back(row["origin"]["moved"]), row["id"]))
         for row in db.execute("SELECT id,payload FROM inbox_calendar_events WHERE payload->'_meeting'->>'id'=%s",
                               (series,)).fetchall():
             db.execute("UPDATE inbox_calendar_events SET payload=%s,starts_at=starts_at-%s,ends_at=ends_at-%s WHERE id=%s",
@@ -461,14 +473,14 @@ def test_a_series_nobody_can_call_off_ends(livekit, people):
     assert len(own_days(ben, held)) > 1
 
 
-def test_a_change_of_the_series_in_her_calendar_stays_hers(livekit, people):
+def test_turning_the_series_into_a_single_appointment_stays_personal(livekit, people):
     anna, ben, _ = people
     chat = group(anna, ben)
     begin = soon(days=1)
     meeting = weekly(anna, chat, begin)
     stand = rows(meeting)
     copy = one(meeting, anna)
-    assert "can_move_meeting" not in days_items(anna, copy, begin.date())[0]
+    assert days_items(anna, copy, begin.date())[0]["can_move_meeting"]
     # Turned into one appointment and then moved: still hers alone.
     once = move(anna, copy, begin + timedelta(hours=2), repeat="none")
     assert not once.get("meeting_moved")
@@ -723,3 +735,408 @@ def test_an_old_page_is_told_that_it_cannot_call_off_a_series(livekit, people):
     answer_ = anna.client.post(f"{MEETINGS}/{meeting}/end", json={})
     assert answer_.status_code == 409 and "wiederholt sich" in answer_.json()["detail"], answer_.text
     assert rows(meeting) == stand and "DeleteRoom" not in [name for name, *_ in livekit.calls]
+
+
+def change_time(who, row, at, target, following=False, **fields):
+    event = dict(id=str(uuid.uuid4() if following else row["id"]), title="Privat", start=target.isoformat(),
+                 end=(target + timedelta(hours=1)).isoformat(), repeat="weekly" if following else "none")
+    path = f"/api/calendar/local/{row['calendar_id']}/events/{row['id']}"
+    op = str(uuid.uuid4())
+    body = dict(operation_id=op, revision=row["revision"], occurrence=at.isoformat(),
+                scope="following" if following else "one", event=event | fields)
+    saved = ok(who.client.patch(path + "/occurrence", json=body))
+    return saved, lambda: ok(who.client.post(path + "/undo", json=dict(operation_id=op, revision=saved["event"]["revision"])))
+
+
+def times(who, meeting, first, weeks=6):
+    return sorted(map(datetime.fromisoformat, days(who, meeting, first.date(), weeks)))
+
+
+@pytest.mark.parametrize("offset", [-2, 9])
+def test_one_moved_time_counts_once_even_across_the_next_time(livekit, people, offset):
+    anna, ben, _ = people
+    chat = group(anna, ben)
+    begin = soon(days=4)
+    target = begin + timedelta(days=offset)
+    meeting = weekly(anna, chat, begin, recurrence=dict(count=3))
+    key = meetings(ben)[meeting]["key"]
+    ok(answer(ben, meeting, False))
+    saved, undo = change_time(anna, one(meeting, anna), begin, target)
+    expected = sorted([target, begin + WEEK, begin + 2 * WEEK])
+    assert ahead(meeting)["starts"] == expected[0]
+    assert saved["event"]["meeting_moved"] and listed(ben, chat)[0]["answers"]["open"] == [ben.id]
+    assert datetime.fromisoformat(ok(invited(key))["starts"]) == expected[0]
+    for who in (anna, ben):
+        assert times(who, meeting, min(begin, target)) == expected
+        assert listed(who, chat)[0]["date"]
+    ok(answer(ben, meeting, False))
+    assert times(ben, meeting, min(begin, target)) == expected[1:]
+    ok(answer(ben, meeting, True))
+    assert times(ben, meeting, min(begin, target)) == expected
+    undo()
+    assert ahead(meeting)["starts"] == begin
+    assert times(ben, meeting, min(begin, target)) == [begin, begin + WEEK, begin + 2 * WEEK]
+
+
+def test_moved_exception_is_the_next_meeting_after_a_tick_and_a_member_change(livekit, people):
+    anna, ben, cleo = people
+    chat = group(anna, ben)
+    begin = soon(days=2)
+    meeting = weekly(anna, chat, begin, recurrence=dict(count=3))
+    target = begin + WEEK + timedelta(days=2)
+    change_time(anna, one(meeting, anna), begin, target)
+    ok(anna.client.post(f"{CHATS}/{chat}/members", json=dict(people=[cleo.id])))
+    assert times(cleo, meeting, begin) == [begin + WEEK, target, begin + 2 * WEEK]
+    due(meeting)
+    assert tick() == 1 and tick() == 0
+    first, second = rows(meeting)
+    assert first["begun"] and second["starts"] == first["starts"] + timedelta(days=2)
+    change_time(anna, one(meeting, anna), first["starts"] + WEEK, first["starts"] + timedelta(days=4))
+    assert rows(meeting)[0]["starts"] == first["starts"] and ahead(meeting)["starts"] == second["starts"]
+    assert told(ben)[-1]["origin"]["moved"]
+    ok(act(anna, second["id"], "end", scope="once", day=str(second["starts"].date())))
+    assert ahead(meeting)["starts"] == first["starts"] + timedelta(days=4)
+
+
+def test_an_individual_move_reset_and_a_personal_deletion(livekit, people):
+    anna, ben, cleo = people
+    begin = soon(days=1)
+    meeting = weekly(anna, group(anna, ben, cleo), begin, recurrence=dict(count=3))
+    own = begin + timedelta(hours=3)
+    change_time(ben, one(meeting, ben), begin, own)
+    assert ahead(meeting)["starts"] == begin
+    mine = one(meeting, cleo)
+    ok(cleo.client.patch(f"/api/calendar/local/{mine['calendar_id']}/events/{mine['id']}/occurrence", json=dict(
+        operation_id=str(uuid.uuid4()), revision=1, occurrence=begin.isoformat(), scope="one", action="cancel")))
+    target = begin + timedelta(hours=4)
+    change_time(anna, one(meeting, anna), begin, target)
+    assert ahead(meeting)["starts"] == target
+    copy = one(meeting, anna)
+    ok(anna.client.patch(f"/api/calendar/local/{copy['calendar_id']}/events/{copy['id']}/occurrence", json=dict(
+        operation_id=str(uuid.uuid4()), revision=2, occurrence=begin.isoformat(), scope="one", action="reset")))
+    assert ahead(meeting)["starts"] == begin
+    assert times(ben, meeting, begin)[0] == own
+    assert times(cleo, meeting, begin)[0] == begin + WEEK
+
+
+def test_a_move_to_the_reminder_minute_survives_a_worker_restart(livekit, people):
+    anna, ben, _ = people
+    begin = soon(days=1)
+    meeting = weekly(anna, group(anna, ben), begin)
+    remind(ben)
+    from test_chat_meeting_dates import reminders
+    delivery(ben, reminder="immediate")
+    target = soon(seconds=45)
+    change_time(anna, one(meeting, anna), begin, target)
+    work(ben)
+    reminder, = reminders(ben)
+    assert datetime.fromisoformat(reminder["origin"]["starts_at"]) == target
+    assert datetime.fromisoformat(reminder["origin"]["due"]) == target - timedelta(minutes=1)
+    assert ahead(meeting)["starts"] == target
+    due(meeting)
+    assert tick() == 1 and tick() == 0 and ahead(meeting)["starts"] > begin
+
+
+def test_a_personal_time_after_the_move_survives_undo(livekit, people):
+    anna, ben, cleo = people
+    begin = soon(days=2)
+    meeting = weekly(anna, group(anna, ben, cleo), begin)
+    target = begin + timedelta(hours=2)
+    _, undo = change_time(anna, one(meeting, anna), begin, target)
+    assert times(ben, meeting, begin)[0] == target
+    own = begin + timedelta(hours=3)
+    change_time(ben, one(meeting, ben), begin, own)
+    undo()
+    assert times(ben, meeting, begin)[0] == own
+    assert times(cleo, meeting, begin)[0] == begin
+
+
+def test_postponed_across_the_day_of_leaving_and_joining(livekit, people):
+    anna, ben, cleo = people
+    begin = soon(days=2)
+    chat = group(anna, ben)
+    meeting = weekly(anna, chat, begin, recurrence=dict(count=3))
+    change_time(anna, one(meeting, anna), begin, begin + WEEK + timedelta(days=2))
+    due(meeting)
+    assert tick() == 1
+    first, second = rows(meeting)
+    ok(anna.client.post(f"{CHATS}/{chat}/members", json=dict(people=[cleo.id])))
+    ok(ben.client.delete(f"{CHATS}/{chat}/members/{ben.id}"))
+    since = first["starts"] - WEEK
+    assert times(ben, meeting, since) == [first["starts"]]
+    assert times(cleo, meeting, since) == [second["starts"], first["starts"] + WEEK]
+
+
+def test_a_move_reopens_only_the_decline_of_the_pending_time(livekit, people):
+    anna, ben, _ = people
+    meeting = weekly(anna, group(anna, ben), recurrence=dict(count=3))
+    ok(answer(ben, meeting, False))
+    due(meeting)
+    assert tick() == 1
+    passes(meeting, timedelta(days=5))
+    first, following = rows(meeting)
+    ok(answer(ben, following["id"], False))
+    target = following["starts"] + timedelta(hours=1)
+    change_time(anna, one(meeting, anna), following["starts"], target)
+    assert times(ben, meeting, first["starts"]) == [target, following["starts"] + WEEK]
+
+
+def test_a_single_appointment_after_accepting_follows_the_move(livekit, people):
+    anna, ben, _ = people
+    begin = soon(days=2)
+    meeting = weekly(anna, group(anna, ben), begin, recurrence=dict(count=3))
+    mine = one(meeting, ben)
+    ok(ben.client.delete(f"/api/calendar/local/{mine['calendar_id']}/events/{mine['id']}?revision={mine['revision']}"))
+    ok(answer(ben, meeting, True))
+    target = begin + timedelta(hours=2)
+    change_time(anna, one(meeting, anna), begin, target)
+    assert times(ben, meeting, begin) == [target]
+    ok(answer(ben, meeting, True))
+    assert times(ben, meeting, begin) == [target]
+
+
+def test_accepting_after_a_personal_move_makes_no_second_entry(livekit, people):
+    anna, ben, _ = people
+    begin = soon(days=2)
+    meeting = weekly(anna, group(anna, ben), begin, recurrence=dict(count=3))
+    own = begin + timedelta(hours=3)
+    change_time(ben, one(meeting, ben), begin, own)
+    ok(answer(ben, meeting, True))
+    assert times(ben, meeting, begin) == [own, begin + WEEK, begin + 2 * WEEK]
+
+
+@pytest.mark.parametrize("how", ["called off", "not coming"])
+def test_a_time_she_moved_herself_still_goes_with_a_no(livekit, people, how):
+    anna, ben, _ = people
+    begin = soon(days=2)
+    chat = group(anna, ben)
+    meeting = weekly(anna, chat, begin, recurrence=dict(count=3))
+    own = begin + timedelta(hours=3)
+    change_time(ben, one(meeting, ben), begin, own)
+    if how == "called off":
+        ok(act(anna, meeting, "end", scope="once", day=str(begin.date())))
+    else:
+        ok(answer(ben, meeting, False))
+    assert times(ben, meeting, begin) == [begin + WEEK, begin + 2 * WEEK]
+    if how == "not coming":
+        ok(answer(ben, meeting, True))
+        assert times(ben, meeting, begin) == [own, begin + WEEK, begin + 2 * WEEK]
+
+
+def test_answers_after_a_shared_move_find_the_time_she_changed_herself(livekit, people):
+    anna, ben, cleo = people
+    begin = soon(days=2)
+    meeting = weekly(anna, group(anna, ben, cleo), begin, recurrence=dict(count=3))
+    own, target = begin + timedelta(hours=3), begin + timedelta(hours=2)
+    later = [begin + WEEK, begin + 2 * WEEK]
+    change_time(ben, one(meeting, ben), begin, own)
+    mine = one(meeting, cleo)
+    ok(cleo.client.patch(f"/api/calendar/local/{mine['calendar_id']}/events/{mine['id']}/occurrence", json=dict(
+        operation_id=str(uuid.uuid4()), revision=1, occurrence=begin.isoformat(), scope="one", action="cancel")))
+    change_time(anna, one(meeting, anna), begin, target)
+    ok(answer(ben, meeting, True))
+    assert times(ben, meeting, begin) == [own, *later]
+    ok(answer(ben, meeting, False))
+    assert times(ben, meeting, begin) == later
+    ok(answer(ben, meeting, True))
+    assert times(ben, meeting, begin) == [own, *later]
+    ok(answer(cleo, meeting, True))
+    assert times(cleo, meeting, begin) == [target, *later]
+
+
+def test_her_no_to_a_time_she_changed_herself_is_asked_anew_when_it_moves(livekit, people):
+    anna, ben, _ = people
+    begin = soon(days=2)
+    meeting = weekly(anna, group(anna, ben), begin, recurrence=dict(count=3))
+    change_time(ben, one(meeting, ben), begin, begin + timedelta(hours=3))
+    ok(answer(ben, meeting, False))
+    target = begin + timedelta(hours=2)
+    _, undo = change_time(anna, one(meeting, anna), begin, target)
+    assert times(ben, meeting, begin) == [target, begin + WEEK, begin + 2 * WEEK]
+    undo()
+    assert times(ben, meeting, begin) == [begin, begin + WEEK, begin + 2 * WEEK]
+
+
+def test_what_she_deletes_herself_after_a_no_is_not_brought_back_by_a_move(livekit, people):
+    anna, ben, _ = people
+    begin = soon(days=2)
+    meeting = weekly(anna, group(anna, ben), begin, recurrence=dict(count=3))
+    change_time(ben, one(meeting, ben), begin, begin + timedelta(hours=3))
+    ok(answer(ben, meeting, False))
+    for action in ("restore", "cancel"):
+        row = one(meeting, ben)
+        ok(ben.client.patch(f"/api/calendar/local/{row['calendar_id']}/events/{row['id']}/occurrence", json=dict(
+            operation_id=str(uuid.uuid4()), revision=row["revision"], occurrence=begin.isoformat(), scope="one",
+            action=action)))
+    change_time(anna, one(meeting, anna), begin, begin + timedelta(hours=2))
+    assert times(ben, meeting, begin) == [begin + WEEK, begin + 2 * WEEK]
+
+
+def test_moving_there_again_is_news_and_the_other_word_is_done_with(livekit, people):
+    anna, ben, _ = people
+    begin = soon(days=2)
+    meeting = weekly(anna, group(anna, ben), begin)
+    far = begin + WEEK + timedelta(days=2)
+    _, undo = change_time(anna, one(meeting, anna), begin, far)
+    undo()
+    with connection() as db:
+        db.execute("UPDATE notifications SET read=true WHERE user_id=%s", (ben.id,))
+    change_time(anna, one(meeting, anna), begin, far)
+    word, = [word for word in told(ben) if not word["resolved"]]
+    assert not word["read"] and datetime.fromisoformat(word["origin"]["moved"]) == far
+
+
+def moved(who):
+    """The moved times she is still told of: where each went to, and whether she read the word."""
+    return [(datetime.fromisoformat(word["origin"]["moved"]), word["read"]) for word in told(who)
+            if "moved" in word["origin"] and not word["resolved"]]
+
+
+def test_moving_another_time_keeps_the_word_about_the_one_before(livekit, people):
+    anna, ben, _ = people
+    chat = group(anna, ben)
+    begin, hour = soon(days=2), timedelta(hours=1)
+    meeting = weekly(anna, chat, begin)
+    first, second = begin + WEEK, begin + 2 * WEEK
+
+    def shift(was, to):
+        change_time(anna, one(meeting, anna), was, to)
+
+    shift(first, first + hour)
+    shift(second, second + hour)
+    assert moved(ben) == [(first + hour, False), (second + hour, False)]
+    ok(answer(ben, meeting, True))  # his answer to the time ahead is none to these
+    assert moved(ben) == [(first + hour, False), (second + hour, False)]
+    shift(second, second + 2 * hour)  # the same time again: its word takes the place of the one before
+    assert moved(ben) == [(first + hour, False), (second + 2 * hour, False)]
+    # Brought before the one ahead, it is the one ahead: the word of the meeting tells of it, no older one stays.
+    shift(second, begin - hour)
+    assert moved(ben) == [(first + hour, False), (begin - hour, False)]
+    ok(ben.client.post(f"{CHATS}/{chat}/mute", json=dict(muted=True)))
+    assert moved(ben) == []
+
+
+def test_the_word_about_a_moved_time_is_done_with_as_it_begins_or_is_called_off(livekit, people):
+    anna, ben, _ = people
+    begin = soon(days=2)
+    meeting = weekly(anna, group(anna, ben), begin)
+    for week in (1, 2, 3, 4):
+        was = begin + week * WEEK
+        change_time(anna, one(meeting, anna), was, was + timedelta(hours=1))
+    assert len(moved(ben)) == 4
+    due(meeting)
+    assert tick() == 1 and len(moved(ben)) == 4  # the first time begins, none of the moved ones
+    due(meeting)
+    assert tick() == 1 and len(moved(ben)) == 3  # a moved one begins
+    week = ahead(meeting)  # a moved one: he answers it
+    ok(answer(ben, week["id"], True, starts=week["starts"].isoformat()))
+    assert len(moved(ben)) == 2
+    due(meeting)
+    assert tick() == 1 and len(moved(ben)) == 2
+    ok(act(anna, ahead(meeting)["id"], "end", scope="once"))
+    assert len(moved(ben)) == 1
+    ok(act(anna, ahead(meeting)["id"], "end", scope="all"))
+    assert moved(ben) == []
+
+
+def test_a_half_she_splits_off_while_the_time_moves_moves_along(livekit, people):
+    anna, ben, _ = people
+    begin = soon(days=2)
+    meeting = weekly(anna, group(anna, ben), begin)
+    mine, hers = one(meeting, ben), one(meeting, anna)
+    with connection() as db:
+        db.execute("""CREATE FUNCTION slow_half() RETURNS trigger LANGUAGE plpgsql AS $$
+                      BEGIN IF NEW.payload ? '_series_parent' THEN PERFORM pg_sleep(1); END IF; RETURN NEW; END $$""")
+        db.execute("CREATE TRIGGER slow_half BEFORE INSERT ON inbox_calendar_events FOR EACH ROW "
+                   "EXECUTE FUNCTION slow_half()")
+    with ThreadPoolExecutor(1) as pool:
+        split = pool.submit(change_time, ben, mine, begin, begin, True)
+        with connection() as db:
+            while not split.done() and not db.execute(
+                    "SELECT 1 FROM pg_stat_activity WHERE wait_event='PgSleep'").fetchone():
+                wait([split], timeout=0.02)
+        assert not split.done()
+        change_time(anna, hers, begin, begin + timedelta(hours=2))
+        split.result()
+    assert times(ben, meeting, begin)[0] == begin + timedelta(hours=2)
+
+
+def test_an_unmoved_reply_survives_a_different_time_becoming_next(livekit, people):
+    anna, ben, cleo = people
+    start_at = soon(days=3)
+    meeting = weekly(anna, group(anna, ben, cleo), start_at)
+    ok(answer(ben, meeting, False))
+    ok(answer(cleo, meeting, True))
+    _, undo = change_time(anna, one(meeting, anna), start_at + WEEK, start_at - timedelta(days=1))
+    assert set(meetings(anna)[ahead(meeting)["id"]]["answers"]["open"]) == {ben.id, cleo.id}
+    undo()
+    answers = meetings(anna)[ahead(meeting)["id"]]["answers"]
+    assert ben.id not in answers["open"] and cleo.id in answers["coming"]
+    assert times(ben, meeting, start_at)[0] == start_at + WEEK
+
+
+@pytest.mark.parametrize("action", ["undo", "reset"])
+def test_postponed_cannot_go_back_to_a_past_date(livekit, people, action):
+    anna, ben, _ = people
+    begin = soon(days=2)
+    meeting = weekly(anna, group(anna, ben), begin)
+    change_time(anna, one(meeting, anna), begin, begin + timedelta(days=9))
+    passes(meeting)
+    row = one(meeting, anna)
+    path = f"/api/calendar/local/{row['calendar_id']}/events/{row['id']}"
+    before = rows(meeting), standing(meeting)
+    if action == "undo":
+        result = anna.client.post(path + "/undo", json=dict(
+            operation_id=row["payload"]["_change"]["operation_id"], revision=row["revision"]))
+    else:
+        result = anna.client.patch(path + "/occurrence", json=dict(operation_id=str(uuid.uuid4()),
+            revision=row["revision"], occurrence=(begin - WEEK).isoformat(), scope="one", action="reset"))
+    assert result.status_code == 409 and result.json()["detail"] == "Die Besprechung lässt sich nicht mehr zurückverschieben."
+    assert (rows(meeting), standing(meeting)) == before
+
+
+def test_only_future_occurrences_offer_to_move_the_meeting(livekit, people):
+    anna, ben, _ = people
+    meeting = weekly(anna, group(anna, ben), soon(days=2))
+    passes(meeting)
+    assert tick() == 1
+    row = one(meeting, anna)
+    past, future = days_items(anna, row, row["starts_at"].date())
+    assert not past.get("can_move_meeting") and future["can_move_meeting"]
+
+
+def test_undo_reopens_the_declined_time_in_both_calendar_and_chat(livekit, people):
+    anna, ben, _ = people
+    begin = soon(days=2)
+    meeting = weekly(anna, group(anna, ben), begin)
+    ok(answer(ben, meeting, False))
+    _, undo = change_time(anna, one(meeting, anna), begin, begin + timedelta(hours=2))
+    undo()
+    assert ben.id in meetings(anna)[meeting]["answers"]["open"]
+    assert times(ben, meeting, begin)[0] == begin
+
+
+def test_personal_split_at_a_moved_meeting_keeps_later_times(livekit, people):
+    anna, ben, _ = people
+    begin = soon(days=2)
+    meeting = weekly(anna, group(anna, ben), begin)
+    later = begin + timedelta(days=1)
+    change_time(anna, one(meeting, anna), begin, later)
+    change_time(ben, one(meeting, ben), begin, later, True, title="Mine", reminder_minutes=15)
+    assert times(ben, meeting, begin, 3) == [later, begin + WEEK, begin + 2 * WEEK]
+    assert all(item["title"] == "Mine" and item["reminder_minutes"] == 15
+               for row in own_copies(ben, meeting) for item in days_items(ben, row, begin.date()))
+
+
+@pytest.mark.parametrize("scope", ["all", "following"])
+def test_series_edits_stay_in_the_organizers_calendar(livekit, people, scope):
+    anna, ben, _ = people
+    begin = soon(days=2)
+    meeting = weekly(anna, group(anna, ben), begin)
+    target = begin + timedelta(hours=2)
+    if scope == "following":
+        change_time(anna, one(meeting, anna), begin, target, True)
+    else:
+        move(anna, one(meeting, anna), target, repeat="weekly")
+    assert times(anna, meeting, begin)[0] == target
+    assert ahead(meeting)["starts"] == times(ben, meeting, begin)[0] == begin

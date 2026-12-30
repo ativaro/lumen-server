@@ -70,13 +70,36 @@ async (page, screenshot) => {
     check(await begins.inputValue() === await ends.inputValue(), 'Not an appointment without a length');
     check(!await late.count() && await ends.evaluate(e => !e.validity.customError), name + ': a complaint before anything was changed');
   }
-  // A repeating meeting: one time or the whole series, the calendar says that a change stays hers.
-  await page.goto(origin + '/tests/calendar-gap.html?series&meeting&count=1');
-  await page.getByRole('button', {name:'Nächster Tag'}).click();
-  await page.locator('.li-time-event').filter({hasText:'Synthetische Wochenserie'}).first().click();
-  const hers = page.getByText('Änderungen an der Serie bleiben bei dir; die Besprechung im Chat ändert sich nicht.');
-  await hers.waitFor();
-  await page.getByLabel('Änderungen gelten für').selectOption('all');
-  await hers.waitFor();
-  if (screenshot) await screenshot('series-stays-hers');
+  // The same calendar editor in all three scopes, including somebody else's personal copy.
+  for (const [lang, theme] of [['de','glass'], ['en','atelier']]) {
+    await page.evaluate(language => localStorage.setItem('lumen-language', language), lang);
+    for (const width of [1440,390]) {
+      await page.setViewportSize({width,height:width===390?780:900});
+      for (const personal of [false,true]) {
+        await page.goto(origin + '/tests/calendar-gap.html?series&meeting&count=1&theme='+theme+'&width='+width+
+          (width===390?'&mobile':'')+(personal?'&personal':''));
+        await page.getByRole('button', {name:lang==='de'?'Nächster Tag':'Next day'}).click();
+        await page.locator('.li-time-event').filter({hasText:'Synthetische Wochenserie'}).first().click();
+        const scope = page.getByLabel(lang==='de'?'Änderungen gelten für':'Changes apply to');
+        const stays = lang==='de'?'bleiben bei dir':'only affect your calendar';
+        const moves = lang==='de'?'zieht mit um':'moves along';
+        for (const value of ['following','all','one']) {
+          await scope.selectOption(value);
+          const shared = !personal && value==='one';
+          const word = page.locator('.li-notice').filter({hasText:shared ? moves : stays});
+          await word.waitFor({timeout:3000});
+          check(!(await word.innerText()).includes(shared ? stays : moves), 'Contradictory meeting hint');
+          check(await word.evaluate(el=>el.scrollWidth<=el.clientWidth), 'Meeting hint clipped');
+          if (shared) {
+            await word.scrollIntoViewIfNeeded();
+            await screenshot?.('series-'+lang+'-'+width);
+            // A zone is free text. Do not promise a shared time while it is incomplete.
+            await page.getByText(lang==='de'?'Dauer & Zeitzone':'Duration & time zone',{exact:true}).click();
+            await page.locator('input[list="calendar-timezones"]').fill('Europe/');
+            await page.locator('.li-notice').filter({hasText:stays}).waitFor({timeout:3000});
+          }
+        }
+      }
+    }
+  }
 }

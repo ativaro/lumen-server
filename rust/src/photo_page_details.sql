@@ -24,4 +24,4 @@
 )
 SELECT to_jsonb(p) || jsonb_build_object('task',s.task,'live_video_id',pairs.video)
 FROM page p LEFT JOIN status s ON s.file_id=p.id LEFT JOIN pairs ON pairs.id=p.id
-ORDER BY p.created DESC,p.id DESC
+ORDER BY p.display_time DESC,p.id DESC

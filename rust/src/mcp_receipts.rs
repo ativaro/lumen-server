@@ -193,19 +193,30 @@ impl Record {
         // A call that may change something repeats an earlier one when it is the same request to the same service
         // and that one is unfinished, unclear, or finished but its result never reached the engine that asked
         // (`taskexec_resume`: the receipts a continuation carried over).
-        let repeated:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM assistant_tool_calls WHERE task_id=$1 AND (id=$2 OR (NOT $5 AND source_revisions->'_remote_mcp'->>'id'=$3 AND source_revisions->'_remote_mcp'->>'request_hash'=$4 AND (state='started' OR result->>'uncertain'='true' OR id::text IN (SELECT jsonb_array_elements_text(coalesce((SELECT engine_trace->'resume'->'carried' FROM tasks WHERE id=$1),'[]'::jsonb)))))))")
-            .bind(self.task).bind(self.id).bind(self.meta["id"].as_str()).bind(self.meta["request_hash"].as_str()).bind(self.reads).fetch_one(tx.connection()).await?;
-        if repeated {
-            return Err(ApiError(
-                StatusCode::CONFLICT,
-                "MCP-Aufruf bereits belegt oder Ausgang unklar. Ergebnis zuerst prüfen; nicht wiederholen.",
-            ));
-        }
         let name = format!(
             "remote_mcp.{}.{}",
             self.meta["id"].as_str().ok_or_else(invalid)?,
             self.meta["tool"].as_str().ok_or_else(invalid)?
         );
+        let repeated:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM assistant_tool_calls WHERE task_id=$1 AND (id=$2 OR (NOT $5 AND source_revisions->'_remote_mcp'->>'id'=$3 AND source_revisions->'_remote_mcp'->>'request_hash'=$4 AND (state='started' OR result->>'uncertain'='true' OR id::text IN (SELECT jsonb_array_elements_text(coalesce((SELECT engine_trace->'resume'->'carried' FROM tasks WHERE id=$1),'[]'::jsonb)))))))")
+            .bind(self.task).bind(self.id).bind(self.meta["id"].as_str()).bind(self.meta["request_hash"].as_str()).bind(self.reads).fetch_one(tx.connection()).await?;
+        if repeated
+            || !self.reads
+                && crate::taskexec_resume::prior_write(
+                    &mut tx,
+                    self.task,
+                    &name,
+                    &self.arguments,
+                    self.meta["request_hash"].as_str(),
+                )
+                .await?
+                .is_some()
+        {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "MCP-Aufruf bereits belegt oder Ausgang unklar. Ergebnis zuerst prüfen; nicht wiederholen.",
+            ));
+        }
         sqlx::query("INSERT INTO assistant_tool_calls(id,task_id,data_owner,actor_id,name,arguments,source_revisions,delivered_foreign) SELECT $1,id,data_owner,actor_id,$3,$5,$4,false FROM tasks WHERE id=$2 AND actor_id=lumen_uid()")
             .bind(self.id).bind(self.task).bind(name).bind(Json(self.revisions())).bind(Json(&self.arguments)).execute(tx.connection()).await?;
         let answered = self.answered(&mut tx).await?;

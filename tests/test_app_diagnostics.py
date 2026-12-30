@@ -53,7 +53,11 @@ def test_audio_missing_worker_and_engine_are_facts_not_inference(isolated_databa
     assert not any(secret in json.dumps(before) for secret in ('must-not-leak', 'private.example', 'secret-model'))
     with connection() as db:
         db.execute("INSERT INTO service_health VALUES('worker',now()) ON CONFLICT(name) DO UPDATE SET seen=now()")
-    assert checks(read(task, 'media'))['worker']['state'] == 'ready'
+        db.execute("INSERT INTO service_health VALUES('voice-memory-short',now()) ON CONFLICT(name) DO UPDATE SET seen=now()")
+    current = checks(read(task, 'media'))
+    assert current['worker']['state'] == 'ready'
+    assert current['speech_output']['evidence'] == 'worker_memory'
+    assert current['speech_output']['message'] == client.get('/api/voice/status').json()['lacks']
     with connection() as db:
         db.execute("UPDATE service_health SET seen=now()-interval '2 minutes' WHERE name='worker'")
     assert checks(read(task, 'media'))['worker']['state'] == 'unavailable'

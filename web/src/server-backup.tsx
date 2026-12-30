@@ -9,9 +9,9 @@ import {UpdateCommand} from "./update-setup";
 type Policy = {enabled:boolean; hour:number; zone:string; retain_days:number; warn_hours:number};
 type Target = {id:string; revision:number; name:string; confirmed:boolean; policy:Policy; last?:number; last_probe?:number;
   next:number; failed:boolean; error?:string; gaps:boolean; late:boolean; damaged:boolean; probe_failed:boolean;
-  running:boolean; phase:string; bytes?:number; missing:string[]; left?:string[]; locations?:boolean};
+  running:boolean; retrying?:boolean; phase:string; bytes?:number; missing:string[]; left?:string[]; locations?:boolean};
 // `storage_locations`: whether there are any to save. An update service from before the switch does not name it.
-type Status = {available:boolean; waiting?:boolean; targets:Target[]; storage_locations?:boolean};
+type Status = {available:boolean; cluster?:boolean; waiting?:boolean; targets:Target[]; storage_locations?:boolean};
 type History = {count:number;oldest:number|null;damaged:number};
 type Command = (request:object, complete?:(data:History)=>void)=>Promise<void>;
 
@@ -113,17 +113,22 @@ function TargetRow({item,locations,busy,send}:{item:Target;locations?:boolean;bu
   const change={id:item.id,revision:item.revision};
   const locked=busy||item.running;
   const clear=()=>setForm(undefined);
-  const issue=item.failed?tr(item.error||"Die Sicherung ist fehlgeschlagen. Prüfe den Speicherplatz und den Zugang beim Anbieter."):
-    item.late&&item.policy.enabled?tr("Die Sicherung ist überfällig. Prüfe den Zugang und starte sie erneut."):"";
+  const delayed=item.phase==="quota"?tr("Sicherung verschoben. Das Kontingent im Cluster reicht für den Sicherungspod nicht aus."):
+    item.phase==="full"?tr("Sicherung verschoben. Auf dem Knoten der App fehlt Platz für die Sicherung."):
+    item.phase==="deferred"?tr("Sicherung verschoben. Der Server ist noch nicht bereit."):"";
+  const issue=delayed|| (item.failed?tr(item.error||"Die Sicherung ist fehlgeschlagen. Prüfe den Speicherplatz und den Zugang beim Anbieter."):"");
   return <section className="panel form-panel backup-target">
     <div className="settings-row">
       <span><h2><Cloud size={20}/>{item.name}</h2>
         {item.running?<small role="status">{tr(item.phase==="probe"?"Lumen prüft die Rückholung …":item.phase==="retention"?"Lumen räumt alte Stände auf …":"Sicherung läuft.")} {!!item.bytes&&bytes(item.bytes)}</small>:
           <small>{tr(item.policy.enabled?"Jede Nacht sichern":"Zeitplan pausiert")} · {item.policy.retain_days} {tr("Tage")}</small>}
       </span>
-      <button className="primary" disabled={locked} onClick={()=>send({action:"run",...change})}><RefreshCw size={16}/>{tr("Jetzt sichern")}</button>
+      {item.running&&item.phase!=="probe"&&item.phase!=="retention"?
+        <button className="secondary" disabled={busy} onClick={()=>send({action:"cancel",...change})}>{tr("Sicherung abbrechen")}</button>:
+        <button className="primary" disabled={locked} onClick={()=>send({action:"run",...change})}><RefreshCw size={16}/>{tr("Jetzt sichern")}</button>}
     </div>
-    {issue&&<p role="alert">{issue}</p>}
+    {issue&&<p role="alert">{issue} {delayed&&(item.retrying??item.policy.enabled)&&tr("Lumen versucht es erneut.")}</p>}
+    {item.late&&item.policy.enabled&&<p role="alert">{tr("Die Sicherung ist überfällig. Prüfe den Zugang und starte sie erneut.")}</p>}
     {item.damaged&&<p role="alert">{tr("Ein älterer Stand ist beschädigt. Bewahre ihn auf und prüfe den nächsten Stand.")}</p>}
     {item.gaps&&<details open><summary>{tr("In der Sicherung fehlt etwas oder ist beschädigt. Was fehlt, sichere zusätzlich.")}</summary>
       <ul>{item.missing.map(value=><li key={value}>{tr(value)}</li>)}</ul>
@@ -222,10 +227,12 @@ export function ServerBackup({active}: {active:boolean}) {
   return <div className="backup-page">
     {(error||readError)&&<p className="error" role="alert">{error||readError}</p>}
     {!status?!error&&!readError&&<p role="status">{tr("Sicherungsstand wird geladen …")}</p>:
+      status.waiting&&status.cluster?<p>{tr("Der Update-Dienst antwortet gerade nicht. Versuche es in ein paar Minuten erneut. Hilft das nicht, muss nachsehen, wer den Cluster betreut.")}</p>:
       status.waiting?<><p>{tr("Die Sicherung braucht den Update-Dienst, und der antwortet gerade nicht. Am Server starten:")}</p>
         <UpdateCommand/></>:
-      !status.available?<p>{tr("Dieser Server sichert sich noch nicht selbst. Die Sicherung wird hier noch von Hand eingerichtet.")}</p>:
+      !status.available?<p>{tr("Für die Serversicherung fehlt der Update-Dienst.")}</p>:
       adding?<NewTarget locations={status.storage_locations} busy={busy} send={send} close={()=>setAdding(false)}/>:<>
+        {status.cluster&&<p>{tr("Zum Zurückholen brauchst du eine frische Installation mit Docker. In einem Cluster kannst du die Sicherung nicht zurückholen.")}</p>}
         {!status.targets.length&&<section className="panel form-panel">
           <h2>{tr("Dein Server sichert sich gerade nicht.")}</h2>
           <p>{tr("Mit einer verschlüsselten Kopie außerhalb des Servers kannst du Lumen auf einem neuen Rechner zurückholen.")}</p>
@@ -236,7 +243,7 @@ export function ServerBackup({active}: {active:boolean}) {
           <Plus size={16}/>{tr("Ziel hinzufügen")}</button>
         <details><summary>{tr("Was gehört zur Sicherung?")}</summary>
           <p>{tr("Lumen sichert Konten, Datenbank, Gerätesicherungen und Dateien auf dem Server. Was in deinen Speicherorten liegt, kommt nur bei einem Ziel mit, bei dem du es einschaltest; was ein Zurückholen auf diesen Server gebracht hat, ist immer dabei. Geöffnete Arbeitskopien können sich während der Sicherung ändern.")}</p>
-          <p>{tr("Öffne zum Zurückholen den Einrichtungslink eines leeren Servers mit der aktuellen Version. Halte dein Rettungsblatt bereit.")}</p>
+          <p>{tr("Zum Zurückholen brauchst du eine frische Installation mit Docker in der aktuellen Version. Öffne ihren Einrichtungslink. Halte dein Rettungsblatt bereit.")}</p>
         </details>
       </>}
     {busy&&<small role="status">{tr("Bitte warten …")}</small>}

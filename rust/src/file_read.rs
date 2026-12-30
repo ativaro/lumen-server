@@ -165,7 +165,7 @@ pub async fn authorize(
 
 pub fn public(mut row: Value) -> Value {
     if let Some(object) = row.as_object_mut() {
-        for key in ["data_owner", "owner_user_id", "owner_project_id"] {
+        for key in ["data_owner", "owner_user_id", "owner_project_id", "taken"] {
             object.remove(key);
         }
     }

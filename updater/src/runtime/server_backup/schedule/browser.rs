@@ -1,4 +1,4 @@
-//! Private Docker socket. The status is a projection, never a TargetState or
+//! The private update service. The status is a projection, never a TargetState or
 //! a Sheet. Only the explicit sheet action may return repository credentials.
 use super::*;
 
@@ -69,6 +69,10 @@ enum Browser {
         id: String,
         revision: u64,
     },
+    Cancel {
+        id: String,
+        revision: u64,
+    },
     Run {
         id: String,
         revision: u64,
@@ -135,12 +139,14 @@ impl Runtime {
                 "confirmed":state.confirmed,"last":state.last,"last_probe":state.last_probe,"next":state.next,
                 "failed":failed,"error":error,"probe_failed":state.probe_failed,"damaged":state.damaged,"missing":state.missing,"gaps":state.gaps,"left":state.left,
                 "locations":state.locations,
-                "late":state.warn_at<=now,"running":jobs.get(&path).is_some_and(|t|!t.is_finished()),
-                "phase":phase,"bytes":current["bytes"],"files":current["files"]}));
+                "warn_at":state.warn_at,"enabled":state.policy.enabled,"untidy":state.failed&&state.error==UNTIDY,"late":state.warn_at<=now,"running":jobs.get(&path).is_some_and(|t|!t.is_finished()),
+                "retrying":state.policy.enabled || state.manual.is_some(),"phase":phase,"bytes":current["bytes"],"files":current["files"]}));
         }
         // `storage_locations`: whether there are any is for the application to say, which has them. Named here so that
         // the page shows the switch only where this service knows it.
-        Ok(json!({"available":true,"targets":targets,"storage_locations":null}))
+        Ok(
+            json!({"available":true,"cluster":self.cluster.is_some(),"targets":targets,"storage_locations":null}),
+        )
     }
     async fn check_target(&self, target: &mut Target, policy: &Policy) -> Result<()> {
         target.endpoint = origin(&target.endpoint)?;
@@ -185,8 +191,7 @@ impl Runtime {
     }
     async fn history(&self, sheet: &Sheet) -> Result<History> {
         self.check_sheet(sheet)?;
-        let repo = S3::new(self, sheet)?;
-        ensure!(repo.identity().await? == sheet.repository, DIFFERENT);
+        let repo = S3::open(self, sheet).await?;
         let (rows, _) = repo.known_rows().await?;
         let mut times = Vec::new();
         let mut damaged = 0;
@@ -213,7 +218,8 @@ impl Runtime {
     }
     async fn edit_target(&self, request: Browser) -> Result<()> {
         let (id, revision) = match &request {
-            Browser::Run { id, revision }
+            Browser::Cancel { id, revision }
+            | Browser::Run { id, revision }
             | Browser::Policy { id, revision, .. }
             | Browser::Credentials { id, revision, .. }
             | Browser::Confirm { id, revision }
@@ -223,6 +229,32 @@ impl Runtime {
         let path = self.target_file(id)?;
         let mut state = TargetState::read(&path)?;
         ensure!(state.revision == revision, CHANGED);
+        if matches!(request, Browser::Cancel { .. }) {
+            let mut jobs = self.backups.lock().await;
+            ensure!(
+                matches!(state.phase.as_str(), "checking" | "saving")
+                    && jobs.get(&path).is_some_and(|job| !job.is_finished()),
+                CHANGED
+            );
+            let task = jobs.remove(&path).context(CHANGED)?;
+            task.abort();
+            let _ = task.await;
+            self.stop_night().await?;
+            state = TargetState::read(&path)?;
+            let now = Utc::now().timestamp();
+            state.manual = None;
+            if state.next <= now {
+                state.next = self.backup_access(&state.policy, now, json!({})).await?["next"]
+                    .as_i64()
+                    .context(BAD)?;
+            }
+            if state.probe_due <= now {
+                state.probe_due = state.next;
+            }
+            return state.publish(self, &path, "idle");
+        }
+        // A service restart loses the task but not a pod still writing to this destination.
+        ensure!(self.cluster.is_none() || state.phase != "saving", BUSY);
         ensure!(
             self.backups
                 .lock()
@@ -262,7 +294,7 @@ impl Runtime {
                 sheet.target.access = access;
                 sheet.target.secret = secret;
                 self.check_target(&mut sheet.target, &state.policy).await?;
-                ensure!(S3::new(self, &sheet)?.identity().await? == id, DIFFERENT);
+                S3::open(self, &sheet).await?;
                 let sealed = self
                     .backup_access(&state.policy, now, json!({"sheet":sheet}))
                     .await?;
@@ -294,6 +326,9 @@ impl Runtime {
     }
     async fn dispatch_backup(self: &Arc<Self>, request: Browser) -> Result<Value> {
         match request {
+            Browser::Availability if self.cluster.is_some() => {
+                return Ok(json!({"available":false}));
+            }
             Browser::Availability => {
                 let marker = fs::read_to_string(self.setup_marker()).unwrap_or_default();
                 let error = (!marker.is_empty() && marker != "running").then_some(&marker);
@@ -306,17 +341,16 @@ impl Runtime {
             }
             Browser::List { sheet } => {
                 self.ensure_empty().await?;
-                let repo = S3::new(self, &sheet)?;
-                ensure!(repo.identity().await? == sheet.repository, DIFFERENT);
+                let repo = S3::open(self, &sheet).await?;
                 return repo.stands().await;
             }
             Browser::Details { sheet, id } => {
                 self.ensure_empty().await?;
-                let repo = S3::new(self, &sheet)?;
-                ensure!(repo.identity().await? == sheet.repository, DIFFERENT);
+                let repo = S3::open(self, &sheet).await?;
                 parts(&repo.rows().await?, &sheet.host, &id)?;
                 let config = repo.of_stand(|| repo.configuration(&id)).await?;
                 self.release_matches(&config.release)?;
+                self.secret_files(&config.secret)?;
                 return Ok(json!(config.missing));
             }
             Browser::Check { mut target } => {
@@ -436,7 +470,14 @@ impl Runtime {
 }
 
 /// The sentences of the service that a person may read.
-const SENTENCES: [&str; 12] = [
+const SENTENCES: &[&str] = &[
+    LOCKED,
+    UNSUITABLE,
+    night::START,
+    night::SOURCE,
+    night::LEGACY,
+    night::SILENT,
+    night::MOUNT,
     BAD,
     DIFFERENT,
     NOT_EMPTY,
@@ -499,12 +540,27 @@ impl S3<'_> {
     }
 }
 
+// Never copy a diagnostic from a container into the page. A mount name comes only from
+// the local manifest builder, never from a log line.
+pub(in crate::runtime::server_backup) fn pod_sentence(text: &str) -> &'static str {
+    SENTENCES
+        .iter()
+        .copied()
+        .find(|s| *s == text && *s != BAD)
+        .unwrap_or(night::FAILED)
+}
+
 /// What a failed night may say: the night names its steps around the cause, and the sentence sits below them.
-pub(super) fn night_error(error: &anyhow::Error) -> String {
+pub(in crate::runtime::server_backup) fn night_error(error: &anyhow::Error) -> String {
     error
         .chain()
         .map(ToString::to_string)
-        .find(|text| SENTENCES.contains(&text.as_str()))
+        .find(|text| {
+            SENTENCES.contains(&text.as_str())
+                || text
+                    .strip_prefix(night::MOUNT)
+                    .is_some_and(|p| p.starts_with(" /"))
+        })
         .unwrap_or_default()
 }
 

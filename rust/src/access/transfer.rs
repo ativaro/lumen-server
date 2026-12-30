@@ -158,6 +158,52 @@ impl RequestTransaction {
         self.upload_quota(&row.owner, size as u64, limit).await
     }
 
+    /// The disk a file of Drive or Photos is written onto: its device, what is free there and what it keeps free.
+    /// `None` where this server writes no disk of its own for it or cannot reach it: finishing says so.
+    pub(crate) async fn destination_disk(
+        &mut self,
+        photos: bool,
+    ) -> Result<Option<(u64, u64, u64)>, ApiError> {
+        let Ok(target) = self.upload_target(photos).await else {
+            return Ok(None);
+        };
+        sqlx::query("RESET ROLE").execute(self.connection()).await?;
+        let row = sqlx::query("SELECT kind,config_cipher,reserve_bytes,reserve_percent FROM storage_targets WHERE id=$1")
+            .bind(&target).fetch_one(self.connection()).await?;
+        sqlx::query("SET LOCAL ROLE lumen_app")
+            .execute(self.connection())
+            .await?;
+        let location = crate::file_storage::Location {
+            target,
+            kind: row.try_get("kind")?,
+            checked: false,
+            config: row.try_get("config_cipher")?,
+            key: String::new(),
+            header: None,
+        };
+        let Ok(config) = crate::file_storage::config(location.config.as_deref()) else {
+            return Ok(None);
+        };
+        if crate::file_storage::in_s3(&location.kind, &config) {
+            return Ok(None);
+        }
+        let external = crate::storage_admin::external_only();
+        let Ok((disk, _)) = crate::file_storage::local_target(&location, &config, external, true)
+        else {
+            return Ok(None);
+        };
+        let (Ok(on), Ok(stats)) = (rustix::fs::fstat(&disk), rustix::fs::fstatvfs(&disk)) else {
+            return Ok(None);
+        };
+        let keep = crate::file_storage::free_floor(
+            stats.f_blocks.saturating_mul(stats.f_frsize),
+            row.try_get::<i64, _>("reserve_bytes")? as u64,
+            row.try_get::<i32, _>("reserve_percent")? as u64,
+        );
+        let free = stats.f_bavail.saturating_mul(stats.f_frsize);
+        Ok(Some((on.st_dev, free, keep)))
+    }
+
     pub(crate) async fn staging_reservations(
         &mut self,
         device: u64,
@@ -182,11 +228,11 @@ impl Database {
             .map_err(|_| super::Error::Database)??;
         let mut tx = self.transaction().await?;
         // Active stages need no per-file transaction on every new upload.
-        let active: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM drive_uploads t WHERE id=ANY($1) AND NOT completed AND (device_id=user_id OR EXISTS(SELECT 1 FROM devices d JOIN users u ON u.id=d.user_id WHERE d.id=t.device_id AND NOT d.revoked AND u.active AND d.capabilities && ARRAY['drive','chat']))")
+        let active: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM drive_uploads t WHERE id=ANY($1) AND NOT completed AND (device_id=user_id OR EXISTS(SELECT 1 FROM devices d JOIN users u ON u.id=d.user_id WHERE d.id=t.device_id AND NOT d.revoked AND u.active AND d.capabilities && ARRAY['drive','chat','photos']))")
             .bind(&keys).fetch_all(&mut *tx).await?;
         let active: std::collections::HashSet<Uuid> = active.into_iter().collect();
         keys.retain(|key| !active.contains(key));
-        let revoked: Vec<Uuid> = sqlx::query_scalar("SELECT t.id FROM drive_uploads t WHERE NOT completed AND t.device_id<>t.user_id AND NOT EXISTS(SELECT 1 FROM devices d JOIN users u ON u.id=d.user_id WHERE d.id=t.device_id AND NOT d.revoked AND u.active AND d.capabilities && ARRAY['drive','chat'])")
+        let revoked: Vec<Uuid> = sqlx::query_scalar("SELECT t.id FROM drive_uploads t WHERE NOT completed AND t.device_id<>t.user_id AND NOT EXISTS(SELECT 1 FROM devices d JOIN users u ON u.id=d.user_id WHERE d.id=t.device_id AND NOT d.revoked AND u.active AND d.capabilities && ARRAY['drive','chat','photos'])")
             .fetch_all(&mut *tx).await?;
         tx.commit().await?;
         keys.extend(revoked);
@@ -202,7 +248,7 @@ impl Database {
             if !locked {
                 continue;
             }
-            let row = sqlx::query("SELECT completed,device_id<>user_id AND NOT EXISTS(SELECT 1 FROM devices d JOIN users u ON u.id=d.user_id WHERE d.id=t.device_id AND NOT d.revoked AND u.active AND d.capabilities && ARRAY['drive','chat']) AS revoked FROM drive_uploads t WHERE id=$1")
+            let row = sqlx::query("SELECT completed,device_id<>user_id AND NOT EXISTS(SELECT 1 FROM devices d JOIN users u ON u.id=d.user_id WHERE d.id=t.device_id AND NOT d.revoked AND u.active AND d.capabilities && ARRAY['drive','chat','photos']) AS revoked FROM drive_uploads t WHERE id=$1")
                 .bind(id).fetch_optional(&mut *tx).await?;
             let (completed, revoked) = if let Some(row) = row {
                 (

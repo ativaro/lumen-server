@@ -70,7 +70,12 @@ pub async fn capacity(
 ) -> Result<(), ApiError> {
     sqlx::query("RESET ROLE").execute(tx.connection()).await?;
     let row=sqlx::query("SELECT kind,checked_at IS NOT NULL AS checked,config_cipher,budget_bytes,reserve_bytes,reserve_percent FROM storage_targets WHERE id=$1").bind(target).fetch_optional(tx.connection()).await?.ok_or(SPACE)?;
-    let used:i64=sqlx::query_scalar("SELECT coalesce(sum(size+CASE WHEN header IS NULL THEN 0 ELSE 48+16*greatest(1,(size+65535)/65536) END),0)::bigint FROM storage_objects WHERE target_id=$1").bind(target).fetch_one(tx.connection()).await?;
+    let budget: i64 = row.try_get("budget_bytes")?;
+    let used: i64 = if budget < crate::file_storage::NO_BUDGET {
+        sqlx::query_scalar("SELECT coalesce(sum(size+CASE WHEN header IS NULL THEN 0 ELSE 48+16*greatest(1,(size+65535)/65536) END),0)::bigint FROM storage_objects WHERE target_id=$1").bind(target).fetch_one(tx.connection()).await?
+    } else {
+        0
+    };
     sqlx::query("SET LOCAL ROLE lumen_app")
         .execute(tx.connection())
         .await?;
@@ -94,7 +99,7 @@ pub async fn capacity(
     } else {
         size + 48 + 16 * size.div_ceil(65536).max(1)
     };
-    if (used as u64).saturating_add(needed) > row.try_get::<i64, _>("budget_bytes")? as u64 {
+    if (used as u64).saturating_add(needed) > budget as u64 {
         return Err(SPACE);
     }
     let cfg = crate::file_storage::config(location.config.as_deref())?;

@@ -149,7 +149,7 @@ async fn cells(
     only: Option<&[String]>,
 ) -> Result<Vec<Value>, ApiError> {
     let sql = format!(
-        "WITH located AS (SELECT f.id,p.metadata,{CELL} AS place FROM files f JOIN photos p ON p.file_id=f.id WHERE {LISTED} AND ($4::text[] IS NULL OR f.data_owner=ANY(ARRAY(SELECT unnest($4::text[])::lumen_data_owner)))) SELECT jsonb_build_object('id',place,'count',count(*),'latitude',avg((metadata->>'latitude')::float),'longitude',avg((metadata->>'longitude')::float),'cover_id',(array_agg(id ORDER BY id))[1]) FROM located WHERE place IS NOT NULL AND ($2::text IS NULL OR place>$2) AND ($5::text[] IS NULL OR place=ANY($5)) GROUP BY place ORDER BY place LIMIT $3"
+        "WITH located AS (SELECT f.id,coalesce(f.taken,f.created AT TIME ZONE 'UTC') AS moment,p.thumbnail_id IS NOT NULL AS shown,p.metadata,{CELL} AS place FROM files f JOIN photos p ON p.file_id=f.id WHERE {LISTED} AND ($4::text[] IS NULL OR f.data_owner=ANY(ARRAY(SELECT unnest($4::text[])::lumen_data_owner)))) SELECT jsonb_build_object('id',place,'count',count(*),'latitude',avg((metadata->>'latitude')::float),'longitude',avg((metadata->>'longitude')::float),'cover_id',(array_agg(id ORDER BY shown DESC,moment DESC,id DESC))[1]) FROM located WHERE place IS NOT NULL AND ($2::text IS NULL OR place>$2) AND ($5::text[] IS NULL OR place=ANY($5)) GROUP BY place ORDER BY place LIMIT $3"
     );
     Ok(
         sqlx::query_scalar::<_, SqlJson<Value>>(sqlx::AssertSqlSafe(sql))

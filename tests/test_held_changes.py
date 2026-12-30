@@ -1689,3 +1689,22 @@ def test_a_follow_up_she_watches_is_told_which_steps_wait(monkeypatch, rust_serv
     # What is withdrawn is for her to want, not for the model.
     assert "anything else she wants different" in context, context
     assert "Zehn" not in context
+
+
+def test_taking_back_a_creation_ends_waiting_dependents(people):
+    anna, ben, _ = people
+    run = others_words_read(anna, ben)
+    make = "lumen_drive_create_folder"
+    parent = tool_dispatch.invoke(run, make, dict(name="Umzug"))
+    child = tool_dispatch.invoke(run, make, dict(name="Belege", parent_id=parent["id"]))
+    tool_dispatch.invoke(run, make, dict(name="Strom", parent_id=child["id"]))
+    tool_dispatch.invoke(run, make, dict(name="Unabhängig"))
+    ended(run)
+    first, *waiting = steps(anna, run)
+    assert decide(anna, first)["state"] == "done"
+    back = ok(anna.client.post(f"/api/acts/{first['id']}/undo", json={}))
+    rows = steps(anna, run)
+    assert [row["state"] for row in rows] == ["undone", "declined", "declined", "proposed"]
+    assert back["error"] == rows[0]["error"] == "Wartende Schritte, die davon abhingen, wurden abgelehnt."
+    assert rows[1]["error"] == rows[2]["error"] == "Baut auf einem zurückgenommenen Schritt auf."
+    assert decide(anna, waiting[-1])["state"] == "done"

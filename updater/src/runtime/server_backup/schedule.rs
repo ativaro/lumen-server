@@ -3,6 +3,7 @@
 //! between publication and the cursor write therefore needs no second copy.
 use super::*;
 mod browser;
+pub(super) use browser::{night_error, pod_sentence};
 use std::os::unix::fs::DirBuilderExt;
 use tokio::task::JoinHandle;
 
@@ -129,15 +130,28 @@ impl TargetState {
         if self.next == 0 {
             self.next = now;
         }
-        self.publish(rt, path, "checking")?;
+        let resume = rt.cluster.is_some() && self.phase == "saving";
+        if rt.cluster.is_some() {
+            rt.app_for_backup().await?;
+        }
+        if !resume {
+            // A lost create response must not leave a writer behind when we unlock restic.
+            if rt.cluster.is_some() {
+                rt.stop_night().await?;
+            }
+            self.publish(rt, path, "checking")?;
+        }
         let stamp = if self.next > 0 && self.next <= now {
             self.next
         } else {
             now
         };
-        let answer = rt
-            .backup_access(&self.policy, stamp, json!({"cipher":self.cipher}))
-            .await?;
+        let access = || rt.backup_access(&self.policy, stamp, json!({"cipher":self.cipher}));
+        let answer = if resume {
+            rt.cluster_read(access).await?
+        } else {
+            access().await?
+        };
         let day = self
             .manual
             .as_deref()
@@ -153,9 +167,20 @@ impl TargetState {
         );
         rt.check_sheet(&sheet)?;
         let mut repo = S3::new(rt, &sheet)?;
+        repo.night = Some(format!("night:{day}"));
+        let incomplete = if resume {
+            repo.watch_night().await?
+        } else {
+            night::FAILED
+        };
+        if rt.cluster.is_some() {
+            repo.collect_notes().await?;
+        }
+        // restic reads nothing, not even its config, while the exclusive lock of a dead process stands.
+        repo.unlock().await?;
         ensure!(repo.identity().await? == sheet.repository, DIFFERENT);
-        repo.restic(&["unlock"]).await?;
         let mut runs = repo.runs(&day).await?;
+        ensure!(!resume || runs.booked, incomplete);
         self.damaged = runs.damaged;
         let until = now - i64::from(self.policy.retain_days) * 86400;
         if self.failed && now >= self.next && !runs.booked {
@@ -164,24 +189,31 @@ impl TargetState {
         }
         if now >= self.next || self.manual.is_some() {
             if !runs.booked {
-                repo.night = Some(format!("night:{day}"));
                 self.publish(rt, path, "saving")?;
-                let saved = repo.save_server(self.locations).await?;
-                let id = saved["id"].as_str().context(DIFFERENT)?;
-                let rows = repo.rows().await?;
-                let row = rows.iter().find(|r| r["id"] == id).context(DIFFERENT)?;
-                ensure!(tag(row, "night:") == Some(day.as_str()), DIFFERENT);
-                let run = tag(row, "run:").context(DIFFERENT)?.to_owned();
-                runs.keep.insert(run.clone());
-                self.left = serde_json::from_value(saved["left"].clone())
-                    .ok()
-                    .context(DIFFERENT)?;
-                runs.latest = Some((
-                    run,
-                    id.into(),
-                    maintenance::timestamp(database_row(&rows, &sheet.host, id)?)?,
-                    !saved["missing"].as_array().context(DIFFERENT)?.is_empty(),
-                ));
+                if rt.cluster.is_some() {
+                    let incomplete = repo.start_night(&self.cipher, self.locations).await?;
+                    repo.collect_notes().await?;
+                    repo.unlock().await?;
+                    runs = repo.runs(&day).await?;
+                    ensure!(runs.booked, incomplete);
+                } else {
+                    let saved = repo.save_server(self.locations).await?;
+                    let id = saved["id"].as_str().context(DIFFERENT)?;
+                    let rows = repo.rows().await?;
+                    let row = rows.iter().find(|r| r["id"] == id).context(DIFFERENT)?;
+                    ensure!(tag(row, "night:") == Some(day.as_str()), DIFFERENT);
+                    let run = tag(row, "run:").context(DIFFERENT)?.to_owned();
+                    runs.keep.insert(run.clone());
+                    runs.left = serde_json::from_value(saved["left"].clone())
+                        .ok()
+                        .context(DIFFERENT)?;
+                    runs.latest = Some((
+                        run,
+                        id.into(),
+                        maintenance::timestamp(database_row(&rows, &sheet.host, id)?)?,
+                        !saved["missing"].as_array().context(DIFFERENT)?.is_empty(),
+                    ));
+                }
             }
             self.manual = None;
             if now >= self.next {
@@ -192,6 +224,7 @@ impl TargetState {
             }
         }
         let (run, id, at, gaps) = runs.latest.take().context(DIFFERENT)?;
+        self.left = std::mem::take(&mut runs.left);
         self.last = Some(at);
         self.missing = if gaps {
             repo.configuration(&id).await?.missing
@@ -202,6 +235,7 @@ impl TargetState {
         // A run with a gap succeeded: overdue means that none did. The gap is named on its own and stops retention.
         self.warn_at = at + i64::from(self.policy.warn_hours) * 3600;
         if now >= self.probe_due {
+            self.probe_due = now + 3600;
             self.publish(rt, path, "probe")?;
             let result = rt
                 .one_probe(async {
@@ -230,6 +264,10 @@ impl S3<'_> {
         if self.night.is_none() {
             return Ok(());
         }
+        if self.runtime.in_night_pod() {
+            println!("{}", json!({"phase":part,"bytes":bytes,"files":files}));
+            return Ok(());
+        }
         let id = &self.sheet.repository;
         let path = self
             .runtime
@@ -248,15 +286,15 @@ impl Runtime {
     pub(super) fn backup_dir(&self) -> PathBuf {
         self.home.join("server-backup")
     }
+    /// The service's folder with the backup key, for itself alone. Its rights are set here and not only checked: a
+    /// cluster gives the group of the volume a share in every file when it mounts the volume again (`fsGroup`).
     pub(super) fn private_backup_dir(&self) -> Result<PathBuf> {
         let dir = self.backup_dir();
         if !dir.try_exists()? {
             fs::DirBuilder::new().mode(0o700).create(&dir)?;
         }
-        ensure!(
-            fs::symlink_metadata(&dir)?.is_dir() && fs::metadata(&dir)?.mode() & 0o077 == 0,
-            BAD
-        );
+        ensure!(fs::symlink_metadata(&dir)?.is_dir(), BAD);
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
         Ok(dir)
     }
     pub(crate) fn backup_identity(&self) -> Result<(String, String)> {
@@ -269,8 +307,8 @@ impl Runtime {
     }
     fn local_identity(&self) -> Result<(String, String)> {
         let path = self.private_backup_dir()?.join("identity");
-        let meta = fs::symlink_metadata(&path)?;
-        ensure!(meta.is_file() && meta.mode() & 0o077 == 0, BAD);
+        ensure!(fs::symlink_metadata(&path)?.is_file(), BAD);
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
         serde_json::from_slice(&fs::read(path)?).ok().context(BAD)
     }
     pub(super) fn check_sheet(&self, sheet: &Sheet) -> Result<()> {
@@ -290,6 +328,18 @@ impl Runtime {
             &self.private_backup_dir()?.join("identity"),
             &serde_json::to_vec(&(host, key))?,
         )
+    }
+    pub(super) async fn night_sheet(&self, cipher: &Value) -> Result<Sheet> {
+        let data = self
+            .backup_access(
+                &Policy::default(),
+                Utc::now().timestamp(),
+                json!({"cipher":cipher}),
+            )
+            .await?;
+        serde_json::from_value(data["sheet"].clone())
+            .ok()
+            .context(BAD)
     }
     async fn backup_access(&self, policy: &Policy, at: i64, mut data: Value) -> Result<Value> {
         data["hour"] = json!(policy.hour);
@@ -373,7 +423,7 @@ impl Runtime {
     }
     fn backup_files(&self, extension: &str) -> Result<Vec<PathBuf>> {
         let dir = self.backup_dir();
-        if self.cluster.is_some() || !dir.try_exists()? {
+        if !dir.try_exists()? {
             return Ok(vec![]);
         }
         let mut files = vec![];
@@ -411,9 +461,15 @@ impl Runtime {
             if task.await.is_err()
                 && let Ok(mut state) = TargetState::read(&path)
             {
-                let _ = state.publish(self, &path, "deferred");
+                // Interrupted while it checked or tidied up, the night itself is saved.
+                let owed = state.waiting(Utc::now().timestamp());
+                let _ = state.publish(self, &path, if owed { "deferred" } else { "idle" });
             }
         }
+        self.stop_night().await?;
+        self.drain_processes().await
+    }
+    pub(super) async fn drain_processes(&self) -> Result<()> {
         let pending = std::mem::take(&mut *self.reaping.lock().unwrap());
         for task in pending {
             task.await?;
@@ -431,10 +487,7 @@ impl Runtime {
                 return Ok(());
             }
         }
-        if self.cluster.is_some()
-            || self.restoring()?
-            || self.root.join("updater-api/maintenance").try_exists()?
-        {
+        if self.restoring()? || self.root.join("updater-api/maintenance").try_exists()? {
             return Ok(());
         }
         let mut jobs = self.backups.lock().await;
@@ -454,13 +507,32 @@ impl Runtime {
                 }),
             );
         }
-        for path in self.backup_files("json")? {
+        let mut paths = self.backup_files("json")?;
+        if self.cluster.is_some() {
+            // One pod and one maintenance command at a time within the service's memory budget.
+            if paths.iter().any(|p| jobs.contains_key(p)) {
+                return Ok(());
+            }
+            paths.sort_by_key(|p| {
+                TargetState::read(p)
+                    .map(|t| (t.phase != "saving", t.next))
+                    .ok()
+            });
+        }
+        for path in paths {
             if jobs.contains_key(&path) {
                 continue;
             }
             let Ok(mut target) = TargetState::read(&path) else {
                 continue;
             };
+            // No task owns this durable phase: the previous service died during rehearsal.
+            if target.phase == "probe" {
+                target.probe_failed = true;
+                target.last_probe = Some(now);
+                target.probe_due = now + 3600;
+                target.publish(self, &path, "idle")?;
+            }
             if !target.eligible(now)
                 && !(target.policy.enabled
                     && now >= target.retry
@@ -477,8 +549,31 @@ impl Runtime {
                 path.clone(),
                 tokio::spawn(async move {
                     if let Err(err) = target.attempt(&rt, &path, now).await {
+                        if rt.cluster.is_some()
+                            && target.phase == "saving"
+                            && err.to_string() != night::SILENT
+                        {
+                            let _ = rt.stop_night().await;
+                        }
+                        if let Some(night::Deferred(phase)) = err.downcast_ref::<night::Deferred>()
+                        {
+                            // Nothing was saved: what was said of the last try stands.
+                            target.retry = if *phase == "deferred" {
+                                0
+                            } else {
+                                Utc::now().timestamp() + 900
+                            };
+                            let _ = target.publish(&rt, &path, phase);
+                            return;
+                        }
                         target.failed = true;
-                        let said = browser::night_error(&err);
+                        let mut said = browser::night_error(&err);
+                        // A generic child failure must still permit the normal second read of a stand.
+                        if rt.cluster.is_some()
+                            && (said == BAD || (said.is_empty() && target.phase == "saving"))
+                        {
+                            said = night::FAILED.into();
+                        }
                         if !(tidying && said.is_empty()) {
                             target.error = said;
                         }
@@ -487,6 +582,9 @@ impl Runtime {
                     }
                 }),
             );
+            if self.cluster.is_some() {
+                break;
+            }
         }
         Ok(())
     }
@@ -517,7 +615,8 @@ pub(super) mod tests {
                 "restic",
                 r#"echo "$7" >> calls
 case "$7" in
-cat) cat repository;;
+unlock) rm -f dead;;
+cat) test ! -e dead || exit 11; cat repository;;
 snapshots) cat rows;;
 dump) echo broken;;
 esac"#,
@@ -541,6 +640,52 @@ esac"#,
         .unwrap();
         (rt, sheet)
     }
+    #[test]
+    fn rights_a_cluster_widened_do_not_stop_the_backup() {
+        let (rt, sheet) = fixture("widened-rights");
+        // What a volume mounted with an `fsGroup` comes back with after a restart.
+        let (dir, identity) = (rt.backup_dir(), rt.backup_dir().join("identity"));
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o2770)).unwrap();
+        fs::set_permissions(&identity, fs::Permissions::from_mode(0o660)).unwrap();
+        rt.check_sheet(&sheet).unwrap();
+        assert_eq!(fs::metadata(dir).unwrap().mode() & 0o7777, 0o700);
+        assert_eq!(fs::metadata(identity).unwrap().mode() & 0o7777, 0o600);
+        fs::remove_dir_all(&rt.root).unwrap();
+    }
+    #[tokio::test]
+    async fn reading_an_unlocked_repository_does_not_try_to_unlock_it() {
+        let (rt, sheet) = fixture("unlocked-repository");
+        let calls = rt.root.join("calls");
+        fs::write(&calls, "").unwrap();
+        S3::open(&rt, &sheet).await.unwrap();
+        assert_eq!(fs::read_to_string(calls).unwrap(), "cat\n");
+        fs::remove_dir_all(&rt.root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn database_tools_record_errors_and_bound_cleanup() {
+        let (mut rt, _) = fixture("database-tools");
+        Arc::get_mut(&mut rt).unwrap().minute = Duration::from_millis(10);
+        let docker = rt.root.join("docker");
+        fs::write(&docker, "#!/bin/sh\nexec sleep 3\n").unwrap();
+        assert!(
+            tokio::time::timeout(
+                Duration::from_secs(1),
+                rt.database_tool(&["dropdb", "test"])
+            )
+            .await
+            .expect("unbounded dropdb")
+            .is_err()
+        );
+        assert!(rt.home.join("diagnostic.json").exists());
+        fs::write(&docker, "#!/bin/sh\necho db-failure >&2\nexit 1\n").unwrap();
+        assert!(rt.database_tool(&["createdb", "test"]).await.is_err());
+        assert!(
+            fs::read_to_string(rt.home.join("diagnostic.json"))
+                .unwrap()
+                .contains("db-failure")
+        );
+    }
     #[tokio::test]
     async fn swapped_sheet_is_read_only_even_if_repository_opens() {
         let (rt, mut sheet) = fixture("swapped");
@@ -553,7 +698,9 @@ esac"#,
             }
             let repo = S3::new(&rt, &sheet).unwrap();
             assert_eq!(repo.identity().await.unwrap(), sheet.repository);
-            for action in ["unlock", "forget", "prune"] {
+            repo.restic(&["unlock"]).await.unwrap();
+            assert!(repo.restic(&["unlock", "--remove-all"]).await.is_err());
+            for action in ["forget", "prune"] {
                 assert!(repo.restic(&[action]).await.is_err());
             }
             assert!(
@@ -566,7 +713,7 @@ esac"#,
             !fs::read_to_string(rt.root.join("calls"))
                 .unwrap()
                 .lines()
-                .any(|l| l != "cat")
+                .any(|l| !matches!(l, "cat" | "unlock"))
         );
         fs::remove_dir_all(&rt.root).unwrap();
     }
@@ -621,6 +768,20 @@ esac"#,
         state.next = now;
         assert!(state.attempt(&rt, &path, now).await.is_err());
         assert_eq!(state.phase, "saving");
+        fs::remove_dir_all(&rt.root).unwrap();
+    }
+    #[tokio::test]
+    async fn the_lock_a_dead_check_left_does_not_end_every_later_backup() {
+        let (rt, path, mut state) = saved_night("dead-lock", &[]);
+        let restic = rt.root.join("restic");
+        let script = fs::read_to_string(&restic).unwrap();
+        // As the real one: only `unlock` answers while an exclusive lock stands.
+        let locked =
+            "case \"$7\" in unlock) rm -f dead;; *) test ! -f dead || exit 11;; esac\ncase";
+        fs::write(&restic, script.replacen("case", locked, 1)).unwrap();
+        fs::write(rt.root.join("dead"), "").unwrap();
+        state.attempt(&rt, &path, 1_767_300_000).await.unwrap();
+        assert!(!rt.root.join("dead").exists());
         fs::remove_dir_all(&rt.root).unwrap();
     }
     #[tokio::test]
@@ -995,6 +1156,8 @@ mod browser_tests {
     async fn reconnection_requires_review_of_the_current_repository() {
         let (rt, sheet) = tests::fixture("retention-review");
         fs::write(rt.root.join("rows"), "[]").unwrap();
+        // The lock of a dead restic is in no one's way.
+        fs::write(rt.root.join("dead"), "").unwrap();
         let inspect = request(&rt, json!({"action":"inspect","sheet":sheet})).await;
         assert_eq!(
             inspect["data"],
@@ -1202,6 +1365,7 @@ esac
             json!({"id":sheet.repository}).to_string(),
         )
         .unwrap();
+        fs::write(rt.root.join("dead"), "").unwrap();
         let reply = request(&rt, edit.clone()).await;
         assert_eq!(reply["ok"], true);
         assert!(!reply.to_string().contains("new secret"));

@@ -38,7 +38,7 @@ export function useMade(runs: Run[], { unmark, withdraw, failed }: Ways) {
   return useCallback((seq: number): Line[] => {
     const mine = (task: string) => runs.find(run => run.task === task)?.about === seq;
     const steps = acts.filter(act => mine(act.task_id) && act.state !== "declined" && act.state !== "executing").map((act): Line => ({
-      id: act.id, state: act.expired ? "expired" : act.state === "done" && act.error ? "partly" : act.state, created: act.created, what: [stepTitle(act), stepSubject(act)].filter(Boolean).join(" · "), why: act.state === "done" ? act.error : undefined,
+      id: act.id, state: act.expired ? "expired" : act.state === "done" && act.error ? "partly" : act.state, created: act.created, what: [stepTitle(act), stepSubject(act)].filter(Boolean).join(" · "), why: act.state === "done" || act.state === "undone" ? act.error : undefined,
       back: act.state === "done" && act.can_undo !== false ? () => api(`/acts/${act.id}/undo`, {}).then(() => window.dispatchEvent(new Event(DECIDED)), failed) : undefined,
     }));
     // A card waiting for her yes is its question (already in her language); one she allowed says what it did (`effect.line`). A mark

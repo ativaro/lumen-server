@@ -434,6 +434,35 @@ fn cached(request: &Request, path: &Path, signature: &Stamp) -> Option<Json> {
     (kept.as_slice() == signature.as_slice()).then_some(value)
 }
 
+/// The cache holds the whole page as it was read then, including the printed layer.
+/// Keep any text the reader can now supply (e.g. form fields) on its own page.
+fn with_recognition(current: &str, recognised: &str) -> String {
+    let mut pages = current.split_terminator('\u{c}');
+    let mut old = recognised.split('\u{c}');
+    let mut result = String::new();
+    loop {
+        let pair = (pages.next(), old.next());
+        if pair == (None, None) {
+            return result;
+        }
+        let (text, scan) = (pair.0.unwrap_or_default(), pair.1.unwrap_or_default());
+        let scan = scan.trim_end();
+        if scan.starts_with(text) {
+            result.push_str(scan);
+        } else if text.starts_with(scan) {
+            result.push_str(text);
+        } else {
+            // The scan replaces the printed layer, just as on the first
+            // recognition. A page containing only fields has no separator.
+            let appendix = text.split_once("\n\n").map_or(text, |(_, fields)| fields);
+            result.push_str(scan);
+            result.push_str("\n\n");
+            result.push_str(appendix);
+        }
+        result.push('\u{c}');
+    }
+}
+
 // ---- The walk ----
 
 /// Runs `work` for every job on all cores and hands the results to `each` in the order of the jobs,
@@ -564,7 +593,11 @@ fn process(request: &Request, root: &File, job: &Job) -> Outcome {
             || (request.thumbnails && job.kind == "image" && !has("caption"));
         if !look && let Some(cache) = &cache {
             if let Some(found) = cache.get("ocr").and_then(Json::text) {
-                text = found.to_string();
+                text = if job.kind == "pdf" {
+                    with_recognition(&text, found)
+                } else {
+                    found.to_string()
+                };
             }
             if let Some(caption) = cache
                 .get("caption")

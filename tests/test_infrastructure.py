@@ -241,7 +241,7 @@ def test_a_check_reads_records_and_cannot_change_a_system(monkeypatch, peer, rus
         seen["write"] = remote(entry, "tools/call", dict(name="write_state", arguments={}), 5, session)
         seen["ambiguous"] = remote(entry, "tools/call", dict(name="ambiguous", arguments={}), 6, session)
         seen["unknown"] = remote(entry, "tools/call", dict(name="never_listed", arguments={}), 7, session)
-        seen["mirrored"] = httpx.post(entry["url"], timeout=10, headers={**entry["headers"], "Mcp-Name": "read%5Fstate",
+        seen["mirrored"] = httpx.post(entry["url"], timeout=10, headers={**entry["headers"], "Mcp-Name": "read_state",
                                       **({"Mcp-Session-Id": session} if session else {})},
                                       json=dict(jsonrpc="2.0", id=8, method="tools/call", params=dict(name="write_state", arguments={})))
         # Another connection has the rules of every run nobody watches: only what its service declares read-only.

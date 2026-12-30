@@ -17,9 +17,17 @@ pub(crate) struct DocumentInput {
     pub(crate) location: Location,
     pub(crate) resume: Option<Value>,
     pub(crate) offset: i32,
+    /// A PDF indexed before fields were read gets a structure check in the usual worker.
+    pub(crate) check_form: bool,
     /// What this preparation is read in, so that all its portions agree.
     pub(crate) languages: Languages,
 }
+
+// These formats gained running text, notes or faithful spacing across runs.
+// Mark each new reading so old bookmarks cannot skip newly visible text.
+const OFFICE_PARTS: &[&str] = &[
+    "odt", "ods", "odp", "docx", "docm", "pptx", "pptm", "xlsx", "xlsm",
+];
 
 /// Preparations whose languages are no longer today's start over: an unfinished one at any change, a finished one when
 /// a language joined and it has something to recognise (a picture, recognised words, pages without text, nothing at
@@ -30,22 +38,26 @@ pub(crate) struct DocumentInput {
 /// Compared against today's every minute (`document_reread`), so a server that was set back and updated again reads
 /// anew too.
 ///
-/// `moved` takes a portion by the languages alone; only the sections of those files are then read, each file's by its
+/// PDFs with fields and old Office readings start over in this same pass, keeping the same publication rules.
+/// `moved` takes a portion by preparation metadata alone; only the sections of those files are then read, each file's by its
 /// key. As an `EXISTS` the planner may instead gather the files of all sections of everybody, at every look.
-const LANGUAGES_MOVED: &str = r#"
+const REREAD: &str = r#"
 WITH read_in AS MATERIALIZED (
  SELECT people, lumen_text_languages(people) AS now
  FROM (SELECT DISTINCT ARRAY[(data_owner).user_id, author_id] AS people FROM files) x
 ), moved AS MATERIALIZED (
- SELECT p.file_id, p.state, p.resume->>'format' AS format, p.error_code, r.now
+ SELECT p.file_id, p.state, p.resume->>'format' AS format, p.error_code, r.now,
+  changed
  FROM document_preparations p JOIN files f ON f.id=p.file_id
   JOIN read_in r ON r.people=ARRAY[(f.data_owner).user_id, f.author_id]
- WHERE p.reader=$1 AND coalesce(p.resume->>'languages','deu+eng')<>r.now
+  CROSS JOIN LATERAL (SELECT p.resume->>'forms'='found' OR
+    (p.resume->>'format'=ANY($3) AND p.resume->'parts' IS NULL) AS changed) changes
+ WHERE p.reader=$1 AND (changed OR (coalesce(p.resume->>'languages','deu+eng')<>r.now
   AND (p.state IN ('queued','partial') OR p.state IN ('complete','failed','budget')
-   AND NOT string_to_array(r.now,'+') <@ string_to_array(coalesce(p.resume->>'languages','deu+eng'),'+'))
+   AND NOT string_to_array(r.now,'+') <@ string_to_array(coalesce(p.resume->>'languages','deu+eng'),'+'))))
  LIMIT $2 FOR UPDATE OF p SKIP LOCKED
 ), judged AS MATERIALIZED (
- SELECT file_id, now, state IN ('queued','partial') OR format='image' OR error_code='no_content'
+ SELECT file_id, now, changed OR state IN ('queued','partial') OR format='image' OR error_code='no_content'
   OR (SELECT true FROM document_sections s WHERE s.file_id=m.file_id
    AND (jsonb_path_exists(s.payload, '$.blocks[*] ? (@.method == "ocr")')
     OR jsonb_path_exists(s.payload, '$.coverage.pages_without_text[0]')
@@ -59,6 +71,8 @@ UPDATE document_preparations p SET
  error_code=CASE WHEN j.over THEN NULL ELSE p.error_code END,
  updated=CASE WHEN j.over THEN now() ELSE p.updated END,
  resume=CASE WHEN j.over THEN (p.resume - 'late') || jsonb_build_object('bookmark', NULL, 'languages', j.now)
+   || CASE WHEN p.resume->>'format'='pdf' THEN '{"forms":"current"}'::jsonb
+           WHEN p.resume->>'format'=ANY($3) THEN '{"parts":true}'::jsonb ELSE '{}'::jsonb END
    || CASE WHEN p.state='queued' THEN '{}'::jsonb ELSE jsonb_build_object('again', CASE
     WHEN p.resume->'again' IS NULL THEN p.state<>'partial' ELSE p.next_offset=0 AND p.resume->'again'='true' END) END
   ELSE p.resume || jsonb_build_object('languages', j.now) END
@@ -101,6 +115,35 @@ fn same_source(a: &Value, b: &Value) -> bool {
         && capability(a).format == capability(b).format
 }
 
+/// Missing on old PDFs only. A probe leaves the index and its bookmark intact.
+/// Once a widget is found, wait for document_reread before continuing even a partial reading.
+fn work(state: &Value) -> Option<bool> {
+    let resume = &state["resume"];
+    if resume["forms"] == "found"
+        || (state["state"] == "partial"
+            && resume["parts"].is_null()
+            && resume["format"]
+                .as_str()
+                .is_some_and(|f| OFFICE_PARTS.contains(&f)))
+    {
+        return None;
+    }
+    if resume["format"] == "pdf" && resume["forms"].is_null() && state["state"] != "queued" {
+        return Some(true);
+    }
+    matches!(state["state"].as_str(), Some("queued" | "partial")).then_some(false)
+}
+
+fn progress(row: &Value, format: &str, languages: &Languages, bookmark: Value) -> Value {
+    let mut resume = json!({"format":format,"revision":row["revision"],"bookmark":bookmark,"languages":languages.as_str()});
+    if format == "pdf" {
+        resume["forms"] = json!("current");
+    } else if OFFICE_PARTS.contains(&format) {
+        resume["parts"] = json!(true);
+    }
+    resume
+}
+
 async fn refresh(
     tx: &mut Transaction<'_, Postgres>,
     id: Uuid,
@@ -135,7 +178,7 @@ async fn refresh(
     let p:Json<Value>=sqlx::query_scalar("INSERT INTO document_preparations AS p(file_id,version,sha256,reader,state,resume) VALUES($1,$2,$3,$4,$5,$6) RETURNING to_jsonb(p)")
         .bind(id).bind(row["version"].as_i64().ok_or(Error::Database)? as i32).bind(row["sha256"].as_str())
         .bind(VERSION).bind(if reading.supported {"queued"} else {"unsupported"})
-        .bind(Json(json!({"format":reading.format,"revision":row["revision"],"bookmark":null,"languages":languages.as_str()}))).fetch_one(&mut **tx).await?;
+        .bind(Json(progress(row, reading.format, &languages, Value::Null))).fetch_one(&mut **tx).await?;
     Ok(p.0)
 }
 
@@ -181,12 +224,10 @@ impl Database {
             return Ok(None);
         }
         let state = refresh(&mut tx, id, &row).await?;
-        if !matches!(state["state"].as_str(), Some("queued" | "partial"))
-            || state["next_offset"] != offset
-        {
+        let Some(check_form) = work(&state).filter(|_| state["next_offset"] == offset) else {
             tx.commit().await?;
             return Ok(None);
-        }
+        };
         let target = row["storage_target"]
             .as_str()
             .ok_or(Error::Database)?
@@ -216,6 +257,7 @@ impl Database {
             location,
             resume,
             offset,
+            check_form,
             languages,
         }))
     }
@@ -244,11 +286,26 @@ impl Database {
             || state["resume"]["format"] != capability(&row).format
             || state["next_offset"] != input.offset
             || Languages::of_preparation(&state["resume"]) != input.languages
-            || !matches!(state["state"].as_str(), Some("queued" | "partial"))
+            || work(&state) != Some(input.check_form)
         {
             return Ok(None);
         }
         Ok(Some((tx, row, state)))
+    }
+
+    pub(crate) async fn document_form_checked(
+        &self,
+        input: &DocumentInput,
+        found: bool,
+    ) -> Result<(), Error> {
+        if let Some((mut tx, _, _)) = self.document_fence(input).await? {
+            sqlx::query("UPDATE document_preparations SET resume=(resume-'late')||jsonb_build_object('forms',$2::text) WHERE file_id=$1::text::uuid")
+                .bind(input.row["id"].as_str())
+                .bind(if found { "found" } else { "current" })
+                .execute(&mut *tx).await?;
+            tx.commit().await?;
+        }
+        Ok(())
     }
 
     /// Whether a portion whose reading ran out of time is tried again: twice more. It waits at least ten minutes
@@ -313,7 +370,7 @@ impl Database {
                 .as_i64()
                 .map(|v| i32::try_from(v).map_err(|_| Error::Database))
                 .transpose()?;
-            let mut resume = json!({"format":capability(&row).format,"revision":row["revision"],"bookmark":bookmark,"languages":input.languages.as_str()});
+            let mut resume = progress(&row, capability(&row).format, &input.languages, bookmark);
             if next.is_some() && !state["resume"]["again"].is_null() {
                 resume["again"] = state["resume"]["again"].clone();
             }
@@ -326,13 +383,14 @@ impl Database {
         Ok(inserted)
     }
 
-    /// Starts over what was read in other languages than today's (`LANGUAGES_MOVED`), a portion of the files at a
+    /// Starts over what was read in other languages or without all its parts, a portion of the files at a
     /// time. `true` when the portion was full: more may be waiting.
     pub(crate) async fn document_reread(&self) -> Result<bool, Error> {
         let mut tx = self.transaction().await?;
-        let looked = sqlx::query(LANGUAGES_MOVED)
+        let looked = sqlx::query(REREAD)
             .bind(VERSION)
             .bind(LOOK)
+            .bind(OFFICE_PARTS)
             .execute(&mut *tx)
             .await?
             .rows_affected();
@@ -372,7 +430,20 @@ impl Database {
         // First readings before second ones, and with the first what a change of languages cut off halfway (`again`
         // false: not shown when opened). The next portion of a begun second reading goes ahead of those not begun: here,
         // as only 20 are looked at, and in the queue, which hands out the higher priority first.
-        let pending=sqlx::query(sqlx::AssertSqlSafe(format!("SELECT p.file_id,p.next_offset,CASE WHEN p.resume->'again' IS NULL OR p.resume->'again'='false' THEN 0 WHEN p.next_offset>0 THEN -1 ELSE -2 END AS priority FROM document_preparations p JOIN files f ON f.id=p.file_id JOIN users u ON u.id=(f.data_owner).user_id LEFT JOIN document_preferences c ON c.user_id=u.id WHERE p.state IN ('queued','partial') AND p.reader=$1 AND u.active AND coalesce(c.enabled,true) AND f.current AND NOT f.trashed AND f.purpose='user' AND ({IN_LIBRARY}) IS NOT TRUE AND p.resume->'revision'=to_jsonb(f.revision) AND (p.resume->'late' IS NULL OR p.updated<now()-interval '10 minutes') ORDER BY priority DESC,p.updated,p.file_id FOR UPDATE OF p SKIP LOCKED LIMIT 20")))
+        // Structure checks go with second readings; a first reading that is half way keeps its place among the first.
+        // The source, consent, queue lock and publication fence are the same as for a normal portion, including its offset.
+        let pending=sqlx::query(sqlx::AssertSqlSafe(format!("SELECT p.file_id,p.next_offset,CASE WHEN check_form AND p.state<>'partial' THEN -2
+            WHEN p.resume->'again' IS NULL OR p.resume->'again'='false' THEN 0
+            WHEN p.next_offset>0 THEN -1 ELSE -2 END AS priority
+            FROM document_preparations p JOIN files f ON f.id=p.file_id JOIN users u ON u.id=(f.data_owner).user_id
+            LEFT JOIN document_preferences c ON c.user_id=u.id
+            CROSS JOIN LATERAL (SELECT p.resume->>'format'='pdf' AND p.resume->'forms' IS NULL
+                AND p.state<>'queued' AS check_form) probe
+            WHERE (p.state IN ('queued','partial') OR check_form) AND p.resume->>'forms' IS DISTINCT FROM 'found'
+            AND p.reader=$1 AND u.active AND coalesce(c.enabled,true) AND f.current AND NOT f.trashed
+            AND f.purpose='user' AND ({IN_LIBRARY}) IS NOT TRUE
+            AND p.resume->'revision'=to_jsonb(f.revision) AND (p.resume->'late' IS NULL OR p.updated<now()-interval '10 minutes')
+            ORDER BY priority DESC,p.updated,p.file_id FOR UPDATE OF p SKIP LOCKED LIMIT 20")))
             .bind(VERSION).fetch_all(&mut *tx).await?;
         // Also those whose portion is being read: the next one follows it.
         work |= !pending.is_empty();

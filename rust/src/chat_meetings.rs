@@ -415,7 +415,7 @@ pub(crate) async fn answer(
         .map(|series| (series, set.zone.as_deref().unwrap_or("UTC")));
     let held = dates::answer(tx, (set.chat, meeting), of, coming, meant, set.starts).await?;
     if changed {
-        answered(tx, set.chat, meeting, true).await?;
+        taken_up(tx, set.chat, meeting).await?;
         let me = tx.session.id;
         missed(tx, meeting, &set, coming.then_some(me)).await?;
         tx.chat_announce(set.chat, None).await?;
@@ -840,6 +840,9 @@ pub(crate) enum Told<'a> {
     Started,
     Set,
     Moved(&'a str),
+    /// One time of a series: from and to when, the key of the word about that time alone, and whether it is now the
+    /// time ahead.
+    Rescheduled(Timestamp, Timestamp, &'a str, bool),
     /// With its title, the time it was set for and who is in its room already.
     Begun {
         title: &'a str,
@@ -852,7 +855,8 @@ pub(crate) enum Told<'a> {
 /// One that begins at once also rings them, unless it is their quiet time or one they allowed Lumen ("Ruhe bis")
 /// holds this chat back. Each new time of a set one is told anew. That its time has come is told to everyone, also who
 /// set it, except to who is in the room or whom the calendar's reminder of that time calls: to the phone at once
-/// like a call, without ringing. One key for all of these: each takes the place of the one before.
+/// like a call, without ringing. One key for all of these: each takes the place of the one before. Only a later time of
+/// a series that was moved is told under a key of its own, so that it takes the place of no word about another time.
 pub(crate) async fn invite(
     tx: &mut RequestTransaction,
     chat: Uuid,
@@ -870,7 +874,10 @@ pub(crate) async fn invite(
             .bind(chat)
             .fetch_all(tx.connection())
             .await?;
-    let key = format!("meeting:{meeting}");
+    let key = match told {
+        Told::Rescheduled(_, _, own, false) => own.to_owned(),
+        _ => format!("meeting:{meeting}"),
+    };
     let begun = matches!(told, Told::Begun { .. });
     // Who said they are not coming is not called; who set it neither, once all the others said so.
     let (mut absent, mut organizer) = (HashSet::new(), None);
@@ -904,6 +911,10 @@ pub(crate) async fn invite(
             continue;
         }
         act_as(tx, person).await?;
+        // The word of the meeting tells of the moved time now: an earlier one about that time alone is done with.
+        if let Told::Rescheduled(_, _, own, true) = told {
+            put_away(tx, chat, own, true).await?;
+        }
         // Whether or not who set it is called: the word that somebody is not coming is done with. The call replaces it.
         if organizer == Some(person) {
             answered(tx, chat, meeting, true).await?;
@@ -937,7 +948,7 @@ pub(crate) async fn invite(
             (_, group) => {
                 let what = match told {
                     Told::Set => "angesetzt",
-                    Told::Moved(_) => "verschoben",
+                    Told::Moved(_) | Told::Rescheduled(..) => "verschoben",
                     _ => "gestartet",
                 };
                 let sender = named(me).unwrap_or_default();
@@ -955,8 +966,21 @@ pub(crate) async fn invite(
         };
         let mut prefs = delivery::settings(tx).await?;
         let mut origin = json!({"kind": "chat", "id": chat, "meeting": meeting});
+        let mut body = body;
         match told {
             Told::Moved(start) => origin["moved"] = json!(start),
+            Told::Rescheduled(old, new, ..) => {
+                let zone = TimeZone::get(prefs.zone()).unwrap_or(TimeZone::UTC);
+                let local = |at: Timestamp| {
+                    at.to_zoned_datetime(zone.clone())
+                        .strftime("%d.%m.%Y um %H:%M")
+                        .to_string()
+                };
+                origin["moved"] = json!(new.to_string());
+                // Moved there again after it was moved back, it is news again.
+                origin["changed"] = json!(Timestamp::now().to_string());
+                body = format!("Bisher {}, neu {}.", local(old), local(new));
+            }
             Told::Begun { .. } => origin["begun"] = json!(true),
             _ => {}
         }
@@ -1031,7 +1055,7 @@ async fn begins(db: &Database, meeting: Uuid, chat: Uuid, actor: Uuid) -> Result
         let now = Timestamp::now();
         let next = calendar_recurrence::next(&rule.0, now)?;
         tx.series_rule(series, None).await?;
-        dates::series_off(&mut tx, chat, series, now, true).await?;
+        dates::series_off(&mut tx, chat, series, now, None).await?;
         // The word names the first time that will not be; of a rule that ends with this one there is none.
         if let Some(next) = next {
             let zone = TimeZone::get(rule.0["timezone"].as_str().unwrap_or("UTC"))
@@ -1085,7 +1109,7 @@ pub async fn join(
         .await?;
     let mut tx = chat::begin(&db, &headers, Method::POST).await?;
     let (chat, host, _) = seen(&mut tx, meeting).await?;
-    answered(&mut tx, chat, meeting, true).await?;
+    taken_up(&mut tx, chat, meeting).await?;
     let script: bool = sqlx::query_scalar("SELECT script FROM chat_meetings WHERE id=$1")
         .bind(meeting)
         .fetch_one(tx.connection())
@@ -1105,8 +1129,31 @@ pub(crate) async fn answered(
     meeting: Uuid,
     joined: bool,
 ) -> Result<(), ApiError> {
+    put_away(tx, chat, &format!("meeting:{meeting}"), joined).await
+}
+
+/// The caller answered this time or goes into it: also the word that it had been moved here is done with.
+async fn taken_up(tx: &mut RequestTransaction, chat: Uuid, meeting: Uuid) -> Result<(), ApiError> {
+    answered(tx, chat, meeting, true).await?;
+    let moved: Vec<String> = sqlx::query_scalar("SELECT n.source_key FROM notifications n JOIN chat_meetings m ON m.id=$1 WHERE n.user_id=lumen_uid() AND n.source_key LIKE 'meeting:'||m.series||':moved:%' AND (n.origin->>'moved')::timestamptz=m.starts")
+        .bind(meeting)
+        .fetch_all(tx.connection())
+        .await?;
+    for key in moved {
+        put_away(tx, chat, &key, true).await?;
+    }
+    Ok(())
+}
+
+/// `answered`, for the Mitteilung under this key.
+async fn put_away(
+    tx: &mut RequestTransaction,
+    chat: Uuid,
+    key: &str,
+    joined: bool,
+) -> Result<(), ApiError> {
     let read: Vec<i64> = sqlx::query_scalar("UPDATE notifications SET read=true,resolved=resolved OR $2,push_pending=false WHERE user_id=lumen_uid() AND source_key=$1 AND NOT (read AND (resolved OR NOT $2)) RETURNING id")
-        .bind(format!("meeting:{meeting}"))
+        .bind(key)
         .bind(joined)
         .fetch_all(tx.connection())
         .await?;
@@ -1292,9 +1339,9 @@ pub(crate) async fn callable(
             at,
         });
     };
-    let rule = &first.4.as_ref().ok_or(GONE)?.0;
-    let zone = TimeZone::get(rule["timezone"].as_str().unwrap_or("UTC")).unwrap_or(TimeZone::UTC);
     let next = rows.iter().find(|row| !row.6);
+    let rule = &next.unwrap_or(first).4.as_ref().ok_or(GONE)?.0;
+    let zone = TimeZone::get(rule["timezone"].as_str().unwrap_or("UTC")).unwrap_or(TimeZone::UTC);
     let at = match day {
         None => when(&next.ok_or(GONE)?.5)?,
         Some(day) => {
@@ -1358,7 +1405,9 @@ async fn once(
         .await?;
     let mut rule = rows
         .iter()
-        .find_map(|row| row.2.as_ref().map(|rule| rule.0.clone()));
+        .find(|row| !row.3)
+        .or_else(|| rows.first())
+        .and_then(|row| row.2.as_ref().map(|rule| rule.0.clone()));
     let zone = rule
         .as_ref()
         .and_then(|rule| TimeZone::get(rule["timezone"].as_str()?).ok())
@@ -1389,7 +1438,8 @@ async fn once(
     let key = time["occurrence_key"].as_str().ok_or_else(invalid)?;
     rule["_exceptions"][key] = json!({"sequence": time["series_sequence"], "cancelled": true});
     tx.series_rule(series, Some(rule)).await?;
-    dates::series_off(tx, chat, series, at, false).await?;
+    let of = key.parse().map_err(|_| invalid())?;
+    dates::series_off(tx, chat, series, at, Some(of)).await?;
     let room = if at == ahead {
         tx.end_meeting(next.0).await?;
         Some(next.0)
@@ -1421,7 +1471,7 @@ async fn all(
     let zone = TimeZone::get(zone.as_deref().unwrap_or("UTC")).unwrap_or(TimeZone::UTC);
     let at: Timestamp = starts.parse().map_err(|_| invalid())?;
     tx.end_meeting(next).await?;
-    dates::series_off(tx, chat, series, Timestamp::now(), true).await?;
+    dates::series_off(tx, chat, series, Timestamp::now(), None).await?;
     let me = tx.session.id;
     let day = at.to_zoned_datetime(zone).date();
     off(tx, chat, series, (day, at), true, Some(me)).await?;
@@ -1458,7 +1508,21 @@ async fn off(
         format!("meeting:{series}:{day}")
     };
     for &(person, muted) in &members {
-        if muted || !known.contains_key(&person) || skip == Some(person) {
+        if muted || !known.contains_key(&person) {
+            continue;
+        }
+        act_as(tx, person).await?;
+        // What told that one of these times had been moved is done with.
+        let moved: Vec<i64> = sqlx::query_scalar("UPDATE notifications SET read=true,resolved=true,push_pending=false WHERE user_id=lumen_uid() AND source_key LIKE $1 AND NOT (read AND resolved) AND ((origin->>'moved')::timestamptz=$2::text::timestamptz OR $3 AND (origin->>'moved')::timestamptz>$2::text::timestamptz) RETURNING id")
+            .bind(format!("meeting:{series}:moved:%"))
+            .bind(at.to_string())
+            .bind(all)
+            .fetch_all(tx.connection())
+            .await?;
+        for id in moved {
+            crate::events::account(tx, "notification.changed", json!({"id": id})).await?;
+        }
+        if skip == Some(person) {
             continue;
         }
         let title = if group {
@@ -1481,7 +1545,6 @@ async fn off(
                 (None, false) => "Deine Besprechung fällt aus".to_owned(),
             }
         };
-        act_as(tx, person).await?;
         let prefs = delivery::settings(tx).await?;
         let zone = TimeZone::get(prefs.quiet().2).unwrap_or(TimeZone::UTC);
         let when = at.to_zoned_datetime(zone).strftime("%d.%m.%Y um %H:%M");

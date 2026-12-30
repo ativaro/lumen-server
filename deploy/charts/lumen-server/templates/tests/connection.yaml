@@ -23,7 +23,7 @@ spec:
   # The web UI answers, and anonymous account access is rejected.
   containers:
     - name: web
-      image: {{ .Values.images.api | quote }}
+      image: {{ include "lumen.image" (list $ "api") | quote }}
       imagePullPolicy: {{ .Values.imagePullPolicy }}
       securityContext:
         {{- include "lumen.security" . | nindent 8 }}
@@ -31,7 +31,7 @@ spec:
         {{- toYaml .Values.resources.api | nindent 8 }}
       command: [/usr/local/bin/lumen-backend, probe, "http://{{ .Release.Name }}-web/", --status, "200", --contains, '<div id="root">']
     - name: authentication
-      image: {{ .Values.images.api | quote }}
+      image: {{ include "lumen.image" (list $ "api") | quote }}
       imagePullPolicy: {{ .Values.imagePullPolicy }}
       securityContext:
         {{- include "lumen.security" . | nindent 8 }}

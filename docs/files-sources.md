@@ -5,7 +5,7 @@ a conflict; a confirmed new version needs the current file ID.
 Parallel changes do not overwrite each other. Earlier versions stay
 downloadable. By default there is no per-account file quota. Set
 `LUMEN_USER_QUOTA_BYTES` to impose one in bytes, including earlier versions.
-The storage target's budget and disk reserve still apply. Failed uploads
+A storage target's budget, where one is set, and the disk reserve still apply. Failed uploads
 remove their temporary content.
 File and folder shares are described in [Lumen Drive](files.md).
 

@@ -1,5 +1,5 @@
 //! `lumen-document replace <file>... --search <text> --replace <text> [--count-only] [--whole-paragraph]`
-//! changes text in `.docx` and `.odt` files and says in its result what it found, changed and finds now.
+//! changes text in plain text, `.docx` and `.odt` files and says in its result what it found, changed and finds now.
 //! `--cell` changes cells of `.xlsx` and `.ods` files (`cells.rs`); both write their files here.
 //!
 //! The search runs over the text of a paragraph as a person reads it, not over the XML: a search that
@@ -21,16 +21,9 @@ use zip::write::SimpleFileOptions;
 use zip::{ZipArchive, ZipWriter};
 
 use crate::cells::{self, Cell, Value};
-use crate::office::Pack;
+use crate::office::{DRAW, OFFICE, Pack, REFUSED, SVG, TEXT, W, is as named, odf, word_parts};
 
-const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
-const TEXT: &str = "urn:oasis:names:tc:opendocument:xmlns:text:1.0";
-const OFFICE: &str = "urn:oasis:names:tc:opendocument:xmlns:office:1.0";
-const DRAW: &str = "urn:oasis:names:tc:opendocument:xmlns:drawing:1.0";
-const SVG: &str = "urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0";
 const XML: &str = "http://www.w3.org/XML/1998/namespace";
-/// A `text:s` that claims more spaces than this is read as this many.
-const MOST_SPACES: usize = 100_000;
 
 type Outcome<T> = Result<T, String>;
 pub(crate) type Edit = (Range<usize>, String);
@@ -54,7 +47,7 @@ pub struct Request {
 }
 
 /// What one file said: hits before, hits changed and hits found again in the written file.
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Default, PartialEq)]
 pub struct Report {
     pub before: usize,
     pub replaced: usize,
@@ -84,12 +77,6 @@ struct Paragraph {
     hosts: Vec<Host>,
     chars: Vec<char>,
     host_of: Vec<usize>,
-}
-
-fn named(node: Node, space: &str, name: &str) -> bool {
-    node.is_element()
-        && node.tag_name().namespace() == Some(space)
-        && node.tag_name().name() == name
 }
 
 fn is_paragraph(node: Node, flavor: Flavor) -> bool {
@@ -201,12 +188,12 @@ impl Paragraph {
                 let attribute = child
                     .attributes()
                     .find(|a| a.namespace() == Some(TEXT) && a.name() == "c");
-                let count = attribute
-                    .as_ref()
-                    .and_then(|a| a.value().trim().parse::<usize>().ok())
-                    .unwrap_or(1)
-                    .min(MOST_SPACES);
-                self.element(child, ' ', count, attribute.map(|a| a.range_value()));
+                self.element(
+                    child,
+                    ' ',
+                    odf::spaces(child),
+                    attribute.map(|a| a.range_value()),
+                );
             }
             _ => self.walk(child, flavor, src),
         }
@@ -360,21 +347,19 @@ pub(crate) fn apply(src: &str, mut edits: Vec<Edit>) -> Outcome<String> {
 
 /// The hits of one XML part and, when `request` asks for it, the part with every hit replaced.
 fn analyse(
+    roots: &[Node],
     src: &str,
     flavor: Flavor,
     request: &Request,
     change: bool,
 ) -> Outcome<(usize, Option<String>)> {
-    let document = Document::parse(src).map_err(|error| format!("XML nicht lesbar: {error}"))?;
     let mut hits = 0;
     let mut edits = Vec::new();
-    let own_text = |node: &Node| {
-        is_paragraph(*node, flavor)
-            && !node
-                .ancestors()
-                .any(|a| named(a, OFFICE, "annotation") || named(a, TEXT, "tracked-changes"))
-    };
-    for node in document.descendants().filter(own_text) {
+    for node in roots
+        .iter()
+        .flat_map(Node::descendants)
+        .filter(|n| is_paragraph(*n, flavor) && !odf::excluded(*n))
+    {
         let mut paragraph = Paragraph::default();
         paragraph.walk(node, flavor, src);
         let found = paragraph.find(request);
@@ -396,41 +381,6 @@ fn analyse(
 }
 
 // ---- the archive ----
-
-fn flavor_of(path: &Path) -> Outcome<Flavor> {
-    match path
-        .extension()
-        .map(|e| e.to_string_lossy().to_lowercase())
-        .as_deref()
-    {
-        Some("docx") => Ok(Flavor::Word),
-        Some("odt") => Ok(Flavor::Open),
-        _ => Err("Nicht unterstützt: --search/--replace ändert nur .docx- und .odt-Dateien; Zellen in .xlsx und .ods ändert --cell.".into()),
-    }
-}
-
-/// The parts that hold the text, in the order of the archive: the same ones the readers read.
-fn text_parts(flavor: Flavor, names: &[String]) -> Vec<String> {
-    let margin = |name: &str| {
-        name.strip_prefix("word/header")
-            .or(name.strip_prefix("word/footer"))
-            .and_then(|rest| rest.strip_suffix(".xml"))
-            .is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))
-    };
-    names
-        .iter()
-        .filter(|name| match flavor {
-            Flavor::Word => {
-                matches!(
-                    name.as_str(),
-                    "word/document.xml" | "word/footnotes.xml" | "word/endnotes.xml"
-                ) || margin(name)
-            }
-            Flavor::Open => matches!(name.as_str(), "content.xml" | "styles.xml"),
-        })
-        .cloned()
-        .collect()
-}
 
 fn unsafe_name(name: &str) -> bool {
     name.starts_with('/') || name.contains(['\\', '\0']) || name.split('/').any(|part| part == "..")
@@ -512,21 +462,15 @@ thread_local! {
 }
 
 pub(crate) fn open(path: &Path, flavor: Flavor) -> Outcome<Opened> {
-    let meta = fs::symlink_metadata(path)
-        .map_err(|_| "Die Datei ist nicht vorhanden oder nicht lesbar.")?;
-    if meta.file_type().is_symlink() {
-        return Err(
-            "Die Datei ist ein symbolischer Link; bitte den Pfad der Datei selbst angeben.".into(),
-        );
-    }
-    if !meta.is_file() {
-        return Err("Das ist keine gewöhnliche Datei.".into());
-    }
     let unreadable = || "Die Datei ist nicht lesbar.".to_string();
     // The same limits as the readers: entry count, sizes, duplicates and encryption.
     Pack::from_file(File::open(path).map_err(|_| unreadable())?, &HashMap::new())?;
     let archive = ZipArchive::new(File::open(path).map_err(|_| unreadable())?)
         .map_err(|_| "Geschützte oder beschädigte Office-Datei.".to_string())?;
+    // A reader takes one of two entries of a name; writing would drop the other.
+    if archive.has_duplicate_names() {
+        return Err(REFUSED.into());
+    }
     let names: Vec<String> = archive
         .file_names()
         .map(|n| n.map(|n| n.into_owned()))
@@ -552,24 +496,42 @@ fn scan(
     request: &Request,
     change: bool,
 ) -> Outcome<(usize, HashMap<String, Vec<u8>>)> {
-    let parts = text_parts(opened.flavor, &opened.names);
-    let main = if opened.flavor == Flavor::Word {
-        "word/document.xml"
-    } else {
-        "content.xml"
+    let flavor = opened.flavor;
+    let parts = match flavor {
+        Flavor::Word => word_parts(opened.names.iter()),
+        Flavor::Open => vec!["content.xml"],
     };
-    if !parts.iter().any(|p| p == main) {
-        return Err(format!("Office-Datei unvollständig: {main}"));
+    if parts.is_empty() || (flavor == Flavor::Word && parts[0] != "word/document.xml") {
+        return Err("Office-Datei unvollständig: word/document.xml".into());
     }
     let (mut hits, mut changed) = (0, HashMap::new());
-    for name in parts {
-        let (bom, src) = read_part(&mut opened.archive, &name)?;
+    let mut visit = |name: &str, bom: bool, src: &str, roots: &[Node]| -> Outcome<()> {
         let (found, new) =
-            analyse(&src, opened.flavor, request, change).map_err(|e| format!("{name}: {e}"))?;
+            analyse(roots, src, flavor, request, change).map_err(|e| format!("{name}: {e}"))?;
         hits += found;
         if let Some(new) = new {
             let bytes = if bom { format!("\u{feff}{new}") } else { new };
-            changed.insert(name, bytes.into_bytes());
+            changed.insert(name.to_string(), bytes.into_bytes());
+        }
+        Ok(())
+    };
+    for name in parts {
+        let (bom, src) = read_part(&mut opened.archive, name)?;
+        let doc = Document::parse(&src).map_err(|e| format!("{name}: XML nicht lesbar: {e}"))?;
+        if flavor == Flavor::Word {
+            visit(name, bom, &src, &[doc.root()])?;
+        } else {
+            visit(name, bom, &src, &[odf::body(&doc)])?;
+            if opened.names.iter().any(|n| n == "styles.xml") {
+                let (bom, styles) = read_part(&mut opened.archive, "styles.xml")?;
+                let xml = Document::parse(&styles)
+                    .map_err(|e| format!("styles.xml: XML nicht lesbar: {e}"))?;
+                let regions: Vec<_> = odf::margins(&doc, &xml, "odt")
+                    .into_iter()
+                    .map(|(_, n)| n)
+                    .collect();
+                visit("styles.xml", bom, &styles, &regions)?;
+            }
         }
     }
     Ok((hits, changed))
@@ -593,8 +555,8 @@ fn write_copy(
     source: &mut ZipArchive<File>,
     changed: &HashMap<String, Vec<u8>>,
     removed: &[&str],
-    target: File,
-) -> Outcome<File> {
+    target: &mut File,
+) -> Outcome<()> {
     let failed =
         |e: zip::result::ZipError| format!("Die Kopie konnte nicht geschrieben werden: {e}");
     let mut writer = ZipWriter::new(target);
@@ -625,7 +587,8 @@ fn write_copy(
             None => writer.raw_copy_file(entry).map_err(failed)?,
         }
     }
-    writer.finish().map_err(failed)
+    writer.finish().map_err(failed)?;
+    Ok(())
 }
 
 /// The written package reads back: every entry decodes, the untouched ones are what they were,
@@ -684,10 +647,18 @@ fn check_copy(
 pub(crate) type Stamp = (u64, u64, u64, i64, i64);
 
 /// What the file at `path` is now. Taken before it is read, so that `save` notices whatever changed it
-/// from then on; a link is refused by `open`.
+/// from then on. Only regular files may be replaced.
 pub(crate) fn stamp_of(path: &Path) -> Outcome<Stamp> {
     let meta = fs::symlink_metadata(path)
         .map_err(|_| "Die Datei ist nicht vorhanden oder nicht lesbar.")?;
+    if meta.file_type().is_symlink() {
+        return Err(
+            "Die Datei ist ein symbolischer Link; bitte den Pfad der Datei selbst angeben.".into(),
+        );
+    }
+    if !meta.is_file() {
+        return Err("Das ist keine gewöhnliche Datei.".into());
+    }
     Ok(stamp(&meta))
 }
 
@@ -711,6 +682,18 @@ pub(crate) fn save<T>(
     removed: &[&str],
     read_back: impl FnOnce(&Path) -> Outcome<T>,
 ) -> Outcome<T> {
+    publish(path, first, |target, copy| {
+        write_copy(&mut opened.archive, changed, removed, target)?;
+        check_copy(&mut opened.archive, copy, changed, removed)?;
+        read_back(copy)
+    })
+}
+
+fn publish<T>(
+    path: &Path,
+    first: Stamp,
+    prepare: impl FnOnce(&mut File, &Path) -> Outcome<T>,
+) -> Outcome<T> {
     static COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let folder = path
         .parent()
@@ -721,27 +704,26 @@ pub(crate) fn save<T>(
         .map(|e| e.to_string_lossy().into_owned())
         .unwrap_or_default();
     let number = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let mut temporary = Temporary {
-        path: folder.join(format!(
-            ".lumen-replace-{}-{number}.{extension}",
-            std::process::id()
-        )),
-        kept: false,
-    };
-    let target = OpenOptions::new()
+    let copy = folder.join(format!(
+        ".lumen-replace-{}-{number}.{extension}",
+        std::process::id()
+    ));
+    let mut target = OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
-        .open(&temporary.path)
+        .open(&copy)
         .map_err(|e| format!("Neben der Datei kann nichts geschrieben werden: {e}"))?;
-    let target = write_copy(&mut opened.archive, changed, removed, target)?;
+    let mut temporary = Temporary {
+        path: copy,
+        kept: false,
+    };
+    let read = prepare(&mut target, &temporary.path)?;
     target
         .sync_all()
         .map_err(|e| format!("Die Kopie konnte nicht gesichert werden: {e}"))?;
     drop(target);
-    check_copy(&mut opened.archive, &temporary.path, changed, removed)?;
-    let read = read_back(&temporary.path)?;
-    let meta = fs::metadata(path).map_err(|_| "Die Datei ist nicht lesbar.")?;
+    let meta = fs::symlink_metadata(path).map_err(|_| "Die Datei ist nicht lesbar.")?;
     if stamp(&meta) != first {
         return Err(
             "Die Datei hat sich während der Arbeit geändert und wird nicht überschrieben.".into(),
@@ -761,10 +743,151 @@ pub(crate) fn save<T>(
     Ok(read)
 }
 
+/// The charset an XML or HTML file names for itself, in lower case.
+fn named_charset(body: &[u8], suffix: &str) -> Option<String> {
+    let text = String::from_utf8_lossy(body).to_ascii_lowercase();
+    let after = match (suffix, text.strip_prefix("<?xml")) {
+        ("xml" | "html" | "htm", Some(rest)) => rest.split("?>").next()?.split_once("encoding=")?.1,
+        ("html" | "htm", None) => text
+            .split("<meta")
+            .skip(1)
+            .find_map(|tag| Some(tag.split('>').next()?.split_once("charset=")?.1))?,
+        _ => return None,
+    };
+    let name = after.trim_start_matches(['"', '\'', ' ']);
+    let name = name.split(|c: char| !c.is_ascii_alphanumeric() && c != '-');
+    name.map(String::from).next()
+}
+
+/// Keep every byte outside a hit. UTF-8 wins when valid. Otherwise the
+/// Windows punctuation range is the only distinction from Latin-1.
+fn plain(path: &Path, suffix: &str, request: &Request, count_only: bool) -> Outcome<Report> {
+    let first = stamp_of(path)?;
+    let bytes = fs::read(path).map_err(|e| format!("Die Datei ist nicht lesbar: {e}"))?;
+    if bytes.contains(&0) || bytes.starts_with(b"\xff\xfe") || bytes.starts_with(b"\xfe\xff") {
+        return Err("Erwartet wird Text in UTF-8, Windows-1252 oder ISO-8859-1.".into());
+    }
+    let bom = b"\xef\xbb\xbf";
+    let body = bytes.strip_prefix(bom).unwrap_or(&bytes);
+    // A byte order mark counts before the name in the file.
+    let named = named_charset(body, suffix).filter(|_| !bytes.starts_with(bom));
+    let named = named.as_deref();
+    let ansi = matches!(named, Some("windows-1252" | "cp1252"));
+    let latin = ansi || matches!(named, Some("iso-8859-1" | "latin1"));
+    let unicode = matches!(named, Some("utf-8" | "utf8"));
+    // Another named charset: only plain letters are certainly the same there.
+    let plain_letters = request.search.is_ascii() && request.replacement.is_ascii();
+    if named.is_some() && !latin && !unicode && !plain_letters {
+        return Err("Erwartet wird Text in UTF-8, Windows-1252 oder ISO-8859-1.".into());
+    }
+    // A stray byte in a UTF-8 file must not turn the whole file into another charset.
+    let chars = body.utf8_chunks().flat_map(|c| c.valid().chars());
+    let good = chars.filter(|c| !c.is_ascii()).count();
+    let bad = body
+        .utf8_chunks()
+        .filter(|c| !c.invalid().is_empty())
+        .count();
+    if bad > 0 && (bytes.starts_with(bom) || (!latin && (unicode || good >= bad))) {
+        return Err("Die Datei enthält ungültiges UTF-8.".into());
+    }
+    let utf8 = bad == 0 && !(latin && body.is_ascii());
+    let windows = !utf8 && (ansi || body.iter().any(|b| (0x80..=0x9f).contains(b)));
+    let encode = |s: &str| -> Option<Vec<u8>> {
+        if utf8 {
+            return Some(s.as_bytes().to_vec());
+        }
+        s.chars()
+            .map(|c| {
+                u8::try_from(c).ok().or_else(|| {
+                    if !windows {
+                        return None;
+                    }
+                    crate::text::WINDOWS
+                        .chars()
+                        .position(|w| w == c)
+                        .map(|i| 0x80 + i as u8)
+                })
+            })
+            .collect()
+    };
+    let mut report = Report::default();
+    let Some(needle) = encode(&request.search).filter(|s| !s.is_empty()) else {
+        return Ok(report);
+    };
+    let scan = |data: &[u8], hit: &mut dyn FnMut(usize)| {
+        let mut offset = 0;
+        for line in data.split_inclusive(|b| matches!(b, b'\r' | b'\n')) {
+            if request.whole_paragraph {
+                let (start, trimmed) = if utf8 {
+                    // A line ending cannot split a UTF-8 sequence.
+                    let text = std::str::from_utf8(line).unwrap();
+                    (text.len() - text.trim_start().len(), text.trim().as_bytes())
+                } else {
+                    let space = |b: &u8| b.is_ascii_whitespace() || *b == 0xa0;
+                    let first = line.iter().take_while(|b| space(b)).count();
+                    let rest = &line[first..];
+                    let end = rest.len() - rest.iter().rev().take_while(|b| space(b)).count();
+                    (first, &rest[..end])
+                };
+                if trimmed == needle {
+                    hit(offset + start);
+                }
+            } else {
+                let mut at = 0;
+                while let Some(i) = line[at..].windows(needle.len()).position(|w| w == needle) {
+                    at += i;
+                    hit(offset + at);
+                    at += needle.len();
+                }
+            }
+            offset += line.len();
+        }
+    };
+    scan(body, &mut |_| report.before += 1);
+    if count_only || report.before == 0 {
+        return Ok(report);
+    }
+    let replacement = encode(&request.replacement)
+        .ok_or("Der neue Text passt nicht in den Zeichensatz der Datei.")?;
+    let mut output = Vec::with_capacity(bytes.len());
+    output.extend_from_slice(&bytes[..bytes.len() - body.len()]);
+    let prefix = output.len();
+    let mut end = 0;
+    scan(body, &mut |at| {
+        output.extend_from_slice(&body[end..at]);
+        output.extend_from_slice(&replacement);
+        end = at + needle.len();
+    });
+    output.extend_from_slice(&body[end..]);
+    drop(bytes);
+    publish(path, first, |target, copy| {
+        target.write_all(&output).map_err(|e| e.to_string())?;
+        let written = fs::read(copy).map_err(|e| e.to_string())?;
+        if written != output {
+            return Err("Die geschriebene Datei weicht ab.".into());
+        }
+        scan(&written[prefix..], &mut |_| report.after += 1);
+        Ok(())
+    })?;
+    report.replaced = report.before;
+    Ok(report)
+}
+
 /// One file: with `count_only` only the hits; otherwise the hits are replaced, the copy is checked
 /// and renamed over the file, and the hits are counted again in what was written.
 pub fn process(path: &Path, request: &Request, count_only: bool) -> Outcome<Report> {
-    let flavor = flavor_of(path)?;
+    let suffix = path
+        .extension()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_ascii_lowercase();
+    let flavor = match suffix.as_str() {
+        "docx" => Flavor::Word,
+        "odt" => Flavor::Open,
+        "txt" | "md" | "markdown" | "csv" | "tsv" | "log" | "json" | "xml" | "html" | "htm" |
+        "yaml" | "yml" | "toml" | "ics" | "py" | "js" | "ts" | "css" => return plain(path, &suffix, request, count_only),
+        _ => return Err("Ersetzen geht in .docx, .odt und Textdateien. Für Zellen in .xlsx und .ods gibt es --cell.".into()),
+    };
     let first = stamp_of(path)?;
     let mut opened = open(path, flavor)?;
     if !count_only && let Some(why) = refusal(&mut opened.archive, opened.flavor, &opened.names)? {
@@ -857,7 +980,7 @@ pub fn command(args: &[String]) -> ExitCode {
             "--" => flags_done = true,
             "--help" => {
                 println!(
-                    "{USAGE}\n\nText (.docx, .odt): prints per file vorher=<hits before> ersetzt=<hits replaced> danach=<hits found again in the written file>.\n--count-only changes nothing and prints vorher only. --whole-paragraph matches only a paragraph that is the search (spaces around it do not count).\nThe search is exact text over the paragraph, also over runs, tabs and spaces; no patterns.\n\n{}",
+                    "{USAGE}\n\nText (.docx, .odt and plain text such as .txt, .md, .csv): prints per file vorher=<hits before> ersetzt=<hits replaced> danach=<hits found again in the written file>.\n--count-only changes nothing and prints vorher only. --whole-paragraph matches only a paragraph (a line in plain text) that is the search (spaces around it do not count).\nThe search is exact text over the paragraph, also over runs, tabs and spaces; no patterns.\n\n{}",
                     cells::HELP
                 );
                 return ExitCode::SUCCESS;
@@ -957,15 +1080,7 @@ pub fn command(args: &[String]) -> ExitCode {
         replacement,
         whole_paragraph,
     };
-    let (mut sum, mut errors, mut warnings) = (
-        Report {
-            before: 0,
-            replaced: 0,
-            after: 0,
-        },
-        0,
-        0,
-    );
+    let (mut sum, mut errors, mut warnings) = (Report::default(), 0, 0);
     // The replacement holds the search: more hits afterwards are expected then.
     let grows = request.replacement.contains(&request.search);
     for file in &files {

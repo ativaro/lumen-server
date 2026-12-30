@@ -217,7 +217,8 @@ fn edited_document(original: Option<&str>, values: &Value) -> Result<(String, Va
         }
         output
     } else {
-        event.add_property("UID", format!("{}@lumen.invalid", uuid::Uuid::new_v4()));
+        let id = values["id"].as_str().ok_or_else(invalid)?;
+        event.add_property("UID", format!("{id}@lumen.invalid"));
         format!(
             "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Lumen Server//Calendar//EN\r\n{}END:VCALENDAR\r\n",
             event.try_into_string().map_err(|_| invalid())?
@@ -257,7 +258,7 @@ impl Client {
             format!(
                 "{}/{}.ics",
                 calendar.trim_end_matches('/'),
-                uuid::Uuid::new_v4()
+                values["id"].as_str().ok_or_else(invalid)?
             )
         } else {
             let path = self.path(given)?;

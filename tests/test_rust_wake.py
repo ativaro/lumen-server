@@ -1297,3 +1297,14 @@ def test_a_new_start_takes_the_zone_the_answer_names_and_a_change_without_one_ke
     saved = row(made["id"])
     assert "„0 7 * * *“ (Europe/Berlin)" in changed["text"] and saved["timezone"] == "Europe/Berlin", changed["text"]
     assert saved["next_run"].astimezone(ZoneInfo("Europe/Berlin")).hour == 7
+
+
+def test_ended_wakes_kept_for_a_failed_run_do_not_fill_the_hundred():
+    client, user = account()
+    turn = conversation(client, user)
+    made = wake(turn, on="file.created")
+    with connection() as db:
+        db.execute("""INSERT INTO routines(id,user_id,data_owner,name,kind,prompt,trigger,interval_minutes,cron,timezone,origin,wake_conversation,enabled,ended)
+            SELECT gen_random_uuid(),user_id,data_owner,name,kind,prompt,trigger,interval_minutes,cron,timezone,origin,wake_conversation,false,now()-interval '30 days'
+            FROM routines, generate_series(1,100) WHERE id=%s""", (made["id"],))
+    assert wake(turn, on="document.changed")["id"]

@@ -1,6 +1,8 @@
 # Lumen Server
 
-Lumen Server is a self-hosted server for the assistant Lumen. You run it on your own Linux machine and open it in a browser. It combines conversations with a language model of your choice and a set of personal apps: notes, files, photos, mail and calendar, projects, routines and more.
+Lumen Server is a self-hosted digital workplace with a built-in, proactive AI agent. You run it on your own Linux machine and open it in a browser. Conversations, notes, files, photos, mail and calendar, chat and meetings, projects and routines are in one place, and you and the AI work with the same information, projects and tools, as far as you allow it.
+
+Lumen keeps working on its own in the background on your server, even when your browser is closed or your computer is switched off. You choose which AI model may read your content.
 
 Lumen sees only what you share with it. A mail is sent, and edits to existing notes and entries in its memory take effect, only after you say yes. Appointments it can add and change itself; where it has to ask first, it waits for your yes.
 
@@ -25,7 +27,7 @@ Names below are the names in the English interface. The main navigation holds Co
 - **Memory** (Settings → Memory & learning): confirmed memories that Lumen may use later, kept apart from notes. You can review and delete them. Search finds stored content by text and by meaning, and the meaning search runs locally on the server. [Memory and search](docs/memory/README.md)
 - **Drive**: versioned files and folders with preview, search and sharing. In Trash, review the files and versions before permanently deleting selected files or emptying your personal trash. Update connected desktops to 1.2.0-270 or later first to keep folder sync running. Keep a separate backup. [Drive](docs/drive-sync.md)
 - **Reader** (open a file in Drive): read PDFs and Office or OpenDocument files without downloading them, and save pages and passages. Macros are not run. [Document reading](docs/document-reading.md)
-- **Photos**: a library built from a Drive folder, with albums, previews, search and a separately encrypted locked folder. Recognition of people and subjects runs locally once its models are set up. [Photos](docs/pictus-integration/library.md)
+- **Photos**: a library built from a Drive folder, grouped by the month the pictures were taken, with uploads of many files at once, albums, previews, search and a separately encrypted locked folder. Recognition of people and subjects runs locally once its models are set up. [Photos](docs/pictus-integration/library.md)
 - **Inbox** and **Calendar**: mail over IMAP and SMTP, calendars over CalDAV, and native calendars you can share with other users. Gmail, Google Calendar and Google Contacts connect through your own access at Google, and Lumen guides you through setting it up; signing in with a Google account needs HTTPS on a public domain. Sending a mail needs your approval of the specific draft. Lumen adds and changes appointments itself, also with other providers, and cancels them in Lumen calendars: at once in a conversation you are watching in which it has read no appointments and nothing from others, otherwise after you allow it. With other providers this cannot be taken back. [Inbox](docs/inbox.md), [Calendar](docs/calendar-contract.md)
 - **Chat & Meet**: chat with other people on your server, one to one or in groups, in the browser and on connected devices that hold the right "Chat & Meet". Replies, replies in a thread, reactions, pinned chats, and marks that group messages by topic. Search also finds what is inside shared files and notes. What you send into a chat from the other apps can be read there by everyone in the chat and by their Lumen. The manager of a group can invite a guest without an account, who reads and writes text in that group. Lumen reads a chat when you ask it to and writes there only after you allow that exact text. Meetings with audio, video and screen sharing come with the installation from the one command; other installations need a LiveKit server that you run. With speech recognition set up, an optional transcript can lead to minutes. [Chat & Meet](docs/apps.md)
 - **Code & Automation**: reusable tools, small apps built in a conversation, and flows made from building blocks. Generated apps run sandboxed. They do not get network access, credentials or access to other apps automatically. [Code & Automation](docs/code-automation-v3.md)
@@ -186,7 +188,15 @@ For your own domain, point DNS at the host and add `--email`. Lumen then gets a 
 
 ### Kubernetes
 
-With an existing cluster, `kubectl` and Helm, `./lumen install --build --kubernetes --context NAME` builds the images, makes them available to the cluster (directly for a local Kind cluster, through a registry you give with `--registry` for any other) and installs the Helm chart. See the [chart README](deploy/charts/lumen-server/README.md) and [`deploy/container/README.md`](deploy/container/README.md).
+Every release brings a Helm package, `lumen-server-chart.tgz`, that starts the same checked images together with the update service. Use Helm 3 and a namespace of its own:
+
+```sh
+helm upgrade --install lumen ./lumen-server-chart.tgz --namespace lumen --create-namespace --wait --timeout 30m
+```
+
+Updates then take one click, and Lumen backs itself up every night once you add an S3 destination. You bring such a backup back on a fresh Docker host, not into a cluster. The [chart README](deploy/charts/lumen-server/README.md) has the setup, your own domain, the rights the update service gets in its namespace, and what has been tried: one node of k3s, no larger cluster.
+
+To build the images yourself instead, use `./lumen install --build --kubernetes --context NAME`: it makes them available to the cluster (directly for a local Kind cluster, through a registry you give with `--registry` for any other) and installs the chart without the update service. See [`deploy/container/README.md`](deploy/container/README.md).
 
 ### After the installation
 
@@ -230,7 +240,7 @@ If Lumen does not come back after a power cut, or updates keep failing afterward
 
 On an installation with the update service (the one command switches it on), **Settings → Administration → Server backup** backs up the whole server every night to an S3 storage outside the server, encrypted and while Lumen stays open. Download the recovery sheet or print it and keep it away from the server: with it, an empty installation brings the server back in the browser. Files in external folders and buckets come along only for a destination with **Include files from storage locations** switched on: it is ticked when you add or connect a destination and off for the ones you already have. The destination needs room for them, and files you delete later are not removed from it yet. See [Server recovery](docs/server-recovery.md).
 
-Kubernetes, and source builds without the update service, have no server backup yet: back up the keys, the app data and a consistent database state yourself, encrypted (see [`deploy/container/README.md`](deploy/container/README.md)). The device backups in the Backups app do not replace this. The former tool `deploy/recovery.py` is no longer part of the repository; to restore a backup made with it, use the program of the version that made it.
+The Helm package of a release backs up in the same way, and its backup comes back on a fresh Docker host. Installations without the update service, such as source builds, have no server backup: back up the keys, the app data and a consistent database state yourself, encrypted (see [`deploy/container/README.md`](deploy/container/README.md)). The device backups in the Backups app do not replace this. The former tool `deploy/recovery.py` is no longer part of the repository; to restore a backup made with it, use the program of the version that made it.
 
 ## Security and privacy
 
@@ -259,14 +269,14 @@ Bug reports are welcome as issues. Pull requests are welcome after you have acce
 ## Known limits
 
 - The one-command installer is made for Ubuntu 26.04 LTS and Debian 13 and installs Docker only through `apt`. On another system, install Docker and Docker Compose first, or build from source.
-- One host with Docker Compose is the main way to run it. Kubernetes uses a Helm chart, and the Docker-based update service is not installed there.
+- One host with Docker Compose is the main way to run it. The Helm package for Kubernetes has been tried on a single node only, and nothing can be restored into a cluster.
 - Linux x86_64 only, with kernel 6.12 or newer. ARM and rootless Docker are not supported.
 - The address of the first install stays the installation address. Further addresses can be added; Lumen Desktop and Lumen Mobile remember one of them.
 - Lumen needs a model provider that you set up. Answers can be wrong, so check important results and actions.
 - There is no sign-in with passkeys (they unlock the Vault only) and no single sign-on, and no account e-mail delivery. A password reset needs a recovery code you saved earlier, or a one-time link that the administration creates.
 - The bundled meeting service comes with the update service, which the one command installs. Kubernetes and source builds without it need your own LiveKit server.
 - The Google connections through your own access are tested against a stand-in for Google, not yet against a real Google account.
-- Server backup needs the update service and an S3 storage. Over HTTPS the server must trust its certificate; self-signed ones are not accepted. Kubernetes and source builds without the service have no ready-made server backup yet.
+- Server backup needs the update service and an S3 storage. Over HTTPS the server must trust its certificate; self-signed ones are not accepted. Source builds without the service have no ready-made server backup.
 - Lumen Server is self-hosted software for an operator and the people they invite. It is not a public multi-tenant service, its sandbox does not qualify mutually hostile tenants, and it has not had an external security audit.
 
 ## More documentation

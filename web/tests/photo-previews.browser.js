@@ -96,6 +96,13 @@ async page => {
  await page.clock.runFor(50);
  check(await page.locator('.photos-card').first().getAttribute('id')==='photo-1','A stale status page cannot replace the list while pagination owns it');
  check(await page.evaluate(()=>window.__photos.posts.length===0),'Concurrent pagination and status refresh remain read only');
+ // The reason stands where she asked for more, not only above a long grid.
+ await open('pagination');
+ await page.locator('.photos-more').waitFor();
+ await page.locator('.photos-more').evaluate(button=>button.click());
+ await page.evaluate(()=>window.__photos.release('more',500));
+ await page.clock.runFor(50);
+ check(await page.locator('.error + .photos-more').count()===1,'A further page that fails says so at its button');
  check(errors.length===0,'No browser runtime errors');
  return {passed:true,checks,errors};
 }

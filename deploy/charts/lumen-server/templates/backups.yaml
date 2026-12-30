@@ -28,10 +28,20 @@ spec:
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
       {{- end }}
-      {{- include "lumen.placement" . | nindent 6 }}
+      {{- $placement := deepCopy .Values }}
+      {{- if include "lumen.updaterEnabled" $ }}
+      {{- /* The nightly pod needs both ReadWriteOnce claims on the application's node. */}}
+      {{- $labels := include "lumen.selector" . | fromYaml }}
+      {{- $_ := set $labels "app.kubernetes.io/component" "app" }}
+      {{- $term := dict "topologyKey" "kubernetes.io/hostname" "labelSelector" (dict "matchLabels" $labels) }}
+      {{- $affinity := $placement.affinity.podAffinity | default dict }}
+      {{- $_ := set $affinity "preferredDuringSchedulingIgnoredDuringExecution" (append ($affinity.preferredDuringSchedulingIgnoredDuringExecution | default list) (dict "weight" 100 "podAffinityTerm" $term)) }}
+      {{- $_ := set $placement.affinity "podAffinity" $affinity }}
+      {{- end }}
+      {{- include "lumen.placement" (dict "Values" $placement) | nindent 6 }}
       containers:
         - name: rest-server
-          image: {{ .Values.images.backups | quote }}
+          image: {{ include "lumen.image" (list $ "backups") | quote }}
           imagePullPolicy: {{ .Values.imagePullPolicy }}
           command: [rest-server]
           args: [--path, /data, --listen, ":8000", --no-auth, --append-only]

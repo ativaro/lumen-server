@@ -164,7 +164,7 @@ def test_browse_queries_do_not_scan_foreign_libraries(rust_server, record_proper
     source = (Path(__file__).parents[1] / 'rust/src/drive.rs').read_text()
     statements = {
         'folder_count': re.search(r'r#"(SELECT to_jsonb\(folder\).*?)"#', source, re.S).group(1).replace('$1', 'false'),
-        'recent': re.search(r'r#"(SELECT to_jsonb\(page\).*?)"#', source, re.S).group(1) + 'f.updated DESC,f.id LIMIT 101 OFFSET $9) page',
+        'recent': re.search(r'r#"(SELECT to_jsonb\(page\).*?)"#', source, re.S).group(1) + 'f.updated DESC,f.id LIMIT 101::bigint+$9::int) f ORDER BY f.updated DESC,f.id LIMIT 101 OFFSET $9) page',
     }
     # Replace whole placeholders so $1 also works alongside $10 and $11.
     literals = ('false', 'NULL', "'recent'", "'all'", "'%%'", 'false', "''", 'false', '0', 'false', 'ARRAY[]::uuid[]')

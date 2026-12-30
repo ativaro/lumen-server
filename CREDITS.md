@@ -31,6 +31,7 @@ LGPL and MPL programs that ship in our images is offered in `licenses/SOURCE-OFF
 - **LiveKit** (Apache-2.0) carries sound, picture and shared screens in meetings.
 - **Docker** and **Compose** (Apache-2.0), **restic** (BSD-2-Clause) and, in a Kubernetes cluster, **kubectl**
   (Apache-2.0) do the work of the update service.
+- **nom-exif** (MIT) reads camera information, capture dates and locations in photos and videos.
 - **FFmpeg** with x264, x265 and Xvid (GPL) and **libheif** with **libde265** (LGPL) read and write
   photos and videos. Video formats such as H.264 and H.265 are covered by patents in some countries.
   The programs' licenses are met by our source offer; patent licenses are a separate matter that we do

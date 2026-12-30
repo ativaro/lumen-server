@@ -110,6 +110,52 @@ impl External {
         Ok(self)
     }
 }
+/// Text a calendar hands back may differ in its spaces and line breaks alone (Microsoft gives a description as HTML).
+fn plain(text: Option<&str>) -> String {
+    let words: Vec<_> = text.unwrap_or_default().split_whitespace().collect();
+    words.join(" ")
+}
+/// What names an appointment that is added: the calendar, its title, place and times.
+fn same(one: &External, other: &External) -> bool {
+    one.account_id == other.account_id
+        && one.calendar == other.calendar
+        && one.path == other.path
+        && plain(Some(&one.title)) == plain(Some(&other.title))
+        && plain(one.location.as_deref()) == plain(other.location.as_deref())
+        && crate::calendar_provider::same_time(&one.start, &other.start)
+        && crate::calendar_provider::same_time(&one.end, &other.end)
+}
+/// The descriptions of the appointments of this name (`same`) that the calendar holds, read at its server now.
+async fn there(
+    db: &Database,
+    who: Principal<'_>,
+    body: &External,
+) -> Result<Vec<String>, ApiError> {
+    let day = jiff::tz::Offset::UTC
+        .to_datetime(crate::calendar_series::occurrence(&body.start)?.2)
+        .date();
+    // A day to each side: whatever zone the calendar reads its days in.
+    let window = crate::calendar_remote::Window {
+        calendar: body.calendar.clone(),
+        start: day.yesterday().map_err(|_| invalid())?.to_string(),
+        end: day
+            .checked_add(jiff::Span::new().days(2))
+            .map_err(|_| invalid())?
+            .to_string(),
+    };
+    let events = crate::calendar_remote::read(db, who, body.account_id, Some(window)).await?;
+    let events = events.as_array().ok_or_else(invalid)?.iter();
+    let (title, place) = (plain(Some(&body.title)), plain(body.location.as_deref()));
+    Ok(events
+        .filter(|event| {
+            plain(event["title"].as_str()) == title
+                && plain(event["location"].as_str()) == place
+                && crate::calendar_provider::same_time(&event["start"], &body.start)
+                && crate::calendar_provider::same_time(&event["end"], &body.end)
+        })
+        .map(|event| plain(event["description"].as_str()))
+        .collect())
+}
 /// The preview of her own saving, kept for her to allow.
 async fn prepare_external(
     db: &Database,
@@ -389,7 +435,7 @@ async fn approve_action(db: Database, id: Uuid, headers: HeaderMap) -> Result<Va
     )
     .await
     // Not sent at all changed as little as turned down.
-    .unwrap_or("conflict");
+    .map_or("conflict", |(status, _)| status);
     db.calendar_outcome(id, actor, status).await?;
     Ok(json!({"id":id,"state":status}))
 }
@@ -439,7 +485,7 @@ enum Write {
 }
 
 /// The one write at a calendar's server and what came of it: `accepted`, `conflict` (turned down, nothing was changed)
-/// or `uncertain`; an error where it was not sent at all. Never sent again. `proof` proves the write once more; `seen`
+/// or `uncertain`, with the answer's code; an error where it was not sent at all. Never sent again. `proof` proves the write once more; `seen`
 /// is the account as it was looked at (`calendar_remote::state`).
 async fn send(
     db: &Database,
@@ -449,7 +495,7 @@ async fn send(
     seen: (&Value, &Value, &Value),
     token: Option<String>,
     payload: &Value,
-) -> Result<&'static str, ApiError> {
+) -> Result<(&'static str, Option<u16>), ApiError> {
     let (account, cfg, target) = seen;
     let service = crate::calendar_google::service(account);
     let until = tokio::time::Instant::now() + std::time::Duration::from_secs(35);
@@ -504,10 +550,11 @@ async fn send(
             Write::Connection(_, false) => Some(412),
         }
     };
-    let status = match tokio::time::timeout_at(until, answer).await {
-        Ok(Some(200 | 201 | 204)) => "accepted",
+    let code = tokio::time::timeout_at(until, answer).await.ok().flatten();
+    let status = match code {
+        Some(200 | 201 | 204) => "accepted",
         // Turned down. After another server error, a time-out or no answer it may have been written.
-        Ok(Some(400..=407 | 409..=499 | 507)) => "conflict",
+        Some(400..=407 | 409..=499 | 507) => "conflict",
         _ => "uncertain",
     };
     // The write and its outcome stand; a cache that stays for five minutes is no reason to say otherwise.
@@ -516,7 +563,7 @@ async fn send(
     {
         crate::worker::log("sync.calendar_failed", &error.0.as_u16().to_string());
     }
-    Ok(status)
+    Ok((status, code))
 }
 
 /// What a write of Lumen's is checked on without asking the calendar's server: this is also what is tried before a
@@ -526,6 +573,10 @@ pub(crate) struct Plan {
     account: Value,
     cfg: Value,
     target: Value,
+    /// Where an earlier attempt at this request may have added the appointment: how many of it were added before.
+    tried: Option<usize>,
+    /// Whether one that began after this may have added it, under a name of its own.
+    newer: bool,
 }
 pub(crate) async fn plan(
     db: &Database,
@@ -533,14 +584,59 @@ pub(crate) async fn plan(
     operation: Option<Uuid>,
 ) -> Result<Plan, ApiError> {
     call.workflow(db).await?;
-    let mut given = call.arguments.clone();
-    given
-        .as_object_mut()
-        .ok_or_else(invalid)?
-        .insert("id".into(), json!(operation.ok_or_else(invalid)?));
-    let body = serde_json::from_value::<External>(given)
-        .map_err(|_| invalid())?
-        .normalize()?;
+    let operation = operation.ok_or_else(invalid)?;
+    let parsed = |arguments: &Value| {
+        let mut given = arguments.clone();
+        given
+            .as_object_mut()
+            .ok_or_else(invalid)?
+            .insert("id".into(), json!(operation));
+        serde_json::from_value::<External>(given)
+            .map_err(|_| invalid())?
+            .normalize()
+    };
+    let mut body = parsed(&call.arguments)?;
+    let (mut tried, mut newer) = (None, false);
+    if body.path.is_empty()
+        && let Some(task) = call.task_id()
+    {
+        let (first, calls) = crate::taskexec_resume::tried(
+            &mut call.request,
+            task,
+            "lumen_calendar_propose",
+            operation,
+        )
+        .await?;
+        // One wanted again after it was added is a new one. Until then every attempt looks first and gives it the same
+        // name, so that the calendar's server knows it (CalDAV by path, Microsoft by `transactionId`). A refused name
+        // is used up, and proves nothing about what stands there.
+        let (mut names, mut added, mut open) = (0, 0, false);
+        for earlier in calls {
+            if !parsed(&earlier.arguments).is_ok_and(|one| same(&one, &body)) {
+                continue;
+            }
+            newer |= !earlier.before && earlier.done != Some(false);
+            match earlier.done {
+                // Refused while this one waited for her: that try had the same name, and both look first.
+                Some(false) if earlier.before => names += 1,
+                Some(true) if earlier.before => {
+                    (names, added, open) = (names + 1, added + 1, false);
+                }
+                _ => open = true,
+            }
+        }
+        tried = open.then_some(added);
+        let name = format!(
+            "{names}\n{}\n{}\n{}\n{}\n{}\n{}",
+            body.account_id,
+            body.calendar,
+            plain(Some(&body.title)),
+            plain(body.location.as_deref()),
+            crate::calendar_series::occurrence(&body.start)?.2,
+            crate::calendar_series::occurrence(&body.end)?.2,
+        );
+        body.id = Uuid::new_v5(&first, name.as_bytes());
+    }
     let tx = &mut call.request;
     let (account, cfg, target) = crate::calendar_remote::state(tx, body.account_id).await?;
     if crate::calendar_google::service(&account).is_some() {
@@ -561,6 +657,8 @@ pub(crate) async fn plan(
         account,
         cfg,
         target,
+        tried,
+        newer,
     })
 }
 
@@ -584,6 +682,12 @@ pub(crate) async fn tool(
 
 const UNCHANGED: &str = "Der Kalender hat das nicht angenommen, etwa weil der Termin inzwischen geändert ist oder der Kalender gerade nichts annimmt. Nichts wurde geändert.";
 const UNCLEAR: &str = "Der Kalender hat nicht eindeutig geantwortet. Ob der Termin gespeichert ist, ist unklar; Lumen versucht es nicht noch einmal.";
+const ADDED: &str = "Der Termin steht im verbundenen Kalender. Lumen kann das nicht zurücknehmen.";
+const ALREADY: &str =
+    "Diesen Termin gibt es im verbundenen Kalender schon. Lumen hat keinen zweiten eingetragen.";
+const OTHER: &str = "Diesen Termin gibt es im verbundenen Kalender schon, mit anderer Beschreibung. Die neue Beschreibung wurde nicht übernommen und nichts geändert. Dafür den vorhandenen Termin ändern.";
+const CHANGED: &str = "Der Kalender kennt diesen Termin schon, zeigt ihn zu dieser Zeit aber nicht. Er wurde inzwischen geändert, oder der Kalender braucht noch einen Moment. Lumen hat keinen zweiten eingetragen.";
+const UNSEEN: &str = "Der Kalender hat das angenommen, zeigt den Termin zu dieser Zeit aber nicht. Vielleicht gab es ihn schon und er wurde inzwischen geändert, oder der Kalender braucht noch einen Moment. Bitte vor einem neuen Versuch im Kalender nachsehen.";
 
 async fn deliver(
     db: &Database,
@@ -596,7 +700,19 @@ async fn deliver(
         account,
         cfg,
         target,
+        tried,
+        newer,
     } = plan;
+    let answer = |state: &str, note: &str| json!({"state":state,"title":body.title,"start":body.start,"end":body.end,"note":note});
+    // One like it is there. Where the one asked for says more than that one, this is not done: refused, so that asking
+    // again says the same and adds nothing.
+    let already = |found: &[String]| {
+        let wanted = plain(body.description.as_deref());
+        if !wanted.is_empty() && !found.contains(&wanted) {
+            return Err(ApiError(StatusCode::CONFLICT, OTHER));
+        }
+        Ok(answer("accepted", ALREADY))
+    };
     let allowed = call.allowed();
     let actor = call.request.session.id;
     // From here the calendar's server may have it: the receipt stands first.
@@ -604,6 +720,22 @@ async fn deliver(
     let who = Principal::Call(proof);
     let service = crate::calendar_google::service(&account);
     let looked = async {
+        // An earlier attempt may have got it there: then it is not written a second time.
+        let mut before = tried.unwrap_or(0);
+        if let Some(added) = tried {
+            match there(db, who, &body).await {
+                Ok(found) => {
+                    before = found.len();
+                    if before > added {
+                        return Ok(Err(found));
+                    }
+                }
+                // Google takes no name, so only this look keeps a second one away. Elsewhere the name does, except
+                // from one that a newer attempt added.
+                Err(error) if service.is_some() || newer => return Err(error),
+                Err(_) => {}
+            }
+        }
         crate::mail_oauth::renew(db, who, crate::mail_oauth::Store::Calendar, body.account_id)
             .await?;
         let token = if target.is_null() && service.is_none() {
@@ -632,18 +764,22 @@ async fn deliver(
         let slot = crate::calendar_remote::slot().await?;
         let raw = serde_json::to_value(&body).map_err(|_| invalid())?;
         let payload = look(db, actor, service, token.clone(), &target, &cfg, &raw).await?;
-        Ok::<_, ApiError>((token, payload, slot, guard))
+        Ok::<_, ApiError>(Ok((token, payload, slot, guard, before)))
     };
     // Nothing was sent yet, so what fails here is no unclear outcome, which a 5xx on her yes would say.
-    let (token, payload, _slot, _guard) = looked.await.map_err(|error| {
+    let ready = looked.await.map_err(|error| {
         if error.0.is_server_error() {
             ApiError(StatusCode::FAILED_DEPENDENCY, error.1)
         } else {
             error
         }
     })?;
+    let (token, payload, slot, guard, before) = match ready {
+        Ok(ready) => ready,
+        Err(found) => return already(&found),
+    };
     let seen = (&account, &cfg, &target);
-    match send(
+    let mut sent = send(
         db,
         who.begin(db),
         body.account_id,
@@ -652,15 +788,48 @@ async fn deliver(
         token,
         &payload,
     )
-    .await
-    {
-        Ok("accepted") => Ok(
-            json!({"state":"accepted","title":body.title,"start":body.start,"end":body.end,
-            "note":"Der Termin steht im verbundenen Kalender. Lumen kann das nicht zurücknehmen."}),
-        ),
+    .await;
+    // The name of an earlier attempt may be taken, also where she has moved or deleted that appointment since: servers
+    // turn it down with codes of their own (412, 409, 400, 403), and Microsoft answers with the event it has. Only the
+    // calendar says what stands there now.
+    let accepted = matches!(sent, Ok(("accepted", _)));
+    let taken = matches!(sent, Ok((_, Some(409 | 412))));
+    let named = match sent {
+        Ok(("accepted", _)) => target.is_null() && service.is_none(),
+        Ok(("conflict", _)) => service.is_none(),
+        _ => false,
+    };
+    if tried.is_some() && named {
+        // The reading waits for this account's turn itself.
+        drop((slot, guard));
+        match there(db, who, &body).await {
+            Ok(found) if accepted && found.len() > before => {}
+            Ok(found) if found.len() > before || (accepted || taken) && !found.is_empty() => {
+                return already(&found);
+            }
+            // It is not there: that one was changed since, the calendar shows it late or takes nothing now. Told as
+            // not done (`failed`, for her card). Asked for once more, it gets a name of its own, after another look.
+            Ok(_) => {
+                let reason = match sent {
+                    Ok((_, Some(412))) => CHANGED,
+                    Ok(("accepted", _)) => UNSEEN,
+                    _ => UNCHANGED,
+                };
+                let mut told = answer("unchanged", reason);
+                told["failed"] = json!([{ "reason": reason }]);
+                return Ok(told);
+            }
+            Err(_) if accepted || taken => sent = Ok(("uncertain", None)),
+            // Turned down for certain, whatever stands there.
+            Err(_) => {}
+        }
+    }
+    match sent {
+        Ok(("accepted", _)) => Ok(answer("accepted", ADDED)),
         // Not sent, and the reason says itself what to do.
         Err(error) if error.0.is_client_error() => Err(error),
-        Ok("conflict") | Err(_) => Err(ApiError(StatusCode::CONFLICT, UNCHANGED)),
+        Ok((_, Some(401 | 403))) => Err(crate::calendar_provider::SIGN_IN),
+        Ok(("conflict", _)) | Err(_) => Err(ApiError(StatusCode::CONFLICT, UNCHANGED)),
         // Unclear whether it is saved: her yes ends so (5xx), and a watched run's receipt says it.
         _ if allowed => Err(ApiError(StatusCode::BAD_GATEWAY, UNCLEAR)),
         _ => Ok(json!({"state":"uncertain","uncertain":true,"note":UNCLEAR})),

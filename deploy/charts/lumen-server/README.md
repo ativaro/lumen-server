@@ -1,26 +1,47 @@
-# Lumen Server for external testers
+# Lumen Server on Kubernetes
 
-> The path “with the ready-made images from the registry” requires access to a private registry (account and access token, see below); it is not open to everyone. The public images under `ghcr.io/ativaro` belong to the [one-command path for a single server](../../../README.md#install-with-one-command); the example values of this chart do not name them. For everyone else, “build it yourself” applies (sections 1 and 2 below).
+## Install the release package
 
-By default server updates stay with Helm or with the existing GitOps manager, and the chart grants the update
-service no cluster rights. With `updater.enabled` the chart adds the update service with one click install and
-automatic way back; it gets the built-in role `edit` in its own namespace. The service has been tried on one real
-cluster, set up there by hand and not with this chart: try it on a test cluster first. Setup, rights and limits:
-[Cluster with the update service](../../../docs/server-updates.md#cluster-with-the-update-service). The private
-Forgejo registry can be used through the existing `imagePullSecrets`.
+Download `lumen-server-chart.tgz` from the release. Use **Helm 3** and give Lumen its own namespace.
+The chart starts the API, worker, web and Code in one pod, PostgreSQL and the device backup store
+in separate pods, and an update service. The installer must be able to create a RoleBinding
+to the built-in `edit` role. This lets the service change workloads and read Secrets throughout
+the namespace. Installing the package over a source installation adds this access too, and that
+first switch needs `--reset-values`: see [Upgrades](#upgrades-backup-and-removal).
+If you cannot grant it, add `--set updater.enabled=false` to the command and manage updates
+and backups separately.
 
-The chart starts with its default values if the four self-built
-Lumen images are available on the Kubernetes nodes. This first local
-installation needs no registry of your own, no domain, no prepared secrets and no
-additional values files.
+```sh
+helm upgrade --install lumen ./lumen-server-chart.tgz --namespace lumen --create-namespace \
+  --wait --timeout 30m
+helm test lumen --namespace lumen
+kubectl --namespace lumen port-forward service/lumen-web 18080:80
+```
 
-There are two paths: [with the ready-made images from the registry](#installation-with-the-images-from-the-registry)
-or build it yourself (sections 1 and 2).
+Open http://localhost:18080 and follow the setup instructions printed by Helm. In
+**Settings → Administration**, use **Server updates** for one-click updates. Under **Server backup**,
+add an external S3 destination, save the recovery sheet separately and enable the nightly schedule.
+Recover a server backup **only on a fresh Docker host**. An in-cluster restore is unavailable.
 
-The published state contains API, worker, web and Code in one shared
-pod, plus PostgreSQL and the backup receiver in separate pods. This does not
-anticipate the ongoing rewrite in Rust. Existing installations and data
-are not taken over automatically.
+Allow the usual three data volumes plus a 1 GiB claim for the service. Reserve quota for three
+extra pods during updates (0.7 CPU and 3 GiB of memory limits in total). The database needs
+twice its size plus 1 GiB free for an update. The temporary backup pod needs room on the
+application node (one CPU and 2 GiB memory limits, 5 GiB temporary batches by default).
+The app and the device backup store must run on the same node for this backup. The chart
+prefers that placement but cannot guarantee it. Tight quotas can make `--wait` fail even
+if the app is running.
+
+The package supplies six image digests, the signed release, its public key and the channel.
+Both sides derive the access word from the server key, including with `secrets.existingSecret`.
+An optional `updater.existingSecret` takes precedence and must contain `token`.
+See [Cluster with the update service](../../../docs/server-updates.md#cluster-with-the-update-service)
+for operating details.
+
+## Install from source
+
+The source chart leaves the updater off. It can use the four local images built below or
+[the private registry example](#installation-with-the-images-from-the-registry).
+A local installation requires no registry, domain, prepared secrets or additional values file.
 
 ## Installation with the images from the registry
 
@@ -116,14 +137,14 @@ Lumen is then reachable at **http://localhost:18080**. The default is a
 local connection without Ingress. The cluster must have a default StorageClass with dynamic
 ReadWriteOnce PVCs and fsGroup support.
 
-The first setup needs the automatically generated setup token. Read it locally:
+The first setup needs the automatically generated setup key. Read it locally:
 
 ```sh
 kubectl --namespace lumen-test get secret lumen-secret \
   -o jsonpath='{.data.LUMEN_SETUP_TOKEN}' | base64 --decode
 ```
 
-Enter this token in the setup dialog. The notes after `helm install`
+Enter this key in the setup dialog. The notes after `helm install`
 name the commands that match your release and namespace.
 
 ## Automatic keys and persistent data
@@ -136,16 +157,17 @@ upgrades it reads the same values. There are no shared default passwords and no
 random keys in the Helm template; a repeated Argo CD rendering does not rotate them
 either.
 
-Only the init container gets a short-lived Kubernetes API token. Its role
+In the application pod, only the init container gets a short-lived Kubernetes API token. Its role
 can read that one Secret and create Secrets in the installation namespace;
 Kubernetes cannot restrict `create` to a resource name. The running
 API, worker, web and Code containers do not get this API token. Code also
 gets no database or master keys and no independent server mounts.
 
-The Secret and the three PVCs are kept on `helm uninstall`. Existing
-keys are never overwritten. If the Secret is missing while app data already
-exists, initialisation aborts: restore the original Secret from the backup
-instead of putting new keys over existing data.
+The update service and its temporary backup pod use a separate ServiceAccount with
+the namespace access described above. Helm retains the Secret and the data claims,
+including the updater claim, on uninstall. Existing keys are never overwritten.
+If the Secret is missing while app data already exists, initialisation stops.
+Restore the original Secret from the backup before restarting.
 
 ## Override only when needed
 
@@ -164,9 +186,13 @@ ingress:
 ```
 
 ```sh
-helm upgrade --install lumen deploy/charts/lumen-server --namespace lumen-test \
+kubectl --namespace lumen create secret tls lumen-tls --cert=fullchain.pem --key=privkey.pem
+helm upgrade --install lumen ./lumen-server-chart.tgz --namespace lumen \
   -f lumen-values.local.yaml --wait --timeout 10m
 ```
+
+Leave the first line out where something in the cluster, such as cert-manager, provides that Secret.
+With the source chart, use `deploy/charts/lumen-server` and your namespace instead.
 
 DNS and TLS belong to the chosen domain. Secure cookies follow
 HTTP/HTTPS from `server.origin` automatically; `server.cookieSecure` overrides this only when
@@ -193,6 +219,14 @@ Further optional changes:
   Do not generate new keys or exchange credentials.
 - **Storage:** `persistence.storageClass`, `appSize`, `databaseSize`, `backupSize`.
   The default sizes are 20, 10 and 100 GiB. These are infrastructure values.
+- **Files in S3 storage:** name the addresses of the services here, separated by commas. Only these
+  can be chosen in Lumen under **Settings → Administration → Storage locations**. The nightly server
+  backup does not need this entry for its destination.
+
+  ```yaml
+  extraEnv:
+    - {name: LUMEN_STORAGE_S3_ORIGINS, value: "https://s3.example.org"}
+  ```
 - **Tasks at the same time:** without `jobConcurrency` the number follows from the worker's memory
   (`resources.worker.limits.memory`, without a limit half of the node): 2.5 GiB besides the runs, 256 MiB
   per slot, at most 32. 6 GiB give 14 slots, 10 GiB 30. For 30 questions at once, set 10 GiB and
@@ -210,10 +244,34 @@ Further optional changes:
 
 ## Upgrades, backup and removal
 
+For a chart change, run `helm upgrade` with the same release name, namespace and your
+installation settings.
+
+On the first switch from a source or registry installation to the package, add `--reset-values` and
+give your own settings again (`helm get values lumen --namespace lumen` shows them), without
+`images.*` and `updater.*`: the package brings its own registry and key. Of those, repeat only
+`updater.existingSecret`, `updater.backupResources` and `updater.backupWorkBytes` if you had set
+them, and `updater.enabled=false` if the updater should stay off. Whatever you leave out goes back
+to its default, including `server.origin`, ingress, `secrets.existingSecret` and storage settings.
+Without the flag Helm takes the previous values over, old images included, and the updater cannot
+tell which version runs. The same command repairs such a switch.
+
+Helm 3 keeps a running image when the updater Deployment already exists and the image comes from the
+updater's registry. Otherwise the package digests apply. Explicit `images.*` and `updater.image`
+values always win. If Lumen is busy, wait for the operation to end and retry.
+
+Offline templates, a Helm rollback or a reinstall with an older chart can put old images on a
+newer database. Use the update service for version changes. Do not use Helm 4 for this workflow.
+
 The published images come without OpenCode: after an installation or an upgrade the API pod downloads it from its
 makers on GitHub into `data/code-runtime/engine/` of the app PVC, and tasks wait until it is there. Without internet
 access, copy `opencode-linux-x64-baseline.tar.gz` of the version named in the third-party notices unchanged into that
-folder (`kubectl cp`). The folder needs no backup.
+folder. The folder needs no backup.
+
+```sh
+kubectl --namespace lumen cp opencode-linux-x64-baseline.tar.gz \
+  lumen-app-0:/data/code-runtime/engine/ --container api
+```
 
 Before updates, back up the database, the app PVC with its service keys, the backup PVC and the Kubernetes
 Secret consistently and encrypted. A changed database password in the
@@ -221,17 +279,27 @@ Secret does not change the password of an existing PostgreSQL database.
 `helm rollback` does not reset a database and does not replace a backup.
 
 ```sh
-helm uninstall lumen --namespace lumen-test
+helm uninstall lumen --namespace lumen
 ```
 
 The PVCs and keys remain. A new release with the same
-name/namespace uses them again. Delete the Secret and PVCs only after a deliberate
+name/namespace uses them again. Install the version that ran last, or a newer one: after updates
+through the page, the package you first downloaded is older than the database. For up to two minutes
+**Server updates** may say that it is not known which version runs here. If it stays that way, give the
+service the `release.json` of the version you installed:
+
+```sh
+kubectl --namespace lumen exec -i deploy/lumen-updater -- lumen-updater offer < release.json
+```
+
+Delete the Secret and PVCs only after a deliberate
 decision about the data. A permanent switch from automatic to externally
 managed keys must preserve the same keys.
 
 ## Argo CD and checks
 
-Argo CD uses the repository with `deploy/charts/lumen-server` as its Helm source.
+With Argo CD set `updater.enabled=false`. Its rendering cannot preserve changes made by the
+update service. Argo CD uses the repository with `deploy/charts/lumen-server` as its Helm source.
 A minimal example with the same default values is in
 [`../examples/argocd-application.yaml`](../examples/argocd-application.yaml).
 The self-built images must be available on the nodes there too.
@@ -244,16 +312,21 @@ helm lint --strict deploy/charts/lumen-server
 
 The `chart` stage belongs to the check pipeline and needs `helm` in `PATH` or
 `LUMEN_HELM_BIN`; a cluster is not needed. The test values under
-`tests` are synthetic render fixtures. Chart 0.2.0 was checked with Helm 4.3.1 and
-Kubernetes 1.35.8 under Pod Security `restricted`: installation without a
-values file, automatic keys, account/note, upgrade and reinstallation
-with preserved data, and abort when the original keys are lost. The
-build check also covers the web start script with Windows line endings.
-An external TLS Ingress and CNI-specific NetworkPolicy enforcement were
-not part of this local installation test. Chart 0.2.3 was simulated on 2026-12-07 with
-the registry images without a cluster, in Docker (init steps, all
-containers, web paths, setup page); a cluster installation and
-pulling the images over `git.example.com` are still outstanding. Background:
+`tests` are synthetic render fixtures.
+
+On 2026-12-30 a package made from an earlier state of this source was tried on one node in a virtual
+machine (k3s 1.36.8 with its local storage, Helm 3.19): installation and `helm test`, the first account, a note, a file, a
+command on Lumen's computer with a stand-in for the AI model, an own address through Traefik with a
+self-signed certificate, the nightly server backup to S3 and its restore on a fresh Docker host, an
+update from the page, an update that fails and goes back by itself, a hard restart, and the removal.
+Its images were put together from an earlier build and the new programs. In that run every server backup
+failed once the computer had restarted. The chart's part of the fix, `fsGroupChangePolicy`, was tried
+there afterwards; that the update service corrects rights that are already wrong is covered by a test
+only. Not tried: several nodes, other storage drivers, a public certificate, the preview address, the
+diagnostics page, enforced NetworkPolicies, and the download of OpenCode from inside the cluster. An
+earlier chart also ran under Pod Security `restricted`.
+
+Background:
 [Helm Charts](https://helm.sh/docs/topics/charts/),
 [Kubernetes RBAC](https://kubernetes.io/docs/reference/access-authn-authz/rbac/),
 [Argo CD Helm rendering](https://argo-cd.readthedocs.io/en/stable/user-guide/helm/).

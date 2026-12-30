@@ -13,7 +13,8 @@ async page => {
   await page.unrouteAll({ behavior: 'ignoreErrors' });
   const assert = (value, message) => { if (!value) throw Error(message); };
   const errors = [], asked = [], decided = [];
-  let allowed = false, broken = false, further = false, refuse = false, held = null, newer = 0, unread = false;
+  // `early`: the job's state where its card comes only once `late` is done.
+  let allowed = false, broken = false, further = false, refuse = false, held = null, newer = 0, unread = false, early = null, late = null;
   const anna = { id: '40000000-0000-4000-8000-000000000001', name: 'Anna', email: 'anna@test.invalid', csrf: 'synthetic-1', admin: false };
   const ben = { id: '40000000-0000-4000-8000-000000000002', name: 'Ben', email: 'ben@test.invalid', csrf: 'synthetic-2', admin: false };
   const chat = '60000000-0000-4000-8000-000000000002';
@@ -37,7 +38,7 @@ async page => {
     // An earlier run of the same watch, which the next one follows.
     run(older, { created: at(11), state: 'completed', job: 'Protokoll', aside: true, followed: true, result: 'Noch nichts.' }),
     run(own, { created: at(10), state: 'failed', question: 'Was ist los?', error: 'Der Anbieter war nicht erreichbar.', revision: 2 }),
-    run(job, broken ? { created: at(9), state: 'failed', job: 'Protokoll', aside: true, error: 'Der Anbieter war nicht erreichbar.', cards: [{ id: ask.id, created: at(9), title: ask.title, effect: null, state: 'proposed' }] }
+    run(job, early === 'running' ? { created: at(9), state: 'running', job: 'Protokoll', aside: true, steps: 1, waiting: 1 } : broken ? { created: at(9), state: 'failed', job: 'Protokoll', aside: true, error: 'Der Anbieter war nicht erreichbar.', cards: [{ id: ask.id, created: at(9), title: ask.title, effect: null, state: 'proposed' }] }
       : { created: at(9), state: allowed ? 'completed' : 'waiting_approval', job: 'Protokoll', aside: true, followed: further, result: allowed ? 'Das Protokoll steht im Chat.' : null }),
     run('90000000-0000-4000-8000-000000000005', { created: at(8), state: 'completed', message: question.id, result: 'Ich frage am Freitag nach.' }),
     run(followed, { created: at(2), state: 'waiting_approval', message: question.id, woken: true, result: 'Die Antwort wartet auf deine Erlaubnis.' }),
@@ -58,9 +59,13 @@ async page => {
     if (path === '/api/me') return send({ user: anna, can_create: true });
     if (path === '/api/chats' && method === 'GET') return send({ chats: [room], names });
     if (path === '/api/chats/' + chat && method === 'GET') return send({ ...room, admin: false, messages: [say, question, ended, minutes], marks: [], reactions: [], links: [], names, pins: [], older: false, more: false, runs: [...runs().map(row => unread && row.task === job ? { ...row, state: 'running' } : row), ...many(), ...listed()] });
-    if (path === '/api/acts') return send([]);
+    if (path === '/api/acts') {
+      if (early !== 'running' || !new URL(request.url()).searchParams.get('tasks')?.includes(job)) return send([]);
+      await late;
+      return send([{ id: '52000000-0000-4000-8000-000000000001', task_id: job, area: 'notes', title: 'Notiz anlegen', state: 'proposed', asked: true, can_decide: true, can_undo: true, error: '', created: at(9), why: [], step: { kind: 'note', title: 'Protokoll', body: 'Wir treffen uns Freitag.' }, names: {} }]);
+    }
     if (path === '/api/notifications/feed') return send({ items: [notice], next: null });
-    if (path === '/api/tasks/' + job + '/tool-approvals') return send(allowed ? [] : [ask]);
+    if (path === '/api/tasks/' + job + '/tool-approvals') { await late; return send(allowed ? [] : [ask]); }
     if (path === '/api/tasks/' + followed + '/tool-approvals') return send([{ ...ask, id: '51000000-0000-4000-8000-000000000002' }]);
     if (path === '/api/tasks/' + job + '/approvals/tool/' + ask.id && method === 'POST') { decided.push(request.postDataJSON()); allowed = true; return send({ state: 'queued' }); }
     if (path.endsWith('/lumen') && method === 'POST') {
@@ -246,6 +251,25 @@ async page => {
     await side.getByText('Das Protokoll steht im Chat.').waitFor({ timeout: 10000 });
     await page.waitForTimeout(300);
     await sees(side.getByText('Das Protokoll steht im Chat.'), 'After her yes the column moved away');
+    // Her question waits above a newer answer that fills most of the column, and its card comes after the column went
+    // there: it stays at the card, also where the older run still works and only one of its steps waits.
+    asked.length = 0; allowed = false; newer = 1;
+    for (const state of ['waiting_approval', 'running']) {
+      early = state;
+      let release; late = new Promise(done => release = done);
+      await page.goto(origin + '/?app=chat&chat=' + chat + '&message=lumen');
+      await side.getByText('Frage 1', { exact: true }).waitFor({ timeout: 10000 });
+      const column = side.locator('.ch-sidebody');
+      await page.addStyleTag({ content: `.ch-sidebody > .ch-turn:last-of-type { min-height: ${await column.evaluate(box => box.clientHeight) - 150}px }` });
+      await page.waitForTimeout(300);
+      assert(await column.evaluate(box => box.scrollHeight - box.scrollTop - box.clientHeight < 24), 'Not at the end before the card comes');
+      release();
+      await card.getByRole('heading').waitFor({ timeout: 5000 });
+      await page.waitForTimeout(300);
+      await sees(card.getByRole('heading'), 'The card that came late is out of sight, ' + state);
+      await shot('spaet-' + state + '-' + width);
+    }
+    early = null; late = null;
     newer = 0;
   }
   assert(!errors.length, 'Page errors: ' + errors.join('; '));

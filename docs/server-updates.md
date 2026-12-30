@@ -281,31 +281,61 @@ The Kubernetes updater has been tried on one real cluster (Kubernetes 1.36, Dece
 going back, and eight failures on the way, after each of which Lumen came back by itself. The trial versions held the
 same application, so an update that changes the database structure has not been tried there, and the service was set up
 by hand, not with the chart. Try it on a test cluster first.
-The chart carries the update service as a Deployment of its own (`updater.enabled`, off by default).
-It works with `kubectl` where the Docker host has Compose and the data folder.
+
+Install the release attachment with **Helm 3** in a namespace reserved for Lumen.
+
+```sh
+helm upgrade --install lumen ./lumen-server-chart.tgz --namespace lumen --create-namespace --wait
+```
+
+The package starts the update service as a Deployment. It uses `kubectl` to manage this release.
+The server and the service derive a separate access word from `LUMEN_SECRET_KEY`, whether
+Lumen creates the Secret or you supply `secrets.existingSecret`. To keep your own word,
+set `updater.existingSecret` to the Secret containing the key `token`. It takes precedence.
+The service reads the packaged signed release, public key and channel on startup. It checks
+the signature and matches the five application image digests before reporting the installed version.
+No initial `offer` is needed. Use **Settings → Administration → Server updates** for updates.
+
+For [Server backup](server-recovery.md), add an S3 destination in Administration, keep the
+recovery sheet and enable the nightly schedule. Restore a cluster backup only on a fresh
+Docker host. The cluster service handles scheduling, restore tests and retention.
+It is separate from the database copy made during an update. Only the save runs in a temporary pod.
+The chart prefers the application node for the device backup store. The store can still run
+elsewhere, but a server backup needs both on the same node to mount their ReadWriteOnce claims.
+The temporary pod uses the API container's user and group and mounts its claims at and below
+`/data` and `/service-keys`, including subpaths. Unsupported volumes stop the backup and the
+page names the mount. For network policies select `app.kubernetes.io/component: night` together
+with the release instance. Allow access to the Kubernetes API, DNS and the backup destination.
+Allow one extra pod on this node. It requests 250m CPU and 512 MiB and is limited to one CPU
+and 2 GiB. Override individual requests or limits in `updater.backupResources`.
+Allow local temporary space for storage files. `updater.backupWorkBytes` defaults to 5 GiB per
+batch and a larger file travels on its own. The database volume needs space for a test restore.
+Quota and capacity delays have a 15-minute retry interval. An update stops the backup pod
+before changing the installation. The service waits up to five minutes for interrupted status
+reads. It only clears abandoned restic locks when the pod is gone and all locks bear its name.
+Upgrade the chart to apply the 1 GiB service limit and the placement preference.
 
 Its rights are the built-in Kubernetes role `edit`, bound for its namespace only. That is broad on purpose: a later
 version finds the rights it needs already there, which the service could never give itself. Be clear about what it
 means: inside the namespace it can read and change workloads, Services, Secrets, ConfigMaps and volume claims, run
 pods there (also as another ServiceAccount of that namespace), run commands in them and read their logs. It has
 nothing outside the namespace and cannot change roles or quotas. So give Lumen a namespace of its own. Where the
-namespace has a quota, leave room for a CPU limit of 0.4 and a memory limit of 512 MiB (the service, twice while it
+namespace has a quota, leave room for a CPU limit of 0.4 and a memory limit of 2 GiB (the service, twice while it
 renews itself), for the pod that loads new images (CPU 0.3, memory 1 GiB), for three more pods, and for one volume of
 1 GiB.
 
-Set it up:
+The installer must be allowed to create the RoleBinding and bind `edit`. Switching an existing
+release to the package adds this permission for its service and needs `--reset-values` (see “What
+differs from Docker” below). If that is unsuitable or you use
+Argo CD, set `updater.enabled=false` and keep your own backup and release procedures.
+A quota shortfall can make `--wait` fail while the application is already running.
 
-1. Make a Secret with the access word between Lumen and the service:
-   `kubectl create secret generic lumen-updater --from-literal=token="$(openssl rand -hex 32)"`
-2. Pin every image of the installed version by its digest (`images.api`, `images.web`, `images.code`,
-   `images.database`, `images.backups`, `updater.image`). The service knows the installed version by these digests.
-3. Set `updater.enabled: true`, `updater.existingSecret`, `updater.registry`, `updater.publicKey` and, if releases
-   are fetched, `updater.channel`, then `helm upgrade`.
-4. Hand in the signed text of the installed release once:
-   `kubectl exec -i deploy/<release>-updater -- lumen-updater offer < release.json`, then
-   `kubectl exec deploy/<release>-updater -- lumen-updater status`. Until then Lumen says that it does not know which
-   version runs and offers nothing. This also works where the channel already names a newer version, and after the
-   text has expired.
+The source chart and local builds leave the service off. To opt in with a build of your own,
+provide the updater image, pin all six images by digest and set `updater.enabled=true`,
+`updater.registry`, `updater.publicKey` and optionally `updater.channel`. With no packaged
+release, identify the installed version once with
+`kubectl exec -i deploy/<release>-updater -- lumen-updater offer < release.json`.
+A signed Docker package made without a channel and public key has no companion chart.
 
 An install then goes like this. The new images are loaded on the application's node while Lumen stays open. If the
 release brings a new update service, that one takes over first. Only then is Lumen closed: the web Service points to
@@ -362,10 +392,20 @@ What differs from Docker:
   another image than such a service runs is refused; install it the previous way. Where no such service runs, or they
   run exactly the named images, it installs like any other. A version that brings a new update service is judged by
   that one, after it has taken over. “Return to …” leaves these services as they run.
-- `helm upgrade` with older `images.*` values puts older images over an installed version. Keep the values equal to
-  what runs, or let Helm or GitOps leave the image fields alone. GitOps that heals by itself must also leave
-  `spec.replicas` of the application and the database and the selector of the web Service alone: the service changes
-  them while it installs.
+- On a chart upgrade, explicit image settings (`images.api`, `images.web`, `images.code`, `images.database`,
+  `images.backups`, `updater.image`) win. Otherwise Helm 3 keeps a running image only if the updater
+  Deployment already exists and the image comes from the service's registry, then uses the package images,
+  then the source defaults. On the first switch from a source or registry installation to the package, add
+  `--reset-values` and give the installation's own settings again (`helm get values <release>` shows them),
+  without `images.*` and `updater.*`: the package brings its own registry and key. Of those, repeat only
+  `updater.existingSecret`, `updater.backupResources` and `updater.backupWorkBytes` if they were set, and
+  `updater.enabled=false` if the service should stay off. Whatever is left out goes back to its default.
+  Without the flag Helm takes the previous values over, old images included, and the service cannot tell
+  which version runs. The same command repairs such a switch. When `org.lumen.busy` is present, wait and
+  retry the upgrade.
+- Offline templates, `helm rollback`, reinstallation and explicit image overrides can put older images on
+  a newer database. A manual change can leave the installed version unknown and automatic installation
+  off. Use the service for version changes. Helm 4 and Argo CD with the updater are unsupported.
 - The meeting service stays with whoever operates the chart; the update service does not install or renew it.
 
 ### Cluster under Helm or GitOps

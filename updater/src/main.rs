@@ -9,6 +9,8 @@ mod object_format;
 mod remote;
 mod renewal;
 mod runtime;
+#[path = "../../rust/src/server_key.rs"]
+mod server_key;
 mod snapshot;
 #[path = "../../rust/src/update_window.rs"]
 mod update_window;
@@ -264,10 +266,6 @@ async fn exchange(
     }
     let request: Request = serde_json::from_str(&line(&mut read).await?)?;
     let reply = if let Request::Backup { request } = request {
-        ensure!(
-            token.is_none() && runtime.cluster.is_none(),
-            "Nur im lokalen Docker-Paket."
-        );
         runtime.browser_backup(request).await
     } else if matches!(request, Request::PauseBackups) {
         // The host launcher holds operation.lock until compose is done.
@@ -582,6 +580,7 @@ async fn run() -> Result<()> {
     // These commands run in a short-lived container of their own, without the data folder.
     match command.as_str() {
         "forward-web" => return remote::forward::run(&args.collect::<Vec<_>>()).await,
+        "night" => return runtime::server_backup::night().await,
         "snapshot" => return snapshot::run(&args.collect::<Vec<_>>()).await,
         "spawn" => {
             let mut value = || args.next().context("Wert fehlt.");
@@ -659,8 +658,8 @@ async fn run() -> Result<()> {
             let package = package_option(args)?;
             let mut network_access = None;
             let runtime = if in_cluster {
-                let token = setting("LUMEN_UPDATER_TOKEN", "");
-                ensure!(!token.trim().is_empty(), "LUMEN_UPDATER_TOKEN fehlt.");
+                let token = server_key::updater_token()
+                    .context("LUMEN_SECRET_KEY oder LUMEN_UPDATER_TOKEN fehlt.")?;
                 // Kubernetes ends a pod with this signal; every step is one that can be taken again.
                 let mut end =
                     tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
@@ -673,10 +672,7 @@ async fn run() -> Result<()> {
                 let page = TcpListener::bind(setting("LUMEN_UPDATER_HOLD", "0.0.0.0:8080")).await?;
                 tokio::spawn(hold(page, ready.clone()));
                 let runtime = cluster::take_over(&root, package, &ready).await?;
-                network_access = Some((
-                    TcpListener::bind("0.0.0.0:8097").await?,
-                    token.trim().to_owned(),
-                ));
+                network_access = Some((TcpListener::bind("0.0.0.0:8097").await?, token));
                 runtime
             } else {
                 renewal::take_over(&root, package).await?
@@ -803,6 +799,17 @@ mod tests {
         fs::remove_dir_all(&rt.root).unwrap();
     }
 
+    /// A program another test starts at this very moment holds a copy of the lock until it runs.
+    pub(crate) async fn freed(folder: &fs::File) {
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while folder.try_lock().is_err() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+    }
+
     #[tokio::test]
     async fn update_drains_a_live_backup_child_and_releases_the_directory() {
         let runtime = data_folder("yield-night", 1);
@@ -856,7 +863,7 @@ mod tests {
                 .unwrap();
         runtime.change(|s| s.plan = Some(current.clone())).unwrap();
         execute_booking(&runtime, &current, true).await;
-        assert!(writer.try_lock().is_ok());
+        freed(&writer).await;
         assert!(!Path::new(&format!("/proc/{pid}")).exists());
         fs::remove_dir_all(&runtime.root).unwrap();
     }

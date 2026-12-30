@@ -108,5 +108,11 @@ async page => {
   await page.goto(origin+'/?app=notifications');
   await main.getByRole('heading',{name:'2 changes are waiting for your permission',exact:true}).waitFor({timeout:10000});
   await main.getByText('Lumen proposes this and waits for your permission.',{exact:true}).waitFor({timeout:10000});
+  // One date of a repeating meeting was moved: from when to when is the program's sentence, in her language too.
+  items.unshift({id:4,task_id:null,source_key:'meeting:30000000-0000-4000-8000-00000000000b',kind:'message',title:'Besprechung in „Gartenhaus“ verschoben',body:'Bisher 08.03.2027 um 09:00, neu 15.03.2027 um 10:30.',
+    origin:{kind:'chat',id:'30000000-0000-4000-8000-00000000000a',meeting:'30000000-0000-4000-8000-00000000000b',moved:'2027-03-15T09:30:00Z',changed:'2027-01-02T10:00:00Z'},
+    proactive:false,created:now,read:false,archived:false,snoozed_until:null,state_revision:0,attention:true});
+  await page.reload();
+  await main.getByText(/^Previously .*2027.*, now .*2027.*\.$/).waitFor({timeout:10000});
   return {settingsThemes:true,taskBacklogScoped:true,passed:true,filter:true,findingBody:true,defaultOff:true,persistence:true,optOut:true,skipLink:true,mobileNavigation:true,errors,writes};
 }

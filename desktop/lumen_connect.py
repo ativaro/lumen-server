@@ -121,14 +121,18 @@ def save_private(path, text):
     os.replace(temp, path)
 
 
+class Unreadable(ValueError):
+    """There is a pairing file and it cannot be used."""
+
+
 def read_config(path=None):
     """The pairing in CONFIG, read by the service alone (`pairing.read`: the user's own file, 0600, no link,
-    at most 64 KiB, a plain HTTPS address, device ID and token). FileNotFoundError without one, ValueError
+    at most 64 KiB, a plain HTTPS address, device ID and token). FileNotFoundError without one, Unreadable
     when it cannot be used."""
     path = CONFIG if path is None else path
     answer = lumen_service.ask(dict(op="pairing.read", path=str(path.absolute())))
     if "failed" in answer:
-        raise ValueError(t("Die Serververbindung ist nicht lesbar. Bitte neu verbinden.",
+        raise Unreadable(t("Die Serververbindung ist nicht lesbar. Bitte neu verbinden.",
                            "The server connection cannot be read. Please connect again."))
     if answer["pairing"] is None:
         raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), str(path))
@@ -184,6 +188,24 @@ def disconnect(config, local=False):
             # After the pairing: a window still open then keeps nothing more, so nothing comes back.
             forget_kept()
     return result
+
+
+def set_unreadable_aside():
+    """The person's own click in the window: a pairing nobody can read goes out of the way, under a name that
+    keeps what it holds, and what belonged to it ends with it. A new link from the server then connects again."""
+    with (ROOT / "pairing.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            read_config()
+        except Unreadable:
+            if CONFIG == DEFAULT_CONFIG:
+                stop_computer()
+            CONFIG.replace(CONFIG.with_name("unreadable-connection.json"))
+            forget_seat()
+            forget_kept()
+        else:
+            raise ValueError(t("Die Serververbindung wurde geändert. Bitte erneut öffnen.",
+                               "The server connection changed. Please open again."))
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):

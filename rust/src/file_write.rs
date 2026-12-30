@@ -182,7 +182,8 @@ pub async fn encode(
     }
     let mut prepared = Prepared::new(source, Some(raw), context).await?;
     output.rewind().await.map_err(io_error)?;
-    output.set_len(0).await.map_err(io_error)?;
+    // To the size it will have, not to nothing: room taken for the file beforehand stays taken (`store::put`).
+    output.set_len(prepared.size).await.map_err(io_error)?;
     let mut offset = 0;
     while offset < prepared.size {
         let bytes = prepared.read(offset, CHUNK).await?;

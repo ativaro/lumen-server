@@ -180,18 +180,25 @@ impl S3<'_> {
     }
 
     async fn work_limit(&self) -> Result<u64> {
-        let set = fs::read_to_string(self.runtime.root.join(".env"))
-            .ok()
-            .and_then(|env| {
-                env.lines().find_map(|line| {
-                    line.strip_prefix(WORK_SETTING)?
-                        .trim()
-                        .trim_matches('"')
-                        .parse()
-                        .ok()
+        let set = if self.runtime.cluster.is_some() {
+            std::env::var("LUMEN_BACKUP_WORK_BYTES")
+                .ok()
+                .and_then(|s| s.parse().ok())
+                .filter(|b| *b > 0)
+        } else {
+            fs::read_to_string(self.runtime.root.join(".env"))
+                .ok()
+                .and_then(|env| {
+                    env.lines().find_map(|line| {
+                        line.strip_prefix(WORK_SETTING)?
+                            .trim()
+                            .trim_matches('"')
+                            .parse()
+                            .ok()
+                    })
                 })
-            })
-            .unwrap_or(WORK);
+        }
+        .unwrap_or(WORK);
         // Only what is really free. A disk that cannot be measured is not a full one: that ends the run.
         let Err(error) = self.reserve(BTreeMap::from([("updater", set)])).await else {
             return Ok(set);
@@ -393,26 +400,12 @@ impl S3<'_> {
     /// A file larger than the work folder goes from the application into the repository without touching the disk.
     /// restic keeps nothing where the command fails.
     async fn streamed(&self, object: &Wanted) -> Result<()> {
-        let command = self.runtime.compose_command(
-            &self.runtime.root,
-            &[
-                "exec",
-                "-T",
-                "api",
-                BACKEND,
-                "update-probe",
-                "server-objects",
-                &object.request(),
-            ],
+        let command = self.runtime.service_args(
+            "api",
+            &[BACKEND, "update-probe", "server-objects", &object.request()],
         )?;
         let path = object.path();
-        let mut args = vec![
-            "--stdin-from-command",
-            "--stdin-filename",
-            &path,
-            "--",
-            "docker",
-        ];
+        let mut args = vec!["--stdin-from-command", "--stdin-filename", &path, "--"];
         args.extend(command.iter().map(String::as_str));
         self.upload(None, PART, &self.runtime.root, &args, None)
             .await?;

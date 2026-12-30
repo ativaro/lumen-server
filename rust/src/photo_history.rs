@@ -59,7 +59,7 @@ pub async fn imports(
         .bind(id).fetch_optional(tx.connection()).await?.map_or(Value::Null,|v|v.0);
     // The shared eligibility fragment is compiled; IDs and MIME values remain parameters.
     let sql = format!(
-        "SELECT count(DISTINCT i.file_id) FROM photo_import_items i JOIN files f ON f.id=i.file_id LEFT JOIN photos p ON p.file_id=f.id WHERE i.import_id=$2 AND {LISTED} AND p.file_id IS NULL"
+        "SELECT count(DISTINCT i.file_id) FROM photo_import_items i JOIN files f ON f.id=i.file_id LEFT JOIN photos p ON p.file_id=f.id WHERE i.import_id=$2 AND {LISTED} AND p.thumbnail_id IS NULL"
     );
     let pending: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
         .bind(mimes())

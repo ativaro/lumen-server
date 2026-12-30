@@ -149,7 +149,14 @@ def analysis_runtime(monkeypatch, root, result=None):
     import json
     runtime = Path(root) / ('analysis-' + uuid4().hex)
     # The codec starts it behind `isolate` as `<program> analysis <dir> <models>` and keeps its output.
-    runtime.write_text("#!/bin/sh\nprintf '%s' '" + json.dumps(result or {'faces': [], 'categories': []}) + "'\n")
+    payload = json.dumps(result or {"faces": [], "categories": []})
+    runtime.write_text(f"""#!/bin/sh
+if [ "$1" = stream ]; then
+    while read -r receipt; do echo "$receipt" '{payload}'; done
+else
+    printf '%s' '{payload}'
+fi
+""")
     runtime.chmod(0o700)
     models = Path(root) / 'photo-models'
     models.mkdir(exist_ok=True)

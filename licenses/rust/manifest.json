@@ -1,5 +1,5 @@
 {
-  "cargo_lock_sha256": "b92407c5dd2c5e5bab8a3927f2997cff03f91fa15a7874c0d07e9c42dd4bf284",
+  "cargo_lock_sha256": "9cb51081e7f86ab267763c9a7982853b029efca4688d47408f6b9b415650fdc4",
   "target": "x86_64-unknown-linux-gnu",
   "scope": "Resolved Rust dependencies including test-only and optional packages; original notice texts. Standard-library notices are copied from the pinned compiler image during build.",
   "packages": [
@@ -144,6 +144,19 @@
           "upstream_path": "LICENSE-MIT",
           "file": "80f275e90d799911ed3830a7f242a2ef5a4ade2092fe0aa07bfb2d2cf2f2b95e.txt",
           "sha256": "80f275e90d799911ed3830a7f242a2ef5a4ade2092fe0aa07bfb2d2cf2f2b95e"
+        }
+      ]
+    },
+    {
+      "name": "approx",
+      "version": "0.5.1",
+      "license": "Apache-2.0",
+      "repository": "https://github.com/brendanzab/approx",
+      "notices": [
+        {
+          "upstream_path": "LICENSE",
+          "file": "3ddf9be5c28fe27dad143a5dc76eea25222ad1dd68934a047064e56ed2fa40c5.txt",
+          "sha256": "3ddf9be5c28fe27dad143a5dc76eea25222ad1dd68934a047064e56ed2fa40c5"
         }
       ]
     },
@@ -2184,6 +2197,24 @@
       ]
     },
     {
+      "name": "geo-types",
+      "version": "0.7.21",
+      "license": "MIT OR Apache-2.0",
+      "repository": "https://github.com/georust/geo",
+      "notices": [
+        {
+          "upstream_path": "LICENSE-APACHE",
+          "file": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2.txt",
+          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
+        },
+        {
+          "upstream_path": "LICENSE-MIT",
+          "file": "2f8267b247fd81e9555a2e196e119a5b341bcae21011cd93985c312f1312f727.txt",
+          "sha256": "2f8267b247fd81e9555a2e196e119a5b341bcae21011cd93985c312f1312f727"
+        }
+      ]
+    },
+    {
       "name": "getrandom",
       "version": "0.2.17",
       "license": "MIT OR Apache-2.0",
@@ -2952,6 +2983,19 @@
       ]
     },
     {
+      "name": "iso6709parse",
+      "version": "0.1.2",
+      "license": "MIT",
+      "repository": "https://github.com/TimLikesTacos/iso6709parse.git",
+      "notices": [
+        {
+          "upstream_path": "LICENSE",
+          "file": "0cb4118453a24bb3c8d61da8086aeb1a9c9e5794f1ba6b272306687e7bae8f11.txt",
+          "sha256": "0cb4118453a24bb3c8d61da8086aeb1a9c9e5794f1ba6b272306687e7bae8f11"
+        }
+      ]
+    },
+    {
       "name": "iso8601",
       "version": "0.6.6",
       "license": "MIT",
@@ -3546,6 +3590,19 @@
       ]
     },
     {
+      "name": "libm",
+      "version": "0.2.16",
+      "license": "MIT",
+      "repository": "https://github.com/rust-lang/compiler-builtins",
+      "notices": [
+        {
+          "upstream_path": "LICENSE.txt",
+          "file": "3823dda7cf046602f4b4e77ec8e227863dc4736037cc85bb33d9f19febe16bb7.txt",
+          "sha256": "3823dda7cf046602f4b4e77ec8e227863dc4736037cc85bb33d9f19febe16bb7"
+        }
+      ]
+    },
+    {
       "name": "libredox",
       "version": "0.1.25",
       "license": "MIT",
@@ -4077,6 +4134,19 @@
           "upstream_path": "LICENSE",
           "file": "4dbda04344456f09a7a588140455413a9ac59b6b26a1ef7cdf9c800c012d87f0.txt",
           "sha256": "4dbda04344456f09a7a588140455413a9ac59b6b26a1ef7cdf9c800c012d87f0"
+        }
+      ]
+    },
+    {
+      "name": "nom-exif",
+      "version": "3.8.3",
+      "license": "MIT",
+      "repository": "https://github.com/mindeng/nom-exif",
+      "notices": [
+        {
+          "upstream_path": "LICENSE",
+          "file": "9cfbbedc535b1a4b73b2f7f51fd683ac6cae914f6d4bc7f271b9b230dd4e2808.txt",
+          "sha256": "9cfbbedc535b1a4b73b2f7f51fd683ac6cae914f6d4bc7f271b9b230dd4e2808"
         }
       ]
     },

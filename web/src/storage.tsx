@@ -29,6 +29,8 @@ export type Target = {
     dedicated: boolean;
   };
 };
+/** `budget_bytes` of a destination without a budget (the server's `NO_BUDGET`): 8388607 GiB. */
+export const NO_BUDGET = 8388607 * 1024 ** 3;
 export type Storage = {
   targets: Target[];
   classes: Record<string, string>;
@@ -108,8 +110,8 @@ export function StorageSettings({
                     </small>
                     {t.held && <small>{tr("Die Dateien dieses Speicherorts liegen seit dem Zurückholen auf diesem Server.")}</small>}
                     <p className={"storage-state " + t.capacity.state} role="status">{tr(t.capacity.state === "full" ? "Schreibpause: Speichergrenze erreicht" : t.capacity.state === "warning" ? "Wenig freier Speicher" : t.capacity.state === "unavailable" ? "Speicher nicht erreichbar" : t.capacity.state === "legacy" ? "Bisheriges Sicherungsziel · nur Wiederherstellung" : "Speicher bereit")}</p>
-                    <p className="storage-card-usage">{t.capacity.used !== undefined ? <><strong>{size(t.capacity.used)}</strong> / {size(t.budget_bytes)}<small>{tr("Lumen-Belegung / Budget")}</small></> : <span>{tr("Belegung derzeit nicht verfügbar")}</span>}</p>
-                    {t.capacity.used !== undefined && <meter min={0} max={Math.max(1, t.budget_bytes)} value={Math.min(t.capacity.used, t.budget_bytes)} aria-label={tr("Lumen-Belegung")} />}
+                    <p className="storage-card-usage">{t.capacity.used === undefined ? <span>{tr("Belegung derzeit nicht verfügbar")}</span> : t.budget_bytes < NO_BUDGET ? <><strong>{size(t.capacity.used)}</strong> / {size(t.budget_bytes)}<small>{tr("Lumen-Belegung / Budget")}</small></> : <><strong>{size(t.capacity.used)}</strong> {tr("Belegt")}{t.capacity.free != null && <> · <strong>{size(t.capacity.free)}</strong> {tr("Frei")}</>}</>}</p>
+                    {t.capacity.used !== undefined && t.budget_bytes < NO_BUDGET && <meter min={0} max={Math.max(1, t.budget_bytes)} value={Math.min(t.capacity.used, t.budget_bytes)} aria-label={tr("Lumen-Belegung")} />}
                     <div className="storage-tags">{Object.entries(state.classes).filter(([, id]) => id === t.id && t.kind !== "rest").map(([category]) => <span key={category}>{tr(({data: "Drive", photos: "Photos", app_data: "Anwendungsdaten", vault: "Tresore", backup: "Gerätesicherungen"} as Record<string,string>)[category] || category)}</span>)}</div>
                     <div className="storage-card-actions">
                       {t.kind !== "rest" && <button className="secondary" disabled={busy} onClick={() => setEditing(t)} aria-label={tr("Bearbeiten") + ": " + storageName(t.name)}><Pencil size={16}/>{tr("Bearbeiten")}</button>}

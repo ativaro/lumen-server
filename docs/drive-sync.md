@@ -135,7 +135,7 @@ recorded separately. Personal data stays unconnected until activation.
 
 - One connected server account per connector profile, one existing notebook
   per Knowledge binding; no additional account management or second sync engine.
-- No fixed 64 MiB file limit in the new transfer candidate; storage quota, storage budget and free space still apply. 10,000 local entries per connected root and 32
+- No fixed 64 MiB file limit in the new transfer candidate; a set quota, a set storage budget and free space still apply. 10,000 local entries per connected root and 32
   folder levels. Active KDBX
   files belong to the Vault sync; symlinks and nested mounts are not
   followed. Overlapping known app or sync roots are rejected.

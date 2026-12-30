@@ -292,6 +292,15 @@ def house(monkeypatch, tmp_path):
                 if state["hold"]:
                     state["asked"].set()
                     state["hold"].wait(10)
+                if state.get("refuse"):
+                    status, words = state["refuse"]
+                    payload = json.dumps({"jsonrpc": "2.0", "id": value["id"], "error": {"code": -32602, "message": words}}).encode()
+                    self.send_response(status)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(payload)))
+                    self.end_headers()
+                    self.wfile.write(payload)
+                    return
                 if state["fail"] and name != "GetLiveContext":
                     self.connection.close()
                     return

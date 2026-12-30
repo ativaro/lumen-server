@@ -1,4 +1,4 @@
-"""Two disjoint browser authorities, sharing only the local Docker updater."""
+"""Two disjoint browser authorities, with setup recovery restricted to Docker."""
 
 from concurrent.futures import ThreadPoolExecutor
 import json
@@ -19,7 +19,7 @@ from native_worker import step
 ADMIN = "/api/server-backup"
 RESTORE = "/api/auth/restore"
 ORIGIN = {"Origin": "http://testserver"}
-ACTIONS = ["check", "add", "inspect", "credentials", "reconnect", "sheet", "run", "policy", "confirm", "remove"]
+ACTIONS = ["check", "add", "inspect", "credentials", "reconnect", "sheet", "run", "cancel", "policy", "confirm", "remove"]
 SETUP = ["availability", "list", "details", "restore"]
 
 
@@ -225,3 +225,46 @@ def test_the_vault_documents_promise_external_files_only_with_the_switch():
     switch = json.loads((root / "web/src/en.json").read_text())["Dateien aus Speicherorten mitsichern"]
     for name in ("vault-sync.md", "vault-web.md"):
         assert f"**{switch}**" in " ".join((root / "docs" / name).read_text().split()), name
+
+
+def test_cluster_backup_and_offline_warning_without_setup_restore(isolated_database, tmp_path, rust_server):
+    row = {"id": "a"*64, "name": "Test", "enabled": True, "failed": True, "missing": ["x"*300_000]}
+    def reply(request):
+        if request["action"] == "backup":
+            return {"ok": True, "data": {"available": True, "cluster": True, "targets": [row]}}
+        return {"ok": True, "data": {"available": True, "manager": "kubernetes"}}
+    updater = Updater(tmp_path, reply, "synthetic")
+    env = {"LUMEN_UPDATER_ADDRESS": updater.address, "LUMEN_UPDATER_TOKEN": "synthetic",
+           "LUMEN_DEPLOYMENT_MANAGER": "helm", "LUMEN_UPDATER_SOCKET": str(tmp_path / "control.sock")}
+    try:
+        rust_server.rust_env.update(env)
+        rust_server.rust_restart()
+        for action in SETUP:
+            body = dict(token=os.environ["LUMEN_SETUP_TOKEN"], action=action)
+            result = rust_server.post(RESTORE, json=body, headers=ORIGIN)
+            if action == "availability":
+                assert result.json() == {"available": False}
+            else:
+                assert result.status_code == 422
+        assert not updater.seen
+        owner, _ = admin()
+        assert rust_server.get(ADMIN, headers=auth(owner)).json()["available"]
+        cancel = {"action": "cancel", "revision": 1, "id": row["id"]}
+        assert rust_server.post(ADMIN, json=cancel, headers=auth(owner)).status_code == 200
+        step("updates", env)
+        cached = tmp_path / ("backup-" + row["id"] + ".json")
+        assert json.loads(cached.read_text())["failed"]
+        assert "missing" not in cached.read_text()
+        step("updates", dict(env, LUMEN_UPDATER_TOKEN="wrong"))
+        with connection() as db:
+            assert db.execute("SELECT 1 FROM notifications WHERE source_key LIKE 'server-backup:%:offline' AND NOT resolved").fetchone()
+        row.clear()
+        updater.answer = lambda request: {"ok": True, "data": {"available": True, "cluster": True, "targets": []}}
+        step("updates", env)
+        assert not cached.exists()
+        rust_server.rust_env["LUMEN_UPDATER_TOKEN"] = "wrong"
+        rust_server.rust_restart()
+        offline = rust_server.get(ADMIN, headers=auth(owner)).json()
+        assert offline == {"available": False, "waiting": True, "cluster": True}
+    finally:
+        updater.close()

@@ -502,12 +502,7 @@ async fn begin(
             External::Deferred("busy" | "budget", _)
         )
     } else {
-        let active: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM tasks WHERE routine_id=$1 AND state IN ('queued','running','waiting_approval'))",
-        )
-        .bind(id)
-        .fetch_one(tx.connection())
-        .await?;
+        let active = routine_jobs::active(tx, id).await?;
         let mut due = row.clone();
         due["next_run"] = pending["due"].clone();
         !active && routine_jobs::ordinary(tx, &due, now, false, server, Some(input)).await?

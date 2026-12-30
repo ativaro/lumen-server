@@ -42,7 +42,7 @@ import PhotoLightbox from "./photo-lightbox";
 import type { Photo } from "./photos";
 import { refreshQueue } from "./refresh-queue";
 import { noAnswer } from "./signed-in";
-import { isDesktopPresentation, sameRoute } from "./app-routes";
+import { isDesktopPresentation, isMobilePresentation, sameRoute } from "./app-routes";
 import "./chat.css";
 
 type Member = { id: string; admin?: boolean; since: number; read: number; delivered: number };
@@ -751,7 +751,7 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
   // What the history measured last, after every scroll and drawing: whoever was at its end then stays there when it grows
   // or its room shrinks, and who reads further up is not moved. A scroll that arrives after the room has changed does
   // not count: the size watcher answers that change.
-  const measured = useRef({ height: 0, room: 0 });
+  const measured = useRef({ height: 0, room: 0, top: 0 });
   // The chat just chosen, or the thread just opened in it, until it stands at „Neu ab hier“.
   const landing = useRef("");
   // Going to another place of the history: reads that started before it count no more, and none starts meanwhile.
@@ -865,9 +865,15 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
     };
   }, [loadList, loadRoom, behind]);
 
+  // A closed column has no reader for the running answer. Catch up when she opens it.
+  useEffect(() => {
+    if (side === "lumen" && !isDesktopPresentation() && !isMobilePresentation() &&
+        shown.current?.runs?.some(run => !run.message && run.state === "running")) queue.current?.request();
+  }, [side]);
+
   function measure() {
     const box = stream.current;
-    if (box?.clientHeight) measured.current = { height: box.scrollHeight, room: box.clientHeight };
+    if (box?.clientHeight) measured.current = { height: box.scrollHeight, room: box.clientHeight, top: box.scrollTop };
   }
   /** The row that shows a message; of a thread the chat has one line, at its newest answer. */
   function rowsOf(box: HTMLElement) {
@@ -878,7 +884,8 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
   }
   /** Of those waiting for her: not yet on the screen. */
   const unseen = (message: Message) => incoming(message, me) && message.seq > readTo && !stood.current.has(message.seq);
-  const wasAtEnd = (box: HTMLElement) => !!measured.current.room && measured.current.height - box.scrollTop - measured.current.room < atEnd;
+  /** Where something above the view grew, the browser has moved the position along already: that is no step to the end. */
+  const wasAtEnd = (box: HTMLElement) => !!measured.current.room && measured.current.height - Math.min(box.scrollTop, measured.current.top) - measured.current.room < atEnd;
   /** What was read takes whoever stood at the end along, but not past the first she has not had in view, however much
       came at once. What she passed over above the view holds nothing. */
   function takeAlong(box: HTMLElement) {
@@ -1079,7 +1086,7 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
     turn.current++; seeking.current = false;
     setForwarding(null); setSelected(null);
     setOpen(id); setRoom(known); setReply(more?.reply ?? null); setMenu(""); setSide(""); setBack(false); setDialog(""); setError(""); setRefused(""); setStatus(""); setMaking(null); setMadeSaid("");
-    setLine({ chat: "", from: 0 }); setFinding(false); setHit(""); chatWas.current = null; landing.current = at ? "" : id; measured.current = { height: 0, room: 0 };
+    setLine({ chat: "", from: 0 }); setFinding(false); setHit(""); chatWas.current = null; landing.current = at ? "" : id; measured.current = { height: 0, room: 0, top: 0 };
     const cached = files.current.get(id);
     setWaiting(cached ?? null); setLooked(cached === undefined ? "" : id);
     if (cached === undefined) void pickedFiles.get(me, id).then(found => {
@@ -1869,17 +1876,17 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
   // Whether the new message asks Lumen.
   const calls = !editing && !waiting?.voice && asksLumen(text);
   // What waits below the input and the bars above it take room from the history, a window changes its size, and what a
-  // card of Lumen reads for itself comes after it was drawn. What she opens herself (a menu, a card) moves nothing: it
-  // is only measured, so that the next drawing does not pull her down either.
+  // card of Lumen reads for itself comes after it was drawn, as do the words it writes, also in place. What she opens
+  // herself (a menu, a card) moves nothing: it is only measured, so that the next drawing does not pull her down either.
   useEffect(() => {
     const box = stream.current;
     if (!box) return;
     const grew = () => { keepEnd(); looking.current(); };
     const size = new ResizeObserver(grew), content = new MutationObserver(records => {
-      if (records.some(record => (record.target as Element).closest(".ch-lumen"))) grew();
-      else measure();
+      if (records.some(record => (record.target instanceof Element ? record.target : record.target.parentElement)?.closest(".ch-lumen"))) grew();
+      else if (records.some(record => record.type === "childList")) measure();
     });
-    size.observe(box); content.observe(box, { childList: true, subtree: true });
+    size.observe(box); content.observe(box, { childList: true, characterData: true, subtree: true });
     box.addEventListener("toggle", measure, true);
     return () => { size.disconnect(); content.disconnect(); box.removeEventListener("toggle", measure, true); };
   }, [!!head]);

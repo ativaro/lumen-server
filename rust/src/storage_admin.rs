@@ -22,7 +22,8 @@ use crate::{
     access::Database,
     api::{ApiError, invalid},
     file_storage::{
-        Location, Object, UNAVAILABLE, config, encrypt_config, in_s3, local_target, s3_target,
+        Location, NO_BUDGET, Object, UNAVAILABLE, config, encrypt_config, in_s3, local_target,
+        s3_target,
     },
 };
 
@@ -632,11 +633,13 @@ pub async fn create(
     let id = Uuid::new_v4().to_string();
     probe(&id, &body.kind, &cfg).await?;
     let mut tx = admin(&db, &headers, Method::POST).await?;
-    sqlx::query("INSERT INTO storage_targets(id,name,kind,config_cipher,checked_at) VALUES ($1,$2,$3,$4,now())")
+    sqlx::query("INSERT INTO storage_targets(id,name,kind,config_cipher,checked_at,budget_bytes) VALUES ($1,$2,$3,$4,now(),$5)")
         .bind(&id)
         .bind(name)
         .bind(&body.kind)
         .bind(encrypted(&cfg)?)
+        // Foreign storage can cost money: it starts with 100 GiB. A mounted folder starts without a budget.
+        .bind(if body.kind == "s3" { 100 << 30 } else { NO_BUDGET })
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;

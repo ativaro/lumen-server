@@ -86,6 +86,17 @@ def test_preview_submission_rechecks_existing_work_by_file_and_import_under_rls(
             assert "tasks_media_file" in text and "tasks_photo_import" in text, text
 
 
+def test_the_last_run_of_each_routine_is_read_from_its_index():
+    """The page of the routines asks for one run of each, however many have run before."""
+    last = "FROM tasks t WHERE t.routine_id=r.id ORDER BY t.created DESC,t.id DESC LIMIT 1"
+    assert last in (SRC / "routines.rs").read_text()
+    with connection() as db:
+        user = person(db)
+    with connection(user) as db:
+        text = plan(db, f"SELECT (SELECT t.state {last}) FROM routines r")
+    assert "tasks_routine_recent" in text and "Sort" not in text, text
+
+
 def look(analysis, without=()):
     """What the photo clock asks for (`photo_producer::candidates_sql`): open analyses, or open previews."""
     producer = (SRC / "photo_producer.rs").read_text()
@@ -107,6 +118,124 @@ def test_photo_clock_walks_each_library_in_the_order_of_its_index(analysis):
     assert len(walks) == 2 and all("Scan Backward using files_space_feed" in part for part in walks), text
     assert not any("Sort" in part.split("files_space_feed")[0] for part in walks), text
     assert "tasks_media_file" in text and (analysis or "tasks_photo_import" in text), text
+
+
+@pytest.mark.parametrize("condition", [
+    "state='running' AND lease_until<now()",
+    "state IN ('running','device_running','pause_requested') AND lease_until<now()",
+    "state='queued' AND target='server'",
+    "state='waiting_device' AND expires<now()",
+    "state='waiting_approval'",
+    "kind IN ('photo_process','photo_analyze','photo_import','photo_edit','photo_ocr')"
+    " AND state IN ('completed','cancelled','failed','interrupted') AND lease_until<now()",
+])
+def test_clock_looks_only_at_outstanding_tasks(condition):
+    with connection() as db:
+        text = plan(db, "SELECT id FROM tasks WHERE " + condition + " FOR UPDATE")
+        assert "tasks_clock" in text, text
+
+
+@pytest.mark.parametrize("table", ["tasks", "files", "file_folders", "documents", "assistant_tool_calls"])
+def test_reading_many_rows_checks_neither_each_row_nor_the_projects_of_others(table):
+    with connection() as db:
+        user, other = person(db), person(db)
+        owner = DataOwner(user)
+        for _ in range(12):
+            identity = uuid4()
+            db.execute("INSERT INTO project_collections(id,owner_id,title) VALUES (%s,%s,'Other')", (identity, other))
+            db.execute("INSERT INTO tasks(id,actor_id,data_owner,title,prompt,idempotency_key,request_hash,conversation_id)"
+                       " VALUES(%s,%s,%s,'Test','Test',%s,'test',%s)", (identity, user, owner, str(identity), identity))
+            db.execute("INSERT INTO documents(id,author_id,data_owner,kind,title) VALUES(%s,%s,%s,'note','Test')",
+                       (identity, user, owner))
+            file(db, owner)
+            folder(db, owner)
+            db.execute("INSERT INTO assistant_tool_calls(id,task_id,actor_id,data_owner,name,arguments)"
+                       " VALUES(%s,%s,%s,%s,'test','{}')", (identity, identity, user, owner))
+    with connection() as db:
+        db.execute("SET LOCAL track_functions='all'")
+        db.execute("SET LOCAL ROLE lumen_app")
+        db.execute("SELECT set_config('lumen.user_id', %s, true)", (str(user),))
+        assert len(db.execute(sql.SQL("SELECT id FROM {}").format(sql.Identifier(table))).fetchall()) == 12
+        db.execute("RESET ROLE")
+        calls = db.execute("SELECT calls FROM pg_stat_xact_user_functions WHERE funcname='lumen_data_role'").fetchone()
+        assert not calls or calls["calls"] < 12, calls
+
+
+def test_owner_sets_match_roles_including_inactive_and_project_access():
+    with connection() as db:
+        manager, reader, editor, stranger, project = *(person(db) for _ in range(4)), uuid4()
+        db.execute("INSERT INTO project_collections(id,owner_id,title) VALUES (%s,%s,'Shared')", (project, manager))
+        for member, role in [(reader, "reader"), (editor, "editor")]:
+            db.execute("INSERT INTO project_collection_members VALUES (%s,%s,%s)", (project, member, role))
+        rows = {}
+        for owner in [DataOwner(manager), DataOwner(editor), DataOwner(manager, project)]:
+            key = file(db, owner)
+            rows[key] = owner
+            db.execute("INSERT INTO file_folders(id,name,data_owner) VALUES(%s,%s,%s)", (key, key.hex, owner))
+            db.execute("INSERT INTO tasks(id,actor_id,data_owner,title,prompt,idempotency_key,request_hash,conversation_id)"
+                       " VALUES(%s,%s,%s,'Test','Test',%s,'test',%s)", (key, manager, owner, str(key), key))
+            db.execute("INSERT INTO documents(id,author_id,data_owner,kind,title) VALUES(%s,%s,%s,'note','Test')",
+                       (key, manager, owner))
+            db.execute("INSERT INTO assistant_tool_calls(id,task_id,actor_id,data_owner,name,arguments)"
+                       " VALUES(%s,%s,%s,%s,'test','{}')", (key, key, manager, owner))
+
+    def compare(user):
+        with connection(user) as db:
+            roles = {key: db.execute("SELECT lumen_data_role(%s) AS role", (owner,)).fetchone()["role"]
+                     for key, owner in rows.items()}
+            for table in ["tasks", "files", "file_folders", "documents", "assistant_tool_calls"]:
+                query = sql.SQL("SELECT id FROM {}").format(sql.Identifier(table))
+                assert {r["id"] for r in db.execute(query)} == {k for k, v in roles.items() if v}
+                if table != "documents":  # Only its read policy changed.
+                    expected = {k for k, v in roles.items() if v in ("manager", "editor")
+                                and (table != "assistant_tool_calls" or user == manager)}
+                    assert {r["id"] for r in db.execute(query + sql.SQL(" FOR UPDATE"))} == expected
+            if user == editor:
+                for table, index in [("tasks", "tasks_owner"), ("files", "files_owner_purpose")]:
+                    text = plan(db, "SELECT id FROM " + table)
+                    assert index in text and "Index Cond: (data_owner" in text, text
+                # Each arm of the Drive merge reads a single owner in page order.
+                recent = plan(db, "SELECT id FROM files WHERE (data_owner).user_id=lumen_uid()"
+                                  " AND current AND purpose='user' ORDER BY updated DESC,id LIMIT 101")
+                assert "files_drive_recent" in recent and "Index Cond: ((data_owner).user_id" in recent, recent
+
+    for user in (manager, reader, editor, stranger):
+        compare(user)
+    with connection() as db:
+        db.execute("UPDATE users SET active=false WHERE id=%s", (editor,))
+    compare(editor)
+
+
+def test_calendar_events_use_the_visible_calendar_keys():
+    with connection() as db:
+        owner, reader, editor, invited, stranger = (person(db) for _ in range(5))
+        active, archived = uuid4(), uuid4()
+        for calendar in (active, archived):
+            db.execute("INSERT INTO inbox_calendars(id,owner_id,title,archived) VALUES(%s,%s,'Calendar',%s)",
+                       (calendar, owner, calendar == archived))
+            for user, role, state in [(reader, "reader", "accepted"), (editor, "editor", "accepted"),
+                                      (invited, "reader", "pending")]:
+                db.execute("INSERT INTO inbox_calendar_members(id,calendar_id,recipient_id,role,state)"
+                           " VALUES(%s,%s,%s,%s,%s)", (uuid4(), calendar, user, role, state))
+            db.execute("INSERT INTO inbox_calendar_events(id,calendar_id,creator_id,payload,starts_at,ends_at)"
+                       " VALUES(%s,%s,%s,'{}',now(),now()+interval '1 hour')", (uuid4(), calendar, owner))
+
+    def compare(user):
+        with connection(user) as db:
+            roles = {key: db.execute("SELECT lumen_calendar_role(%s) AS role", (key,)).fetchone()["role"]
+                     for key in (active, archived)}
+            assert {r["calendar_id"] for r in db.execute("SELECT calendar_id FROM inbox_calendar_events")} == {
+                k for k, v in roles.items() if v in ("owner", "editor", "reader")
+            }
+
+    for user in (owner, reader, editor, invited, stranger):
+        compare(user)
+    with connection() as db:
+        db.execute("UPDATE users SET active=false WHERE id=%s", (reader,))
+    compare(reader)
+    with connection(editor) as db:
+        text = plan(db, "SELECT id FROM inbox_calendar_events")
+        assert "inbox_calendar_event_range" in text and "Index Cond: (calendar_id" in text, text
 
 
 def test_fifty_failed_previews_let_the_next_photo_through_while_they_wait():

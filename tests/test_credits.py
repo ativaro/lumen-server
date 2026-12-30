@@ -151,6 +151,11 @@ def test_the_engine_inventory_carries_only_used_texts_and_says_what_is_missing()
     assert f"OpenCode {manifest['version']}" in dependencies and manifest["source_commit"] in dependencies
 
 
+def test_photo_capture_reader_license():
+    assert "nom-exif" in NOTICES.read_text()
+    assert (ROOT / "licenses/media-tools/nom-exif-LICENSE").read_text().startswith("MIT")
+
+
 if __name__ == "__main__":
     for name, function in list(globals().items()):
         if name.startswith("test_"):

@@ -748,3 +748,25 @@ def test_waiting_for_the_start_is_not_looking_and_a_click_starts_at_once(looks):
     task, = runs(row)
     assert task["manual_run"] and task["prompt"].endswith('{"data":{"ausgabe":"found"},"event":"nachsehen"}')
     assert not listed(client, row)["waiting"]
+
+
+def test_an_open_range_waits_for_the_look_and_goes_along_with_what_it_finds(looks):
+    client, user = person()
+    # Prints at its first and at its fourth look.
+    command = "n=$(cat ~/.lumen-keep/n 2>/dev/null || echo 0); echo $((n+1)) > ~/.lumen-keep/n; case $n in 0|3) echo found-$n;; esac"
+    row = checked(client, command, only_new=True)
+    with connection() as db:
+        db.execute("""INSERT INTO events(data_owner,kind,payload) VALUES(%s,'file.created','{"id":"came"}')""", (user["data_owner"],))
+    settle(looks, row)
+    first, = runs(row)
+    assert "found-0" in first["prompt"] and '"came"' in first["prompt"]
+    with connection() as db:
+        db.execute("UPDATE tasks SET state='failed',lease_until=NULL WHERE id=%s", (first["id"],))
+    for _ in range(2):  # it finds nothing: no run, whatever is still open
+        due(row)
+        settle(looks, row)
+        assert len(runs(row)) == 1
+    due(row)
+    settle(looks, row)
+    second = runs(row)[1]
+    assert "found-3" in second["prompt"] and '"came"' in second["prompt"] and second["rerun_of"] == first["id"]

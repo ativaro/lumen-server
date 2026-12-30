@@ -46,6 +46,31 @@ impl Database {
             .await
             .ok_or(UPLOADS_BUSY)
     }
+    /// Finishing a transfer reads and writes the whole file, for a large one over minutes: places of their own, so
+    /// that no part and no other save waits behind it.
+    // four, each holds a connection of the pool as long as its file takes.
+    pub(crate) async fn finish_slot(&self) -> Result<tokio::sync::OwnedSemaphorePermit, ApiError> {
+        crate::waiting::turn(&self.finish_slots, &UPLOAD_LINE, crate::waiting::WAIT)
+            .await
+            .ok_or(UPLOADS_BUSY)
+    }
+    /// Beginning a transfer and keeping its parts. Adding a photo library does this for hours, three files at a time:
+    /// with places of its own it leaves the two of `upload_slots` to every other save.
+    pub(crate) async fn part_slot(&self) -> Result<tokio::sync::OwnedSemaphorePermit, ApiError> {
+        crate::waiting::turn(&self.part_slots, &UPLOAD_LINE, crate::waiting::WAIT)
+            .await
+            .ok_or(UPLOADS_BUSY)
+    }
+    /// A part on its way in takes as long as the sender's line does. It holds memory and no connection, so somebody
+    /// far away holds up nobody else.
+    // 48 parts of 4 MiB, 192 MiB; count them per person if a few people ever fill it.
+    pub(crate) async fn arriving_part(
+        &self,
+    ) -> Result<tokio::sync::OwnedSemaphorePermit, ApiError> {
+        crate::waiting::turn(&self.arriving_parts, &UPLOAD_LINE, crate::waiting::WAIT)
+            .await
+            .ok_or(UPLOADS_BUSY)
+    }
     /// For a caller inside a transaction, which is refused at once instead of waiting with it.
     pub(crate) fn upload_slot_now(&self) -> Result<tokio::sync::OwnedSemaphorePermit, ApiError> {
         self.upload_slots
@@ -151,6 +176,20 @@ impl RequestTransaction {
         Ok(marked)
     }
 
+    /// A video that was read only for its date has a photo row without previews. Nothing else hangs on that row, and
+    /// the role of the app may not delete it. Only called for authorized versions already locked FOR UPDATE.
+    pub(crate) async fn forget_captures(&mut self, versions: &[Uuid]) -> Result<(), ApiError> {
+        sqlx::query("RESET ROLE").execute(self.connection()).await?;
+        sqlx::query("DELETE FROM photos WHERE file_id=ANY($1) AND thumbnail_id IS NULL")
+            .bind(versions)
+            .execute(self.connection())
+            .await?;
+        sqlx::query("SET LOCAL ROLE lumen_app")
+            .execute(self.connection())
+            .await?;
+        Ok(())
+    }
+
     /// Private ancestry validation after the caller has locked an authorized owner's mutation.
     pub(crate) async fn folder_tree(
         &mut self,
@@ -178,7 +217,8 @@ impl RequestTransaction {
             .collect()
     }
     pub(crate) async fn cancel_transfer(&mut self, id: Uuid) -> Result<bool, ApiError> {
-        if matches!(&self.session.device, super::Device::Desktop { app, .. } if app != "chat") {
+        if matches!(&self.session.device, super::Device::Desktop { app, .. } if app != "chat" && app != "photos")
+        {
             return Err(super::Error::Scope.into());
         }
         let completed = self.transfer(id).await?.completed;
@@ -298,8 +338,9 @@ impl RequestTransaction {
                 "Die Übertragung wurde bereinigt. Bitte erneut versuchen.",
             ));
         }
-        // The owned publication task has a 240s deadline, including storage verification.
-        sqlx::query("SET LOCAL idle_in_transaction_session_timeout='250s'")
+        // Writing and reading back a large file takes longer than any fixed time: the transaction waits for it. Where a
+        // publication has a deadline, its own task holds it.
+        sqlx::query("SET LOCAL idle_in_transaction_session_timeout=0")
             .execute(self.connection())
             .await?;
         Ok(())

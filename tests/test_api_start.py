@@ -94,3 +94,38 @@ def test_an_api_that_still_waits_ends_when_it_is_told_to(isolated_database, rust
         answers(process, client, 503)
         process.terminate()
         assert process.wait(timeout=5) == 0
+
+
+def test_no_request_is_lost_when_the_api_takes_over(isolated_database, rust_server, tmp_path):
+    """Until its database is there the API only says that it is not ready. Whoever asks in the moment it takes over gets
+    one of the two answers, and after the first "ready" nobody is told otherwise."""
+    database_port = free_port()
+    with api(tmp_path, database_port) as (process, client, real):
+        answers(process, client, 503)
+        said, over = [], threading.Event()
+
+        def ask():
+            while not over.is_set():
+                began = time.monotonic()
+                try:
+                    with httpx.Client(base_url=client.base_url, timeout=20) as own:
+                        answer = own.get("/readyz").status_code
+                except httpx.HTTPError as error:
+                    answer = repr(error)
+                said.append((began, time.monotonic(), answer))
+
+        people = [threading.Thread(target=ask) for _ in range(12)]
+        for person in people:
+            person.start()
+        database = relay(database_port, real.hostname, real.port)
+        try:
+            answers(process, client, 204)
+            time.sleep(1)
+        finally:
+            over.set()
+            for person in people:
+                person.join()
+            database.close()
+        ready = min(ended for _, ended, answer in said if answer == 204)
+        assert {answer for _, _, answer in said} == {503, 204}
+        assert {answer for began, _, answer in said if began > ready} == {204}

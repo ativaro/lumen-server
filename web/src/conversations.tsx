@@ -1,3 +1,4 @@
+import { useRunningAnswer } from "./running-answer";
 import { tr, locale, order } from "./i18n";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Check, Copy, Plug, RotateCcw, Trash2 } from "lucide-react";
@@ -19,8 +20,9 @@ export function WakeStatus({ created }: { created?: string | number }) {
 }
 
 export function ConversationMessages({ task, children, result, resend, again, cards }: { task: Task; children?: ReactNode; result?:ReactNode; resend?: (said: Said) => Promise<void>; again?: () => Promise<void>; cards?: ReactNode }) {
+  const { result: words } = useRunningAnswer(result == null ? task.id : "", task.state, task.result);
   const [copied, setCopied] = useState(false), [error, setError] = useState("");
-  useEffect(() => { setCopied(false); setError(""); }, [task.id, task.result]);
+  useEffect(() => { setCopied(false); setError(""); }, [task.id, words]);
   const active = !["completed", "failed", "cancelled", "interrupted"].includes(task.state);
   const date = task.created && new Date(task.created);
   const time = date && !Number.isNaN(date.getTime()) ? <time dateTime={task.created} title={date.toLocaleString(locale())}>{date.toLocaleTimeString(locale(), { hour: "2-digit", minute: "2-digit" })}</time> : null;
@@ -39,15 +41,15 @@ export function ConversationMessages({ task, children, result, resend, again, ca
             <strong>{row.title}</strong><p className="words">{row.body}</p>
           </li>)}
         </ol>}
-        {result??(task.result ? <Answer text={task.result}/> : waitsForProvider(task) ? null : <p className="muted" role="status">{tr(active && task.state !== "waiting_approval" ? "Antwort wird vorbereitet …" : stateLabel(task))}</p>)}
+        {result??(words ? <Answer text={words}/> : waitsForProvider(task) ? null : <p className="muted" role="status">{tr(active && task.state !== "waiting_approval" ? "Antwort wird vorbereitet …" : stateLabel(task))}</p>)}
         {task.error && <p className="error" role="alert">{tr(task.error)}</p>}
         <ProviderNote task={task}/>
         {again && <AgainButton run={again}/>}
       </div>
-      {task.result && task.state !== "completed" && <small className="conversation-response-state" role="status">{tr(stateLabel(task))}</small>}
-      {(task.result || children) && <div className="conversation-actions">
-        {task.result && <button aria-label={tr(copied ? "Kopiert" : "Antwort kopieren")} title={tr(copied ? "Kopiert" : "Antwort kopieren")} onClick={async () => {
-          try { await navigator.clipboard.writeText(task.result!); setCopied(true); setError(""); }
+      {words && task.state !== "completed" && <small className="conversation-response-state" role="status">{tr(stateLabel(task))}</small>}
+      {(words || children) && <div className="conversation-actions">
+        {words && <button aria-label={tr(copied ? "Kopiert" : "Antwort kopieren")} title={tr(copied ? "Kopiert" : "Antwort kopieren")} onClick={async () => {
+          try { await navigator.clipboard.writeText(words); setCopied(true); setError(""); }
           catch { setError(tr("Die Antwort konnte nicht in die Zwischenablage kopiert werden.")); }
         }}>{copied ? <Check size={15}/> : <Copy size={15}/>}</button>}
         {children}

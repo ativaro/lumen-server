@@ -158,3 +158,84 @@ def test_status_uses_worker_hold_not_api_environment_and_expires(monkeypatch):
     assert client.get('/api/photos/discover').json()['automatic']['paused'] is None
 
 
+
+
+def test_walk_analyzes_published_webp_in_one_isolated_model_process(monkeypatch, tmp_path):
+    client, user = account()
+    photos = [upload(client, private_owner(user), f"View-{i}.png") for i in range(3)]
+    # Always prepare independently of the number of available worker slots.
+    for photo in photos:
+        preview = client.post("/api/photos/" + photo["id"] + "/process", json={"request_id": str(uuid4())})
+        task_execution.execute(preview.json()["id"])
+    import os
+    from pathlib import Path
+    tool = Path(os.environ["LUMEN_PHOTO_AI_BIN"])
+    tool.write_text("""#!/bin/sh
+set -eu
+test "$1" = stream
+i=0
+while read -r photo; do
+    test -s "$2/analysis-source.png"
+    test ! -e "$2/original"
+    if cat /etc/passwd >/dev/null 2>&1; then exit 1; fi
+    i=$((i+1))
+    echo "$photo" '{"faces":[],"categories":[{"category":"pet","confidence":0.'"$i"'}]}'
+done
+""")
+    # The worker must not fetch the original bytes for the analysis.
+    with connection() as db:
+        db.execute("UPDATE files SET sha256=repeat('0',64) WHERE purpose='user'")
+    step()
+    assert [t["state"] for t in tasks()] == ["completed"], [(t["state"], t["error"]) for t in tasks()]
+    with connection() as db:
+        rows = db.execute("SELECT file_id,categories FROM photo_analysis").fetchall()
+        assert {str(r["file_id"]) for r in rows} == {p["id"] for p in photos}
+        assert sorted(r["categories"][0]["confidence"] for r in rows) == [0.1, 0.2, 0.3]
+
+
+def test_a_preview_stored_as_jpeg_is_analyzed_too():
+    """Previews were JPEG until November 2026 and are not made again; the analysis reads the preview."""
+    import hashlib
+    import io
+    from PIL import Image
+    from object_store import Objects, target
+    client, user = account()
+    photo = prepare(client, user)
+    picture, identity, place = io.BytesIO(), uuid4(), target(category="photos")
+    Image.new("RGB", (64, 48), "navy").save(picture, "JPEG")
+    Objects(place).put(str(identity), io.BytesIO(picture.getvalue()))
+    with connection() as db:
+        db.execute("INSERT INTO files(id,data_owner,author_id,name,mime,size,sha256,family,storage_target,purpose,saved_from) "
+                   "SELECT %s,data_owner,author_id,'preview.jpg','image/jpeg',%s,%s,%s,%s,'photo_preview',id FROM files WHERE id=%s",
+                   (identity, len(picture.getvalue()), hashlib.sha256(picture.getvalue()).hexdigest(), identity, place["id"], photo["id"]))
+        db.execute("UPDATE photos SET preview_id=%s WHERE file_id=%s", (identity, photo["id"]))
+    assert [task["kind"] for task in step()] == ["photo_analyze"]
+    with connection() as db:
+        assert db.execute("SELECT 1 FROM photo_analysis WHERE file_id=%s", (photo["id"],)).fetchone(), tasks()[-1]["error"]
+
+
+def test_one_photo_lane_keeps_walking_while_another_person_is_working():
+    other, _ = account()
+    job = other.post("/api/tasks", json={"kind": "assistant", "prompt": "Working", "idempotency_key": str(uuid4())})
+    job.raise_for_status()
+    with connection() as db:
+        db.execute("UPDATE tasks SET state='running',lease_until=now()+interval '1 hour' WHERE id=%s", (job.json()["id"],))
+    client, user = account()
+    photos = [upload(client, private_owner(user), f"Photo-{i}.png") for i in range(3)]
+    tick()
+    assert len(tasks()) == 1
+    first, = tasks()
+    # Another tick while it runs must not add any more lanes.
+    with connection() as db:
+        db.execute("UPDATE tasks SET state='running',lease_until=now()+interval '1 minute' WHERE id=%s", (first["id"],))
+    tick()
+    assert len(tasks()) == 1
+    with connection() as db:
+        db.execute("UPDATE tasks SET state='queued',lease_until=NULL WHERE id=%s", (first["id"],))
+    assert [t["kind"] for t in step()] == ["photo_process"]
+    assert [t["kind"] for t in step()] == ["photo_analyze"]
+    assert [t["state"] for t in tasks()] == ["completed", "completed"]
+    with connection() as db:
+        for table in ("photos", "photo_analysis"):
+            rows = db.execute(f"SELECT file_id FROM {table}").fetchall()
+            assert {str(r["file_id"]) for r in rows} == {p["id"] for p in photos}

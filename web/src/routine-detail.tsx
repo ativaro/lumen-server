@@ -2,20 +2,21 @@ import { useEffect, useState } from "react";
 import { ArrowLeft, Copy, Trash2 } from "lucide-react";
 import { api, needsAI, stateLabel, type Task } from "./api";
 import { Answer } from "./answer";
-import { ConnectAI, Shortened } from "./conversations";
+import { AgainButton, ConnectAI, Shortened, useRerun } from "./conversations";
 import { usedText } from "./automation-budget";
 import { tr, locale } from "./i18n";
 import { routineTime } from "./routine-words";
 import { eventOutcomes, isEvent, lookText, onNews, startLabel, type Action, type Routine } from "./routines";
 
 type Event = { id: number; at: string; event: string; outcome: string; data: unknown; task_state: string | null; task_waits_for_part?: boolean | null; task_error: string | null };
-type Run = { id: string; state: string; waits_for_part?: boolean; error: string | null; created: string; artifact_id: string | null; result: string; result_cut: boolean; engine_trace?: Task["engine_trace"] };
+type Run = { id: string; retry_revision?: number; arrivals?: string[]; state: string; waits_for_part?: boolean; error: string | null; created: string; artifact_id: string | null; result: string; result_cut: boolean; engine_trace?: Task["engine_trace"] };
 const ran = (event: Event) => event.outcome === "started" || event.outcome === "duplicate";
 
 /** One routine: what it received and did, its instruction, and for an event routine its connection. */
 export function RoutineDetail({ routine, action, reload, onBack, onEdit }: {
   routine: Routine; action: Action; reload: () => Promise<void>; onBack: () => void; onEdit: () => void;
 }) {
+  const retry = useRerun();
   const event = isEvent(routine);
   const [events, setEvents] = useState<Event[]>([]);
   const [runs, setRuns] = useState<Run[]>([]);
@@ -52,6 +53,7 @@ export function RoutineDetail({ routine, action, reload, onBack, onEdit }: {
     return () => clearInterval(timer);
   }, [routine.id, pending]);
   useEffect(() => { if (asked && !pending) void refresh().catch(() => undefined); }, [asked, pending]);
+  const again = (id: string, revision: number) => () => mutate(() => retry({ id, revision }));
   const run = (anyway: boolean) => mutate(async () => {
     const answer = await api<{ looking?: boolean }>(base + "/runs", { revision: routine.revision, idempotency_key: crypto.randomUUID(), anyway }, "POST");
     setAsked(!!answer.looking);
@@ -126,8 +128,11 @@ export function RoutineDetail({ routine, action, reload, onBack, onEdit }: {
               {runs.map(run => (
                 <article key={run.id}><div>
                   <time dateTime={run.created}>{new Date(run.created).toLocaleString(locale())}</time>
-                  <span><strong>{tr(stateLabel(run))}</strong>{run.error && <small>{tr(run.error)}</small>}</span>
+                  <span><strong>{tr(stateLabel(run))}</strong>{run.error && <small>{tr(run.error)}</small>}
+                    {run.arrivals?.map(line => <small key={line}>{tr(line)}</small>)}</span>
                   {needsAI(run) && <ConnectAI />}
+                  {routine.can_write && run.retry_revision != null &&
+                    <AgainButton run={again(run.id, run.retry_revision)} />}
                   {run.artifact_id && <a href={"/api/files/" + run.artifact_id + "/content"}>{tr("Ergebnis")}</a>}
                 </div>
                 {run.result && <section className="routine-answer"><Answer headings={3} text={run.result_cut ? run.result + " …" : run.result} /><Shortened task={run} /></section>}

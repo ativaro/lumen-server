@@ -37,6 +37,45 @@ fn number(value: &Value) -> Option<f64> {
         .as_f64()
         .or_else(|| value.as_str()?.trim().parse().ok())
 }
+pub(crate) const ANALYSIS_LIMITS: [u64; 2] = [1 << 20, 150];
+
+fn command(
+    launcher: &str,
+    dir: &str,
+    argv: &[&str],
+    mut env: Value,
+    read_only: &[&str],
+    limits: [u64; 3],
+) -> Command {
+    env["HOME"] = json!(dir);
+    env["LANG"] = json!("C.UTF-8");
+    let request = lumen_isolate::arguments(&json!({
+        "root": dir,"binary": argv[0],"argv": argv,"env": env,
+        "parent": std::process::id(),"chdir": true,
+        "limits": {"memory": limits[0], "file": limits[1], "cpu": limits[2]},
+        "scope": {"read_only": read_only},
+    }));
+    let mut child = Command::new(launcher);
+    child.args(request).env_clear();
+    child
+}
+
+pub(crate) fn model_command(
+    launcher: &str,
+    dir: &str,
+    mode: &str,
+    [ai, models, runtime]: [&str; 3],
+    limits: [u64; 2],
+) -> Command {
+    command(
+        launcher,
+        dir,
+        &[ai, mode, dir, models],
+        json!({"LUMEN_ONNX_RUNTIME": runtime, "ORT_DISABLE_TELEMETRY": "1"}),
+        &[models, runtime],
+        [6 << 30, limits[0], limits[1]],
+    )
+}
 struct Job<'a> {
     root: &'a Path,
     dir: &'a str,
@@ -49,7 +88,7 @@ impl Job<'_> {
         println!("{stage}");
         io::stdout().flush().map_err(|_| CONFIG)
     }
-    /// `isolated` without readable paths beside the job folder.
+    /// Launch only through the same isolated command, including a long-lived model.
     async fn native(
         &self,
         output: &str,
@@ -59,44 +98,27 @@ impl Job<'_> {
         seconds: u64,
         error: i32,
     ) -> Result<(), i32> {
-        self.isolated(output, argv, env, &[], limits, seconds, error)
-            .await
+        self.isolated(
+            output,
+            command(self.launcher, self.dir, argv, env, &[], limits),
+            seconds,
+            error,
+        )
+        .await
     }
-    /// A native program behind `isolate`: offline, restricted to this job folder (and reading
-    /// `read_only`) and bound to this process. `limits` are address space, file size and
-    /// processor seconds. Its standard output is the new file `output` in the job folder.
-    #[allow(clippy::too_many_arguments)]
     async fn isolated(
         &self,
         output: &str,
-        argv: &[&str],
-        env: Value,
-        read_only: &[&str],
-        limits: [u64; 3],
+        mut command: Command,
         seconds: u64,
         error: i32,
     ) -> Result<(), i32> {
-        let mut env = env;
-        env["HOME"] = json!(self.dir);
-        env["LANG"] = json!("C.UTF-8");
-        let request = lumen_isolate::arguments(&json!({
-            "root": self.dir,
-            "binary": argv[0],
-            "argv": argv,
-            "env": env,
-            "parent": std::process::id(),
-            "chdir": true,
-            "limits": {"memory": limits[0], "file": limits[1], "cpu": limits[2]},
-            "scope": {"read_only": read_only},
-        }));
         let log = OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(self.root.join(output))
             .map_err(|_| CONFIG)?;
-        let mut child = Command::new(self.launcher)
-            .args(request)
-            .env_clear()
+        let mut child = command
             .stdin(Stdio::null())
             .stdout(log)
             .stderr(Stdio::null())
@@ -137,11 +159,13 @@ impl Job<'_> {
         );
         self.isolated(
             output,
-            &[ai, command, self.dir, models],
-            // ONNX Runtime 1.30 otherwise keeps a device identifier and an upload queue in HOME.
-            json!({"LUMEN_ONNX_RUNTIME": runtime, "ORT_DISABLE_TELEMETRY": "1"}),
-            &[models, runtime],
-            [6 << 30, limits[0], limits[1]],
+            model_command(
+                self.launcher,
+                self.dir,
+                command,
+                [ai, models, runtime],
+                limits,
+            ),
             seconds,
             error,
         )
@@ -305,7 +329,24 @@ impl Job<'_> {
         );
         std::fs::write(self.root.join("preview-source.json"), metadata).map_err(|_| 10)
     }
+    // A broken tag must never cost the photo its preview. Keep the child report
+    // separate from the renderer, including for formats it never sees (RAW, video).
+    async fn metadata(&self) -> Value {
+        let key = "capture.json";
+        if self.raster(key, "metadata", 10).await.is_ok()
+            && let Ok(input) = report(&self.root.join(key), 16384)
+            && let Ok(Value::Object(fields)) = serde_json::from_reader(input)
+        {
+            return Value::Object(fields);
+        }
+        json!({})
+    }
+
     async fn work(&self) -> Result<(), i32> {
+        if self.kind == "metadata" {
+            println!("result:{}", self.metadata().await);
+            return Ok(());
+        }
         let media = program("LUMEN_PHOTO_BIN")?;
         let dir = self.dir;
         if matches!(self.kind, "analysis" | "enhanced") {
@@ -317,12 +358,16 @@ impl Job<'_> {
                 _ => "LUMEN_PHOTO_EDIT_MODELS",
             })?;
         }
-        if self.kind == "analysis" {
+        if matches!(self.kind, "analysis" | "analysis-source") {
             // Faces (dlib) and categories (SigLIP 2 image encoder on ONNX Runtime) of the raster.
             self.stage("analysis_source")?;
             self.raster("decode.log", "analysis", 16).await?;
+            if self.kind == "analysis-source" {
+                println!("result:{{}}");
+                return Ok(());
+            }
             self.stage("analysis")?;
-            let limits = [1 << 20, 150];
+            let limits = ANALYSIS_LIMITS;
             self.models(
                 "result.json",
                 "analysis",
@@ -338,6 +383,7 @@ impl Job<'_> {
             println!("result:{data}");
             return Ok(());
         }
+        let mut delivered = false;
         if matches!(self.kind, "edit" | "enhanced") {
             self.stage("edit_source")?;
             self.raster("decode.log", "edit", 10).await?;
@@ -345,6 +391,14 @@ impl Job<'_> {
             self.stage("preview_source")?;
             if self.mime.starts_with("video/") {
                 self.video().await?;
+            } else if self.kind == "preview"
+                && matches!(self.mime, "image/jpeg" | "image/heic" | "image/heif")
+            {
+                self.raster("display.json", "display", 10).await?;
+                delivered = std::fs::metadata(self.root.join("display.json"))
+                    .map_err(|_| 15)?
+                    .len()
+                    > 0;
             } else {
                 self.raster("decode.log", "preview", 10).await?;
             }
@@ -384,8 +438,10 @@ impl Job<'_> {
             8
         };
         self.stage("render")?;
-        let render = self
-            .native(
+        let render = if delivered {
+            Ok(())
+        } else {
+            self.native(
                 "metadata.json",
                 &[media, &format!("{dir}/{source}"), dir],
                 json!({"GOMAXPROCS": "2", "GOMEMLIMIT": "512MiB"}),
@@ -393,13 +449,21 @@ impl Job<'_> {
                 90,
                 12,
             )
-            .await;
+            .await
+        };
         if render == Err(124) {
             return Err(124);
         }
-        let file = report(&self.root.join("metadata.json"), 16384)?;
+        let file = report(
+            &self.root.join(if delivered {
+                "display.json"
+            } else {
+                "metadata.json"
+            }),
+            16384,
+        )?;
         let parsed = serde_json::from_reader(file);
-        let v: serde_json::Value = match (parsed, render) {
+        let mut v: serde_json::Value = match (parsed, render) {
             (Ok(value), _) => value,
             (Err(_), Err(12)) => serde_json::Value::Null,
             _ => return Err(15),
@@ -434,9 +498,26 @@ impl Job<'_> {
         {
             return Err(15);
         }
+        let capture = self.metadata().await;
+        for key in [
+            "captured_local",
+            "captured_utc",
+            "latitude",
+            "longitude",
+            "make",
+            "model",
+        ] {
+            if let Some(value) = capture.get(key) {
+                v[key] = value.clone();
+            } else if let Some(fields) = v.as_object_mut() {
+                fields.remove(key);
+            }
+        }
         println!("result:{v}");
         self.stage("delivery")?;
-        self.raster("delivery.log", "delivery", 13).await?;
+        if !delivered {
+            self.raster("delivery.log", "delivery", 13).await?;
+        }
         if self.kind == "ocr" {
             // Offline Tesseract with bounded CPU and memory.
             let ocr = program("LUMEN_PHOTO_OCR_BIN")?;
@@ -477,7 +558,7 @@ pub async fn run(args: &[String]) -> Result<(), i32> {
     if !root.is_absolute()
         || !matches!(
             kind.as_str(),
-            "preview" | "edit" | "enhanced" | "ocr" | "analysis"
+            "preview" | "edit" | "enhanced" | "ocr" | "analysis" | "analysis-source" | "metadata"
         )
         || !super::photo_catalog::FORMATS.iter().any(|v| v.1 == mime)
             && !super::photo_catalog::ALIASES.iter().any(|v| v.0 == mime)

@@ -555,12 +555,12 @@ pub(crate) async fn shown(
     visible: bool,
 ) -> Result<(), ApiError> {
     let seen: Vec<i64> = match tx.session.device {
-        Device::Mobile(phone) => sqlx::query_scalar("UPDATE notifications n SET read=true,push_pending=false FROM tasks t WHERE t.id=ANY($1) AND coalesce((t.engine_trace->>'asked_on')::uuid,t.tool_device_id)=$2 AND t.state IN ('completed','failed','interrupted','waiting_approval') AND n.task_id=t.id AND n.user_id=lumen_uid() AND NOT n.read AND n.source_key IN ('task-result:'||t.id,'task-approval:'||t.id,'task-problem:'||t.id) RETURNING n.id")
+        Device::Mobile(phone) => sqlx::query_scalar("UPDATE notifications n SET read=true,push_pending=false FROM tasks t WHERE t.id=ANY($1) AND coalesce((t.engine_trace->>'asked_on')::uuid,t.tool_device_id)=$2 AND t.state IN ('completed','failed','interrupted','waiting_approval') AND n.task_id=t.id AND n.user_id=lumen_uid() AND NOT n.read AND n.source_key IN ('task-result:'||t.id,'task-approval:'||t.id,'task-problem:'||t.id,'task-problem:'||t.routine_id||':'||(t.engine_trace#>>'{arrived,from}')) RETURNING n.id")
             .bind(tasks)
             .bind(phone)
             .fetch_all(tx.connection())
             .await?,
-        Device::Browser if visible => sqlx::query_scalar(concat!("UPDATE notifications n SET read=true,push_pending=false FROM tasks t WHERE t.id=ANY($1) AND t.state IN ('completed','failed','interrupted','waiting_approval') AND n.task_id=t.id AND n.user_id=lumen_uid() AND NOT n.read AND n.source_key IN ('task-result:'||t.id,'task-approval:'||t.id,'task-problem:'||t.id) AND ", crate::notification_delivery::asked_in_browser!("n.task_id"), " AND NOT (n.push_pending AND ", crate::notification_delivery::also_phones!("n"), ") RETURNING n.id"))
+        Device::Browser if visible => sqlx::query_scalar(concat!("UPDATE notifications n SET read=true,push_pending=false FROM tasks t WHERE t.id=ANY($1) AND t.state IN ('completed','failed','interrupted','waiting_approval') AND n.task_id=t.id AND n.user_id=lumen_uid() AND NOT n.read AND n.source_key IN ('task-result:'||t.id,'task-approval:'||t.id,'task-problem:'||t.id,'task-problem:'||t.routine_id||':'||(t.engine_trace#>>'{arrived,from}')) AND ", crate::notification_delivery::asked_in_browser!("n.task_id"), " AND NOT (n.push_pending AND ", crate::notification_delivery::also_phones!("n"), ") RETURNING n.id"))
             .bind(tasks)
             .fetch_all(tx.connection())
             .await?,

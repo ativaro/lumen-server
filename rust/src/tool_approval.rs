@@ -601,7 +601,11 @@ pub async fn reply(
     if ended {
         crate::acts::over(&mut tx, Some(task)).await?;
     }
+    let actor = tx.session.id;
     tx.commit().await?;
+    if name == crate::own_computer::HAND_OVER && !answer.allow {
+        crate::own_computer::close_browser(task, actor, &row.0["conversation_id"]).await;
+    }
     result["state"] = json!(outcome);
     Ok(Json(result))
 }
@@ -613,9 +617,9 @@ pub(crate) async fn expire(db: &Database) -> Result<usize, ApiError> {
     let mut count = 0;
     for (id, actor) in due {
         let mut tx = db.mcp_actor(actor).await?;
-        let closed:Option<(Uuid,i32)>=sqlx::query_as(concat!("UPDATE assistant_tool_calls c SET decision_state='expired' FROM tasks t WHERE c.id=$1 AND t.id=c.task_id AND c.actor_id=lumen_uid() AND c.decision_state='pending' AND (c.decision_expires<=clock_timestamp() OR t.state IN ('completed','failed','cancelled','interrupted') AND NOT (", crate::access::outlives!("$2"), ")) RETURNING c.task_id,c.decision_generation"))
+        let closed:Option<(Uuid,i32,String,Uuid)>=sqlx::query_as(concat!("UPDATE assistant_tool_calls c SET decision_state='expired' FROM tasks t WHERE c.id=$1 AND t.id=c.task_id AND c.actor_id=lumen_uid() AND c.decision_state='pending' AND (c.decision_expires<=clock_timestamp() OR t.state IN ('completed','failed','cancelled','interrupted') AND NOT (", crate::access::outlives!("$2"), ")) RETURNING c.task_id,c.decision_generation,c.name,t.conversation_id"))
             .bind(id).bind(crate::tool_contract::on_yes()).fetch_optional(tx.connection()).await?;
-        if let Some((task, generation)) = closed {
+        if let Some((task, generation, ..)) = closed {
             crate::service_decision::resume(
                 &mut tx,
                 &json!({"task_id":task,"task_generation":generation}),
@@ -624,6 +628,11 @@ pub(crate) async fn expire(db: &Database) -> Result<usize, ApiError> {
             count += 1;
         }
         tx.commit().await?;
+        if let Some((task, _, name, conversation)) = closed
+            && name == crate::own_computer::HAND_OVER
+        {
+            crate::own_computer::close_browser(task, actor, &json!(conversation)).await;
+        }
     }
     Ok(count)
 }

@@ -47,12 +47,17 @@ function putPart(url: string, part: Blob, sent: (bytes: number) => void, signal?
   });
 }
 
+/** Transfers that ask whether their file is there already: the same bytes go one after the other, so that of two
+ *  like files in one go the second is told. */
+const asking = new Map<string, Promise<void>>();
+
 /** `signal` calls the upload off: what the server holds of it is let go (it is not left to be gone on with), and
  *  nothing is finished. Once the last part is there and the file is being finished, it is no more called off.
- *  `numbered`: where the name is taken the file goes in with a number to it, "plan (2).txt", instead of being refused. */
+ *  `numbered`: where the name is taken the file goes in with a number to it, "plan (2).txt", instead of being refused.
+ *  `unlessThere` (Photos): where the photo library holds these bytes already, nothing goes over and `null` comes back. */
 export async function uploadDrive<T>(file: File, account: string, folder: string | null,
   previous: {id: string; revision: number} | undefined, progress: (done: number, total: number) => void,
-  signal?: AbortSignal, numbered?: true): Promise<T> {
+  signal?: AbortSignal, numbered?: true, unlessThere?: true): Promise<T> {
   const lifetime = accountSignal(null, account);
   signal = accountSignal(signal, account);
   signal.throwIfAborted();
@@ -72,35 +77,44 @@ export async function uploadDrive<T>(file: File, account: string, folder: string
   let requestId = localStorage.getItem(pendingKey);
   if (!requestId) { requestId = crypto.randomUUID(); localStorage.setItem(pendingKey, requestId); }
 
-  let state: State, session: string | undefined;
-  try {
-    state = await api<State>("/drive/uploads/" + requestId, {
-      folder, name: file.name, size: file.size, sha256,
-      mime: /^[\w.+-]+\/[\w.+-]+$/.test(file.type) ? file.type : "application/octet-stream",
-      replaces: previous?.id ?? null, revision: previous?.revision ?? null, numbered,
-    }, undefined, signal);
-    session = state.id;
-    // All of it only once the server has said so: until then it can still be called off.
-    const told = (bytes: number) => progress(Math.min(bytes, Math.floor(file.size * .99)), file.size);
-    while (state.offset < file.size) {
-      const from = state.offset, end = Math.min(from + chunkSize, file.size);
-      told(from);
-      signal?.throwIfAborted();
-      state = await putPart(`/api/drive/uploads/${state.id}?offset=${from}`,
-        file.slice(from, end), sent => told(from + sent), signal);
-      if (state.offset !== end) throw new Error(tr("Ungültiger Übertragungsstand."));
-    }
-    signal?.throwIfAborted();
-  } catch (error) {
-    // Called off: the part that is there is of no use to anyone. Without an answer from the server it stays, and the
-    // same file goes on from it.
-    if (signal.aborted && !lifetime.aborted && session && await letGo(session, lifetime)) localStorage.removeItem(pendingKey);
-    throw error;
+  let free = () => {};
+  if (unlessThere) {
+    while (asking.has(sha256)) await asking.get(sha256);
+    asking.set(sha256, new Promise<void>(done => free = () => { asking.delete(sha256); done(); }));
   }
-  progress(file.size, file.size);
-  const saved = await api<T>(`/drive/uploads/${state.id}/finish`, {}, undefined, lifetime);
-  localStorage.removeItem(pendingKey);
-  return saved;
+  try {
+    let state: State, session: string | undefined;
+    try {
+      state = await api<State>("/drive/uploads/" + requestId, {
+        folder, name: file.name, size: file.size, sha256,
+        mime: /^[\w.+-]+\/[\w.+-]+$/.test(file.type) ? file.type : "application/octet-stream",
+        replaces: previous?.id ?? null, revision: previous?.revision ?? null, numbered, unless_there: unlessThere,
+      }, undefined, signal);
+      if ("existing" in state) { localStorage.removeItem(pendingKey); return null as T; }
+      session = state.id;
+      // All of it only once the server has said so: until then it can still be called off.
+      const told = (bytes: number) => progress(Math.min(bytes, Math.floor(file.size * .99)), file.size);
+      while (state.offset < file.size) {
+        const from = state.offset, end = Math.min(from + chunkSize, file.size);
+        told(from);
+        signal?.throwIfAborted();
+        state = await putPart(`/api/drive/uploads/${state.id}?offset=${from}`,
+          file.slice(from, end), sent => told(from + sent), signal);
+        if (state.offset !== end) throw new Error(tr("Ungültiger Übertragungsstand."));
+      }
+      signal?.throwIfAborted();
+    } catch (error) {
+      // Called off: the part that is there is of no use to anyone. Without an answer from the server it stays, and the
+      // same file goes on from it.
+      if (signal.aborted && !lifetime.aborted && session && await letGo(session, lifetime)) localStorage.removeItem(pendingKey);
+      throw error;
+    }
+    progress(file.size, file.size);
+    // The server reads and writes the whole file before it answers: the usual time, and a second more for each MB.
+    const saved = await api<T>(`/drive/uploads/${state.id}/finish`, {}, undefined, lifetime, {wait: 30000 + Math.floor(file.size / 1000)});
+    localStorage.removeItem(pendingKey);
+    return saved;
+  } finally { free(); }
 }
 
 /** One file of a chosen folder, with the folder names leading to it (the chosen folder first). */
@@ -126,4 +140,40 @@ export async function droppedTree(entries: FileSystemEntry[]): Promise<TreeFile[
   }
   for (const entry of entries) await walk(entry, []);
   return found;
+}
+
+type Place = {id: string | null; fresh: boolean};
+export type KnownFolder = {id: string; name: string; parent_id: string | null; trashed?: boolean; shared_with_me?: boolean};
+
+/** Where the files of a tree go, below `base`: a folder of `known` is used again, a missing one is made once, and one
+ *  made elsewhere meanwhile is taken. A forbidden one (403) fails its files without asking again; after any other
+ *  refusal the next file asks anew. */
+export function folderPlaces(base: string | null, known: KnownFolder[]) {
+  const places = new Map<string, Promise<Place>>();
+  const place = (names: string[]): Promise<Place> => {
+    if (!names.length) return Promise.resolve({id: base, fresh: false});
+    const key = names.join("/");
+    let found = places.get(key);
+    if (!found) {
+      found = place(names.slice(0, -1)).then(async parent => {
+        const name = names[names.length - 1].trim();
+        const among = () => known.find(f => !f.trashed && f.name === name && (f.parent_id ?? null) === parent.id && (parent.id !== null || !f.shared_with_me));
+        const old = parent.fresh ? undefined : among();
+        if (old) return {id: old.id, fresh: false};
+        try { return {id: (await api<{id: string}>("/file-folders", {name, parent_id: parent.id})).id, fresh: true}; }
+        catch (error) {
+          if ((error as {status?: number}).status !== 409) throw error;
+          // The name is taken: another window or device made it since the list was read.
+          known = await api<KnownFolder[]>("/file-folders");
+          const made = among();
+          if (!made) throw error;
+          return {id: made.id, fresh: false};
+        }
+      });
+      places.set(key, found);
+      found.catch(error => { if (error.status !== 403) places.delete(key); });
+    }
+    return found;
+  };
+  return place;
 }

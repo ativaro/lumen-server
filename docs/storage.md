@@ -127,13 +127,13 @@ Access keys are encrypted with the existing server secret and never returned thr
 
 The external backup connection provides the [restic REST protocol](https://restic.readthedocs.io/en/stable/100_references.html#rest-backend). The desktop keeps its previous device credentials. S3 keys do not leave the server. Deleting stays limited to restic locks, existing backup blocks cannot be overwritten. `LUMEN_BACKUP_QUOTA_BYTES` applies per device repository, by default 100 GiB.
 
-Files have no per-account quota by default. To set one, give `LUMEN_USER_QUOTA_BYTES` (in bytes) to both `api` and `worker`; with Docker, add it to `environment` of both in [`compose.override.yaml`](server-updates.md#your-own-composeoverrideyaml). The storage target's budget and the disk reserve apply independently.
+Files have no per-account quota by default. To set one, give `LUMEN_USER_QUOTA_BYTES` (in bytes) to both `api` and `worker`; with Docker, add it to `environment` of both in [`compose.override.yaml`](server-updates.md#your-own-composeoverrideyaml). A storage target's budget, where one is set, and the disk reserve apply independently.
 
-Direct file uploads stay limited to 64 MiB and backup blocks to 128 MiB. Larger Drive files use the resumable upload in chunks of up to 4 MiB; the logical file limit and the shared intermediate and target storage budget continue to apply. S3 reads are done by ranges: at first and after a position jump 1 MiB, during continuous reading 2 and then 4 MiB. The retained range cache is limited to 4 MiB per stream; transport and caller buffers come on top. The object is not fully loaded into temporary storage for this. The storage assignment itself activates no background sync and no
+Direct file uploads stay limited to 64 MiB and backup blocks to 128 MiB. Larger Drive files use the resumable upload in chunks of up to 4 MiB; a file is limited by free space, a set quota and a set budget, and on S3 to 312 GiB (multipart parts of at most 32 MiB). S3 reads are done by ranges: at first and after a position jump 1 MiB, during continuous reading 2 and then 4 MiB. The retained range cache is limited to 4 MiB per stream; transport and caller buffers come on top. The object is not fully loaded into temporary storage for this. The storage assignment itself activates no background sync and no
 automatic migration of existing data. The separately set up Drive synchronization
 remains its own [contract](drive-sync.md).
 
-**For disaster recovery, PostgreSQL including the object catalog, LUMEN_SECRET_KEY and the stored files belong together.** The [server backup](server-recovery.md) saves all of them; the files of S3 and folder targets only for a destination that has them switched on. After a restore of such a snapshot those targets keep their files on the new server and nothing is written to the bucket or folder they came from; [server recovery](server-recovery.md) says when a target comes back as it was instead. A backup made by other means must include external folders and buckets, and restoring it needs the same targets, markers and approvals. External object files are not a restic file system folder that can be read on its own; the server provides them based on the database catalog.
+**For disaster recovery, PostgreSQL including the object catalog, LUMEN_SECRET_KEY and the stored files belong together.** The [server backup](server-recovery.md) saves all of them; the files of S3 and folder targets only for a destination that has them switched on. After a restore of such a snapshot those targets keep their files on the new server and nothing is written to the bucket or folder they came from; [server recovery](server-recovery.md) says when a target comes back as it was instead. Server backups omit `.env`, so reapply `LUMEN_STORAGE_ROOTS` for NAS folders and `LUMEN_STORAGE_S3_ORIGINS` for buckets on the new server wherever the original storage remains in use. A backup made by other means must include external folders and buckets, and restoring it needs the same targets, markers and approvals. External object files are not a restic file system folder that can be read on its own; the server provides them based on the database catalog.
 
 ## Check
 
@@ -197,12 +197,15 @@ Old Drive objects are marked for deletion only after a successful switch;
 database vault bytes are removed in the same transaction. Old database pages
 can continue to take up space until PostgreSQL cleanup.
 
-Per target: 100 GiB budget and, as the default free reserve, a tenth of the disk, at least 2 GiB and at most 10 GiB.
-Both are adjustable in
-the UI. Warning from 80 % of budget; when the limits are reached, writing pauses. Data already
-readable stays reachable. S3 offers only budget control, no assured
+The server's own disk has no budget, and a new mounted folder is set up without one: the free space, less a
+reserve, is the only brake. A new S3 destination is set up with a proposed budget of 100 GiB, because foreign storage can cost
+money. A budget can be set or removed for every destination in the UI; an empty field means none. The default
+free reserve is a tenth of the disk, at least 2 GiB and at most 10 GiB, and adjustable there too.
+An existing server's own disk that still carried the former preset of exactly 100 GiB has no budget after the
+update; every other value stays. Warning from 80 % of a set budget; when the limits are reached, writing
+pauses. Data already readable stays reachable. S3 offers only budget control, no assured
 physical free space measurement. Failing targets never get a local replacement.
-Persisted upload reservations count toward the budget, even after a crash; a
+Persisted upload reservations count toward a set budget, even after a crash; a
 repetition of the same object is safe. Unknown leftover objects are not
 deleted on suspicion.
 
@@ -223,10 +226,11 @@ even if the final file target is external; there is no local replacement
 for a failed target. Admission reserves the whole file size across
 all accounts/devices. Before every chunk, budget and remaining
 reservations are checked again against the free space on **this actual
-file system**. Admission and write operations are serialized per server/file system.
+file system**. Admission and the taking of room on the destination are serialized per server/file system.
 Independent third-party programs can still consume free space.
 
-- `LUMEN_DRIVE_STAGE_BUDGET_BYTES`: at most 10 GiB of active transfers in total.
+- `LUMEN_DRIVE_STAGE_BUDGET_BYTES`: limits the size of all open transfers together. Unset by default: only
+  the free space counts.
 - `LUMEN_DRIVE_STAGE_RESERVE_BYTES` and `LUMEN_DRIVE_STAGE_RESERVE_PERCENT`: what
   stays free, in bytes and in percent of the actual file system capacity; the larger
   of the two applies.
@@ -244,6 +248,14 @@ possible after space has been freed, cancel/completion release the reservation.
 Existing unfinished uploads are not deleted because of new limits. A
 crash after writing the file and before confirming the offset can conservatively reserve
 more space for a short time; no data is discarded for this.
+
+While a transfer is finished the server holds the file twice, in the staging folder and on the destination.
+Where the destination is a disk of the server, a transfer that would leave no room for its own second copy is
+refused before its first byte. Finishing a large file reads it several times and has no time limit of its own.
+The disk gives the copy its whole room at once, so other transfers and saves go on meanwhile; on a mounted
+folder that cannot (some network shares) they wait at most six seconds and then answer "busy". The same holds
+for the next save of the same owner, or in the same shared project, until the file is finished. Up to four
+transfers are finished at once.
 
 One buffered HTTP upload at a time (further ones receive 503), max. 180 seconds.
 Docker logs: 3 × 10 MB per service. Memory ceilings API 1 GiB and worker 4 GiB can be

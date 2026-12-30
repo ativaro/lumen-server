@@ -27,6 +27,10 @@ pub(crate) const UNAVAILABLE: ApiError = ApiError(
 );
 const MISSING: ApiError = ApiError(StatusCode::NOT_FOUND, "Datei nicht erreichbar.");
 
+/// `storage_targets.budget_bytes` of a destination without a budget (migration 509): 8388607 GiB, the largest the
+/// form of the earlier version takes. Whoever has no budget adds nothing up.
+pub(crate) const NO_BUDGET: i64 = 8_388_607 << 30;
+
 /// What stays free on a disk of `total` bytes, for everything that writes: a tenth, at least 2 GiB and at most
 /// 10 GiB. What the administration set holds instead: bytes and percent, the larger of the two. 10 GiB with 10 percent
 /// is what every storage destination (migration 061) and deployment starts with and is no setting; a fixed 10 GiB is

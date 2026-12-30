@@ -1,3 +1,4 @@
+import { useRunningAnswer } from "./running-answer";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   Play,
@@ -42,12 +43,12 @@ function origin(task: Task) {
         ? "Gespräch"
         : "Einzelauftrag";
 }
-function statusDetail(task: Task) {
+function statusDetail(task: Task, words?: string | null) {
   switch (task.state) {
     case "queued":
       return waitsForProvider(task) ? "Wartet auf das Modell" : "Startet automatisch.";
     case "running":
-      return task.result
+      return words
         ? "Lumen arbeitet. Das bisherige Ergebnis wird laufend aktualisiert."
         : "Der Server verarbeitet den Auftrag.";
     case "waiting_device":
@@ -99,6 +100,7 @@ export function TaskCenter({
   loadMore?: () => void;
   children: ReactNode;
 }) {
+  const { result: words, updated } = useRunningAnswer(selected?.id ?? "", selected?.state ?? "", selected?.result);
   const [filter, setFilter] = useState("all"),
     [source, setSource] = useState("all"),
     [query, setQuery] = useState("");
@@ -365,7 +367,7 @@ export function TaskCenter({
               {["running", "device_running"].includes(selected.state) && (
                 <LoaderCircle className="spin" size={17} />
               )}{" "}
-              {tr(statusDetail(selected))}
+              {tr(statusDetail(selected, words))}
             </p>
             <div className="task-primary-actions">
               {selected.kind === "compose_pdf" && <button onClick={() => openSource("translate")}>{tr("Lumen Compose öffnen")}</button>}
@@ -419,7 +421,7 @@ export function TaskCenter({
               </div>
               <div>
                 <dt>{tr("Letzte Aktivität")}</dt>
-                <dd>{time(selected.updated)}</dd>
+                <dd>{time(updated ?? selected.updated)}</dd>
               </div>
             </dl>
             {selected.delegated_by && (
@@ -491,7 +493,7 @@ export function TaskCenter({
                 </p>
               ))}
             </details>
-            {selected.result && (
+            {words && (
               <>
                 <h3>
                   {tr(
@@ -500,7 +502,7 @@ export function TaskCenter({
                       : "Bisheriges Ergebnis",
                   )}
                 </h3>
-                <Answer key={selected.id} text={selected.result} />
+                <Answer key={selected.id} text={words} />
               </>
             )}
             {selected.kind === "speech" &&

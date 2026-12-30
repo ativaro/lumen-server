@@ -2,7 +2,7 @@ async page=>{
  const origin=new URL(page.url()).origin;
  if(!/^http:\/\/127\.0\.0\.1:\d+$/.test(origin))throw Error('Loopback fixture required');
  page.setDefaultTimeout(10000);
- await page.route('**/api/**',route=>route.fulfill({json:new URL(route.request().url()).pathname.endsWith('/history')?[{id:'old',prompt:'Frühere Frage',result:'Absatz zum Lesen.\n\n'.repeat(80),state:'completed'}]:['/tools','/proposals'].some(s=>new URL(route.request().url()).pathname.endsWith(s))?[]:{items:[],changes:[],sources:[],events:[]}}));
+ await page.route('**/api/**',route=>route.fulfill({json:new URL(route.request().url()).pathname.endsWith('/history')?[{id:'old',prompt:'Frühere Frage',result:'Absatz zum Lesen.\n\n'.repeat(80),state:'completed'}]:['/tools','/proposals','/acts'].some(s=>new URL(route.request().url()).pathname.endsWith(s))?[]:{items:[],changes:[],sources:[],events:[]}}));
  await page.goto(origin+'/tests/chat-scroll.html?app=conversations');
  await page.locator('.conversation-current-turn').waitFor();
  const instance=await page.locator('[data-instance]').getAttribute('data-instance');

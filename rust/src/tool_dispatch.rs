@@ -246,6 +246,10 @@ fn resource(name: &str) -> Option<&'static str> {
     })
 }
 
+fn already_written(receipt: &Value) -> Value {
+    json!({"error":format!("Das wurde schon geschrieben: dieselbe Änderung mit denselben Angaben steht unter dem Beleg {}. Sie wurde nicht noch einmal ausgeführt. Prüfe das Ergebnis dieses Belegs (lumen_conversation_read, view=call), oder ändere die Angaben, wenn etwas anderes gemeint ist.", receipt.as_str().unwrap_or("")),"error_code":"already_written","call":receipt})
+}
+
 /// The answer to a call that equals one whose outcome is unclear.
 fn unclear(name: &str, arguments: &Value, receipt: &Value) -> Value {
     let receipt = receipt.as_str().unwrap_or("");
@@ -1592,6 +1596,20 @@ impl Tools {
                 Err(ENDED)
             };
         }
+        if !tool_contract::repeatable(name)
+            && let Some((receipt, uncertain)) =
+                crate::taskexec_resume::prior_write(&mut tx, self.task, name, arguments, None)
+                    .await?
+            // What went out through a command or to a program of hers may well be meant again: only unclear is held.
+            && (uncertain || spec["external"] != true)
+        {
+            let answer = if uncertain {
+                unclear(name, arguments, &receipt)
+            } else {
+                already_written(&receipt)
+            };
+            return Ok((answer, None));
+        }
         tx.commit().await?;
         // A script's call is named by its command and itself, so a later listener reads back the same receipt.
         let call = script.map_or_else(
@@ -1639,10 +1657,7 @@ impl Tools {
                 && row["state"] == "completed"
                 && row["unsent"] != true
             {
-                return Ok((
-                    json!({"error":format!("Das wurde schon geschrieben: dieselbe Änderung mit denselben Angaben steht unter dem Beleg {}. Sie wurde nicht noch einmal ausgeführt. Prüfe das Ergebnis dieses Belegs (lumen_conversation_read, view=call), oder ändere die Angaben, wenn etwas anderes gemeint ist.", row["id"].as_str().unwrap_or("")),"error_code":"already_written","call":row["id"]}),
-                    None,
-                ));
+                return Ok((already_written(&row["id"]), None));
             }
             if crate::taskexec_resume::repeats(&carried, row, name, arguments) {
                 let id = row["id"].as_str().unwrap_or_default().to_owned();

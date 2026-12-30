@@ -1,14 +1,15 @@
 //! Lumen's own PDF object reader: syntax, filters and file structure (PDF Reference 1.7, chapter 3).
 //! Unsupported features are errors, never a request to repair or guess the file.
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 
 pub const MAX_FILE: usize = 512 * 1024 * 1024;
 pub const MAX_STREAM: usize = 64 * 1024 * 1024;
 pub const MAX_OBJECTS: i64 = 200_000;
-const MAX_DEPTH: usize = 64;
-const MAX_ITEMS: usize = 1_000_000;
+pub(crate) const MAX_DEPTH: usize = 64;
+pub(crate) const MAX_ANNOTATIONS: usize = 10_000;
+pub(crate) const MAX_ITEMS: usize = 1_000_000;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Error {
@@ -990,6 +991,7 @@ pub struct Document {
     cache: RefCell<HashMap<Ref, Value>>,
     active: RefCell<HashSet<Ref>>,
     object_streams: RefCell<HashMap<i64, Rc<ObjectStream>>>,
+    pub(crate) field_children: OnceCell<Option<HashSet<*const Dict>>>,
     decoded_size: Cell<usize>,
     security: Option<crate::security::Security>,
     pub trailer: Dict,
@@ -1066,6 +1068,7 @@ impl Document {
             cache: RefCell::new(HashMap::new()),
             active: RefCell::new(HashSet::new()),
             object_streams: RefCell::new(HashMap::new()),
+            field_children: OnceCell::new(),
             decoded_size: Cell::new(0),
             security: None,
             trailer: Dict::new(),
@@ -1493,6 +1496,29 @@ impl Document {
             MAX_OBJECTS,
         )
         .map(|_| ())
+    }
+
+    pub(crate) fn entry(&self, dict: &Dict, key: &str) -> Outcome<Value> {
+        self.resolve(dict.get(key).unwrap_or(&Value::Null))
+    }
+
+    /// The normal appearance can be a stream or one stream per state.
+    pub(crate) fn normal_appearance(&self, note: &Dict) -> Outcome<Value> {
+        match self.entry(note, "AP")? {
+            Value::Dict(ap) => self.entry(&ap, "N"),
+            _ => Ok(Value::Null),
+        }
+    }
+
+    pub(crate) fn appearance(&self, note: &Dict) -> Outcome<Value> {
+        let normal = self.normal_appearance(note)?;
+        if let Value::Dict(states) = normal {
+            return match note.get("AS").and_then(Value::name) {
+                Some(chosen) => self.entry(&states, chosen),
+                None => Ok(Value::Null),
+            };
+        }
+        Ok(normal)
     }
 
     /// The object a reference points to; any other value is returned as it is.
@@ -1940,6 +1966,30 @@ pub(crate) fn assemble(objects: &[String]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shared_widget_appearance_is_decoded_once_per_page() {
+        let look = "BT /F1 12 Tf 0 4 Td (visible) Tj ET";
+        let data = assemble(&[
+            "<< /Type /Catalog /Pages 2 0 R >>".into(),
+            "<< /Type /Pages /Count 1 /Kids [3 0 R] >>".into(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /Font << /F1 4 0 R >> >> /Annots [5 0 R 6 0 R] >>".into(),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into(),
+            "<< /Subtype /Widget /FT /Tx /Rect [10 20 120 40] /V (one) /AP << /N 7 0 R >> >>".into(),
+            "<< /Subtype /Widget /FT /Tx /Rect [10 80 120 100] /V (two) /AP << /N 7 0 R >> >>".into(),
+            format!("<< /Subtype /Form /BBox [0 0 110 20] /Length {} >>\nstream\n{look}\nendstream",look.len()),
+        ]);
+        let doc = Document::new(data).unwrap();
+        let before = doc.decoded_size.get();
+        let text = crate::blocks::pdf_text(&doc, 0).unwrap().text;
+        assert_eq!(
+            text.matches("visible").count(),
+            2,
+            "{text:?} {}",
+            doc.decoded_size.get() - before
+        );
+        assert_eq!(doc.decoded_size.get() - before, look.len());
+    }
 
     fn read(text: &[u8]) -> Value {
         Syntax::new(text, 0).value().unwrap()

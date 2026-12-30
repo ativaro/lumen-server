@@ -19,40 +19,61 @@ pub(crate) async fn prepare(
     let Some(source) = db.document_input(file_id, offset).await? else {
         return Ok(json!({"prepared":false}));
     };
-    let reading = document_source::capability(&source.row);
+    let mut reading = document_source::capability(&source.row);
+    // Old preparations carry no information about form fields. Inspect the verified
+    // original once behind the reader sandbox, without rendering or recognising pages.
+    let (offset, bookmark) = if source.check_form {
+        reading.format = "pdf-forms";
+        (0, None)
+    } else {
+        (offset as u64, source.resume.clone())
+    };
     let result = document_source::extract(
         db,
         source.location.clone(),
         &source.row,
         &reading,
-        offset as u64,
+        offset,
         None,
-        source.resume.clone(),
+        bookmark,
         // A job does not stand in line: a busy reader puts it back for later.
         std::time::Duration::ZERO,
         &source.languages,
     )
     .await;
-    // A page, or the whole reading, that ran out of its time is tried again later, a bounded number of times
-    // (`document_again`); then what was read is kept and names what is missing, or the file is given up.
+    let unavailable = matches!(&result, Err(document_source::Error::Access(error))
+        if error.0 == axum::http::StatusCode::SERVICE_UNAVAILABLE);
+    // A check of an old PDF uses the same bounded delay for an unavailable
+    // store as for a timeout. A missing or mismatched object is conclusive.
     let late = match &result {
         Ok(value) => value["coverage"]["pages_late"].is_array(),
         Err(document_source::Error::Decoder(code)) => *code == "resource_limit",
-        Err(_) => false,
+        // No reading place means the old PDF has not been checked yet.
+        Err(document_source::Error::Access(error))
+            if source.check_form && error.1 == document_source::BUSY =>
+        {
+            return Ok(json!({"prepared":false}));
+        }
+        Err(document_source::Error::Access(_)) => source.check_form && unavailable,
     };
     if late && db.document_again(&source).await? {
+        return Ok(json!({"prepared":false}));
+    }
+    if source.check_form {
+        // Only a positive result requests a reread. Preserve the previous
+        // sections and status even when the last attempt failed.
+        db.document_form_checked(&source, result.is_ok_and(|found| found == true))
+            .await?;
         return Ok(json!({"prepared":false}));
     }
     let published = match result {
         Ok(value) => db.document_publish(&source, value).await?,
         Err(error) => {
-            let (code, transient) = match error {
-                document_source::Error::Decoder(code) => (code, false),
-                document_source::Error::Access(error) => {
-                    ("storage_unavailable", error.0.as_u16() == 503)
-                }
+            let code = match error {
+                document_source::Error::Decoder(code) => code,
+                document_source::Error::Access(_) => "storage_unavailable",
             };
-            db.document_failure(&source, code, transient).await?;
+            db.document_failure(&source, code, unavailable).await?;
             false
         }
     };

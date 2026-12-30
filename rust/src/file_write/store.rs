@@ -1,4 +1,4 @@
-use std::{str::FromStr, time::Duration};
+use std::{os::unix::fs::MetadataExt, str::FromStr, time::Duration};
 
 use axum::http::{Request, StatusCode};
 use object_store::{
@@ -7,7 +7,7 @@ use object_store::{
     client::{HttpClient, HttpRequestBody},
     multipart::{MultipartStore, PartId},
 };
-use rustix::fs::{AtFlags, linkat};
+use rustix::fs::{AtFlags, FallocateFlags, fallocate, linkat};
 use serde_json::Value;
 use sqlx::{ConnectOptions, Connection, PgConnection, Row};
 
@@ -16,7 +16,9 @@ use tokio_stream::StreamExt;
 use super::{CHANGED, Prepared, digest, encode, header, io_error};
 use crate::{
     api::ApiError,
-    file_storage::{Location, Object, UNAVAILABLE, config, connector, local_target, s3_target},
+    file_storage::{
+        Location, NO_BUDGET, Object, UNAVAILABLE, config, connector, local_target, s3_target,
+    },
 };
 
 const EXISTS: ApiError = ApiError(
@@ -68,6 +70,34 @@ async fn verify(location: &Location, size: u64, digest: &str) -> Result<(), ApiE
     Ok(())
 }
 
+/// The header of what is reserved under this key already; only the same content may be written there again.
+async fn reserved(
+    db: &mut PgConnection,
+    target: &str,
+    key: &str,
+    size: u64,
+    sha: &str,
+    encrypt: bool,
+) -> Result<Option<Option<Vec<u8>>>, ApiError> {
+    let Some(item) =
+        sqlx::query("SELECT size,sha256,header FROM storage_objects WHERE target_id=$1 AND key=$2")
+            .bind(target)
+            .bind(key)
+            .fetch_optional(db)
+            .await?
+    else {
+        return Ok(None);
+    };
+    let header: Option<Vec<u8>> = item.try_get("header")?;
+    if item.try_get::<i64, _>("size")? != size as i64
+        || item.try_get::<String, _>("sha256")? != sha
+        || (encrypt && header.is_none())
+    {
+        return Err(EXISTS);
+    }
+    Ok(Some(header))
+}
+
 /// Internal storage boundary. Caller holds the authorized publication transaction/GC marker.
 /// Never expose `target` or `key` as an unauthenticated write endpoint.
 pub async fn put(
@@ -87,7 +117,7 @@ pub async fn put(
         .application_name("lumen-rust-storage-writer");
     // A session advisory lock spans the committed reservation. This connection must never be pooled, so as many of
     // them are open at once as there are places (`database_budget`).
-    let _writer = crate::database_budget::WRITER_PLACES
+    let writer = crate::database_budget::WRITER_PLACES
         .acquire()
         .await
         .map_err(|_| UNAVAILABLE)?;
@@ -130,8 +160,23 @@ pub async fn put(
         ),
         None => format!("s3:{target}"),
     };
-    // One writer per disk or bucket. The others wait on their own connection; PostgreSQL grants the lock in the order
-    // asked. Dropping this connection gives it back.
+    let mut source = tokio::fs::File::from_std(source);
+    if !source.metadata().await.map_err(io_error)?.is_file() {
+        return Err(CHANGED);
+    }
+    // Reading needs no turn: the source, and what lies there already, take as long as they are large.
+    let (size, sha) = digest(&mut source).await?;
+    crate::telemetry::photo_phase("storage.digest", &mut phase);
+    if let Some(kept) = reserved(&mut db, target, key, size, &sha, encrypt).await? {
+        location.header = kept;
+        match verify(&location, size, &sha).await {
+            Ok(()) => return Ok(()),
+            Err(error) if error.0 == StatusCode::NOT_FOUND => (),
+            Err(error) => return Err(error),
+        }
+    }
+    // One writer per disk or bucket takes its room. The others wait on their own connection; PostgreSQL grants the lock
+    // in the order asked. Closing this connection gives it back.
     sqlx::raw_sql(crate::waiting::wait_for_locks("SET"))
         .execute(&mut db)
         .await?;
@@ -156,48 +201,29 @@ pub async fn put(
         .execute(&mut db)
         .await?;
     crate::telemetry::photo_phase("storage.authorize", &mut phase);
-    let mut source = tokio::fs::File::from_std(source);
-    if !source.metadata().await.map_err(io_error)?.is_file() {
-        return Err(CHANGED);
-    }
-    let (size, sha) = digest(&mut source).await?;
-    let item =
-        sqlx::query("SELECT size,sha256,header FROM storage_objects WHERE target_id=$1 AND key=$2")
-            .bind(target)
-            .bind(key)
-            .fetch_optional(&mut db)
-            .await?;
-    if let Some(item) = &item {
-        if item.try_get::<i64, _>("size")? != size as i64
-            || item.try_get::<String, _>("sha256")? != sha
-        {
-            return Err(EXISTS);
+    // Asked again in the turn: another writer may have reserved the key meanwhile.
+    let item = reserved(&mut db, target, key, size, &sha, encrypt).await?;
+    let fresh = item.is_none();
+    location.header = match item {
+        Some(kept) => kept,
+        None if encrypt || row.try_get::<bool, _>("encryption_enabled")? => {
+            Some(header(size)?.to_vec())
         }
-        location.header = item.try_get("header")?;
-        if encrypt && location.header.is_none() {
-            return Err(EXISTS);
-        }
-        match verify(&location, size, &sha).await {
-            Ok(()) => return Ok(()),
-            Err(error) if error.0 == StatusCode::NOT_FOUND => (),
-            Err(error) => return Err(error),
-        }
-    } else if encrypt || row.try_get::<bool, _>("encryption_enabled")? {
-        location.header = Some(header(size)?.to_vec());
-    }
-    crate::telemetry::photo_phase("storage.digest", &mut phase);
-    let used:i64 = sqlx::query_scalar("SELECT coalesce(sum(size+CASE WHEN header IS NULL THEN 0 ELSE 48+16*greatest(1,(size+65535)/65536) END),0)::bigint FROM storage_objects WHERE target_id=$1")
-        .bind(target).fetch_one(&mut db).await?;
+        None => None,
+    };
     let needed = size
         + if location.header.is_some() {
             48 + size.div_ceil(65536).max(1) * 16
         } else {
             0
         };
-    if item.is_none()
-        && (used as u64).saturating_add(needed) > row.try_get::<i64, _>("budget_bytes")? as u64
-    {
-        return Err(BUDGET);
+    let budget: i64 = row.try_get("budget_bytes")?;
+    if fresh && budget < NO_BUDGET {
+        let used: i64 = sqlx::query_scalar("SELECT coalesce(sum(size+CASE WHEN header IS NULL THEN 0 ELSE 48+16*greatest(1,(size+65535)/65536) END),0)::bigint FROM storage_objects WHERE target_id=$1")
+            .bind(target).fetch_one(&mut db).await?;
+        if (used as u64).saturating_add(needed) > budget as u64 {
+            return Err(BUDGET);
+        }
     }
     if let Some((dir, _)) = &local {
         let stats = rustix::fs::fstatvfs(dir).map_err(|_| UNAVAILABLE)?;
@@ -210,7 +236,7 @@ pub async fn put(
             return Err(RESERVE);
         }
     }
-    if item.is_none() {
+    if fresh {
         sqlx::query(
             "INSERT INTO storage_objects(target_id,key,size,sha256,header) VALUES($1,$2,$3,$4,$5)",
         )
@@ -222,14 +248,37 @@ pub async fn put(
         .execute(&mut db)
         .await?;
     }
-    crate::telemetry::photo_phase("storage.reserve", &mut phase);
     let context = format!("{target}/{key}");
-    if let Some((dir, name)) = local {
-        let path = format!("/proc/self/fd/{}", std::os::fd::AsRawFd::as_raw_fd(&dir));
-        let temporary = tempfile::Builder::new()
-            .prefix(".upload-")
-            .tempfile_in(path)
-            .map_err(io_error)?;
+    // Where the disk gives the file its whole room at once, nobody has to wait while it is written: the next writer and
+    // the check of the transfers see the disk as full as it will be. Where it cannot (some network shares), the turn
+    // stays until the file is there.
+    let local = match local {
+        Some((dir, name)) => {
+            let path = format!("/proc/self/fd/{}", std::os::fd::AsRawFd::as_raw_fd(&dir));
+            let temporary = tempfile::Builder::new()
+                .prefix(".upload-")
+                .tempfile_in(path)
+                .map_err(io_error)?;
+            let file = temporary.reopen().map_err(io_error)?;
+            let taken = tokio::task::spawn_blocking(move || {
+                fallocate(&file, FallocateFlags::empty(), 0, needed).is_ok()
+                    && file
+                        .metadata()
+                        .is_ok_and(|held| held.blocks() >= needed.div_ceil(512))
+            })
+            .await
+            .map_err(|_| UNAVAILABLE)?;
+            Some((dir, name, temporary, taken))
+        }
+        None => None,
+    };
+    // S3 has no disk of this server's to keep: what is reserved counts against the budget already.
+    if local.as_ref().is_none_or(|(.., taken)| *taken) {
+        let _ = db.close().await;
+        drop(writer);
+    }
+    crate::telemetry::photo_phase("storage.reserve", &mut phase);
+    if let Some((dir, name, temporary, _)) = local {
         let mut output = tokio::fs::File::from_std(temporary.reopen().map_err(io_error)?);
         if let Some(raw) = &location.header {
             encode(&mut source, &mut output, raw, context.as_bytes(), &sha).await?;

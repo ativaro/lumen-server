@@ -347,7 +347,8 @@ message) are new, migration 312, purely additive; `senders` applies here as a pa
 
 Processed events of the table `events` are deleted after 14 days (`worker/clock.rs::forget_events`), and only
 they; no other table. Processed means: no switched-on routine still has the event ahead of it
-(`routines.last_event`; switching on starts at the state of that moment). Only the kinds that merely report that
+(`routines.last_event`; switching on starts at the state of that moment), and none that its last start was told of
+and did not finish still needs it. Only the kinds that merely report that
 something happened are affected (`PASSING`: chat, incoming mail, calendar, notifications, photos). What is still read later stays:
 history of files and runs, sync of files and memory, projects, notes. The newest event of every
 account stays. The pass starts hourly and takes at most 2000 rows per tick (2 s).

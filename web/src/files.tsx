@@ -4,7 +4,7 @@ import {Loading} from "./loading";
 import { presentationLink } from "./app-routes";
 import { DriveCopy } from "./drive-copy";
 import { DriveReuse } from "./drive-reuse";
-import { droppedTree, pickedTree, uploadDrive, type TreeFile } from "./drive-upload";
+import { droppedTree, folderPlaces, pickedTree, uploadDrive, type TreeFile } from "./drive-upload";
 import { AppIcon } from "./app-icon";
 import { Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Folder, FolderPlus, FolderUp, Upload, Download, Search, Star, Clock, Trash2, List, LayoutGrid, ArrowLeft, Pencil, Share2, X, FileText, Image, Server, RotateCcw, RefreshCw, Sparkles, BookOpen, ExternalLink, MoreHorizontal, Info, ChevronRight, Copy } from "lucide-react";
@@ -325,22 +325,7 @@ export function Files({ initialId, initialFolder, openReader, openPhotos, discus
     const total = replace?.length ?? tree.length;
     if (!total) throw new Error(tr("Der Ordner enthält keine Dateien."));
     const base = currentFolder?.id ?? null, user = account.user.id;
-    type Place = { id: string | null; fresh: boolean };
-    const places = new Map<string, Promise<Place>>(); // also remembers a refused folder, so its files fail without asking again
-    const place = (names: string[]): Promise<Place> => {
-      if (!names.length) return Promise.resolve({ id: base, fresh: false });
-      const key = names.join("/");
-      let found = places.get(key);
-      if (!found) {
-        found = place(names.slice(0, -1)).then(async parent => {
-          const name = names[names.length - 1].trim();
-          const old = parent.fresh ? undefined : folders.find(f => !f.trashed && f.name === name && (f.parent_id ?? null) === parent.id && (parent.id !== null || !f.shared_with_me));
-          return old ? { id: old.id, fresh: false } : { id: (await api<FolderRow>("/file-folders", { name, parent_id: parent.id })).id, fresh: true };
-        });
-        places.set(key, found);
-      }
-      return found;
-    };
+    const place = folderPlaces(base, folders);
     const conflicts: Replacement[] = [], failed: string[] = [];
     let done = 0, streak = 0;
     for (let index = 0; index < total; index++) {

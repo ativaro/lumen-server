@@ -5,7 +5,7 @@
 {{- if has .name (list "LUMEN_DATABASE_URL" "PGPASSWORD" "LUMEN_SECRET_KEY" "LUMEN_SETUP_TOKEN" "LUMEN_DATA" "LUMEN_ORIGIN" "LUMEN_COOKIE_SECURE" "LUMEN_GUIDED_SETUP" "LUMEN_SERVICE_KEY_FILE" "LUMEN_REST_URL" "LUMEN_VAULT_CONNECTOR_URL" "LUMEN_CODE_PREVIEW_ORIGIN" "FORWARDED_ALLOW_IPS") }}
 {{- fail (printf "extraEnv duplicates managed setting %s; use server/secrets settings instead" .name) }}
 {{- end }}
-{{- if and $.Values.updater.enabled (has .name (list "LUMEN_UPDATER_SOCKET" "LUMEN_UPDATER_ADDRESS" "LUMEN_UPDATER_TOKEN")) }}
+{{- if and (include "lumen.updaterEnabled" $) (has .name (list "LUMEN_UPDATER_SOCKET" "LUMEN_UPDATER_ADDRESS" "LUMEN_UPDATER_TOKEN")) }}
 {{- fail (printf "extraEnv duplicates managed setting %s; updater.enabled sets it" .name) }}
 {{- end }}
 {{- end }}

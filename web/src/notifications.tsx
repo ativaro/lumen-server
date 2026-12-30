@@ -22,7 +22,8 @@ export type NoticeOrigin = { kind: 'server_update'|'task'|'service_call'|'projec
   chat?:string;chat_message?:number;
   /** Of a meeting whose set time has come: its body is the meeting's title, the person's own words. */begun?:boolean;
   /** Who is not coming to a meeting, told to who set it: its body is the meeting's title too. */declined?:string;
-  /** The day of a repeating meeting that is called off: its body is the program's sentence. */skipped?:string };
+  /** The day of a repeating meeting that is called off: its body is the program's sentence. */skipped?:string;
+  /** When one date of a repeating meeting was moved: its body says from when to when, the program's sentence too. */changed?:string };
 // What the server words itself, told apart by the key it gave the notice. What the person or the model wrote stays.
 const ownTitle=/^(infrastructure|meeting-recording:|inbox-send:|inbox:(?!mail:)|meeting:|chat:|code-approval:|server-update:|server-backup:|server-restored:|task-approval:|task-problem:|routine\.schedule:|routine\.check|wake\.|acts?:|account-sign-in:|service-question:|password-link:|due:)/;
 const ownBody=/^(infrastructure|meeting-recording:|inbox-send:|inbox:(notice-problem|reply):|code-approval:|server-update:|server-backup:|server-restored:|task-approval:|task-problem:|task-result:|routine\.schedule:|wake\.|acts?:|account-sign-in:|service-question:|password-link:)/;
@@ -31,7 +32,7 @@ const titleSaid=(row:Notice)=>ownTitle.test(row.source_key??'')||['Neue Nachrich
 // A look that fails (`routine.check`): the reason, and below it what the command printed, which stays as printed.
 // Update notices and waiting recordings name no thing; their key says that they lead to the updates page or to Drive.
 const leads=(row:Notice):Notice['origin']=>/^server-update:/.test(row.source_key??'')?{kind:'server_update',id:''}:/^meeting-recording:/.test(row.source_key??'')?{kind:'file',id:''}:row.origin;
-const bodySaid=(row:Notice)=>row.origin?.begun||row.origin?.declined?row.body:row.origin?.skipped?tr(row.body):/^(chat|meeting):/.test(row.source_key??'')?row.body.replace(/^Von(?= )/,()=>tr('Von')):/^routine\.check/.test(row.source_key??'')?row.body.replace(/^.*/,line=>tr(line)):ownBody.test(row.source_key??'')?tr(row.body):row.body;
+const bodySaid=(row:Notice)=>row.origin?.begun||row.origin?.declined?row.body:row.origin?.skipped||row.origin?.changed?tr(row.body):/^(chat|meeting):/.test(row.source_key??'')?row.body.replace(/^Von(?= )/,()=>tr('Von')):/^routine\.check/.test(row.source_key??'')?row.body.replace(/^.*/,line=>tr(line)):ownBody.test(row.source_key??'')?tr(row.body):row.body;
 export type NoticeDraft = { prompt:string; parent_id:string|null; origin:NoticeOrigin|Record<string,never> };
 type Inbox = { items:Notice[]; next:number|null; unread:number };
 export function NotificationPreferences() {

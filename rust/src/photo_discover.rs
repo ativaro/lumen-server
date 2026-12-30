@@ -144,7 +144,7 @@ pub(crate) async fn read(
     };
     // Only the shared compiled eligibility expression is interpolated; filters remain bound.
     let sql = format!(
-        "SELECT jsonb_build_object('id',p.id,'name',p.name,'revision',p.revision,'can_write',lumen_data_role(p.data_owner) IN ('manager','editor'),'count',count(DISTINCT f.id),'cover_id',(array_agg(f.id ORDER BY f.created DESC,f.id DESC,x.id))[1],'box',(array_agg(to_jsonb(x.box) ORDER BY f.created DESC,f.id DESC,x.id))[1]) FROM photo_people p JOIN photo_faces x ON x.person_id=p.id JOIN files f ON f.id=x.file_id WHERE NOT x.hidden AND {LISTED} AND ($2::text IS NULL OR p.data_owner=$2::text::lumen_data_owner) AND ($3::uuid IS NULL OR p.id>$3) GROUP BY p.id ORDER BY p.id LIMIT 61"
+        "SELECT jsonb_build_object('id',p.id,'name',p.name,'revision',p.revision,'can_write',lumen_data_role(p.data_owner) IN ('manager','editor'),'count',count(DISTINCT f.id),'cover_id',(array_agg(f.id ORDER BY coalesce(f.taken,f.created AT TIME ZONE 'UTC') DESC,f.id DESC,x.id))[1],'box',(array_agg(to_jsonb(x.box) ORDER BY coalesce(f.taken,f.created AT TIME ZONE 'UTC') DESC,f.id DESC,x.id))[1]) FROM photo_people p JOIN photo_faces x ON x.person_id=p.id JOIN files f ON f.id=x.file_id WHERE NOT x.hidden AND {LISTED} AND ($2::text IS NULL OR p.data_owner=$2::text::lumen_data_owner) AND ($3::uuid IS NULL OR p.id>$3) GROUP BY p.id ORDER BY p.id LIMIT 61"
     );
     let mut rows = sqlx::query_scalar::<_, SqlJson<Value>>(sqlx::AssertSqlSafe(sql))
         .bind(mimes())

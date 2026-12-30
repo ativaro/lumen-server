@@ -18,15 +18,29 @@ pub(crate) async fn request(data: Value) -> Result<Value, ApiError> {
         data["action"].as_str().ok_or_else(invalid)?,
         "availability" | "status"
     );
+    if !server_updates::local_installation()
+        && matches!(
+            data["action"].as_str(),
+            Some("availability" | "list" | "details" | "restore")
+        )
+    {
+        return if status {
+            Ok(json!({"available":false}))
+        } else {
+            Err(invalid())
+        };
+    }
     if server_updates::backup_service() {
         match server_updates::exchange(json!({"action":"backup","request":data})).await {
             Err(ApiError(StatusCode::SERVICE_UNAVAILABLE, _)) => {}
             result => return result,
         }
     }
-    // A Docker installation has the update service: without an answer, the pages say that and not "not yet".
+    // The Docker package includes the service. A configured cluster service may also be temporarily silent.
     if status && server_updates::local_installation() {
         Ok(json!({"available":false,"waiting":true}))
+    } else if status && server_updates::has_service() {
+        Ok(json!({"available":false,"waiting":true,"cluster":true}))
     } else if status {
         Ok(json!({"available":false}))
     } else {
@@ -61,6 +75,7 @@ pub async fn endpoint(
                     | "add"
                     | "sheet"
                     | "run"
+                    | "cancel"
                     | "policy"
                     | "remove"
                     | "confirm"

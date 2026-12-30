@@ -239,7 +239,14 @@ pub(crate) async fn rerun(
     }
     // The text of a woken turn or of a subtask is Lumen's, not the person's: a copy would start a new conversation from
     // it as if she had written it, outside the family that read what it rests on (`lumen_wrote_text`).
-    if task_read::lumens_text(&mut tx, id).await? {
+    let wake = old["engine_trace"]["woken"] == true
+        && old["routine_id"].is_string()
+        && matches!(old["state"].as_str(), Some("failed" | "interrupted"))
+        && sqlx::query_scalar::<_, bool>("SELECT lumen_root($1)=$1")
+            .bind(id)
+            .fetch_one(tx.connection())
+            .await?;
+    if !wake && task_read::lumens_text(&mut tx, id).await? {
         return Err(task_read::LUMENS_TEXT);
     }
     if let Some(replay) = sqlx::query_scalar::<_, Uuid>(
@@ -311,6 +318,19 @@ pub(crate) async fn rerun(
         None
     };
     crate::task_control::original(&db, &mut tx, id, &old, db.origin(), true).await?;
+    if wake {
+        let row = routine.as_ref().ok_or_else(invalid)?;
+        let fresh = crate::routine_jobs::repeat_wake(&mut tx, row, &old, &key, db.origin())
+            .await?
+            .ok_or_else(conflict)?;
+        sqlx::query("UPDATE tasks SET rerun_of=$2,manual_run=true WHERE id=$1")
+            .bind(fresh)
+            .bind(id)
+            .execute(tx.connection())
+            .await?;
+        crate::outflow::repeated(&mut tx, (id, &old), fresh, false, true).await?;
+        return finish(tx, db.origin(), owner, id, &old, fresh).await;
+    }
     let mut history = crate::task_api::history_values(&mut tx, id, db.origin()).await?;
     history.pop();
     // Trying again what did not get through quotes what came before cut, as the next turn does
@@ -355,7 +375,14 @@ pub(crate) async fn rerun(
         crate::project_chat::inherit(&mut tx, fresh, &scope, &refs, db.origin(), true).await?;
     }
     crate::infrastructure::inherit(&mut tx, id, fresh).await?;
-    crate::outflow::repeated(&mut tx, (id, &old), fresh, routine.is_none(), carries).await?;
+    crate::outflow::repeated(
+        &mut tx,
+        (id, &old),
+        fresh,
+        routine.is_none(),
+        carries || old["engine_trace"]["arrived"].is_object(),
+    )
+    .await?;
     let title = routine
         .as_ref()
         .map_or(&old["title"], |r| &r["name"])
@@ -365,6 +392,34 @@ pub(crate) async fn rerun(
         .bind(id).bind(title).bind(old["checkpoint"].as_str().ok_or_else(invalid)?).bind(SqlJson(json!(history)))
         .bind(routine.as_ref().and_then(|r|r["id"].as_str()).and_then(|v|v.parse::<Uuid>().ok()))
         .bind(routine.as_ref().and_then(|r|r["revision"].as_i64()).map(|v|v as i32)).bind(routine.is_some()).bind(fresh).execute(tx.connection()).await?;
+    finish(tx, db.origin(), owner, id, &old, fresh).await
+}
+
+async fn finish(
+    mut tx: RequestTransaction,
+    server: &str,
+    owner: Owner,
+    id: Uuid,
+    old: &Value,
+    fresh: Uuid,
+) -> Result<Response, ApiError> {
+    if old["routine_id"].is_string() && old["engine_trace"]["arrived"].is_object() {
+        // A new instruction can be shorter. The old event data is still data.
+        let trace = &old["engine_trace"];
+        let mut range =
+            json!({"arrived":trace["arrived"],"arrival_source":trace["arrival_source"]});
+        if trace["woken"] != true {
+            let from = trace["event_from"].as_u64().ok_or_else(invalid)?;
+            let input = old["prompt"]
+                .as_str()
+                .ok_or_else(invalid)?
+                .chars()
+                .skip(from as usize)
+                .collect::<String>();
+            range["event_from"]=json!(sqlx::query_scalar::<_,i32>("UPDATE tasks SET prompt=prompt||$2 WHERE id=$1 RETURNING char_length(prompt)-char_length($2)").bind(fresh).bind(input).fetch_one(tx.connection()).await?);
+        }
+        crate::outflow::stated(&mut tx, fresh, range).await?;
+    }
     crate::drive_edit::event(
         &mut tx,
         &owner,
@@ -372,8 +427,7 @@ pub(crate) async fn rerun(
         json!({"id":fresh,"previous":id}),
     )
     .await?;
-    let result =
-        crate::task_api::result(&mut tx, fresh, db.origin(), task_read::Columns::Full).await?;
+    let result = crate::task_api::result(&mut tx, fresh, server, task_read::Columns::Full).await?;
     tx.commit().await?;
     Ok(Json(result).into_response())
 }

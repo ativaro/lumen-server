@@ -116,10 +116,13 @@ impl Database {
         &self,
         target: &Destination,
     ) -> Result<&'static str, ApiError> {
-        let mut tx = self.transaction().await?;
-        let used: i64 = sqlx::query_scalar("SELECT coalesce(sum(size + CASE WHEN header IS NULL THEN 0 ELSE 48+16*greatest(1,(size+65535)/65536) END),0)::bigint FROM storage_objects WHERE target_id=$1")
-            .bind(&target.id).fetch_one(&mut *tx).await?;
-        tx.rollback().await?;
+        let mut used: i64 = 0;
+        if target.budget < crate::file_storage::NO_BUDGET {
+            let mut tx = self.transaction().await?;
+            used = sqlx::query_scalar("SELECT coalesce(sum(size + CASE WHEN header IS NULL THEN 0 ELSE 48+16*greatest(1,(size+65535)/65536) END),0)::bigint FROM storage_objects WHERE target_id=$1")
+                .bind(&target.id).fetch_one(&mut *tx).await?;
+            tx.rollback().await?;
+        }
         let mut state = "ok";
         if target.kind != "rest"
             && !crate::file_storage::in_s3(&target.kind, &config(target.config.as_deref())?)

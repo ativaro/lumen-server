@@ -8,19 +8,21 @@ use std::path::Path;
 
 use roxmltree::{Document, Node, ParsingOptions};
 
-const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+pub(crate) mod odf;
+
+pub(crate) const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 const WP: &str = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing";
 const A: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
 pub(crate) const R: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 const S: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 const P: &str = "http://schemas.openxmlformats.org/presentationml/2006/main";
-const TEXT: &str = "urn:oasis:names:tc:opendocument:xmlns:text:1.0";
+pub(crate) const TEXT: &str = "urn:oasis:names:tc:opendocument:xmlns:text:1.0";
 const TABLE: &str = "urn:oasis:names:tc:opendocument:xmlns:table:1.0";
-const DRAW: &str = "urn:oasis:names:tc:opendocument:xmlns:drawing:1.0";
+pub(crate) const DRAW: &str = "urn:oasis:names:tc:opendocument:xmlns:drawing:1.0";
 const STYLE: &str = "urn:oasis:names:tc:opendocument:xmlns:style:1.0";
 const FO: &str = "urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0";
-const SVG: &str = "urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0";
-const OFFICE: &str = "urn:oasis:names:tc:opendocument:xmlns:office:1.0";
+pub(crate) const SVG: &str = "urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0";
+pub(crate) const OFFICE: &str = "urn:oasis:names:tc:opendocument:xmlns:office:1.0";
 const XLINK: &str = "http://www.w3.org/1999/xlink";
 const DC: &str = "http://purl.org/dc/elements/1.1/";
 const PICTURES: [&str; 5] = [".png", ".jpg", ".jpeg", ".gif", ".bmp"];
@@ -86,6 +88,37 @@ fn digits(text: &str) -> bool {
     !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit())
 }
 
+/// Body and notes first, then numbered headers and footers. Comments and
+/// document properties are separate from the text in both reading and editing.
+pub(crate) fn word_parts<'a>(names: impl Iterator<Item = &'a String>) -> Vec<&'a str> {
+    let fixed = [
+        "word/document.xml",
+        "word/footnotes.xml",
+        "word/endnotes.xml",
+    ];
+    let mut parts: Vec<_> = names
+        .map(String::as_str)
+        .filter(|name| {
+            fixed.contains(name)
+                || name
+                    .strip_prefix("word/header")
+                    .or_else(|| name.strip_prefix("word/footer"))
+                    .and_then(|n| n.strip_suffix(".xml"))
+                    .is_some_and(digits)
+        })
+        .collect();
+    parts.sort_by_key(|name| {
+        (
+            fixed.iter().position(|n| n == name).unwrap_or(fixed.len()),
+            *name,
+        )
+    });
+    parts
+}
+
+pub(crate) const REFUSED: &str =
+    "Diese Office-Datei enthält zu viele, doppelte, verschlüsselte oder zu große Inhalte.";
+
 pub(crate) struct Pack {
     pub(crate) names: HashSet<String>,
     archive: RefCell<zip::ZipArchive<File>>,
@@ -120,7 +153,7 @@ impl Pack {
             refused |= entry.size() > 64 * 1024 * 1024 || entry.encrypted() || !names.insert(name);
         }
         if refused || total > 256 * 1024 * 1024 {
-            return Err("Diese Office-Datei enthält zu viele, doppelte, verschlüsselte oder zu große Inhalte.".into());
+            return Err(REFUSED.into());
         }
         Ok(Pack {
             names,
@@ -181,6 +214,17 @@ impl Pack {
 
     /// Targets of a part's relationships, as archive names; links out of the file are left out.
     pub(crate) fn relations(&self, name: &str) -> Outcome<HashMap<String, String>> {
+        self.relationships(name, None)
+    }
+
+    pub(crate) fn notes(&self, name: &str) -> Outcome<Option<String>> {
+        Ok(self
+            .relationships(name, Some("notesSlide"))?
+            .into_values()
+            .next())
+    }
+
+    fn relationships(&self, name: &str, kind: Option<&str>) -> Outcome<HashMap<String, String>> {
         let (folder, file) = name.rsplit_once('/').unwrap_or(("", name));
         let path = join(&join(folder, "_rels"), &format!("{file}.rels"));
         let mut result = HashMap::new();
@@ -190,7 +234,11 @@ impl Pack {
         let text = self.part(&path)?;
         let document = parse(&text)?;
         for item in document.root_element().children().filter(Node::is_element) {
-            if item.attribute("TargetMode") == Some("External") {
+            if item.attribute("TargetMode") == Some("External")
+                || kind.is_some_and(|kind| {
+                    item.attribute("Type").and_then(|t| t.rsplit('/').next()) != Some(kind)
+                })
+            {
                 continue;
             }
             let target = item.attribute("Target").unwrap_or("");
@@ -1364,22 +1412,43 @@ fn plain(html: &str) -> String {
 pub fn text(path: &Path, kind: &str) -> Outcome<String> {
     let mut pack = Pack::open(path, &HashMap::new())?;
     (pack.rows, pack.columns, pack.hidden) = (usize::MAX, usize::MAX, true);
-    // A form feed between sheets and slides, as between PDF pages, so that a hit names its page.
-    let sections: Vec<String> = parts(&pack, kind)?.iter().map(|part| plain(part)).collect();
-    let mut out = vec![sections.join("\u{c}")];
-    for name in ["word/footnotes.xml", "word/endnotes.xml"] {
-        if matches!(kind, ".docx" | ".docm") && pack.names.contains(name) {
-            let notes = pack.part(name)?;
-            for paragraph in all(parse(&notes)?.root_element(), W, "p") {
-                out.push(
-                    all(paragraph, W, "t")
-                        .filter_map(|run| run.text())
-                        .collect(),
-                );
-            }
-        }
+    // Excel's search view includes formatted dates and percentages.
+    if matches!(kind, ".xlsx" | ".xlsm") {
+        return Ok(parts(&pack, kind)?
+            .iter()
+            .map(|part| plain(part))
+            .collect::<Vec<_>>()
+            .join("\u{c}"));
     }
-    Ok(out.join("\n"))
+    use crate::blocks::Place;
+    let mut out = String::new();
+    let mut part = String::new();
+    let mut first = true;
+    crate::blocks::visit_office(&pack, kind.trim_start_matches('.'), &mut |place, value| {
+        if matches!(place, Place::SheetStart | Place::SlideStart(_)) {
+            if !first {
+                out.push('\u{c}');
+            }
+            first = false;
+        } else if !out.is_empty() {
+            out.push('\n');
+        }
+        if let Place::Paragraph(name, ..) = place
+            && name != part
+        {
+            if !part.is_empty() {
+                out.push('\n');
+            }
+            name.clone_into(&mut part);
+        }
+        if let Place::SlideStart(n) = place {
+            out.push_str(&format!("{} {n}", pack.label("Folie")));
+        }
+        out.push_str(value);
+        Ok(())
+    })
+    .map_err(|e| e.detail)?;
+    Ok(out)
 }
 
 /// Title and one HTML section per document, sheet or slide. `labels` translates the few words the

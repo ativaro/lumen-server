@@ -54,7 +54,7 @@ if-addrs = "=0.15.0"
 rustls-native-certs = "=0.8.5"
 futures-util = "=0.3.34"
 # code-preview: preview sockets take over the upgraded browser connection.
-hyper = { version = "=1.13.0", default-features = false }
+hyper = { version = "=1.13.0", default-features = false, features = ["http1", "server"] }
 hyper-util = { version = "=0.1.21", default-features = false, features = ["tokio"] }
 # r24: tools call the native Code routes in-process as the task's own signed caller.
 tower-service = "=0.3.3"
@@ -85,6 +85,8 @@ lumen-memory = { path = "shared/memory" }
 # File chunks use the same implementation on the person's desktop and the server's computer.
 lumen-computer-files = { path = "shared/computer-files" }
 tar = { version = "=0.4.46", default-features = false }
+# photo-raster: when, where and with what a picture or video was taken, for every format from one reader.
+nom-exif = "=3.8.3"
 # photo-raster: the working raster of a photo. Only the still formats of the Photos registry; HEIC/AVIF
 # and camera RAW arrive as PNG/TIFF from ImageMagick and LibRaw's dcraw_emu.
 image = { version = "=0.25.10", default-features = false, features = ["jpeg", "png", "gif", "bmp", "tiff", "webp"] }

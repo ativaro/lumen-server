@@ -1871,7 +1871,11 @@ pub(crate) fn summarized(export: &[u8], after: &str) -> bool {
 
 /// Only the closed set of categories survives conversion by the engine client.
 pub(crate) fn provider_reason(error: &Value) -> Option<&'static str> {
-    match error["lumen_v2"].as_str() {
+    provider_message(error["lumen_v2"].as_str())
+}
+
+pub(crate) fn provider_message(code: Option<&str>) -> Option<&'static str> {
+    match code {
         Some("auth") => Some(
             "Der Anbieter hat die Anmeldung abgelehnt. Bitte prüfe den Zugang unter Einstellungen → KI und Modelle.",
         ),

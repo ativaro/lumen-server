@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import tarfile
 import pytest
+import yaml
 
 spec = importlib.util.spec_from_file_location(
     "container_release", Path(__file__).resolve().parents[1] / "deploy/container_release.py"
@@ -157,6 +158,8 @@ def source_repo(folder):
     import subprocess
     root, repo = Path(__file__).resolve().parents[1], folder / "tree"
     names = ["deploy/container/" + n for n in ("compose.yaml", "lumen", "updates", "README.md")]
+    chart = root / "deploy/charts/lumen-server"
+    names += [str(path.relative_to(root)) for path in chart.rglob("*") if path.is_file()]
     names += ["docs/server-updates.md", "docs/server-recovery.md", "docs/inbox-bridges.md", "LICENSE", "THIRD_PARTY_NOTICES.md", "licenses/SOURCE.txt", "licenses/SOURCE-OFFER.txt"]
     names += [str(path.relative_to(root)) for part in ("updater", "updater-tools") for path in (root / "licenses" / part).rglob("*") if path.is_file()]
     for name in names:
@@ -195,6 +198,35 @@ def read_package(output):
     files = package_files(output)
     payload = json.loads(base64.b64decode(json.loads(files["installed-release.json"])["payload"]))
     return files, payload["images"]
+
+
+def test_signing_packages_the_chart_with_the_same_release_and_channel(tmp_path, monkeypatch):
+    import os
+    import shutil
+    import subprocess
+    repo, head = source_repo(tmp_path)
+    monkeypatch.setattr(m, "ROOT", repo)
+    monkeypatch.setattr(m, "image_revision", lambda image: head)
+    output = tmp_path / "out"
+    m.main(sign_command(tmp_path, output, "registry.test/lumen"))
+    files, images = read_package(output)
+    chart = output / "lumen-server-chart.tgz"
+    assert chart.is_file()
+    source = repo / "deploy/charts/lumen-server"
+    expected = {str(p.relative_to(source)): p.read_bytes() for p in source.rglob("*") if p.is_file()}
+    expected.update({name: files[name] for name in ("release.pub", "update-source.json", "installed-release.json")})
+    with tarfile.open(chart, "r:gz") as archive:
+        assert {entry.name: archive.extractfile(entry).read() for entry in archive} == {
+            "lumen-server/" + name: data for name, data in expected.items()}
+    # Published copies of install.sh accept exactly one line: the chart must not add a second one.
+    installer = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
+    pattern = re.search(r"\[\[ \$line =~ (\^.*?\$) \]\]", installer).group(1).replace("\\ ", " ")
+    assert re.fullmatch(pattern, (output / "SHA256SUMS").read_text().rstrip("\n"))
+    helm = os.environ.get("LUMEN_HELM_BIN") or shutil.which("helm")
+    if helm:
+        text = subprocess.check_output([helm, "template", "trial", chart], text=True)
+        assert set(re.findall(r'^\s+image: "([^"]+)"', text, re.MULTILINE)) == set(images.values())
+        assert "name: trial-updater-edit" in text and "lumen-updater offer" not in text
 
 
 def test_bridge_release_uses_the_normal_package_command(tmp_path, monkeypatch):
@@ -527,6 +559,12 @@ def test_the_api_image_brings_the_settings_an_update_installs():
     final = (root / "deploy/Dockerfile").read_text().rsplit("\nFROM ", 1)[1]
     assert "\nCOPY deploy/container/compose.yaml /app/compose.yaml\n" in final
     assert '"/app/compose.yaml"' in (root / "updater/src/runtime.rs").read_text()
+    # The API answers only after every migration: its health check must not give up before the update service does.
+    runtime = (root / "updater/src/runtime.rs").read_text()
+    switch = runtime.split("async fn validate(", 1)[1].split("async fn reopen(", 1)[0]
+    waits = [int(seconds) for seconds in re.findall(r'"--wait-timeout",\s*"(\d+)"', switch)]
+    api = yaml.safe_load((root / "deploy/container/compose.yaml").read_text())["services"]["api"]
+    assert waits and int(api["healthcheck"].get("start_period", "0s").removesuffix("s")) >= max(waits)
     # The one source: the update service has no copy of its own; only its tests read the file while it is built.
     assert "compose.yaml" not in (root / "deploy/Dockerfile.updater").read_text().rsplit("\nFROM ", 1)[1]
     # The update service derives no `.env` values: a variable a later version adds needs a default.

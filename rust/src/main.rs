@@ -43,7 +43,6 @@ mod note_collections;
 mod notification_actions;
 mod paired_tasks;
 mod photo_batches;
-mod photo_codec;
 mod photo_discover;
 mod photo_groups;
 mod photo_labels;
@@ -94,6 +93,13 @@ fn main() -> Result<(), Box<dyn Error>> {
         Some("lumen-tool") => std::process::exit(lumen_backend::own_computer::tool_call(called)),
         _ => {}
     }
+    // Before creating any threads, so codec children inherit the background priority too.
+    if let Some(level) = env::var("LUMEN_PHOTO_BACKGROUND")
+        .ok()
+        .and_then(|level| level.parse().ok())
+    {
+        let _ = rustix::process::nice(level);
+    }
     // isolate: restrict this still single-threaded process, then become the helper program.
     let arguments: Vec<_> = env::args().skip(1).collect();
     if arguments.first().is_some_and(|mode| mode == "isolate") {
@@ -117,23 +123,38 @@ fn main() -> Result<(), Box<dyn Error>> {
         .block_on(serve(arguments))
 }
 
-/// Answers at the API's address that it is not ready, until the sender is dropped.
-fn say_not_ready(listener: &std::net::TcpListener) -> std::io::Result<oneshot::Sender<()>> {
-    let (waiting, over) = oneshot::channel::<()>();
-    let not_ready = axum::Router::new().fallback(|| async {
-        (
-            axum::http::StatusCode::SERVICE_UNAVAILABLE,
-            [(axum::http::header::CONNECTION, "close")],
-        )
+/// Answers at the API's address that it is not ready, until the sender is dropped. Whoever it let in by then still gets
+/// this answer; once the task has ended it lets nobody in any more.
+fn say_not_ready(
+    listener: &std::net::TcpListener,
+) -> std::io::Result<(oneshot::Sender<()>, tokio::task::JoinHandle<()>)> {
+    let (waiting, mut over) = oneshot::channel::<()>();
+    let listener = TcpListener::from_std(listener.try_clone()?)?;
+    let not_ready = hyper::service::service_fn(|_| async {
+        let mut answer = axum::http::Response::new(axum::body::Body::empty());
+        *answer.status_mut() = axum::http::StatusCode::SERVICE_UNAVAILABLE;
+        Ok::<_, std::convert::Infallible>(answer)
     });
-    tokio::spawn(
-        axum::serve(TcpListener::from_std(listener.try_clone()?)?, not_ready)
-            .with_graceful_shutdown(async {
-                let _ = over.await;
-            })
-            .into_future(),
-    );
-    Ok(waiting)
+    let ended = tokio::spawn(async move {
+        loop {
+            let accepted = tokio::select! {
+                biased;
+                _ = &mut over => return,
+                accepted = listener.accept() => accepted,
+            };
+            match accepted {
+                Ok((stream, _)) => {
+                    tokio::spawn(
+                        hyper::server::conn::http1::Builder::new()
+                            .keep_alive(false)
+                            .serve_connection(hyper_util::rt::TokioIo::new(stream), not_ready),
+                    );
+                }
+                Err(_) => tokio::time::sleep(Duration::from_millis(50)).await,
+            }
+        }
+    });
+    Ok((waiting, ended))
 }
 
 /// The database, brought up to date, as soon as it gives a connection. What no waiting mends still ends the start.
@@ -151,7 +172,14 @@ async fn open_database(
                 lumen_backend::migrate::runtime_files()?;
                 lumen_backend::prepare_meetings();
                 match Database::connect_server(url, origin).await {
-                    Ok(database) => return Ok(database),
+                    Ok(database) => {
+                        // Two at one address would share out who asks: the API begins once the other has ended.
+                        if let Some((waiting, ended)) = not_ready {
+                            drop(waiting);
+                            let _ = ended.await;
+                        }
+                        return Ok(database);
+                    }
                     Err(_) => "no connection for the server".to_owned(),
                 }
             }

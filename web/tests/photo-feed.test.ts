@@ -53,3 +53,22 @@ for (const cursor of [null, "same"]) {
   assert.equal(published.at(-1), true, "An exhausted/unchanged cursor finishes restoration");
 }
 console.log("photo-feed: progressive publication, context guards, denied/stale responses and terminal cursors passed");
+{
+  const first = {...page(["b"],"b"), previous_cursor:"b", months:[{month:"2019-08",count:2}]};
+  await restorePhotoFeed(after=>Promise.resolve(after?page(["c"],null):first),2,(data,done)=>{
+    if(done){
+      assert.deepEqual(data.months,first.months);
+      assert.equal(data.previous_cursor,"b");
+    }
+  },()=>true);
+}
+{
+  // She opens a photo while further pages are still being read: how much has to stay is asked after every page.
+  let wanted = 2; const published: [string[], boolean][] = [];
+  await restorePhotoFeed(async after => {
+    if (!after) return page(["1"], "1");
+    if (after === "1") { wanted = 3; return page(["2"], "2"); }
+    return page(["3"], "3");
+  }, () => wanted, (data, complete) => published.push([data.items.map(p => p.id), complete]), () => true);
+  assert.deepEqual(published.at(-1), [["1", "2", "3"], true]);
+}

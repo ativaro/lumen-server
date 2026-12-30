@@ -50,6 +50,11 @@ pub(crate) trait Authority: Send + Sync + 'static {
     fn unanswered(&self) -> Option<&'static str> {
         None
     }
+    /// Whether the service's own reason for a 400 or 403 goes back with it. Only to the person: it is foreign text,
+    /// and a refused call does not mark a run as one that has read something from outside.
+    fn tells_why(&self) -> bool {
+        false
+    }
     /// The most one message may hold, either way.
     fn limit(&self) -> usize {
         frames::LIMIT
@@ -314,8 +319,8 @@ async fn read(body: Body, watch: &mut Watch) -> Result<Vec<u8>, ApiError> {
     Ok(result)
 }
 
-/// A call of a tool starts its receipt: the (percent-encoded) header only mirrors the body, so the
-/// tool that is checked and recorded is the one that is sent.
+/// A call of a tool starts its receipt: the header only mirrors the body, so the tool that is
+/// checked and recorded is the one that is sent.
 async fn announce(
     payload: Value,
     incoming: &HeaderMap,
@@ -333,11 +338,8 @@ async fn announce(
     }
     let name = payload["params"]["name"].as_str().ok_or_else(invalid)?;
     if frames::reflected(name.as_bytes(), known)
-        || single(incoming, "mcp-name", StatusCode::BAD_REQUEST)?.is_some_and(|mirrored| {
-            percent_encoding::percent_decode_str(mirrored)
-                .decode_utf8()
-                .map_or(true, |mirrored| mirrored != name)
-        })
+        || single(incoming, "mcp-name", StatusCode::BAD_REQUEST)?
+            .is_some_and(|value| value != frames::mirrored(name) && value != frames::sentinel(name))
     {
         return Err(invalid());
     }
@@ -542,6 +544,36 @@ pub(crate) async fn relay(
     .await
 }
 
+/// Why the service refused, in its own words: a JSON-RPC error, an error of its HTTP side or a tool's answer.
+async fn refusal(
+    response: &mut reqwest::Response,
+    watch: &mut Watch,
+    known: &[String],
+) -> Option<String> {
+    let mut bytes = Vec::new();
+    while let Some(chunk) = watch
+        .wait(async { response.chunk().await.map_err(|_| upstream()) })
+        .await
+        .ok()?
+    {
+        bytes.extend_from_slice(&chunk);
+        if bytes.len() > 64 * 1024 {
+            return None;
+        }
+    }
+    let value = frames::inspect(&bytes, known).ok()?;
+    let text = value["error"]["message"]
+        .as_str()
+        .or_else(|| value["result"]["content"][0]["text"].as_str())?
+        .trim();
+    (!text.is_empty()).then(|| {
+        format!(
+            "Der Dienst hat abgelehnt: {}",
+            text.chars().take(600).collect::<String>()
+        )
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn response(
     method: Method,
@@ -556,6 +588,18 @@ async fn response(
     let status = upstream_response.status();
     if status.is_redirection() {
         return Err(upstream());
+    }
+    if [StatusCode::BAD_REQUEST, StatusCode::FORBIDDEN].contains(&status) {
+        let told = if resources.authority.tells_why() {
+            refusal(&mut upstream_response, &mut watch, &known).await
+        } else {
+            None
+        };
+        return Err(crate::api::carried(
+            status,
+            &told.unwrap_or_default(),
+            UNAVAILABLE,
+        ));
     }
     if status.is_client_error() || status.is_server_error() {
         return Err(error(match status {

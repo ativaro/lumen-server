@@ -1,6 +1,6 @@
-async tab=>{
- const page=tab.playwright,assert=(value,message)=>{if(!value)throw Error(message);};
- await tab.goto('http://127.0.0.1:18670/tests/calendar-gap.html?design=1&style-error=1');
+async (page,screenshot)=>{
+ const assert=(value,message)=>{if(!value)throw Error(message);};
+ await page.goto('http://127.0.0.1:18670/tests/calendar-gap.html?design=1&style-error=1');
  await page.getByRole('button',{name:'Neuer Termin',exact:true}).click();
  await page.getByRole('textbox',{name:'Titel',exact:true}).fill('Gemeinsam planen');
  await page.getByRole('combobox',{name:'Teilnehmende',exact:true}).fill('lea@example.test');
@@ -30,5 +30,18 @@ async tab=>{
  await page.locator('input[aria-label="ICS-Datei"]').setInputFiles({name:'absage.ics',mimeType:'text/calendar',buffer:Buffer.from('BEGIN:VCALENDAR')});
  await page.getByRole('heading',{name:'Abgesagter Termin',exact:true}).waitFor({state:'visible'});
  assert(!(await page.locator('.li-calendar-options').innerText()).includes('undefined'),'A cancellation without times shows no placeholder');
+ for(const title of ['Import A','Import B']){
+  if(title==='Import B')await page.getByText('Einladung / ICS öffnen',{exact:true}).click();
+  await page.locator('input[aria-label="ICS-Datei"]').setInputFiles({name:title+'.ics',mimeType:'text/calendar',buffer:Buffer.from(title)});
+  await page.getByRole('heading',{name:title,exact:true}).waitFor();
+  const save=page.getByRole('button',{name:'In Kalender übernehmen',exact:true});
+  await save.dblclick();
+  const saves=await page.evaluate(()=>JSON.parse(document.querySelector('#fixture-log').textContent).filter(c=>c.path.endsWith('/invitations')));
+  assert(saves.filter(c=>c.body.ics===title).length===1,'Import should save the file once');
+  assert(new Set(saves.map(c=>c.body.id)).size===saves.length,'Second file reused the first event ID');
+  await page.locator('.li-time-event').filter({hasText:title}).waitFor();
+ }
+ assert(await page.locator('.li-time-event').filter({hasText:/Import [AB]/}).count()===2,'Both imported events must remain in the calendar');
+ if(screenshot){await page.locator(".li-calendar-options > summary").click();await screenshot("imports");}
  return {cancellation_preview:true,new_event_style:true,failed_style_retained:true,no_duplicate_on_retry:true,invitation_review:true,views:true,columns_aligned:true,no_inner_scrollbars:true};
 }

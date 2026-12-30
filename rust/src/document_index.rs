@@ -47,7 +47,7 @@ pub async fn status(
         .begin(&headers, &Method::GET, Scope::Area("drive"))
         .await?;
     let enabled = enabled(&mut tx).await?;
-    let rows=sqlx::query_scalar::<_,SqlJson<Value>>("SELECT jsonb_build_object('state',CASE WHEN p.reader=3 AND p.resume->'revision'=to_jsonb(f.revision) THEN p.state ELSE 'queued' END,'count',count(*),'bytes',coalesce(sum(p.bytes),0)) FROM files f LEFT JOIN document_preparations p ON p.file_id=f.id WHERE f.current AND NOT f.trashed AND f.purpose='user' AND (f.folder_id=ANY(ARRAY(SELECT lumen_photo_folders()))) IS NOT TRUE GROUP BY CASE WHEN p.reader=3 AND p.resume->'revision'=to_jsonb(f.revision) THEN p.state ELSE 'queued' END")
+    let rows=sqlx::query_scalar::<_,SqlJson<Value>>("SELECT jsonb_build_object('state',CASE WHEN p.reader=3 AND p.resume->'revision'=to_jsonb(f.revision) THEN p.state ELSE 'queued' END,'count',count(*),'bytes',coalesce(sum(p.bytes),0)) FROM files f LEFT JOIN document_preparations p ON p.file_id=f.id WHERE f.current AND NOT f.trashed AND f.purpose='user' AND (f.folder_id IN (SELECT lumen_photo_folders())) IS NOT TRUE GROUP BY CASE WHEN p.reader=3 AND p.resume->'revision'=to_jsonb(f.revision) THEN p.state ELSE 'queued' END")
         .fetch_all(tx.connection()).await?;
     tx.commit().await?;
     Ok(Json(

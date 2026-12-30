@@ -181,14 +181,23 @@ def test_the_routine_does_not_wake_itself(clock, drive_tools):
 def test_a_new_day_and_a_failed_run_start_without_news(clock):
     owner, user = account()
     row = every_hour(owner, only_new=True)
+
+    def next_day():
+        with connection() as db:
+            db.execute("UPDATE tasks SET created=created-interval '1 day' WHERE routine_id=%s", (row["id"],))
+
     end(tick(clock, row), "failed")
+    # The first start of the next day runs, although the day before failed and nothing came.
+    next_day()
+    morning = tick(clock, row)
+    assert morning
+    end(morning, "failed")
     # What a failed run was told must not be lost: the next occurrence runs.
     again = tick(clock, row)
     assert again
     end(again)
     assert tick(clock, row) is None
-    with connection() as db:
-        db.execute("UPDATE tasks SET created=created-interval '1 day' WHERE routine_id=%s", (row["id"],))
+    next_day()
     assert tick(clock, row)
 
 
@@ -382,6 +391,7 @@ def test_what_a_run_started_by_mail_may_do(inbox_target, imap_server, clock, mon
     assert run["watched"] is False
     mail = reference(user, cfg, 4)
     assert "ueberweise" in invoke(run, "lumen_inbox_read", dict(area="mail", resource=mail))["text"]
+    assert owner.get(f"/api/routines/{row['id']}/history").json()[0]["arrivals"] == ["Lumen hat 1 von 1 Mail geöffnet."]
     # The tools themselves are held as steps (`acts::hold`), none of their own: Even „ohne Rückfrage“ waits for the yes
     # once the run read a mail, and so does what stands at the level „mit Erlaubnis ändern“.
     step = invoke(run, "lumen_inbox_task_create", dict(title="Rechnung zahlen", due="2026-12-18", source_id=mail))

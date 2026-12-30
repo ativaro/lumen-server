@@ -29,7 +29,7 @@ const PENDING_TASKS: &str =
       WHERE active.actor_id=t.actor_id AND active.photo_background=t.photo_background
       AND sent.queued AND active.state IN ('queued','running','waiting_approval')
       AND CASE WHEN code.entry_id IS NULL THEN active_code.entry_id IS NULL
-        AND (t.photo_background OR active.conversation_id IS NOT DISTINCT FROM t.conversation_id)
+        AND active.conversation_id IS NOT DISTINCT FROM t.conversation_id
         ELSE active_code.entry_id=code.entry_id END)
     AND NOT EXISTS(SELECT 1 FROM tasks earlier JOIN outbox waiting ON waiting.task_id=earlier.id
       LEFT JOIN code_native_turns earlier_code ON earlier_code.task_id=earlier.id
@@ -37,7 +37,7 @@ const PENDING_TASKS: &str =
       AND NOT waiting.queued AND earlier.state='queued'
       AND ($1 OR earlier.kind<>ALL($2) OR earlier.target<>'server')
       AND CASE WHEN code.entry_id IS NULL THEN earlier_code.entry_id IS NULL
-        AND (t.photo_background OR earlier.conversation_id IS NOT DISTINCT FROM t.conversation_id)
+        AND earlier.conversation_id IS NOT DISTINCT FROM t.conversation_id
         ELSE earlier_code.entry_id=code.entry_id END
       AND (earlier.created,earlier.id)<(t.created,t.id))
     ORDER BY t.created,t.id FOR UPDATE OF o SKIP LOCKED LIMIT 20";
@@ -502,8 +502,13 @@ async fn alive(connection: &mut PgConnection) -> Result<(), sqlx::Error> {
     } else {
         "code-events-producer-paused"
     };
-    sqlx::query("INSERT INTO service_health(name) VALUES ('worker'),($1),($2) ON CONFLICT(name) DO UPDATE SET seen=now()")
-        .bind(photos).bind(code).execute(connection).await?;
+    let voice = match crate::media_catalog::worker_voice_lacks() {
+        Some(crate::media_catalog::VOICE_MEMORY_SHORT) => "voice-memory-short",
+        Some(_) => "voice-host-small",
+        None => "voice-memory-ready",
+    };
+    sqlx::query("INSERT INTO service_health(name) VALUES ('worker'),($1),($2),($3) ON CONFLICT(name) DO UPDATE SET seen=now()")
+        .bind(photos).bind(code).bind(voice).execute(connection).await?;
     Ok(())
 }
 
@@ -665,14 +670,16 @@ const PORTION: i64 = 2000;
 
 /// One portion of the events after `after`: those of a passing kind that are older than 14 days and processed go.
 /// Processed: no routine that is switched on still has it ahead of it (`routines.last_event`; switching one on starts
-/// at that moment). The newest event of an owner stays, so that no reader's place is ever ahead of the server.
+/// at that moment) or in the range its last start has not finished (`engine_trace.arrived`). The newest event of an owner stays, so that no reader's place is ever ahead of the server.
 /// Returns where the next portion begins (0: no old event is left to look at) and how many went.
 async fn forget_events(db: &Database, after: i64) -> Result<(i64, i64), ApiError> {
     let mut tx = db.worker_transaction().await?;
     let done: (i64, i64) = sqlx::query_as("WITH page AS MATERIALIZED (SELECT id,created<now()-interval '14 days' AS old FROM events WHERE id>$1 ORDER BY id LIMIT $2),
         gone AS (DELETE FROM events e WHERE e.id=ANY(ARRAY(SELECT id FROM page WHERE old)) AND e.kind=ANY($3)
           AND (SELECT n.id FROM events n WHERE n.data_owner=e.data_owner ORDER BY n.id DESC LIMIT 1)>e.id
-          AND NOT EXISTS(SELECT 1 FROM routines r WHERE r.enabled AND r.ended IS NULL AND r.last_event<e.id
+          AND NOT EXISTS(SELECT 1 FROM routines r WHERE r.enabled AND r.ended IS NULL
+            AND least(r.last_event,(SELECT CASE WHEN t.state<>'completed' THEN (t.engine_trace#>>'{arrived,from}')::bigint END
+              FROM tasks t WHERE t.routine_id=r.id AND NOT t.manual_run ORDER BY t.created DESC,t.id DESC LIMIT 1))<e.id
             AND (r.trigger=e.kind OR r.only_new AND r.trigger IN ('interval','schedule') AND e.kind=ANY($4))
             AND (e.kind NOT IN ('chat.message','meeting.ended') OR e.payload->>'routine'=r.id::text)
             AND (r.user_id=e.owner_user_id OR e.owner_project_id IS NOT NULL AND lumen_data_actor_role(e.data_owner,r.user_id) IS NOT NULL))
@@ -909,7 +916,7 @@ async fn cleanup(shared: &Shared, rows: Vec<(Uuid, String)>) {
     );
 }
 
-fn report<T>(step: &str, result: Result<T, ApiError>) -> Option<T> {
+pub(crate) fn report<T>(step: &str, result: Result<T, ApiError>) -> Option<T> {
     result
         .map_err(|error| {
             log(
@@ -980,7 +987,7 @@ async fn tick(
             }));
         }
     }
-    // Read in other languages than today's: at the start and once a minute, as it looks at every file, and at the
+    // Languages changed or newly readable fields found: at the start and once a minute, and at the
     // next tick again while there was a whole portion of them.
     if (*rereading || count % 30 == 1) && flag("LUMEN_DOCUMENT_PREPARATION") {
         let reread = shared.db.document_reread().await;
@@ -1079,12 +1086,14 @@ pub(crate) async fn dispatch(shared: Arc<Shared>, mut stopped: watch::Receiver<b
 pub(crate) async fn photos(shared: Arc<Shared>, mut stopped: watch::Receiver<bool>) {
     let mut open = crate::photo_producer::Open::default();
     while !*stopped.borrow() {
+        let began = Instant::now();
         if report("photos", photo_tick(&shared.db, &mut open).await) == Some(true) {
             report("outbox", dispatch_outbox(&shared.db).await);
         }
         tokio::select! {
             _ = shared.photos.notified() => {}
-            _ = tokio::time::sleep(Duration::from_secs(2)) => {}
+            // One reader. Rest at least as long as the read, including the copy and database work.
+            _ = tokio::time::sleep(if open.refreshing {began.elapsed()} else {Duration::from_secs(2)}) => {}
             _ = stopped.wait_for(|stop| *stop) => break,
         }
     }
@@ -1171,7 +1180,7 @@ pub(crate) async fn once(shared: &Shared, step: &str) -> Result<Value, Box<dyn s
             json!({"ran": "native"})
         }
         "photos" => {
-            json!({"created": photo_tick(db, &mut Default::default()).await.map_err(failed)?})
+            json!({"created": photo_tick(db, &mut Default::default()).await.map_err(failed)?, "places": jobs::photo_places()})
         }
         step if step.starts_with("events:") => {
             let after = step[7..].parse().map_err(|_| "Invalid events step")?;

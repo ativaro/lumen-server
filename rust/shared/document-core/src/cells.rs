@@ -659,7 +659,7 @@ pub fn process(path: &Path, cells: &[Cell], count_only: bool) -> Outcome<Report>
     let flavor = match kind.as_deref() {
         Some("xlsx") => Flavor::Word,
         Some("ods") => Flavor::Open,
-        _ => return Err("Nicht unterstützt: --cell ändert nur .xlsx- und .ods-Dateien; Text in .docx und .odt ändert --search/--replace.".into()),
+        _ => return Err("Nicht unterstützt: --cell ändert nur .xlsx- und .ods-Dateien; Für Text in .docx, .odt und Textdateien gibt es --search/--replace.".into()),
     };
     let first = replace::stamp_of(path)?;
     let mut book = Book::load(path, flavor)?;

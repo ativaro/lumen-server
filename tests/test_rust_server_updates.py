@@ -1,5 +1,6 @@
 """The native owner's bridge to the update service: admin only, a fixed socket contract, the shared
 maintenance marker for writes and the worker, and one notice per release for active administrators."""
+import hmac
 import json
 import os
 from pathlib import Path
@@ -142,12 +143,18 @@ def test_refusals_carry_the_service_text_and_a_missing_service_is_unavailable(co
         503, "Updates sind gerade nicht erreichbar. Bitte später noch einmal versuchen.")
 
 
-def test_a_service_at_an_address_is_asked_over_tcp_after_its_word(control, monkeypatch, isolated_database):
+@pytest.mark.parametrize("explicit", [True, False])
+def test_a_service_at_an_address_is_asked_over_tcp_after_its_word(control, monkeypatch, isolated_database, explicit):
     # In a cluster the service listens on the network. The way offers were pushed into a cluster is then off.
     monkeypatch.setenv("KUBERNETES_SERVICE_HOST", "10.0.0.1")
-    monkeypatch.setenv("LUMEN_UPDATER_TOKEN", "synthetic-word")
+    if explicit:
+        word = "synthetic-word"
+        monkeypatch.setenv("LUMEN_UPDATER_TOKEN", word)
+    else:
+        monkeypatch.delenv("LUMEN_UPDATER_TOKEN", raising=False)
+        word = hmac.digest(os.environ["LUMEN_SECRET_KEY"].encode(), b"lumen-updater/v1", "sha256").hex()
     shown = {"available": True, "manager": "kubernetes", "channel": False}
-    updater = Updater(control, lambda request: {"ok": True, "data": shown}, word="synthetic-word")
+    updater = Updater(control, lambda request: {"ok": True, "data": shown}, word=word)
     monkeypatch.setenv("LUMEN_UPDATER_ADDRESS", updater.address)
     try:
         client, _ = admin()

@@ -268,10 +268,12 @@ def test_photo_format_registry_matches_native_and_mobile_access(rust_server):
     for caps in (["drive"], ["photos"]):
         owner.put(access, json={"areas": caps, "revision": owner.get(access).json()["revision"]}).raise_for_status()
         expected = mobile.get(path)
+        # The list of what Photos takes is a constant: her phone reads it with the right "photos", to offer the same.
+        assert expected.status_code == (200 if caps == ["photos"] else 403), expected.text
         actual = rust_server.get(path, headers=auth(mobile))
         assert actual.status_code == expected.status_code
         if expected.is_success:
-            assert actual.json() == expected.json()
+            assert actual.json() == expected.json() == owner.get(path).json()
 
 
 def test_photo_library_changes_keep_revisions_folders_and_manager_access(rust_server):
@@ -440,7 +442,10 @@ def test_native_detail_duplicates_and_series_match_visible_current_photos(rust_s
     for photo in (first, second):
         execute(start(owner, photo).json()["id"])
     with connection(user["id"]) as db:
-        db.execute("UPDATE photos SET metadata=metadata || %s", (Jsonb({"captured_local": "2026:01:02 03:04:05", "make": "Synthetic"}),))
+        for item in (first, second):
+            db.execute("UPDATE files SET taken='2026-01-02 03:04:05' WHERE id=%s", (item["id"],))
+            db.execute("UPDATE photos SET metadata=metadata || %s WHERE file_id=%s",
+                       (Jsonb({"captured_local": "2026:01:02 03:04:05", "make": "Synthetic"}), item["id"]))
 
     def compare(client, path, **params):
         expected = client.get(path, params=params)
@@ -479,6 +484,7 @@ def test_native_timeline_and_comparison_counters_match_scoped_metadata(rust_serv
     execute(start(owner, photo).json()["id"])
     day = datetime.now(timezone.utc).date()
     with connection(user["id"]) as db:
+        db.execute("UPDATE files SET taken=%s WHERE id=%s", (f"{day.year - 1:04}-{day.month:02}-{day.day:02} 10:00:00", photo["id"]))
         db.execute("UPDATE photos SET metadata=metadata || %s WHERE file_id=%s", (Jsonb({"captured_local": f"{day.year - 1:04}:{day.month:02}:{day.day:02} 10:00:00"}), photo["id"]))
     for zone in ("UTC", "Europe/Zurich", "Asia/Tokyo", "America/New_York"):
         for client in (owner, outsider):

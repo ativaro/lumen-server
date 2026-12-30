@@ -12,6 +12,7 @@ use std::net::Ipv4Addr;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt, lchown};
 use std::path::{Path, PathBuf};
 
+use crate::server_key::{self, env_name};
 use ring::rand::{SecureRandom, SystemRandom};
 use serde_json::{Map, Value, json};
 
@@ -179,7 +180,7 @@ fn real_dir(path: &Path) -> bool {
 
 fn private_file(path: &Path) -> Result<Value, Failure> {
     let info = fs::symlink_metadata(path)?;
-    if !info.is_file() || info.mode() & 0o077 != 0 || info.len() > 16384 {
+    if !info.is_file() || info.mode() & 0o077 != 0 || info.len() > server_key::INSTALL_FILE_LIMIT {
         return refuse(Msg::InstallFile);
     }
     serde_json::from_slice(&fs::read(path)?).map_err(|_| Failure::Io)
@@ -215,7 +216,15 @@ fn configuration(state: &Path) -> Result<Map<String, Value>, Failure> {
         return refuse(Msg::InvalidState);
     }
     let secrets_ok = value["secrets"].as_object().is_some_and(|s| {
-        s.len() == SECRETS.len() && SECRETS.iter().all(|k| s.get(*k).is_some_and(hex64))
+        s.len() == SECRETS.len()
+            && SECRETS.iter().all(|k| match *k {
+                "LUMEN_SECRET_KEY" => s
+                    .get(*k)
+                    .and_then(Value::as_str)
+                    .and_then(server_key::assignment)
+                    .is_some(),
+                _ => s.get(*k).is_some_and(hex64),
+            })
     });
     if !secrets_ok {
         return refuse(Msg::InvalidState);
@@ -580,8 +589,15 @@ fn prepare(state: &Path, p: Prepare) -> Result<Map<String, Value>, Failure> {
     // Python's json.dumps(v, ensure_ascii=False) quoting, which serde_json matches for these strings.
     let derived: Vec<(&str, String)> = env
         .iter()
-        .map(|(k, v)| (*k, format!("{k}={}", Value::from(v.as_str()))))
-        .collect();
+        .map(|(k, v)| {
+            let line = if *k == "LUMEN_SECRET_KEY" {
+                server_key::assignment(v).ok_or_else(|| Failure::with(Msg::InvalidState, &[]))?
+            } else {
+                format!("{k}={}", Value::from(v.as_str()))
+            };
+            Ok((*k, line))
+        })
+        .collect::<Result<_, Failure>>()?;
     let path = state.join(".env");
     match fs::symlink_metadata(&path) {
         Ok(info) => {
@@ -626,17 +642,6 @@ fn prepare(state: &Path, p: Prepare) -> Result<Map<String, Value>, Failure> {
     fs::set_permissions(&control, fs::Permissions::from_mode(0o755))?;
     own(state, uid, gid)?;
     read(state)
-}
-
-/// The variable a line of `.env` sets, read as Compose reads it (`export NAME=…`, `NAME : …`); a bare name sets none.
-fn env_name(line: &str) -> &str {
-    let line = line.trim_start();
-    let line = line
-        .strip_prefix("export")
-        .filter(|rest| rest.starts_with(char::is_whitespace))
-        .map_or(line, str::trim_start);
-    line.split_once(['=', ':'])
-        .map_or("", |(name, _)| name.trim_end())
 }
 
 /// The operator may add own lines to `.env`. Every derived line stays there unchanged and is set only once, and
@@ -946,6 +951,30 @@ mod tests {
         assert!(
             landlock_abi6("6.12.0") && landlock_abi6("7.3.4-1-cachyos") && !landlock_abi6("6.11.9")
         );
+    }
+
+    #[test]
+    fn recovery_changes_only_the_server_key_rule() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        prepare(root, prepared(root)).ok().unwrap();
+        let mut v = configuration(root).ok().unwrap();
+        let key = r#" A$B # \n "#.repeat(4);
+        v["secrets"]["LUMEN_SECRET_KEY"] = json!(key);
+        let marker = root.join(".lumen-install.json");
+        fs::write(&marker, serde_json::to_vec(&v).unwrap()).unwrap();
+        fs::remove_file(root.join(".env")).unwrap();
+        let check_again = || check(root, Some(&root.to_string_lossy()));
+        assert!(check_again().is_ok());
+        assert!(
+            fs::read_to_string(root.join(".env"))
+                .unwrap()
+                .contains("A$$B")
+        );
+        assert!(check_again().is_ok());
+        v["secrets"]["LUMEN_DB_PASSWORD"] = json!(key);
+        fs::write(marker, serde_json::to_vec(&v).unwrap()).unwrap();
+        assert!(configuration(root).is_err());
     }
 
     #[test]

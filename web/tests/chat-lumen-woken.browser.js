@@ -1,4 +1,4 @@
-async page => {
+async (page, screenshot) => {
   // Her window of Lumen beside a chat ("Nur ich"): she allows what Lumen held there, and without reloading the answer that tells
   // how it went stands below the one that said "waits", as the automatic continuation, without the text Lumen wrote itself;
   // what she allowed can still be taken back there, and her next question goes on from the continuation (`wake::allowed`,
@@ -22,7 +22,8 @@ async page => {
   const created = new Date(Date.now() - 600000).toISOString(), after = new Date(Date.now() - 540000).toISOString();
   const say = { id: '70000000-0000-4000-8000-000000000001', seq: 1, sender: ben.id, text: 'Bitte leg alles ab.', note: null, about: null, created };
   const room = { id: chat, kind: 'group', name: 'Kantine', icon: 'house', muted: false, unread: 0, members: [anna, ben].map(member), last: say };
-  let provider = false;
+  let provider = false, writing;
+  const shown = [];
   // `change`: what became of the change each run proposed. A device that may not read them is told no number (`blind`).
   let change = null, blind = false, read = 0, unlisted = 0;
   const made = (n, message, question) => ({ task: '90000000-0000-4000-8000-00000000001' + n, key: 'k1' + n, message, created, state: 'completed', question, result: 'Ich habe eine Änderung an der Liste vorbereitet.',
@@ -43,7 +44,7 @@ async page => {
     if (path === '/api/status') return send({ ready: true });
     if (path === '/api/me') return send({ user: anna, can_create: true });
     if (path === '/api/chats' && method === 'GET') return send({ chats: [room], names });
-    if (path === '/api/chats/' + chat && method === 'GET') return send({ ...room, admin: false, messages: [say], marks: [], reactions: [], links: [], names, pins: [], older: false, more: false, runs: change ? [made(1, say.id, null), made(2, null, 'Und Salz dazu.')] : provider ? [waiting()] : allowed ? [first(), next] : [first()] });
+    if (path === '/api/chats/' + chat && method === 'GET') return send({ ...room, admin: false, messages: [say], marks: [], reactions: [], links: [], names, pins: [], older: false, more: false, runs: writing ? [writing] : change ? [made(1, say.id, null), made(2, null, 'Und Salz dazu.')] : provider ? [waiting()] : allowed ? [first(), next] : [first()] });
     const listed = /^\/api\/tasks\/([^/]+)\/proposals$/.exec(path);
     if (listed && change) {
       read++;
@@ -54,7 +55,11 @@ async page => {
     if (path === '/api/acts') return send([allowed ? { ...step, state: 'done', can_decide: false, can_undo: true } : step]);
     if (path === '/api/acts/decision' && method === 'POST') { decided.push(request.postDataJSON()); allowed = true; return send({ ...step, state: 'done', can_decide: false, can_undo: true }); }
     if (path.endsWith('/lumen') && method === 'POST') { asked.push(request.postDataJSON()); return send({ task: '90000000-0000-4000-8000-000000000003' }); }
-    if (path.endsWith('/read') && method === 'POST') return send({ id: chat });
+    if (path.endsWith('/read') && method === 'POST') {
+      const { shown: answer } = request.postDataJSON();
+      if (answer) shown.push(answer);
+      return send({ id: chat });
+    }
     if (path === '/api/meetings') return send({ on: false, meetings: [] });
     if (path === '/api/health') return send({ worker: true });
     if (path === '/api/sync-preferences') return send({ profile: { language: 'de', appearance: 'glass' }, enabled: false, revision: 0 });
@@ -152,6 +157,52 @@ async page => {
     }
     unlisted = 0;
     change = null;
+  }
+  // The same words come through a normal chat refresh. The last update can change just the state.
+  await page.addInitScript(() => {
+    localStorage.setItem('lumen-appearance', sessionStorage.getItem('test-theme') || 'glass');
+    const Real = window.EventSource;
+    window.EventSource = function (url, options) {
+      if (!String(url).startsWith('/api/events/stream')) return new Real(url, options);
+      return window.eventsOfChat = Object.assign(new EventTarget(), { close() {} });
+    };
+  });
+  const box = page.locator('.ch-lumen'), words = box.locator('.answer');
+  for (const width of [1440, 390]) for (const en of [false, true]) {
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+    await page.evaluate(en => {
+      sessionStorage.setItem('test-language', en ? 'en' : 'de');
+      sessionStorage.setItem('test-theme', en ? 'atelier' : 'glass');
+    }, en);
+    const half = en ? 'The train leaves' : 'Der Zug fährt', full = half + (en ? ' tomorrow.' : ' morgen.');
+    const take = box.getByRole('button', { name: en ? 'Apply' : 'Übernehmen', exact: true });
+    const start = async () => {
+      writing = { ...first(), message: say.id, question: null, waiting: 0, steps: 0, state: 'running', result: half };
+      await page.goto(origin + '/?app=chat&chat=' + chat);
+      await words.getByText(half, { exact: true }).waitFor({ timeout: 7000 });
+    };
+    const refresh = async patch => {
+      Object.assign(writing, patch);
+      await page.evaluate(id => window.eventsOfChat.onmessage({ data: JSON.stringify({ kind: 'task.changed', payload: { id } }) }), writing.task);
+    };
+    shown.length = 0;
+    await start();
+    assert(!await take.count(), 'An unfinished answer can be taken over');
+    const live = box.locator('[aria-live="polite"][aria-atomic="true"]');
+    assert(await box.locator('[aria-live="off"] .answer').count() === 1 && await live.count() === 1 && !await live.innerText(), 'The screen reader gets each new word');
+    await refresh({ result: full });
+    await words.getByText(full, { exact: true }).waitFor({ timeout: 5000 });
+    assert(!await take.count() && !shown.some(row => row.state === 'running'), 'Still writing, but already finished or seen');
+    await refresh({ state: 'completed' });
+    await take.waitFor({ timeout: 5000 });
+    assert(await live.locator('.answer').count() === 1 && await words.innerText() === full, 'Missing single final announcement');
+    for (const [state, label] of [['cancelled', en ? 'Cancelled' : 'Abgebrochen'], ['failed', en ? 'Failed' : 'Fehlgeschlagen'], ['interrupted', en ? 'Interrupted' : 'Unterbrochen']]) {
+      await start();
+      await refresh({ state });
+      await box.getByRole('status').filter({ hasText: label }).waitFor({ timeout: 5000 });
+      assert((await box.innerText()).trim().split(/\s*\n\s*/).join(' ').includes(half + ' ' + label) && !await take.count(), 'Missing state below the partial answer: ' + state);
+      if (state === 'cancelled' && screenshot) await screenshot((en ? 'en' : 'de') + '-' + width);
+    }
   }
   assert(!errors.length, 'Page errors: ' + errors.join('; '));
   return { passed: true, results };

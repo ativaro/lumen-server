@@ -73,6 +73,8 @@ class Updated(Installation):
     def up(self):
         # Keep the package images and add just the two newly built programs.
         with (self.path / "compose.override.yaml").open("a") as override:
+            # The update service may also start meetings during a backup test.
+            override.write("  lumen-meet:\n    ports: !reset []\n")
             for service in ("api", "worker"):
                 override.write(
                     f"  {service}:\n    volumes:\n      - {os.environ['RECOVERY_BACKEND']}:/usr/local/bin/lumen-backend:ro\n"
@@ -421,12 +423,6 @@ boto3.client('s3',endpoint_url='http://s3:8333',aws_access_key_id='unused',
 
 
 class Meeting(Updated):
-    def up(self):
-        # No port of the meeting service is published on the test machine.
-        with (self.path / "compose.override.yaml").open("a") as override:
-            override.write("  lumen-meet:\n    ports: !reset []\n")
-        super().up()
-
     def meeting_service(self):
         return docker(
             "ps",

@@ -633,14 +633,19 @@ Card and link stay with a time that has begun until the next one is nearer (week
 so who starts late is still in today's. Card and invitation name how often, on which days and until when.
 The card's “Cancel meeting” takes one time by its date or all still to come; who only ends the room of a time still ahead
 (“End for everyone”) cancels nothing, and a page from before that finds the room empty is told to reload. What is
-cancelled leaves the calendars, and everyone who has not muted the chat is told, by date. Changes a person makes to the
-series in their calendar stay theirs: to move it, cancel all and schedule it anew. A series ends when nobody who may
+cancelled leaves the calendars, and everyone who has not muted the chat is told, by date.
+The organizer can move one future occurrence to another future time in the calendar. The chat, reminders and guest
+link follow the new time. Replies to that occurrence reopen, and who had said they are not coming gets it back at
+the new time. Other members keep their own times and deletions.
+Lumen uses `lumen_inbox_calendar_edit` with `change.occurrence` and waits for approval.
+Changing this and following events or the whole series stays personal. To reschedule the whole meeting series
+for everyone, cancel it and schedule it again. A series ends when nobody who may
 cancel it is left. Lumen schedules and cancels with `lumen_chat_write` (`repeat`, `recurrence`, `cancel`), each time only
 after the person allowed the card; a time that has begun it does not call off. A client that knows nothing of this sees
 one time as an ordinary meeting, and nothing it sends cancels a time it did not name.
 
-The organizer can move a scheduled meeting by moving the original single, timed appointment to another
-future time (not a repeating one, see above). The chat card and reminders follow the move, and the other members are told each time
+The organizer can move a one-off meeting by moving the original single, timed appointment to another
+future time. The chat card and reminders follow the move, and the other members are told each time
 unless they have muted the chat. The start time is shared, but each person
 keeps their own duration, even when the organizer changes theirs first. Other members' copies follow
 only if they are still single, timed appointments at the previous meeting start and outside the trash. Only who had said

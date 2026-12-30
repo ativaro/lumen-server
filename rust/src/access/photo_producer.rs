@@ -8,8 +8,12 @@ use uuid::Uuid;
 /// Only one worker chooses at a time, for as long as it holds this.
 pub(crate) struct PhotoSchedule {
     guard: Transaction<'static, Postgres>,
-    /// Who has an automatic photo job that is not finished.
+    /// Who has an automatic photo job that is not finished: a further one only as `running` allows.
     pub(crate) busy: Vec<Uuid>,
+    /// How many of those jobs are not paused: only they take a place or hold up the pass over old photos.
+    pub(crate) working: usize,
+    /// Only a running job may share its lane, and only for the same kind of work.
+    pub(crate) running: Vec<(Uuid, bool)>,
 }
 
 impl PhotoSchedule {
@@ -74,9 +78,52 @@ impl Database {
         if !locked {
             return Ok(None);
         }
-        let busy = sqlx::query_scalar("SELECT actor_id FROM tasks WHERE photo_background AND state NOT IN ('completed','failed','cancelled','interrupted')")
+        // Held also while the pass over old photos copies and reads a file, which takes longer than the usual 15 s.
+        sqlx::query("SET LOCAL idle_in_transaction_session_timeout=0")
+            .execute(&mut *tx)
+            .await?;
+        let jobs: Vec<(Uuid,bool,bool,bool)> = sqlx::query_as("SELECT actor_id,kind='photo_analyze',state='running',state<>'paused' FROM tasks WHERE photo_background AND state NOT IN ('completed','failed','cancelled','interrupted')")
             .fetch_all(&mut *tx).await?;
-        Ok(Some(PhotoSchedule { guard: tx, busy }))
+        let busy = jobs.iter().map(|j| j.0).collect();
+        let working = jobs.iter().filter(|j| j.3).count();
+        let running = jobs
+            .iter()
+            .filter(|j| j.2 && !jobs.iter().any(|other| other.0 == j.0 && !other.2))
+            .map(|j| (j.0, j.1))
+            .collect();
+        Ok(Some(PhotoSchedule {
+            guard: tx,
+            busy,
+            working,
+            running,
+        }))
+    }
+
+    /// With other work in progress, a photo started by hand included, only the oldest running photo job walks on. No
+    /// lane less would help such a photo: it waits in the other queue.
+    pub(crate) async fn photo_lanes(
+        &self,
+        walking: Option<Uuid>,
+        began: std::time::Instant,
+    ) -> Result<usize, Error> {
+        let mut tx = self.transaction().await?;
+        let (busy, first): (bool, bool) = sqlx::query_as(
+            "SELECT
+              EXISTS(SELECT FROM tasks WHERE NOT photo_background AND
+                (state IN ('running','pause_requested') OR (state='queued' AND (asked OR manual_run
+                  OR kind IN ('photo_process','photo_analyze','photo_edit','photo_ocr','photo_import'))))),
+              $1::uuid IS NULL OR $1 IS NOT DISTINCT FROM
+                (SELECT id FROM tasks WHERE photo_background AND state='running' ORDER BY created,id LIMIT 1)",
+        )
+        .bind(walking)
+        .fetch_one(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(if busy || began.elapsed() >= crate::photo_producer::SLOW {
+            usize::from(first)
+        } else {
+            crate::worker::jobs::photo_places()
+        })
     }
 
     pub(crate) async fn begin_photo_background(
@@ -113,5 +160,45 @@ impl Database {
             closed: Default::default(),
             _held: Default::default(),
         })
+    }
+}
+
+impl PhotoSchedule {
+    /// Merge two ordered index walks. Keep the walks and the lookup separate (OFFSET 0):
+    /// driving from files would revisit the entire processed prefix for each success.
+    /// Advance past offline objects until the next pass; `failed` are left out. Never enqueue an extra job.
+    pub(crate) async fn capture(
+        &mut self,
+        after: Uuid,
+        failed: &[Uuid],
+    ) -> Result<Option<(Uuid, Uuid)>, Error> {
+        let sql = format!(
+            "WITH folders AS MATERIALIZED ({folders}), pending AS (
+              (SELECT f.id FROM files f WHERE f.current AND f.purpose='user' AND f.mime LIKE 'video/%'
+                AND f.id>$1 AND NOT EXISTS (SELECT FROM photos p WHERE p.file_id=f.id) ORDER BY f.id OFFSET 0)
+              UNION ALL
+              (SELECT file_id FROM photos WHERE processor_version<2 AND file_id>$1 ORDER BY file_id OFFSET 0)
+              ORDER BY 1 OFFSET 0
+            )
+            SELECT f.id,manager.id FROM pending j CROSS JOIN LATERAL (SELECT * FROM files WHERE id=j.id OFFSET 0) f
+            JOIN photo_libraries l ON l.data_owner=f.data_owner AND l.enabled
+            CROSS JOIN LATERAL (
+              SELECT u.id FROM users u WHERE u.active AND (l.owner_project_id IS NOT NULL OR u.id=l.owner_user_id)
+              AND lumen_data_actor_role(l.data_owner,u.id)='manager'
+              ORDER BY (u.id=l.owner_user_id) DESC,u.id LIMIT 1
+            ) manager
+            WHERE j.id<>ALL($3) AND f.current AND f.purpose='user' AND f.mime=ANY($2)
+              AND f.folder_id IN (SELECT id FROM folders)
+              AND NOT EXISTS (SELECT FROM photo_variants v JOIN photos p ON p.file_id=v.source_id
+                  JOIN files original ON original.id=p.file_id AND original.current
+                  WHERE v.file_id=f.id AND p.processor_version<2 AND original.folder_id IN (SELECT id FROM folders))
+            ORDER BY j.id LIMIT 1",folders=include_str!("photo_folders.sql"));
+        Ok(sqlx::query_as(sqlx::AssertSqlSafe(sql))
+            .persistent(false)
+            .bind(after)
+            .bind(mimes())
+            .bind(failed)
+            .fetch_optional(&mut *self.guard)
+            .await?)
     }
 }

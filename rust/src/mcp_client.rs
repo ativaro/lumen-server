@@ -162,14 +162,7 @@ impl Client {
             if let Some(name) = params["name"].as_str() {
                 headers.insert(
                     "mcp-name",
-                    HeaderValue::from_str(
-                        &percent_encoding::utf8_percent_encode(
-                            name,
-                            percent_encoding::NON_ALPHANUMERIC,
-                        )
-                        .to_string(),
-                    )
-                    .map_err(|_| unavailable())?,
+                    HeaderValue::from_str(&frames::mirrored(name)).map_err(|_| unavailable())?,
                 );
             }
         }

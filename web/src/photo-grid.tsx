@@ -1,25 +1,16 @@
 // Ported from Pictus 9c532102, web/src/components/VirtualGrid.tsx.
-// Lumen adaptations: nested viewport offsets, single-column pagination, bounded rows, focus return.
-// Windowed photo grid.
-//
-// The old grid rendered every loaded asset as a DOM node. It got away
-// with it only because the fetch was hard-capped at 300 photos — which
-// was itself the bug: a library of 100k assets simply ended at 300 in
-// the UI. Removing the cap without windowing would trade a wrong
-// picture for an unusable one, so the two changes belong together.
-//
-// The approach is deliberately plain: a uniform tile size means the
-// row height is known without measuring, so the visible range is
-// arithmetic rather than bookkeeping, and two spacer divs stand in for
-// the rows above and below. No dependency, no measurement cache, no
-// resize observers beyond the container width.
-
-import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+// A month begins a new row. Layout stores one offset per month, while
+// rendering only the rows around the viewport (including nested scrollers).
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
 export interface VirtualGridProps<T> {
   items: T[];
+  monthOf: (item:T) => string;
+  monthTitle: (month:string) => string;
   /** Stable identity for React's reconciler. */
   keyOf: (item: T) => string;
+  /** Changes when the item is sorted elsewhere: it takes the view nowhere then. */
+  placeOf: (item: T) => string;
   renderItem: (item: T, index: number) => React.ReactNode;
   /** Target tile width in px; the last column stretches to fill. */
   minTileWidth?: number;
@@ -37,8 +28,9 @@ export interface VirtualGridProps<T> {
 }
 
 export function VirtualGrid<T>({
-  items,
+  items, monthOf, monthTitle,
   keyOf,
+  placeOf,
   renderItem,
   minTileWidth = 180,
   aspect = 1,
@@ -137,10 +129,25 @@ export function VirtualGrid<T>({
     };
   }, []);
 
-  const columns = Math.max(1, Math.floor((width + gap) / (minTileWidth + gap)));
+  const compact = width > 0 && width < 520;
+  const columns = compact ? 3 : Math.max(1, Math.floor((width + gap) / (minTileWidth + gap)));
   const tileWidth = width > 0 ? (width - gap * (columns - 1)) / columns : minTileWidth;
-  const rowHeight = tileWidth * aspect + gap;
-  const rowCount = Math.ceil(items.length / columns);
+  const rowHeight = tileWidth * (compact ? 1 : aspect) + gap;
+  const header = 48;
+  const { sections, height } = useMemo(() => {
+    const sections: {month:string; start:number; end:number; top:number; bottom:number}[] = [];
+    let height = 0, start = 0;
+    while (start < items.length) {
+      const month = monthOf(items[start]);
+      let end = start + 1;
+      while (end < items.length && monthOf(items[end]) === month) end++;
+      const top = height;
+      height += header + Math.ceil((end - start) / columns) * rowHeight;
+      sections.push({ month, start, end, top, bottom: height });
+      start = end;
+    }
+    return { sections, height };
+  }, [items, monthOf, columns, rowHeight]);
 
   useLayoutEffect(() => {
     const nextHeight = Math.max(1, rowHeight);
@@ -149,13 +156,14 @@ export function VirtualGrid<T>({
     setScrollRow((current) => current === nextRow ? current : nextRow);
   }, [rowHeight]);
 
-  const firstRow = Math.max(0, Math.min(Math.max(0, rowCount - 1), scrollRow - overscanRows));
-  const visibleRows = Math.ceil((viewportHeight || 800) / rowHeight) + overscanRows * 2;
-  const lastRow = Math.min(rowCount, firstRow + visibleRows);
-
-  const startIndex = firstRow * columns;
-  const endIndex = Math.min(items.length, lastRow * columns);
-  const slice = items.slice(startIndex, endIndex);
+  const from = Math.max(0, (scrollRow - overscanRows) * rowHeight);
+  const to = (scrollRow + overscanRows + 1) * rowHeight + (viewportHeight || 800);
+  const visible = sections.filter(s => s.bottom >= from && s.top <= to).map(s => {
+    const first = Math.max(0, Math.floor((from - s.top - header) / rowHeight));
+    const last = Math.max(1, Math.ceil((to - s.top - header) / rowHeight));
+    return { ...s, offset: first * rowHeight, begin: s.start + first * columns, stop: Math.min(s.end, s.start + last * columns) };
+  });
+  const endIndex = visible.at(-1)?.stop ?? 0;
 
   // Ask for the next page once the rendered window reaches the tail.
   //
@@ -175,6 +183,8 @@ export function VirtualGrid<T>({
   }, [columns]);
 
   useEffect(() => {
+    // A jump empties the list: the next one of the same length must ask again.
+    if (items.length === 0) endFiredFor.current = -1;
     if (!onEndReached) return;
     if (width <= 0 || items.length === 0) return;
     if (endIndex < items.length - columns) return;
@@ -183,56 +193,93 @@ export function VirtualGrid<T>({
     onEndReached();
   }, [endIndex, items.length, columns, width, onEndReached]);
 
+  // Photos that come in while she looks (an upload) leave the first row in sight where it is. The view is held by one
+  // photo for as long as that one is in this row: taking the row's new beginning each time would wander up, upload by upload.
+  const drawn = useRef<{items:T[]; sections:typeof sections; columns:number; rowHeight:number} | null>(null);
+  const held = useRef({key:"", top:0});
+  useLayoutEffect(() => {
+    const old = drawn.current, now = {items, sections, columns, rowHeight}, node = containerRef.current;
+    drawn.current = now;
+    if (!node || !old || old.items === items || old.columns !== columns) return;
+    let parent = node.parentElement;
+    while (parent && parent !== document.body && !/auto|scroll/.test(getComputedStyle(parent).overflowY)) parent = parent.parentElement;
+    const scroller = parent && parent !== document.body ? parent : null;
+    const past = (scroller ? scroller.getBoundingClientRect().top + scroller.clientTop : 0) - node.getBoundingClientRect().top;
+    const first = old.sections.find(s => s.bottom > past);
+    if (past <= 0 || !first) return; // at the top, new photos show where they belong
+    const place = (layout: typeof now, index: number) => {
+      const s = layout.sections.find(s => index >= s.start && index < s.end)!;
+      return s.top + header + Math.floor((index - s.start) / layout.columns) * layout.rowHeight;
+    };
+    // A photo holds the view only in its old place: one that got its capture date and moved takes nothing along.
+    const at = new Map(items.map((item, index) => [placeOf(item), index]));
+    let index = first.start;
+    // Of a row only the gap below it left: it is not in sight any more.
+    while (index < old.items.length && (!at.has(placeOf(old.items[index])) || place(old, index) + old.rowHeight - gap <= past)) index++;
+    if (index === old.items.length) return;
+    const kept = old.items.findIndex(item => placeOf(item) === held.current.key);
+    const same = at.has(held.current.key) && kept >= 0 && place(old, kept) === place(old, index);
+    if (same) index = kept;
+    const key = placeOf(old.items[index]), seen = place(old, index) - past;
+    // Browsers scroll whole pixels. Aiming at the place she left the photo at keeps that rounding from adding up.
+    if (!same || Math.abs(seen - held.current.top) >= 1) held.current = {key, top:seen};
+    const move = place(now, at.get(key)!) - past - held.current.top;
+    if (move) (scroller ?? window).scrollBy(0, move);
+  }, [items, sections, columns, rowHeight]);
+
   // Reveal a virtualized tile before returning keyboard focus from the lightbox.
   useLayoutEffect(() => {
     if (!focusTarget || appliedFocus.current === focusTarget || !containerRef.current || width <= 0 || !items.length) return;
     const node = containerRef.current;
     const focusIndex = Math.min(focusTarget.index, items.length - 1);
-    const row = Math.floor(focusIndex / columns);
+    const section = sections.find(s => focusIndex >= s.start && focusIndex < s.end);
+    if (!section) return;
+    const offset = section.top + header + Math.floor((focusIndex - section.start) / columns) * rowHeight;
     let parent = node.parentElement;
     while (parent && parent !== document.body && !/auto|scroll/.test(getComputedStyle(parent).overflowY)) parent = parent.parentElement;
     const target = parent && parent !== document.body ? parent : null;
-    const tileTop = node.getBoundingClientRect().top + row * rowHeight;
+    const tileTop = node.getBoundingClientRect().top + offset;
     const top = target ? target.getBoundingClientRect().top + target.clientTop : 0;
     const height = target ? target.clientHeight : window.innerHeight;
     if (tileTop < top || tileTop + rowHeight > top + height) {
       if (target) target.scrollTop += tileTop - top;
       else window.scrollBy(0, tileTop - top);
-      scrollTopRef.current = row * rowHeight;
-      setScrollRow(row);
+      scrollTopRef.current = offset;
+      setScrollRow(Math.floor(offset / rowHeight));
     }
     const frame = requestAnimationFrame(() => {
       const button = node.querySelector<HTMLElement>(`[data-grid-index="${focusIndex}"] button`);
       if (button) { button.focus({ preventScroll: true }); appliedFocus.current = focusTarget; }
     });
     return () => cancelAnimationFrame(frame);
-  }, [focusTarget, columns, rowHeight, width, items.length]);
-
-  const topSpacer = firstRow * rowHeight;
-  const bottomSpacer = Math.max(0, (rowCount - lastRow) * rowHeight);
+  }, [focusTarget, columns, rowHeight, width, sections, items.length]);
 
   return (
     <div ref={containerRef} className={className} onKeyDown={event => {
       const tile = (event.target as HTMLElement).closest<HTMLElement>('[data-grid-index]');
       if (!tile || !['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return;
       const index = Number(tile.dataset.gridIndex);
-      const offsets: Record<string, number> = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -columns, ArrowDown: columns };
-      const target = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1 : index + offsets[event.key];
+      let target = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1 : index + (event.key === 'ArrowLeft' ? -1 : 1);
+      if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+        // Every month begins a new row: up and down keep the column, or take the end of a shorter row.
+        const rows = sections.flatMap(s => Array.from({length: Math.ceil((s.end - s.start) / columns)}, (_, row) => s.start + row * columns));
+        const row = rows.filter(start => start <= index).length - 1;
+        const next = rows[row + (event.key === 'ArrowUp' ? -1 : 1)];
+        target = next === undefined ? (event.key === 'ArrowUp' ? 0 : items.length - 1)
+          : Math.min(next + index - rows[row], (rows.find(start => start > next) ?? items.length) - 1);
+      }
       event.preventDefault(); setFocusTarget({ index: Math.max(0, Math.min(items.length - 1, target)), request: Date.now() });
     }}>
-      <div style={{ height: topSpacer }} aria-hidden="true" />
-      <div
-        style={{
-          display: 'grid',
-          gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))`,
-          gap,
-        }}
-      >
-        {slice.map((item, i) => (
-          <div key={keyOf(item)} data-grid-index={startIndex + i} style={{ height: tileWidth * aspect, minWidth: 0 }}>{renderItem(item, startIndex + i)}</div>
-        ))}
+      <div style={{height, position:"relative"}} className={compact ? "photos-compact" : ""}>
+        {visible.map(s => <section key={s.month} style={{position:"absolute", top:s.top, width:"100%"}}>
+          <h3 style={{height:header}}>{monthTitle(s.month)}</h3>
+          <div style={{display:"grid", gridTemplateColumns:`repeat(${columns}, minmax(0, 1fr))`, gap, marginTop:s.offset}}>
+            {items.slice(s.begin,s.stop).map((item,i) =>
+              <div key={keyOf(item)} data-grid-index={s.begin+i} style={{height:rowHeight-gap,minWidth:0}}>{renderItem(item,s.begin+i)}</div>
+            )}
+          </div>
+        </section>)}
       </div>
-      <div style={{ height: bottomSpacer }} aria-hidden="true" />
       {footer}
     </div>
   );

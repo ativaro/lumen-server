@@ -21,6 +21,18 @@ def test_native_budget_matches_current_reservations(rust_server):
         assert response.json() == budget_status(db, user["id"])
 
 
+def test_the_run_of_a_task_is_found_by_its_key(rust_server):
+    """Else the budget reads every task of the server for each run of the day, and gives up after five seconds."""
+    from database import connection
+    _, user = account()
+    with connection(user["id"]) as db:  # as the program asks: under row security
+        db.execute("SET LOCAL enable_seqscan=off")
+        plan = db.execute("EXPLAIN SELECT r.id FROM tasks t JOIN tasks r ON r.id=lumen_root(t.id) "
+                          "WHERE t.actor_id=lumen_uid()").fetchall()
+    text = "\n".join(row["QUERY PLAN"] for row in plan)
+    assert "Index Cond: (id = lumen_root(t.id))" in text, text
+
+
 def test_existing_model_reservations(rust_server):
     cases.test_shared_model_budget_counts_automatic_runs()
 

@@ -1,10 +1,10 @@
-# Build these local tags and load them into the Kubernetes nodes. A registry is optional.
+# An empty image uses the signed package image or, in the source chart, the local build.
 images:
-  api: lumen-server-api:local
-  web: lumen-server-web:local
-  code: lumen-code-runtime:local
-  database: postgres:18.7-bookworm@sha256:1757c628698dd1ca67ff7a5fc386bfd91040afc62a45484c346c788b0cbe5402
-  backups: lumen-rest-server:local
+  api: ""
+  web: ""
+  code: ""
+  database: ""
+  backups: ""
 imagePullPolicy: IfNotPresent
 imagePullSecrets: []
 
@@ -19,18 +19,20 @@ diagnostics:
   ingressAnnotations: {}
   tlsSecretName: ""
 
-# The update service: one click in Lumen installs a signed version and a failed one goes back by itself
-# (docs/server-updates.md). Off by default. It recognises the installed version only by digest-pinned images, and a
-# later `helm upgrade` must not put older images back over an installed one.
+# The signed chart starts the update service. Set false to leave upgrades to Helm or GitOps.
 updater:
-  enabled: false
-  image: lumen-server-updater:local
-  # HTTPS address of the signed release. Empty: it is handed in with `lumen-updater offer`.
+  enabled: null
+  image: ""
+  # The temporary pod that saves a server. The work folder limits a batch, never an individual file.
+  # Override individual requests or limits here, for example {limits: {memory: 3Gi}}.
+  backupResources: {}
+  backupWorkBytes: 5368709120
+  # Override the package channel or supply one for the source chart.
   channel: ""
   # Where the Lumen images of a release live, and the Ed25519 public key (PEM) releases are signed with.
   registry: ""
   publicKey: ""
-  # Secret with the key `token`: the access word between Lumen and the service.
+  # Optional Secret with key `token`. Otherwise both sides derive the word from the server key.
   existingSecret: ""
 
 server:

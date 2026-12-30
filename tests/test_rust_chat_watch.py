@@ -77,6 +77,8 @@ def test_a_message_of_another_starts_the_routine_and_the_run_is_told_the_chat_an
     second = tick(clock, row)
     assert news(second) == [dict(art="chat.message", id=chat, ab=first_seq + 1, bis=last)]
     end(second)
+    history = anna.client.get(f"/api/routines/{row['id']}/history").json()
+    assert [run["arrivals"] for run in history] == [["Neues in 1 Chat."]] * 2
     # Two finished runs that reported no counters: each counts the least a run costs.
     assert tick(clock, row) is None and budget(anna) == spent - 2 * LEAST
 

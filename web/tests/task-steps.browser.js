@@ -109,6 +109,12 @@ async (page, screenshot) => {
   await page.reload();
   await page.getByText('Das lässt sich nicht zurücknehmen.', {exact:true}).waitFor();
   assert(await page.getByRole('button', {name:/Zurücknehmen/}).count() === 0, 'No button when nothing can be taken back');
+  const consequence='Wartende Schritte, die davon abhingen, wurden abgelehnt.';
+  acts = [{...folder, state:'undone', error:consequence}, done(1, 'Unabhängig', {kind:'note', title:'Unabhängig'}, true)];
+  await page.reload();
+  await line.waitFor();
+  assert(await page.getByText('Zurückgenommen · Ablage. ' + consequence,{exact:true}).isVisible(), 'The effect on dependent steps must name the creation taken back');
+  if (screenshot) { await line.scrollIntoViewIfNeeded(); await screenshot('abhaengige-' + width); }
   // A step that went through only in part says what did not, and the line does not claim all of it.
   acts = [{...done(1, 'Entwürfe weglegen', {kind:'note', title:'Entwürfe weglegen', body:''}, true),
     error:'Nicht gelungen:\n„Freitag“: Geplante und gesendete Nachrichten bleiben, wie sie sind.'}];

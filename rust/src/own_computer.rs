@@ -1441,10 +1441,9 @@ impl Computer {
                 }
             };
             let mut browser = locked(&slot);
-            // Ended meanwhile, or it died (its hour is over): a new one gets a new port, which no command of the run
-            // has yet.
+            // A simultaneous close ends this look too. Only a browser that died by itself is restarted.
             if !self.held().counts(&slot) {
-                continue;
+                return Err(Failure::http(409, NOT_RUNNING));
             }
             if browser.as_mut().is_some_and(|browser| !browser.alive()) {
                 self.held().end(Some(task));
@@ -2263,6 +2262,15 @@ const NO_VIEW: ApiError = ApiError(
     "Lumens Rechner ist gerade nicht erreichbar. Versuch es gleich noch einmal.",
 );
 
+/// A refusal or expiry ends her browser even if another window looked after her last close.
+pub(crate) async fn close_browser(task: Uuid, owner: Uuid, conversation: &Value) {
+    let body =
+        json!({"owner":owner,"conversation":conversation,"task":task,"action":Action::Close {}});
+    if ask("browser", &body, 5).await.is_err() {
+        eprintln!("lumen-backend computer: could not confirm browser close");
+    }
+}
+
 /// `POST /api/tasks/{task}/approvals/tool/{id}/browser`: her own hands on the browser of her open card, one action a
 /// request. What she types goes to that browser and nowhere else: no receipt, no log, no error text.
 pub async fn view(
@@ -2306,7 +2314,22 @@ pub async fn view(
     let owner = tx.session.id;
     tx.commit().await?;
     let body = json!({"owner":owner,"conversation":conversation,"task":task,"url":url,"language":language,"timezone":timezone,"action":action});
-    match ask("browser", &body, 60).await {
+    let reply = ask("browser", &body, 60).await;
+    // A look let in just before she refused may have started a browser after the close. After her "done" (`queued`)
+    // the run needs it.
+    if reply.as_ref().map_or(true, |view| view["fresh"] == true) {
+        let mut tx = db.mcp_actor(owner).await?;
+        let over: Option<bool> = sqlx::query_scalar("SELECT decision_state NOT IN ('pending','queued') FROM assistant_tool_calls WHERE id=$1 AND actor_id=lumen_uid()")
+            .bind(id)
+            .fetch_optional(tx.connection())
+            .await?;
+        tx.commit().await?;
+        if over.unwrap_or(true) {
+            close_browser(task, owner, &json!(conversation)).await;
+            return Err(NO_CARD);
+        }
+    }
+    match reply {
         Ok(view) => Ok(Json(view)),
         Err(error) if error.0 == StatusCode::CONFLICT => Err(error),
         Err(_) => Err(NO_VIEW),

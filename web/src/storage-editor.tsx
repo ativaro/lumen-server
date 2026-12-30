@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { X } from "lucide-react";
 import { api } from "./api";
 import { tr, storageName } from "./i18n";
-import type { Storage, Target } from "./storage";
+import { NO_BUDGET, type Storage, type Target } from "./storage";
 
 type Location = { endpoint: string; bucket: string; prefix: string; region: string; root: string };
 
@@ -28,7 +28,7 @@ export function StorageEditor({ target, storage, close, changed }: {
     try {
       if (!saved) {
         await api("/storage/targets/" + target.id, {
-          name: data.get("name"), budget_bytes: Math.round(Number(data.get("budget")) * 1024 ** 3),
+          name: data.get("name"), budget_bytes: data.get("budget") ? Math.round(Number(data.get("budget")) * 1024 ** 3) : NO_BUDGET,
           reserve_bytes: target.kind === "s3" ? target.reserve_bytes : Math.round(Number(data.get("reserve")) * 1024 ** 3),
           reserve_percent: target.kind === "s3" ? target.reserve_percent : Number(data.get("percent")),
           encryption_enabled: data.has("encryption"),
@@ -56,7 +56,8 @@ export function StorageEditor({ target, storage, close, changed }: {
             <p className="muted">{tr("Die Ablage bleibt fest mit vorhandenen Daten verbunden. Für einen anderen Speicherort richte ein neues Ziel ein; Umbenennen verschiebt keine Dateien.")}</p>
           </section>
           <h3>{tr("Speichergrenzen")}</h3>
-          {field("budget", "Speicherbudget in GiB", target.budget_bytes / 1024 ** 3, 0.001, 8388607, "any")}
+          <label>{tr("Speicherbudget in GiB")}<input name="budget" type="number" defaultValue={target.budget_bytes < NO_BUDGET ? target.budget_bytes / 1024 ** 3 : ""} min={0.001} max={8388607} step="any" /></label>
+          <p className="muted">{tr(target.kind === "s3" ? "Leer heißt kein Budget: Lumen begrenzt die Belegung dort dann nicht." : "Leer heißt kein Budget: Dann zählt nur der freie Platz.")}</p>
           {target.kind !== "s3" && <div className="storage-two-fields">{field("reserve", "Mindestens frei halten in GiB", target.reserve_bytes / 1024 ** 3, 0, 8388607, "any")}{field("percent", "Mindestens frei halten in Prozent", target.reserve_percent, 0, 90, "1")}</div>}
           {target.kind !== "s3" && <p className="muted">{tr("10 GiB und 10 % sind die Vorgabe: Dann bleibt ein Zehntel des Datenträgers frei, mindestens 2 und höchstens 10 GiB. Bei anderen Werten gilt der größere der beiden.")}</p>}
           <p className="muted">{tr("Das Budget begrenzt neue Schreibvorgänge. Vorhandene Daten werden auch bei einem kleineren Budget nicht gelöscht.")}</p>

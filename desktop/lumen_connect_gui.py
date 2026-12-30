@@ -1294,6 +1294,9 @@ class ConnectionPanel(ConnectionIdentity):
     def prepare_disconnect(self):
         if self.worker and self.worker.isRunning():
             return
+        if self.config is None:  # enabled without a connection only for one that cannot be read
+            self.offer_to_set_aside()
+            return
         self.refresh_button.setEnabled(False)
         self.disconnect_button.setEnabled(False)
         self.system_access_button.setEnabled(False)
@@ -1341,12 +1344,31 @@ class ConnectionPanel(ConnectionIdentity):
         self.disconnect_pending = dict(self.config)
         self.start_disconnect(self.disconnect_pending)
 
+    def offer_to_set_aside(self):
+        dialog = QMessageBox(self)
+        dialog.setWindowTitle(t("Lumen · Verbindung trennen", "Lumen · Disconnect"))
+        dialog.setTextFormat(Qt.PlainText)
+        dialog.setText(t("Die gespeicherte Serververbindung lässt sich nicht lesen.",
+                         "The saved server connection cannot be read."))
+        dialog.setInformativeText(t(
+            "Sie wird beiseitegelegt, nicht gelöscht. Kennt dein Server dieses Gerät noch, entferne es dort unter Geräte.\n\n„Befehle auf diesem Rechner“ wird ausgeschaltet und laufende Befehle enden. Auch das KI-Modell dieses Rechners benutzt Lumen dann nicht mehr.",
+            "It is set aside, not deleted. If your server still knows this device, remove it there under Devices.\n\n“Commands on this computer” is turned off and running commands end. Lumen also stops using this computer’s AI model.")
+            + " " + drafts_go())
+        cancel = dialog.addButton(t("Abbrechen", "Cancel"), QMessageBox.RejectRole)
+        proceed = dialog.addButton(t("Verbindung trennen", "Disconnect"), QMessageBox.AcceptRole)
+        dialog.setDefaultButton(cancel)
+        dialog.exec()
+        if dialog.clickedButton() == proceed:
+            self.start_disconnect(None, local=True)
+
     def start_disconnect(self, config, local=False):
+        """`config` None: the connection that cannot be read is set aside."""
         self.local_only = local
         self.system_access_button.setEnabled(False)
         self.refresh_button.setEnabled(False)
         self.disconnect_button.setEnabled(False)
-        self.worker = Worker(lambda: client.disconnect(config, local), self)
+        self.worker = Worker(client.set_unreadable_aside if config is None else
+                             lambda: client.disconnect(config, local), self)
         self.worker.finished.connect(self.disconnected)
         self.worker.start()
 
@@ -1371,7 +1393,7 @@ class ConnectionPanel(ConnectionIdentity):
     def disconnected(self):
         self.refresh_button.setEnabled(True)
         if self.worker.error:
-            self.system_access_button.setEnabled(True)
+            self.system_access_button.setEnabled(self.config is not None)
             self.disconnect_button.setEnabled(True)
             self.status.setText(t(
                 "Keine sichere Bestätigung. Prüfe den Gerätestatus im Server; erneut trennen ist sicher. Lokale Daten wurden nicht gelöscht.",
@@ -1418,6 +1440,14 @@ class ConnectionPanel(ConnectionIdentity):
         self.set_connected(False)
         try:
             self.config = client.read_config()
+        except client.Unreadable:
+            self.status.setText(t("Die gespeicherte Serververbindung lässt sich nicht lesen.",
+                                  "The saved server connection cannot be read."))
+            self.identity.setText(t(
+                "Trenne sie unten mit „Verbindung trennen“. Füge diesen Desktop dann in deinem Lumen Server neu hinzu: Einstellungen → Verbindungen und Geräte → Geräte → Gerät hinzufügen → Lumen Desktop.",
+                "Remove it with “Disconnect” below. Then add this desktop again in your Lumen Server: Settings → Connections and devices → Devices → Add device → Lumen Desktop."))
+            self.disconnect_button.setEnabled(True)
+            return
         except (OSError, ValueError):
             self.identity.setText(t("Noch nicht verbunden", "Not connected yet"))
             self.status.setText(t(

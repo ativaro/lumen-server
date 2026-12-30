@@ -1,7 +1,7 @@
 // What a run prepared and waits for her yes with, as one card: the steps she can also take back (`acts.rs`) and a
 // message of the same run. Without waiting steps the run's own requests show as before (`children`).
 import { useEffect, useState, type ReactNode } from "react";
-import { stepText, stepTitle, type Step } from "./acts";
+import { stepSubject, stepText, stepTitle, type Step } from "./acts";
 import { api } from "./api";
 import { tr, trLines } from "./i18n";
 import { AskText, type Ask } from "./tool-approval";
@@ -70,7 +70,7 @@ export function TaskSteps({ task, from, begun, woken, state, waiting, since, chi
   useEffect(() => {
     let live = true;
     // A chat window of a device may not read the steps: none show there, and she is told that some wait.
-    const acts = stepsOf<Act>(from ? [task, from] : [task]).then(all => { if (live) { setSteps(all.filter(step => step.task_id === task || step.task_id === from && (step.withdrawn && Date.parse(step.decided ?? "") >= Date.parse(begun ?? "") || woken && step.state === "done")).reverse()); setBarred(false); } }, (e: { status?: number }) => { if (live && (e.status === 401 || e.status === 403)) setBarred(true); });
+    const acts = stepsOf<Act>(from ? [task, from] : [task]).then(all => { if (live) { setSteps(all.filter(step => step.task_id === task || step.task_id === from && (step.withdrawn && Date.parse(step.decided ?? "") >= Date.parse(begun ?? "") || woken && (step.state === "done" || step.state === "undone" && !!step.error))).reverse()); setBarred(false); } }, (e: { status?: number }) => { if (live && (e.status === 401 || e.status === 403)) setBarred(true); });
     const asked = ["waiting_approval", "failed", "interrupted"].includes(state) ? api<Ask[]>(`/tasks/${task}/tool-approvals`).then(rows => { if (live) setMessage(rows.find(row => row.together)); }, () => undefined) : setMessage(undefined);
     void Promise.all([acts, asked]).then(() => { if (live) setRead(state); });
     return () => { live = false; };
@@ -119,6 +119,8 @@ export function TaskSteps({ task, from, begun, woken, state, waiting, since, chi
         <p key={said + why} role="alert" className="error">{tr(said)}: {titles(rows)}. {why}</p>))}
     {/* Lumen took these back before she answered; her yes to the open card left them out. */}
     {steps.some(step => step.withdrawn) && <p className="muted">{tr("Zurückgezogen")}: {titles(steps.filter(step => step.withdrawn))}</p>}
+    {steps.filter(step => step.state === "undone" && !!step.error).map(step =>
+      <p key={step.id} role="status">{tr("Zurückgenommen")} · {stepSubject(step) || stepTitle(step)}. {tr(step.error)}</p>)}
     {/* A step that went through only in part says what did not. */}
     {done.filter(step => step.error).map(step => <p key={step.id} role="alert" className="error preserve-lines">{trLines(step.error)}</p>)}
     {!proposed.length && !!done.length && <p className="task-done">{tr(done.some(step => step.error) ? "Teilweise erledigt" : "Erledigt")}: {titles(done)}{" "}

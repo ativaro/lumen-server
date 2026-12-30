@@ -118,6 +118,8 @@ async page => {
         user = 'new'; state = {revision:0,enabled:false,profile:{appearance:'glass'}}; writes.length = 0;
         await p.reload();
         await p.locator('.panorama-rail').waitFor({state:'attached'});
+        // The English texts are a file of their own and follow a moment later.
+        await p.waitForFunction(() => document.documentElement.lang === 'en', undefined, {timeout:2000}).catch(()=>{});
         verify(!writes.length && !state.profile.language && await p.locator('html').getAttribute('lang') === 'en',
           'previous user chose for a new account');
       }

@@ -105,13 +105,74 @@ capabilities:
   value: /data/server-updates/control.sock
 - name: LUMEN_UPDATER_ADDRESS
   value: {{ printf "%s-updater:8097" .Release.Name | quote }}
+{{- with .Values.updater.existingSecret }}
 - name: LUMEN_UPDATER_TOKEN
   valueFrom:
     secretKeyRef:
-      name: {{ required "updater.existingSecret is required" .Values.updater.existingSecret | quote }}
+      name: {{ . | quote }}
       key: token
+{{- end }}
 {{- end -}}
 
 {{- define "lumen.secretName" -}}
 {{- default (printf "%s-secret" .Release.Name) .Values.secrets.existingSecret -}}
+{{- end -}}
+
+{{- define "lumen.updaterEnabled" -}}
+{{- if or .Values.updater.enabled (and (eq .Values.updater.enabled nil) (.Files.Get "installed-release.json")) }}true{{ end -}}
+{{- end -}}
+
+{{/* Read each workload once per rendering, including when the new values disable the service. */}}
+{{- define "lumen.runningImages" -}}
+{{- $images := dict -}}
+{{- $app := lookup "apps/v1" "StatefulSet" .Namespace (printf "%s-app" .Name) -}}
+{{- if hasKey (dig "metadata" "annotations" (dict) $app) "org.lumen.busy" -}}
+  {{- fail "Wait for the current Lumen operation to finish, then run helm upgrade again." -}}
+{{- end -}}
+{{- $service := lookup "apps/v1" "Deployment" .Namespace (printf "%s-updater" .Name) -}}
+{{- if $service -}}
+  {{- $db := lookup "apps/v1" "StatefulSet" .Namespace (printf "%s-db" .Name) -}}
+  {{- $backups := lookup "apps/v1" "Deployment" .Namespace (printf "%s-backups" .Name) -}}
+  {{- range $part := list (list $app (dict "api" "api" "web" "web" "code-runtime" "code"))
+      (list $db (dict "postgres" "database")) (list $backups (dict "rest-server" "backups"))
+      (list $service (dict "updater" "updater")) -}}
+    {{- range $container := dig "spec" "template" "spec" "containers" (list) (first $part) -}}
+      {{- with index (last $part) $container.name -}}
+        {{- $_ := set $images . $container.image -}}
+      {{- end -}}
+    {{- end -}}
+  {{- end -}}
+{{- end -}}
+{{- $_ := set . "lumenRunningImages" $images -}}
+{{- end -}}
+
+{{- define "lumen.image" -}}
+{{- $root := index . 0 -}}
+{{- $role := index . 1 -}}
+{{- $values := $root.Values -}}
+{{- $explicit := ternary $values.updater.image (index $values.images $role) (eq $role "updater") -}}
+{{- $defaults := dict "api" "lumen-server-api:local" "web" "lumen-server-web:local" "code" "lumen-code-runtime:local"
+    "database" "postgres:18.7-bookworm@sha256:1757c628698dd1ca67ff7a5fc386bfd91040afc62a45484c346c788b0cbe5402"
+    "backups" "lumen-rest-server:local" "updater" "lumen-server-updater:local" -}}
+{{- $image := index $defaults $role -}}
+{{- with $root.Files.Get "installed-release.json" -}}
+  {{- $release := (mustFromJson .).payload | b64dec | mustFromJson -}}
+  {{- $key := index (dict "code" "code_runtime" "database" "db" "backups" "rest") $role | default $role -}}
+  {{- $image = required (printf "Missing release image %s" $key) (index $release.images $key) -}}
+{{- end -}}
+{{- if $root.Release.IsUpgrade -}}
+  {{- if not (hasKey $root.Release "lumenRunningImages") -}}
+    {{- include "lumen.runningImages" $root.Release -}}
+  {{- end -}}
+  {{- /* A running image stays, as an update may have installed it. The service accepts releases from its own
+         registry only, so one from elsewhere gives way; with no registry named there is nothing to compare. */ -}}
+  {{- $source := $root.Files.Get "update-source.json" | default "{}" | mustFromJson -}}
+  {{- $registry := default $source.registry $values.updater.registry -}}
+  {{- with index $root.Release.lumenRunningImages $role -}}
+    {{- if or (not $registry) (hasPrefix (printf "%s/" $registry) .) -}}
+      {{- $image = . -}}
+    {{- end -}}
+  {{- end -}}
+{{- end -}}
+{{- default $image $explicit -}}
 {{- end -}}

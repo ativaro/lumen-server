@@ -2,7 +2,7 @@
 // identity-bound preview decoding, bounded adjacent preloads, rotation and pointer swipe.
 // Lumen owns the selected photo, authorized URLs and mutations; the dialog is native.
 // Chat shows the pictures of its messages in it, without details.
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Camera, ChevronLeft, ChevronRight, Info, RotateCcw, RotateCw, X } from "lucide-react";
 import { tr } from "./i18n";
 import { InChat } from "./chat-links";
@@ -10,10 +10,10 @@ import type { Photo } from "./photos";
 import PhotoPlayback from "./photo-playback";
 import "./photos.css";
 
-export default function PhotoLightbox({ photo, list, source, select, close, details, actions, loading, hasMore, more, label = tr("Photos – Bildansicht"), closeLabel = tr("Foto schließen") }: {
+export default function PhotoLightbox({ photo, list, source, select, close, details, actions, loading, hasMore, more, newer, label = tr("Photos – Bildansicht"), closeLabel = tr("Foto schließen") }: {
   photo: Photo; list: Photo[]; source: (photo: Photo, kind: string) => string;
   select: (photo: Photo) => void; close: () => void; details?: ReactNode; actions: ReactNode;
-  loading: boolean; hasMore: boolean; more: () => void; label?: string; closeLabel?: string;
+  loading: boolean; hasMore: boolean; more: () => void; newer?: () => void; label?: string; closeLabel?: string;
 }) {
   // Without a list there is nothing to step through; Photos always has one.
   const listed = list.length > 0 || hasMore;
@@ -24,7 +24,8 @@ export default function PhotoLightbox({ photo, list, source, select, close, deta
   const [failed, setFailed] = useState(false), [attempt, setAttempt] = useState(0);
   const [swipeX, setSwipeX] = useState(0), [swiping, setSwiping] = useState(false);
   const adjacentPreloads = useRef<Map<string, HTMLImageElement>>(new Map());
-  const pendingNext = useRef<string | null>(null);
+  // A step past what is loaded, kept until the photo there has come.
+  const wish = useRef<{from:string; delta:number; asked:Photo[] | null} | null>(null);
   const identity = `${photo.id}:${photo.processed_at}`, current = useRef(identity); current.current = identity;
   const imgLoaded = loadedPhotoId === identity;
   const photoIndexById = useMemo(() => new Map(list.map((asset, index) => [asset.id, index])), [list]);
@@ -67,30 +68,43 @@ export default function PhotoLightbox({ photo, list, source, select, close, deta
       adjacentPreloads.current.set(url, image);
     }
   }, [imgLoaded, list, index, source, clearAdjacentPreloads]);
+  // What fetches past the loaded photos, if anything lies there.
+  const past = (delta: number) => delta < 0 ? newer : hasMore ? more : undefined;
   const step = useCallback((delta: number) => {
     if (index < 0) return;
-    const target = list[index + delta];
+    const target = list[index + delta], load = past(delta);
     if (target) select(target);
-    else if (delta > 0 && hasMore && !loading) { pendingNext.current = photo.id; more(); }
-  }, [index, list, select, hasMore, loading, more, photo.id]);
-  useEffect(() => {
-    if (pendingNext.current !== photo.id) { pendingNext.current = null; return; }
-    const next = list[index + 1];
-    if (index >= 0 && next) { pendingNext.current = null; select(next); }
-    else if (!hasMore) pendingNext.current = null;
-  }, [list, index, photo.id, hasMore, select]);
+    else if (load) {
+      // While the list is being read nothing can be fetched; the effect below does it for the list that comes.
+      wish.current = {from: photo.id, delta, asked: loading ? null : list};
+      if (!loading) load();
+    }
+  }, [index, list, select, hasMore, loading, more, newer, photo.id]);
+  // While the change is drawn, not after it: a late run with the old `loading` would forget a step asked for meanwhile.
+  useLayoutEffect(() => {
+    const wanted = wish.current;
+    if (!wanted) return;
+    if (wanted.from !== photo.id || index < 0) { wish.current = null; return; }
+    const target = list[index + wanted.delta], load = past(wanted.delta);
+    if (target) { wish.current = null; select(target); }
+    else if (!loading) {
+      // Once per list: a fetch that failed leaves it as it was; a new one may not have been there to fetch from yet.
+      if (wanted.asked === list || !load) wish.current = null;
+      else { wanted.asked = list; load(); }
+    }
+  }, [list, index, photo.id, hasMore, loading, select]);
   // A metadata refresh must not tear down an in-progress pointer gesture.
   const stepRef = useRef(step); stepRef.current = step;
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement;
       if (target.closest("input, textarea, select, video, [contenteditable=true]") || target.closest("dialog") !== dialog.current) return;
-      if (event.key === "ArrowLeft" || event.key === "ArrowRight") { event.preventDefault(); step(event.key === "ArrowRight" ? 1 : -1); }
+      if (event.key === "ArrowLeft" || event.key === "ArrowRight") { event.preventDefault(); stepRef.current(event.key === "ArrowRight" ? 1 : -1); }
       if (event.key.toLowerCase() === "r") setRot(r => (r + (event.shiftKey ? 270 : 90)) % 360);
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
-  }, [step]);
+  }, []);
   useEffect(() => {
     const stage = stageRef.current; if (!stage) return;
     let startX = 0, startY = 0, active = false, lockedAxis: "h" | "v" | null = null;
@@ -135,7 +149,7 @@ export default function PhotoLightbox({ photo, list, source, select, close, deta
             onLoad={e => { const image = e.currentTarget; void image.decode().catch(() => {}).then(() => { if (current.current === identity) setLoadedPhotoId(identity); }); }}
             onError={() => { if (current.current === identity) setFailed(true); }}/>}<PhotoPlayback key={photo.id} photo={photo} source={source}/></> : <div className="photo-lightbox-unready"><Camera size={56}/><p>{tr(photo.trashed ? "Foto im Papierkorb" : "Noch keine Vorschau")}</p><button onClick={() => setInfo(true)}>{tr("Bilddetails öffnen")}</button></div>}
         {failed && <div className="photo-lightbox-failure" role="alert"><p>{tr("Die Vorschau ist nicht erreichbar. Prüfe den Dateispeicher und lade neu.")}</p><button onClick={() => setAttempt(n => n + 1)}>{tr("Erneut versuchen")}</button></div>}
-        {listed && <><button className="photo-lightbox-prev" disabled={index <= 0} onClick={() => step(-1)} aria-label={tr("Vorheriges Foto")}><ChevronLeft/></button>
+        {listed && <><button className="photo-lightbox-prev" disabled={index < 0 || (index === 0 && (!newer || loading))} onClick={() => step(-1)} aria-label={tr("Vorheriges Foto")}><ChevronLeft/></button>
         <button className="photo-lightbox-next" disabled={index < 0 || (index === list.length - 1 && (!hasMore || loading))} onClick={() => step(1)} aria-label={tr("Nächstes Foto")}><ChevronRight/></button></>}
         {!photo.mime.startsWith("video/") && <div className="photo-lightbox-rotate"><button onClick={() => setRot(r => (r + 270) % 360)} aria-label={tr("Ansicht nach links drehen")}><RotateCcw size={18}/></button><button onClick={() => setRot(r => (r + 90) % 360)} aria-label={tr("Ansicht nach rechts drehen")}><RotateCw size={18}/></button></div>}
       </div>

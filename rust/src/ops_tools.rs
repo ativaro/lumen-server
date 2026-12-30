@@ -88,8 +88,8 @@ async fn diagnose(call: &mut ToolCall, app: &str) -> Result<Value, ApiError> {
             "age_seconds":age.map(|age| (age * 10.).round() / 10.)}));
     }
     for &category in &stores {
-        let row: Option<(SqlJson<Value>, bool)> = sqlx::query_as("SELECT to_jsonb(t.checked_at),(SELECT coalesce(sum(size + CASE WHEN header IS NULL THEN 0 ELSE 48+16*greatest(1,(size+65535)/65536) END),0) FROM storage_objects WHERE target_id=t.id)>=t.budget_bytes FROM storage_classes c JOIN storage_targets t ON t.id=c.target_id WHERE c.name=$1")
-            .bind(category).fetch_optional(&mut *conn).await?;
+        let row: Option<(SqlJson<Value>, bool)> = sqlx::query_as("SELECT to_jsonb(t.checked_at),CASE WHEN t.budget_bytes<$2 THEN (SELECT coalesce(sum(size + CASE WHEN header IS NULL THEN 0 ELSE 48+16*greatest(1,(size+65535)/65536) END),0) FROM storage_objects WHERE target_id=t.id)>=t.budget_bytes ELSE false END FROM storage_classes c JOIN storage_targets t ON t.id=c.target_id WHERE c.name=$1")
+            .bind(category).bind(crate::file_storage::NO_BUDGET).fetch_optional(&mut *conn).await?;
         let (state, evidence) = match &row {
             None => ("not_configured", "not_assigned"),
             Some((_, true)) => ("unavailable", "budget_exhausted"),
@@ -112,13 +112,16 @@ async fn diagnose(call: &mut ToolCall, app: &str) -> Result<Value, ApiError> {
         checks.push(json!({"component":"text_engine","state":if configured {"configured"} else {"not_configured"},
             "evidence":"account_configuration_only","inference":"not_tested"}));
     }
-    call.request.actor_role().await?;
+    let mut lacks = None;
     if plan["speech"] == true {
+        lacks = crate::media_catalog::voice_lacks(conn).await?;
         for (component, ready) in [
             ("speech_recognition", crate::media_catalog::speech_ready()),
-            ("speech_output", crate::media_catalog::voice_ready()),
+            ("speech_output", crate::media_catalog::voice_files_ready()),
         ] {
-            let (state, evidence) = if ready {
+            let (state, evidence) = if component == "speech_output" && lacks.is_some() {
+                ("unavailable", "worker_memory")
+            } else if ready {
                 ("ready", "binary_and_model_size")
             } else {
                 ("unavailable", "binary_or_model_missing")
@@ -129,6 +132,7 @@ async fn diagnose(call: &mut ToolCall, app: &str) -> Result<Value, ApiError> {
             );
         }
     }
+    call.request.actor_role().await?;
     let origin = crate::about::main_address(call).await?;
     for check in &mut checks {
         if !matches!(
@@ -157,6 +161,7 @@ async fn diagnose(call: &mut ToolCall, app: &str) -> Result<Value, ApiError> {
                 ),
                 "?app=settings&section=storage",
             ),
+            Some("speech_output") if let Some(why) = lacks => (why.into(), "?app=media"),
             Some(component @ ("speech_recognition" | "speech_output")) => (
                 format!(
                     "{} Die Serververwaltung kann die fehlenden Komponenten in Audio Studio prüfen.",

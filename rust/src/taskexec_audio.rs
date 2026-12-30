@@ -1089,7 +1089,7 @@ fn synthesis_budget(cpus: usize) -> (usize, Duration) {
 }
 
 /// Why speech does not run under this memory limit of the control group ("max" or bytes), said to whoever asked.
-fn memory_refusal(limit: &str) -> Option<&'static str> {
+pub(crate) fn memory_refusal(limit: &str) -> Option<&'static str> {
     limit
         .trim()
         .parse::<u64>()
@@ -1105,10 +1105,10 @@ pub(crate) async fn render(
     spoken_turns: Option<&[String]>,
 ) -> Result<Vec<u8>, Failure> {
     const LIMIT: usize = 64 * 1024 * 1024;
-    if let Some(why) = media_catalog::voice_lacks() {
+    if let Some(why) = media_catalog::worker_voice_lacks() {
         return Err(shown(why));
     }
-    if !media_catalog::voice_ready() {
+    if !media_catalog::voice_files_ready() {
         return Err(shown("Die lokale Sprachausgabe ist noch nicht bereit."));
     }
     let id: Uuid = task["id"]
@@ -1122,11 +1122,6 @@ pub(crate) async fn render(
         || prompt.chars().count() > 18000
     {
         return Err(shown("Text oder Sprache ist für die Vertonung ungültig."));
-    }
-    if let Ok(limit) = std::fs::read_to_string("/sys/fs/cgroup/memory.max")
-        && let Some(why) = memory_refusal(&limit)
-    {
-        return Err(shown(why));
     }
     let (binary, models) = media_catalog::voice();
     let mut paths = vec![];

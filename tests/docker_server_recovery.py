@@ -1,7 +1,8 @@
-"""Explicit Docker acceptance test: pytest tests/docker_server_recovery.py.
+"""Run both recovery paths with pytest --noconftest tests/docker_server_recovery.py.
 
 Only disposable packages on internal networks. Set RECOVERY_PACKAGE_TAG, RECOVERY_QA_IMAGE,
-RECOVERY_DB_IMAGE (digest), RECOVERY_UPDATER and RECOVERY_BACKEND (local executables), RECOVERY_SEAWEED_IMAGE and RECOVERY_ENGINE_ARCHIVE (pinned local archive).
+RECOVERY_DB_IMAGE (digest), RECOVERY_UPDATER and RECOVERY_BACKEND (local executables), RECOVERY_SEAWEED_IMAGE
+(use moto for the local test server) and RECOVERY_ENGINE_ARCHIVE (pinned local archive).
 The Python image must match the test venv. The Linux debug executable uses the host loader.
 """
 
@@ -17,6 +18,8 @@ import sysconfig
 import time
 from uuid import uuid4
 
+import pytest
+from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 
@@ -328,6 +331,9 @@ class Installation:
 
 
 class BrowserInstallation(Installation):
+    cluster = False
+    cluster_key = r' $host # \n " ' * 4
+
     def prepare_with_files(self):
         self.prepare()
         self.certificate = self.domain_certificate("")
@@ -387,8 +393,10 @@ class BrowserInstallation(Installation):
                 for name in ("api", "worker"):
                     # Suppress provisioning the unrelated bundled meeting service.
                     out.write(f"  {name}:\n")
-                    if name == "api":
-                        out.write("    environment: {LUMEN_LIVEKIT_URL: 'wss://meet.invalid'}\n")
+                    env = dict(LUMEN_LIVEKIT_URL="wss://meet.invalid") if name == "api" else {}
+                    if self.cluster:
+                        env.update(LUMEN_SECRET_KEY=self.cluster_key.replace("$", "$$"), LUMEN_STORAGE_S3_ORIGINS="http://s3:8333")
+                    out.write(f"    environment: {json.dumps(env)}\n")
                     out.write(f"    volumes:\n      - {os.environ['RECOVERY_BACKEND']}:/usr/local/bin/lumen-backend:ro\n")
         super().up()
 
@@ -425,7 +433,7 @@ if 'restore' in data:
     path='/api/auth/restore'
     args=dict(token=data['token'],sheet=data['restore'])
     (stand,)=backup(path,dict(action='list',**args))
-    assert stand['compatible'] and stand['version']=='fixture-486' and stand['time'] and stand['size']>0
+    assert stand['compatible'] and stand['version']=='fixture-496' and stand['time'] and stand['size']>0
     assert stand['id']==data['id'] and isinstance(stand['missing'],int)
     missing=backup(path,dict(action='details',id=stand['id'],**args))
     assert len(missing)==stand['missing']
@@ -476,6 +484,15 @@ if 'token' in data:
     sys.exit(0)
 body=bytes(range(256))*999
 root='/api/vault/personal/versions'
+if 'locations' in data:
+    def put(name):
+        return c.post('/api/files',files={'file':(name,body+name.encode(),'application/octet-stream')}).raise_for_status().json()['id']
+    sealed=put('sealed')
+    remote=c.post('/api/storage/targets',json=dict(name='Bucket',kind='s3',endpoint='http://s3:8333',bucket='files',
+                  access_key='unused',secret_key='unused')).raise_for_status().json()
+    c.put('/api/storage/classes/data',json=dict(target_id=remote['id'])).raise_for_status()
+    print(json.dumps([sealed,put('remote')]))
+    sys.exit(0)
 if 'proof' not in data:
     note=c.post('/api/documents',json=dict(title='Recovery proof',body='Test note')).raise_for_status().json()['id']
     file=c.post('/api/files',files={'file':('file.bin',body,'application/octet-stream')}).raise_for_status().json()['id']
@@ -484,9 +501,16 @@ if 'proof' not in data:
 else:
     note,file,version,owner=json.loads(data['proof'])
     assert owner==person['id']
+    if 'turn' in data:
+        assert c.get('/api/conversations/'+data['turn']).raise_for_status().json()['prompt']=='Synthetic'
+    for item,name in zip(data.get('extra',[]), ('sealed','remote')):
+        assert c.get('/api/files/'+item+'/content').raise_for_status().content==body+name.encode()
     assert c.get('/api/files/'+file+'/content').raise_for_status().content==body
     assert c.get('/api/documents/'+note).raise_for_status().json()['body']=='Test note'
-assert hashlib.sha256(c.get(root+'/'+version+'/content').raise_for_status().content).hexdigest()==data['digest']
+vault=c.get(root+'/'+version+'/content').raise_for_status().content
+assert hashlib.sha256(vault).hexdigest()==data['digest']
+if 'turn' in data:
+    print(vault.hex())
 """
 
 SEED = """
@@ -557,7 +581,64 @@ ROLLBACK;
     ).splitlines() == ["1", "1", "0", "0", "0"]
 
 
-def test_restore_package_from_sheet(tmp_path):
+def night(tmp, source, network, target, key):
+    """Only kubectl is a stand-in. Forward the real streams to the two package containers."""
+    sheet = source.service(network, action="init", target=target)
+
+    def api(*args, data=""):
+        return source.compose("exec", "-T", "api", *args, data=data)
+
+    cipher = json.loads(api("lumen-backend", "update-probe", "server-backup",
+                            data=json.dumps(dict(sheet=sheet, zone="UTC", hour=3, now=int(time.time())))))["cipher"]
+    api("sh", "-ec", "mkdir -p /data/server-updates; cat > /data/server-updates/night",
+        data=json.dumps(dict(release=source.release, id=sheet["repository"], night="night:today",
+                             histories={}, locations=True, cipher=cipher)))
+    (tmp / "namespace").write_text("test")
+    (tmp / "update-source.json").write_text(json.dumps(dict(channel="", registry=source.config["registry"])))
+    (tmp / "release.pub").write_bytes(key.public_key().public_bytes(Encoding.PEM, PublicFormat.SubjectPublicKeyInfo))
+    spec = dict(nodeName="here", containers=[dict(name=k, image=v) for k, v in source.images.items()])
+    pod = dict(spec=spec, status=dict(conditions=[dict(type="Ready", status="True")]))
+    sets = [dict(metadata=dict(name="test-"+part), spec=dict(template=dict(spec=spec))) for part in ("app", "db")]
+    shim = tmp / "kubectl"
+    shim.write_text(f"""#!/bin/sh
+set -e
+case "$1:$3" in
+get:statefulset/test-app) echo '{{"spec":{{"replicas":1}}}}';;
+get:pod/test-*-0) echo '{json.dumps(pod)}';;
+get:statefulsets,deployments) echo '{json.dumps(dict(items=sets))}';;
+exec:-i) case "$6" in
+ api) id={source.compose("ps", "-q", "api")};;
+ postgres) id={source.compose("ps", "-q", "db")};;
+ *) exit 1;; esac
+ shift 7; exec docker exec -i "$id" "$@";;
+*) exit 1;; esac
+""")
+    shim.chmod(0o755)
+    tools = docker("create", "--network=none", "--pull=never", source.images["updater"]).stdout.strip()
+    try:
+        for tool in ("restic", "docker"):
+            docker("cp", tools + ":/usr/local/bin/" + tool, tmp)
+    finally:
+        docker("rm", tools)
+    root = "/var/lib/lumen-updater"
+    (tmp / "audio").mkdir()
+    (tmp / "audio/sample").write_bytes(b"audio")
+    group = run("--network=none", "-v", "/var/run/docker.sock:/socket:ro", "--entrypoint", "stat",
+                os.environ["RECOVERY_QA_IMAGE"], "-c", "%g", "/socket")
+    run("--network", network, "--log-driver=none", "--user", "10001:10001", "--group-add", group,
+        "--tmpfs", f"{root}:uid=10001,gid=10001,mode=0700", "-e", "LUMEN_UPDATER_NAME=test",
+        "-v", "/var/run/docker.sock:/var/run/docker.sock", "-v", f"{tmp}/namespace:/var/run/secrets/kubernetes.io/serviceaccount/namespace:ro",
+        "-v", f"{tmp}:/etc/lumen-updater:ro", "-v", f"{source.path}/app:{root}/app",
+        "-v", f"{source.path}/keys/key:{root}/keys/key:ro", "--tmpfs", f"{root}/backups:uid=10001,gid=10001,mode=0700",
+        "-v", f"{tmp}/audio:{root}/app/audio:ro", "-v", os.environ["RECOVERY_UPDATER"]+":/probe:ro",
+        "-v", f"{shim}:/usr/local/bin/kubectl:ro", "-v", f"{tmp}/docker:/usr/local/bin/docker:ro",
+        "-v", f"{tmp}/restic:/usr/local/bin/restic:ro", "--entrypoint", "sh", os.environ["RECOVERY_QA_IMAGE"],
+        "-ec", f"umask 077; echo device > {root}/backups/sample; exec /probe night")
+    return sheet
+
+
+@pytest.mark.parametrize("cluster", [False, True], ids=["docker", "night"])
+def test_restore_package_from_sheet(tmp_path, cluster):
     python = [
         "-v",
         sysconfig.get_path("purelib") + ":/libraries:ro",
@@ -570,8 +651,8 @@ def test_restore_package_from_sheet(tmp_path):
     network = "recovery-" + uuid4().hex[:12]
     key = Ed25519PrivateKey.generate()
     images = os.environ["RECOVERY_PACKAGE_TAG"], os.environ["RECOVERY_DB_IMAGE"]
-    bundle = package(*images, key=key, schema=486)
-    newer = package(*images, key=key, schema=487)
+    bundle = package(*images, key=key, schema=496)
+    newer = package(*images, key=key, schema=497)
     first = BrowserInstallation(tmp_path / "first", network + "-first", bundle)
     second = BrowserInstallation(tmp_path / "second", network + "-second", newer)
     docker("network", "create", "--internal", network)
@@ -601,23 +682,26 @@ def test_restore_package_from_sheet(tmp_path):
             *python,
             "-c",
             """import boto3
-boto3.client('s3',endpoint_url='http://s3:8333',aws_access_key_id='unused',
-             aws_secret_access_key='unused',region_name='us-east-1').create_bucket(Bucket='recovery')""",
+s3=boto3.client('s3',endpoint_url='http://s3:8333',aws_access_key_id='unused',
+             aws_secret_access_key='unused',region_name='us-east-1')
+for bucket in ('recovery','files'): s3.create_bucket(Bucket=bucket)""",
         )
+        first.cluster = cluster
         first.prepare()
         first.api(python, token=first.secret("LUMEN_SETUP_TOKEN"))
         digest = vault(tmp_path / "sample.kdbx", first)
         proof = first.api(python, digest=digest)
         first.compose("stop", "worker")
         first.sql(SEED)
+        turn = first.sql("SELECT conversation_id FROM tasks WHERE state='running'")
         # Undo only the newest migration on this disposable source. The column
         # and the migration ledger must both advance on the target.
         first.sql("""
-            ALTER TABLE chat_meetings DROP COLUMN begun;
-            DELETE FROM schema_migrations WHERE version='487_meeting_begun.sql';
+            ALTER TABLE infrastructure_wishes DROP COLUMN origin_unknown;
+            DELETE FROM schema_migrations WHERE version='497_wish_origin.sql';
         """)
-        assert first.sql("SELECT max(version) FROM schema_migrations") < "487_"
-        expected = hashlib.sha256(first.secret("LUMEN_SECRET_KEY").encode()).digest()
+        assert first.sql("SELECT max(version) FROM schema_migrations") < "497_"
+        expected = hashlib.sha256((first.cluster_key if cluster else first.secret("LUMEN_SECRET_KEY")).encode()).digest()
         # The API checks access from the package. It only sees our internal S3.
         docker("network", "connect", network, first.compose("ps", "-q", "api"))
         target = dict(
@@ -628,32 +712,51 @@ boto3.client('s3',endpoint_url='http://s3:8333',aws_access_key_id='unused',
             access="unused",
             secret="unused",
         )
-        with first.online(network):
-            sheet = json.loads(first.api(python, target=target))
+        extra = []
+        if cluster:
+            first.sql("UPDATE storage_targets SET encryption_enabled=true WHERE kind='local'")
+            extra = json.loads(first.api(python, locations=True))
+            assert len(extra) == 2
+            assert first.sql("""SELECT f.name,t.kind,o.header IS NOT NULL FROM files f JOIN storage_objects o
+                ON o.key=f.id::text JOIN storage_targets t ON t.id=o.target_id ORDER BY f.name""").splitlines() == [
+                    "file.bin|local|f", "remote|s3|f", "sealed|local|t"]
+            settings = tmp_path / "settings"
+            settings.mkdir()
+            sheet = night(settings, first, network, target, key)
+        else:
+            with first.online(network):
+                sheet = json.loads(first.api(python, target=target))
         (only,) = first.service(network, action="list", sheet=sheet)
         first.service(network, action="restore", sheet=sheet, id=only["id"], rejected=True)
         first.remove()
         second.prepare_with_files()
-        original = second.secret("LUMEN_SECRET_KEY")
-        second.service(network, action="restore", sheet=sheet, id="0" * 64, rejected=True)
-        (chosen,) = second.service(network, action="list", sheet=sheet)
-        second.interrupt(network, sheet, chosen["id"])
-        assert second.service(network, action="cancel")["cancelled"]
-        second.check_files(saved=False)
-        assert second.secret("LUMEN_SECRET_KEY") == original
-        assert second.sql("SELECT count(*) FROM users;") == "0"
-        assert not (second.path / "updater-api/maintenance").exists()
-        second.interrupt(network, sheet, chosen["id"])
-        second.service(network, action="restore", sheet=sheet, id="0" * 64, rejected=True)
-        result = second.service(network, action="restore", sheet=sheet, id=chosen["id"])
-        assert result["restored"]
-        second.check_files(saved=True)
-        second.api(python, digest=digest, proof=proof)
-        # Preserve the recovery/resume check above. Start empty once more
-        # and close the HTTP client as soon as the service acknowledges.
-        second.remove()
-        second.prepare_with_files()
-        second.kill_during_browser_restore(network, python, sheet, chosen["id"])
+        def meeting_key():
+            return second.compose("exec", "-T", "api", "sha256sum", "/service-keys/meetings/key")
+
+        if cluster:
+            fresh = meeting_key()
+            chosen = only
+        else:
+            original = second.secret("LUMEN_SECRET_KEY")
+            second.service(network, action="restore", sheet=sheet, id="0" * 64, rejected=True)
+            (chosen,) = second.service(network, action="list", sheet=sheet)
+            second.interrupt(network, sheet, chosen["id"])
+            assert second.service(network, action="cancel")["cancelled"]
+            second.check_files(saved=False)
+            assert second.secret("LUMEN_SECRET_KEY") == original
+            assert second.sql("SELECT count(*) FROM users;") == "0"
+            assert not (second.path / "updater-api/maintenance").exists()
+            second.interrupt(network, sheet, chosen["id"])
+            second.service(network, action="restore", sheet=sheet, id="0" * 64, rejected=True)
+            result = second.service(network, action="restore", sheet=sheet, id=chosen["id"])
+            assert result["restored"]
+            second.check_files(saved=True)
+            second.api(python, digest=digest, proof=proof)
+            # Preserve the recovery/resume check above. Start empty once more
+            # and close the HTTP client as soon as the service acknowledges.
+            second.remove()
+            second.prepare_with_files()
+            second.kill_during_browser_restore(network, python, sheet, chosen["id"])
         with second.online(network):
             second.api(python, token=second.secret("LUMEN_SETUP_TOKEN"), restore=sheet, id=chosen["id"])
             marker = second.path / "updater-api/setup-restore"
@@ -669,6 +772,7 @@ boto3.client('s3',endpoint_url='http://s3:8333',aws_access_key_id='unused',
             "0:0",
             "-v",
             f"{second.path}:/install",
+            "-v", os.environ["RECOVERY_BACKEND"] + ":/usr/local/bin/lumen-backend:ro",
             "--entrypoint",
             "/usr/local/bin/lumen-backend",
             second.images["api"],
@@ -679,20 +783,34 @@ boto3.client('s3',endpoint_url='http://s3:8333',aws_access_key_id='unused',
         )
         second.check_files(saved=True)
         assert hashlib.sha256(second.secret("LUMEN_SECRET_KEY").encode()).digest() == expected
-        assert second.sql("""SELECT count(*) FROM schema_migrations WHERE version='487_meeting_begun.sql';
+        assert second.sql("""SELECT count(*) FROM schema_migrations WHERE version='497_wish_origin.sql';
             SELECT count(*) FROM information_schema.columns
-            WHERE table_name='chat_meetings' AND column_name='begun';""").splitlines() == ["1", "1"]
+            WHERE table_name='infrastructure_wishes' AND column_name='origin_unknown';""").splitlines() == ["1", "1"]
         assert second.sql("""SELECT count(*) FROM invitations WHERE NOT used;
             SELECT count(*) FROM device_pairings WHERE state='pending';
             SELECT count(*) FROM recovery_codes WHERE expires IS NOT NULL;
             SELECT count(*) FROM recovery_codes WHERE code_hash='permanent';
             SELECT bool_and(revoked) FROM backup_recovery;""").splitlines() == ["0","0","0","1","t"]
         check_pending_inbox(second)
+        if cluster:
+            assert fresh == meeting_key()
+            assert second.sql("SELECT config_cipher LIKE 'held:%' FROM storage_targets WHERE kind='s3'") == "t"
+            restored = tmp_path / "restored.kdbx"
+            restored.write_bytes(bytes.fromhex(second.api(python, digest=digest, proof=proof, turn=turn)))
+            subprocess.run(["keepassxc-cli", "show", restored, "Sample Entry"], input=b"synthetic passphrase\n",
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+            assert second.compose("exec", "-T", "api", "cat", "/data/audio/sample") == "audio"
+            assert run("--network=none", "-v", f"{second.path}/backups:/data:ro", "--entrypoint", "sh",
+                       "--user", "0:0", second.images["api"], "-ec", 'cat /data/sample; stat -c "%u %g %a" /data/sample'
+                       ).splitlines() == ["device", "10001 10001 600"]
+            for role in ("api", "worker"):
+                digest_line = second.compose("exec", "-T", role, "sh", "-c", 'printf %s "$LUMEN_SECRET_KEY" | sha256sum')
+                assert digest_line.split()[0] == expected.hex()
         for restart in range(3):
             if restart:
                 second.compose("stop", "--timeout", "10")
                 second.up()
-            second.api(python, digest=digest, proof=proof)
+            second.api(python, digest=digest, proof=proof, extra=extra)
             assert second.sql("""SELECT subject,state,scheduled_at IS NULL,approved_revision IS NULL FROM mail_drafts ORDER BY subject;
                 SELECT state,decision_state FROM assistant_tool_calls WHERE confirmation ? 'effect';
                 SELECT enabled FROM routines;

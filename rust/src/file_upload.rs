@@ -2,7 +2,6 @@
 use crate::{
     access::{Database, Device, RequestTransaction, Scope},
     api::{ApiError, invalid},
-    drive::public_row,
 };
 use axum::{
     Json,
@@ -629,7 +628,8 @@ async fn publish_into(
         body.mime = mime.into();
     }
     // The attachment of a chat message is judged by its transfer (`drive_upload::authority::check`).
-    let attaching = staged.is_some() && crate::drive_upload::authority::attaching(&tx.session);
+    let attaching = staged.is_some_and(|row| row.metadata["folder"].is_null())
+        && crate::drive_upload::authority::attaching(&tx.session);
     if !attaching {
         mobile_lock(tx, photo_area).await?;
     }
@@ -831,13 +831,8 @@ pub(crate) async fn next_version(
     publish_into(database, tx, body, None).await
 }
 pub fn public(mut row: Value) -> Value {
-    for field in ["data_owner", "owner_user_id", "owner_project_id"] {
-        row.as_object_mut()
-            .expect("database file row")
-            .remove(field);
-    }
     row["can_write"] = json!(true);
-    public_row(SqlJson(row))
+    crate::file_read::public(row)
 }
 pub(crate) fn photo_mime(name: &str, declared: &str) -> Option<&'static str> {
     let ext = name.rsplit_once('.')?.1.to_ascii_lowercase();

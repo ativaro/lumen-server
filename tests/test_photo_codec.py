@@ -118,3 +118,148 @@ printf '{"arguments": "%s", "recipe": %s, "outside": "%s", "models_writable": "%
         again = subprocess.run([binary, "photo-codec", str(job), str(os.getpid()), "enhanced", "image/png"],
                                capture_output=True, timeout=30, env=partial)
         assert again.returncode == 125 and again.stdout == b""
+
+
+def test_jpeg_preview_delivers_upright_webp_without_intermediate_rasters(tmp_path):
+    import json
+    from PIL import Image
+    from photo_fixtures import codec
+    image = Image.new("RGB", (4000, 3000), "navy")
+    exif = Image.Exif()
+    exif[274] = 6
+    image.save(tmp_path / "original", "JPEG", exif=exif)
+    result = codec(tmp_path, "preview", "image/jpeg")
+    assert result.returncode == 0, result.stdout
+    data = json.loads(next(s[7:] for s in result.stdout.splitlines() if s.startswith("result:")))
+    assert (data["width"], data["height"], data["format"]) == (3000, 4000, "jpeg")
+    assert data["comparison_version"] == 1 and data["comparison_hash"] == ""
+    for name, edge in (("thumbnail", 320), ("preview", 2048)):
+        with Image.open(tmp_path / (name + ".webp")) as delivered:
+            assert delivered.size == (edge * 3 // 4, edge) and delivered.format == "WEBP"
+    assert not list(tmp_path.glob("*.png")) and not list(tmp_path.glob("*.jpg"))
+
+
+@pytest.mark.parametrize("mime,mode", [
+    ("image/jpeg", "RGB"), ("image/jpeg", "L"), ("image/heic", "RGB"), ("image/heif", "RGB"),
+])
+def test_profiled_phone_previews_use_one_colour_managed_render(tmp_path, mime, mode):
+    import io
+    from PIL import Image, ImageCms
+    import json
+    from photo_fixtures import codec
+
+    profile = (Path("/usr/share/ghostscript/iccprofiles") / ("a98.icc" if mode == "RGB" else "sgray.icc")).read_bytes()
+    original = tmp_path / "original"
+    image = Image.new(mode, (96, 64), (45, 150, 204) if mode == "RGB" else 120)
+    expected = ImageCms.profileToProfile(image, ImageCms.ImageCmsProfile(io.BytesIO(profile)),
+                                         ImageCms.createProfile("sRGB"), outputMode="RGB").getpixel((48, 32))
+    if mime == "image/jpeg":
+        image.save(original, "JPEG", icc_profile=profile)
+    else:
+        contents = io.BytesIO()
+        image.save(contents, "PNG", icc_profile=profile)
+        subprocess.run(["/usr/bin/convert", "-limit", "thread", "1", "png:-", "heic:" + str(original)],
+                       input=contents.getvalue(), check=True, capture_output=True)
+    before = original.read_bytes()
+    assert profile in before
+    result = codec(tmp_path, "preview", mime)
+    assert result.returncode == 0, result.stdout
+    assert not list(tmp_path.glob("*.jpg")) and not list(tmp_path.glob("*.png"))
+    assert original.read_bytes() == before
+    data = json.loads(next(s[7:] for s in result.stdout.splitlines() if s.startswith("result:")))
+    assert (data["width"], data["height"]) == (96, 64)
+    assert data["format"] == ("jpeg" if mime == "image/jpeg" else "heif")
+    assert data["comparison_version"] == 1
+    for kind in ("preview", "thumbnail"):
+        with Image.open(tmp_path / (kind + ".webp")) as delivered:
+            assert delivered.size == (96, 64) and delivered.format == "WEBP"
+            assert not delivered.info.get("icc_profile")
+            # Allow codec rounding but catch a missing transform (red 45 instead of 0, grey 120 instead of 139).
+            assert max(abs(a - b) for a, b in zip(delivered.getpixel((48, 32)), expected)) <= 6
+
+
+# 6000 wide: a quarter-size decode would end below 2048. A HEIC is decoded whole: here only the resize filter counts.
+@pytest.mark.parametrize("size,mime", [((6000, 4000), "image/jpeg"), ((4032, 3024), "image/heic")])
+def test_the_one_pass_preview_keeps_fine_detail(tmp_path, size, mime):
+    import io
+    from PIL import Image, ImageChops, ImageStat
+    from photo_fixtures import codec
+
+    def detail(picture):
+        grey = picture.convert("L")
+        return ImageStat.Stat(ImageChops.difference(grey, ImageChops.offset(grey, 1, 0))).mean[0]
+
+    fine = Image.effect_noise((size[0] // 3, size[1] // 3), 48).resize(size, Image.Resampling.BICUBIC).convert("RGB")
+    original = tmp_path / "original"
+    if mime == "image/jpeg":
+        fine.save(original, "JPEG", quality=95)
+    else:
+        contents = io.BytesIO()
+        fine.save(contents, "PNG")
+        subprocess.run(["/usr/bin/convert", "-limit", "thread", "1", "png:-", "heic:" + str(original)],
+                       input=contents.getvalue(), check=True, capture_output=True)
+    result = codec(tmp_path, "preview", mime)
+    assert result.returncode == 0, result.stdout
+    with Image.open(tmp_path / "preview.webp") as delivered:
+        reference = io.BytesIO()
+        fine.resize(delivered.size, Image.Resampling.LANCZOS).save(reference, "WEBP", quality=84, method=4)
+        assert detail(delivered) >= 0.9 * detail(Image.open(reference))
+
+
+@pytest.mark.parametrize("turns", [(1, 6), (6, 1)])
+def test_two_orientations_in_one_jpeg_do_not_squash_the_preview(tmp_path, turns):
+    """ImageMagick 6 (the image) follows the first EXIF block, ImageMagick 7 and the JPEG decoder the last."""
+    import io
+    from PIL import Image
+    from photo_fixtures import codec
+
+    def block(turn):
+        exif = Image.Exif()
+        exif[274] = turn
+        return b"\xff\xe1" + (len(exif.tobytes()) + 2).to_bytes(2, "big") + exif.tobytes()
+
+    plain = io.BytesIO()
+    Image.new("RGB", (1200, 800), "navy").save(plain, "JPEG")
+    original = tmp_path / "original"
+    original.write_bytes(plain.getvalue()[:2] + b"".join(map(block, turns)) + plain.getvalue()[2:])
+    upright = subprocess.run(["/usr/bin/convert", "jpeg:" + str(original), "-auto-orient", "-format", "%w %h", "info:"],
+                             check=True, capture_output=True, text=True).stdout
+    result = codec(tmp_path, "preview", "image/jpeg")
+    assert result.returncode == 0, result.stdout
+    with Image.open(tmp_path / "preview.webp") as delivered:
+        assert "%d %d" % delivered.size == upright
+
+
+def test_unprofiled_cmyk_jpeg_stays_on_the_existing_renderer(tmp_path):
+    from PIL import Image
+    from photo_fixtures import codec
+    Image.new("CMYK", (96, 64), (0, 120, 180, 0)).save(tmp_path / "original", "JPEG")
+    result = codec(tmp_path, "preview", "image/jpeg")
+    assert result.returncode == 0, result.stdout
+    assert (tmp_path / "preview.jpg").is_file() and (tmp_path / "preview.webp").is_file()
+
+
+@pytest.mark.parametrize("mime", ["image/jpeg", "image/heic"])
+@pytest.mark.parametrize("written", ["2019:08:04 10:11:00", "2019-08-04T10:11"])
+def test_the_one_pass_preview_keeps_the_capture_time(tmp_path, mime, written):
+    import io
+    import json
+    from PIL import Image
+    from photo_fixtures import codec
+
+    exif = Image.Exif()
+    exif[34665] = {36867: written}
+    contents = io.BytesIO()
+    Image.new("RGB", (96, 64), "red").save(contents, "JPEG", exif=exif)
+    original = tmp_path / "original"
+    if mime == "image/jpeg":
+        original.write_bytes(contents.getvalue())
+    else:
+        subprocess.run(["/usr/bin/convert", "-limit", "thread", "1", "jpg:-", "heic:" + str(original)],
+                       input=contents.getvalue(), check=True, capture_output=True)
+    result = codec(tmp_path, "preview", mime)
+    assert result.returncode == 0, result.stdout
+    # No raster in between: this is the one-pass way.
+    assert not list(tmp_path.glob("*.jpg")) and not list(tmp_path.glob("*.png"))
+    data = json.loads(next(s[7:] for s in result.stdout.splitlines() if s.startswith("result:")))
+    assert data["captured_local"] == "2019:08:04 10:11:00"

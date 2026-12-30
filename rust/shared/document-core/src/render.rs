@@ -2981,47 +2981,51 @@ impl Renderer<'_> {
         Ok(())
     }
 
-    fn annotations(&mut self, target: &mut Pixmap, state: &State) -> Outcome<()> {
+    fn annotations(&mut self, target: &mut Pixmap, state: &State, for_ocr: bool) -> Outcome<()> {
         let attrs = &self.document.pages[self.index()];
         let list = match attrs.get("Annots") {
             None => return Ok(()),
             Some(value) => self.document.resolve(value)?,
         };
-        let Some(list) = list.array().filter(|list| list.len() <= 10000).cloned() else {
+        let Some(list) = list
+            .array()
+            .filter(|list| list.len() <= crate::pdf::MAX_ANNOTATIONS)
+            .cloned()
+        else {
             return bad("Ungültige PDF-Anmerkungsliste.");
         };
         for reference in list.iter() {
-            let Value::Dict(note) = self.document.resolve(reference)? else {
-                return bad("Ungültige PDF-Anmerkung.");
+            let note = match self.document.resolve(reference) {
+                Ok(Value::Dict(note)) => note,
+                _ if for_ocr => continue,
+                Err(error) => return Err(error),
+                Ok(_) => return bad("Ungültige PDF-Anmerkung."),
             };
+            // Keep visible entries next to scanned labels. Exclude passwords
+            // and widgets whose field chain cannot be verified.
+            let widget = for_ocr
+                && match self.document.entry(&note, "Subtype") {
+                    Ok(Value::Name(name)) => name.as_ref() == "Widget",
+                    _ => continue,
+                };
+            if widget && !crate::blocks::recognise_widget(self.document, &self.page, &note) {
+                continue;
+            }
             let flags = note.get("F").and_then(Value::number).unwrap_or(0.0) as i64;
             if flags & (1 | 2 | 32) != 0 || !self.page.visible(note.get("OC"))? {
                 continue;
             }
-            let area = rectangle(
-                &self
-                    .document
-                    .resolve(note.get("Rect").unwrap_or(&Value::Null))?,
-            )?;
-            let mut appearance = match self
-                .document
-                .resolve(note.get("AP").unwrap_or(&Value::Null))?
-            {
-                Value::Dict(appearance) => self
-                    .document
-                    .resolve(appearance.get("N").unwrap_or(&Value::Null))?,
-                _ => Value::Null,
+            let rect = self.document.entry(&note, "Rect")?;
+            let area = if widget {
+                crate::text::widget_rectangle(&rect)?
+            } else {
+                rectangle(&rect)?
             };
-            if let Value::Dict(states) = &appearance {
-                appearance = match note
-                    .get("AS")
-                    .and_then(Value::name)
-                    .and_then(|chosen| states.get(chosen))
-                {
-                    Some(chosen) => self.document.resolve(chosen)?,
-                    None => Value::Null,
-                };
-            }
+            let appearance = match self.document.appearance(&note) {
+                Ok(look @ Value::Stream(_)) => look,
+                _ if widget => continue,
+                other => other?,
+            };
             if let Value::Stream(look) = &appearance {
                 let matrix = match look.attrs.get("Matrix") {
                     None => Matrix::IDENTITY,
@@ -3259,7 +3263,7 @@ const MARGIN: u32 = 8;
 /// Output rows `top..bottom` of the page picture.
 fn rows(document: &Document, index: usize, scale: f64, top: u32, bottom: u32) -> Outcome<Pixmap> {
     let (from, to) = (top.saturating_sub(MARGIN), bottom.saturating_add(MARGIN));
-    let wide = widened(document, index, scale, from, to)?;
+    let wide = widened(document, index, scale, from, to, false)?;
     let rows = bottom.min(from + wide.height()) - top;
     if top == from && rows == wide.height() {
         return Ok(wide);
@@ -3274,12 +3278,18 @@ fn rows(document: &Document, index: usize, scale: f64, top: u32, bottom: u32) ->
     Ok(exact)
 }
 
+/// Page picture for recognition, including signature and push-button ink.
+pub fn for_ocr(document: &Document, index: usize, scale: f64) -> Outcome<Pixmap> {
+    widened(document, index, scale, 0, u32::MAX, true)
+}
+
 fn widened(
     document: &Document,
     index: usize,
     scale: f64,
     top: u32,
     bottom: u32,
+    for_ocr: bool,
 ) -> Outcome<Pixmap> {
     let page = Page::prepare(document, index)?;
     let (w, h) = ((page.width * scale).ceil(), (page.height * scale).ceil());
@@ -3334,7 +3344,7 @@ fn widened(
     {
         grey(&mut surface);
     }
-    renderer.annotations(&mut surface, &state)?;
+    renderer.annotations(&mut surface, &state, for_ocr)?;
     let mut paper = Pixmap::new(w as u32, h as u32).ok_or_else(too_large)?;
     paper.fill(tiny_skia::Color::WHITE);
     paper.draw_pixmap(

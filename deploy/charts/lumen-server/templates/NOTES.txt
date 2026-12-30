@@ -13,14 +13,18 @@ Installation keys: Secret {{ include "lumen.secretName" . }}.
 {{- if not .Values.secrets.existingSecret }}
 Created automatically on first start and reused on later starts and upgrades.
 {{- end }}
-Read the initial setup token locally:
+Read the setup key locally:
   kubectl --namespace {{ .Release.Namespace }} get secret {{ include "lumen.secretName" . }} -o jsonpath='{.data.LUMEN_SETUP_TOKEN}' | base64 --decode
 
 Keep this Secret and the PVCs for restores. helm uninstall retains these data.
 
-{{- if .Values.updater.enabled }}
+{{- if include "lumen.updaterEnabled" $ }}
+{{- if .Files.Get "installed-release.json" }}
+Use Server updates and add a destination under Server backup in Administration.
+{{- else }}
 Updates: give the update service the signed text of the installed version once (docs/server-updates.md):
   kubectl --namespace {{ .Release.Namespace }} exec -i deploy/{{ .Release.Name }}-updater -- lumen-updater offer < release.json
 
+{{- end }}
 {{- end }}
 Run: helm test {{ .Release.Name }} --namespace {{ .Release.Namespace }}

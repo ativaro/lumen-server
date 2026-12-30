@@ -1,6 +1,11 @@
-{{- if .Values.updater.enabled }}
+{{- if include "lumen.updaterEnabled" $ }}
 {{- $name := printf "%s-updater" .Release.Name }}
-{{- $secret := required "updater.existingSecret is required" .Values.updater.existingSecret }}
+{{- $release := .Files.Get "installed-release.json" }}
+{{- $source := .Files.Get "update-source.json" | default "{}" | mustFromJson }}
+{{- $registry := required "updater.registry is required" (default $source.registry .Values.updater.registry) }}
+{{- $channel := coalesce .Values.updater.channel $source.channel | default "" }}
+{{- $key := required "updater.publicKey is required" (default (.Files.Get "release.pub") .Values.updater.publicKey) }}
+{{- $settings := dict "channel" $channel "registry" $registry | toJson }}
 {{- $selector := dict "app.kubernetes.io/name" "lumen-server" "app.kubernetes.io/instance" .Release.Name "app.kubernetes.io/component" "updater" }}
 # The update service: swaps the images of this release for those of a signed version, with a copy of the database
 # as the way back. It gets the built-in role `edit`, in its own namespace only: a later version finds the rights it
@@ -29,9 +34,12 @@ metadata:
   labels:
     {{- include "lumen.labels" . | nindent 4 }}
 data:
-  update-source.json: {{ dict "channel" .Values.updater.channel "registry" (required "updater.registry is required" .Values.updater.registry) | toJson | quote }}
+  update-source.json: {{ $settings | quote }}
   release.pub: |
-    {{- required "updater.publicKey is required" .Values.updater.publicKey | trim | nindent 4 }}
+    {{- $key | trim | nindent 4 }}
+  {{- with $release }}
+  installed-release.json: {{ . | quote }}
+  {{- end }}
 ---
 apiVersion: v1
 kind: PersistentVolumeClaim
@@ -72,7 +80,7 @@ spec:
       labels:
         {{- toYaml $selector | nindent 8 }}
       annotations:
-        checksum/settings: {{ toJson .Values.updater | sha256sum }}
+        checksum/settings: {{ list .Values.updater $settings $key $release .Values.secrets.existingSecret | toJson | sha256sum }}
     spec:
       serviceAccountName: {{ $name }}
       securityContext:
@@ -80,6 +88,7 @@ spec:
         runAsUser: 10001
         runAsGroup: 10001
         fsGroup: 10001
+        fsGroupChangePolicy: OnRootMismatch
         seccompProfile: {type: RuntimeDefault}
       {{- with .Values.imagePullSecrets }}
       imagePullSecrets:
@@ -97,15 +106,22 @@ spec:
         {{- toYaml (mergeOverwrite (deepCopy .Values.affinity) $self) | nindent 8 }}
       containers:
         - name: updater
-          image: {{ .Values.updater.image | quote }}
+          image: {{ include "lumen.image" (list $ "updater") | quote }}
           imagePullPolicy: {{ .Values.imagePullPolicy }}
           args: [serve, /var/lib/lumen-updater, --package, /etc/lumen-updater]
           env:
             - {name: LUMEN_UPDATER_NAME, value: {{ .Release.Name | quote }}}
+            - {name: LUMEN_BACKUP_RESOURCES, value: {{ .Values.updater.backupResources | toJson | quote }}}
+            - {name: LUMEN_BACKUP_WORK_BYTES, value: {{ .Values.updater.backupWorkBytes | int64 | quote }}}
             - name: LUMEN_UPDATER_POD
               valueFrom: {fieldRef: {fieldPath: metadata.name}}
+            {{- with .Values.updater.existingSecret }}
             - name: LUMEN_UPDATER_TOKEN
-              valueFrom: {secretKeyRef: {name: {{ $secret | quote }}, key: token}}
+              valueFrom: {secretKeyRef: {name: {{ . | quote }}, key: token}}
+            {{- else }}
+            - name: LUMEN_SECRET_KEY
+              valueFrom: {secretKeyRef: {name: {{ include "lumen.secretName" . | quote }}, key: LUMEN_SECRET_KEY}}
+            {{- end }}
           ports:
             # The holding page, where the web Service points while Lumen is closed, and the application's requests.
             - {name: http, containerPort: 8080}
@@ -117,7 +133,7 @@ spec:
             {{- include "lumen.security" . | nindent 12 }}
           resources:
             requests: {cpu: 10m, memory: 32Mi}
-            limits: {cpu: 200m, memory: 256Mi}
+            limits: {cpu: 200m, memory: 1Gi}
           volumeMounts:
             - {name: state, mountPath: /var/lib/lumen-updater}
             - {name: run, mountPath: /run/lumen-updater}

@@ -689,7 +689,7 @@ fn read_back(path: &Path, kind: &str, places: &[String]) -> Outcome<Vec<String>>
     let file = File::open(path).map_err(|e| broken(e.to_string()))?;
     let pack = Pack::from_file(file, &HashMap::new()).map_err(broken)?;
     let mut found = Vec::new();
-    blocks::office(&pack, kind, &mut |line| {
+    blocks::office(&pack, kind, &mut |line, _| {
         found.push(line);
         Ok(())
     })

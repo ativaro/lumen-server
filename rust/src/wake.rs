@@ -1766,7 +1766,7 @@ pub(crate) async fn tool(
                     .is_some();
                 return answer(&row, &prefs, "Das Wecken ist gesetzt.", carrier);
             }
-            let (active, all): (i64, i64) = sqlx::query_as("SELECT count(*) FILTER (WHERE ended IS NULL),count(*) FROM routines WHERE origin='lumen' AND user_id=lumen_uid()")
+            let (active, all): (i64, i64) = sqlx::query_as("SELECT count(*) FILTER (WHERE ended IS NULL),count(*) FILTER (WHERE ended IS NULL OR ended>now()-interval '2 days') FROM routines WHERE origin='lumen' AND user_id=lumen_uid()")
                 .fetch_one(call.request.connection()).await?;
             if active >= LIMIT {
                 return Err(ApiError(

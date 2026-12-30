@@ -1,5 +1,5 @@
-// Lumen's bounded JPEG/PNG processor, adapted from Pictus 9c53210 media/thumb.go
-// and media/exif.go. It has no database, credentials or HTTP interface.
+// Lumen's bounded JPEG/PNG processor, adapted from Pictus 9c53210 media/thumb.go.
+// It has no database, credentials or HTTP interface.
 package main
 
 import (
@@ -18,21 +18,15 @@ import (
 	"strings"
 
 	"github.com/disintegration/imaging"
-	"github.com/rwcarlsen/goexif/exif"
 	_ "golang.org/x/image/webp"
 )
 
 type Metadata struct {
-	ComparisonVersion int      `json:"comparison_version"`
-	ComparisonHash    string   `json:"comparison_hash"`
-	Width             int      `json:"width"`
-	Height            int      `json:"height"`
-	Format            string   `json:"format"`
-	Make              string   `json:"make,omitempty"`
-	Model             string   `json:"model,omitempty"`
-	CapturedLocal     string   `json:"captured_local,omitempty"`
-	Latitude          *float64 `json:"latitude,omitempty"`
-	Longitude         *float64 `json:"longitude,omitempty"`
+	ComparisonVersion int    `json:"comparison_version"`
+	ComparisonHash    string `json:"comparison_hash"`
+	Width             int    `json:"width"`
+	Height            int    `json:"height"`
+	Format            string `json:"format"`
 }
 
 func process(source, directory string) (Metadata, error) {
@@ -91,7 +85,6 @@ func process(source, directory string) (Metadata, error) {
 	if !prepared {
 		metadata.Width, metadata.Height, metadata.Format = img.Bounds().Dx(), img.Bounds().Dy(), format
 	}
-	edited := false
 	if recipe, readErr := os.ReadFile(filepath.Join(directory, "recipe.json")); readErr == nil {
 		colorSource, colorFormat := f, format
 		if prepared {
@@ -114,7 +107,6 @@ func process(source, directory string) (Metadata, error) {
 			return metadata, errors.New("output_unavailable")
 		}
 		metadata.Width, metadata.Height, metadata.Format = img.Bounds().Dx(), img.Bounds().Dy(), "png"
-		edited = true
 	} else if !os.IsNotExist(readErr) {
 		return metadata, errors.New("invalid_recipe")
 	}
@@ -155,28 +147,6 @@ func process(source, directory string) (Metadata, error) {
 		draw.Draw(matte, matte.Bounds(), resized, image.Point{}, draw.Over)
 		if err := writeJPEG(filepath.Join(directory, variant.name), matte); err != nil {
 			return metadata, errors.New("output_unavailable")
-		}
-	}
-	if format == "jpeg" && !edited {
-		f.Seek(0, 0)
-		if data, err := exif.Decode(f); err == nil {
-			value := func(name exif.FieldName) string {
-				tag, err := data.Get(name)
-				if err != nil {
-					return ""
-				}
-				text := strings.Trim(strings.TrimSpace(tag.String()), "\"")
-				if len(text) > 256 {
-					return ""
-				}
-				return text
-			}
-			metadata.Make, metadata.Model = value(exif.Make), value(exif.Model)
-			// EXIF may omit timezone. Preserve the wall time without inventing UTC.
-			metadata.CapturedLocal = value(exif.DateTimeOriginal)
-			if lat, lon, err := data.LatLong(); err == nil && !math.IsNaN(lat) && !math.IsNaN(lon) && math.Abs(lat) <= 90 && math.Abs(lon) <= 180 {
-				metadata.Latitude, metadata.Longitude = &lat, &lon
-			}
 		}
 	}
 	return metadata, nil

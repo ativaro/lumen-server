@@ -1,7 +1,7 @@
 //! photo-raster: the working raster of one photo job. `photo_codec` starts it behind `isolate`, inside the
 //! job folder that holds `original`.
 //!
-//! `lumen-backend photo-raster <dir> <mime> <preview|edit|analysis|delivery>`
+//! `lumen-backend photo-raster <dir> <mime> <preview|display|edit|analysis|delivery|metadata>`
 //!
 //! Stills decode here. HEIC/HEIF, AVIF, camera RAW and the WebP delivery use the image's programs
 //! (ImageMagick, libavif's avifdec, LibRaw); each runs as a child behind its own `isolate` request,
@@ -15,6 +15,9 @@ use image::{
 };
 use moxcms::{ColorProfile, DataColorSpace, Layout, RenderingIntent, TransformOptions};
 use std::{error::Error, fs::File, io::BufReader, path::Path, process::Stdio};
+
+#[path = "photo_raster_metadata.rs"]
+mod metadata;
 
 type Failure = Box<dyn Error + Send + Sync>;
 
@@ -49,12 +52,12 @@ fn tool(root: &Path, argv: &[&str]) -> Result<Vec<u8>, Failure> {
     Ok(output.stdout)
 }
 
-fn convert(root: &Path, arguments: &[&str]) -> Result<(), Failure> {
+fn convert(root: &Path, arguments: &[&str]) -> Result<Vec<u8>, Failure> {
     let limits = [
         CONVERT, "-limit", "memory", "512MiB", "-limit", "map", "0", "-limit", "disk", "0",
         "-limit", "thread", "2",
     ];
-    tool(root, &[&limits, arguments].concat()).map(drop)
+    tool(root, &[&limits, arguments].concat())
 }
 
 /// Pillow's `thumbnail`: the size of a `width`×`height` picture inside `x`×`y`; `None` keeps it.
@@ -411,6 +414,167 @@ fn raw_size(listing: &[u8]) -> Option<(u32, u32)> {
     Some((width.trim().parse().ok()?, height.trim().parse().ok()?))
 }
 
+/// The same horizontal and vertical comparisons as the renderer, on its 9 × 9 RGB sample.
+fn comparison(sample: &[u8]) -> Result<String, Failure> {
+    let rgb: &[u8; 243] = sample.try_into()?;
+    let gray: [f64; 81] = std::array::from_fn(|i| {
+        let [r, g, b] = rgb.as_chunks::<3>().0[i].map(f64::from);
+        0.299 * r + 0.587 * g + 0.114 * b
+    });
+    if gray.iter().copied().fold(0., f64::max) - gray.iter().copied().fold(255., f64::min) < 24. {
+        return Ok(String::new());
+    }
+    let mut hash = String::with_capacity(128);
+    for y in 0..8 {
+        for x in 0..8 {
+            let i = y * 9 + x;
+            for other in [i + 1, i + 9] {
+                hash.push(if gray[i] > gray[other] { '1' } else { '0' });
+            }
+        }
+    }
+    Ok(hash)
+}
+
+/// One decode and one colour conversion for the WebPs and the comparison sample.
+/// Only JPEG needs a decode size hint: keep the original dimensions for metadata.
+fn display(root: &Path, mime: &str) -> Result<(), Failure> {
+    use zune_core::{colorspace::ColorSpace, options::DecoderOptions};
+    let dir = text(root)?;
+    let path = root.join("original");
+    let mut args = Vec::new();
+    let (hint, preview, thumbnail);
+    let (format, size, profile, space) = if mime == "image/jpeg" {
+        let options = DecoderOptions::default()
+            .set_strict_mode(false)
+            .set_max_width(usize::MAX)
+            .set_max_height(usize::MAX);
+        let mut decoder =
+            zune_jpeg::JpegDecoder::new_with_options(BufReader::new(File::open(&path)?), options);
+        decoder.decode_headers()?;
+        let space = match decoder.input_colorspace() {
+            Some(ColorSpace::RGB | ColorSpace::YCbCr) => DataColorSpace::Rgb,
+            Some(ColorSpace::Luma) => DataColorSpace::Gray,
+            _ => return Err("Use the full renderer for this colour space".into()),
+        };
+        let (w, h) = decoder.dimensions().ok_or("Missing JPEG dimensions")?;
+        let (w, h) = (u32::try_from(w)?, u32::try_from(h)?);
+        let turn = decoder
+            .exif()
+            .and_then(|exif| Orientation::from_exif_chunk(exif));
+        let turned = matches!(
+            turn,
+            Some(
+                Orientation::Rotate90
+                    | Orientation::Rotate270
+                    | Orientation::Rotate90FlipH
+                    | Orientation::Rotate270FlipH
+            )
+        );
+        let (width, height) = if turned { (h, w) } else { (w, h) };
+        let (x, y) = fit(width, height, 2048, 2048).unwrap_or((width, height));
+        let (a, b) = fit(width, height, 320, 320).unwrap_or((width, height));
+        // libjpeg never decodes below this size, which it takes as the picture is stored.
+        let (stored_x, stored_y) = if turned { (y, x) } else { (x, y) };
+        hint = format!("jpeg:size={stored_x}x{stored_y}");
+        args.extend(["-define", hint.as_str()]);
+        preview = format!("{x}x{y}!");
+        thumbnail = format!("{a}x{b}!");
+        ("jpeg", Some((width, height)), decoder.icc_profile(), space)
+    } else {
+        preview = "2048x2048>".to_owned();
+        thumbnail = "320x320>".to_owned();
+        (
+            "heif",
+            None,
+            metadata::heif_profile(&path).ok_or("Unknown HEIF properties")?,
+            DataColorSpace::Rgb,
+        )
+    };
+    let input = format!(
+        "{}:{dir}/original[0]",
+        if format == "jpeg" { "jpeg" } else { "heic" }
+    );
+    args.extend([
+        &input,
+        "-auto-orient",
+        "-format",
+        "%w %h",
+        "-write",
+        "info:",
+        // Shrink before the colours: the conversion then works on the preview's pixels, not on the photo's.
+        "-filter",
+        "Lanczos",
+        "-resize",
+        &preview,
+    ]);
+    let (source, target);
+    if let Some(profile) = profile {
+        if ColorProfile::new_from_slice(&profile)?.color_space != space {
+            return Err("Mismatched colour profile".into());
+        }
+        source = format!("{dir}/source.icc");
+        target = format!("{dir}/srgb.icc");
+        std::fs::write(&source, profile)?;
+        std::fs::write(&target, ColorProfile::new_srgb().encode()?)?;
+        args.extend([
+            "+profile",
+            "icc",
+            "-profile",
+            &source,
+            "-intent",
+            "perceptual",
+            "-black-point-compensation",
+            "-profile",
+            &target,
+        ]);
+    }
+    let dimensions = convert(
+        root,
+        &[
+            args.as_slice(),
+            &[
+                "-colorspace",
+                "sRGB",
+                "-strip",
+                "-quality",
+                "84",
+                "-define",
+                "webp:method=4",
+                "-write",
+                &format!("webp:{dir}/preview.webp"),
+                "-resize",
+                &thumbnail,
+                "-write",
+                &format!("webp:{dir}/thumbnail.webp"),
+                "-resize",
+                "9x9!",
+                "-depth",
+                "8",
+                &format!("rgb:{dir}/sample.rgb"),
+            ],
+        ]
+        .concat(),
+    )?;
+    let (w, h) = std::str::from_utf8(&dimensions)?
+        .trim()
+        .split_once(' ')
+        .ok_or("Missing dimensions")?;
+    let (w, h) = (w.parse()?, h.parse()?);
+    let (width, height) = size.unwrap_or((w, h));
+    // Of two EXIF blocks ImageMagick 6 follows the first and the decoder above the last: never squash.
+    if (w > h) != (width > height) {
+        return Err("Use the full renderer for this orientation".into());
+    }
+    let sample = std::fs::read(root.join("sample.rgb"))?;
+    println!(
+        "{}",
+        serde_json::json!({"width":width,"height":height,"format":format,
+             "comparison_version":1, "comparison_hash":comparison(&sample)?})
+    );
+    Ok(())
+}
+
 fn raster(root: &Path, mime: &str, mode: &str) -> Result<(), Failure> {
     let dir = text(root)?;
     let original = format!("{dir}/original");
@@ -590,7 +754,9 @@ fn raster(root: &Path, mime: &str, mode: &str) -> Result<(), Failure> {
 
 fn run(arguments: &[String]) -> Result<(), Failure> {
     let [dir, mime, mode] = arguments else {
-        return Err("Usage: photo-raster DIR MIME preview|edit|analysis|delivery".into());
+        return Err(
+            "Usage: photo-raster DIR MIME preview|display|edit|analysis|delivery|metadata".into(),
+        );
     };
     let root = Path::new(dir);
     let mime = crate::photo_catalog::ALIASES
@@ -598,6 +764,10 @@ fn run(arguments: &[String]) -> Result<(), Failure> {
         .find(|alias| alias.0 == mime)
         .map_or(mime.as_str(), |alias| alias.1);
     match mode.as_str() {
+        "metadata" => {
+            println!("{}", metadata::read(root, mime));
+            Ok(())
+        }
         "delivery" => {
             // The renderer's JPEGs as WebP for the browser; no freely licensed Rust encoder is lossy.
             for kind in ["thumbnail", "preview"] {
@@ -618,6 +788,13 @@ fn run(arguments: &[String]) -> Result<(), Failure> {
                 )?;
             }
             Ok(())
+        }
+        "display" => {
+            if display(root, mime).is_ok() {
+                return Ok(());
+            }
+            // Unsupported input, profile or codec: the full renderer handles the original.
+            raster(root, mime, "preview")
         }
         "preview" | "edit" | "analysis" => raster(root, mime, mode),
         _ => Err("Unsupported working raster".into()),

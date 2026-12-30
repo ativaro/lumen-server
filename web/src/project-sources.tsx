@@ -140,7 +140,7 @@ export function ProjectSources(p:{
    <div className="lpn-reading"><span>{p.reading}</span><span className="lpn-chips"><button type="button" aria-pressed={p.selection===null&&!p.excluded.length} onClick={p.all}>{tr('Alle')}</button><button type="button" aria-pressed={p.selection?.length===0} onClick={p.none}>{tr('Keine')}</button></span></div>
    {removed&&<div className="lpn-removed" role="status"><span>{tr('„{title}“ wurde entfernt.').replace('{title}',removed.title)}</span><button type="button" disabled={p.busy} onClick={()=>void undo()}>{tr('Zurücknehmen')}</button></div>}
    <ul className="lpn-source-list">{shown.map(row=>{const Icon=kinds[row.kind].icon;return <li key={row.key}><div className="lpn-source">
-     <input type="checkbox" aria-label={tr('Lumen darf lesen')+': '+row.title} disabled={row.locked||p.loading} checked={row.on} onChange={()=>p.toggle(row.key)}/>
+     <input type="checkbox" aria-label={tr('Lumen darf lesen')+': '+row.title} disabled={row.locked} checked={row.on} onChange={()=>p.toggle(row.key)}/>
      <Icon size={20} aria-hidden="true"/>
      <button type="button" className="lpn-source-open" title={row.title} disabled={row.source?!row.source.eligible:!row.link?.available||p.busy} onClick={()=>row.source?p.preview(row.source):p.open(row.link!)}><strong>{row.title}</strong><small>{row.meta}</small></button>
      {p.editable&&<button type="button" className="lpn-source-remove" aria-label={tr('Aus dem Projekt entfernen')+': '+row.title} aria-expanded={confirm===row.key} disabled={p.busy} onClick={()=>setConfirm(confirm===row.key?'':row.key)}><X size={18} aria-hidden="true"/></button>}

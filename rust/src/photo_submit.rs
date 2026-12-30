@@ -470,11 +470,12 @@ pub async fn create(State(db): State<Database>, request: Request) -> Result<Json
         ));
     }
     if prepare {
-        let ready: bool =
-            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM photos WHERE file_id=$1)")
-                .bind(id)
-                .fetch_one(tx.connection())
-                .await?;
+        let ready: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM photos WHERE file_id=$1 AND thumbnail_id IS NOT NULL)",
+        )
+        .bind(id)
+        .fetch_one(tx.connection())
+        .await?;
         if ready {
             mobile(&mut tx, db.origin()).await?;
             tx.commit().await?;
@@ -749,6 +750,88 @@ pub async fn compare(
     mobile(&mut tx, db.origin()).await?;
     tx.commit().await?;
     Ok(Json(json!(result)))
+}
+
+/// The publisher already holds the task and writable owner. Never wait for a
+/// concurrent manual submission in the opposite lock order. Leave retries on
+/// their file, so a successful retry remains newer than its last failure.
+pub(crate) async fn advance(
+    tx: &mut RequestTransaction,
+    task: &Value,
+    source: Uuid,
+    identity: Uuid,
+    generation: i32,
+) -> Result<Option<Uuid>, ApiError> {
+    let owner = crate::photo_publish::owner(task)?;
+    let actor = tx.session.id;
+    let job = if task["kind"] == "photo_analyze" {
+        PhotoJob::Analyze
+    } else {
+        PhotoJob::Preview
+    };
+    for key in [
+        format!("task-user:{actor}"),
+        format!("task-owner:{}", owner.key()),
+        owner.key(),
+    ] {
+        if !sqlx::query_scalar::<_, bool>(
+            "SELECT pg_try_advisory_xact_lock(hashtextextended($1,0))",
+        )
+        .bind(key)
+        .fetch_one(tx.connection())
+        .await?
+        {
+            return Ok(None);
+        }
+    }
+    let sql = crate::photo_producer::with_history(include_str!("photo_next.sql"), "$5");
+    let Some((photo, name)) = sqlx::query_as::<_, (Uuid, String)>(sqlx::AssertSqlSafe(sql))
+        .persistent(false)
+        .bind(mimes())
+        .bind(source)
+        .bind(owner.0)
+        .bind(owner.1)
+        .bind(job == PhotoJob::Analyze)
+        .bind(identity)
+        .bind(job.kind())
+        .fetch_optional(tx.connection())
+        .await?
+    else {
+        return Ok(None);
+    };
+    let prompt = job.prompt(&name);
+    let title = crate::english::say(crate::english::chosen(tx).await?, &prompt)
+        .chars()
+        .take(100)
+        .collect::<String>();
+    let key = task["idempotency_key"].as_str().ok_or(CONFLICT)?;
+    let hash = fingerprint(&Submission {
+        job,
+        owner: &owner,
+        photo,
+        name: &name,
+        key,
+        origin: "",
+        background: true,
+        recipe: None,
+        prompt: None,
+    });
+    let moved=sqlx::query("UPDATE tasks SET media_file=$1,prompt=$2,title=$3,request_hash=$4,result='',updated=now(),revision=revision+1
+        WHERE id=$5 AND generation=$6 AND media_file=$7 AND photo_background AND actor_id=lumen_uid()
+          AND state='running' AND lease_until>clock_timestamp()")
+        .bind(photo).bind(prompt).bind(title).bind(hash).bind(identity).bind(generation).bind(source)
+        .execute(tx.connection()).await?;
+    if moved.rows_affected() != 1 {
+        return Err(CONFLICT);
+    }
+    drive_edit::event(
+        tx,
+        &owner,
+        "task.changed",
+        json!({"id":identity,"state":"running"}),
+    )
+    .await?;
+    Ok(Some(photo))
 }
 
 pub(crate) async fn background(

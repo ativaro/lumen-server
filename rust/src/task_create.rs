@@ -500,25 +500,27 @@ async fn submit_to(
     )
     .await?;
     if inserted {
-        media_ready(&intent.kind)?;
+        media_ready(tx, &intent.kind).await?;
     }
     Ok(id)
 }
 
 // Model files and the local machine are checked only for a real new job, before commit.
-pub(crate) fn media_ready(kind: &str) -> Result<(), ApiError> {
+pub(crate) async fn media_ready(tx: &mut RequestTransaction, kind: &str) -> Result<(), ApiError> {
     if kind == "transcription" && !crate::media_catalog::speech_ready() {
         return Err(ApiError(
             StatusCode::SERVICE_UNAVAILABLE,
             "Die lokale Spracherkennung ist noch nicht eingerichtet.",
         ));
     }
-    if kind == "speech"
-        && let Some(why) = crate::media_catalog::voice_lacks()
-    {
-        return Err(ApiError(StatusCode::SERVICE_UNAVAILABLE, why));
+    if kind == "speech" {
+        let lacks = crate::media_catalog::voice_lacks(tx.registry().await?).await?;
+        tx.actor_role().await?;
+        if let Some(why) = lacks {
+            return Err(ApiError(StatusCode::SERVICE_UNAVAILABLE, why));
+        }
     }
-    if kind == "speech" && !crate::media_catalog::voice_ready() {
+    if kind == "speech" && !crate::media_catalog::voice_files_ready() {
         return Err(ApiError(
             StatusCode::SERVICE_UNAVAILABLE,
             "Die lokale Sprachausgabe ist noch nicht bereit.",

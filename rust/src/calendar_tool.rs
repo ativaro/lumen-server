@@ -261,7 +261,7 @@ async fn moves(
 ) -> Result<bool, ApiError> {
     let stamp = |event: &Value| event["start"].as_str()?.parse::<jiff::Timestamp>().ok();
     let new = stamp(after);
-    if one
+    if (!one && stands["repeat"] != "none")
         || after["repeat"] != "none"
         || new.is_none_or(|new| new <= jiff::Timestamp::now())
         || new == stamp(stands)
@@ -614,14 +614,22 @@ pub(crate) async fn card_back(
     undo: &Value,
     run: Option<Uuid>,
 ) -> Result<Option<Value>, ApiError> {
-    let was = json!({"creator_id":tx.session.id,"payload":undo["before"]});
-    let Ok(was) = events::public(&was, tx.session.id) else {
+    let row = json!({"creator_id":tx.session.id,"id":undo["target"],"payload":undo["before"]});
+    let prior = match undo["occurrence"].as_str() {
+        Some(key) => crate::calendar_read::occurrence_of(&row, tx.session.id, key),
+        None => events::public(&row, tx.session.id),
+    };
+    let Ok(was) = prior else {
         return Ok(None);
     };
     let mut event = fields(&was);
     event.insert("id".into(), undo["target"].clone());
     event.insert("revision".into(), undo["revision"].clone());
-    let step = json!({"arguments":{"calendar_id":undo["calendar"],"change":{"event":event}}});
+    if undo["occurrence"].is_string() {
+        event.remove("repeat");
+        event.remove("recurrence");
+    }
+    let step = json!({"arguments":{"calendar_id":undo["calendar"],"change":{"event":event,"occurrence":undo["occurrence"]}}});
     card(tx, "lumen_inbox_calendar_edit", &step, run).await
 }
 
@@ -784,7 +792,7 @@ async fn change(call: &mut ToolCall, operation: Uuid) -> Result<Value, ApiError>
     }
     crate::acts::way_back(call.allowed(), &mut answer, |_| {
         json!({"op":"event","calendar":calendar,"target":id,"from":revision,"to":now,"revision":now,
-            "before":was,"moved":moved})
+            "before":was,"moved":moved,"occurrence":change.occurrence})
     });
     Ok(answer)
 }
@@ -830,11 +838,18 @@ pub(crate) async fn take_back(tx: &mut RequestTransaction, row: &Value) -> Resul
     }
     let saved = series::write(tx, &stored, undo["before"].clone()).await?;
     // Her meeting went along with it: it comes back with it, or the step stays as it is.
-    if undo["moved"] == true && !crate::chat_meeting_dates::follow(tx, &stored, &saved).await? {
-        return Err(ApiError(
-            StatusCode::CONFLICT,
-            "Die Besprechung lässt sich nicht mehr zurückverschieben.",
-        ));
+    if undo["moved"] == true {
+        let moved = if undo["occurrence"].is_string() {
+            crate::chat_meeting_dates::series::follow(tx, &stored, &saved, true).await?
+        } else {
+            crate::chat_meeting_dates::follow(tx, &stored, &saved).await?
+        };
+        if !moved {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "Die Besprechung lässt sich nicht mehr zurückverschieben.",
+            ));
+        }
     }
     Ok(())
 }

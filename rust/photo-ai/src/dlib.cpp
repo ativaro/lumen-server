@@ -38,11 +38,16 @@ extern "C" int lumen_faces(const unsigned char* rgb, int width, int height, cons
                 const unsigned char* pixel = rgb + 3 * (static_cast<size_t>(row) * width + column);
                 image(row, column) = rgb_pixel(pixel[0], pixel[1], pixel[2]);
             }
-        frontal_face_detector detector = get_frontal_face_detector();
-        shape_predictor predictor;
-        deserialize(landmarks) >> predictor;
-        anet_type net;
-        deserialize(encoder) >> net;
+        // One serial caller, one read-only model directory for the lifetime of the process.
+        static frontal_face_detector detector = get_frontal_face_detector();
+        static shape_predictor predictor;
+        static anet_type net;
+        static const bool loaded = [&]() {
+            deserialize(landmarks) >> predictor;
+            deserialize(encoder) >> net;
+            return true;
+        }();
+        (void)loaded;
         // run_detector_with_upscale1 with upsampling 1 and threshold 0.
         pyramid_down<2> pyramid;
         array2d<rgb_pixel> larger;

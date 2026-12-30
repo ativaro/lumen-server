@@ -172,10 +172,27 @@ struct Object {
     header: Option<Vec<u8>>,
     history: Option<Value>,
 }
+// Two listings coexist for the whole comparison. Keep only what proves a file unchanged.
+#[derive(Clone, Default, Deserialize)]
+struct Stamp {
+    size: Option<u64>,
+    inode: Option<u64>,
+    #[serde(default)]
+    mtime: Value,
+    #[serde(default)]
+    ctime: Value,
+}
+#[derive(Deserialize)]
+struct Entry {
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    path: Option<String>,
+    #[serde(flatten)]
+    stamp: Stamp,
+}
 impl Object {
-    fn fits(&self, row: &Value) -> bool {
-        row["size"]
-            .as_u64()
+    fn fits(&self, row: &Stamp) -> bool {
+        row.size
             .is_some_and(|n| self.stored().map_or(n > 0, |expected| expected == n))
     }
     fn stored(&self) -> Option<u64> {
@@ -539,7 +556,7 @@ impl S3<'_> {
         ensure!(read.success() && parsed.success(), DIFFERENT);
         Ok(found)
     }
-    async fn listing(&self, id: &str, inventory: &Inventory) -> Result<BTreeMap<String, Value>> {
+    async fn listing(&self, id: &str, inventory: &Inventory) -> Result<BTreeMap<String, Stamp>> {
         let mut child = self
             .command(&["ls", "--long", id])
             .stdout(Stdio::piped())
@@ -548,19 +565,21 @@ impl S3<'_> {
         let mut keys = BTreeSet::new();
         let mut files = BTreeMap::new();
         while let Some(line) = lines.next_line().await? {
-            let row: Value = serde_json::from_str(&line).ok().context(DIFFERENT)?;
-            if row["type"] != "file" {
+            let entry: Entry = serde_json::from_str(&line).ok().context(DIFFERENT)?;
+            if entry.kind.as_deref() != Some("file") {
                 continue;
             }
-            let path = row["path"]
-                .as_str()
+            let row = entry.stamp;
+            let path = entry
+                .path
+                .as_deref()
                 .and_then(|v| v.strip_prefix('/'))
                 .context(DIFFERENT)?;
-            if KEYS.contains(&path) && row["size"].as_u64().unwrap_or(0) > 0 {
+            if KEYS.contains(&path) && row.size.unwrap_or(0) > 0 {
                 keys.insert(path.to_owned());
             }
             if (path.starts_with("backups/") || path.starts_with("app/files/backups/"))
-                && row["size"].as_u64().unwrap_or(0) > 0
+                && row.size.unwrap_or(0) > 0
             {
                 for (i, _) in path.match_indices('/') {
                     let prefix = &path[..=i];
@@ -574,7 +593,9 @@ impl S3<'_> {
             }
         }
         ensure!(
-            child.wait().await?.success() && keys.len() == KEYS.len(),
+            child.wait().await?.success()
+                && keys.contains(KEYS[0])
+                && (self.runtime.cluster.is_some() || keys.contains(KEYS[1])),
             DIFFERENT
         );
         Ok(files)
@@ -608,7 +629,7 @@ impl S3<'_> {
                 if let Some(row) = last.get(&path)
                     && item.fits(row)
                 {
-                    let mark = json!([turn, row["size"], row["inode"], row["mtime"], row["ctime"]]);
+                    let mark = json!([turn, row.size, row.inode, row.mtime, row.ctime]);
                     if known.get(&path) == Some(&mark)
                         || self.history(after, &path, row, turn).await?
                     {
@@ -620,7 +641,7 @@ impl S3<'_> {
                     && item.fits(row)
                     && self.history(before, &path, row, turn).await?
                 {
-                    fallback.insert(path, row["size"].as_u64().context(DIFFERENT)?);
+                    fallback.insert(path, row.size.context(DIFFERENT)?);
                 } else {
                     found.missing.insert(format!("{} ({path})", item.name));
                 }
@@ -635,9 +656,7 @@ impl S3<'_> {
             if let Some(row) = last.get(&path)
                 && item.fits(row)
                 && (first.get(&path).is_none_or(|prior| {
-                    ["inode", "mtime", "ctime"]
-                        .iter()
-                        .all(|k| prior[k] == row[k])
+                    prior.inode == row.inode && prior.mtime == row.mtime && prior.ctime == row.ctime
                 }) || self.matches(after, &path, &item, secret).await?)
             {
                 continue;
@@ -646,7 +665,7 @@ impl S3<'_> {
                 && item.fits(row)
                 && self.matches(before, &path, &item, secret).await?
             {
-                fallback.insert(path, row["size"].as_u64().unwrap_or(0));
+                fallback.insert(path, row.size.unwrap_or(0));
             } else {
                 // Missing bytes are a named gap. Where the later snapshot has the
                 // name with other bytes, they are restored as they are (as with a
@@ -663,12 +682,12 @@ impl S3<'_> {
         }
         Ok((found.missing, fallback))
     }
-    async fn history(&self, id: &str, path: &str, row: &Value, turn: &Value) -> Result<bool> {
+    async fn history(&self, id: &str, path: &str, row: &Stamp, turn: &Value) -> Result<bool> {
         if !turn["entry"].is_string() {
             return Ok(false);
         }
         let mut data = turn.clone();
-        data["length"] = row["size"].clone();
+        data["length"] = json!(row.size);
         let mut reader = self
             .runtime
             .service_command(
@@ -914,7 +933,10 @@ disk	f
     async fn empty_history_is_not_a_saved_object() {
         let found = inventory(COPY.as_bytes()).await.unwrap();
         let obj = &found.paths["app/engines/u/account/runtime/history-t/write"];
-        assert!(!obj.fits(&json!({"size":0})));
+        assert!(!obj.fits(&Stamp {
+            size: Some(0),
+            ..Default::default()
+        }));
         assert_eq!(obj.history.as_ref().unwrap()["entry"], "e");
     }
 

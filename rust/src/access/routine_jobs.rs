@@ -75,7 +75,9 @@ impl Database {
             .rows_affected();
         Ok(swept
             + sqlx::query(
-                "DELETE FROM routines r WHERE r.ended<now()-interval '2 days' AND NOT EXISTS(SELECT 1 FROM tasks t WHERE t.routine_id=r.id AND t.state<>ALL($1))",
+                "DELETE FROM routines r WHERE r.ended<now()-interval '2 days' AND NOT EXISTS(SELECT 1 FROM tasks t WHERE t.routine_id=r.id AND (t.state<>ALL($1)
+                  OR t.state IN ('failed','interrupted') AND NOT t.dismissed AND NOT t.conversation_deleted
+                  AND NOT EXISTS(SELECT 1 FROM tasks m WHERE m.rerun_of=t.id)))",
             )
             .bind(&crate::wake::TERMINAL[..])
             .execute(&self.pool)

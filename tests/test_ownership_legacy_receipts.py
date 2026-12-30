@@ -199,9 +199,13 @@ def test_bound_receipts_stay_readable_after_owner_provenance_is_removed(receipts
     assert after is not None and after != before
     with actor_db(c.owner) as app:
         assert read(app,c,kind)
-    pdf = db.execute("""SELECT p.source=to_jsonb(i),p.output=to_jsonb(o) FROM compose_pdf_jobs p
+    pdf = db.execute("""SELECT p.source=to_jsonb(i)-'taken',p.output=to_jsonb(o)-'taken' FROM compose_pdf_jobs p
         JOIN files i ON i.id=p.input_id JOIN files o ON o.id=p.output_id""").fetchone()
     assert pdf == (True,True)
+    # A column a later version adds to files is none of a receipt's business.
+    db.execute("ALTER TABLE files ADD COLUMN from_a_later_version text DEFAULT 'set'")
+    with actor_db(c.owner) as app:
+        assert read(app,c,kind)
     assert db.execute('SELECT a.recording=lumen_audio_recording(f) FROM audio_desktop_tasks a JOIN files f ON f.id=%s',
                       (c.recording,)).fetchone()[0]
     db.execute("UPDATE tasks SET prompt='Changed instruction' WHERE id=%s", (c.tasks[kind],))
@@ -216,6 +220,8 @@ def test_removal_is_idempotent(receipts):
     first = bindings(db)
     with db.transaction():
         db.execute(REMOVAL.read_text())
+        # It brings its own, older receipt function along; the later one follows it, as on every upgrade.
+        db.execute((MIGRATIONS / '510_receipt_columns.sql').read_text())
     assert bindings(db) == first
     with actor_db(c.owner) as app:
         assert read(app,c,'pdf') and read(app,c,'audio')
@@ -304,7 +310,7 @@ def test_pending_pdf_can_finish_with_original_authority_after_removal(receipts):
     with actor_db(c.owner) as app:
         result = read(app,c,'pdf')
         assert result['output_id'] == str(output) and 'workspace_id' not in result['output']
-    assert db.execute('SELECT p.output=to_jsonb(f) FROM compose_pdf_jobs p JOIN files f ON f.id=p.output_id').fetchone()[0]
+    assert db.execute("SELECT p.output=to_jsonb(f)-'taken' FROM compose_pdf_jobs p JOIN files f ON f.id=p.output_id").fetchone()[0]
 
 
 def test_pending_pdf_does_not_borrow_a_new_reader_as_execution_authority(receipts):

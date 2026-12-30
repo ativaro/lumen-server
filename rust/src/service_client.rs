@@ -69,6 +69,8 @@ struct Gate {
     revision: i64,
     nonce: Option<Uuid>,
     app: bool,
+    /// An app asks, and not in a tool of a run.
+    person: bool,
     signed_in: bool,
     selected: Mutex<Option<String>>,
     /// Her answer that goes with the chosen call: the row that keeps it and the card she answered.
@@ -202,6 +204,9 @@ impl Authority for Gate {
     }
     fn secret_address(&self) -> bool {
         !(self.app && self.signed_in)
+    }
+    fn tells_why(&self) -> bool {
+        self.person
     }
 }
 
@@ -417,6 +422,7 @@ pub(crate) async fn open(db: &Database, current: Current, app: bool) -> Result<S
             revision,
             nonce,
             app,
+            person: app && crate::mail_folders::IN_TOOL_RUN.try_with(|_| ()).is_err(),
             signed_in: cfg["oauth"] == true,
             selected: Mutex::new(None),
             answered: Mutex::new(None),

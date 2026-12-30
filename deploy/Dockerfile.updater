@@ -3,7 +3,9 @@ RUN apk add --no-cache musl-dev
 WORKDIR /build
 COPY updater/Cargo.toml updater/Cargo.lock ./
 COPY updater/src ./src
-COPY rust/src/update_window.rs rust/src/bridge_versions.rs rust/src/object_format.rs /rust/src/
+COPY deploy/updater-tools/term.rs ./term.rs
+RUN rustc --edition 2024 -O -C strip=symbols term.rs -o /build/kill
+COPY rust/src/update_window.rs rust/src/bridge_versions.rs rust/src/object_format.rs rust/src/server_key.rs /rust/src/
 # The two programs of the package, which the service writes to the host when it renews itself, and the settings that the
 # tests read.
 COPY deploy/container/lumen deploy/container/updates deploy/container/compose.yaml /deploy/container/
@@ -59,6 +61,7 @@ COPY --from=restic /out/restic /usr/local/bin/restic
 COPY --from=docker /out/docker /usr/local/bin/docker
 COPY --from=compose /out/docker-compose /usr/local/libexec/docker/cli-plugins/docker-compose
 COPY --from=kubectl /out/kubectl /usr/local/bin/kubectl
+COPY --from=build /build/kill /usr/local/bin/kill
 COPY --from=build /build/target/release/lumen-updater /usr/local/bin/lumen-updater
 COPY licenses/updater /usr/share/doc/lumen-updater
 COPY licenses/updater-tools /usr/share/doc/lumen-updater/tool-notices
