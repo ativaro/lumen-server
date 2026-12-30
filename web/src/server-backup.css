@@ -31,7 +31,7 @@
 .backup-page fieldset, .restore-form fieldset { padding: 0; margin: 0; min-width: 0; border: 0; }
 .backup-schedule legend, .restore-form legend { font-size: 16px; font-weight: 500; margin-bottom: 12px; }
 .backup-times { padding-block: 0; }
-.backup-page .backup-check, .restore-form .backup-option { display: flex; flex-direction: row; gap: 12px; align-items: center; min-height: 44px; cursor: pointer; }
+.backup-page .backup-check, .restore-form .backup-check, .restore-form .backup-option { display: flex; flex-direction: row; gap: 12px; align-items: center; min-height: 44px; cursor: pointer; }
 .backup-check input, .backup-option input { accent-color: var(--accent); height: 18px; width: 18px; flex-shrink: 0; margin: 0; }
 .backup-connection { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); }
 .backup-page :focus-visible, .restore-form :focus-visible, .restore-choice:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }

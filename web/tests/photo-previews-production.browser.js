@@ -40,7 +40,7 @@ async page => {
  await page.evaluate(()=>{document.documentElement.dataset.theme='atelier';});
  await page.getByRole('combobox',{name:'Sprache / Language',exact:true}).selectOption('en');
  check(await page.getByRole('alert').count()===0,'Background completion shows no error');
- await page.evaluate(async()=>await Promise.all(document.getAnimations().filter(a=>a.effect?.getComputedTiming().iterations!==Infinity).map(a=>a.finished.catch(()=>{}))));
+ await page.evaluate(async()=>await Promise.race([new Promise(r=>setTimeout(r,2000)), Promise.all(document.getAnimations().filter(a=>a.effect?.getComputedTiming().iterations!==Infinity).map(a=>a.finished.catch(()=>{})))]));
  await page.screenshot({path:'source/output/playwright/photos-production-atelier-en-1280.png'});
  await page.setViewportSize({width:390,height:844});
  await page.screenshot({path:'source/output/playwright/photos-production-atelier-en-390.png'});

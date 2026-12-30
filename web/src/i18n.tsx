@@ -41,6 +41,10 @@ export function useLanguage() {
 export function locale() {
   return navigator.language;
 }
+export function counted(value: number, one: string, many: string) {
+  const number = value.toLocaleString(locale()), words = tr(many);
+  return value === 1 ? tr(one) : words.includes("{0}") ? words.replace("{0}", number) : number + " " + words;
+}
 export function decimal(value: number, digits: number) {
   return value.toLocaleString(locale(), { minimumFractionDigits: digits, maximumFractionDigits: digits });
 }

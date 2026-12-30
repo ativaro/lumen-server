@@ -76,6 +76,27 @@ async (page, screenshot) => {
     assert(again.length === 1 && again[0].body.revision === 2 && again[0].body.request_id, label + ': one rerun from the inbox: ' + JSON.stringify(again));
     await page.locator('#inbox-lumen-chat').getByRole('button', { name: language === 'de' ? 'Antwort kopieren' : 'Copy answer' }).waitFor({ timeout: 10000 });
     await shot(label + '-inbox-after');
+
+    // A card of three steps: on the phone it scrolls with the page alone, not in boxes of its own.
+    if (width < 500) {
+      await page.goto(origin + '/tests/inbox-chat.html?steps&scenario=preferences&area=preferences');
+      await page.evaluate(look => { document.documentElement.dataset.theme = look; }, theme);
+      await page.locator('.li-chat-toggle').click();
+      await page.locator('#inbox-lumen-chat textarea').fill('Trag die Fristen ein');
+      await page.locator('#inbox-lumen-chat .li-chat-composer button').click();
+      const card = page.locator('#inbox-lumen-chat .approval-card');
+      await card.locator('li').nth(2).waitFor({ timeout: 10000 });
+      await page.locator('#inbox-lumen-chat').getByRole('button', { name: language === 'de' ? 'Antwort kopieren' : 'Copy answer' }).waitFor({ timeout: 10000 });
+      assert(await card.getByRole('button', { name: language === 'de' ? 'Erlauben' : 'Allow', exact: true }).isEnabled(), label + ': her yes is not ready');
+      const fields = await card.locator('li').nth(2).evaluate(el => { const found = []; for (el = el.parentElement; el && el !== document.body && el !== document.documentElement; el = el.parentElement) if (/auto|scroll/.test(getComputedStyle(el).overflowY) && el.scrollHeight > el.clientHeight + 1) found.push(el.classList[0] || el.tagName); return found; });
+      assert(!fields.length, label + ': the page is the one field to scroll around the card: ' + fields.join(' | '));
+      for (const target of [...await card.locator('li strong').all(), ...await card.locator('.inline-actions button').all()]) {
+        await target.scrollIntoViewIfNeeded();
+        assert(await target.evaluate(el => { const r = el.getBoundingClientRect(); return el.contains(document.elementFromPoint(r.x + 4, r.y + 4)); }), label + ': a step or button of the inbox card cannot be reached');
+      }
+      assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), label + ': the card is wider than the window');
+      await shot(label + '-inbox-card');
+    }
     results.push(label);
   }
   assert(!errors.length, 'Page errors: ' + errors.join('; '));

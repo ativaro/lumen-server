@@ -100,8 +100,8 @@ def recognizer(work):
 WROTE = """printf '%s' '{"transcription":[{"offsets":{"from":0,"to":900},"text":"Satz"}]}' > transcript.json"""
 
 
-def until(found):
-    ends = time.monotonic() + 30
+def until(found, within=30):
+    ends = time.monotonic() + within
     while time.monotonic() < ends:
         if found():
             return
@@ -124,6 +124,18 @@ def test_many_who_speak_at_once_are_all_written_however_long_it_takes(hearing, p
     until(lambda: len(lines(anna, meeting)) == 25)
     assert [row["from"] for row in lines(anna, meeting)] == [f"Gast {number} (Gast)" for number in range(25)]
     assert not list(hearing.scratch.iterdir())
+
+
+def test_a_recognition_that_only_needs_longer_is_written(hearing, people, rust_server):
+    anna, ben, _ = people
+    meeting = ok(start(anna, group(anna, ben)))["id"]
+    ok(act(anna, meeting, "script", on=True))
+    mine = ok(act(anna, meeting, "join"))
+    # Longer than the minute a sentence once had, as on a computer many times slower.
+    recognizer("sleep 62\n" + WROTE)
+    assert ok(said(rust_server, mine))["waiting"]
+    until(lambda: lines(anna, meeting), within=150)
+    assert [row["words"] for row in lines(anna, meeting)] == ["Satz"]
 
 
 def test_a_sentence_sent_late_keeps_its_time_and_one_sent_twice_is_written_once(hearing, people, rust_server):

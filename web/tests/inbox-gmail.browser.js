@@ -29,7 +29,7 @@ async (page, screenshot) => {
   await shot('connect-390');
   await page.setViewportSize({width: 1440, height: 900});
   await button('Gmail-Postfach verbinden').click();
-  await page.getByText('Gmail-Postfach verbunden.', {exact: true}).waitFor();
+  await page.getByText('Verbunden. 6 Mails gefunden.', {exact: true}).waitFor();
   const posted = await page.evaluate(() => window.posted.find(row => row.path === '/api/inbox/accounts/service').body);
   assert(posted.service_id === 'service-1' && posted.address === 'post@gmail.com' && Object.keys(posted).sort().join() === 'address,id,service_id,title', 'Only the connection and the address are sent');
   for (const [theme, width, height] of [['graphite', 1440, 900], ['atelier', 1440, 900], ['midnight', 390, 844], ['glass', 390, 844]]) {
@@ -54,11 +54,21 @@ async (page, screenshot) => {
     assert(!(await page.evaluate(() => window.unknown)), 'Unexpected requests: ' + await page.evaluate(() => (window.unknown || []).join(' | ')));
     await shot(theme + '-mail-' + width);
     const calls = await page.evaluate(() => window.calls);
-    assert(!calls.some(call => /\/ahead|ahead=|\/sync/.test(call)), 'Nothing is read ahead: ' + calls.join(' | '));
+    assert(!calls.some(call => /ahead=|\/sync/.test(call)), 'The list waits for no mail: ' + calls.join(' | '));
     const opened = await changes();
     assert(opened.length === 1 && opened[0].action === 'read' && opened[0].messages.length === 1 && !opened[0].source, 'Opening an unread mail marks it read at Google, nothing else');
   }
   await page.setViewportSize({width: 1440, height: 900});
+  await page.goto(at('theme=graphite'));
+  await open();
+  // The next five mails are read ahead, one call each, and no more: opening one of them asks Google for nothing.
+  const ahead = () => page.evaluate(() => window.calls.filter(call => call.includes('/messages/ahead?')));
+  await page.waitForFunction(() => window.calls.filter(call => call.includes('/messages/ahead?')).length === 5);
+  await page.waitForTimeout(700);
+  assert((await ahead()).length === 5 && new Set(await ahead()).size === 5 && !(await ahead()).some(call => /,|%2C/.test(call)), 'Read ahead: ' + (await ahead()).join(' | '));
+  await page.locator('.li-message-open').first().click();
+  await page.getByText('probenplan.pdf', {exact: true}).waitFor();
+  assert(!(await page.evaluate(() => window.calls.some(call => /^GET \/api\/inbox\/messages\/[^/?]+$/.test(call)))), 'A mail read ahead opens without another read');
   await page.goto(at('theme=graphite'));
   await open();
   const choose = async name => {

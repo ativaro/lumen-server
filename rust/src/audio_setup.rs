@@ -375,9 +375,9 @@ pub async fn dictate(
         ));
     }
     let folder = recording(request, 90, "Ein Diktat darf höchstens 90 Sekunden dauern.").await?;
+    // Of 90 s of speech; the recognizer may stamp the last words behind them, by one window of 30 s at most.
     let bounds = crate::taskexec_audio::Recognition {
-        seconds: 90,
-        timeout: 120,
+        seconds: 120,
         timestamps: false,
     };
     let _turn = TURN.lock().await;

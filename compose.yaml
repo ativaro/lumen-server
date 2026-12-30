@@ -22,7 +22,6 @@ x-app: &app
     LUMEN_JOB_CONCURRENCY: ${LUMEN_JOB_CONCURRENCY:-}
     LUMEN_SOURCE_ROOTS: ${LUMEN_SOURCE_ROOTS:-}
     LUMEN_STORAGE_ROOTS: ${LUMEN_STORAGE_ROOTS:-}
-    LUMEN_STORAGE_S3_ORIGINS: ${LUMEN_STORAGE_S3_ORIGINS:-}
     LUMEN_BACKUP_QUOTA_BYTES: ${LUMEN_BACKUP_QUOTA_BYTES:-107374182400}
     # Empty: all transfers together are limited only by the free space.
     LUMEN_DRIVE_STAGE_BUDGET_BYTES: ${LUMEN_DRIVE_STAGE_BUDGET_BYTES:-}
@@ -43,9 +42,8 @@ x-app: &app
   tmpfs: ["/tmp:mode=1777,size=256m"]
   cap_drop: [ALL]
   security_opt: [no-new-privileges:true]
-  pids_limit: 256
+  pids_limit: 4096
   mem_limit: ${LUMEN_API_MEMORY:-1g}
-  cpus: 2
 services:
   db:
     image: postgres:18.7-bookworm@sha256:1757c628698dd1ca67ff7a5fc386bfd91040afc62a45484c346c788b0cbe5402
@@ -139,13 +137,14 @@ services:
       retries: 12
   worker:
     <<: *app
+    cpu_shares: 512
     network_mode: service:api
     depends_on:
       code-runtime: {condition: service_healthy}
     environment:
       <<: *env
       LUMEN_VAULT_CONNECTOR_URL: http://127.0.0.1:8090
-    mem_limit: ${LUMEN_WORKER_MEMORY:-4g}
+    mem_limit: ${LUMEN_WORKER_MEMORY:-${LUMEN_WORKER_DEFAULT:-4g}}
     command: [/usr/local/bin/lumen-backend, worker]
   rest:
     build: {context: deploy/rest-server}

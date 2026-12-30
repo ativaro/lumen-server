@@ -8,6 +8,7 @@ async page => {
   const check = (condition, message) => { if (!condition) throw Error(message); };
   const module = `
     export const Track = { Source: { Microphone: 'microphone', Camera: 'camera', ScreenShare: 'screen_share', ScreenShareAudio: 'screen_share_audio' } };
+    export class DefaultReconnectPolicy {}
     export const RoomEvent = new Proxy({}, { get: (_, name) => name });
     export const DisconnectReason = { CLIENT_INITIATED: 1 };
     export class Room {
@@ -40,7 +41,7 @@ async page => {
     await one.setViewportSize({ width, height: width < 500 ? 780 : 900 });
     await one.addInitScript(language => {
       localStorage.setItem('lumen-language', language);
-      navigator.mediaDevices.getUserMedia = async () => new AudioContext().createMediaStreamDestination().stream;
+      MediaDevices.prototype.getUserMedia = async () => new AudioContext().createMediaStreamDestination().stream;
     }, language);
     await one.route(/livekit-client\.js/, route => route.fulfill({ contentType: 'text/javascript', body: module }));
     await one.route('**/api/**', route => {
@@ -141,7 +142,7 @@ async page => {
   // A guest switches nothing and is not told about minutes.
   {
     const one = await context.newPage();
-    await one.addInitScript(() => { localStorage.setItem('lumen-language', 'de'); navigator.mediaDevices.getUserMedia = async () => new AudioContext().createMediaStreamDestination().stream; });
+    await one.addInitScript(() => { localStorage.setItem('lumen-language', 'de'); MediaDevices.prototype.getUserMedia = async () => new AudioContext().createMediaStreamDestination().stream; });
     await one.route(/livekit-client\.js/, route => route.fulfill({ contentType: 'text/javascript', body: module }));
     await one.route('**/api/**', route => {
       const path = new URL(route.request().url()).pathname.slice(4);

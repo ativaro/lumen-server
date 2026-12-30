@@ -278,7 +278,9 @@ async fn due(
         .bind(next.map(|t| t.to_string()))
         .execute(tx.connection())
         .await?;
-    if active(&mut tx, id).await? {
+    if active(&mut tx, id).await?
+        || (row["check_rule"].is_object() && row["check_pending"].is_object())
+    {
         tx.commit().await?;
         return Ok(0);
     }
@@ -530,6 +532,15 @@ pub(crate) async fn ordinary(
         Ok(path) => path,
         Err(reason) => {
             policy::pause(tx, row, reason).await?;
+            // A wake that set itself again and again stops out of her sight: she learns it, once.
+            if reason == policy::CHAIN && row["origin"] == "lumen" {
+                let name = row["name"].as_str().unwrap_or_default();
+                let body = format!(
+                    "Das Wecken „{name}“ hat sich zu oft hintereinander selbst neu gesetzt. Schreib im Gespräch weiter, wenn Lumen dranbleiben soll."
+                );
+                let title = format!("„{name}“ angehalten");
+                crate::wake::stopped_notice(tx, id, &title, &body, "chain").await?;
+            }
             return Ok(false);
         }
     };
@@ -771,7 +782,11 @@ pub(crate) async fn publish(
     };
     // What an event brought is written into the prompt for good, its row in `routine_events` only for days.
     if let Some(task) = made.filter(|_| input.contains(crate::routine_events::EVENT)) {
-        crate::outflow::stated(tx, task, json!({"foreign":true})).await?;
+        let mut trace = json!({"foreign":true});
+        if row["check_rule"].is_object() && row["check_pending"].is_object() {
+            trace["check"] = json!({"claim":row["check_rule"]["claim"],"before":row["before"],"read":row["check_pending"]["read"]==true});
+        }
+        crate::outflow::stated(tx, task, trace).await?;
     }
     Ok(made)
 }
@@ -803,6 +818,7 @@ async fn stored(
 }
 
 const BY_HAND_BUSY: &str = "Diese Routine läuft gerade schon oder wartet auf deine Erlaubnis.";
+const BY_HAND_LOOKING: &str = "Lumen sieht gerade nach. Versuche es gleich noch einmal.";
 const BY_HAND_BUDGET: &str = "Das KI-Budget für automatische Läufe ist ausgeschöpft.";
 const BY_HAND_LOOP: &str =
     "Aus diesem Lauf lässt sich die Routine nicht starten: Er gehört zu ihrer eigenen Kette.";
@@ -856,6 +872,15 @@ pub(crate) async fn by_hand(
     let event = row["trigger"] == "external";
     let input = match seen {
         None if crate::look::wanted(row) => {
+            // A check under way takes no click along: said, not swallowed. The click that started it says the same.
+            let pending = &row["check_pending"];
+            if row["check_rule"].is_object()
+                && pending["revision"] == row["revision"]
+                && pending["after"].is_null()
+                && pending["hand"] != json!(key)
+            {
+                return Ok(External::Deferred("busy", BY_HAND_LOOKING));
+            }
             crate::look::ask(tx, id, &Value::Null, Some((key, parent))).await?;
             return Ok(External::Looking);
         }
@@ -865,6 +890,24 @@ pub(crate) async fn by_hand(
     let Some(task) = publish(tx, row, &run_key, &origin, &input, server).await? else {
         return Ok(External::Duplicate);
     };
+    // "Start anyway" skips the initial command. Keep the last empty/failed observation
+    // for comparison, and still take a fresh look once this work is complete.
+    if input.is_empty() && row["check_rule"].is_object() {
+        let last = &row["check_last"];
+        let before = matches!(last["outcome"].as_str(), Some("nothing" | "failed")).then_some(last);
+        crate::outflow::stated(
+            tx,
+            task,
+            json!({"check":{"claim":row["check_rule"]["claim"],"before":before}}),
+        )
+        .await?;
+        sqlx::query(
+            "UPDATE routines SET check_last=check_last-'open' WHERE id=$1 AND check_last ? 'open'",
+        )
+        .bind(id)
+        .execute(tx.connection())
+        .await?;
+    }
     // Started by hand: it goes on while the routine is paused (`access::task_authority`), and before Lumen's own.
     sqlx::query("UPDATE tasks SET manual_run=true WHERE id=$1")
         .bind(task)

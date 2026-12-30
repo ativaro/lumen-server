@@ -3,7 +3,7 @@
   "source": {
     "repository": "lumen-desktop",
     "path": "native/document-core",
-    "revision": "20f92811e9560d6d901bf40aa8d80cf2cd9deb45"
+    "revision": "1bbbb22b8615effd0501296063afb1a48b80d929"
   },
   "files": {
     "Cargo.lock": "cf127eaff99186fc2b71cd1b1b79392dd50c9c5c870e97703f6de73dc913ee56",
@@ -27,7 +27,7 @@
     "src/replace.rs": "dcb8fdf93f95f1dcf93490581f1ebe0751f6a605ebe73766221f724114b9f5f8",
     "src/search.rs": "e9d18dfe152b01dfdd118b5e371c02fd5f4fa0fedaf105bf920cf2a5a93c8bfd",
     "src/security.rs": "9e031a842814accf507582c031cff28451a9bbeca71b6b490bce6fd9e59cbb8c",
-    "src/text.rs": "277241e1833ffc12ab5b39355939ee810314218dec512428b4f6f624654a7c18",
+    "src/text.rs": "5c9bcb23ecb78cadf789ce5c697259f4b3d9ec50d91a0f9ee1912e5461500c84",
     "src/translate.rs": "33bba6c8267772141e0646803f5daa834af74b54e069823cec21e2cc2bd320b4",
     "src/type1.rs": "6f91f21bf92d0717241b65df9b8bea50183366b655550eb12a6ba1aee29d55a1",
     "src/write.rs": "ecfdad6855864ca05859be9bad80723aa780c65f4f7377ac74ab1a5f6ee4f6d3"

@@ -25,14 +25,14 @@ type Props = {
   canCreate: boolean;
 };
 
-export async function syncPair(id: string) {
+export async function syncPair(id: string, initial=false) {
   const [cal, dav] = await Promise.allSettled([
-    api("/calendar/accounts/" + id + "/sync", {}),
+    initial ? Promise.resolve() : api("/calendar/accounts/" + id + "/sync", {}),
     api("/inbox/accounts/" + id + "/address-book", {}),
   ]);
   if (cal.status === "rejected" || dav.status === "rejected")
     return (
-      tr("Mail verbunden. Noch ausstehend") +
+      tr("Konto gespeichert.") +
       " · " +
       [cal.status === "rejected" && tr("Kalender"), dav.status === "rejected" && tr("Kontakte")]
         .filter(Boolean)
@@ -40,7 +40,7 @@ export async function syncPair(id: string) {
       " · " +
       tr("Unter Konten erneut abgleichen.")
     );
-  return tr("Proton verbunden. Kalender und Kontakte wurden abgerufen.");
+  return initial ? "" : tr("Kalender abgeglichen.");
 }
 
 export function BridgeSetup({ accounts, account, close, connected, canCreate, onOffline }: Props) {
@@ -148,7 +148,7 @@ export function BridgeSetup({ accounts, account, close, connected, canCreate, on
         setOpen(null);
         return;
       }
-      await connected(await syncPair(id));
+      await connected(await syncPair(id,true));
       if (offline) onOffline?.();
     } catch (e) {
       setError((e as Error).message);

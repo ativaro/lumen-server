@@ -49,8 +49,8 @@ async (page, screenshot) => {
   const address = form.getByLabel("Rücksprungadresse", {exact: true});
   await address.waitFor();
   assert(await address.inputValue() === callback && await address.getAttribute("readonly") !== null, "The redirect address, not editable");
-  await form.getByRole("button", {name: "Adresse kopieren", exact: true}).click();
-  await form.getByRole("status").filter({hasText: "Rücksprungadresse kopiert."}).waitFor();
+  await form.getByRole("button", {name: "Kopieren", exact: true}).click();
+  await form.getByRole("status").filter({hasText: "Kopiert."}).waitFor();
   assert(await page.evaluate(() => window.copied) === callback, "Copied");
 
   // Light and dark, wide and narrow.
@@ -95,7 +95,7 @@ async (page, screenshot) => {
     "A saved client shows the new main address without having to change its identifier");
   await page.evaluate(() => Object.defineProperty(navigator, "clipboard", {configurable:true,
     value:{writeText:async text=>{window.copied=text;}}}));
-  await login.getByRole("button",{name:"Adresse kopieren",exact:true}).click();
+  await login.getByRole("button",{name:"Kopieren",exact:true}).click();
   assert(await page.evaluate(()=>window.copied)===changed,"New address copied");
 
   await login.getByRole("button", {name: "Andere Kennung eintragen", exact: true}).click();

@@ -116,7 +116,8 @@ pub async fn accounts(
     let mut tx = db
         .begin(&headers, &Method::GET, Scope::Area("inbox"))
         .await?;
-    let result = account_values(&mut tx).await?;
+    let mut result = account_values(&mut tx).await?;
+    crate::account_read::attach(&mut tx, crate::mail_oauth::Store::Mail, &mut result).await?;
     tx.commit().await?;
     Ok(Json(json!(result)))
 }

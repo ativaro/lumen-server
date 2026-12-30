@@ -31,7 +31,7 @@ async page => {
     if(p==='/api/photos/settings') return json(url.searchParams.has('library_id') ? project
       : {supported_mimes:[],libraries:shared?[project]:[],can_create:!shared});
     if(p==='/api/storage') return json({targets:[target,{...target,id:'nas',name:'NAS',kind:'filesystem',capacity:{...target.capacity,dedicated:true}},{...old,devices:kept}],
-      classes:{data:'local-data',photos:own.includes('photos')?'nas':'local-data',app_data:'local-data',vault:own.includes('vault')?'nas':'local-data',backup:'local-backup'},roots:[],origins:[]});
+      classes:{data:'local-data',photos:own.includes('photos')?'nas':'local-data',app_data:'local-data',vault:own.includes('vault')?'nas':'local-data',backup:'local-backup'},roots:[]});
     // No AI yet: the setup step before the storage was skipped.
     if(p==='/api/provider') return json({configured:false,verified_at:null,provider:'',base_url:'',model:'',has_key:false});
     if(p==='/api/file-folders') { if(route.request().method()==='POST') { made.push(route.request().postDataJSON()); return json({id:'f1',name:'Fotos',parent_id:null,can_write:true}); } return json([]); }
@@ -53,7 +53,7 @@ async page => {
     for (const [size, width, height] of [['wide',1440,1000], ['narrow',390,844]]) for (const theme of ['graphite','atelier']) {
       await page.setViewportSize({width,height});
       await page.evaluate(async theme => { document.documentElement.dataset.theme = theme;
-        await Promise.all(document.getAnimations().filter(a => a.effect?.getComputedTiming().iterations !== Infinity).map(a => a.finished.catch(() => {}))); }, theme);
+        await Promise.race([new Promise(r=>setTimeout(r,2000)), Promise.all(document.getAnimations().filter(a => a.effect?.getComputedTiming().iterations !== Infinity).map(a => a.finished.catch(() => {})))]); }, theme);
       assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), name + ' ' + size + ' scrolls sideways');
       await page.screenshot({path:'output/playwright/without-desktop-' + name + '-' + theme + '-' + size + '.png'});
     }

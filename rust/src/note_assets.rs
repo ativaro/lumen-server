@@ -124,11 +124,13 @@ pub async fn upload(
     let mut initial = db.begin_device(&headers, "notes").await?;
     let owner = upload_owner(&mut initial, &source).await?;
     initial.commit().await?;
-    let slot = db.upload_slot().await?;
+    let arriving = db.arriving_upload().await?;
     let raw = tokio::task::spawn_blocking(tempfile::tempfile)
         .await
         .map_err(|_| storage())?
         .map_err(|_| storage())?;
+    let size = crate::file_upload::announced(&headers).min(16 * 1024 * 1024);
+    let room = arriving.room(&raw, size).await?;
     let mut raw = tokio::fs::File::from_std(raw);
     let mut stream = request.into_body().into_data_stream();
     let mut digest = Sha256::new();
@@ -144,7 +146,7 @@ pub async fn upload(
                 ));
             }
             digest.update(&chunk);
-            raw.write_all(&chunk).await.map_err(|_| storage())?;
+            crate::file_upload::stage(&mut raw, &chunk, &room).await?;
         }
         Ok::<_, ApiError>(())
     })
@@ -163,8 +165,9 @@ pub async fn upload(
     }
     raw.flush().await.map_err(|_| storage())?;
     raw.rewind().await.map_err(|_| storage())?;
+    let slot = db.upload_slot().await?;
     crate::telemetry::owned_request(async move {
-        let _slot=slot;
+        let (_slot,_room)=(slot,room);
         tokio::time::timeout(Duration::from_secs(240),async {
             let mut tx=db.begin_device(&headers,"notes").await?;
             let current=upload_owner(&mut tx,&source).await?;

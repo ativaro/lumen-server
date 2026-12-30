@@ -788,7 +788,12 @@ pub fn main(arguments: &[String]) -> i32 {
             },
         )
         .map(|value| Some(Value::Object(value).to_string())),
-        "check" => check(&directory, options.get("host-dir").map(String::as_str)).map(|_| None),
+        "check" => check(&directory, options.get("host-dir").map(String::as_str)).map(|_| {
+            let total = std::env::var("LUMEN_DOCKER_MEMORY")
+                .ok()
+                .and_then(|v| v.parse().ok());
+            Some(crate::worker_memory::worker_memory(total))
+        }),
         "link" => setup_link(&directory).map(Some),
         _ => read(&directory).map(|value| {
             Some(match options.get("field") {

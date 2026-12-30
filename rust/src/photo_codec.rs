@@ -342,6 +342,32 @@ impl Job<'_> {
         json!({})
     }
 
+    async fn recognize(&self, source: &str, threads: &str) -> Result<(), i32> {
+        // Offline Tesseract with bounded CPU and memory.
+        let ocr = program("LUMEN_PHOTO_OCR_BIN")?;
+        self.stage("ocr")?;
+        // Named by the worker, for the person who asked.
+        let languages = env::var("LUMEN_OCR_LANGUAGES").map_err(|_| CONFIG)?;
+        self.native(
+            "text.txt",
+            &[
+                ocr.to_str().ok_or(CONFIG)?,
+                &format!("{}/{source}", self.dir),
+                "stdout",
+                "-l",
+                &languages,
+                "--psm",
+                "3",
+            ],
+            json!({"OMP_THREAD_LIMIT": threads}),
+            [1 << 30, 1 << 20, 120],
+            150,
+            14,
+        )
+        .await?;
+        Ok(())
+    }
+
     async fn work(&self) -> Result<(), i32> {
         if self.kind == "metadata" {
             println!("result:{}", self.metadata().await);
@@ -358,10 +384,20 @@ impl Job<'_> {
                 _ => "LUMEN_PHOTO_EDIT_MODELS",
             })?;
         }
-        if matches!(self.kind, "analysis" | "analysis-source") {
+        if matches!(self.kind, "analysis" | "analysis-source" | "words") {
             // Faces (dlib) and categories (SigLIP 2 image encoder on ONNX Runtime) of the raster.
             self.stage("analysis_source")?;
             self.raster("decode.log", "analysis", 16).await?;
+            if self.kind == "words" {
+                self.recognize("analysis-source.png", "1").await?;
+                let mut text = String::new();
+                report(&self.root.join("text.txt"), 1 << 20)?
+                    .read_to_string(&mut text)
+                    .map_err(|_| 14)?;
+                let words = text.trim().chars().take(20_000).collect::<String>();
+                println!("result:{}", json!({"words":words}));
+                return Ok(());
+            }
             if self.kind == "analysis-source" {
                 println!("result:{{}}");
                 return Ok(());
@@ -519,28 +555,7 @@ impl Job<'_> {
             self.raster("delivery.log", "delivery", 13).await?;
         }
         if self.kind == "ocr" {
-            // Offline Tesseract with bounded CPU and memory.
-            let ocr = program("LUMEN_PHOTO_OCR_BIN")?;
-            self.stage("ocr")?;
-            // Named by the worker, for the person who asked.
-            let languages = env::var("LUMEN_OCR_LANGUAGES").map_err(|_| CONFIG)?;
-            self.native(
-                "text.txt",
-                &[
-                    ocr.to_str().ok_or(CONFIG)?,
-                    &format!("{dir}/ocr.png"),
-                    "stdout",
-                    "-l",
-                    &languages,
-                    "--psm",
-                    "3",
-                ],
-                json!({"OMP_THREAD_LIMIT": "2"}),
-                [1 << 30, 1 << 20, 120],
-                150,
-                14,
-            )
-            .await?;
+            self.recognize("ocr.png", "2").await?;
         }
         Ok(())
     }
@@ -558,7 +573,14 @@ pub async fn run(args: &[String]) -> Result<(), i32> {
     if !root.is_absolute()
         || !matches!(
             kind.as_str(),
-            "preview" | "edit" | "enhanced" | "ocr" | "analysis" | "analysis-source" | "metadata"
+            "preview"
+                | "edit"
+                | "enhanced"
+                | "ocr"
+                | "analysis"
+                | "analysis-source"
+                | "words"
+                | "metadata"
         )
         || !super::photo_catalog::FORMATS.iter().any(|v| v.1 == mime)
             && !super::photo_catalog::ALIASES.iter().any(|v| v.0 == mime)

@@ -57,9 +57,9 @@ pub async fn headers(
     // Content first: it may add the images it names to the stored metadata, and the listed rows then carry the
     // same revision.
     if let Some(Value::Array(ahead)) = result.get_mut("ahead") {
-        remember(&mut tx, id, ahead).await?;
+        remember_read(&mut tx, id, ahead).await?;
     }
-    remember(
+    remember_read(
         &mut tx,
         id,
         result["messages"].as_array_mut().ok_or_else(invalid)?,
@@ -67,6 +67,18 @@ pub async fn headers(
     .await?;
     tx.commit().await?;
     Ok(Json(result))
+}
+
+/// Reading the mailbox can succeed without a durable reference. Never manufacture one
+/// on a failed save. Calls that require a source proof or a mutation still require the write.
+pub(crate) async fn remember_read(
+    tx: &mut RequestTransaction,
+    id: Uuid,
+    messages: &mut [Value],
+) -> Result<(), ApiError> {
+    tx.record_if_possible(async |tx| remember(tx, id, messages).await)
+        .await?;
+    Ok(())
 }
 
 pub async fn remember(
@@ -99,6 +111,8 @@ pub(crate) async fn remember_source(
     proofs.get(&reference).cloned().ok_or_else(invalid)
 }
 
+/// The revision counts what can change about a mail: read and starred. The rest is only known more fully once the whole
+/// mail was read, and a line drawn before that still means the same mail.
 async fn remember_in(
     tx: &mut RequestTransaction,
     id: Uuid,
@@ -122,7 +136,7 @@ async fn remember_in(
         SELECT id,lumen_uid(),$1,folder,validity,uid,metadata,favorite FROM incoming i
         WHERE NOT EXISTS(SELECT 1 FROM kept k WHERE k.folder=i.folder AND k.validity=i.validity AND k.uid=i.uid)
         ON CONFLICT(account_id,folder,validity,uid) DO UPDATE SET metadata=inbox_message_states.metadata||excluded.metadata,favorite=excluded.favorite,updated=now(),
-        revision=inbox_message_states.revision+CASE WHEN inbox_message_states.metadata<>(inbox_message_states.metadata||excluded.metadata) OR inbox_message_states.favorite<>excluded.favorite THEN 1 ELSE 0 END
+        revision=inbox_message_states.revision+CASE WHEN inbox_message_states.metadata->'unread' IS DISTINCT FROM (inbox_message_states.metadata||excluded.metadata)->'unread' OR inbox_message_states.favorite<>excluded.favorite THEN 1 ELSE 0 END
         RETURNING id,account_id,folder,validity,uid,metadata,favorite,snoozed_until,followup_at,wait_for_reply,revision)
         SELECT metadata||jsonb_build_object('reference_id',id,'account_id',account_id,'folder',folder,'uid',uid,'validity',validity::text,'favorite',favorite,'snoozed_until',snoozed_until,'followup_at',followup_at,'wait_for_reply',wait_for_reply,'reference_revision',revision,'_source_metadata_sha256',CASE WHEN $3 THEN encode(sha256(convert_to(metadata::text,'UTF8')),'hex') ELSE NULL END) FROM (SELECT * FROM saved UNION ALL SELECT * FROM kept) saved"#)
         .bind(id).bind(SqlJson(json!(values))).bind(source_proof).bind(keep).fetch_all(tx.connection()).await?;
@@ -176,7 +190,7 @@ pub async fn body(
         }),
     )
     .await?;
-    remember(&mut tx, id, std::slice::from_mut(&mut result)).await?;
+    remember_read(&mut tx, id, std::slice::from_mut(&mut result)).await?;
     tx.commit().await?;
     Ok(Json(result))
 }

@@ -341,6 +341,24 @@ def send_turn(client, base, session, text="Hallo", model="prov/m1"):
     return json.loads(answer["content"][0]["text"])
 
 
+def test_the_port_of_a_starting_engine_is_nobody_elses(runtime):
+    """A full run on 30.12.2026: another program got the number while the engine still started, and the turn ended."""
+    from concurrent.futures import ThreadPoolExecutor
+    base, _ = project(runtime)
+    session = runtime.post(base + "/engine/session", json={"title": "Port"}).json()["id"]
+    offered = set()
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        opening = pool.submit(start_turn, runtime, base, session, start_seconds=3)
+        time.sleep(0.5)  # the engine is starting
+        # The system picks among some fourteen thousand numbers: in this many tries it offers every free one.
+        for _ in range(200_000):
+            with socket.socket() as other:
+                other.bind(("127.0.0.1", 0))
+                offered.add(other.getsockname()[1])
+        opening.result(timeout=20)
+    assert send_turn(runtime, base, session)["start"]["scope"]["port"] not in offered
+
+
 def test_slow_engine_metadata_never_blocks_project_operations(runtime):
     from concurrent.futures import ThreadPoolExecutor
     base, _ = project(runtime)

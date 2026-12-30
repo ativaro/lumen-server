@@ -5,6 +5,7 @@ use crate::{
     drive_edit,
     file_upload::{self, Owner},
     photo_catalog::{self, ELIGIBLE, LISTED, mimes},
+    photo_producer::Part,
     task_read,
 };
 use axum::{
@@ -29,15 +30,26 @@ enum PhotoJob {
     Preview,
     Ocr,
     Analyze,
+    Vector,
+    Words,
     Edit,
     Import,
 }
 impl PhotoJob {
+    fn automatic(part: Part) -> Self {
+        match part {
+            Part::Preview => Self::Preview,
+            Part::Analysis => Self::Analyze,
+            Part::Vector => Self::Vector,
+            Part::Words => Self::Words,
+        }
+    }
+
     fn kind(self) -> &'static str {
         match self {
             Self::Preview => "photo_process",
             Self::Ocr => "photo_ocr",
-            Self::Analyze => "photo_analyze",
+            Self::Analyze | Self::Vector | Self::Words => "photo_analyze",
             Self::Edit => "photo_edit",
             Self::Import => "photo_import",
         }
@@ -47,6 +59,8 @@ impl PhotoJob {
             Self::Preview => "Fotovorschau erstellen",
             Self::Ocr => "Text aus Foto erkennen",
             Self::Analyze => "Personen und Motive erkennen",
+            Self::Vector => "Foto für die Suche vorbereiten",
+            Self::Words => "Text im Foto lesen",
             Self::Edit => "Bildvariante erstellen",
             Self::Import => return "Lumen Fotos: Ordner importieren".into(),
         };
@@ -761,14 +775,11 @@ pub(crate) async fn advance(
     source: Uuid,
     identity: Uuid,
     generation: i32,
+    part: Part,
 ) -> Result<Option<Uuid>, ApiError> {
     let owner = crate::photo_publish::owner(task)?;
     let actor = tx.session.id;
-    let job = if task["kind"] == "photo_analyze" {
-        PhotoJob::Analyze
-    } else {
-        PhotoJob::Preview
-    };
+    let job = PhotoJob::automatic(part);
     for key in [
         format!("task-user:{actor}"),
         format!("task-owner:{}", owner.key()),
@@ -791,7 +802,7 @@ pub(crate) async fn advance(
         .bind(source)
         .bind(owner.0)
         .bind(owner.1)
-        .bind(job == PhotoJob::Analyze)
+        .bind(part.key())
         .bind(identity)
         .bind(job.kind())
         .fetch_optional(tx.connection())
@@ -838,7 +849,7 @@ pub(crate) async fn background(
     db: &Database,
     id: Uuid,
     actor: Uuid,
-    analysis: bool,
+    part: Part,
 ) -> Result<bool, ApiError> {
     let mut tx = db.begin_photo_background(id, actor).await?;
     let row = source(&mut tx, id).await?;
@@ -853,7 +864,7 @@ pub(crate) async fn background(
     );
     let due: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
         .bind(id)
-        .bind(analysis)
+        .bind(part.key())
         .fetch_one(tx.connection())
         .await?;
     if !due {
@@ -862,11 +873,7 @@ pub(crate) async fn background(
     let task = submit(
         &mut tx,
         Submission {
-            job: if analysis {
-                PhotoJob::Analyze
-            } else {
-                PhotoJob::Preview
-            },
+            job: PhotoJob::automatic(part),
             owner: &owner,
             photo: id,
             name: row.try_get("name")?,

@@ -101,12 +101,12 @@ def look(analysis, without=()):
     """What the photo clock asks for (`photo_producer::candidates_sql`): open analyses, or open previews."""
     producer = (SRC / "photo_producer.rs").read_text()
     query = (SRC / "access/photo_candidates.sql").read_text()
-    for name in ("open", "folders", "due", "history"):
+    for name in ("libraries", "open", "folders", "due", "history"):
         query = query.replace("{" + name + "}", (SRC / f"access/photo_{name}.sql").read_text())
-    query = query.replace("{analysis}", "$3")
+    query = query.replace("{part}", "$3")
     people = "ARRAY[" + ",".join(f"'{one}'" for one in without) + "]::uuid[]"
     return (query.replace("{each}", re.search(r'"\{each\}", "(\d+)"', producer)[1])
-            .replace("$1", "ARRAY['image/jpeg','image/webp','video/mp4']").replace("$2", people).replace("$3", str(analysis)))
+            .replace("$1", "ARRAY['image/jpeg','image/webp','video/mp4']").replace("$2", people).replace("$3", "'analysis'" if analysis else "'preview'"))
 
 
 @pytest.mark.parametrize("analysis", [False, True])
@@ -253,3 +253,51 @@ def test_fifty_failed_previews_let_the_next_photo_through_while_they_wait():
         assert [row["id"] for row in db.execute(look(False))] == images[50:]
         db.execute("UPDATE tasks SET updated=now()-interval '61 seconds' WHERE media_file=ANY(%s)", (images[:50],))
         assert [row["id"] for row in db.execute(look(False))] == images[:50]
+
+
+def test_idle_clock_checks_only_the_newest_current_file():
+    """A generic plan for a variable time window must not walk the whole table when nothing arrived."""
+    code = (SRC / "access/photo_producer.rs").read_text().split("async fn file_added(")[1]
+    query = re.search(r'query_scalar\(\s*"([^"]+)"', code)[1]
+    with connection() as db:
+        owner = DataOwner(person(db))
+        old = file(db, owner)
+        db.execute("UPDATE files SET created=now()-interval '1 day' WHERE id=%s", (old,))
+        db.execute("SET LOCAL plan_cache_mode=force_generic_plan")
+        db.execute("PREPARE arrived(double precision) AS " + query)
+        assert not next(iter(db.execute("EXECUTE arrived(60)").fetchone().values()))
+        file(db, owner)
+        assert next(iter(db.execute("EXECUTE arrived(60)").fetchone().values()))
+        text = plan(db, "EXECUTE arrived(60)")
+        assert "Limit" in text and "files_user_feed" in text and "Sort" not in text, text
+
+
+def test_publication_totals_personal_and_project_files_from_the_owner_index():
+    code = (SRC / "access/document_index.rs").read_text().split("let used:")[1]
+    query = re.search(r'query_scalar\(\s*"([^"]+)"', code)[1]
+    with connection() as db:
+        owner, stranger, project = person(db), person(db), uuid4()
+        db.execute("INSERT INTO project_collections(id,owner_id,title) VALUES(%s,%s,'Archive')", (project, owner))
+        for who, size in [(DataOwner(owner), 11), (DataOwner(owner, project), 23), (DataOwner(stranger), 99)]:
+            item = file(db, who, current=size != 23)
+            db.execute("INSERT INTO document_preparations(file_id,version,reader,state,bytes)"
+                       " VALUES(%s,1,3,'complete',%s)", (item, size))
+        statement = query.replace("$1", f"'{owner}'")
+        assert db.execute(statement).fetchone()["coalesce"] == 34
+        text = plan(db, statement)
+        assert "files_owner_purpose" in text and "Index Cond: (data_owner = ANY" in text, text
+
+
+def test_document_clock_finds_changes_before_sorting_the_oldest_twenty():
+    code = (SRC / "access/document_index.rs").read_text().split("let fresh:")[1]
+    query = re.search(r'format!\(\s*"([^"]+)"', code)[1].replace("$1", "3")
+    query = query.replace("{IN_LIBRARY}", "f.folder_id IN (" + (SRC / "access/photo_folders.sql").read_text() + ")")
+    with connection() as db:
+        user = DataOwner(person(db))
+        old = file(db, user)
+        new = file(db, user)
+        db.execute("INSERT INTO document_preparations(file_id,version,reader,state,resume)"
+                   " SELECT id,version,3,'complete',jsonb_build_object('revision',revision) FROM files WHERE id=%s", (old,))
+        assert [next(iter(row.values()))["id"] for row in db.execute(query)] == [str(new)]
+        text = plan(db, query)
+        assert "files_user_feed" not in text and "CTE Scan on fresh" in text, text

@@ -6,6 +6,9 @@ import sys
 
 import pytest
 
+# Written by ImageMagick 7. Version 6, which the image ships, leaves colour profile and EXIF out of a HEIC it writes.
+PHONE = Path("tests/fixtures/phone.heic")
+
 
 @pytest.mark.parametrize("case", ["parent", "mode", "mime", "link", "fifo"])
 def test_native_codec_rejects_invalid_invocations(tmp_path, case):
@@ -148,20 +151,19 @@ def test_profiled_phone_previews_use_one_colour_managed_render(tmp_path, mime, m
     import json
     from photo_fixtures import codec
 
-    profile = (Path("/usr/share/ghostscript/iccprofiles") / ("a98.icc" if mode == "RGB" else "sgray.icc")).read_bytes()
     original = tmp_path / "original"
     image = Image.new(mode, (96, 64), (45, 150, 204) if mode == "RGB" else 120)
-    expected = ImageCms.profileToProfile(image, ImageCms.ImageCmsProfile(io.BytesIO(profile)),
-                                         ImageCms.createProfile("sRGB"), outputMode="RGB").getpixel((48, 32))
     if mime == "image/jpeg":
+        profile = Path("/usr/share/ghostscript/iccprofiles", "a98.icc" if mode == "RGB" else "sgray.icc").read_bytes()
         image.save(original, "JPEG", icc_profile=profile)
     else:
-        contents = io.BytesIO()
-        image.save(contents, "PNG", icc_profile=profile)
-        subprocess.run(["/usr/bin/convert", "-limit", "thread", "1", "png:-", "heic:" + str(original)],
-                       input=contents.getvalue(), check=True, capture_output=True)
+        original.write_bytes(PHONE.read_bytes())
     before = original.read_bytes()
-    assert profile in before
+    if mime != "image/jpeg":  # Its profile: sRGB with red and blue swapped.
+        box = before.index(b"colrprof") - 4
+        profile = before[box + 12:box + int.from_bytes(before[box:box + 4], "big")]
+    expected = ImageCms.profileToProfile(image, ImageCms.ImageCmsProfile(io.BytesIO(profile)),
+                                         ImageCms.createProfile("sRGB"), outputMode="RGB").getpixel((48, 32))
     result = codec(tmp_path, "preview", mime)
     assert result.returncode == 0, result.stdout
     assert not list(tmp_path.glob("*.jpg")) and not list(tmp_path.glob("*.png"))
@@ -242,21 +244,19 @@ def test_unprofiled_cmyk_jpeg_stays_on_the_existing_renderer(tmp_path):
 @pytest.mark.parametrize("mime", ["image/jpeg", "image/heic"])
 @pytest.mark.parametrize("written", ["2019:08:04 10:11:00", "2019-08-04T10:11"])
 def test_the_one_pass_preview_keeps_the_capture_time(tmp_path, mime, written):
-    import io
     import json
     from PIL import Image
     from photo_fixtures import codec
 
-    exif = Image.Exif()
-    exif[34665] = {36867: written}
-    contents = io.BytesIO()
-    Image.new("RGB", (96, 64), "red").save(contents, "JPEG", exif=exif)
     original = tmp_path / "original"
     if mime == "image/jpeg":
-        original.write_bytes(contents.getvalue())
+        exif = Image.Exif()
+        exif[34665] = {36867: written}
+        Image.new("RGB", (96, 64), "red").save(original, "JPEG", exif=exif)
     else:
-        subprocess.run(["/usr/bin/convert", "-limit", "thread", "1", "jpg:-", "heic:" + str(original)],
-                       input=contents.getvalue(), check=True, capture_output=True)
+        stored = b"2019:08:04 10:11:00"
+        assert PHONE.read_bytes().count(stored) == 1
+        original.write_bytes(PHONE.read_bytes().replace(stored, written.encode().ljust(len(stored), b"\0")))
     result = codec(tmp_path, "preview", mime)
     assert result.returncode == 0, result.stdout
     # No raster in between: this is the one-pass way.

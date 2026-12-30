@@ -6,6 +6,8 @@ async (page, capture) => {
     target:{endpoint:'https://objects.example.test',bucket:'lumen',region:'eu',prefix:'family',access:'fixture',secret:'synthetic'}};
   let available=false, sentCookie=false;
   let ready = false, running = false, starts = 0, error, empty = true;
+  // The key the device offers, and what the last listing was asked with.
+  let offered = 'fixture', asked_with;
   await page.addInitScript(()=>location.protocol!=="about:"&&localStorage.setItem('lumen-language',new URLSearchParams(location.search).get('lang')||'de'));
   await page.route('**/api/**',async route=>{
     const req=route.request(), path=new URL(req.url()).pathname;
@@ -19,6 +21,12 @@ async (page, capture) => {
       // Like the server: once accounts exist, it no longer answers. Otherwise the end of a restore raced with the poll.
       if(ready)return route.fulfill({status:409,json:{}});
       if(body.action==='availability')return route.fulfill({json:{available:true,running,error}});
+      if(body.action==='host_key'){
+        if(JSON.stringify(body).includes('synthetic'))throw Error('Password sent for the key');
+        return route.fulfill({json:{host_key:'ssh-ed25519 '+offered,fingerprint:'SHA256:'+offered}});
+      }
+      if(body.action==='list')asked_with=body.sheet.target;
+      if(body.sheet?.format===2 && (body.sheet.target.secret!==' synthetic '||!['nas.test','nas.new'].includes(body.sheet.target.address)))throw Error('Device access missing');
       if(body.sheet?.key!==sheet.key)throw Error('Wrong sheet');
       // Once empty, as a store may answer: the next try lists the snapshots.
       if(body.action==='list'&&empty){empty=false;return route.fulfill({json:[]});}
@@ -122,6 +130,10 @@ async (page, capture) => {
   await page.getByText(/Du kannst .*schließen/).waitFor();
   ready=true;running=false;
   await button('Anmelden').waitFor();
+  if(!/sichert erst wieder.*Rettungsblatt/.test(await page.locator('.auth-form').innerText()))throw Error('No warning after restore');
+  if(capture)await capture('restored');
+  const backup=page.getByRole('link',{name:'Zur Serversicherung'});
+  if(await backup.getAttribute('href')!=='/?app=settings&section=server-backup')throw Error('No route to backup settings');
   ready=false;await page.goto(origin+'/?lang=en#setup='+token);
   await page.getByText('If you want to restore a backup, do not create one.').waitFor();
   await button('Restore from a backup').click();
@@ -137,4 +149,61 @@ async (page, capture) => {
   running=false;ready=true;
   await button('Sign in').waitFor();
   if(starts!==2||sentCookie)throw Error('English restore');
+  const device={...sheet,format:2,target:{kind:'sftp',address:'nas.test',port:22,prefix:'/test',access:'fixture',host_key:'ssh-ed25519 fixture',fingerprint:'SHA256:fixture'}};
+  ready=false;
+  for(const lang of ['de','en'])for(const width of [375,1320])for(const protocol of ['sftp','smb']){
+    const en=lang==='en';
+    await page.setViewportSize({width,height:900});
+    await page.goto('about:blank');
+    await page.goto(origin+'/?lang='+lang+'#setup='+token);
+    await button(en?'Restore from a backup':'Aus einer Sicherung zurückholen').click();
+    const loaded=protocol==='sftp'?device:{...device,target:{kind:'smb',address:'nas.test',prefix:'test',access:'fixture',share:'Family',domain:'LAB',port:445}};
+    await page.locator('input[type=file]').setInputFiles({name:'device.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(loaded))});
+    const form=page.locator('.restore-form');
+    if(protocol==='sftp')await form.getByText('SHA256:fixture').waitFor();
+    else if(await form.locator('[name=share]').inputValue()!=='Family')throw Error('Share from sheet');
+    const password=form.locator('[name=secret]');
+    if(await password.inputValue())throw Error('Password from sheet');
+    await password.fill(' synthetic ');
+    await button(en?'Next':'Weiter').click();
+    await button(en?'Show snapshots':'Stände anzeigen').click();
+    await page.getByRole('radio').first().check();
+    if(await form.evaluate(e=>e.scrollWidth>e.clientWidth+1))throw Error('Restore overflow');
+    // The server is gone, and the device got a new address, folder and key since the sheet: it is still reached, once
+    // the person has compared the new key. From the file, and typed from paper without the long public key.
+    offered='new';
+    for(const way of protocol==='sftp'?['file','typed']:['file']){
+      await page.goto('about:blank');
+      await page.goto(origin+'/?lang='+lang+'#setup='+token);
+      await button(en?'Restore from a backup':'Aus einer Sicherung zurückholen').click();
+      if(way==='file')await page.locator('input[type=file]').setInputFiles({name:'device.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(loaded))});
+      else{
+        await button(en?'Enter details manually':'Angaben abtippen').click();
+        await form.locator('[name=kind]').selectOption('sftp');
+        for(const key of ['host','key','repository'])await form.locator('[name='+key+']').fill(sheet[key]);
+        if(await form.locator('input[name=host_key]').count())throw Error('The public key is still to be typed');
+      }
+      await form.locator('[name=address]').fill('nas.new');
+      await form.locator('[name=prefix]').fill('/moved');
+      // A new address empties the login, so that no password goes to another device by itself.
+      if(way==='typed')await form.locator('[name=access]').fill('fixture');
+      await password.fill(' synthetic ');
+      await button(en?'Next':'Weiter').click();
+      if(protocol==='sftp'){
+        await form.getByText('SHA256:new').waitFor();
+        if(way==='file')await form.getByText(/SHA256:fixture/).first().waitFor();
+        await button(en?'Next':'Weiter').click();
+        if(await button(en?'Show snapshots':'Stände anzeigen').count())throw Error('Unconfirmed new key');
+        if(await form.evaluate(e=>e.scrollWidth>e.clientWidth+1))throw Error('Key overflow');
+        if(capture&&way==='file')await capture('key-'+lang+'-'+width);
+        await form.getByRole('checkbox',{name:en?'Confirm host key':'Schlüssel bestätigen'}).check();
+        await button(en?'Next':'Weiter').click();
+      }
+      await button(en?'Show snapshots':'Stände anzeigen').click();
+      await page.getByRole('radio').first().waitFor();
+      if(asked_with.address!=='nas.new'||asked_with.prefix!=='/moved'||(protocol==='sftp'?asked_with.host_key!=='ssh-ed25519 new'||asked_with.fingerprint!=='SHA256:new':asked_with.share!=='Family'||asked_with.domain!=='LAB'))
+        throw Error('Corrected access not used: '+JSON.stringify(asked_with));
+    }
+    offered='fixture';
+  }
 }

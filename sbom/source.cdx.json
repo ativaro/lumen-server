@@ -2,10 +2,10 @@
   "$schema": "http://cyclonedx.org/schema/bom-1.5.schema.json",
   "bomFormat": "CycloneDX",
   "specVersion": "1.5",
-  "serialNumber": "urn:uuid:ab988728-448c-4e1d-9ec0-ff3eda9a320a",
+  "serialNumber": "urn:uuid:cba8a705-4503-4f13-98fb-223bef54638a",
   "version": 1,
   "metadata": {
-    "timestamp": "2026-12-27T18:52:27.113Z",
+    "timestamp": "2026-12-30T15:49:07.592Z",
     "lifecycles": [
       {
         "phase": "pre-build"
@@ -10901,6 +10901,942 @@
     },
     {
       "type": "library",
+      "bom-ref": "pkg:golang/github.com/Max-Sum/base32768@v0.0.0-20230304063302-18e6ce5945fd",
+      "name": "github.com/Max-Sum/base32768",
+      "version": "v0.0.0-20230304063302-18e6ce5945fd",
+      "purl": "pkg:golang/github.com/Max-Sum/base32768@v0.0.0-20230304063302-18e6ce5945fd",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied updater-tools module notices"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "isolated updater tool: rclone"
+        },
+        {
+          "name": "lumen:go-module-integrity",
+          "value": "h1:nzE1YQBdx1bq9IlZinHa+HVffy+NmVRoKr+wHN8fpLE="
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/github.com/aalpar/deheap@v1.1.2",
+      "name": "github.com/aalpar/deheap",
+      "version": "v1.1.2",
+      "purl": "pkg:golang/github.com/aalpar/deheap@v1.1.2",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied updater-tools module notices"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "isolated updater tool: rclone"
+        },
+        {
+          "name": "lumen:go-module-integrity",
+          "value": "h1:MABHLcnjqsffb8GLkUFDigqpBBxOMz0DoKM9QfELeTw="
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/github.com/adrg/xdg@v0.5.3",
+      "name": "github.com/adrg/xdg",
+      "version": "v0.5.3",
+      "purl": "pkg:golang/github.com/adrg/xdg@v0.5.3",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied updater-tools module notices"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "isolated updater tool: rclone"
+        },
+        {
+          "name": "lumen:go-module-integrity",
+          "value": "h1:xRnxJXne7+oWDatRhR1JLnvuccuIeCoBu2rtuLqQB78="
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/github.com/cloudsoda/go-smb2@v0.0.0-20260918041005-0c5d69b69701",
+      "name": "github.com/cloudsoda/go-smb2",
+      "version": "v0.0.0-20260918041005-0c5d69b69701",
+      "purl": "pkg:golang/github.com/cloudsoda/go-smb2@v0.0.0-20260918041005-0c5d69b69701",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied updater-tools module notices"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "isolated updater tool: rclone"
+        },
+        {
+          "name": "lumen:go-module-integrity",
+          "value": "h1:xiTow1n7oNJPzn9QH+U2sT65mO2F12zNNlY4ZzOew70="
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/github.com/cloudsoda/sddl@v0.0.0-20250224235906-926454e91efc",
+      "name": "github.com/cloudsoda/sddl",
+      "version": "v0.0.0-20250224235906-926454e91efc",
+      "purl": "pkg:golang/github.com/cloudsoda/sddl@v0.0.0-20250224235906-926454e91efc",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied updater-tools module notices"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "isolated updater tool: rclone"
+        },
+        {
+          "name": "lumen:go-module-integrity",
+          "value": "h1:0xCWmFKBmarCqqqLeM7jFBSw/Or81UEElFqO8MY+GDs="
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/github.com/coreos/go-semver@v0.3.1",
+      "name": "github.com/coreos/go-semver",
+      "version": "v0.3.1",
+      "purl": "pkg:golang/github.com/coreos/go-semver@v0.3.1",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied updater-tools module notices"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "isolated updater tool: rclone"
+        },
+        {
+          "name": "lumen:go-module-integrity",
+          "value": "h1:yi21YpKnrx1gt5R+la8n5WgS0kCrsPp33dmEyHReZr4="
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/github.com/coreos/go-systemd/v22@v22.6.0",
+      "name": "github.com/coreos/go-systemd/v22",
+      "version": "v22.6.0",
+      "purl": "pkg:golang/github.com/coreos/go-systemd/v22@v22.6.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied updater-tools module notices"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "isolated updater tool: rclone"
+        },
+        {
+          "name": "lumen:go-module-integrity",
+          "value": "h1:aGVa/v8B7hpb0TKl0MWoAavPDmHvobFe5R5zn0bCJWo="
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/github.com/geoffgarside/ber@v1.2.0",
+      "name": "github.com/geoffgarside/ber",
+      "version": "v1.2.0",
+      "purl": "pkg:golang/github.com/geoffgarside/ber@v1.2.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied updater-tools module notices"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "isolated updater tool: rclone"
+        },
+        {
+          "name": "lumen:go-module-integrity",
+          "value": "h1:/loowoRcs/MWLYmGX9QtIAbA+V/FrnVLsMMPhwiRm64="
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/github.com/go-chi/chi/v5@v5.5.0",
+      "name": "github.com/go-chi/chi/v5",
+      "version": "v5.5.0",
+      "purl": "pkg:golang/github.com/go-chi/chi/v5@v5.5.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied updater-tools module notices"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "isolated updater tool: rclone"
+        },
+        {
+          "name": "lumen:go-module-integrity",
+          "value": "h1:xdKQ1dJmVJsmgahrXSKhUx8NyVPzpwdlyrrQFpMPJgg="
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/github.com/hashicorp/go-uuid@v1.0.3",
+      "name": "github.com/hashicorp/go-uuid",
+      "version": "v1.0.3",
+      "purl": "pkg:golang/github.com/hashicorp/go-uuid@v1.0.3",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied updater-tools module notices"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "isolated updater tool: rclone"
+        },
+        {
+          "name": "lumen:go-module-integrity",
+          "value": "h1:2gKiV6YVmrJ1i2CKKa9obLvRieoRGviZFL26PcT/Co8="
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/github.com/jcmturner/aescts/v2@v2.0.0",
+      "name": "github.com/jcmturner/aescts/v2",
+      "version": "v2.0.0",
+      "purl": "pkg:golang/github.com/jcmturner/aescts/v2@v2.0.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied updater-tools module notices"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "isolated updater tool: rclone"
+        },
+        {
+          "name": "lumen:go-module-integrity",
+          "value": "h1:9YKLH6ey7H4eDBXW8khjYslgyqG2xZikXP0EQFKrle8="
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/github.com/jcmturner/dnsutils/v2@v2.0.0",
+      "name": "github.com/jcmturner/dnsutils/v2",
+      "version": "v2.0.0",
+      "purl": "pkg:golang/github.com/jcmturner/dnsutils/v2@v2.0.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied updater-tools module notices"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "isolated updater tool: rclone"
+        },
+        {
+          "name": "lumen:go-module-integrity",
+          "value": "h1:lltnkeZGL0wILNvrNiVCR6Ro5PGU/SeBvVO/8c/iPbo="
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/github.com/jcmturner/gofork@v1.7.6",
+      "name": "github.com/jcmturner/gofork",
+      "version": "v1.7.6",
+      "purl": "pkg:golang/github.com/jcmturner/gofork@v1.7.6",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied updater-tools module notices"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "isolated updater tool: rclone"
+        },
+        {
+          "name": "lumen:go-module-integrity",
+          "value": "h1:QH0l3hzAU1tfT3rZCnW5zXl+orbkNMMRGJfdJjHVETg="
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/github.com/jcmturner/goidentity/v6@v6.0.1",
+      "name": "github.com/jcmturner/goidentity/v6",
+      "version": "v6.0.1",
+      "purl": "pkg:golang/github.com/jcmturner/goidentity/v6@v6.0.1",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied updater-tools module notices"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "isolated updater tool: rclone"
+        },
+        {
+          "name": "lumen:go-module-integrity",
+          "value": "h1:VKnZd2oEIMorCTsFBnJWbExfNN7yZr3EhJAxwOkZg6o="
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/github.com/jcmturner/gokrb5/v8@v8.4.4",
+      "name": "github.com/jcmturner/gokrb5/v8",
+      "version": "v8.4.4",
+      "purl": "pkg:golang/github.com/jcmturner/gokrb5/v8@v8.4.4",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied updater-tools module notices"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "isolated updater tool: rclone"
+        },
+        {
+          "name": "lumen:go-module-integrity",
+          "value": "h1:x1Sv4HaTpepFkXbt2IkL29DXRf8sOfZXo8eRKh687T8="
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/github.com/jcmturner/rpc/v2@v2.0.3",
+      "name": "github.com/jcmturner/rpc/v2",
+      "version": "v2.0.3",
+      "purl": "pkg:golang/github.com/jcmturner/rpc/v2@v2.0.3",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied updater-tools module notices"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "isolated updater tool: rclone"
+        },
+        {
+          "name": "lumen:go-module-integrity",
+          "value": "h1:7FXXj8Ti1IaVFpSAziCZWNzbNuZmnvw/i6CqLNdWfZY="
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/github.com/jzelinskie/whirlpool@v0.0.0-20201016144138-0675e54bb004",
+      "name": "github.com/jzelinskie/whirlpool",
+      "version": "v0.0.0-20201016144138-0675e54bb004",
+      "purl": "pkg:golang/github.com/jzelinskie/whirlpool@v0.0.0-20201016144138-0675e54bb004",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied updater-tools module notices"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "isolated updater tool: rclone"
+        },
+        {
+          "name": "lumen:go-module-integrity",
+          "value": "h1:G+9t9cEtnC9jFiTxyptEKuNIAbiN5ZCQzX2a74lj3xg="
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/github.com/klauspost/cpuid/v2@v2.4.0",
+      "name": "github.com/klauspost/cpuid/v2",
+      "version": "v2.4.0",
+      "purl": "pkg:golang/github.com/klauspost/cpuid/v2@v2.4.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied updater-tools module notices"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "isolated updater tool: rclone"
+        },
+        {
+          "name": "lumen:go-module-integrity",
+          "value": "h1:S6Hrbc7+ywsr0r+RLapfGBHfyefhCTwEh3A0tV913Dw="
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/github.com/kr/fs@v0.1.0",
+      "name": "github.com/kr/fs",
+      "version": "v0.1.0",
+      "purl": "pkg:golang/github.com/kr/fs@v0.1.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied updater-tools module notices"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "isolated updater tool: rclone"
+        },
+        {
+          "name": "lumen:go-module-integrity",
+          "value": "h1:Jskdu9ieNAYnjxsi0LbQp1ulIKZV1LAFgK1tWhpZgl8="
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/github.com/lanrat/extsort@v1.5.0",
+      "name": "github.com/lanrat/extsort",
+      "version": "v1.5.0",
+      "purl": "pkg:golang/github.com/lanrat/extsort@v1.5.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied updater-tools module notices"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "isolated updater tool: rclone"
+        },
+        {
+          "name": "lumen:go-module-integrity",
+          "value": "h1:gYf+VctkEIoVC4ZVaTb7z0AE9A/kmps9dAfpaRlDVng="
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/github.com/mattn/go-colorable@v0.1.16",
+      "name": "github.com/mattn/go-colorable",
+      "version": "v0.1.16",
+      "purl": "pkg:golang/github.com/mattn/go-colorable@v0.1.16",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied updater-tools module notices"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "isolated updater tool: rclone"
+        },
+        {
+          "name": "lumen:go-module-integrity",
+          "value": "h1:+2YjeAe7xP1OQbZW1jERPWWCDLlNqFNCvjiqGiAt84A="
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/github.com/mattn/go-isatty@v0.0.23",
+      "name": "github.com/mattn/go-isatty",
+      "version": "v0.0.23",
+      "purl": "pkg:golang/github.com/mattn/go-isatty@v0.0.23",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied updater-tools module notices"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "isolated updater tool: rclone"
+        },
+        {
+          "name": "lumen:go-module-integrity",
+          "value": "h1:cYwCQTQf3HB6xUC+BtyCLZNr7IzbOmoZbmssVNzSyiQ="
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/github.com/mitchellh/go-homedir@v1.1.0",
+      "name": "github.com/mitchellh/go-homedir",
+      "version": "v1.1.0",
+      "purl": "pkg:golang/github.com/mitchellh/go-homedir@v1.1.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied updater-tools module notices"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "isolated updater tool: rclone"
+        },
+        {
+          "name": "lumen:go-module-integrity",
+          "value": "h1:lukF9ziXFxDFPkA1vsr5zpc1XuPDn/wFntq5mG+4E0Y="
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/github.com/peterh/liner@v1.2.3",
+      "name": "github.com/peterh/liner",
+      "version": "v1.2.3",
+      "purl": "pkg:golang/github.com/peterh/liner@v1.2.3",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied updater-tools module notices"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "isolated updater tool: rclone"
+        },
+        {
+          "name": "lumen:go-module-integrity",
+          "value": "h1:JF4G03iaZjtPyJE7gdOk76/fvs4OObMJWQHwR3wphxE="
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/github.com/pkg/sftp@v1.13.13",
+      "name": "github.com/pkg/sftp",
+      "version": "v1.13.13",
+      "purl": "pkg:golang/github.com/pkg/sftp@v1.13.13",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied updater-tools module notices"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "isolated updater tool: rclone"
+        },
+        {
+          "name": "lumen:go-module-integrity",
+          "value": "h1:lfbNTnT3zEilT8XxmwBBb5sdqJJBTunll5OVNCZPwrs="
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/github.com/prometheus/client_golang@v1.25.0",
+      "name": "github.com/prometheus/client_golang",
+      "version": "v1.25.0",
+      "purl": "pkg:golang/github.com/prometheus/client_golang@v1.25.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied updater-tools module notices"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "isolated updater tool: rclone"
+        },
+        {
+          "name": "lumen:go-module-integrity",
+          "value": "h1:cDtW1TcFsMi1RJc8khwCKB4VhzwV04aKqbYtNOXuiK0="
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/github.com/prometheus/client_model@v0.6.3",
+      "name": "github.com/prometheus/client_model",
+      "version": "v0.6.3",
+      "purl": "pkg:golang/github.com/prometheus/client_model@v0.6.3",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied updater-tools module notices"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "isolated updater tool: rclone"
+        },
+        {
+          "name": "lumen:go-module-integrity",
+          "value": "h1:O0jaTVAYNxTHYInEPFJt5I3+sN8zqBtVMPTB1qyxiEo="
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/github.com/prometheus/common@v0.72.0",
+      "name": "github.com/prometheus/common",
+      "version": "v0.72.0",
+      "purl": "pkg:golang/github.com/prometheus/common@v0.72.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied updater-tools module notices"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "isolated updater tool: rclone"
+        },
+        {
+          "name": "lumen:go-module-integrity",
+          "value": "h1:tAYsE+sPJxIncDAobm4H5aQjmox9ZxEIIqPbiffa8G4="
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/github.com/prometheus/procfs@v0.22.0",
+      "name": "github.com/prometheus/procfs",
+      "version": "v0.22.0",
+      "purl": "pkg:golang/github.com/prometheus/procfs@v0.22.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied updater-tools module notices"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "isolated updater tool: rclone"
+        },
+        {
+          "name": "lumen:go-module-integrity",
+          "value": "h1:6q9+/JL9IKAPbCmBrv9n5O5Ty3NKnciV5X7YGw0oics="
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/github.com/rclone/rclone@v1.76.1",
+      "name": "github.com/rclone/rclone",
+      "version": "v1.76.1",
+      "purl": "pkg:golang/github.com/rclone/rclone@v1.76.1",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied updater-tools module notices"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "isolated updater tool: rclone"
+        },
+        {
+          "name": "lumen:go-module-integrity",
+          "value": "h1:YreBBzOylSemPwtocvA9+Y1L3W6NbUrLoqqYk4MH2GY="
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/github.com/rfjakob/eme@v1.2.0",
+      "name": "github.com/rfjakob/eme",
+      "version": "v1.2.0",
+      "purl": "pkg:golang/github.com/rfjakob/eme@v1.2.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied updater-tools module notices"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "isolated updater tool: rclone"
+        },
+        {
+          "name": "lumen:go-module-integrity",
+          "value": "h1:8dAHL+WVAw06+7DkRKnRiFp1JL3QjcJEZFqDnndUaSI="
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/github.com/shirou/gopsutil/v4@v4.26.9",
+      "name": "github.com/shirou/gopsutil/v4",
+      "version": "v4.26.9",
+      "purl": "pkg:golang/github.com/shirou/gopsutil/v4@v4.26.9",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied updater-tools module notices"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "isolated updater tool: rclone"
+        },
+        {
+          "name": "lumen:go-module-integrity",
+          "value": "h1:CaBo/hBFqvlJoLvAQEKdHdf5GD97/MN2ACfyv63+2Ig="
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/github.com/unknwon/goconfig@v1.0.0",
+      "name": "github.com/unknwon/goconfig",
+      "version": "v1.0.0",
+      "purl": "pkg:golang/github.com/unknwon/goconfig@v1.0.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied updater-tools module notices"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "isolated updater tool: rclone"
+        },
+        {
+          "name": "lumen:go-module-integrity",
+          "value": "h1:rS7O+CmUdli1T+oDm7fYj1MwqNWtEJfNj+FqcUHML8U="
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/github.com/xanzy/ssh-agent@v0.3.3",
+      "name": "github.com/xanzy/ssh-agent",
+      "version": "v0.3.3",
+      "purl": "pkg:golang/github.com/xanzy/ssh-agent@v0.3.3",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied updater-tools module notices"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "isolated updater tool: rclone"
+        },
+        {
+          "name": "lumen:go-module-integrity",
+          "value": "h1:+/15pJfg/RsTxqYcX6fHqOXZwwMP+2VyYWJeWM2qQFM="
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/github.com/youmark/pkcs8@v0.0.0-20240726163527-a2c0da244d78",
+      "name": "github.com/youmark/pkcs8",
+      "version": "v0.0.0-20240726163527-a2c0da244d78",
+      "purl": "pkg:golang/github.com/youmark/pkcs8@v0.0.0-20240726163527-a2c0da244d78",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied updater-tools module notices"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "isolated updater tool: rclone"
+        },
+        {
+          "name": "lumen:go-module-integrity",
+          "value": "h1:ilQV1hzziu+LLM3zUTJ0trRztfwgjqKnBWNtSRkbmwM="
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/github.com/zeebo/blake3@v0.2.4",
+      "name": "github.com/zeebo/blake3",
+      "version": "v0.2.4",
+      "purl": "pkg:golang/github.com/zeebo/blake3@v0.2.4",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied updater-tools module notices"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "isolated updater tool: rclone"
+        },
+        {
+          "name": "lumen:go-module-integrity",
+          "value": "h1:KYQPkhpRtcqh0ssGYcKLG1JYvddkEA8QwCM/yBqhaZI="
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/github.com/zeebo/xxh3@v1.1.0",
+      "name": "github.com/zeebo/xxh3",
+      "version": "v1.1.0",
+      "purl": "pkg:golang/github.com/zeebo/xxh3@v1.1.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied updater-tools module notices"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "isolated updater tool: rclone"
+        },
+        {
+          "name": "lumen:go-module-integrity",
+          "value": "h1:s7DLGDK45Dyfg7++yxI0khrfwq9661w9EN78eP/UZVs="
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/gopkg.in/natefinch/lumberjack.v2@v2.2.1",
+      "name": "gopkg.in/natefinch/lumberjack.v2",
+      "version": "v2.2.1",
+      "purl": "pkg:golang/gopkg.in/natefinch/lumberjack.v2@v2.2.1",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied updater-tools module notices"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "isolated updater tool: rclone"
+        },
+        {
+          "name": "lumen:go-module-integrity",
+          "value": "h1:bBRl1b0OH9s/DuPhuXpNl+VtCaJXFZ5/uEFST95x9zc="
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:golang/moul.io/http2curl/v2@v2.3.0",
+      "name": "moul.io/http2curl/v2",
+      "version": "v2.3.0",
+      "purl": "pkg:golang/moul.io/http2curl/v2@v2.3.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied updater-tools module notices"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "lumen:scope",
+          "value": "isolated updater tool: rclone"
+        },
+        {
+          "name": "lumen:go-module-integrity",
+          "value": "h1:9r3JfDzWPcbIklMOs2TnIFzDYvfAZvjeavG6EzP7jYs="
+        }
+      ]
+    },
+    {
+      "type": "library",
       "bom-ref": "pkg:golang/cloud.google.com/go@v0.123.0",
       "name": "cloud.google.com/go",
       "version": "v0.123.0",
@@ -11597,30 +12533,6 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:golang/github.com/kr/fs@v0.1.0",
-      "name": "github.com/kr/fs",
-      "version": "v0.1.0",
-      "purl": "pkg:golang/github.com/kr/fs@v0.1.0",
-      "licenses": [
-        {
-          "license": {
-            "name": "See supplied updater-tools module notices"
-          }
-        }
-      ],
-      "properties": [
-        {
-          "name": "lumen:scope",
-          "value": "isolated updater tool: restic"
-        },
-        {
-          "name": "lumen:go-module-integrity",
-          "value": "h1:Jskdu9ieNAYnjxsi0LbQp1ulIKZV1LAFgK1tWhpZgl8="
-        }
-      ]
-    },
-    {
-      "type": "library",
       "bom-ref": "pkg:golang/github.com/kylelemons/godebug@v1.1.0",
       "name": "github.com/kylelemons/godebug",
       "version": "v1.1.0",
@@ -11904,30 +12816,6 @@
         {
           "name": "lumen:go-module-integrity",
           "value": "h1:ESRv8eL3u+DNHUoSAAQRE50Hm162zqAnBoGv9PzScPY="
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:golang/github.com/zeebo/xxh3@v1.1.0",
-      "name": "github.com/zeebo/xxh3",
-      "version": "v1.1.0",
-      "purl": "pkg:golang/github.com/zeebo/xxh3@v1.1.0",
-      "licenses": [
-        {
-          "license": {
-            "name": "See supplied updater-tools module notices"
-          }
-        }
-      ],
-      "properties": [
-        {
-          "name": "lumen:scope",
-          "value": "isolated updater tool: restic"
-        },
-        {
-          "name": "lumen:go-module-integrity",
-          "value": "h1:s7DLGDK45Dyfg7++yxI0khrfwq9661w9EN78eP/UZVs="
         }
       ]
     },
@@ -16205,6 +17093,45 @@
         "pkg:golang/sigs.k8s.io/randfill@v1.0.0",
         "pkg:golang/sigs.k8s.io/structured-merge-diff/v6@v6.3.2",
         "pkg:golang/sigs.k8s.io/yaml@v1.6.0",
+        "pkg:golang/github.com/Max-Sum/base32768@v0.0.0-20230304063302-18e6ce5945fd",
+        "pkg:golang/github.com/aalpar/deheap@v1.1.2",
+        "pkg:golang/github.com/adrg/xdg@v0.5.3",
+        "pkg:golang/github.com/cloudsoda/go-smb2@v0.0.0-20260918041005-0c5d69b69701",
+        "pkg:golang/github.com/cloudsoda/sddl@v0.0.0-20250224235906-926454e91efc",
+        "pkg:golang/github.com/coreos/go-semver@v0.3.1",
+        "pkg:golang/github.com/coreos/go-systemd/v22@v22.6.0",
+        "pkg:golang/github.com/geoffgarside/ber@v1.2.0",
+        "pkg:golang/github.com/go-chi/chi/v5@v5.5.0",
+        "pkg:golang/github.com/hashicorp/go-uuid@v1.0.3",
+        "pkg:golang/github.com/jcmturner/aescts/v2@v2.0.0",
+        "pkg:golang/github.com/jcmturner/dnsutils/v2@v2.0.0",
+        "pkg:golang/github.com/jcmturner/gofork@v1.7.6",
+        "pkg:golang/github.com/jcmturner/goidentity/v6@v6.0.1",
+        "pkg:golang/github.com/jcmturner/gokrb5/v8@v8.4.4",
+        "pkg:golang/github.com/jcmturner/rpc/v2@v2.0.3",
+        "pkg:golang/github.com/jzelinskie/whirlpool@v0.0.0-20201016144138-0675e54bb004",
+        "pkg:golang/github.com/klauspost/cpuid/v2@v2.4.0",
+        "pkg:golang/github.com/kr/fs@v0.1.0",
+        "pkg:golang/github.com/lanrat/extsort@v1.5.0",
+        "pkg:golang/github.com/mattn/go-colorable@v0.1.16",
+        "pkg:golang/github.com/mattn/go-isatty@v0.0.23",
+        "pkg:golang/github.com/mitchellh/go-homedir@v1.1.0",
+        "pkg:golang/github.com/peterh/liner@v1.2.3",
+        "pkg:golang/github.com/pkg/sftp@v1.13.13",
+        "pkg:golang/github.com/prometheus/client_golang@v1.25.0",
+        "pkg:golang/github.com/prometheus/client_model@v0.6.3",
+        "pkg:golang/github.com/prometheus/common@v0.72.0",
+        "pkg:golang/github.com/prometheus/procfs@v0.22.0",
+        "pkg:golang/github.com/rclone/rclone@v1.76.1",
+        "pkg:golang/github.com/rfjakob/eme@v1.2.0",
+        "pkg:golang/github.com/shirou/gopsutil/v4@v4.26.9",
+        "pkg:golang/github.com/unknwon/goconfig@v1.0.0",
+        "pkg:golang/github.com/xanzy/ssh-agent@v0.3.3",
+        "pkg:golang/github.com/youmark/pkcs8@v0.0.0-20240726163527-a2c0da244d78",
+        "pkg:golang/github.com/zeebo/blake3@v0.2.4",
+        "pkg:golang/github.com/zeebo/xxh3@v1.1.0",
+        "pkg:golang/gopkg.in/natefinch/lumberjack.v2@v2.2.1",
+        "pkg:golang/moul.io/http2curl/v2@v2.3.0",
         "pkg:golang/cloud.google.com/go@v0.123.0",
         "pkg:golang/cloud.google.com/go/auth@v0.20.0",
         "pkg:golang/cloud.google.com/go/auth/oauth2adapt@v0.2.8",
@@ -16234,7 +17161,6 @@
         "pkg:golang/github.com/hashicorp/golang-lru/v2@v2.0.7",
         "pkg:golang/github.com/klauspost/cpuid/v2@v2.2.11",
         "pkg:golang/github.com/klauspost/crc32@v1.3.0",
-        "pkg:golang/github.com/kr/fs@v0.1.0",
         "pkg:golang/github.com/kylelemons/godebug@v1.1.0",
         "pkg:golang/github.com/minio/crc64nvme@v1.1.1",
         "pkg:golang/github.com/minio/md5-simd@v1.1.2",
@@ -16247,7 +17173,6 @@
         "pkg:golang/github.com/restic/chunker@v0.4.0",
         "pkg:golang/github.com/rs/xid@v1.6.0",
         "pkg:golang/github.com/tinylib/msgp@v1.6.1",
-        "pkg:golang/github.com/zeebo/xxh3@v1.1.0",
         "pkg:golang/go.opentelemetry.io/contrib/detectors/gcp@v1.44.0",
         "pkg:golang/go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc@v0.67.0",
         "pkg:golang/go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp@v0.67.0",

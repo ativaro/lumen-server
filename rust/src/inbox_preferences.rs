@@ -243,7 +243,7 @@ pub(crate) async fn read_in(tx: &mut RequestTransaction) -> Result<Value, ApiErr
     value.json()
 }
 
-async fn contact_service(tx: &mut RequestTransaction) -> Result<Option<Uuid>, ApiError> {
+pub(crate) async fn contact_service(tx: &mut RequestTransaction) -> Result<Option<Uuid>, ApiError> {
     let chosen: Option<Option<Uuid>> = sqlx::query_scalar(
         "SELECT contact_service_id FROM inbox_preferences WHERE owner_id=lumen_uid()",
     )
@@ -337,10 +337,15 @@ pub async fn save(State(db): State<Database>, request: Request) -> Result<Json<V
         let before=contact_service(&mut tx).await?;
         // What was noted about an ended sign-in goes with the choice it belonged to.
         if before!=chosen {
+            sqlx::query("UPDATE inbox_preferences SET read_check=NULL WHERE owner_id=lumen_uid()").execute(tx.connection()).await?;
             for service in before.into_iter().chain(chosen) {crate::account_sign_in::clear(&mut tx,crate::mail_oauth::Store::Contacts,service).await?;}
         }
         let mut payload=value.json()?;let fields=payload.as_object_mut().ok_or_else(invalid)?;fields.remove("revision");fields.remove("contact_service_id");
         let revision:i32=sqlx::query_scalar("INSERT INTO inbox_preferences(owner_id,payload,contact_service_id) VALUES(lumen_uid(),$1,$2) ON CONFLICT(owner_id) DO UPDATE SET payload=excluded.payload,contact_service_id=excluded.contact_service_id,revision=inbox_preferences.revision+1,updated=now() RETURNING revision").bind(SqlJson(&payload)).bind(chosen).fetch_one(tx.connection()).await?;
-        crate::events::account(&mut tx,"inbox.settings",json!({})).await?;payload["revision"]=json!(revision);payload["contact_service_id"]=json!(chosen);tx.commit().await?;Ok(payload)
+        crate::events::account(&mut tx,"inbox.settings",json!({})).await?;payload["revision"]=json!(revision);payload["contact_service_id"]=json!(chosen);
+        if before!=chosen && let Some(id)=chosen {
+            crate::account_read::start(&db,tx,&[(crate::mail_oauth::Store::Contacts,id)]).await?;
+        } else {tx.commit().await?;}
+        Ok(payload)
     }).await.map(Json)
 }

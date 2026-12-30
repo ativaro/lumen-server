@@ -19,8 +19,8 @@ from native_worker import step
 ADMIN = "/api/server-backup"
 RESTORE = "/api/auth/restore"
 ORIGIN = {"Origin": "http://testserver"}
-ACTIONS = ["check", "add", "inspect", "credentials", "reconnect", "sheet", "run", "cancel", "policy", "confirm", "remove"]
-SETUP = ["availability", "list", "details", "restore"]
+ACTIONS = ["host_key", "check", "add", "inspect", "credentials", "reconnect", "sheet", "run", "cancel", "policy", "confirm", "remove"]
+SETUP = ["availability", "host_key", "list", "details", "restore"]
 
 
 @pytest.fixture
@@ -86,7 +86,7 @@ def test_setup_requires_the_unused_link_and_holds_off_account_creation(
             ).status_code
             == 403
         )
-    for action in ACTIONS:
+    for action in set(ACTIONS) - set(SETUP):
         assert (
             rust_server.post(RESTORE, json=dict(token=token, action=action), headers=ORIGIN).status_code
             == 422
@@ -142,7 +142,8 @@ def test_only_browser_admin_can_manage_and_only_post_returns_sheet(isolated_data
         assert rust_server.post(RESTORE, json=body, headers=ORIGIN).status_code == 409
         for client in [admin, ordinary, device]:
             assert rust_server.post(RESTORE, json=body, headers=auth(client)).status_code == 403
-        assert rust_server.post(ADMIN, json=body, headers=auth(admin)).status_code == 422
+        if action not in ACTIONS:
+            assert rust_server.post(ADMIN, json=body, headers=auth(admin)).status_code == 422
     for headers, expected in [(ORIGIN, 401), (auth(ordinary), 403), (auth(device), 403)]:
         assert rust_server.get(ADMIN, headers=headers).status_code == expected
         for action in ACTIONS:
@@ -205,10 +206,12 @@ def test_the_application_says_whether_there_are_storage_locations(isolated_datab
     assert rust_server.get(ADMIN, headers=auth(owner)).json() == {"available": True, "targets": []}
 
 
-def test_removing_the_last_destination_resolves_its_notice(isolated_database, tmp_path):
+# A destination on a device of one's own carries its kind in the name.
+@pytest.mark.parametrize("kind", ["", ".sftp", ".smb"])
+def test_removing_the_last_destination_resolves_its_notice(isolated_database, tmp_path, kind):
     admin()
     env = {"LUMEN_UPDATER_SOCKET": str(tmp_path / "control.sock")}
-    notice = tmp_path / ("backup-" + "a" * 64 + ".json")
+    notice = tmp_path / ("backup-" + "a" * 64 + kind + ".json")
     notice.write_text('{"name":"test","enabled":true,"failed":true}')
     query = "SELECT 1 FROM notifications WHERE source_key LIKE 'server-backup:%' AND NOT resolved"
     step("updates", env)

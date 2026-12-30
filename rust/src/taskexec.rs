@@ -1302,6 +1302,9 @@ impl Body {
             tx.commit().await?;
             return Ok(false);
         }
+        if !task["routine_id"].is_null() {
+            crate::look::after(&mut tx, self.id).await?;
+        }
         // A run that ended without words has no result file: an empty one would only be offered for download.
         if !quiet && !result.is_empty() {
             sqlx::query("SAVEPOINT task_artifact")
@@ -1912,7 +1915,8 @@ async fn tell(
 }
 
 /// A run the clock ended as interrupted: what it had prepared she can still allow, so where she asked it from a device
-/// she hears that it waits, as after a run that failed (`fail`).
+/// she hears that it waits, as after a run that failed (`fail`). A wake or a routine of one time (`once`) ended as this run
+/// started, and nothing brings it back: that it was not done she hears as after a failure as well.
 pub(crate) async fn interrupted(db: &Database, id: Uuid) -> Result<(), ApiError> {
     let Some(task) = stored(db, id).await? else {
         return Ok(());
@@ -1922,13 +1926,18 @@ pub(crate) async fn interrupted(db: &Database, id: Uuid) -> Result<(), ApiError>
     }
     let owner = crate::photo_publish::owner(&task)?;
     let mut tx = db.worker_actor(uuid(&task["actor_id"])?).await?;
-    if !notification_delivery::from_device(&mut tx, id).await?
-        || !crate::acts::waits(&mut tx, id).await?
+    let waits = notification_delivery::from_device(&mut tx, id).await?
+        && crate::acts::waits(&mut tx, id).await?;
+    if !waits
+        && !sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM tasks t JOIN routines r ON r.id=t.routine_id WHERE t.id=$1 AND r.once)")
+            .bind(id)
+            .fetch_one(tx.connection())
+            .await?
     {
         return Ok(());
     }
     let error = task["error"].as_str().unwrap_or_default();
-    tell(&mut tx, id, true, error, &owner).await?;
+    tell(&mut tx, id, waits, error, &owner).await?;
     tx.commit().await?;
     Ok(())
 }

@@ -1,7 +1,7 @@
 async tab=>{
  const page=tab.playwright,assert=(value,message)=>{if(!value)throw Error(message);};
  await tab.goto('http://127.0.0.1:18670/tests/calendar-gap.html?design=1');
- await page.getByRole('button',{name:'Neuer Termin',exact:true}).press('Enter');
+ await page.locator('.li-time-event').first().waitFor(); await page.waitForTimeout(500); await page.getByRole('button',{name:'Neuer Termin',exact:true}).press('Enter');
  await page.getByRole('textbox',{name:'Titel',exact:true}).fill('Tastaturprüfung');
  await page.getByRole('button',{name:'Terminfarbe: Rose',exact:true}).press('Enter');
  await page.getByRole('textbox',{name:'Neues Label',exact:true}).fill('Planung');

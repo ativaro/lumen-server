@@ -75,7 +75,7 @@ There are two ways, and both end in the same installation: one command on a serv
 
 You need:
 
-- A computer with **Ubuntu 26.04 LTS (Server or Desktop) or Debian 13** (x86_64, at least 2 processor cores; with less than 4 GB of memory the installer warns and goes on). Other Linux systems with Docker Engine and Docker Compose work too. Windows, macOS, ARM and rootless Docker do not, and under WSL2 other devices cannot reach the server.
+- A computer with **Ubuntu 26.04 LTS (Server or Desktop) or Debian 13** (x86_64; with less than 4 GB of memory the installer warns and goes on). Other Linux systems with Docker Engine and Docker Compose work too. Windows, macOS, ARM and rootless Docker do not, and under WSL2 other devices cannot reach the server.
 - A processor with **SSE4.2**. Without AVX2 (older and many low-power processors) Lumen runs too, but reading aloud and speech recognition are slower, speech recognition several times: dictation, voice messages, meeting transcripts, long recordings and reading long texts aloud can hit their time limit. In a virtual machine, set the processor type to "host". Reading aloud also needs 8 GB of memory in the server and `LUMEN_WORKER_MEMORY` of at least `6g` in `.env` (the default is `4g`).
 - **Linux kernel 6.12 or newer** (Landlock ABI 6) for the sandbox of the AI engine. Ubuntu 26.04 LTS and Debian 13 have a new enough kernel. If the kernel is too old or Docker Compose is missing, the installer says what to do; [the documentation](docs/README.md#install-with-one-command) has the steps for Ubuntu 24.04 and Debian 12.
 - Room for Docker, updates and your own content: 20 GB of free disk space is a good start. Drive accepts new files while a tenth of the disk stays free, at least 2 GiB and at most 10 GiB, and an update keeps the previous version beside the new one (from 2026.12.13 to 2026.12.14 about 2.4 GB). On a fresh server the installation uses about 5.9 GiB, the seven images and OpenCode included. While nothing runs, the whole machine needs about 1.6 GiB of memory, about 500 MiB of it for the meaning search, which all accounts share. Tasks that run programs need more (2.4 GiB at the peak in our measurement).
@@ -144,7 +144,7 @@ The image holds only these files and is never started; `x` is a placeholder for 
 Instead of the one command you can build the images yourself. This needs, besides the processor and kernel above:
 
 - Docker Engine running as a system service, with Docker Compose and Docker Buildx, and your user allowed to use it. On Ubuntu the packages are `docker.io`, `docker-compose-v2` and `docker-buildx`.
-- Internet access for the public build dependencies. Python and Node are not needed on the host.
+- Internet access for the public build dependencies. Among them is the full 1.13 GB text model for photo search; the server image contains only the compact search files (331 MB). Python and Node are not needed on the host.
 
 The images are large and take several GiB. An image you build yourself contains OpenCode. ARM, rootless Docker and a Docker engine on another machine are not supported.
 

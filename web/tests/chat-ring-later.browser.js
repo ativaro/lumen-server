@@ -5,6 +5,7 @@ async page => {
   // verpasst?“ does, and says nothing of how a wake works (the tool does). German and English, 1280 and 375 px, in front of another open chat.
   // Mocked API, no server.
   const origin = new URL(page.url()).origin;
+  const theme = process.env.THEME || 'graphite';
   if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(origin)) throw Error('Synthetic loopback fixture required');
   await page.unrouteAll({ behavior: 'ignoreErrors' });
   const assert = (value, message) => { if (!value) throw Error(message); };
@@ -21,7 +22,7 @@ async page => {
   const task = '90000000-0000-4000-8000-000000000001';
   let ringing = true, runs = [], refuse = false;
   page.on('pageerror', e => errors.push(e.message));
-  await page.addInitScript(theme => { try { localStorage.setItem('lumen-language', sessionStorage.getItem('test-language') || 'de'); if (theme) localStorage.setItem('lumen-appearance', theme); } catch {} }, process.env.THEME || '');
+  await page.addInitScript(theme => { try { localStorage.setItem('lumen-language', sessionStorage.getItem('test-language') || 'de'); if (theme) localStorage.setItem('lumen-appearance', theme); } catch {} }, theme);
   await page.route('**/api/**', async route => {
     const request = route.request(), url = new URL(request.url()), path = url.pathname, method = request.method();
     const send = json => route.fulfill({ json });
@@ -32,7 +33,7 @@ async page => {
     if (room && method === 'GET') return send({ ...room, admin: false, messages: [], marks: [], reactions: [], links: [], names, pins: [], older: false, more: false, runs });
     if (path === '/api/meetings') return send({ on: true, meetings: [{ id: call, chat: moving, title: '', starts: null, created: new Date().toISOString(), by: mira.id, host: false, key: 'k', script: true,
       ring: ringing ? { seconds: 45, from: 'Mira', group: 'Umzug Büro' } : null }] });
-    if (path === '/api/meetings/' + call + '/later' && method === 'POST') { later.push(path); ringing = false; return send({}); }
+    if (path === '/api/meetings/' + call + '/later' && method === 'POST') { later.push(request.postDataJSON()); ringing = false; return send({}); }
     if (path === '/api/chats/' + moving + '/lumen' && method === 'POST') {
       const body = request.postDataJSON();
       if (refuse) return route.fulfill({ status: 503, json: { detail: 'Lumen ist gerade nicht erreichbar.' } });
@@ -72,6 +73,9 @@ async page => {
         await ring.waitFor({ timeout: 15000 });
       };
       await open();
+      const who = language === 'de' ? 'Mira ruft an' : 'Mira is calling';
+      const where = language === 'de' ? 'Besprechung in Umzug Büro' : 'Meeting in Umzug Büro';
+      assert(await ring.getByRole('heading', { name: who }).count() && await ring.getByText(where, { exact: true }).count(), 'caller and group');
       // Three answers, all inside the card and the page.
       const buttons = await ring.getByRole('button').allInnerTexts();
       assert(JSON.stringify(buttons) === JSON.stringify([w.accept, w.later, w.lumen]), 'three answers: ' + JSON.stringify(buttons));
@@ -84,13 +88,13 @@ async page => {
       if (size.width < 600) assert(fit.every(b => b.height >= 40), 'a finger can hit them: ' + JSON.stringify(fit));
       await page.locator('.ch-page').waitFor();
       await page.waitForTimeout(400);
-      if (process.env.BILDER) await page.screenshot({ path: process.env.BILDER + '/' + (process.env.THEME || 'glass') + '-klingeln-' + language + '-' + label + '.png' });
+      if (process.env.BILDER) await page.screenshot({ path: process.env.BILDER + '/' + theme + '-gruppe-klingeln-' + language + '-' + label + '.png' });
 
       // „Später“: the ringing ends and nothing is said to Lumen.
       await ring.getByRole('button', { name: w.later, exact: true }).click();
       await ring.waitFor({ state: 'detached' });
       await page.waitForTimeout(300);
-      assert(later.length === 1 && !asked.length, 'only the ringing ends: ' + later + ' / ' + asked);
+      assert(later.length === 1 && !later[0].declined && !asked.length, 'only the ringing ends: ' + later + ' / ' + asked);
 
       // „Später, Lumen sagt Bescheid“: the ringing ends, and the sentence is asked in the chat that rang.
       await open();
@@ -99,7 +103,7 @@ async page => {
       const side = page.locator('.ch-side[aria-label=Lumen]');
       await side.waitFor({ timeout: 8000 });
       for (let i = 0; i < 50 && !asked.length; i++) await page.waitForTimeout(100);
-      assert(later.length === 1, 'the ringing ended once: ' + later);
+      assert(later.length === 1 && !later[0].declined, 'the ringing ended once: ' + later);
       assert(asked.length === 1, 'one sentence to Lumen: ' + asked);
       const prompt = asked[0];
       one.prompt = prompt;
@@ -116,7 +120,7 @@ async page => {
       // the tool says that itself.
       assert(one.panel.includes(w.start) && !one.panel.includes(w.meeting), 'her question is her sentence only: ' + one.panel);
       assert(!/Wortfilter|word filter/i.test(prompt), 'no note about word filters: ' + prompt);
-      if (process.env.BILDER) await page.screenshot({ path: process.env.BILDER + '/' + (process.env.THEME || 'glass') + '-klingeln-antwort-' + language + '-' + label + '.png' });
+      if (process.env.BILDER) await page.screenshot({ path: process.env.BILDER + '/' + theme + '-gruppe-klingeln-antwort-' + language + '-' + label + '.png' });
 
       // A Lumen that cannot be asked says so where she is: the answer is not promised.
       await open();
@@ -126,7 +130,7 @@ async page => {
       // A Server that is only away for a moment: the question waits in the column and goes by itself.
       const held = page.locator('.ch-side .ch-turn').filter({ hasText: w.start });
       await held.getByText(w.away).waitFor({ timeout: 8000 });
-      if (process.env.BILDER) await page.screenshot({ path: process.env.BILDER + '/' + (process.env.THEME || 'glass') + '-klingeln-fehler-' + language + '-' + label + '.png' });
+      if (process.env.BILDER) await page.screenshot({ path: process.env.BILDER + '/' + theme + '-gruppe-klingeln-fehler-' + language + '-' + label + '.png' });
       assert(!asked.length, 'nothing was taken: ' + asked);
       one.refused = true;
       await held.getByRole('button', { name: w.discard, exact: true }).click();

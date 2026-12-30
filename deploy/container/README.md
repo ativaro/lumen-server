@@ -16,7 +16,7 @@ Check that `docker compose version` works. The old `docker-compose` is not enoug
 ## Server backup
 
 On Docker, use **Settings → Administration → Server backup** to set up off-site copies.
-To [restore a server](../../docs/server-recovery.md), open the setup link on an empty installation before creating an account. Server backups omit `.env`, so on the replacement server reapply `LUMEN_STORAGE_ROOTS` for NAS folders and `LUMEN_STORAGE_S3_ORIGINS` for buckets that remain in use. On Kubernetes without the update service, keep using your current backup method. The release package includes that service and Server backup, see the [Helm chart guide](../charts/lumen-server/README.md).
+To [restore a server](../../docs/server-recovery.md), open the setup link on an empty installation before creating an account. Encrypted S3 settings return with the database. Server backups omit `.env`, so [remount any folders](../../docs/storage.md#disk-smb-or-nfs) still in use and set `LUMEN_STORAGE_ROOTS` on the replacement server. On Kubernetes without the update service, keep using your current backup method. The release package includes that service and Server backup, see the [Helm chart guide](../charts/lumen-server/README.md).
 
 ## Updates through Lumen
 
@@ -58,11 +58,11 @@ is `app/code-runtime/engine/` in that one.
 
 ## Simple installation from the repository
 
-Requirements: Linux x86_64 with at least two processor cores, SSE4.2 and
+Requirements: Linux x86_64 with SSE4.2 and
 kernel 6.12 or newer (Landlock ABI 6), Docker Engine, Docker Compose and, for building yourself,
 Docker Buildx (Ubuntu: `docker-buildx`), access to the local Docker service and
 internet for public build dependencies. Before
-loading or building, the installer checks the number of cores, SSE4.2 and the Linux kernel. Python and Node
+loading or building, the installer checks SSE4.2 and the Linux kernel. Python and Node
 do not need to be installed on the host.
 
 ```sh

@@ -324,7 +324,6 @@ async fn files(
     offset: i64,
     most: usize,
 ) -> Result<Vec<Value>, ApiError> {
-    let offset = i32::try_from(offset).map_err(|_| invalid())?;
     let page = crate::drive::Page {
         offset,
         most: most as i64,

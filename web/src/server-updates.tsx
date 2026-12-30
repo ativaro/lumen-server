@@ -14,7 +14,7 @@ import { api } from "./api";
 import { tr, locale, uiLanguage } from "./i18n";
 import about from "../../server/lumen_about.json";
 import { News } from "./news-list";
-import { UpdateCommand } from "./update-setup";
+import { dailyClock, hourLabel, UpdateCommand } from "./update-setup";
 import "./server-updates.css";
 
 type BridgeVersions = Record<"proton_mail" | "proton_dav", { version: string }>;
@@ -44,6 +44,8 @@ type Status = {
   downloaded?: number;
   mode?: string;
   hour?: number;
+  /** A service that knows local time sends null for the original UTC policy. */
+  zone?: string | null;
   busy?: boolean;
   /** A cluster: the new version answers, its last check is still on. */
   reopened?: boolean;
@@ -77,6 +79,7 @@ type Body = {
   id?: string;
   mode?: string;
   hour?: number;
+  zone?: string;
 };
 const titles: Record<Panel, string> = {
   install: "Update installieren",
@@ -107,9 +110,6 @@ const stamp = (time: number) =>
   new Date(time * 1000).toLocaleString(locale(), { dateStyle: "short", timeStyle: "short" });
 const slot = (plan: Plan) =>
   stamp(plan.start) + " – " + new Date(plan.end * 1000).toLocaleTimeString(locale(), { timeStyle: "short" });
-// A UTC hour of the daily window, as the person's clock shows it.
-const localHour = (hour: number) =>
-  new Date(Date.UTC(2000, 0, 1, hour)).toLocaleTimeString(locale(), { hour: "2-digit", minute: "2-digit" });
 // A cluster calls a version by its commit: that is an identifier and stays in the technical details.
 const named = (release?: Release | null) =>
   release?.version && !release.revision?.startsWith(release.version.split(" ").pop()!) ? release.version : "";
@@ -164,7 +164,7 @@ export function ServerUpdates({ active: visible = true, before }: {
   const [dialog, setDialog] = useState<Intent | null>(null),
     [time, setTime] = useState("22:00");
   const [mode, setMode] = useState("download"),
-    [hour, setHour] = useState(3);
+    [clock, setClock] = useState(dailyClock);
   const [offline, setOffline] = useState(false),
     [switching, setSwitching] = useState(false);
   const working = useRef(false),
@@ -254,6 +254,8 @@ export function ServerUpdates({ active: visible = true, before }: {
   const bridges = candidate?.bridges ?? s?.current?.bridges;
   const blocked = !!s?.bridge_blocked;
   const automatic = s?.mode === "automatic";
+  const local = dailyClock();
+  const chooseZone = automatic && s?.zone !== undefined && (s.zone ?? "UTC") !== local.zone;
   const versions = (key: keyof BridgeVersions) =>
     [...new Set([s?.current?.bridges?.[key].version, candidate?.bridges?.[key].version].filter(Boolean))].join(" → ");
   const ready = !!candidate && candidate.sequence === s?.downloaded,
@@ -290,7 +292,7 @@ export function ServerUpdates({ active: visible = true, before }: {
   const deviceDetail = impact ?? tr("Empfohlenes Minimum") + " · Lumen Desktop " + minimum;
   // What a restart would cut off is more than tasks (uploads, recordings …): the sentences name no kind.
   const activity =
-    s?.active == null
+    s?.active == null || (dialog?.panel === "later" && s.active === 0)
       ? tr("Läuft noch etwas, wartet Lumen, bis es fertig ist.")
       : s.active === 0
         ? tr("Gerade läuft nichts, worauf Lumen warten muss.")
@@ -302,7 +304,10 @@ export function ServerUpdates({ active: visible = true, before }: {
   function open(panel: Panel, target = candidate) {
     setDialog({ panel, target, offer: s?.offer, impact: consequences });
     setMode(s?.mode ?? "notify");
-    setHour(s?.hour ?? 3);
+    setClock({
+      hour: automatic || s?.zone ? s?.hour ?? local.hour : local.hour,
+      zone: s?.zone ?? (automatic || s?.zone === undefined ? "UTC" : local.zone),
+    });
   }
 
   // The one thing the card says: a title, and what it means for the person.
@@ -323,7 +328,7 @@ export function ServerUpdates({ active: visible = true, before }: {
       return [failedTitle, tr("Die vorige Version wird wiederhergestellt. Diese Seite macht von selbst weiter.")];
     if (running) {
       if (phase === "waiting")
-        return [why ? tr("Das Update wartet noch") : tr("Lumen wartet, bis nichts mehr läuft"), why || activity, tr("Danach geht es von selbst weiter.")];
+        return [why ? tr("Das Update wartet noch") : tr("Lumen wartet, bis nichts mehr läuft"), why || activity, cluster ? tr("Danach geht es von selbst weiter.") : tr("Bleibt danach noch Zeit, beginnt das Update von selbst.")];
       if (phase === "downloading") return [tr("Update wird geladen"), tr("Du kannst weiterarbeiten.")];
       if (phase === "scheduled") {
         if (!cluster) return [tr("Update beginnt gleich"), tr("Lumen fängt in wenigen Augenblicken an.")];
@@ -426,6 +431,9 @@ export function ServerUpdates({ active: visible = true, before }: {
     <>
       <p>{backup}</p>
       {databaseCopy}
+      {!cluster && <p>{tr(panel === "later" && s?.zone !== undefined
+        ? "Das Update wartet, solange die Serversicherung läuft."
+        : "Eine laufende Serversicherung wird unterbrochen.")}</p>}
       <p>
         {scheduling ? (
           <>
@@ -620,7 +628,7 @@ export function ServerUpdates({ active: visible = true, before }: {
                   {s.mode === "notify"
                     ? tr("Lumen sagt dir Bescheid, wenn eine neue Version da ist.")
                     : automatic
-                      ? tr("Lumen installiert neue Versionen von selbst, täglich um {0}.").replace("{0}", localHour(s.hour ?? 3))
+                      ? tr("Lumen installiert neue Versionen von selbst, täglich um {0}.").replace("{0}", hourLabel(s.hour ?? 3) + " (" + (s.zone ?? "UTC") + ")")
                       : tr("Lumen lädt neue Versionen von selbst. Wann installiert wird, bestimmst du.")}
                 </small>
               </div>
@@ -746,15 +754,26 @@ export function ServerUpdates({ active: visible = true, before }: {
               {mode === "automatic" && (
                 <label>
                   {tr("Uhrzeit")}
-                  <select value={hour} onChange={(e) => setHour(Number(e.target.value))}>
+                  <select value={clock.hour} onChange={(e) => setClock({ ...clock, hour: Number(e.target.value) })}>
                     {Array.from({ length: 24 }, (_, h) => (
                       <option key={h} value={h}>
-                        {localHour(h)}
+                        {hourLabel(h)}
                       </option>
                     ))}
                   </select>
+                  {!chooseZone && <small>{clock.zone}</small>}
                 </label>
               )}
+              {mode === "automatic" && chooseZone && (
+                <label>
+                  {tr("Zeitzone")}
+                  <select value={clock.zone} onChange={(e) => setClock({ ...clock, zone: e.target.value })}>
+                    <option>{s.zone ?? "UTC"}</option>
+                    <option>{local.zone}</option>
+                  </select>
+                </label>
+              )}
+              {mode === "automatic" && s.zone !== undefined && <p>{tr("Das Update wartet, solange die Serversicherung läuft.")}</p>}
               <p>{tr("Vor jedem Update prüft Lumen die neue Version.")} {backup}</p>
               {databaseCopy}
               <footer>
@@ -762,7 +781,11 @@ export function ServerUpdates({ active: visible = true, before }: {
                 <button
                   className="primary"
                   disabled={busy || !!plan}
-                  onClick={() => void send({ mode, hour }, "/policy", "PUT")}
+                  onClick={() => {
+                    const keepUTC = automatic && s.zone === null && clock.zone === "UTC";
+                    const zone = mode === "automatic" && s.zone !== undefined && !keepUTC ? clock.zone : undefined;
+                    void send({ mode, hour: clock.hour, zone }, "/policy", "PUT");
+                  }}
                 >
                   {tr("Einstellung speichern")}
                 </button>

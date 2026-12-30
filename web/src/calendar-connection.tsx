@@ -14,8 +14,6 @@ export function GoogleCalendar({ onConnected }: { onConnected: () => Promise<voi
   }, []);
   async function attach(service: { id: string; title: string }) {
     await api("/calendar/accounts/connection", { id: identity, service_id: service.id, title: service.title.slice(0, 100) });
-    // What the first look at the calendars finds wrong is shown on the account.
-    await api("/calendar/accounts/" + identity + "/sync", {}).catch(() => undefined);
     await onConnected();
   }
   async function connect() {

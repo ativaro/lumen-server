@@ -379,7 +379,13 @@ pub async fn connect(
         body.revision > 0,
     )
     .await?;
-    tx.commit().await?;
+    use crate::mail_oauth::Store;
+    crate::account_read::start(
+        &db,
+        tx,
+        &[(Store::Mail, body.id), (Store::Calendar, body.id)],
+    )
+    .await?;
     Ok(Json(result))
 }
 pub(crate) fn validate_calendar(cfg: &Value) -> Result<(), ApiError> {

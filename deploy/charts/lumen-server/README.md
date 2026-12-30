@@ -20,7 +20,7 @@ kubectl --namespace lumen port-forward service/lumen-web 18080:80
 
 Open http://localhost:18080 and follow the setup instructions printed by Helm. In
 **Settings → Administration**, use **Server updates** for one-click updates. Under **Server backup**,
-add an external S3 destination, save the recovery sheet separately and enable the nightly schedule.
+add an external SFTP, SMB or S3 destination, save the recovery sheet separately and enable the nightly schedule. Both the updater and the night pod need DNS and a route to the destination port. Use a DNS name or a fixed IP if local discovery is unavailable.
 Recover a server backup **only on a fresh Docker host**. An in-cluster restore is unavailable.
 
 Allow the usual three data volumes plus a 1 GiB claim for the service. Reserve quota for three
@@ -85,6 +85,10 @@ the same `helm upgrade` command. Removing: `helm uninstall lumen
 token and read access to the packages; for `Pending` check the StorageClass and space.
 
 ## 1. Build the images and provide them on the nodes
+
+A source build downloads the full 1.13 GB photo search model and its 34 MB
+tokenizer. Only the compact search files (331 MB) go into the image. Published
+builds take these files from the pinned model state.
 
 In the repository root on Linux x86_64 with Docker/BuildKit:
 
@@ -219,14 +223,9 @@ Further optional changes:
   Do not generate new keys or exchange credentials.
 - **Storage:** `persistence.storageClass`, `appSize`, `databaseSize`, `backupSize`.
   The default sizes are 20, 10 and 100 GiB. These are infrastructure values.
-- **Files in S3 storage:** name the addresses of the services here, separated by commas. Only these
-  can be chosen in Lumen under **Settings → Administration → Storage locations**. The nightly server
-  backup does not need this entry for its destination.
-
-  ```yaml
-  extraEnv:
-    - {name: LUMEN_STORAGE_S3_ORIGINS, value: "https://s3.example.org"}
-  ```
+- **Files in S3 storage** — Enter the service address in **Settings → Administration → Storage locations**,
+  with or without the update service. To restrict outgoing connections, the cluster operator can use
+  an egress NetworkPolicy if the cluster network supports it.
 - **Tasks at the same time:** without `jobConcurrency` the number follows from the worker's memory
   (`resources.worker.limits.memory`, without a limit half of the node): 2.5 GiB besides the runs, 256 MiB
   per slot, at most 32. 6 GiB give 14 slots, 10 GiB 30. For 30 questions at once, set 10 GiB and

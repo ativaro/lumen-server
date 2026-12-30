@@ -55,9 +55,12 @@ pub async fn overview(
     let items = overview_in(&mut tx, archived).await?;
     // An open calendar asks for this every 30 seconds and reads no events while nothing changes: it still looks at
     // what it has read last (`calendar_sync_candidate`).
-    sqlx::query("UPDATE calendar_external_ranges SET requested_at=now() WHERE user_id=lumen_uid() AND requested_at>now()-interval '3 minutes' AND requested_at<now()-interval '1 minute'")
-        .execute(tx.connection())
-        .await?;
+    tx.record_if_possible(async |tx| {
+        sqlx::query("UPDATE calendar_external_ranges SET requested_at=now() WHERE user_id=lumen_uid() AND requested_at>now()-interval '3 minutes' AND requested_at<now()-interval '1 minute'")
+            .execute(tx.connection())
+            .await?;
+        Ok(())
+    }).await?;
     tx.commit().await?;
     Ok(Json(json!(items)))
 }

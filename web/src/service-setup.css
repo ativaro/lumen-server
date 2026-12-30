@@ -20,3 +20,10 @@
 .service-list .list-row { flex-wrap: wrap; }
 .service-setup label.checkbox-label { display: flex; align-items: flex-start; gap: 8px; line-height: 1.55; }
 .service-setup label.checkbox-label input { flex: none; width: auto; margin-top: 4px; }
+.service-copy {
+  display:grid; grid-template-columns:minmax(0,1fr) auto; gap:8px; align-items:end;
+  min-width:0; width:100%; justify-self:stretch;
+}
+.service-copy label { display:grid; gap:4px; min-width:0; margin:0; }
+.service-copy input { width:100%; min-width:0; }
+.service-copy small { grid-column:1/-1; color:var(--muted); }

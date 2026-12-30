@@ -18,7 +18,7 @@ async (page, capture = async () => {}) => {
     if (path === '/api/health') return send({ worker: true });
     if (path === '/api/inbox/oauth/providers') return send([{ id: 'microsoft', configured: true, redirect_uri: '' }]);
     if (path === '/api/calendar/accounts/connection') { linked.push(request.postDataJSON()); return send({ ...current, id: linked.at(-1).id }); }
-    if (path === '/api/calendar/accounts') return send([former, current]);
+    if (path === '/api/calendar/accounts') return send([former, linked.length ? {...current,id:linked.at(-1).id,read_check:{state:"ok",count:2}} : current]);
     if (path === '/api/services/mcp') return send(connections);
     if (path === '/api/inbox/preferences') return send({});
     if (path === '/api/conversations') return send({ items: [], next: null });
@@ -54,7 +54,7 @@ async (page, capture = async () => {}) => {
   await look('former');
   await choice.selectOption(current.service_id);
   await button('Google-Kalender verbinden').click();
-  await page.getByText('Konto verbunden.').waitFor();
+  await page.getByText('Verbunden. 2 Kalender gefunden.').waitFor();
   assert(linked.length === 1 && linked[0].service_id === current.service_id && linked[0].id && linked[0].title, JSON.stringify(linked));
   await look('list');
 

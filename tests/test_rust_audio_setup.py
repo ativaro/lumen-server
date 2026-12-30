@@ -145,7 +145,7 @@ def test_a_worker_that_may_not_use_enough_memory_is_offered_no_voice(upstream, m
     root = Path(__file__).resolve().parents[1]
     for name in ("compose.yaml", "deploy/container/compose.yaml"):
         compose = (root / name).read_text()
-        assert "    LUMEN_WORKER_MEMORY:" not in compose and "    mem_limit: ${LUMEN_WORKER_MEMORY:-4g}" in compose, name
+        assert "    LUMEN_WORKER_MEMORY:" not in compose and "    mem_limit: ${LUMEN_WORKER_MEMORY:-${LUMEN_WORKER_DEFAULT:-4g}}" in compose, name
     monkeypatch.setenv("LUMEN_WORKER_MEMORY", "4g")
     with connection() as db:
         db.execute("INSERT INTO service_health(name) VALUES ('voice-memory-ready') ON CONFLICT(name) DO UPDATE SET seen=now()")
@@ -219,6 +219,18 @@ def test_dictation_is_recognized_from_a_private_recording_and_leaves_nothing(mon
     request.join(timeout=60)
     assert answers and answers[0].status_code == 401 and "Zu spät" not in answers[0].text
     assert not list((tmp_path / "scratch").iterdir())
+
+
+def test_a_dictation_of_the_full_90_seconds_may_be_stamped_past_its_end(monkeypatch, tmp_path):
+    monkeypatch.setenv("LUMEN_DATA", str(tmp_path / "data"))
+    native_worker.speech_engines(monkeypatch)
+    # The recognizer counts in windows and stamps the last words a little behind the recording.
+    monkeypatch.setenv("LUMEN_WHISPER_BIN", native_worker.script(
+        tmp_path / "stamping",
+        """printf '%s' '{"transcription":[{"offsets":{"from":87840,"to":90080},"text":"Ende"}]}' > transcript.json"""))
+    owner, _ = account()
+    spoken = owner.post("/api/speech/dictate", content=wav(seconds=90), headers={"Content-Type": "audio/wav"})
+    assert spoken.status_code == 200 and spoken.json() == {"text": "Ende"}, spoken.text
 
 
 def test_the_recognizer_gets_as_many_threads_as_the_server_may_use_processors(monkeypatch, tmp_path):

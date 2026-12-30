@@ -533,12 +533,13 @@ def test_after_others_words_a_connected_write_waits_and_its_server_hears_nothing
     owner, user, saved, peer = calendar_account
     her = SimpleNamespace(client=owner, id=str(user["id"]), account=user)
     task = others_words_read(her, people[1])
+    native_worker.first_reads()
     asked = len(peer["data"]["requests"])
     step = held(her, task, CONNECTED, appointment(saved))
     assert (step["area"], step["step"]["tool"], step["step"]["back"]) == ("calendar", CONNECTED, False), step
     assert len(peer["data"]["requests"]) == asked and peer["writes"] == []
     card = step["names"]["appointment"]
-    assert (card["calendar"], card["change"], card["before"]) == ("DAV sample", False, None), card
+    assert (card["calendar"], card["change"], card["before"]) == ("Personal", False, None), card
     assert card["after"] == dict(title="Elternabend", start="2026-10-29T19:00:00+01:00",
                                  end="2026-10-29T21:00:00+01:00", location="Aula", description=""), card
     assert saved["id"] not in json.dumps(card) and "/cal/" not in json.dumps(card)

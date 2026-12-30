@@ -53,9 +53,12 @@ async (page, screenshot) => {
     await card.getByText('Notiz 500', {exact:false}).first().waitFor();
     assert(await card.locator('li').count() === all, 'The card names ' + await card.locator('li').count() + ' of ' + all);
     const box = await card.boundingBox();
-    assert(box.height <= height, `The card of ${all} steps is ${Math.round(box.height)} px high at ${width}×${height}`);
+    // A wide window keeps the list in its field; on a phone every step stands on the page before „Erlauben“.
+    if (width > 760) assert(box.height <= height, `The card of ${all} steps is ${Math.round(box.height)} px high at ${width}×${height}`);
+    else assert(await card.locator('ul.approval-steps').evaluate(list => list.scrollHeight <= list.clientHeight + 1), 'The list scrolls in a box of its own at ' + width);
     assert((await card.innerText()).includes('Änderungen: 500'), 'The card does not say how many wait');
-    assert(await card.locator('li > strong').first().evaluate(title => title.getBoundingClientRect().height >= 14 && title.scrollWidth <= title.clientWidth + 1), 'A title is not readable');
+    // Cut off: by its own box where it has one; words in a line have none (no width to compare), there they stay inside their row.
+    assert(await card.locator('li > strong').first().evaluate(title => title.getBoundingClientRect().height >= 14 && (title.clientWidth ? title.scrollWidth <= title.clientWidth + 1 : title.getBoundingClientRect().right <= title.parentElement.getBoundingClientRect().right + 1)), 'A title is not readable');
     if (screenshot) await screenshot('500-wartet-' + width);
     await card.getByRole('button', {name:'Nicht jetzt', exact:true}).scrollIntoViewIfNeeded();
     if (screenshot) await screenshot('500-knoepfe-' + width);

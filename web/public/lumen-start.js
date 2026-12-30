@@ -49,12 +49,12 @@
     const script = event.target;
     if (script?.tagName === 'SCRIPT' && own(script.src)) lost();
   }, true);
-  // The scripts wait for the style sheets, so a sheet that failed is settled before this script runs and sends no event
-  // here: ask what became of its request (status 0 is a lost connection, 4xx and 5xx an answer that is no sheet). No entry
-  // or no status (an older browser) is not a loss.
-  if ([...document.querySelectorAll('link[rel=stylesheet]')].some(link => {
-    const answer = own(link.href) && performance.getEntriesByName(link.href).pop();
-    return answer && (answer.responseStatus === 0 || answer.responseStatus >= 400);
+  // This is a plain script at the end of the page: every browser runs it, and the app's scripts, only once the style sheets
+  // of the page are settled (a deferred one does not wait in Safari). One of ours without a single rule did not arrive: a
+  // lost connection, or an answer that is no sheet. (Its event may be gone already, and not every browser says more.)
+  // A page the service worker kept from before an update still loads this script deferred: nothing is judged there.
+  if (!document.currentScript?.defer && [...document.querySelectorAll('link[rel=stylesheet]')].some(link => {
+    try { return own(link.href) && !link.sheet.cssRules.length; } catch { return true; }
   })) lost();
   // A start that went well (the app has replaced the placeholder) forgets the tries of an earlier loss, so that a new loss gets
   // all three again. A page that lost files keeps its placeholder: its count stays.

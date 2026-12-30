@@ -38,7 +38,7 @@ async page => {
     // An earlier run of the same watch, which the next one follows.
     run(older, { created: at(11), state: 'completed', job: 'Protokoll', aside: true, followed: true, result: 'Noch nichts.' }),
     run(own, { created: at(10), state: 'failed', question: 'Was ist los?', error: 'Der Anbieter war nicht erreichbar.', revision: 2 }),
-    run(job, early === 'running' ? { created: at(9), state: 'running', job: 'Protokoll', aside: true, steps: 1, waiting: 1 } : broken ? { created: at(9), state: 'failed', job: 'Protokoll', aside: true, error: 'Der Anbieter war nicht erreichbar.', cards: [{ id: ask.id, created: at(9), title: ask.title, effect: null, state: 'proposed' }] }
+    run(job, early === 'running' ? { created: at(9), state: 'running', job: 'Protokoll', aside: true, steps: 3, waiting: 3 } : broken ? { created: at(9), state: 'failed', job: 'Protokoll', aside: true, error: 'Der Anbieter war nicht erreichbar.', cards: [{ id: ask.id, created: at(9), title: ask.title, effect: null, state: 'proposed' }] }
       : { created: at(9), state: allowed ? 'completed' : 'waiting_approval', job: 'Protokoll', aside: true, followed: further, result: allowed ? 'Das Protokoll steht im Chat.' : null }),
     run('90000000-0000-4000-8000-000000000005', { created: at(8), state: 'completed', message: question.id, result: 'Ich frage am Freitag nach.' }),
     run(followed, { created: at(2), state: 'waiting_approval', message: question.id, woken: true, result: 'Die Antwort wartet auf deine Erlaubnis.' }),
@@ -62,7 +62,8 @@ async page => {
     if (path === '/api/acts') {
       if (early !== 'running' || !new URL(request.url()).searchParams.get('tasks')?.includes(job)) return send([]);
       await late;
-      return send([{ id: '52000000-0000-4000-8000-000000000001', task_id: job, area: 'notes', title: 'Notiz anlegen', state: 'proposed', asked: true, can_decide: true, can_undo: true, error: '', created: at(9), why: [], step: { kind: 'note', title: 'Protokoll', body: 'Wir treffen uns Freitag.' }, names: {} }]);
+      // Three steps: more than the list of a card shows at once on a large screen.
+      return send([1, 2, 3].map(step => ({ id: '52000000-0000-4000-8000-00000000000' + step, task_id: job, area: 'notes', title: 'Notiz anlegen', state: 'proposed', asked: true, can_decide: true, can_undo: true, error: '', created: at(9), why: [], step: { kind: 'note', title: 'Protokoll ' + step, body: 'Wir treffen uns Freitag.\nDie Uhrzeit folgt.\nBitte Stühle mitbringen.' }, names: {} })));
     }
     if (path === '/api/notifications/feed') return send({ items: [notice], next: null });
     if (path === '/api/tasks/' + job + '/tool-approvals') { await late; return send(allowed ? [] : [ask]); }
@@ -267,6 +268,12 @@ async page => {
       await card.getByRole('heading').waitFor({ timeout: 5000 });
       await page.waitForTimeout(300);
       await sees(card.getByRole('heading'), 'The card that came late is out of sight, ' + state);
+      // In the phone's sheet the tall card scrolls with the sheet alone, not in a box of its own; her yes stays in view.
+      if (width < 500 && state === 'running') {
+        const fields = await card.locator('li').nth(2).evaluate(el => { const found = []; for (el = el.parentElement; el; el = el.parentElement) if (/auto|scroll/.test(getComputedStyle(el).overflowY) && el.scrollHeight > el.clientHeight + 1) found.push(el.classList[0] || el.tagName); return found; });
+        assert(fields.join() === 'ch-sidebody', 'One field to scroll around the card: ' + fields.join(' | '));
+        await sees(allow, 'Her yes is out of sight under a tall card');
+      }
       await shot('spaet-' + state + '-' + width);
     }
     early = null; late = null;

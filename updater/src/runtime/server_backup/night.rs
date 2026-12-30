@@ -363,6 +363,22 @@ impl Runtime {
             .await?;
         Ok(())
     }
+
+    // A pod outlives the scheduler that launched it. A deletion on an unreachable node
+    // can stay listed as Running without ever receiving a NodeLost reason.
+    pub(super) async fn night_running(&self) -> Result<bool> {
+        Ok(self.cluster.is_some()
+            && self.backup_dir().is_dir()
+            && self.read_night().await?.is_some_and(|pod| {
+                pod["metadata"]["deletionTimestamp"].is_null()
+                    && !lost_node(&pod)
+                    && !matches!(
+                        pod["status"]["phase"].as_str(),
+                        Some("Succeeded" | "Failed")
+                    )
+            }))
+    }
+
     pub(super) async fn stop_night(&self) -> Result<()> {
         if self.cluster.is_some()
             && self.backup_dir().is_dir()
@@ -392,7 +408,7 @@ fn lost_node(pod: &Value) -> bool {
         })
 }
 
-impl S3<'_> {
+impl ResticRepo<'_> {
     // A terminated writer can leave a fresh lock on another host. A reader's lock is never ours to remove.
     pub(super) async fn unlock(&self) -> Result<()> {
         let rt = self.runtime;
@@ -668,7 +684,7 @@ async fn save(rt: &mut Runtime) -> Result<()> {
         &rt.private_backup_dir()?.join("identity"),
         &serde_json::to_vec(&(&sheet.host, &sheet.key))?,
     )?;
-    let mut repo = S3::new(rt, &sheet)?;
+    let mut repo = ResticRepo::new(rt, &sheet)?;
     ensure!(repo.identity().await? == sheet.repository, DIFFERENT);
     repo.night = Some(input["night"].as_str().context(SOURCE)?.to_string());
     atomic(

@@ -243,7 +243,12 @@ pub(crate) async fn read_as(
         crate::mail_folders::Read::Message(page),
     )
     .await?;
-    crate::mail_messages::remember(&mut tx, account, std::slice::from_mut(&mut result)).await?;
+    if matches!(principal, crate::mail_folders::Principal::Inbox(_)) {
+        crate::mail_messages::remember_read(&mut tx, account, std::slice::from_mut(&mut result))
+            .await?;
+    } else {
+        crate::mail_messages::remember(&mut tx, account, std::slice::from_mut(&mut result)).await?;
+    }
     tx.commit().await?;
     Ok(result)
 }
@@ -311,7 +316,7 @@ pub async fn ahead(
     let Value::Array(mut messages) = result else {
         return Err(invalid());
     };
-    crate::mail_messages::remember(&mut tx, account, &mut messages).await?;
+    crate::mail_messages::remember_read(&mut tx, account, &mut messages).await?;
     tx.commit().await?;
     Ok(Json(json!({"messages":messages})))
 }
@@ -456,7 +461,11 @@ pub async fn carried_thread(
     let (mut tx, _, mut result) =
         crate::mail_folders::request_as(db, principal, account, operation).await?;
     let items = result["messages"].as_array_mut().ok_or_else(invalid)?;
-    crate::mail_messages::remember(&mut tx, account, items).await?;
+    if matches!(principal, crate::mail_folders::Principal::Inbox(_)) {
+        crate::mail_messages::remember_read(&mut tx, account, items).await?;
+    } else {
+        crate::mail_messages::remember(&mut tx, account, items).await?;
+    }
     tx.commit().await?;
     Ok(
         json!({"items":result["messages"],"truncated":false,"coverage":"complete","hidden":result["hidden"]}),

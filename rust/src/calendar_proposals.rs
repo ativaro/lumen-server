@@ -130,7 +130,7 @@ async fn there(
     db: &Database,
     who: Principal<'_>,
     body: &External,
-) -> Result<Vec<String>, ApiError> {
+) -> Result<Option<Vec<String>>, ApiError> {
     let day = jiff::tz::Offset::UTC
         .to_datetime(crate::calendar_series::occurrence(&body.start)?.2)
         .date();
@@ -143,10 +143,14 @@ async fn there(
             .map_err(|_| invalid())?
             .to_string(),
     };
-    let events = crate::calendar_remote::read(db, who, body.account_id, Some(window)).await?;
+    let (events, skipped) =
+        crate::calendar_remote::read_counted(db, who, body.account_id, Some(window)).await?;
+    if skipped > 0 {
+        return Ok(None);
+    }
     let events = events.as_array().ok_or_else(invalid)?.iter();
     let (title, place) = (plain(Some(&body.title)), plain(body.location.as_deref()));
-    Ok(events
+    let found = events
         .filter(|event| {
             plain(event["title"].as_str()) == title
                 && plain(event["location"].as_str()) == place
@@ -154,7 +158,8 @@ async fn there(
                 && crate::calendar_provider::same_time(&event["end"], &body.end)
         })
         .map(|event| plain(event["description"].as_str()))
-        .collect())
+        .collect();
+    Ok(Some(found))
 }
 /// The preview of her own saving, kept for her to allow.
 async fn prepare_external(
@@ -333,10 +338,13 @@ pub async fn propose_collection(
 pub async fn list(State(db): State<Database>, headers: HeaderMap) -> Result<Json<Value>, ApiError> {
     let mut tx = shared::begin(&db, &headers, &Method::GET).await?;
     crate::inbox_metadata::lock(&mut tx).await?;
-    sqlx::query("UPDATE calendar_proposals SET state='uncertain' WHERE user_id=lumen_uid() AND state='sending' AND started<now()-interval '2 minutes'")
-        .execute(tx.connection()).await?;
+    tx.record_if_possible(async |tx| {
+        sqlx::query("UPDATE calendar_proposals SET state='uncertain' WHERE user_id=lumen_uid() AND state='sending' AND started<now()-interval '2 minutes'")
+            .execute(tx.connection()).await?;
+        Ok(())
+    }).await?;
     // Only her own saving in connected calendars: what a proposal for a calendar of Lumen is left of is not shown.
-    let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT to_jsonb(p) FROM calendar_proposals p WHERE user_id=lumen_uid() AND native_calendar_id IS NULL ORDER BY created DESC LIMIT 100").fetch_all(tx.connection()).await?;
+    let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT to_jsonb(p)||CASE WHEN state='sending' AND started<now()-interval '2 minutes' THEN jsonb_build_object('state','uncertain') ELSE '{}'::jsonb END FROM calendar_proposals p WHERE user_id=lumen_uid() AND native_calendar_id IS NULL ORDER BY created DESC LIMIT 100").fetch_all(tx.connection()).await?;
     let proposals: Vec<_> = rows.into_iter().map(|row| public(row.0)).collect();
     tx.commit().await?;
     Ok(Json(json!(proposals)))
@@ -724,7 +732,8 @@ async fn deliver(
         let mut before = tried.unwrap_or(0);
         if let Some(added) = tried {
             match there(db, who, &body).await {
-                Ok(found) => {
+                Ok(None) => return Err(crate::calendar_provider::invalid()),
+                Ok(Some(found)) => {
                     before = found.len();
                     if before > added {
                         return Ok(Err(found));
@@ -802,7 +811,10 @@ async fn deliver(
     if tried.is_some() && named {
         // The reading waits for this account's turn itself.
         drop((slot, guard));
-        match there(db, who, &body).await {
+        match there(db, who, &body)
+            .await
+            .and_then(|found| found.ok_or_else(invalid))
+        {
             Ok(found) if accepted && found.len() > before => {}
             Ok(found) if found.len() > before || (accepted || taken) && !found.is_empty() => {
                 return already(&found);

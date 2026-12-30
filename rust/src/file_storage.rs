@@ -79,7 +79,7 @@ pub(crate) fn connector() -> Result<Connector, ApiError> {
     static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
     if CLIENT.get().is_none() {
         let _ = rustls::crypto::ring::default_provider().install_default();
-        // One bounded pool; never follow a redirect outside the deployment's S3 allowlist.
+        // One bounded pool; never follow a redirect away from the configured service.
         let client = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(5))
@@ -342,17 +342,6 @@ pub(crate) fn s3_target(
     location: &Location,
     config: &Value,
 ) -> Result<(object_store::aws::AmazonS3, object_store::path::Path), ApiError> {
-    let endpoint = field(config, "endpoint")?;
-    if !env::var("LUMEN_STORAGE_S3_ORIGINS")
-        .unwrap_or_default()
-        .split(',')
-        .any(|s| !s.trim().is_empty() && s.trim().trim_end_matches('/') == endpoint)
-    {
-        return Err(ApiError(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "S3-Adresse ist nicht mehr freigegeben.",
-        ));
-    }
     s3_object(
         config,
         &[
@@ -364,15 +353,14 @@ pub(crate) fn s3_target(
     )
 }
 
-// The caller authorises the endpoint. Drive still requires its deployment
-// allowlist. A backup checks only a new random object below its own prefix.
+// Validate stored configurations as well as new ones before sending any request.
 pub(crate) fn s3_object(
     config: &Value,
     components: &[&str],
 ) -> Result<(object_store::aws::AmazonS3, object_store::path::Path), ApiError> {
-    let endpoint = field(config, "endpoint")?;
+    let endpoint = crate::s3_origin::origin(field(config, "endpoint")?).ok_or(UNAVAILABLE)?;
     let store = AmazonS3Builder::new()
-        .with_endpoint(endpoint)
+        .with_endpoint(&endpoint)
         .with_region(field(config, "region")?)
         .with_bucket_name(field(config, "bucket")?)
         .with_access_key_id(field(config, "access_key")?)

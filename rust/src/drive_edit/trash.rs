@@ -16,6 +16,9 @@ use serde_json::{Value, json};
 use sqlx::{Row, types::Json as SqlJson};
 use uuid::Uuid;
 
+// Keep each statement, including its per-file FK checks, under the database deadline.
+pub(crate) const FILE_BATCH: usize = 1_500;
+
 const CHANGED: ApiError = ApiError(
     StatusCode::CONFLICT,
     "Papierkorb geändert oder leer. Bitte erneut prüfen.",
@@ -28,9 +31,16 @@ const IN_USE: ApiError = ApiError(
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Selection {
+    #[serde(default, deserialize_with = "library_id")]
+    library: Option<Uuid>,
     all: Option<bool>,
     files: Option<Vec<Uuid>>,
     confirmation: Option<String>,
+}
+
+// Only absence selects Drive. An explicit null must never widen a Photos request.
+fn library_id<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<Uuid>, D::Error> {
+    <Uuid as serde::Deserialize>::deserialize(input).map(Some)
 }
 
 // The regular photo lookup follows only live folders. A trashed descendant is
@@ -57,21 +67,85 @@ struct Trash {
     folders: Vec<Uuid>,
     preview: Value,
     snapshot: Vec<u8>,
+    derivatives: Vec<Uuid>,
+    blocker: Option<String>,
+}
+
+/// Only the active private library. Include a trashed Live Photo companion in the
+/// signed preview, using the same folder, name and tie break as photo_page_details.sql.
+async fn photo_selection(
+    tx: &mut RequestTransaction,
+    owner: &Owner,
+    library: Uuid,
+    selection: Option<&[Uuid]>,
+) -> Result<(Vec<Uuid>, Value), ApiError> {
+    let (folder, revision): (Uuid, i64) = sqlx::query_as(
+        "SELECT folder_id,revision::bigint FROM photo_libraries
+         WHERE id=$1 AND data_owner=$2::text::lumen_data_owner AND enabled
+           AND lumen_photo_contains(data_owner,folder_id) FOR UPDATE",
+    )
+    .bind(library)
+    .bind(owner.sql())
+    .fetch_optional(tx.connection())
+    .await?
+    .ok_or(CHANGED)?;
+    let sql = format!(
+        "WITH bin AS MATERIALIZED (
+            SELECT f.id,f.folder_id,f.name,f.mime,f.created FROM files f
+            WHERE f.data_owner=$1::text::lumen_data_owner AND f.trashed AND {}
+         ), chosen AS (
+            SELECT * FROM bin WHERE $3::uuid[] IS NULL OR id=ANY($3)
+         ), companions AS (
+            SELECT DISTINCT ON (s.id) v.id,s.id AS still FROM chosen s JOIN bin v ON s.folder_id=v.folder_id
+              AND lower(v.name)=lower(regexp_replace(s.name,'[.][^.]+$','')) || '.mov'
+            WHERE $3::uuid[] IS NOT NULL AND s.mime IN ('image/jpeg','image/heic','image/heif')
+              AND v.mime='video/quicktime' ORDER BY s.id,v.created DESC,v.id DESC
+         ) SELECT id,true FROM chosen UNION ALL SELECT id,false FROM companions",
+         crate::photo_catalog::CATALOG
+    );
+    let rows: Vec<(Uuid, bool)> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .bind(owner.sql())
+        .bind(crate::photo_catalog::mimes())
+        .bind(selection)
+        .fetch_all(tx.connection())
+        .await?;
+    if selection
+        .is_some_and(|ids| ids.len() != rows.iter().filter(|(_, selected)| *selected).count())
+    {
+        return Err(CHANGED);
+    }
+    let mut ids: Vec<_> = rows.into_iter().map(|(id, _)| id).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    Ok((ids, json!([library, folder, revision])))
 }
 
 async fn resolve(
     tx: &mut RequestTransaction,
     owner: &Owner,
     selection: Option<&[Uuid]>,
+    library: Option<Uuid>,
 ) -> Result<Trash, ApiError> {
-    let protected = protected_folders(tx, owner).await?;
+    let mut state = Vec::new();
+    let (folders_in_scope, photos) = if let Some(library) = library {
+        let (ids, stamp) = photo_selection(tx, owner, library, selection).await?;
+        state.push(stamp);
+        (
+            sqlx::query_scalar("SELECT lumen_photo_folders()")
+                .fetch_all(tx.connection())
+                .await?,
+            Some(ids),
+        )
+    } else {
+        (protected_folders(tx, owner).await?, None)
+    };
+    let chosen = photos.as_deref().or(selection);
     let dirs = sqlx::query(
         "SELECT id,name,parent_id,revision::bigint AS revision FROM file_folders WHERE data_owner=$1::text::lumen_data_owner
          AND $2 AND trashed AND NOT id=ANY($3) ORDER BY id FOR UPDATE"
-    ).bind(owner.sql()).bind(selection.is_none()).bind(&protected).fetch_all(tx.connection()).await?;
+    ).bind(owner.sql()).bind(chosen.is_none()).bind(&folders_in_scope).fetch_all(tx.connection()).await?;
     let mut folders = Vec::new();
     let mut folder_names = Vec::new();
-    let mut state = Vec::new();
     for row in dirs {
         let id: Uuid = row.try_get("id")?;
         folders.push(id);
@@ -88,17 +162,18 @@ async fn resolve(
         "WITH chosen AS (
            SELECT family FROM files WHERE data_owner=$1::text::lumen_data_owner AND purpose='user'
              AND current AND trashed AND ($2::uuid[] IS NULL OR id=ANY($2))
-             AND (folder_id IS NULL OR NOT folder_id=ANY($3))
+             AND coalesce(folder_id=ANY($3),false)=$4
          )
          SELECT id,family,name,current,revision::bigint AS revision,folder_id,
-            (trashed AND purpose='user' AND (folder_id IS NULL OR NOT folder_id=ANY($3))) AS eligible
+            (trashed AND purpose='user' AND coalesce(folder_id=ANY($3),false)=$4) AS eligible
          FROM files WHERE data_owner=$1::text::lumen_data_owner AND family IN (SELECT family FROM chosen)
          ORDER BY family,current DESC,id FOR UPDATE"
-    ).bind(owner.sql()).bind(selection).bind(&protected).fetch_all(tx.connection()).await?;
+    ).persistent(false).bind(owner.sql()).bind(chosen).bind(&folders_in_scope).bind(library.is_some()).fetch_all(tx.connection()).await?;
     let mut versions = Vec::new();
     let mut families = Vec::new();
     let mut files: Vec<Value> = Vec::new();
     let mut parents = folders.clone();
+    let mut names = std::collections::HashMap::new();
     for row in rows {
         if !row.try_get::<bool, _>("eligible")? {
             return Err(IN_USE);
@@ -116,6 +191,7 @@ async fn resolve(
             let file = files.last_mut().ok_or(CHANGED)?;
             file["versions"] = json!(file["versions"].as_u64().ok_or(CHANGED)? + 1);
         }
+        names.insert(id, files.len() - 1);
         versions.push(id);
         state.push(json!([
             id,
@@ -126,13 +202,29 @@ async fn resolve(
             folder
         ]));
     }
-    if (files.is_empty() && folders.is_empty()) || selection.is_some_and(|s| s.len() != files.len())
-    {
+    if (files.is_empty() && folders.is_empty()) || chosen.is_some_and(|s| s.len() != files.len()) {
         return Err(CHANGED);
     }
-    if tx.has_reader_marks(&versions).await? {
-        return Err(IN_USE);
+    let links = tx.photo_dependents(owner, &versions).await?;
+    state.push(json!(links));
+    let mut derivatives = Vec::new();
+    for (id, source, _, retire) in links {
+        if retire {
+            let position = *names.get(&source).ok_or(CHANGED)?;
+            names.insert(id, position);
+            derivatives.push(id);
+        }
     }
+    derivatives.dedup();
+    let mut ids = versions.clone();
+    ids.extend_from_slice(&derivatives);
+    let blocker = if let Some((file, message)) = tx.trash_blocker(&ids).await? {
+        let position = *names.get(&file).ok_or(CHANGED)?;
+        let name = files[position]["name"].as_str().ok_or(CHANGED)?;
+        Some(crate::english::say(crate::english::chosen(tx).await?, message).replace("{0}", name))
+    } else {
+        None
+    };
     if !folders.is_empty()
         && sqlx::query_scalar::<_, bool>(
             "SELECT EXISTS(SELECT 1 FROM files WHERE folder_id=ANY($1) AND NOT id=ANY($2))
@@ -164,7 +256,7 @@ async fn resolve(
     }
     let snapshot = format!(
         "lumen-drive-trash\n{}",
-        json!([owner.0, tx.session.csrf, selection, state])
+        json!([owner.0, tx.session.csrf, library, selection, state])
     )
     .into_bytes();
     let preview =
@@ -175,6 +267,8 @@ async fn resolve(
         folders,
         preview,
         snapshot,
+        derivatives,
+        blocker,
     })
 }
 
@@ -193,24 +287,40 @@ async fn remove(tx: &mut RequestTransaction, owner: &Owner, trash: &Trash) -> Re
     sqlx::query("DELETE FROM drive_shares WHERE owner_id=lumen_uid() AND
         ((resource_kind='file' AND resource_id=ANY($1)) OR (resource_kind='folder' AND resource_id=ANY($2)))")
         .bind(&trash.families).bind(&trash.folders).execute(tx.connection()).await?;
-    sqlx::query("DELETE FROM file_favorites WHERE user_id=lumen_uid() AND family=ANY($1)")
-        .bind(&trash.families)
-        .execute(tx.connection())
+    tx.retire_photo_data(owner, &trash.versions, &trash.families, false)
         .await?;
-    tx.forget_captures(&trash.versions).await?;
-    // Keep one durable, nameless reservation for every removed ID. The existing
-    // GC worker rechecks storage references before reclaiming any object.
-    // A pre-existing marker can be consumed concurrently. Roll back on conflict
-    // rather than committing a deletion without a fresh cleanup reservation.
-    let files = sqlx::query(
-        "WITH removed AS (
-           DELETE FROM files WHERE data_owner=$1::text::lumen_data_owner AND purpose='user' AND trashed AND id=ANY($2)
-           RETURNING data_owner,id,storage_target,coalesce(storage_key,id::text) AS key
-         ), queued AS (
-           INSERT INTO storage_gc(target_id,key) SELECT DISTINCT storage_target,key FROM removed ORDER BY storage_target,key
-         ) INSERT INTO events(data_owner,kind,payload)
-         SELECT data_owner,'file.purged',jsonb_build_object('id',id) FROM removed"
-    ).bind(owner.sql()).bind(&trash.versions).execute(tx.connection()).await.map_err(constrained)?;
+    // One transaction. Each FK trigger runs once per deleted file, so limit the
+    // work of a statement, not the size of the trash or the person's selection.
+    let mut objects = std::collections::BTreeSet::new();
+    for (ids, derived) in [(&trash.derivatives, true), (&trash.versions, false)] {
+        for chunk in ids.chunks(FILE_BATCH) {
+            let removed:Vec<(String,String)> = sqlx::query_as(
+                "WITH removed AS (
+                   DELETE FROM files WHERE data_owner=$1::text::lumen_data_owner AND id=ANY($2)
+                     AND CASE WHEN $3 THEN purpose IN ('photo_preview','task_result') ELSE purpose='user' AND trashed END
+                   RETURNING data_owner,id,storage_target,coalesce(storage_key,id::text) AS key
+                 ), logged AS (
+                   INSERT INTO events(data_owner,kind,payload)
+                   SELECT data_owner,'file.purged',jsonb_build_object('id',id) FROM removed
+                 ) SELECT storage_target,key FROM removed"
+            ).bind(owner.sql()).bind(chunk).bind(derived).fetch_all(tx.connection()).await.map_err(constrained)?;
+            if removed.len() != chunk.len() {
+                return Err(CHANGED);
+            }
+            objects.extend(removed);
+        }
+    }
+    // Shared keys may cross batches. A concurrent collector could consume a pre-existing
+    // marker, so a collision must still roll back the entire confirmation.
+    let (targets, keys): (Vec<_>, Vec<_>) = objects.into_iter().unzip();
+    sqlx::query(
+        "INSERT INTO storage_gc(target_id,key) SELECT * FROM unnest($1::text[],$2::text[])",
+    )
+    .bind(&targets)
+    .bind(&keys)
+    .execute(tx.connection())
+    .await
+    .map_err(constrained)?;
     let dirs = sqlx::query(
         "WITH removed AS (
            DELETE FROM file_folders WHERE data_owner=$1::text::lumen_data_owner AND trashed AND id=ANY($2)
@@ -218,9 +328,7 @@ async fn remove(tx: &mut RequestTransaction, owner: &Owner, trash: &Trash) -> Re
          ) INSERT INTO events(data_owner,kind,payload)
          SELECT data_owner,'folder.purged',jsonb_build_object('id',id) FROM removed"
     ).bind(owner.sql()).bind(&trash.folders).execute(tx.connection()).await.map_err(constrained)?;
-    if files.rows_affected() != trash.versions.len() as u64
-        || dirs.rows_affected() != trash.folders.len() as u64
-    {
+    if dirs.rows_affected() != trash.folders.len() as u64 {
         return Err(CHANGED);
     }
     event(tx, owner, "drive.purged", json!({"id":owner.0})).await
@@ -247,7 +355,14 @@ pub async fn purge(
     }
     let owner = Owner(tx.session.id, None);
     lock(&mut tx, &owner).await?;
-    let mut trash = resolve(&mut tx, &owner, body.files.as_deref()).await?;
+    let mut trash = resolve(&mut tx, &owner, body.files.as_deref(), body.library).await?;
+    if let Some(detail) = trash.blocker {
+        return Ok((
+            StatusCode::CONFLICT,
+            [("cache-control", "no-store")],
+            Json(json!({"detail":detail})),
+        ));
+    }
     let secret = std::env::var("LUMEN_SECRET_KEY")
         .ok()
         .filter(|s| s.len() >= 32)
@@ -263,5 +378,9 @@ pub async fn purge(
             json!(URL_SAFE_NO_PAD.encode(hmac::sign(&key, &trash.snapshot).as_ref()));
     }
     tx.commit().await?;
-    Ok(([("cache-control", "no-store")], Json(trash.preview)))
+    Ok((
+        StatusCode::OK,
+        [("cache-control", "no-store")],
+        Json(trash.preview),
+    ))
 }

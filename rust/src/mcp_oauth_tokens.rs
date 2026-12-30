@@ -20,11 +20,9 @@ pub(crate) const SIGN_IN: &str =
     "Bitte die MCP-Verbindung unter Dienstverbindungen erneut anmelden.";
 /// The sign-in service did not answer: this says nothing about the sign-in.
 fn away() -> ApiError {
-    ApiError(
-        StatusCode::BAD_GATEWAY,
-        "Die Anmeldung der Dienstverbindung ist gerade nicht erreichbar. Bitte später erneut versuchen.",
-    )
+    ApiError(StatusCode::BAD_GATEWAY, AWAY)
 }
+pub(crate) const AWAY: &str = "Die Anmeldung der Dienstverbindung ist gerade nicht erreichbar. Bitte später erneut versuchen.";
 
 pub(crate) fn denied() -> ApiError {
     ApiError(StatusCode::CONFLICT, SIGN_IN)

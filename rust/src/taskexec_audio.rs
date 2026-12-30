@@ -13,6 +13,7 @@ use sha2::{Digest, Sha256};
 use std::{
     path::{Path, PathBuf},
     process::Stdio,
+    sync::atomic::{AtomicU64, Ordering},
     time::{Duration, Instant},
 };
 use uuid::Uuid;
@@ -576,7 +577,6 @@ const PIECE: u64 = 300 * SECOND;
 /// The bounds of recognizing one such piece; the recognizer may stamp past the end of a short one.
 const PIECE_BOUNDS: Recognition = Recognition {
     seconds: 330,
-    timeout: 900,
     timestamps: true,
 };
 const UNREADABLE: &str = "Die Aufnahme konnte nicht gelesen werden.";
@@ -695,13 +695,30 @@ fn convert(program: &str, source: &str, target: &str, bytes: u64) -> Vec<String>
     .to_vec()
 }
 
-/// The bounds of one recognition: longest recording and run time in seconds, and whether
-/// each segment is prefixed with its start time.
+/// The bounds of one recognition: the longest recording in seconds, and whether each segment is prefixed with its
+/// start time.
 #[derive(Clone, Copy)]
 pub(crate) struct Recognition {
     pub seconds: u64,
-    pub timeout: u64,
     pub timestamps: bool,
+}
+
+/// What one window of 30 s may take on a computer that has not been timed, before the recognizer counts as hanging.
+/// A full window took 10 s on two processors with AVX2 and 67 s without them, on a busy computer (30.12.2026).
+const WINDOW_PATIENCE: Duration = Duration::from_secs(300);
+/// The longest one window has taken this process's recognizer so far, in milliseconds.
+static PACE: AtomicU64 = AtomicU64::new(0);
+
+fn windows(frames: u64) -> u32 {
+    u32::try_from(frames.div_ceil(30 * 16000).max(1)).unwrap_or(u32::MAX)
+}
+
+/// How long a recognition of `frames` may run, only against one that hangs: for each window of the recording four
+/// times what the slowest one took here (`pace`, in milliseconds), and never less than `WINDOW_PATIENCE`.
+fn patience(frames: u64, pace: u64) -> Duration {
+    WINDOW_PATIENCE
+        .max(Duration::from_millis(pace.saturating_mul(4)))
+        .saturating_mul(windows(frames))
 }
 /// How much of its 30 s window the recognizer works through for a recording of `samples`, counted in its steps of
 /// 20 ms (`--audio-ctx`); nothing for the whole of it. Every step costs the same, spoken or not. `QUIET` steps stay
@@ -817,7 +834,8 @@ async fn transcribed(
     // Never more threads than processors: the recognizer's threads wait spinning for each other, which
     // then makes decoding many times slower.
     let threads = processors().min(4);
-    let cpu = recognizer_cpu(threads as u64, bounds.timeout);
+    let allowed = patience(audio.frames, PACE.load(Ordering::Relaxed));
+    let cpu = recognizer_cpu(threads as u64, allowed.as_secs());
     let threads = threads.to_string();
     let (recorded, heard) = (
         text(&directory.join("audio.wav"))?,
@@ -846,12 +864,15 @@ async fn transcribed(
         Stdio::null(),
         guard,
         || {
-            (started.elapsed() > Duration::from_secs(bounds.timeout))
+            (started.elapsed() > allowed)
                 .then_some("Die Spracherkennung hat das Zeitlimit erreicht.")
         },
         "Die lokale Spracherkennung ist fehlgeschlagen. Prüfe Aufnahme und Serverspeicher.",
     )
     .await?;
+    // Only a recognition that ended tells how fast this computer is: one that hung does not raise what is allowed.
+    let took = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    PACE.fetch_max(took / u64::from(windows(audio.frames)), Ordering::Relaxed);
     let output = directory.join("transcript.json");
     if !output
         .metadata()
@@ -1322,10 +1343,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_recognition_may_take_what_its_length_and_this_computer_need() {
+        let seconds = |length: u64, pace| patience(length * 16000, pace).as_secs();
+        // Never timed: each window of 30 s gets the floor.
+        assert_eq!(seconds(2, 0), 300);
+        assert_eq!(seconds(90, 0), 900);
+        assert_eq!(seconds(330, 0), 3300);
+        // A computer that once took 20 s for a window is no reason for less; one that took 200 s gets more.
+        assert_eq!(seconds(90, 20_000), 900);
+        assert_eq!(seconds(90, 200_000), 2400);
+    }
+
+    #[test]
     fn the_cpu_limit_never_ends_a_recognition_before_its_bound_in_time() {
         for threads in 1..=4 {
-            // The bounds of a meeting's sentence, of a dictation and of a piece of a long recording.
-            for timeout in [60, 120, PIECE_BOUNDS.timeout] {
+            for length in [2, 90, 330] {
+                let timeout = patience(length * 16000, 0).as_secs();
                 assert!(
                     recognizer_cpu(threads, timeout) > threads * timeout,
                     "{threads} threads, {timeout} s"

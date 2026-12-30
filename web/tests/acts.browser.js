@@ -257,6 +257,87 @@ async (page, screenshot) => {
   if(screenshot){await screenshot('meldung-zum-schritt-1440');}
   await main.page().getByRole('button',{name:'Mein Tag',exact:true}).last().click();
   await check.click();await arrived();
+  // A run that ended with its card still open (30.12.2026): „Anfrage prüfen“ and the list lead to the card itself, on a
+  // phone with one field to scroll, so every step passes before „Erlauben“; who reads already is left where she is.
+  const talk='60000000-0000-4000-8000-000000000001';
+  const run={id:talk,conversation_id:talk,title:'Rechnungen aus dem Ordner als Tabelle zusammenstellen und an jede offene Zahlung zwei Tage vorher erinnern',kind:'assistant',state:'completed',can_write:true,revision:1,attachments:[],
+    prompt:'In meinem Ordner „Rechnungen“ liegen zwölf PDF-Rechnungen. Mach daraus eine CSV-Tabelle mit Datum, Firma, Nummer, Betrag, bezahlt oder offen und der Summe. Erinnere mich zwei Tage vor jeder Zahlung, die noch offen ist. '.repeat(3),
+    result:'Die Tabelle steht im Ordner. Drei Zahlungen sind noch offen; dafür habe ich drei Erinnerungen vorbereitet.',created:'2026-12-30T10:00:00Z',updated:'2026-12-30T10:00:10Z'};
+  const remind=(n,who,sum,day)=>({...step('b'+n,'tasks','Änderung von Lumen',{kind:'tool',tool:'lumen_notification_remind',arguments:{title:`${who} bezahlen, CHF ${sum}, bis ${day}. Januar 2027`,due:`2027-01-${day-2}T08:00:00Z`},back:'reminder'}),task_id:talk,can_decide:true,names:{}});
+  const held=[remind(1,'Schreinerei Beispiel','1518.81',15),remind(2,'Gärtnerei Muster','248.00',18),remind(3,'Elektro Vorlage','96.50',21)];
+  let gate;
+  await page.route('**/api/**',async route=>{
+    const path=new URL(route.request().url()).pathname;
+    if(path==='/api/acts'){await gate;return route.fulfill({json:toolSaid(held)});}
+    if(path==='/api/tasks/'+talk||path==='/api/conversations/'+talk)return route.fulfill({json:run});
+    if(path==='/api/tasks/'+talk+'/history')return route.fulfill({json:[run]});
+    if(path.startsWith('/api/tasks/'+talk+'/'))return route.fulfill({json:path.endsWith('/sources')?{items:[],unavailable:0}:[]});
+    if(path==='/api/conversations')return route.fulfill({json:{items:[run],next:null}});
+    return route.fallback();
+  });
+  notices.splice(0,notices.length,{id:8,kind:'decision',title:'3 Änderungen warten auf deine Erlaubnis',body:'Lumen schlägt das vor und wartet auf deine Erlaubnis.',task_id:talk,origin:{kind:'task',id:talk},state_revision:1,read:false,resolved:false,archived:false,created:'2026-12-30T10:00:10Z',proactive:true,source_current:true,attention:true});
+  const card=page.locator('.conversation-main .approval-card'),transcript=page.locator('.conversation-transcript'),composer=page.locator('.conversation-composer textarea');
+  // In view is what a finger would hit at that place.
+  const seen=locator=>locator.evaluate(el=>{const r=el.getBoundingClientRect(),hit=document.elementFromPoint(r.x+r.width/2,r.y+Math.min(r.height/2,12));return !!hit&&(el===hit||el.contains(hit));});
+  const settled=async()=>{await card.waitFor({state:'attached'});await page.evaluate(()=>document.fonts.ready);await page.waitForTimeout(500);};
+  const shown=async why=>{await settled();assert(await seen(card.getByRole('heading',{name:'Soll ich das tun?'})),why);};
+  const scrollers=locator=>locator.evaluate(el=>{const found=[];for(let at=el;at;at=at.parentElement)if(/auto|scroll/.test(getComputedStyle(at).overflowY)&&at.scrollHeight>at.clientHeight+1)found.push(String(at.className||at.tagName));return found;});
+  const byNotice=async()=>{await page.goto(origin+'/?app=notifications');await page.getByRole('button',{name:'Anfrage prüfen'}).first().click();await settled();};
+  if(screenshot)for(const [width,height] of [[1440,900],[390,844],[360,640]]){await page.setViewportSize({width,height});await byNotice();await screenshot('karte-meldung-'+width);}
+  await page.setViewportSize({width:1440,height:900});
+  await byNotice();await shown('From the notice the card is in view at 1440');
+  assert(await card.locator('ul.approval-steps').evaluate(list=>getComputedStyle(list).maxHeight!=='none'&&getComputedStyle(list).overflowY==='auto'),'A wide window keeps the list in its field');
+  for(const [width,height] of [[390,844],[360,740],[360,640]]){
+    await page.setViewportSize({width,height});
+    await byNotice();await shown(`From the notice the card is in view at ${width}×${height}`);
+    const inner=await card.evaluate(box=>[box,...box.querySelectorAll('*')].filter(el=>/auto|scroll/.test(getComputedStyle(el).overflowY)&&el.scrollHeight>el.clientHeight+1).map(el=>el.tagName+'.'+el.className));
+    assert(inner.length===0,`No box in the card scrolls for itself at ${width}×${height}: ${inner.join()}`);
+    const fields=await scrollers(card.locator('li').nth(2));
+    assert(fields.length<=1,`One field to scroll at ${width}×${height}: ${fields.join(' | ')}`);
+    for(const part of [card.locator('li > strong').nth(0),card.locator('li > strong').nth(1),card.locator('li > strong').nth(2),card.getByRole('button',{name:'Erlauben',exact:true}),card.getByRole('button',{name:'Nicht jetzt',exact:true})]){
+      await part.scrollIntoViewIfNeeded();assert(await seen(part),`Every step and both buttons can be reached at ${width}×${height}`);
+    }
+  }
+  // From the list on the start page.
+  await page.setViewportSize({width:390,height:844});await page.goto(origin+'/?app=home');
+  await page.locator('.recent-conversations').getByRole('button',{name:/^Rechnungen aus dem Ordner/}).first().click();
+  await shown('From the list the card is in view');
+  // Who reads or writes already is not moved: neither by the card that comes late nor when the run then asks her to
+  // decide. A card that comes while she reads stands in one field to scroll all the same.
+  const asked=page.locator('.conversation-current-turn .conversation-message--user');
+  const topOf=locator=>locator.evaluate(el=>Math.round(el.getBoundingClientRect().top));
+  const comesLate=async(width,height,busy,kept)=>{
+    await page.setViewportSize({width,height});
+    let release;gate=new Promise(done=>release=done);run.state='running';
+    await page.goto(origin+'/?app=conversations&task='+talk);
+    await asked.waitFor();await page.waitForTimeout(400);
+    await busy();await page.waitForTimeout(300);
+    const before=await topOf(kept);
+    release();await settled();
+    assert(Math.abs(await topOf(kept)-before)<2,`A card that comes late moved her at ${width}×${height}: ${before} -> ${await topOf(kept)}`);
+    run.state='waiting_approval';
+    await page.getByText('Lumen wartet auf deine Entscheidung.').waitFor({state:'attached',timeout:15000});await page.waitForTimeout(500);
+    assert(Math.abs(await topOf(kept)-before)<2,`The run that began to wait moved her at ${width}×${height}: ${before} -> ${await topOf(kept)}`);
+    run.state='completed';
+  };
+  for(const [width,height] of [[390,844],[360,640]]){
+    await comesLate(width,height,async()=>{await transcript.hover();await page.mouse.wheel(0,120);},asked);
+    const fields=await scrollers(card.locator('li').nth(2));
+    assert(fields.length<=1,`One field to scroll for a card that comes while she reads at ${width}×${height}: ${fields.join(' | ')}`);
+  }
+  await comesLate(390,844,async()=>{await composer.dispatchEvent('touchstart');await composer.focus();},composer);
+  assert(await seen(composer),'Her input stays in view when the card comes');
+  // The same conversation opened again from the notice, after she had read elsewhere in it: the card is in view.
+  await page.goto(origin+'/?app=conversations&task='+talk);await shown('The address leads to the card');
+  await transcript.hover();await page.mouse.wheel(0,-2000);await page.waitForTimeout(300);
+  assert(!(await seen(card.getByRole('heading',{name:'Soll ich das tun?'}))),'She reads the start of the conversation');
+  await page.getByRole('button',{name:/^Mitteilungen/}).first().click();
+  await page.getByRole('button',{name:'Anfrage prüfen'}).first().click();
+  await shown('Opened again from the notice, the card is in view');
+  // A tap on the push notice while the conversation is open goes the same way (`sw.js` tells the window).
+  await transcript.hover();await page.mouse.wheel(0,-2000);await page.waitForTimeout(300);
+  await page.evaluate(id=>window.dispatchEvent(new CustomEvent('lumen-open',{detail:{page:'conversations',jump:{kind:'conversation',id}}})),talk);
+  await shown('Opened by the push notice, the card is in view');
   assert(errors.length===0,'No page errors: '+errors.join('; '));
   return 'ok';
 }

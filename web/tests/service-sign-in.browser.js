@@ -112,7 +112,8 @@ async (page, screenshot) => {
     await form.getByRole("heading", {name: "Dienstzugang ändern: " + title}).waitFor();
   };
   await change("Geräteverzeichnis");
-  assert((await way().innerText()).includes("Wie bisher (Anwendungs-ID + Geheimnis)") && (await form.innerText()).includes("Leer behält das bisherige Geheimnis.")
+  // The chosen entry: `innerText` of the list is empty in some browsers.
+  assert(await way().evaluate(list => list.selectedOptions[0].textContent) === "Wie bisher (Anwendungs-ID + Geheimnis)" && (await form.innerText()).includes("Leer behält das bisherige Geheimnis.")
     && await field("Adresse der Anmeldung").count() === 0 && await field("Anwendungs-ID").count() === 0 && await allow.count() === 0, "As before: " + await form.innerText());
   await field("Geheimnis").fill("synthetic-secret-2");
   await save().click();

@@ -49,7 +49,7 @@ pub(crate) async fn read_private(
     task: Uuid,
     her_computer: bool,
 ) -> Result<bool, ApiError> {
-    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM tasks me WHERE me.id IN ($1,lumen_root($1)) AND (me.context_ids<>'[]'::jsonb OR me.attachments<>'[]'::jsonb)) OR EXISTS(SELECT 1 FROM tasks t WHERE t.id IN (SELECT lumen_family($1)) AND (EXISTS(SELECT 1 FROM jsonb_array_elements(t.context_sources) s WHERE jsonb_exists(t.context_ids,s->>'id') OR NOT EXISTS(SELECT 1 FROM documents d WHERE d.kind='memory' AND NOT lumen_document_foreign(d) AND d.id=CASE WHEN s->>'id' ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN (s->>'id')::uuid END)) OR EXISTS(SELECT 1 FROM code_native_turns n WHERE n.task_id=t.id) OR EXISTS(SELECT 1 FROM assistant_tool_calls c WHERE c.task_id=t.id AND c.state='completed' AND (c.name=ANY($2) AND NOT (c.name='lumen_files_read' AND coalesce(c.arguments->>'path','')<>'') OR c.name<>ALL($3) AND NOT jsonb_exists(c.source_revisions,'_remote_mcp') OR $4 AND c.name=ANY($5) AND coalesce(c.arguments->>'computer','')<>''))))")
+    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM tasks me WHERE me.id IN ($1,lumen_root($1)) AND (me.context_ids<>'[]'::jsonb OR me.attachments<>'[]'::jsonb)) OR EXISTS(SELECT 1 FROM tasks t WHERE t.id IN (SELECT lumen_family($1)) AND (t.engine_trace#>>'{check,read}'='true' OR EXISTS(SELECT 1 FROM jsonb_array_elements(t.context_sources) s WHERE jsonb_exists(t.context_ids,s->>'id') OR NOT EXISTS(SELECT 1 FROM documents d WHERE d.kind='memory' AND NOT lumen_document_foreign(d) AND d.id=CASE WHEN s->>'id' ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN (s->>'id')::uuid END)) OR EXISTS(SELECT 1 FROM code_native_turns n WHERE n.task_id=t.id) OR EXISTS(SELECT 1 FROM assistant_tool_calls c WHERE c.task_id=t.id AND c.state='completed' AND (c.name=ANY($2) AND NOT (c.name='lumen_files_read' AND coalesce(c.arguments->>'path','')<>'') OR c.name<>ALL($3) AND NOT jsonb_exists(c.source_revisions,'_remote_mcp') OR $4 AND c.name=ANY($5) AND coalesce(c.arguments->>'computer','')<>''))))")
         .bind(task)
         .bind(&*PRIVATE)
         .bind(crate::tool_contract::names())
@@ -905,7 +905,7 @@ pub(crate) async fn hold(
     operation: Option<Uuid>,
 ) -> Result<Hold, ApiError> {
     hold_with(db, call, operation, |db, step| {
-        Box::pin(crate::tool::in_transaction(db, step, operation, None))
+        Box::pin(crate::tool::in_transaction(db, step, operation, None, None))
     })
     .await
 }
@@ -1107,7 +1107,8 @@ async fn hold_with<T>(
                 let original = std::mem::replace(&mut step.name, name.to_owned());
                 let arguments =
                     std::mem::replace(&mut step.arguments, row["step"]["arguments"].clone());
-                let made = Box::pin(crate::tool::in_transaction(db, step, Some(id), None)).await;
+                let made =
+                    Box::pin(crate::tool::in_transaction(db, step, Some(id), None, None)).await;
                 step.name = original;
                 step.arguments = arguments;
                 if made?.is_none() {

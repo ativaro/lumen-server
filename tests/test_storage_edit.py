@@ -34,12 +34,11 @@ def test_edit_preserves_data_assignment_and_encryption(monkeypatch, tmp_path, is
     assert client.put('/api/storage/targets/local-backup',json=payload).status_code == 400
 
 
-def test_s3_edit_is_atomic_and_never_returns_secrets(monkeypatch, isolated_database):
+def test_s3_edit_is_atomic_and_never_returns_secrets(isolated_database):
     import os
     from contextlib import closing
 
     endpoint = os.getenv('LUMEN_TEST_S3_URL', 'https://fixture.invalid')
-    monkeypatch.setenv('LUMEN_STORAGE_S3_ORIGINS', endpoint)
     client, user = account()
     identity = str(uuid4())
     bucket = 'lumen-test-' + uuid4().hex
@@ -54,6 +53,8 @@ def test_s3_edit_is_atomic_and_never_returns_secrets(monkeypatch, isolated_datab
     assert 'FIXTURE' not in response.text
     before=storage.target(identity)
     payload=dict(name='New name',budget_bytes=2*1024**3,reserve_bytes=0,reserve_percent=0,encryption_enabled=True,credentials={'access_key':'NEW_KEY_FIXTURE','secret_key':'NEW_SECRET_FIXTURE'})
+    for field in ('endpoint', 'bucket', 'prefix', 'region', 'id'):
+        assert client.put(path, json={**payload, field: 'changed'}).status_code == 422
     # The native probe rejects the new keys (or the unreachable fixture endpoint): nothing changes.
     rejected = client.put(path,json=payload)
     assert rejected.status_code==503 and 'FIXTURE' not in rejected.text

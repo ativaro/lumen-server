@@ -12,14 +12,44 @@ pub(crate) const IN_LIBRARY: &str = concat!(
     ")"
 );
 
-pub fn with_history(sql: &str, analysis: &'static str) -> String {
-    sql.replace("{due}", include_str!("access/photo_due.sql"))
-        .replace("{history}", include_str!("access/photo_history.sql"))
-        .replace("{analysis}", analysis)
+/// The last three parts use the same photo_analyze job, permissions and retry policy.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub(crate) enum Part {
+    Preview,
+    Analysis,
+    Vector,
+    Words,
 }
 
-pub(crate) fn candidates_sql() -> String {
-    let sql = include_str!("access/photo_candidates.sql")
+impl Part {
+    pub(crate) fn key(self) -> &'static str {
+        match self {
+            Self::Preview => "preview",
+            Self::Analysis => "analysis",
+            Self::Vector => "vector",
+            Self::Words => "words",
+        }
+    }
+
+    pub(crate) fn backfill(self) -> bool {
+        matches!(self, Self::Vector | Self::Words)
+    }
+}
+
+pub fn with_history(sql: &str, part: &'static str) -> String {
+    sql.replace("{due}", include_str!("access/photo_due.sql"))
+        .replace("{history}", include_str!("access/photo_history.sql"))
+        .replace("{part}", part)
+}
+
+pub(crate) fn candidates_sql(part: Part) -> String {
+    let source = if part.backfill() {
+        include_str!("access/photo_unsearched.sql")
+    } else {
+        include_str!("access/photo_candidates.sql")
+    };
+    let sql = source
+        .replace("{libraries}", include_str!("access/photo_libraries.sql"))
         .replace("{open}", include_str!("access/photo_open.sql"))
         .replace("{folders}", include_str!("access/photo_folders.sql"))
         .replace("{each}", "50");
@@ -32,8 +62,8 @@ pub(crate) const SLOW: std::time::Duration = std::time::Duration::from_millis(20
 /// How long the pass over old photos leaves one alone that it could not read.
 const RETRY: Duration = Duration::from_secs(3600);
 
-/// Open photos of one person, oldest first. `true`: the preview is there, the analysis is open.
-pub(crate) type Photos = VecDeque<(Uuid, bool)>;
+/// One kind of work per person per look, in index order.
+pub(crate) type Photos = VecDeque<(Uuid, Part)>;
 
 /// What the last look over the libraries found and nobody has begun. A look passes every photo that is done, so it
 /// takes as long as the libraries are large; a photo may not. One look therefore serves many photos. A photo from here
@@ -57,23 +87,33 @@ pub(crate) struct Open {
 impl Open {
     /// Give a place to whoever has fewest, then to who waited longest, and only then previews before analyses: one
     /// person's import must not hold back everybody else's analysis. Each person's own previews come first (`look`).
-    fn next(&mut self, busy: &[Uuid], running: &[(Uuid, bool)]) -> Option<(Uuid, Uuid, bool)> {
+    fn next(
+        &mut self,
+        busy: &[Uuid],
+        running: &[(Uuid, Part)],
+        backfill: bool,
+    ) -> Option<(Uuid, Uuid, Part)> {
         let Self { people, served, .. } = self;
         let (actor, photos) = people
             .iter_mut()
             .filter(|(actor, photos)| {
                 !photos.is_empty()
-                    && (!busy.contains(actor) || running.contains(&(*actor, photos[0].1)))
+                    && photos[0].1.backfill() == backfill
+                    && (!busy.contains(actor)
+                        || running.iter().any(|(id, part)| {
+                            id == actor && (*part == photos[0].1 || part.backfill() && !backfill)
+                        }))
             })
             .min_by_key(|(actor, photos)| {
                 (
+                    photos[0].1 == Part::Words,
                     busy.iter().filter(|p| *p == actor).count(),
                     served.get(actor).copied(),
                     photos[0].1,
                 )
             })?;
-        let (file, analysis) = photos.pop_front()?;
-        Some((file, *actor, analysis))
+        let (file, part) = photos.pop_front()?;
+        Some((file, *actor, part))
     }
 
     fn used_up(&self) -> bool {
@@ -87,6 +127,9 @@ pub(crate) async fn produce(
     open: &mut Open,
 ) -> Result<bool, ApiError> {
     open.refreshing = false;
+    if crate::server_updates::hold_photos().await {
+        return Ok(false);
+    }
     let began = Instant::now();
     let Some(mut permit) = db.photo_schedule().await? else {
         return Ok(false);
@@ -108,23 +151,27 @@ pub(crate) async fn produce(
         open.people = found?;
     }
     let mut created = false;
-    while permit.working < places
-        && let Some((file, actor, analysis)) = open.next(&permit.busy, &permit.running)
-    {
-        match crate::photo_submit::background(db, file, actor, analysis).await {
-            Ok(true) => {
-                open.served.insert(actor, Instant::now());
-                open.worked = true;
-                permit.busy.push(actor);
-                permit.working += 1;
-                created = true;
+    for backfill in [false, true] {
+        while permit.working < places
+            && let Some((file, actor, part)) = open.next(&permit.busy, &permit.running, backfill)
+        {
+            match crate::photo_submit::background(db, file, actor, part).await {
+                Ok(true) => {
+                    open.served.insert(actor, Instant::now());
+                    open.worked = true;
+                    permit.busy.push(actor);
+                    permit.working += 1;
+                    created = true;
+                }
+                Ok(false) => {}
+                Err(ApiError(code, _)) if matches!(code.as_u16(), 403 | 404 | 409 | 422) => {}
+                Err(error) => return Err(error),
             }
-            Ok(false) => {}
-            Err(ApiError(code, _)) if matches!(code.as_u16(), 403 | 404 | 409 | 422) => {}
-            Err(error) => return Err(error),
         }
-    }
-    if permit.working == 0 {
+        if backfill || permit.working >= places {
+            break;
+        }
+        // Even one free lane gets a chance to read a new video's clock.
         if open.failed_since.is_some_and(|at| at.elapsed() >= RETRY) {
             open.failed.clear();
             open.failed_since = None;
@@ -138,9 +185,9 @@ pub(crate) async fn produce(
                 open.failed.push(file);
                 open.failed_since.get_or_insert_with(Instant::now);
             }
-        } else {
-            open.capture_after = Uuid::nil();
+            break;
         }
+        open.capture_after = Uuid::nil();
     }
     Ok(created)
 }
@@ -148,9 +195,18 @@ pub(crate) async fn produce(
 #[test]
 fn people_take_turns_and_one_look_serves_many_photos() {
     let [a, b, c] = [1, 2, 3].map(Uuid::from_u128);
-    let photos = |ids: &[u128], analysis| -> Photos {
+    let photos = |ids: &[u128], analysis: bool| -> Photos {
         ids.iter()
-            .map(|id| (Uuid::from_u128(*id), analysis))
+            .map(|id| {
+                (
+                    Uuid::from_u128(*id),
+                    if analysis {
+                        Part::Analysis
+                    } else {
+                        Part::Preview
+                    },
+                )
+            })
             .collect()
     };
     let mut open = Open {
@@ -162,7 +218,7 @@ fn people_take_turns_and_one_look_serves_many_photos() {
         ..Open::default()
     };
     let mut take = |busy: &[Uuid]| {
-        let (file, actor, _) = open.next(busy, &[])?;
+        let (file, actor, _) = open.next(busy, &[], false)?;
         open.served.insert(actor, Instant::now());
         Some((file.as_u128(), open.used_up()))
     };
@@ -183,13 +239,13 @@ fn people_take_turns_and_one_look_serves_many_photos() {
         ],
         ..Open::default()
     };
-    let mut take = |busy: &[Uuid], running: &[(Uuid, bool)]| {
-        let (_, actor, _) = open.next(busy, running)?;
+    let mut take = |busy: &[Uuid], running: &[(Uuid, Part)]| {
+        let (_, actor, _) = open.next(busy, running, false)?;
         open.served.insert(actor, Instant::now());
         Some(actor)
     };
     assert_eq!(take(&[], &[]), Some(a));
-    assert_eq!(take(&[a], &[(a, false)]), Some(b));
+    assert_eq!(take(&[a], &[(a, Part::Preview)]), Some(b));
     assert_eq!(take(&[], &[]), Some(a));
     assert_eq!(take(&[], &[]), Some(b));
 }

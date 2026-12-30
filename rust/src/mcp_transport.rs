@@ -34,7 +34,8 @@ pub(crate) trait Authority: Send + Sync + 'static {
         Box::pin(async { Ok(()) })
     }
     fn start(&self, request: Value) -> BoxFuture<'_, Result<(), ApiError>>;
-    fn accept(&self, response: Value) -> BoxFuture<'_, Result<(), ApiError>>;
+    /// True only if this exact answer is now on the call's receipt.
+    fn accept(&self, response: Value) -> BoxFuture<'_, Result<bool, ApiError>>;
     /// What goes to the service in place of the client's message, if anything differs; asked after `start`.
     fn outgoing(&self, _payload: Value) -> BoxFuture<'_, Result<Option<Value>, ApiError>> {
         Box::pin(async { Ok(None) })
@@ -42,7 +43,7 @@ pub(crate) trait Authority: Send + Sync + 'static {
     /// Records a message of the service and says what of it the client gets.
     fn pass(&self, response: Value) -> BoxFuture<'_, Result<Passed, ApiError>> {
         let accepted = self.accept(response);
-        Box::pin(async move { accepted.await.map(|()| Passed::On) })
+        Box::pin(async move { accepted.await.map(|_| Passed::On) })
     }
     fn finish(&self) -> BoxFuture<'_, ()>;
     /// What the client hears if its call went out and the exchange then ends without an answer: the connection was
@@ -50,8 +51,7 @@ pub(crate) trait Authority: Send + Sync + 'static {
     fn unanswered(&self) -> Option<&'static str> {
         None
     }
-    /// Whether the service's own reason for a 400 or 403 goes back with it. Only to the person: it is foreign text,
-    /// and a refused call does not mark a run as one that has read something from outside.
+    /// Only the person may read a refusal without a receipt.
     fn tells_why(&self) -> bool {
         false
     }
@@ -82,11 +82,15 @@ pub(crate) struct Credential {
 
 pub(crate) const UNAVAILABLE: &str =
     "Lumen MCP-Verbindung nicht verfügbar oder nicht mehr freigegeben.";
+/// A service that is down, silent or too busy says nothing about the connection or anybody's permission.
+pub(crate) const AWAY: &str = "Der Dienst antwortet gerade nicht.";
 fn error(status: StatusCode) -> ApiError {
-    ApiError(status, UNAVAILABLE)
+    let away = status == StatusCode::TOO_MANY_REQUESTS || status.is_server_error();
+    ApiError(status, if away { AWAY } else { UNAVAILABLE })
 }
+/// It answered, but nothing that can be used: waiting does not help.
 fn upstream() -> ApiError {
-    error(StatusCode::BAD_GATEWAY)
+    ApiError(StatusCode::BAD_GATEWAY, UNAVAILABLE)
 }
 /// The exchange ended without an answer of the service.
 fn broken(authority: &dyn Authority, status: StatusCode) -> ApiError {
@@ -524,7 +528,7 @@ pub(crate) async fn relay(
             request.watched().send().await.map_err(|failed| {
                 // Nobody there: nothing went out.
                 if failed.is_connect() {
-                    upstream()
+                    error(StatusCode::BAD_GATEWAY)
                 } else {
                     broken(&*authority, StatusCode::BAD_GATEWAY)
                 }
@@ -566,12 +570,7 @@ async fn refusal(
         .as_str()
         .or_else(|| value["result"]["content"][0]["text"].as_str())?
         .trim();
-    (!text.is_empty()).then(|| {
-        format!(
-            "Der Dienst hat abgelehnt: {}",
-            text.chars().take(600).collect::<String>()
-        )
-    })
+    (!text.is_empty()).then(|| text.chars().take(600).collect())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -591,7 +590,20 @@ async fn response(
     }
     if [StatusCode::BAD_REQUEST, StatusCode::FORBIDDEN].contains(&status) {
         let told = if resources.authority.tells_why() {
-            refusal(&mut upstream_response, &mut watch, &known).await
+            refusal(&mut upstream_response, &mut watch, &known)
+                .await
+                .map(|words| format!("Der Dienst hat abgelehnt: {words}"))
+        } else if resources.authority.unanswered().is_some()
+            && let Some(rpc) = &back.rpc
+            && let Some(words) = refusal(&mut upstream_response, &mut watch, &known).await
+        {
+            let answer = framed(
+                rpc,
+                serde_json::json!({"result":{"isError":true,"content":[{"type":"text","text":words}]}}),
+            );
+            // A run reads the words only after the same receipt as for an isError answer.
+            let saved = watch.wait(resources.authority.accept(answer)).await;
+            matches!(saved, Ok(true)).then_some(words)
         } else {
             None
         };
@@ -781,10 +793,10 @@ mod tests {
         fn start(&self, _: Value) -> BoxFuture<'_, Result<(), ApiError>> {
             Box::pin(async { Ok(()) })
         }
-        fn accept(&self, _: Value) -> BoxFuture<'_, Result<(), ApiError>> {
+        fn accept(&self, _: Value) -> BoxFuture<'_, Result<bool, ApiError>> {
             Box::pin(async {
                 self.accepted.fetch_add(1, Ordering::SeqCst);
-                Ok(())
+                Ok(false)
             })
         }
         fn finish(&self) -> BoxFuture<'_, ()> {

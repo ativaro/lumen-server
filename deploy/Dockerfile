@@ -96,14 +96,19 @@ RUN /build/photo/env/bin/pip install --no-cache-dir --require-hashes -r /tmp/pip
 RUN /build/photo/env/bin/pip install --no-cache-dir --require-hashes --extra-index-url https://download.pytorch.org/whl/cpu -r /tmp/photo-export-requirements.txt
 COPY deploy/fetch_photo_models.py deploy/fetch_photo_edit_models.py deploy/convert_photo_edit.py /build/photo/deploy/
 COPY deploy/photo_edit_vendor /build/photo/deploy/photo_edit_vendor
-# Frozen prompt vectors from lumen-photo-ai prepare. Rebuilding an image does
-# not require the text encoder or depend on CPU-specific floating point results.
+# Keep the frozen prompt vectors from the full encoder. Only a source build
+# fetches the 1,129,469,657-byte text model to make the compact search files.
 COPY deploy/photo-models/siglip2.json /opt/photo-models/siglip2.json
-RUN python /build/photo/deploy/fetch_photo_models.py /opt/photo-models
 # Editing: BiRefNet_lite from its authors' ONNX file, and Real-ESRGAN's compact network with both of its checkpoints.
 RUN python /build/photo/deploy/fetch_photo_edit_models.py /opt/photo-edit-models && \
     /build/photo/env/bin/python /build/photo/deploy/convert_photo_edit.py /opt/photo-edit-models && \
     rm /opt/photo-edit-models/*.pth /opt/photo-edit-models/birefnet-lite-source.onnx
+
+RUN python /build/photo/deploy/fetch_photo_models.py /build/photo/inputs
+COPY --from=drive-tools /build/rust/photo-ai/target/release/lumen-photo-ai /usr/local/bin/lumen-photo-ai
+RUN lumen-photo-ai shrink /build/photo/inputs /opt/photo-search-models && \
+    mv /build/photo/inputs/*.dat /build/photo/inputs/siglip2-vision.onnx /opt/photo-models/ && \
+    rm /build/photo/inputs/text_model.onnx /build/photo/inputs/tokenizer.json
 
 # Published images do not convert per build: the stage above ran once, its result is kept as the fixed state
 # named in deploy/photo-models.sha256 and handed in as `--build-context photo-models=<folder>`, which takes
@@ -111,6 +116,7 @@ RUN python /build/photo/deploy/fetch_photo_edit_models.py /opt/photo-edit-models
 #   docker build --target photo-models-state --output <folder> -f deploy/Dockerfile .
 FROM scratch AS photo-models-state
 COPY --from=photo-models /opt/photo-models /opt/photo-models
+COPY --from=photo-models /opt/photo-search-models /opt/photo-search-models
 COPY --from=photo-models /opt/photo-edit-models /opt/photo-edit-models
 
 # R08: no Python ships. Debian 12 with the packages the programs need; Python only exists in build stages.
@@ -133,11 +139,13 @@ COPY --from=engine / /
 RUN useradd --uid 10001 --create-home lumen && mkdir /data /service-keys && chown lumen:lumen /data /service-keys && chmod 700 /service-keys
 COPY --from=memory-build --chown=10001:10001 /opt/lumen-memory /opt/lumen-memory
 COPY --from=photo-models /opt/photo-models /opt/photo-models
+COPY --from=photo-models /opt/photo-search-models /opt/photo-search-models
 COPY --from=photo-models /opt/photo-edit-models /opt/photo-edit-models
-# Check category and editing reference outputs in the final image. Editing must fit within the
+# Check category, search and editing reference outputs in the final image. Editing must fit within the
 # 6 GiB of address space an editing job has (rust/src/photo_codec.rs).
 RUN export ORT_DISABLE_TELEMETRY=1 LUMEN_ONNX_RUNTIME=/opt/onnxruntime/libonnxruntime.so.1.30.0 && \
-    lumen-photo-ai check /opt/photo-models && prlimit --as=6442450944 lumen-photo-ai check /opt/photo-edit-models
+    lumen-photo-ai check /opt/photo-models && lumen-photo-ai check /opt/photo-search-models && \
+    prlimit --as=6442450944 lumen-photo-ai check /opt/photo-edit-models
 COPY --from=photos-build /lumen-media /usr/local/bin/lumen-media
 # photo_raster.rs starts the image's codec programs by these paths, next to ImageMagick's convert.
 COPY --from=libraw-build /tmp/LibRaw-0.22.1/bin/dcraw_emu /tmp/LibRaw-0.22.1/bin/raw-identify /usr/bin/

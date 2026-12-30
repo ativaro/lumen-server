@@ -1,5 +1,7 @@
 """Lumen forwards a mail as the app's „Weiterleiten“ does: a draft with the original, its files and the signature."""
 import base64
+import time
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -10,6 +12,7 @@ import native_tool as rust_tools
 from database import connection
 from rust_tool_fixture import drive_tools as drive_tools, native_routines as native_routines, invoke, receipt, running
 from test_auth import account
+from test_due_work import held
 from test_inbox import SECRET, allowed_target
 from test_inbox_tasks import inbox_target as inbox_target
 from test_rust_api import auth, rust_server as rust_server
@@ -98,6 +101,31 @@ def test_her_words_stand_above_the_original_and_a_forward_needs_no_more_than_a_r
     with pytest.raises(HTTPException) as hidden:
         invoke(running(other, stranger), DRAFT, dict(forward=mail.ref, recipients=["x@example.test"]))
     assert hidden.value.status_code == 404
+
+
+def test_a_forward_waits_for_a_busy_mailbox_longer_than_a_short_tool_does(mail):
+    task = running(mail.client, mail.user)
+    arguments = dict(forward=mail.ref, recipients=["verwaltung@example.test"])
+    key = receipt(task, DRAFT, arguments)
+    with ThreadPoolExecutor() as pool:
+        with held("mail", mail.cfg["id"]):  # as long as a sync round may have it
+            made = pool.submit(rust_tools.execute, task, DRAFT, arguments, key)
+            time.sleep(13)
+        assert made.result()["created"]
+
+
+@modern
+@pytest.mark.parametrize("status", [400, 403])
+def test_only_the_person_sees_why_the_mailbox_refused_a_forward(box, gmail, status):
+    from test_rust_mcp_watch import LIMIT, UNAVAILABLE
+    gmail.add("a", "t1", 1)
+    reference = box.list()["messages"][0]["reference_id"]
+    gmail.limited, gmail.words = status, dict(error=dict(message=LIMIT))
+    page = box.get(f"/api/inbox/messages/{reference}/compose", mode="forward")
+    assert page.json()["detail"] == "Der Dienst hat abgelehnt: " + LIMIT, page.text
+    with pytest.raises(HTTPException) as told:
+        invoke(running(box.owner, box.user), DRAFT, dict(forward=reference, recipients=["kim@example.test"]))
+    assert told.value.detail == UNAVAILABLE
 
 
 @modern

@@ -46,15 +46,51 @@ def test_every_route_is_admin_only_and_needs_a_browser_session(isolated_database
         assert anonymous.request(method, path).status_code == 401, (method, path)
 
 
+def test_s3_without_an_update_service_survives_restart(isolated_database, rust_server, tmp_path):
+    from contextlib import closing
+    import boto3
+    from moto.server import ThreadedMotoServer
+    from test_rust_api import auth
+    from test_rust_server_updates import admin as owner
+
+    server = ThreadedMotoServer(ip_address="127.0.0.1", port=0, verbose=False)
+    server.start()
+    try:
+        host, port = server.get_host_and_port()
+        url = f"http://{host}:{port}"
+        with closing(boto3.client("s3", endpoint_url=url, region_name="us-east-1",
+                                 aws_access_key_id="test", aws_secret_access_key="fixture")) as s3:
+            s3.create_bucket(Bucket="archive")
+        rust_server.rust_env.update(LUMEN_DEPLOYMENT_MANAGER="helm", LUMEN_UPDATER_ADDRESS="",
+                                    LUMEN_UPDATER_SOCKET=str(tmp_path / "absent.sock"))
+        rust_server.rust_restart()
+        client, _ = owner()
+        headers = auth(client)
+        assert rust_server.get("/api/server-backup", headers=headers).json() == {"available": False}
+        payload = dict(name="Archive", kind="s3", endpoint=url + "/", bucket="archive",
+                       access_key="test", secret_key="fixture")
+        response = rust_server.post("/api/storage/targets", headers=headers, json=payload)
+        assert response.status_code == 200, response.text
+        identity = response.json()["id"]
+        path = "/api/storage/targets/" + identity
+        before = storage.target(identity)["config_cipher"]
+        assert url not in before
+        rust_server.rust_restart()
+        assert rust_server.get(path, headers=headers).json()["endpoint"] == url
+        assert rust_server.post(path + "/check", headers=headers, json={}).status_code == 200
+        assert storage.target(identity)["config_cipher"] == before
+    finally:
+        server.stop()
+
+
 def test_settings_shape_order_and_capacity(monkeypatch, tmp_path, isolated_database):
     client, user = admin(monkeypatch, tmp_path, roots=("second", "first"))
-    monkeypatch.setenv("LUMEN_STORAGE_S3_ORIGINS", " https://s3.example/ ,")
     state = client.get("/api/storage")
     assert state.status_code == 200, state.text
     body = state.json()
-    assert set(body) == {"targets", "classes", "roots", "origins", "external_only"}
+    assert set(body) == {"targets", "classes", "roots", "external_only"}
     assert body["roots"] == [{"id": "second", "name": "SECOND"}, {"id": "first", "name": "FIRST"}]
-    assert body["origins"] == ["https://s3.example"] and body["external_only"] is False
+    assert body["external_only"] is False
     targets = {t["id"]: t for t in body["targets"]}
     assert set(targets["local-data"]) == {"id", "name", "kind", "checked_at", "budget_bytes", "reserve_bytes",
                                           "reserve_percent", "encryption_enabled", "held", "files", "devices", "capacity"}
@@ -88,10 +124,12 @@ def test_texts_and_status_codes_match_the_python_router(monkeypatch, tmp_path, i
     assert post({"name": "x", "kind": "s3", "prefix": "bad prefix"}) == (422, INVALID)
     assert post({"name": "x", "kind": "filesystem", "root": "elsewhere"}) == (
         400, "Dieses Verzeichnis ist nicht für Lumen freigegeben.")
-    monkeypatch.setenv("LUMEN_STORAGE_S3_ORIGINS", "https://s3.example")
-    for endpoint in ("https://other.example", "https://s3.example/"):
+    for endpoint in ("", "s3.example", "file:///tmp", "http://user@example.org", "https://name:p@example.org",
+                     "https://@example.org", "https://example.org/dir", "https://example.org/bucket/..",
+                     "https://example.org?key", "https://example.org#part", "https://s3.example:65536",
+                     "https:///missing", "https://bad host", "https://host\\folder"):
         assert post({"name": "x", "kind": "s3", "endpoint": endpoint, "bucket": "bucket", "access_key": "a",
-                     "secret_key": "b"}) == (400, "Eine freigegebene S3-Adresse ohne Pfad ist erforderlich.")
+                     "secret_key": "b"}) == (400, "Gib die S3-Adresse mit https:// oder http:// ohne Zugangsdaten und Pfad ein.")
     for bucket, key in (("B", "a"), ("ok-bucket", "")):
         assert post({"name": "x", "kind": "s3", "endpoint": "https://s3.example", "bucket": bucket,
                      "access_key": key, "secret_key": "b"}) == (400, "Bucket und beide Zugangsschlüssel sind erforderlich.")

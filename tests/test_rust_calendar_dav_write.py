@@ -7,7 +7,7 @@ from icalendar import Calendar
 
 from test_calendar import dav_server as dav_server
 from test_rust_api import auth, rust_server as rust_server
-from test_rust_calendar_remote import calendar_account as calendar_account
+from test_rust_calendar_remote import calendar_account as calendar_account, initial_read
 
 
 @pytest.fixture(autouse=True)
@@ -72,6 +72,9 @@ def test_a_new_password_keeps_an_open_proposal_and_another_login_does_not(calend
     change = {"title": details["title"], "revision": current["revision"], "target_id": details["target_id"],
               "path": details["path"], "username": login or details["username"], "password": peer["cfg"]["password"]}
     rust_server.patch(path, headers=auth(owner), json=change).raise_for_status()
+    # The first read after the new sign-in holds the calendar; an approval does not wait for it.
+    if not login:
+        initial_read(rust_server, owner, saved["id"])
     approved = rust_server.post("/api/calendar/proposals/" + prepared.json()["id"] + "/approve", headers=auth(owner))
     assert approved.status_code == (409 if login else 200), approved.text
     assert len(peer["writes"]) == (0 if login else 1)

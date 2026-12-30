@@ -3,13 +3,13 @@ import { Clock, Plus } from "lucide-react";
 import type { Entry } from "./code-library";
 import { api, stateLabel } from "./api";
 import { AutomationBudget } from "./automation-budget";
-import { tr, locale } from "./i18n";
+import { tr } from "./i18n";
 import { Empty, PageTitle } from "./ui";
 import { RoutineDetail } from "./routine-detail";
 import { RoutineEditor } from "./routine-editor";
 import { useChats, watchText } from "./routine-chat";
 import { isWake, Wakes } from "./routine-wakes";
-import { cronText, routineTime, routineZone } from "./routine-words";
+import { cronText, plannedTime, routineTime, routineZone } from "./routine-words";
 
 export type Action = (fn: () => Promise<unknown>) => Promise<void>;
 export type Routine = {
@@ -24,16 +24,26 @@ export type Routine = {
   code_entry_id?: string | null; event_key: boolean;
   event_last?: { at: string; event: string; outcome: string } | null; last_run?: { state: string; waits_for_part?: boolean; created: string } | null;
   /** "lumen": a wake Lumen set for itself in the conversation `wake_conversation`; otherwise set up by the person. */
-  origin?: string; wake_conversation?: string | null; once?: boolean; until?: string | null;
+  origin?: string; wake_conversation?: string | null; once?: boolean; ended?: string | null; until?: string | null;
   /** What a wake waits for: a computer or a command; `name` is empty for Lumen's own computer. */
   awaits?: { name: string } | null;
   /** Set after Lumen read content that is not the person's; `edited`: Lumen changed the text after setting it; `pending`: events waiting for the end of the quiet time. */
   after_foreign?: boolean; edited?: string | null; pending?: unknown[];
   /** „Erst nachsehen“: the command that runs before a start by the clock, whether it runs now, whether what it found
    *  waits for its start (budget, a run still under way), and what it last found. */
-  check_command?: string; looking?: boolean; waiting?: boolean;
-  check_last?: { at: string; outcome: "news" | "nothing" | "failed"; reason?: string } | null;
+  check_command?: string; check_claim?: string; looking?: boolean; waiting?: boolean;
+  check_last?: { at: string; outcome: "news" | "nothing" | "failed"; reason?: string; open?: string; missing?: string; partial?: string; found?: boolean } | null;
 };
+
+export function CheckCommand({ routine }: { routine: Routine }) {
+  return <>
+    <p>{tr("Soll gelten:")} {routine.check_claim}</p>
+    <details>
+      <summary>{tr("Befehl anzeigen")}</summary>
+      <pre className="routine-wake-check">{routine.check_command}</pre>
+    </details>
+  </>;
+}
 
 /** When Lumen last looked before a start, and what came of it; empty for a routine that does not. */
 export function lookText(routine: Routine): string {
@@ -41,9 +51,16 @@ export function lookText(routine: Routine): string {
   if (!routine.check_command) return "";
   const last = routine.check_last;
   if (!last) return tr("Noch nicht nachgesehen.");
+  if (routine.check_claim) {
+    const status = last.outcome === "failed" ? tr("konnte nicht nachsehen:") + " " + tr(last.reason)
+      : last.outcome === "news" ? tr("es fehlt:") + " " + last.missing + (last.partial ? " (" + tr(last.partial) + ")" : "") : tr("nichts fehlt");
+    return tr("Zuletzt nachgesehen:") + " " + routineTime(last.at) + " · " + status
+      + (last.found === false ? " · " + tr("Hat noch nie etwas Fehlendes gefunden.") : "")
+      + (routine.waiting ? " " + tr("Der Lauf startet später.") : "");
+  }
   const found = last.outcome === "failed" ? tr("Nachsehen ging nicht:") + " " + tr(last.reason)
     : tr(last.outcome === "news" ? "Es gab etwas Neues." : "Nichts Neues.");
-  return tr("Zuletzt nachgesehen:") + " " + new Date(last.at).toLocaleString(locale()) + " · " + found
+  return tr("Zuletzt nachgesehen:") + " " + routineTime(last.at) + " · " + found
     + (routine.waiting ? " " + tr("Der Lauf startet später.") : "");
 }
 
@@ -167,11 +184,11 @@ export function Routines({ canCreate, action, openCode, openConversation, ask, o
                     return (
                       <tr key={r.id}>
                         <th scope="row">{r.name}{r.project_error && <small role="status">{tr(r.project_error)}</small>}</th>
-                        <td>{start}<small>{detail}</small>{r.check_command && <small><code className="routine-wake-check">{r.check_command}</code></small>}</td>
+                        <td>{start}<small>{detail}</small>{r.check_command && <small>{r.check_claim ? tr("Soll gelten:") + " " + r.check_claim : <code className="routine-wake-check">{r.check_command}</code>}</small>}</td>
                         <td>
                           {event ? tr(eventOutcomes[event.outcome] || event.outcome) : r.last_run ? tr(stateLabel(r.last_run)) : tr(isEvent(r) ? "Noch kein Ereignis" : "Noch kein Lauf")}
-                          <small>{event ? new Date(event.at).toLocaleString(locale()) : r.last_run ? new Date(r.last_run.created).toLocaleString(locale())
-                            : ""}{!isEvent(r) && !onNews(r) && r.enabled && !r.schedule_invalid && r.next_run ? (r.last_run ? " · " : "") + tr("Nächster Lauf: ") + routineTime(r.next_run, r.timezone) : ""}</small>
+                          <small>{event ? routineTime(event.at) : r.last_run ? routineTime(r.last_run.created)
+                            : ""}{!isEvent(r) && !onNews(r) && r.enabled && !r.schedule_invalid && r.next_run ? (r.last_run ? " · " : "") + plannedTime(r.next_run, "Nächster Lauf:", r.timezone) : ""}</small>
                         </td>
                         <td><span className="routine-status" data-on={r.enabled && !waiting && !r.schedule_invalid}>{tr(waiting ? "Nicht verbunden" : r.enabled && r.schedule_invalid ? "Zeitplan ungültig – bitte korrigieren" : r.enabled ? (isEvent(r) ? "Aktiv · wartet" : "Aktiv") : "Pausiert")}</span></td>
                         <td>

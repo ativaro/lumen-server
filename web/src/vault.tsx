@@ -18,7 +18,7 @@ import {
 } from "lucide-react";
 import { api } from "./api";
 import { wordsOf } from "./chat-words";
-import { tr, locale } from "./i18n";
+import { counted, tr, locale } from "./i18n";
 import { InChat } from "./chat-links";
 import { PageTitle } from "./ui";
 import {
@@ -1066,7 +1066,7 @@ export function VaultBrowser({
             <span>
               <LockKeyhole size={16} />
               {tr(shared ? "Gemeinsamer Tresor" : "Persönlicher Tresor")} ·{" "}
-              {entries.filter((e) => !e.trash).length} {tr("Einträge")}
+              {counted(entries.filter((e) => !e.trash).length, "1 Eintrag", "{0} Einträge")}
             </span>
             <small>
               {tr("Sperrt beim Verlassen und nach 5 Minuten Inaktivität.")}

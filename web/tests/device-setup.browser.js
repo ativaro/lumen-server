@@ -33,6 +33,12 @@ async page=>{
  await page.evaluate(()=>document.querySelectorAll('details').forEach(d=>d.open=true));
  const width=await page.evaluate(()=>document.documentElement.scrollWidth);
  if(width>390)throw Error(`Sideways scrolling at 390 px: ${width}`);
+ for(const status of ['ready','configured']){
+  await page.goto(fixture+'?own&page&'+status);
+  await page.getByRole('heading',{name:'3. Browser neu starten'}).waitFor();
+  await page.waitForLoadState('networkidle');
+  if(/Konto|Einrichtungslink/.test(await page.locator('main').innerText()))throw Error('Account setup advice on a configured server');
+ }
  // With a public certificate neither the link nor the page appears.
  await page.goto(fixture);await page.getByRole('heading',{name:'Anmeldung'}).waitFor();await page.waitForLoadState('networkidle');
  if(await link.count())throw Error('Link shown with a public certificate');

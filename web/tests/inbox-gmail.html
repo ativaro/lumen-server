@@ -17,7 +17,7 @@ let draft=null;
 window.fetch=async(input,init={})=>{const url=new URL(input,location.origin),p=url.pathname,method=init.method||'GET';
  window.calls.push(method+' '+p+url.search);
  if(method!=='GET')window.posted.push({path:p,body:init.body?JSON.parse(init.body):null});
- if(p==='/api/inbox/accounts/service'){const body=JSON.parse(init.body);accounts=[{...body,service_id:body.service_id,preferences:{},revision:1}];return Response.json(accounts[0]);}
+ if(p==='/api/inbox/accounts/service'){const body=JSON.parse(init.body);accounts=[{...body,read_check:{state:'ok',count:6},service_id:body.service_id,preferences:{},revision:1}];return Response.json(accounts[0]);}
  if(p==='/api/inbox/accounts')return Response.json(accounts);
  if(p==='/api/services/directory')return Response.json({redirect:'https://lumen.test/api/services/mcp/oauth/callback',may_allow:false,entries:[]});
  if(p==='/api/services/mcp')return Response.json([{id:'service-1',title:'Gmail',enabled:true},{id:'service-2',title:'Abgeschaltet',enabled:false}]);
@@ -44,6 +44,7 @@ window.fetch=async(input,init={})=>{const url=new URL(input,location.origin),p=u
  if(p.endsWith('/analyses'))return Response.json([]);
  if(p.endsWith('/thread'))return Response.json({items:p.includes('mail-0/')?[rows[0],{...rows[1],reference_id:'sent-1',folder:'U0VOVA',sender:'post@example.test',sent:'2026-12-23T11:00:00Z'}]:[],truncated:false,coverage:'complete',hidden:0});
  if(p.endsWith('/sender'))return Response.json({sender:null,provider:true});
+ if(p==='/api/inbox/messages/ahead')return Response.json({messages:url.searchParams.get('ids').split(',').map(id=>full(rows.find(r=>r.reference_id===id)))});
  if(p.startsWith('/api/inbox/messages/'))return Response.json(full(rows.find(r=>p.endsWith(r.reference_id))||rows[0]));
  if(p==='/api/inbox/labels')return Response.json({items:[]});
  if(p==='/api/inbox/chat')return Response.json(null);

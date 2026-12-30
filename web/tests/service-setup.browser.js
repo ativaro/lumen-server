@@ -15,10 +15,10 @@ async (page, screenshot) => {
   const words = {
     de: {add: "Konto hinzufügen", address: "E-Mail-Adresse", connect: "Google-Konto verbinden", allow: "Adressen erlauben", begin: "Anmeldung beginnen",
       next: "Erledigt, weiter", step: "Schritt 1 von 6", redirect: "Rücksprungadresse", id: "Kennung (Client-ID)", secret: "Geheimnis (Client-Secret), falls der Dienst eines ausgibt",
-      own: "Mit dieser Kennung anmelden", sign: "Jetzt anmelden", done: "Gmail-Postfach verbunden.", kind: "Gmail über einen Dienstzugang", tools: "alle Werkzeuge"},
+      own: "Mit dieser Kennung anmelden", sign: "Jetzt anmelden", done: "Verbunden. 3 Mails gefunden.", kind: "Gmail über einen Dienstzugang", tools: "alle Werkzeuge"},
     en: {add: "Add account", address: "Email address", connect: "Connect Google account", allow: "Allow addresses", begin: "Start sign-in",
       next: "Done, next", step: "Step 1 of 6", redirect: "Redirect URI", id: "Client ID", secret: "Client secret, if the service issues one",
-      own: "Sign in with this client ID", sign: "Sign in now", done: "Gmail mailbox connected.", kind: "Gmail through a service connection", tools: "all tools"},
+      own: "Sign in with this client ID", sign: "Sign in now", done: "Connected. Found 3 emails.", kind: "Gmail through a service connection", tools: "all tools"},
   };
   const redirect = "https://lumen.example/api/services/mcp/oauth/callback";
   const guide = () => page.locator(".service-setup");
@@ -54,13 +54,22 @@ async (page, screenshot) => {
       && saved.scopes.join() === "https://www.googleapis.com/auth/gmail.modify", "a connection for the apps alone, with the entry's rights: " + JSON.stringify(saved));
     assert(await guide().locator("input").count() === 0, "no fields before the last step");
     await shot(label + "-step1");
-    await button(w.next).click(); await button(w.next).click();
+    await button(w.next).click();
+    assert(await guide().locator('input[readonly]').inputValue()==='Lumen','A copy field for the project name');
+    await button(w.next).click();
     assert(await guide().getByLabel(w.redirect, {exact: true}).inputValue() === redirect, "the redirect address to copy");
+    const fields=await guide().locator('input[readonly]').evaluateAll(inputs=>inputs.map(el=>el.value));
+    for(const value of ['Lumen',redirect,'Gmail API','gmailmcp.googleapis.com',...saved.scopes])
+      assert(fields.includes(value),'Missing Google copy field '+value);
+    assert(await guide().getByRole('button',{name:lang==='de'?'Kopieren':'Copy',exact:true}).count()===fields.length,'Each value has a copy button');
     await shot(label + "-step3");
     for (let i = 0; i < 3; i++) await button(w.next).click();
     assert(await button(w.next).count() === 0, "the last step ends at the fields");
     await guide().getByLabel(w.id, {exact: true}).fill("synthetic-client.apps.example");
+    const pending=lang==="de"?"Der geheime Clientschlüssel fehlt noch.":"The client secret is still missing.";
+    assert((await guide().innerText()).includes(pending),"Only the client secret is missing");
     await guide().getByLabel(w.secret, {exact: true}).fill("synthetic-client-secret");
+    assert(!(await guide().innerText()).includes(pending),"The client secret is present");
     await shot(label + "-fields");
     await button(w.own).click();
     await guide().getByRole("link", {name: w.sign}).waitFor();
@@ -94,7 +103,7 @@ async (page, screenshot) => {
   await button(words.de.begin).click();
   await button("Mit der Kennung aus „Google Mail“ anmelden").click();
   await signInAndApprove(words.de);
-  await page.getByText("Google Kontakte ist verbunden.", {exact: true}).waitFor();
+  await page.getByText("Verbunden. Abruf gelungen.", {exact: true}).waitFor();
   const contacts = await state(() => ({chosen: window.fixture.preferences.contact_service_id, saved: window.fixture.connections[2].id, count: window.fixture.connections.length}));
   assert(contacts.chosen === contacts.saved && contacts.count === 3, "contacts chosen and saved: " + JSON.stringify(contacts));
   const select = page.getByLabel("Google-Kontakte beim Schreiben", {exact: true});
@@ -147,7 +156,7 @@ async (page, screenshot) => {
   await page.getByRole("button", {name: "Beispieldienst verbinden", exact: true}).click();
   await button("Anmeldung beginnen").click();
   await signInAndApprove(words.de);
-  await page.getByText("Beispieldienst ist verbunden.", {exact: true}).waitFor();
+  await page.getByText(/Werkzeugliste erreichbar/).first().waitFor();
   assert(await state(() => window.fixture.connections.length) === 1, "picked up, not made twice");
   assert(await state(() => window.fixture.connections[0].allow_tools) === true, "a connection for tasks");
   await page.getByText("Werkzeugzugriff aktiviert", {exact: false}).waitFor();
@@ -156,7 +165,7 @@ async (page, screenshot) => {
   // The list says so and offers no second setup.
   await page.getByRole("button", {name: "Verbindung hinzufügen", exact: true}).click();
   const row = page.locator(".service-list .list-row").filter({hasText: "Beispieldienst"});
-  await row.getByText("Verbunden", {exact: true}).waitFor();
+  await row.getByText("Zugang gespeichert", {exact: true}).waitFor();
   assert(await row.getByRole("button").count() === 0, "no second setup from the list");
   await state(() => { document.documentElement.dataset.theme = "midnight"; });
   await row.scrollIntoViewIfNeeded();
@@ -242,12 +251,12 @@ async (page, screenshot) => {
     await button("Weiter").click();
     await key.fill("synthetic-key");
     await key.press("Enter");
-    await page.getByText("Home Assistant ist verbunden.", {exact: true}).waitFor();
+    await page.getByText(/Werkzeugliste erreichbar/).first().waitFor();
     const all = await connections();
     assert(all.length === 1 && all[0].allow_tools === true && all[0].revision === 3 && all[0].headers.Authorization === "Bearer synthetic-key"
       && all[0].entry === "home-assistant", "the same connection, now with tools: " + JSON.stringify(all));
     await page.getByRole("button", {name: "Verbindung hinzufügen", exact: true}).click();
-    await page.locator(".service-list .list-row").filter({hasText: "Home Assistant"}).getByText("Verbunden", {exact: true}).waitFor();
+    await page.locator(".service-list .list-row").filter({hasText: "Home Assistant"}).getByText("Zugang gespeichert", {exact: true}).waitFor();
   }
 
   // Unencrypted in the own network: allowed by the administrator as such, and by the person before the key.
@@ -261,7 +270,7 @@ async (page, screenshot) => {
   await shot("de-midnight-1440-unencrypted");
   await guide().getByRole("checkbox").check();
   await button("Verbinden").click();
-  await page.getByText("n8n ist verbunden.", {exact: true}).waitFor();
+  await page.getByText(/Werkzeugliste erreichbar/).first().waitFor();
   const plainly = await state(() => ({saved: window.fixture.connections[0], origin: window.fixture.posted.find(p => p.path === "/services/origins").body}));
   assert(plainly.saved.url === "http://192.0.2.7:5678/mcp-server/http" && plainly.saved.allow_plaintext === true
     && plainly.origin.allow_plaintext === true, "kept as unencrypted: " + JSON.stringify(plainly));
@@ -272,7 +281,7 @@ async (page, screenshot) => {
   await guide().getByLabel("API-Token", {exact: true}).fill("synthetic-key");
   await shot("de-glass-390-zapier");
   await button("Verbinden").click();
-  await page.getByText("Zapier ist verbunden.", {exact: true}).waitFor();
+  await page.getByText(/Werkzeugliste erreichbar/).first().waitFor();
   assert((await connections())[0].url === "https://mcp.zapier.com/api/v1/connect", "the entry's address");
 
   // The own address with a sign-in: only https.
@@ -287,7 +296,7 @@ async (page, screenshot) => {
   await shot("de-glass-1440-own-gitlab");
   await button("Anmeldung beginnen").click();
   await signInAndApprove(words.de);
-  await page.getByText("GitLab auf eigenem Server ist verbunden.", {exact: true}).waitFor();
+  await page.getByText(/Werkzeugliste erreichbar/).first().waitFor();
   const own = (await connections())[0];
   assert(own.url === "https://gitlab.example/api/v4/mcp" && own.entry === "gitlab-own" && own.allow_tools === true, JSON.stringify(own));
 
@@ -302,7 +311,7 @@ async (page, screenshot) => {
   await guide().getByLabel("Geheimnis (Client-Secret), falls der Dienst eines ausgibt", {exact: true}).fill("synthetic-client-secret");
   await button("Mit dieser Kennung anmelden").click();
   await signInAndApprove(words.de);
-  await page.getByText("GitHub ist verbunden.", {exact: true}).waitFor();
+  await page.getByText(/Werkzeugliste erreichbar/).first().waitFor();
   const started = await state(() => window.fixture.posted.filter(p => p.path.endsWith("/oauth")).at(-1).body);
   assert(started.token_auth === "client_secret_post", "the entry's way goes with the client");
 

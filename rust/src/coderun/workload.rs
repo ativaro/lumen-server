@@ -59,10 +59,11 @@ impl Job {
     }
 }
 
-fn companions(path: &Path) -> [PathBuf; 2] {
+fn companions(path: &Path) -> [PathBuf; 3] {
     [
         path.with_extension("receipt.json"),
         path.with_extension("job.json"),
+        path.with_extension("unanswered"),
     ]
 }
 
@@ -341,6 +342,9 @@ impl Jobs {
         ]);
         if offline {
             environment.push(("LUMEN_CODE_OFFLINE", "1".to_owned()));
+            if state.policy["transient"] == true {
+                environment.push(("LUMEN_CODE_TRANSIENT", "1".to_owned()));
+            }
         }
         let environment: Vec<_> = environment
             .into_iter()

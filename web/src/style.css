@@ -18,6 +18,30 @@ textarea,
 select {
   font: inherit;
 }
+/* Safari draws a select field its own way (its own box, arrow and size) whatever the style sheet says, so the page draws it
+   itself, in every browser. The arrow and its room hold against a later `background:` or `padding:` of the place. */
+select:not([multiple], [size]) {
+  appearance: none;
+  padding-inline-end: 24px !important;
+  /* A thin „v“ of two strokes. */
+  background-image: linear-gradient(45deg, transparent calc(50% - 0.8px), var(--muted) calc(50% - 0.8px) calc(50% + 0.8px), transparent calc(50% + 0.8px)),
+    linear-gradient(135deg, transparent calc(50% - 0.8px), var(--muted) calc(50% - 0.8px) calc(50% + 0.8px), transparent calc(50% + 0.8px)) !important;
+  background-position: right 12px top 50%, right 7px top 50% !important;
+  background-size: 5px 5px !important;
+  background-repeat: no-repeat !important;
+}
+/* Drawn by the page, a locked field has to look locked by the page too. Without weight, so that a field a place hides
+   (the month jump on a phone) stays hidden. */
+:where(select:disabled) {
+  opacity: 0.5;
+}
+/* Safari on an iPhone zooms into a field with letters below 16 px as soon as it gets the cursor. Where a finger types,
+   every field therefore has 16 px; the titles that are bigger keep their size. */
+@media (pointer: coarse) {
+  :is(input, textarea, select, [contenteditable="true"]):not(.title-input, .audio-title, .lc-block-name input, .li-event-title input, .lpt-title textarea) {
+    font-size: 16px !important;
+  }
+}
 button,
 a,
 input,
@@ -2474,7 +2498,7 @@ option {
     margin: 0;
   }
   .nav-tools .language-switch {
-    max-width: 78px;
+    max-width: 92px;
     padding-inline: 5px;
   }
 }

@@ -218,6 +218,10 @@
 .panorama .ch-page .ch-asking button { flex-shrink: 0; min-height: 32px; padding: 2px 12px; border: 1px solid var(--line); border-radius: 16px; background: transparent; color: var(--text); font-size: 13px; }
 .panorama .ch-page .ch-asking button[aria-pressed=true] { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 22%, transparent); }
 .ch-lumen { flex-shrink: 0; align-self: flex-start; width: min(100%, 600px); margin-top: 8px; padding: 4px 12px; border: 1px dashed color-mix(in srgb, var(--accent) 55%, var(--line)); border-radius: var(--radius); background: var(--window); overflow-wrap: anywhere; }
+/* As on the conversation page, the box around an answer gives its tables their width. A new query container has no height in
+   WebKit for one layout pass: with the words set anew at the end of a run, the history moved her up. */
+.ch-lumen, .ch-turn { container-type: inline-size; }
+.ch-lumen .answer-cards, .ch-turn .answer-cards { container-type: normal; }
 .ch-lumen > summary { display: flex; align-items: center; gap: 8px; min-height: 32px; list-style: none; cursor: pointer; }
 .ch-lumen > summary::-webkit-details-marker { display: none; }
 .ch-lumen > summary small { margin-left: auto; color: var(--muted); }
@@ -339,7 +343,11 @@
   .ch-head { gap: 8px; padding: 6px 8px; }
   /* As in the click draft on a phone: no face beside the name. */
   .ch-head .ch-face { display: none; }
-  .ch-stream { padding: 4px 8px 12px; }
+  .ch-stage { overflow-y: auto; }
+  .ch-stage > :not(.ch-stream) { flex-shrink: 0; }
+  .ch-stream { padding: 4px 8px 12px; min-height: 5em; }
+  .ch-page { line-height: 1.55; }
+  .panorama .ch-title h2 { line-height: 1.3; }
   .ch-pins summary { padding: 0 12px; }
   .ch-message { max-width: 92%; }
   .ch-composer { padding: 8px; }

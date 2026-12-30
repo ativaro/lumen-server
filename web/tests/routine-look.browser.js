@@ -9,7 +9,7 @@ async (page, screenshot) => {
   const wake={...routine,id:'60000000-0000-4000-8000-000000000001',name:'Freie Termine',prompt:'Sag Bescheid, sobald ein Termin frei ist.',origin:'lumen',wake_conversation:'70000000-0000-4000-8000-000000000001',once:false,until:null,check_command:'seite=$(curl -fsS https://example.org/termine) && { echo "$seite" | grep -i frei; [ $? -le 1 ]; }',check_last:{at:'2026-12-27T08:30:00Z',outcome:'nothing'}};
   const later={...wake,id:'60000000-0000-4000-8000-000000000002',name:'Wartende Termine',check_last:{at:'2026-12-27T08:45:00Z',outcome:'news'},waiting:true};
   const notice={id:7,title:'„Preis beobachten“ kann nicht nachsehen',body:'Der Befehl endete mit Fehler 6.\ncurl: (6) Could not resolve host: example.org',created:'2026-12-27T08:15:00Z',updated:'2026-12-27T08:15:00Z',read:false,archived:false,resolved:false,state_revision:1,kind:'problem',attention:true,proactive:false,snoozed_until:null,task_id:null,origin:{kind:'routine',id:routine.id},source_key:'routine.check:'+routine.id+':2026-12-27T08:15:00Z'};
-  let language='de',history=[];
+  let language='de',appearance='glass',history=[];
   const rows=[routine,wake,later];
   page.on('pageerror',e=>errors.push(e.message));
   await page.route('**/api/**',async route=>{
@@ -36,7 +36,7 @@ async (page, screenshot) => {
     if(path==='/api/notifications/delivery')return send({quiet_from:22,quiet_until:7,timezone:'Europe/Zurich'});
     if(path==='/api/me')return send({user:{id:'40000000-0000-4000-8000-000000000001',name:'QA',csrf:'synthetic',admin:false},can_create:true});
     if(path==='/api/health')return send({worker:true});
-    if(path==='/api/sync-preferences')return send({profile:{language,appearance:'glass'},enabled:false,revision:0});
+    if(path==='/api/sync-preferences')return send({profile:{language,appearance},enabled:false,revision:0});
     if(path==='/api/notifications/feed')return send({items:[notice],next:null});
     if(path==='/api/events/stream')return route.fulfill({contentType:'text/event-stream',body:': fixture\n\n'});
     if(path==='/api/code-library'||path==='/api/conversations'||path==='/api/project-collections')return send({items:[],next:null});
@@ -111,6 +111,37 @@ async (page, screenshot) => {
   await look.locator('summary').click();
   assert((await look.innerText()).includes('So startet die Routine nur, wenn es wirklich etwas zu tun gibt.'),'No everyday sentence: '+await look.innerText());
   await shots('neu',look);
+  const claim='Der Wochenbericht liegt vor.',check="lumen-tool lumen_notes_search '{}'";
+  Object.assign(routine,{check_command:check,check_claim:claim,check_last:{at:'2026-12-27T09:15:00Z',outcome:'nothing',found:false}});
+  await page.goto(origin+'/?app=routines');
+  await main.getByRole('table').getByRole('button',{name:'Öffnen'}).click();
+  const section=main.getByRole('region',{name:'VORHER NACHSEHEN'});
+  await section.waitFor();
+  assert((await section.innerText()).includes('Soll gelten: '+claim)&&!(await section.innerText()).includes(check),'Show the claim first, as the goal: '+await section.innerText());
+  await main.getByText('Hat noch nie etwas Fehlendes gefunden.',{exact:false}).waitFor();
+  await shots('nachgeprueft',section);
+  await section.locator('summary').click();
+  assert((await section.innerText()).includes(check),'The command can be read');
+  await main.getByRole('button',{name:'Bearbeiten'}).click();
+  const statement=main.getByLabel('Was gilt, wenn nichts fehlt?',{exact:false});
+  assert(await statement.inputValue()===claim,'The editor has the claim');
+  await statement.fill('Der neue Wochenbericht liegt vor.');
+  await main.getByRole('button',{name:'Speichern und aktivieren'}).click();
+  await main.getByRole('button',{name:'Fertig, zur Routine'}).click();
+  assert(puts.at(-1).check_claim==='Der neue Wochenbericht liegt vor.'&&puts.at(-1).check_command===check,'Save both fields together');
+  await page.goto(origin+'/?app=routines');
+  await main.getByRole('table').getByText('Soll gelten: Der neue Wochenbericht liegt vor.',{exact:true}).waitFor();
+  routine.check_last={at:'2026-12-27T09:26:00Z',outcome:'news',found:true,missing:'KW 52',open:'KW 52',partial:'Nicht alles konnte gelesen werden.'};
+  history=[{...history[0],state:'completed',error:'',engine_trace:{},result:'Gespeichert.\nDer neue Wochenbericht liegt vor.\nVorher fehlte: KW 51, KW 52 · Danach: es fehlt: KW 52 · 27.12.2026 09:26 UTC'}];
+  for(appearance of ['atelier','graphite']){
+    await page.evaluate(value=>localStorage.setItem('lumen-appearance',value),appearance);
+    await page.goto(origin+'/?app=routines');
+    await main.getByRole('table').getByRole('button',{name:'Öffnen'}).click();
+    await main.getByText('Vorher fehlte: KW 51, KW 52',{exact:false}).waitFor();
+    assert(!(await main.innerText()).includes('Hat noch nie etwas Fehlendes gefunden.'),'A positive first observation clears the note');
+    await main.getByText('es fehlt: KW 52 (Nicht alles konnte gelesen werden.)',{exact:false}).first().waitFor();
+    await shots('nachgeprueft-'+appearance);
+  }
   // The link lands at the quiet time itself.
   await page.goto(origin+'/?app=home&section=quiet');
   await page.locator('#watch-quiet').waitFor();
@@ -124,6 +155,15 @@ async (page, screenshot) => {
   const card=await main.locator('.notification-card').innerText();
   assert(card.includes('The command ended with error 6.')&&card.includes('curl: (6) Could not resolve host: example.org'),'Notice in English: '+card);
   await shots('mitteilung');
+  routine.check_last={at:'2026-12-27T09:30:00Z',outcome:'failed',reason:'Nicht alles konnte gelesen werden.',found:false};
+  history=[];
+  await page.goto(origin+'/?app=routines');
+  await main.getByRole('table').getByRole('button',{name:'Open'}).click();
+  await main.getByText('couldn’t check: Not everything could be read.',{exact:false}).waitFor();
+  await main.getByText('Should be true: Der neue Wochenbericht liegt vor.',{exact:false}).first().waitFor();
+  await main.getByText('This check has never found anything missing.',{exact:false}).waitFor();
+  await main.getByText('Show command',{exact:true}).waitFor();
+  await shots('checked-en');
   assert(!errors.length,'No page errors: '+errors.join('; '));
   return 'looked, forced, edited';
 }

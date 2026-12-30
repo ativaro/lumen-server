@@ -136,7 +136,7 @@ impl Reading {
     }
 }
 
-impl S3<'_> {
+impl ResticRepo<'_> {
     pub(super) async fn stored_objects(&self) -> Result<Stored> {
         #[derive(Deserialize)]
         struct Found {
@@ -556,7 +556,7 @@ mod tests {
         );
         fs::write(rt.root.join("found"), answer).unwrap();
         fs::write(rt.root.join("restic"), "#!/bin/sh\ncat found\n").unwrap();
-        let repo = S3::new(&rt, &sheet).unwrap();
+        let repo = ResticRepo::new(&rt, &sheet).unwrap();
         let stored = repo.stored_objects().await.unwrap();
         assert_eq!(stored["objects/t/d/k"], (id, 3));
         fs::remove_dir_all(&rt.root).unwrap();
@@ -762,7 +762,7 @@ mod repository_tests {
             std::env::temp_dir().join(format!("lumen-repo-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&repository);
         let (rt, mut sheet) = server(name, &repository, &restic, limit);
-        let repo = S3::new(&rt, &sheet).unwrap();
+        let repo = ResticRepo::new(&rt, &sheet).unwrap();
         repo.restic(&["init"]).await.unwrap();
         let identity = repo.identity().await.unwrap();
         drop(repo);
@@ -771,7 +771,7 @@ mod repository_tests {
     }
 
     async fn night(rt: &Runtime, sheet: &Sheet) -> Result<Value> {
-        S3::new(rt, sheet)?.save_server(true).await
+        ResticRepo::new(rt, sheet)?.save_server(true).await
     }
 
     fn asked(rt: &Runtime) -> Vec<String> {
@@ -839,13 +839,17 @@ mod repository_tests {
         let saved = night(&rt, &sheet).await.unwrap();
         assert_eq!(saved["missing"], json!([]));
         assert_eq!(saved["left"], json!(["apns", "proton"]));
-        let listed = S3::new(&rt, &sheet).unwrap().stands().await.unwrap();
+        let listed = ResticRepo::new(&rt, &sheet)
+            .unwrap()
+            .stands()
+            .await
+            .unwrap();
         assert_eq!(listed[0]["left"], json!(["apns", "proton"]));
         // The files outside count towards what a restore brings back.
         assert!(listed[0]["size"].as_u64().unwrap() > 4_900_000, "{listed}");
         assert_eq!(asked(&rt).len(), 6);
         assert!(!rt.backup_dir().join("work").exists());
-        let rows = S3::new(&rt, &sheet).unwrap().rows().await.unwrap();
+        let rows = ResticRepo::new(&rt, &sheet).unwrap().rows().await.unwrap();
         let portions: Vec<&Value> = rows
             .iter()
             .filter(|r| tag(r, "part:") == Some(PART))
@@ -861,7 +865,7 @@ mod repository_tests {
         assert_eq!(next["missing"], json!([]));
         assert_eq!(asked(&rt), Vec::<String>::new());
         // The clean-up lets the older stand go and keeps every portion.
-        let repo = S3::new(&rt, &sheet).unwrap();
+        let repo = ResticRepo::new(&rt, &sheet).unwrap();
         let held = |rows: Vec<Value>| -> Vec<Value> {
             rows.into_iter()
                 .filter(|r| tag(r, "part:") == Some(PART))
@@ -955,7 +959,7 @@ mod repository_tests {
         fs::write(rt.root.join("broken"), "bucket/same").unwrap();
         night(&rt, &sheet).await.unwrap();
         let id = saved["id"].as_str().unwrap();
-        S3::new(&rt, &sheet)
+        ResticRepo::new(&rt, &sheet)
             .unwrap()
             .probe(id, &rt.root.join("record"), 0)
             .await
@@ -993,7 +997,7 @@ mod repository_tests {
 
     async fn newest(rt: &Runtime, sheet: &Sheet, day: &str) -> String {
         let night = format!("night:{day}");
-        let rows = S3::new(rt, sheet).unwrap().rows().await.unwrap();
+        let rows = ResticRepo::new(rt, sheet).unwrap().rows().await.unwrap();
         let row = rows
             .iter()
             .find(|r| tag(r, "night:") == Some(day) && tag(r, "part:") == Some("commit"));
@@ -1012,7 +1016,10 @@ mod repository_tests {
         let destinations = json!(["Name bucket", "Name nas"]);
         let missing = async |day: &str| {
             let id = newest(&rt, &sheet, day).await;
-            let config = S3::new(&rt, &sheet).unwrap().configuration(&id).await;
+            let config = ResticRepo::new(&rt, &sheet)
+                .unwrap()
+                .configuration(&id)
+                .await;
             json!(config.unwrap().missing)
         };
         // Off where the file of the destination says nothing: nothing outside is read, and the stand is there.
@@ -1034,7 +1041,7 @@ mod repository_tests {
         assert_eq!(asked(&rt), Vec::<String>::new());
         assert_eq!(missing("three").await, destinations);
         let id = newest(&rt, &sheet, "three").await;
-        S3::new(&rt, &sheet)
+        ResticRepo::new(&rt, &sheet)
             .unwrap()
             .probe(&id, &rt.root.join("record"), 0)
             .await
@@ -1165,8 +1172,8 @@ mod repository_tests {
         holding(&rt, &files());
         let mut second: Sheet =
             serde_json::from_value(serde_json::to_value(&sheet).unwrap()).unwrap();
-        second.target.access = "b".into();
-        let repo = S3::new(&rt, &second).unwrap();
+        second.target.credentials("b".into(), "s".into());
+        let repo = ResticRepo::new(&rt, &second).unwrap();
         repo.restic(&["init"]).await.unwrap();
         let identity = repo.identity().await.unwrap();
         drop(repo);
@@ -1203,7 +1210,7 @@ mod repository_tests {
         // Less free than the floor that stays free anyway.
         fs::write(rt.root.join("free"), (1u64 << 30).to_string()).unwrap();
         assert_eq!(night(&rt, &sheet).await.unwrap()["missing"], json!([]));
-        let rows = S3::new(&rt, &sheet).unwrap().rows().await.unwrap();
+        let rows = ResticRepo::new(&rt, &sheet).unwrap().rows().await.unwrap();
         let portions = rows
             .iter()
             .filter(|r| tag(r, "part:") == Some(PART))
@@ -1233,7 +1240,7 @@ mod repository_tests {
         let id = saved["id"].as_str().unwrap();
         let (new, _) = server("lost-new", &repository, &restic, 1 << 20);
         fs::copy(rt.root.join("contract"), new.root.join("contract")).unwrap();
-        let repo = S3::new(&rt, &sheet).unwrap();
+        let repo = ResticRepo::new(&rt, &sheet).unwrap();
         let portions: Vec<String> = repo
             .rows()
             .await
@@ -1265,7 +1272,7 @@ mod repository_tests {
         holding(&rt, &files());
         // No time at all: each night still brings one portion, or one large file, and has its stand.
         let hurried = || {
-            let mut repo = S3::new(&rt, &sheet).unwrap();
+            let mut repo = ResticRepo::new(&rt, &sheet).unwrap();
             repo.patience = std::time::Duration::ZERO;
             async move { repo.save_server(true).await.unwrap() }
         };
@@ -1285,7 +1292,7 @@ mod repository_tests {
         assert_eq!(nights, 4);
         // Its restore leaves such a destination where it is.
         let id = first["id"].as_str().unwrap();
-        S3::new(&rt, &sheet)
+        ResticRepo::new(&rt, &sheet)
             .unwrap()
             .probe(id, &rt.root.join("record"), 0)
             .await

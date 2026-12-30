@@ -6,6 +6,7 @@ async (page, screenshot) => {
   const check = (condition, message) => { if (!condition) throw Error(message); };
   const stand = `
     export const Track = { Source: { Microphone: 'microphone', Camera: 'camera', ScreenShare: 'screen_share', ScreenShareAudio: 'screen_share_audio' } };
+    export class DefaultReconnectPolicy {}
     export const RoomEvent = new Proxy({}, { get: (_, name) => name });
     export const DisconnectReason = { CLIENT_INITIATED: 1, ROOM_DELETED: 5 };
     const picture = color => {
@@ -51,10 +52,11 @@ async (page, screenshot) => {
       async disconnect() { this.emit('Disconnected', 1); }
     }`;
   await page.addInitScript(() => {
-    if (location.protocol === 'http:') localStorage.setItem('lumen-language', 'de');
+    if (location.protocol !== 'http:') return;
+    localStorage.setItem('lumen-language', 'de');
     window.calls = []; window.sent = []; window.voices = []; window.loud = false;
     window.voice = loud => { window.loud = loud; window.voices.forEach(gain => { gain.gain.value = loud ? 0.5 : 0; }); };
-    navigator.mediaDevices.getUserMedia = async wanted => {
+    MediaDevices.prototype.getUserMedia = async wanted => {
       if (!wanted.audio) return new MediaStream();
       window.asked = (window.asked ?? 0) + 1;
       const context = new AudioContext(), tone = context.createOscillator(), gain = context.createGain(), out = context.createMediaStreamDestination();
@@ -79,13 +81,16 @@ async (page, screenshot) => {
     throw Error(message);
   };
   const open = () => page.evaluate(() => window.room.localParticipant.isMicrophoneEnabled);
-  async function join({ muted = false, narrow = false, slow = 0, meanwhile } = {}) {
+  async function join({ muted = false, narrow = false, slow = 0, meanwhile, unmetered = false } = {}) {
     await page.setViewportSize(narrow ? { width: 375, height: 740 } : { width: 1280, height: 800 });
     await page.goto('about:blank');
     await page.goto(origin + '/gast#key');
     await page.getByLabel('Dein Name').fill('Jonas');
     if (muted) await button('Mikrofon ausschalten').click();
-    await page.evaluate(slow => { window.slow = slow; window.asked = 0; }, slow);
+    await page.evaluate(([slow, unmetered]) => {
+      window.slow = slow; window.asked = 0;
+      if (unmetered) AudioContext.prototype.createMediaStreamSource = () => { throw new Error('no meter'); };
+    }, [slow, unmetered]);
     await button('Beitreten').click();
     await button('Besprechung verlassen').waitFor();
     await meanwhile?.();
@@ -97,6 +102,23 @@ async (page, screenshot) => {
     try { await run(); }
     catch (error) { failed.push(name + ': ' + String(error.message).split('\n')[0]); }
   }
+
+  // The local meter only reports sustained digital silence, and only on an enabled microphone.
+  await join({ narrow: true });
+  const flat = page.getByRole('status').getByText('Dein Mikrofon liefert keinen Ton.', { exact: true });
+  await page.waitForTimeout(1000);
+  check(!await flat.count(), 'A brief pause caused a warning');
+  await flat.waitFor({ timeout: 6500 });
+  await screenshot?.('no-level');
+  await page.getByRole('status').getByRole('button', { name: 'Mikrofon wählen' }).press('Enter');
+  await page.getByRole('dialog', { name: 'Geräte wählen' }).waitFor();
+  await page.keyboard.press('Escape');
+  await page.evaluate(() => window.voice(true));
+  await flat.waitFor({ state: 'hidden', timeout: 2500 });
+  await page.evaluate(() => window.voice(false));
+  await button('Mikrofon ausschalten').click();
+  await page.waitForTimeout(4800);
+  check(!await flat.count(), 'A muted microphone caused a warning');
 
   await part('muted and speaking', async () => {
     await join();
@@ -431,6 +453,14 @@ async (page, screenshot) => {
       check(!await warned(), 'nothing to lose any more');
       check(pieces > 0, 'it was handed in');
     } finally { await page.unroute('**/api/**', member); }
+  });
+
+  // A browser that cannot open the meter gives no hint. The call stays, muted or not.
+  await part('no meter', async () => {
+    await join({ unmetered: true });
+    await button('Mikrofon ausschalten').click();
+    await page.waitForTimeout(1000);
+    check(await button('Besprechung verlassen').count() === 1, 'the call is gone');
   });
 
   check(!failed.length, failed.length + ' parts fail\n' + failed.join('\n'));

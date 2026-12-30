@@ -219,11 +219,16 @@ async fn alert(
         }
         (None, true, _) => format!("Neue Nachricht in „{name}“"),
         (None, false, Some(person)) => format!("Neue Nachricht von {person}"),
+        (Some("gestartet"), false, Some(person)) => format!("{person} ruft an"),
         (Some(what), _, Some(person)) => format!("{person} hat eine Besprechung {what}"),
         (_, _, None) => return Ok(fixed()),
     };
-    let text = format!("Lumen: {}", crate::english::say(english, &text));
-    Ok((text, (!meant).then_some(chat)))
+    let title = if english && meant {
+        crate::english::meeting_title(&text)
+    } else {
+        crate::english::say(english, &text)
+    };
+    Ok((format!("Lumen: {title}"), (!meant).then_some(chat)))
 }
 
 /// The notice is still the one the sender set out with.
@@ -391,7 +396,8 @@ struct Message {
     id: i64,
     initial: Value,
     title: String,
-    english: bool,
+    actions: Option<Value>,
+    missed: Option<String>,
     /// A phone did not take it: it stays open for the next pass, so nothing waits here.
     deferred: bool,
     /// Until when it rings.
@@ -445,12 +451,13 @@ impl Message {
                     }
                     // `id`: the open page takes the Mitteilung from the screen once she has read the notice.
                     let mut message = json!({"id":id,"title":self.title,"tag":tag(&current, id),"url":page(&current),"ring":ring.is_some(),"always":subscription.apple()});
-                    // Shown where the browser has buttons on a Mitteilung; a click on it does what „Annehmen“ does.
                     if ring.is_some() {
-                        message["actions"] = json!([
-                            {"action":"accept","title":crate::english::say(self.english, "Annehmen")},
-                            {"action":"later","title":crate::english::say(self.english, "Später")},
-                        ]);
+                        if let Some(actions) = &self.actions {
+                            message["actions"] = actions.clone();
+                        }
+                        if let Some(missed) = &self.missed {
+                            message["missed"] = json!(missed);
+                        }
                     }
                     let ttl = ring.unwrap_or_else(|| {
                         current["expires"].as_i64().unwrap_or(0)
@@ -527,7 +534,8 @@ impl Browsers {
             id,
             initial,
             title,
-            english,
+            actions,
+            missed,
             accepted,
             deferred,
         } = message;
@@ -599,7 +607,8 @@ impl Browsers {
             id,
             initial,
             title,
-            english,
+            actions,
+            missed,
             deferred,
             vapid,
             shared: self.shared.clone(),
@@ -634,7 +643,8 @@ struct Outgoing {
     id: i64,
     initial: Value,
     title: String,
-    english: bool,
+    actions: Option<Value>,
+    missed: Option<String>,
     /// A phone took it.
     accepted: bool,
     /// A phone is still owed it.
@@ -768,13 +778,36 @@ async fn notify(db: &Database, sender: &mut Sender, user: Uuid, id: i64) -> Resu
         }
         return Ok(());
     }
+    // What the browser leaves once a call to one person rang out unread (`public/sw.js`), worded as `ends` renames the
+    // kept entry. Every other ringing notice keeps its own words.
+    let missed = call
+        .as_ref()
+        .and(initial["title"].as_str())
+        .and_then(|title| title.strip_suffix(" ruft an"))
+        .map(|name| {
+            let text = format!("Verpasster Anruf von {}", shown(name));
+            format!("Lumen: {}", crate::english::say(english, &text))
+        });
+    // The same call names the group for the phone and determines the second button for the browser.
+    let actions = call.map(|call| {
+        let (action, title) = if call["title"].is_string() {
+            ("later", "Später")
+        } else {
+            ("decline", "Ablehnen")
+        };
+        json!([
+            {"action":"accept","title":crate::english::say(english, "Annehmen")},
+            {"action":action,"title":crate::english::say(english, title)},
+        ])
+    });
     let message = Outgoing {
         db: db.clone(),
         user,
         id,
         initial,
         title: alert,
-        english,
+        actions,
+        missed,
         accepted,
         deferred,
     };

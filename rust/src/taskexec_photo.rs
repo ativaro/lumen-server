@@ -6,6 +6,7 @@ use crate::{
     access::Database,
     file_upload::Owner,
     photo_catalog::CATEGORIES,
+    photo_producer::Part,
     taskexec_engine::{Failure, Guard},
     tool_dispatch::isolated_mode,
 };
@@ -130,7 +131,7 @@ impl Analysis {
         })
     }
 
-    async fn infer(&mut self, work: &Path) -> Result<Value, Failure> {
+    async fn infer(&mut self, work: &Path, vector_only: bool) -> Result<Value, Failure> {
         let failed = || shown(ANALYSIS_ERROR);
         let name = "analysis-source.png";
         let path = work.join(name);
@@ -139,8 +140,9 @@ impl Analysis {
         }
         std::fs::rename(path, self.directory.path().join(name)).map_err(|_| failed())?;
         let receipt = Uuid::new_v4();
+        let suffix = if vector_only { " vector" } else { "" };
         self.input
-            .write_all(format!("{receipt}\n").as_bytes())
+            .write_all(format!("{receipt}{suffix}\n").as_bytes())
             .await
             .map_err(|_| failed())?;
         let mut line = Vec::new();
@@ -256,7 +258,7 @@ impl<G: Guard> Photo<'_, G> {
         // Everything the codec started ends with this scope, protected or not.
         let _group = crate::taskexec_audio::Group::of(&child);
         let invalid = || shown("Die Bildverarbeitung lieferte ungültige Metadaten.");
-        let analysis = matches!(mode, "analysis" | "analysis-source");
+        let analysis = matches!(mode, "analysis" | "analysis-source" | "words");
         let limit = if analysis { 1024 * 1024 } else { 32768 };
         let budget = if analysis {
             180
@@ -264,7 +266,7 @@ impl<G: Guard> Photo<'_, G> {
             180 + if mime.starts_with("video/") { 900 } else { 90 }
         } + match mode {
             "enhanced" => 900,
-            "ocr" => 150,
+            "ocr" | "words" => 150,
             _ => 0,
         };
         // Debug builds only: tests shorten the deadline instead of waiting minutes.
@@ -479,7 +481,7 @@ impl<G: Guard> Photo<'_, G> {
         Ok(publish)
     }
 
-    /// Faces and motifs of a photo that has none yet; names and corrections survive retries.
+    /// Resolve the missing part again on restart. A backfill reads only a stored preview.
     async fn analyse(
         &self,
         stream: &mut Option<Analysis>,
@@ -488,18 +490,29 @@ impl<G: Guard> Photo<'_, G> {
         let file = self.file()?;
         original(self.db, self.actor, self.owner, file).await?;
         let mut tx = self.db.mcp_actor(self.actor).await?;
-        let known: bool =
-            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM photo_analysis WHERE file_id=$1)")
-                .bind(file)
-                .fetch_one(tx.connection())
-                .await?;
+        let known: Option<(bool, bool)> = sqlx::query_as(
+            "SELECT vector IS NULL, words IS NULL FROM photo_analysis WHERE file_id=$1",
+        )
+        .bind(file)
+        .fetch_optional(tx.connection())
+        .await?;
         tx.commit().await?;
-        if known {
-            return Ok(None);
+        let part = match known {
+            None => Part::Analysis,
+            Some((true, _)) => Part::Vector,
+            Some((false, true)) => Part::Words,
+            Some((false, false)) => return Ok(None),
+        };
+        if part.backfill() && !previewed {
+            return Err(Failure::Other);
         }
         self.guard.check().await?;
         self.guard
-            .progress("Personen und Motive werden lokal erkannt …")
+            .progress(match part {
+                Part::Vector => "Foto wird für die Suche vorbereitet …",
+                Part::Words => "Text wird lokal erkannt …",
+                _ => "Personen und Motive werden lokal erkannt …",
+            })
             .await?;
         let work = scratch(id(&self.task["id"])?)?;
         let row = if previewed {
@@ -523,13 +536,23 @@ impl<G: Guard> Photo<'_, G> {
         } else {
             self.copy(work.path()).await?
         };
-        let result = if self.task["photo_background"] == true {
+        if part == Part::Words {
+            let data = self.codec(&row, work.path(), "words").await?.1;
+            if !data["words"].is_string() {
+                return Err(Failure::Other);
+            }
+            return Ok(Some(data));
+        }
+        let result = if self.task["photo_background"] == true || part == Part::Vector {
             let began = Instant::now();
             self.codec(&row, work.path(), "analysis-source").await?;
             if stream.is_none() {
                 *stream = Some(Analysis::start(id(&self.task["id"])?)?);
             }
-            let inference = stream.as_mut().ok_or(Failure::Other)?.infer(work.path());
+            let inference = stream
+                .as_mut()
+                .ok_or(Failure::Other)?
+                .infer(work.path(), part == Part::Vector);
             tokio::pin!(inference);
             loop {
                 self.guard.check().await?;
@@ -546,6 +569,10 @@ impl<G: Guard> Photo<'_, G> {
         } else {
             self.codec(&row, work.path(), "analysis").await?.1
         };
+        if part == Part::Vector {
+            crate::photo_vector::image(&result["vector"]).ok_or_else(|| shown(ANALYSIS_ERROR))?;
+            return Ok(Some(json!({"vector":result["vector"]})));
+        }
         validate(&result).map_err(shown)?;
         Ok(Some(result))
     }
@@ -609,9 +636,13 @@ impl<G: Guard> Photo<'_, G> {
         // Give the clock a turn at least once per lease interval.
         let walking = task["photo_background"] == true
             && began.elapsed() < Duration::from_secs(60)
+            && !crate::server_updates::hold_photos().await
             && self
                 .db
-                .photo_lanes(Some(identity), Instant::now())
+                .photo_lanes(
+                    Some((identity, task["kind"] == "photo_analyze")),
+                    Instant::now(),
+                )
                 .await
                 .unwrap_or(0)
                 > 0;
@@ -637,7 +668,10 @@ fn validate(data: &Value) -> Result<(), &'static str> {
     else {
         return Err("Ungültiges Analyseergebnis.");
     };
-    if faces.len() > 100 || categories.len() > 10 {
+    if faces.len() > 100
+        || categories.len() > 10
+        || crate::photo_vector::image(&data["vector"]).is_none()
+    {
         return Err("Ungültiges Analyseergebnis.");
     }
     for face in faces {
@@ -790,13 +824,17 @@ mod tests {
     #[test]
     fn analysis_results_are_bounded_and_well_formed() {
         let face = json!({"box":[0.1,0.1,0.2,0.2],"embedding":vec![0.5; 128]});
-        let good = json!({"faces":[face],"categories":[{"category":"pet","confidence":0.9}]});
+        let mut vector = vec![0.; 768];
+        vector[0] = 1.;
+        let good = json!({"vector":vector,"faces":[face],"categories":[{"category":"pet","confidence":0.9}]});
         assert!(validate(&good).is_ok());
         let with = |patch: fn(&mut Value)| {
             let mut value = good.clone();
             patch(&mut value);
             validate(&value)
         };
+        assert!(with(|v| v["vector"] = json!(vec![0.; 768])).is_err());
+        assert!(with(|v| v["vector"] = json!(vec![1.; 767])).is_err());
         assert_eq!(
             with(|v| v["faces"] = json!("x")),
             Err("Ungültiges Analyseergebnis.")

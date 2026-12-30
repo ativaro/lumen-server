@@ -20,10 +20,11 @@ export function tellShown(thread: typeof nothing, shared: typeof nothing) { show
  *  one below it once more. „Zurück“ and „Vorwärts“ pass over it. */
 const empty = () => !!history.state?.chRead || (history.state?.chThread ? !shows()
   : history.state?.chShared ? !waits() : !step && !!history.state?.chMeeting && own(history.state.chMeeting));
-// Which way the last step led, where the browser says (`navigation`); else it counts as back.
+// Which way the last step led, where the browser says (`navigation`); else it counts as back. Firefox leaves out the
+// entry here or there while it declines a step.
 const way = (globalThis as { navigation?: Navigation }).navigation;
 let forth = false;
-way?.addEventListener("currententrychange", event => { forth = way.currentEntry!.index > event.from.index; });
+way?.addEventListener("currententrychange", event => { forth = (way.currentEntry?.index ?? -1) > (event.from?.index ?? Infinity); });
 
 // A „Zurück“ or „Vorwärts“ that the page takes by itself is not one of hers.
 let ours = false;
@@ -31,18 +32,25 @@ export const goBack = (to: "back" | "forward" = "back") => { ours = true; histor
 let passing: ReturnType<typeof setTimeout> | undefined;
 /** She stays where she was (a „no“ to leaving the page): the step is not passed over. Answers false. */
 export const stays = () => { clearTimeout(passing); return false; };
+/** Over a step that shows nothing. Where nothing lies ahead, „Vorwärts“ goes back. It is tried and not asked
+ *  (`canGoForward`): Firefox can say no although a step lies there. */
+function pass(on: boolean) {
+  goBack(on ? "forward" : "back");
+  if (on) passing = setTimeout(goBack, 300);
+}
 // Registered as the page loads and so before every other listener: what she declines, nobody else hears of. (The browser
 // calls those of the window in this order, capture or not.)
 addEventListener("popstate", event => {
   const hers = !ours;
   ours = false;
+  // A step came: what waited for one is settled.
+  clearTimeout(passing);
   asking?.(event);
   // Once all have read it: closing draws the page anew, and a listener made anew during the step would not hear it.
   if (hers && closing) setTimeout(closing);
   // Not while she is brought back after a „no“. The others still read it: they close what belongs to it. And a moment
   // later: what the page asks while reading it can still call this off.
-  const to = forth && way?.canGoForward ? "forward" : "back";
-  if (!event.cancelBubble && empty()) passing = setTimeout(goBack, 0, to);
+  if (!event.cancelBubble && empty()) passing = setTimeout(pass, 0, forth);
 });
 // Reloaded while standing on one.
 if (empty()) history.back();

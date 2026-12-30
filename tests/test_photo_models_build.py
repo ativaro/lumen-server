@@ -66,3 +66,32 @@ def test_the_face_code_is_compiled_for_no_more_than_the_installer_asks_for():
     one without AVX. The face numbers are the same bit for bit with and without."""
     assert re.findall(r'build\.flag\("([^"]+)"\)', read("rust/photo-ai/build.rs")) == ["-msse4.2"]
     assert "-msse4.2 on x86_64" in read("licenses/photos/dlib-provenance.json")
+
+
+def test_search_has_its_own_verified_model_folder_in_both_builds():
+    from fetch_photo_models import MODEL_FILES
+    pins = dict(line.split("  ")[::-1] for line in read("deploy/photo-models.sha256").splitlines())
+    search = {
+        "tokenizer.json": MODEL_FILES["tokenizer.json"],
+        "text_model_n8b32.onnx": "1ce5f364e33a40bd96df215217fe3c9eecbffd09c21b1a797794657264c2b358",
+        "token_table.bin": "b844e3e3f1928e0eb470e65a5621e6e9d41f182d9896d592f63ab97774311405",
+    }
+    for name, digest in search.items():
+        assert pins.get("opt/photo-search-models/" + name) == digest
+        assert "opt/photo-models/" + name not in pins
+        assert any(digest in path.read_text() for path in (ROOT / "rust/photo-ai/src").glob("*.rs"))
+    assert not any(path.endswith("/text_model.onnx") for path in pins)
+    recipe, rest = read("deploy/Dockerfile").split("FROM scratch AS photo-models-state")
+    state, shipped = rest.split("\nFROM ", 1)
+    assert "lumen-photo-ai shrink" in recipe
+    copy = "COPY --from=photo-models /opt/photo-search-models /opt/photo-search-models"
+    assert copy in state and copy in shipped
+    assert "lumen-photo-ai check /opt/photo-search-models" in shipped
+
+
+def test_changing_the_photo_program_does_not_invalidate_model_downloads_or_editing_exports():
+    stage = read("deploy/Dockerfile").split(" AS photo-models\n")[1].split("FROM scratch")[0]
+    program = stage.index("COPY --from=drive-tools")
+    assert stage.index("RUN python /build/photo/deploy/fetch_photo_models.py") < program
+    assert stage.index("/env/bin/python /build/photo/deploy/convert_photo_edit.py") < program
+    assert program < stage.index("lumen-photo-ai shrink")

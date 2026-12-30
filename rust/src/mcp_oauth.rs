@@ -583,8 +583,8 @@ impl Authority for Flow {
     fn start(&self, _: Value) -> BoxFuture<'_, Result<(), ApiError>> {
         self.check()
     }
-    fn accept(&self, _: Value) -> BoxFuture<'_, Result<(), ApiError>> {
-        self.check()
+    fn accept(&self, _: Value) -> BoxFuture<'_, Result<bool, ApiError>> {
+        Box::pin(async { self.check().await.map(|()| false) })
     }
     fn finish(&self) -> BoxFuture<'_, ()> {
         Box::pin(async {})

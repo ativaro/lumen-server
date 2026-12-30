@@ -219,6 +219,7 @@ async fn publish(
                     json!({"id":mail["reference_id"],"account":id}),
                 )
                 .await?;
+                crate::taskexec_inbox::answered(&mut tx, id, false, mail).await?;
             }
             sqlx::query("UPDATE inbox_sync_folders SET uids=CASE WHEN uids=$3 THEN uids ELSE $3 END,validity=$4,checked_at=now() WHERE account_id=$1 AND folder=$2").bind(id).bind(folder).bind(SqlJson(Value::Object(uids))).bind(validity).execute(tx.connection()).await?;
             let missing:(Option<i64>,Option<i64>)=sqlx::query_as("SELECT min(k.uid::bigint),max(k.uid::bigint) FROM inbox_sync_folders f CROSS JOIN LATERAL jsonb_object_keys(f.uids) k(uid) LEFT JOIN inbox_message_states m ON m.account_id=f.account_id AND m.folder=f.folder AND m.validity=f.validity AND m.uid=k.uid::bigint WHERE f.account_id=$1 AND f.folder=$2 AND m.id IS NULL").bind(id).bind(folder).fetch_one(tx.connection()).await?;
@@ -376,6 +377,7 @@ async fn found(
                 json!({"id":row["reference_id"],"account":id}),
             )
             .await?;
+            crate::taskexec_inbox::answered(&mut tx, id, true, row).await?;
         }
         crate::events::account(&mut tx, "inbox.changed", json!({"id":id})).await?;
     }

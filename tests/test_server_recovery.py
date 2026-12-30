@@ -224,13 +224,13 @@ def test_v1_contract_and_isolated_migration_precede_delivery_stop():
     assert compose["networks"]["private"]["internal"] is True
 
 
-def test_restore_instructions_cover_external_storage_approvals():
+def test_restore_instructions_distinguish_mounts_from_saved_s3_settings():
     root = Path(__file__).resolve().parents[1]
     for path in ("docs/server-recovery.md", "docs/storage.md", "deploy/container/README.md"):
         text = (root / path).read_text()
         if path == "docs/server-recovery.md":
             text = text.split("## Restore on an empty server")[1].split("\n2.")[0]
         assert any(
-            all(key in paragraph for key in (".env", "LUMEN_STORAGE_ROOTS", "LUMEN_STORAGE_S3_ORIGINS"))
+            all(key in paragraph for key in (".env", "LUMEN_STORAGE_ROOTS", "S3", "database"))
             for paragraph in text.split("\n\n")
         ), path

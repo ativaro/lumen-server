@@ -15,7 +15,7 @@ import { ConnectedPermissions } from "./connected-permissions";
 import { StorageSettings, StorageUsage } from "./storage";
 import { Services } from "./services";
 import { People } from "./people";
-import { AccountSecurity, AccountInvitations } from "./settings-existing";
+import { AccountSecurity, AccountInvitations, MeetingCheck } from "./settings-existing";
 import "./settings.css";
 import about from "../../server/lumen_about.json";
 import { News } from "./news-list";
@@ -474,6 +474,7 @@ export function SettingsPage(props: Props) {
               <strong>{tr(people.title)}</strong><ChevronRight size={19} />
             </button>}
             <AccountInvitations action={props.action} />
+            <MeetingCheck />
           </section>
         );
     }

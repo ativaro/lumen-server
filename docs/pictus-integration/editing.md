@@ -119,5 +119,5 @@ into the 6 GiB; the masks of the two versions differ by at most one brightness l
 Removing background, upscaling and restoring run one at a time across the whole server, even with several people: they
 are under a shared lock of the queue (`photo-editing`, `rust/src/worker/clock.rs`), the next
 task waits visibly in line and occupies no slot of the worker in the meantime. The reason is memory: a background removal
-takes about 2 GiB, the worker has 4 GiB by default. Mask correction, rotation, crop and color load no model
+takes about 2 GiB of the [worker’s memory](../storage.md#docker-resources). Mask correction, rotation, crop and color load no model
 and do not wait for it (upscaling 3200 × 2400 took a good 100 s on two cores).

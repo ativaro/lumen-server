@@ -296,6 +296,32 @@
       "status": "texts-collected"
     },
     {
+      "name": "github.com/Max-Sum/base32768",
+      "version": "v0.0.0-20230304063302-18e6ce5945fd",
+      "source": "rclone v1.76.1 modules from deploy/updater-tools/rclone/go.sum",
+      "notices": [
+        {
+          "path": "vendor/github.com/Max-Sum/base32768/LICENSE",
+          "file": "824bddfe33ae618571aa62e069abddb08335d7b47efc1b3ed610d85f6c95306d.txt",
+          "sha256": "824bddfe33ae618571aa62e069abddb08335d7b47efc1b3ed610d85f6c95306d"
+        }
+      ],
+      "status": "texts-collected"
+    },
+    {
+      "name": "github.com/aalpar/deheap",
+      "version": "v1.1.2",
+      "source": "rclone v1.76.1 modules from deploy/updater-tools/rclone/go.sum",
+      "notices": [
+        {
+          "path": "vendor/github.com/aalpar/deheap/LICENSE",
+          "file": "b0074d9f08d0e1c07b30afe41c6f003ceb381d4634ca599dc08e61e13c78de08.txt",
+          "sha256": "b0074d9f08d0e1c07b30afe41c6f003ceb381d4634ca599dc08e61e13c78de08"
+        }
+      ],
+      "status": "texts-collected"
+    },
+    {
       "name": "github.com/acarl005/stripansi",
       "version": "v0.0.0-20180116102854-5a71ef0e047d",
       "notices": [
@@ -307,6 +333,19 @@
       ],
       "source": "https://proxy.golang.org/github.com/acarl005/stripansi/@v/v0.0.0-20180116102854-5a71ef0e047d.zip",
       "archive_sha256": "5169858a54f6f06f3089c45db233290fbaf1ebc2c9776649705b6cd9dc58a40c",
+      "status": "texts-collected"
+    },
+    {
+      "name": "github.com/adrg/xdg",
+      "version": "v0.5.3",
+      "source": "rclone v1.76.1 modules from deploy/updater-tools/rclone/go.sum",
+      "notices": [
+        {
+          "path": "vendor/github.com/adrg/xdg/LICENSE",
+          "file": "fb119fabde05e05b70b07f445b3f41863b22326c0ebb5b7bee9f0309112d3640.txt",
+          "sha256": "fb119fabde05e05b70b07f445b3f41863b22326c0ebb5b7bee9f0309112d3640"
+        }
+      ],
       "status": "texts-collected"
     },
     {
@@ -450,6 +489,32 @@
       ],
       "source": "https://proxy.golang.org/github.com/clipperhouse/uax29/v2/@v/v2.7.0.zip",
       "archive_sha256": "67b1278f1ffb4e4d783a390e48fe7396864650138e785d4b4bfca5914333f761",
+      "status": "texts-collected"
+    },
+    {
+      "name": "github.com/cloudsoda/go-smb2",
+      "version": "v0.0.0-20260918041005-0c5d69b69701",
+      "source": "rclone v1.76.1 modules from deploy/updater-tools/rclone/go.sum",
+      "notices": [
+        {
+          "path": "vendor/github.com/cloudsoda/go-smb2/LICENSE",
+          "file": "8b532d93b35ab59ae9b9ccc08aae66f003c1449b1f7a2d12f5900b008dda1415.txt",
+          "sha256": "8b532d93b35ab59ae9b9ccc08aae66f003c1449b1f7a2d12f5900b008dda1415"
+        }
+      ],
+      "status": "texts-collected"
+    },
+    {
+      "name": "github.com/cloudsoda/sddl",
+      "version": "v0.0.0-20250224235906-926454e91efc",
+      "source": "rclone v1.76.1 modules from deploy/updater-tools/rclone/go.sum",
+      "notices": [
+        {
+          "path": "vendor/github.com/cloudsoda/sddl/LICENSE",
+          "file": "e3a994d82e644b03a792a930f574002658412f62407f5fee083f2555c5f23118.txt",
+          "sha256": "e3a994d82e644b03a792a930f574002658412f62407f5fee083f2555c5f23118"
+        }
+      ],
       "status": "texts-collected"
     },
     {
@@ -633,6 +698,42 @@
       ],
       "source": "https://proxy.golang.org/github.com/containerd/typeurl/v2/@v/v2.3.0.zip",
       "archive_sha256": "243aa4979ace10e7aff8300ccc32beb72460fb0afb1c9a51a72b79e0f4e1be22",
+      "status": "texts-collected"
+    },
+    {
+      "name": "github.com/coreos/go-semver",
+      "version": "v0.3.1",
+      "source": "rclone v1.76.1 modules from deploy/updater-tools/rclone/go.sum",
+      "notices": [
+        {
+          "path": "vendor/github.com/coreos/go-semver/LICENSE",
+          "file": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30.txt",
+          "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+        },
+        {
+          "path": "vendor/github.com/coreos/go-semver/NOTICE",
+          "file": "572b159624f1898b40e9f09c9e4cfb65a595044960982aa95126bc28f7d1e6c0.txt",
+          "sha256": "572b159624f1898b40e9f09c9e4cfb65a595044960982aa95126bc28f7d1e6c0"
+        }
+      ],
+      "status": "texts-collected"
+    },
+    {
+      "name": "github.com/coreos/go-systemd/v22",
+      "version": "v22.6.0",
+      "source": "rclone v1.76.1 modules from deploy/updater-tools/rclone/go.sum",
+      "notices": [
+        {
+          "path": "vendor/github.com/coreos/go-systemd/v22/LICENSE",
+          "file": "73ba74dfaa520b49a401b5d21459a8523a146f3b7518a833eea5efa85130bf68.txt",
+          "sha256": "73ba74dfaa520b49a401b5d21459a8523a146f3b7518a833eea5efa85130bf68"
+        },
+        {
+          "path": "vendor/github.com/coreos/go-systemd/v22/NOTICE",
+          "file": "572b159624f1898b40e9f09c9e4cfb65a595044960982aa95126bc28f7d1e6c0.txt",
+          "sha256": "572b159624f1898b40e9f09c9e4cfb65a595044960982aa95126bc28f7d1e6c0"
+        }
+      ],
       "status": "texts-collected"
     },
     {
@@ -977,6 +1078,32 @@
           "path": "vendor/github.com/fxamacker/cbor/v2/LICENSE",
           "file": "78cad457d5ea7318230f3d969d4cdf29cef45524a1fc8ca3a97646da1ad7a841.txt",
           "sha256": "78cad457d5ea7318230f3d969d4cdf29cef45524a1fc8ca3a97646da1ad7a841"
+        }
+      ],
+      "status": "texts-collected"
+    },
+    {
+      "name": "github.com/geoffgarside/ber",
+      "version": "v1.2.0",
+      "source": "rclone v1.76.1 modules from deploy/updater-tools/rclone/go.sum",
+      "notices": [
+        {
+          "path": "vendor/github.com/geoffgarside/ber/LICENSE",
+          "file": "2d36597f7117c38b006835ae7f537487207d8ec407aa9d9980794b2030cbc067.txt",
+          "sha256": "2d36597f7117c38b006835ae7f537487207d8ec407aa9d9980794b2030cbc067"
+        }
+      ],
+      "status": "texts-collected"
+    },
+    {
+      "name": "github.com/go-chi/chi/v5",
+      "version": "v5.5.0",
+      "source": "rclone v1.76.1 modules from deploy/updater-tools/rclone/go.sum",
+      "notices": [
+        {
+          "path": "vendor/github.com/go-chi/chi/v5/LICENSE",
+          "file": "a2d51b7515acfaff2f7a88688650f2fc4fd99561383e72bba2305e3db59a1647.txt",
+          "sha256": "a2d51b7515acfaff2f7a88688650f2fc4fd99561383e72bba2305e3db59a1647"
         }
       ],
       "status": "texts-collected"
@@ -1339,6 +1466,19 @@
       "status": "texts-collected"
     },
     {
+      "name": "github.com/hashicorp/go-uuid",
+      "version": "v1.0.3",
+      "source": "rclone v1.76.1 modules from deploy/updater-tools/rclone/go.sum",
+      "notices": [
+        {
+          "path": "vendor/github.com/hashicorp/go-uuid/LICENSE",
+          "file": "87b250b11ffadc5f872cb676caa219e2871e454ddd562d9e532d52d5c9b7520d.txt",
+          "sha256": "87b250b11ffadc5f872cb676caa219e2871e454ddd562d9e532d52d5c9b7520d"
+        }
+      ],
+      "status": "texts-collected"
+    },
+    {
       "name": "github.com/hashicorp/go-version",
       "version": "v1.9.0",
       "notices": [
@@ -1414,6 +1554,84 @@
       "status": "texts-collected"
     },
     {
+      "name": "github.com/jcmturner/aescts/v2",
+      "version": "v2.0.0",
+      "source": "rclone v1.76.1 modules from deploy/updater-tools/rclone/go.sum",
+      "notices": [
+        {
+          "path": "vendor/github.com/jcmturner/aescts/v2/LICENSE",
+          "file": "b40930bbcf80744c86c46a12bc9da056641d722716c378f5659b9e555ef833e1.txt",
+          "sha256": "b40930bbcf80744c86c46a12bc9da056641d722716c378f5659b9e555ef833e1"
+        }
+      ],
+      "status": "texts-collected"
+    },
+    {
+      "name": "github.com/jcmturner/dnsutils/v2",
+      "version": "v2.0.0",
+      "source": "rclone v1.76.1 modules from deploy/updater-tools/rclone/go.sum",
+      "notices": [
+        {
+          "path": "vendor/github.com/jcmturner/dnsutils/v2/LICENSE",
+          "file": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4.txt",
+          "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+        }
+      ],
+      "status": "texts-collected"
+    },
+    {
+      "name": "github.com/jcmturner/gofork",
+      "version": "v1.7.6",
+      "source": "rclone v1.76.1 modules from deploy/updater-tools/rclone/go.sum",
+      "notices": [
+        {
+          "path": "vendor/github.com/jcmturner/gofork/LICENSE",
+          "file": "2d36597f7117c38b006835ae7f537487207d8ec407aa9d9980794b2030cbc067.txt",
+          "sha256": "2d36597f7117c38b006835ae7f537487207d8ec407aa9d9980794b2030cbc067"
+        }
+      ],
+      "status": "texts-collected"
+    },
+    {
+      "name": "github.com/jcmturner/goidentity/v6",
+      "version": "v6.0.1",
+      "source": "rclone v1.76.1 modules from deploy/updater-tools/rclone/go.sum",
+      "notices": [
+        {
+          "path": "vendor/github.com/jcmturner/goidentity/v6/LICENSE",
+          "file": "b40930bbcf80744c86c46a12bc9da056641d722716c378f5659b9e555ef833e1.txt",
+          "sha256": "b40930bbcf80744c86c46a12bc9da056641d722716c378f5659b9e555ef833e1"
+        }
+      ],
+      "status": "texts-collected"
+    },
+    {
+      "name": "github.com/jcmturner/gokrb5/v8",
+      "version": "v8.4.4",
+      "source": "rclone v1.76.1 modules from deploy/updater-tools/rclone/go.sum",
+      "notices": [
+        {
+          "path": "vendor/github.com/jcmturner/gokrb5/v8/LICENSE",
+          "file": "b40930bbcf80744c86c46a12bc9da056641d722716c378f5659b9e555ef833e1.txt",
+          "sha256": "b40930bbcf80744c86c46a12bc9da056641d722716c378f5659b9e555ef833e1"
+        }
+      ],
+      "status": "texts-collected"
+    },
+    {
+      "name": "github.com/jcmturner/rpc/v2",
+      "version": "v2.0.3",
+      "source": "rclone v1.76.1 modules from deploy/updater-tools/rclone/go.sum",
+      "notices": [
+        {
+          "path": "vendor/github.com/jcmturner/rpc/v2/LICENSE",
+          "file": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4.txt",
+          "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+        }
+      ],
+      "status": "texts-collected"
+    },
+    {
       "name": "github.com/jonboulle/clockwork",
       "version": "v0.5.0",
       "source": "https://codeload.github.com/kubernetes/kubernetes/tar.gz/refs/tags/v1.36.2",
@@ -1448,6 +1666,19 @@
           "path": "vendor/github.com/json-iterator/go/LICENSE",
           "file": "3247931083f058b00760a3c32a9ca0962c05e4d562ad2ffcc1753451fa8d4486.txt",
           "sha256": "3247931083f058b00760a3c32a9ca0962c05e4d562ad2ffcc1753451fa8d4486"
+        }
+      ],
+      "status": "texts-collected"
+    },
+    {
+      "name": "github.com/jzelinskie/whirlpool",
+      "version": "v0.0.0-20201016144138-0675e54bb004",
+      "source": "rclone v1.76.1 modules from deploy/updater-tools/rclone/go.sum",
+      "notices": [
+        {
+          "path": "vendor/github.com/jzelinskie/whirlpool/LICENSE",
+          "file": "b985b1162daa4eb2059ba6d434a73f5a160370506d49f1c7e426ed1c554efb35.txt",
+          "sha256": "b985b1162daa4eb2059ba6d434a73f5a160370506d49f1c7e426ed1c554efb35"
         }
       ],
       "status": "texts-collected"
@@ -1526,6 +1757,19 @@
       "status": "texts-collected"
     },
     {
+      "name": "github.com/klauspost/cpuid/v2",
+      "version": "v2.4.0",
+      "source": "rclone v1.76.1 modules from deploy/updater-tools/rclone/go.sum",
+      "notices": [
+        {
+          "path": "vendor/github.com/klauspost/cpuid/v2/LICENSE",
+          "file": "5d966570d7a442d4e969892860a914e542c97f262c873baee8f0aa48e1f40212.txt",
+          "sha256": "5d966570d7a442d4e969892860a914e542c97f262c873baee8f0aa48e1f40212"
+        }
+      ],
+      "status": "texts-collected"
+    },
+    {
       "name": "github.com/klauspost/crc32",
       "version": "v1.3.0",
       "notices": [
@@ -1568,6 +1812,19 @@
       "status": "texts-collected"
     },
     {
+      "name": "github.com/lanrat/extsort",
+      "version": "v1.5.0",
+      "source": "rclone v1.76.1 modules from deploy/updater-tools/rclone/go.sum",
+      "notices": [
+        {
+          "path": "vendor/github.com/lanrat/extsort/LICENSE",
+          "file": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4.txt",
+          "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+        }
+      ],
+      "status": "texts-collected"
+    },
+    {
       "name": "github.com/liggitt/tabwriter",
       "version": "v0.0.0-20181228230101-89fcab3d43de",
       "source": "https://codeload.github.com/kubernetes/kubernetes/tar.gz/refs/tags/v1.36.2",
@@ -1602,6 +1859,32 @@
           "path": "vendor/github.com/mailru/easyjson/LICENSE",
           "file": "87baa92c3100cf37441761262d622db99492ee386a063460d4676143db49af57.txt",
           "sha256": "87baa92c3100cf37441761262d622db99492ee386a063460d4676143db49af57"
+        }
+      ],
+      "status": "texts-collected"
+    },
+    {
+      "name": "github.com/mattn/go-colorable",
+      "version": "v0.1.16",
+      "source": "rclone v1.76.1 modules from deploy/updater-tools/rclone/go.sum",
+      "notices": [
+        {
+          "path": "vendor/github.com/mattn/go-colorable/LICENSE",
+          "file": "88a2379b3ca34bf5c57127aff9dcb802bbb60ece0805cdbda65b3bd115f971d9.txt",
+          "sha256": "88a2379b3ca34bf5c57127aff9dcb802bbb60ece0805cdbda65b3bd115f971d9"
+        }
+      ],
+      "status": "texts-collected"
+    },
+    {
+      "name": "github.com/mattn/go-isatty",
+      "version": "v0.0.23",
+      "source": "rclone v1.76.1 modules from deploy/updater-tools/rclone/go.sum",
+      "notices": [
+        {
+          "path": "vendor/github.com/mattn/go-isatty/LICENSE",
+          "file": "08eab1118c80885fa1fa6a6dd7303f65a379fcb3733e063d20d1bbc2c76e6fa1.txt",
+          "sha256": "08eab1118c80885fa1fa6a6dd7303f65a379fcb3733e063d20d1bbc2c76e6fa1"
         }
       ],
       "status": "texts-collected"
@@ -1684,6 +1967,19 @@
       ],
       "source": "https://proxy.golang.org/github.com/minio/minio-go/v7/@v/v7.1.0.zip",
       "archive_sha256": "81e0a8531a14762cee2d2406d727b8cfc46fb4e750399e61069aa44e257ca956",
+      "status": "texts-collected"
+    },
+    {
+      "name": "github.com/mitchellh/go-homedir",
+      "version": "v1.1.0",
+      "source": "rclone v1.76.1 modules from deploy/updater-tools/rclone/go.sum",
+      "notices": [
+        {
+          "path": "vendor/github.com/mitchellh/go-homedir/LICENSE",
+          "file": "22adc4abdece712a737573672f082fd61ac2b21df878efb87ffcff4354a07f26.txt",
+          "sha256": "22adc4abdece712a737573672f082fd61ac2b21df878efb87ffcff4354a07f26"
+        }
+      ],
       "status": "texts-collected"
     },
     {
@@ -2129,6 +2425,19 @@
       "status": "texts-collected"
     },
     {
+      "name": "github.com/peterh/liner",
+      "version": "v1.2.3",
+      "source": "rclone v1.76.1 modules from deploy/updater-tools/rclone/go.sum",
+      "notices": [
+        {
+          "path": "vendor/github.com/peterh/liner/COPYING",
+          "file": "f941d86a7e3e2d58c4e6467b81298def48917bbf6773de80ef59a7431b8c3c74.txt",
+          "sha256": "f941d86a7e3e2d58c4e6467b81298def48917bbf6773de80ef59a7431b8c3c74"
+        }
+      ],
+      "status": "texts-collected"
+    },
+    {
       "name": "github.com/philhofer/fwd",
       "version": "v1.2.0",
       "notices": [
@@ -2182,6 +2491,19 @@
       ],
       "source": "https://proxy.golang.org/github.com/pkg/sftp/@v/v1.13.10.zip",
       "archive_sha256": "390185d4b33cb550ebd27381b4aa80f245a9bda1ccb4dac65685bf94eeb81470",
+      "status": "texts-collected"
+    },
+    {
+      "name": "github.com/pkg/sftp",
+      "version": "v1.13.13",
+      "source": "rclone v1.76.1 modules from deploy/updater-tools/rclone/go.sum",
+      "notices": [
+        {
+          "path": "vendor/github.com/pkg/sftp/LICENSE",
+          "file": "f5b5087b8e596d015cfea7db26527fe67a196c18ca37415c288dd2534ff74c37.txt",
+          "sha256": "f5b5087b8e596d015cfea7db26527fe67a196c18ca37415c288dd2534ff74c37"
+        }
+      ],
       "status": "texts-collected"
     },
     {
@@ -2278,6 +2600,29 @@
       "status": "texts-collected"
     },
     {
+      "name": "github.com/prometheus/client_golang",
+      "version": "v1.25.0",
+      "source": "rclone v1.76.1 modules from deploy/updater-tools/rclone/go.sum",
+      "notices": [
+        {
+          "path": "vendor/github.com/prometheus/client_golang/LICENSE",
+          "file": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4.txt",
+          "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+        },
+        {
+          "path": "vendor/github.com/prometheus/client_golang/NOTICE",
+          "file": "8548bfb2bc1913396df38c548a6ec60b8dbcac3b0800485a40569c8bdd184471.txt",
+          "sha256": "8548bfb2bc1913396df38c548a6ec60b8dbcac3b0800485a40569c8bdd184471"
+        },
+        {
+          "path": "vendor/github.com/prometheus/client_golang/internal/github.com/golang/gddo/LICENSE",
+          "file": "dfffb9ec737eaba985243e95a549bd8c3a4d462032cfe603e2a6704c346427b6.txt",
+          "sha256": "dfffb9ec737eaba985243e95a549bd8c3a4d462032cfe603e2a6704c346427b6"
+        }
+      ],
+      "status": "texts-collected"
+    },
+    {
       "name": "github.com/prometheus/client_model",
       "version": "v0.6.1",
       "notices": [
@@ -2300,6 +2645,24 @@
       "name": "github.com/prometheus/client_model",
       "version": "v0.6.2",
       "source": "https://codeload.github.com/kubernetes/kubernetes/tar.gz/refs/tags/v1.36.2",
+      "notices": [
+        {
+          "path": "vendor/github.com/prometheus/client_model/LICENSE",
+          "file": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4.txt",
+          "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+        },
+        {
+          "path": "vendor/github.com/prometheus/client_model/NOTICE",
+          "file": "6c79faa15168885fb88a316ae0df18f486deafddefdc16826cdc56dfbd421e24.txt",
+          "sha256": "6c79faa15168885fb88a316ae0df18f486deafddefdc16826cdc56dfbd421e24"
+        }
+      ],
+      "status": "texts-collected"
+    },
+    {
+      "name": "github.com/prometheus/client_model",
+      "version": "v0.6.3",
+      "source": "rclone v1.76.1 modules from deploy/updater-tools/rclone/go.sum",
       "notices": [
         {
           "path": "vendor/github.com/prometheus/client_model/LICENSE",
@@ -2352,6 +2715,24 @@
       "status": "texts-collected"
     },
     {
+      "name": "github.com/prometheus/common",
+      "version": "v0.72.0",
+      "source": "rclone v1.76.1 modules from deploy/updater-tools/rclone/go.sum",
+      "notices": [
+        {
+          "path": "vendor/github.com/prometheus/common/LICENSE",
+          "file": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4.txt",
+          "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+        },
+        {
+          "path": "vendor/github.com/prometheus/common/NOTICE",
+          "file": "600244c8052c8c1d307043fafacbc83b429c171dd8e08f5a537c0a54014585ee.txt",
+          "sha256": "600244c8052c8c1d307043fafacbc83b429c171dd8e08f5a537c0a54014585ee"
+        }
+      ],
+      "status": "texts-collected"
+    },
+    {
       "name": "github.com/prometheus/procfs",
       "version": "v0.15.1",
       "notices": [
@@ -2389,6 +2770,57 @@
       "status": "texts-collected"
     },
     {
+      "name": "github.com/prometheus/procfs",
+      "version": "v0.22.0",
+      "source": "rclone v1.76.1 modules from deploy/updater-tools/rclone/go.sum",
+      "notices": [
+        {
+          "path": "vendor/github.com/prometheus/procfs/LICENSE",
+          "file": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4.txt",
+          "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+        },
+        {
+          "path": "vendor/github.com/prometheus/procfs/NOTICE",
+          "file": "497fcdb9fae55924c12f55f05cbe83a096662e5c591d79b74e4a8f23bab5ffee.txt",
+          "sha256": "497fcdb9fae55924c12f55f05cbe83a096662e5c591d79b74e4a8f23bab5ffee"
+        }
+      ],
+      "status": "texts-collected"
+    },
+    {
+      "name": "github.com/rclone/rclone",
+      "version": "v1.76.1",
+      "source": "rclone v1.76.1 modules from deploy/updater-tools/rclone/go.sum",
+      "notices": [
+        {
+          "path": "vendor/github.com/rclone/rclone/COPYING",
+          "file": "8cd2e9e750b90a04b7d82dbbca3930c696ae0309d7c10464f90a44f45754cd04.txt",
+          "sha256": "8cd2e9e750b90a04b7d82dbbca3930c696ae0309d7c10464f90a44f45754cd04"
+        },
+        {
+          "path": "vendor/github.com/rclone/rclone/cmd/bisync/LICENSE.cjnaz",
+          "file": "f3329cd6c4dcb098ddbbd8671f2457bbb7c82b3bd8129c73190d3468db77c4e6.txt",
+          "sha256": "f3329cd6c4dcb098ddbbd8671f2457bbb7c82b3bd8129c73190d3468db77c4e6"
+        },
+        {
+          "path": "vendor/github.com/rclone/rclone/cmd/serve/dlna/LICENSE.anacrolix",
+          "file": "d51c00bad765eba320d6f2f9c955a48f060835a3cd0b9803e06bbc345efffd4b.txt",
+          "sha256": "d51c00bad765eba320d6f2f9c955a48f060835a3cd0b9803e06bbc345efffd4b"
+        },
+        {
+          "path": "vendor/github.com/rclone/rclone/docs/content/licence.md",
+          "file": "ade61884b8f9bf353a56716a1d8531566df06835ead6cf7b8fcbe2e889337c76.txt",
+          "sha256": "ade61884b8f9bf353a56716a1d8531566df06835ead6cf7b8fcbe2e889337c76"
+        },
+        {
+          "path": "vendor/github.com/rclone/rclone/fs/rc/js/LICENSE.wasmexec",
+          "file": "4835612df0098ca95f8e7d9e3bffcb02358d435dbb38057c844c99d7f725eb20.txt",
+          "sha256": "4835612df0098ca95f8e7d9e3bffcb02358d435dbb38057c844c99d7f725eb20"
+        }
+      ],
+      "status": "texts-collected"
+    },
+    {
       "name": "github.com/restic/chunker",
       "version": "v0.4.0",
       "notices": [
@@ -2400,6 +2832,19 @@
       ],
       "source": "https://proxy.golang.org/github.com/restic/chunker/@v/v0.4.0.zip",
       "archive_sha256": "cb26408dbaf196f916f61b23513e0d26a6c14b903a922d4a7ad63ca88d4ba743",
+      "status": "texts-collected"
+    },
+    {
+      "name": "github.com/rfjakob/eme",
+      "version": "v1.2.0",
+      "source": "rclone v1.76.1 modules from deploy/updater-tools/rclone/go.sum",
+      "notices": [
+        {
+          "path": "vendor/github.com/rfjakob/eme/LICENSE",
+          "file": "322a7e3b02cf18e38b7e6b18cafefb773df8676c65634b34e8a2beb931294a4b.txt",
+          "sha256": "322a7e3b02cf18e38b7e6b18cafefb773df8676c65634b34e8a2beb931294a4b"
+        }
+      ],
       "status": "texts-collected"
     },
     {
@@ -2470,6 +2915,19 @@
       ],
       "source": "https://proxy.golang.org/github.com/shibumi/go-pathspec/@v/v1.3.0.zip",
       "archive_sha256": "1ac9091ebe9ff4154ddc39b2b3436c5b6b268d5cdc1e8462c9790485cd76a58f",
+      "status": "texts-collected"
+    },
+    {
+      "name": "github.com/shirou/gopsutil/v4",
+      "version": "v4.26.9",
+      "source": "rclone v1.76.1 modules from deploy/updater-tools/rclone/go.sum",
+      "notices": [
+        {
+          "path": "vendor/github.com/shirou/gopsutil/v4/LICENSE",
+          "file": "ad1e64b82c04fb2ee6bfe521bff01266971ffaa70500024d4ac767c6033aafb9.txt",
+          "sha256": "ad1e64b82c04fb2ee6bfe521bff01266971ffaa70500024d4ac767c6033aafb9"
+        }
+      ],
       "status": "texts-collected"
     },
     {
@@ -2640,6 +3098,19 @@
       "status": "texts-collected"
     },
     {
+      "name": "github.com/unknwon/goconfig",
+      "version": "v1.0.0",
+      "source": "rclone v1.76.1 modules from deploy/updater-tools/rclone/go.sum",
+      "notices": [
+        {
+          "path": "vendor/github.com/unknwon/goconfig/LICENSE",
+          "file": "9ff562631a04b8cb1030c53fdf461bd749c9af0655d86e4f17eb270e935a7fe2.txt",
+          "sha256": "9ff562631a04b8cb1030c53fdf461bd749c9af0655d86e4f17eb270e935a7fe2"
+        }
+      ],
+      "status": "texts-collected"
+    },
+    {
       "name": "github.com/x448/float16",
       "version": "v0.8.4",
       "source": "https://codeload.github.com/kubernetes/kubernetes/tar.gz/refs/tags/v1.36.2",
@@ -2648,6 +3119,19 @@
           "path": "vendor/github.com/x448/float16/LICENSE",
           "file": "a555f1194fdac34da70fb416968f7e2217b02352c26c1eac2fa45fcb4290ae8d.txt",
           "sha256": "a555f1194fdac34da70fb416968f7e2217b02352c26c1eac2fa45fcb4290ae8d"
+        }
+      ],
+      "status": "texts-collected"
+    },
+    {
+      "name": "github.com/xanzy/ssh-agent",
+      "version": "v0.3.3",
+      "source": "rclone v1.76.1 modules from deploy/updater-tools/rclone/go.sum",
+      "notices": [
+        {
+          "path": "vendor/github.com/xanzy/ssh-agent/LICENSE",
+          "file": "c6596eb7be8581c18be736c846fb9173b69eccf6ef94c5135893ec56bd92ba08.txt",
+          "sha256": "c6596eb7be8581c18be736c846fb9173b69eccf6ef94c5135893ec56bd92ba08"
         }
       ],
       "status": "texts-collected"
@@ -2675,6 +3159,32 @@
           "path": "vendor/github.com/xlab/treeprint/LICENSE",
           "file": "52323e7c7c14ed38010ab5879499eb2afd4abcce543750d0c3faf28d83c8d862.txt",
           "sha256": "52323e7c7c14ed38010ab5879499eb2afd4abcce543750d0c3faf28d83c8d862"
+        }
+      ],
+      "status": "texts-collected"
+    },
+    {
+      "name": "github.com/youmark/pkcs8",
+      "version": "v0.0.0-20240726163527-a2c0da244d78",
+      "source": "rclone v1.76.1 modules from deploy/updater-tools/rclone/go.sum",
+      "notices": [
+        {
+          "path": "vendor/github.com/youmark/pkcs8/LICENSE",
+          "file": "6d13d89b6c33df37f92553cc95cec278d8770ddc78c9de84620cc16dfb48cef6.txt",
+          "sha256": "6d13d89b6c33df37f92553cc95cec278d8770ddc78c9de84620cc16dfb48cef6"
+        }
+      ],
+      "status": "texts-collected"
+    },
+    {
+      "name": "github.com/zeebo/blake3",
+      "version": "v0.2.4",
+      "source": "rclone v1.76.1 modules from deploy/updater-tools/rclone/go.sum",
+      "notices": [
+        {
+          "path": "vendor/github.com/zeebo/blake3/LICENSE",
+          "file": "0589f544f68ffc436e6e21efec2cf7cc2dbb2ac09ce6cb8a8cdb75ab74489716.txt",
+          "sha256": "0589f544f68ffc436e6e21efec2cf7cc2dbb2ac09ce6cb8a8cdb75ab74489716"
         }
       ],
       "status": "texts-collected"
@@ -3507,6 +4017,19 @@
       "status": "texts-collected"
     },
     {
+      "name": "gopkg.in/natefinch/lumberjack.v2",
+      "version": "v2.2.1",
+      "source": "rclone v1.76.1 modules from deploy/updater-tools/rclone/go.sum",
+      "notices": [
+        {
+          "path": "vendor/gopkg.in/natefinch/lumberjack.v2/LICENSE",
+          "file": "9622cbfd055d92991dcf523a256840424cc6356eab93beb4a93a973dec046492.txt",
+          "sha256": "9622cbfd055d92991dcf523a256840424cc6356eab93beb4a93a973dec046492"
+        }
+      ],
+      "status": "texts-collected"
+    },
+    {
       "name": "gopkg.in/yaml.v3",
       "version": "v3.0.1",
       "source": "https://codeload.github.com/kubernetes/kubernetes/tar.gz/refs/tags/v1.36.2",
@@ -3750,6 +4273,24 @@
           "path": "vendor/k8s.io/utils/third_party/forked/golang/btree/LICENSE",
           "file": "58d1e17ffe5109a7ae296caafcadfdbe6a7d176f0bc4ab01e12a689b0499d8bd.txt",
           "sha256": "58d1e17ffe5109a7ae296caafcadfdbe6a7d176f0bc4ab01e12a689b0499d8bd"
+        }
+      ],
+      "status": "texts-collected"
+    },
+    {
+      "name": "moul.io/http2curl/v2",
+      "version": "v2.3.0",
+      "source": "rclone v1.76.1 modules from deploy/updater-tools/rclone/go.sum",
+      "notices": [
+        {
+          "path": "vendor/moul.io/http2curl/v2/LICENSE-APACHE",
+          "file": "98a7468a8cdd7c010b2b09ebf87459695dc65a55e608fc2f6fcb10636174706a.txt",
+          "sha256": "98a7468a8cdd7c010b2b09ebf87459695dc65a55e608fc2f6fcb10636174706a"
+        },
+        {
+          "path": "vendor/moul.io/http2curl/v2/LICENSE-MIT",
+          "file": "ded78f83bdbffcdff5f79462cc9d655d9a1b1fcf5bba6359583ac9a1cf4fb980.txt",
+          "sha256": "ded78f83bdbffcdff5f79462cc9d655d9a1b1fcf5bba6359583ac9a1cf4fb980"
         }
       ],
       "status": "texts-collected"

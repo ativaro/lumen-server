@@ -5,7 +5,11 @@ import threading
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
+import pytest
+from fastapi import HTTPException
+
 import native_worker
+from accounts import no_quiet
 from code_clock import tick as code_tick
 from code_plans import node, plan
 from database import connection
@@ -13,7 +17,7 @@ from test_auth import account
 from test_code_triggers_v3 import due, enable, test_saved as try_out
 from test_rust_api import rust_server as rust_server
 from test_rust_mail_google import (Box, box as box, folder, gmail as gmail, isolated_case as isolated_case, modern,
-                                   peer as peer, service, signed_in)
+                                   peer as peer, read_check, service, signed_in)
 from test_rust_routine_news import clock as clock, end, news, ready, tick
 from test_due_work import held
 from test_rust_wake import conversation, finish, tasks_of, wake
@@ -176,14 +180,31 @@ def test_a_pause_of_days_looks_further_back_and_what_is_too_far_is_named(box, gm
 
 
 @modern
+def test_a_mailbox_google_refused_from_the_first_look_on_comes_back_by_itself(box, gmail):
+    """2026.12.13 and older sent the tool's name in a form Google refuses with 400: such a mailbox needs no new connection."""
+    gmail.limited = 400
+    look(box)
+    look(box)
+    assert state(box)["last_error"] and state(box)["minutes"] <= 60 and arrived(box) == []
+    gmail.limited = False
+    look(box)
+    assert state(box)["last_error"] == "" and state(box)["minutes"] <= 5
+    mail(gmail, "new")
+    look(box)
+    assert arrived(box) == ["Subject new"]
+
+
+@modern
 def test_too_much_for_google_waits_an_hour_and_says_nothing(box, gmail):
     look(box)
     mail(gmail, "new")
     gmail.limited = True
     look(box)
+    assert read_check(box, "failed")["since"]
     assert 55 < state(box)["minutes"] <= 60 and told(box.user) == [] and arrived(box) == []
     gmail.limited = False
     look(box)
+    assert "since" not in read_check(box, "ok")
     assert arrived(box) == ["Subject new"] and state(box)["minutes"] <= 5 and state(box)["last_error"] == ""
 
 
@@ -202,6 +223,7 @@ def test_an_ended_sign_in_is_told_once_and_new_mail_arrives_after_the_next(peer,
     connected, store = signed_in(owner, peer, user)
     box = Box(rust_server, owner, user, connected)
     assert box.created.status_code == 200, box.created.text
+    read_check(box, "ok")
     value = store.read()
     value["expires_at"] = 4_000_000_000
     store.write(value)
@@ -233,10 +255,52 @@ def test_the_notice_and_a_reply_that_is_waited_for(box, gmail):
     notices(box)
     notices(box)
     assert told(box.user) == ["Neue Nachricht"]
-    assert box.read(row)["wait_for_reply"] is False
+    # Google names no Auto-Submitted: an absence note could not be told apart, so she takes the waiting away herself.
+    assert box.read(row)["wait_for_reply"] is True
     with connection() as db:
         assert db.execute("SELECT body FROM notifications WHERE user_id=%s", (box.user["id"],)).fetchone()[
             "body"] == "Subject answer"
+
+
+@modern
+def test_a_reply_is_told_without_any_switch_and_the_date_that_stays_says_so(box, gmail):
+    no_quiet(box.user)
+    mail(gmail, "asked", "talk", days=1)
+    look(box)
+    row = box.list()["messages"][0]
+    native_worker.step("dates")  # the first pass over the dates: what is set from now on is not old
+    due = datetime.now(timezone.utc).isoformat()
+    box.owner.patch("/api/inbox/messages/" + row["reference_id"], json=dict(
+        revision=row["reference_revision"], wait_for_reply=True, followup_at=due)).raise_for_status()
+    mail(gmail, "answer", "talk")
+    look(box)
+    assert told(box.user) == ["Eine Antwort ist eingetroffen"]
+    now = box.read(row)
+    assert now["wait_for_reply"] is True and now["followup_at"]
+    native_worker.step("dates")
+    with connection() as db:
+        assert [r["body"] for r in db.execute("SELECT body FROM notifications WHERE user_id=%s ORDER BY created",
+                                              (box.user["id"],))] == [
+            "Subject answer", "Subject asked · Im Verlauf ist inzwischen neue Post."]
+
+
+@modern
+def test_her_own_mail_in_the_conversation_is_no_reply_and_no_new_post(box, gmail):
+    no_quiet(box.user)
+    mail(gmail, "asked", "talk", days=1)
+    look(box)
+    row = box.list()["messages"][0]
+    native_worker.step("dates")
+    due = datetime.now(timezone.utc).isoformat()
+    box.owner.patch("/api/inbox/messages/" + row["reference_id"], json=dict(
+        revision=row["reference_revision"], wait_for_reply=True, followup_at=due)).raise_for_status()
+    mail(gmail, "mine", "talk", sender="me@example.test")
+    look(box)
+    assert arrived(box) == ["Subject mine"] and told(box.user) == []
+    native_worker.step("dates")
+    with connection() as db:
+        assert [r["body"] for r in db.execute("SELECT body FROM notifications WHERE user_id=%s", (box.user["id"],))] == [
+            "Subject asked"]
 
 
 @modern
@@ -254,8 +318,8 @@ def test_a_routine_for_new_mail_starts_once(box, gmail, clock):
     assert tick(clock, row) is None
 
 
-def rule(box, gmail, *actions, sender=""):
-    """A rule of this mailbox, tried on a mail that was there, switched on."""
+def tried_rule(box, *actions, sender=""):
+    """A rule of this mailbox, tried on a mail that was there."""
     row = box.list()["messages"][0]
     source = dict(kind="message", text="", trigger=dict(kind="message", account_id=box.id, mailbox="INBOX",
                                                         sender=sender,
@@ -263,9 +327,33 @@ def rule(box, gmail, *actions, sender=""):
     item = box.owner.post("/api/inbox/rules",
                           json=dict(id=str(uuid4()), name="Watch", plan=plan(source, *actions))).json()
     try_out(box.owner, item)
+    return item
+
+
+def rule(box, gmail, *actions, sender=""):
+    item = tried_rule(box, *actions, sender=sender)
     reply = enable(box.owner, item)
     assert reply.status_code == 200, reply.text
     return item
+
+
+@modern
+@pytest.mark.parametrize("status", [400, 403])
+def test_only_the_person_sees_why_the_mailbox_refused_activation(box, gmail, status):
+    from rust_tool_fixture import invoke, running
+    from test_rust_mcp_watch import LIMIT, UNAVAILABLE
+    mail(gmail, "old", days=1)
+    look(box)
+    item = tried_rule(box, node("notify"))
+    gmail.limited, gmail.words = status, dict(error=dict(message=LIMIT))
+    page = enable(box.owner, item)
+    assert page.json()["detail"] == "Der Dienst hat abgelehnt: " + LIMIT, page.text
+    args = dict(entry_id=item["id"], revision=item["revision"], trigger_revision=trigger(box, item)["revision"],
+                enabled=True)
+    with pytest.raises(HTTPException) as told:
+        invoke(running(box.owner, box.user), "lumen_code_activation", args)
+    assert told.value.detail == UNAVAILABLE
+    assert not trigger(box, item)["enabled"]
 
 
 def runs(box, item, times=6):

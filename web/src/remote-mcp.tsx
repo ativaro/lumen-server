@@ -50,7 +50,17 @@ export function RemoteMCP({ action, refreshKey = 0 }: { action: Action; refreshK
   // Adding a connection starts at the known services: `""` shows the list, an entry's id its steps.
   const [guide, setGuide] = useState<string | null>(null);
   const { directory, error: directoryError, load: loadDirectory } = useDirectory(guide !== null);
-  const [done, setDone] = useState("");
+  const [checks,setChecks] = useState<Record<string,string>>({});
+  // Even a public directory can list tools. None is safe to invoke just to try an unknown service.
+  async function inspect(id:string, listed=false) {
+    const report=(message:string)=>setChecks(previous=>({...previous,[id]:message}));
+    if(!listed){
+      report(tr("Lumen sieht gerade nach …"));
+      try{await api("/services/mcp/"+id+"/check",{});}
+      catch(cause){report(tr("Werkzeugliste nicht erreichbar. Prüfe Adresse und Anmeldung.")+" "+(cause as Error).message);return;}
+    }
+    report(tr("Werkzeugliste erreichbar. Zugriff auf Daten ungeprüft, da Lumen kein Werkzeug aufgerufen hat."));
+  }
   const [contextEditor, setContextEditor] = useState<{connection:Connection; kind:MCPContext} | null>(null);
   const grantTrigger = useRef<HTMLButtonElement | null>(null);
   const [busy, setBusy] = useState(false);
@@ -131,7 +141,7 @@ export function RemoteMCP({ action, refreshKey = 0 }: { action: Action; refreshK
         <h3 id="remote-mcp-heading"><Cable size={18} /> {tr("Remote-MCP-Verbindungen")}</h3>
         <p>{tr("Verbinde einen Dienst oder ein Programm auf deinem Rechner, dessen Werkzeuge Lumen für deine persönlichen Aufträge verwenden darf.")}</p>
       </div>
-      <button className="secondary" disabled={blocked} onClick={() => { setDone(""); setGuide(""); }}>
+      <button className="secondary" disabled={blocked} onClick={() => { setGuide(""); }}>
         <Plus size={16} /> {tr("Verbindung hinzufügen")}
       </button>
     </div>
@@ -177,17 +187,21 @@ export function RemoteMCP({ action, refreshKey = 0 }: { action: Action; refreshK
         if (window.confirm(tr(item.broken ? "Diese Verbindung entfernen?" : "Diese Remote-MCP-Verbindung widerrufen? Laufende Aufträge verlieren den Zugriff.")))
           void run(() => api("/services/" + item.id, undefined, "DELETE"));
       }}>{tr(item.broken ? "Entfernen" : "Widerrufen")}</button></div>
-    </div>{item.oauth&&<MCPLogin identity={item.id} ready={!!item.oauth_ready} own={item.oauth_redirect} scopes={item.oauth_scopes} chosen={item.oauth_chosen} disabled={busy} refresh={refresh}/>}{contextEditor?.connection.id === item.id && <MCPContextGrants key={contextEditor.connection.id+contextEditor.kind}
+    </div>
+    {!item.program&&!vault&&item.enabled&&(!item.oauth||item.oauth_ready)&&<div className="remote-mcp-login">
+      <p className="muted" role="status">{checks[item.id]??tr("Zugriff auf Daten ungeprüft.")}</p>
+      <button className="secondary" type="button" disabled={busy} onClick={()=>void inspect(item.id)}>{tr("Werkzeugliste prüfen")}</button>
+    </div>}
+    {item.oauth&&<MCPLogin identity={item.id} ready={!!item.oauth_ready} own={item.oauth_redirect} scopes={item.oauth_scopes} chosen={item.oauth_chosen} disabled={busy} refresh={async()=>{await refresh();void inspect(item.id);}}/>}{contextEditor?.connection.id === item.id && <MCPContextGrants key={contextEditor.connection.id+contextEditor.kind}
       kind={contextEditor.kind} selected={contextEditor.connection[grantFields[contextEditor.kind]] ?? []} vault={contextEditor.connection.credential_source === "vault"} busy={busy}
       onClose={() => setContextEditor(null)} onSave={ids => run(async () => {
         await api(`/services/mcp/${contextEditor.connection.id}/${contextEditor.kind}`, { revision: contextEditor.connection.revision,
           ...(contextEditor.kind === "projects" ? {project_ids:ids} : {ids}), allow_tools: ids.length > 0 }, "PUT");
         setContextEditor(null);
       })} />}</div>;})}
-    {done && <p role="status">{done}</p>}
     {guide !== null && (entry ? <ServiceSetup key={entry.id} entry={entry} directory={directory!} reload={loadDirectory}
       onClose={() => { setGuide(null); void run(async () => {}); }}
-      onReady={async connection => { await refresh(); setDone(tr("{0} ist verbunden.").replace("{0}", () => connection.title)); setGuide(null); }} />
+      onReady={async connection => { await refresh(); setGuide(null); void inspect(connection.id,!!entry.key); }} />
     : <>
       {directory ? <ServiceList entries={directory.entries} onPick={item => { setGuide(item.id); void loadDirectory(); }} />
         : <p role={directoryError ? "alert" : "status"}>{directoryError || tr("Wird geladen …")}</p>}
@@ -219,8 +233,9 @@ export function RemoteMCP({ action, refreshKey = 0 }: { action: Action; refreshK
       }
       const [device, program] = String(data.get("program") ?? "").split(" ");
       void run(async () => {
+        const id=current?.id ?? crypto.randomUUID();
         await api("/services/mcp", {
-          id: current?.id ?? crypto.randomUUID(), revision: current?.revision ?? 0,
+          id, revision: current?.revision ?? 0,
           title: String(data.get("title") ?? ""),
           // Without a pick an edited program connection keeps its program.
           ...(onComputer ? (program ? { program: { device, id: program } } : {}) : {
@@ -229,6 +244,7 @@ export function RemoteMCP({ action, refreshKey = 0 }: { action: Action; refreshK
           enabled: data.has("enabled"), allow_tools: data.has("allow_tools"),
         });
         setEditor(null);
+        if (!onComputer && !oauth && data.has("enabled")) void inspect(id);
       });
     }}>
       <h4>{tr(current ? "Remote-MCP-Verbindung bearbeiten" : "Remote-MCP-Verbindung hinzufügen")}</h4>

@@ -75,6 +75,7 @@ pub struct Checkpoint {
     cancelled: bool,
 }
 
+#[derive(Clone, Copy)]
 pub enum Outcome {
     Succeeded,
     Failed,
@@ -106,7 +107,7 @@ impl Queue {
             .application_name("lumen-rust-queue");
         let pool = PgPoolOptions::new()
             .max_connections(connections.clamp(2, 6))
-            // Like the worker's own pool: a job whose end is not written down keeps its lock until the worker restarts.
+            // Like the worker's own pool. A job retains its lock until its finish is acknowledged.
             .acquire_timeout(Duration::from_secs(30))
             .after_connect(|connection, _| Box::pin(async move {
                 sqlx::raw_sql("SET statement_timeout='3s'; SET lock_timeout='2s'; SET idle_in_transaction_session_timeout='5s'")

@@ -767,6 +767,23 @@ def read(stand):
     return reply.json()
 
 
+def test_microsoft_unreadable_event_does_not_hide_others_or_allow_a_retry(work):
+    first = lost_answer(work)
+    work.graph.events["broken"] = dict(id="broken", start=dict(dateTime="unknown"))
+    work.owner.post(f"/api/calendar/accounts/{work.account}/sync").raise_for_status()
+    [calendar] = [row["id"] for row in work.owner.get("/api/calendar/overview").json()
+                  if row.get("account_id") == work.account]
+    shown = work.owner.get(f"/api/calendar/view/{calendar}/events",
+                            params=dict(start="2026-10-01", end="2026-11-01", timezone="UTC"))
+    assert shown.status_code == 200, shown.text
+    assert [row["title"] for row in shown.json()["items"]] == ["Elternabend"]
+    assert shown.json()["skipped"] == 1
+    with pytest.raises(HTTPException) as refused:
+        put(work, retry_of(work, first))
+    assert "keine gültige" in refused.value.detail
+    assert len(work.graph.writes()) == 1
+
+
 def test_microsoft_create_and_change(work):
     graph = work.graph
     task = running_task(work.user)

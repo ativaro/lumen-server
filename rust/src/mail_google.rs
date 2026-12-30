@@ -3,8 +3,8 @@
 //! live: of a mail only the number Lumen gave it is kept. A change is one call for one mail (`change`), sending one
 //! call for one mail (`send`).
 //!
-//! Google's daily quota counts a search or a list ten and nearly all else one, so nothing is asked that nobody looks
-//! at: no read-ahead. On its own Lumen only takes one look at the inbox now and then (`Recent`, `inbox_sync_job`);
+//! Google's daily quota counts a search or a list ten and nearly all else one, so little is asked that nobody looks at:
+//! ahead of her the app reads only the next few mails (`Read::Messages`, one call each). On its own Lumen only takes one look at the inbox now and then (`Recent`, `inbox_sync_job`);
 //! rules, notices and triggers read what that look found, not Google.
 use crate::{
     access::{Database, RequestTransaction, Scope},
@@ -23,6 +23,7 @@ use base64::{
     Engine,
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
 };
+use futures_util::{StreamExt, TryStreamExt};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -94,19 +95,11 @@ fn folder_id(label: &str) -> String {
 
 /// An error of the connection as the mailbox's. The app reads 401, 403, 404 and 409 as something about its own rights
 /// or records, so none of these goes through.
-fn trouble(error: ApiError) -> ApiError {
+pub(crate) fn trouble(error: ApiError) -> ApiError {
     if error.1 == crate::mcp_oauth_tokens::SIGN_IN || crate::mcp_oauth_tokens::refused(&error) {
         return crate::account_sign_in::ENDED;
     }
-    match error.0 {
-        StatusCode::NOT_FOUND | StatusCode::CONFLICT => {
-            ApiError(StatusCode::FAILED_DEPENDENCY, error.1)
-        }
-        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
-            ApiError(StatusCode::BAD_GATEWAY, error.1)
-        }
-        _ => error,
-    }
+    crate::inbox_recipients::trouble(error)
 }
 
 /// What a tool answered, as data: its structured content, else the JSON in its text.
@@ -125,6 +118,33 @@ async fn ask(google: &mut Service, tool: &str, arguments: Value) -> Result<Value
         .await
         .map_err(|failed| trouble(failed.error))?;
     data(answer)
+}
+
+/// Whose connection reads. A client holds one call at a time: what is asked at the same time has one of its own.
+struct Place<'a> {
+    db: &'a Database,
+    owner: Uuid,
+    service: Uuid,
+}
+impl Place<'_> {
+    async fn open(&self) -> Result<Service, ApiError> {
+        service_client::reader(self.db, self.owner, self.service)
+            .await
+            .map_err(trouble)
+    }
+
+    /// The mails of these conversations, all of them, five conversations at a time.
+    async fn whole(&self, threads: Vec<String>) -> Result<HashMap<String, Vec<Value>>, ApiError> {
+        futures_util::stream::iter(threads.into_iter().map(async |id| {
+            let mut google = self.open().await?;
+            let arguments = json!({"threadId":id,"messageFormat":"MINIMAL"});
+            let thread = ask(&mut google, "get_thread", arguments).await?;
+            Ok((id, list(&thread["messages"]).to_vec()))
+        }))
+        .buffer_unordered(5)
+        .try_collect()
+        .await
+    }
 }
 
 fn list(value: &Value) -> &[Value] {
@@ -315,6 +335,7 @@ fn left_out(answer: &Value) -> u64 {
 /// The threads of one search. `pick` chooses the mails of a thread that belong in the list; with `newest` only the
 /// latest of them, and a thread Google names only in part is read whole (it counts one, the search ten).
 async fn page(
+    place: &Place<'_>,
     google: &mut Service,
     query: &str,
     trash: bool,
@@ -335,23 +356,28 @@ async fn page(
         let answer = ask(google, "search_threads", arguments).await?;
         hidden += left_out(&answer);
         token = next_page(&answer);
-        for thread in list(&answer["threads"]) {
+        let threads = list(&answer["threads"]);
+        // at most ten long conversations of a page are read whole; a later one shows the newest of the
+        // mails the search named.
+        let long = threads
+            .iter()
+            .filter(|thread| {
+                newest
+                    && thread["messageCount"].as_u64()
+                        > Some(list(&thread["messages"]).len() as u64)
+            })
+            .filter_map(|thread| thread["id"].as_str().map(str::to_owned))
+            .take(10 - whole)
+            .collect::<Vec<_>>();
+        whole += long.len();
+        let mut long = place.whole(long).await?;
+        for thread in threads {
             let Some(id) = thread["id"].as_str() else {
                 continue;
             };
-            let mut found = list(&thread["messages"]).to_vec();
-            // at most ten long conversations of a page are read whole; a later one shows the newest of the
-            // mails the search named.
-            if newest && thread["messageCount"].as_u64() > Some(found.len() as u64) && whole < 10 {
-                whole += 1;
-                let thread = ask(
-                    google,
-                    "get_thread",
-                    json!({"threadId":id,"messageFormat":"MINIMAL"}),
-                )
-                .await?;
-                found = list(&thread["messages"]).to_vec();
-            }
+            let mut found = long
+                .remove(id)
+                .unwrap_or_else(|| list(&thread["messages"]).to_vec());
             found.retain(|message| message["id"].is_string() && pick(message));
             for message in &mut found {
                 message["threadId"] = json!(id);
@@ -432,13 +458,13 @@ enum Got {
         own: Option<Vec<(String, String)>>,
     },
     Message(Value),
+    Messages(Vec<Value>),
     Thread {
         messages: Vec<Value>,
         hidden: u64,
     },
     /// What the look found, and whether it left pages unread.
     Recent(Vec<Value>, bool),
-    Nothing,
 }
 
 /// The reading of `mail_folders::read_in` for an account a connection carries.
@@ -453,17 +479,13 @@ pub(crate) async fn read(
 ) -> Result<(RequestTransaction, Value, Value), ApiError> {
     let got = match operation {
         Read::Attachment(_) => return Err(ATTACHMENTS),
-        // Nothing is read before it is opened.
-        Read::Messages(_) => Got::Nothing,
         operation => {
             // What the database knows is read first: no transaction is open while Google answers.
             let mut tx = principal.begin(db).await?;
             let asked = Asked::of(&mut tx, account, operation).await?;
             tx.commit().await?;
-            let mut google = service_client::connect(db, owner, service)
-                .await
-                .map_err(trouble)?;
-            asked.answer(&mut google).await?
+            let place = Place { db, owner, service };
+            asked.answer(&place, &mut place.open().await?).await?
         }
     };
     let mut tx = principal.begin(db).await?;
@@ -523,13 +545,13 @@ pub(crate) async fn read(
             let mut row = rows(&mut tx, account, std::slice::from_ref(&message), full).await?;
             row.pop().ok_or(UNREADABLE)?
         }
+        Got::Messages(messages) => json!(rows(&mut tx, account, &messages, full).await?),
         Got::Thread { messages, hidden } => {
             let rows = rows(&mut tx, account, &messages, row).await?;
             json!({"messages":rows,"hidden":hidden})
         }
         // Not numbered here: the look numbers only what is new (`arrivals`).
         Got::Recent(messages, more) => json!({"messages":messages,"more":more}),
-        Got::Nothing => json!([]),
     };
     Ok((tx, current, value))
 }
@@ -646,14 +668,14 @@ pub(crate) async fn every(
     Ok(minutes.max(5 * sharing.max(1) as i64))
 }
 
-/// The mails that waited for a reply in the conversation of the one that arrived, waiting no more. Google names no
-/// Message-ID to tell an answer by.
+/// The mails that wait for a reply in the conversation of the one that arrived. Google names no Message-ID to tell an
+/// answer by and no `Auto-Submitted`, so their waiting stays.
 pub(crate) async fn answered(
     tx: &mut RequestTransaction,
     account: Uuid,
     arrived: Uuid,
 ) -> Result<Vec<Uuid>, ApiError> {
-    Ok(sqlx::query_scalar("UPDATE inbox_message_states s SET wait_for_reply=false,followup_at=NULL,revision=s.revision+1,updated=now() FROM inbox_message_states a JOIN mail_gmail_messages n ON n.account_id=a.account_id AND n.uid=a.uid JOIN mail_gmail_messages w ON w.account_id=n.account_id AND w.thread=n.thread AND w.uid<>n.uid WHERE a.id=$2 AND a.account_id=$1 AND s.account_id=$1 AND s.uid=w.uid AND s.wait_for_reply RETURNING s.id")
+    Ok(sqlx::query_scalar("SELECT s.id FROM inbox_message_states a JOIN mail_gmail_messages n ON n.account_id=a.account_id AND n.uid=a.uid JOIN mail_gmail_messages w ON w.account_id=n.account_id AND w.thread=n.thread AND w.uid<>n.uid JOIN inbox_message_states s ON s.account_id=w.account_id AND s.uid=w.uid WHERE a.id=$2 AND a.account_id=$1 AND s.wait_for_reply")
         .bind(account)
         .bind(arrived)
         .fetch_all(tx.connection())
@@ -669,11 +691,12 @@ pub(crate) async fn signed_in(db: &Database, user: Uuid, service: Uuid) -> Resul
     .bind(service)
     .fetch_all(tx.connection())
     .await?;
+    let mut checks = Vec::new();
     for account in accounts {
+        checks.push((crate::mail_oauth::Store::Mail, account));
         crate::account_sign_in::clear(&mut tx, crate::mail_oauth::Store::Mail, account).await?;
     }
-    tx.commit().await?;
-    Ok(())
+    crate::account_read::start(db, tx, &checks).await
 }
 
 /// Whether a service connection carries this mailbox of hers.
@@ -739,9 +762,7 @@ pub(crate) async fn successor(
         return Ok((tx, id));
     }
     tx.commit().await?;
-    let mut google = service_client::connect(db, owner, service)
-        .await
-        .map_err(trouble)?;
+    let mut google = Place { db, owner, service }.open().await?;
     let found = ask(
         &mut google,
         "search_threads",
@@ -796,6 +817,17 @@ pub(crate) async fn successor(
     Ok((tx, new))
 }
 
+/// One mail with its text.
+async fn message(google: &mut Service, id: String, thread: String) -> Result<Value, ApiError> {
+    let arguments = json!({"messageId":id,"messageFormat":"FULL_CONTENT"});
+    let mut message = ask(google, "get_message", arguments).await?;
+    // Google's description does not promise it here.
+    if message.is_object() {
+        message["threadId"] = json!(thread);
+    }
+    Ok(message)
+}
+
 /// A read, with what the database had to say for it.
 enum Asked {
     Folders,
@@ -807,6 +839,8 @@ enum Asked {
     },
     Search(Box<crate::inbox_search::Search>),
     Message(String, String),
+    /// Mails she may open next.
+    Messages(Vec<(String, String)>),
     Thread(String),
     Recent(Recent),
 }
@@ -819,13 +853,18 @@ impl Asked {
                 let (id, thread) = known(tx, account, &page).await?;
                 return Ok(Self::Message(id, thread));
             }
+            Read::Messages(pages) => {
+                let mut mails = Vec::with_capacity(pages.len());
+                for page in &pages {
+                    mails.push(known(tx, account, page).await?);
+                }
+                return Ok(Self::Messages(mails));
+            }
             Read::Thread(page) => return Ok(Self::Thread(known(tx, account, &page).await?.1)),
             Read::Recent(look) => return Ok(Self::Recent(look)),
             Read::Headers(page) => page,
             Read::Scan(scan) => scan.page,
-            Read::Attachment(_) | Read::Messages(_) | Read::Original(_) => {
-                return Err(invalid());
-            }
+            Read::Attachment(_) | Read::Original(_) => return Err(invalid()),
         };
         let label = crate::mail_transport::mailbox_name(&page.folder)?;
         let token = match page.before {
@@ -852,25 +891,26 @@ impl Asked {
         })
     }
 
-    async fn answer(self, google: &mut Service) -> Result<Got, ApiError> {
+    async fn answer(self, place: &Place<'_>, google: &mut Service) -> Result<Got, ApiError> {
         Ok(match self {
             Self::Folders => Got::Folders(labels(google).await?),
             Self::Recent(look) => {
                 let (messages, more) = recent(google, &look).await?;
                 Got::Recent(messages, more)
             }
-            Self::Message(id, thread) => {
-                let mut message = ask(
-                    google,
-                    "get_message",
-                    json!({"messageId":id,"messageFormat":"FULL_CONTENT"}),
-                )
-                .await?;
-                // Google's description does not promise it here.
-                if message.is_object() {
-                    message["threadId"] = json!(thread);
+            Self::Message(id, thread) => Got::Message(message(google, id, thread).await?),
+            Self::Messages(mails) => {
+                google.quiet();
+                let mut messages = Vec::with_capacity(mails.len());
+                for (id, thread) in mails {
+                    match message(google, id, thread).await {
+                        Ok(message) => messages.push(message),
+                        // Google's own refusal of this one mail, gone since: opening it says so.
+                        Err(error) if error.0 == StatusCode::UNPROCESSABLE_ENTITY => {}
+                        Err(error) => return Err(error),
+                    }
                 }
-                Got::Message(message)
+                Got::Messages(messages)
             }
             Self::Thread(id) => {
                 let thread = ask(
@@ -897,26 +937,42 @@ impl Asked {
             } => {
                 let key = serde_json::to_string(&[&label, &search]).map_err(|_| invalid())?;
                 let system = label == SPAM || FOLDERS.iter().any(|(id, _, _)| *id == label);
-                let own = if folders || !system {
-                    Some(labels(google).await?)
-                } else {
+                // One of her own labels has to be known before its mails can be asked for.
+                let mut own = if system {
                     None
-                };
-                let page = if label == SPAM {
-                    Page {
-                        messages: Vec::new(),
-                        next: None,
-                        hidden: 0,
-                    }
                 } else {
+                    Some(labels(google).await?)
+                };
+                let mails = async {
+                    if label == SPAM {
+                        return Ok(Page {
+                            messages: Vec::new(),
+                            next: None,
+                            hidden: 0,
+                        });
+                    }
                     let mut query = folder_query(&label, own.as_deref().unwrap_or_default())?;
                     if !search.trim().is_empty() {
                         query = format!("{query} {}", search.trim());
                     }
-                    page(google, &query, label == "TRASH", token, true, |message| {
-                        within(message, &label)
-                    })
-                    .await?
+                    page(
+                        place,
+                        google,
+                        &query,
+                        label == "TRASH",
+                        token,
+                        true,
+                        |message| within(message, &label),
+                    )
+                    .await
+                };
+                let page = if system && folders {
+                    let names = async { labels(&mut place.open().await?).await };
+                    let (names, page) = tokio::try_join!(names, mails)?;
+                    own = Some(names);
+                    page
+                } else {
+                    mails.await?
                 };
                 Got::List {
                     page,
@@ -943,6 +999,7 @@ impl Asked {
                 words.extend(gmail_words(&search)?);
                 let unread = search.status.as_deref().filter(|status| *status != "any");
                 let page = page(
+                    place,
                     google,
                     &words.join(" "),
                     label.as_deref() == Some("TRASH"),
@@ -1178,14 +1235,19 @@ pub async fn create(State(db): State<Database>, request: Request) -> Result<Json
         let mut tx = db
             .begin(&headers, &Method::POST, Scope::Area("inbox"))
             .await?;
-        let row = insert(&mut tx, &new).await?;
-        tx.commit().await?;
+        let (row, created) = insert(&mut tx, &new).await?;
+        if created {
+            crate::account_read::start(&db, tx, &[(crate::mail_oauth::Store::Mail, new.id)])
+                .await?;
+        } else {
+            tx.commit().await?;
+        }
         Ok(Json(crate::inbox_accounts::public(row)))
     })
     .await
 }
 
-async fn insert(tx: &mut RequestTransaction, new: &New) -> Result<Value, ApiError> {
+async fn insert(tx: &mut RequestTransaction, new: &New) -> Result<(Value, bool), ApiError> {
     let actor = tx.session.id;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
         .bind(format!("mail:{actor}"))
@@ -1207,7 +1269,7 @@ async fn insert(tx: &mut RequestTransaction, new: &New) -> Result<Value, ApiErro
             && old["service_id"] == json!(new.service_id)
             && old["address"] == json!(new.address)
         {
-            Ok(old)
+            Ok((old, false))
         } else {
             Err(ApiError(
                 StatusCode::CONFLICT,
@@ -1244,7 +1306,7 @@ async fn insert(tx: &mut RequestTransaction, new: &New) -> Result<Value, ApiErro
         .bind(SqlJson(preferences))
         .fetch_one(tx.connection())
         .await?;
-    Ok(row)
+    Ok((row, true))
 }
 
 /// Gmail takes at most this much as attachments of one mail.

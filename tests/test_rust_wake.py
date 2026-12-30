@@ -10,15 +10,19 @@ from uuid import uuid4
 
 import pytest
 from fastapi import HTTPException
+from psycopg.types.json import Jsonb
 
 import native_tool
 from accounts import no_quiet, quiet_time
 from automation_policy_oracle import LEAST, RUN, spend
 from database import connection
-from native_worker import execute, routine_tick as tick
+from native_worker import execute, recover_expired, routine_tick as tick
 from rust_tool_fixture import drive_tools as drive_tools, invoke, native_routines as native_routines, running
+from test_answer_notice import api as api, enrolled
 from test_auth import account
 from test_own_computer import computer as computer
+from test_rust_mobile_push import push_api as push_api, push_settings as push_settings
+from test_rust_routine_scheduler import ready
 from test_rust_api import rust_server as rust_server
 
 pytestmark = pytest.mark.usefixtures("isolated_database")
@@ -71,7 +75,9 @@ def test_a_run_sets_changes_and_ends_a_wake_and_says_when_it_reports_again():
     # Change the text and the start: now every two hours until a date.
     until = datetime.now(timezone.utc) + timedelta(days=3)
     changed = invoke(turn, "lumen_wake", {"action": "change", "id": first["id"], "auftrag": "Prüfe nur noch die Sendung 42.", "every": {"minutes": 120}, "bis": until.isoformat()})
-    assert "alle 2 Stunden" in changed["text"] and "endet am" in changed["text"] and changed["once"] is False
+    assert "alle 2 Stunden" in changed["text"] and changed["once"] is False
+    # The end is an end and no appointment: the answer says that nothing starts then.
+    assert f"Das Wecken endet am {until:%d.%m.%Y um %H:%M} (UTC); zu diesem Zeitpunkt startet kein Lauf." in changed["text"]
     saved = row(first["id"])
     assert (saved["once"], saved["trigger"], saved["interval_minutes"], saved["prompt"]) == (False, "interval", 120, "Prüfe nur noch die Sendung 42.")
     assert abs(saved["until"] - until) < timedelta(seconds=1) and saved["next_run"] > datetime.now(timezone.utc) + timedelta(minutes=110)
@@ -174,6 +180,74 @@ def test_a_once_wake_starts_exactly_once_as_a_new_turn_in_its_conversation():
     # The conversation now ends with the woken turn.
     assert client.get("/api/conversations/" + str(turn["conversation_id"])).json()["id"] == str(new["id"])
     assert new["id"] not in {r["id"] for r in client.get("/api/routines").json()}
+
+
+def test_the_woken_run_is_told_whether_its_wake_stays_and_under_which_id():
+    client, user = account()
+    base = datetime.now(timezone.utc)
+    until = base + timedelta(days=2)
+    made = []
+    for start in (dict(at=stamp(1)), dict(every={"minutes": 60}), dict(every={"minutes": 60}, bis=until.isoformat())):
+        turn = conversation(client, user)
+        made.append(wake(turn, **start)["id"])
+        finish(turn["id"])
+    assert tick(base + timedelta(minutes=61)) == 3
+    once, stays, dated = (tasks_of(identity)[0]["prompt"] for identity in made)
+    assert "Dieses Wecken ist mit diesem Start beendet; mit lumen_wake kannst du dich erneut wecken." in once
+    assert "ändern oder beenden" not in once and made[0] not in once
+    assert f"Dieses Wecken hat die Kennung {made[1]}; es bleibt aktiv, bis du es beendest." in stays
+    assert f"Dieses Wecken hat die Kennung {made[2]}; es bleibt aktiv, bis du es beendest oder bis {until:%d.%m.%Y um %H:%M} (UTC)." in dated
+
+
+def test_a_one_time_run_that_was_cut_off_is_told_once_like_one_that_failed(api):
+    """A wake and a one-time routine end as they start: nothing brings back a run of theirs that was cut off."""
+    client, user = account()
+    phone, device = enrolled(api, user)
+    base = datetime.now(timezone.utc)
+    made = []
+    for start in (dict(at=stamp(1)), dict(at=stamp(1)), dict(every={"minutes": 1})):
+        turn = conversation(client, user)
+        made.append(wake(turn, **start)["id"])
+        finish(turn["id"])
+    made.append(str(ready(client, prompt="Sieh nach.")["id"]))
+    with connection() as db:
+        db.execute("UPDATE routines SET once=true WHERE id=%s", (made[-1],))  # „Nur beim nächsten Mal“, without its event
+    assert tick(base + timedelta(minutes=2)) == 4
+    once, waits, recurring, own = (tasks_of(identity)[0]["id"] for identity in made)
+    with connection() as db:
+        # One of them had prepared something she can still allow and was asked from her phone: that is what she hears.
+        db.execute("UPDATE tasks SET engine_trace=engine_trace||jsonb_build_object('asked_on',%s::text) WHERE id=%s", (device, waits))
+        db.execute("INSERT INTO acts(id,user_id,task_id,kind,area,title,why,step,asked,state) VALUES(gen_random_uuid(),%s,%s,'tool','files','Änderung von Lumen','[]',"
+                   "'{\"kind\":\"tool\",\"tool\":\"lumen_drive_create_folder\",\"arguments\":{\"name\":\"Ablage\"}}',true,'proposed')", (user["id"], waits))
+        db.execute("UPDATE tasks SET state='running',generation=1,lease_until=now()-interval '1 second' WHERE id=ANY(%s)", ([once, waits, recurring, own],))
+        recover_expired(db)
+    with connection() as db:
+        told = {r["source_key"]: r for r in db.execute("SELECT source_key,title,body,kind FROM notifications").fetchall()}
+    assert set(told) == {f"task-problem:{once}", f"task-problem:{own}", f"task-approval:{waits}"}
+    failed = told[f"task-problem:{once}"]
+    assert (failed["title"], failed["kind"]) == ("Lumen konnte den Auftrag nicht abschließen", "problem")
+    assert failed["body"].startswith("Ausführung unterbrochen.")
+    # The next round of the clock says nothing again.
+    recover_expired()
+    assert len(notices()) == 3
+
+
+def test_a_wake_that_set_itself_too_often_stops_and_says_so():
+    client, user = account()
+    turn = conversation(client, user)
+    base = datetime.now(timezone.utc)
+    made = wake(turn, at=stamp(1))
+    finish(turn["id"])
+    with connection() as db:
+        db.execute("UPDATE routines SET chain=%s WHERE id=%s", (Jsonb([f"glied{n}" for n in range(32)]), made["id"]))
+    assert tick(base + timedelta(minutes=2)) == 0
+    saved = row(made["id"])
+    assert (saved["enabled"], saved["project_error"]) == (False, "Die Kette automatischer Auslöser ist zu lang. Dieser Ablauf wurde pausiert.")
+    (notice,) = notices()
+    assert (notice["title"], notice["source_key"]) == ("„Pakete prüfen“ angehalten", "wake.chain:" + made["id"])
+    assert notice["body"] == ("Das Wecken „Pakete prüfen“ hat sich zu oft hintereinander selbst neu gesetzt. "
+                              "Schreib im Gespräch weiter, wenn Lumen dranbleiben soll.")
+    assert tick(base + timedelta(minutes=20)) == 0 and len(notices()) == 1
 
 
 def test_a_recurring_wake_starts_again_after_each_turn_and_stops_at_its_end_date():

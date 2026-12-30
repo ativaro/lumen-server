@@ -250,7 +250,7 @@
 .panorama .app-catalog-link { display: flex; justify-content: space-between; width: 100%; min-height: 44px; padding: 14px 0 0; margin-top: 14px; border-top: 1px solid var(--line); }
 .panorama .app-navigation-context { margin-top: 20px; padding-top: 12px; border-top: 1px solid var(--line); }
 .panorama .app-navigation-context h3 { font-size: 13px; }
-.panorama .app-navigation-context button { width: 100%; justify-content: flex-start; text-align: left; white-space: normal; }
+:where(.panorama .app-navigation-context) button { width: 100%; justify-content: flex-start; text-align: left; white-space: normal; }
 .panorama .main { grid-template-columns: minmax(0, 1fr); }
 .panorama.with-context .main { grid-template-columns: 220px minmax(0, 1fr); }
 .panorama .panorama-rail { display: none; }
@@ -288,3 +288,13 @@
 .panorama.embedded-app .content { max-width: none; min-height: 100dvh; padding: 24px; }
 @media(max-width:760px) { .panorama.embedded-app .content { padding: 16px; } }
 
+
+.item-title { display: contents; }
+@media (max-width: 760px) {
+  .item-title { display: flex; align-items: flex-start; gap: 4px; overflow-wrap: anywhere; }
+  .item-title > button { flex: none; width: 44px; }
+  .item-title > [popover] { max-width: calc(100vw - 32px); max-height: calc(100dvh - 32px); overflow: auto; }
+  .item-title > :is(h1, h2), .task-center-list .task-row strong, .recent-conversations .list-row strong {
+    display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden;
+  }
+}

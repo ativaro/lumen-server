@@ -186,7 +186,12 @@ pub(crate) async fn read(
     id: Uuid,
     window: Window,
 ) -> Result<Value, ApiError> {
-    read_mode(db, principal, id, window, false).await
+    // Searches and availability checks need the whole period, even from the cache.
+    let page = read_mode(db, principal, id, window, false).await?;
+    if page["skipped"].as_u64().unwrap_or_default() > 0 {
+        return Err(crate::calendar_provider::invalid());
+    }
+    Ok(page)
 }
 pub(crate) async fn read_mode(
     db: &Database,
@@ -225,7 +230,7 @@ pub(crate) async fn read_mode(
                 && r.0["last_error"] == ""
                 && r.0["account_revision"] == selected["account_revision"]
         });
-    let (rows, as_of) = if cached {
+    let (rows, as_of, skipped) = if cached {
         let old = &previous.as_ref().ok_or_else(invalid)?.0;
         let value =
             crate::service_config::decrypt(old["config_cipher"].as_str().ok_or_else(invalid)?)?;
@@ -237,16 +242,20 @@ pub(crate) async fn read_mode(
         }
         bounded_rows(&value["rows"])?;
         if !background {
-            sqlx::query("UPDATE calendar_external_ranges SET requested_at=now() WHERE collection_id=$1 AND start_date=$2::text::date AND end_date=$3::text::date AND timezone=$4 AND requested_at<now()-interval '1 minute'").bind(id).bind(start.to_string()).bind(end.to_string()).bind(&window.timezone).execute(tx.connection()).await?;
+            tx.record_if_possible(async |tx| {
+                sqlx::query("UPDATE calendar_external_ranges SET requested_at=now() WHERE collection_id=$1 AND start_date=$2::text::date AND end_date=$3::text::date AND timezone=$4 AND requested_at<now()-interval '1 minute'").bind(id).bind(start.to_string()).bind(end.to_string()).bind(&window.timezone).execute(tx.connection()).await?;
+                Ok(())
+            }).await?;
         }
-        (value["rows"].clone(), iso(&old["refreshed_at"])?)
+        let skipped = value["skipped"].as_u64().unwrap_or_default();
+        (value["rows"].clone(), iso(&old["refreshed_at"])?, skipped)
     } else {
         tx.commit().await?;
         let account = selected["account_id"]
             .as_str()
             .and_then(|s| s.parse().ok())
             .ok_or_else(invalid)?;
-        let raw = crate::calendar_remote::read(
+        let (raw, skipped) = crate::calendar_remote::read_counted(
             db,
             principal,
             account,
@@ -258,7 +267,7 @@ pub(crate) async fn read_mode(
         )
         .await?;
         let rows = normalize(raw, start, end, &zone)?;
-        let value = json!({"binding":binding,"rows":rows});
+        let value = json!({"binding":binding,"rows":rows,"skipped":skipped});
         let raw = crate::file_upload::python_compact(&value);
         if crate::file_upload::python_ascii(&raw).len() > 8 * 1024 * 1024 {
             return Err(ApiError(
@@ -296,15 +305,27 @@ pub(crate) async fn read_mode(
         if cipher.len() > 12 * 1024 * 1024 {
             return Err(invalid());
         }
-        let stamp:SqlJson<Value>=sqlx::query_scalar("INSERT INTO calendar_external_ranges(collection_id,start_date,end_date,timezone,user_id,account_revision,config_cipher,sha256,bytes) VALUES($1,$2::text::date,$3::text::date,$4,lumen_uid(),$5,$6,$7,$8) ON CONFLICT(collection_id,start_date,end_date,timezone) DO UPDATE SET account_revision=excluded.account_revision,config_cipher=CASE WHEN calendar_external_ranges.sha256=excluded.sha256 THEN calendar_external_ranges.config_cipher ELSE excluded.config_cipher END,sha256=excluded.sha256,bytes=excluded.bytes,refreshed_at=now(),requested_at=CASE WHEN $9 THEN calendar_external_ranges.requested_at ELSE now() END,refresh_after=now()+interval '1 minute',last_error='' RETURNING to_jsonb(refreshed_at)").bind(id).bind(start.to_string()).bind(end.to_string()).bind(&window.timezone).bind(selected["account_revision"].as_i64().ok_or_else(invalid)? as i32).bind(&cipher).bind(&digest).bind(cipher.len() as i32).bind(background).fetch_one(tx.connection()).await?;
-        if previous
-            .as_ref()
-            .is_none_or(|r| r.0["sha256"] != digest || r.0["last_error"] != "")
-        {
-            sqlx::query("UPDATE calendar_external_collections SET content_revision=content_revision+1 WHERE id=$1").bind(id).execute(tx.connection()).await?;
-        }
-        sqlx::query("DELETE FROM calendar_external_ranges WHERE (collection_id,start_date,end_date,timezone) IN (SELECT collection_id,start_date,end_date,timezone FROM (SELECT *,row_number() OVER(ORDER BY requested_at DESC,collection_id,start_date) n,sum(bytes) OVER(ORDER BY requested_at DESC,collection_id,start_date) total FROM calendar_external_ranges WHERE user_id=lumen_uid()) r WHERE n>12 OR total>33554432)").execute(tx.connection()).await?;
-        (rows, iso(&stamp.0)?)
+        let save = async |tx: &mut RequestTransaction| {
+            let stamp:SqlJson<Value>=sqlx::query_scalar("INSERT INTO calendar_external_ranges(collection_id,start_date,end_date,timezone,user_id,account_revision,config_cipher,sha256,bytes) VALUES($1,$2::text::date,$3::text::date,$4,lumen_uid(),$5,$6,$7,$8) ON CONFLICT(collection_id,start_date,end_date,timezone) DO UPDATE SET account_revision=excluded.account_revision,config_cipher=CASE WHEN calendar_external_ranges.sha256=excluded.sha256 THEN calendar_external_ranges.config_cipher ELSE excluded.config_cipher END,sha256=excluded.sha256,bytes=excluded.bytes,refreshed_at=now(),requested_at=CASE WHEN $9 THEN calendar_external_ranges.requested_at ELSE now() END,refresh_after=now()+interval '1 minute',last_error='' RETURNING to_jsonb(refreshed_at)").bind(id).bind(start.to_string()).bind(end.to_string()).bind(&window.timezone).bind(selected["account_revision"].as_i64().ok_or_else(invalid)? as i32).bind(&cipher).bind(&digest).bind(cipher.len() as i32).bind(background).fetch_one(tx.connection()).await?;
+            if previous
+                .as_ref()
+                .is_none_or(|r| r.0["sha256"] != digest || r.0["last_error"] != "")
+            {
+                sqlx::query("UPDATE calendar_external_collections SET content_revision=content_revision+1 WHERE id=$1").bind(id).execute(tx.connection()).await?;
+            }
+            sqlx::query("DELETE FROM calendar_external_ranges WHERE (collection_id,start_date,end_date,timezone) IN (SELECT collection_id,start_date,end_date,timezone FROM (SELECT *,row_number() OVER(ORDER BY requested_at DESC,collection_id,start_date) n,sum(bytes) OVER(ORDER BY requested_at DESC,collection_id,start_date) total FROM calendar_external_ranges WHERE user_id=lumen_uid()) r WHERE n>12 OR total>33554432)").execute(tx.connection()).await?;
+            iso(&stamp.0)
+        };
+        // A background refresh must report failure. In a live read these rows already came
+        // from the source, and we have rechecked the same account and grants above.
+        let as_of = if background {
+            save(&mut tx).await?
+        } else {
+            tx.record_if_possible(save)
+                .await?
+                .unwrap_or_else(|| crate::calendar_recurrence::iso(Timestamp::now(), Offset::UTC))
+        };
+        (rows, as_of, skipped)
     };
     let mut items = vec![];
     let mut refs = vec![];
@@ -337,9 +358,17 @@ pub(crate) async fn read_mode(
         item["external"] = json!({"account_id":selected["account_id"],"collection":selected["path"],"path":path,"etag":row.get("etag").cloned().unwrap_or_else(||json!("")),"readonly":selected["writable"]!=true||row["recurring"]==true||row["invited"]==true||row["truncated"]==true});
         items.push(item);
     }
-    sqlx::query("INSERT INTO calendar_external_refs(id,collection_id,user_id,source_path,occurrence,day) SELECT (v->>'id')::uuid,$1,lumen_uid(),v->>'path',v->>'occurrence',(v->>'day')::date FROM jsonb_array_elements($2) v ON CONFLICT(id) DO UPDATE SET day=excluded.day WHERE calendar_external_refs.day IS DISTINCT FROM excluded.day").bind(id).bind(SqlJson(json!(refs))).execute(tx.connection()).await?;
+    let references = async |tx: &mut RequestTransaction| {
+        sqlx::query("INSERT INTO calendar_external_refs(id,collection_id,user_id,source_path,occurrence,day) SELECT (v->>'id')::uuid,$1,lumen_uid(),v->>'path',v->>'occurrence',(v->>'day')::date FROM jsonb_array_elements($2) v ON CONFLICT(id) DO UPDATE SET day=excluded.day WHERE calendar_external_refs.day IS DISTINCT FROM excluded.day").bind(id).bind(SqlJson(json!(refs))).execute(tx.connection()).await?;
+        Ok::<_, ApiError>(())
+    };
+    if background {
+        references(&mut tx).await?;
+    } else {
+        tx.record_if_possible(references).await?;
+    }
     tx.commit().await?;
-    Ok(json!({"items":items,"next":null,"as_of":as_of,"cached":cached}))
+    Ok(json!({"items":items,"next":null,"as_of":as_of,"cached":cached,"skipped":skipped}))
 }
 pub async fn events(
     State(db): State<Database>,
@@ -347,7 +376,7 @@ pub async fn events(
     headers: HeaderMap,
     Query(window): Query<Window>,
 ) -> Result<Json<Value>, ApiError> {
-    read(&db, Principal::Inbox(&headers), id, window)
+    read_mode(&db, Principal::Inbox(&headers), id, window, false)
         .await
         .map(Json)
 }

@@ -380,7 +380,17 @@ img.ProseMirror-separator {
  .panorama[data-page=note] .knowledge-editor { flex: none; height: 80dvh; min-height: 480px; border-left: 0; }
  .panorama[data-page=note] .knowledge-note-heading { padding-left: 0; }
  .panorama[data-page=note] .title-input, .panorama[data-page=note] .note-tags-editor { margin-right: 0; }
+ .panorama[data-page=note] .knowledge-notes { grid-template-rows: auto auto auto minmax(0, 1fr); }
+ .knowledge-list-heading, .knowledge-views, .knowledge-segment, .knowledge-editor-heading { height: auto; flex-wrap: wrap; }
  .panorama[data-page=note] .knowledge-editor-heading { padding-right: 0; }
+ .panorama[data-page=note] .knowledge-editor { overflow-y: auto; }
+ .panorama[data-page=note] .title-input, .panorama[data-page=note] .note-format-bar select,
+ .panorama[data-page=note] .note-tags-editor > .inline-actions { height: auto; min-height: 44px; }
+ /* Room for the whole bar with large type, but not for the whole text: that scrolls below the bar. */
+ .panorama[data-page=note] .note-editor { min-height: min-content; }
+ .panorama[data-page=note] .note-editor > div:has(> .note-rich-text) { flex-basis: 0; }
+ .panorama[data-page=note] .note-format-bar button { min-width: 44px; min-height: 44px; }
+ .panorama[data-page=note] [data-note-layout]:not([data-note-layout=wide]) .knowledge-collections-toggle { min-height: 44px; }
  .panorama[data-page=note] .note-rich-text { padding: 16px 0; }
  .panorama[data-page=note] .knowledge-save { padding: 0; }
  .note-tag-entry form { left: 0; right: 0; }

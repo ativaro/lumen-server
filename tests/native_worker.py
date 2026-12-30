@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import time
 
 ROOT = Path(__file__).resolve().parents[1]
 QUEUE_SCHEMA = (ROOT / "rust/src/worker/procrastinate_schema.sql").read_text()
@@ -291,7 +292,21 @@ def mail_due():
     return step("mail-due")["result"]
 
 
+def first_reads(account=None):
+    """Until the first read after connecting has ended, of this mailbox or of every account: it holds the account's place."""
+    from database import connection
+    for _ in range(600):
+        with connection() as db:
+            if not db.execute("SELECT 1 FROM (SELECT id,read_check FROM mail_accounts UNION ALL SELECT id,read_check FROM calendar_accounts) a "
+                              "WHERE read_check->>'state'='checking' AND coalesce(id=%s,true)", (account,)).fetchone():
+                return
+        time.sleep(.05)
+    raise AssertionError("the first read never ends")
+
+
 def mail_sync(account=None):
+    if account:  # the worker passes such a mailbox over until its next look
+        first_reads(account)
     return step("mail" + (":" + str(account) if account else ""))["result"]
 
 

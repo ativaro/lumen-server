@@ -163,6 +163,9 @@ pub struct State {
     pub offer_nonce: String,
     /// The booking, or else the last one, is the daily one. Older Docker services only ever persisted manual bookings.
     pub automatic_plan: bool,
+    /// A start chosen on the clock, as opposed to "Install now".
+    #[serde(default = "wait_for_existing_booking")]
+    pub timed_plan: bool,
     pub last_plan: Option<crate::update_window::Window>,
     pub outcome: String,
     pub phase: String,
@@ -184,6 +187,7 @@ pub struct State {
     pub checked_at: Option<i64>,
     pub mode: Mode,
     pub hour: u8,
+    pub zone: Option<String>,
     pub attempted_day: String,
     pub recovery: Option<Recovery>,
     pub snapshot: Option<String>,
@@ -200,6 +204,11 @@ pub struct State {
     pub cluster_claim: Option<String>,
     /// The sum of each signed text this installation took, by its version number.
     pub texts: BTreeMap<u64, String>,
+}
+
+// An older service already stopped backups on immediate confirmation. Protect any remaining booking.
+fn wait_for_existing_booking() -> bool {
+    true
 }
 
 impl State {

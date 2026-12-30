@@ -72,3 +72,20 @@ console.log("photo-feed: progressive publication, context guards, denied/stale r
   }, () => wanted, (data, complete) => published.push([data.items.map(p => p.id), complete]), () => true);
   assert.deepEqual(published.at(-1), [["1", "2", "3"], true]);
 }
+{
+  // A second evaluation moved picture 2 across the cursor.
+  const pages = [page(["1","2"],"2"), page(["2","3"],null)];
+  await restorePhotoFeed(async () => pages.shift()!, 4, (data,done) => {
+    if (done) assert.deepEqual(data.items.map(item=>item.id),["1","2","3"]);
+  }, () => true);
+}
+{
+  const {readPhotoPage} = await import("../src/photo-feed.ts");
+  let calls=0, waiting=false;
+  const began=Date.now();
+  const answer=await readPhotoPage(async () => ++calls===1 ?
+    {...page([],null),sense:{state:"starting",searched:0,of:1,read:0,reason:null}} : page(["1"],null),
+    new AbortController().signal,()=>{waiting=true;});
+  assert.ok(waiting && calls===2 && Date.now()-began>=200);
+  assert.equal(answer.items[0].id,"1");
+}

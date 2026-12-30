@@ -5,7 +5,7 @@ use crate::{
 };
 use axum::{
     Json,
-    extract::{Path, Request, State},
+    extract::{Path, Query, Request, State},
     http::{HeaderMap, Method, StatusCode},
 };
 use jiff::Timestamp;
@@ -55,6 +55,8 @@ struct Routine {
     /// field a saved routine keeps its command; an empty one takes it away.
     #[serde(skip_serializing_if = "Option::is_none")]
     check_command: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    check_claim: Option<String>,
 }
 impl Default for Routine {
     fn default() -> Self {
@@ -76,7 +78,52 @@ impl Default for Routine {
             words: None,
             once: None,
             check_command: None,
+            check_claim: None,
         }
+    }
+}
+
+/// The public pair is stored together so an older server never runs an offline command online.
+/// A partial edit that does not mention either field keeps both.
+pub(crate) fn check_fields(
+    command: Option<&str>,
+    claim: Option<&str>,
+    previous: &Value,
+    trigger: &str,
+) -> Result<(String, Option<Value>), ApiError> {
+    let old = &previous["check_rule"];
+    let timed = matches!(trigger, "interval" | "schedule");
+    let command = command
+        .or_else(|| old["command"].as_str())
+        .or_else(|| previous["check_command"].as_str())
+        .unwrap_or("");
+    let supplied = claim.is_some();
+    let claim = claim.or_else(|| old["claim"].as_str()).unwrap_or("").trim();
+    if !timed || command.trim().is_empty() {
+        if !claim.is_empty() && supplied {
+            return Err(ApiError(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "Nenne zum Prüfsatz auch den Befehl für einen Start nach der Uhr.",
+            ));
+        }
+        return Ok((String::new(), None));
+    }
+    Ok(if claim.is_empty() {
+        (command.to_owned(), None)
+    } else {
+        (
+            String::new(),
+            Some(json!({"command":command,"claim":claim})),
+        )
+    })
+}
+
+fn unpack(row: &mut Value) {
+    if let Some(rule) = row.as_object_mut().and_then(|r| r.remove("check_rule"))
+        && rule.is_object()
+    {
+        row["check_command"] = rule["command"].clone();
+        row["check_claim"] = rule["claim"].clone();
     }
 }
 
@@ -400,9 +447,11 @@ async fn save_value(
 ) -> Result<Value, ApiError> {
     let mut watched = None;
     let mut prior_mail = None;
+    let mut previous = Value::Null;
     let owner = if let Some(id) = id {
         let (old, owner) = writable(tx, id).await?;
         crate::wake::not_here(&old)?;
+        previous = old.clone();
         prior_mail = old["mail_account"].as_str().and_then(|s| s.parse().ok());
         watched = old["chat_id"].as_str().and_then(|v| v.parse::<Uuid>().ok());
         if old["revision"].as_i64() != revision {
@@ -439,7 +488,8 @@ async fn save_value(
         .bind(creation)
         .fetch_optional(tx.connection())
         .await?;
-        if let Some(previous) = previous {
+        if let Some(SqlJson(mut previous)) = previous {
+            unpack(&mut previous);
             let mut expected = body.value()?;
             expected
                 .as_object_mut()
@@ -455,11 +505,11 @@ async fn save_value(
                 .as_object()
                 .ok_or_else(invalid)?
                 .iter()
-                .any(|(key, value)| previous.0[key] != *value)
+                .any(|(key, value)| previous[key] != *value)
             {
                 return Err(changed());
             }
-            let mut row = public(previous.0);
+            let mut row = public(tx, previous);
             row["can_write"] = json!(true);
             return Ok(row);
         }
@@ -469,14 +519,20 @@ async fn save_value(
         Some(_) => Some(crate::routine_jobs::ARRIVALS.contains(&body.trigger.as_str())),
         None => body.once,
     };
+    let (command, rule) = check_fields(
+        body.check_command.as_deref(),
+        body.check_claim.as_deref(),
+        &previous,
+        &body.trigger,
+    )?;
     let (sql, id) = if let Some(id) = id {
         (
-            "UPDATE routines SET once=once AND $18,name=$4,kind=$5,prompt=$6,trigger=$7,interval_minutes=$8,cron=$9,timezone=$10,source_ids=$11,service_refs=$12,revision=revision+1,enabled=false,only_new=coalesce($13,only_new),senders=CASE WHEN $7 NOT IN ('mail.received','chat.message') THEN '{}'::text[] WHEN $7<>trigger THEN coalesce($14,'{}'::text[]) ELSE coalesce($14,senders) END,chat_id=$15,words=CASE WHEN $7<>'chat.message' THEN '{}'::text[] ELSE coalesce($16,words) END,mail_account=$17,after_foreign=CASE WHEN coalesce(nullif($6,''),$4)=coalesce(nullif(prompt,''),name) AND coalesce($20,check_command)=check_command THEN after_foreign ELSE $19::boolean IS NOT NULL AND (after_foreign OR $19) END,check_command=CASE WHEN $7 IN ('interval','schedule') THEN coalesce($20,check_command) ELSE '' END,check_last=CASE WHEN coalesce($20,check_command)=check_command THEN check_last END WHERE id=$1 AND lumen_uid()=$2 AND data_owner=$3::text::lumen_data_owner RETURNING to_jsonb(routines)",
+            "UPDATE routines SET once=once AND $18,name=$4,kind=$5,prompt=$6,trigger=$7,interval_minutes=$8,cron=$9,timezone=$10,source_ids=$11,service_refs=$12,revision=revision+1,enabled=false,only_new=coalesce($13,only_new),senders=CASE WHEN $7 NOT IN ('mail.received','chat.message') THEN '{}'::text[] WHEN $7<>trigger THEN coalesce($14,'{}'::text[]) ELSE coalesce($14,senders) END,chat_id=$15,words=CASE WHEN $7<>'chat.message' THEN '{}'::text[] ELSE coalesce($16,words) END,mail_account=$17,after_foreign=CASE WHEN coalesce(nullif($6,''),$4)=coalesce(nullif(prompt,''),name) AND $20=check_command AND $21::jsonb IS NOT DISTINCT FROM check_rule THEN after_foreign ELSE $19::boolean IS NOT NULL AND (after_foreign OR $19) END,check_command=$20,check_rule=$21,check_last=CASE WHEN $20=check_command AND $21::jsonb IS NOT DISTINCT FROM check_rule THEN check_last END WHERE id=$1 AND lumen_uid()=$2 AND data_owner=$3::text::lumen_data_owner RETURNING to_jsonb(routines)",
             id,
         )
     } else {
         (
-            "INSERT INTO routines(id,user_id,data_owner,name,kind,prompt,trigger,interval_minutes,cron,timezone,source_ids,service_refs,only_new,senders,chat_id,words,mail_account,once,after_foreign,check_command) VALUES($1,$2,$3::text::lumen_data_owner,$4,$5,$6,$7,$8,$9,$10,$11,$12,coalesce($13,false),coalesce($14,'{}'::text[]),$15,coalesce($16,'{}'::text[]),$17,coalesce($18,false),coalesce($19,false),coalesce($20,'')) RETURNING to_jsonb(routines)",
+            "INSERT INTO routines(id,user_id,data_owner,name,kind,prompt,trigger,interval_minutes,cron,timezone,source_ids,service_refs,only_new,senders,chat_id,words,mail_account,once,after_foreign,check_command,check_rule) VALUES($1,$2,$3::text::lumen_data_owner,$4,$5,$6,$7,$8,$9,$10,$11,$12,coalesce($13,false),coalesce($14,'{}'::text[]),$15,coalesce($16,'{}'::text[]),$17,coalesce($18,false),coalesce($19,false),$20,$21) RETURNING to_jsonb(routines)",
             creation.unwrap_or_else(Uuid::new_v4),
         )
     };
@@ -500,18 +556,19 @@ async fn save_value(
         .bind(mail)
         .bind(once)
         .bind(writer)
-        .bind(&body.check_command)
+        .bind(&command)
+        .bind(rule.map(SqlJson))
         .fetch_optional(tx.connection())
         .await?
         .ok_or_else(changed)?;
     // Its command runs for her alone, on Lumen's computer, without a watcher.
-    if row.0["check_command"] != ""
+    if crate::look::wanted(&row.0)
         && !crate::own_computer::hers_unwatched(tx, crate::automation_policy::id(&row.0, "id")?)
             .await?
     {
         return Err(ApiError(StatusCode::FORBIDDEN, crate::look::NOT_ALLOWED));
     }
-    let mut row = public(row.0);
+    let mut row = public(tx, row.0);
     row["can_write"] = json!(true);
     Ok(row)
 }
@@ -1011,6 +1068,7 @@ pub(crate) async fn switched_on(
     if row["revision"] != call["revision"] {
         return Ok(None);
     }
+    unpack(&mut row);
     let was = row["trigger"].clone();
     for (key, value) in named {
         row[key] = value.clone();
@@ -1030,7 +1088,7 @@ pub(crate) async fn switched_on(
     let trigger = row["trigger"].as_str().unwrap_or_default();
     let looked_at = |key: &str| match key {
         "trigger" => !no_start,
-        "only_new" | "check_command" => matches!(trigger, "interval" | "schedule"),
+        "only_new" | "check_command" | "check_claim" => matches!(trigger, "interval" | "schedule"),
         "senders" => !moved && matches!(trigger, "mail.received" | "chat.message"),
         "words" => trigger == "chat.message",
         "chat_id" => of_a_chat(trigger),
@@ -1052,6 +1110,7 @@ pub(crate) async fn switched_on(
         "source_ids",
         "service_refs",
         "check_command",
+        "check_claim",
     ]
     .into_iter()
     .filter(|key| (bare && *key == "prompt" || !named.contains_key(*key)) && looked_at(key))
@@ -1085,7 +1144,17 @@ pub(crate) async fn marked(tx: &mut RequestTransaction, call: &Value) -> Result<
         .fetch_one(tx.connection())
         .await?)
 }
-fn public(mut value: Value) -> Value {
+fn public(tx: &RequestTransaction, mut value: Value) -> Value {
+    // Saving, editing and listing all return the same routine. Never expose a previous
+    // observation through one of those replies after a device lost its read rights.
+    if !tx.may_show_reads(&value["check_last"]["tools"]) {
+        value["check_last"] = Value::Null;
+    }
+    // Not by index: that would give every row without one an empty `check_last`.
+    if let Some(fields) = value.get_mut("check_last").and_then(Value::as_object_mut) {
+        fields.remove("tools");
+    }
+    unpack(&mut value);
     if value["mail_account"].is_string() {
         value["mail_folder"] = json!("INBOX");
     } else if let Some(obj) = value.as_object_mut() {
@@ -1113,23 +1182,33 @@ fn public(mut value: Value) -> Value {
     }
     value
 }
-pub(crate) async fn list_value(tx: &mut RequestTransaction) -> Result<Value, ApiError> {
-    let rows:Vec<SqlJson<Value>>=sqlx::query_scalar(concat!("SELECT to_jsonb(r)||jsonb_build_object('can_write',lumen_data_role(r.data_owner) IN ('manager','editor'),'looking',r.check_pending IS NOT NULL AND NOT jsonb_exists(r.check_pending,'after'),'waiting',coalesce(jsonb_exists(r.check_pending,'after'),false),'code_entry_id',(SELECT e.id FROM code_library e WHERE e.definition->>'routine_id'=r.id::text AND NOT e.archived ORDER BY e.updated DESC LIMIT 1),'event_key',EXISTS(SELECT 1 FROM routine_event_inputs i WHERE i.routine_id=r.id),'event_last',(SELECT jsonb_build_object('at',i.last_at,'event',i.last_event,'outcome',i.last_outcome) FROM routine_event_inputs i WHERE i.routine_id=r.id AND i.last_at IS NOT NULL),'last_run',(SELECT jsonb_build_object('state',t.state,'created',t.created,'waits_for_part',",crate::task_read::waits_for_part!("t"),") FROM tasks t WHERE t.routine_id=r.id ORDER BY t.created DESC,t.id DESC LIMIT 1))||CASE WHEN r.chat_id IS NOT NULL AND r.user_id=lumen_uid() AND lumen_chat_since(r.chat_id) IS NULL THEN jsonb_build_object('project_error','Chat nicht mehr erreichbar') ELSE '{}'::jsonb END FROM routines r WHERE ended IS NULL ORDER BY created,id"))
-        .fetch_all(tx.connection()).await?;
+#[derive(Deserialize)]
+pub struct List {
+    #[serde(default)]
+    waiting: bool,
+}
+
+async fn list_value(tx: &mut RequestTransaction, waiting: bool) -> Result<Value, ApiError> {
+    let rows:Vec<SqlJson<Value>>=sqlx::query_scalar(concat!("SELECT to_jsonb(r)||jsonb_build_object('can_write',lumen_data_role(r.data_owner) IN ('manager','editor'),'looking',r.check_pending IS NOT NULL AND NOT jsonb_exists(r.check_pending,'after'),'waiting',coalesce(jsonb_exists(r.check_pending,'after'),false),'code_entry_id',(SELECT e.id FROM code_library e WHERE e.definition->>'routine_id'=r.id::text AND NOT e.archived ORDER BY e.updated DESC LIMIT 1),'event_key',EXISTS(SELECT 1 FROM routine_event_inputs i WHERE i.routine_id=r.id),'event_last',(SELECT jsonb_build_object('at',i.last_at,'event',i.last_event,'outcome',i.last_outcome) FROM routine_event_inputs i WHERE i.routine_id=r.id AND i.last_at IS NOT NULL),'last_run',(SELECT jsonb_build_object('state',t.state,'created',t.created,'waits_for_part',",crate::task_read::waits_for_part!("t"),") FROM tasks t WHERE t.routine_id=r.id ORDER BY t.created DESC,t.id DESC LIMIT 1))||CASE WHEN r.chat_id IS NOT NULL AND r.user_id=lumen_uid() AND lumen_chat_since(r.chat_id) IS NULL THEN jsonb_build_object('project_error','Chat nicht mehr erreichbar') ELSE '{}'::jsonb END FROM routines r WHERE ended IS NULL OR ($1 AND user_id=lumen_uid() AND check_rule IS NOT NULL AND check_last->>'open' IS NOT NULL) ORDER BY created,id"))
+        .bind(waiting).fetch_all(tx.connection()).await?;
     Ok(json!(
         rows.into_iter()
             .map(|v| {
                 let unreadable = crate::routine_clock::schedule_unreadable(&v.0);
-                let mut row = public(v.0);
+                let mut row = public(tx, v.0);
                 row["schedule_invalid"] = json!(unreadable);
                 row
             })
             .collect::<Vec<_>>()
     ))
 }
-pub async fn list(State(db): State<Database>, headers: HeaderMap) -> Result<Json<Value>, ApiError> {
+pub async fn list(
+    State(db): State<Database>,
+    headers: HeaderMap,
+    Query(query): Query<List>,
+) -> Result<Json<Value>, ApiError> {
     let mut tx = begin(&db, &headers, &Method::GET).await?;
-    let result = list_value(&mut tx).await?;
+    let result = list_value(&mut tx, query.waiting).await?;
     tx.commit().await?;
     Ok(Json(result))
 }
@@ -1229,12 +1308,18 @@ pub(crate) async fn history_value(
     }
     // The answer of a run is its result; a longer one stays whole in the file (`artifact_id`).
     let rows:Vec<SqlJson<Value>>=sqlx::query_scalar(concat!("SELECT jsonb_build_object('waits_for_part',",crate::task_read::waits_for_part!("t"),",'id',id,'state',state,'error',error,'created',created,'artifact_id',artifact_id,'result',left(result,$2),'result_cut',char_length(result)>$2)
+        ||CASE WHEN actor_id=lumen_uid() AND engine_trace ? 'check' THEN jsonb_build_object('check',engine_trace->'check') ELSE '{}'::jsonb END
         ||CASE WHEN actor_id=lumen_uid() AND state IN ('failed','interrupted') THEN jsonb_build_object('retry_revision',revision) ELSE '{}'::jsonb END
         ||CASE WHEN actor_id=lumen_uid() AND engine_trace ? 'arrived' THEN jsonb_build_object('arrived',engine_trace->'arrived','arrival_source',engine_trace->'arrival_source') ELSE '{}'::jsonb END||CASE WHEN engine_trace->>'shortened'='true' THEN jsonb_build_object('engine_trace',jsonb_build_object('shortened',true)) WHEN engine_trace#>>'{provider,state}'='setup' THEN jsonb_build_object('engine_trace',jsonb_build_object('provider',engine_trace->'provider')) ELSE '{}'::jsonb END FROM tasks t WHERE routine_id=$1 ORDER BY created DESC,id DESC LIMIT 30"))
         .bind(id).bind(ANSWER_SHOWN).fetch_all(tx.connection()).await?;
-    let mut runs = json!(rows.into_iter().map(|v| public(v.0)).collect::<Vec<_>>());
-    let en = crate::english::chosen(tx).await?;
+    let mut runs = json!(
+        rows.into_iter()
+            .map(|v| public(tx, v.0))
+            .collect::<Vec<_>>()
+    );
+    let (en, zone) = crate::look::reader(tx).await?;
     for run in runs.as_array_mut().into_iter().flatten() {
+        crate::look::show(tx, run, en, &zone);
         if run["arrived"].is_object() {
             let lines = report(tx, run, en).await?;
             let fields = run.as_object_mut().ok_or_else(invalid)?;
@@ -1294,16 +1379,16 @@ pub(crate) async fn tool(db: &Database, call: &mut ToolCall) -> Result<Value, Ap
     call.workflow(db).await?;
     if call.name == "lumen_server_routines" {
         crate::code_source::fields(&call.arguments, &[])?;
-        return list_value(&mut call.request).await;
+        return list_value(&mut call.request, false).await;
     }
     let owners = call.file_owners().await?;
     if call.name == "lumen_routines_list" {
         crate::code_source::fields(&call.arguments, &[])?;
-        let rows:Vec<SqlJson<Value>>=sqlx::query_scalar("SELECT jsonb_build_object('id',id,'name',name,'kind',kind,'trigger',trigger,'enabled',enabled,'next_run',next_run,'revision',revision,'origin',origin,'conversation_id',wake_conversation,'cron',cron,'timezone',timezone,'interval_minutes',interval_minutes,'once',once,'source_ids',source_ids,'only_new',only_new,'senders',senders,'words',words)||CASE WHEN awaits IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('awaits',awaits) END||CASE WHEN mail_account IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('mail_account',mail_account) END||CASE WHEN chat_id IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('chat_id',chat_id) END||CASE WHEN check_command='' OR after_foreign THEN '{}'::jsonb ELSE jsonb_build_object('check_command',check_command) END||CASE WHEN check_last IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('check_last',check_last-'since') END||coalesce((SELECT jsonb_build_object('quiet',jsonb_build_object('until',a.step->>'until','through',a.step->'except','allowed',a.state='done')) FROM acts a WHERE a.user_id=lumen_uid() AND a.kind='quiet' AND a.state IN ('done','proposed') AND a.step->>'wake'=routines.id::text ORDER BY a.created DESC LIMIT 1),'{}'::jsonb) FROM routines WHERE ended IS NULL AND ($1::text[] IS NULL OR data_owner::text=ANY($1)) ORDER BY created,id LIMIT 100")
+        let rows:Vec<SqlJson<Value>>=sqlx::query_scalar("SELECT jsonb_build_object('id',id,'name',name,'kind',kind,'trigger',trigger,'enabled',enabled,'next_run',next_run,'revision',revision,'origin',origin,'conversation_id',wake_conversation,'cron',cron,'timezone',timezone,'interval_minutes',interval_minutes,'once',once,'source_ids',source_ids,'only_new',only_new,'senders',senders,'words',words)||CASE WHEN awaits IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('awaits',awaits) END||CASE WHEN mail_account IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('mail_account',mail_account) END||CASE WHEN chat_id IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('chat_id',chat_id) END||CASE WHEN after_foreign THEN '{}'::jsonb WHEN check_rule IS NOT NULL THEN jsonb_build_object('check_rule',check_rule) WHEN check_command<>'' THEN jsonb_build_object('check_command',check_command) ELSE '{}'::jsonb END||CASE WHEN check_last IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('check_last',check_last-'since'-'missing'-'open'-'tools') END||coalesce((SELECT jsonb_build_object('quiet',jsonb_build_object('until',a.step->>'until','through',a.step->'except','allowed',a.state='done')) FROM acts a WHERE a.user_id=lumen_uid() AND a.kind='quiet' AND a.state IN ('done','proposed') AND a.step->>'wake'=routines.id::text ORDER BY a.created DESC LIMIT 1),'{}'::jsonb) FROM routines WHERE ended IS NULL AND ($1::text[] IS NULL OR data_owner::text=ANY($1)) ORDER BY created,id LIMIT 100")
             .bind(owners).fetch_all(call.request.connection()).await?;
         return Ok(json!(
             rows.into_iter()
-                .map(|v| start_only(public(v.0)))
+                .map(|v| start_only(public(&call.request, v.0)))
                 .collect::<Vec<_>>()
         ));
     }
@@ -1352,12 +1437,15 @@ pub(crate) async fn tool(db: &Database, call: &mut ToolCall) -> Result<Value, Ap
     let mut answer = json!({"runs": runs});
     // A run has the text of its own routine as its order. Naming one asks for that text too: an edit replaces it whole.
     if call.arguments["id"].is_string() {
-        let (prompt, command): (String, String) =
-            sqlx::query_as("SELECT prompt,check_command FROM routines WHERE id=$1")
+        let (prompt, command, claim): (String, String, Option<String>) =
+            sqlx::query_as("SELECT prompt,coalesce(check_rule->>'command',check_command),check_rule->>'claim' FROM routines WHERE id=$1")
                 .bind(id)
                 .fetch_one(call.request.connection())
                 .await?;
         answer["prompt"] = json!(prompt);
+        if let Some(claim) = claim {
+            answer["check_claim"] = json!(claim);
+        }
         if !command.is_empty() {
             answer["check_command"] = json!(command);
         }
@@ -1454,6 +1542,7 @@ pub(crate) async fn control_tool(
                     "mail_account",
                     "mail_folder",
                     "check_command",
+                    "check_claim",
                 ]
             } else {
                 &["name", "prompt", "cron", "timezone"]
@@ -1688,7 +1777,10 @@ async fn change(call: &mut ToolCall, server: &str) -> Result<Value, ApiError> {
         let text =
             order(&saved) != order(&row) && !(bare && call.arguments.get("prompt").is_some());
         // The command of a look is part of the text: what was unseen of either stays unseen until both were shown.
-        let command = saved["check_command"] != row["check_command"];
+        let mut prior = row.clone();
+        unpack(&mut prior);
+        let command = saved["check_command"] != prior["check_command"]
+            || saved["check_claim"] != prior["check_claim"];
         seen |= (text || command)
             && (row["after_foreign"] != true || text && (command || saved["check_command"] == ""));
         if enabled.unwrap_or(row["enabled"] == true) {
@@ -1723,7 +1815,8 @@ async fn change(call: &mut ToolCall, server: &str) -> Result<Value, ApiError> {
         .execute(tx.connection())
         .await?;
     // Where the routine stands now, without its text: that may rest on what others wrote, and this tool reads none.
-    let row = public(writable(tx, id).await?.0);
+    let current = writable(tx, id).await?.0;
+    let row = public(tx, current);
     let mut answer = json!({});
     for key in [
         "id",

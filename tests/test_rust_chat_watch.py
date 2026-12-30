@@ -287,6 +287,57 @@ def test_a_wake_on_a_chat_message_gets_the_chat_and_waits_for_the_next_one(clock
     assert len(events()) == before, "an ended wake is no news to anybody"
 
 
+def test_setting_a_wake_on_a_chat_says_how_many_of_others_stand_there_since_her_last_message(people):
+    """What came before the wake was set starts no run of it: the answer says so, as a number only."""
+    anna, ben, cleo = people
+    chat = group(anna, ben, cleo)
+    turn = conversation(anna.client, anna.account)
+    said = "Nachrichten von anderen seit der letzten Nachricht der Person in diesem Chat"
+    ask = lambda: wake(turn, on="chat.message", chat_id=chat, auftrag="Sag mir, was Ben antwortet.")["text"]  # noqa: E731
+    write(ben, chat, "Guten Morgen")
+    assert said not in ask(), "she never wrote there"
+    write(anna, chat, "Schickst du mir die Abrechnung?")
+    assert said not in ask(), "nothing since"
+    write(ben, chat, "Mache ich.")
+    write(cleo, chat, "Ich auch.")
+    text = ask()
+    assert f"{said}: 2. Sie starten dieses Wecken nicht." in text and "Mache ich" not in text
+    assert said not in wake(turn, at=(datetime.now(timezone.utc) + timedelta(hours=1)).isoformat())["text"]
+
+
+def test_a_deadline_is_a_wake_on_the_chat_and_one_at_the_time(clock, people):
+    """„Sag Bescheid, sobald er antwortet, spätestens dann“ is two wakes without bis, as the tool says: each starts its
+    one run, and the answer in time leaves nothing for the deadline once that run ends it."""
+    anna, ben, _ = people
+    chat = group(anna, ben)
+    turn = conversation(anna.client, anna.account)
+    start = datetime.now(timezone.utc)
+    two = lambda: (wake(turn, on="chat.message", chat_id=chat, auftrag="Sag Bescheid.")["id"],  # noqa: E731
+                   wake(turn, at=(start + timedelta(hours=1)).isoformat(), auftrag="Lies den Chat, dann erinnere.")["id"])
+    silent_chat, silent_time = two()
+    finish(turn["id"])
+    assert clock(start + timedelta(minutes=30)) == 0
+    assert clock(start + timedelta(minutes=61)) == 1
+    deadline = tasks_of(silent_time)[0]
+    assert tasks_of(silent_chat) == [] and stored(silent_chat)["ended"] is None
+    finish(deadline["id"])
+    write(ben, chat, "Hier ist sie.")
+    assert clock(start + timedelta(minutes=80)) == 1 and len(tasks_of(silent_chat)) == 1
+    answered = tasks_of(silent_chat)[0]
+    finish(answered["id"])
+    assert asking(turn, action="end", id=silent_chat)["ended"] is True
+    # The other order: he answers in time, and that run ends the wake at the time.
+    turn = conversation(anna.client, anna.account)
+    start = datetime.now(timezone.utc)
+    wakes = two()
+    finish(turn["id"])
+    write(ben, chat, "Kommt sofort.")
+    assert clock(start + timedelta(minutes=30)) == 1
+    finish(tasks_of(wakes[0])[0]["id"])
+    assert asking(turn, action="end", id=wakes[1])["ended"] is True
+    assert clock(start + timedelta(minutes=90)) == 0 and tasks_of(wakes[1]) == []
+
+
 def test_lumen_prepares_a_routine_on_a_chat_for_the_person_to_switch_on(people):
     anna, ben, cleo = people
     chat = group(anna, ben)

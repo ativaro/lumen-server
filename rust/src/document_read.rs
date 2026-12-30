@@ -560,13 +560,6 @@ pub(crate) async fn decode(
     if let Some(page) = page {
         return view(scratch.path(), page, &size);
     }
-    // Only the index worker asks for this structural fact. It never enters a text block or tool result.
-    if format == "pdf-forms" {
-        return coverage["fields"]
-            .as_bool()
-            .map(Value::Bool)
-            .ok_or("parse_failed");
-    }
     if cut.is_none() && format != "text" && offset == 0 && portion.text.trim().is_empty() {
         // Nothing readable is not the same as nothing written.
         let unread = coverage["pages_unreadable"].as_array();

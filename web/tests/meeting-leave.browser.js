@@ -6,6 +6,7 @@ async page => {
   const check = (condition, message) => { if (!condition) throw Error(message); };
   const room = `
     export const Track = { Source: { Microphone: 'microphone', Camera: 'camera', ScreenShare: 'screen_share', ScreenShareAudio: 'screen_share_audio' } };
+    export class DefaultReconnectPolicy {}
     export const RoomEvent = new Proxy({}, { get: (_, name) => name });
     export const DisconnectReason = { CLIENT_INITIATED: 1 };
     export class Room {
@@ -23,7 +24,7 @@ async page => {
   await page.addInitScript(() => {
     localStorage.setItem('lumen-language', 'de');
     window.order = [];
-    navigator.mediaDevices.getUserMedia = async () => {
+    MediaDevices.prototype.getUserMedia = async () => {
       const context = new AudioContext(), tone = context.createOscillator(), out = context.createMediaStreamDestination();
       tone.connect(out); tone.start();
       return out.stream;

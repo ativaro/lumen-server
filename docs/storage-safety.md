@@ -51,7 +51,7 @@ No new daemon, queue, Redis, Docker socket or automatically provisioned disk.
 ## Boundaries / checks
 
 Trust boundaries: users and device tokens -> RLS/CAS; storage administrator ->
-allowlisted root/endpoint; NAS/S3 bytes -> authenticated decoder. Tampered/truncated
+configured folder or validated S3 origin; NAS/S3 bytes -> authenticated decoder. Tampered/truncated
 objects, swapped object IDs, failed mounts, parallel writes, low disk, quota exhaustion,
 failed verification, revoked members and interrupted transfers must fail closed.
 No personal credentials or vault plaintext in tests/logs. No new dependencies.

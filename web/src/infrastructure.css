@@ -157,6 +157,14 @@ a.infra-row:hover { background: var(--soft); }
 @media (max-width: 760px) {
   .infra-head { flex-wrap: wrap; height: auto; }
   .infra-head h1 { flex-basis: 100%; }
+  .infra { overflow-y: auto; }
+  .infra-head { overflow-wrap: anywhere; }
+  .infra-body { flex-shrink: 0; min-height: 10em; }
+  .infra-tabs { height: auto; flex-wrap: wrap; }
+  .infra-bar { flex-wrap: wrap; }
+  .infra-bar > p { flex: 1 1 16em; }
+  .infra :is(.primary, .secondary, .infra-stop) { max-width: 100%; height: auto; }
+  .infra-stop { width: auto; }
   .infra-table.wide { min-width: 760px; }
   .infra-fields { grid-template-columns: minmax(0, 1fr); }
 }
@@ -368,7 +376,9 @@ a.infra-row:hover { background: var(--soft); }
   .infra-panes { flex-direction: row; flex-wrap: wrap; }
   .infra-finding { grid-template-columns: 18px minmax(0, 1fr); }
   .infra-finding > :is(button, a) { grid-column: 2; justify-self: start; margin-top: 0; }
-  .infra-stock .infra-table { min-width: 560px; }
+  .infra-stock .infra-table { min-width: 40em; }
+  .infra-stock .infra-table :is(td, th):nth-child(2) { min-width: 12em; }
+  .infra-stock .infra-table small { line-height: 1.5; }
 }
 /* A plan before the yes: every line readable word for word; a changing line stands out by its mark and its edge. */
 .infra-plan li.changes { margin-left: -8px; padding-left: 6px; border-left: 2px solid var(--warning); }
@@ -448,7 +458,6 @@ a.infra-row:hover { background: var(--soft); }
 @media (max-width: 520px) {
   /* All five views stand in the phone's width. */
   .infra-tabs button { flex: auto; padding: 4px 6px; }
-  .infra-job .infra-bar { flex-wrap: wrap; }
   .infra-job .infra-bar > p { flex-basis: 100%; }
   .infra-job .infra-row { flex-wrap: wrap; }
 }

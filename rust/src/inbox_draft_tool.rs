@@ -722,7 +722,8 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let result = if input.len() > 8192 {
         Err(invalid())
     } else {
-        tokio::time::timeout(std::time::Duration::from_secs(240), execute(&input))
+        let draft = crate::mail_folders::IN_TOOL_RUN.scope(30, execute(&input));
+        tokio::time::timeout(std::time::Duration::from_secs(240), draft)
             .await
             .unwrap_or(Err(ApiError(
                 axum::http::StatusCode::GATEWAY_TIMEOUT,

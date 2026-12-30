@@ -162,9 +162,9 @@ the domain’s HTTPS Autoconfig files. The lookup sends neither the mailbox name
 nor the password. Review the suggested hosts, ports and encryption before connecting.
 Other users can only select targets that an administrator has already approved.
 On explicit connecting, missing targets are set up only with administrator rights
-through the existing release path. Receiving and SMTP sign-in are
-checked without sending a message. On check errors the saved
-account stays correctable under Manage. Credentials are not stored in the browser.
+through the existing release path. Lumen checks receiving in the background.
+You can also check SMTP sign-in under Accounts without sending a message.
+If a check fails, you can correct the account under Manage. Credentials are not stored in the browser.
 
 Google has only one way, the [service access](#gmail-through-a-service-access): no sign-in of
 Lumen's own and no app password. Microsoft uses the existing OAuth registration if
@@ -204,6 +204,28 @@ become drafts again, the notification names them. “Connect again” leads to t
 you connect the same address, old links and the signature stay usable. Rules on the old
 mailbox stay on but do nothing until they are switched to the new one.
 
+### Checking a connection
+
+After saving an account, Lumen reads the first Inbox header page, discovers
+calendars or requests one page of address suggestions. You can leave the
+screen during this read. Accounts shows how many calendars or how many mails on
+the first page the read returned (“at least” when there is a further page) and,
+for mail, the date of the newest entry when available. For contacts it only says
+that the read worked. The check stores no subjects, senders or contact details.
+A successful read says nothing about sending mail. For a mail server with a
+password, saving also checks IMAP and SMTP without sending anything, and the
+account says so while one of them does not work; “Check connection” repeats it.
+
+A later read failure replaces the successful result: a read of the whole mailbox
+or calendar made by the person or the background, not one inside a task, not of
+a single mail folder, and not of a period that is too large or whose calendar is
+gone. It shows Lumen's reason or, marked as such, the service's own words, since
+when reads have been failing, and whether to try later or to check access and
+permissions with the provider. “Check again” starts a fresh read. Success clears
+the reason and date. If the sign-in has expired, sign in again instead. The
+server keeps this result separate from sync scheduling and sign-in backoff.
+Existing accounts start with no read result until a read takes place.
+
 ### Gmail through a service access
 
 A Gmail account can, instead of its own mail servers, carry a service access to Google's Gmail server
@@ -226,8 +248,9 @@ New mail is noticed by the same sync as for every mailbox, here only for the inb
 `in:inbox newer_than:2d`, new is what no sync has seen yet. The first one only notes and triggers
 nothing. Notices, rules, routines and waiting tasks read what it found and do not ask Google
 again for that. After a pause Lumen searches correspondingly further back, at most 30 days;
-what goes beyond that, a notification names. Google's daily quota is tight (5,000 per application,
-one search costs 10): the interval is the chosen fetch interval, at least 5 minutes per own
+what goes beyond that, a notification names. While you read, Lumen fetches the text of the next five
+mails of the list, so that they open at once; they stay unread. Google's daily quota is tight (5,000 per application,
+one search costs 10, one mail 1): the interval is the chosen fetch interval, at least 5 minutes per own
 Gmail mailbox of the same application. If Google answers with “too much”, Lumen waits longer, up to one
 hour. Triggers exist only for the inbox and only as long as automatic fetching is on.
 A rule cannot put a mail into the trash, because Google asks in that case.
@@ -351,9 +374,18 @@ Activation and editing start with mail arriving in the future.
 Rules run in a fixed order; unclear effects and a change of the
 UIDVALIDITY pause processing for checking.
 
-Optional notices concern new mail, replies, follow-ups and native
+Optional notices concern new mail, snoozed messages and native
 calendar reminders. The quiet time of Lumen Notification postpones the output, stable source keys
 prevent repeats. Existing delivery categories are not switched over.
+A follow-up date ("Nachfassen am") reminds once without any opt-in. It is made only outside the
+quiet time, so a date moved or removed until then stays silent, and it says so when newer mail of
+the conversation is in the inbox. Dates that were due before the update which brought this, or
+before a restore, do not ring.
+A reply to a mail that waits for one is told without any opt-in, as soon as the background fetch
+finds it, and ends the waiting and the date; an automatic answer (`Auto-Submitted` other than
+`no`) does not. Over a Google connection no such header can be read: the reply is told, the waiting
+and the date stay. Where every new mail is told, the reply is told as that. A mail from the mailbox's own
+address (a follow-up with a copy to oneself) is neither a reply nor new mail in the conversation.
 A personal task with a due date reminds once on that day without any opt-in, also without an
 Inbox account ([date reminders](household-contract.md)).
 Automatic analysis is its own opt-in. Polling, time zone, start of week,
@@ -392,6 +424,11 @@ secured in a trustworthy way; the personal
 desktop Bridge is not exposed automatically.
 
 ### Registering a Microsoft application
+
+Use the Copy buttons for the name, redirect URI, Microsoft Graph and each
+delegated permission; account type and platform are choices on Microsoft's page. The status below the form
+shows which fields are missing. After saving, it shows the read result for
+your own linked accounts or directs you to Inbox to connect one.
 
 The server administration registers a confidential **web application** with the respective
 provider, once for the server. Settings → “Outlook and Microsoft 365” shows every step and the exact
@@ -470,7 +507,7 @@ Recipients: To/Cc/Bcc use the same recipient building block with chips that can 
 Contacts (G10): mail headers from the running background sync supply private correspondence suggestions under Contacts and in address completion; no contact rows of their own are created from them. An address book paired through the Proton Bridge is synced along and also suggested.
 
 Google contacts: in the Inbox settings the person chooses one of their service connections to Google's contact service (`https://people.googleapis.com/mcp/v1`); “Connect Google account” creates it there, signs in and chooses it
-([Known services](remote-mcp.md#known-services)). On saving Lumen checks that the connection offers `search_contacts`. From three characters on, address completion (`GET /api/inbox/recipients/connected`) and `lumen_inbox_recipients` ask there live; the address field waits briefly for a typing pause and has at most one request open. Nothing of the contacts is stored. What daily quantity Google sets for contacts is not documented; therefore Lumen asks sparingly, and with an already complete address the address field does not ask there. If the sign-in ends, Lumen reports it once and does not ask until the new sign-in. The earlier download through the People API with its own sign-in no longer exists; holdings stored back then stay in the database but are no longer read. Microsoft and other address books are not connected.
+([Known services](remote-mcp.md#known-services)). On selection Lumen checks for `search_contacts` and uses it once with an empty filter. From three characters on, address completion (`GET /api/inbox/recipients/connected`) and `lumen_inbox_recipients` ask there live; the address field waits briefly for a typing pause and has at most one request open. Nothing of the contacts is stored. What daily quantity Google sets for contacts is not documented; therefore Lumen asks sparingly, and with an already complete address the address field does not ask there. If the sign-in ends, Lumen reports it once and does not ask until the new sign-in. The earlier download through the People API with its own sign-in no longer exists; holdings stored back then stay in the database but are no longer read. Microsoft and other address books are not connected.
 
 Labels and searches (G11): personal labels are stored only on explicit action on the chosen mail (max20/100 characters each), by private source reference and revision check. Provider fetches do not overwrite them; this is no renaming of IMAP folders or provider labels. The private label view finds marked mails across known mail folders. Saved searches hang on their own connected mail account, contain validated search criteria and never a volatile result cursor. They can be removed under Inbox settings. No new tables and no rewriting of existing data are needed for this.
 

@@ -21,7 +21,9 @@ async page=>{
    let fill;
    for(let behind=element;behind&&fill===undefined;behind=behind.parentElement){
     const style=getComputedStyle(behind);
-    if(style.backgroundImage!=='none')return [`${selector}: a picture or gradient lies behind it`];
+    // A select field's own arrow sits in the room beside its words, not behind them.
+    const arrow=behind.matches('select')&&parseFloat(style.paddingRight)>=24&&style.backgroundSize.startsWith('5px 5px')&&style.backgroundRepeat.startsWith('no-repeat');
+    if(style.backgroundImage!=='none'&&!arrow)return [`${selector}: a picture or gradient lies behind it`];
     const colour=channels(style.backgroundColor);
     if(colour.length<4||colour[3]>0)fill=light(colour);
    }

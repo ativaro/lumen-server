@@ -361,13 +361,30 @@ fn mode(name: &str) -> (&'static str, u64) {
 
 /// A read-only tool for a paired device outside any task, in the tool's own isolated mode.
 pub async fn device_read(device: Uuid, name: &str, arguments: Value) -> Result<Value, ApiError> {
-    // A paired device has no running task: its task list comes from the device reader, not the task context.
+    let invocation = json!({"device": device.to_string(), "name": name, "arguments": arguments});
+    read_isolated(name, &invocation).await
+}
+
+pub(crate) async fn routine_read(
+    routine: Uuid,
+    look: Uuid,
+    name: &str,
+    arguments: &Value,
+) -> Result<Value, ApiError> {
+    if !crate::tool_contract::local_read(name, arguments) {
+        return Err(crate::api::invalid());
+    }
+    let invocation = json!({"routine":routine,"look":look,"name":name,"arguments":arguments});
+    read_isolated(name, &invocation).await
+}
+
+async fn read_isolated(name: &str, invocation: &Value) -> Result<Value, ApiError> {
+    // Both readers have no current task. Read the list through the account tool.
     let (mode, seconds) = match name {
         "lumen_tasks_list" => ("tool", 40),
         _ => mode(name),
     };
-    let invocation = json!({"device": device.to_string(), "name": name, "arguments": arguments});
-    match isolated(mode, &invocation, seconds).await {
+    match isolated(mode, invocation, seconds).await {
         Ok(value) => Ok(value),
         Err(Fault::Told(error, _) | Fault::Reported(error, _)) => Err(error),
         // A call has a time only under a listener (`tool_host::late`), so none runs out here.

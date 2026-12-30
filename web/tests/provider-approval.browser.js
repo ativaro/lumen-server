@@ -119,6 +119,8 @@ async page => {
   const second=setup.locator('.list-row',{hasText:'https://zweite.example'});
   await second.getByRole('button',{name:'Adresse sperren',exact:true}).click();
   await second.waitFor({state:'detached'});
+  // The row goes before the page has read its connection anew; the message goes after that.
+  await setup.getByText(SECOND,{exact:true}).waitFor({state:'detached',timeout:5000}).catch(()=>{});
   assert(await count(SECOND)===0,'After the withdrawal of an address that was never saved its approval message does not stay (G2): '+await count(SECOND));
   assert(await badge()==='Antwort geprüft','The saved connection is not touched by it');
 
@@ -191,6 +193,7 @@ async page => {
   await third.getByRole('button',{name:'Block address',exact:true}).click();
   await third.waitFor({state:'detached'});
   assert(asked.length===1&&asked[0]==='Block this provider address? Associated model requests will be stopped.','The question says the same word: '+asked.join('|'));
+  await setup.getByText('Provider address allowed: https://dritte.example',{exact:true}).waitFor({state:'detached',timeout:5000}).catch(()=>{});
   assert(await count('Provider address allowed: https://dritte.example')===0,'The message goes with the address');
 
   // 7. The replacement and the image model: the approval stands at their refusal, and their models load by themselves.

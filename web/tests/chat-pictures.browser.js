@@ -87,7 +87,8 @@ async (page, screenshot) => {
     // A swipe to the right leads to the one before, as in Photos.
     const stage = await view.locator('.photo-lightbox-stage').boundingBox();
     const [x, y] = [stage.x + stage.width / 2, stage.y + stage.height / 2];
-    await page.mouse.move(x, y); await page.mouse.down(); await page.mouse.move(x + 200, y, { steps: 8 }); await page.mouse.up();
+    // Stays inside the narrow window: what is let go outside it, Firefox does not take as the end of the press.
+    await page.mouse.move(x, y); await page.mouse.down(); await page.mouse.move(x + 150, y, { steps: 8 }); await page.mouse.up();
     await shows('Garten.png', '1 / 3', 'swipe');
     await page.waitForTimeout(400);
     await screenshot?.(name + '-chat');

@@ -185,6 +185,7 @@ impl Client {
         calendar: &str,
         start: Date,
         end: Date,
+        skipped: &mut u64,
     ) -> Result<Vec<Value>, ApiError> {
         self.all(
             "list_events",
@@ -198,6 +199,7 @@ impl Client {
         .iter()
         .filter(|row| row["status"] != "cancelled")
         .map(event)
+        .filter(|item| calendar_provider::readable(item, skipped))
         .collect()
     }
     async fn get(&mut self, calendar: &str, id: &str) -> Result<Value, ApiError> {
@@ -300,6 +302,9 @@ fn content(values: &Value, before: &Value) -> Result<Value, ApiError> {
 /// An event of the service as the other calendar sources give one. The tools name no version of an event: one is
 /// made of when it changed and of what a change must not overwrite.
 fn event(row: &Value) -> Result<Value, ApiError> {
+    if !row.is_object() {
+        return Err(calendar_provider::invalid());
+    }
     let mut row = row.clone();
     if row["availability"] == "AVAILABILITY_FREE" {
         row["transparency"] = json!("transparent");
@@ -414,7 +419,7 @@ pub async fn connect(
         .fetch_optional(tx.connection())
         .await?
         .ok_or(CONNECTED)?;
-    tx.commit().await?;
+    crate::account_read::start(&db, tx, &[(Store::Calendar, body.id)]).await?;
     Ok(Json(crate::calendar_accounts::public(row.0)))
 }
 
@@ -427,13 +432,14 @@ pub(crate) async fn signed_in(db: &Database, user: Uuid, service: Uuid) -> Resul
     .bind(service)
     .fetch_all(tx.connection())
     .await?;
+    let mut checks = Vec::new();
     for account in accounts {
+        checks.push((crate::mail_oauth::Store::Calendar, account));
         account_sign_in::clear(&mut tx, Store::Calendar, account).await?;
         sqlx::query("UPDATE calendar_accounts SET checked_at=NULL,connection_error='' WHERE id=$1")
             .bind(account)
             .execute(tx.connection())
             .await?;
     }
-    tx.commit().await?;
-    Ok(())
+    crate::account_read::start(db, tx, &checks).await
 }

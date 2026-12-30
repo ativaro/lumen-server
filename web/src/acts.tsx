@@ -68,7 +68,7 @@ const CALL: Record<string, string> = {
   resource_id: "Gegenstand", due: "Fällig", done: "Erledigt", archived: "Archiviert", trash: "Im Papierkorb", trashed: "Im Papierkorb",
   enabled: "Eingeschaltet", testing: "Zur Probe", identity: "Mitteilung", read: "Gelesen", resolved: "Erledigt", snoozed_until: "Zurückgestellt bis",
   prompt: "Auftrag", trigger: "Auslöser", cron: "Zeitplan", timezone: "Zeitzone", interval_minutes: "Abstand in Minuten",
-  source_ids: "Quellen", only_new: "Nur wenn es Neues gibt", check_command: "Vorher nachsehen", anyway: "Ohne Nachsehen", senders: "Absender", words: "Stichworte", mail_account: "Postfach",
+  source_ids: "Quellen", only_new: "Nur wenn es Neues gibt", check_claim: "Soll gelten", check_command: "Vorher nachsehen", anyway: "Ohne Nachsehen", senders: "Absender", words: "Stichworte", mail_account: "Postfach",
   mail_folder: "Mail-Ordner", task: "Auftrag", step: "Betrifft", undone_step: "Schritt", made: "Vom", chat_id: "Chat", files: "Fotos", waiting_cards: "Wartende Karten, die mit enden", wakes: "Wecker, die mit enden", computer_commands: "Befehle auf dem Rechner enden mit", once: "Nur beim nächsten Mal", service_refs: "Dienste",
   contact_id: "Kontakt", contact: "Kontakt", email: "E-Mail", organization: "Organisation", phone: "Telefon", note: "Notiz", favorite: "Favorit",
   entry: "Angaben zum Eintrag", provider: "Anbieter", reference: "Vertrags- / Seriennummer", starts: "Beginn", remind_days: "Vorlauf in Tagen", file_ids: "Belege",
@@ -89,7 +89,7 @@ const CALL_VALUES: Record<string, string> = {
   read: WHAT.read, unread: WHAT.unread, star: WHAT.star, unstar: WHAT.unstar,
 };
 // What the server says of the routine a call switches on, where the call does not (`routines::switched_on`).
-const STORED = ["undone_step", "made", "waiting_cards", "wakes", "computer_commands", "send_at", "trigger", "cron", "timezone", "interval_minutes", "once", "only_new", "senders", "words", "chat_id", "mail_account", "source_ids", "service_refs", "prompt", "check_command"];
+const STORED = ["undone_step", "made", "waiting_cards", "wakes", "computer_commands", "send_at", "trigger", "cron", "timezone", "interval_minutes", "once", "only_new", "senders", "words", "chat_id", "mail_account", "source_ids", "service_refs", "prompt", "check_claim", "check_command"];
 const STARTS: Record<string, string> = {
   schedule: "Zeitplan", interval: "In festem Abstand", external: "Externes Ereignis", "document.changed": "Bei einer geänderten Notiz",
   "file.created": "Bei einer neuen Datei", "mail.received": "Bei neuer Mail", "chat.message": "Wenn in einem Chat geschrieben wird",

@@ -8,7 +8,7 @@ from database import connection
 from test_auth import account
 from test_calendar import dav_server as dav_server
 from test_rust_api import auth, rust_server as rust_server
-from test_rust_calendar_remote import calendar_account as calendar_account
+from test_rust_calendar_remote import calendar_account as calendar_account, initial_read
 
 
 @pytest.fixture(autouse=True)
@@ -23,7 +23,10 @@ def test_native_calendar_account_lifecycle_preserves_credentials_and_provider_id
     assert created.status_code == 200, created.text
     saved = created.json()
     assert peer["cfg"]["password"] not in created.text
-    assert rust_server.post("/api/calendar/accounts", headers=auth(owner), json=body).json() == saved
+    initial_read(rust_server, owner, existing["id"])
+    initial_read(rust_server, owner, saved["id"])
+    repeated = rust_server.post("/api/calendar/accounts", headers=auth(owner), json=body).json()
+    assert repeated["checked_at"] and repeated == saved | {"checked_at": repeated["checked_at"]}
     assert rust_server.get("/api/calendar/accounts", headers=auth(owner)).json() == owner.get("/api/calendar/accounts").json()
     path = "/api/calendar/accounts/" + saved["id"]
     settings = rust_server.get(path + "/settings", headers=auth(owner))
@@ -61,6 +64,7 @@ def test_native_calendar_account_lifecycle_preserves_credentials_and_provider_id
 
 def test_native_changed_calendar_binding_requires_new_secret(calendar_account, rust_server):
     owner, user, saved, peer = calendar_account
+    initial_read(rust_server, owner, saved["id"])
     path = "/api/calendar/accounts/" + saved["id"]
     details = owner.get(path + "/settings").json()
     body = {key: details[key] for key in ("title", "revision", "target_id", "path", "username")}
@@ -83,6 +87,7 @@ def test_native_changed_calendar_binding_requires_new_secret(calendar_account, r
 
 def test_native_calendar_read_cannot_publish_after_credential_rotation(calendar_account, rust_server):
     owner, _, saved, peer = calendar_account
+    initial_read(rust_server, owner, saved["id"])
     path = "/api/calendar/accounts/" + saved["id"]
     details = owner.get(path + "/settings").json()
     body = {key: details[key] for key in ("title", "revision", "target_id", "path", "username")}

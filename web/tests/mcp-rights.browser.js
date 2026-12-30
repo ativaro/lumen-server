@@ -44,8 +44,10 @@ async (page, screenshot) => {
   await login.getByRole("button", {name: "Beim Dienst anmelden", exact: true}).click();
   const group = form.getByRole("group", {name: "Das darf Lumen dann bei diesem Dienst"});
   await group.waitFor();
-  const words = await group.locator("label").allInnerTexts();
-  assert(JSON.stringify(words.map(text => text.split("\n").map(line => line.trim()).filter(Boolean))) === JSON.stringify([
+  const words = await group.locator("label.checkbox-label").allInnerTexts();
+  const scopes = await group.locator("input[readonly]").evaluateAll(inputs=>inputs.map(input=>input.value));
+  assert(await group.getByRole("button",{name:"Kopieren",exact:true}).count()===rights.length,"Every right can be copied");
+  assert(JSON.stringify(words.map((text,i) => [text.trim(),scopes[i]])) === JSON.stringify([
     ["Alles bei mail.example", rights[0]], ["mail: nur lesen", rights[1]], ["mail: senden", rights[2]],
     ["mail basic: Einstellungen", rights[3]], ["calendar events (nicht näher beschrieben)", rights[4]]]), "Plain words: " + JSON.stringify(words));
   assert(await group.locator("input:checked").count() === 5, "Without a choice everything the service names");
@@ -73,7 +75,7 @@ async (page, screenshot) => {
   await group.waitFor();
 
   const take = form.getByRole("button", {name: "Mit der Kennung aus „Kalenderdienst“ anmelden", exact: true});
-  for (const box of await group.locator("input").all()) await box.uncheck();
+  for (const box of await group.locator("input[type=checkbox]").all()) await box.uncheck();
   await take.click();
   await login.getByRole("alert").filter({hasText: "Lass mindestens ein Häkchen stehen."}).waitFor();
   assert(sent.length === 2, "Nothing sent without a right");
@@ -85,6 +87,6 @@ async (page, screenshot) => {
 
   await page.reload();
   await login.getByRole("button", {name: "Andere Kennung eintragen", exact: true}).click();
-  assert(await group.locator("input").count() === 5 && await group.locator("input:checked").count() === 2, "Her choice is shown again");
+  assert(await group.locator("input[type=checkbox]").count() === 5 && await group.locator("input:checked").count() === 2, "Her choice is shown again");
   return "Rights in plain words, one choice, saved client taken without typing";
 }

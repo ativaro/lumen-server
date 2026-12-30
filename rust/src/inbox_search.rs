@@ -160,7 +160,7 @@ pub async fn search(
         crate::mail_folders::Read::Search(options),
     )
     .await?;
-    crate::mail_messages::remember(
+    crate::mail_messages::remember_read(
         &mut tx,
         id,
         result["messages"].as_array_mut().ok_or_else(invalid)?,

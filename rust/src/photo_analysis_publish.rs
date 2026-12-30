@@ -4,6 +4,7 @@ use crate::{
     api::ApiError,
     file_upload::Owner,
     photo_catalog::{CATEGORIES, ELIGIBLE, mimes},
+    photo_vector,
 };
 use axum::http::StatusCode;
 use serde_json::{Value, json};
@@ -52,12 +53,23 @@ pub(crate) async fn publish(
             StatusCode::CONFLICT,
             "Dieses Foto wurde während der Analyse ersetzt oder entfernt.",
         ))?;
-    let exists: bool =
-        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM photo_analysis WHERE file_id=$1)")
-            .bind(source)
-            .fetch_one(tx.connection())
-            .await?;
-    if exists {
+    // Search features are derived from the preview. Filling one must never
+    // replace a correction or invalidate its revision, or notify every client.
+    if let Some(words) = data.get("words") {
+        let text = words
+            .as_str()
+            .filter(|s| s.chars().count() <= 20_000)
+            .ok_or(INVALID)?;
+        sqlx::query("UPDATE photo_analysis SET words=$2 WHERE file_id=$1 AND vector IS NOT NULL AND words IS NULL RETURNING file_id")
+            .bind(source).bind(text).fetch_optional(tx.connection()).await?.ok_or(INVALID)?;
+        return Ok(());
+    }
+    let vector = photo_vector::image(&data["vector"]).ok_or(INVALID)?;
+    let packed = photo_vector::pack(&vector);
+    if data.get("faces").is_none() {
+        sqlx::query("UPDATE photo_analysis SET vector=$2,vector_model=$3 WHERE file_id=$1 AND vector IS NULL RETURNING file_id")
+            .bind(source).bind(packed).bind(photo_vector::MODEL)
+            .fetch_optional(tx.connection()).await?.ok_or(INVALID)?;
         return Ok(());
     }
     let faces = data["faces"]
@@ -146,6 +158,6 @@ pub(crate) async fn publish(
         .bind(used.into_iter().collect::<Vec<_>>())
         .execute(tx.connection())
         .await?;
-    sqlx::query("INSERT INTO photo_analysis(file_id,data_owner,model,categories) VALUES($1,$2::text::lumen_data_owner,$3,$4)").bind(source).bind(owner.sql()).bind(crate::photo_catalog::ANALYSIS_MODEL).bind(SqlJson(categories)).execute(tx.connection()).await?;
+    sqlx::query("INSERT INTO photo_analysis(file_id,data_owner,model,categories,vector,vector_model) VALUES($1,$2::text::lumen_data_owner,$3,$4,$5,$6)").bind(source).bind(owner.sql()).bind(crate::photo_catalog::ANALYSIS_MODEL).bind(SqlJson(categories)).bind(packed).bind(photo_vector::MODEL).execute(tx.connection()).await?;
     crate::drive_edit::event(tx, owner, "photos.changed", json!({"id":source})).await
 }

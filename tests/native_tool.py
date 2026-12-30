@@ -197,7 +197,6 @@ def _run(name, invocation, *, mode="tool"):
             "LUMEN_MEMORY_HOME",
             "LUMEN_SECRET_KEY",
             "LUMEN_STORAGE_ROOTS",
-            "LUMEN_STORAGE_S3_ORIGINS",
             "LUMEN_COMPOSE_SCRATCH",
             "LUMEN_USER_QUOTA_BYTES",
             "LUMEN_USER_PENDING_TASKS",

@@ -38,6 +38,8 @@ supplied upstream license texts are inventoried in
 retain their upstream licenses. The updater image also carries these texts under
 `/usr/share/doc/lumen-updater`.
 
+For device backups the updater includes a limited build of rclone v1.76.1 (MIT, https://github.com/rclone/rclone), with the entry point and pinned modules in deploy/updater-tools/rclone and license texts in licenses/updater-tools.
+
 In a Kubernetes cluster it works with `kubectl` 1.36.2 (Apache-2.0), a security rebuild with the suffix `lumen.1` from
 the source archive of https://github.com/kubernetes/kubernetes with newer `golang.org/x` modules; it is not an unmodified
 upstream binary.
@@ -356,12 +358,15 @@ memory contents are included in this repository.
   ThirdPartyNotices.txt; the license text is also at
   `licenses/photos/onnxruntime-LICENSE`.
 - Google's [SigLIP 2 B/16-224](https://huggingface.co/google/siglip2-base-patch16-224)
-  supplies the category features. The Apache-2.0 model card for the [ONNX Community
+  supplies the category and search features. The Apache-2.0 model card for the [ONNX Community
   conversion](https://huggingface.co/onnx-community/siglip2-base-patch16-224-ONNX/tree/dedd1e35000301332db9d8d769b3c0f9d5af72ad)
   and the license text are in `licenses/photos/siglip2-model-card.md` and
   `licenses/photos/Apache-2.0.txt`. The ONNX vision file ships unchanged. During
   preparation, Lumen encodes ten English descriptions with the text model and
-  tokenizer from that same revision. File sizes, paths and SHA-256 sums are in
+  tokenizer from that same revision. Lumen modified the text model for search.
+  Both `text_model_n8b32.onnx` (8-bit weights in blocks of 32, new embedding input)
+  and `token_table.bin` (the extracted word table with 8-bit rows) are modified
+  files. The tokenizer is unchanged. Source sizes, paths and SHA-256 sums are in
   `deploy/fetch_photo_models.py`. Published images use the fixed state listed
   in `deploy/photo-models.sha256`.
 - Only the editing models below need Python during the build. CPU PyTorch, ONNX

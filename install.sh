@@ -18,6 +18,7 @@ umask 077
 package_url=https://github.com/ativaro/lumen-server/releases/latest/download
 directory=/srv/lumen
 work= # the folder of the download, removed on exit (a trap outlives the function)
+handover= # a folder of the person in which the administrator part leaves the link for her browser
 
 # Language of every message: German if LC_ALL, LC_MESSAGES or LANG (the first of them that is not empty) begins with "de",
 # otherwise English. The same rule is in deploy/container/lumen and deploy/container/updates.
@@ -100,6 +101,10 @@ text() { # key [value ...]
         en.setup_again) fmt='No account yet? Then set it up here: %s' ;;
         de.link_private) fmt='Der Link ist nur für dich bestimmt.' ;;
         en.link_private) fmt='The link is meant for you only.' ;;
+        de.opening) fmt='Lumen öffnet die Adresse jetzt in deinem Browser. Passiert nichts, kopiere sie von oben.' ;;
+        en.opening) fmt='Lumen is now opening the address in your browser. If nothing happens, copy it from above.' ;;
+        de.opening_warning) fmt='Lumen öffnet die Adresse jetzt in deinem Browser. Warnt er, klicke auf „Erweitert“ und dann auf „Weiter“. Passiert nichts, kopiere die Adresse von oben.' ;;
+        en.opening_warning) fmt='Lumen is now opening the address in your browser. If the browser warns, click "Advanced" and then "Proceed". If nothing happens, copy the address from above.' ;;
         de.next_steps) fmt='Lumen läuft. So geht es weiter:' ;;
         en.next_steps) fmt='Lumen is running. Next steps:' ;;
         de.step_open) fmt='1. Öffne diese Adresse im Browser:\n   %s' ;;
@@ -140,7 +145,7 @@ as_root() { # the options of the call
     # The language goes along: su on Debian sets the one of the system, and ./lumen would then not speak that of this user.
     code="set -euo pipefail; umask 077
 export LC_MESSAGES=${locale@Q}
-$(declare -p package_url directory work lang)
+$(declare -p package_url directory work lang handover)
 $(declare -f)
 main \"\$@\" </dev/null"
     if command -v sudo >/dev/null && sudo -n true 2>/dev/null; then
@@ -161,7 +166,7 @@ main \"\$@\" </dev/null"
 }
 
 main() {
-    local origin= saved email= address reserve_ip= line sum name options updates link fingerprint compose admin again=false
+    local origin= saved email= address reserve_ip= line sum name options updates link fingerprint compose admin again=false warns=
     local arguments=("$@")
     while (($#)); do
         case $1 in
@@ -177,8 +182,21 @@ main() {
     [[ $package_url == https://* || $package_url == file://* ]] || fail url_scheme
     [[ $(uname -s) == Linux ]] || fail linux_only
     if [[ $(id -u) != 0 ]]; then
-        as_root "${arguments[@]}"
-        return
+        # Where this person sits in front of a screen, the link opens in her browser at the end. Her own run does that: a
+        # browser does not start as administrator in her session. Over SSH a screen is only a forwarded one of the server.
+        if [[ -n ${DISPLAY:-}${WAYLAND_DISPLAY:-} && -z ${SSH_CONNECTION:-} ]] && command -v xdg-open >/dev/null &&
+            handover=$(mktemp -d "${TMPDIR:-/tmp}/lumen-link.XXXXXXXX"); then
+            trap 'rm -rf -- "$handover"' EXIT
+        fi
+        local status=0
+        as_root "${arguments[@]}" || status=$?
+        # Read here and not in the background job: the folder goes with this script, which may be first.
+        if [[ -n $handover && -s $handover/link ]] && link=$(<"$handover/link"); then
+            # The browser covers this window before the warning step above is read: this sentence says it once more.
+            if [[ -e $handover/warns ]]; then say opening_warning; else say opening; fi
+            xdg-open "$link" >/dev/null 2>&1 &
+        fi
+        return "$status"
     fi
     # After a plain "su" on Debian the folders of the system programs are missing, and packages cannot be installed.
     command -v ldconfig >/dev/null || PATH=$PATH:/usr/local/sbin:/usr/sbin:/sbin
@@ -287,6 +305,7 @@ main() {
             say step_open "$link"
         fi
         say step_warning
+        warns=true
         fingerprint=$(cd "$directory" && ./lumen certificate | sed '/^-----/d' | base64 -d | sha256sum | sed 's/ .*//; s/../&:/g; s/:$//' | tr a-f A-F) ||
             fingerprint=
         [[ -z $fingerprint ]] || say fingerprint "$fingerprint"
@@ -297,6 +316,9 @@ main() {
         say running "$link"
     fi
     say link_private
+    # For the browser of the person who called (see above). The file belongs to the administrator, so she has to be allowed
+    # to read it; only she enters its folder. `set -C`: nothing that is there already is written over.
+    [[ -z $handover ]] || (umask 022; set -C; printf '%s\n' "$link" >"$handover/link"; [[ -z $warns ]] || : >"$handover/warns") || true
     [[ -z $reserve_ip ]] || say reserve_ip "$reserve_ip"
     say manage "$admin"
     if [[ $updates == failed ]]; then

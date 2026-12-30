@@ -8,7 +8,7 @@ async page => {
   page.on('pageerror', error => errors.push(error.message));
   page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
   const assert = (ok, message) => { if (!ok) throw Error(message); };
-  const settleTheme = () => page.evaluate(async () => { await Promise.all(document.getAnimations().filter(a => a.effect?.getComputedTiming().iterations !== Infinity).map(a => a.finished.catch(() => {}))); });
+  const settleTheme = () => page.evaluate(async () => { await Promise.race([new Promise(r=>setTimeout(r,2000)), Promise.all(document.getAnimations().filter(a => a.effect?.getComputedTiming().iterations !== Infinity).map(a => a.finished.catch(() => {})))]); });
   const folder = (id, name, parent_id = null) => ({id, name, parent_id, count:0, revision:1, trashed:false, can_write:true});
   const folders = [folder('family','Family'), folder('photos','Fotos','family'), folder('year','2026','photos'), folder('budget','Budget','family'), folder('house','Haus','family'), folder('site','Planung und Unterlagen','house'), folder('work','Arbeit'), folder('shared','Geteilte Unterlagen','not-accessible'), {...folder('trash','Gelöschter Ordner'), trashed:true}];
   for (let i = 0; i < 24; i++) folders.push(folder('section-'+i, ['Allgemeine Unterlagen','Dokumente und Verträge','Finanzen und Rechnungen','Renovierung und Sanierung'][i%4]+' '+(i+1),'site'));

@@ -328,19 +328,21 @@ export function Services({
               run={run}
             />
           ))}
-          <button className="text-button" disabled={busy} onClick={() => change(service)}>
-            {tr("Zugang ändern")}
-          </button>
-          <button
-            className="text-button"
-            disabled={busy}
-            onClick={() => {
-              if (confirm(tr("Diesen Dienstzugang widerrufen?")))
-                run(() => api("/services/" + service.id, undefined, "DELETE"));
-            }}
-          >
-            {tr("Zugriff widerrufen")}
-          </button>
+          <div className="inline-actions">
+            <button className="text-button" disabled={busy} onClick={() => change(service)}>
+              {tr("Zugang ändern")}
+            </button>
+            <button
+              className="text-button"
+              disabled={busy}
+              onClick={() => {
+                if (confirm(tr("Diesen Dienstzugang widerrufen?")))
+                  run(() => api("/services/" + service.id, undefined, "DELETE"));
+              }}
+            >
+              {tr("Zugriff widerrufen")}
+            </button>
+          </div>
         </details>
       ))}
       {done && <p role="status">{tr(done)}</p>}

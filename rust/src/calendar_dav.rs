@@ -262,9 +262,12 @@ impl Client {
             .watched()
             .send()
             .await
-            .map_err(|_| invalid())?;
+            .map_err(|_| crate::calendar_provider::away())?;
         if response.status() == 401 && !self.bridge {
             return Err(crate::account_sign_in::ENDED);
+        }
+        if response.status() == 429 || response.status().is_server_error() {
+            return Err(crate::calendar_provider::away());
         }
         if response.status() != 207 || response.content_length().is_some_and(|n| n > LIMIT as u64) {
             return Err(invalid());

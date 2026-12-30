@@ -19,6 +19,8 @@ use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use uuid::Uuid;
 
 pub(crate) const MAX_ATTACHMENTS: usize = 1000;
+/// What an attachment on its way in leaves free.
+const KEPT: u64 = 136 * 1024 * 1024;
 
 const CHANGED: ApiError = ApiError(
     StatusCode::CONFLICT,
@@ -55,7 +57,7 @@ pub fn reserve(file: &std::fs::File, size: u64) -> Result<(), ApiError> {
         .f_bavail
         .saturating_mul(stat.f_frsize)
         .saturating_sub(size)
-        < 136 * 1024 * 1024
+        < KEPT
     {
         return Err(SPACE);
     }
@@ -211,11 +213,6 @@ pub async fn upload(
     }
     let filename = crate::file_upload::filename(&options.name)?;
     let headers = request.headers().clone();
-    inbox_drafts::begin(&db, &headers, &Method::POST)
-        .await?
-        .commit()
-        .await?;
-    let permit = db.upload_slot().await?;
     let mut tx = inbox_drafts::begin(&db, &headers, &Method::POST).await?;
     let row = inbox_drafts::active(&mut tx, draft).await?;
     let previous:Option<SqlJson<Value>>=sqlx::query_scalar("SELECT to_jsonb(a) FROM inbox_draft_attachments a WHERE id=$1 AND draft_id=$2 AND ready AND NOT removed").bind(id).bind(draft).fetch_optional(tx.connection()).await?;
@@ -235,12 +232,15 @@ pub async fn upload(
     };
     capacity(&mut tx, &target, options.size, replay).await?;
     tx.commit().await?;
+    let arriving = db.arriving_upload().await?;
     let file = tokio::task::spawn_blocking(tempfile::tempfile)
         .await
         .map_err(|_| SPACE)?
         .map_err(crate::file_write::io_error)?;
+    let room = arriving
+        .room_keeping(&file, options.size, KEPT, SPACE.1)
+        .await?;
     reserve(&file, options.size)?;
-    let reserve_file = file.try_clone().map_err(crate::file_write::io_error)?;
     let mut file = tokio::fs::File::from_std(file);
     let mut stream = request.into_body().into_data_stream();
     let mut received = 0u64;
@@ -261,10 +261,7 @@ pub async fn upload(
                     "Die Übertragung ist größer als angekündigt.",
                 ));
             }
-            reserve(&reserve_file, chunk.len() as u64)?;
-            file.write_all(&chunk)
-                .await
-                .map_err(crate::file_write::io_error)?;
+            crate::file_upload::stage(&mut file, &chunk, &room).await?;
             sha.update(&chunk);
         }
         if received != options.size {
@@ -279,6 +276,7 @@ pub async fn upload(
     tokio::time::timeout(Duration::from_secs(600), transfer)
         .await
         .map_err(|_| ApiError(StatusCode::REQUEST_TIMEOUT, "Übertragung unterbrochen."))??;
+    let permit = db.upload_slot().await?;
     let mime = image(&mut file, received).await?;
     if inline && mime.is_none() {
         return Err(ApiError(
@@ -292,7 +290,7 @@ pub async fn upload(
         .map(|v| format!("{v:02x}"))
         .collect::<String>();
     crate::telemetry::owned_request(async move {
-        let _permit = permit;
+        let (_permit, _room) = (permit, room);
         save(
             &db,
             &headers,

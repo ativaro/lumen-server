@@ -10,6 +10,7 @@ import { chatTitles, type ChatChoice } from "./routine-chat";
 import type { InboxAccount } from "./inbox-accounts";
 
 type Connection = { id: string; revision: number; title: string; origin: string; enabled: boolean; allow_tools: boolean; routine_ids?: string[] };
+type NoteChoice = { id: string; title: string; ai_allowed: boolean; problem?: string };
 type Choice = { id: string; title: string; origin?: string };
 const inboxName = (account: InboxAccount) => account.title && account.title !== account.address ? account.title + " · " + account.address : account.address;
 
@@ -73,14 +74,14 @@ export function RoutineEditor({ action, routine, ask, onDirty, onClose, chats, c
     custom: !!routine && !simple, other: false, cron: routine?.cron ?? "0 9 * * *",
     timezone: routine?.timezone ?? accountZone(),
     only_new: routine?.only_new ?? false,
-    check_command: routine?.check_command ?? "",
+    check_command: routine?.check_command ?? "", check_claim: routine?.check_claim ?? "",
     senders: (routine?.senders ?? []).join(", "),
     mail_account: routine?.mail_account ?? "",
     chat: routine?.chat_id ?? chat ?? "", words: (routine?.words ?? []).join(", "),
   });
   const [sources, setSources] = useState(new Set(routine?.source_ids ?? []));
   const [serviceIds, setServiceIds] = useState(new Set((routine?.service_refs ?? []).map(ref => ref.id)));
-  const [notes, setNotes] = useState<Choice[]>([]);
+  const [notes, setNotes] = useState<NoteChoice[]>([]);
   const [services, setServices] = useState<Choice[] | null>(null);
   const [connections, setConnections] = useState<Connection[]>([]);
   const [quiet, setQuiet] = useState<[number, number] | null>(null);
@@ -104,7 +105,18 @@ export function RoutineEditor({ action, routine, ask, onDirty, onClose, chats, c
   };
 
   useEffect(() => {
-    api<Choice[]>("/documents?kind=note&ai_only=true").then(setNotes, () => setNotes([]));
+    // A chosen note missing from the first page may still be readable.
+    void api<NoteChoice[]>("/documents?kind=note&ai_only=true").catch(() => []).then(async page => {
+      const missing = [...sources].filter(id => !page.some(note => note.id === id));
+      const saved = await Promise.all(missing.map(async id => {
+        try { return await api<NoteChoice>("/documents/" + id); }
+        catch (error) {
+          const gone = (error as {status?: number}).status === 404;
+          return { id, title: "", ai_allowed: false, problem: gone ? "Notiz gelöscht oder nicht mehr verfügbar" : "Notiz konnte nicht geladen werden." };
+        }
+      }));
+      setNotes([...saved, ...page]);
+    });
     api<(Choice & { always_on?: boolean })[]>("/services").then(rows => setServices(rows.filter(row => row.always_on)), () => setServices(null));
     api<Connection[]>("/services/mcp").then(all => {
       // Without the switch a connection serves the person's apps alone: a routine gets none of its tools.
@@ -163,7 +175,7 @@ export function RoutineEditor({ action, routine, ask, onDirty, onClose, chats, c
       name: form.name.trim(), prompt: form.prompt.trim(), trigger: form.trigger,
       interval_minutes: Number(form.interval), cron: form.custom ? form.cron : `${minute} ${hour} * * ${form.days}`,
       timezone: form.timezone, only_new: form.only_new, senders,
-      check_command: clock ? form.check_command : "",
+      check_command: clock ? form.check_command : "", check_claim: clock ? form.check_claim.trim() : "",
       mail_account: mail ? form.mail_account : undefined,
       mail_folder: mail && form.mail_account ? "INBOX" : undefined,
       chat_id: chatted ? form.chat || undefined : undefined, words: talk ? words : undefined,
@@ -360,8 +372,13 @@ export function RoutineEditor({ action, routine, ask, onDirty, onClose, chats, c
               <details open={routine?.check_command ? true : undefined}>
                 <summary>{tr("Vorher nachsehen (freiwillig)")}</summary>
                 <p>{tr("So startet die Routine nur, wenn es wirklich etwas zu tun gibt.")}</p>
-                <textarea aria-label={tr("Vorher nachsehen (freiwillig)")} value={form.check_command} rows={2} spellCheck={false} onChange={event => set({ check_command: event.target.value })} />
-                <small className="muted">{tr("Ein Befehl für Lumens Rechner, der vor jedem Start ohne KI läuft. Gibt er nichts aus, passiert nichts. Gibt er etwas aus, auch eine Warnung, startet die Routine und bekommt die Ausgabe. Auch wenn es nichts Neues gibt, muss er ohne Fehler enden (grep ohne Treffer endet mit einem Fehler). Scheitert der Abruf, soll er mit Fehler enden: also nicht einfach „|| true“ anhängen. Was er schon gesehen hat, merkt er sich selbst in ~/.lumen-keep/.")}</small>
+                <label>{tr("Was gilt, wenn nichts fehlt? (freiwillig)")}
+                  <input value={form.check_claim} onChange={event => set({ check_claim: event.target.value })} placeholder={tr("Jede Rechnung steht in der Tabelle.")} />
+                </label>
+                <textarea required={!!form.check_claim.trim()} aria-label={tr("Vorher nachsehen (freiwillig)")} value={form.check_command} rows={2} spellCheck={false} onChange={event => set({ check_command: event.target.value })} />
+                <small className="muted">{form.check_claim.trim()
+                  ? tr("Mit diesem Satz prüft der Befehl vor und nach der Arbeit, was fehlt. Er darf mit lumen-tool lesen, hat kein Netz und merkt sich nichts. Lies bei Listen alle Seiten und gib nur aus, was fehlt. Bei einem Fehler muss der Befehl mit Fehler enden.")
+                  : tr("Ein Befehl für Lumens Rechner, der vor jedem Start ohne KI läuft. Gibt er nichts aus, passiert nichts. Gibt er etwas aus, auch eine Warnung, startet die Routine und bekommt die Ausgabe. Auch wenn es nichts Neues gibt, muss er ohne Fehler enden (grep ohne Treffer endet mit einem Fehler). Scheitert der Abruf, soll er mit Fehler enden: also nicht einfach „|| true“ anhängen. Was er schon gesehen hat, merkt er sich selbst in ~/.lumen-keep/.")}</small>
               </details>
             )}
 
@@ -435,8 +452,8 @@ export function RoutineEditor({ action, routine, ask, onDirty, onClose, chats, c
                 <div className="routine-flow-list">
                   {notes.map(note => (
                     <label className="routine-flow-choice" key={note.id}>
-                      <input type="checkbox" checked={sources.has(note.id)} onChange={event => { setSources(toggled(sources, note.id, event.target.checked)); onDirty(true); }} />
-                      <span>{note.title}</span>
+                      <input type="checkbox" checked={sources.has(note.id)} disabled={!note.ai_allowed && !sources.has(note.id)} onChange={event => { setSources(toggled(sources, note.id, event.target.checked)); onDirty(true); }} />
+                      <span>{note.title}{!note.ai_allowed && <small>{tr(note.problem || "Für Lumen gesperrt")}</small>}</span>
                     </label>
                   ))}
                 </div>
@@ -524,7 +541,7 @@ export function RoutineEditor({ action, routine, ask, onDirty, onClose, chats, c
                   <p role="status" className={arrived ? undefined : "muted"}>
                     {arrived?.outcome === "started" && <Check size={16} aria-hidden="true" />}
                     {arrived
-                      ? tr("Zuletzt angekommen:") + " " + (arrived.event || tr("Ereignis ohne Namen")) + " · " + tr(eventOutcomes[arrived.outcome] || arrived.outcome) + " · " + new Date(arrived.at).toLocaleTimeString(locale())
+                      ? tr("Zuletzt angekommen:") + " " + (arrived.event || tr("Ereignis ohne Namen")) + " · " + tr(eventOutcomes[arrived.outcome] || arrived.outcome) + " · " + new Date(arrived.at).toLocaleTimeString(locale(), { hour: "2-digit", minute: "2-digit" })
                       : tr("Noch nichts angekommen. Lumen wartet auf das erste Ereignis.")}
                   </p>
                   {tested && <p role="status">{tr("Testlauf:")} {tr(eventOutcomes[tested] || tested)}. {tr("Er führt die Anweisung wirklich aus, auch im Haus.")}</p>}

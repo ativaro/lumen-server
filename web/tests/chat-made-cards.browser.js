@@ -87,13 +87,13 @@ async page => {
   });
   const lines = async () => (await page.locator('.lk-made').allInnerTexts()).map(row => row.replace(/\n/g, ' | '));
   const wide = () => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
-  // The chips and the „Zurücknehmen“ buttons under a message: 32 px for the mouse (unchanged), 44 px where a finger is the pointer, like the other buttons of the page.
-  const heights = () => page.evaluate(() => ({ coarse: matchMedia('(pointer: coarse)').matches,
+  // The chips and the „Zurücknehmen“ buttons under a message: 32 px for the mouse (unchanged), 44 px where a finger is the pointer or the page is as narrow as a phone, like the other buttons of the page.
+  const heights = () => page.evaluate(() => ({ coarse: matchMedia('(pointer: coarse)').matches, phone: innerWidth <= 760,
     all: [...document.querySelectorAll('.lk-made a, .lk-made button')].map(one => Math.round(one.getBoundingClientRect().height)) }));
   const fingers = async (name, shot) => {
     const mouse = await heights();
     assert(mouse.all.length >= 4, name + ': chips and buttons are there: ' + JSON.stringify(mouse));
-    const want = mouse.coarse ? 44 : 32;
+    const want = mouse.coarse || mouse.phone ? 44 : 32;
     assert(mouse.all.every(high => high === want), name + ': ' + (mouse.coarse ? 'touch' : 'mouse') + ' view is ' + want + ' px: ' + JSON.stringify(mouse));
     if (mouse.coarse) return { [name + '-height']: mouse.all };
     const cdp = await page.context().newCDPSession(page);

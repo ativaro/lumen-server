@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { ArchiveRestore, ArrowLeft, ArrowRight, Bookmark, BookmarkCheck, Check, ChevronLeft, ChevronRight, Copy, Info, KeyRound, LockKeyhole, Monitor, Plus, RefreshCw, RotateCcw, Search, ShieldCheck, X } from "lucide-react";
-import { locale, tr, storageName } from "./i18n";
+import { counted, locale, tr, storageName } from "./i18n";
 import { api } from "./api";
 import { Empty, PageTitle } from "./ui";
 import "./backups.css";
@@ -35,7 +35,6 @@ const size = (value: number | null | undefined) => {
 const date = (value: string | null) => value ? new Date(value).toLocaleString(locale(), { timeZone: "UTC", day: "2-digit", month: "long", year: "numeric", hour: "2-digit", minute: "2-digit" }) : tr("Noch nicht gemeldet");
 const monthLabel = (value: string) => new Date(value + "-01T12:00:00Z").toLocaleDateString(locale(), { month: "long", year: "numeric", timeZone: "UTC" });
 const count = (value:number) => value.toLocaleString(locale());
-const counted = (value:number, one:string, many:string) => value===1?tr(one):count(value)+" "+tr(many);
 const views = [["library", "Sicherungsstände"], ["storage", "Speicher & Aufbewahrung"], ["history", "Wiederherstellungen"]] as const;
 const operation: Record<string, string> = { backup: "Sicherung", check: "Prüfung", restore: "Wiederherstellung" };
 const states: Record<string, string> = { running: "Läuft", completed: "Abgeschlossen", failed: "Fehlgeschlagen", cancelled: "Abgebrochen", interrupted: "Verbindung unterbrochen", idle: "Bereit" };

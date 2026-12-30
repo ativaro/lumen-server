@@ -1,4 +1,5 @@
 """Actual TLS header pages, stable references and current account authority."""
+import time
 from database import connection
 from test_rust_mail_folders import imap_server as imap_server, mailbox
 from test_rust_api import rust_server as rust_server, auth
@@ -17,6 +18,20 @@ def test_header_pages_match_existing_api_and_keep_reference_versions(imap_server
     messages(imap_server)
     owner,user,cfg,_=mailbox(imap_server,monkeypatch,tmp_path)
     path='/api/inbox/accounts/'+cfg['id']+'/messages'
+    # The target now points to the TLS peer. A retry uses the same header page
+    # without persisting a single sender, subject or message reference.
+    status='/api/inbox/read-checks/mail/'+cfg['id']
+    rust_server.post(status,headers=auth(owner),json={}).raise_for_status()
+    until=time.monotonic()+5
+    while True:
+        check=rust_server.get(status,headers=auth(owner)).json()
+        if check["state"]!="checking":
+            break
+        assert time.monotonic()<until,check
+        time.sleep(.05)
+    assert check=={"state":"ok","count":30,"more":True,"latest":"2026-11-06T08:30:00Z"}
+    with connection(user['id']) as db:
+        assert not db.execute('SELECT 1 FROM inbox_message_states WHERE account_id=%s',(cfg['id'],)).fetchall()
     expected=owner.get(path)
     assert expected.status_code==200,expected.text
     first=rust_server.get(path,headers=auth(owner))
@@ -152,3 +167,23 @@ def test_cached_images_reminders_and_header_syntax_survive_read(imap_server,rust
     value=rust_server.get(path,headers=auth(owner))
     assert value.status_code==200,value.text
     assert value.json()==expected,[(a,b) for a,b in zip(value.json()['messages'],expected['messages']) if a!=b]
+
+
+def test_mail_remains_readable_when_storing_the_reference_fails(imap_server, rust_server, monkeypatch, tmp_path):
+    from test_full_database import full
+    messages(imap_server, 1)
+    owner, _, cfg, _ = mailbox(imap_server, monkeypatch, tmp_path)
+    full("inbox_message_states")
+    response = rust_server.get('/api/inbox/accounts/' + cfg['id'] + '/messages', headers=auth(owner))
+    assert response.status_code == 200, response.text
+    message = response.json()['messages'][0]
+    assert message['subject'] == 'Nachricht 1' and not message.get('reference_id')
+
+
+def test_a_passing_database_error_is_not_hidden_behind_a_list_without_references(imap_server, rust_server, monkeypatch, tmp_path):
+    from test_full_database import full
+    messages(imap_server, 1)
+    owner, _, cfg, _ = mailbox(imap_server, monkeypatch, tmp_path)
+    full("inbox_message_states", code="40P01")
+    response = rust_server.get('/api/inbox/accounts/' + cfg['id'] + '/messages', headers=auth(owner))
+    assert response.status_code == 503 and response.headers['retry-after'] == '1', response.text

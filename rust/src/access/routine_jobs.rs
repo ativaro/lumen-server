@@ -87,7 +87,7 @@ impl Database {
 
     /// The looks under way (`look`), the oldest first. Read under the clock's lock, which `routine_schedule` holds.
     pub(crate) async fn routine_looks(&self) -> Result<Vec<Value>, crate::api::ApiError> {
-        let rows: Vec<Json<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',id,'user_id',user_id,'pending',check_pending) FROM routines r WHERE check_pending IS NOT NULL AND EXISTS(SELECT 1 FROM users u WHERE u.id=r.user_id AND u.active) ORDER BY check_pending->>'since'")
+        let rows: Vec<Json<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',id,'user_id',user_id,'pending',check_pending) FROM routines r WHERE check_pending IS NOT NULL AND check_rule IS NULL AND EXISTS(SELECT 1 FROM users u WHERE u.id=r.user_id AND u.active) ORDER BY check_pending->>'since'")
             .fetch_all(&self.pool)
             .await?;
         Ok(rows.into_iter().map(|row| row.0).collect())

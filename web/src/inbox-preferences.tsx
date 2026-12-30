@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Bell, BookOpen, Check, FileText, Plus, RefreshCw, Sparkles, Trash2 } from 'lucide-react';
 import { api } from "./api";
 import { tr } from "./i18n";
+import { AccountRead } from "./account-read";
 import { ServiceConnect, type Connected } from "./service-setup";
 
 export type SavedMailSearch={name:string;account_id:string;filters:Record<string,string|boolean|null>};
@@ -9,7 +10,7 @@ export type InboxPreferencesValue = {shortcuts?:boolean;auto_next?:boolean;saved
 type Connection={id:string;title:string;enabled:boolean;program?:unknown;credential_source?:string};
 type Section='reading'|'notices'|'lumen'|'library';
 const sections:[Section,string,typeof Bell][]=[['reading','Lesen & Schreiben',BookOpen],['notices','Mitteilungen',Bell],['lumen','Lumen',Sparkles],['library','Vorlagen & Suchen',FileText]];
-const names:Record<string,string>={shortcuts:'Tastenkürzel',auto_next:'Weiterblättern',saved_searches:'Gespeicherte Suchen',templates:'Textvorlagen',notify_mail:'Neue Nachrichten',mail_notice_mode:'Auswahl der Mailhinweise',notify_calendar:'Terminerinnerungen',notify_followup:'Wiedervorlagen',auto_analyze:'Automatische Lumen-Prüfung',load_images:'Externe Bilder',poll_minutes:'Post abrufen',week_start:'Wochenbeginn',default_account:'Standardkonto',contact_service_id:'Google-Kontakte beim Schreiben'};
+const names:Record<string,string>={shortcuts:'Tastenkürzel',auto_next:'Weiterblättern',saved_searches:'Gespeicherte Suchen',templates:'Textvorlagen',notify_mail:'Neue Nachrichten',mail_notice_mode:'Auswahl der Mailhinweise',notify_calendar:'Terminerinnerungen',notify_followup:'Zurückgestellte Nachrichten',auto_analyze:'Automatische Lumen-Prüfung',load_images:'Externe Bilder',poll_minutes:'Post abrufen',week_start:'Wochenbeginn',default_account:'Standardkonto',contact_service_id:'Google-Kontakte beim Schreiben'};
 
 export function InboxPreferences({accounts,onDirty,assist}:{accounts:{id:string;title:string;address:string;service_id?:string|null}[];onDirty:(dirty:boolean)=>void;assist?:(prompt:string)=>void}) {
  const [value,setValue]=useState<InboxPreferencesValue|null>(null),[saved,setSaved]=useState(''),[section,setSection]=useState<Section>('reading');
@@ -42,7 +43,7 @@ export function InboxPreferences({accounts,onDirty,assist}:{accounts:{id:string;
   const fresh=await api<InboxPreferencesValue>('/inbox/preferences',{...JSON.parse(saved),contact_service_id:connection.id},'PUT');
   await loadConnections();
   setSaved(JSON.stringify(fresh));setValue(v=>v&&{...v,revision:fresh.revision,contact_service_id:fresh.contact_service_id});
-  setNotice(tr('{0} ist verbunden.').replace('{0}',()=>connection.title));
+  setNotice('');
  }
  function toggle(key:'notify_mail'|'notify_calendar'|'notify_followup'|'auto_analyze'|'load_images'|'shortcuts'|'auto_next',title:string,description:string){
   return <label className="li-preference-row"><span><strong>{tr(title)}</strong><small id={'inbox-setting-'+key}>{tr(description)}</small></span><input type="checkbox" role="switch" aria-label={tr(title)} aria-describedby={'inbox-setting-'+key} checked={!!value![key]} onChange={e=>change({[key]:e.target.checked})}/></label>;
@@ -64,6 +65,7 @@ export function InboxPreferences({accounts,onDirty,assist}:{accounts:{id:string;
       <label>{tr('Wochenbeginn im Kalender')}<select value={value.week_start} onChange={e=>change({week_start:e.target.value as 'monday'|'sunday'})}><option value="monday">{tr('Montag')}</option><option value="sunday">{tr('Sonntag')}</option></select></label>
       <label>{tr('Google-Kontakte beim Schreiben')}<select aria-label={tr('Google-Kontakte beim Schreiben')} value={value.contact_service_id||''} onChange={e=>change({contact_service_id:e.target.value||null})}><option value="">{tr('Nicht vorschlagen')}</option>{value.contact_service_id&&connections&&!connections.some(v=>v.id===value.contact_service_id)&&<option value={value.contact_service_id}>{tr('Nicht mehr verbundener Dienstzugang')}</option>}{(connections||[]).map(v=><option key={v.id} value={v.id}>{v.title}</option>)}</select><small>{tr('Ab drei Zeichen fragt Lumen beim Tippen dort nach. Von den Kontakten wird nichts gespeichert.')}</small></label>
      </div>
+     {value.contact_service_id && value.contact_service_id===JSON.parse(saved).contact_service_id && <AccountRead store="contacts" id={value.contact_service_id} name={tr("Kontakte")}/>}
      {!connections?.some(v=>v.id===value.contact_service_id)&&<ServiceConnect app="contacts" onConnected={takeContacts}/>}
     </>}
     {section==='notices'&&<>
@@ -71,7 +73,7 @@ export function InboxPreferences({accounts,onDirty,assist}:{accounts:{id:string;
      {toggle('notify_mail','Neue Nachrichten','Neue Post steht nach deiner Auswahl unter „Mitteilungen“.')}
      {value.notify_mail&&<label>{tr('Welche Mails melden?')}<select aria-label={tr('Welche Mails melden?')} value={value.mail_notice_mode||'all'} onChange={e=>change({mail_notice_mode:e.target.value as 'all'|'relevant'})}><option value="all">{tr('Alle neuen Mails')}</option><option value="relevant">{tr('Persönliche und wichtige Mails · mit Zusammenfassung')}</option></select><small>{tr('Lumen prüft neue Mailtexte mit deiner gewählten KI-Anbindung. Bei einem Cloud-Anbieter werden sie dorthin übertragen. Newsletter und Werbung bleiben still; deine Mails bleiben in Inbox erhalten.')}</small></label>}
      {toggle('notify_calendar','An Termine erinnern','Erinnerungen aus deinen Lumen-Kalendern.')}
-     {toggle('notify_followup','Wiedervorlagen und Antworten','Mitteilungen zu fälligen Wiedervorlagen und eingetroffenen Antworten.')}
+     {toggle('notify_followup','Zurückgestellte Nachrichten','Mitteilung, wenn eine zurückgestellte Nachricht wieder fällig ist.')}
      <p className="muted">{tr('Ob sie zusätzlich als Push auf deinem Handy erscheinen, stellst du unter „Mitteilungen“ ein.')}</p>
      <p className="muted">{tr('In deiner Ruhezeit hält Lumen auch Inbox-Mitteilungen zurück. Du stellst sie unter Heute → Lumen bleibt dran ein.')}</p>
     </>}

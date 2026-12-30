@@ -3,6 +3,8 @@
 .photos-search label { flex: 1; min-width: 0; position: relative; max-width: 520px; }
 .photos-search label > svg { position: absolute; top: 15px; left: 14px; color: var(--muted); }
 .photos-search input { padding-left: 42px; }
+.photos-search-status:not(:empty) { margin: -8px 0 16px; color: var(--muted); font-size: 12px; line-height: 1.5; }
+.photos-search-status p { margin: 4px 0; overflow-wrap: anywhere; }
 .photos-layout { display: grid; gap: 28px; }
 .photos-layout.has-selection { grid-template-columns: minmax(0, 1fr) minmax(300px, 40%); align-items: start; }
 .photos-grid { min-width: 0; }

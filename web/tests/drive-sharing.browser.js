@@ -56,7 +56,7 @@ async page => {
   await page.evaluate(()=>document.fonts.ready);
   for(const theme of ['glass','graphite','atelier','midnight']) {
     await page.evaluate(theme=>{document.documentElement.dataset.theme=theme;},theme);
-    await page.evaluate(async()=>{await Promise.all(document.getAnimations().filter(a=>a.effect?.getComputedTiming().iterations!==Infinity).map(a=>a.finished.catch(()=>{})));});
+    await page.evaluate(async()=>{await Promise.race([new Promise(r=>setTimeout(r,2000)), Promise.all(document.getAnimations().filter(a=>a.effect?.getComputedTiming().iterations!==Infinity).map(a=>a.finished.catch(()=>{})))]);});
     for(const width of [1440,390,320]) {
       await page.setViewportSize({width,height:width<=390?844:1000});
       assert(await share.evaluate(e=>{const r=e.getBoundingClientRect();return r.left>=0&&r.right<=innerWidth+1;}),'dialog bounds at '+width);

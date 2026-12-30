@@ -760,7 +760,8 @@ impl TaskAuthority {
             &plan,
         )
         .await?;
-        record.finish(tx, Outcome::without_effect("held")).await
+        record.finish(tx, Outcome::without_effect("held")).await?;
+        Ok(())
     }
 }
 impl Authority for TaskAuthority {
@@ -893,7 +894,7 @@ impl Authority for TaskAuthority {
             Ok(Passed::On)
         })
     }
-    fn accept(&self, response: Value) -> BoxFuture<'_, Result<(), ApiError>> {
+    fn accept(&self, response: Value) -> BoxFuture<'_, Result<bool, ApiError>> {
         Box::pin(async move {
             if let Some(tools) = response["result"]["tools"].as_array() {
                 // The service's own tool listing is what later decides a call to it.
@@ -908,21 +909,21 @@ impl Authority for TaskAuthority {
             }
             let mut slot = self.record.lock().await;
             let Some(record) = slot.as_ref() else {
-                return Ok(());
+                return Ok(false);
             };
             let Some(outcome) = record.accept(&response) else {
-                return Ok(());
+                return Ok(false);
             };
-            let (tx, outcome) = match self.current().await {
-                Ok(tx) => (tx, outcome),
-                Err(_) => (
-                    self.db.mcp_actor(self.ticket.user_id).await?,
-                    Outcome::unknown(),
-                ),
+            let saved = match self.current().await {
+                Ok(tx) => record.finish(tx, outcome).await?,
+                Err(_) => {
+                    let tx = self.db.mcp_actor(self.ticket.user_id).await?;
+                    record.finish(tx, Outcome::unknown()).await?;
+                    false
+                }
             };
-            record.finish(tx, outcome).await?;
             *slot = None;
-            Ok(())
+            Ok(saved)
         })
     }
     fn finish(&self) -> BoxFuture<'_, ()> {

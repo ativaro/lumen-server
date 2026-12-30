@@ -132,6 +132,27 @@ async fn notice_problem(
     .map(|_| ())
 }
 
+/// The notice for every new mail. The same words under the same key each time, so it is told once whoever comes first:
+/// `monitor`, or `answered` for a reply that may never be new to `monitor`.
+async fn new_mail_notice(
+    tx: &mut RequestTransaction,
+    now: Timestamp,
+    mail: &Value,
+    reference: Uuid,
+) -> Result<(), ApiError> {
+    notify(
+        tx,
+        now,
+        "Neue Nachricht",
+        mail["subject"].as_str().unwrap_or(""),
+        &format!("inbox:mail:{reference}"),
+        message_origin(&mail["reference_id"]),
+        "message",
+    )
+    .await
+    .map(|_| ())
+}
+
 /// Message-IDs as `<…>` tokens of up to 900 visible characters, like the reply matcher before.
 fn message_ids(text: &str) -> Vec<String> {
     let chars = text.chars().collect::<Vec<_>>();
@@ -179,10 +200,21 @@ async fn monitor(
     pref: &Preferences,
     now: Timestamp,
 ) -> Result<(), ApiError> {
-    if pref.poll_minutes == 0 || !(pref.notify_mail || pref.auto_analyze || pref.notify_followup) {
+    if pref.poll_minutes == 0 {
         return Ok(());
     }
     let mut tx = owner(db, actor).await?;
+    if !(pref.notify_mail || pref.auto_analyze) {
+        // Nothing here reads new mail for her: the place in the mailbox is given up, so that what she switches on
+        // later begins with the mail that comes then.
+        sqlx::query(
+            "UPDATE inbox_account_processing SET latest_uid=NULL,last_error='' WHERE account_id=$1",
+        )
+        .bind(account)
+        .execute(tx.connection())
+        .await?;
+        return Ok(tx.commit().await?);
+    }
     crate::inbox_messages::account(&mut tx, account).await?;
     // A mailbox a connection carries is not read here: the sync says what arrived, and asking costs Google nothing.
     let carried = crate::mail_google::carries(&mut tx, account).await?;
@@ -277,43 +309,7 @@ async fn monitor(
         let mut tx = owner(db, actor).await?;
         let current = stored_preferences(&mut tx).await?.ok_or_else(invalid)?;
         if current.notify_mail && current.mail_notice_mode == "all" {
-            notify(
-                &mut tx,
-                now,
-                "Neue Nachricht",
-                item["subject"].as_str().unwrap_or(""),
-                &format!("inbox:mail:{reference}"),
-                message_origin(&item["reference_id"]),
-                "message",
-            )
-            .await?;
-        }
-        let ids = message_ids(&format!(
-            "{} {}",
-            item["in_reply_to"].as_str().unwrap_or(""),
-            item["references"].as_str().unwrap_or("")
-        ));
-        let replied: Vec<Uuid> = if carried {
-            crate::mail_google::answered(&mut tx, account, reference).await?
-        } else if ids.is_empty() {
-            vec![]
-        } else {
-            sqlx::query_scalar("UPDATE inbox_message_states SET wait_for_reply=false,followup_at=NULL,revision=revision+1,updated=now() WHERE account_id=$1 AND wait_for_reply AND metadata->>'message_id'=ANY($2::text[]) RETURNING id")
-                .bind(account).bind(&ids).fetch_all(tx.connection()).await?
-        };
-        for row in replied {
-            if current.notify_followup && !current.notify_mail {
-                notify(
-                    &mut tx,
-                    now,
-                    "Eine Antwort ist eingetroffen",
-                    "Öffne den Gesprächsverlauf in Inbox.",
-                    &format!("inbox:reply:{row}:{reference}"),
-                    message_origin(&json!(row)),
-                    "message",
-                )
-                .await?;
-            }
+            new_mail_notice(&mut tx, now, item, reference).await?;
         }
         tx.commit().await?;
         if current.relevant()
@@ -347,6 +343,87 @@ async fn monitor(
         .execute(tx.connection())
         .await?;
     Ok(tx.commit().await?)
+}
+
+/// The From of a mail, as `mail_headers` and `mail_google` write it (`Name <address>` or the address alone), is the
+/// mailbox's own address: she follows up herself, with a copy to herself. Other addresses of hers are not known here.
+macro_rules! own_mail {
+    ($sender:literal, $address:literal) => {
+        concat!(
+            "lower(coalesce(substring(",
+            $sender,
+            " FROM '<([^<>]*)>$'),",
+            $sender,
+            ",''))=lower(",
+            $address,
+            ")"
+        )
+    };
+}
+
+/// A mail that has arrived (`inbox_sync_job`) ends the waiting of the mails it answers, for everyone and without a
+/// switch: over IMAP by the Message-IDs it names, unless it says it was sent by itself (`Auto-Submitted`, RFC 3834).
+/// Google names neither, so where a connection carries the mailbox she is told, and takes the waiting and its date
+/// away herself. Where every new mail is told, the reply is told as that: `monitor` alone would miss it where it begins
+/// anew (first switched on, after a restore).
+pub(crate) async fn answered(
+    tx: &mut RequestTransaction,
+    account: Uuid,
+    carried: bool,
+    mail: &Value,
+) -> Result<(), ApiError> {
+    let reference = crate::drive_edit::id(mail, "reference_id")?.ok_or_else(invalid)?;
+    let own: bool = sqlx::query_scalar(concat!(
+        "SELECT ",
+        own_mail!("$2::text", "address"),
+        " FROM mail_accounts WHERE id=$1"
+    ))
+    .bind(account)
+    .bind(mail["sender"].as_str())
+    .fetch_one(tx.connection())
+    .await?;
+    if own {
+        return Ok(());
+    }
+    let replied: Vec<Uuid> = if carried {
+        crate::mail_google::answered(tx, account, reference).await?
+    } else {
+        let auto = mail["auto_submitted"].as_str().unwrap_or("");
+        let kind = auto.split(';').next().unwrap_or("").trim();
+        let ids = message_ids(&format!(
+            "{} {}",
+            mail["in_reply_to"].as_str().unwrap_or(""),
+            mail["references"].as_str().unwrap_or("")
+        ));
+        if ids.is_empty() || !(kind.is_empty() || kind.eq_ignore_ascii_case("no")) {
+            return Ok(());
+        }
+        sqlx::query_scalar("UPDATE inbox_message_states SET wait_for_reply=false,followup_at=NULL,revision=revision+1,updated=now() WHERE account_id=$1 AND wait_for_reply AND metadata->>'message_id'=ANY($2::text[]) RETURNING id")
+            .bind(account)
+            .bind(&ids)
+            .fetch_all(tx.connection())
+            .await?
+    };
+    if replied.is_empty() {
+        return Ok(());
+    }
+    let pref = stored_preferences(tx).await?.unwrap_or_default();
+    if pref.notify_mail && pref.mail_notice_mode == "all" && pref.poll_minutes > 0 {
+        return new_mail_notice(tx, Timestamp::now(), mail, reference).await;
+    }
+    for row in replied {
+        notify(
+            tx,
+            Timestamp::now(),
+            "Eine Antwort ist eingetroffen",
+            mail["subject"].as_str().unwrap_or(""),
+            &format!("inbox:reply:{row}:{reference}"),
+            message_origin(&json!(row)),
+            "message",
+        )
+        .await?;
+    }
+    Ok(())
 }
 
 /// What the sync found in a connected mailbox since the last pass (`inbox_sync_job`), oldest first. The cursor is the
@@ -596,22 +673,19 @@ async fn reminders(
         return Ok(tx.commit().await?);
     };
     if pref.notify_followup {
-        let rows:Vec<(Uuid,SqlJson<Value>,String,String)>=sqlx::query_as(r#"SELECT m.id,m.metadata,rem.title,
-            'inbox:'||rem.field||':'||m.id::text||':'||to_char(rem.due AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US') AS notice_key
+        let rows:Vec<(Uuid,SqlJson<Value>,String)>=sqlx::query_as(r#"SELECT m.id,m.metadata,
+            'inbox:snoozed_until:'||m.id::text||':'||to_char(m.snoozed_until AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US') AS notice_key
             FROM inbox_message_states m JOIN mail_accounts a ON a.id=m.account_id
-            CROSS JOIN LATERAL (VALUES
-              ('snoozed_until',m.snoozed_until,'Zurückgestellte Nachricht'),
-              ('followup_at',m.followup_at,'Zeit zum Nachfassen')) rem(field,due,title)
-            WHERE NOT a.revoked AND rem.due<=$1::text::timestamptz AND NOT EXISTS(
+            WHERE NOT a.revoked AND m.snoozed_until<=$1::text::timestamptz AND NOT EXISTS(
               SELECT 1 FROM notifications n WHERE n.user_id=lumen_uid() AND n.source_key=
-                'inbox:'||rem.field||':'||m.id::text||':'||to_char(rem.due AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US'))
-            ORDER BY rem.due LIMIT 200"#)
+                'inbox:snoozed_until:'||m.id::text||':'||to_char(m.snoozed_until AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US'))
+            ORDER BY m.snoozed_until LIMIT 200"#)
             .bind(now.to_string()).fetch_all(tx.connection()).await?;
-        for (id, metadata, title, key) in rows {
+        for (id, metadata, key) in rows {
             notify(
                 &mut tx,
                 now,
-                &title,
+                "Zurückgestellte Nachricht",
                 metadata.0["subject"].as_str().unwrap_or(""),
                 &key,
                 message_origin(&json!(id)),
@@ -680,6 +754,85 @@ pub(crate) async fn dates(db: &Database, now: Timestamp) -> Result<(), ApiError>
             Ok::<_, ApiError>(tx.commit().await?)
         };
         // One person's broken setting holds up nobody else's date.
+        all = told.await.and(all);
+    }
+    all.and(follow_ups(db, now).await)
+}
+
+/// „Nachfassen am“ is such a date too: told once without a switch and made only outside her quiet time, so that what
+/// she moves or takes away until then never rings. Nothing old rings: only what became due after the first pass over
+/// these dates on this server (`followup-since`, laid by it) and after the last restore. Who had the switch on when
+/// that pass came was told until then, so the minutes of an update lose her nothing. Says so where newer mail of the
+/// conversation is in the inbox (by Message-ID, for a mailbox a connection carries by Google's conversation).
+// looks through all mail rows once a minute, `followup_at` has no index; a partial one if that shows up.
+async fn follow_ups(db: &Database, now: Timestamp) -> Result<(), ApiError> {
+    let mut tx = db.worker_transaction().await?;
+    sqlx::query(
+        "INSERT INTO service_health(name) VALUES ('followup-since') ON CONFLICT DO NOTHING",
+    )
+    .execute(&mut *tx)
+    .await?;
+    let cut = restored(&mut tx).await?;
+    let due: Vec<(Uuid, Uuid, String, String, bool)> = sqlx::query_as(concat!(
+        r#"SELECT m.owner_id,m.id,coalesce(m.metadata->>'subject',''),
+          'inbox:followup_at:'||m.id::text||':'||to_char(m.followup_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US'),
+          EXISTS(SELECT 1 FROM inbox_message_states n WHERE n.account_id=m.account_id AND n.folder='INBOX'
+              AND NOT "#,
+        own_mail!("n.metadata->>'sender'", "a.address"),
+        r#"
+              AND strpos(concat_ws(' ',n.metadata->>'in_reply_to',n.metadata->>'references'),nullif(m.metadata->>'message_id',''))>0)
+            OR EXISTS(SELECT 1 FROM inbox_message_states n
+              JOIN mail_gmail_messages theirs ON theirs.account_id=n.account_id AND theirs.uid=n.uid
+              JOIN mail_gmail_messages hers ON hers.account_id=theirs.account_id AND hers.thread=theirs.thread AND hers.uid=m.uid
+              WHERE n.account_id=m.account_id AND n.folder='INBOX' AND n.metadata->>'sent'>(m.metadata->>'sent') COLLATE "C"
+              AND NOT "#,
+        own_mail!("n.metadata->>'sender'", "a.address"),
+        r#")
+        FROM inbox_message_states m
+        JOIN mail_accounts a ON a.id=m.account_id AND NOT a.revoked
+        JOIN users u ON u.id=m.owner_id AND u.active
+        JOIN service_health first ON first.name='followup-since'
+        LEFT JOIN inbox_preferences p ON p.owner_id=m.owner_id
+        WHERE m.followup_at<=$1::text::timestamptz
+          AND ($2::text IS NULL OR m.followup_at>$2::text::timestamptz)
+          AND (m.followup_at>first.seen
+            OR p.updated<=first.seen AND coalesce((p.payload->>'notify_followup')::boolean,false))
+          AND NOT EXISTS(SELECT 1 FROM notifications n WHERE n.user_id=m.owner_id AND n.source_key=
+            'inbox:followup_at:'||m.id::text||':'||to_char(m.followup_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US'))
+        ORDER BY m.followup_at"#
+    ))
+    .bind(now.to_string())
+    .bind(cut.map(|cut| cut.to_string()))
+    .fetch_all(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    let mut all = Ok(());
+    for (actor, id, subject, key, newer) in due {
+        let told = async {
+            let mut tx = db.mcp_actor(actor).await?;
+            if notification_delivery::after_quiet(&mut tx, now)
+                .await?
+                .is_none()
+            {
+                let news = newer.then_some("Im Verlauf ist inzwischen neue Post.");
+                let body = [Some(subject.as_str()).filter(|s| !s.is_empty()), news]
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>()
+                    .join(" · ");
+                notify(
+                    &mut tx,
+                    now,
+                    "Zeit zum Nachfassen",
+                    &body,
+                    &key,
+                    message_origin(&json!(id)),
+                    "reminder",
+                )
+                .await?;
+            }
+            Ok::<_, ApiError>(tx.commit().await?)
+        };
         all = told.await.and(all);
     }
     all

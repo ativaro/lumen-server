@@ -191,7 +191,6 @@ async fn heard(db: &Database, one: &Unwritten) -> Result<String, Failure> {
             // The bounds of a meeting's sentence: the recognizer may stamp one past the end of a short piece.
             let bounds = Recognition {
                 seconds: 90,
-                timeout: 120,
                 timestamps: false,
             };
             taskexec_audio::recognize(folder.path(), "auto", &guard, bounds).await?

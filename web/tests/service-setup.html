@@ -12,6 +12,13 @@ const state=window.fixture={posted:[],allowed:new Set(),connections:[],flows:{},
   preferences:{revision:1,notify_mail:false,mail_notice_mode:'all',notify_calendar:false,notify_followup:false,auto_analyze:false,load_images:false,poll_minutes:0,week_start:'monday',default_account:null,contact_service_id:null,templates:[],saved_searches:[]},
   // The person has finished at the provider: whatever waits is signed in.
   approve(){for(const c of state.connections)if(state.flows[c.id]?.status==='waiting'){state.flows[c.id]={status:'ready',url:null};c.oauth_ready=true;}}};
+// Mailboxes and contacts that are connected already, for what the list says about them.
+if(options.has('mailbox')){
+  const since='2026-12-01T09:00:00Z',box=(id,address,more)=>({id,address,title:address,service_id:'one',preferences:{},revision:1,...more});
+  state.accounts.push(box('box','me@gmail.com',{read_check:{state:'failed',reason:'Der Dienst antwortet gerade nicht.',later:true,since}}),
+    box('gone','old@gmail.com',{sign_in_ended:true,read_check:{state:'failed',since}}));
+  state.preferences.contact_service_id='one';state.nextCheck={state:'ok',count:10};
+}
 // A service that needs nothing special, to see that the page knows none of them by name.
 const plain={id:'beispiel',title:'Beispieldienst',about:'Ein Dienst ohne eigene Schritte.',url:'https://dienst.example/mcp',scopes:['read']};
 state.total=listed.entries.length+1;
@@ -49,7 +56,7 @@ window.fetch=async(input,init={})=>{const url=new URL(input,location.origin),p=u
  if(p==='/services/mcp'&&method==='POST')return save(body);
  const check=p.match(/^\/services\/mcp\/([^/]+)\/check$/);
  // Only one key opens the made-up services.
- if(check)return state.connections.find(c=>c.id===check[1]).headers.Authorization==='Bearer synthetic-key'?Response.json({tools:3})
+ if(check)return state.connections.find(c=>c.id===check[1]).oauth_ready||state.connections.find(c=>c.id===check[1]).headers.Authorization==='Bearer synthetic-key'?Response.json({tools:3})
    :Response.json({detail:'Lumen MCP-Verbindung nicht verfügbar oder nicht mehr freigegeben.'},{status:403});
  if(p==='/services/mcp')return Response.json(state.connections.map(metadata));
  const sign=p.match(/^\/services\/mcp\/([^/]+)\/oauth$/);
@@ -62,7 +69,11 @@ window.fetch=async(input,init={})=>{const url=new URL(input,location.origin),p=u
   else state.flows[connection.id]={status:'client_required',url:null,redirect,...(own?{reuse:[{id:own.id,title:own.title}],issuer:'https://accounts.google.com'}:{})};
   return Response.json({status:'starting',url:null});}
  if(p==='/services'||p==='/services/calls')return Response.json([]);
- if(p==='/inbox/accounts/service'){state.accounts.push({...body,imap_target:null,smtp_target:null,preferences:{},revision:1});return Response.json(state.accounts.at(-1));}
+ if(p.startsWith('/inbox/read-checks/')) {
+   if(method==='POST')state.nextCheck=state.retry;
+   return Response.json(state.nextCheck||{state:'ok',count:3});
+ }
+ if(p==='/inbox/accounts/service'){state.accounts.push({...body,read_check:state.nextCheck||{state:"ok",count:3},imap_target:null,smtp_target:null,preferences:{},revision:1});return Response.json(state.accounts.at(-1));}
  if(p==='/inbox/accounts')return Response.json(state.accounts);
  if(p==='/calendar/accounts/connection'){state.calendars.push({id:body.id,title:body.title,service_id:body.service_id,revision:1});return Response.json(state.calendars.at(-1));}
  if(p==='/calendar/accounts')return Response.json(state.calendars);

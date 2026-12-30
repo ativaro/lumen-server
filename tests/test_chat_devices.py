@@ -786,44 +786,52 @@ def test_without_the_right_tasks_a_chat_tells_nothing_of_what_lumen_was_asked_an
     assert told(window) == all_of_it
 
 
-def test_meetings_on_her_own_devices_need_the_right_chat_and_later_stops_the_ringing_everywhere(livekit):
+@pytest.mark.parametrize("direct", [False, True])
+def test_meetings_on_her_own_devices_need_the_right_chat_and_later_stops_the_ringing_everywhere(livekit, direct):
     phone, anna, identity = phone_of('Anna')
     owner, user, device, native, carl = desktop_of('Carl', ['chat', 'notifications'])
     ben = person('Ben')
     for who in (anna, carl):
         delivery(who)
-    chat = group(ben, anna, carl)
     window = app_client(native, user, device, 'chat')
-    meeting = ok(ben.client.post(f'{CHATS}/{chat}/meetings', json=dict(title='')))['id']
+    if direct:
+        calls = {}
+        for who in (anna, carl):
+            two = ok(ben.client.post(CHATS, json=dict(person=who.id)))['id']
+            calls[who.id] = ok(ben.client.post(f'{CHATS}/{two}/meetings', json=dict(title='')))['id']
+        of_anna, of_carl = calls[anna.id], calls[carl.id]
+    else:
+        chat = group(ben, anna, carl)
+        of_anna = of_carl = ok(ben.client.post(f'{CHATS}/{chat}/meetings', json=dict(title='')))['id']
 
     # A phone and a chat window see it ringing, join it, and may start and end one.
-    for client in (phone.client, window):
+    for client, meeting in ((phone.client, of_anna), (window, of_carl)):
         row, = ok(client.get('/api/meetings'))['meetings']
         assert row['id'] == meeting and row['ring']['from'] == 'Ben'
     # The desktop says "Später" with the token it has: its notice read.
-    notice, = [row for row in ok(native.get('/bridge/notifications'))['items'] if row['origin'].get('meeting') == meeting]
+    notice, = [row for row in ok(native.get('/bridge/notifications'))['items'] if row['origin'].get('meeting') == of_carl]
     assert notice['origin']['ring']
     ok(native.post(f"/bridge/notifications/{notice['id']}", json=dict(revision=notice['state_revision'], read=True)))
     assert ok(window.get('/api/meetings'))['meetings'][0]['ring'] is None
 
-    ok(phone.client.post(f'/api/meetings/{meeting}/later'))
-    assert mitteilung(anna, meeting)['read']
-    assert ok(phone.client.post(f'/api/meetings/{meeting}/join'))['token']
-    assert ok(window.post(f'/api/meetings/{meeting}/join'))['token']
+    ok(phone.client.post(f'/api/meetings/{of_anna}/later'))
+    assert mitteilung(anna, of_anna)['read']
+    assert ok(phone.client.post(f'/api/meetings/{of_anna}/join'))['token']
+    assert ok(window.post(f'/api/meetings/{of_carl}/join'))['token']
     pair = ok(phone.client.post(CHATS, json=dict(person=carl.id)))['id']
     theirs = ok(phone.client.post(f'{CHATS}/{pair}/meetings', json=dict(title='')))['id']
     ok(phone.client.post(f'/api/meetings/{theirs}/end'))
     # Carl never answered that one: his desktop still has it, as a missed call that rings no more.
     lost, = [row for row in ok(native.get('/bridge/notifications'))['items'] if row['origin'].get('meeting') == theirs]
     assert (lost['title'], lost['read'], lost['resolved'], lost['origin']['ring_left']) == (
-        'Verpasste Besprechung von Anna', False, False, 0)
+        'Verpasster Anruf von Anna', False, False, 0)
 
     # Without the right, and with the bare device token, there is nothing.
-    for response in (native.get('/api/meetings'), native.post(f'/api/meetings/{meeting}/join')):
+    for response in (native.get('/api/meetings'), native.post(f'/api/meetings/{of_carl}/join')):
         assert response.status_code in (401, 403), response.text
     rights(anna.client, identity, ['notes'])
     rights(owner, device['id'], ['notes'])
-    for client in (phone.client, window):
+    for client, meeting in ((phone.client, of_anna), (window, of_carl)):
         assert client.get('/api/meetings').status_code == 403
         assert client.post(f'/api/meetings/{meeting}/later').status_code == 403
         assert client.post(f'/api/meetings/{meeting}/join').status_code == 403

@@ -177,6 +177,11 @@
 .storage-purpose-summary span { display:block; font-size:.75rem; color:var(--muted); margin-bottom:.5rem; }
 .storage-purpose-summary strong { font-size:.85rem; }
 .storage-management { margin-top:1.2rem; padding:1rem 0; border-top:1px solid var(--line); }
+.storage-folders { overflow-wrap:anywhere; }
+.storage-folders ul { margin:.5rem 0; padding-left:1.25rem; }
+.storage-folders p { margin:0; }
+.storage-folders a { text-decoration:underline; }
+.storage-wizard small[role=status] { color:var(--warning); }
 .storage-offline { padding:1rem; border:1px solid #a28b5270; border-radius:10px; background:#ad833b15; font-size:.85rem; line-height:1.6; }
 .storage-error { color:light-dark(#a03028,#ffb6a4); line-height:1.6; }
 .storage-wizard { width:min(780px,calc(100vw - 28px)); max-height:calc(100dvh - 28px); padding:0; border:1px solid var(--line); border-radius:18px; background:var(--surface); color:inherit; overflow-y:auto; box-shadow:0 30px 100px #0004; }

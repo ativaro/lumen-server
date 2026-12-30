@@ -1,8 +1,18 @@
 import { locale, tr, wallTime } from "./i18n";
 
-export function routineTime(time: string, timeZone: string) {
-  try { return new Date(time).toLocaleString(locale(), {timeZone}); }
+export function routineTime(time: string, timeZone?: string) {
+  const date = new Date(time);
+  if (Number.isNaN(date.valueOf())) return time;
+  try { return date.toLocaleString(locale(), {timeZone, dateStyle:"medium", timeStyle:"short"}); }
   catch { return time; }
+}
+
+export function plannedLabel(time: string | null, future: string, past = "Geplant für") {
+  return tr(time && Date.parse(time) <= Date.now() ? past : future);
+}
+
+export function plannedTime(time: string, future: string, timeZone?: string) {
+  return plannedLabel(time, future) + " " + routineTime(time, timeZone);
 }
 
 export function routineZone(zone: string) {

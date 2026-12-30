@@ -31,9 +31,14 @@ def test_settings_edit_is_revision_bound_and_preserves_secret(request, monkeypat
     owner, user, config, native = prepared(request, monkeypatch, tmp_path)
     path = '/api/inbox/accounts/' + config['id'] + '/settings'
     body = dict(revision=1, title='Persönlich', preferences={'signature': 'Danke\nAlex'})
+    with connection(user['id']) as db:
+        db.execute('UPDATE mail_accounts SET connection_error=true WHERE id=%s', (config['id'],))
     result = native.patch(path, headers=auth(owner), json=body)
     assert result.status_code == 200, result.text
-    assert result.json() == owner.get('/api/inbox/accounts').json()[0]
+    assert result.json()['connection_error'] is True, 'a new signature repairs no server'
+    listed = owner.get('/api/inbox/accounts').json()[0]
+    assert listed.pop("read_check")["state"] in ("checking", "failed")
+    assert result.json() == listed
     assert result.json()['revision'] == 2 and SECRET not in result.text
     assert native.patch(path, headers=auth(owner), json=body).status_code == 409
     assert native.patch(path, headers=auth(owner), json={**body, 'revision': 2, 'username': 'different'}).status_code == 422

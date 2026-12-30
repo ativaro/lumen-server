@@ -41,7 +41,7 @@ const FIELD_HELP: [(&str, &str); 7] = [
     ),
     (
         "notify_followup",
-        "Hinweise zu Wiedervorlagen und eingetroffenen Antworten.",
+        "Hinweise zu wieder fälligen zurückgestellten Nachrichten. followup_at (Nachfassen am) und eine erwartete Antwort melden sich auch ohne.",
     ),
     (
         "auto_analyze",

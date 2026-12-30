@@ -31,7 +31,7 @@ export function GmailService({address,canCreate,onConnected}:{address:string;can
  useEffect(()=>{const c=new AbortController();api<{id:string;title:string;enabled:boolean}[]>('/services/mcp',undefined,undefined,c.signal).then(rows=>{if(!c.signal.aborted)setServices(rows.filter(row=>row.enabled));}).catch(e=>{if(!c.signal.aborted)setError(e.message);});return()=>c.abort();},[]);
  async function attach(id:string) {
   await api('/inbox/accounts/service',{id:requestId,service_id:id,title:address.trim().slice(0,100),address:address.trim()});
-  await onConnected(tr('Gmail-Postfach verbunden.'));
+  await onConnected();
  }
  async function connect() {
   if(busy||!canCreate)return;setBusy(true);setError('');
@@ -116,9 +116,11 @@ export function InboxConnect({onProton,admin,canCreate,targets,onConnected,onDir
    if(!incoming||!outgoing)throw Error(tr('Bitte Posteingangs- und Postausgangsserver auswählen.'));
    const account=await api<{id:string}>('/inbox/accounts',{id:requestId,title:title.trim()||address.trim().slice(0,100),address:address.trim(),username:username.trim()||address.trim(),password,imap_target:incoming,smtp_target:outgoing,preferences:{},store_credentials:true});
    setPassword('');setSaved(true);
+   // Reading is tried in the background and said in the list; sending is tried only here, without a message.
    let checked=false;
-   try {const result=await api<{imap:boolean;smtp:boolean}>('/inbox/accounts/'+account.id+'/check',{});checked=result.imap&&result.smtp;}catch{/* Saved account remains available for correction if the connection check fails. */}
-   const notice=tr(checked?'Konto verbunden. Empfang und Versand sind geprüft; es wurde keine Mail gesendet.':'Konto gespeichert. Die Verbindung konnte noch nicht vollständig geprüft werden. Öffne «Verwalten», um sie zu korrigieren.');setResultNotice(notice);await onConnected(notice);
+   try {const result=await api<{imap:boolean;smtp:boolean}>('/inbox/accounts/'+account.id+'/check',{});checked=result.imap&&result.smtp;}catch{/* The saved account stays correctable. */}
+   const notice=checked?'':tr('Konto gespeichert. Die Verbindung konnte noch nicht vollständig geprüft werden. Öffne «Verwalten», um sie zu korrigieren.');
+   setResultNotice(notice);await onConnected(notice);
   } catch(e){
    const reason=(e as Error).message;
    setError(admin&&reason===tr('Dieses Mailziel ist nicht freigegeben.')

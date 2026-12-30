@@ -2,6 +2,7 @@
 #![recursion_limit = "256"]
 mod about;
 pub mod access;
+pub mod account_read;
 pub mod account_sign_in;
 #[path = "api_error.rs"]
 pub mod api;
@@ -12,6 +13,7 @@ pub mod audio_setup;
 mod bridge_versions;
 pub mod held;
 mod look;
+mod s3_origin;
 pub mod server_backup;
 pub mod server_key;
 mod update_window;
@@ -229,7 +231,9 @@ pub mod photo_places;
 pub mod photo_producer;
 pub mod photo_publish;
 mod photo_recipe;
+mod photo_search;
 pub mod photo_submit;
+mod photo_vector;
 pub mod project_chat;
 pub mod project_code;
 pub mod project_collections;

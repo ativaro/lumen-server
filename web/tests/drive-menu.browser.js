@@ -12,7 +12,7 @@ async page => {
   let holdRename = null;
   page.on('pageerror', e => errors.push(e.message));
   const assert = (ok, message) => { if (!ok) throw Error(message); };
-  const settleTheme = () => page.evaluate(async () => { await Promise.all(document.getAnimations().filter(a=>a.effect?.getComputedTiming().iterations!==Infinity).map(a=>a.finished.catch(()=>{}))); });
+  const settleTheme = () => page.evaluate(async () => { await Promise.race([new Promise(r=>setTimeout(r,2000)), Promise.all(document.getAnimations().filter(a=>a.effect?.getComputedTiming().iterations!==Infinity).map(a=>a.finished.catch(()=>{})))]); });
   const now = '2026-10-19T10:00:00Z';
   const file = (id, name, mime, can_write = true, folder_id = null) => ({id, family:id, name, mime, can_write, folder_id, size:400, version:2, revision:3, current:true, trashed:false, favorite:false, created:now, updated:now});
   let files = [file('text-a','Workshopnotizen.md','text/markdown'), file('text-b','Zweite Notiz mit einem längeren Namen.md','text/markdown'), file('pdf','Raumplan.pdf','application/pdf',false), file('office','Angebote.docx','application/vnd.openxmlformats-officedocument.wordprocessingml.document'), file('photo','Bergreise.jpg','image/jpeg',true,'pictures'), file('unknown','Archiv.bin','application/octet-stream')];

@@ -95,12 +95,47 @@ async function show(message){
   const query=new URL(message.url,self.location.origin).searchParams;
   if(query.get('chat')&&query.get('chat')===seen.chat||query.get('task')&&query.get('task')===seen.task)return;
  }
- await self.registration.showNotification(message.title,{tag:message.tag,renotify:true,requireInteraction:message.ring===true,actions:message.actions||[],icon:'/app-icons/lumen-notification.png',data:{url:message.url,id:message.id}});
+ await self.registration.showNotification(message.title,{tag:message.tag,renotify:true,requireInteraction:message.ring===true,actions:message.actions||[],icon:'/app-icons/lumen-notification.png',data:{url:message.url,id:message.id,...message.ring&&{ring:true,missed:message.missed||message.title}}});
+ if(message.ring&&message.id)await untilAnswered(message).catch(()=>{});
 }
-// „Später“ on a call ends its ringing without opening anything, as the button in the page does.
-async function later(meeting){
+// No tab may be open on this device. Use the same account events and remaining time as the page. Only the browser's
+// ringing copy is touched, never a different notification that replaced it: it goes once she took or read the call,
+// and one that rang out unread stays as a missed one, without ringing and buttons.
+async function untilAnswered({id,tag}){
+ // The seconds it still rings; `null` once she took or read it, or it is gone.
+ const read=async()=>{
+  const response=await fetch('/api/notifications/'+encodeURIComponent(id));
+  if(response.status===401||response.status===404)return null;
+  if(!response.ok)throw Error('notice');
+  const notice=await response.json();
+  return notice.read||notice.resolved||notice.archived?null:notice.origin?.ring_left;
+ };
+ const seconds=await read();
+ if(seconds>0)await new Promise(done=>{
+  const events=typeof EventSource==='function'?new EventSource('/api/events/stream?tail=true'):null;
+  const stop=()=>{clearTimeout(timer);events?.close();done();};
+  const timer=setTimeout(stop,seconds*1000);
+  if(!events)return;
+  // Also check on (re)opening: the answer may have arrived between our read and the first event.
+  const check=()=>void read().then(left=>{if(!left)stop();},()=>{});
+  events.onopen=check;
+  events.onmessage=event=>{
+   const {kind,payload}=JSON.parse(event.data);
+   if(kind==='reset'||kind==='notification.changed'&&payload?.id===id)check();
+  };
+ });
+ // Offline for a moment: once more before it says that she missed it.
+ const left=await read().catch(()=>new Promise(done=>setTimeout(done,5000)).then(read)).catch(()=>0);
+ for(const shown of await self.registration.getNotifications({tag})){
+  if(shown.data?.id!==id||!shown.data.ring)continue;
+  if(left===null)shown.close();
+  else await self.registration.showNotification(shown.data.missed,{tag,silent:true,icon:'/app-icons/lumen-notification.png',data:{url:shown.data.url,id}});
+ }
+}
+// Both answers stop the ringing. Only „Ablehnen“ tells the caller that the answer was no.
+async function later(meeting,declined){
  const{user}=await(await fetch('/api/me')).json();
- if(!(await fetch('/api/meetings/'+encodeURIComponent(meeting)+'/later',{method:'POST',headers:{'Content-Type':'application/json','X-Lumen-CSRF':user.csrf},body:'{}'})).ok)throw Error('later');
+ if(!(await fetch('/api/meetings/'+encodeURIComponent(meeting)+'/later',{method:'POST',headers:{'Content-Type':'application/json','X-Lumen-CSRF':user.csrf},body:declined?'{"declined":true}':'{}'})).ok)throw Error('later');
 }
 // The number on the app's icon, where the browser has one; the page sets the same one (`countInTitle`).
 async function badge(){
@@ -122,7 +157,9 @@ self.addEventListener('notificationclick',event=>{
   if(!client)return self.clients.openWindow(url.href);
   await client.focus();client.postMessage({lumen:'open',url:url.pathname+url.search});
  };
- // „Später“ ends the ringing and opens nothing. Where that fails (signed out by now) Lumen opens, and she sees why.
- if(event.action==='later'){if(meeting)event.waitUntil(later(meeting).catch(go));return;}
+ // „Später“ and „Ablehnen“ open nothing. Where it fails (signed out by now) Lumen opens, and she sees why.
+ if(event.action==='later'||event.action==='decline'){if(meeting)event.waitUntil(later(meeting,event.action==='decline').catch(go));return;}
+ // „Annehmen“ leads into the room (chat-meetings.tsx), a click on the rest to the entrance.
+ if(event.action==='accept')url.searchParams.set('accept','1');
  event.waitUntil(go());
 });

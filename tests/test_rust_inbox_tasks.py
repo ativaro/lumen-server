@@ -189,13 +189,11 @@ def test_native_full_task_page_never_loads_object_bodies(native_tasks, inbox_tar
     contexts.test_full_task_list_stays_bounded_and_does_not_read_bodies(inbox_target, monkeypatch)
 
 
-def test_two_bodies_at_a_store_that_does_not_answer_keep_nobody_from_saving(inbox_target, request, monkeypatch):
+def test_two_bodies_at_a_store_that_does_not_answer_keep_nobody_from_saving(inbox_target, request):
     with silent('127.0.0.1') as listener:
         listener.settimeout(20)
         endpoint = 'http://127.0.0.1:%d' % listener.getsockname()[1]
         config = dict(endpoint=endpoint, region='us-east-1', bucket='silent', access_key='test', secret_key='test')
-        # before the server starts, which the first account does
-        monkeypatch.setenv('LUMEN_STORAGE_S3_ORIGINS', endpoint)
         with connection() as db:
             db.execute("UPDATE storage_targets SET kind='s3',config_cipher=%s WHERE id=%s",
                        (cipher().encrypt(json.dumps(config).encode()).decode(), inbox_target[0]))

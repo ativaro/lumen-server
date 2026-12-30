@@ -88,7 +88,8 @@ async (page, screenshot) => {
     const data = new DataTransfer();
     for (const [name, body, mime] of files) data.items.add(new File([body], name, { type: mime }));
     for (const [mime, body] of text) data.setData(mime, body);
-    const event = type === 'paste' ? new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true })
+    // Firefox drops the data a made paste is built with, so the event carries it as its own property, in every browser.
+    const event = type === 'paste' ? Object.defineProperty(new Event('paste', { bubbles: true, cancelable: true }), 'clipboardData', { value: data })
       : new DragEvent(type, { dataTransfer: data, bubbles: true, cancelable: true });
     document.querySelector(selector).dispatchEvent(event);
     return event.defaultPrevented;

@@ -235,7 +235,7 @@ pub async fn part(
     if mine(id, meeting, user)?.over {
         return Err(OVER);
     }
-    let _slot = db.upload_slot().await?;
+    let _arriving = db.arriving_upload().await?;
     let data = tokio::time::timeout(
         Duration::from_secs(60),
         axum::body::to_bytes(request.into_body(), CHUNK),
@@ -248,6 +248,7 @@ pub async fn part(
             "Übertragungsabschnitt zu groß.",
         )
     })?;
+    let _slot = db.upload_slot().await?;
     let folder = folder(id)?;
     let held = std::fs::metadata(folder.join(id.to_string())).map_or(0, |file| file.len());
     let end = offset.checked_add(data.len() as u64).ok_or(OFFSET)?;

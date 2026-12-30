@@ -39,25 +39,30 @@ export function MainAddress({address}:{address:string}) {
   return <p role="status">{tr("Öffne Lumen dafür unter")} <a href={address} rel="noreferrer">{address}</a>.</p>;
 }
 
-/** The address the service sends the person back to, to be entered there. */
-export function RedirectAddress({address}:{address:string}) {
+/** Copy the exact provider value. Selection still works where the clipboard API is unavailable. */
+export function CopyValue({label,value}:{label:string;value:string}) {
   const [copied,setCopied]=useState('');
+  const field=useRef<HTMLInputElement>(null);
   const copy=async()=>{
-    try{await navigator.clipboard.writeText(address);setCopied(tr('Rücksprungadresse kopiert.'));}
-    catch{setCopied(tr('Kopieren ging nicht. Markiere die Adresse und kopiere sie.'));}
+    try{await navigator.clipboard.writeText(value);setCopied(tr('Kopiert.'));}
+    catch{field.current?.focus();field.current?.select();setCopied(tr('Kopieren ging nicht. Kopiere den markierten Wert von Hand.'));}
   };
-  return <>
-    <label>{tr('Rücksprungadresse')}<input readOnly value={address} onFocus={event=>event.target.select()}/></label>
-    <button type="button" className="secondary" onClick={()=>void copy()}>{tr('Adresse kopieren')}</button>
-    {copied&&<p role="status">{copied}</p>}
-  </>;
+  return <div className="service-copy">
+    <label>{label}<input ref={field} readOnly value={value} onFocus={event=>event.target.select()} spellCheck={false}/></label>
+    <button type="button" className="secondary" onClick={()=>void copy()}>{tr('Kopieren')}</button>
+    {copied&&<small role="status">{copied}</small>}
+  </div>;
+}
+
+export function RedirectAddress({address}:{address:string}) {
+  return <CopyValue key={address} label={tr('Rücksprungadresse')} value={address}/>;
 }
 
 /** The two fields of an own client; `form` keeps them out of a form around the sign-in. */
-export function ClientFields({form}:{form?:string}) {
+export function ClientFields({form,secret}:{form?:string;secret?:boolean}) {
   return <>
     <label>{tr('Kennung (Client-ID)')}<input name="client_id" form={form} required maxLength={4096} autoComplete="off" spellCheck={false}/></label>
-    <label>{tr('Geheimnis (Client-Secret), falls der Dienst eines ausgibt')}<input name="client_secret" form={form} type="password" maxLength={4096} autoComplete="new-password" spellCheck={false}/></label>
+    <label>{tr('Geheimnis (Client-Secret), falls der Dienst eines ausgibt')}<input name="client_secret" form={form} type="password" required={secret} maxLength={4096} autoComplete="new-password" spellCheck={false}/></label>
   </>;
 }
 /** `own`: the redirect address of a connection that signs in with a client its owner created at the service;
@@ -91,7 +96,7 @@ export function MCPLogin({identity,ready,own,scopes,chosen,disabled,refresh}:{id
     {flow&&!changing&&flow.status!=='client_required'&&<p role="status">{tr(flow.status==='failed'&&flow.redirect?'Anmeldung nicht abgeschlossen. Prüfe Kennung, Geheimnis, Rücksprungadresse und Zielzulassung und trage die Kennung neu ein.':({starting:'Anmeldung wird vorbereitet …',waiting:'Schließe die Anmeldung beim Dienst ab.',ready:'MCP-Anmeldung geprüft.',failed:'Anmeldung nicht abgeschlossen. Prüfe die Dienst- und Zielzulassung und versuche es erneut.',expired:'Die Anmeldung ist abgelaufen.',cancelled:'Anmeldung abgebrochen.'} as Record<string,string>)[flow.status]||'Anmeldung bitte erneut starten.')}</p>}
     {entering&&<form className="service-form" onSubmit={event=>{event.preventDefault();submit(event.currentTarget);}}>
       {!!rights.length&&<fieldset key={rights.join(' ')}><legend>{tr('Das darf Lumen dann bei diesem Dienst')}</legend>
-        {rights.map(right=><label key={right} className="checkbox-label"><input type="checkbox" name="scope" value={right} defaultChecked={!picked||picked.includes(right)}/><span>{rightName(right)}<small>{right}</small></span></label>)}
+        {rights.map(right=><div key={right}><label className="checkbox-label"><input type="checkbox" name="scope" value={right} defaultChecked={!picked||picked.includes(right)}/><span>{rightName(right)}</span></label><CopyValue label={tr("Berechtigung")} value={right}/></div>)}
         <p className="muted">{tr('Nimm Häkchen weg, wenn Lumen weniger dürfen soll. Der Dienst zeigt dir beim Anmelden selbst noch einmal, was du erlaubst.')}</p>
       </fieldset>}
       {!!flow?.reuse?.length&&<>

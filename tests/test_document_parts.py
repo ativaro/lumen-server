@@ -8,11 +8,12 @@ import pytest
 
 import native_worker
 from database import connection
-from document_fixtures import archive
+from document_fixtures import archive, pdf
 from file_fixtures import immutable_file
 from rust_tool_fixture import drive_tools, running  # noqa: F401
 from test_auth import account
 from test_reader_office import documents
+from test_rust_api import auth, rust_server as rust_server
 from test_rust_document_jobs import queue_schema
 from test_rust_document_tool import invoke
 from test_text_languages import preparation, sections
@@ -71,11 +72,12 @@ def test_only_the_current_address_is_read_and_found_after_replace(tmp_path):
     check(publish(first), new, old)
 
 
-def test_old_office_readings_are_replaced_once_and_stay_available_until_then():
-    _, user = account()
+def test_old_readings_are_replaced_once_and_stay_available_until_then(rust_server):
+    owner, user = account()
     queue_schema()
     files = documents()
     files["odt"] = letter()
+    files["pdf"] = pdf("Amount 12")
     old = [immutable_file(uuid4(), user["data_owner"], user, "Old." + ext, data) for ext, data in files.items()]
     fresh = immutable_file(uuid4(), user["data_owner"], user, "New.odt", letter())
     plain = immutable_file(uuid4(), user["data_owner"], user, "Plain.txt", b"unchanged")
@@ -90,6 +92,9 @@ def test_old_office_readings_are_replaced_once_and_stay_available_until_then():
     assert native_worker.document_enqueue() == len(old)
     for row in old:
         assert preparation(row)["resume"]["again"] is True and sections(row) == ["old words"]
+    # The search goes on with what was read before.
+    found = rust_server.get("/api/drive/documents/search?query=old", headers=auth(owner)).json()
+    assert {hit["id"] for hit in found} == {str(row["id"]) for row in old}
     assert native_worker.drain("document-previews") == len(old)
     for row in old:
         assert preparation(row)["state"] == "complete"

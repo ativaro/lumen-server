@@ -14,6 +14,10 @@ use serde_json::{Value, json};
 use std::{collections::BTreeSet, time::Duration};
 pub(crate) use write::{conflict, same_time};
 
+/// Nobody answers there, or it says itself that it cannot now: later it may.
+pub(crate) fn away() -> ApiError {
+    ApiError(StatusCode::BAD_GATEWAY, crate::mcp_transport::AWAY)
+}
 pub(crate) const SIGN_IN: ApiError = ApiError(
     StatusCode::CONFLICT,
     "Kalenderzugriff beim Anbieter prüfen oder die Kalenderanmeldung erneuern.",
@@ -71,9 +75,12 @@ impl Client {
             .watched()
             .send()
             .await
-            .map_err(|_| invalid())?;
+            .map_err(|_| away())?;
         if matches!(response.status().as_u16(), 401 | 403) {
             return Err(SIGN_IN);
+        }
+        if response.status() == 429 || response.status().is_server_error() {
+            return Err(away());
         }
         if response.status() != reqwest::StatusCode::OK {
             return Err(invalid());
@@ -145,6 +152,7 @@ impl Client {
         calendar: &str,
         start: Date,
         end: Date,
+        skipped: &mut u64,
     ) -> Result<Vec<Value>, ApiError> {
         if !self
             .collections()
@@ -171,6 +179,7 @@ impl Client {
         .into_iter()
         .filter(|v| v["status"] != "cancelled" && v["isCancelled"] != true)
         .map(|v| fields(false, &v))
+        .filter(|item| readable(item, skipped))
         .collect()
     }
 }
@@ -188,6 +197,11 @@ fn next_page(original: &reqwest::Url, value: &str) -> Result<reqwest::Url, ApiEr
         return Err(invalid());
     }
     Ok(url)
+}
+/// Only row conversion errors count. Failure to read a page still fails the entire request.
+pub(crate) fn readable(event: &Result<Value, ApiError>, skipped: &mut u64) -> bool {
+    *skipped += u64::from(event.is_err());
+    event.is_ok()
 }
 pub(crate) fn identity(row: &Value) -> Result<&str, ApiError> {
     row["id"]

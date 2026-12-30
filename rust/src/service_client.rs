@@ -33,9 +33,12 @@ use crate::{
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
-use std::sync::{
-    Arc, Mutex, MutexGuard,
-    atomic::{AtomicBool, Ordering},
+use std::{
+    collections::BTreeMap,
+    sync::{
+        Arc, Mutex, MutexGuard,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 use uuid::Uuid;
 
@@ -51,6 +54,10 @@ const CHANGED: ApiError = ApiError(
     StatusCode::CONFLICT,
     "Diese Dienstverbindung ist ausgeschaltet oder wurde inzwischen geändert.",
 );
+
+/// The connections, each with its revision, that spoke the newest protocol when last asked: a further read asks for no
+/// discovery first (`reader`).
+static MODERN: Mutex<BTreeMap<Uuid, i64>> = Mutex::new(BTreeMap::new());
 
 /// The connection as it stands, in a fresh transaction: transaction, row, configuration. With the id and revision a
 /// call began with, it is still that one.
@@ -137,8 +144,8 @@ impl Authority for Gate {
             Ok(())
         })
     }
-    fn accept(&self, _: Value) -> BoxFuture<'_, Result<(), ApiError>> {
-        Box::pin(async { Ok(()) })
+    fn accept(&self, _: Value) -> BoxFuture<'_, Result<bool, ApiError>> {
+        Box::pin(async { Ok(false) })
     }
     fn finish(&self) -> BoxFuture<'_, ()> {
         Box::pin(async {})
@@ -217,6 +224,8 @@ pub struct Service {
     gate: Arc<Gate>,
     /// The app's work that goes on without her (`background`); empty for her click.
     work: String,
+    /// `quiet`: a question of the service is not put to her.
+    quiet: bool,
 }
 
 /// What a tool answered an app: its structured content, if it has one, and every content block as it came.
@@ -304,6 +313,19 @@ impl Service {
         self.work = work.to_owned();
     }
 
+    /// This reads something she has not asked for yet: a question of the service ends the call and reaches nobody.
+    pub(crate) fn quiet(&mut self) {
+        self.quiet = true;
+    }
+
+    async fn discover(&mut self) -> Result<(), ApiError> {
+        self.client.initialize().await?;
+        if self.client.modern() {
+            held(&MODERN).insert(self.gate.id, self.gate.revision);
+        }
+        Ok(())
+    }
+
     /// An app's call of the tool `name`.
     pub(crate) async fn ask(&mut self, name: &str, arguments: Value) -> Result<Answer, Failed> {
         let unsent = |error| Failed {
@@ -323,10 +345,14 @@ impl Service {
         // For the card, should the service ask.
         let shown = arguments.clone();
         let result = self.client.invoke(&Value::from(name), arguments).await;
+        if !matches!(result, Ok(Ok(_))) {
+            held(&MODERN).remove(&self.gate.id);
+        }
         let asked = held(&self.gate.asked).take();
         if let Some(asked) = asked {
             // It asked instead of doing it: nothing was carried out.
             return Err(unsent(match asked {
+                Some(_) if self.quiet => service_questions::UNSHOWABLE,
                 None => service_questions::UNSHOWABLE,
                 Some(asked) => match self.gate.transaction().await {
                     Ok(tx) => {
@@ -393,20 +419,40 @@ async fn usable(
 /// The connection `service` of `user`, for one piece of work of an app. The app has checked that the person may use
 /// it here; the service's sign-in is renewed now if it has to be, so a `Service` is not kept for later.
 pub async fn connect(db: &Database, user: Uuid, service: Uuid) -> Result<Service, ApiError> {
+    open(db, owned(db, user, service), true).await
+}
+
+/// `connect` for work that only reads: a service known to speak the newest protocol is not asked again what it speaks.
+/// Not for a change: an outage that ends `connect` says that nothing was sent, one that ends the call does not.
+pub(crate) async fn reader(db: &Database, user: Uuid, service: Uuid) -> Result<Service, ApiError> {
+    let mut service = prepare(db, owned(db, user, service), true).await?;
+    let known = held(&MODERN).get(&service.gate.id) == Some(&service.gate.revision);
+    if !known {
+        service.discover().await?;
+    }
+    Ok(service)
+}
+
+fn owned(db: &Database, user: Uuid, service: Uuid) -> Current {
     let owned = db.clone();
-    let current: Current = Arc::new(move |expected| {
+    Arc::new(move |expected| {
         let db = owned.clone();
         Box::pin(async move {
             let mut tx = db.mcp_actor(user).await?;
             let (row, cfg) = usable(&mut tx, service, expected).await?;
             Ok((tx, row, cfg))
         })
-    });
-    open(db, current, true).await
+    })
 }
 
 /// An initialized client of the connection `current` reads; `app` chooses an app's bounds over the model's.
 pub(crate) async fn open(db: &Database, current: Current, app: bool) -> Result<Service, ApiError> {
+    let mut service = prepare(db, current, app).await?;
+    service.discover().await?;
+    Ok(service)
+}
+
+async fn prepare(db: &Database, current: Current, app: bool) -> Result<Service, ApiError> {
     let (tx, row, cfg) = current(None).await?;
     tx.commit().await?;
     let id = row["id"]
@@ -487,13 +533,12 @@ pub(crate) async fn open(db: &Database, current: Current, app: bool) -> Result<S
     } else {
         grants::hub().sessions.clone()
     };
-    let mut client = Client::new(credential, sessions);
-    client.initialize().await?;
     Ok(Service {
         row,
-        client,
+        client: Client::new(credential, sessions),
         gate,
         work: String::new(),
+        quiet: false,
     })
 }
 

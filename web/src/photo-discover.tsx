@@ -1,3 +1,4 @@
+import { PhotoCover } from "./photo-cover";
 import { useEffect, useRef, useState } from "react";
 import { Compass, MapPin, ScanFace, Shapes, LoaderCircle } from "lucide-react";
 import { api, states, type Task } from "./api";
@@ -65,7 +66,7 @@ export default function PhotoDiscover({view,navigate,filter,openTask,revision,ch
     catch(e){setError((e as Error).message);}finally{setRetrying(null);changed();}
   }
   const peopleCards=(list:Person[])=><div className="photos-people">{list.map(p=><article key={p.id}><button className="photos-person" onClick={()=>filter({person:p.id,label:personLabel(p)})}><FaceCover file={p.cover_id} box={p.box}/><strong>{personLabel(p)}</strong><small>{p.count} {tr(p.count===1?"Foto":"Fotos")}</small></button>{p.can_write&&<button className="photos-person-edit" onClick={()=>setEditing(p)}>{tr(p.name?"Bearbeiten":"Benennen")}</button>}</article>)}</div>;
-  const motifCards=(list:Category[])=><div className="photos-collections">{list.map(c=><button className="photos-album" key={c.key} onClick={()=>filter({category:c.key,label:tr(c.label)})}><span className="photos-tile"><Shapes size={30}/>{c.cover_id&&<img src={`/api/photos/${c.cover_id}/thumbnail`} alt="" loading="lazy" onError={e=>{e.currentTarget.hidden=true;}}/>}</span><strong>{tr(c.label)}</strong><small>{c.count} {tr(c.count===1?"Foto":"Fotos")}</small></button>)}</div>;
+  const motifCards=(list:Category[])=><div className="photos-collections">{list.map(c=><button className="photos-album" key={c.key} onClick={()=>filter({category:c.key,label:tr(c.label)})}><PhotoCover file={c.cover_id} icon={Shapes}/><strong>{tr(c.label)}</strong><small>{c.count} {tr(c.count===1?"Foto":"Fotos")}</small></button>)}</div>;
   return <div className="photos-discover">
     <nav className="photos-discover-tabs" aria-label={tr("Entdecken")}>
       {([["discover","Übersicht",Compass],["people","Personen",ScanFace],["places","Orte",MapPin],["motifs","Motive",Shapes]] as const).map(([key,label,Icon])=><button key={key} aria-current={view===key?"page":undefined} onClick={()=>navigate(key)}><Icon size={18}/>{tr(label)}</button>)}

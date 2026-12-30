@@ -1,6 +1,8 @@
 // Navigate through the app. Only the explicitly requested download may receive a sheet.
 async (page, capture) => {
   const origin=new URL(page.url()).origin;
+  let missing=true, device=false, savedDevice;
+  const pin={host_key:'ssh-ed25519 public',fingerprint:'SHA256:fixture'};
   let cluster=false, supported=true, waiting=false, target=null, checks=0, starts=0, sheets=0, notices=[], locations=false, toggles=0;
   await page.addInitScript(()=>location.protocol!=='about:'&&localStorage.setItem('lumen-language',new URLSearchParams(location.search).get('lang')||'de'));
   await page.route('**/api/**',route=>{
@@ -13,6 +15,12 @@ async (page, capture) => {
     if(path==='/api/notifications')data={items:[],next:null,unread:0};
     if(path==='/api/health')data={worker:true};
     if(path==='/api/notifications/feed')data={items:notices,next:null,unread:notices.length};
+    if(path==='/api/storage')data={targets:[
+      {id:'1',name:'Bilder vom NAS',kind:'filesystem',capacity:{state:missing?'unavailable':'ok'}},
+      {id:'2',name:'Büro',kind:'filesystem',capacity:{state:missing?'unavailable':'ok'}},
+      {id:'3',name:'Schon zurückgeholt',kind:'filesystem',held:true,capacity:{state:'unavailable'}},
+      {id:'4',name:'Wolke',kind:'s3',capacity:{state:'unavailable'}},
+      {id:'5',name:'Eingebunden',kind:'filesystem',capacity:{state:'ok'}}]};
     if(path==='/api/server-backup'){
       if(req.method()==='POST'){
         const b=req.postDataJSON();
@@ -22,7 +30,24 @@ async (page, capture) => {
           if(b.locations!==true)throw Error('Storage locations not ticked while connecting');
           target={id:b.sheet.repository,name:'Wieder verbunden',policy:b.policy,revision:1,missing:[]};
         }
+        if(device&&b.action==='sheet'){
+          return route.fulfill({json:{format:2,host:'lumen-'+'1'.repeat(64),key:'2'.repeat(64),repository:target.id,
+            target:{...savedDevice,prefix:savedDevice.prefix+'/random'}}});
+        }
+        if(b.action==='host_key'){
+          if(b.address!=='nas.test'||b.port!==2022||JSON.stringify(b).includes('synthetic'))throw Error('Unbound key or early password');
+          return route.fulfill({json:pin});
+        }
+        if(device && b.action==='check' && b.target.kind==='smb'){
+          if(b.target.share!=='backups'||b.target.prefix!=='Family photos'||b.target.address!=='nas.test'||b.target.domain!=='LAB'||b.target.port!==445||b.target.secret!==' synthetic '||b.target.host_key)throw Error('Wrong SMB access');
+          return route.fulfill({json:{checked:true}});
+        }
+        if(device && b.action==='check'){
+          if(b.target.host_key!==pin.host_key||b.target.prefix!=='/A B'||b.target.access!=='fixture'||b.target.secret!==' synthetic ')throw Error('Device access');
+          return route.fulfill({json:{checked:true,free:1200000000000}});
+        }
         if(b.action==='check'){checks++;return route.fulfill({json:{checked:true}});}
+        if(device&&b.action==='add')savedDevice=b.target;
         if(b.action==='add'){
           if(locations?b.locations!==true:'locations' in b)throw Error('Unexpected storage locations: '+b.locations);
         }
@@ -44,7 +69,7 @@ async (page, capture) => {
         }
         if(b.action==='remove')target=null;
       }
-      data={cluster,available:supported,waiting,targets:target?[target]:[],storage_locations:locations};
+      data={devices:device?["sftp","smb"]:[],cluster,available:supported,waiting,targets:target?[target]:[],storage_locations:missing||locations};
     }
     return route.fulfill({json:data});
   });
@@ -56,16 +81,45 @@ async (page, capture) => {
   await button('Verwaltung').click();
   await page.locator('[data-section=server-backup]:visible').click();
   await page.getByText('Dein Server sichert sich gerade nicht.',{exact:true}).waitFor();
+  const panel=page.locator('.backup-page');
+  if(!/sichert erst wieder.*Rettungsblatt/.test(await panel.innerText()))throw Error('No warning for a restored server without a destination');
+  const folders=panel.locator('.storage-folders');
+  await folders.getByText('Bilder vom NAS',{exact:true}).waitFor();
+  const text=await folders.innerText();
+  if(!text.includes('Büro')||!text.includes('nicht öffnen')||
+      /Schon zurückgeholt|Wolke|Eingebunden/.test(text))throw Error('Wrong missing folders: '+text);
+  const guide=await folders.getByRole('link',{name:'Anleitung auf Englisch herunterladen'}).getAttribute('href');
+  if(!(await(await page.request.get(new URL(guide,page.url()).href)).text()).includes('## Disk, SMB or NFS'))throw Error('The guide is not behind its link');
+  for(const theme of ['graphite','atelier'])for(const width of [1440,375]){
+    await page.setViewportSize({width,height:920});
+    await page.evaluate(t=>{document.documentElement.dataset.theme=t;},theme);
+    if(await folders.evaluate(f=>f.scrollWidth>f.clientWidth||f.getBoundingClientRect().right>innerWidth))throw Error('Clipped folder notice');
+    if(capture)await capture('folders-'+theme+'-'+width);
+  }
+  await page.setViewportSize({width:1440,height:920});
+  if(capture)await capture('empty');
+  missing=false;
+  await button('Ziel mit Rettungsblatt verbinden').press('Enter');
+  await panel.locator('details[open] > summary').filter({hasText:'Vorhandenes Ziel mit Rettungsblatt verbinden'}).waitFor();
+  await page.goto(link);
+  await page.getByText('Dein Server sichert sich gerade nicht.',{exact:true}).waitFor();
+  if(await folders.count())throw Error('Unexpected warning without external storage');
   // What a restore brought onto the server comes along without any switch.
   await page.getByText('Was gehört zur Sicherung?',{exact:true}).click();
   await page.getByText(/was ein Zurückholen auf diesen Server gebracht hat, ist immer dabei/).waitFor({timeout:4000});
   await button('Ziel hinzufügen').press('Enter');
+  await panel.locator('[name=endpoint]').fill('http://nas:9000');
+  await panel.getByText(/HTTP-Verbindung zum Speicher ist ungeschützt/).waitFor();
   // What a person reads while creating the key names the list right as the docs do.
   await page.getByText(/den ganzen Bucket auflisten dürfen/).waitFor();
   for(const [name,value] of Object.entries({name:'Familienarchiv',endpoint:'https://objects.example.test',region:'eu',bucket:'lumen',access:'fixture',secret:'synthetic-private'}))
     await page.locator('input[name="'+name+'"]').fill(value);
   await button('Verbindung prüfen').click();
   await button('Speichern').waitFor();
+  const zone=await page.evaluate(()=>Intl.DateTimeFormat().resolvedOptions().timeZone);
+  if(await page.locator('select[name=hour]').inputValue()!=='3')throw Error('Wrong backup hour');
+  await page.getByText(zone,{exact:true}).waitFor();
+  await page.getByText('Während eines Updates startet keine Serversicherung.',{exact:true}).waitFor();
   const along=page.getByRole('checkbox',{name:'Dateien aus Speicherorten mitsichern'});
   if(await along.count())throw Error('Switch without a storage location');
   await page.locator('[name=bucket]').fill('lumen2');
@@ -269,5 +323,48 @@ async (page, capture) => {
   for(const said of ['The server backup is done, old snapshots are not cleaned up yet.','Destination “Familienarchiv”. Please check the server backup.',
     'Please check the main address',/choose “Make main address” next to the address you are using now/])
     await page.getByText(said).waitFor();
+  device=true;cluster=false;target=null;locations=true;
+  for(const lang of ['de','en'])for(const width of [375,1320]){
+    const en=lang==='en';
+    await page.setViewportSize({width,height:900});
+    await page.goto(link+'&lang='+lang);
+    await button(en?'Add destination':'Ziel hinzufügen').click();
+    const form=page.locator('.backup-page > section > form');
+    await form.locator('[name=kind]').selectOption('sftp');
+    await form.locator('[name=address]').fill('sftp://fixture@nas.test:2022/A%20B');
+    await button(en?'Read host key':'Geräteschlüssel lesen').click();
+    await form.getByText(/SHA256:fixture/).waitFor();
+    if(await form.locator('[name=secret]').count())throw Error('Early password');
+    await form.getByRole('checkbox').check();
+    await form.locator('[name=secret]').fill(' synthetic ');
+    await button(en?'Check connection':'Verbindung prüfen').click();
+    await form.getByText(en?'Free: 1.2 TB':'Frei: 1,2 TB').waitFor();
+    if(!await form.locator('[name=locations]').isChecked())throw Error('Default locations');
+    if(await form.evaluate(e=>e.scrollWidth>e.clientWidth+1))throw Error('Device fields overflow');
+    await form.locator('[name=port]').fill('22');
+    if(await form.locator('[name=secret],[name=locations]').count())throw Error('Stale host key');
+    await form.locator('[name=address]').fill(en?'smb://nas.test/backups/Family%20photos':'\\\\nas.test\\backups\\Family photos');
+    if(await form.locator('[name=kind]').inputValue()!=='smb')throw Error('Network address');
+    await form.locator('[name=domain]').fill('LAB');
+    await form.locator('[name=access]').fill('fixture');
+    await form.locator('[name=secret]').fill(' synthetic ');
+    await button(en?'Check connection':'Verbindung prüfen').click();
+    await form.locator('[name=locations]').waitFor();
+    if(await form.getByText(/^(Free|Frei):/).count())throw Error('Invented capacity');
+    if(await form.evaluate(e=>e.scrollWidth>e.clientWidth+1))throw Error('Share fields overflow');
+    await button(en?'Save':'Speichern').click();
+    await page.evaluate(()=>{
+      window.print=()=>{window.devicePrint=document.querySelector('.backup-print').textContent;};
+      const original=URL.createObjectURL;
+      URL.createObjectURL=blob=>{void blob.text().then(text=>{window.deviceJSON=text;});return original.call(URL,blob);};
+    });
+    await button(en?'Print':'Drucken').click();
+    await button(en?'Download recovery sheet':'Rettungsblatt herunterladen').click();
+    await page.waitForFunction(()=>window.devicePrint&&window.deviceJSON);
+    const copies=await page.evaluate(()=>[window.devicePrint,window.deviceJSON]);
+    for(const text of copies)if(text.includes('synthetic')||!text.includes('backups')||!text.includes('Family photos/random')
+      ||!text.includes(en?'The device password is not on this sheet.':'Das Passwort des Geräts steht nicht hier.'))throw Error('Unsafe or incomplete device sheet');
+    target=null;
+  }
   await page.goto('about:blank');
 }

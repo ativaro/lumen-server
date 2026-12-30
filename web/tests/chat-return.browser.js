@@ -8,7 +8,7 @@ async page=>{
  const instance=await page.locator('[data-instance]').getAttribute('data-instance');
  await page.evaluate(()=>window.chatFixture.stream('Neue Antwort.\n\n'.repeat(160)));
  await page.getByRole('textbox',{name:'Nachricht',exact:true}).fill('Mein ungesendeter Entwurf\n\nbleibt hier.');
- await page.locator('.conversation-transcript').hover();await page.mouse.wheel(0,-500);await page.waitForTimeout(150);
+ await page.locator('.conversation-transcript').hover();await page.mouse.wheel(0,-500);await page.waitForTimeout(900);
  const before=await page.locator('.conversation-transcript').evaluate(n=>n.scrollTop);
  for(const name of ['Quelle öffnen','Notiz öffnen','Gedächtnis-Eintrag öffnen']){
  await page.getByRole('link',{name,exact:true}).click();

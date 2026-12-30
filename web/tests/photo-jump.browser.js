@@ -16,6 +16,15 @@ async (page) => {
   const reload=async()=>{await page.getByRole('button',{name:'Fixture: reload'}).click();await page.waitForTimeout(500);};
   const bottom=()=>page.evaluate(()=>scrollTo(0,document.documentElement.scrollHeight));
   const more=count=>page.waitForFunction(count=>__feed.reads.filter(s=>s.includes('after=')).length>=count,count);
+  await check('Papierkorb mit Suchbegriff',async()=>{
+    await page.getByRole('button',{name:/^Papierkorb/}).click();
+    const input=page.locator('.photos-search input');
+    await input.fill('Lake');await input.press('Enter');
+    await page.waitForFunction(()=>__feed.reads.at(-1).includes('q=Lake'));
+    const query=new URLSearchParams(await page.evaluate(()=>__feed.reads.find(s=>s.includes("q=Lake"))));
+    if(query.has('sense') || !query.has('months') || await input.getAttribute('placeholder')!=='Dateiname oder Bildtext')throw Error(query.toString());
+    await jump('2019-08');await heading('August 2019');
+  });
   await check('Nach dem Sprung laedt unten nach',async()=>{
     await bottom();await more(1);await page.waitForTimeout(500);
     await page.evaluate(()=>scrollTo(0,0));

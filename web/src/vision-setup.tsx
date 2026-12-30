@@ -143,7 +143,7 @@ export function BesideSetup({part, computers, connection, suggestions=[], admin,
       <option value="custom">{tr('Anderer Anbieter')}</option>
      </select></label>
      {useMain?<p className="muted full">{tr('Übernommen wird:')} {connection.provider} · {shownAddress(connection.base_url,computers)||tr('Standardadresse des Anbieters')}. {text.stays}</p>:<>
-      {choice==='custom'&&<label>{tr('Anbieter-ID')}<input required value={custom} pattern="[a-zA-Z0-9_-]{1,80}" onChange={e=>{setCustom(e.target.value);setKey('');setModels([]);}}/></label>}
+      {choice==='custom'&&<label>{tr('Anbieter-ID')}<input required value={custom} pattern="(?:[a-zA-Z0-9_]|-){1,80}" onChange={e=>{setCustom(e.target.value);setKey('');setModels([]);}}/></label>}
       {local&&<ModelPlace computers={computers} address={address} choose={place}/>}
       {local&&!computer&&<div className="full"><label>{text.address}<input type="text" inputMode="url" autoCapitalize="none" spellCheck={false} required value={base} aria-describedby={part+'-address-state'} aria-invalid={badAddress||undefined} onChange={e=>{setBase(e.target.value);setKey('');setModels([]);setError('');setBadAddress(false);}} onBlur={()=>{full();}} placeholder={tr('zum Beispiel 192.168.1.20')}/></label>
        <div id={part+'-address-state'} className="local-address-state" aria-live="polite">

@@ -147,7 +147,11 @@ pub async fn list(
     Query(page): Query<Page>,
 ) -> Result<Json<Value>, ApiError> {
     let mut tx = begin(&db, &headers, &Method::GET).await?;
-    sqlx::query("UPDATE mail_drafts SET state='uncertain',detail='Versand unklar. Im Postfach prüfen.' WHERE state='sending' AND started<now()-interval '2 minutes'").execute(tx.connection()).await?;
+    const UNCERTAIN: &str = "Versand unklar. Im Postfach prüfen.";
+    tx.record_if_possible(async |tx| {
+        sqlx::query("UPDATE mail_drafts SET state='uncertain',detail=$1 WHERE state='sending' AND started<now()-interval '2 minutes'").bind(UNCERTAIN).execute(tx.connection()).await?;
+        Ok(())
+    }).await?;
     let before = if let Some(id) = page.before {
         Some(
             record(&mut tx, id, false).await?["created"]
@@ -158,8 +162,8 @@ pub async fn list(
     } else {
         None
     };
-    let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',id,'account_id',account_id,'recipients',recipients,'subject',subject,'state',state,'revision',revision,'created',created,'expires',expires,'scheduled_at',scheduled_at,'detail',detail,'details',details-ARRAY['body_html','forwarded','recipient_text']) FROM mail_drafts WHERE ($1::uuid IS NULL OR (created,id)<($2::text::timestamptz,$1)) ORDER BY created DESC,id DESC LIMIT 100")
-        .bind(page.before).bind(before).fetch_all(tx.connection()).await?;
+    let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',id,'account_id',account_id,'recipients',recipients,'subject',subject,'state',CASE WHEN overdue THEN 'uncertain' ELSE state END,'revision',revision,'created',created,'expires',expires,'scheduled_at',scheduled_at,'detail',CASE WHEN overdue THEN $3 ELSE detail END,'details',details-ARRAY['body_html','forwarded','recipient_text']) FROM mail_drafts CROSS JOIN LATERAL (SELECT state='sending' AND started<now()-interval '2 minutes' AS overdue) status WHERE ($1::uuid IS NULL OR (created,id)<($2::text::timestamptz,$1)) ORDER BY created DESC,id DESC LIMIT 100")
+        .bind(page.before).bind(before).bind(UNCERTAIN).fetch_all(tx.connection()).await?;
     let values = rows
         .into_iter()
         .map(|v| public(v.0, false))

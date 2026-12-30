@@ -95,7 +95,7 @@ async page => {
  entry={...entry,project_id:null};await page.evaluate(()=>window.wiringFixture.unmount());await page.locator('.lc-block-editor').waitFor({state:'detached'});await page.evaluate(()=>window.wiringFixture.library(null));await page.getByRole('button',{name:'Öffnen: Lumen tägliche Notiz',exact:true}).waitFor();
  assert(await page.locator('.lc-row-meta small').nth(1).textContent()==='Ohne Projekt','Unassigned row lost its neutral label');assert(await page.locator('.lc-selection dd').first().textContent()==='Ohne Projekt','Unassigned selection lost its neutral label');
  embedded=false;await page.goto(origin+'/tests/code-wiring.html');entry={...entry,kind:'tool',definition:{prompt:'Prüfe diesen Text.'}};await page.evaluate(e=>window.wiringFixture.library(e),entry);await page.getByRole('textbox',{name:'Name',exact:true}).waitFor();
- for(const path of ['/api/project-collections','/api/routines','/api/services','/api/devices'])assert(calls.some(c=>c.path===path),'Normal browser lost its existing access path: '+path);
+ for(const path of ['/api/project-collections','/api/routines','/api/services','/api/devices']){for(let i=0;i<200&&!calls.some(c=>c.path===path);i++)await page.waitForTimeout(50);assert(calls.some(c=>c.path===path),'Normal browser lost its existing access path: '+path);}
  assert(!blocked.length,'Unexpected request: '+JSON.stringify(blocked));
  return {passed:true,apiMocked:true,normalBrowserPreserved:true,qualifiedToolExample:true,qualifiedDirectToolRun:true,toolImages,calls,writes:writes.length,blocked,errors,images};
 }

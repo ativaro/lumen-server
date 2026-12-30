@@ -15,6 +15,7 @@ const say = (text: string, value: string) => tr(text).replace("{0}", () => value
 export function useChats(me: string): ChatChoice[] | null {
   const [chats, setChats] = useState<ChatChoice[] | null>(null);
   useEffect(() => {
+    if (!me) return;
     let live = true;
     api<{ chats: Row[]; names: Record<string, string> }>("/chats").then(page => {
       const list = page.chats.map(row => ({

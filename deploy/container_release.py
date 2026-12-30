@@ -582,6 +582,38 @@ def write_package(archive, files):
     return hashlib.sha256(archive.read_bytes()).hexdigest()
 
 
+def image_bytes(image):
+    """(unpacked, kept) bytes of the image as this machine has it, None where it is not here. Docker's own image store
+    holds the unpacked layers; containerd's keeps the packed ones beside them, which `inspect` counts there."""
+    def ask(*command):
+        return subprocess.check_output(["docker", *command, image], text=True, stderr=subprocess.DEVNULL)
+
+    try:
+        kept = int(ask("image", "inspect", "--format", "{{.Size}}"))
+        return sum(map(int, ask("history", "--human=false", "--format", "{{.Size}}").split())), kept
+    except (OSError, subprocess.CalledProcessError, ValueError):
+        return None
+
+
+def download_sizes(images, root=ROOT, measure=image_bytes):
+    """The file `download-sizes` of a package: `./lumen` reads from it, before it loads anything, how much room that
+    takes. One line per image that `install` and the update service load, and one for OpenCode, which Lumen loads itself."""
+    lines = []
+    for role in ("api", "web", "code_runtime", "db", "rest", "updater"):
+        # The database image is not built here: this machine may have it under its upstream name, with the same digest.
+        size = measure(images[role]) or (measure(DB) if role == "db" and images[role].endswith(DB.split("@")[1]) else None)
+        if size:
+            lines.append(f"{images[role]} {size[0]} {size[1]}")
+        else:
+            print(f"The {role} image is not on this machine: the installer will not count its size", file=sys.stderr)
+    if not lines:
+        return b""
+    engine = json.loads((root / "deploy/engine/upstream.json").read_text())["release"]
+    program = engine["archive_bytes"] + engine["binary_bytes"]
+    lines.append(f"engine {program} {program}")
+    return ("\n".join(lines) + "\n").encode()
+
+
 def pack(destination, images, revision, release=None, root=ROOT, update_source=None):
     validate(images, revision)
     registry = images["api"].rsplit("/", 1)[0]
@@ -593,7 +625,7 @@ def pack(destination, images, revision, release=None, root=ROOT, update_source=N
         for name in ("compose.yaml", "lumen", "updates", "README.md")
     }
     files["README.md"] = files["README.md"].replace(b"../../docs/", b"docs/")
-    for guide in ("docs/server-updates.md", "docs/server-recovery.md"):
+    for guide in ("docs/server-updates.md", "docs/server-recovery.md", "docs/storage.md"):
         files[guide] = (root / guide).read_bytes()
     if BRIDGE_ROLES <= images.keys():
         if not release:
@@ -610,6 +642,8 @@ def pack(destination, images, revision, release=None, root=ROOT, update_source=N
         "LUMEN_" + name.upper() + "_IMAGE=" + image + "\n" for name, image in images.items()
     ).encode()
     files["updater.image"] = (images["updater"] + "\n").encode()
+    if sizes := download_sizes(images, root):
+        files["download-sizes"] = sizes
     if release:
         # The signed release this package installs; the update service then knows what is running.
         files["installed-release.json"] = release.encode()

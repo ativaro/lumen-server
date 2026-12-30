@@ -1,4 +1,5 @@
 import React from "react";
+import { ChevronDown } from "lucide-react";
 import { tr } from "./i18n";
 
 /** A display error replaces only its own area, not the whole window; going elsewhere (`at`) tries again. */
@@ -49,6 +50,28 @@ export function Empty({
     </div>
   );
 }
+/** A list opens its item. In the item itself a long heading must still be readable in full. */
+export function ItemTitle({ as: Heading, title }: { as: "h1" | "h2"; title: string }) {
+  const heading = React.useRef<HTMLHeadingElement>(null);
+  const [short, setShort] = React.useState(false);
+  const id = React.useId();
+  React.useLayoutEffect(() => {
+    const node = heading.current!;
+    const measure = () => setShort(node.scrollHeight > node.clientHeight + 1);
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    measure();
+    return () => observer.disconnect();
+  }, [title]);
+  return <div className="item-title">
+    <Heading ref={heading} tabIndex={Heading === "h1" ? -1 : undefined}>{title}</Heading>
+    {short && <>
+      <button type="button" popoverTarget={id} aria-label={tr("Ganzen Titel anzeigen")}><ChevronDown size={18}/></button>
+      <div popover="auto" id={id} className="context-dialog">{title}</div>
+    </>}
+  </div>;
+}
+
 export function PageTitle({
   eyebrow,
   title,
@@ -62,7 +85,7 @@ export function PageTitle({
     <div className="page-title">
       <div>
         <span className="eyebrow">{eyebrow}</span>
-        <h1 tabIndex={-1}>{title}</h1>
+        <ItemTitle as="h1" title={title}/>
       </div>
       {children && <div className="page-actions">{children}</div>}
     </div>

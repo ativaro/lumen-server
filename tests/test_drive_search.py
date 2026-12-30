@@ -65,12 +65,15 @@ def test_drive_search_shared_by_assistant_and_paired_desktop(monkeypatch, tmp_pa
         mcp.caller.reset(marker)
     result = drive_invoke(task, "lumen_files_search", {"query": "100%_öl"})
     assert [row["id"] for row in result] == [str(visible["id"])]
-    assert set(result[0]) == {"id", "name", "mime", "size", "version", "revision", "folder_id", "updated", "open_url", "download_url", "matches"}
+    assert set(result[0]) == {"id", "name", "mime", "size", "version", "revision", "folder_id", "updated", "open_url", "download_url", "matches", "total", "match"}
+    assert result[0]["total"] == 1 and result[0]["match"] == "words"
     response = desktop.get("/bridge/drive/search", params={"query": "100%_öl"})
-    assert response.status_code == 200 and response.json() == result
+    assert response.status_code == 200 and response.json() == [{k:v for k,v in result[0].items() if k not in ("total", "match")}]
     assert len(desktop.get("/bridge/drive/search", params={"query": "Rechnung"}).json()) == 2
     assert denied.get("/bridge/drive/search").status_code == 403
-    for params in ({"offset": -1}, {"offset": 5001}, {"query": "x" * 201}):
+    assert desktop.get("/bridge/drive/search", params={"offset":5001}).status_code == 422
+    assert drive_invoke(task, "lumen_files_search", {"offset":5001}) == []
+    for params in ({"offset": -1}, {"query": "x" * 201}):
         assert desktop.get("/bridge/drive/search", params=params).status_code == 422
         with pytest.raises(HTTPException) as invalid:
             drive_invoke(task, "lumen_files_search", params)
@@ -83,6 +86,7 @@ def test_drive_search_shared_by_assistant_and_paired_desktop(monkeypatch, tmp_pa
     first = native_tool.execute(task, "lumen_files_search", page, receipt(task, "lumen_files_search", page))
     second = desktop.get("/bridge/drive/search", params={"query": "Page", "offset": 50}).json()
     assert len(first) == 50 and len(second) == 1
+    assert first[0]["total"] == 51 and all(row["match"] == "words" for row in first)
     assert len({r["id"] for r in first + second}) == 51
     # Rights are checked again after discovery, without caching permission grants.
     with connection() as db:

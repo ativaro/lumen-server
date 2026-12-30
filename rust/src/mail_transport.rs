@@ -951,7 +951,7 @@ async fn scan_open<T: AsyncRead + AsyncWrite + Unpin + Send + std::fmt::Debug>(
             .map(u32::to_string)
             .collect::<Vec<_>>()
             .join(",");
-        let mut fetched=session.uid_fetch(query,"(UID FLAGS BODY.PEEK[HEADER.FIELDS (SUBJECT FROM TO CC REPLY-TO DATE MESSAGE-ID IN-REPLY-TO REFERENCES)]<0.12000>)").await.map_err(|_|unavailable())?;
+        let mut fetched=session.uid_fetch(query,"(UID FLAGS BODY.PEEK[HEADER.FIELDS (SUBJECT FROM TO CC REPLY-TO DATE MESSAGE-ID IN-REPLY-TO REFERENCES AUTO-SUBMITTED)]<0.12000>)").await.map_err(|_|unavailable())?;
         while let Some(row) = fetched.try_next().await.map_err(|_| unavailable())? {
             let uid = row
                 .uid

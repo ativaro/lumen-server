@@ -89,7 +89,7 @@ async (page, screenshot) => {
       dragged.setData('text/plain', words);
       element.dispatchEvent(new DragEvent('drop', { dataTransfer: dragged, bubbles: true, cancelable: true }));
       copied.items.add(new File(['Hecke schneiden'], 'Hecke.txt', { type: 'text/plain' }));
-      element.dispatchEvent(new ClipboardEvent('paste', { clipboardData: copied, bubbles: true, cancelable: true }));
+      element.dispatchEvent(Object.defineProperty(new Event('paste', { bubbles: true, cancelable: true }), 'clipboardData', { value: copied }));
     }, long);
     for (let turn = 0; turn < 100 && await waiting.count() < 2; turn++) await page.waitForTimeout(50);
     check(await waiting.count() === 2 && await said.count() === 1, 'Dragged and pasted in before the chat is there: ' + await waiting.count() + ' wait');
@@ -121,7 +121,7 @@ async (page, screenshot) => {
     window.dispatchEvent(new Event('offline'));
     const copied = new DataTransfer();
     copied.items.add(new File(['Hecke'], 'Hecke.txt', { type: 'text/plain' }));
-    element.dispatchEvent(new ClipboardEvent('paste', { clipboardData: copied, bubbles: true, cancelable: true }));
+    element.dispatchEvent(Object.defineProperty(new Event('paste', { bubbles: true, cancelable: true }), 'clipboardData', { value: copied }));
   });
   await main.getByText(/Gäste sehen angehängte Dateien/).waitFor();
   await stream.getByText('Du kannst schon schreiben. Der Verlauf kommt, sobald du wieder Netz hast.').waitFor();

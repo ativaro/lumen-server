@@ -398,12 +398,15 @@ pub async fn list(State(db): State<Database>, headers: HeaderMap) -> Result<Json
     let mut tx = begin(&db, &headers, Method::GET).await?;
     // What the others wrote reaches this device with this answer: their pages then show „angekommen“. The caller's
     // own pages show nothing of it, so they are not told to read everything once more. `was` is the row before.
-    let arrived: Vec<(Uuid, i64, i64)> = sqlx::query_as("UPDATE chat_members m SET delivered=(SELECT max(seq) FROM chat_messages x WHERE x.chat_id=m.chat_id) FROM chat_members was WHERE m.user_id=lumen_uid() AND was.chat_id=m.chat_id AND was.user_id=m.user_id AND EXISTS(SELECT 1 FROM chat_messages y WHERE y.chat_id=m.chat_id AND y.seq>GREATEST(m.delivered,m.read) AND y.sender_id<>m.user_id AND y.note IS NULL) RETURNING m.chat_id,GREATEST(was.delivered,was.read),m.delivered")
-        .fetch_all(tx.connection())
-        .await?;
-    for (chat, was, now) in arrived {
-        tx.chat_marked(chat, (was, now), false).await?;
-    }
+    tx.record_if_possible(async |tx| {
+        let arrived: Vec<(Uuid, i64, i64)> = sqlx::query_as("UPDATE chat_members m SET delivered=(SELECT max(seq) FROM chat_messages x WHERE x.chat_id=m.chat_id) FROM chat_members was WHERE m.user_id=lumen_uid() AND was.chat_id=m.chat_id AND was.user_id=m.user_id AND EXISTS(SELECT 1 FROM chat_messages y WHERE y.chat_id=m.chat_id AND y.seq>GREATEST(m.delivered,m.read) AND y.sender_id<>m.user_id AND y.note IS NULL) RETURNING m.chat_id,GREATEST(was.delivered,was.read),m.delivered")
+            .fetch_all(tx.connection())
+            .await?;
+        for (chat, was, now) in arrived {
+            tx.chat_marked(chat, (was, now), false).await?;
+        }
+        Ok(())
+    }).await?;
     let chats: Vec<SqlJson<Value>> = sqlx::query_scalar(concat!("SELECT jsonb_build_object('id',c.id,'kind',c.kind,'name',c.name,'icon',c.icon,'guests',EXISTS(SELECT 1 FROM chat_guests g WHERE g.chat_id=c.id AND g.revoked IS NULL AND coalesce(g.seen,g.created)>clock_timestamp()-interval '30 days'),'muted',me.muted,'pinned',me.pinned,'archived',me.archived,'unread',",unread_sql!(counted),",'by_hand',me.left_unread AND NOT EXISTS(SELECT 1 FROM chat_messages u WHERE ",unread_sql!(filter),"),'mentioned',EXISTS(SELECT 1 FROM chat_messages u WHERE ",unread_sql!(filter)," AND me.user_id=ANY(u.mentions)),'call',(SELECT jsonb_build_object('id',u.id,'links',u.links,'sender',u.sender_id,'lumen',u.lumen,'text',left(lumen_chat_words(u),200),'file',u.file-'id'-'opened','voice',u.voice) FROM chat_messages u WHERE ",unread_sql!(filter)," AND (c.kind='direct' OR me.user_id=ANY(u.mentions)) ORDER BY u.seq LIMIT 1),'quiet_until',lumen_quiet_until(jsonb_build_object('kind','chat','id',c.id)),'members',(SELECT jsonb_agg(jsonb_build_object('id',o.user_id,'since',o.since,'read',o.read,'delivered',o.delivered) ORDER BY o.joined,o.user_id) FROM chat_members o WHERE o.chat_id=c.id),'last',l.message) FROM chat_members me JOIN chats c ON c.id=me.chat_id LEFT JOIN LATERAL (SELECT m.created,jsonb_build_object('id',m.id,'links',m.links,'seq',m.seq,'sender',m.sender_id,'lumen',m.lumen,'text',left(lumen_chat_words(m),200),'file',m.file-'id'-'opened','voice',m.voice,'withdrawn',m.withdrawn IS NOT NULL,'note',m.note,'about',m.about,'created',m.created) AS message FROM chat_messages m WHERE m.chat_id=c.id ORDER BY m.seq DESC LIMIT 1) l ON true WHERE me.user_id=lumen_uid() ORDER BY me.pinned DESC,coalesce(l.created,c.created) DESC,c.id"))
         .fetch_all(tx.connection())
         .await?;

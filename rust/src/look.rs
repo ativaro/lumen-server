@@ -5,6 +5,7 @@
 //! (`check_pending`). `check_last` says when it last looked and what came of it. It is an ordinary command: the
 //! person's, with network, in a folder of the routine beside her `~/.lumen-keep`, at most as many at once as runs have
 //! places.
+mod check;
 use crate::{
     access::{Database, RequestTransaction},
     api::{ApiError, invalid},
@@ -13,6 +14,7 @@ use crate::{
     taskexec_engine::LIMITS,
 };
 use axum::http::StatusCode;
+pub(crate) use check::{after, reader, show, work};
 use futures_util::StreamExt;
 use jiff::{SignedDuration, Timestamp};
 use serde_json::{Value, json};
@@ -30,7 +32,7 @@ const STOPPED: &str = "Angehalten: Das Nachsehen ist zwölfmal hintereinander ge
 
 /// Whether the clock looks before it starts the run of routine `row`.
 pub(crate) fn wanted(row: &Value) -> bool {
-    row["check_command"].as_str().is_some_and(|c| !c.is_empty())
+    (row["check_rule"].is_object() || row["check_command"].as_str().is_some_and(|c| !c.is_empty()))
         && matches!(row["trigger"].as_str(), Some("interval" | "schedule"))
 }
 
@@ -61,15 +63,15 @@ pub(crate) async fn ask(
 enum Seen {
     Running,
     Nothing,
-    /// What it printed, and whether only the end of it is shown.
-    News(String, bool),
+    /// What it printed, and how many bytes before that are not shown.
+    News(String, Option<u64>),
     Failed(String, String),
     Unknown,
     Unclear,
     Unreachable,
 }
 
-fn read(answer: &Value) -> Seen {
+fn read(answer: &Value, literal: bool) -> Seen {
     if !answer["interrupted"].is_null() {
         return Seen::Unclear;
     }
@@ -80,11 +82,12 @@ fn read(answer: &Value) -> Seen {
             Seen::Unclear
         };
     };
-    let output = answer["output"].as_str().unwrap_or("").trim().to_owned();
-    let cut = answer["earlier_bytes_not_shown"].is_number();
+    let output = answer["output"].as_str().unwrap_or("");
+    let output = if literal { output } else { output.trim() }.to_owned();
+    let cut = answer["earlier_bytes_not_shown"].as_u64();
     if code != 0 {
         Seen::Failed(format!("Der Befehl endete mit Fehler {code}."), output)
-    } else if output.is_empty() && !cut {
+    } else if output.trim().is_empty() && cut.is_none() {
         Seen::Nothing
     } else {
         Seen::News(output, cut)
@@ -173,8 +176,10 @@ async fn refused(
         .iter()
         .find(|field| !pending[**field].is_null())
         .is_some_and(|field| older(&pending[*field], now));
-    // Busy is not refused: it is tried again, as at any start.
+    // Busy is not refused: it is tried again, as at any start. So is the check after the work, which only records:
+    // it never becomes a start or a pause.
     if pending["id"] != look["pending"]["id"]
+        || pending["post"].is_string()
         || error.0 == StatusCode::CONFLICT
         || !unconfirmed && !waited
     {
@@ -258,7 +263,7 @@ async fn command(owner: Uuid, routine: Uuid, look: Uuid, command: Option<&str>) 
     };
     match answer {
         Ok(answer) => {
-            let seen = read(&answer);
+            let seen = read(&answer, false);
             // What it left running in the background ends with it.
             if !matches!(seen, Seen::Running) && answer["running"] == true {
                 stop(owner, routine, &job).await;
@@ -424,7 +429,7 @@ async fn one(db: &Database, look: &Value, send: bool, now: Timestamp) -> Result<
         }
         Seen::News(output, cut) => {
             let mut data = json!({"ausgabe":output});
-            if cut {
+            if cut.is_some() {
                 data["anfang_fehlt"] = json!(true);
             }
             let input = crate::routine_events::input("nachsehen", &data)?;
@@ -561,12 +566,20 @@ async fn failed(
     } else {
         json!(now.to_string())
     };
-    let outcome = json!({"at":now.to_string(),"outcome":"failed","reason":reason,"failures":failures,"since":since});
+    let mut outcome = json!({"at":now.to_string(),"outcome":"failed","reason":reason,"failures":failures,"since":since});
+    if row["check_rule"].is_object() {
+        outcome["found"] = json!(last["found"] == true);
+        outcome["open"] = last["open"].clone();
+        outcome["partial"] = last["partial"].clone();
+        outcome["hidden"] = last["hidden"].clone();
+        outcome["tools"] = last["tools"].clone();
+    }
     if row["once"] == true && !hand {
-        let input = crate::routine_events::input(
-            "nachsehen",
-            &json!({"gescheitert":reason,"ausgabe":output}),
-        )?;
+        let mut data = json!({"gescheitert":reason,"ausgabe":output});
+        if row["check_rule"].is_object() {
+            data["Prüfsatz"] = row["check_rule"]["claim"].clone();
+        }
+        let input = crate::routine_events::input("nachsehen", &data)?;
         return Ok(usize::from(
             begin(tx, row, &input, outcome, now, server).await?,
         ));

@@ -4,6 +4,7 @@ use crate::{
     api::{ApiError, invalid},
     file_upload::Owner,
     photo_catalog::{ELIGIBLE, mimes},
+    photo_producer::Part,
 };
 use axum::http::StatusCode;
 use rustix::fs::{Mode, OFlags, open, openat};
@@ -594,6 +595,7 @@ async fn publish_with(db: &Database, input: Input) -> Result<Value, ApiError> {
     if kind != "photo_edit" && !input.metadata.is_null() {
         preview(db, &mut tx, &task, &root, &input.metadata, input.playback).await?;
     }
+    let mut part = Part::Preview;
     let result = match kind {
         "photo_import" => crate::photo_import_job::summary(&mut tx, &task).await?,
         "photo_process" => {
@@ -608,17 +610,29 @@ async fn publish_with(db: &Database, input: Input) -> Result<Value, ApiError> {
             .filter(|s| s.chars().count() <= 160000)
             .ok_or(DAMAGED)?,
         "photo_analyze" => {
+            let data = input.analysis.as_ref().ok_or(DAMAGED)?;
             crate::photo_analysis_publish::publish(
                 &mut tx,
                 source,
                 &owner(&task)?,
                 task["photo_background"] == true,
-                input.analysis.as_ref().ok_or(DAMAGED)?,
+                data,
             )
             .await?;
-            format!(
-                "Personen und Motive analysiert. [In Lumen Fotos öffnen](?app=photos&photo={source})"
-            )
+            if data.get("words").is_some() {
+                part = Part::Words;
+                format!("Text im Foto gelesen. [In Lumen Fotos öffnen](?app=photos&photo={source})")
+            } else if data.get("faces").is_none() {
+                part = Part::Vector;
+                format!(
+                    "Foto für die Suche vorbereitet. [In Lumen Fotos öffnen](?app=photos&photo={source})"
+                )
+            } else {
+                part = Part::Analysis;
+                format!(
+                    "Personen und Motive analysiert. [In Lumen Fotos öffnen](?app=photos&photo={source})"
+                )
+            }
         }
         "photo_edit" => {
             let id = edit(
@@ -658,7 +672,7 @@ async fn publish_with(db: &Database, input: Input) -> Result<Value, ApiError> {
             return Err(DAMAGED);
         }
         if let Some(next) =
-            crate::photo_submit::advance(&mut tx, &task, source, input.task, input.generation)
+            crate::photo_submit::advance(&mut tx, &task, source, input.task, input.generation, part)
                 .await?
         {
             tx.commit().await?;

@@ -859,10 +859,7 @@ pub async fn receive(
     let mut tx = db
         .infrastructure_event(system, token)
         .await
-        .map_err(|e| match e {
-            crate::access::Error::Database => ApiError::from(e),
-            _ => KEY,
-        })?;
+        .map_err(|error| error.or_denied(KEY))?;
     let parsed = crate::routine_events::parse(&body)?;
     let fresh = event(
         &mut tx,

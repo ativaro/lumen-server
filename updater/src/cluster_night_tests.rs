@@ -679,6 +679,104 @@ esac
 }
 
 #[tokio::test]
+async fn a_missed_daily_update_gets_the_next_hour_before_a_fresh_backup() {
+    let (dir, rt) = fixture("night-turn", true).await;
+    take(&rt, &release(2, NEW)).await;
+    rt.download().await.unwrap();
+    change_world(&dir, |w| w["active"] = json!(1));
+    rt.change(|s| {
+        s.mode = Mode::Automatic;
+        s.hour = chrono::Timelike::hour(&Utc::now()) as u8;
+        s.automatic_plan = true;
+        s.attempted_day = "yesterday".into();
+        s.outcome = "missed".into();
+    })
+    .unwrap();
+    let timer = tokio::spawn(crate::scheduled(rt.clone()));
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while rt.state.lock().unwrap().plan.is_none() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    timer.abort();
+    let _ = timer.await;
+    assert!(
+        rt.backups.lock().await.is_empty(),
+        "the next night went first again"
+    );
+    assert!(read_world(&dir)["night"].is_null());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn a_scheduled_update_leaves_a_live_night_pod_alone_after_restart() {
+    let (dir, rt) = fixture("night-before-update", true).await;
+    let now = Utc::now().timestamp();
+    change_world(&dir, |w| {
+        w["night"] = json!({"metadata":{"annotations":{"org.lumen.backup":"a".repeat(64)}},"status":{"phase":"Running"}});
+    });
+    rt.change(|s| {
+        s.automatic_plan = true;
+        s.plan = crate::update_window::Window::new(
+            "daily".into(),
+            "signed".into(),
+            None,
+            now,
+            now + 7200,
+        );
+    })
+    .unwrap();
+    let plan = rt.state.lock().unwrap().plan.clone().unwrap();
+    tick(&rt).await;
+    assert!(rt.backups.lock().await.is_empty());
+    let manual = rt
+        .browser_backup(json!({"action":"run","id":"a".repeat(64),"revision":0}))
+        .await;
+    assert_eq!(manual["ok"], false);
+    assert_eq!(
+        manual["error"],
+        "Es läuft noch etwas. Versuch es danach noch einmal."
+    );
+    crate::execute_booking(&rt, &plan, true).await;
+    assert_eq!(read_world(&dir)["night"]["status"]["phase"], "Running");
+    assert_eq!(rt.status()["phase"], "waiting");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn a_night_pod_on_a_dead_node_holds_no_update_back() {
+    let (dir, rt) = fixture("night-lost-update", true).await;
+    // Its kubelet cannot confirm the deletion, so the object stays, neither succeeded nor failed.
+    change_world(&dir, |w| {
+        w["night"] = json!({"metadata":{"annotations":{"org.lumen.backup":"a".repeat(64)}},"status":{"phase":"Running"}});
+        w["during"] = json!("lost");
+    });
+    assert!(!rt.wait_for_backup().await.unwrap());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn a_terminating_backup_on_an_unreachable_node_no_longer_blocks_the_update() {
+    let (dir, rt) = fixture("night-deleting-update", true).await;
+    change_world(&dir, |w| {
+        w["night"] = json!({
+            "metadata":{"annotations":{"org.lumen.backup":"a".repeat(64)}},
+            "status":{"phase":"Running","conditions":[{"type":"Ready","status":"False"}]}
+        });
+    });
+    // Readiness alone cannot tell whether a backup is still working.
+    assert!(rt.wait_for_backup().await.unwrap());
+    change_world(&dir, |w| {
+        w["night"]["metadata"]["deletionTimestamp"] = json!("2026-12-30T03:00:00Z");
+    });
+    assert!(!rt.wait_for_backup().await.unwrap());
+    assert!(rt.status()["reason"].is_null());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
 async fn night_an_update_during_the_check_releases_the_lock_and_defers_nothing() {
     let (dir, rt) = fixture("night-check", true).await;
     let now = Utc::now().timestamp();
@@ -705,6 +803,38 @@ async fn night_an_update_during_the_check_releases_the_lock_and_defers_nothing()
     rt.stop_backups().await.unwrap();
     assert_eq!(state(&dir)["phase"], "idle");
     assert!(dir.join("root/released").exists());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn device_night_neither_publishes_nor_logs_the_access() {
+    if std::env::var_os("LUMEN_TEST_RCLONE").is_none() {
+        return;
+    }
+    let (dir, rt) = fixture("night-device", true).await;
+    let key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+    change_world(&dir, |w| {
+        w["sheet"]["format"] = json!(2);
+        w["sheet"]["target"] = json!({"kind":"sftp","address":"destination.example.test","port":22,
+          "access":"private-access","secret":"private-target","prefix":"ours","host_key":key,
+          "fingerprint":lumen_ssh_host_key::fingerprint(key)});
+    });
+    fs::rename(path(&dir), path(&dir).with_extension("sftp")).unwrap();
+    let status = running(&rt).await;
+    assert_eq!(status["kind"], "sftp");
+    let world = read_world(&dir);
+    for value in [&world["manifest"], &world["log"], &status] {
+        for private in [
+            "private-target",
+            "private-access",
+            "destination.example.test",
+            "sealed-test",
+            key,
+        ] {
+            assert!(!value.to_string().contains(private));
+        }
+    }
+    rt.stop_backups().await.unwrap();
     fs::remove_dir_all(dir).unwrap();
 }
 

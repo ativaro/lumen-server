@@ -1,8 +1,8 @@
 import {useEffect, useState} from "react";
 import {ArrowLeft, Check, Database, HardDriveDownload} from "lucide-react";
-import {api} from "./api";
+import {api, serverConfigured} from "./api";
 import {tr, locale} from "./i18n";
-import {LeftOut, SheetInput, type Sheet} from "./backup-sheet";
+import {LeftOut, reconnectHint, SheetInput, targetName, type Pin, type Sheet} from "./backup-sheet";
 import {bytes} from "./chat-links";
 import {UpdateCommand} from "./update-setup";
 
@@ -29,8 +29,7 @@ export function useRestore(token:string, done:()=>void) {
     async function check(){
       try {
         if(running){
-          const status=await api("/status");
-          if(status.ready||status.configured){if(!gone)done();return;}
+          if(await serverConfigured()){if(!gone)done();return;}
         }
         const reply=await call<State>(token,{action:"availability"});
         if(gone)return;
@@ -54,6 +53,9 @@ export function useRestore(token:string, done:()=>void) {
     return ()=>{gone=true;clearTimeout(timer);};
   },[token,running]);
   return {
+    notice:running && !token && <p role="status">{reconnectHint()}{" "}
+      <a className="secondary" href="/?app=settings&section=server-backup">{tr("Zur Serversicherung")}</a>
+    </p>,
     choice:state?.waiting ? <div className="restore-wait">
       <p role="status">{tr("Zum Zurückholen aus einer Sicherung muss der Update-Dienst laufen. Sobald er läuft, erscheint die Auswahl hier.")}</p>
       <details><summary>{tr("Er startet nicht von selbst?")}</summary><UpdateCommand/></details>
@@ -112,16 +114,20 @@ function ServerRestore({token,state,close,started}:{token:string;state?:State;cl
     <h2 tabIndex={-1}>{tr("Aus einer Sicherung zurückholen")}</h2>
     {state?.running?<div role="status">
       <strong>{tr("Lumen holt die Sicherung gerade zurück.")}</strong>
+      <p>{reconnectHint()}</p>
       <p>{tr("Du kannst den Browser schließen. Nach dem Neustart meldest du dich mit dem Passwort vom Zeitpunkt der Sicherung an.")}</p>
     </div>:<>
       <ol className="restore-steps">{labels.map((label,i)=><li key={label} aria-current={i===step?"step":undefined}>
         <span>{i<step?<Check size={14}/>:i+1}</span>{label}</li>)}</ol>
       {!sheet ? <>
         <p>{tr("Wähle das Blatt, das du beim Einrichten der Serversicherung gespeichert hast. Mit einem Ausdruck kannst du die Angaben auch abtippen.")}</p>
-        <SheetInput onSheet={value=>{setError("");reset();setSheet(value);}}/>
+        <SheetInput onSheet={value=>{setError("");reset();setSheet(value);}} readKey={(address,port,done)=>{
+          setError("");setBusy(true);
+          void call<Pin>(token,{action:"host_key",address,port}).then(done,e=>setError((e as Error).message)).finally(()=>setBusy(false));
+        }}/>
       </>:<>
-        <div className="backup-place"><Database size={20}/><span><strong>{sheet.target.bucket}</strong>
-          <small>{sheet.target.endpoint} · {sheet.target.region}</small></span></div>
+        <div className="backup-place"><Database size={20}/><span><strong>{targetName(sheet.target)}</strong>
+          <small>{"kind" in sheet.target?<>{sheet.target.kind.toUpperCase()} · {sheet.target.port} · {sheet.target.kind==="smb"&&sheet.target.share+"/"}{sheet.target.prefix}</>:<>{sheet.target.endpoint} · {sheet.target.region}</>}</small></span></div>
         {review&&selected ? <>
           <StandDetails stand={selected} names={review}/>
           <h3>{tr("Bevor du beginnst")}</h3>
@@ -145,7 +151,7 @@ function ServerRestore({token,state,close,started}:{token:string;state?:State;cl
           <button className="primary" disabled={busy||!selected} onClick={submit}>{tr("Weiter")}</button>
         </>:<>
           {list && <p role="status">{tr("Kein lesbarer Stand gefunden. Versuche es noch einmal. Bleibt die Liste leer, prüfe, ob du das richtige Blatt gewählt hast.")}</p>}
-          <p>{tr("Prüfe die Adresse und den Bucket auf dem Blatt, bevor du die Stände abrufst.")}</p>
+          <p>{sheet.format===2?tr("Prüfe die Adresse und den Ordner auf dem Blatt, bevor du die Stände abrufst."):tr("Prüfe die Adresse und den Bucket auf dem Blatt, bevor du die Stände abrufst.")}</p>
           <button className="primary" disabled={busy} onClick={submit}>{tr("Stände anzeigen")}</button>
         </>}
       </>}

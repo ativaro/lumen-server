@@ -3,15 +3,15 @@
 import {useCallback,useEffect,useRef,useState,type KeyboardEvent,type ReactNode} from 'react';
 import {api} from './api';
 import {tr} from './i18n';
-import {ClientFields,MainAddress,RedirectAddress,useSignIn} from './mcp-login';
+import {ClientFields,CopyValue,MainAddress,RedirectAddress,useSignIn} from './mcp-login';
 import './service-setup.css';
 
-type Step={text:string;link?:string;label?:string;copy?:'redirect'};
+type Step={text:string;link?:string;label?:string;copy?:'redirect';values?:{label:string;value:string}[];secret?:boolean};
 /** What a connection that was never finished says about itself; the guide saves over it. */
 type Saved={id:string;revision:number;origin:string};
 /** `address`: the service runs under the person's own address, which fills `{}` in `url`. `key`: it takes a key in
  * one header instead of a sign-in. */
-export type ServiceEntry={id:string;title:string;about:string;notice?:string|null;app?:string;connect?:string;url:string;scopes?:string[];before?:Step;https:boolean;steps:Step[]|null;missing:string[];unfinished:string|null;connected:boolean;
+export type ServiceEntry={id:string;title:string;about:string;notice?:string|null;app?:string;connect?:string;url:string;scopes?:string[];apis?:string[];before?:Step;https:boolean;steps:Step[]|null;missing:string[];unfinished:string|null;connected:boolean;
   address?:{text:string;example:string};key?:{text:string;header:string;prefix:string};saved?:Saved|null;token_auth?:string|null};
 type Directory={redirect:string;may_allow:boolean;entries:ServiceEntry[]};
 export type Connected={id:string;title:string};
@@ -37,7 +37,7 @@ export function ServiceList({entries,onPick}:{entries:ServiceEntry[];onPick:(ent
     <label>{tr('Dienst suchen')}<input type="search" value={query} autoComplete="off" onChange={event=>setQuery(event.target.value)}/></label>
     {shown.map(entry=><div className="list-row" key={entry.id}>
       <span><strong>{tr(entry.title)}</strong><small>{tr(entry.about)}</small></span>
-      {entry.connected?<small className="muted">{tr('Verbunden')}</small>
+      {entry.connected?<small className="muted">{tr('Zugang gespeichert')}</small>
         :<button type="button" className="secondary" aria-label={tr('{0} verbinden').replace('{0}',()=>tr(entry.title))} onClick={()=>onPick(entry)}>{tr('Verbinden')}</button>}
     </div>)}
     {!shown.length&&<p className="muted" role="status">{tr('Kein Dienst mit diesem Namen.')}</p>}
@@ -170,7 +170,7 @@ export function ServiceSetup({entry,directory,reload,onReady,onClose}:{entry:Ser
     </>:signedIn?<>
       <p role="status">{tr(busy?'Wird verbunden …':'Angemeldet.')}</p>
       {error&&<button type="button" className="primary" disabled={busy} onClick={()=>void finish()}>{tr('Noch einmal versuchen')}</button>}
-    </>:<GuidedSignIn identity={identity} steps={entry.steps??plainSteps} redirect={directory.redirect} tokenAuth={entry.token_auth??undefined} onReady={async()=>{setSignedIn(true);await finish();}}/>}
+    </>:<GuidedSignIn entry={entry} identity={identity} steps={entry.steps??plainSteps} redirect={directory.redirect} tokenAuth={entry.token_auth??undefined} onReady={async()=>{setSignedIn(true);await finish();}}/>}
     {error&&<p className="error" role="alert">{error}</p>}
     {entry.address&&!editing&&!identity&&<button type="button" className="text-button" disabled={busy} onClick={()=>{setEditing(true);setError('');}}>{tr('Adresse ändern')}</button>}
     <button type="button" className="text-button" onClick={onClose}>{tr(identity||written?'Später weitermachen':'Abbrechen')}</button>
@@ -178,18 +178,27 @@ export function ServiceSetup({entry,directory,reload,onReady,onClose}:{entry:Ser
 }
 
 /** What one step says, the page it opens and the address to enter there. */
-function StepText({step,redirect}:{step:Step;redirect:string}) {
+function StepText({step,redirect,entry}:{step:Step;redirect:string;entry?:ServiceEntry}) {
   return <>
     <p role="status">{tr(step.text)}</p>
     {step.link&&<a className="button secondary" href={step.link} target="_blank" rel="noopener noreferrer">{tr(step.label!)} ↗</a>}
-    {step.copy==='redirect'&&<RedirectAddress address={redirect}/>}
+    {step.values?.map(item=><CopyValue key={item.label} label={tr(item.label)} value={item.value}/>)}
+    {step.copy==='redirect'&&<>
+      <RedirectAddress address={redirect}/>
+      {entry?.apis&&<>
+        <p>{tr('Die Einrichtungsseite schaltet die Schnittstellen ein. Falls du sie einzeln einrichten musst, findest du hier die Namen und die benötigten Berechtigungen.')}</p>
+        {entry.apis.map(value=><CopyValue key={value} label={tr('Schnittstelle')} value={value}/>)}
+        {entry.scopes?.map(value=><CopyValue key={value} label={tr('Berechtigung')} value={value}/>)}
+      </>}
+    </>}
   </>;
 }
 
 /** The usual sign-in of a connection (`useSignIn`), an own client asked for one step at a time. */
-function GuidedSignIn({identity,steps,redirect,tokenAuth,onReady}:{identity:string;steps:Step[];redirect:string;tokenAuth?:string;onReady:()=>Promise<void>}) {
+function GuidedSignIn({entry,identity,steps,redirect,tokenAuth,onReady}:{entry:ServiceEntry;identity:string;steps:Step[];redirect:string;tokenAuth?:string;onReady:()=>Promise<void>}) {
   const {flow,error,starting,start}=useSignIn(identity,onReady);
   const [at,setAt]=useState(0),[own,setOwn]=useState(false);
+  const [missing,setMissing]=useState<"id"|"secret"|null>("id");
   const fields=useRef<HTMLDivElement>(null),started=useRef(false);
   useEffect(()=>{if(!started.current){started.current=true;void start();}},[]);
   const status=flow?.status,refused=status==='failed'&&!!flow?.redirect;
@@ -197,13 +206,17 @@ function GuidedSignIn({identity,steps,redirect,tokenAuth,onReady}:{identity:stri
   const entering=own||status==='client_required'||refused;
   const over=!!error||status==='expired'||status==='cancelled'||status==='failed'&&!refused;
   const step=steps[at],last=at===steps.length-1;
+  function progress(fields:HTMLDivElement) {
+    const [id,secret]=fields.querySelectorAll("input");
+    setMissing(!id.value.trim()?"id":step.secret&&!secret.value?"secret":null);
+  }
   function send() {
     const inputs=[...fields.current!.querySelectorAll('input')];
     if(!inputs.every(input=>input.reportValidity()))return;
     const [client_id,client_secret]=inputs.map(input=>input.value);
     // Never retain the secret in the DOM after submission.
     inputs.forEach(input=>{input.value='';});
-    setOwn(false);void start({client_id,client_secret,token_auth:tokenAuth});
+    setMissing("id");setOwn(false);void start({client_id,client_secret,token_auth:tokenAuth});
   }
   if(flow?.main_address)return <MainAddress address={flow.main_address}/>;
   return <div className="service-sign-in">
@@ -220,13 +233,14 @@ function GuidedSignIn({identity,steps,redirect,tokenAuth,onReady}:{identity:stri
     </>:entering&&<>
       {refused&&<p className="error" role="alert">{tr('Anmeldung nicht abgeschlossen. Prüfe Kennung, Geheimnis, Rücksprungadresse und Zielzulassung und trage die Kennung neu ein.')}</p>}
       {steps.length>1&&<p className="muted">{tr('Schritt {0} von {1}').replace('{0}',String(at+1)).replace('{1}',String(steps.length))}</p>}
-      <StepText step={step} redirect={redirect}/>
-      {last&&<div className="service-client" ref={fields} onKeyDown={event=>{if(event.key==='Enter'&&event.target instanceof HTMLInputElement){event.preventDefault();send();}}}>
-        <ClientFields form="service-client"/>
+      <StepText step={step} redirect={flow?.redirect??redirect} entry={entry}/>
+      {last&&<div className="service-client" ref={fields} onInput={event=>progress(event.currentTarget)} onKeyDown={event=>{if(event.key==='Enter'&&event.target instanceof HTMLInputElement){event.preventDefault();send();}}}>
+        <ClientFields form="service-client" secret={step.secret}/>
+        <p className="muted" role="status">{tr(missing==='id'?'Die Kennung fehlt noch.':missing==='secret'?'Der geheime Clientschlüssel fehlt noch.':'Noch offen sind die Anmeldung beim Dienst und die Prüfung des Zugriffs.')}</p>
         <button type="button" className="primary" disabled={starting} onClick={send}>{tr('Mit dieser Kennung anmelden')}</button>
       </div>}
       {steps.length>1&&<div className="service-steps">
-        {at>0&&<button type="button" className="secondary" onClick={()=>setAt(at-1)}>{tr('Zurück')}</button>}
+        {at>0&&<button type="button" className="secondary" onClick={()=>{setMissing("id");setAt(at-1);}}>{tr('Zurück')}</button>}
         {!last&&<button type="button" className="primary" onClick={()=>setAt(at+1)}>{tr('Erledigt, weiter')}</button>}
       </div>}
     </>}

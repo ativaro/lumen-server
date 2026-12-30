@@ -43,7 +43,10 @@ class Google:
             self.listed += 1
             result = dict(tools=[dict(name=name, inputSchema=dict(type="object")) for name in self.tools])
         elif value["method"] == "tools/call":
-            self.calls.append((value["params"]["name"], value["params"]["arguments"]))
+            name, args = value["params"]["name"], value["params"]["arguments"]
+            assert name == "search_contacts" and set(args) == {"query", "maxResults"}
+            assert isinstance(args["query"], str) and 0 < args["maxResults"] <= 30
+            self.calls.append((name, args))
             if self.fail:
                 handler.reply(self.fail, {})
                 return True
@@ -71,6 +74,17 @@ def choose(rust_server, owner, service, **changes):
     return rust_server.put("/api/inbox/preferences", headers=auth(owner), json=body)
 
 
+def first_page(rust_server, owner, service):
+    path = "/api/inbox/read-checks/contacts/" + service["id"]
+    until = time.monotonic() + 5
+    while True:
+        check = rust_server.get(path, headers=auth(owner)).json()
+        if check and check.get("state") == "ok":
+            return check
+        assert time.monotonic() < until, check
+        time.sleep(.05)
+
+
 def asked(rust_server, owner, query):
     return rust_server.get("/api/inbox/recipients/connected", headers=auth(owner), params=dict(query=query))
 
@@ -90,6 +104,9 @@ def test_the_chosen_connection_suggests_from_three_characters(peer, rust_server,
     assert choose(rust_server, stranger, service).status_code == 424
     saved = choose(rust_server, owner, service)
     assert saved.status_code == 200 and saved.json()["contact_service_id"] == service["id"], saved.text
+    first_page(rust_server, owner, service)
+    assert google.calls == [("search_contacts", dict(query="", maxResults=10))]
+    google.calls.clear()
     listed = google.listed
     assert choose(rust_server, owner, service, shortcuts=True).status_code == 200
     assert google.listed == listed, "an unrelated change asks Google nothing"
@@ -119,9 +136,10 @@ def test_the_chosen_connection_suggests_from_three_characters(peer, rust_server,
     assert asked(rust_server, owner, "alex").json() == dict(items=[]) and len(google.calls) == 2
     # A connection she removed is not asked and complains about nothing.
     assert choose(rust_server, owner, service).status_code == 200
+    first_page(rust_server, owner, service)
     assert rust_server.delete("/api/services/" + service["id"], headers=auth(owner)).status_code == 200
     gone = asked(rust_server, owner, "alex")
-    assert gone.status_code == 200 and gone.json() == dict(items=[]) and len(google.calls) == 2, gone.text
+    assert gone.status_code == 200 and gone.json() == dict(items=[]) and len(google.calls) == 3, gone.text
 
 
 @MODERN
@@ -136,6 +154,7 @@ def test_an_ended_sign_in_is_told_once_and_an_outage_is_not(peer, rust_server):
                                             refresh_token="synthetic-refresh"), expires_at=time.time() + 3600)
     store.write(valid)
     assert choose(rust_server, owner, service).status_code == 200
+    first_page(rust_server, owner, service)
     notices = lambda: rows("SELECT title,origin,resolved FROM notifications WHERE source_key LIKE 'account-sign-in:%%'")
 
     google.fail, calls = 503, len(google.calls)
@@ -143,8 +162,16 @@ def test_an_ended_sign_in_is_told_once_and_an_outage_is_not(peer, rust_server):
     # No `retry-after`: the web client would send the same counted search again, up to three times.
     assert outage.status_code == 503 and "retry-after" not in outage.headers and notices() == []
     assert len(google.calls) == calls + 1
+    path = "/api/inbox/read-checks/contacts/" + service["id"]
+    broken = rust_server.get(path, headers=auth(owner)).json()
+    assert broken["state"] == "failed" and broken["since"] and broken["reason"]
     google.fail = None
     assert asked(rust_server, owner, "alex").json()["items"]
+    assert rust_server.get(path, headers=auth(owner)).json() == {"state": "ok"}
+    # A server that stopped in the middle of a check leaves it running; the next search ends it.
+    run("""UPDATE inbox_preferences SET read_check='{"state":"checking","started":"2026-01-01T00:00:00Z"}'""")
+    assert asked(rust_server, owner, "alex").json()["items"]
+    assert rust_server.get(path, headers=auth(owner)).json() == {"state": "ok"}
 
     store.write(valid | dict(expires_at=time.time() - 1))
     peer["reject_refresh"] = True
@@ -188,3 +215,14 @@ def test_the_old_fetch_is_gone_and_what_it_stored_stays(monkeypatch, tmp_path, r
     # A paired address book of another provider still comes from its snapshot.
     run("""UPDATE mail_accounts SET preferences=preferences||'{"bridge":{"provider":"proton"}}' WHERE id=%s""", cfg["id"])
     assert str(found()).count("Alter Abzug") == 2
+
+
+@MODERN
+def test_new_contact_connection_reads_one_page_without_saving_people(peer, rust_server):
+    google = Google(peer)
+    owner, _, service = connected(peer)
+    assert choose(rust_server, owner, service).status_code == 200
+    check = first_page(rust_server, owner, service)
+    assert google.calls == [("search_contacts", dict(query="", maxResults=10))]
+    assert check == {"state": "ok"}
+    assert rows("SELECT 1 FROM inbox_provider_contacts") == [] == rows("SELECT 1 FROM inbox_contacts")

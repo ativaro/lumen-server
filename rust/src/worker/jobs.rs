@@ -107,6 +107,16 @@ fn photos_leave_room_for_every_admitted_run() {
     assert!(photo_capacity(memory, runs + 2, models) < lanes);
 }
 
+fn model_bytes(root: &std::path::Path) -> u64 {
+    std::fs::read_dir(root)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| entry.metadata().ok())
+        .filter(|m| m.is_file())
+        .fold(0u64, |sum, m| sum.saturating_add(m.len()))
+}
+
 /// The process affinity and the container's CPU quota, whichever is smaller.
 /// Some runtimes mount a private cgroup root, some expose the host tree
 /// (which available_parallelism walks from /proc/self/cgroup).
@@ -125,13 +135,7 @@ pub(crate) fn photo_places() -> usize {
             });
         let root = std::env::var_os("LUMEN_PHOTO_MODELS")
             .map_or_else(|| std::path::PathBuf::from("/opt/photo-models"), Into::into);
-        let models = std::fs::read_dir(root)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter_map(|entry| entry.metadata().ok())
-            .filter(|m| m.is_file())
-            .fold(0u64, |sum, m| sum.saturating_add(m.len()));
+        let models = model_bytes(&root);
         let fits = photo_capacity(memory(), places(), models);
         cores.min(quota.unwrap_or(cores)).min(fits).clamp(1, MOST)
     });
@@ -148,7 +152,7 @@ pub(crate) fn specs() -> Vec<Spec> {
     vec![
         Spec {
             queue: "default",
-            tasks: &["lumen.execute"],
+            tasks: &["lumen.execute", "lumen.look"],
             concurrency: places(),
             delete: false,
         },
@@ -205,11 +209,6 @@ pub(crate) fn queue_connections() -> u32 {
         .sum()
 }
 
-enum Result_ {
-    Done,
-    Failed,
-}
-
 fn task_args(claim: &Claim) -> Option<(Uuid, i64)> {
     let args = claim.args();
     let id = Uuid::parse_str(args["task_id"].as_str()?).ok()?;
@@ -221,34 +220,41 @@ fn task_args(claim: &Claim) -> Option<(Uuid, i64)> {
 }
 
 /// The one job of a kind of account work reads until nothing is due (`crate::due_work`).
-async fn synced(shared: &Shared, work: Work) -> Result_ {
+async fn synced(shared: &Shared, work: Work) -> Outcome {
     match crate::due_work::all(&shared.db, work, &shared.stopping).await {
-        Ok(()) => Result_::Done,
-        Err(_) => Result_::Failed,
+        Ok(()) => Outcome::Succeeded,
+        Err(_) => Outcome::Failed,
     }
 }
 
-async fn body(shared: &Shared, claim: &Claim) -> Result_ {
+async fn body(shared: &Shared, claim: &Claim) -> Outcome {
     match claim.task() {
+        "lumen.look" => match crate::look::work(&shared.db, claim.args()).await {
+            Ok(()) => Outcome::Succeeded,
+            Err(error) => {
+                log("routine.look_failed", &error.0.as_u16().to_string());
+                Outcome::Failed
+            }
+        },
         "lumen.execute" => {
             let Some((task, generation)) = task_args(claim) else {
-                return Result_::Failed;
+                return Outcome::Failed;
             };
             let Ok(generation) = i32::try_from(generation) else {
-                return Result_::Failed;
+                return Outcome::Failed;
             };
             match crate::taskexec::execute(&shared.db, task, generation).await {
-                Ok(()) => Result_::Done,
-                Err(_) => Result_::Failed,
+                Ok(()) => Outcome::Succeeded,
+                Err(_) => Outcome::Failed,
             }
         }
         // taskexec: the queue keeps one run at a time; failures were not retried before either.
         "lumen.inbox.process" => {
             match crate::taskexec_inbox::process(&shared.db, &shared.stopping).await {
-                Ok(()) => Result_::Done,
+                Ok(()) => Outcome::Succeeded,
                 Err(error) => {
                     log("inbox.process_failed", &error.0.as_u16().to_string());
-                    Result_::Failed
+                    Outcome::Failed
                 }
             }
         }
@@ -260,61 +266,25 @@ async fn body(shared: &Shared, claim: &Claim) -> Result_ {
                 .as_str()
                 .and_then(|v| Uuid::parse_str(v).ok())
             else {
-                return Result_::Failed;
+                return Outcome::Failed;
             };
             let offset = args["offset"].as_i64().unwrap_or(0);
             let Ok(offset) = i32::try_from(offset) else {
-                return Result_::Failed;
+                return Outcome::Failed;
             };
             match crate::document_jobs::prepare(&shared.db, file, offset).await {
-                Ok(_) => Result_::Done,
-                Err(_) => Result_::Failed,
+                Ok(_) => Outcome::Succeeded,
+                Err(_) => Outcome::Failed,
             }
         }
-        _ => Result_::Failed,
+        _ => Outcome::Failed,
     }
 }
 
-async fn acknowledge(queue: &Queue, claim: &Claim, result: Result_, delete: bool) {
-    let checkpoint = match queue.checkpoint(claim).await {
-        Ok(checkpoint) => checkpoint,
-        Err(error) => {
-            // A pruned owner leaves the row to stalled-job recovery; never acknowledge twice.
-            log("queue.acknowledge_lost", &format!("{error:?}"));
-            return;
-        }
-    };
-    let outcome = if checkpoint.cancelled() {
-        checkpoint.finish_with(Outcome::Aborted, delete).await
-    } else {
-        match result {
-            Result_::Done => checkpoint.finish_with(Outcome::Succeeded, delete).await,
-            Result_::Failed => checkpoint.finish_with(Outcome::Failed, delete).await,
-        }
-    };
-    if let Err(error) = outcome {
-        log("queue.acknowledge_failed", &format!("{error:?}"));
-    }
-}
-
-/// One claim: abort before the body if requested, heartbeat while it runs, then acknowledge.
-pub(crate) async fn process(shared: &Shared, queue: &Queue, claim: Claim, delete: bool) {
-    match queue.checkpoint(&claim).await {
-        Ok(checkpoint) if checkpoint.cancelled() => {
-            if let Err(error) = checkpoint.finish_with(Outcome::Aborted, delete).await {
-                log("queue.abort_failed", &format!("{error:?}"));
-            }
-            return;
-        }
-        Ok(checkpoint) => drop(checkpoint),
-        Err(error) => {
-            log("queue.claim_lost", &format!("{error:?}"));
-            return;
-        }
-    }
-    let work = body(shared, &claim);
+async fn run_with_heartbeat(shared: &Shared, queue: &Queue, claim: &Claim) -> Outcome {
+    let work = body(shared, claim);
     tokio::pin!(work);
-    let result = loop {
+    loop {
         tokio::select! {
             result = &mut work => break result,
             _ = tokio::time::sleep(Duration::from_secs(10)) => {
@@ -323,8 +293,43 @@ pub(crate) async fn process(shared: &Shared, queue: &Queue, claim: Claim, delete
                 }
             }
         }
-    };
-    acknowledge(queue, &claim, result, delete).await;
+    }
+}
+
+/// A lost reply to a commit is safe: the next checkpoint locks only this worker's
+/// still-running claim at this exact attempt. Never repeat the body for a failed write.
+pub(crate) async fn process(shared: &Shared, queue: &Queue, claim: Claim, delete: bool) {
+    let delete = delete || claim.task() == "lumen.look";
+    let mut result = None;
+    loop {
+        let error = match queue.checkpoint(&claim).await {
+            Ok(checkpoint) => {
+                if checkpoint.cancelled() {
+                    result = Some(Outcome::Aborted);
+                }
+                let Some(outcome) = result else {
+                    drop(checkpoint);
+                    result = Some(run_with_heartbeat(shared, queue, &claim).await);
+                    continue;
+                };
+                match checkpoint.finish_with(outcome, delete).await {
+                    Ok(()) => return,
+                    Err(error) => error,
+                }
+            }
+            Err(error) => error,
+        };
+        if error != Error::Database || shared.stopping.load(std::sync::atomic::Ordering::Relaxed) {
+            log("queue.claim_lost", &format!("{error:?}"));
+            return;
+        }
+        log("queue.acknowledge_failed", claim.task());
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        // A full queue has no free claimer to keep its worker registered.
+        if queue.heartbeat().await == Err(Error::LostOwnership) {
+            return;
+        }
+    }
 }
 
 /// A job's panic, to be the consumer's own once the other jobs had their time: the worker treats that as its end.
@@ -332,6 +337,15 @@ fn panicked(job: Result<(), JoinError>) -> Option<Box<dyn std::any::Any + Send>>
     job.err()
         .filter(JoinError::is_panic)
         .map(JoinError::into_panic)
+}
+
+// A manual photo uses the default queue. Only automatic photos wait here,
+// including jobs the clock dispatched before the update's window opened.
+async fn claim(queue: &Queue, name: &str) -> Result<Option<Claim>, Error> {
+    if name == "photo-previews" && crate::server_updates::hold_photos().await {
+        return Ok(None);
+    }
+    queue.claim().await
 }
 
 /// The one claimer of a queue: it claims while a place is free and runs the job beside the others. One connection pool
@@ -383,7 +397,7 @@ async fn consume(
         }
         // Created before the look into the queue: what arrives during it still wakes this consumer.
         let woken = wake.notified();
-        let idle = match current.claim().await {
+        let idle = match claim(current, spec.queue).await {
             Ok(Some(claim)) => {
                 let (shared, current) = (shared.clone(), current.clone());
                 running.spawn(async move {
@@ -448,7 +462,7 @@ pub(crate) async fn drain(
         .await
         .map_err(|e| format!("{e:?}"))?;
     let mut processed = 0;
-    while let Some(claim) = queue.claim().await.map_err(|e| format!("{e:?}"))? {
+    while let Some(claim) = claim(&queue, name).await.map_err(|e| format!("{e:?}"))? {
         process(shared, &queue, claim, spec.delete).await;
         processed += 1;
     }
@@ -507,4 +521,42 @@ pub(crate) async fn start(
         )));
     }
     Ok(running)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn search_models_do_not_take_a_photo_lane() {
+        let pins = include_str!("../../../deploy/photo-models.sha256");
+        let search = pins
+            .lines()
+            .filter_map(|line| line.split_once("  ").map(|(_, path)| path))
+            .filter(|path| {
+                path.ends_with("token_table.bin")
+                    || path.ends_with("text_model_n8b32.onnx")
+                    || path.ends_with("tokenizer.json")
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(search.len(), 3);
+        let root = tempfile::tempdir().unwrap();
+        let photos = root.path().join("opt/photo-models");
+        std::fs::create_dir_all(&photos).unwrap();
+        std::fs::File::create(photos.join("vision"))
+            .unwrap()
+            .set_len(385 * MIB)
+            .unwrap();
+        let capacity = || photo_capacity(4096 * MIB, 6, model_bytes(&photos));
+        let before = capacity();
+        for path in search {
+            let path = root.path().join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::File::create(path)
+                .unwrap()
+                .set_len(100 * MIB)
+                .unwrap();
+        }
+        assert_eq!(capacity(), before);
+    }
 }

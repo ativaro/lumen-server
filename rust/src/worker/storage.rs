@@ -42,6 +42,8 @@ async fn delete(location: Location, hold: std::fs::File) -> Result<(), ApiError>
     .map_err(|_| UNAVAILABLE)?
 }
 
+pub(super) const BATCH: usize = 10;
+
 pub(crate) async fn collect(db: &crate::access::Database) -> Result<usize, ApiError> {
     let Some(hold) = crate::storage_hold::deletion() else {
         return Ok(0);
@@ -50,7 +52,7 @@ pub(crate) async fn collect(db: &crate::access::Database) -> Result<usize, ApiEr
     sqlx::query("SET LOCAL idle_in_transaction_session_timeout='120s'")
         .execute(&mut *tx)
         .await?;
-    let rows = sqlx::query("SELECT g.target_id,g.key,t.kind,t.checked_at IS NOT NULL AS checked,t.config_cipher,EXISTS(SELECT 1 FROM files f WHERE f.storage_target=g.target_id AND coalesce(f.storage_key,f.id::text)=g.key) AS referenced FROM storage_gc g JOIN storage_targets t ON t.id=g.target_id ORDER BY g.created FOR UPDATE OF g SKIP LOCKED LIMIT 10")
+    let rows = sqlx::query("SELECT g.target_id,g.key,t.kind,t.checked_at IS NOT NULL AS checked,t.config_cipher,EXISTS(SELECT 1 FROM files f WHERE f.storage_target=g.target_id AND coalesce(f.storage_key,f.id::text)=g.key) AS referenced FROM storage_gc g JOIN storage_targets t ON t.id=g.target_id ORDER BY g.created FOR UPDATE OF g SKIP LOCKED LIMIT $1").bind(BATCH as i64)
         .fetch_all(&mut *tx).await?;
     let mut collected = 0;
     for row in rows {

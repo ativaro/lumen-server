@@ -22,7 +22,6 @@ x-app: &app
     LUMEN_JOB_CONCURRENCY: ${LUMEN_JOB_CONCURRENCY:-}
     LUMEN_SOURCE_ROOTS: ${LUMEN_SOURCE_ROOTS:-}
     LUMEN_STORAGE_ROOTS: ${LUMEN_STORAGE_ROOTS:-}
-    LUMEN_STORAGE_S3_ORIGINS: ${LUMEN_STORAGE_S3_ORIGINS:-}
     LUMEN_BACKUP_QUOTA_BYTES: ${LUMEN_BACKUP_QUOTA_BYTES:-107374182400}
     # Empty: all transfers together are limited only by the free space.
     LUMEN_DRIVE_STAGE_BUDGET_BYTES: ${LUMEN_DRIVE_STAGE_BUDGET_BYTES:-}
@@ -52,9 +51,8 @@ x-app: &app
   tmpfs: ["/tmp:mode=1777,size=256m"]
   cap_drop: [ALL]
   security_opt: [no-new-privileges:true]
-  pids_limit: 256
+  pids_limit: 4096
   mem_limit: ${LUMEN_API_MEMORY:-1g}
-  cpus: 2
 services:
   db:
     image: ${LUMEN_DB_IMAGE:?}
@@ -142,10 +140,11 @@ services:
       retries: 12
   worker:
     <<: *app
+    cpu_shares: 512
     network_mode: service:api
     depends_on:
       code-runtime: {condition: service_healthy}
-    mem_limit: ${LUMEN_WORKER_MEMORY:-4g}
+    mem_limit: ${LUMEN_WORKER_MEMORY:-${LUMEN_WORKER_DEFAULT:-4g}}
     # The native clock and queue owner.
     command: [/usr/local/bin/lumen-backend, worker]
     healthcheck:

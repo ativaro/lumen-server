@@ -36,6 +36,16 @@ impl From<lumen_engine::Error> for ApiError {
     }
 }
 
+impl Error {
+    /// A rejected credential has the route's public message. Storage failures keep their cause.
+    pub fn or_denied(self, denied: ApiError) -> ApiError {
+        match self {
+            Self::Database | Self::DatabaseFull => self.into(),
+            _ => denied,
+        }
+    }
+}
+
 impl From<Error> for ApiError {
     fn from(value: Error) -> Self {
         let (status, detail) = value.response();
@@ -45,8 +55,7 @@ impl From<Error> for ApiError {
 
 impl From<sqlx::Error> for ApiError {
     fn from(error: sqlx::Error) -> Self {
-        crate::telemetry::database_failure(&error);
-        Error::Database.into()
+        Error::from(error).into()
     }
 }
 
@@ -55,9 +64,12 @@ impl IntoResponse for ApiError {
         // A busy authority or a transient database wait: the caller may simply try again.
         let busy = self.1 == crate::task_read::BUSY
             || (self.0 == StatusCode::SERVICE_UNAVAILABLE
-                && self.1 == crate::document_source::BUSY)
-            || (self.0 == StatusCode::SERVICE_UNAVAILABLE
-                && self.1 == "Der Dienst ist vorübergehend nicht verfügbar.");
+                && [
+                    crate::document_source::BUSY,
+                    Error::Database.response().1,
+                    Error::DatabaseFull.response().1,
+                ]
+                .contains(&self.1));
         let mut response = (
             self.0,
             [("cache-control", "no-store")],

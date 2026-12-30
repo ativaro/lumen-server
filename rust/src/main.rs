@@ -66,6 +66,7 @@ mod task_rerun;
 mod vault_catalogue;
 mod vault_shared;
 mod vault_unlock;
+mod worker_memory;
 
 use std::{
     env, error::Error, ffi::OsStr, future::IntoFuture, net::SocketAddr, path::Path, time::Duration,

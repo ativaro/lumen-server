@@ -62,7 +62,6 @@ def configure(client, user, monkeypatch, tmp_path, kind):
         import boto3
 
         endpoint = os.environ["LUMEN_TEST_S3_URL"]
-        monkeypatch.setenv("LUMEN_STORAGE_S3_ORIGINS", endpoint)
         key, secret = (
             os.environ.get("LUMEN_TEST_S3_KEY", "test-only"),
             os.environ.get("LUMEN_TEST_S3_SECRET", "test-only"),

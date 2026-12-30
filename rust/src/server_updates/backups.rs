@@ -143,6 +143,12 @@ pub(super) async fn notify(db: &Database, mut online: bool) -> Result<(), ApiErr
             .to_str()
             .and_then(|s| s.strip_prefix("backup-"))
             .and_then(|s| s.strip_suffix(".json"))
+            // A destination on a device of one's own carries its kind, which older versions pass over.
+            .map(|s| {
+                s.strip_suffix(".sftp")
+                    .or(s.strip_suffix(".smb"))
+                    .unwrap_or(s)
+            })
             .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
         else {
             continue;

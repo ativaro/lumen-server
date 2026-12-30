@@ -30,9 +30,8 @@ def prepare_clients():
     for row in rows:
         try:
             destination = target(row['id'])
-            if destination['config'].get('endpoint') in origins():
-                with closing(RawObjects(destination).s3()):
-                    pass
+            with closing(RawObjects(destination).s3()):
+                pass
         except Exception:
             # Preparation must not turn a broken optional destination into a server outage.
             logging.getLogger(__name__).warning('S3 client preparation unavailable; access will validate again.')
@@ -40,10 +39,6 @@ def prepare_clients():
 
 def roots():
     return json.loads((os.getenv("LUMEN_STORAGE_ROOTS") or "{}"))
-
-
-def origins():
-    return [s.strip().rstrip("/") for s in os.getenv("LUMEN_STORAGE_S3_ORIGINS", "").split(",") if s.strip()]
 
 
 def target(identity=None, *, category="data"):
@@ -132,8 +127,6 @@ class RawObjects:
     def s3(self):
         from object_clients import client
 
-        if self.config["endpoint"] not in origins():
-            raise HTTPException(503, "S3-Adresse ist nicht mehr freigegeben.")
         return client(self.config)
 
     def open(self, key, *, max_bytes=None):

@@ -3,6 +3,14 @@
 //! between publication and the cursor write therefore needs no second copy.
 use super::*;
 mod browser;
+// Older schedulers enumerate only <id>.json. They keep running the S3
+// schedules on downgrade without ever opening a sealed device sheet.
+const DEVICES: &[&str] = &["sftp", "smb"];
+fn target_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|s| s.to_str())
+        .is_some_and(|e| e == "json" || DEVICES.contains(&e))
+}
 pub(super) use browser::{night_error, pod_sentence};
 use std::os::unix::fs::DirBuilderExt;
 use tokio::task::JoinHandle;
@@ -74,6 +82,14 @@ struct TargetState {
     #[serde(default)]
     locations: bool,
 }
+// The version before takes every `backup-<id>.json` for a destination of its own and would warn about one it can
+// neither show nor remove. A device's therefore carries its kind.
+fn status_name(id: &str, extension: &str) -> String {
+    let kind = DEVICES.iter().find(|kind| **kind == extension);
+    let kind = kind.map(|kind| format!(".{kind}")).unwrap_or_default();
+    format!("updater-api/backup-{id}{kind}.json")
+}
+
 impl TargetState {
     fn read(path: &Path) -> Result<Self> {
         let state: Self = serde_json::from_slice(&fs::read(path)?).ok().context(BAD)?;
@@ -85,12 +101,13 @@ impl TargetState {
         self.revision += 1;
         atomic(path, &serde_json::to_vec(self)?)?;
         let id = path.file_stem().and_then(|s| s.to_str()).context(BAD)?;
+        let extension = path.extension().and_then(|s| s.to_str()).context(BAD)?;
         let status = json!({"name":self.name,"enabled":self.policy.enabled,"phase":phase,"next":self.next,
         "warn_at":self.warn_at,"failed":self.failed,"gaps":self.gaps,"probe_failed":self.probe_failed,"damaged":self.damaged,
         // Saved and read, only old snapshots are still there: the notice must not call that a failed backup.
         "untidy":self.failed && self.error == UNTIDY});
         replace(
-            &rt.root.join(format!("updater-api/backup-{id}.json")),
+            &rt.root.join(status_name(id, extension)),
             &serde_json::to_vec(&status)?,
             0o644,
         )
@@ -166,7 +183,7 @@ impl TargetState {
             BAD
         );
         rt.check_sheet(&sheet)?;
-        let mut repo = S3::new(rt, &sheet)?;
+        let mut repo = ResticRepo::new(rt, &sheet)?;
         repo.night = Some(format!("night:{day}"));
         let incomplete = if resume {
             repo.watch_night().await?
@@ -258,7 +275,7 @@ impl TargetState {
     }
 }
 
-impl S3<'_> {
+impl ResticRepo<'_> {
     // Only aggregate progress may leave the service, never the source paths.
     pub(super) fn progress(&self, part: &str, bytes: u64, files: u64) -> Result<()> {
         if self.night.is_none() {
@@ -268,11 +285,11 @@ impl S3<'_> {
             println!("{}", json!({"phase":part,"bytes":bytes,"files":files}));
             return Ok(());
         }
-        let id = &self.sheet.repository;
+        let sheet = &self.sheet;
         let path = self
             .runtime
             .root
-            .join(format!("updater-api/backup-{id}.json"));
+            .join(status_name(&sheet.repository, sheet.target.extension()));
         let mut state: Value = serde_json::from_slice(&fs::read(&path)?)?;
         state["phase"] = json!(part);
         state["bytes"] = json!(bytes);
@@ -341,9 +358,20 @@ impl Runtime {
             .ok()
             .context(BAD)
     }
-    async fn backup_access(&self, policy: &Policy, at: i64, mut data: Value) -> Result<Value> {
-        data["hour"] = json!(policy.hour);
-        data["zone"] = json!(policy.zone);
+
+    pub(crate) async fn update_hour(&self, zone: &str, hour: u8, now: i64) -> Result<i64> {
+        // The first occurrence strictly after an hour ago is either open now or still in the future.
+        let clock = self.clock(zone, hour, now - 3600, json!({})).await?;
+        clock["next"].as_i64().context(BAD)
+    }
+
+    async fn backup_access(&self, policy: &Policy, at: i64, data: Value) -> Result<Value> {
+        self.clock(&policy.zone, policy.hour, at, data).await
+    }
+
+    async fn clock(&self, zone: &str, hour: u8, at: i64, mut data: Value) -> Result<Value> {
+        data["hour"] = json!(hour);
+        data["zone"] = json!(zone);
         data["now"] = json!(at);
         let mut child = self
             .service_command(
@@ -385,14 +413,14 @@ impl Runtime {
             BAD
         );
         self.check_sheet(sheet)?;
-        let repo = S3::new(self, sheet)?;
+        let repo = ResticRepo::new(self, sheet)?;
         ensure!(repo.identity().await? == sheet.repository, DIFFERENT);
         let now = Utc::now().timestamp();
         let access = self
             .backup_access(&policy, now, json!({"sheet":sheet}))
             .await?;
         let dir = self.private_backup_dir()?;
-        let path = dir.join(format!("{}.json", sheet.repository));
+        let path = dir.join(format!("{}.{}", sheet.repository, sheet.target.extension()));
         let mut state = TargetState {
             format: 1,
             name,
@@ -431,7 +459,11 @@ impl Runtime {
             let entry = entry?;
             let path = entry.path();
             if entry.file_type()?.is_file()
-                && path.extension().is_some_and(|e| e == extension)
+                && (if extension == "json" {
+                    target_path(&path)
+                } else {
+                    path.extension().is_some_and(|e| e == extension)
+                })
                 && path
                     .file_stem()
                     .and_then(|v| v.to_str())
@@ -452,6 +484,20 @@ impl Runtime {
         }
         Ok(())
     }
+
+    pub(crate) async fn backup_running(&self) -> Result<bool> {
+        if self
+            .backups
+            .lock()
+            .await
+            .values()
+            .any(|task| !task.is_finished())
+        {
+            return Ok(true);
+        }
+        self.night_running().await
+    }
+
     pub(crate) async fn stop_backups(&self) -> Result<()> {
         let mut jobs = self.backups.lock().await;
         for task in jobs.values() {
@@ -591,10 +637,7 @@ impl Runtime {
     pub(super) async fn once(self: Arc<Self>) -> Result<Value> {
         self.backup_tick(Utc::now().timestamp()).await?;
         let tasks = std::mem::take(&mut *self.backups.lock().await);
-        let count = tasks
-            .keys()
-            .filter(|p| p.extension().is_some_and(|e| e == "json"))
-            .count();
+        let count = tasks.keys().filter(|p| target_path(p)).count();
         for task in tasks.into_values() {
             task.await?;
         }
@@ -657,7 +700,7 @@ esac"#,
         let (rt, sheet) = fixture("unlocked-repository");
         let calls = rt.root.join("calls");
         fs::write(&calls, "").unwrap();
-        S3::open(&rt, &sheet).await.unwrap();
+        ResticRepo::open(&rt, &sheet).await.unwrap();
         assert_eq!(fs::read_to_string(calls).unwrap(), "cat\n");
         fs::remove_dir_all(&rt.root).unwrap();
     }
@@ -696,7 +739,7 @@ esac"#,
             } else {
                 sheet.host = format!("lumen-{}", "b".repeat(64))
             }
-            let repo = S3::new(&rt, &sheet).unwrap();
+            let repo = ResticRepo::new(&rt, &sheet).unwrap();
             assert_eq!(repo.identity().await.unwrap(), sheet.repository);
             repo.restic(&["unlock"]).await.unwrap();
             assert!(repo.restic(&["unlock", "--remove-all"]).await.is_err());
@@ -747,6 +790,46 @@ esac"#,
         atomic(&path, &serde_json::to_vec(&state).unwrap()).unwrap();
         (rt, path, state)
     }
+    // The version before takes every `backup-<id>.json` for one of its destinations and would call a device overdue
+    // for good, which it can neither show nor remove.
+    #[test]
+    fn a_device_is_published_under_a_name_the_version_before_passes_over() {
+        let (rt, mut path, mut state) = saved_night("device-status", &[]);
+        for (extension, name) in [
+            ("sftp", ".sftp.json"),
+            ("smb", ".smb.json"),
+            ("json", ".json"),
+        ] {
+            path.set_extension(extension);
+            state.publish(&rt, &path, "ready").unwrap();
+            let id = "a".repeat(64);
+            let published = rt.root.join(format!("updater-api/backup-{id}{name}"));
+            assert!(published.exists(), "{extension}");
+            assert_eq!(
+                rt.root
+                    .join(format!("updater-api/backup-{id}.json"))
+                    .exists(),
+                extension == "json"
+            );
+        }
+        fs::remove_dir_all(&rt.root).unwrap();
+    }
+
+    // The application that holds the access does not answer: nothing about that names a bucket for one's own device.
+    #[tokio::test]
+    async fn what_is_not_recognised_about_a_device_is_not_put_on_a_storage_provider() {
+        let (rt, path, _) = saved_night("device-sentence", &[]);
+        fs::rename(&path, path.with_extension("sftp")).unwrap();
+        fs::write(rt.root.join("docker"), "#!/bin/sh\nexit 1\n").unwrap();
+        let answer = rt
+            .browser_backup(json!({"action":"sheet","id":"a".repeat(64)}))
+            .await;
+        let said = answer["error"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{answer}"));
+        assert!(said.starts_with("Das Gerät"), "{said}");
+    }
+
     #[tokio::test]
     async fn a_clean_up_that_keeps_failing_says_so_and_the_next_night_still_goes_on_to_save() {
         let (rt, path, mut state) = saved_night("clean-up-fails", &[]);
@@ -959,7 +1042,7 @@ esac
             )
             .unwrap();
         }
-        let repo = S3::new(&rt, &sheet).unwrap();
+        let repo = ResticRepo::new(&rt, &sheet).unwrap();
         let (until, proof) = (Utc::now().timestamp() - 86400, run(2));
         let known = rt
             .backup_dir()
@@ -1030,7 +1113,7 @@ esac
             "#!/bin/sh\necho '{{\"message_type\":\"summary\",\"snapshot_id\":\"{id}\"}}'; exit 3\n"
         );
         fs::write(rt.root.join("restic"), restic).unwrap();
-        let repo = S3::new(&rt, &sheet).unwrap();
+        let repo = ResticRepo::new(&rt, &sheet).unwrap();
         assert!(repo.backup("run:one", "db", &["app"], None).await.is_err());
         let known = rt
             .backup_dir()
@@ -1045,7 +1128,7 @@ esac
     #[test]
     fn writers_of_the_known_snapshots_do_not_undo_each_other() {
         let (rt, sheet) = fixture("known-together");
-        let repo = S3::new(&rt, &sheet).unwrap();
+        let repo = ResticRepo::new(&rt, &sheet).unwrap();
         std::thread::scope(|scope| {
             for n in 0..16 {
                 let repo = &repo;
@@ -1111,7 +1194,7 @@ esac
             )
             .unwrap();
             assert_eq!(status["damaged"], true);
-            let repo = S3::new(&rt, &sheet).unwrap();
+            let repo = ResticRepo::new(&rt, &sheet).unwrap();
             let runs = repo.runs("today").await.unwrap();
             assert!(!runs.booked && runs.keep.contains(&"a".repeat(64)));
         }
@@ -1246,7 +1329,7 @@ esac
         assert_eq!(request(&rt, old).await["error"], browser::CHANGED);
         assert!(!rt.root.join("forgotten").exists());
         // Retention: nothing before a successful proof, then only what expired whole.
-        let repo = S3::new(&rt, &sheet).unwrap();
+        let repo = ResticRepo::new(&rt, &sheet).unwrap();
         let runs = repo.runs("today").await.unwrap();
         assert!(runs.damaged);
         let until = Utc::now().timestamp() - 365 * 86400;

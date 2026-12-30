@@ -2,8 +2,9 @@ import { useEffect, useRef, useState } from "react";
 import { ExternalLink, KeyRound } from "lucide-react";
 import { api } from "./api";
 import { tr } from "./i18n";
-import { MainAddress, RedirectAddress } from "./mcp-login";
+import { CopyValue, MainAddress, RedirectAddress } from "./mcp-login";
 import "./service-setup.css";
+import {AccountRead, type ReadCheck} from "./account-read";
 import type { InboxAccount } from "./inbox-accounts";
 
 // `server_setting` and `client_id` (what was entered in Settings) are told the server administration only.
@@ -95,9 +96,8 @@ export function OAuthConfirmation({flow,accountTitle,onConnected,onCancel}:{flow
     if(busy)return;
     setBusy(true);setError("");
     try {
-      const result=await api<{id:string}>("/inbox/oauth/flows/"+flow.id+"/confirm",
+      await api("/inbox/oauth/flows/"+flow.id+"/confirm",
         {title:accountTitle||title,store_credentials:true});
-      if(calendar)await api("/calendar/accounts/"+result.id+"/sync",{});
       await onConnected();
     } catch(e){setError((e as Error).message);} finally{setBusy(false);}
   }
@@ -122,7 +122,28 @@ export function OAuthConfirmation({flow,accountTitle,onConnected,onCancel}:{flow
 /** Settings → „Outlook und Microsoft 365“: the one application of this server at Microsoft, for its administration. */
 export function MicrosoftSetup() {
   const [app,setApp]=useState<InboxProvider>(),[busy,setBusy]=useState(false),[error,setError]=useState(""),[saved,setSaved]=useState("");
-  async function load(){setApp((await api<InboxProvider[]>("/inbox/oauth/providers"))[0]);}
+  const [missing,setMissing]=useState("");
+  const [linked,setLinked]=useState<{store:"mail"|"calendar";id:string;title:string;read_check?:ReadCheck;sign_in_ended?:boolean}[]|null>(null);
+  async function load(){
+    const provider=(await api<InboxProvider[]>("/inbox/oauth/providers"))[0];
+    setApp(provider);setMissing("");setLinked(null);
+    if(!provider?.configured)return;
+    const [mail,calendar]=await Promise.all([
+      api<InboxAccount[]>("/inbox/accounts"),
+      api<{id:string;title:string;provider?:string;read_check?:ReadCheck;sign_in_ended?:boolean}[]>("/calendar/accounts")
+    ]).catch(()=>[null,null] as const);
+    if(Array.isArray(mail)&&Array.isArray(calendar))setLinked([
+      ...mail.filter(a=>a.auth_provider===provider.id).map(a=>({...a,store:"mail" as const})),
+      ...calendar.filter(a=>a.provider===provider.id).map(a=>({...a,store:"calendar" as const}))
+    ]);
+  }
+  function progress(form:HTMLFormElement) {
+    const data=new FormData(form);
+    const id=String(data.get("client_id")||"").trim(),secret=data.get("client_secret");
+    setMissing(!id&&!secret?tr("Es fehlen noch die Anwendungs-ID und der geheime Clientschlüssel.")
+      :!id?tr("Die Kennung fehlt noch."):!secret?tr("Der geheime Clientschlüssel fehlt noch.")
+      :tr("Speichere die Angaben, um dein Konto zu verbinden."));
+  }
   useEffect(()=>{void load().catch(e=>setError(e.message));},[]);
   async function change(method:"PUT"|"DELETE",body:object,done:string) {
     setBusy(true);setError("");setSaved("");
@@ -137,18 +158,20 @@ export function MicrosoftSetup() {
       :"Noch nicht eingerichtet. Du machst das einmal, danach kann jede Person ihr Postfach und ihren Kalender verbinden.")}</p>
     <ol>
       <li><p>{tr("Öffne die Microsoft-Verwaltung, dort „App-Registrierungen“ → „Neue Registrierung“. Den Namen wählst du frei, zum Beispiel „Lumen“.")}</p>
+        <CopyValue label={tr("Name")} value="Lumen"/>
         <a className="button secondary" href="https://entra.microsoft.com/" target="_blank" rel="noopener noreferrer">{tr("Microsoft-Einrichtung öffnen")} ↗</a></li>
       <li><p>{tr("Bei „Unterstützte Kontotypen“ wählst du Konten in beliebigen Organisationsverzeichnissen und persönliche Microsoft-Konten.")}</p></li>
       <li><p>{tr("Bei „Umleitungs-URI“ wählst du die Plattform „Web“ und trägst diese Adresse ein:")}</p>
         <RedirectAddress address={app.redirect_uri}/></li>
       <li><p>{tr("Unter „API-Berechtigungen“ → „Berechtigung hinzufügen“ → „Microsoft Graph“ → „Delegierte Berechtigungen“ fügst du diese hinzu:")}</p>
-        <ul>{["openid","email","profile","offline_access","IMAP.AccessAsUser.All","SMTP.Send","Calendars.ReadWrite"].map(right=><li key={right}><code>{right}</code></li>)}</ul></li>
+        <CopyValue label={tr("Schnittstelle")} value="Microsoft Graph"/>
+        {["openid","email","profile","offline_access","IMAP.AccessAsUser.All","SMTP.Send","Calendars.ReadWrite"].map(right=><CopyValue key={right} label={tr("Berechtigung")} value={right}/>)}</li>
       <li><p>{tr("Unter „Zertifikate & Geheimnisse“ → „Neuer geheimer Clientschlüssel“ kopierst du den „Wert“, nicht die „Geheime ID“. Microsoft zeigt ihn nur einmal, und er läuft ab.")}{" "}
         {tr(app.server_setting?"Dann gehört ein neuer in die Servereinstellung.":"Dann trägst du hier einen neuen ein.")}</p></li>
       <li><p>{tr(app.server_setting?"Die „Anwendungs-ID (Client)“ und der Wert stehen bei dir in der Servereinstellung."
         :"Trag hier die „Anwendungs-ID (Client)“ von der Übersichtsseite und den Wert ein.")}</p></li>
     </ol>
-    {!app.server_setting&&<form className="service-client" key={app.client_id??""} onSubmit={e=>{e.preventDefault();const form=e.currentTarget;
+    {!app.server_setting&&<form className="service-client" onInput={e=>progress(e.currentTarget)} key={app.client_id??""} onSubmit={e=>{e.preventDefault();const form=e.currentTarget;
       void change("PUT",Object.fromEntries(new FormData(form)),tr("Gespeichert.")).then(ok=>{if(ok)form.reset();});}}>
       <label>{tr("Anwendungs-ID (Client)")}<input name="client_id" required maxLength={200} autoComplete="off" spellCheck={false} defaultValue={app.client_id??""}/></label>
       <label>{tr("Geheimer Clientschlüssel (Wert)")}<input name="client_secret" type="password" required maxLength={1000} autoComplete="new-password" placeholder={app.client_id?tr("Gespeichert. Zum Ändern neu eintragen."):""}/></label>
@@ -158,6 +181,14 @@ export function MicrosoftSetup() {
       </div>
     </form>}
     <p className="muted">{tr("Postfächer in Microsoft 365 brauchen dort außerdem IMAP und authentifiziertes SMTP. Eine andere Anwendungs-ID beendet bestehende Anmeldungen. Danach muss jede Person ihr Konto neu verbinden.")}</p>
+    <p role="status">{missing||tr(!app.configured?"Es fehlen noch die Anwendungs-ID und der geheime Clientschlüssel."
+      :linked?.length===0?"Die Anwendung ist eingerichtet. Verbinde dein Konto in Inbox, um den Zugriff zu prüfen."
+      :"Die Anwendung ist eingerichtet. Den Abruf siehst du in Inbox unter Konten.")}</p>
+    {!missing&&linked?.map(account=><div key={account.store+account.id}>
+      <strong>{account.title}</strong>
+      {account.sign_in_ended?<p>{tr("Neue Anmeldung nötig")}</p>:<AccountRead store={account.store} id={account.id} name={account.title} initial={account.read_check}/>}
+    </div>)}
+    {app.configured&&<a href="/?app=inbox&area=accounts">{tr("Konten")}</a>}
     {saved&&<p role="status">{saved}</p>}
     {error&&<p className="error" role="alert">{error}</p>}
   </section>;

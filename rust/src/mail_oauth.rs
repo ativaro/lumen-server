@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use sqlx::types::Json as SqlJson;
 use uuid::Uuid;
 
-fn denied() -> ApiError {
+pub(crate) fn denied() -> ApiError {
     ApiError(
         StatusCode::CONFLICT,
         "Anbieterzugang abgelaufen oder widerrufen. Konto erneut verbinden.",
@@ -167,6 +167,8 @@ pub(crate) async fn refresh_for(
     )
 }
 
+pub(crate) const AWAY: &str =
+    "Der Anbieter bestätigt die Anmeldung gerade nicht. Bitte später noch einmal versuchen.";
 pub(crate) async fn provider_json(
     provider: &str,
     form: Option<&Value>,
@@ -186,10 +188,7 @@ pub(crate) async fn provider_json(
     let renewing = form.is_some_and(|form| form["grant_type"] == "refresh_token");
     let failed = || {
         if renewing {
-            ApiError(
-                StatusCode::BAD_GATEWAY,
-                "Der Anbieter bestätigt die Anmeldung gerade nicht. Bitte später noch einmal versuchen.",
-            )
+            ApiError(StatusCode::BAD_GATEWAY, AWAY)
         } else {
             denied()
         }
@@ -242,14 +241,28 @@ pub fn destination(
     subject: &str,
     protocol: &str,
 ) -> Result<(&'static str, i32, &'static str), ApiError> {
-    match (provider, protocol) {
+    let destination = match (provider, protocol) {
         ("microsoft", "imap") => Ok(("outlook.office365.com", 993, "ssl")),
         ("microsoft", "smtp") if subject.starts_with("9188040d-6c67-4c5b-b112-36a304b66dad:") => {
             Ok(("smtp-mail.outlook.com", 587, "starttls"))
         }
         ("microsoft", "smtp") => Ok(("smtp.office365.com", 587, "starttls")),
         _ => Err(invalid()),
+    }?;
+    // A fixture's OAuth token must never take the new automatic read to a
+    // real mail server. As for calendar reads, bind it to the loopback peer.
+    // The ordinary mail transport rejects loopback before connecting.
+    #[cfg(debug_assertions)]
+    if let Ok(origin) = std::env::var("LUMEN_TEST_OAUTH_PROVIDER")
+        && let Some(port) = origin.strip_prefix("http://127.0.0.1:")
+    {
+        return Ok((
+            "127.0.0.1",
+            port.trim_end_matches('/').parse().map_err(|_| invalid())?,
+            destination.2,
+        ));
     }
+    Ok(destination)
 }
 
 /// Where a provider token is kept.

@@ -19,23 +19,15 @@ pub(crate) async fn prepare(
     let Some(source) = db.document_input(file_id, offset).await? else {
         return Ok(json!({"prepared":false}));
     };
-    let mut reading = document_source::capability(&source.row);
-    // Old preparations carry no information about form fields. Inspect the verified
-    // original once behind the reader sandbox, without rendering or recognising pages.
-    let (offset, bookmark) = if source.check_form {
-        reading.format = "pdf-forms";
-        (0, None)
-    } else {
-        (offset as u64, source.resume.clone())
-    };
+    let reading = document_source::capability(&source.row);
     let result = document_source::extract(
         db,
         source.location.clone(),
         &source.row,
         &reading,
-        offset,
+        offset as u64,
         None,
-        bookmark,
+        source.resume.clone(),
         // A job does not stand in line: a busy reader puts it back for later.
         std::time::Duration::ZERO,
         &source.languages,
@@ -43,27 +35,12 @@ pub(crate) async fn prepare(
     .await;
     let unavailable = matches!(&result, Err(document_source::Error::Access(error))
         if error.0 == axum::http::StatusCode::SERVICE_UNAVAILABLE);
-    // A check of an old PDF uses the same bounded delay for an unavailable
-    // store as for a timeout. A missing or mismatched object is conclusive.
     let late = match &result {
         Ok(value) => value["coverage"]["pages_late"].is_array(),
         Err(document_source::Error::Decoder(code)) => *code == "resource_limit",
-        // No reading place means the old PDF has not been checked yet.
-        Err(document_source::Error::Access(error))
-            if source.check_form && error.1 == document_source::BUSY =>
-        {
-            return Ok(json!({"prepared":false}));
-        }
-        Err(document_source::Error::Access(_)) => source.check_form && unavailable,
+        Err(document_source::Error::Access(_)) => false,
     };
     if late && db.document_again(&source).await? {
-        return Ok(json!({"prepared":false}));
-    }
-    if source.check_form {
-        // Only a positive result requests a reread. Preserve the previous
-        // sections and status even when the last attempt failed.
-        db.document_form_checked(&source, result.is_ok_and(|found| found == true))
-            .await?;
         return Ok(json!({"prepared":false}));
     }
     let published = match result {

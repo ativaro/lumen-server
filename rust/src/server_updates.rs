@@ -198,6 +198,24 @@ async fn read_status() -> Result<Value, ApiError> {
     exchange(json!({"action":"status"})).await
 }
 
+/// A switch must wait for the current write, including its temporary file.
+/// Leave the next photo queued once a booked window is open or an operation
+/// holds the service, before it can set the maintenance marker. Until the
+/// window opens, and while the service only looks for a version or loads it,
+/// nothing switches and photo work goes on.
+pub(crate) async fn hold_photos() -> bool {
+    maintenance()
+        || restoring()
+        || read_status().await.is_ok_and(|status| {
+            let now = jiff::Timestamp::now().as_second();
+            status["plan"]["start"]
+                .as_i64()
+                .is_some_and(|start| start <= now)
+                || status["busy"] == true
+                    && !matches!(status["phase"].as_str(), Some("checking" | "downloading"))
+        })
+}
+
 /// Who updates an installation without the Docker update service: a Kubernetes pod (the kubelet
 /// sets KUBERNETES_SERVICE_HOST in every container) stays with its cluster manager.
 fn manager(explicit: Option<String>, kubernetes: bool) -> String {
@@ -278,6 +296,7 @@ enum Mode {
 struct Policy {
     mode: Mode,
     hour: u8,
+    zone: Option<String>,
 }
 
 pub async fn policy(
@@ -298,9 +317,12 @@ pub async fn policy(
         Mode::Download => "download",
         Mode::Automatic => "automatic",
     };
-    Ok(Json(
-        exchange(json!({"action": "policy", "mode": mode, "hour": body.hour})).await?,
-    ))
+    let mut request = json!({"action": "policy", "mode": mode, "hour": body.hour});
+    if let Some(zone) = body.zone {
+        jiff::tz::TimeZone::get(&zone).map_err(|_| crate::api::invalid())?;
+        request["zone"] = json!(zone);
+    }
+    Ok(Json(exchange(request).await?))
 }
 
 /// The worker's clock: one durable notice per release in each active administrator's inbox,

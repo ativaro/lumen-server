@@ -10,6 +10,8 @@ async page => {
   const assert = (ok, label) => { if (!ok) throw Error(label); };
   const errors = [], writes = [], marked = [];
   const person = { id: '40000000-0000-4000-8000-000000000001', name: 'Anna', email: 'anna@test.invalid', csrf: 'synthetic', admin: false };
+  const mobile = { ...person, device_kind: 'mobile', device_id: '40000000-0000-4000-8000-000000000002', capabilities: ['notifications', 'tasks'] };
+  let native = false;
   const chat = '60000000-0000-4000-8000-000000000001', other = '60000000-0000-4000-8000-000000000002';
   const members = [{ id: person.id, since: 0, read: 0, delivered: 0 }];
   const room = (id, name) => ({ id, kind: 'group', name, icon: 'house', muted: false, unread: 0, members, last: null });
@@ -47,6 +49,7 @@ async page => {
         : 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148' });
     if (device === 'pad') Object.defineProperty(Navigator.prototype, 'maxTouchPoints', { configurable: true, get: () => 5 });
     if (device === 'tab') delete window.PushManager;
+    if (device === 'home') Object.defineProperty(navigator, 'standalone', { value: true });
   }, key);
   await page.route('**/api/**', async route => {
     const request = route.request(), path = new URL(request.url()).pathname, method = request.method();
@@ -61,8 +64,11 @@ async page => {
       return send({ enabled: kept });
     }
     if (path === '/api/notifications/count') return send({ unread: waiting, next_change: null });
+    if (path === '/api/notifications/8') return send({ id: 8, read: false, origin: { meeting: 'm', ring_left: 0 } });
     if (path === '/api/notifications/7') return send({ id: 7, read: seen });
-    if (path === '/api/me') return send({ user: person, can_create: true });
+    if (path === '/api/me') return send({ user: native ? mobile : person, can_create: true });
+    if (path === '/api/mobile/events/stream') return route.fulfill({ contentType: 'text/event-stream',
+      body: 'event: ready\ndata: ' + JSON.stringify({ areas: mobile.capabilities }) + '\n\n' });
     if (path === '/api/health') return send({ worker: true });
     if (path === '/api/status') return send({ ready: true });
     if (path === '/api/sync-preferences') return send({ profile: { language: 'de', appearance: 'graphite' }, enabled: false, revision: 0 });
@@ -73,8 +79,8 @@ async page => {
     if (found) return send({ ...found, admin: false, messages: [], marks: [], reactions: [], links: [], names: {}, pins: [], older: false, more: false, runs: [] });
     if (path === '/api/meetings') return send({ on: false, meetings: [] });
     if (path === '/api/events/stream' || path.endsWith('/typing')) return route.fulfill({ contentType: 'text/event-stream', body: ': fixture\n\n' });
-    if (['/api/code-library', '/api/conversations', '/api/project-collections'].includes(path)) return send({ items: [], next: null });
-    if (['/api/calendar/overview', '/api/tasks', '/api/services', '/api/services/mcp', '/api/documents', '/api/managed-devices', '/api/desktop-actions', '/api/acts'].includes(path)) return send([]);
+    if (['/api/notifications/feed', '/api/code-library', '/api/conversations', '/api/project-collections'].includes(path)) return send({ items: [], next: null });
+    if (['/api/routines', '/api/calendar/overview', '/api/tasks', '/api/services', '/api/services/mcp', '/api/documents', '/api/managed-devices', '/api/desktop-actions', '/api/acts'].includes(path)) return send([]);
     return send({});
   });
   const main = page.locator('#main-content');
@@ -84,6 +90,73 @@ async page => {
   const read = () => page.evaluate(() => JSON.parse(localStorage.getItem('test-push') || '{}'));
   const wide = () => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
   const settings = origin + '/?app=settings&section=notifications';
+
+  const device = kind => page.evaluate(value => {
+    if (value) localStorage.setItem('test-device', value); else localStorage.removeItem('test-device');
+    localStorage.removeItem('lumen:web-push-later');
+  }, kind);
+  const home = 'Wähle in Safari „Teilen“';
+  // The phone starts in Today. Only an actual offer can open the browser's installation prompt.
+  const today = origin + '/?app=home', setup = main.locator('.phone-setup');
+  const install = setup.getByRole('button', { name: 'Als App installieren' });
+  const enable = setup.getByRole('button', { name: 'Mitteilungen einschalten' });
+  await page.setViewportSize({ width: 360, height: 800 });
+  await page.goto(today);
+  await setup.getByText('Zum Startbildschirm hinzufügen', { exact: false }).waitFor();
+  await enable.waitFor();
+  await setup.screenshot({ path: pictures + '/heute-start.png' });
+  assert(!await install.count() && !(await read()).asked && !writes.length, 'No invented offer or automatic permission');
+  await page.evaluate(() => {
+    const e = new Event('beforeinstallprompt', { cancelable: true });
+    e.prompt = async () => { window.prompted = true; return { outcome: 'dismissed' }; };
+    dispatchEvent(e);
+  });
+  await setup.screenshot({ path: pictures + '/heute-app.png' });
+  await install.tap();
+  await setup.getByText('Zum Startbildschirm hinzufügen', { exact: false }).waitFor();
+  assert(await page.evaluate(() => window.prompted), 'Dismissing the prompt does not mean installed');
+  await page.evaluate(() => dispatchEvent(new Event('appinstalled')));
+  await setup.getByText('Zum Startbildschirm hinzufügen', { exact: false }).waitFor({ state: 'detached' });
+  await enable.tap();
+  await setup.waitFor({ state: 'detached' });
+  assert(kept && (await read()).asked === 1, 'The last completed step removes the whole section');
+
+  await device('home');
+  await page.reload();
+  await main.locator('.today-presence').waitFor();
+  assert(!await setup.count(), 'Nothing missing in an enabled Home Screen app');
+  await state({ permission: 'granted' });
+  await page.reload();
+  await enable.waitFor();
+  assert(!await setup.getByText('Home-Bildschirm', { exact: false }).count(), 'Only the local subscription is missing');
+  await state({ permission: 'denied' });
+  await page.reload();
+  await setup.getByText('Erlaube sie in den Einstellungen des Geräts', { exact: false }).waitFor();
+  assert(!await enable.count(), 'Blocked permission has instructions instead of another prompt');
+  await device('tab');
+  await state({});
+  kept = false;
+  writes.length = 0;
+  await page.reload();
+  await setup.getByText(home, { exact: false }).waitFor();
+  assert(!await enable.count() && !await install.count(), 'Safari tab offers only the Home Screen path');
+  native = true;
+  await page.goto(today + '&presentation=mobile');
+  await main.locator('.today-presence').waitFor();
+  assert(!await setup.count(), 'No browser steps in the native phone app');
+  native = false;
+  await page.goto(today);
+  await setup.getByRole('button', { name: 'Hinweis dauerhaft schließen' }).tap();
+  await setup.waitFor({ state: 'detached' });
+  await page.reload();
+  await main.locator('.today-presence').waitFor();
+  assert(!await setup.count() && !(await read()).asked && !writes.length, 'Dismissal stays on this device');
+  await device('');
+  await page.evaluate(() => localStorage.removeItem('lumen:phone-setup-closed'));
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(today);
+  await main.locator('.today-presence').waitFor();
+  assert(!await setup.count(), 'No phone setup on desktop');
 
   await page.setViewportSize({ width: 1280, height: 860 });
   await page.goto(settings);
@@ -196,13 +269,17 @@ async page => {
       await page.setViewportSize(size);
       await page.evaluate(id => { localStorage.removeItem('lumen:web-push-later'); localStorage.setItem('lumen-appearance', id); }, theme);
       await page.goto(origin + '/?app=chat&chat=' + chat);
-      await strip.getByText('Nachrichten auch bei geschlossenem Tab?').waitFor();
+      if (label === 'handy') {
+        await page.getByRole('heading', { name: 'Projekt Dach' }).waitFor();
+        assert(!await strip.count(), 'No second prompt on the phone');
+      } else await strip.getByText('Nachrichten auch bei geschlossenem Tab?').waitFor();
       assert(await wide() <= 0, 'No sideways scroll in chat ' + theme + ' ' + label);
       await page.waitForTimeout(400);
       await page.screenshot({ path: pictures + '/streifen-' + theme + '-' + label + '.png' });
     }
   }
   assert(!(await read()).asked, 'The strip asks nothing by itself');
+  await page.setViewportSize({ width: 1280, height: 860 });
   await button('Nicht jetzt').click();
   await strip.waitFor({ state: 'detached' });
   await page.reload();
@@ -232,20 +309,17 @@ async page => {
   await page.setViewportSize({ width: 390, height: 844 });
   assert(await wide() <= 0, 'No sideways scroll with the answer');
   await page.screenshot({ path: pictures + '/streifen-blockiert-handy.png' });
+  await page.setViewportSize({ width: 1280, height: 860 });
   await button('Schließen').click();
   await strip.waitFor({ state: 'detached' });
   kept = true;
   await state({ permission: 'granted', subscribed: true });
 
   // An iPhone in a Safari tab: one sentence with the way, no button and no strip.
-  const device = kind => page.evaluate(value => {
-    if (value) localStorage.setItem('test-device', value); else localStorage.removeItem('test-device');
-    localStorage.removeItem('lumen:web-push-later');
-  }, kind);
-  const home = 'Dafür muss Lumen auf den Home-Bildschirm';
   kept = false;
   await state({});
   await device('tab');
+  await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(settings);
   await block.getByText(home, { exact: false }).waitFor();
   assert(await block.getByRole('button').count() === 0, 'An iPhone tab offers no button');
@@ -258,7 +332,8 @@ async page => {
   // From the Home Screen it switches on like any browser, and says that the app goes first.
   await device('home');
   await page.reload();
-  await strip.getByRole('button', { name: 'Einschalten' }).waitFor();
+  await page.getByRole('heading', { name: 'Projekt Dach' }).waitFor();
+  assert(!await strip.count(), 'Home Screen app has its one prompt on Today');
   await page.goto(settings);
   writes.length = 0;
   await button('Hier einschalten').click();
@@ -335,6 +410,19 @@ async page => {
   await look();
   await page.waitForFunction(() => document.title === '(2) Lumen Server');
   assert((await shown()).some(row => row.tag === 'lumen-notification-7'), 'An unread one stays');
+  // The worker was put to sleep before the call ended. An open tab settles the stale ring: it stays as a missed call.
+  await page.evaluate(async () => (await navigator.serviceWorker.ready).showNotification('Lumen: Anna ruft an', {
+    tag: 'lumen-notification-8', requireInteraction: true,
+    data: { id: 8, url: '/?app=chat&meeting=m', ring: true, missed: 'Lumen: Verpasster Anruf von Anna' },
+  }));
+  const eighth = () => page.evaluate(async () => (await (await navigator.serviceWorker.ready).getNotifications({ tag: 'lumen-notification-8' }))
+    .map(n => ({ title: n.title, ring: !!n.data.ring, insists: n.requireInteraction })));
+  assert((await eighth())[0]?.ring, 'No stale ring was shown');
+  await look();
+  for (let turn = 0; turn < 40 && (await eighth())[0]?.ring; turn++) await page.waitForTimeout(100);
+  const settled = JSON.stringify(await eighth());
+  assert(settled === JSON.stringify([{ title: 'Lumen: Verpasster Anruf von Anna', ring: false, insists: false }]), 'Missed call in an open tab: ' + settled);
+  assert((await shown()).some(row => row.tag === 'lumen-notification-7'), 'Other unread notices stay');
   waiting = 0; seen = true;
   await look();
   await page.waitForFunction(async () => document.title === 'Lumen Server' && !(await (await navigator.serviceWorker.getRegistration('/')).getNotifications()).some(n => n.tag === 'lumen-notification-7'));

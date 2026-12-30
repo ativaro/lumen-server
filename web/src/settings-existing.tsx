@@ -1,6 +1,6 @@
 import { Invitation } from "./invitation";
 import { useEffect, useState, type FormEvent } from "react";
-import { KeyRound } from "lucide-react";
+import { KeyRound, Video } from "lucide-react";
 import { api } from "./api";
 import { locale, tr } from "./i18n";
 type Action = (fn: () => Promise<unknown>) => Promise<void>;
@@ -13,6 +13,27 @@ export function AccountInvitations({ action }: { action: Action }) {
       setInvite(await api("/people/invitations", {}));
     })}><KeyRound size={16} />{tr("Einladung erstellen")}</button>
     {invite && <Invitation key={invite.token} token={invite.token} address={invite.main_address} action={action} />}
+  </section>;
+}
+
+/** „Ton und Bild prüfen“: whether both get from this browser into a meeting of this server, and if not what to do.
+ *  LiveKit's library loads on the click. */
+export function MeetingCheck() {
+  // Undefined: not asked. Empty: they come through.
+  const [busy, setBusy] = useState(false), [found, setFound] = useState<string>();
+  async function check() {
+    setBusy(true); setFound(undefined);
+    try {
+      const access = await api<{ url: string; token: string; ports: [number, number] | null }>("/meetings/check", {});
+      setFound(await (await import("./meeting")).reach(access));
+    } catch (e) { setFound((e as Error).message); }
+    finally { setBusy(false); }
+  }
+  return <section className="panel form-panel">
+    <h2>{tr("Besprechungen")}</h2>
+    <p>{tr("Prüft, ob Ton und Bild aus diesem Browser durchkommen. Mikrofon und Kamera braucht es dafür nicht.")}</p>
+    <button className="secondary" disabled={busy} onClick={() => void check()}><Video size={16} aria-hidden="true" />{tr("Ton und Bild prüfen")}</button>
+    <p className={found ? "error" : ""} role="status">{busy ? tr("Wird geprüft …") : found === "" ? tr("Ton und Bild kommen durch.") : found}</p>
   </section>;
 }
 
@@ -46,6 +67,10 @@ export function AccountSecurity({ action }: { action: Action }) {
   useEffect(() => {
     action(read);
   }, []);
+  // Once, when what stands above has its size: „Erste Schritte“ leads to the recovery code, not to the top of the page.
+  useEffect(() => {
+    if (state && location.hash === "#recovery-code") document.getElementById("recovery-code")?.scrollIntoView();
+  }, [!!state]);
   /** Sends the form's fields; the form is emptied once the server has taken them. */
   const send = (then: (data: Record<string, FormDataEntryValue>) => Promise<unknown>) => (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -80,7 +105,7 @@ export function AccountSecurity({ action }: { action: Action }) {
           {changed && <p className="full" role="status">{tr("Passwort geändert. Erzeuge jetzt unten einen neuen Wiederherstellungscode.")}</p>}
         </form>
       </section>
-      <section className="panel form-panel">
+      <section className="panel form-panel" id="recovery-code">
         <h2>{tr("Wiederherstellungscode")}</h2>
         <p>
           {tr("Vergisst du dein Passwort, legst du mit einem solchen Code auf der Anmeldeseite ein neues fest.")}{" "}
@@ -98,7 +123,7 @@ export function AccountSecurity({ action }: { action: Action }) {
           {current}
           {state?.two_factor && <label>
             {tr("Code aus deiner App")}
-            <input name="code" required autoComplete="one-time-code" placeholder={tr("6-stelliger Code oder Wiederherstellungscode")} />
+            <input name="code" required autoComplete="one-time-code" placeholder={tr("Code oder Wiederherstellungscode")} />
           </label>}
           <button className="secondary full">{tr("Code erstellen")}</button>
         </form>

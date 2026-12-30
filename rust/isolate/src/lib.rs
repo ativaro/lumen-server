@@ -298,6 +298,12 @@ pub fn restrict(root: &Path, binary: &Path, scope: &Scope) -> Result<()> {
     limit(Resource::Nofile, 1024, false)
 }
 
+// By path, of Linux 6.13 and 6.17, which Landlock does not see. `libc` does not name them yet.
+const SETXATTRAT: libc::c_long = 463;
+const REMOVEXATTRAT: libc::c_long = 466;
+/// Inode flags, which no helper sets.
+const FILE_SETATTR: libc::c_long = 469;
+
 /// The calls that change a file's mode, owner, times or extended attributes.
 const METADATA: &[libc::c_long] = &[
     libc::SYS_fchmod,
@@ -312,6 +318,8 @@ const METADATA: &[libc::c_long] = &[
     libc::SYS_lremovexattr,
     libc::SYS_fremovexattr,
     libc::SYS_utimensat,
+    SETXATTRAT,
+    REMOVEXATTRAT,
     #[cfg(target_arch = "x86_64")]
     libc::SYS_chmod,
     #[cfg(target_arch = "x86_64")]
@@ -380,6 +388,7 @@ fn filter(
         libc::SYS_msgget,
         libc::SYS_semget,
         libc::SYS_io_uring_setup,
+        FILE_SETATTR,
     ];
     if !metadata {
         denied.extend(METADATA);
@@ -562,6 +571,7 @@ mod tests {
                 .collect::<std::collections::BTreeSet<_>>();
             assert_eq!(freed, METADATA.iter().copied().collect());
             assert!(computer.is_subset(&usual) && computer.contains(&libc::SYS_ptrace));
+            assert!(computer.contains(&FILE_SETATTR));
         }
     }
 

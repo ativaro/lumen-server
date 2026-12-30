@@ -68,8 +68,8 @@ async (page, screenshot) => {
     const look = (button) => button.evaluate(el => { const s = getComputedStyle(el), r = el.getBoundingClientRect(); return { height: r.height, font: s.fontSize, border: s.borderTopWidth, borderColor: s.borderTopColor, background: s.backgroundColor, radius: s.borderTopLeftRadius }; });
     const a = one.allow = await look(allow), b = one.later = await look(later);
     // Reference (docs/lumen-panorama/reference.html, measured in Glas and Mitternacht): its action buttons Speichern, Abbrechen, Senden are
-    // 36.2 px high with 14 px type, line 1.3 and 8px 11px; "Abbrechen" has the line of the theme. A finger: 44.
-    const height = coarse ? 44 : 36;
+    // 36.2 px high with 14 px type, line 1.3 and 8px 11px; "Abbrechen" has the line of the theme. A finger or a phone: 44.
+    const height = coarse || size.width <= 760 ? 44 : 36;
     assert(Math.abs(a.height - height) < 1 && Math.abs(b.height - height) < 1, label + ': the buttons are ' + height + ' px high: ' + JSON.stringify([a, b]));
     assert(a.font === '14px' && b.font === '14px', label + ': 14 px: ' + JSON.stringify([a.font, b.font]));
     assert(b.border === '1px' && b.borderColor !== 'rgba(0, 0, 0, 0)', label + ': "Nicht jetzt" has a line: ' + JSON.stringify(b));

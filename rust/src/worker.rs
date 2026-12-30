@@ -21,6 +21,7 @@ mod devices;
 mod encoder;
 pub(crate) mod jobs;
 mod mail_watch;
+mod photo_search;
 mod storage;
 #[cfg(test)]
 mod tests;
@@ -157,6 +158,7 @@ pub async fn run(arguments: &[String]) -> Result<(), Box<dyn Error>> {
         tokio::spawn(clock::dispatch(shared.clone(), stopped.clone())),
         tokio::spawn(clock::photos(shared.clone(), stopped.clone())),
         tokio::spawn(encoder::supervise(stopped.clone())),
+        tokio::spawn(photo_search::supervise(stopped.clone())),
     ];
     running.extend(jobs::start(&shared, &stopped).await?);
     eprintln!("lumen-backend ready mode=worker places={}", jobs::places());

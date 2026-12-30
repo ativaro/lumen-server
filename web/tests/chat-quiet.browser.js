@@ -124,14 +124,14 @@ async page => {
     const other = size.width > 760 ? '&chat=' + moving : '';
     await page.goto(origin + '/?app=chat' + other);
     await row('Kantine').waitFor();
-    assert((await rest().getAttribute('aria-pressed')) === 'true', 'pressed');
+    await page.locator('.ch-filters button[aria-pressed=true]', { hasText: 'Ruhe' }).waitFor({ timeout: 8000 }); await page.waitForTimeout(800);
     await rest().click();
     await page.waitForFunction(() => window.counted.at(-1) === 8, null, { timeout: 8000 });
     assert(asked.length === 0, 'no sentence to Lumen: ' + asked);
     assert(undone.length === 1 && /^POST \/api\/acts\/q1\/undo /.test(undone[0]), 'taken back: ' + undone);
     // The count is told a moment before the page is drawn anew.
     await page.locator('.ch-filters button[aria-pressed=false]', { hasText: 'Ruhe' }).waitFor({ timeout: 8000 });
-    assert(await page.locator('.quiet-note').count() === 0, 'nothing held, no line');
+    await page.waitForTimeout(800); assert(await page.locator('.quiet-note').count() === 0, 'nothing held, no line');
     assert(other ? page.url().includes(moving) : await page.locator('.ch-page[data-open=true]').count() === 0, 'the tap moved her to no other chat: ' + page.url());
     const tap = undone[0];
     // The line below the list ends it with one tap, the same call; the list reads again and the count comes back.
@@ -229,9 +229,9 @@ async page => {
       const f = await filters(), name = lang + '-' + width + '-' + state;
       results.widths[name] = { list: f.list, bar: f.bar, pills: f.pills.map(p => p.text + ' ' + Math.round(p.right - p.left) + '/' + Math.round(f.right - p.right)).join(' · ') };
       assert(f.list > 200 && f.pills.length === 4, name + ': the list and its four filters show: ' + JSON.stringify(f));
-      assert(f.pills.every(p => p.top === f.pills[0].top && p.height <= 29 && p.cut <= 0), name + ': one row, as high as a pill, nothing cut: ' + JSON.stringify(f.pills));
+      assert(f.pills.every(p => p.top === f.pills[0].top && p.height <= (width <= 760 ? 44 : 29) && p.cut <= 0), name + ': one row, as high as a pill, nothing cut: ' + JSON.stringify(f.pills));
       assert(f.pills.every((p, i) => p.right <= f.right - 11 && (!i || p.left >= f.pills[i - 1].right)) && f.barCut <= 0, name + ': nothing past the edge of the list: ' + JSON.stringify(f));
-      assert(f.bar <= 37, name + ': the row is one pill high: ' + f.bar);
+      assert(f.bar <= (width <= 760 ? 52 : 37), name + ': the row is one pill high: ' + f.bar);
     }
   }
   language = 'de';

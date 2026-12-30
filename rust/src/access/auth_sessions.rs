@@ -651,7 +651,13 @@ pub async fn restore(State(db): State<Database>, request: Request) -> Result<Res
         .get("action")
         .and_then(Value::as_str)
         .ok_or_else(invalid)?;
-    if !matches!(action, "availability" | "list" | "details" | "restore") {
+    // `host_key` reads what a device offers, without a login, for a sheet whose device has a new key. The
+    // shared request refuses the other actions in a cluster; this one the administration needs there.
+    if !matches!(
+        action,
+        "availability" | "host_key" | "list" | "details" | "restore"
+    ) || action == "host_key" && !crate::server_updates::local_installation()
+    {
         return Err(invalid());
     }
     // Serialize acceptance with first account creation. The updater writes

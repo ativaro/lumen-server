@@ -6,9 +6,11 @@ use crate::snapshot::saved_id;
 use std::io::Write;
 pub(crate) mod child;
 use child::Launch;
+mod device;
 mod inventory;
 mod maintenance;
 mod night;
+mod ssh;
 pub(crate) use night::night;
 #[cfg(test)]
 pub(crate) use night::{open_night, save_night};
@@ -66,7 +68,7 @@ enum Action {
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 #[derive(Clone)]
-struct Target {
+struct S3Target {
     endpoint: String,
     region: String,
     bucket: String,
@@ -112,21 +114,9 @@ fn server_key(value: &str) -> Result<()> {
 }
 
 fn origin(address: &str) -> Result<String> {
-    let url = reqwest::Url::parse(address).ok().context(BAD)?;
-    ensure!(
-        matches!(url.scheme(), "http" | "https")
-            && url.has_host()
-            && url.username().is_empty()
-            && url.password().is_none()
-            && url.path() == "/"
-            && url.query().is_none()
-            && url.fragment().is_none()
-            && !address.contains(['@', '\\'])
-            && !address.chars().any(char::is_whitespace),
-        BAD
-    );
-    Ok(url.origin().ascii_serialization())
+    crate::s3_origin::origin(address).context(BAD)
 }
+
 fn nonce() -> Result<String> {
     let mut bytes = [0u8; 32];
     SystemRandom::new()
@@ -136,7 +126,103 @@ fn nonce() -> Result<String> {
     Ok(bytes.iter().map(|v| format!("{v:02x}")).collect())
 }
 
+// Untagged to keep existing sheets, sealed credentials and requests byte-compatible.
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(untagged)]
+enum Target {
+    S3(S3Target),
+    Device(device::Device),
+}
+
+impl Sheet {
+    fn export(&self) -> Result<Value> {
+        let mut sheet = serde_json::to_value(self)?;
+        if matches!(self.target, Target::Device(_)) {
+            sheet["target"]
+                .as_object_mut()
+                .context(BAD)?
+                .remove("secret");
+        }
+        Ok(sheet)
+    }
+}
+
 impl Target {
+    fn format(&self) -> u32 {
+        match self {
+            Self::S3(_) => 1,
+            Self::Device(_) => 2,
+        }
+    }
+    fn extension(&self) -> &'static str {
+        match self {
+            Self::S3(_) => "json",
+            Self::Device(d) => d.extension(),
+        }
+    }
+    fn credentials(&mut self, access: String, secret: String) {
+        match self {
+            Self::Device(d) => {
+                d.access = access;
+                d.secret = secret;
+            }
+            Self::S3(target) => {
+                target.access = access;
+                target.secret = secret;
+            }
+        }
+    }
+
+    fn location(&self) -> Result<String> {
+        match self {
+            Self::S3(target) => target.location(),
+            Self::Device(d) => Ok(format!("rclone:{}", d.remote()?)),
+        }
+    }
+
+    fn command(&self, cmd: &mut Command, pass: &str) {
+        match self {
+            Self::Device(d) => {
+                d.environment(cmd, pass);
+                cmd.args([
+                    "-o",
+                    &format!("rclone.program={}", device::program()),
+                    "-o",
+                    "rclone.args=serve restic --stdio",
+                ]);
+            }
+            Self::S3(target) => {
+                cmd.env("AWS_ACCESS_KEY_ID", &target.access)
+                    .env("AWS_SECRET_ACCESS_KEY", &target.secret)
+                    .args([
+                        "-o",
+                        "s3.bucket-lookup=path",
+                        "-o",
+                        &format!("s3.region={}", target.region),
+                    ]);
+            }
+        }
+    }
+
+    fn allocate(&mut self) -> Result<()> {
+        let target = match self {
+            Self::Device(d) => {
+                d.prefix = d.below(&nonce()?);
+                return Ok(());
+            }
+            Self::S3(t) => t,
+        };
+        let prefix = target.prefix.trim_matches('/');
+        target.prefix = if prefix.is_empty() {
+            nonce()?
+        } else {
+            format!("{prefix}/{}", nonce()?)
+        };
+        Ok(())
+    }
+}
+
+impl S3Target {
     fn location(&self) -> Result<String> {
         let safe = |v: &str| !v.trim().is_empty() && !v.chars().any(char::is_control);
         ensure!(
@@ -217,21 +303,22 @@ fn parts(rows: &[Value], host: &str, id: &str) -> Result<BTreeMap<String, String
 
 // The updater image supplies a private tmpfs. Only restic and its children inherit
 // the credentials. Never forward its diagnostics (which can contain the S3 URL).
-struct S3<'a> {
+struct ResticRepo<'a> {
     runtime: &'a Runtime,
     sheet: &'a Sheet,
     location: String,
+    pass: String,
     password: PathBuf,
     night: Option<String>,
     /// How long a run reads from external storage before its stand is due.
     patience: Duration,
 }
-impl Drop for S3<'_> {
+impl Drop for ResticRepo<'_> {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.password);
     }
 }
-impl<'a> S3<'a> {
+impl<'a> ResticRepo<'a> {
     fn notes(&self) -> PathBuf {
         if self.runtime.in_night_pod() {
             self.runtime.root.join("app/server-updates")
@@ -254,13 +341,17 @@ impl<'a> S3<'a> {
     }
 
     fn new(runtime: &'a Runtime, sheet: &'a Sheet) -> Result<Self> {
-        ensure!(sheet.format == 1, BAD);
+        ensure!(sheet.format == sheet.target.format(), BAD);
         validate_id(&sheet.key)?;
         validate_id(sheet.host.strip_prefix("lumen-").context(BAD)?)?;
         let repo = Self {
             runtime,
             sheet,
             location: sheet.target.location()?,
+            pass: match &sheet.target {
+                Target::S3(_) => String::new(),
+                Target::Device(d) => d.password()?,
+            },
             night: None,
             // twelve hours, so a nightly stand stays younger than the default warning of 36; a setting in
             // `.env` like the work folder's, if a line should ever need another figure.
@@ -292,24 +383,15 @@ impl<'a> S3<'a> {
     }
 
     fn command(&self, args: &[&str]) -> Command {
-        let target = &self.sheet.target;
         let mut cmd = Command::new("restic");
         self.runtime
             .backup_environment(&mut cmd)
-            .env("AWS_ACCESS_KEY_ID", &target.access)
-            .env("AWS_SECRET_ACCESS_KEY", &target.secret)
             .env("RESTIC_PROGRESS_FPS", "1")
             .env("RESTIC_REPOSITORY", &self.location)
             .env("RESTIC_PASSWORD_FILE", &self.password)
-            .args([
-                "--no-cache",
-                "--json",
-                "-o",
-                "s3.bucket-lookup=path",
-                "-o",
-                &format!("s3.region={}", target.region),
-            ])
-            .args(args);
+            .args(["--no-cache", "--json"]);
+        self.sheet.target.command(&mut cmd, &self.pass);
+        cmd.args(args);
         cmd
     }
 
@@ -397,10 +479,16 @@ impl<'a> S3<'a> {
         };
         let errors = async move {
             let mut allowed = inventory::SourceErrors::default();
+            let mut cause = None;
             while let Some(line) = stderr.next_line().await? {
-                allowed.push(&self.runtime.root, &line);
+                // rclone speaks of the line to the device, never of a source file.
+                if line.starts_with("rclone: ") {
+                    cause = device::error(&line).or(cause);
+                } else {
+                    allowed.push(&self.runtime.root, &line);
+                }
             }
-            Ok::<_, anyhow::Error>(allowed.vanished())
+            Ok::<_, anyhow::Error>((allowed.vanished(), cause))
         };
         let summary = async {
             let mut id = None;
@@ -435,21 +523,25 @@ impl<'a> S3<'a> {
                     size = row["total_bytes_processed"].as_u64().unwrap_or(0);
                 }
             }
-            Ok::<_, anyhow::Error>((id.context("Sicherungsnachweis fehlt.")?, size))
+            Ok::<_, anyhow::Error>((id, size))
         };
-        let ((), vanished, saved) = tokio::try_join!(write, errors, summary)?;
-        self.known(|ids| {
-            ids.insert(saved.0.clone());
-        })?;
+        let ((), (vanished, cause), (id, size)) = tokio::try_join!(write, errors, summary)?;
+        if let Some(id) = &id {
+            self.known(|ids| {
+                ids.insert(id.clone());
+            })?;
+        }
         let status = child.wait().await?;
-        ensure!(
-            status.success()
-                || (status.code() == Some(3)
-                    && vanished
-                    && matches!(part.as_str(), "part:before" | "part:after")),
-            "Lesefehler bei der Serversicherung."
-        );
-        Ok(saved)
+        let saved = status.success()
+            || (status.code() == Some(3)
+                && vanished
+                && matches!(part.as_str(), "part:before" | "part:after"));
+        if let Some(cause) = cause.filter(|_| !saved) {
+            bail!(cause)
+        }
+        let id = id.context("Sicherungsnachweis fehlt.")?;
+        ensure!(saved, "Lesefehler bei der Serversicherung.");
+        Ok((id, size))
     }
 
     async fn configuration(&self, id: &str) -> Result<Configuration> {
@@ -706,7 +798,7 @@ impl<'a> S3<'a> {
         Ok(json!({"id":id,"missing":config.missing,"left":left}))
     }
 }
-impl Repository for S3<'_> {
+impl Repository for ResticRepo<'_> {
     async fn restic(&self, args: &[&str]) -> Result<String> {
         if args != ["unlock"]
             && !matches!(
@@ -718,14 +810,15 @@ impl Repository for S3<'_> {
         }
         let mut command = self.command(args);
         command.stdout(Stdio::piped());
-        if args.first() == Some(&"restore") {
+        if args.first() == Some(&"restore") || !self.pass.is_empty() {
             command.stderr(Stdio::piped());
         }
-        let out = match command.start_for(self.runtime)?.capture().await {
+        let mut child = command.start_for(self.runtime)?;
+        child.ends_at_error = args.first() == Some(&"restore");
+        let out = match child.capture().await {
             Err(e) if e.downcast_ref::<&str>() == Some(&LOCKED) => return Err(e),
-            result => {
-                result.with_context(|| format!("S3-Sicherung fehlgeschlagen bei {}.", args[0]))?
-            }
+            result => result
+                .with_context(|| format!("Serversicherung fehlgeschlagen bei {}.", args[0]))?,
         };
         String::from_utf8(out).ok().context(DIFFERENT)
     }
@@ -939,15 +1032,10 @@ impl Runtime {
         Ok(serde_json::from_str(&result)?)
     }
     async fn init_backup(&self, mut target: Target) -> Result<Sheet> {
-        let prefix = target.prefix.trim_matches('/');
-        target.prefix = if prefix.is_empty() {
-            nonce()?
-        } else {
-            format!("{prefix}/{}", nonce()?)
-        };
+        target.allocate()?;
         let (host, key) = self.backup_identity()?;
         let mut sheet = Sheet {
-            format: 1,
+            format: target.format(),
             target,
             host,
             key,
@@ -956,7 +1044,7 @@ impl Runtime {
             repository: String::new(),
         };
         sheet.repository = {
-            let repo = S3::new(self, &sheet)?;
+            let repo = ResticRepo::new(self, &sheet)?;
             repo.restic(&["init"]).await?;
             repo.identity().await?
         };
@@ -996,12 +1084,12 @@ pub(crate) async fn run(root: PathBuf, input: &[u8]) -> Result<Value> {
     match action {
         Action::Init { target } => {
             let sheet = rt.init_backup(target).await?;
-            if sheet.target.endpoint.starts_with("http://") {
+            if matches!(&sheet.target,Target::S3(s3) if s3.endpoint.starts_with("http://")) {
                 eprintln!(
                     "Die Sicherung ist verschlüsselt, die HTTP-Verbindung zum Speicher ist ungeschützt."
                 );
             }
-            Ok(serde_json::to_value(sheet)?)
+            sheet.export()
         }
         Action::Cancel => rt.cancel_restore().await,
         Action::Due => {
@@ -1009,10 +1097,10 @@ pub(crate) async fn run(root: PathBuf, input: &[u8]) -> Result<Value> {
             Arc::new(rt).once().await
         }
         Action::Restore { sheet, id } => rt.restore_selected(&sheet, &id).await,
-        Action::List { ref sheet } => S3::open(&rt, sheet).await?.stands().await,
+        Action::List { ref sheet } => ResticRepo::open(&rt, sheet).await?.stands().await,
         Action::Save { ref sheet } => {
             rt.check_sheet(sheet)?;
-            S3::open(&rt, sheet).await?.save_server(false).await
+            ResticRepo::open(&rt, sheet).await?.save_server(false).await
         }
     }
 }
@@ -1059,6 +1147,151 @@ pub(super) mod tests {
         signed
     }
 
+    #[test]
+    fn legacy_sheet_and_s3_arguments_are_stable() {
+        let (rt, sheet) = schedule::tests::fixture("legacy-sheet");
+        let original = json!({"endpoint":"http://local","bucket":"test","prefix":"ours","access":"a","secret":"s","region":"local"});
+        assert!(matches!(sheet.target, Target::S3(_)));
+        assert_eq!(serde_json::to_value(&sheet).unwrap()["target"], original);
+        let repo = ResticRepo::new(&rt, &sheet).unwrap();
+        let command = repo.command(&["snapshots"]);
+        let cmd = command.as_std();
+        assert!(cmd.get_args().eq([
+            "--no-cache",
+            "--json",
+            "-o",
+            "s3.bucket-lookup=path",
+            "-o",
+            "s3.region=local",
+            "snapshots"
+        ]));
+        for (name, value) in [
+            ("RESTIC_REPOSITORY", "s3:http://local/test/ours"),
+            ("AWS_ACCESS_KEY_ID", "a"),
+            ("AWS_SECRET_ACCESS_KEY", "s"),
+        ] {
+            assert!(
+                cmd.get_envs()
+                    .any(|(k, v)| k == name && v == Some(value.as_ref()))
+            );
+        }
+        fs::remove_dir_all(&rt.root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn sftp_probe_pins_before_login_and_sheet_has_no_password() {
+        let Some(address) = std::env::var_os("LUMEN_TEST_SFTP") else {
+            return;
+        };
+        let (address, port) = address.to_str().unwrap().rsplit_once(':').unwrap();
+        let port = port.parse::<u16>().unwrap();
+        let (mut rt, _) = schedule::tests::fixture("sftp-sheet");
+        let restic = std::env::var("LUMEN_TEST_RESTIC").unwrap();
+        fs::remove_file(rt.root.join("restic")).unwrap();
+        std::os::unix::fs::symlink(restic, rt.root.join("restic")).unwrap();
+        Arc::get_mut(&mut rt).unwrap().minute = Duration::from_secs(60);
+        let _ = installed(Arc::get_mut(&mut rt).unwrap(), 1);
+        let pin = rt
+            .browser_backup(json!({"action":"host_key","address":address,"port":port}))
+            .await;
+        assert_eq!(pin["ok"], true, "{pin}");
+        let mut target = json!({"kind":"sftp","address":address,"port":port,"prefix":"/","access":"fixture","secret":" synthetic access ","host_key":pin["data"]["host_key"],"fingerprint":pin["data"]["fingerprint"]});
+        let check = |t: Value| rt.browser_backup(json!({"action":"check","target":t}));
+        let result = check(target.clone()).await;
+        assert_eq!(result["data"]["checked"], true, "{result}");
+        let sheet = rt
+            .init_backup(serde_json::from_value(target.clone()).unwrap())
+            .await
+            .unwrap();
+        let exported = sheet.export().unwrap();
+        assert_eq!(exported["format"], 2);
+        assert!(exported["target"].get("secret").is_none());
+        assert!(!exported.to_string().contains("synthetic"));
+        assert!(
+            exported["target"]["prefix"]
+                .as_str()
+                .unwrap()
+                .starts_with('/')
+        );
+        assert!(
+            ResticRepo::open(&rt, &sheet)
+                .await
+                .unwrap()
+                .stands()
+                .await
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+        target["prefix"] = json!("gone");
+        assert_eq!(check(target.clone()).await["error"], device::MISSING);
+        target["prefix"] = json!("");
+        target["secret"] = json!("wrong");
+        assert_eq!(check(target.clone()).await["error"], device::LOGIN);
+        let wrong = format!(
+            "ssh-ed25519 {}",
+            BASE64_STANDARD
+                .encode([b"\0\0\0\x0bssh-ed25519\0\0\0\x20".as_slice(), &[2; 32]].concat())
+        );
+        target["host_key"] = json!(wrong);
+        target["fingerprint"] = json!(lumen_ssh_host_key::fingerprint(&wrong));
+        assert_eq!(check(target).await["error"], device::KEY);
+        fs::remove_dir_all(&rt.root).unwrap();
+    }
+    // restic repeats what a lost line interrupted: what rclone says on the way ends no run, and only names the cause of
+    // one that restic gives up.
+    #[tokio::test]
+    async fn what_rclone_says_ends_a_run_only_when_restic_fails() {
+        let (rt, sheet) = schedule::tests::fixture("lost-line");
+        let repo = ResticRepo::new(&rt, &sheet).unwrap();
+        let said = "echo 'rclone: 2026/01/01 ERROR : index/x: connection lost' >&2\nsleep 0.2";
+        let restic = |end: String| {
+            fs::write(
+                rt.root.join("restic"),
+                format!("#!/bin/sh\n{said}\n{end}\n"),
+            )
+            .unwrap()
+        };
+        restic(format!(
+            r#"echo '{{"message_type":"summary","snapshot_id":"{}"}}'"#,
+            "b".repeat(64)
+        ));
+        repo.restic(&["restore", "latest"]).await.unwrap();
+        repo.backup("run:x", "db", &["x"], None).await.unwrap();
+        for end in [
+            "exit 1",
+            r#"echo '{"message_type":"error"}' >&2; sleep 0.2; exit 1"#,
+        ] {
+            restic(end.into());
+            for error in [
+                repo.restic(&["restore", "latest"]).await.unwrap_err(),
+                repo.backup("run:x", "db", &["x"], None).await.unwrap_err(),
+            ] {
+                assert_eq!(
+                    error.downcast_ref::<&str>(),
+                    Some(&device::OFFLINE),
+                    "{error:#}"
+                );
+            }
+        }
+        // rclone's notice on every start is no error of a source file: one that vanished while it was saved stays that.
+        let file = rt.root.join("app/gone");
+        let row = json!({"message_type":"error","item":file,
+            "error":{"message":format!("lstat {}: no such file or directory", file.display())}});
+        let notice = r#"rclone: 2026/01/01 NOTICE: Config file "/x" not found - using defaults"#;
+        fs::write(
+            rt.root.join("restic"),
+            format!(
+                "#!/bin/sh\necho '{notice}' >&2\necho '{row}' >&2\necho '{{\"message_type\":\"summary\",\"snapshot_id\":\"{}\"}}'\nexit 3\n",
+                "c".repeat(64)
+            ),
+        )
+        .unwrap();
+        repo.backup("run:x", "before", &["x"], None).await.unwrap();
+        fs::remove_dir_all(&rt.root).unwrap();
+    }
+
     // A rehearsal with a gap runs every night and reads only what the save has not proven; the weekly one reads all.
     #[test]
     fn only_a_rehearsal_with_a_gap_skips_proven_histories() {
@@ -1068,7 +1301,7 @@ pub(super) mod tests {
             .backup_dir()
             .join(format!("{}.histories", sheet.repository));
         fs::write(note, r#"{"app/engines/u/history":1}"#).unwrap();
-        let repo = S3::new(&rt, &sheet).unwrap();
+        let repo = ResticRepo::new(&rt, &sheet).unwrap();
         assert!(repo.known_histories(false).is_empty());
         assert_eq!(repo.known_histories(true).len(), 1);
         fs::remove_dir_all(&rt.root).unwrap();
@@ -1104,12 +1337,16 @@ pub(super) mod tests {
             .collect();
         fs::write(rt.root.join("rows"), json!(rows).to_string()).unwrap();
         // Without this server's own proof no snapshot can be judged, so none is called newer.
-        let repo = S3::new(&rt, &sheet).unwrap();
+        let repo = ResticRepo::new(&rt, &sheet).unwrap();
         assert_eq!(repo.stands().await.unwrap_err().to_string(), VERSION);
         drop(repo);
         let _ = installed(Arc::get_mut(&mut rt).unwrap(), 8);
         fs::write(rt.root.join("calls"), "").unwrap();
-        let list = S3::new(&rt, &sheet).unwrap().stands().await.unwrap();
+        let list = ResticRepo::new(&rt, &sheet)
+            .unwrap()
+            .stands()
+            .await
+            .unwrap();
         assert_eq!(
             fs::read_to_string(rt.root.join("calls")).unwrap(),
             "snapshots\n"
@@ -1149,7 +1386,7 @@ pub(super) mod tests {
             fs::write(rt.root.join(file), content).unwrap();
         }
         // An incomplete installation must be rejected before transferring the key seed.
-        let repo = S3::new(&rt, &sheet).unwrap();
+        let repo = ResticRepo::new(&rt, &sheet).unwrap();
         assert!(repo.save_server(false).await.is_err());
         assert!(!rt.root.join("calls").exists());
         let marker = rt.root.join(".lumen-install.json");
@@ -1182,12 +1419,23 @@ pub(super) mod tests {
     fn local_http_is_allowed_but_credentials_and_paths_are_not() {
         assert_eq!(origin("http://nas:9000/").unwrap(), "http://nas:9000");
         assert_eq!(origin("https://s3.test").unwrap(), "https://s3.test");
+        assert_eq!(origin("HTTPS://NAS:443/").unwrap(), "https://nas");
+        assert_eq!(origin("http://[::1]:9000/").unwrap(), "http://[::1]:9000");
         for s in [
             "http://user@host",
             "https://name:p@host",
             "file:///tmp",
             "http://host/bucket",
             "https://host?secret",
+            "https://host/bucket/..",
+            "https:///missing",
+            "https://host/%2e",
+            "http://host:invalid",
+            "https://host:",
+            "https:host://other",
+            "http:user:password@host://other",
+            "https:host?query://other",
+            "https:/path://host",
         ] {
             assert!(origin(s).is_err());
         }

@@ -9,7 +9,7 @@ import time
 import urllib.request
 
 # dlib's two files are read by lumen-photo-ai, which pins the same checksums (rust/photo-ai/src/main.rs).
-# SigLIP 2 text weights and tokenizer are only used by the build-time prepare command.
+# The full text weights are build inputs for shrink and for preparing the frozen category prompts.
 MODEL_FILES = {
     "shape_predictor_5_face_landmarks.dat": "c4b1e9804792707d3a405c2c16a80a20269e6675021f64a41d30fffafbc41888",
     "dlib_face_recognition_resnet_model_v1.dat": "55533b28a95800a551ba546ba62fe69625c7e95a7061c338adffead08719da30",
@@ -66,12 +66,10 @@ def download(url, target, size, attempts=5, pause=time.sleep):
     raise ValueError(message)
 
 
-def fetch(destination, *, prepare=False):
+def fetch(destination):
     root = Path(destination)
     root.mkdir(parents=True, exist_ok=True)
     for name, (url, size, unpacked) in SOURCES.items():
-        if name in ("text_model.onnx", "tokenizer.json") and not prepare:
-            continue
         path = root / name
         if (
             path.exists()
@@ -98,7 +96,5 @@ if __name__ == "__main__":
     import argparse
 
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("destination", nargs="?", default="/opt/photo-models")
-    parser.add_argument("--prepare", action="store_true", help="also fetch the text model and tokenizer to regenerate prompt vectors")
-    args = parser.parse_args()
-    fetch(args.destination, prepare=args.prepare)
+    parser.add_argument("destination", help="Build inputs, including the full 1,129,469,657-byte text model")
+    fetch(parser.parse_args().destination)

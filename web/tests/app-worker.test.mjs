@@ -18,12 +18,18 @@ const indexedDB={open(name,version){
   transaction.objectStore=()=>({get:key=>answer(kept.get(key)),put:(value,key)=>{if(!full)kept.set(key,value);setTimeout(()=>full?transaction.onabort():transaction.oncomplete());}});
   return transaction;}});
 }};
+const calls=new Map(),streams=new Set();
+class EventSource {
+ constructor(url){assert.equal(url,'/api/events/stream?tail=true');streams.add(this);queueMicrotask(()=>this.onopen?.());}
+ close(){streams.delete(this);}
+}
 const fetch=async(request,options)=>{
+ if(typeof request==='string'&&request.startsWith('/api/notifications/')&&calls.has(request))return Response.json(calls.get(request));
  if(offline)throw new TypeError('offline');
  if(request==='/api/notifications/count')return counted?Response.json(counted):Response.json({detail:'Bitte anmelden.'},{status:401});
  // „Später“ on a call: the page's own request, with her session and its proof against forgery.
  if(request==='/api/me')return expired?Response.json({detail:'Bitte anmelden.'},{status:401}):Response.json({user:{csrf:'proof'}});
- if(typeof request==='string'&&request.startsWith('/api/meetings/')){posted.push([request,options.method,options.headers['X-Lumen-CSRF']]);return new Response('{}');}
+ if(typeof request==='string'&&request.startsWith('/api/meetings/')){posted.push([request,options.method,options.headers['X-Lumen-CSRF'],options.body]);return new Response('{}');}
  if(typeof request!=='string')return proxy?new Response('bad gateway',{status:502}):new Response('from the server');
  assert.equal(options.credentials,'omit');fetched.push(request);
  if(request==='/app-assets.json')return Response.json({'index.html':{file:evil?'api/me':'assets/main-2.js',css:['assets/main-2.css'],imports:['_chat.js']},'_chat.js':{file:'assets/chat-2.js',assets:['assets/font-2.woff2']}});
@@ -34,8 +40,8 @@ const fetch=async(request,options)=>{
 let open=[];const shown=[],opened=[],told=[],posted=[];
 const view=(path,focused,shows)=>({url:origin+path,focused,focus:async()=>void told.push('focus '+path),
  postMessage:(value,ports)=>value.lumen==='shows'?shows&&ports[0].postMessage({in:true,...shows}):void told.push(value)});
-vm.runInNewContext(code,{Set,Error,URL,Response,Promise,setTimeout,clearTimeout,fetch,MessageChannel,indexedDB,
- self:{navigator:{setAppBadge:async number=>void badges.push(number)},location:{origin},addEventListener:(name,fn)=>handlers[name]=fn,registration:{showNotification:async(title,options)=>void shown.push({title,...options})},clients:{matchAll:async()=>open,openWindow:async url=>void opened.push(url)}},
+vm.runInNewContext(code,{EventSource,Set,Error,URL,Response,Promise,setTimeout,clearTimeout,fetch,MessageChannel,indexedDB,
+ self:{navigator:{setAppBadge:async number=>void badges.push(number)},location:{origin},addEventListener:(name,fn)=>handlers[name]=fn,registration:{getNotifications:async({tag})=>shown.filter(row=>row.tag===tag&&row.close),showNotification:async(title,options)=>void shown.push({title,...options,close(){this.closed=true;}})},clients:{matchAll:async()=>open,openWindow:async url=>void opened.push(url)}},
  caches:{open:async()=>store,match:async value=>store.match(value),delete:async name=>void dropped.push(name)}});
 
 async function prepare(loaded=[]){let pending,reply;handlers.message({data:{prepare:loaded},source:{url:origin+'/'},ports:[{postMessage:value=>reply=value}],waitUntil:value=>pending=value});await pending;return reply.ok;}
@@ -86,8 +92,10 @@ open=[view('/?app=conversations',true,{chat:'',task:'t1'})];assert.equal(await p
 // A call: any window she is in rings itself. Without one the notice stays until she taps it.
 const call={...chat,tag:'lumen-notification-8',url:'/?app=chat&chat=c1&meeting=m1',ring:true};
 open=[view('/?app=files',true,{})];assert.equal(await push(call),false);
-open=[view('/?app=files',false,{})];const actions=[{action:'accept',title:'Annehmen'},{action:'later',title:'Später'}];
+open=[view('/?app=files',false,{})];const actions=[{action:'accept',title:'Annehmen'},{action:'decline',title:'Ablehnen'}];
 assert.equal(await push({...call,actions}),true);assert.equal(shown.at(-1).requireInteraction,true);assert.deepEqual(JSON.parse(JSON.stringify(shown.at(-1).actions)),actions);
+const groupActions=[{action:'accept',title:'Annehmen'},{action:'later',title:'Später'}];
+assert.equal(await push({...call,actions:groupActions}),true);assert.deepEqual(JSON.parse(JSON.stringify(shown.at(-1).actions)),groupActions);
 // The sign-in mask rings for nobody, and an old tab does not say: there the call is shown.
 open=[view('/?app=chat',true,{in:false})];assert.equal(await push(call),true,'signed out');
 open=[view('/?app=chat',true)];assert.equal(await push(call),true,'an old tab');
@@ -105,15 +113,44 @@ for(const stale of [view('/?app=files',true),view('/?app=files',true,{in:false})
 open=[view('/?app=files',true),view('/?app=home',false,{})];told.length=0;opened.length=0;await click(chat.url);
 assert.deepEqual([told[0],opened.length],['focus /?app=home',0],'the window that answers');
 told.length=0;opened.length=0;await click('https://elsewhere.test/x');assert.deepEqual([told.length,opened.length],[0,0],'never another site');
-// „Später“ ends the ringing and opens nothing; „Annehmen“ opens like a click.
+// „Ablehnen“ ends the ringing, says no and opens nothing; „Annehmen“ opens the call to go straight in.
 async function act(action,url){let pending;handlers.notificationclick({action,notification:{data:{url},close:()=>{}},waitUntil:value=>pending=value});await pending;}
-offline=false;open=[];opened.length=0;await act('later',call.url);assert.deepEqual(posted,[['/api/meetings/m1/later','POST','proof']]);assert.equal(opened.length,0);
-await act('accept',call.url);assert.deepEqual(opened,[origin+call.url]);
-// Signed out by now, „Später“ can end nothing: Lumen opens and she sees why.
+offline=false;open=[];opened.length=0;await act('decline',call.url);assert.deepEqual(posted,[['/api/meetings/m1/later','POST','proof','{"declined":true}']]);assert.equal(opened.length,0);
+await act('accept',call.url);assert.deepEqual(opened,[origin+call.url+'&accept=1']);
+// A group: „Später“ only stops the ringing. „Annehmen“ goes straight in too.
+posted.length=0;opened.length=0;await act('later',call.url);assert.deepEqual(posted,[['/api/meetings/m1/later','POST','proof','{}']]);assert.equal(opened.length,0);
+await act('accept',call.url);assert.deepEqual(opened,[origin+call.url+'&accept=1']);
 expired=true;posted.length=0;opened.length=0;await act('later',call.url);assert.deepEqual([posted,opened],[[],[origin+call.url]]);
+// Signed out by now, „Ablehnen“ can say nothing: Lumen opens and she sees why.
+expired=true;posted.length=0;opened.length=0;await act('decline',call.url);assert.deepEqual([posted,opened],[[],[origin+call.url]]);
 // A push sets the number on the icon. Without a count (signed out) the number stays as it is and the Mitteilung comes.
 offline=false;open=[];badges.length=0;assert.equal(await push(chat),true);assert.deepEqual(badges,[3]);
 counted=null;assert.equal(await push(chat),true);assert.deepEqual(badges,[3]);
+
+// Even without an open tab, the worker follows an actual ring through its end. The missed entry stays unread.
+offline=false;open=[];
+for(const [id,finish] of [[11,{read:true,resolved:true}],[12,{read:true}],[13,{origin:{ring_left:0}}]]){
+ const path='/api/notifications/'+id,tag='lumen-notification-'+id;
+ calls.set(path,{id,read:false,origin:{meeting:'m1',ring_left:45}});
+ const sent=push({...call,id,tag,missed:'Lumen: Verpasster Anruf von Anna'});
+ await new Promise(done=>setImmediate(done));
+ const ring=shown.at(-1),before=shown.length;
+ assert.equal(ring.tag,tag);
+ assert.ok(!ring.closed);
+ calls.set(path,{...calls.get(path),...finish});
+ for(const stream of streams)stream.onmessage({data:JSON.stringify({kind:'notification.changed',payload:{id}})});
+ await sent;
+ if(id===13){
+  // Unread and over: it stays as a missed call, under the same tag, without ringing and buttons.
+  const left=shown.at(-1);
+  assert.equal(shown.length,before+1,'the missed call went from the screen');
+  assert.deepEqual([left.title,left.tag,left.silent,left.data.id,left.data.ring],['Lumen: Verpasster Anruf von Anna',tag,true,13,undefined]);
+  assert.ok(!left.requireInteraction&&!left.actions&&!left.renotify);
+ }else{assert.ok(ring.closed,'an answered call stayed on screen');assert.equal(shown.length,before);}
+ assert.equal(streams.size,0);
+}
+assert.equal(calls.get('/api/notifications/13').read,false);
+assert.ok(!shown.find(row=>row.tag===chat.tag).closed);
 
 // What another app shares: kept on the device for the page to ask where it goes.
 async function share(fields,{referrer='',destination='document'}={}){

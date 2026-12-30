@@ -332,15 +332,50 @@ impl Database {
         // Her own sign-in, as `task_create::mark` has it, is a phone; the token of a paired computer
         // (`Device::Paired`) is not: nobody watches that call, and the one rule of such a run decides.
         let watched = matches!(session.device, Device::Mobile(_));
+        let request = RequestTransaction {
+            session,
+            transaction: tx,
+            automation_origin: vec![],
+            tool_scope: None,
+            closed: Default::default(),
+            _held: Default::default(),
+        };
+        Self::reader(request, destination, name, arguments, watched).await
+    }
+
+    /// A worker's proof is the still-pending look, never a device or a destination supplied by the script.
+    pub(crate) async fn routine_reader(
+        &self,
+        routine: Uuid,
+        look: Uuid,
+        name: String,
+        arguments: Value,
+    ) -> Result<ToolCall, ApiError> {
+        if !crate::tool_contract::local_read(&name, &arguments) {
+            return Err(Error::Scope.into());
+        }
+        let actor: Uuid = sqlx::query_scalar(
+            "SELECT user_id FROM routines WHERE id=$1 AND check_pending->>'id'=$2",
+        )
+        .bind(routine)
+        .bind(look.to_string())
+        .fetch_optional(&self.pool)
+        .await?
+        .ok_or(ROUTINE_MOVED)?;
+        let mut request = self.mcp_actor(actor).await?;
+        let destination = request.look_authority(routine, look, Some(&name)).await?;
+        Self::reader(request, destination, name, arguments, false).await
+    }
+
+    async fn reader(
+        request: RequestTransaction,
+        destination: String,
+        name: String,
+        arguments: Value,
+        watched: bool,
+    ) -> Result<ToolCall, ApiError> {
         let mut call = ToolCall {
-            request: RequestTransaction {
-                session,
-                transaction: tx,
-                automation_origin: vec![],
-                tool_scope: None,
-                closed: Default::default(),
-                _held: Default::default(),
-            },
+            request,
             name,
             arguments,
             destination,
@@ -970,6 +1005,61 @@ async fn assembled(
         ));
     }
     Ok(call)
+}
+
+impl RequestTransaction {
+    pub(crate) fn may_show_reads(&self, names: &Value) -> bool {
+        let held = |area: &str| self.session.capabilities.iter().any(|v| v == area);
+        names.as_object().is_none_or(|names| {
+            names.keys().all(|name| {
+                let Ok((cap, _, areas)) = specification(name) else {
+                    return false;
+                };
+                match self.session.device {
+                    Device::Mobile(_) => !areas.is_empty() && areas.iter().all(|a| held(a)),
+                    Device::Paired(_) => crate::tool_contract::grants(name, cap)
+                        .iter()
+                        .any(|a| held(a)),
+                    _ => true,
+                }
+            })
+        })
+    }
+    /// Lock and derive exactly the destination and device a start here would have. A phone
+    /// that commissioned the wake cannot enlarge its grants by having a script read for it.
+    pub(crate) async fn look_authority(
+        &mut self,
+        routine: Uuid,
+        look: Uuid,
+        tool: Option<&str>,
+    ) -> Result<String, ApiError> {
+        let source:Option<Uuid>=sqlx::query_scalar("SELECT wake_conversation FROM routines WHERE id=$1 AND user_id=lumen_uid() AND check_rule IS NOT NULL AND check_pending->>'id'=$2 AND check_pending->>'revision'=revision::text AND (enabled OR check_pending ? 'hand') AND (ended IS NULL OR check_pending ? 'post') FOR SHARE")
+            .bind(routine).bind(look.to_string()).fetch_optional(self.connection()).await?.ok_or(ROUTINE_MOVED)?;
+        if !crate::own_computer::hers_unwatched(self, routine).await? {
+            return Err(Error::Scope.into());
+        }
+        let device = if let Some(conversation) = source {
+            if crate::project_chat::shared(self, conversation).await? {
+                return Err(Error::Scope.into());
+            }
+            self.woken_project(conversation).await?;
+            if let Some(id) = crate::wake::held_to(self, conversation).await? {
+                Some(id)
+            } else {
+                sqlx::query_scalar("SELECT tool_device_id FROM tasks WHERE id=$1 AND asked AND watched AND tool_device_id IS NOT NULL")
+                    .bind(conversation).fetch_optional(self.connection()).await?
+            }
+        } else {
+            None
+        };
+        let row=sqlx::query("SELECT data_owner::text AS destination,id AS routine_id,revision AS routine_revision,check_pending ? 'hand' AS manual_run,$2::uuid AS tool_device_id FROM routines WHERE id=$1")
+            .bind(routine).bind(device).fetch_one(self.connection()).await?;
+        // A wake also needs its device and its task area when the command calls no tools.
+        if let Some(name) = tool.or(device.map(|_| "lumen_wake")) {
+            task_authority(&mut self.transaction, &row, &mut self.session, name).await?;
+        }
+        Ok(row.try_get("destination")?)
+    }
 }
 
 /// What a task run must still hold to use `tool`: an open routine (that of its root: a subtask holds what its run

@@ -143,8 +143,13 @@ pub async fn create(
     }
     let mut tx = calendar_shared::begin(&db, &headers, &Method::POST).await?;
     crate::inbox_metadata::lock(&mut tx).await?;
-    let result = insert(&mut tx, body, None).await?;
-    tx.commit().await?;
+    let id = body.id;
+    let (result, created) = insert(&mut tx, body, None).await?;
+    if created {
+        crate::account_read::start(&db, tx, &[(Store::Calendar, id)]).await?;
+    } else {
+        tx.commit().await?;
+    }
     Ok(Json(result))
 }
 pub(crate) async fn connect_pair(
@@ -194,7 +199,7 @@ async fn insert(
     tx: &mut RequestTransaction,
     body: Create,
     bridge: Option<Uuid>,
-) -> Result<Value, ApiError> {
+) -> Result<(Value, bool), ApiError> {
     let destination = target(tx, body.target_id).await?;
     if bridge.is_none() {
         crate::inbox_bridge::pool::manual(&destination)?;
@@ -224,7 +229,7 @@ async fn insert(
         if old.0["revoked"] == true || credentials(&old.0)? != cfg {
             return Err(conflict);
         }
-        return Ok(public(old.0));
+        return Ok((public(old.0), false));
     }
     let count: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM calendar_accounts WHERE user_id=lumen_uid() AND NOT revoked",
@@ -239,11 +244,12 @@ async fn insert(
     }
     let row: SqlJson<Value> = sqlx::query_scalar("INSERT INTO calendar_accounts(id,user_id,data_owner,title,target_id,path,config_cipher) VALUES($1,lumen_uid(),$2::text::lumen_data_owner,$3,$4,$5,$6) ON CONFLICT DO NOTHING RETURNING to_jsonb(calendar_accounts)")
         .bind(body.id).bind(owner.sql()).bind(body.title).bind(body.target_id).bind(path).bind(crate::service_config::encrypt(&cfg)?).fetch_optional(tx.connection()).await?.ok_or(conflict)?;
-    Ok(public(row.0))
+    Ok((public(row.0), true))
 }
 pub async fn list(State(db): State<Database>, headers: HeaderMap) -> Result<Json<Value>, ApiError> {
     let mut tx = calendar_shared::begin(&db, &headers, &Method::GET).await?;
-    let rows = list_in(&mut tx).await?;
+    let mut rows = list_in(&mut tx).await?;
+    crate::account_read::attach(&mut tx, Store::Calendar, &mut rows).await?;
     tx.commit().await?;
     Ok(Json(json!(rows)))
 }
@@ -345,7 +351,11 @@ pub async fn edit(
         }
         account_sign_in::clear(&mut tx, Store::Calendar, id).await?;
     }
-    tx.commit().await?;
+    if signed_in_anew {
+        crate::account_read::start(&db, tx, &[(Store::Calendar, id)]).await?;
+    } else {
+        tx.commit().await?;
+    }
     Ok(Json(public(row.0)))
 }
 pub async fn revoke(

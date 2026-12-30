@@ -2,11 +2,14 @@
 //! in the chat may join. Whoever invited, or manages the group, ends it, renews the guest link, mutes and removes
 //! (row security, migration 293). A guest has no account: the link opens this one meeting and nothing else of Lumen.
 //! Members use it in the browser and on their own devices with the right "chat".
-//! A meeting that begins at once rings: the end of the ringing is written into each person's Mitteilung
-//! (`origin.ring`), and reading that Mitteilung ends it everywhere. One set for a time is also a Termin in the calendar
-//! of everyone in the chat (`chat_meeting_dates.rs`), and when that time comes a step of the worker's clock tells them
-//! that it has begun (`begin`). Until then everyone but who set it says whether they come (`answer`, migration 490):
-//! who does not has no Termin and is not called, and who set it is told (`missed`).
+//! A meeting that begins at once rings the others. Each Mitteilung carries the end of the ringing (`origin.ring`);
+//! reading it ends the ringing everywhere for that person. In quiet time there is no ring. Only in a chat of two
+//! the open page still shows the call silently (`ring.quiet`), and the caller sees whether the other took it
+//! or declined (`call` in `list`, `called`).
+//! A meeting set for a time is also a Termin in the calendar of everyone in the chat (`chat_meeting_dates.rs`), and when
+//! that time comes a step of the worker's clock tells them that it has begun (`begin`). Until then everyone but who set
+//! it says whether they come (`answer`, migration 490): who does not has no Termin and is not called, and who set it is
+//! told (`missed`).
 //! One that repeats („jeden Montag um neun“, migration 491) is one row for each time under one series: the row ahead
 //! holds the rule of a calendar series, the next one is made as one begins (`access/meetings.rs`), one guest link leads
 //! to the time that counts (`counting`), and one time or all still to come are called off (`call_off`).
@@ -47,7 +50,7 @@ const HOST: &str = "(m.created_by=lumen_uid() OR (c.kind='group' AND lumen_chat_
 /// The longest title (the column of migration 293 holds the same) and guest name.
 pub(crate) const TITLE: usize = 120;
 const NAME: usize = 60;
-/// How many seconds a meeting that begins at once rings.
+/// How many seconds a call rings.
 const RING: i64 = 45;
 
 pub(crate) const OFF: ApiError = ApiError(
@@ -602,7 +605,16 @@ pub async fn list(State(db): State<Database>, headers: HeaderMap) -> Result<Json
         return Ok(Json(json!({"on": false, "meetings": []})));
     };
     let lasts = dates::MINUTES * 60;
-    let rows: Vec<(Uuid, i32, SqlJson<Value>)> = sqlx::query_as(sqlx::AssertSqlSafe(format!("SELECT m.id,m.link,jsonb_build_object('id',m.id,'chat',m.chat_id,'title',m.title,'starts',m.starts,'begins_in',ceil(extract(epoch FROM m.starts-clock_timestamp()))::bigint,'waits',m.starts-make_interval(mins=>$1::int)>clock_timestamp(),'ends_in',ceil(extract(epoch FROM m.starts-clock_timestamp()))::bigint+{lasts},'created',m.created,'by',m.created_by,'host',{HOST},'script',m.script,'series',m.series,'repeat',m.rule->>'repeat','recurrence',m.rule->'recurrence','zone',m.rule->>'timezone','ring',(SELECT jsonb_build_object('seconds',ceil(extract(epoch FROM (n.origin->>'ring')::timestamptz-clock_timestamp()))::int,'group',CASE WHEN c.kind='group' THEN c.name END) FROM notifications n WHERE n.user_id=lumen_uid() AND n.source_key='meeting:'||m.id AND NOT n.read AND NOT n.resolved AND NOT n.archived AND n.snoozed_until IS NULL AND (n.origin->>'ring')::timestamptz>clock_timestamp())) FROM chat_meetings m JOIN chats c ON c.id=m.chat_id WHERE {OPEN} ORDER BY coalesce(m.starts,m.created),m.id")))
+    let rows: Vec<(Uuid, i32, SqlJson<Value>)> = sqlx::query_as(sqlx::AssertSqlSafe(format!("SELECT m.id,m.link,jsonb_build_object('id',m.id,'chat',m.chat_id,'title',m.title,'starts',m.starts,'begins_in',ceil(extract(epoch FROM m.starts-clock_timestamp()))::bigint,'waits',m.starts-make_interval(mins=>$1::int)>clock_timestamp(),'ends_in',ceil(extract(epoch FROM m.starts-clock_timestamp()))::bigint+{lasts},'created',m.created,'by',m.created_by,'host',{HOST},'script',m.script,'series',m.series,'repeat',m.rule->>'repeat','recurrence',m.rule->'recurrence','zone',m.rule->>'timezone','call',CASE WHEN m.starts IS NULL AND m.created_by=lumen_uid() AND c.kind<>'group' THEN jsonb_build_object('seconds',ceil(extract(epoch FROM m.created+{RING}*interval '1 second'-clock_timestamp()))::int,'to',(SELECT o.user_id FROM chat_members o WHERE o.chat_id=m.chat_id AND o.user_id<>lumen_uid()),'answered',(SELECT a.coming FROM meeting_answers a WHERE a.meeting_id=m.id AND a.user_id<>lumen_uid())) END,
+        'ring',CASE WHEN m.starts IS NULL AND m.created_by<>lumen_uid() THEN (
+            SELECT jsonb_build_object('seconds',ceil(extract(epoch FROM r.ends-clock_timestamp()))::int)
+                || CASE WHEN c.kind='group' THEN jsonb_build_object('group',c.name) ELSE jsonb_build_object('quiet',r.quiet) END
+            FROM (SELECT coalesce((n.origin->>'ring')::timestamptz,m.created+{RING}*interval '1 second') AS ends,
+                         n.origin->>'ring' IS NULL AS quiet
+                  FROM notifications n WHERE n.user_id=lumen_uid() AND n.source_key='meeting:'||m.id
+                    AND NOT n.read AND NOT n.resolved AND NOT n.archived AND n.snoozed_until IS NULL) r
+            WHERE r.ends>clock_timestamp() AND (c.kind<>'group' OR NOT r.quiet)
+        ) END) FROM chat_meetings m JOIN chats c ON c.id=m.chat_id WHERE {OPEN} ORDER BY coalesce(m.starts,m.created),m.id")))
         .bind(dates::REMIND)
         .fetch_all(tx.connection())
         .await?;
@@ -639,11 +651,18 @@ pub async fn list(State(db): State<Database>, headers: HeaderMap) -> Result<Json
             }
         }
     }
-    if meetings.iter().any(|meeting| !meeting["ring"].is_null()) {
+    let calls = |meeting: &Value| !meeting["ring"].is_null() || !meeting["call"].is_null();
+    if meetings.iter().any(calls) {
         let known = chat::names(&mut tx).await?;
-        for meeting in meetings.iter_mut().filter(|one| !one["ring"].is_null()) {
-            let caller = meeting["by"].as_str().and_then(|id| id.parse().ok());
-            meeting["ring"]["from"] = json!(caller.and_then(|id: Uuid| known.get(&id)));
+        let name = |id: &Value| uuid(id).and_then(|id| known.get(&id));
+        for meeting in meetings.iter_mut() {
+            if !meeting["ring"].is_null() {
+                meeting["ring"]["from"] = json!(name(&meeting["by"]));
+            }
+            if let Some(call) = meeting["call"].as_object_mut() {
+                let to = call.remove("to").unwrap_or_default();
+                call.insert("name".into(), json!(name(&to)));
+            }
         }
     }
     tx.commit().await?;
@@ -957,6 +976,9 @@ pub(crate) async fn invite(
                         format!("Besprechung in „{name}“ {what}"),
                         format!("Von {sender}"),
                     ),
+                    None if matches!(told, Told::Started) => {
+                        (format!("{sender} ruft an"), String::new())
+                    }
                     None => (
                         format!("{sender} hat eine Besprechung {what}"),
                         String::new(),
@@ -1110,6 +1132,7 @@ pub async fn join(
     let mut tx = chat::begin(&db, &headers, Method::POST).await?;
     let (chat, host, _) = seen(&mut tx, meeting).await?;
     taken_up(&mut tx, chat, meeting).await?;
+    called(&mut tx, chat, meeting, true).await?;
     let script: bool = sqlx::query_scalar("SELECT script FROM chat_meetings WHERE id=$1")
         .bind(meeting)
         .fetch_one(tx.connection())
@@ -1167,18 +1190,73 @@ async fn put_away(
     crate::events::account(tx, "chat.changed", json!({"id": chat})).await
 }
 
-/// Stops the ringing on all the caller's devices: "Später", and "Annehmen" on the way to the entrance. The
-/// Mitteilung stays open, to join from later.
+/// What the one who was called said, for who called to read (`list`): taken or declined. Only for a call, so never in
+/// a group and never of a set meeting; a „no“ of another page never takes a „yes“ back.
+async fn called(
+    tx: &mut RequestTransaction,
+    chat: Uuid,
+    meeting: Uuid,
+    coming: bool,
+) -> Result<(), ApiError> {
+    let said = sqlx::query("INSERT INTO meeting_answers(meeting_id,chat_id,user_id,coming) SELECT m.id,m.chat_id,lumen_uid(),$2 FROM chat_meetings m JOIN chats c ON c.id=m.chat_id WHERE m.id=$1 AND m.starts IS NULL AND c.kind<>'group' AND m.created_by<>lumen_uid() ON CONFLICT (meeting_id,user_id) DO UPDATE SET coming=true,answered=clock_timestamp() WHERE excluded.coming AND NOT meeting_answers.coming")
+        .bind(meeting)
+        .bind(coming)
+        .execute(tx.connection())
+        .await?;
+    if said.rows_affected() > 0 {
+        tx.chat_announce(chat, None).await?;
+    }
+    Ok(())
+}
+
+/// What „Ablehnen“ says with it. A page or an app that only stops the ringing sends nothing.
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Stopping {
+    #[serde(default)]
+    declined: bool,
+}
+
+/// Stops the ringing on the recipient's devices: "Später", "Ablehnen", and both buttons of the iPhone.
+/// The Mitteilung stays open, to join from later.
 pub async fn later(
     State(db): State<Database>,
     Path(meeting): Path<Uuid>,
     headers: HeaderMap,
+    body: Bytes,
 ) -> Result<Json<Value>, ApiError> {
+    let Stopping { declined } = if body.is_empty() {
+        Stopping::default()
+    } else {
+        serde_json::from_slice(&body).map_err(|_| invalid())?
+    };
     let mut tx = chat::begin(&db, &headers, Method::POST).await?;
     let (chat, _, _) = seen(&mut tx, meeting).await?;
     answered(&mut tx, chat, meeting, false).await?;
+    if declined {
+        called(&mut tx, chat, meeting, false).await?;
+    }
     tx.commit().await?;
     Ok(Json(json!({"id": meeting})))
+}
+
+/// „Ton und Bild prüfen“ of the administration: the way into a room of its own that is no meeting, so nobody is told
+/// and nothing is written. The page goes in without microphone or camera and out again (`reach` in meeting.tsx).
+pub async fn check(
+    State(db): State<Database>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    let live = livekit::load()
+        .ok_or(OFF)?
+        .for_request(&db, &headers)
+        .await?;
+    let tx = chat::begin(&db, &headers, Method::POST).await?;
+    crate::inbox_calendar::admin(&tx)?;
+    let me = tx.session.id.to_string();
+    let token = live.pass(Uuid::new_v4(), &me, &tx.session.name);
+    let value = json!({"url": live.url, "token": token, "ports": live.ports});
+    tx.commit().await?;
+    Ok(Json(value))
 }
 
 /// What „beenden“ and „absagen“ may say of a repeating meeting; a meeting held once reads nothing of it.

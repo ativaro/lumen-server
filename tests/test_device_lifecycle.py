@@ -132,14 +132,21 @@ def test_backup_delete_uses_existing_gc_and_never_deletes_account_or_other_devic
         # The vault_storage fixture's root on the source-object volume.
         marker = Path(json.loads(os.environ["LUMEN_STORAGE_ROOTS"])["vault-fixture"]["path"]) / ".lumen-storage"
         marker.rename(marker.with_suffix(".off"))
-    with monkeypatch.context() as patch:
-        if kind != "filesystem":
-            # The native collector reaches only the allowed S3 origins: none of them is offline storage.
-            patch.setenv("LUMEN_STORAGE_S3_ORIGINS", "http://192.0.2.1:9")
-        collect_deleted()
-        assert client.get(path + "/disconnection").json()["backup"]["state"] == "deleting"
+    else:
+        # The worker must retry a failed delete on the original destination when it comes back.
+        from service_keys import cipher
+        offline = dict(destination["config"], endpoint="http://127.0.0.1:1")
+        with connection() as db:
+            db.execute("UPDATE storage_targets SET config_cipher=%s WHERE id=%s",
+                       (cipher().encrypt(json.dumps(offline).encode()).decode(), storage))
+    collect_deleted()
+    assert client.get(path + "/disconnection").json()["backup"]["state"] == "deleting"
     if kind == "filesystem":
         marker.with_suffix(".off").rename(marker)
+    else:
+        with connection() as db:
+            db.execute("UPDATE storage_targets SET config_cipher=%s WHERE id=%s",
+                       (destination["config_cipher"], storage))
     collect_deleted()
     assert client.get(path + "/disconnection").json()["backup"]["state"] == "deleted"
     with pytest.raises(HTTPException) as missing:

@@ -4,6 +4,12 @@ import { forgetReads, invalidateReads, readRequest } from "./read-requests";
 // Questions that are asked by POST (do these addresses answer, which tags does this text hold, how would this draft or
 // source look), and what changes only chat or mail, which are never kept. A page sends some of these by itself.
 const quiet = /^\/(bookmarks\/check|note-drafts\/(tags|template)|context\/(preview|capability)|code-library\/content\/preview|chats\/[^/]+\/read|inbox\/targets\/discover|inbox\/accounts\/[^/]+\/(sync|check)|tasks\/[^/]+\/approvals\/tool\/[^/]+\/browser)$/;
+/** An inactive administrator still means this server has already been set up. */
+export async function serverConfigured() {
+  const status = await api<{ready:boolean; configured?:boolean}>("/status");
+  return status.ready || Boolean(status.configured);
+}
+
 export let csrf = "";
 export function setCsrf(value: string, owner = "") {
   if (value !== csrf || owner !== person) {

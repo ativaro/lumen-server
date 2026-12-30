@@ -26,9 +26,12 @@ def origin(url):
 
 
 def complete_step(step):
-    assert set(step) <= {"text", "link", "label", "copy"} and step["text"].strip(), step
+    assert set(step) <= {"text", "link", "label", "copy", "values", "secret"} and step["text"].strip(), step
     assert bool(step.get("link")) == bool(step.get("label")) and step.get("link", "https://x").startswith("https://")
     assert step.get("copy") in (None, "redirect"), step
+    assert step.get("secret") in (None, True)
+    for item in step.get("values", []):
+        assert set(item) == {"label", "value"} and all(item.values())
 
 
 def at(entry, typed):
@@ -44,7 +47,7 @@ def test_every_entry_of_the_directory_is_complete(peer):
     assert {entry.get("guide") for entry in entries} - {None} == set(guides)
     for entry in entries:
         assert set(entry) <= {"id", "title", "about", "app", "connect", "url", "scopes", "targets", "guide",
-                              "before", "https", "address", "key"}, entry
+                              "before", "https", "address", "key", "apis"}, entry
         assert entry["title"].strip() and entry["about"].strip(), entry
         # Under the person's own address the entry asks for it; otherwise the address is fixed.
         if "address" in entry:
@@ -58,6 +61,9 @@ def test_every_entry_of_the_directory_is_complete(peer):
             assert not {"scopes", "guide", "app"} & set(entry), entry
         assert not (entry.get("app") and ("address" in entry or "key" in entry)), entry
         # A service that asks for no rights has no `scopes` at all: an empty list would not be found again.
+        if entry.get("guide") == "google":
+            assert len(entry["apis"]) == 2 and entry["apis"][0].endswith(" API")
+            assert entry["apis"][1] == urlsplit(entry["url"]).hostname
         if "scopes" in entry:
             assert entry["scopes"] and all(scope and scope == scope.strip() for scope in entry["scopes"]), entry
         assert entry.get("app") in (None, "mail", "calendar", "contacts"), entry

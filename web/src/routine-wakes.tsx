@@ -1,9 +1,9 @@
 import { useState } from "react";
 import { AlarmClock, Copy } from "lucide-react";
 import { api } from "./api";
-import { tr, locale } from "./i18n";
-import { routineTime, routineZone } from "./routine-words";
-import { lookText, startLabel, type Action, type Routine } from "./routines";
+import { tr } from "./i18n";
+import { plannedTime, routineTime, routineZone } from "./routine-words";
+import { CheckCommand, lookText, startLabel, type Action, type Routine } from "./routines";
 import { watchText } from "./routine-chat";
 
 /** Wakes Lumen set for itself: each with its text word for word, when Lumen reports again, and a way to end it. */
@@ -21,8 +21,9 @@ const events: Record<string, string> = {
 /** When Lumen reports again, in the words of the list. */
 export function wakeLine(routine: Routine): string {
   if (!routine.enabled) return tr("Angehalten");
-  const date = (value: string) => routineTime(value, routine.timezone);
-  const until = routine.until ? " · " + tr("Bis ") + date(routine.until) + routineZone(routine.timezone) : "";
+  const zone = routine.timezone;
+  if (routine.until && Date.parse(routine.until) <= Date.now()) return tr("Abgelaufen") + " · " + routineTime(routine.until, zone) + routineZone(zone);
+  const until = routine.until ? " · " + tr("Bis ") + routineTime(routine.until, zone) + routineZone(zone) : "";
   if (routine.awaits) {
     const what = routine.trigger === "computer.back" ? "Lumen meldet sich wieder, sobald dieser Rechner da ist: "
       : "Lumen meldet sich wieder, wenn der Befehl fertig ist auf: ";
@@ -34,8 +35,8 @@ export function wakeLine(routine: Routine): string {
   const from = routine.trigger === "mail.received" && routine.senders?.length ? tr("bei neuer Mail von {0}").replace("{0}", routine.senders.join(", "))
     : routine.trigger === "chat.message" ? chat.charAt(0).toLowerCase() + chat.slice(1) : "";
   const head = event ? tr("Lumen meldet sich wieder ") + (from || tr(event))
-    : routine.check_command && routine.next_run ? tr("Lumen sieht wieder nach: ") + date(routine.next_run)
-      : routine.next_run ? tr("Lumen meldet sich wieder am ") + date(routine.next_run) : tr("Lumen meldet sich wieder");
+    : routine.next_run ? plannedTime(routine.next_run, routine.check_command ? "Lumen sieht wieder nach:" : "Lumen meldet sich wieder am", zone)
+      : tr("Lumen meldet sich wieder");
   const how = event ? "" : routine.once ? routineZone(routine.timezone) : " · " + startLabel(routine)[1];
   return head + how + until;
 }
@@ -64,10 +65,10 @@ export function Wakes({ rows, action, reload, openConversation }: {
                       {wakeTitle(wake) && <strong>{wakeTitle(wake)}</strong>}
                       <p className="routine-wake-text">{wake.prompt}</p>
                       <small>{wakeLine(wake)}</small>
-                      {wake.check_command && <code className="routine-wake-check">{wake.check_command}</code>}
+                      {wake.check_claim ? <CheckCommand routine={wake} /> : wake.check_command && <code className="routine-wake-check">{wake.check_command}</code>}
                       {lookText(wake) && <small>{lookText(wake)}</small>}
                       {wake.after_foreign && <small className="routine-wake-mark" role="status"><strong>{tr("Nach gelesenem fremdem Inhalt gesetzt")}</strong></small>}
-                      {wake.edited && <small>{tr("Auftrag zuletzt geändert am ")}{new Date(wake.edited).toLocaleString(locale())}{tr(", von Lumen")}</small>}
+                      {wake.edited && <small>{tr("Auftrag zuletzt geändert am ")}{routineTime(wake.edited)}{tr(", von Lumen")}</small>}
                       {!!wake.pending?.length && <small>{tr("Ereignisse warten auf das Ende der Ruhezeit: ")}{wake.pending.length}</small>}
                       {wake.project_error && <small role="status">{tr(wake.project_error)}</small>}
                       {wake.trigger === "external" && !wake.event_key && <small>{tr("Noch kein Schlüssel: ohne ihn kommt kein Ereignis an.")}</small>}

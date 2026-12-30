@@ -9,6 +9,7 @@ async (page, screenshot) => {
   const check = (condition, message) => { if (!condition) throw Error(message); };
   const module = `
     export const Track = { Source: { Microphone: 'microphone', Camera: 'camera', ScreenShare: 'screen_share', ScreenShareAudio: 'screen_share_audio' } };
+    export class DefaultReconnectPolicy {}
     export const RoomEvent = new Proxy({}, { get: (_, name) => name });
     export const DisconnectReason = { CLIENT_INITIATED: 1 };
     const person = (identity, name) => ({ identity, name, attributes: {}, connectionQuality: 'excellent', isSpeaking: false,

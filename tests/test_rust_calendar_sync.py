@@ -7,7 +7,7 @@ from rust_tool_fixture import drive_tools as drive_tools
 from database import connection
 from test_calendar import dav_server as dav_server
 from test_rust_api import auth, rust_server as rust_server
-from test_rust_calendar_remote import calendar_account as calendar_account
+from test_rust_calendar_remote import calendar_account as calendar_account, initial_read
 
 
 @pytest.fixture(autouse=True)
@@ -22,9 +22,13 @@ def run(operation="process", account=None):
 
 def opened(calendar_account, request):
     owner, user, account, peer = calendar_account
+    native = request.getfixturevalue("rust_server")
+    initial_read(native, owner, account["id"])
+    assert run("enqueue") is False, "the first list is already current"
+    with connection(user["id"]) as db:
+        db.execute("UPDATE calendar_accounts SET checked_at=now()-interval '2 days' WHERE id=%s", (account["id"],))
     assert run("enqueue") is True
     assert run(account=account["id"]) is True
-    native = request.getfixturevalue("rust_server")
     calendar = next(
         row
         for row in native.get("/api/calendar/overview", headers=auth(owner)).json()

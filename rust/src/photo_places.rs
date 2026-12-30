@@ -15,9 +15,6 @@ use std::{collections::HashMap, io::Read, sync::OnceLock};
 type Place = (i64, String, String, f64, f64);
 type Cells = HashMap<(i32, i32), Vec<Place>>;
 const LIMIT: u64 = 24 * 1024 * 1024;
-/// The cell of a tenth of a degree the coordinates of a photo `p` lie in, which Places groups by; NULL where the
-/// photo carries none a map has.
-pub(crate) const CELL: &str = "(CASE WHEN jsonb_typeof(p.metadata->'latitude')='number' AND jsonb_typeof(p.metadata->'longitude')='number' THEN CASE WHEN (p.metadata->>'latitude')::numeric BETWEEN -90 AND 90 AND (p.metadata->>'longitude')::numeric BETWEEN -180 AND 180 THEN floor((p.metadata->>'latitude')::numeric*10)::int::text||':'||floor((p.metadata->>'longitude')::numeric*10)::int::text END END)";
 static CITIES: OnceLock<Cells> = OnceLock::new();
 fn index() -> Cells {
     let load = || -> Option<Cells> {
@@ -55,6 +52,39 @@ fn index() -> Cells {
         Cells::new()
     })
 }
+/// One-degree GeoNames buckets within reach of a point, or of any point in
+/// the tenth-degree cell starting at (latitude, longitude). Keep both poles
+/// and the date line in the same calculation for filtering and resolution.
+const RADIUS_KM: f64 = 25.0;
+fn buckets(latitude: f64, longitude: f64, width: f64) -> impl Iterator<Item = (i32, i32)> {
+    let longitude = (longitude + 180.).rem_euclid(360.) - 180.;
+    let angle = RADIUS_KM / 6371.;
+    let delta_lat = angle.to_degrees();
+    let extreme = latitude.abs().max((latitude + width).abs());
+    let delta_lon = if extreme + delta_lat >= 90. {
+        180.
+    } else {
+        (angle.sin() / extreme.to_radians().cos())
+            .asin()
+            .to_degrees()
+    };
+    let west = (longitude - delta_lon).floor() as i32;
+    let east = (longitude + width + delta_lon).floor() as i32;
+    let south = ((latitude - delta_lat).floor() as i32).max(-90);
+    let north = ((latitude + width + delta_lat).floor() as i32).min(90);
+    (south..=north).flat_map(move |lat| {
+        (west..=east.min(west + 359)).map(move |lon| (lat, (lon + 180).rem_euclid(360) - 180))
+    })
+}
+
+fn distance_km(latitude: f64, longitude: f64, lat: f64, lon: f64) -> f64 {
+    let h = ((lat - latitude).to_radians() / 2.0).sin().powi(2)
+        + latitude.to_radians().cos()
+            * lat.to_radians().cos()
+            * ((lon - longitude).to_radians() / 2.0).sin().powi(2);
+    12742.0 * h.clamp(0.0, 1.0).sqrt().asin()
+}
+
 fn nearby(cells: &Cells, latitude: f64, longitude: f64) -> Value {
     if !latitude.is_finite()
         || !longitude.is_finite()
@@ -63,40 +93,14 @@ fn nearby(cells: &Cells, latitude: f64, longitude: f64) -> Value {
     {
         return Value::Null;
     }
-    let longitude = (longitude + 180.0).rem_euclid(360.0) - 180.0;
-    let angle = 25.0_f64 / 6371.0;
-    let delta_lat = angle.to_degrees();
-    let delta_lon = if latitude.abs() + delta_lat >= 90.0 {
-        180.0
-    } else {
-        (angle.sin() / latitude.to_radians().cos())
-            .asin()
-            .to_degrees()
-    };
     let mut best = Value::Null;
-    let mut distance = 25.0;
-    let mut longitudes = ((longitude - delta_lon).floor() as i32
-        ..=(longitude + delta_lon).floor() as i32)
-        .map(|c| (c + 180).rem_euclid(360) - 180)
-        .collect::<Vec<_>>();
-    longitudes.sort_unstable();
-    longitudes.dedup();
-    for lat_cell in ((latitude - delta_lat).floor() as i32).max(-90)
-        ..=((latitude + delta_lat).floor() as i32).min(90)
-    {
-        for lon_cell in &longitudes {
-            for (id, name, country, lat, lon) in
-                cells.get(&(lat_cell, *lon_cell)).into_iter().flatten()
-            {
-                let h = ((lat - latitude).to_radians() / 2.0).sin().powi(2)
-                    + latitude.to_radians().cos()
-                        * lat.to_radians().cos()
-                        * ((lon - longitude).to_radians() / 2.0).sin().powi(2);
-                let km = 12742.0 * h.clamp(0.0, 1.0).sqrt().asin();
-                if km < distance {
-                    distance = km;
-                    best = json!({"id":id,"name":name,"country":country,"distance_km":(km*10.0).round_ties_even()/10.0,"source":"GeoNames"});
-                }
+    let mut distance = RADIUS_KM;
+    for bucket in buckets(latitude, longitude, 0.) {
+        for (id, name, country, lat, lon) in cells.get(&bucket).into_iter().flatten() {
+            let km = distance_km(latitude, longitude, *lat, *lon);
+            if km < distance {
+                distance = km;
+                best = json!({"id":id,"name":name,"country":country,"distance_km":(km*10.0).round_ties_even()/10.0,"source":"GeoNames"});
             }
         }
     }
@@ -119,14 +123,7 @@ pub async fn places(
     if after.is_some_and(|v| v.chars().count() > 20) {
         return Err(invalid());
     }
-    let mut rows = cells(
-        tx.connection(),
-        None,
-        after.map(String::as_str),
-        Some(101),
-        None,
-    )
-    .await?;
+    let mut rows = cells(tx.connection(), after.map(String::as_str)).await?;
     tx.commit().await?;
     let next = if rows.len() > 100 {
         rows.truncate(100);
@@ -139,25 +136,14 @@ pub async fn places(
     ))
 }
 
-/// The cells with located photos the caller sees (of these owners), in order: `most` after `after`, or all of
-/// them; with `only` those named.
-async fn cells(
-    connection: &mut PgConnection,
-    owners: Option<&[String]>,
-    after: Option<&str>,
-    most: Option<i64>,
-    only: Option<&[String]>,
-) -> Result<Vec<Value>, ApiError> {
+async fn cells(connection: &mut PgConnection, after: Option<&str>) -> Result<Vec<Value>, ApiError> {
     let sql = format!(
-        "WITH located AS (SELECT f.id,coalesce(f.taken,f.created AT TIME ZONE 'UTC') AS moment,p.thumbnail_id IS NOT NULL AS shown,p.metadata,{CELL} AS place FROM files f JOIN photos p ON p.file_id=f.id WHERE {LISTED} AND ($4::text[] IS NULL OR f.data_owner=ANY(ARRAY(SELECT unnest($4::text[])::lumen_data_owner)))) SELECT jsonb_build_object('id',place,'count',count(*),'latitude',avg((metadata->>'latitude')::float),'longitude',avg((metadata->>'longitude')::float),'cover_id',(array_agg(id ORDER BY shown DESC,moment DESC,id DESC))[1]) FROM located WHERE place IS NOT NULL AND ($2::text IS NULL OR place>$2) AND ($5::text[] IS NULL OR place=ANY($5)) GROUP BY place ORDER BY place LIMIT $3"
+        "WITH located AS (SELECT f.id,coalesce(f.taken,f.created AT TIME ZONE 'UTC') AS moment,p.thumbnail_id IS NOT NULL AS shown,p.metadata,p.cell AS place FROM files f JOIN photos p ON p.file_id=f.id WHERE {LISTED}) SELECT jsonb_build_object('id',place,'count',count(*),'latitude',avg((metadata->>'latitude')::float),'longitude',avg((metadata->>'longitude')::float),'cover_id',(array_agg(id ORDER BY shown DESC,moment DESC,id DESC))[1]) FROM located WHERE place IS NOT NULL AND ($2::text IS NULL OR place>$2) GROUP BY place ORDER BY place LIMIT 101"
     );
     Ok(
         sqlx::query_scalar::<_, SqlJson<Value>>(sqlx::AssertSqlSafe(sql))
             .bind(mimes())
             .bind(after)
-            .bind(most)
-            .bind(owners)
-            .bind(only)
             .fetch_all(connection)
             .await?
             .into_iter()
@@ -238,14 +224,114 @@ pub(crate) struct Town {
     pub around: bool,
 }
 
-/// Every cell of the caller's photos (of these owners; `only` those named) with its town.
+/// A place name can match a whole word of the request or be mentioned in
+/// full. Only buckets sharing a word can do either. This is a necessary
+/// condition, never the decision about which town a photo belongs to.
+async fn possible_cells(
+    connection: &mut PgConnection,
+    owners: Option<&[String]>,
+    text: &str,
+    country: bool,
+    full_name: bool,
+) -> Result<Vec<String>, ApiError> {
+    let mut keys: Vec<String> = sqlx::query_scalar(include_str!("photo_cells.sql"))
+        .bind(owners)
+        .fetch_all(connection)
+        .await?;
+    if keys.is_empty() {
+        return Ok(keys);
+    }
+    let text = text.to_lowercase();
+    tokio::task::spawn_blocking(move || {
+        let words: std::collections::HashSet<_> = text
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .collect();
+        let cities = CITIES.get_or_init(index);
+        let mut possible = HashMap::new();
+        keys.retain(|key| {
+            let Some((a, b)) = key.split_once(':') else {
+                return true;
+            };
+            let (Ok(a), Ok(b)) = (a.parse::<f64>(), b.parse::<f64>()) else {
+                return true;
+            };
+            // A point in this cell is at most half a diagonal from
+            // its centre (longitude contracts away from the equator).
+            let margin = 6371. * (0.05_f64.to_radians() * 2_f64.sqrt());
+            let center = (a / 10. + 0.05, b / 10. + 0.05);
+            buckets(a / 10., b / 10., 0.1).any(|bucket| {
+                let matches = possible.entry(bucket).or_insert_with(|| {
+                    cities
+                        .get(&bucket)
+                        .into_iter()
+                        .flatten()
+                        .filter(|(_, name, code, _, _)| {
+                            country && words.contains(code.to_lowercase().as_str())
+                                || (name
+                                    .to_lowercase()
+                                    .split(|c: char| !c.is_alphanumeric())
+                                    .any(|w| words.contains(w))
+                                    && (!full_name || crate::drive::named(&text, name)))
+                        })
+                        .map(|p| (p.3, p.4))
+                        .collect::<Vec<_>>()
+                });
+                matches.iter().any(|&(lat, lon)| {
+                    distance_km(center.0, center.1, lat, lon) <= RADIUS_KM + margin
+                })
+            })
+        });
+        keys
+    })
+    .await
+    .map_err(|_| crate::access::Error::Database.into())
+}
+
+pub(crate) enum Lookup<'a> {
+    Cells(&'a [String]),
+    Named(&'a [String]),
+    Search { text: &'a str, literal: bool },
+}
+
+/// Keep explicit place filters, labels for returned hits and search words distinct.
 pub(crate) async fn towns(
     connection: &mut PgConnection,
     owners: Option<&[String]>,
-    only: Option<&[String]>,
-    asked: &[String],
+    lookup: Lookup<'_>,
 ) -> Result<Vec<Town>, ApiError> {
-    let rows = cells(connection, owners, None, None, only).await?;
+    let candidates;
+    let mut asked: &[String] = &[];
+    let selected = match lookup {
+        Lookup::Cells(only) => only,
+        Lookup::Named(names) => {
+            asked = names;
+            candidates = possible_cells(connection, owners, &names.join(" "), true, false).await?;
+            &candidates
+        }
+        Lookup::Search { text, literal } => {
+            candidates = possible_cells(connection, owners, text, false, !literal).await?;
+            &candidates
+        }
+    };
+    if selected.is_empty() {
+        return Ok(vec![]);
+    }
+    // The town is resolved at the mean of the visible coordinates, not the
+    // cell centre. Cover photos, sorting and counts belong only to the map.
+    let sql=format!("SELECT jsonb_build_object('id',p.cell,'latitude',avg((p.metadata->>'latitude')::float),'longitude',avg((p.metadata->>'longitude')::float))
+        FROM photos p JOIN files f ON f.id=p.file_id WHERE {LISTED} AND p.cell=ANY($2)
+        AND ($3::text[] IS NULL OR p.data_owner=ANY(ARRAY(SELECT unnest($3::text[])::lumen_data_owner)))
+        GROUP BY p.cell");
+    let rows = sqlx::query_scalar::<_, SqlJson<Value>>(sqlx::AssertSqlSafe(sql))
+        .bind(mimes())
+        .bind(selected)
+        .bind(owners)
+        .fetch_all(connection)
+        .await?
+        .into_iter()
+        .map(|row| row.0)
+        .collect();
     Ok(with_localities(rows, asked.to_vec())
         .await?
         .into_iter()

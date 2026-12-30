@@ -169,6 +169,8 @@ pub(crate) struct Engine {
     pub(crate) instruction: Value,
     child: Mutex<Child>,
     pub(crate) port: u16,
+    /// Bound and never listening: the number is nobody else's while the engine starts and runs.
+    _held: tokio::net::TcpSocket,
     pub(crate) preview_port: u16,
     pub(crate) client: lumen_engine::Client,
     pub(crate) profile: PathBuf,
@@ -304,18 +306,23 @@ impl Projects {
         ))
     }
 
-    fn allocate(state: &mut State) -> Outcome<u16> {
+    /// A port of its own for an engine, held as the engines of runs hold theirs (`engine_process::hold_port`).
+    fn hold(state: &mut State) -> Outcome<tokio::net::TcpSocket> {
         // Bounded, as this holds a lock: that many taken in a row means next to none is left.
         for _ in 0..1000 {
-            let port = std::net::TcpListener::bind(("127.0.0.1", 0))?
-                .local_addr()?
-                .port();
+            let socket = crate::engine_process::hold_port()?;
+            let port = socket.local_addr()?.port();
             if !state.allocated.contains(&port) && !state.connect.contains(&port) {
                 state.allocated.insert(port);
-                return Ok(port);
+                return Ok(socket);
             }
         }
         Err(Failure::value("no free port is left"))
+    }
+
+    /// One that is only named: what opens it (a dev server) need not reuse addresses, so it is not held.
+    fn allocate(state: &mut State) -> Outcome<u16> {
+        Ok(Self::hold(state)?.local_addr()?.port())
     }
 
     /// A port that nothing else of this runtime has until `free`: no project gets it, by name or to connect to. The
@@ -860,7 +867,8 @@ impl Projects {
             // Never touch the data directory (including archived conversations).
             crate::engine_process::fresh(&profile).map_err(|_| unavailable())?;
             crate::engine_process::private_dir(&profile.join("tmp")).map_err(|_| unavailable())?;
-            let port = Self::allocate(&mut state)?;
+            let held = Self::hold(&mut state)?;
+            let port = held.local_addr()?.port();
             scope.mode = mode.clone();
             state.scopes.insert(repo.root.clone(), scope.clone());
             replace(&repo.root, ".mode", ".mode-", &mode)?;
@@ -963,6 +971,7 @@ impl Projects {
                 instruction,
                 child: Mutex::new(child),
                 port,
+                _held: held,
                 preview_port: scope.preview_port,
                 client,
                 profile,

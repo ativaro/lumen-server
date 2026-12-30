@@ -1,9 +1,10 @@
+import { PhotoCover } from "./photo-cover";
 import { Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject, type ComponentProps } from "react";
 import { CalendarDays, Compass, ScanFace, Shapes, Camera, Folder, FolderHeart, Images, LoaderCircle, LockKeyhole, MapPin, Maximize2, PanelRight, Plus, RefreshCw, Search, Star, Trash2, X } from "lucide-react";
 import { api, states, type Profile, type Task } from "./api";
 import { isDesktopPresentation } from "./app-routes";
 import { Answer } from "./answer";
-import { decimal, locale, tr } from "./i18n";
+import { decimal, gapped, locale, tr } from "./i18n";
 import { Empty, PageTitle, later } from "./ui";
 import "./photos.css";
 import PhotoText from "./photo-text";
@@ -16,6 +17,7 @@ import { PhotoUploadLine, usePhotoUpload } from "./photo-upload";
 import { AccountPhotoSettings, type PhotoLibraries, type PhotoLibrary } from "./photo-settings";
 import PhotoSimilar from "./photo-similar";
 import PhotoLabels from "./photo-labels";
+import {ConfirmPurge, emptyTrash, reviewTrash, type PurgePreview, type PurgeTarget} from "./drive-trash";
 import PhotoBulk from "./photo-bulk";
 import PhotoDuplicates from "./photo-duplicates";
 import PhotoTimeline from "./photo-timeline";
@@ -24,27 +26,29 @@ import { VirtualGrid } from "./photo-grid";
 import PhotoLightbox from "./photo-lightbox";
 import PhotoPlayback from "./photo-playback";
 import { AttachPhoto } from "./photo-material";
-import { restorePhotoFeed, type PhotoFeed as Feed } from "./photo-feed";
+import type { Attachment } from "./context-picker";
+import { appendPage, readPhotoPage, restorePhotoFeed, type PhotoFeed as Feed } from "./photo-feed";
 import { PhotoThumbnailCache } from "./photo-thumbnail-cache";
 import PhotoThumbnail from "./photo-thumbnail";
 
 const LockedPhotos = later(() => import("./photo-locked"));
 
 export type Photo = {
+  match?: "words" | "part" | "sense";
   mime: string; favorite: boolean; revision: number; folder_id: string | null; trashed: boolean;
   id: string; family: string; can_write: boolean; name: string; size: number; created: string; version: number;
   width: number | null; height: number | null; ready: boolean; processed_at: string | null;
   display_time?: string; in_project?: boolean;
   live_video_id?: string | null;
   metadata: { captured_local?: string; captured_source?: "file" | "name"; make?: string; model?: string; latitude?: number; longitude?: number; playback_id?:string; duration_ms?:number } | null;
-  task: { id: string; state: string; error: string | null } | null;
+  task: { id: string; title?: string; state: string; error: string | null } | null;
 };
 type Album = { can_write: boolean; id: string; title: string; revision: number; count: number; covers: string[] };
 type AlbumPage = { items: Album[]; next_cursor: string | null };
 type Place = PhotoPlace & { cover_id: string };
 type PlacePage = { items: Place[]; next_cursor: string | null };
 type Scope = "timeline" | "duplicates" | "import" | "discover" | "people" | "motifs" | "discovery" | "library" | "collections" | "favorites" | "trash" | "album" | "places" | "locked";
-type Counts = { library: number; favorites: number; trash: number };
+type Counts = { library: number; favorites: number; trash: number; can_empty?: boolean };
 export type PhotoNavigation = {
   scope: Scope; album: Album | null; place: Place | null; discovery: DiscoveryFilter | null;
   q: string; query: string; detailMode: boolean; selectedId?: string; initialId?: string;
@@ -116,8 +120,12 @@ export default function Photos({ ready = true, profile, ...props }: Omit<Compone
   </section>;
 }
 
-function PhotosLibrary({ canCreate, user, libraries, initialId, navigation, serverRevision = 0, accessRevision, openDrive, openTask, openProject }: {
+const searchGroup = (photo:Photo) => photo.match === "sense" ? "sense" : "words";
+const searchTitle = (group:string) => group === "sense" ? tr("Dem Sinn nach") : tr("Treffer");
+
+function PhotosLibrary({ discuss, canCreate, user, libraries, initialId, navigation, serverRevision = 0, accessRevision, openDrive, openTask, openProject }: {
   libraries: PhotoLibrary[];
+  discuss?: (items:Attachment[], instruction:string) => void;
   canCreate: boolean; user: string; initialId?: string; openDrive: (id?: string, family?: string) => void; openTask: (task: Task) => void; openProject: (id: string) => void;
   navigation: RefObject<PhotoNavigation | null>;
   serverRevision?: number;
@@ -125,6 +133,7 @@ function PhotosLibrary({ canCreate, user, libraries, initialId, navigation, serv
 }) {
   const saved = useRef(!initialId || initialId === navigation.current?.initialId ? navigation.current : null).current;
   const restoring = useRef(!!saved);
+  const [purge,setPurge] = useState<{target:PurgeTarget; preview:PurgePreview; authorization:string} | null>(null);
   const [toLock,setToLock]=useState<Photo[]>([]);
   const [selecting,setSelecting]=useState(false),[chosen,setChosen]=useState<Photo[]>([]);
   const [discovery, setDiscovery] = useState<DiscoveryFilter | null>(saved?.discovery ?? null);
@@ -133,6 +142,7 @@ function PhotosLibrary({ canCreate, user, libraries, initialId, navigation, serv
   const feedBase = useRef(""), feedAuthorization = useRef("");
   const feedGeneration = useRef(0), metadataGeneration = useRef(0), feedRequest = useRef<AbortController | null>(null);
   const [storedFeed, setFeed] = useState<Feed | null>(null), [storedSelected, setSelected] = useState<Photo | null>(null);
+  const [starting, setStarting] = useState(false);
   const [q, setQ] = useState(saved?.q ?? ""), [query, setQuery] = useState(saved?.query ?? ""), [localRevision, setRevision] = useState(0);
   const [accessRetry, setAccessRetry] = useState(0);
   // A new or changed photo does not call off a list that is being read: one more read follows it. A change of what she
@@ -155,10 +165,11 @@ function PhotosLibrary({ canCreate, user, libraries, initialId, navigation, serv
   const request = useRef<{ file: string; id: string } | null>(null);
   const pagination = useRef<AbortController | null>(null), title = useRef<HTMLHeadingElement>(null);
   const paginationRevision = useRef(0);
-  const base = `/photos?q=${encodeURIComponent(query)}&trash=${scope === "trash"}&favorites=${scope === "favorites"}${scope === "album" && album ? "&album=" + album.id : ""}${scope === "places" && place ? "&place=" + encodeURIComponent(place.id) : ""}${scope === "discovery" && discovery?.person ? "&person=" + discovery.person : ""}${scope === "discovery" && discovery?.category ? "&category=" + discovery.category : ""}${scope === "discovery" && discovery?.year ? "&year=" + discovery.year : ""}${scope === "discovery" && discovery?.anniversary ? "&anniversary=" + discovery.anniversary : ""}${scope === "discovery" && discovery?.undated ? "&undated=true" : ""}`;
+  const searching = !!query && scope !== "trash";
+  const base = `/photos?q=${encodeURIComponent(query)}${searching ? "&sense=true" : ""}&trash=${scope === "trash"}&favorites=${scope === "favorites"}${scope === "album" && album ? "&album=" + album.id : ""}${scope === "places" && place ? "&place=" + encodeURIComponent(place.id) : ""}${scope === "discovery" && discovery?.person ? "&person=" + discovery.person : ""}${scope === "discovery" && discovery?.category ? "&category=" + discovery.category : ""}${scope === "discovery" && discovery?.year ? "&year=" + discovery.year : ""}${scope === "discovery" && discovery?.anniversary ? "&anniversary=" + discovery.anniversary : ""}${scope === "discovery" && discovery?.undated ? "&undated=true" : ""}`;
   // The anchor is only for the first page. Subsequent pages still use file IDs.
   const start = useRef({base, query: saved?.start ?? ""});
-  const firstPage = base + (start.current.base === base ? start.current.query : "") + "&months=true";
+  const firstPage = searching ? base : base + (start.current.base === base ? start.current.query : "") + "&months=true";
   const showFeed = !["timeline", "duplicates", "import", "discover", "people", "motifs", "collections", "places", "locked"].includes(scope) || (scope === "places" && !!place);
   const showPlaces = scope === "places" && !place;
   const feedContext = JSON.stringify([user, base]);
@@ -186,10 +197,14 @@ function PhotosLibrary({ canCreate, user, libraries, initialId, navigation, serv
     return holds ? loaded + Math.max(0, total(fresh.months) - total(shown.months)) : loaded;
   };
   const writable = selected?.can_write === true;
+  const privateTrash = scope === "trash" && !isDesktopPresentation() && counts?.can_empty
+    ? libraries.find(l => l.personal && l.enabled && l.available)?.id : null;
+  const personal = (item:Photo) => item.trashed && item.in_project === false && item.can_write;
   const loadedPhotos = feed?.items.map(photo => `${photo.id}:${photo.revision}`).join(",") ?? "";
   const heading = scope === "discovery" ? discovery?.label : scope === "album" ? album?.title : scope === "places" && place ? placeTitle(place) : tr({timeline: "Rückblicke", duplicates: "Duplikate", import: "Importieren", discover: "Entdecken", people: "Personen", motifs: "Motive", discovery: "Entdecken", library: "Alle Fotos", collections: "Sammlungen", favorites: "Favoriten", trash: "Papierkorb", places: "Orte", album: "Album", locked: "Gesperrter Ordner"}[scope]);
   function clearProtectedPhotos() {
     thumbnails.clear();
+    setPurge(null);
     deniedAuthorization.current = authorization;
     feedGeneration.current++;
     metadataGeneration.current++;
@@ -259,13 +274,37 @@ function PhotosLibrary({ canCreate, user, libraries, initialId, navigation, serv
     // A jumped-to month ends here; within the same selection only reading anew leaves it.
     if (start.current.query) { setFeed(null); setRevision(n => n + 1); }
     start.current = {base, query:""};
-    setToLock([]); setChoosingOff(); setDiscovery(null); setScope(next); setAlbum(target ?? null); setSelected(null); setPlace(null); setRestoreFocus(undefined);
+    setPurge(null); setToLock([]); setChoosingOff(); setDiscovery(null); setScope(next); setAlbum(target ?? null); setSelected(null); setPlace(null); setRestoreFocus(undefined);
     // Why nothing is shown any more holds for every section, until she loads again. After any other failure
     // choosing a section reads it anew, the one she is in included.
     setQ(""); setQuery(""); if (authorized() && error) { setError(""); reload(); } setNotice("");
   }
   function moveToLocked(photos: Photo[]) { navigate("locked"); setToLock(photos); }
   function setChoosingOff(){setSelecting(false);setChosen([]);}
+  async function reviewDeletion(items?: Photo[]) {
+    if (busy || !privateTrash || !authorized() || (items && !items.every(personal))) return;
+    const target:PurgeTarget = items ? {library:privateTrash, files:items.map(p=>p.id)} : {library:privateTrash, all:true};
+    setBusy(true); setError(""); setNotice("");
+    try {
+      const preview = await reviewTrash(target);
+      if (currentIdentity.current === feedIdentity && authorized()) setPurge({target,preview,authorization});
+    } catch (e) {
+      if (currentAuthorization.current === authorization) setError((e as Error).message);
+    } finally { setBusy(false); }
+  }
+  async function confirmDeletion() {
+    if (!purge || busy || purge.authorization !== authorization || !authorized()) return;
+    setBusy(true);
+    try {
+      await emptyTrash(purge.target,purge.preview);
+      thumbnails.clear();
+      setNotice(tr("Endgültig gelöscht. Speicher wird später freigegeben."));
+    } catch (e) { setNotice((e as Error).message); }
+    finally {
+      setBusy(false); setPurge(null); setSelected(null); setChoosingOff();
+      setFeed(null); setRevision(n=>n+1);
+    }
+  }
   function showModal(kind: string) {
     setValue(kind === "rename" ? album?.title ?? "" : ""); setModalError(""); setModal(kind);
   }
@@ -328,7 +367,9 @@ function PhotosLibrary({ canCreate, user, libraries, initialId, navigation, serv
     setPreparedFeed(""); if (authorized()) setError("");
     if (!showFeed || !valid()) { setLoading(false); return () => c.abort(); }
     setLoading(true);
-    const read = (path: string) => api<Feed>(path, undefined, undefined, c.signal);
+    setStarting(false);
+    const read = (path: string) => readPhotoPage(() => api<Feed>(path, undefined, undefined, c.signal),
+      c.signal, () => { if (valid()) setStarting(true); });
     void restorePhotoFeed(async cursor => {
       const data = await read(cursor ? base + "&after=" + cursor : firstPage);
       // All from the jumped-to month on is gone: without the anchor the rest shows, not an empty library.
@@ -349,7 +390,7 @@ function PhotosLibrary({ canCreate, user, libraries, initialId, navigation, serv
         if (accessDenied(e)) clearProtectedPhotos(); else { setFeed(null); setSelected(null); }
         setChoosingOff(); setError(e.message);
       } })
-      .finally(() => { if (valid()) setLoading(false); });
+      .finally(() => { if (valid()) { setLoading(false); setStarting(false); } });
     return () => { c.abort(); if (feedRequest.current === c) feedRequest.current = null; pagination.current?.abort(); };
   }, [user, base, revision, showFeed]);
   useEffect(() => { if (!loading && !pagination.current) setContentRead(content); }, [content, loading]);
@@ -362,7 +403,7 @@ function PhotosLibrary({ canCreate, user, libraries, initialId, navigation, serv
     // While the same list is only being read again the line stays: taken away, it would move the pictures each time.
     if (showFeed && feed && preparedFeed !== feedIdentity) return () => { current = false; c.abort(); };
     setPreviewStatus("");
-    if (!showFeed || !feed) return () => { current = false; c.abort(); };
+    if (searching || !showFeed || !feed) return () => { current = false; c.abort(); };
     if (!feed.processor_ready) {
       if (feed.items.some(photo => !photo.ready && !photo.trashed)) setPreviewStatus("Die Bildverarbeitung ist auf diesem Server noch nicht verfügbar.");
       return () => { current = false; c.abort(); };
@@ -407,7 +448,8 @@ function PhotosLibrary({ canCreate, user, libraries, initialId, navigation, serv
   }, [user, base, revision, showFeed, preparedFeed, feedIdentity, loadedPhotos]);
   // A list that goes on says nothing about a picked photo it does not have. One that got another date and moved stays
   // picked; one that is gone, changed or out of this view does not. Its own read tells which. The trash has no such
-  // read: there its place alone decides. Where all of the list is here, what it does not have is out of this view.
+  // read: there its place alone decides. Where all of the list is here, what it does not have is out of this view. A
+  // search does not follow the dates: what it no longer shows is not picked any more.
   // one read per such pick, at most 100 after a reading; one read of many if that gets slow.
   useEffect(() => {
     if (!feed || preparedFeed !== feedIdentity) return;
@@ -419,7 +461,7 @@ function PhotosLibrary({ canCreate, user, libraries, initialId, navigation, serv
         if (!photo.trashed) try { fresh = await api<Photo>("/photos/" + photo.id, undefined, undefined, c.signal); }
           catch (e) { if ((e as {status?:number}).status !== 404) continue; fresh = null; }
         if (c.signal.aborted || !authorized()) return;
-        const gone = !fresh || fresh.revision !== photo.revision || whole(feed) || placeOf(fresh) === placeOf(photo) && reached(photo, feed);
+        const gone = !fresh || fresh.revision !== photo.revision || searching || whole(feed) || placeOf(fresh) === placeOf(photo) && reached(photo, feed);
         setChosen(old => old.flatMap(item => item.id !== photo.id ? [item] : gone ? [] : [fresh!]));
       }
     })();
@@ -483,17 +525,18 @@ function PhotosLibrary({ canCreate, user, libraries, initialId, navigation, serv
     const generation = feedGeneration.current;
     const valid = () => authorized() && !c.signal.aborted && generation === feedGeneration.current && currentIdentity.current === feedIdentity;
     try {
-      const data = await api<Feed>(base + (back ? "&before=" : "&after=") + cursor, undefined, undefined, c.signal);
+      const data = await readPhotoPage(() => api<Feed>(base + (back ? "&before=" : "&after=") + cursor, undefined, undefined, c.signal),
+        c.signal, () => { if (valid()) setStarting(true); });
       if (!valid()) return;
       if (back) {
         start.current = {base, query: data.previous_cursor && data.items.length ? "&at=" + data.items[0].id : ""};
         setFeed(old => valid() && old ? {...old, previous_cursor:data.previous_cursor, items:[...data.items,...old.items]} : old);
         if (!selected && data.items.length) setRestoreFocus({index: data.items.length - 1, request: Date.now()});
       } else {
-        setFeed(old => valid() && old ? {...old, next_cursor:data.next_cursor, items:[...old.items,...data.items]} : old);
+        setFeed(old => valid() && old ? appendPage(old, data) : old);
       }
     } catch (e) { if (valid()) { if (accessDenied(e as {status?:number})) clearProtectedPhotos(); setError((e as Error).message); } }
-    finally { if (pagination.current === c) pagination.current = null; if (valid()) setLoading(false); }
+    finally { if (pagination.current === c) pagination.current = null; if (valid()) { setLoading(false); setStarting(false); } }
   }
   async function process() {
     if (!selected || busy) return;
@@ -516,9 +559,13 @@ function PhotosLibrary({ canCreate, user, libraries, initialId, navigation, serv
           {!selected.trashed && <button aria-pressed={selected.favorite} disabled={busy} onClick={() => mutate(async () => { await api(`/files/${selected.id}/favorite`, { favorite: !selected.favorite }, "PUT"); setSelected(old => old?.id === selected.id ? ({...old, favorite: !selected.favorite}) : old); })}><Star size={18} fill={selected.favorite ? "currentColor" : "none"}/>{tr(selected.favorite ? "Aus Favoriten entfernen" : "Zu Favoriten hinzufügen")}</button>}
           {!selected.trashed && (canCreate || albums?.items.some(a=>a.can_write)) && <><button disabled={busy} onClick={() => showModal("add")}><Plus size={18}/>{tr("Zu Album hinzufügen")}</button>{scope === "album" && album?.can_write && <button disabled={busy} onClick={() => mutate(async () => { await api(`/photos/albums/${album.id}/items`, {files:[selected.id], remove:true}, "PUT"); setSelected(null); })}>{tr("Aus Album entfernen")}</button>}</>}
           {writable && !selected.trashed && <button disabled={busy} onClick={()=>moveToLocked([selected])}><LockKeyhole size={17}/>{tr("In gesperrten Ordner verschieben")}</button>}
+          {privateTrash && personal(selected) && <button disabled={busy} onClick={()=>void reviewDeletion([selected])}><Trash2 size={17}/>{tr("Endgültig löschen")}</button>}
           {writable && <button disabled={busy} onClick={() => showModal(selected.trashed ? "restore" : "trash")}><Trash2 size={17}/>{tr(selected.trashed ? "Wiederherstellen" : "In den Papierkorb")}</button>}
         </div>);
-  const links = selected && (<div className="photos-actions">{writable && !selected.trashed && <AttachPhoto key={selected.id} photo={selected} openProject={openProject}/>}<button onClick={() => openDrive(selected.id, selected.family)}><Folder size={17}/>{tr("In Lumen Drive öffnen")}</button>
+  const links = selected && (<div className="photos-actions">
+          {discuss && canCreate && !selected.trashed && selected.mime.startsWith("image/") &&
+            <button onClick={() => discuss([{id:selected.id, kind:"file", revision:selected.version, mode:"reference", title:selected.name}], "")}>{tr("Lumen fragen")}</button>}
+          {writable && !selected.trashed && <AttachPhoto key={selected.id} photo={selected} openProject={openProject}/>}<button onClick={() => openDrive(selected.id, selected.family)}><Folder size={17}/>{tr("In Lumen Drive öffnen")}</button>
           {!selected.trashed && <><a href={`/api/files/${selected.id}/content?preview=true`} target="_blank" rel="noreferrer">{tr("Original ansehen")}</a>
           <a href={`/api/files/${selected.id}/content`}>{tr("Original herunterladen")}</a></>}</div>);
   const details = selected && (<section className="photos-detail" aria-labelledby="photo-title">
@@ -530,7 +577,7 @@ function PhotosLibrary({ canCreate, user, libraries, initialId, navigation, serv
         {imageError && <p role="alert">{tr("Die Vorschau ist nicht erreichbar. Prüfe den Dateispeicher und lade neu.")}</p>}
         {!selected.ready && !selected.trashed && <p>{tr("Für diese Datei gibt es noch keine Vorschau.")}</p>}
         {detailError && <p className="error" role="alert">{detailError}</p>}
-        {!selected.trashed && selected.task && <div className="photos-job" role="status"><span>{tr("Vorschauauftrag")}: {tr(states[selected.task.state] ?? selected.task.state)}</span>
+        {!selected.trashed && selected.task && <div className="photos-job" role="status"><span>{selected.task.title || tr("Vorschauauftrag")}: {tr(states[selected.task.state] ?? selected.task.state)}</span>
           <button onClick={async () => { try { openTask(await api<Task>("/tasks/" + selected.task!.id)); } catch (e) { setDetailError((e as Error).message); } }}>{tr("Auftrag öffnen")}</button>
           {selected.task.error && <p className="error">{tr(selected.task.error)}</p>}
         </div>}
@@ -562,7 +609,8 @@ function PhotosLibrary({ canCreate, user, libraries, initialId, navigation, serv
       {!!albums?.items.length && <><span className="photos-nav-label">{tr("Deine Alben")}</span>{albums.items.slice(0,6).map(item => <button key={item.id} className={album?.id === item.id ? "active" : ""} onClick={() => navigate("album", item)} aria-current={album?.id === item.id ? "page" : undefined}><FolderHeart size={18}/><span>{item.title}</span></button>)}</>}
     </nav>
     <div className="photos-content">
-    {scope === "locked" ? <Suspense fallback={<p>{tr("Wird geladen …")}</p>}><LockedPhotos user={user} writable={canCreate} incoming={toLock} moved={id=>{setToLock(items=>items.filter(p=>p.id!==id));reload();}} cancelIncoming={()=>setToLock([])}/></Suspense> : <header className="photos-section-title"><div><h2>{heading}</h2><p>{tr(scope === "album" ? "Ein Album ordnet Fotos zu. Die Originale bleiben in Lumen Drive." : scope === "collections" ? "Deine Fotos zusammenstellen und wiederfinden." : scope === "trash" ? "Fotos wiederherstellen. Bestehende Dateiverweise werden durch den Papierkorb nicht widerrufen." : ["discover", "people", "motifs", "discovery"].includes(scope) ? "Deine Fotos über Personen, Orte und Motive wiederfinden." : scope === "places" ? "Fotos nach ihren gespeicherten GPS-Koordinaten. Es werden keine Standorte an Kartendienste gesendet." : "Deine Fotos aus Lumen Drive.")}</p></div>
+    {scope === "locked" ? <Suspense fallback={<p>{tr("Wird geladen …")}</p>}><LockedPhotos user={user} writable={canCreate} incoming={toLock} moved={id=>{setToLock(items=>items.filter(p=>p.id!==id));reload();}} cancelIncoming={()=>setToLock([])}/></Suspense> : <header className="photos-section-title"><div><h2>{heading}</h2><p>{tr(scope === "album" ? "Ein Album ordnet Fotos zu. Die Originale bleiben in Lumen Drive." : scope === "collections" ? "Deine Fotos zusammenstellen und wiederfinden." : scope === "trash" ? "Fotos und Videos wiederherstellen." : ["discover", "people", "motifs", "discovery"].includes(scope) ? "Deine Fotos über Personen, Orte und Motive wiederfinden." : scope === "places" ? "Fotos nach ihren gespeicherten GPS-Koordinaten. Es werden keine Standorte an Kartendienste gesendet." : "Deine Fotos aus Lumen Drive.")}{privateTrash && " " + tr("Endgültiges Löschen betrifft nur deine private Bibliothek.")}</p></div>
+      {privateTrash && !selecting && <button className="secondary" disabled={busy || loading} onClick={()=>void reviewDeletion()}>{tr("Papierkorb leeren")}</button>}
       {scope === "library" && upload.control}
       {canCreate && scope === "collections" && <button className="primary" onClick={() => showModal("new")}><Plus size={17}/>{tr("Neues Album")}</button>}
       {album?.can_write && scope === "album" && <div className="photos-actions"><button onClick={() => showModal("rename")}>{tr("Umbenennen")}</button><button onClick={() => showModal("delete")}>{tr("Album löschen")}</button></div>}
@@ -586,7 +634,7 @@ function PhotosLibrary({ canCreate, user, libraries, initialId, navigation, serv
     {showPlaces && <>
       {!places && !error && <p role="status">{tr("Wird geladen …")}</p>}
       {places && places.items.length > 0 && <PhotoMap places={places.items} select={item => { setChoosingOff(); setPlace(item); setSelected(null); }}/>}
-      <div className="photos-collections">{places?.items.map(item => <button className="photos-album" key={item.id} onClick={() => { setChoosingOff(); setPlace(item); setSelected(null); }}><span className="photos-tile"><img src={`/api/photos/${item.cover_id}/thumbnail`} alt="" loading="lazy"/></span><strong><MapPin size={16}/> {placeTitle(item)}</strong><small>{item.count} {tr("Fotos")}</small></button>)}</div>
+      <div className="photos-collections">{places?.items.map(item => <button className="photos-album" key={item.id} onClick={() => { setChoosingOff(); setPlace(item); setSelected(null); }}><PhotoCover file={item.cover_id} icon={MapPin}/><strong><MapPin size={16}/> {placeTitle(item)}</strong><small>{item.count} {tr("Fotos")}</small></button>)}</div>
       {places && !places.items.length && <Empty icon={MapPin} title={tr("Noch keine Orte")} text={tr("Lumen liest gespeicherte GPS-Koordinaten im Hintergrund. Fotos ohne Standort findest du unter „Alle Fotos“.")}/>}
       {places?.next_cursor && <button disabled={busy} onClick={morePlaces}>{tr("Weitere Orte laden")}</button>}
     </>}
@@ -597,12 +645,12 @@ function PhotosLibrary({ canCreate, user, libraries, initialId, navigation, serv
     {error && <><p className="error" role="alert">{error}</p><button className="secondary" onClick={reload}>{tr("Neu laden")}</button></>}
     {showFeed && <>
     <form className="photos-search" onSubmit={e => { e.preventDefault(); setSelected(null); setRestoreFocus(undefined); setQuery(q.trim());setChoosingOff(); }}>
-      <label><span className="sr-only">{tr("Fotos nach Dateiname oder Bildtext suchen")}</span><Search size={18}/><input value={q} maxLength={200} onChange={e => setQ(e.target.value)} placeholder={tr("Dateiname oder Bildtext")}/></label>
+      <label><span className="sr-only">{tr(scope === "trash" ? "Fotos nach Dateiname oder Bildtext suchen" : "Suchen, wie du redest")}</span><Search size={18}/><input value={q} maxLength={200} onFocus={() => { if (scope !== "trash") void api("/photos?warm=true").catch(() => {}); }} onChange={e => setQ(e.target.value)} placeholder={tr(scope === "trash" ? "Dateiname oder Bildtext" : "Suchen, wie du redest")}/></label>
       <button type="submit">{tr("Suchen")}</button>
       {!!feed?.items.length&&<button type="button" aria-pressed={selecting} onClick={()=>{setSelected(null);setChosen([]);setSelecting(v=>!v);}}>{tr("Mehrere auswählen")}</button>}
       <button className="photos-detail-toggle" type="button" aria-label={tr("Bilddetails")} aria-pressed={detailMode} onClick={() => setDetailMode(value => !value)}><PanelRight size={18}/><span>{tr("Bilddetails")}</span></button>
       {!error && <button type="button" aria-label={tr("Neu laden")} onClick={reload}><RefreshCw size={18}/></button>}
-      {!!feed?.months?.length && <div className="photos-month-jump">
+      {!searching && !!feed?.months?.length && <div className="photos-month-jump">
         <CalendarDays size={18} aria-hidden="true"/>
         <select aria-label={tr("Zum Monat springen")} disabled={loading} value="" onChange={e => jump(e.target.value)}>
           <option value="" disabled>{tr("Zum Monat springen")}</option>
@@ -611,15 +659,22 @@ function PhotosLibrary({ canCreate, user, libraries, initialId, navigation, serv
       </div>}
     </form>
 
-    {selecting&&<PhotoBulk lockPhotos={()=>moveToLocked(chosen)} photos={chosen} trash={scope==="trash"} done={()=>{setChosen([]);setRevision(n=>n+1);}} cancel={setChoosingOff}/>}
+    {searching && <div className="photos-search-status" role="status">
+      {starting && <p>{tr("Die Suche dem Sinn nach startet …")}</p>}
+      {!starting && feed?.sense?.state === "unavailable" && <p>{tr("Die Suche dem Sinn nach ist auf diesem Server nicht verfügbar. Wörtliche Treffer bleiben sichtbar.")}</p>}
+      {feed?.sense && (feed.sense.searched < feed.sense.of || feed.sense.read < feed.sense.of) && <p>{gapped(tr("{anzahl} von {gesamt} für die Suche dem Sinn nach vorbereitet. Bei {gelesen} von {gesamt} ist die Texterkennung abgeschlossen."),
+        {anzahl:decimal(feed.sense.searched,0),gesamt:decimal(feed.sense.of,0),gelesen:decimal(feed.sense.read,0)})}</p>}
+      {libraries.some(l => l.enabled && !l.auto_analysis) && <p>{tr("Die automatische Auswertung ist für mindestens eine Bibliothek aus. Du kannst sie in den Photos-Einstellungen einschalten.")}</p>}
+    </div>}
+    {selecting&&<PhotoBulk reviewing={busy} purge={privateTrash && chosen.length && chosen.every(personal) ? ()=>void reviewDeletion(chosen) : undefined} lockPhotos={()=>moveToLocked(chosen)} photos={chosen} trash={scope==="trash"} done={()=>{setChosen([]);setRevision(n=>n+1);}} cancel={setChoosingOff}/>}
     {loading && !feed && <p role="status"><LoaderCircle className="spin" size={18}/> {tr("Fotos werden geladen …")}</p>}
-    {feed && !feed.items.length && <><Empty icon={Camera} title={query ? tr("Keine passenden Fotos") : scope === "library" ? tr("Hier ist Platz für deine Fotos") : tr("Keine Fotos in dieser Auswahl")}
-      text={query ? tr("Probiere einen anderen Dateinamen.") : scope === "album" ? tr("Öffne ein Foto in Alle Fotos und wähle Zu Album hinzufügen.") : scope === "library" ? tr("Lade Bilder hoch oder zieh sie auf diese Seite. Vorschauen werden automatisch im Hintergrund erstellt.") : ""}/>
+    {feed && !starting && !feed.items.length && <><Empty icon={Camera} title={query ? tr("Keine passenden Fotos") : scope === "library" ? tr("Hier ist Platz für deine Fotos") : tr("Keine Fotos in dieser Auswahl")}
+      text={query ? tr("Probiere andere Wörter.") : scope === "album" ? tr("Öffne ein Foto in Alle Fotos und wähle Zu Album hinzufügen.") : scope === "library" ? tr("Lade Bilder hoch oder zieh sie auf diese Seite. Vorschauen werden automatisch im Hintergrund erstellt.") : ""}/>
       {!query && scope === "library" && <button className="secondary" onClick={() => openDrive()}><Folder size={18}/>{tr("Lumen Drive öffnen")}</button>}</>}
     <div className={"photos-layout" + (selected && detailMode ? " has-selection" : "")}>
       <div className="photos-grid-pane" ref={pane}>
         {feed?.previous_cursor && <button className="secondary photos-newer" disabled={loading} onClick={newer}>{tr("Neuere Fotos laden")}</button>}
-        <VirtualGrid monthOf={monthOf} monthTitle={monthTitle} key={base} className="photos-grid" restoreFocus={restoreFocus} items={feed?.items ?? []} keyOf={photo => photo.id} placeOf={placeOf} minTileWidth={170} aspect={0.8} gap={6}
+        <VirtualGrid monthOf={searching ? searchGroup : monthOf} monthTitle={searching ? searchTitle : monthTitle} key={base} className="photos-grid" restoreFocus={restoreFocus} items={feed?.items ?? []} keyOf={photo => photo.id} placeOf={placeOf} minTileWidth={170} aspect={0.8} gap={6}
         onEndReached={feed?.next_cursor && preparedFeed === feedIdentity && !loading ? more : undefined}
         renderItem={photo => <button id={"photo-" + photo.id} className={"photos-card" + (!photo.ready || photo.trashed ? " is-unready" : "")} aria-label={photo.name} aria-pressed={selecting?chosen.some(p=>p.id===photo.id):selected?.id === photo.id} onClick={() => {if(selecting){setChosen(old=>old.some(p=>p.id===photo.id)?old.filter(p=>p.id!==photo.id):old.length<100?[...old,photo]:old);}else setSelected(photo);}}>
           <span className="photos-tile"><Camera size={32} strokeWidth={1}/>{photo.ready && !photo.trashed && <PhotoThumbnail source={imageURL(photo, "thumbnail")} cache={thumbnails} denied={() => { clearProtectedPhotos(); setError(tr("Der Zugriff auf diese Fotos wurde verweigert. Bitte lade die Ansicht neu.")); }}/>}</span>
@@ -630,6 +685,9 @@ function PhotosLibrary({ canCreate, user, libraries, initialId, navigation, serv
     </div></div>
     {selected && !detailMode && <PhotoLightbox photo={selected} list={feed?.items ?? []} source={imageURL} select={setSelected} close={close}
       details={details} actions={<>{organize}{links}{error && <p className="error" role="alert">{error}</p>}{detailError && <p className="error" role="alert">{detailError}</p>}{notice && <p role="status">{notice}</p>}</>} loading={loading} hasMore={!!feed?.next_cursor} more={more} newer={feed?.previous_cursor ? newer : undefined}/>}
+    {purge && purge.authorization === authorization && privateTrash === purge.target.library &&
+      <ConfirmPurge photos preview={purge.preview} all={"all" in purge.target} busy={busy}
+        cancel={()=>setPurge(null)} confirm={()=>void confirmDeletion()}/>}
     <dialog ref={dialog} className="photos-dialog" onClose={() => setModal("")} onCancel={e => { if (busy) e.preventDefault(); }} aria-labelledby="photo-dialog-title">
       <form onSubmit={e => { e.preventDefault(); void saveModal(); }}>
         <h2 id="photo-dialog-title">{tr(({new:"Neues Album", rename:"Album umbenennen", delete:"Album löschen", add:"Zu Album hinzufügen", trash:"In den Papierkorb", restore:"Wiederherstellen"} as Record<string,string>)[modal])}</h2>

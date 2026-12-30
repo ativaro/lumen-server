@@ -15,7 +15,7 @@ LEFT JOIN LATERAL (
      AND retry.created>coalesce((SELECT max(m.created) FROM tasks m
       WHERE m.media_file=f.id AND m.kind=t.kind AND NOT m.photo_background),'-infinity')
    ) ELSE 0 END AS attempts
-  FROM tasks t WHERE t.media_file=f.id AND t.kind=CASE WHEN {analysis} THEN 'photo_analyze' ELSE 'photo_process' END
+  FROM tasks t WHERE t.media_file=f.id AND t.kind=CASE WHEN {part}<>'preview' THEN 'photo_analyze' ELSE 'photo_process' END
   ORDER BY t.created DESC,t.id DESC LIMIT 1
  ) last_job
 ) attempt ON true

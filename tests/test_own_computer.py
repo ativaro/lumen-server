@@ -899,6 +899,7 @@ def test_a_wake_for_a_command_here_starts_once_when_it_ended_also_a_failed_one(c
     computer.start()
     [woken] = looked(wake)
     assert long["id"] in woken["prompt"] and "lumen_computer_status" in woken["prompt"]
+    assert "Dieses Wecken ist mit diesem Start beendet" in woken["prompt"]
     assert len(looked(wake)) == 1
 
 

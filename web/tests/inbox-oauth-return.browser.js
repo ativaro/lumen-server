@@ -14,7 +14,7 @@ async (page, capture) => {
     if(path==='/api/events/stream')return route.fulfill({contentType:'text/event-stream',body:': test\n\n'});
     if(path==='/api/me')return send({user:{id:'test',name:'Test',email:'test@example.invalid',csrf:'synthetic',admin:true},can_create:true});
     if(path==='/api/health')return send({worker:true});
-    if(path==='/api/inbox/accounts')return send([account]);
+    if(path==='/api/inbox/accounts')return send([confirmed?{...account,read_check:{state:'ok',count:1}}:account]);
     if(path==='/api/inbox/preferences')return send({});
     if(path==='/api/conversations')return send({items:[],next:null});
     if(path==='/api/inbox/oauth/ready')return send(authorized&&!confirmed?[flow]:[]);
@@ -30,7 +30,7 @@ async (page, capture) => {
     if(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth))throw Error('Overflow');
     await capture(width);
   }
-  await button.click();await page.getByRole('status').filter({hasText:'Konto verbunden.'}).waitFor();
+  await button.click();await page.getByRole('status').filter({hasText:'Verbunden. Eine Mail gefunden.'}).waitFor();
   const confirmations=writes.filter(([p])=>p.endsWith('/confirm'));
   if(confirmations.length!==1||confirmations[0][1].title!==account.title||confirmations[0][1].store_credentials!==true)throw Error('Wrong confirmation');
   confirmed=false;authorized=false;await page.goto(origin+"/?app=inbox&area=accounts&oauth=review");

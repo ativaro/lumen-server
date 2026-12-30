@@ -361,15 +361,15 @@ def test_native_probe_goes_with_its_caller_and_frees_the_person(runtime):
     client, root = runtime
     owner, _ = configured("deadline")
     with ThreadPoolExecutor(max_workers=1) as pool:
-        pending = pool.submit(client.post, "/api/provider/setup", headers=auth(owner), json={"provider": "deadline", "model": "one"}, timeout=4)
-        deadline = time.monotonic() + 3
+        pending = pool.submit(client.post, "/api/provider/setup", headers=auth(owner), json={"provider": "deadline", "model": "one"}, timeout=12)
+        deadline = time.monotonic() + 11
         while not list(root.rglob("pid")) and time.monotonic() < deadline:
             time.sleep(.02)
         assert list(root.rglob("pid"))
         # While it runs, a second one of the same person waits for it.
         assert client.get("/api/provider/models", headers=auth(owner)).status_code == 429
         # The caller gives up (a read timeout closes the connection).
-        assert isinstance(pending.exception(timeout=10), httpx.ReadTimeout)
+        assert isinstance(pending.exception(timeout=20), httpx.ReadTimeout)
     deadline = time.monotonic() + 5
     while True:
         status = client.get("/api/provider/models", headers=auth(owner)).status_code

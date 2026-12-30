@@ -84,6 +84,18 @@ def test_native_confirmation_reconnect_duplicate_and_secret_binding(request, pro
     assert saved.status_code == 200, saved.text
     row = saved.json()
     assert row['auth_provider'] == name
+    # The OAuth fixture has no mailbox. Its token must stay on the test host.
+    with connection() as db:
+        target = db.execute('SELECT host FROM mail_targets WHERE id=%s', (row['imap_target'],)).fetchone()
+        assert target['host'] == '127.0.0.1'
+    until = time.monotonic() + 5
+    while True:
+        check = native.get('/api/inbox/read-checks/mail/' + row['id'], headers=auth(owner)).json()
+        if check['state'] != 'checking':
+            break
+        assert time.monotonic() < until, check
+        time.sleep(.05)
+    assert check['state'] == 'failed' and 'synthetic-access' not in str(check)
     assert native.post(path+'/confirm',headers=auth(owner),json=confirm).json() == row
     assert 'synthetic-access' not in saved.text and 'synthetic-refresh' not in saved.text
     with connection(user['id']) as db:
@@ -202,7 +214,13 @@ def expiring_mailbox(owner, native, provider, name):
     path = prepare_flow(owner, native, provider, 'microsoft')
     confirmed = native.post(path + '/confirm', headers=auth(owner), json=dict(title=name, store_credentials=True))
     assert confirmed.status_code == 200, confirmed.text
-    return confirmed.json()['id']
+    box = confirmed.json()['id']
+    # The first read renews too; it has to be over before a test counts on what is stored.
+    until = time.monotonic() + 5
+    while native.get('/api/inbox/read-checks/mail/' + box, headers=auth(owner)).json()['state'] == 'checking':
+        assert time.monotonic() < until
+        time.sleep(.05)
+    return box
 
 
 class Meanwhile(list):
@@ -249,3 +267,26 @@ def test_a_renewal_never_replaces_what_was_stored_meanwhile(request, provider):
     assert (answer.status_code, answer.json()['detail']) == (409, GONE)
     with connection(user['id']) as db:
         assert db.execute(stored, (box,)).fetchone()['config_cipher'] == other
+
+
+def test_a_calendar_sign_in_that_no_longer_fits_shows_in_the_account(request, provider):
+    from service_keys import oauth_decrypt as decrypt, oauth_encrypt as encrypt
+    native = request.getfixturevalue('rust_server')
+    owner, user = account()
+    path = prepare_flow(owner,native,provider,'microsoft',purpose='calendar')
+    result = native.post(path+'/confirm',headers=auth(owner),json={'title':'Calendar','store_credentials':True})
+    assert result.status_code == 200, result.text
+    identity = result.json()['id']
+    read = '/api/inbox/read-checks/calendar/'+identity
+    until = time.monotonic() + 5
+    while native.get(read,headers=auth(owner)).json()['state'] == 'checking':
+        assert time.monotonic() < until
+        time.sleep(.05)
+    with connection(user['id']) as db:
+        cipher = db.execute('SELECT config_cipher FROM calendar_oauth_tokens WHERE account_id=%s',(identity,)).fetchone()['config_cipher']
+        db.execute('UPDATE calendar_oauth_tokens SET config_cipher=%s WHERE account_id=%s',
+                   (encrypt(decrypt(cipher) | {'client_id':'another'}),identity))
+        db.execute("""UPDATE calendar_accounts SET read_check='{"state":"ok","count":1}' WHERE id=%s""",(identity,))
+    refused = native.post('/api/calendar/accounts/'+identity+'/sync',headers=auth(owner))
+    assert refused.status_code == 424, refused.text
+    assert native.get(read,headers=auth(owner)).json()['state'] == 'failed'

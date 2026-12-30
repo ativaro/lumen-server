@@ -10,41 +10,7 @@ use axum::{
 };
 use serde_json::{Value, json};
 
-/// Tools that need a stored task, conversation or project chat are never offered here, nor those that need the turn of a
-/// Code project or the submission of an output (`needs: code` and `needs: output` in the contract: `outside`).
-const TASK_BOUND: [&str; 26] = [
-    "lumen_chat_write",
-    "lumen_conversation_read",
-    "lumen_wake",
-    "lumen_subtask",
-    "lumen_computer_run",
-    "lumen_files_transfer",
-    "lumen_drive_update",
-    "lumen_computer_status",
-    "lumen_computer_stop",
-    "lumen_computer_hand_over",
-    "lumen_house_read",
-    "lumen_house_call",
-    "lumen_service_read",
-    "lumen_service_propose",
-    "lumen_infrastructure_record",
-    "lumen_infrastructure_run",
-    "lumen_infrastructure_propose",
-    "lumen_infrastructure_inventory",
-    "lumen_infrastructure_measure",
-    "lumen_infrastructure_incident",
-    "lumen_infrastructure_desired",
-    "lumen_infrastructure_wish",
-    "lumen_project_source_read",
-    "lumen_project_source_describe",
-    "lumen_vault_mcp_propose",
-    "lumen_vault_mcp_status",
-];
-
-/// Whether the contract names a need that only a task can have.
-fn outside(spec: &Value) -> bool {
-    matches!(spec["needs"].as_str(), Some("output" | "code"))
-}
+use crate::tool_contract::{TASK_BOUND, outside};
 
 pub(crate) async fn catalogue(
     State(db): State<Database>,

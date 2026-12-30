@@ -11,16 +11,16 @@ use serde_json::{Value, json};
 use std::path::Path;
 
 const SIDE: usize = 224;
-const WIDTH: usize = 768;
+pub const WIDTH: usize = 768;
 const VISION: (&str, &str) = (
     "siglip2-vision.onnx",
     "c0573e3f4140c3a7c4e9cc5912bd6b26a033b46a6a8e8af26cbea262b163bcad",
 );
-const TEXT: (&str, &str) = (
+pub const TEXT: (&str, &str) = (
     "text_model.onnx",
     "baf12d941beabafafb14f7b4adb38dc15be18681b964a84410ec53d9d65e6293",
 );
-const TOKENIZER: (&str, &str) = (
+pub const TOKENIZER: (&str, &str) = (
     "tokenizer.json",
     "cb9140fae3ac5122c972d37adf83e1248471a38147ad76f8215c8872c6fd8322",
 );
@@ -29,11 +29,11 @@ fn categories() -> Vec<(String, String)> {
     serde_json::from_str(include_str!("categories.json")).expect("categories.json")
 }
 
-fn cosine(a: &[f32], b: &[f32]) -> f32 {
+pub fn cosine(a: &[f32], b: &[f32]) -> f32 {
     a.iter().zip(b).map(|(a, b)| a * b).sum()
 }
 
-fn pooled(
+pub fn pooled(
     session: &mut Session,
     name: &str,
     input: SessionInputValue<'_>,
@@ -125,19 +125,23 @@ impl Classifier {
         })
     }
 
-    fn scores(&mut self, image: &Picture) -> Result<Vec<f32>, String> {
+    pub fn vector(&mut self, image: &Picture) -> Result<Vec<f32>, String> {
         let planes = pixels(image);
         let input = TensorRef::from_array_view(([1, 3, SIDE, SIDE], planes.as_slice()))
             .map_err(|e| e.to_string())?;
-        let features = pooled(&mut self.vision, "pixel_values", input.into())?;
-        Ok(self.text.iter().map(|row| cosine(&features, row)).collect())
+        pooled(&mut self.vision, "pixel_values", input.into())
     }
 
-    pub fn predict(&mut self, image: &Picture) -> Result<Vec<Value>, String> {
-        let scores = self.scores(image)?;
+    fn scores(&self, features: &[f32]) -> Vec<f32> {
+        self.text.iter().map(|row| cosine(features, row)).collect()
+    }
+
+    pub fn predict(&mut self, image: &Picture) -> Result<(Vec<Value>, Vec<f32>), String> {
+        let vector = self.vector(image)?;
+        let scores = self.scores(&vector);
         let mut ranked: Vec<_> = self.keys.iter().zip(scores).collect();
         ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
-        Ok(ranked
+        let categories = ranked
             .into_iter()
             .take(3)
             .enumerate()
@@ -146,14 +150,17 @@ impl Classifier {
                 let confidence = (f64::from(score.clamp(0.0, 1.0)) * 10000.0).round() / 10000.0;
                 json!({"category":key,"confidence":confidence})
             })
-            .collect())
+            .collect();
+        Ok((categories, vector))
     }
 }
 
 /// Pooled, normalized cosines for the pattern, calculated independently with the
 /// pinned ONNX files, Hugging Face tokenizer and NumPy. Checks both encoders' data.
 pub fn check(models: &Path) -> Result<Value, String> {
-    let scores = Classifier::load(models)?.scores(&pillow::pattern(SIDE, SIDE))?;
+    let mut classifier = Classifier::load(models)?;
+    let features = classifier.vector(&pillow::pattern(SIDE, SIDE))?;
+    let scores = classifier.scores(&features);
     let reference = [
         0.03426727, 0.03440085, 0.02682312, 0.03314731, 0.01276351, 0.00577823, 0.03298898,
         0.0158864, 0.00330767, 0.07484473,

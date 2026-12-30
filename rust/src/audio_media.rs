@@ -515,7 +515,7 @@ pub async fn upload(
     State(db): State<Database>,
     request: axum::extract::Request,
 ) -> Result<Json<Value>, ApiError> {
-    use tokio::io::{AsyncSeekExt, AsyncWriteExt};
+    use tokio::io::AsyncSeekExt;
     let params = params(request.uri())?;
     let headers = request.headers().clone();
     begin(&db, &headers, &Method::POST, None)
@@ -558,7 +558,7 @@ pub async fn upload(
     let mut tx = begin(&db, &headers, &Method::POST, None).await?;
     upload_reader(&mut tx, db.origin()).await?;
     tx.commit().await?;
-    let slot = db.upload_slot().await?;
+    let arriving = db.arriving_upload().await?;
     // An already configured separate processing volume; no local fallback.
     let file = tokio::task::spawn_blocking(crate::file_content::scratch_file)
         .await
@@ -578,6 +578,9 @@ pub async fn upload(
             crate::file_storage::UNAVAILABLE
         }
     };
+    let room = arriving
+        .room(&file, crate::file_upload::announced(&headers))
+        .await?;
     let mut file = tokio::fs::File::from_std(file);
     let mut body = request.into_body().into_data_stream();
     let mut size = 0_u64;
@@ -598,7 +601,7 @@ pub async fn upload(
             ));
         }
         size += chunk.len() as u64;
-        file.write_all(&chunk).await.map_err(full)?;
+        crate::file_upload::stage(&mut file, &chunk, &room).await?;
     }
     if size == 0 {
         return Err(ApiError(
@@ -608,9 +611,10 @@ pub async fn upload(
     }
     file.sync_all().await.map_err(full)?;
     file.rewind().await.map_err(full)?;
+    let slot = db.upload_slot().await?;
     // The task owns its descriptor and transaction even if the HTTP client disconnects.
     crate::telemetry::owned_request(async move {
-        let _slot = slot;
+        let (_slot, _room) = (slot, room);
         let tx = begin(&db, &headers, &Method::POST, None).await?;
         let mut row = tokio::time::timeout(
             std::time::Duration::from_secs(240),

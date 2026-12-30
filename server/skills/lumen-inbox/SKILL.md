@@ -130,6 +130,8 @@ connected account is used for new outgoing mail: it does not turn off
 receiving. `notify_mail`, `notify_calendar` and `notify_followup` control Inbox
 notices; push delivery is chosen separately under Notifications. Inbox notices
 wait in the one quiet time for notifications; the Inbox has none of its own.
+`notify_followup` covers snoozed messages only; a follow-up date (`followup_at`)
+reminds and an awaited reply (`wait_for_reply`) is told without any setting.
 Explain saved values as configuration, not as proof that a fetch actually
 succeeded. A request for an explanation is not a request to change settings.
 

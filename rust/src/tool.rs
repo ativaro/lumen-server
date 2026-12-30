@@ -59,6 +59,12 @@ struct Allowed {
 enum Invocation {
     Task(Task),
     Reader(Reader),
+    Routine {
+        routine: Uuid,
+        look: Uuid,
+        name: String,
+        arguments: Value,
+    },
     Step(Allowed),
 }
 
@@ -182,6 +188,17 @@ pub(crate) async fn authorize(
             Some(proof.call),
         ),
         Invocation::Step(proof) => (database.step_call(proof.act).await?, Some(proof.act)),
+        Invocation::Routine {
+            routine,
+            look,
+            name,
+            arguments,
+        } => (
+            database
+                .routine_reader(routine, look, name, arguments)
+                .await?,
+            None,
+        ),
         Invocation::Reader(proof) => {
             let writing = proof.operation_id.is_some() || proof.name == "lumen_inbox_organize";
             (
@@ -257,7 +274,7 @@ pub async fn execute_with(
         }
         Ok(run_one(database, call, operation, input, proposals_only).await?)
     };
-    crate::mail_folders::IN_TOOL_RUN.scope((), work).await
+    crate::mail_folders::IN_TOOL_RUN.scope(10, work).await
 }
 
 async fn run_one(
@@ -563,7 +580,18 @@ async fn run_one(
         call = fresh;
         place = Some(slot.ok_or(crate::file_copy::BUSY));
     }
-    let result = in_transaction(database, &mut call, operation, place)
+    let mut embedding = None;
+    if call.name == "lumen_files_search"
+        && let Some(text) = crate::drive::search_text(&call)
+    {
+        let wait = async {
+            Ok(crate::photo_vector::embed(&text, std::time::Duration::from_secs(8)).await)
+        };
+        let (fresh, answer) = unlocked_reading(database, call, input, wait).await?;
+        call = fresh;
+        embedding = Some(answer);
+    }
+    let result = in_transaction(database, &mut call, operation, place, embedding)
         .await
         .and_then(|value| value.ok_or_else(invalid));
     if result.is_ok() {
@@ -580,7 +608,7 @@ async fn run_one(
 /// and does what the plan says instead of asking again; what it refuses, her yes does not allow. Nothing is held again.
 pub(crate) async fn carry(database: &Database, call: &mut ToolCall) -> Result<Value, ApiError> {
     let receipt = call.yes().map(|yes| yes.receipt);
-    in_transaction(database, call, receipt, None)
+    in_transaction(database, call, receipt, None, None)
         .await?
         .ok_or_else(invalid)
 }
@@ -614,6 +642,7 @@ pub(crate) async fn in_transaction(
     call: &mut ToolCall,
     operation: Option<Uuid>,
     place: Option<Result<crate::access::DocumentPlace, ApiError>>,
+    embedding: Option<crate::photo_vector::Reply>,
 ) -> Result<Option<Value>, ApiError> {
     let value = match call.name.as_str() {
         "lumen_routine_preview"
@@ -786,7 +815,7 @@ pub(crate) async fn in_transaction(
             .await?;
             crate::reader_marks::rows(&mut call.request, args.file_id).await?
         }
-        "lumen_files_search" => crate::drive::find(call).await?,
+        "lumen_files_search" => crate::drive::find(call, embedding).await?,
         "lumen_drive_folders" if call.arguments["albums"] == true => {
             crate::photo_albums::listing(call).await?
         }

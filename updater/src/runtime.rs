@@ -117,6 +117,16 @@ fn failed(program: &str) -> String {
     format!("{program} ist fehlgeschlagen. Speicher, Dienststatus und Zugang prüfen.")
 }
 
+/// A sentence for the page that is put together here: the download would not fit. The other sentences are fixed.
+#[derive(Debug)]
+pub struct NoRoom(pub String);
+impl std::fmt::Display for NoRoom {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str(&self.0)
+    }
+}
+impl std::error::Error for NoRoom {}
+
 /// What a release package brings for its updates: the file with the address of its channel and registry,
 /// and the public key that every release has to be signed with. The one place for the three values.
 pub const PACKAGE_SOURCE: &str = "update-source.json";
@@ -168,6 +178,10 @@ pub struct Runtime {
     pub programs: String,
     pub config: Config,
     pub state: Mutex<State>,
+    // Avoid starting a program in the API every minute while a release waits for its hour.
+    next_hour: Mutex<Option<(String, u8, i64)>>,
+    // What Docker last said it has, for the worker's default limit.
+    memory: Mutex<Option<u64>>,
     #[cfg(test)]
     pub written: Mutex<Vec<State>>,
     pub operation: Arc<AsyncMutex<()>>,
@@ -435,6 +449,8 @@ impl Runtime {
             programs: "/usr/local/bin:/usr/bin:/bin".into(),
             config,
             state: Mutex::new(state),
+            next_hour: Mutex::default(),
+            memory: Mutex::default(),
             #[cfg(test)]
             written: Default::default(),
             operation: Arc::new(AsyncMutex::new(())),
@@ -685,22 +701,73 @@ impl Runtime {
         BASE64_STANDARD.encode(ring::digest::digest(&ring::digest::SHA256, &bytes))
     }
 
-    pub fn daily(&self, sequence: u64, now: chrono::DateTime<Utc>) -> Result<Option<Window>> {
+    pub async fn daily(&self, sequence: u64, now: chrono::DateTime<Utc>) -> Result<Option<Window>> {
         let state = self.state.lock().unwrap().clone();
+        let Some(start) = self.daily_start(&state, sequence, now).await? else {
+            return Ok(None);
+        };
+        self.book(Booking::Daily(start)).map(Some)
+    }
+
+    pub(crate) async fn daily_start(
+        &self,
+        state: &State,
+        sequence: u64,
+        now: chrono::DateTime<Utc>,
+    ) -> Result<Option<i64>> {
         if state.mode != Mode::Automatic
-            || now.hour() != u32::from(state.hour)
-            || state.attempted_day == now.format("%Y-%m-%d").to_string()
             || state.held_sequence == Some(sequence)
             || state.plan.is_some()
             || state.downloaded != Some(sequence)
         {
             return Ok(None);
         }
-        let start = now.timestamp().div_euclid(3600) * 3600;
-        if Utc::now().timestamp() >= start + 3600 {
+        let start = if let Some(zone) = &state.zone {
+            let cached = self.next_hour.lock().unwrap().clone();
+            if let Some((name, hour, start)) = cached
+                && name == *zone
+                && hour == state.hour
+                && now.timestamp() < start + 3600
+            {
+                start
+            } else {
+                let start = match self.update_hour(zone, state.hour, now.timestamp()).await {
+                    Ok(start) => start,
+                    // The clock runs in the API, which may be stopped or still starting. Nothing was
+                    // tried, so nothing failed: ask again at the next tick.
+                    Err(error) => {
+                        eprintln!("Lumen Updater: {error}");
+                        return Ok(None);
+                    }
+                };
+                *self.next_hour.lock().unwrap() = Some((zone.clone(), state.hour, start));
+                start
+            }
+        } else {
+            if now.hour() != u32::from(state.hour) {
+                return Ok(None);
+            }
+            now.timestamp().div_euclid(3600) * 3600
+        };
+        if now.timestamp() < start
+            || Utc::now().timestamp() >= start + 3600
+            || state.attempted_day == Self::attempt(state, start)
+        {
             return Ok(None);
         }
-        self.book(Booking::Daily(start)).map(Some)
+        Ok(Some(start))
+    }
+
+    fn attempt(state: &State, start: i64) -> String {
+        // A civil night has a single start, even for a repeated hour. Keep legacy UTC dates intact.
+        if state.zone.is_some() {
+            start.to_string()
+        } else {
+            chrono::DateTime::from_timestamp_secs(start)
+                .unwrap()
+                .format("%Y-%m-%d")
+                .to_string()
+        }
     }
 
     pub fn schedule(&self, offer: &str, start: Option<i64>) -> Result<()> {
@@ -740,8 +807,9 @@ impl Runtime {
         self.change(|s| {
             s.plan = Some(plan.clone());
             s.automatic_plan = matches!(source, Booking::Daily(_));
+            s.timed_plan = matches!(source, Booking::Manual(_, Some(_)));
             if s.automatic_plan {
-                s.attempted_day = now.format("%Y-%m-%d").to_string();
+                s.attempted_day = Self::attempt(s, plan.start);
             } else if matches!(source, Booking::Manual(..)) && s.mode == Mode::Automatic {
                 s.mode = Mode::Download;
             }
@@ -765,11 +833,38 @@ impl Runtime {
         self.finish_plan("cancelled")
     }
 
+    fn saving() -> Reason {
+        Reason::new(
+            "Die Serversicherung läuft noch.",
+            "Server backup is still running.",
+        )
+    }
+
+    pub async fn wait_for_backup(&self) -> Result<bool> {
+        let running = self.backup_running().await?;
+        if (self.state.lock().unwrap().reason == Some(Self::saving())) != running {
+            self.change(|s| {
+                s.phase = if running { "waiting" } else { "scheduled" }.into();
+                s.reason = running.then(Self::saving);
+                s.message.clear();
+            })?;
+        }
+        Ok(running)
+    }
+
     pub fn finish_plan(&self, outcome: &str) -> Result<()> {
         self.change(|s| {
             // A failed reopening still owns the booking it put back.
             if s.plan.is_none() || s.switch_pending() {
                 return;
+            }
+            if s.reason == Some(Self::saving()) {
+                s.reason = (outcome == "missed").then(|| {
+                    Reason::new(
+                        "Die Serversicherung lief bis zum Ende der gewählten Zeit.",
+                        "Server backup was still running at the end of the chosen time.",
+                    )
+                });
             }
             if outcome == "missed" && s.phase == "waiting" {
                 s.reason.get_or_insert_with(Reason::busy);
@@ -826,7 +921,11 @@ impl Runtime {
                 && (!state.automatic_plan
                     || (state.mode == Mode::Automatic
                         && state.held_sequence != Some(release.sequence)
-                        && now.div_euclid(3600).rem_euclid(24) == i64::from(state.hour))),
+                        && if state.zone.is_some() {
+                            state.attempted_day == plan.start.to_string()
+                        } else {
+                            now.div_euclid(3600).rem_euclid(24) == i64::from(state.hour)
+                        })),
             "Die Auswahl ist nicht mehr aktuell. Bitte erneut prüfen."
         );
         Ok(Some(release))
@@ -938,7 +1037,7 @@ impl Runtime {
             "returnable":returnable,"bridge_blocked":incompatible,"invalid":s.invalid_offer || s.candidate.is_some() && candidate.is_none() && withheld.is_none(),
             "phase":phase,"message":message,"current":s.current,"previous":s.previous,
             "candidate":candidate,"downloaded":s.downloaded,"checked_at":s.checked_at,
-            "mode":s.mode,"hour":s.hour,"rollback":rollback,"snapshot":s.snapshot,
+            "mode":s.mode,"hour":s.hour,"zone":s.zone,"rollback":rollback,"snapshot":s.snapshot,
             "held_sequence":s.held_sequence,"held_by_choice":s.held_by_choice,
             "busy":self.operation.try_lock().is_err() || self.pending()
         })
@@ -1069,9 +1168,33 @@ impl Runtime {
         args: &[&str],
         set: &[(&str, &str)],
     ) -> Result<String> {
-        let output = self.output(binary, args, set, None).await?;
+        let worker;
+        let mut set = set.to_vec();
+        // Only where it creates a container or is compared: the looks every few seconds ask nothing.
+        if binary == "docker"
+            && args.first() == Some(&"compose")
+            && args.iter().any(|arg| matches!(*arg, "up" | "config"))
+        {
+            worker = self.worker_default().await;
+            set.push(("LUMEN_WORKER_DEFAULT", &worker));
+        }
+        let output = self.output(binary, args, &set, None).await?;
         ensure!(output.status.success(), failed(binary));
         Ok(String::from_utf8(output.stdout)?)
+    }
+
+    /// The package's default for the worker's memory, from what Docker reports. Without an answer the last one
+    /// stays: a passing failure must not shrink the worker on the next `up`.
+    async fn worker_default(&self) -> String {
+        let total = self
+            .output("docker", &["info", "--format", "{{.MemTotal}}"], &[], None)
+            .await
+            .ok()
+            .filter(|said| said.status.success())
+            .and_then(|said| String::from_utf8_lossy(&said.stdout).trim().parse().ok());
+        let mut known = self.memory.lock().unwrap();
+        *known = total.or(*known);
+        crate::worker_memory::worker_memory(*known)
     }
 
     /// Runs a program to its end and records a failure for the diagnosis; what it said stays on this computer.
@@ -1128,7 +1251,10 @@ impl Runtime {
         // Keep diagnostics private; never return child output through the control API.
         // A look at a container that is not there, or an image that is still used, is no fault to record.
         if !output.status.success()
-            && !matches!(args.first(), Some(&"inspect" | &"image" | &"logs"))
+            && !matches!(
+                args.first(),
+                Some(&"inspect" | &"image" | &"info" | &"logs" | &"manifest")
+            )
         {
             let said = String::from_utf8_lossy(&output.stderr);
             self.record(binary, args, output.status.code(), &said)?;
@@ -1488,16 +1614,140 @@ impl Runtime {
 
     async fn load(&self, candidate: &Release) -> Result<()> {
         registry_login(&self.home, &self.config)?;
+        // One that is here already is not asked of the registry: a server without Internet loads its images.
+        let mut missing = Vec::new();
         for image in candidate.images.values() {
-            // One that is here already is not asked of the registry: a server without Internet loads its images.
-            if self.has_image(image).await {
-                continue;
+            if !self.has_image(image).await {
+                missing.push(image.as_str());
             }
+        }
+        if !missing.is_empty() {
+            self.check_room(&missing).await?;
+        }
+        for image in missing {
             self.pull(image).await.context(
                 "Die neue Version ließ sich nicht herunterladen. Prüfe die Internetverbindung und den freien Speicher.",
             )?;
         }
         self.fetch_engine(candidate).await
+    }
+
+    /// Is there room for the images that are missing? The signed release cannot say how large they are (an update
+    /// service that is installed refuses a field it does not know), so the registry is asked for their layers, and
+    /// what runs here says what a loaded byte comes to on this disk. Where any of it cannot be found out, nothing is
+    /// said: the download then speaks for itself.
+    async fn check_room(&self, missing: &[&str]) -> Result<()> {
+        let Ok(running) = read_images(&self.root.join("images.env")) else {
+            return Ok(());
+        };
+        let mut coming = BTreeMap::new();
+        for image in missing {
+            let Some(layers) = self.layers(image).await else {
+                return Ok(());
+            };
+            coming.extend(layers);
+        }
+        // The layers of what runs are not loaded again. Its size here against its size in the registry is the factor
+        // (packed or unpacked too, as this Docker keeps them).
+        let (mut here, mut packed) = (0u128, 0u128);
+        for image in running.values() {
+            let size = self
+                .docker(&["image", "inspect", "--format", "{{.Size}}", image])
+                .await;
+            let Some(size) = size.ok().and_then(|said| said.trim().parse::<u64>().ok()) else {
+                return Ok(());
+            };
+            let Some(layers) = self.layers(image).await else {
+                return Ok(());
+            };
+            here += u128::from(size);
+            for (layer, bytes) in layers {
+                packed += u128::from(bytes);
+                coming.remove(&layer);
+            }
+        }
+        let loaded: u128 = coming.values().copied().map(u128::from).sum();
+        let need = (loaded * here).checked_div(packed).unwrap_or(loaded);
+        // A container's own root lies on the disk the images are kept on, wherever that is.
+        let Some(api) = running.get("api") else {
+            return Ok(());
+        };
+        let listed = self
+            .docker(&[
+                "run",
+                "--rm",
+                "--pull=never",
+                "--network",
+                "none",
+                "--read-only",
+                "--cap-drop",
+                "ALL",
+                "--security-opt",
+                "no-new-privileges",
+                "--entrypoint",
+                "/bin/df",
+                api,
+                "-Pk",
+                "/",
+            ])
+            .await;
+        let free = listed.ok().and_then(|said| {
+            let line = said.lines().nth(1)?;
+            line.split_whitespace().nth(3)?.parse::<u64>().ok()
+        });
+        let Some(free) = free.map(|blocks| u128::from(blocks) * 1024) else {
+            return Ok(());
+        };
+        if need <= free {
+            return Ok(());
+        }
+        let docker = self
+            .docker(&[
+                "info",
+                "--format",
+                "{{.DockerRootDir}} {{json .DriverStatus}}",
+            ])
+            .await
+            .unwrap_or_default();
+        let folder = if docker.contains("io.containerd.snapshotter") {
+            "/var/lib/containerd"
+        } else {
+            docker
+                .split_whitespace()
+                .next()
+                .unwrap_or("/var/lib/docker")
+        };
+        let gigabytes = (need - free).div_ceil(1_000_000_000);
+        Err(NoRoom(format!(
+            "Für das Update fehlen noch etwa {gigabytes} GB Speicherplatz auf der Festplatte mit {folder}. Gib dort Platz frei und versuche es noch einmal."
+        ))
+        .into())
+    }
+
+    /// The layers of an image with their sizes in the registry; of an image for several processors those for this one.
+    async fn layers(&self, image: &str) -> Option<Vec<(String, u64)>> {
+        let ask = async |image: String| {
+            let said = self.docker(&["manifest", "inspect", &image]).await.ok()?;
+            serde_json::from_str::<Value>(&said).ok()
+        };
+        let mut manifest = ask(image.to_owned()).await?;
+        if let Some(list) = manifest["manifests"].as_array() {
+            let ours = list.iter().find(|m| {
+                m["platform"]["os"] == "linux" && m["platform"]["architecture"] == "amd64"
+            })?;
+            let digest = ours["digest"].as_str()?;
+            manifest = ask(format!("{}@{digest}", image.split_once('@')?.0)).await?;
+        }
+        manifest["layers"]
+            .as_array()?
+            .iter()
+            .map(|layer| {
+                Some((
+                    layer["digest"].as_str()?.to_owned(),
+                    layer["size"].as_u64()?,
+                ))
+            })
+            .collect()
     }
 
     /// A version whose images come without the engine fetches it into the installation before anything is switched,
@@ -2759,6 +3009,154 @@ esac
                 "pull example.test/image\n".repeat(attempts)
             );
         }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// The room a new version needs is what its missing layers come to on this disk; only a sure answer holds a
+    /// download back.
+    #[tokio::test]
+    async fn a_download_that_will_not_fit_says_how_much_is_missing_before_it_starts() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let root = std::env::temp_dir().join(format!("lumen-download-room-{}", std::process::id()));
+        for folder in ["updater", "bin", "manifest", "app/code-runtime"] {
+            fs::create_dir_all(root.join(folder)).unwrap();
+        }
+        let write = |name: &str, text: &str| fs::write(root.join(name), text).unwrap();
+        write(
+            ".lumen-install.json",
+            &json!({"format":1,"host_dir":root,"name":"synthetic"}).to_string(),
+        );
+        write(
+            "updater/config.json",
+            &serde_json::to_string(&Config {
+                channel: "https://example.test/release.json".into(),
+                registry: "example.test/lumen".into(),
+                username: None,
+                token: None,
+                public_key: String::new(),
+            })
+            .unwrap(),
+        );
+        let image = |role: &str, digest: char| {
+            format!(
+                "example.test/lumen/{role}@sha256:{}",
+                digest.to_string().repeat(64)
+            )
+        };
+        // What runs: five images of 600 MB on this disk each, packed 200 MB, 100 MB of which is a base all share.
+        let layers = |own: &str, size: u64| {
+            json!({"layers":[{"digest":"sha256:base","size":100_000_000},{"digest":own,"size":size}]})
+                .to_string()
+        };
+        for role in ["api", "web", "code_runtime", "rest"] {
+            write(
+                &format!("manifest/{role}-b"),
+                &layers(&format!("sha256:{role}"), 100_000_000),
+            );
+        }
+        // The database image is one for several processors.
+        write(
+            "manifest/db-b",
+            &json!({"manifests":[
+                {"digest":"sha256:arm","platform":{"os":"linux","architecture":"arm64"}},
+                {"digest":format!("sha256:{}", "e".repeat(64)),"platform":{"os":"linux","architecture":"amd64"}}]})
+            .to_string(),
+        );
+        write("manifest/db-e", &layers("sha256:db", 100_000_000));
+        // New in the coming version: 1 GB each for two images, so 6 GB on this disk.
+        for role in ["api", "web"] {
+            write(
+                &format!("manifest/{role}-c"),
+                &layers(&format!("sha256:new-{role}"), 1_000_000_000),
+            );
+        }
+        let docker = r#"#!/bin/sh
+printf '%s\n' "$*" >> ROOT/calls
+of() { role=${1%%@*}; role=${role##*/}; digest=${1##*sha256:}; echo "$role-$(printf %.1s "$digest")"; }
+case "$*" in
+ "image inspect --format "*) case "$5" in */rest@*) cat ROOT/size;; *) echo 600000000;; esac;;
+ "image inspect "*) case "$3" in *@sha256:c*) exit 1;; esac;;
+ "manifest inspect "*) cat "ROOT/manifest/$(of "$3")";;
+ "run --rm --pull=never "*) test -s ROOT/free || exit 1; printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\noverlay 100000000 1 %s 1%% /\n' "$(cat ROOT/free)";;
+ "info --format "*) echo '/var/lib/docker [["driver-type","io.containerd.snapshotter.v1"]]';;
+esac
+"#;
+        write(
+            "bin/docker",
+            &docker.replace("ROOT", root.to_str().unwrap()),
+        );
+        fs::set_permissions(root.join("bin/docker"), fs::Permissions::from_mode(0o755)).unwrap();
+        write("size", "600000000");
+        let running: Images = ROLES.map(|role| (role.to_owned(), image(role, 'b'))).into();
+        write_images(&root.join("images.env"), &running).unwrap();
+        let mut runtime = Runtime::open(root.clone()).unwrap();
+        runtime.programs = format!("{}:/usr/bin:/bin", root.join("bin").display());
+        runtime.tick = Duration::from_millis(1);
+        let mut images = running.clone();
+        images.insert("api".into(), image("api", 'c'));
+        images.insert("web".into(), image("web", 'c'));
+        let coming = Release {
+            bridges: None,
+            format: 2,
+            sequence: 4,
+            version: "4".into(),
+            revision: "a".repeat(40),
+            expires: 4_000_000_000,
+            schema: 1,
+            notes: String::new(),
+            images,
+        };
+        let pulled = || {
+            let calls = fs::read_to_string(root.join("calls")).unwrap();
+            fs::remove_file(root.join("calls")).unwrap();
+            calls.lines().any(|call| call.starts_with("pull "))
+        };
+        // 1 GiB free of the 6 GB needed: 5 GB are missing, and nothing is loaded.
+        write("free", "1048576");
+        let error = runtime.load(&coming).await.unwrap_err();
+        let said = error.to_string();
+        assert_eq!(
+            said,
+            "Für das Update fehlen noch etwa 5 GB Speicherplatz auf der Festplatte mit /var/lib/containerd. Gib dort Platz frei und versuche es noch einmal."
+        );
+        assert!(!pulled());
+        // It is the sentence of the updates page, not one that stays on the server.
+        crate::failure(&runtime, error).await;
+        assert_eq!(runtime.status()["reason"]["de"], said);
+        fs::write(root.join("calls"), "").unwrap();
+        // Enough, and whatever cannot be found out: the download runs.
+        write("free", "5859375");
+        runtime.load(&coming).await.unwrap();
+        assert!(pulled());
+        write("free", "");
+        runtime.load(&coming).await.unwrap();
+        assert!(pulled());
+        write("free", "1");
+        // Nor where the layers or the size of an image that runs cannot be had: what of it is not loaded again is open.
+        fs::remove_file(root.join("manifest/rest-b")).unwrap();
+        runtime.load(&coming).await.unwrap();
+        assert!(pulled());
+        write("manifest/rest-b", &layers("sha256:rest", 100_000_000));
+        write("size", "");
+        runtime.load(&coming).await.unwrap();
+        assert!(pulled());
+        write("size", "600000000");
+        fs::remove_file(root.join("manifest/web-c")).unwrap();
+        runtime.load(&coming).await.unwrap();
+        assert!(pulled());
+        // A server without Internet that was handed its images asks no registry.
+        runtime
+            .load(&Release {
+                images: running,
+                ..coming
+            })
+            .await
+            .unwrap();
+        assert!(
+            !fs::read_to_string(root.join("calls"))
+                .unwrap()
+                .contains("manifest")
+        );
         fs::remove_dir_all(root).unwrap();
     }
 

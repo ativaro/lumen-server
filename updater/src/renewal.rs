@@ -220,7 +220,6 @@ impl Runtime {
             return Ok(());
         };
         if digest(&image) == digest(&me.image) {
-            // This is the new one. What is left are the programs at the host.
             return match self.write_host_files(&me).await {
                 Ok(()) => self.end_renewal(RENEWED),
                 Err(error) => {
@@ -459,6 +458,35 @@ mod tests {
         .await
         .expect("the old service starts afresh");
         fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Inside an LXC a container's /proc/meminfo shows the whole host, so only Docker is asked.
+    #[tokio::test]
+    async fn compose_sizes_the_worker_by_what_docker_reports() {
+        let (rt, root) = old_service(
+            "worker-machine",
+            r#"
+case " $* " in
+ *" info --format {{.MemTotal}} "*) cat ROOT/memory;;
+ *" compose "*) echo "$LUMEN_WORKER_DEFAULT";;
+esac"#,
+        );
+        fs::write(root.join("memory"), (200_u64 << 30).to_string()).unwrap();
+        assert_eq!(rt.compose(&["config"]).await.unwrap(), "100g\n");
+        // No answer for a moment: the next `up` must not shrink the worker.
+        fs::remove_file(root.join("memory")).unwrap();
+        assert_eq!(rt.compose(&["up"]).await.unwrap(), "100g\n");
+        // What creates or compares no container, such as the look every few seconds, asks nothing.
+        let asked = || {
+            fs::read_to_string(root.join("calls"))
+                .unwrap()
+                .matches("info ")
+                .count()
+        };
+        let before = asked();
+        rt.compose(&["ps", "-q", "web"]).await.unwrap();
+        assert_eq!(asked(), before);
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[tokio::test]

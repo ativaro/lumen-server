@@ -552,7 +552,7 @@ def test_native_the_hint_names_the_chat_or_the_person_but_never_the_words(push_a
         "odd_name": f"Lumen: Neue Nachricht von {short}",
         # A meeting names who calls, in a group as in a direct chat.
         "meeting_group": "Lumen: Mira hat eine Besprechung gestartet",
-        "meeting_direct": "Lumen: Mira hat eine Besprechung gestartet",
+        "meeting_direct": "Lumen: Mira ruft an",
         "meeting_set": "Lumen: Mira hat eine Besprechung angesetzt",
         "meeting_english": "Lumen: Mira has started a meeting",
         # Begun: the group, or between two the other person, also where she set it herself.

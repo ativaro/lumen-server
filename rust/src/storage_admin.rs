@@ -1,5 +1,5 @@
-//! vault2: pinned storage placement for administrators. External locations are
-//! deployment-allowlisted; a check writes one probe object and never falls back locally.
+//! Storage placement for administrators. Mounted folders need a configured root.
+//! A check writes one probe object and never falls back locally.
 use crate::held::Watched as _;
 use std::{env, os::fd::OwnedFd, time::Duration};
 
@@ -129,16 +129,6 @@ pub(crate) fn roots() -> Result<Vec<(String, Value)>, ApiError> {
     Ok(serde_json::from_str::<Ordered>(&raw)
         .map_err(|_| UNAVAILABLE)?
         .0)
-}
-
-pub(crate) fn origins() -> Vec<String> {
-    env::var("LUMEN_STORAGE_S3_ORIGINS")
-        .unwrap_or_default()
-        .split(',')
-        .map(|s| s.trim().trim_end_matches('/'))
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
-        .collect()
 }
 
 pub(crate) fn external_only() -> bool {
@@ -525,7 +515,6 @@ pub async fn settings(
         "targets": targets,
         "classes": classes,
         "roots": roots,
-        "origins": origins(),
         "external_only": external_only(),
     })))
 }
@@ -564,18 +553,6 @@ fn bucket(value: &str) -> bool {
         && bytes.iter().all(|b| edge(b) || matches!(b, b'.' | b'-'))
 }
 
-/// `urlsplit` gives no path, query, fragment or user info and a non-empty host.
-fn bare_origin(value: &str) -> bool {
-    let Some((scheme, rest)) = value.split_once("://") else {
-        return false;
-    };
-    let host = match rest.strip_prefix('[') {
-        Some(inner) => inner.split(']').next().unwrap_or(""),
-        None => rest.split(':').next().unwrap_or(""),
-    };
-    matches!(scheme, "http" | "https") && !rest.contains(['/', '?', '#', '@']) && !host.is_empty()
-}
-
 fn encrypted(cfg: &Value) -> Result<String, ApiError> {
     let raw = zeroize::Zeroizing::new(serde_json::to_vec(cfg).map_err(|_| invalid())?);
     encrypt_config(&raw)
@@ -610,19 +587,17 @@ pub async fn create(
         }
         json!({"root": body.root})
     } else {
-        if !origins().contains(&body.endpoint) || !bare_origin(&body.endpoint) {
-            return Err(ApiError(
-                StatusCode::BAD_REQUEST,
-                "Eine freigegebene S3-Adresse ohne Pfad ist erforderlich.",
-            ));
-        }
+        let endpoint = crate::s3_origin::origin(&body.endpoint).ok_or(ApiError(
+            StatusCode::BAD_REQUEST,
+            "Gib die S3-Adresse mit https:// oder http:// ohne Zugangsdaten und Pfad ein.",
+        ))?;
         if !bucket(&body.bucket) || body.access_key.is_empty() || body.secret_key.is_empty() {
             return Err(ApiError(
                 StatusCode::BAD_REQUEST,
                 "Bucket und beide Zugangsschlüssel sind erforderlich.",
             ));
         }
-        json!({"root": body.root, "endpoint": body.endpoint, "bucket": body.bucket,
+        json!({"root": body.root, "endpoint": endpoint, "bucket": body.bucket,
             "prefix": body.prefix, "region": body.region,
             "access_key": body.access_key.as_str(), "secret_key": body.secret_key.as_str()})
     };

@@ -10,7 +10,7 @@ import { Suspense, useCallback, useEffect, useRef, useState, type ReactNode } fr
 import { Folder, FolderPlus, FolderUp, Upload, Download, Search, Star, Clock, Trash2, List, LayoutGrid, ArrowLeft, Pencil, Share2, X, FileText, Image, Server, RotateCcw, RefreshCw, Sparkles, BookOpen, ExternalLink, MoreHorizontal, Info, ChevronRight, Copy } from "lucide-react";
 import { api, type Profile } from "./api";
 import { gone, lastRead } from "./read-requests";
-import { tr, locale } from "./i18n";
+import { counted, tr, locale } from "./i18n";
 import { bytes, InChat } from "./chat-links";
 import { inPhotoLibrary, type PhotoLibrary } from "./photo-settings";
 import { Sources } from "./sources";
@@ -19,7 +19,7 @@ import { sourceCapability, type SourceCapability } from "./context-source";
 import { DriveFolders, type DriveFolder as FolderRow } from "./drive-folders";
 import { DriveShare, type ShareTarget } from "./drive-share";
 import { Menu as FileMenu, menuBelow, type MenuTarget } from "./menu";
-import {ConfirmPurge, type PurgePreview, type PurgeTarget} from "./drive-trash";
+import {ConfirmPurge, emptyTrash, reviewTrash, type PurgePreview, type PurgeTarget} from "./drive-trash";
 import { later } from "./ui";
 import "./files.css";
 
@@ -263,15 +263,14 @@ export function Files({ initialId, initialFolder, openReader, openPhotos, discus
   function reviewPurge(target:PurgeTarget) {
     setMenu(null); setInspectorOpen(false);
     void run(async () => {
-      const preview = await api<PurgePreview>("/drive/trash",target);
+      const preview = await reviewTrash(target);
       setPurge({target,preview});
     });
   }
   async function confirmPurge() {
     if (!purge) return;
     try {
-      const result = await api<{deleted:true}>("/drive/trash",{...purge.target,confirmation:purge.preview.confirmation});
-      if (!result.deleted) throw new Error(tr("Papierkorb geändert oder leer. Bitte erneut prüfen."));
+      await emptyTrash(purge.target,purge.preview);
       setChecked([]); setInspectorOpen(false); setSelected(null); selectedRef.current=null;
       setTrash([]); setCanEmpty(false);
       setNotice(tr("Endgültig gelöscht. Speicher wird später freigegeben."));
@@ -285,7 +284,7 @@ export function Files({ initialId, initialFolder, openReader, openPhotos, discus
     const targets = selectionFiles.concat(trash).filter(f => checked.includes(f.id));
     let completed = 0;
     try { for (const f of targets) { await edit(f, { trashed: scope !== "trash" }); completed++; setChecked(ids => ids.filter(id => id !== f.id)); } }
-    finally { await load(); setNotice(completed + " " + tr(scope === "trash" ? "Dateien wiederhergestellt." : "Dateien in den Papierkorb verschoben.")); }
+    finally { await load(); setNotice(scope === "trash" ? counted(completed, "1 Datei wiederhergestellt.", "Dateien wiederhergestellt.") : counted(completed, "1 Datei in den Papierkorb verschoben.", "Dateien in den Papierkorb verschoben.")); }
   }
   async function batchMove() {
     const targets = selectionFiles.concat(trash).filter(f => checked.includes(f.id));
@@ -298,7 +297,7 @@ export function Files({ initialId, initialFolder, openReader, openPhotos, discus
         setChecked(ids => ids.filter(id => id !== f.id));
       }
     } finally {
-      setNotice(completed + " / " + targets.length + " " + tr("Dateien verschoben."));
+      setNotice(completed + " / " + counted(targets.length, "1 Datei verschoben.", "Dateien verschoben."));
       await load();
     }
   }
@@ -352,7 +351,7 @@ export function Files({ initialId, initialFolder, openReader, openPhotos, discus
     }
     setPending(conflicts.length ? conflicts : null);
     await load();
-    setNotice(done + " / " + total + " " + tr("Dateien hochgeladen."));
+    setNotice(done + " / " + counted(total, "1 Datei hochgeladen.", "Dateien hochgeladen."));
     if (failed.length) setError(tr("Nicht hochgeladen:") + " " + failed.slice(0, 5).join(" · ") + (failed.length > 5 ? " · " + tr("und weitere") + " " + (failed.length - 5) : ""));
   }
   function show(kind: string, file = selected) {
@@ -437,7 +436,7 @@ export function Files({ initialId, initialFolder, openReader, openPhotos, discus
         {missingFolder && loaded && <p role="alert">{tr("Dieser Ordner ist nicht mehr verfügbar.")} <button onClick={() => changeScope("all")}>{tr("Alle Dateien")}</button></p>}
         {scope === "sources" ? <Sources onActive={sourceSelection}/> : <>
           {pending && <div className="lf-conflict" role="region" aria-label={tr("Dateikonflikt")}><strong>{pending.length === 1 ? pending[0].label : pending.length + " " + tr("Dateien")}</strong><p>{tr(pending.length === 1 ? "Diese Datei existiert bereits. Als neue Version speichern? Die bisherige Fassung bleibt erhalten." : "Diese Dateien existieren bereits. Als neue Versionen speichern? Die bisherigen Fassungen bleiben erhalten.")}</p>{pending.length > 1 && <p className="lf-small">{pending.slice(0, 5).map(item => item.label).join(" · ")}{pending.length > 5 && " …"}</p>}<button className="primary" disabled={busy} onClick={() => run(() => pending.length === 1 ? upload(pending[0].file, pending[0].previous) : uploadMany([], pending))}>{tr(pending.length === 1 ? "Neue Version speichern" : "Neue Versionen speichern")}</button><button disabled={busy} onClick={() => setPending(null)}>{tr("Abbrechen")}</button></div>}
-          {(scope === "all" || scope === "shared" || currentFolder || scope === "trash") && <div className="lf-folders">{children.map(f => <button disabled={busy || (f.trashed && !f.can_write)} key={f.id} onClick={() => f.trashed ? run(async () => { await api("/file-folders/"+f.id,{name:f.name,parent_id:f.parent_id,revision:f.revision,trashed:false},"PATCH"); await load(); }) : changeScope(f.id)}><Folder size={27}/><strong>{f.name}</strong><small>{f.trashed ? tr("Wiederherstellen") : f.count + " " + tr("Dateien")}</small></button>)}{writable && scope !== "trash" && <button className="lf-newfolder" disabled={busy} onClick={() => show("folder")}><FolderPlus size={27}/><strong>{tr("Neuer Ordner")}</strong><small>{tr("Dateien übersichtlich ablegen")}</small></button>}</div>}
+          {(scope === "all" || scope === "shared" || currentFolder || scope === "trash") && <div className="lf-folders">{children.map(f => <button disabled={busy || (f.trashed && !f.can_write)} key={f.id} onClick={() => f.trashed ? run(async () => { await api("/file-folders/"+f.id,{name:f.name,parent_id:f.parent_id,revision:f.revision,trashed:false},"PATCH"); await load(); }) : changeScope(f.id)}><Folder size={27}/><strong>{f.name}</strong><small>{f.trashed ? tr("Wiederherstellen") : counted(f.count, "1 Datei", "{0} Dateien")}</small></button>)}{writable && scope !== "trash" && <button className="lf-newfolder" disabled={busy} onClick={() => show("folder")}><FolderPlus size={27}/><strong>{tr("Neuer Ordner")}</strong><small>{tr("Dateien übersichtlich ablegen")}</small></button>}</div>}
           <details className="lf-search-settings" onToggle={e=>{if(e.currentTarget.open)void preparationStatus();}}><summary>{tr("Inhaltssuche & Vorbereitung")}</summary>
             <p>{tr("Lumen bereitet unterstützte Dokumente lokal vor. Noch offene Dateien sind nicht vollständig durchsuchbar.")}</p>
             {preparationError&&<p role="alert">{preparationError}</p>}
@@ -447,7 +446,7 @@ export function Files({ initialId, initialFolder, openReader, openPhotos, discus
               <button disabled={busy} onClick={()=>void run(async()=>{await api("/drive/documents/retry",{});await preparationStatus();})}>{tr("Fehlgeschlagene Vorbereitung erneut versuchen")}</button></>}
           </details>
           {q.trim()!==query&&<p role="status">{tr("Inhalte werden durchsucht …")}</p>}
-          <div className="lf-sectiontitle"><h2>{tr("Dateien & Dokumente")}</h2><small>{rows.length} {tr("Elemente")}</small></div>
+          <div className="lf-sectiontitle"><h2>{tr("Dateien & Dokumente")}</h2><small>{counted(rows.length, "1 Element", "Elemente")}</small></div>
           <div className="lf-toolbar">{[["all", "Alle"], ["docs", "Dokumente"], ["images", "Bilder"]].map(([id, name]) => <button key={id} className={filter === id ? "active" : ""} onClick={() => {setOffset(0);setFilter(id);}}>{tr(name)}</button>)}<button disabled={busy || !rows.length} onClick={() => setChecked(rows.map(f => f.id))}>{tr("Diese Seite auswählen")}</button><select aria-label={tr("Dateien sortieren")} value={sort} onChange={e => {setOffset(0);setSort(e.target.value);}}><option value="updated">{tr("Zuletzt geändert")}</option><option value="name">{tr("Name")}</option><option value="size">{tr("Größe")}</option></select><button aria-label={tr("Listenansicht")} aria-pressed={view === "list"} onClick={() => setView("list")}><List size={17}/></button><button aria-label={tr("Kachelansicht")} aria-pressed={view === "grid"} onClick={() => setView("grid")}><LayoutGrid size={17}/></button></div>
           {checked.length > 0 && <div className="lf-selection"><span>{checked.length} {tr("ausgewählt")}</span><button disabled={!checkedWritable || busy} onClick={() => run(batchTrash)}>{scope === "trash" ? <RotateCcw size={14}/> : <Trash2 size={14}/>} {tr(scope === "trash" ? "Wiederherstellen" : "In Papierkorb")}</button>{scope==="trash" ?
               <button className="lf-delete" disabled={busy || !checked.every(id=>trash.some(f=>f.id===id && f.can_purge))} onClick={()=>reviewPurge({files:checked})}><Trash2 size={14}/>{tr("Endgültig löschen")}</button> :
@@ -456,7 +455,8 @@ export function Files({ initialId, initialFolder, openReader, openPhotos, discus
           {loaded&&(offset>0||nextOffset!==null)&&<nav className="lf-pagination" aria-label={tr("Dateiseiten")}><button disabled={busy||offset===0} onClick={()=>{setOffset(Math.max(0,offset-100));setSelected(null);}}>{tr("Vorherige Seite")}</button><span>{tr("Seite")} {offset/100+1}</span><button disabled={busy||nextOffset===null} onClick={()=>{if(nextOffset!==null){setOffset(nextOffset);setSelected(null);}}}>{tr("Nächste Seite")}</button></nav>}
           {view === "list" && <div className="lf-tablehead"><span/><span>{tr("Name")}</span><span>{tr("Geändert")}</span><span>{tr("Größe")}</span><span/></div>}
           <div className={view === "grid" ? "lf-files lf-grid" : "lf-files"}>{rows.map(f => <div key={f.id} className={selected?.id === f.id ? "lf-row selected" : "lf-row"}
-            onContextMenu={e => { e.preventDefault(); openMenu(f,e.currentTarget.querySelector<HTMLButtonElement>(".lf-filebutton")!,e.clientX,e.clientY); }}
+            // The pointer rests on the menu's edge: let go beside it (its corner is round), and the browser closes it again.
+            onContextMenu={e => { e.preventDefault(); openMenu(f,e.currentTarget.querySelector<HTMLButtonElement>(".lf-filebutton")!,e.clientX - 6,e.clientY - 6); }}
             onKeyDown={e => { if (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10")) { e.preventDefault(); openMenu(f,e.currentTarget.querySelector<HTMLButtonElement>(".lf-filebutton")!); } }}>
             <input type="checkbox" aria-label={f.name + " " + tr("auswählen")} checked={checked.includes(f.id)} onChange={e => setChecked(ids => e.target.checked ? [...ids, f.id] : ids.filter(id => id !== f.id))}/>
             <button className="lf-filebutton" onClick={e => compactInspector ? properties(f,e.currentTarget) : setSelected(f)} onDoubleClick={() => { if (!f.trashed) photoInLibrary(f) ? openPhotos(f.id) : openReader(f.id); }} aria-pressed={selected?.id === f.id}><span className="lf-fileicon">{imageFile(f) ? <Image size={21}/> : <FileText size={21}/>}</span><span><strong>{f.name}</strong><small>{folders.find(d => d.id === f.folder_id)?.name ?? tr("Ohne Ordner")} · {tr("Version")} {f.version}</small>{hits?.find(h=>h.id===f.id)?.matches.slice(0,1).map((m,i)=><small className="lf-match" key={i}>{m.snippet}</small>)}</span></button><span className="lf-date">{date(f.updated)}</span><span className="lf-size">{bytes(f.size)}</span>
@@ -479,7 +479,7 @@ export function Files({ initialId, initialFolder, openReader, openPhotos, discus
     <dialog ref={dialog} className="lf-dialog" onClose={() => setModal("")} onCancel={e => { if (busy) e.preventDefault(); }} aria-label={tr(modal === "edit-folder" ? "Ordner bearbeiten" : modal === "folder" ? "Neuer Ordner" : modal === "move-many" ? "Dateien verschieben" : modal === "move" ? "Datei verschieben" : "Datei umbenennen")}>
       <form onSubmit={e => { e.preventDefault(); void run(async () => { if (modal === "folder") { if (!writable) throw new Error(tr("Dieser Speicherort ist nicht beschreibbar.")); const f = await api<FolderRow>("/file-folders", { name: value, parent_id: parentChoice || null }); await load(); setScope(f.id); } else if (modal === "edit-folder" && currentFolder) { await api("/file-folders/"+currentFolder.id,{name:value,parent_id:parentChoice || null,revision:currentFolder.revision},"PATCH"); await load(); } else if (modal === "move-many") { await batchMove(); } else if (selected) { await edit(selected, modal === "move" ? { folder_id: value || null } : { name: value }); await load(); } setModal(""); }); }}>
         <div className="lf-dialogtitle"><h2>{tr(modal === "edit-folder" ? "Ordner bearbeiten" : modal === "folder" ? "Neuer Ordner" : modal === "move-many" ? "Dateien verschieben" : modal === "move" ? "Datei verschieben" : "Datei umbenennen")}</h2><button type="button" disabled={busy} aria-label={tr("Schließen")} onClick={() => setModal("")}><X size={18}/></button></div>
-        {modal === "move-many" && <p>{checked.length} {tr("Dateien ausgewählt. Bei einem Konflikt bleiben die übrigen Dateien ausgewählt.")}</p>}
+        {modal === "move-many" && <p>{counted(checked.length, "1 Datei ausgewählt.", "Dateien ausgewählt. Bei einem Konflikt bleiben die übrigen Dateien ausgewählt.")}</p>}
         <><label>{tr(moving ? "Zielordner" : "Name")}{moving ? <select disabled={busy} value={value} onChange={e => setValue(e.target.value)}><option value="" disabled={selected?.shared_with_me || currentFolder?.shared_with_me}>{tr("Ohne Ordner")}</option>{moveFolders.map(f => <option key={f.id} value={f.id}>{folderPath(f)}</option>)}</select> : <input autoFocus value={value} onChange={e => setValue(e.target.value)} required maxLength={200}/>}</label>{(modal === "folder" || modal === "edit-folder") && <label>{tr("Übergeordneter Ordner")}<select value={parentChoice} onChange={e => setParentChoice(e.target.value)}><option value="" disabled={modal === "edit-folder" && currentFolder?.shared_with_me}>{tr("Ohne Ordner")}</option>{modal === "edit-folder" && currentFolder?.parent_id && !parentFolders.some(f => f.id === currentFolder.parent_id) && <option value={currentFolder.parent_id}>{tr("Übergeordneten Ordner beibehalten")}</option>}{parentFolders.map(f => <option key={f.id} value={f.id}>{folderPath(f)}</option>)}</select></label>}<footer><button type="button" disabled={busy} onClick={() => setModal("")}>{tr("Abbrechen")}</button><button className="primary" disabled={busy || !modalWritable || (modal === "move-many" && !checked.length)}>{busy ? tr("Wird gespeichert …") : tr(moving ? "Verschieben" : "Speichern")}</button></footer></>
         {error && <p className="error" role="alert">{error}</p>}{notice && <p role="status">{notice}</p>}
       </form>

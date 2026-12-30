@@ -16,7 +16,10 @@ spec.loader.exec_module(m)
 ROLES = ("api", "web", "db", "rest", "code_runtime", "updater")
 
 
-def test_package_contains_only_fixed_images_launcher_and_public_metadata(tmp_path):
+def test_package_contains_only_fixed_images_launcher_and_public_metadata(tmp_path, monkeypatch):
+    # As on the machine that makes a package: its images are there, so it says what they take.
+    sizes = m.download_sizes
+    monkeypatch.setattr(m, "download_sizes", lambda images, root: sizes(images, root, measure=lambda image: (10, 20)))
     images = {
         name: "registry.test/lumen/" + name + "@sha256:" + "a" * 64 for name in ROLES
     }
@@ -34,8 +37,10 @@ def test_package_contains_only_fixed_images_launcher_and_public_metadata(tmp_pat
                 "images.env",
                 "updates",
                 "updater.image",
+                "download-sizes",
                 "docs/server-updates.md",
                 "docs/server-recovery.md",
+                "docs/storage.md",
                 "licenses/SOURCE.txt",
                 "licenses/SOURCE-OFFER.txt",
             )
@@ -52,6 +57,16 @@ def test_package_contains_only_fixed_images_launcher_and_public_metadata(tmp_pat
         assert archive.getmember("lumen-server/lumen").mode == 0o755
     with pytest.raises(FileExistsError):
         m.pack(tmp_path / "out", images, "b" * 40)
+
+
+def test_the_package_says_what_each_image_and_opencode_take_also_of_the_database_under_its_upstream_name():
+    # The package names the copy of the database image in Lumen's registry; its maker has it as PostgreSQL publishes it.
+    images = {name: "registry.test/lumen/" + name + "@sha256:" + "a" * 64 for name in ROLES}
+    images["db"] = "registry.test/lumen/db@" + m.DB.split("@")[1]
+    lines = m.download_sizes(images, measure=lambda image: None if image == images["db"] else (10, 20)).decode().splitlines()
+    assert lines[:-1] == [images[role] + " 10 20" for role in ("api", "web", "code_runtime", "db", "rest", "updater")]
+    what, unpacked, kept = lines[-1].split()
+    assert what == "engine" and unpacked == kept and int(kept) > 0
 
 
 def test_a_package_brings_its_update_channel_registry_and_public_key(tmp_path):
@@ -158,9 +173,11 @@ def source_repo(folder):
     import subprocess
     root, repo = Path(__file__).resolve().parents[1], folder / "tree"
     names = ["deploy/container/" + n for n in ("compose.yaml", "lumen", "updates", "README.md")]
+    # The installer includes the engine size as soon as any one image is available locally.
+    names.append("deploy/engine/upstream.json")
     chart = root / "deploy/charts/lumen-server"
     names += [str(path.relative_to(root)) for path in chart.rglob("*") if path.is_file()]
-    names += ["docs/server-updates.md", "docs/server-recovery.md", "docs/inbox-bridges.md", "LICENSE", "THIRD_PARTY_NOTICES.md", "licenses/SOURCE.txt", "licenses/SOURCE-OFFER.txt"]
+    names += ["deploy/engine/upstream.json", "docs/server-updates.md", "docs/server-recovery.md", "docs/storage.md", "docs/inbox-bridges.md", "LICENSE", "THIRD_PARTY_NOTICES.md", "licenses/SOURCE.txt", "licenses/SOURCE-OFFER.txt"]
     names += [str(path.relative_to(root)) for part in ("updater", "updater-tools") for path in (root / "licenses" / part).rglob("*") if path.is_file()]
     for name in names:
         (repo / name).parent.mkdir(parents=True, exist_ok=True)
@@ -357,7 +374,7 @@ def test_the_signing_way_refuses_an_unclean_tree_and_images_of_another_revision(
     # The images of Lumen are asked, not the backup and database images (they carry no label of `build`).
     assert sorted(asked) == sorted(f"registry.test/lumen/{n}@sha256:" + "e" * 64 for n in ("lumen-server-api", "lumen-server-web", "lumen-code-runtime", "lumen-server-updater"))
     error = capsys.readouterr().err
-    assert "not checked" in error and error.strip().endswith("code_runtime, updater")
+    assert "not checked" in error and "without label): code_runtime, updater\n" in error
 
 
 def test_the_label_of_a_local_image_is_found_by_its_digest():
@@ -524,9 +541,31 @@ def test_native_backend_package_resolves_with_private_shared_scratch(tmp_path,mo
     (tmp_path/'.env').write_text(''.join(k+'='+json.dumps(v)+'\n' for k,v in values.items()))
     env={**os.environ,**{'LUMEN_'+kind+'_IMAGE':'registry.test/'+kind.lower()+'@sha256:'+'a'*64 for kind in ('API','WEB','DB','REST','CODE_RUNTIME')}}
     root=Path(__file__).resolve().parents[1]
-    raw=subprocess.check_output(['docker','compose','--env-file',str(tmp_path/'.env'),'-f',str(root/'deploy/container/compose.yaml'),'config','--format','json'],env=env,text=True)
-    config=json.loads(raw);services=config['services'];native=services['api']
+    def resolved():
+        return json.loads(subprocess.check_output([
+            "docker", "compose", "--env-file", str(tmp_path / ".env"),
+            "-f", str(root / "deploy/container/compose.yaml"), "config", "--format", "json",
+        ], env=env, text=True))
+
+    config=resolved();services=config['services'];native=services['api']
     assert set(services)=={'db','api','code-runtime','worker','rest','web'}
+    for name in ("api", "worker"):
+        assert not services[name].get("cpus")
+        # One engine per worker place (at most 32), each with some 17 threads where all cores are open.
+        assert int(services[name]["pids_limit"]) >= 4 * 32 * 17
+    # Only the worker names a weight, below the 1024 that stands for "none". Older runc turns 1024 itself
+    # into less than an unnamed container has, which would put the database behind every other one.
+    for name in ("api", "db"):
+        assert not services[name].get("cpu_shares")
+    assert services["worker"]["cpu_shares"] < 1024
+    for memory in ("2g", "4g", "8g", "32g"):
+        env["LUMEN_WORKER_DEFAULT"] = memory
+        assert int(resolved()["services"]["worker"]["mem_limit"]) == int(memory[:-1]) << 30
+    with (tmp_path/".env").open("a") as settings:
+        settings.write("LUMEN_WORKER_MEMORY=7g\nLUMEN_API_MEMORY=3g\n")
+    custom = resolved()["services"]
+    assert int(custom["worker"]["mem_limit"]) == 7 << 30
+    assert int(custom["api"]["mem_limit"]) == 3 << 30
     assert not native.get('ports')
     assert native['read_only'] and native['cap_drop']==['ALL']
     # The program runs in a loop of its container, so a crash keeps the network of worker and code-runtime.

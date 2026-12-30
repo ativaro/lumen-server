@@ -1,10 +1,12 @@
 """Native `lumen.inbox.process`: new mail notices are a model decision, never a heuristic."""
 import json
+from uuid import uuid4
 
 import pytest
 import native_worker
 from database import connection
 from native_worker import execute
+from psycopg.types.json import Jsonb
 from test_rust_mail_body import leaf
 from test_rust_mail_folders import mailbox, imap_server as imap_server
 from accounts import no_quiet
@@ -131,3 +133,146 @@ def test_all_mode_notifies_each_new_mail_without_reading_its_text(imap_server, m
     [row] = notices(user)
     assert row["title"] == "Neue Nachricht" and row["body"] == "Untrusted subject 2" and row["kind"] == "message"
     assert "parts_read" not in imap_server
+
+
+def synced(owner, cfg):
+    """One whole round of the mail sync."""
+    owner.post("/api/inbox/accounts/" + cfg["id"] + "/sync").raise_for_status()
+    for _ in range(12):
+        if not native_worker.mail_sync(cfg["id"]):
+            return
+    pytest.fail("The round did not end")
+
+
+def waited(user, cfg):
+    """A sent mail of hers that waits for a reply, with a date to follow up."""
+    row = str(uuid4())
+    with connection() as db:
+        db.execute(
+            "INSERT INTO inbox_message_states(id,owner_id,account_id,folder,validity,uid,metadata,wait_for_reply,followup_at) "
+            "VALUES(%s,%s,%s,'Sent',7,900,%s,true,now()+interval '1 day')",
+            (row, user["id"], cfg["id"], Jsonb({"subject": "Frage", "message_id": "<frage@test.invalid>"})),
+        )
+    return row
+
+
+def reply(uid, *lines, sender="Writer <writer@test.invalid>"):
+    return "\r\n".join([f"Subject: Re: Frage {uid}", f"From: {sender}",
+                        f"Message-ID: <m{uid}@test.invalid>", "In-Reply-To: <frage@test.invalid>", *lines, "", ""]).encode()
+
+
+def waiting(user, row):
+    with connection(user["id"]) as db:
+        return db.execute("SELECT wait_for_reply,followup_at IS NOT NULL AS dated,revision FROM inbox_message_states "
+                          "WHERE id=%s", (row,)).fetchone()
+
+
+@pytest.mark.parametrize("lines,answers", [
+    ((), True),
+    (("Auto-Submitted: No",), True),
+    (("Auto-Submitted: auto-replied",), False),
+    (("Auto-Submitted: auto-generated; type=vacation",), False),
+])
+def test_a_reply_ends_the_waiting_without_any_switch_and_an_automatic_one_does_not(
+        imap_server, monkeypatch, tmp_path, isolated_database, lines, answers):
+    imap_server["messages"] = {1: reply(1)}
+    owner, user, cfg, _ = mailbox(imap_server, monkeypatch, tmp_path)
+    no_quiet(user)
+    row = waited(user, cfg)
+    synced(owner, cfg)
+    assert waiting(user, row)["wait_for_reply"], "what was there before the first look is no news"
+    imap_server["messages"][2] = reply(2, *lines)
+    synced(owner, cfg)
+    state = waiting(user, row)
+    assert (state["wait_for_reply"], state["dated"]) == (not answers, not answers)
+    told = [(n["title"], n["body"], n["origin"]) for n in notices(user)]
+    assert told == ([("Eine Antwort ist eingetroffen", "Re: Frage 2", {"kind": "inbox_message", "id": row})]
+                    if answers else [])
+    synced(owner, cfg)
+    assert waiting(user, row) == state and len(notices(user)) == len(told)
+    with connection(user["id"]) as db:
+        assert {r["revision"] for r in db.execute("SELECT revision FROM inbox_message_states WHERE folder='INBOX'")} == {1}
+
+
+@pytest.mark.parametrize("changes,told", [
+    ({"notify_mail": True, "mail_notice_mode": "relevant"}, ["Eine Antwort ist eingetroffen"]),
+    ({"notify_mail": True, "mail_notice_mode": "all"}, ["Neue Nachricht"]),
+    # Fetched by hand only, no notice for every mail comes: then the reply tells of itself.
+    ({"notify_mail": True, "mail_notice_mode": "all", "poll_minutes": 0}, ["Eine Antwort ist eingetroffen"]),
+])
+def test_the_reply_notice_gives_way_only_to_a_notice_for_every_mail(
+        imap_server, monkeypatch, tmp_path, isolated_database, changes, told):
+    imap_server["messages"] = {1: header(1)}
+    imap_server["body_parts"] = {"1": BODY}
+    imap_server["bodystructure"] = leaf("text/plain", BODY)
+    owner, user, cfg, _ = mailbox(imap_server, monkeypatch, tmp_path)
+    no_quiet(user)
+    pref = owner.get("/api/inbox/preferences").json()
+    owner.put("/api/inbox/preferences", json={**pref, **changes}).raise_for_status()
+    row = waited(user, cfg)
+    run(user)
+    synced(owner, cfg)
+    imap_server["messages"][2] = reply(2)
+    synced(owner, cfg)
+    if changes["mail_notice_mode"] == "all":
+        run(user)
+    assert [n["title"] for n in notices(user)] == told and not waiting(user, row)["wait_for_reply"]
+
+
+@pytest.mark.parametrize("cursor", ["never set", "restored", "restored, notices first", "there, notices first"])
+def test_the_notice_for_every_mail_comes_once_also_where_its_own_pass_never_reaches_the_reply(
+        imap_server, monkeypatch, tmp_path, isolated_database, cursor):
+    imap_server["messages"] = {1: header(1)}
+    imap_server["body_parts"] = {"1": BODY}
+    imap_server["bodystructure"] = leaf("text/plain", BODY)
+    owner, user, cfg, _ = mailbox(imap_server, monkeypatch, tmp_path)
+    no_quiet(user)
+    pref = owner.get("/api/inbox/preferences").json()
+    owner.put("/api/inbox/preferences",
+              json={**pref, "notify_mail": True, "mail_notice_mode": "all"}).raise_for_status()
+    row = waited(user, cfg)
+    if cursor != "never set":
+        run(user)
+    synced(owner, cfg)
+    if cursor.startswith("restored"):
+        with connection() as db:  # what updater/src/sql/stop-delivery.sql does to the notices' place in the mailbox
+            db.execute("UPDATE inbox_account_processing SET latest_uid=NULL,validity=NULL,monitored_at=NULL")
+    imap_server["messages"][2] = reply(2)
+    if cursor.endswith("notices first"):
+        run(user)
+        with connection(user["id"]) as db:
+            db.execute("UPDATE notifications SET read=true")
+    synced(owner, cfg)
+    run(user)
+    run(user)
+    assert [n["title"] for n in notices(user)] == ["Neue Nachricht"] and not waiting(user, row)["wait_for_reply"]
+    if cursor == "there, notices first":
+        assert notices(user)[0]["read"], "the same notice from the second teller is not made new again"
+
+
+@pytest.mark.parametrize("sender,hers", [
+    ("Owner <OWNER@example.test>", True),
+    ("owner@example.test", True),
+    ("Co <co-owner@example.test>", False),
+])
+def test_her_own_follow_up_with_a_copy_to_herself_ends_no_waiting(
+        imap_server, monkeypatch, tmp_path, isolated_database, sender, hers):
+    imap_server["messages"] = {1: reply(1)}
+    owner, user, cfg, _ = mailbox(imap_server, monkeypatch, tmp_path)
+    no_quiet(user)
+    row = waited(user, cfg)
+    synced(owner, cfg)
+    imap_server["messages"][2] = reply(2, sender=sender)
+    synced(owner, cfg)
+    state = waiting(user, row)
+    assert (state["wait_for_reply"], state["dated"], len(notices(user))) == (hers, hers, int(not hers))
+
+
+def test_new_mail_switched_on_later_tells_no_mail_from_before(imap_server, monkeypatch, tmp_path, isolated_database):
+    owner, user, pref = prepared(imap_server, monkeypatch, tmp_path, mail_notice_mode="all")
+    pref = owner.put("/api/inbox/preferences", json={**pref, "notify_mail": False, "notify_followup": True}).json()
+    arrive(imap_server, user, 2)
+    owner.put("/api/inbox/preferences", json={**pref, "notify_mail": True}).raise_for_status()
+    run(user)
+    run(user)
+    assert not notices(user)

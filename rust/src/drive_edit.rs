@@ -326,7 +326,9 @@ pub(crate) async fn edit_file(
         && previous == folder
         && old["trashed"] == trashed
     {
-        return Ok(file_upload::public(old));
+        return Ok(file_read::public(
+            file_read::file_row(tx, identity, binding).await?,
+        ));
     }
     if old["current"] != true || old["revision"] != revision {
         return Err(CONFLICT);
@@ -358,9 +360,10 @@ pub(crate) async fn edit_file(
         json!({"id":identity,"family":family,"folder_id":folder,"previous_folder_id":previous}),
     )
     .await?;
-    let (_, new) = row(tx, identity, false, false).await?;
-    file_read::same_binding(tx, identity, binding).await?;
-    Ok(file_upload::public(new))
+    // The same projection as GET, including the binding check and omitting internal capture metadata.
+    Ok(file_read::public(
+        file_read::file_row(tx, identity, binding).await?,
+    ))
 }
 
 pub(crate) type Tree = HashMap<Uuid, (Option<Uuid>, bool)>;

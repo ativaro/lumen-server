@@ -1,6 +1,7 @@
 """Real Rust HTTP uploads are consumed by the shipped Python reader and sync APIs."""
 from concurrent.futures import ThreadPoolExecutor
 import os
+import subprocess
 import time
 from uuid import UUID, uuid4
 
@@ -10,6 +11,7 @@ import pytest
 from database import connection
 from database import DataOwner
 from test_auth import account
+from test_chat_meetings import livekit as livekit
 from test_rust_api import rust_server as rust_server, auth
 from test_rust_content import destination as destination
 from test_drive_sharing import grant
@@ -217,49 +219,158 @@ def test_disconnected_upload_keeps_publication_fence_and_exact_retry(destination
         sock.close()
 
 
-def test_slow_uploads_leave_read_capacity_and_release_slots(destination, request):
+def slow_request(kind, owner, request):
+    if kind == "notes":
+        from test_project_sync import paired
+        native, _ = paired(owner, ["notes"])
+        return "POST", "/bridge/notes/assets/" + "0" * 64, {"Authorization": native.headers["Authorization"]}
+    if kind == "photos":
+        from test_photo_locked import config
+        owner.post("/api/photos/locked", json=config()).raise_for_status()
+        return "PUT", f"/api/photos/locked/assets/{uuid4()}", {**auth(owner), "Content-Type": "application/octet-stream"}
+    if kind == "audio":
+        return "POST", f"/api/media/recordings?name=Test.wav&request_id={uuid4()}", {**auth(owner), "Content-Type": "audio/wav"}
+    if kind == "pdf":
+        return "POST", "/api/translate/pdf?mode=correct", {
+            **auth(owner), "Content-Type": "application/pdf", "X-Lumen-Operation": str(uuid4())}
+    if kind == "attachment":
+        from test_inbox import setup
+        mail, _, cfg = setup(request.getfixturevalue("monkeypatch"), request.getfixturevalue("tmp_path"))
+        draft = str(uuid4())
+        mail.post("/api/inbox/drafts", json=dict(id=draft, account_id=cfg["id"], recipients=["reader@example.test"],
+                                                  subject="Test", body="Text")).raise_for_status()
+        return "POST", f"/api/inbox/drafts/{draft}/attachments/{uuid4()}?revision=1&size=4096&name=a.txt", auth(mail)
+    if kind == "meeting":
+        from test_chat_meeting_recording import group, ok, person, record, start, url
+        request.getfixturevalue("livekit")
+        host = person("Host")
+        meeting = ok(start(host, group(host, person("Guest"))))["id"]
+        recording, started = record(host, meeting)
+        ok(started)
+        return "PUT", url(meeting, recording) + "?offset=0", auth(host.client)
+    return "POST", "/api/files", {**auth(owner), "Content-Type": "multipart/form-data; boundary=slow"}
+
+
+@pytest.mark.parametrize("kind", ["files", "notes", "photos", "audio", "pdf", "attachment", "meeting"])
+def test_slow_uploads_leave_read_capacity_and_release_slots(destination, request, kind):
     import socket
-    import time
     from urllib.parse import urlsplit
     owner, _, _ = destination
+    other, _ = account()
+    with connection() as db:
+        db.execute("UPDATE storage_targets SET reserve_bytes=0,reserve_percent=0 WHERE id='local-data'")
+    method, path, headers = slow_request(kind, owner, request)
     rust = request.getfixturevalue('rust_server')
     address = urlsplit(str(rust.base_url))
-    sockets=[]
+    sockets = []
     try:
         for _ in range(2):
-            sock=socket.create_connection((address.hostname,address.port),timeout=3)
+            sock = socket.create_connection((address.hostname, address.port), timeout=3)
             sockets.append(sock)
-            lines = {'Host':address.netloc,'Content-Type':'multipart/form-data; boundary=slow','Content-Length':'4096',**auth(owner)}
-            wire='POST /api/files HTTP/1.1\r\n'+''.join(f'{k}: {v}\r\n' for k,v in lines.items())+'\r\n--slow\r\nContent-Disposition: form-data; name="file"; filename="slow.txt"\r\n\r\na'
+            lines = {'Host': address.netloc, 'Content-Length': '4096', 'Expect': '100-continue', **headers}
+            wire = f'{method} {path} HTTP/1.1\r\n' + ''.join(f'{k}: {v}\r\n' for k, v in lines.items()) + '\r\n'
             sock.sendall(wire.encode())
-        deadline=time.monotonic()+5
-        while True:  # Until both places are taken: then a further upload gets no answer, it stands in line.
-            try:
-                assert rust.post('/api/files',json={},headers=auth(owner),timeout=.5).status_code==422
-            except httpx.TimeoutException:
-                break
-            assert time.monotonic()<deadline, 'Upload capacity was not bounded'
+            # Hyper sends this only once the handler actually polls the body.
+            assert sock.recv(1024).startswith(b'HTTP/1.1 100')
+            sock.sendall(b'--slow\r\nContent-Disposition: form-data; name="file"; filename="slow.txt"\r\n\r\na'
+                         if kind == "files" else b'a')
+        assert rust.get('/api/me', headers=auth(owner), timeout=2).status_code == 200
+        assert rust.get('/readyz', timeout=2).status_code == 204
         with ThreadPoolExecutor(1) as pool:
-            started=time.monotonic()
-            third=pool.submit(rust.post,'/api/files',json={},headers=auth(owner),timeout=20)
-            assert rust.get('/api/me',headers=auth(owner),timeout=2).status_code==200
-            assert rust.get('/readyz',timeout=2).status_code==204
-            time.sleep(1)
-            assert not third.done(), third.result().text
-            # Standing in line ends before an app gives up (iPhone: 20 s without data): with the answer "busy".
-            refused=third.result()
-            assert refused.status_code==503 and 'ausgelastet' in refused.text, refused.text
-            assert time.monotonic()-started<10
-            # Cancelled uploads give their places back, and the one in line gets its turn.
-            fourth=pool.submit(rust.post,'/api/files',json={},headers=auth(owner),timeout=20)
-            time.sleep(1)
-            assert not fourth.done(), fourth.result().text
-            for sock in sockets:
-                sock.close()
-            assert fourth.result().status_code==422
+            third = pool.submit(send, rust, other, data=b'x' * 20000)
+            answer = third.result(timeout=3)
+            assert answer.status_code == 200, answer.text
     finally:
         for sock in sockets:
             sock.close()
+    assert send(rust, owner, name='After.txt').status_code == 200
+
+
+def small_tmp(request, monkeypatch, tmp_path):
+    """The Rust server with /tmp as Compose gives it: a file system of 256 MiB of its own."""
+    folder = tmp_path / "small-tmp"
+    folder.mkdir()
+    wrap = ['unshare', '--user', '--map-current-user', '--keep-caps', '--mount', 'sh', '-c',
+            'mount -t tmpfs -o size=256m,mode=1777 none "$0" && exec "$@"', str(folder)]
+    if subprocess.run([*wrap, 'true']).returncode:
+        pytest.skip('needs unprivileged user namespaces')
+    popen = subprocess.Popen
+    monkeypatch.setattr(subprocess, 'Popen', lambda args, *rest, **kw: popen(
+        [*wrap, *args] if list(args)[-1:] == ['api'] else args, *rest, **kw))
+    rust = request.getfixturevalue('rust_server')
+    rust.rust_env['TMPDIR'] = str(folder)
+    rust.rust_restart()
+    return rust
+
+
+def slowly(size, pause, first=None):
+    """A body that stops on the way: after half of it, or after `first` bytes."""
+    first = size // 2 if first is None else first
+    yield bytes(first)
+    time.sleep(pause)
+    yield bytes(size - first)
+
+
+def attachment(rust, mail, cfg, size, body=None):
+    draft = str(uuid4())
+    mail.post("/api/inbox/drafts", json=dict(id=draft, account_id=cfg["id"], recipients=["reader@example.test"],
+                                             subject="Test", body="Text")).raise_for_status()
+    path = f"/api/inbox/drafts/{draft}/attachments/{uuid4()}?revision=1&size={size}&name=a.bin"
+    # A length of its own: without one httpx sends a generator in chunks that announce nothing.
+    return lambda: rust.post(path, headers={**auth(mail), 'Content-Length': str(size)},
+                             content=slowly(size, 1.5) if body is None else body, timeout=60)
+
+
+def big_file(rust, owner, size):
+    build = rust.build_request('POST', '/api/files', headers=auth(owner),
+                               files={'file': (f'{uuid4()}.bin', bytes(size), 'application/octet-stream')})
+    data = build.read()
+
+    def body():
+        yield data[:len(data) // 2]
+        # Short: the second sender waits for all of the first within the server's one wait.
+        time.sleep(.5)
+        yield data[len(data) // 2:]
+    return lambda: rust.post('/api/files', headers=build.headers, content=body(), timeout=60)
+
+
+@pytest.mark.parametrize("way", ["attachments", "files"])
+def test_uploads_larger_than_tmp_together_wait_for_each_other(destination, request, monkeypatch, tmp_path, way):
+    from test_inbox import setup
+    mail, _, cfg = setup(monkeypatch, tmp_path)
+    owner, _, _ = destination
+    with connection() as db:
+        db.execute("UPDATE storage_targets SET reserve_bytes=0,reserve_percent=0 WHERE id='local-data'")
+    rust = small_tmp(request, monkeypatch, tmp_path)
+    if way == "attachments":
+        # Attachments leave 136 MiB free: 120 MiB of the folder are theirs.
+        calls = [attachment(rust, mail, cfg, 45 << 20) for _ in range(3)]
+    else:
+        calls = [big_file(rust, owner, 100 << 20) for _ in range(2)]
+    with ThreadPoolExecutor(len(calls)) as pool:
+        answers = [sent.result() for sent in [pool.submit(call) for call in calls]]
+    assert [answer.status_code for answer in answers] == [200] * len(calls), [answer.text for answer in answers]
+
+
+def test_room_held_past_the_wait_is_busy_and_never_full(destination, request, monkeypatch, tmp_path):
+    from test_inbox import setup
+    mail, _, cfg = setup(monkeypatch, tmp_path)
+    owner, _, _ = destination
+    with connection() as db:
+        db.execute("UPDATE storage_targets SET reserve_bytes=0,reserve_percent=0 WHERE id='local-data'")
+    rust = small_tmp(request, monkeypatch, tmp_path)
+    slow = attachment(rust, mail, cfg, 100 << 20, slowly(100 << 20, 10, first=1 << 20))
+    with ThreadPoolExecutor(2) as pool:
+        first = pool.submit(slow)
+        time.sleep(1)
+        second = pool.submit(attachment(rust, mail, cfg, 45 << 20, bytes(45 << 20)))
+        time.sleep(1)
+        # What fits beside the slow one does not stand behind the one that waits.
+        small = send(rust, owner, data=b'x' * 20000)
+        assert small.status_code == 200 and not second.done(), small.text
+        refused = second.result()
+        assert refused.status_code == 503 and 'ausgelastet' in refused.text, refused.text
+        assert first.result().status_code == 200, first.result().text
 
 
 def test_ten_people_save_a_file_at_the_same_moment(destination, request):

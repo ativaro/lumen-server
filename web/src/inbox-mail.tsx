@@ -201,14 +201,15 @@ export function InboxMail({ userId,mailCache,images,account, box, embedded, canC
   // next (from the open one downwards, else the top of the list) are read five per mailbox session, in the
   // background and after anything the user asked for. Opening one of them then needs no mailbox at all.
   // The first five of a freshly listed folder already came with the list; this continues below them and
-  // reads a newly arrived mail.
+  // reads a newly arrived mail. At Google every mail is a call of its own and counts against a daily quota: only the
+  // next five are read there, one at a time, so that a click never waits for more than one.
   const asked=useRef(new Set<string>()),[aheadRound,setAheadRound]=useState(0);
   useEffect(()=>{asked.current=new Set();},[mailCache]);
   useEffect(()=>{
-    if(remote||reading||locked||busy||accessDenied||mailbox!=="read"||!rows.length)return;
+    if(reading||locked||busy||accessDenied||mailbox!=="read"||!rows.length)return;
     const start=Math.max(0,rows.findIndex(row=>row.reference_id===selected?.reference_id));
-    const near=[...rows.slice(start),...rows.slice(0,start).reverse()].slice(0,25).filter(row=>!mailCache.has(row.reference_id)&&!asked.current.has(row.reference_id));
-    const batch=near.filter(row=>row.folder===near[0].folder&&row.validity===near[0].validity).slice(0,5);
+    const near=[...rows.slice(start),...rows.slice(0,start).reverse()].slice(0,remote?5:25).filter(row=>!mailCache.has(row.reference_id)&&!asked.current.has(row.reference_id));
+    const batch=near.filter(row=>row.folder===near[0].folder&&row.validity===near[0].validity).slice(0,remote?1:5);
     if(!batch.length)return;
     let cancelled=false;
     const timer=setTimeout(()=>{void mailCache.provider(async()=>{

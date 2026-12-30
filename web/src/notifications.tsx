@@ -26,13 +26,21 @@ export type NoticeOrigin = { kind: 'server_update'|'task'|'service_call'|'projec
   /** When one date of a repeating meeting was moved: its body says from when to when, the program's sentence too. */changed?:string };
 // What the server words itself, told apart by the key it gave the notice. What the person or the model wrote stays.
 const ownTitle=/^(infrastructure|meeting-recording:|inbox-send:|inbox:(?!mail:)|meeting:|chat:|code-approval:|server-update:|server-backup:|server-restored:|task-approval:|task-problem:|routine\.schedule:|routine\.check|wake\.|acts?:|account-sign-in:|service-question:|password-link:|due:)/;
-const ownBody=/^(infrastructure|meeting-recording:|inbox-send:|inbox:(notice-problem|reply):|code-approval:|server-update:|server-backup:|server-restored:|task-approval:|task-problem:|task-result:|routine\.schedule:|wake\.|acts?:|account-sign-in:|service-question:|password-link:)/;
-const titleSaid=(row:Notice)=>ownTitle.test(row.source_key??'')||['Neue Nachricht','Dein Auftrag'].includes(row.title)&&/^(inbox|task-result):/.test(row.source_key??'')?tr(row.title):row.title;
+const ownBody=/^(infrastructure|meeting-recording:|inbox-send:|inbox:notice-problem:|code-approval:|server-update:|server-backup:|server-restored:|task-approval:|task-problem:|task-result:|routine\.schedule:|wake\.|acts?:|account-sign-in:|service-question:|password-link:)/;
+const titleSaid=(row:Notice)=>{
+  const key=row.source_key??'';
+  if(!ownTitle.test(key)&&!(['Neue Nachricht','Dein Auftrag'].includes(row.title)&&/^(inbox|task-result):/.test(key)))return row.title;
+  const title=tr(row.title);
+  // As in english.rs, this pattern is too short to identify outside a meeting notice.
+  const suffix=' ruft an';
+  if(row.origin?.meeting&&title===row.title&&title.endsWith(suffix))return tr('{0} ruft an').replace('{0}',()=>title.slice(0,-suffix.length));
+  return title;
+};
 // A chat's or meeting's body is „Von <name>“: too short for a pattern, so only its word is translated.
 // A look that fails (`routine.check`): the reason, and below it what the command printed, which stays as printed.
 // Update notices and waiting recordings name no thing; their key says that they lead to the updates page or to Drive.
 const leads=(row:Notice):Notice['origin']=>/^server-update:/.test(row.source_key??'')?{kind:'server_update',id:''}:/^meeting-recording:/.test(row.source_key??'')?{kind:'file',id:''}:row.origin;
-const bodySaid=(row:Notice)=>row.origin?.begun||row.origin?.declined?row.body:row.origin?.skipped||row.origin?.changed?tr(row.body):/^(chat|meeting):/.test(row.source_key??'')?row.body.replace(/^Von(?= )/,()=>tr('Von')):/^routine\.check/.test(row.source_key??'')?row.body.replace(/^.*/,line=>tr(line)):ownBody.test(row.source_key??'')?tr(row.body):row.body;
+const bodySaid=(row:Notice)=>row.origin?.begun||row.origin?.declined?row.body:row.origin?.skipped||row.origin?.changed?tr(row.body):/^(chat|meeting):/.test(row.source_key??'')?row.body.replace(/^Von(?= )/,()=>tr('Von')):/^routine\.check/.test(row.source_key??'')?row.body.replace(/^.*/,line=>tr(line)):/^inbox:followup_at:/.test(row.source_key??'')?row.body.replace(/Im Verlauf ist inzwischen neue Post\.$/,line=>tr(line)):ownBody.test(row.source_key??'')?tr(row.body):row.body;
 export type NoticeDraft = { prompt:string; parent_id:string|null; origin:NoticeOrigin|Record<string,never> };
 type Inbox = { items:Notice[]; next:number|null; unread:number };
 export function NotificationPreferences() {

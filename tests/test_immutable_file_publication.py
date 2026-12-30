@@ -346,7 +346,8 @@ def wait_blocked(blocker, future):
     deadline = monotonic() + 4
     while monotonic() < deadline:
         with connection() as observer:
-            row = observer.execute('SELECT query FROM pg_stat_activity WHERE datname=current_database() AND %s=ANY(pg_blocking_pids(pid))',
+            # The activity row can lag behind the live pg_blocking_pids and still show the statement before the wait.
+            row = observer.execute("SELECT query FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND %s=ANY(pg_blocking_pids(pid))",
                                    (blocker,)).fetchone()
             if row:
                 return row['query']

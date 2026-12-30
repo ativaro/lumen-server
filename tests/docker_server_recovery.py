@@ -3,6 +3,8 @@
 Only disposable packages on internal networks. Set RECOVERY_PACKAGE_TAG, RECOVERY_QA_IMAGE,
 RECOVERY_DB_IMAGE (digest), RECOVERY_UPDATER and RECOVERY_BACKEND (local executables), RECOVERY_SEAWEED_IMAGE
 (use moto for the local test server) and RECOVERY_ENGINE_ARCHIVE (pinned local archive).
+The device scenario also needs RECOVERY_SFTP, RECOVERY_RCLONE and RECOVERY_OLD_UPDATER (local binaries); it runs over SMB
+too when RECOVERY_SMB_IMAGE names the image of tests/samba.
 The Python image must match the test venv. The Linux debug executable uses the host loader.
 """
 
@@ -209,6 +211,8 @@ class Installation:
 
     def service_args(self, net, *, online=False):
         mounts = []
+        if os.environ.get("RECOVERY_RCLONE"):
+            mounts.extend(["-v", os.environ["RECOVERY_RCLONE"] + ":/usr/local/bin/rclone:ro"])
         for lib in ("libgcc_s.so.1", "libc.so.6", "libm.so.6", "ld-linux-x86-64.so.2"):
             dest = "lib64" if lib.startswith("ld-") else "lib"
             mounts.extend(["-v", f"/usr/lib/{lib}:/{dest}/{lib}:ro"])
@@ -395,7 +399,7 @@ class BrowserInstallation(Installation):
                     out.write(f"  {name}:\n")
                     env = dict(LUMEN_LIVEKIT_URL="wss://meet.invalid") if name == "api" else {}
                     if self.cluster:
-                        env.update(LUMEN_SECRET_KEY=self.cluster_key.replace("$", "$$"), LUMEN_STORAGE_S3_ORIGINS="http://s3:8333")
+                        env.update(LUMEN_SECRET_KEY=self.cluster_key.replace("$", "$$"))
                     out.write(f"    environment: {json.dumps(env)}\n")
                     out.write(f"    volumes:\n      - {os.environ['RECOVERY_BACKEND']}:/usr/local/bin/lumen-backend:ro\n")
         super().up()
@@ -432,8 +436,12 @@ def backup(path, body=None):
 if 'restore' in data:
     path='/api/auth/restore'
     args=dict(token=data['token'],sheet=data['restore'])
-    (stand,)=backup(path,dict(action='list',**args))
-    assert stand['compatible'] and stand['version']=='fixture-496' and stand['time'] and stand['size']>0
+    stands=backup(path,dict(action='list',**args))
+    if data['restore']['format']==1:
+        (stand,)=stands
+    else:
+        stand=next(item for item in stands if item['id']==data['id'])
+    assert stand['compatible'] and stand['version']=='fixture-506' and stand['time'] and stand['size']>0
     assert stand['id']==data['id'] and isinstance(stand['missing'],int)
     missing=backup(path,dict(action='details',id=stand['id'],**args))
     assert len(missing)==stand['missing']
@@ -447,6 +455,26 @@ c.headers['X-Lumen-CSRF']=auth.raise_for_status().json()['csrf']
 who=c.get('/api/me').raise_for_status().json()
 person=who['user']
 assert person['email']==credentials['email'] and person['admin']
+if 'device' in data:
+    path='/api/server-backup'
+    target=data['device']
+    if target.get('kind')=='sftp':
+        pin=backup(path,dict(action='host_key',address=target['address'],port=target['port']))
+        target.update(pin)
+    if 'full' in data:
+        result=c.post(path,json=dict(action='check',target=target),timeout=125)
+        assert result.status_code==409 and 'Platz' in result.text
+        sys.exit(0)
+    assert backup(path,dict(action='check',target=target))['checked']
+    policy=dict(enabled=False,hour=3,zone='UTC',retain_days=30,warn_hours=36)
+    status=backup(path,dict(action='add',name=data['name'],target=target,policy=policy))
+    item=next(t for t in status['targets'] if t['name']==data['name'])
+    sheet=backup(path,dict(action='sheet',id=item['id']))
+    if 'kind' in target:
+        assert target['secret'] not in json.dumps([sheet,status])
+        assert 'secret' not in sheet['target']
+    print(json.dumps(sheet))
+    sys.exit(0)
 if 'target' in data:
     import time
     path='/api/server-backup'
@@ -651,8 +679,8 @@ def test_restore_package_from_sheet(tmp_path, cluster):
     network = "recovery-" + uuid4().hex[:12]
     key = Ed25519PrivateKey.generate()
     images = os.environ["RECOVERY_PACKAGE_TAG"], os.environ["RECOVERY_DB_IMAGE"]
-    bundle = package(*images, key=key, schema=496)
-    newer = package(*images, key=key, schema=497)
+    bundle = package(*images, key=key, schema=506)
+    newer = package(*images, key=key, schema=509)
     first = BrowserInstallation(tmp_path / "first", network + "-first", bundle)
     second = BrowserInstallation(tmp_path / "second", network + "-second", newer)
     docker("network", "create", "--internal", network)
@@ -694,13 +722,13 @@ for bucket in ('recovery','files'): s3.create_bucket(Bucket=bucket)""",
         first.compose("stop", "worker")
         first.sql(SEED)
         turn = first.sql("SELECT conversation_id FROM tasks WHERE state='running'")
-        # Undo only the newest migration on this disposable source. The column
-        # and the migration ledger must both advance on the target.
+        # Restore the old local budget and keep the earlier column-migration check as well.
         first.sql("""
             ALTER TABLE infrastructure_wishes DROP COLUMN origin_unknown;
-            DELETE FROM schema_migrations WHERE version='497_wish_origin.sql';
+            UPDATE storage_targets SET budget_bytes=107374182400 WHERE kind='local';
+            DELETE FROM schema_migrations WHERE version IN ('497_wish_origin.sql','509_storage_budget_optional.sql');
         """)
-        assert first.sql("SELECT max(version) FROM schema_migrations") < "497_"
+        assert first.sql("SELECT max(version) FROM schema_migrations") < "509_"
         expected = hashlib.sha256((first.cluster_key if cluster else first.secret("LUMEN_SECRET_KEY")).encode()).digest()
         # The API checks access from the package. It only sees our internal S3.
         docker("network", "connect", network, first.compose("ps", "-q", "api"))
@@ -712,14 +740,14 @@ for bucket in ('recovery','files'): s3.create_bucket(Bucket=bucket)""",
             access="unused",
             secret="unused",
         )
-        extra = []
+        # Docker leaves the objects in their bucket. The cluster night copies them onto the new server.
+        first.sql("UPDATE storage_targets SET encryption_enabled=true WHERE kind='local'")
+        extra = json.loads(first.api(python, locations=True))
+        assert len(extra) == 2
+        assert first.sql("""SELECT f.name,t.kind,o.header IS NOT NULL FROM files f JOIN storage_objects o
+            ON o.key=f.id::text JOIN storage_targets t ON t.id=o.target_id ORDER BY f.name""").splitlines() == [
+                "file.bin|local|f", "remote|s3|f", "sealed|local|t"]
         if cluster:
-            first.sql("UPDATE storage_targets SET encryption_enabled=true WHERE kind='local'")
-            extra = json.loads(first.api(python, locations=True))
-            assert len(extra) == 2
-            assert first.sql("""SELECT f.name,t.kind,o.header IS NOT NULL FROM files f JOIN storage_objects o
-                ON o.key=f.id::text JOIN storage_targets t ON t.id=o.target_id ORDER BY f.name""").splitlines() == [
-                    "file.bin|local|f", "remote|s3|f", "sealed|local|t"]
             settings = tmp_path / "settings"
             settings.mkdir()
             sheet = night(settings, first, network, target, key)
@@ -791,6 +819,8 @@ for bucket in ('recovery','files'): s3.create_bucket(Bucket=bucket)""",
             SELECT count(*) FROM recovery_codes WHERE expires IS NOT NULL;
             SELECT count(*) FROM recovery_codes WHERE code_hash='permanent';
             SELECT bool_and(revoked) FROM backup_recovery;""").splitlines() == ["0","0","0","1","t"]
+        assert second.sql("SELECT count(*) FROM schema_migrations WHERE version='509_storage_budget_optional.sql'") == "1"
+        assert second.sql("SELECT budget_bytes FROM storage_targets WHERE kind='local'") == "9007198180999168"
         check_pending_inbox(second)
         if cluster:
             assert fresh == meeting_key()
@@ -806,6 +836,9 @@ for bucket in ('recovery','files'): s3.create_bucket(Bucket=bucket)""",
             for role in ("api", "worker"):
                 digest_line = second.compose("exec", "-T", role, "sh", "-c", 'printf %s "$LUMEN_SECRET_KEY" | sha256sum')
                 assert digest_line.split()[0] == expected.hex()
+        else:
+            assert second.sql("SELECT config_cipher LIKE 'held:%' FROM storage_targets WHERE kind='s3'") == "f"
+            docker("network", "connect", network, second.compose("ps", "-q", "api"))
         for restart in range(3):
             if restart:
                 second.compose("stop", "--timeout", "10")
@@ -836,4 +869,127 @@ for bucket in ('recovery','files'): s3.create_bucket(Bucket=bucket)""",
         first.remove()
         second.remove()
         docker("rm", "-f", network, check=False)
+        docker("network", "rm", network)
+
+
+@pytest.mark.parametrize("kind", ["sftp", *(["smb"] if os.environ.get("RECOVERY_SMB_IMAGE") else [])])
+def test_device_night_and_downgrade(tmp_path, monkeypatch, kind):
+    """The same package on two empty disks. All peers live on one internal network."""
+    python = ["-v", sysconfig.get_path("purelib") + ":/libraries:ro", "-e", "PYTHONPATH=/libraries",
+              "--entrypoint", "python3", os.environ["RECOVERY_QA_IMAGE"]]
+    network = "recovery-" + uuid4().hex[:12]
+    bundle = package(os.environ["RECOVERY_PACKAGE_TAG"], os.environ["RECOVERY_DB_IMAGE"], schema=506)
+    first = BrowserInstallation(tmp_path / "first", network + "-first", bundle)
+    second = BrowserInstallation(tmp_path / "second", network + "-second", bundle)
+    password = " fixture-" + uuid4().hex + " "
+    device = dict(kind=kind, address="store", access="fixture", secret=password)
+    device |= dict(port=2022, prefix="/") if kind == "sftp" else dict(port=445, prefix="", share="backup")
+    s3 = dict(endpoint="http://s3:8333", region="us-east-1", bucket="recovery", prefix="testing",
+              access="unused", secret="unused")
+    store = network + "-store"
+    monkeypatch.setenv("RCLONE_PASS", password)
+    monkeypatch.setenv("SMB_PASSWORD", password)
+    server = ["-e", "RCLONE_USER=fixture", "-e", "RCLONE_PASS", "-e", "HOME=/tmp", "--user", "0:0",
+              "-v", os.environ["RECOVERY_SFTP"] + ":/fixture:ro", "--entrypoint", "/fixture",
+              os.environ["RECOVERY_QA_IMAGE"], "serve", "sftp", "/store", "--addr", ":2022"]
+    if kind == "smb":
+        server = ["-e", "SMB_PASSWORD", os.environ["RECOVERY_SMB_IMAGE"]]
+    docker("network", "create", "--internal", network)
+    try:
+        docker("run", "-d", "--pull=never", "--network", network, "--name", store, "--network-alias", "store", *server)
+        docker("exec", store, "mkdir", "-p", "/store")
+        config = tmp_path / "store.json"
+        config.write_text(json.dumps({"identities":[{"name":"fixture","credentials":[{"accessKey":"unused",
+            "secretKey":"unused"}],"actions":["Admin","Read","Write","List","Tagging"]}]}))
+        docker("run", "-d", "--pull=never", "--network", network, "--name", network, "--network-alias", "s3",
+               "-v", f"{config}:/etc/s3.json:ro", os.environ["RECOVERY_SEAWEED_IMAGE"], "server", "-s3",
+               "-s3.config=/etc/s3.json", "-ip=s3", "-ip.bind=0.0.0.0", "-dir=/data",
+               "-volume.max=200", "-master.volumeSizeLimitMB=64")
+        first.prepare()
+        first.api(python, token=first.secret("LUMEN_SETUP_TOKEN"))
+        digest = vault(tmp_path / "sample.kdbx", first)
+        proof = first.api(python, digest=digest)
+        first.compose("stop", "worker")
+        docker("network", "connect", network, first.compose("ps", "-q", "api"))
+        run("--network", network, *python, "-c", """import boto3
+boto3.client('s3',endpoint_url='http://s3:8333',aws_access_key_id='unused',
+             aws_secret_access_key='unused',region_name='us-east-1').create_bucket(Bucket='recovery')""")
+        docker("run", "-d", "--pull=never", "--network", network, "--name", store+"-full", "--network-alias", "full",
+               "--tmpfs", "/store:size=4096,mode=0777", *server)
+        docker("exec", store+"-full", "dd", "if=/dev/zero", "of=/store/occupied", "bs=4096", "count=1")
+        with first.online(network):
+            first.api(python, device=dict(device, address="full"), full=True)
+            sheet = json.loads(first.api(python, device=device, name="Device"))
+            cloud = json.loads(first.api(python, device=s3, name="Bucket"))
+        sheet["target"]["secret"] = password
+        # Only move the synthetic clock. Make both schedules due, without pausing either on downgrade.
+        def state(filename, **change):
+            return json.loads(run("--network=none", "--user", "0:0", "-v", f"{first.path}/updater/server-backup:/state",
+                *python, "-c", """import json,sys
+path='/state/'+sys.argv[1]
+row=json.load(open(path))
+delta=json.load(sys.stdin)
+if delta:
+    row.update(delta)
+    row['policy']['enabled']=True
+    json.dump(row,open(path,'w'))
+print(json.dumps(row))""", filename, data=json.dumps(change)))
+
+        disk = sheet["repository"] + "." + kind
+        other = cloud["repository"] + ".json"
+        now = int(time.time())
+        before = state(disk, next=now-86400)
+        state(other, next=now)
+        with monkeypatch.context() as previous:
+            previous.setenv("RECOVERY_UPDATER", os.environ["RECOVERY_OLD_UPDATER"])
+            assert first.service(network, action="due")["attempts"] == 1
+        assert state(disk) == before and state(other)["last"] and not state(other)["failed"]
+        assert first.service(network, action="due")["attempts"] == 1
+        assert state(disk)["last"] and not state(disk)["failed"]
+        (original,) = first.service(network, action="list", sheet=sheet)
+        # A device that is off fails the night. It comes again.
+        docker("kill", store)
+        state(disk, next=now)
+        first.service(network, action="due")
+        failed = state(disk)
+        assert failed["failed"] and failed["retry"] > now and password not in json.dumps(failed)
+        docker("start", store)
+        # One that is gone for a moment while data reaches it: restic repeats, and the same night is saved. Large enough
+        # that the store goes away in the middle of one upload and not between two calls of restic.
+        first.compose("exec", "-T", "api", "dd", "if=/dev/urandom", "of=/data/fixture", "bs=1M", "count=256")
+        state(disk, next=now, retry=0)
+        def volume():
+            return int(docker("exec", store, "du", "-sk", "/store").stdout.split()[0])
+        start = volume()
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            job = pool.submit(first.service, network, action="due")
+            while not job.done() and volume() < start + 32 * 1024:
+                time.sleep(0.1)
+            assert not job.done()
+            assert password not in docker("top", first.name+"-service", "-eo", "pid,args").stdout
+            docker("kill", store)
+            time.sleep(3)
+            docker("start", store)
+            assert job.result(timeout=600)["attempts"] == 1
+        assert not state(disk)["failed"]
+        stands = first.service(network, action="list", sheet=sheet)
+        assert len(stands) == 2 and original in stands
+        assert password not in docker("logs", store).stderr
+        first.remove()
+        second.prepare_with_files()
+        chosen = next(item for item in stands if item != original)
+        with second.online(network):
+            second.api(python, token=second.secret("LUMEN_SETUP_TOKEN"), restore=sheet, id=chosen["id"])
+            marker = second.path / "updater-api/setup-restore"
+            for _ in range(600):
+                if marker.read_text() != "running":
+                    break
+                time.sleep(1)
+            assert marker.read_text() == ""
+        second.api(python, digest=digest, proof=proof)
+        assert second.compose("exec", "-T", "api", "stat", "-c", "%s", "/data/fixture") == str(256 * 1024**2)
+    finally:
+        first.remove()
+        second.remove()
+        docker("rm", "-f", network, store, store+"-full", check=False)
         docker("network", "rm", network)

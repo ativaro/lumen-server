@@ -106,22 +106,26 @@ no restart of the server is necessary. Network mounts can hang for kernel reason
 `nofail` protects the boot, but does not replace suitable I/O timeouts of the NAS mount.
 A failed local database/system disk does not fall under this protection.
 
+**After restoring a server on another machine**, bring back the existing folder with its `.lumen-storage` file and
+use the same key in `LUMEN_STORAGE_ROOTS` as before (`nas` in the example above). The key belongs to the storage location and
+cannot be changed there. If you do not remember it, open the location with **Edit**: until its folder is set up again,
+the key stands under **Available on the server**. With a new, empty folder the notice goes away, but the files are still missing.
+
 Technical basis: [Docker bind propagation](https://docs.docker.com/engine/storage/bind-mounts/).
 
 ## S3 compatible
 
 An existing private bucket and a service access restricted to this bucket are necessary. No buckets or cloud contracts are created.
 
-The permitted service addresses are approved on the server in `.env`:
+In **Settings → Administration → Storage locations**, choose **Add storage → Cloud / S3**.
+Enter the service address (for example, `https://s3.example.org`), name, bucket, optional
+prefix, region and both keys. Use the origin only, without credentials or a path. HTTPS verifies
+the certificate. HTTP leaves the connection unprotected. No server configuration or restart is needed.
+To restrict where Lumen can connect, the operator can filter outgoing traffic with a firewall or a Kubernetes NetworkPolicy.
 
-```dotenv
-LUMEN_STORAGE_S3_ORIGINS=https://s3.example.org,https://objectstore.example.org
-```
+Path-based S3 addressing is used. Rights: GetObject, PutObject and DeleteObject under `<prefix>/lumen/*`; ListBucket is not required for Lumen operation. The target must support conditional PutObject with `If-None-Match: *`. The connection test refuses a service that overwrites existing content.
 
-Then recreate api/worker with the new container configuration; a
-mere process restart does not take over changed environment variables. In Lumen, choose **Add storage target → S3 compatible**, and enter name, address, bucket, optional prefix, region and both keys. HTTPS stays verified; an explicitly approved HTTP endpoint is possible for a trustworthy internal network. Path-based S3 addressing is used. Rights: GetObject, PutObject and DeleteObject under `<prefix>/lumen/*`; ListBucket is not required for Lumen operation. The target must support conditional PutObject with `If-None-Match: *`. The connection test refuses a service that overwrites existing content.
-
-Access keys are encrypted with the existing server secret and never returned through the settings. They can be replaced on the target through **Rotate access keys** after a renewed check. Bucket, prefix and target identity stay immutable so that existing files remain reachable. For another storage location, create a new target.
+Access keys are encrypted with the existing server secret and never returned through the settings. They can be replaced on the target through **Rotate access keys** after a renewed check. Address, bucket, prefix and target identity stay immutable so that existing files remain reachable. For another storage location, create a new target.
 
 ## Backups, capacity and recovery
 
@@ -133,7 +137,7 @@ Direct file uploads stay limited to 64 MiB and backup blocks to 128 MiB. Larger 
 automatic migration of existing data. The separately set up Drive synchronization
 remains its own [contract](drive-sync.md).
 
-**For disaster recovery, PostgreSQL including the object catalog, LUMEN_SECRET_KEY and the stored files belong together.** The [server backup](server-recovery.md) saves all of them; the files of S3 and folder targets only for a destination that has them switched on. After a restore of such a snapshot those targets keep their files on the new server and nothing is written to the bucket or folder they came from; [server recovery](server-recovery.md) says when a target comes back as it was instead. Server backups omit `.env`, so reapply `LUMEN_STORAGE_ROOTS` for NAS folders and `LUMEN_STORAGE_S3_ORIGINS` for buckets on the new server wherever the original storage remains in use. A backup made by other means must include external folders and buckets, and restoring it needs the same targets, markers and approvals. External object files are not a restic file system folder that can be read on its own; the server provides them based on the database catalog.
+**For disaster recovery, PostgreSQL including the object catalog, LUMEN_SECRET_KEY and the stored files belong together.** The [server backup](server-recovery.md) saves all of them; the files of S3 and folder targets only for a destination that has them switched on. After a restore of such a snapshot those targets keep their files on the new server and nothing is written to the bucket or folder they came from; [server recovery](server-recovery.md) says when a target comes back as it was instead. For locations that still use the original storage, the encrypted S3 settings come back with the database. Backups omit `.env`. Remount external folders and set `LUMEN_STORAGE_ROOTS` as described in [Disk, SMB or NFS](#disk-smb-or-nfs). Server backup and Storage locations name any unavailable folders after sign-in. Files there cannot be opened until the folders are available again. A backup made by other means must include external folders and buckets, and restoring it needs the same targets, markers and approvals. External object files are not a restic file system folder that can be read on its own; the server provides them based on the database catalog.
 
 ## Check
 
@@ -258,9 +262,29 @@ for the next save of the same owner, or in the same shared project, until the fi
 transfers are finished at once.
 
 One buffered HTTP upload at a time (further ones receive 503), max. 180 seconds.
-Docker logs: 3 × 10 MB per service. Memory ceilings API 1 GiB and worker 4 GiB can be
-adjusted through `LUMEN_API_MEMORY`/`LUMEN_WORKER_MEMORY`; these are limits, not
-reserved RAM and no promise that local language models fit into a small VM. Local speech output
+Docker logs: 3 × 10 MB per service.
+
+### Docker resources
+
+The Docker package lets the API and worker use all available cores. When they compete for CPU time,
+the worker has less weight than the API and database. The worker's memory limit is half the RAM
+Docker reports, rounded up to a whole GiB and at least 4 GiB. On 4, 8, 16 and 64 GiB
+machines this gives 4, 4, 8 and 32 GiB respectively. The rest is shared by the system, database, API (limit 1 GiB),
+Code and other services. Limits reserve no RAM. A small machine can still run out of memory.
+The installer and update service calculate the default automatically.
+When upgrading from a version with a fixed default, the new limit applies on the second update
+or immediately if you run `./lumen start` after the first update.
+Explicit `LUMEN_WORKER_MEMORY` and `LUMEN_API_MEMORY` settings in `.env` keep applying.
+In `compose.override.yaml`, use `mem_limit` for a custom limit: Compose rejects a `deploy.resources.limits`
+block beside the limits the package sets.
+A launcher without the calculation falls back to 4 GiB for the worker. The chart has its own settings.
+
+**How many people fit?** A test with 70 simulated users and a nearly empty database
+gave the worker four cores and a 10 GiB limit. It used about 5.2 GB at peak.
+This measures that workload only. Capacity with full libraries, concurrent media jobs and real
+models has yet to be measured.
+
+Local speech output
 asks for a worker limit of at least 6 GB; below that Lumen offers no voice and says why.
 
 Lumen's computer (service `code-runtime`) has in Compose 2 GiB of memory and one CPU for all commands together,
@@ -273,8 +297,10 @@ service, including those of other tasks.
 
 **Tasks at the same time:** how many tasks the worker runs at once follows from its memory:
 2,5 GiB stand beside the runs (worker at rest about 420 MiB, plus 2 GiB for the one image or
-speech model), each place needs 256 MiB, at most 32 places. With 4 GiB (Compose default) that is
-6, with 6 GiB 14, with 10 GiB 30. A worker without its own memory limit calculates with half the computer.
+speech model), each place needs 256 MiB, at most 32 places. A 4 GiB worker limit gives six places only
+when the machine reports more than 4 GiB. A limit of 6 GiB gives 14 places and 10 GiB gives 30.
+If the limit is absent or at least as large as the machine's memory, the worker uses half that memory
+to calculate the number of places.
 `LUMEN_JOB_CONCURRENCY` (in the chart `jobConcurrency`) names a fixed number instead; the worker
 reports the applicable one at start (`places=`). Measured with a model substitute without tools:
 130 to 150 MiB per run; long conversations and tools need more. The worker holds one
@@ -322,8 +348,8 @@ continues limits/assignments without creating a target again. If there is no
 server response after creation, first reload the overview so as not to
 duplicate an unclear outcome by blind repetition.
 
-During setup, the administrator chooses an approved folder or an
-approved S3 endpoint and enters the connection data themselves. Only
+During setup, the administrator chooses an approved folder or enters the
+S3 address and connection details. Only
 “Check and add” creates the target.
 
 Acceptance: `tests/test_rust_storage_admin.py` and `scripts/check_storage_browser.cjs`.

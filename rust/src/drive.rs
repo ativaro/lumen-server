@@ -15,7 +15,6 @@ use crate::{
     access::{Database, Device, RequestTransaction, Scope, ToolCall},
     api::{ApiError, carried, invalid},
     photo_catalog::{CAPTURE_DAY, FACE, LISTED, TILE, mimes},
-    photo_places::CELL,
 };
 
 pub async fn browse(
@@ -598,7 +597,7 @@ pub async fn search(
 
 /// Which part of the found files: how many from `offset` on, and from when to when they were last changed.
 pub(crate) struct Page {
-    pub offset: i32,
+    pub offset: i64,
     pub most: i64,
     pub from: Option<String>,
     pub to: Option<String>,
@@ -617,19 +616,21 @@ pub(crate) struct Only {
     pub last: Option<String>,
     pub zone: Option<String>,
     pub people: Option<Vec<Uuid>>,
-    /// Cells of the Places view (`photo_places::CELL`).
+    /// Cells of the Places view (`photos.cell`).
     pub places: Option<Vec<String>>,
     /// The photos an album holds, as its page counts them.
     pub album: Option<Uuid>,
     /// Whether what Photos knows of a file counts (captions, the day taken); never for Drive's own search.
     pub photos: bool,
+    tool: bool,
+    embedding: Option<crate::photo_vector::Reply>,
 }
 
 impl Page {
     /// A page of Drive's own search, at any time.
-    pub(crate) fn at(offset: i32) -> Self {
+    pub(crate) fn at(offset: impl Into<i64>) -> Self {
         Self {
-            offset,
+            offset: offset.into(),
             most: 50,
             from: None,
             to: None,
@@ -647,67 +648,187 @@ pub(crate) async fn search_files(
 ) -> Result<Value, ApiError> {
     let hidden = request.session.device.phone_like()
         && !request.session.capabilities.iter().any(|v| v == "photos");
-    let pattern = format!(
-        "%{}%",
-        query
-            .replace('\\', "\\\\")
-            .replace('%', "\\%")
-            .replace('_', "\\_")
-    );
     let only = page.only;
     let library = "f.folder_id=ANY(ARRAY(SELECT lumen_photo_folders()))";
-    let sql = format!(
-        "SELECT to_jsonb(page) FROM (SELECT id,name,mime,size,version,revision,folder_id,updated FROM files f
-        WHERE current AND NOT trashed AND purpose='user' AND (name ILIKE $1 OR id IN(SELECT s.file_id FROM document_sections s JOIN document_preparations p ON p.file_id=s.file_id JOIN files d ON d.id=s.file_id WHERE p.reader=3 AND p.resume->'revision'=to_jsonb(d.revision) AND s.search @@ websearch_to_tsquery('simple',$2))
-          OR $10 AND {library} AND EXISTS(SELECT 1 FROM photo_labels l WHERE l.family=f.family AND l.caption ILIKE $1))
-        AND ($4::text[] IS NULL OR data_owner=ANY(ARRAY(SELECT unnest($4::text[])::lumen_data_owner)))
-        AND (NOT $5 OR (folder_id=ANY(ARRAY(SELECT lumen_photo_folders()))) IS NOT TRUE)
-        AND ($6::uuid IS NULL OR folder_id=$6)
-        AND ($8::timestamptz IS NULL OR updated>=$8::timestamptz) AND ($9::timestamptz IS NULL OR updated<$9::timestamptz)
-        AND ($11::bool IS NULL OR (mime LIKE 'image/%')=$11)
-        AND (NOT $10 OR ({library}) IS NOT TRUE OR {TILE})
-        AND ($12::date IS NULL AND $13::date IS NULL OR CASE
-          WHEN $10 AND mime=ANY($18) AND {library} THEN {CAPTURE_DAY}
-          ELSE (updated AT TIME ZONE coalesce($14,'UTC'))::date END
-          BETWEEN coalesce($12::date,'-infinity') AND coalesce($13::date,'infinity'))
-        AND ($15::uuid[] IS NULL OR {library} AND {FACE}$15)))
-        AND ($16::text[] IS NULL OR {library} AND EXISTS(SELECT 1 FROM photos p WHERE p.file_id=f.id AND {CELL}=ANY($16)))
-        AND ($17::uuid IS NULL OR {library} AND mime=ANY($18) AND EXISTS(SELECT 1 FROM photo_album_items m WHERE m.album_id=$17 AND m.family=f.family AND m.data_owner=f.data_owner))
-        ORDER BY CASE WHEN $10 AND mime=ANY($18) AND {library} THEN f.taken
-          ELSE updated AT TIME ZONE coalesce($14,'UTC') END DESC NULLS LAST,id DESC LIMIT $7 OFFSET $3) page"
-    );
-    let rows: Vec<SqlJson<Value>> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
-        .bind(pattern)
-        .bind(query)
-        .bind(page.offset)
-        .bind(owners)
-        .bind(hidden)
-        .bind(folder)
-        .bind(page.most)
-        .bind(page.from)
-        .bind(page.to)
-        .bind(only.photos)
-        .bind(only.images)
-        .bind(only.first)
-        .bind(only.last)
-        .bind(only.zone)
-        .bind(only.people)
-        .bind(only.places)
-        .bind(only.album)
-        .bind(crate::photo_catalog::mimes())
+    let albums = !request.session.device.phone_like();
+    let terms = if only.photos && !query.trim().is_empty() {
+        Some(
+            crate::photo_search::Terms::load(
+                request.connection(),
+                query,
+                owners.as_deref(),
+                albums,
+                true,
+            )
+            .await?,
+        )
+    } else {
+        None
+    };
+    let mimes = crate::photo_catalog::mimes();
+    let select = |sql: &mut QueryBuilder<Postgres>| {
+        sql.push(" WHERE f.current AND NOT f.trashed AND f.purpose='user'");
+        if let Some(ids) = &owners {
+            sql.push(" AND f.data_owner=ANY(ARRAY(SELECT unnest(")
+                .push_bind(ids)
+                .push("::text[])::lumen_data_owner))");
+        }
+        if hidden {
+            sql.push(" AND (").push(library).push(") IS NOT TRUE");
+        }
+        if let Some(folder) = folder {
+            sql.push(" AND f.folder_id=").push_bind(folder);
+        }
+        if let Some(from) = &page.from {
+            sql.push(" AND f.updated>=")
+                .push_bind(from)
+                .push("::timestamptz");
+        }
+        if let Some(to) = &page.to {
+            sql.push(" AND f.updated<")
+                .push_bind(to)
+                .push("::timestamptz");
+        }
+        if let Some(images) = only.images {
+            sql.push(" AND (f.mime LIKE 'image/%')=").push_bind(images);
+        }
+        if only.photos {
+            sql.push(" AND ((")
+                .push(library)
+                .push(") IS NOT TRUE OR ")
+                .push(TILE)
+                .push(")");
+        }
+        if only.first.is_some() || only.last.is_some() {
+            sql.push(" AND CASE WHEN ")
+                .push_bind(only.photos)
+                .push(" AND f.mime=ANY(")
+                .push_bind(&mimes)
+                .push(") AND ")
+                .push(library)
+                .push(" THEN ")
+                .push(CAPTURE_DAY)
+                .push(" ELSE (f.updated AT TIME ZONE coalesce(")
+                .push_bind(&only.zone)
+                .push(",'UTC'))::date END BETWEEN coalesce(")
+                .push_bind(&only.first)
+                .push("::date,'-infinity') AND coalesce(")
+                .push_bind(&only.last)
+                .push("::date,'infinity')");
+        }
+        if let Some(people) = &only.people {
+            sql.push(" AND ")
+                .push(library)
+                .push(" AND ")
+                .push(FACE)
+                .push_bind(people)
+                .push("))");
+        }
+        if let Some(places) = &only.places {
+            sql.push(" AND ")
+                .push(library)
+                .push(" AND f.id IN (SELECT p.file_id FROM photos p WHERE p.cell=ANY(")
+                .push_bind(places)
+                .push("))");
+        }
+        if let Some(album) = only.album {
+            sql.push(" AND ").push(library).push(" AND f.mime=ANY(").push_bind(&mimes)
+                .push(") AND (f.family,f.data_owner) IN (SELECT family,data_owner FROM photo_album_items WHERE album_id=").push_bind(album).push(")");
+        }
+    };
+    let mut sql = QueryBuilder::new("SELECT f.id FROM files f");
+    select(&mut sql);
+    if !query.is_empty() {
+        sql.push(" AND (f.name ILIKE ").push_bind(crate::photo_search::pattern(query))
+            .push(" OR f.id IN(SELECT s.file_id FROM document_sections s JOIN document_preparations p ON p.file_id=s.file_id JOIN files d ON d.id=s.file_id WHERE p.reader=3 AND p.resume->'revision'=to_jsonb(d.revision) AND s.search @@ websearch_to_tsquery('simple',")
+            .push_bind(query).push("))");
+        if let Some(terms) = &terms {
+            sql.push(" OR ")
+                .push(library)
+                .push(" AND f.mime=ANY(")
+                .push_bind(&mimes)
+                .push(") AND ");
+            terms.literal(&mut sql);
+        }
+        sql.push(")");
+    }
+    sql.push(" ORDER BY CASE WHEN ")
+        .push_bind(only.photos)
+        .push(" AND f.mime=ANY(")
+        .push_bind(&mimes)
+        .push(") AND ")
+        .push(library)
+        .push(" THEN f.taken ELSE f.updated AT TIME ZONE coalesce(")
+        .push_bind(&only.zone)
+        .push(",'UTC') END DESC NULLS LAST,f.id DESC");
+    if !only.tool {
+        sql.push(" LIMIT ")
+            .push_bind(page.most)
+            .push(" OFFSET ")
+            .push_bind(page.offset);
+    }
+    let literal: Vec<Uuid> = sql
+        .build_query_scalar()
+        .persistent(false)
         .fetch_all(request.connection())
         .await?;
-    let mut items: Vec<Value> = rows.into_iter().map(public_row).collect();
-    let ids: Vec<Uuid> = items
+    let total = literal.len();
+    let offset = if only.tool { page.offset as usize } else { 0 };
+    let mut selected: Vec<_> = literal
         .iter()
-        .map(|r| {
-            r["id"]
-                .as_str()
-                .unwrap_or_default()
-                .parse()
-                .map_err(|_| ApiError::from(crate::access::Error::Database))
-        })
-        .collect::<Result<_, _>>()?;
+        .skip(offset)
+        .take(page.most as usize)
+        .map(|id| (*id, "words"))
+        .collect();
+    let mut sense = None;
+    if let (Some(terms), Some(reply)) = (terms, only.embedding) {
+        let mut sql = QueryBuilder::new("");
+        // The tool already has every literal ID (including document hits)
+        // and excludes that set below, before applying the page offset.
+        terms.candidates(&mut sql, false);
+        select(&mut sql);
+        sql.push(" AND ")
+            .push(library)
+            .push(" AND f.mime=ANY(")
+            .push_bind(&mimes)
+            .push(") ORDER BY moment DESC NULLS LAST, f.id DESC");
+        let ranked = crate::photo_search::rank(request.connection(), &mut sql, reply).await?;
+        let words: std::collections::HashSet<_> = literal.into_iter().collect();
+        selected.extend(
+            ranked
+                .hits
+                .into_iter()
+                .filter(|(id, _)| !words.contains(id))
+                .skip(offset.saturating_sub(total))
+                .take(page.most as usize - selected.len()),
+        );
+        sense = Some(ranked.sense);
+    }
+    let ids: Vec<_> = selected.iter().map(|r| r.0).collect();
+    let rows: Vec<SqlJson<Value>> = sqlx::query_scalar(
+        "SELECT to_jsonb(page) FROM (SELECT id,name,mime,size,version,revision,folder_id,updated FROM files
+         WHERE id=ANY($1) AND current AND NOT trashed AND purpose='user' ORDER BY array_position($1,id)) page")
+        .bind(&ids).fetch_all(request.connection()).await?;
+    let mut items: Vec<Value> = rows.into_iter().map(public_row).collect();
+    if only.tool {
+        for row in &mut items {
+            let group = selected
+                .iter()
+                .find(|(id, _)| row["id"] == id.to_string())
+                .ok_or_else(invalid)?
+                .1;
+            row["match"] = json!(group);
+        }
+        if let Some(first) = items.first_mut() {
+            first["total"] = json!(total);
+            if let Some(sense) = sense {
+                first["sense"] = sense;
+            }
+        } else if let Some(sense) = sense {
+            // Keep coverage without inventing a file (the rows also serve as sources).
+            return Ok(json!({"items":[],"total":total,"sense":sense}));
+        }
+    }
     let passages = if query.is_empty() || ids.is_empty() {
         vec![]
     } else {
@@ -741,7 +862,7 @@ struct Find {
     #[serde(default)]
     query: String,
     #[serde(default)]
-    offset: i32,
+    offset: i64,
     folder: Option<Uuid>,
     kind: Option<String>,
     from: Option<String>,
@@ -770,16 +891,45 @@ pub(crate) fn named(name: &str, asked: &str) -> bool {
     asked.len() > 1 && words(name).contains(&asked)
 }
 
+fn sees_photos(call: &ToolCall) -> bool {
+    let session = &call.request.session;
+    matches!(session.device, Device::Browser | Device::Worker)
+        || session.capabilities.iter().any(|c| c == "photos")
+}
+
+/// The same condition gates both the embedding and model-free readers.
+pub(crate) fn photo_query(arguments: &Value) -> Option<String> {
+    let args: Find = serde_json::from_value(arguments.clone()).ok()?;
+    let filter = args.person.is_some() || args.place.is_some() || args.album.is_some();
+    (args.kind.as_deref() != Some("docs")
+        && (filter || args.kind.as_deref() == Some("images"))
+        && !args.query.trim().is_empty()
+        && args.query.chars().count() <= 200)
+        .then_some(args.query)
+}
+
+pub(crate) fn search_text(call: &ToolCall) -> Option<String> {
+    if !sees_photos(call)
+        || (call.request.session.device.phone_like() && !call.arguments["album"].is_null())
+    {
+        return None;
+    }
+    photo_query(&call.arguments)
+}
+
 /// Lumen's search: Drive's own, narrowed as Drive and Photos narrow, in what everybody who reads the answer may
 /// see. The model judges the rest ("at the sea") from what the rows of photos say.
-pub(crate) async fn find(call: &mut ToolCall) -> Result<Value, ApiError> {
+pub(crate) async fn find(
+    call: &mut ToolCall,
+    embedding: Option<crate::photo_vector::Reply>,
+) -> Result<Value, ApiError> {
     let args: Find = serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
     let day = |day: &Option<String>| {
         day.as_deref()
             .is_none_or(|day| day.parse::<jiff::civil::Date>().is_ok())
     };
     if args.query.chars().count() > 200
-        || !(0..=5000).contains(&args.offset)
+        || args.offset < 0
         || !args
             .kind
             .as_deref()
@@ -795,8 +945,7 @@ pub(crate) async fn find(call: &mut ToolCall) -> Result<Value, ApiError> {
     }
     // A paired computer or a phone learns what Photos knows only where it may use Photos.
     let session = &call.request.session;
-    let photos = matches!(session.device, Device::Browser | Device::Worker)
-        || session.capabilities.iter().any(|c| c == "photos");
+    let photos = sees_photos(call);
     // What an album holds the app shows no phone.
     let phone = session.device.phone_like();
     if !photos && (args.person.is_some() || args.place.is_some() || args.album.is_some())
@@ -835,9 +984,12 @@ pub(crate) async fn find(call: &mut ToolCall) -> Result<Value, ApiError> {
     // other names around the named towns are said, and the model picks those that belong.
     let (mut places, mut around, mut known) = (None, BTreeSet::new(), None);
     if let Some(asked) = &args.place {
-        let towns =
-            crate::photo_places::towns(call.request.connection(), owners.as_deref(), None, asked)
-                .await?;
+        let towns = crate::photo_places::towns(
+            call.request.connection(),
+            owners.as_deref(),
+            crate::photo_places::Lookup::Named(asked),
+        )
+        .await?;
         let mut cells = Vec::new();
         for town in &towns {
             if asked.iter().any(|asked| named(&town.name, asked)) {
@@ -869,6 +1021,8 @@ pub(crate) async fn find(call: &mut ToolCall) -> Result<Value, ApiError> {
         people,
         places,
         photos,
+        tool: true,
+        embedding: embedding.filter(|_| photos),
         album: args.album,
     };
     let mut found = search_files(
@@ -892,9 +1046,10 @@ pub(crate) async fn find(call: &mut ToolCall) -> Result<Value, ApiError> {
     if !around.is_empty() {
         let around: Vec<String> = around.into_iter().collect();
         // The rows stay the files found (their sources are read from them), so the names go with the first one.
-        match found.as_array_mut().and_then(|rows| rows.first_mut()) {
-            Some(row) => row["places_nearby"] = json!(around),
-            None if args.offset == 0 => {
+        match &mut found {
+            Value::Object(_) => found["places_nearby"] = json!(around),
+            Value::Array(rows) if !rows.is_empty() => rows[0]["places_nearby"] = json!(around),
+            _ if args.offset == 0 => {
                 return Err(carried(
                     StatusCode::NOT_FOUND,
                     &format!(
@@ -904,7 +1059,7 @@ pub(crate) async fn find(call: &mut ToolCall) -> Result<Value, ApiError> {
                     NO_SUCH_PLACE.1,
                 ));
             }
-            None => {}
+            _ => {}
         }
     }
     Ok(found)
@@ -924,7 +1079,7 @@ async fn facts(
     let id = |row: &Value| row["id"].as_str()?.parse::<Uuid>().ok();
     let ids: Vec<Uuid> = rows.iter().filter_map(id).collect();
     let sql = format!(
-        "SELECT f.id,({CAPTURE_DAY})::text AS taken,{CELL} AS cell,
+        "SELECT f.id,({CAPTURE_DAY})::text AS taken,p.cell,
         ARRAY(SELECT DISTINCT n.name FROM photo_faces x JOIN photo_people n ON n.id=x.person_id AND n.data_owner=x.data_owner WHERE x.file_id=f.id AND x.data_owner=f.data_owner AND NOT x.hidden AND n.name<>'' ORDER BY 1) AS people,
         (SELECT nullif(left(l.caption,300),'') FROM photo_labels l WHERE l.family=f.family) AS caption
         FROM files f LEFT JOIN photos p ON p.file_id=f.id WHERE {LISTED} AND f.id=ANY($2)"
@@ -945,7 +1100,14 @@ async fn facts(
                 .collect::<Vec<_>>();
             match cells.is_empty() {
                 true => vec![],
-                false => crate::photo_places::towns(connection, owners, Some(&cells), &[]).await?,
+                false => {
+                    crate::photo_places::towns(
+                        connection,
+                        owners,
+                        crate::photo_places::Lookup::Cells(&cells),
+                    )
+                    .await?
+                }
             }
         }
     };

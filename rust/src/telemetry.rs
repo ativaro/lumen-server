@@ -96,10 +96,14 @@ where
     T: Send + 'static,
     F: std::future::Future<Output = Result<T, crate::api::ApiError>> + Send + 'static,
 {
+    let tool = crate::mail_folders::IN_TOOL_RUN.try_with(|s| *s).ok();
     let (result, ms, statements) = tokio::spawn(POOL_MS.scope(
         Cell::new(0.0),
         SQL_COUNT.scope(Cell::new(0), async move {
-            let result = future.await;
+            let result = match tool {
+                Some(wait) => crate::mail_folders::IN_TOOL_RUN.scope(wait, future).await,
+                None => future.await,
+            };
             (result, POOL_MS.with(Cell::get), SQL_COUNT.with(Cell::get))
         }),
     ))

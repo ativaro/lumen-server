@@ -23,5 +23,15 @@ async (page, screenshot) => {
       await card.getByText('Im Kalender gespeichert', {exact: true}).waitFor();
     }
   }
+  for (const [number, text] of [[1, '1 Termin fehlt'], [2, '2 Termine fehlen']]) {
+    await page.goto(origin + '/tests/calendar-gap.html?count=6&remote&offline&skipped=' + number);
+    await page.locator('.li-day[aria-label*="Externer Termin"]').first().waitFor({state:'attached',timeout:6000});
+    assert((await page.locator('body').innerText()).includes(text), 'Missing calendar warning: ' + text);
+    // A copy kept offline would not say that something is missing in it.
+    await page.locator('.li-calendar-options > summary').click();
+    const keep = page.getByRole('button', {name: 'Zeitraum offline speichern', exact: true});
+    await keep.waitFor({state: 'visible'});
+    assert(await keep.isDisabled(), 'A range with a gap can be kept offline as if it were whole');
+  }
   return 'ok';
 }

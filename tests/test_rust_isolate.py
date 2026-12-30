@@ -101,6 +101,21 @@ for call in (number(101, 117), 438, number(310, 270), number(29, 194), number(68
 ''', own, root=own))
 
 
+def test_newer_calls_by_path_are_closed_like_the_older_ones(tmp_path):
+    """setxattrat, removexattrat (Linux 6.13) and file_setattr (6.17) change a file by its path, which Landlock does
+    not see. Only the Rust launcher knows them."""
+    own = tmp_path / "own"; own.mkdir()
+    passed(run("rust", dict(port=19283), '''
+mine = Path(sys.argv[1], 'mine'); mine.write_text('x')
+path = os.fsencode(mine)
+value = ctypes.create_string_buffer(b'1')
+xattr_args = (ctypes.c_uint64 * 2)(ctypes.addressof(value), 1)  # u64 value; u32 size, u32 flags
+for call in ((463, -100, path, 0, b'user.lumen', xattr_args, ctypes.c_size_t(16)), (466, -100, path, 0, b'user.lumen'),
+             (469, -100, path, None, ctypes.c_size_t(0), 0)):
+    assert libc.syscall(*call) == -1 and ctypes.get_errno() == 1, (call[0], ctypes.get_errno())
+''', own, root=own))
+
+
 @BOTH
 def test_offline_scope_has_no_socket_at_all_and_a_read_only_model(implementation, tmp_path):
     root = tmp_path / "own"; root.mkdir()

@@ -65,6 +65,7 @@ export function Inbox({ userId,canCreate, admin, onDirty, embedded = false, init
   const taskRef=route?.kind==='inbox_task'?route.id:null;
   useEffect(()=>{if(taskRef)setArea('tasks');},[taskRef]);
   const [ruleTemplate,setRuleTemplate]=useState(''),[ruleOpen,setRuleOpen]=useState('');
+  const [contacts,setContacts] = useState<string>();
   const [area, setArea] = useState(() => {const value=new URLSearchParams(location.search).get("area");return ["calendar","tasks","contacts","rules","accounts","preferences"].includes(value||"")?value!:"mail";}), [box, setBox] = useState("inbox");
   const [offlineTrigger,setOfflineTrigger]=useState(0),[moreFolders,setMoreFolders]=useState(false);
   const [chatDirty,setChatDirty]=useState(false),[context,setContext]=useState<InboxScope|null>(null),[pane,setPane]=useState("Inhalt"),[chatOpen,setChatOpen]=useState(false);
@@ -93,6 +94,7 @@ export function Inbox({ userId,canCreate, admin, onDirty, embedded = false, init
     // single failure; after a second one the first account is preselected and the preferences page reports the error.
     const preferences = () => api("/inbox/preferences");
     const [a,p] = await Promise.all([api<InboxAccount[]>("/inbox/accounts"),preferences().catch(preferences).catch(()=>null)]); setAccounts(a);
+    if(p)setContacts(p.contact_service_id);
     setAccount(old => a.some(v => v.id === old) ? old : a.some(v=>v.id===p?.default_account)?p.default_account:a[0]?.id || "");
   }
   useEffect(() => { void refresh().catch(e => setError(e.message)); }, []);
@@ -155,7 +157,7 @@ export function Inbox({ userId,canCreate, admin, onDirty, embedded = false, init
       {area==="tasks" && <Suspense fallback={<p role="status">{tr("Aufgaben werden geladen …")}</p>}><InboxTasks initialId={taskRef} canCreate={canCreate} onDirty={setSectionDirty} onContext={setContext} source={material?.kind==="task"?material.message:undefined}/></Suspense>}
       {area==="contacts" && <InboxContacts initialId={contactRef} refreshKey={contactRefresh} onSelect={id=>onNavigate?.(id?{id,kind:"inbox_contact"}:null)} assist={(prompt,resource)=>{setInboxPrompt({id:crypto.randomUUID(),prompt,resource});setChatOpen(true);setPane("Lumen");}} accounts={accounts} canCreate={canCreate} onDirty={setSectionDirty} onContext={setContext} compose={email=>compose({recipients:[email]})}/>}
       {area==="rules" && <Suspense fallback={<p role="status">{tr("Regeln werden geladen …")}</p>}><InboxRules initialTemplate={ruleTemplate} open={ruleOpen} key={ruleSeed?.reference_id||ruleTemplate||ruleOpen||'list'} initial={ruleSeed} accounts={accounts} canCreate={canCreate} onDirty={setSectionDirty} onContext={setContext}/></Suspense>}
-      {area==="accounts" && <InboxAccounts login={login} onLoginOpened={()=>setLogin(null)} onOffline={()=>setOfflineTrigger(v=>v+1)} accounts={accounts} refresh={refresh} admin={admin} canCreate={canCreate} onDirty={setSectionDirty} onContext={setContext}/>}
+      {area==="accounts" && <InboxAccounts contacts={contacts} login={login} onLoginOpened={()=>setLogin(null)} onOffline={()=>setOfflineTrigger(v=>v+1)} accounts={accounts} refresh={refresh} admin={admin} canCreate={canCreate} onDirty={setSectionDirty} onContext={setContext}/>}
       {area==="preferences" && <InboxPreferences accounts={accounts} onDirty={setSectionDirty} assist={prompt=>{setInboxPrompt({id:crypto.randomUUID(),prompt});setChatOpen(true);setPane("Lumen");}}/>}
       </fieldset>{ownChat&&(!drafting||composeDraft)&&<InboxChat key={drafting?composeDraft!.id:area+":"+(context?.area===area?context.resource||"":"")} draftPrompt={["contacts","preferences"].includes(area)?inboxPrompt:undefined} onPromptConsumed={()=>setInboxPrompt(null)} onComplete={drafting?()=>void composerController.current?.look():area==="contacts"?()=>setContactRefresh(v=>v+1):undefined} scope={drafting?{area:"drafts",resource:composeDraft!.id,title:composeDraft!.subject}:context?.area===area?context:{area}} canCreate={canCreate} visible={chatOpen} close={closeChat} onDirty={setChatDirty} beforeSend={drafting?()=>composerController.current!.flush():undefined} applyToMail={drafting&&composeDraft?.state==="pending"?body=>composerController.current?.apply(body):undefined}/>}</div>
     </section></div>

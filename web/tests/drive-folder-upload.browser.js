@@ -128,7 +128,7 @@ async page => {
   await finishing;
   await page.clock.fastForward('00:45');
   release();
-  await notice.filter({hasText:'1 / 1 Dateien hochgeladen.'}).waitFor();
+  await notice.filter({hasText:'1 / 1 Datei hochgeladen.'}).waitFor();
 
   await page.setViewportSize({width:390,height:844});
   assert(await drive.evaluate(e => e.getBoundingClientRect().right <= innerWidth+1), 'no horizontal overflow at 390');

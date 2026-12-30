@@ -141,8 +141,10 @@ class PairingDialog(QDialog):
         self.callback = None
         self.setWindowTitle(t("Lumen · Server verbinden", "Lumen · Connect server"))
         self.setWindowIcon(QIcon.fromTheme("lumen"))
-        self.setMinimumSize(560, 550)
-        self.resize(580, 550)
+        self.setMinimumSize(560, 360)
+        # The first size is the one that counts: a window that appears is shortened by the compositor to what the
+        # bar and a dock leave free, a later resize is not. So ask for all of it now and never grow afterwards.
+        self.resize(580, min(900, self.screen().availableGeometry().height() - 40))
         outer = QVBoxLayout(self)
         outer.setContentsMargins(32, 28, 32, 28)
         outer.setSpacing(18)
@@ -278,15 +280,8 @@ class PairingDialog(QDialog):
             self.status.setText(self.worker.error)
             if not self.rights_checks:  # Nothing was checked, and nothing is being checked any more.
                 self.account.setText("")
-                self.grow()
         else:
             self.callback(self.worker.result)
-
-    def grow(self):
-        """To what the window shows, as far as the screen allows."""
-        self.layout().activate()  # A status just set takes its height from the view first.
-        missing = self.body.widget().layout().totalHeightForWidth(self.body.viewport().width()) - self.body.viewport().height()
-        self.resize(self.width(), min(self.height() + max(0, missing), self.screen().availableGeometry().height() - 40))
 
     def preview(self, data):
         self.can_choose_rights = "capabilities_v1" in data.get("pairing_features", [])
@@ -358,7 +353,6 @@ class PairingDialog(QDialog):
             self.status.setText(t("Dieser Server unterstützt die Auswahl nur im Browser. Zum Abwählen dort eine neue Anfrage erstellen.", "This server supports selection only in the browser. Create a new request there to deselect features."))
         self.approve.setEnabled(data.get("protocol", 1) == 1)
         self.decline.setFocus()
-        self.grow()  # The choices are taller than the first view.
 
     def confirm(self):
         self.status.setText(t("Verbindung wird eingerichtet …", "Setting up the connection …"))

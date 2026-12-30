@@ -1,7 +1,7 @@
 import {useEffect,useRef,useState} from 'react';
 import {ArrowLeft,Check,File as FileIcon,FolderOpen,Search,Upload,X} from 'lucide-react';
 import {api} from './api';
-import {tr,locale} from './i18n';
+import {counted,tr,locale} from './i18n';
 import {DriveFolders,type DriveFolder} from './drive-folders';
 export type DriveMailFile={id:string;name:string;size:number;revision:number;version:number;folder_id:string|null};
 type Page={items:DriveMailFile[];folders:DriveFolder[];next:string|null};
@@ -33,6 +33,6 @@ export function InboxFilePicker({busy,error,onLocal,onDrive,onLink,close}:{busy:
    </section></fieldset>
   {!!chosen.length&&<div className="li-file-picker-selected li-compose-files" aria-label={tr('Ausgewählte Anhänge')}>{chosen.map(file=><span key={file.id}>{file.name}<button type="button" disabled={busy} aria-label={tr('Auswahl entfernen')+': '+file.name} onClick={()=>setChosen(old=>old.filter(row=>row.id!==file.id))}><X size={14}/></button></span>)}</div>}
   <fieldset disabled={busy} className="li-attach-mode"><legend>{tr('Drive verwenden als')}</legend><label className="check"><input type="radio" checked={mode==='copy'} onChange={()=>setMode('copy')}/>{tr('Dateikopie')}</label><label className="check"><input type="radio" checked={mode==='link'} onChange={()=>setMode('link')}/>{tr('Geschützter Link')}</label>{mode==='link'&&<p>{tr('Der Link vergibt keine zusätzlichen Rechte. Nur bereits berechtigte Lumen-Konten können die Datei öffnen.')}</p>}</fieldset>
-  <footer><span>{chosen.length?chosen.length+' '+tr('Dateien ausgewählt'):tr('Drive-Dateien werden als Kopien im Entwurf gespeichert.')}</span><button type="button" disabled={busy} onClick={close}>{tr('Abbrechen')}</button><button type="button" className="primary" disabled={busy||!chosen.length} onClick={()=>void (mode==='copy'?onDrive(chosen):onLink(chosen)).then(ok=>{if(ok)close();})}>{tr(busy?'Wird angehängt …':mode==='link'?'Link einfügen':'Anhängen')}{chosen.length>0?' · '+chosen.length:''}</button></footer>
+  <footer><span>{chosen.length?counted(chosen.length,'1 Datei ausgewählt','Dateien ausgewählt'):tr('Drive-Dateien werden als Kopien im Entwurf gespeichert.')}</span><button type="button" disabled={busy} onClick={close}>{tr('Abbrechen')}</button><button type="button" className="primary" disabled={busy||!chosen.length} onClick={()=>void (mode==='copy'?onDrive(chosen):onLink(chosen)).then(ok=>{if(ok)close();})}>{tr(busy?'Wird angehängt …':mode==='link'?'Link einfügen':'Anhängen')}{chosen.length>0?' · '+chosen.length:''}</button></footer>
  </dialog>;
 }

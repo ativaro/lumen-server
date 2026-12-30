@@ -1,7 +1,7 @@
 # Executable tools in the Rust updater
 
 The updater itself is Rust. It invokes narrowly selected Docker/Compose and
-restic operations. These four upstream programs are rebuilt, rather than
+restic operations. These five upstream programs are rebuilt, rather than
 copied from images whose bundled dependencies failed the container scan.
 
 | Program | Source | Lumen build |
@@ -9,11 +9,22 @@ copied from images whose bundled dependencies failed the container scan.
 | Docker CLI | `docker/cli` v29.9.3 | `29.9.3-lumen.3` |
 | Docker Compose | `docker/compose` v5.7.0 | `v5.7.0-lumen.4` |
 | restic | `restic/restic` v0.19.1 | `0.19.1-lumen.6` |
+| rclone | `rclone/rclone` v1.76.1 | `v1.76.1-lumen.1` |
 | kubectl | `kubernetes/kubernetes` v1.36.2 | `v1.36.2-lumen.1` |
 
 The scratch image has no shell or signal utility. The Rust builder compiles `term.rs`
 for this image. Its only operation is `kill -TERM` with a single positive child PID.
 The backup pod uses it to let restic release its lock before the pod exits.
+
+`rclone/main.go` registers just the SFTP and SMB clients, the restic stdio server and the commands for access checks. Build it with the pinned modules in this directory. The SFTP test server is a separate test fixture.
+It also makes a file appear on a device under its name only once it is there in full: both backends write straight
+onto the name, and restic cannot read a repository with half an index, which an interrupted upload would leave.
+The updater test `an_interrupted_upload_leaves_a_storage_that_still_saves_and_restores` proves it; it runs with
+`LUMEN_TEST_SFTPSERVER` (the test server program), `LUMEN_TEST_RCLONE` and `LUMEN_TEST_RESTIC`.
+
+For the SMB round trip, use a disposable share, such as the throw-away server of `tests/samba` (share `backup`, user `fixture`, password from `SMB_PASSWORD`). Set `LUMEN_TEST_SMB` to the host, `LUMEN_TEST_SMB_SHARE`, `LUMEN_TEST_SMB_USER` and `LUMEN_TEST_SMB_PASSWORD` to its test settings and `LUMEN_TEST_RCLONE` and `LUMEN_TEST_RESTIC` to the absolute paths of the package tools. Optional variables are `LUMEN_TEST_SMB_PORT`, `LUMEN_TEST_SMB_FOLDER` and `LUMEN_TEST_SMB_DOMAIN`. Run `cargo test --locked --manifest-path updater/Cargo.toml smb_device_round_trip -- --nocapture`. The test creates a repository in a random subfolder and reads back a saved file. Without a test host the device check does not run.
+
+Collect notices from the downloaded modules with `scripts/collect_go_notices.py --vendor` and the binary’s build information as for kubectl.
 
 `kubectl` is what the service works with in a Kubernetes cluster. It is built from the release's own source archive,
 in the workspace of that release. The vendored module copies of the archive are not used: the build downloads the
@@ -31,7 +42,7 @@ The gateway and these tools use Go 1.27.5; the gateway, the Docker CLI, Compose 
 trace modules at 1.47.0. The gateway also uses the log SDK at 1.47.0. Regenerate the build reports from the binaries before regenerating the source inventory.
 
 Security changes include klauspost/compress 1.20.2 for Docker CLI, Compose and restic, x/net 0.64.0 and
-x/text 0.44.0 for all four tools, x/crypto 0.60.0, and for restic the corrected
+x/text 0.44.0 for all five tools, x/crypto 0.60.0, and for restic the corrected
 go-jose 4.1.6, compression and OpenTelemetry dependencies. restic is built without
 its optional self-update command and with its upstream `disable_grpc_modules`
 tag. Lumen owns release installation; restic does not download replacement code.
@@ -61,12 +72,13 @@ scoped reachability assessment, not a claim that the distributed CLI has no
 finding. The finding remains in the scan output and is not suppressed.
 [Upstream advisory](https://github.com/distribution/distribution/security/advisories/GHSA-685w-q87j-wqw3).
 
-Regenerate the tool notices from the three binary reports with:
+Regenerate the tool notices from the four binary reports with:
 
 ```sh
 python3 scripts/collect_go_notices.py --output licenses/updater-tools \
   --build-info deploy/updater-tools/docker/build-info.txt \
   --build-info deploy/updater-tools/compose/build-info.txt \
+  --build-info deploy/updater-tools/rclone/build-info.txt \
   --build-info deploy/updater-tools/restic/build-info.txt
 ```
 

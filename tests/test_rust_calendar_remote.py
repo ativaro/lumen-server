@@ -1,4 +1,5 @@
 """Native external calendar reads against the existing real TLS DAV peer."""
+import time
 from uuid import uuid4
 import pytest
 from database import connection
@@ -26,6 +27,22 @@ def calendar_account(dav_server,monkeypatch,tmp_path):
     return owner,user,response.json(),dav_server
 
 
+def initial_read(client, owner, identity):
+    until = time.monotonic() + 5
+    while True:
+        result = client.get('/api/inbox/read-checks/calendar/' + identity, headers=auth(owner))
+        result.raise_for_status()
+        check = result.json()
+        if check['state'] != 'checking':
+            assert check['state'] == 'ok' and check['count'] > 0, check
+            # The list of calendars has come; a moment later it is saved.
+            rows = client.get('/api/calendar/accounts', headers=auth(owner)).json()
+            if next(row for row in rows if row['id'] == identity)['checked_at']:
+                return check
+        assert time.monotonic() < until, check
+        time.sleep(.05)
+
+
 def test_native_discovery_and_bounded_event_read_match_original(calendar_account,rust_server):
     owner,_,account,peer=calendar_account
     path='/api/calendar/accounts/'+account['id']
@@ -49,6 +66,7 @@ def test_native_discovery_and_bounded_event_read_match_original(calendar_account
 def test_dav_rejects_untrusted_responses_before_returning_data(calendar_account,rust_server,fault):
     owner,_,account,peer=calendar_account
     data=peer['data']
+    initial_read(rust_server,owner,account['id'])
     if fault=='redirect':
         data.update(status=302,location='https://outside.example.test/calendar')
     elif fault=='doctype':
@@ -189,3 +207,56 @@ def test_concurrent_calendar_reads_do_not_invent_content_revisions(calendar_acco
     with connection(user['id']) as db:
         after=db.execute('SELECT content_revision FROM calendar_external_collections WHERE id=%s',(selected['id'],)).fetchone()['content_revision']
     assert after==before+1
+
+
+@pytest.mark.parametrize("table,cached", [
+    ("calendar_external_ranges", True),
+    ("calendar_external_ranges", False),
+    ("calendar_external_refs", True),
+])
+def test_read_calendar_when_cache_cannot_be_written(calendar_account, rust_server, table, cached):
+    from test_full_database import full
+    owner, _, account, _ = calendar_account
+    owner.post('/api/calendar/accounts/' + account['id'] + '/sync').raise_for_status()
+    selected = next(row for row in owner.get('/api/calendar/overview').json() if row.get('account_id') == account['id'])
+    path = '/api/calendar/view/' + selected['id'] + '/events'
+    params = {'start': '2026-10-01', 'end': '2026-11-01', 'timezone': 'UTC'}
+    expected = owner.get(path, params=params).raise_for_status().json()["items"]
+    assert expected
+    full(table)
+    if not cached:
+        params["fresh"] = "true"
+    response = rust_server.get(path, headers=auth(owner), params=params)
+    assert response.status_code == 200, response.text
+    assert response.json()["items"] == expected and response.json()["cached"] is cached
+
+
+def test_one_refused_password_does_not_stop_the_next_try(calendar_account,rust_server):
+    owner,_,account,peer=calendar_account
+    initial_read(rust_server,owner,account['id'])
+    path='/api/calendar/accounts/'+account['id']
+    listed=lambda:next(a for a in rust_server.get('/api/calendar/accounts',headers=auth(owner)).json() if a['id']==account['id'])
+    peer['data']['status']=401
+    assert rust_server.post(path+'/sync',headers=auth(owner)).status_code==424
+    assert listed()['sign_in_ended'] is True and listed()['read_check']['state']=='failed'
+    del peer['data']['status']
+    healed=rust_server.post(path+'/sync',headers=auth(owner))
+    assert healed.status_code==200,healed.text
+    assert 'sign_in_ended' not in listed() and listed()['read_check']['state']=='ok'
+    peer['data']['status']=503
+    assert rust_server.post(path+'/sync',headers=auth(owner)).status_code==502
+    check=listed()['read_check']
+    assert check['reason']=='Der Dienst antwortet gerade nicht.' and check['later'] is True,check
+
+
+def test_one_calendar_that_answers_with_an_error_says_nothing_about_the_account(calendar_account,rust_server):
+    owner,_,account,peer=calendar_account
+    initial_read(rust_server,owner,account['id'])
+    rust_server.post('/api/calendar/accounts/'+account['id']+'/sync',headers=auth(owner)).raise_for_status()
+    selected=next(row for row in owner.get('/api/calendar/overview').json() if row.get('account_id')==account['id'])
+    peer['data']['status']=403
+    period=rust_server.get('/api/calendar/view/'+selected['id']+'/events',headers=auth(owner),
+                           params=dict(start='2026-10-01',end='2026-11-01',timezone='UTC',fresh='true'))
+    assert period.status_code!=200 or period.json()['cached'],period.text
+    rows=rust_server.get('/api/calendar/accounts',headers=auth(owner)).json()
+    assert next(a for a in rows if a['id']==account['id'])['read_check']['state']=='ok'

@@ -1024,10 +1024,12 @@ struct Wait {
 /// (429, 5xx), stands as `lumen` and never as the provider's `quote`, so that no view puts it in the provider's mouth.
 pub(crate) fn marked(mut note: Value) -> Value {
     let lumens = note["quote"].as_str().is_some_and(|said| {
+        use crate::access::Error::{Database, DatabaseFull};
         use crate::tool_host::{BUSY, ENDED, REVOKED};
-        let database = crate::access::Error::Database.response().1;
+        let database = [Database, DatabaseFull].map(|error| error.response().1);
         crate::own_model::SENTENCES.contains(&said)
-            || [BUSY.1, ENDED.1, REVOKED, database].contains(&said)
+            || [BUSY.1, ENDED.1, REVOKED].contains(&said)
+            || database.contains(&said)
     });
     if lumens {
         note["lumen"] = note["quote"].take();
@@ -2742,12 +2744,13 @@ mod tests {
     #[test]
     fn a_sentence_of_lumens_own_never_stands_as_the_providers() {
         use crate::tool_host::{BUSY, ENDED, REVOKED};
-        // The last one is what the way to the computer answers where the database fails for a moment.
+        // The last two are what the way to the computer answers where the database fails or has no room.
         for said in crate::own_model::SENTENCES.into_iter().chain([
             BUSY.1,
             ENDED.1,
             REVOKED,
             crate::access::Error::Database.response().1,
+            crate::access::Error::DatabaseFull.response().1,
         ]) {
             let note = marked(json!({"state":"waiting","quote":said}));
             assert_eq!(

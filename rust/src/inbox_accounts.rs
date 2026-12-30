@@ -205,8 +205,8 @@ pub async fn edit(
         cfg["imap_target"] = json!(imap);
         cfg["smtp_target"] = json!(smtp);
         let encrypted = crate::service_config::encrypt(&cfg)?;
-        let changed: SqlJson<Value> = sqlx::query_scalar("UPDATE mail_accounts SET title=$2,preferences=$3,config_cipher=$4,imap_target=$5,smtp_target=$6,revision=revision+1,checked_at=NULL,connection_error=false WHERE id=$1 RETURNING to_jsonb(mail_accounts)")
-            .bind(id).bind(title).bind(SqlJson(preferences)).bind(encrypted).bind(imap).bind(smtp).fetch_one(tx.connection()).await?;
+        let changed: SqlJson<Value> = sqlx::query_scalar("UPDATE mail_accounts SET title=$2,preferences=$3,config_cipher=$4,imap_target=$5,smtp_target=$6,revision=revision+1,checked_at=CASE WHEN $7 THEN NULL ELSE checked_at END,connection_error=connection_error AND NOT $7 WHERE id=$1 RETURNING to_jsonb(mail_accounts)")
+            .bind(id).bind(title).bind(SqlJson(preferences)).bind(encrypted).bind(imap).bind(smtp).bind(!same_login || body.password.is_some()).fetch_one(tx.connection()).await?;
         // A new password is a new sign-in.
         if body.password.is_some() {
             if same_login {
@@ -215,7 +215,7 @@ pub async fn edit(
             account_sign_in::clear(&mut tx, Store::Mail, id).await?;
         }
         let result = public(changed.0);
-        tx.commit().await?;
+        if body.password.is_some(){crate::account_read::start(&db,tx,&[(Store::Mail,id)]).await?;}else{tx.commit().await?;}
         Ok(Json(result))
     }).await
 }
@@ -252,8 +252,13 @@ pub async fn create(State(db): State<Database>, request: Request) -> Result<Json
     crate::telemetry::owned_request(async move {
         let _slot = slot;
         let mut tx = begin(&db, &headers, &Method::POST).await?;
-        let result = insert(&mut tx, body, preferences).await?;
-        tx.commit().await?;
+        let id = body.id;
+        let (result, created) = insert(&mut tx, body, preferences).await?;
+        if created {
+            crate::account_read::start(&db, tx, &[(Store::Mail, id)]).await?;
+        } else {
+            tx.commit().await?;
+        }
         Ok(Json(result))
     })
     .await
@@ -263,7 +268,7 @@ async fn insert(
     tx: &mut RequestTransaction,
     body: NewAccount,
     preferences: Value,
-) -> Result<Value, ApiError> {
+) -> Result<(Value, bool), ApiError> {
     let actor = tx.session.id;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
         .bind(format!("mail:{actor}"))
@@ -305,7 +310,7 @@ async fn insert(
                 "Diese Konto-ID wurde bereits anders verwendet.",
             ));
         }
-        return Ok(public(old.0));
+        return Ok((public(old.0), false));
     }
     let count: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM mail_accounts WHERE user_id=lumen_uid() AND NOT revoked",
@@ -317,7 +322,7 @@ async fn insert(
     }
     let row:SqlJson<Value>=sqlx::query_scalar("INSERT INTO mail_accounts(id,user_id,data_owner,title,address,config_cipher,imap_target,smtp_target,preferences) VALUES($1,lumen_uid(),ROW(lumen_uid(),NULL)::lumen_data_owner,$2,$3,$4,$5,$6,$7) RETURNING to_jsonb(mail_accounts)")
             .bind(body.id).bind(&body.title).bind(&body.address).bind(crate::service_config::encrypt(&config)?).bind(body.imap_target).bind(body.smtp_target).bind(SqlJson(preferences)).fetch_one(tx.connection()).await?;
-    Ok(public(row.0))
+    Ok((public(row.0), true))
 }
 
 pub(crate) async fn connect_pair(
@@ -347,7 +352,8 @@ pub(crate) async fn connect_pair(
             },
             preferences,
         )
-        .await;
+        .await
+        .map(|(row, _)| row);
     }
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
         .bind(format!("mail-account-edit:{id}"))

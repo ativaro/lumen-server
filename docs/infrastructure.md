@@ -429,7 +429,7 @@ sent does not count as written and may be proposed again), an unclear outcome en
 “One plan for n systems, one after the other”, the systems in their order and the lines
 once; “Allow the plan at n systems” is the one permission (`approve-series` with the hash of every
 system, exactly for the open proposals shown, otherwise 409), “Only this system” does not exist
-for it, “Deny” refuses the plan on all systems. “Needs you” names it once with its
+for it, “Decline” refuses the plan on all systems. “Needs you” names it once with its
 systems. Lumen can give each step a role: `before` for the line that creates a
 restore point before the change (it stands before the first change), `back` for the lines of the way back at
 the end, after the check afterwards. Both must be changing lines (otherwise “Infrastructure guard rail: in
@@ -473,7 +473,7 @@ origin `infrastructure`; `notification_delivery::publish`). Neither the line nor
 reasoning stands in the notification. With the decision or the expiry it is done.
 
 **Permission per execution.** “Allow plan” or “Run”
-(`POST /api/infrastructure/proposals/{id}/approve` with `{"plan":"<hash>"}`) and “Deny”
+(`POST /api/infrastructure/proposals/{id}/approve` with `{"plan":"<hash>"}`) and “Decline”
 (`…/decline`, changes nothing) work only in the owner’s own session in the browser or in the phone app; a
 desktop window (the chat window too), a paired computer, a Lumen task or the model has no way to do it. The permission is not kept: it **is** the
 execution of this one proposal. Before that the server checks everything once more, in the same
@@ -1728,7 +1728,7 @@ request may carry on at once: it reads what the request needs, proposes a plan w
 The plan waits for the permission like every plan; only a line the owner already allowed “Without asking” runs at once,
 by the rule there. For an unknown or look-alike sender it prepares nothing and says so. A plan proposed with the request
 named (`wish`) notes it as prepared, as “Next” does, if the sender is known; a request that got no plan (a system that is
-only read, an answer alone) stays open under “Requests” until “Next” or “Deny”.
+only read, an answer alone) stays open under “Requests” until “Next” or “Decline”.
 
 “Today” shows under “Requests” every open one with sender, origin (Inbox or conversation), time and
 wording; an unknown or look-alike sender is marked. The dialog shows the check of the
@@ -1740,7 +1740,7 @@ of the app. The text names the systems and the ID of the request, nothing else o
 the system that Lumen suspected for it does not limit the page, and `begun` notes it as prepared with the run): Lumen reads the request with
 `lumen_infrastructure_read` and `list` `wishes` (wording, what was made of it, check of the sender; all data),
 then the system, and proposes a plan that like every plan must be allowed by a person. If the request names
-no system, the page sends all systems of the inventory (without MCP), otherwise the one. “Deny”
+no system, the page sends all systems of the inventory (without MCP), otherwise the one. “Decline”
 (`POST /api/infrastructure/wishes/{id}/decline`) puts it aside; nobody is answered.
 Residual limits: Lumen sends nothing to the sender and does not ask back on its own; a sender who
 also stands in the contacts and whose mailbox has been taken over counts as known; an ask passed on in
@@ -2167,7 +2167,7 @@ stays untouched.
 | `POST /api/infrastructure/desired/{id}` | `{name, points}`: confirm or change a Soll (only the person in the browser); replaces the confirmed one of the same kind or group |
 | `DELETE /api/infrastructure/desired/{id}` | discard a proposal or remove a Soll (browser) |
 | `POST /api/infrastructure/advisories/{id}/dismiss` | “Does not concern me”: put a vendor notice aside (browser) |
-| `POST /api/infrastructure/wishes/{id}/decline` | “Deny”: put an open request aside (browser) |
+| `POST /api/infrastructure/wishes/{id}/decline` | “Decline”: put an open request aside (browser) |
 | `POST /api/infrastructure/guides` | `{system_id, note_id, hash}`: approve a task |
 | `DELETE /api/infrastructure/guides/{id}` | take back an approval |
 | `POST /api/infrastructure/tasks` | A button of the app: a fixed task text (`order` with `systems`, optionally `finding`, `note`, `proposal` and `prompt`: check state, get to know, draft or run a task, read in the inventory, patch all systems, fix a finding, prepare the update, prepare a request) |
@@ -2191,7 +2191,7 @@ shown without HTML, Markdown or images. Only the checked source addresses are li
   is refused), known, look-alike and unknown; another account sees nothing; “Next” for a
   look-alike or unknown sender 409, for a known one a run of the app whose text names nothing of the
   request except the ID and which reads it with `lumen_infrastructure_read`, without a proposal; the old kind
-  `wish` and its field 422, wrong system and foreign ID 404; “Deny”; passed on in conversation
+  `wish` and its field 422, wrong system and foreign ID 404; “Decline”; passed on in conversation
   (known by the name), from the person themselves (without a system: one task over several systems), unknown. Rust: `infrastructure_wishes::tests` (sender line, check). Browser:
   `web/tests/infrastructure-wish.browser.js`.
 - Working on a request, `tests/test_infrastructure_wishes.py::test_the_run_that_records_a_wunsch_from_a_mail_proposes_the_plan_and_it_waits`:

@@ -54,3 +54,14 @@ def test_clock_leaves_previews_to_the_import_until_it_finishes(source):
         assert bool(photo_tick()) == (state == "completed")
     current = client.get("/api/photos/" + photo["id"]).json()["task"]
     assert current["id"] != task["id"] and current["state"] == "queued"
+
+
+def test_background_job_keeps_its_title_on_page_and_detail(source):
+    client, user, _, _ = source
+    photo = upload(client, private_owner(user))
+    task = start(client, photo).json()
+    with connection() as db:
+        db.execute("UPDATE tasks SET kind='photo_analyze',photo_background=true,title='Bild auswerten' WHERE id=%s",
+                   (task["id"],))
+    for row in [client.get('/api/photos').json()["items"][0], client.get('/api/photos/'+photo['id']).json()]:
+        assert row["task"]["title"] == "Bild auswerten"

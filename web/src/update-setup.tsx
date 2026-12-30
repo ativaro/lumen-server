@@ -1,5 +1,8 @@
 import { tr } from "./i18n";
 
+export const dailyClock = () => ({hour: 3, zone: Intl.DateTimeFormat().resolvedOptions().timeZone});
+export const hourLabel = (hour: number) => String(hour).padStart(2, "0") + ":00";
+
 // The command from the README: it brings the newest package and with it a new update service, data and keys stay.
 const REINSTALL = "wget -nv -O- https://raw.githubusercontent.com/ativaro/lumen-server/main/install.sh | bash";
 

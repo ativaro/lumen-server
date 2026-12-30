@@ -11,7 +11,8 @@ use std::{
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use uuid::Uuid;
-const MAX_INPUT: usize = 16 * 1024 * 1024;
+pub(crate) const SOCKET: (&str, &str) = ("memory-search", "model.sock");
+pub(crate) const MAX_INPUT: usize = 16 * 1024 * 1024;
 pub(crate) const MODEL_VERSION: &str = "minilm-multilingual-e8f8c211-avx2-int8-mean-v1";
 pub(crate) type Scores = HashMap<(Uuid, i64), f64>;
 pub(crate) type Excerpts = HashMap<(Uuid, i64), String>;
@@ -39,7 +40,12 @@ fn home() -> Option<PathBuf> {
 pub(crate) async fn loaded(data: &Path) -> bool {
     tokio::time::timeout(
         Duration::from_millis(250),
-        exchange(data, json!({"op":"status"})),
+        exchange(
+            data,
+            SOCKET,
+            json!({"op":"status"}),
+            Duration::from_millis(250),
+        ),
     )
     .await
     .ok()
@@ -149,9 +155,26 @@ async fn prepare(data: &Path, actor: Uuid, kind: &str, entries: &[Value]) -> Res
     db.close().await.map_err(|_| ())?;
     Ok(root)
 }
-async fn exchange(data: &Path, request: Value) -> Result<Value, ()> {
+pub(crate) fn data() -> PathBuf {
+    std::env::var_os("LUMEN_DATA")
+        .unwrap_or_else(|| ".runtime/data".into())
+        .into()
+}
+
+pub(crate) fn now() -> f64 {
+    let now = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
+    now.tv_sec as f64 + now.tv_nsec as f64 / 1e9
+}
+
+pub(crate) async fn exchange(
+    data: &Path,
+    (folder, socket): (&str, &str),
+    request: Value,
+    wait: Duration,
+) -> Result<Value, ()> {
     use std::os::fd::AsRawFd;
-    let directory = data.join("memory-search");
+    let directory = data.join(folder);
+    let expires = now() + wait.as_secs_f64();
     let info = tokio::fs::symlink_metadata(&directory)
         .await
         .map_err(|_| ())?;
@@ -171,15 +194,14 @@ async fn exchange(data: &Path, request: Value) -> Result<Value, ()> {
     )
     .map_err(|_| ())?;
     let mut client =
-        tokio::net::UnixStream::connect(format!("/proc/self/fd/{}/model.sock", fd.as_raw_fd()))
+        tokio::net::UnixStream::connect(format!("/proc/self/fd/{}/{socket}", fd.as_raw_fd()))
             .await
             .map_err(|_| ())?;
     if client.peer_cred().map_err(|_| ())?.uid() != rustix::process::getuid().as_raw() {
         return Err(());
     }
     let mut request = request;
-    let now = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
-    request["expires"] = json!(now.tv_sec as f64 + now.tv_nsec as f64 / 1e9 + 3.0);
+    request["expires"] = json!(expires);
     let payload = serde_json::to_vec(&request).map_err(|_| ())?;
     if payload.len() > MAX_INPUT {
         return Err(());
@@ -204,13 +226,7 @@ pub(crate) async fn retrieve(
     query: &str,
     entries: Vec<Value>,
 ) -> (Scores, Excerpts, String) {
-    let Ok(data) = tokio::fs::canonicalize(
-        std::env::var_os("LUMEN_DATA")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from(".runtime/data")),
-    )
-    .await
-    else {
+    let Ok(data) = tokio::fs::canonicalize(data()).await else {
         return (Scores::new(), Excerpts::new(), "unavailable".into());
     };
     let root = data.join("memory-index/accounts").join(actor.to_string());
@@ -218,7 +234,7 @@ pub(crate) async fn retrieve(
         let home=home().ok_or("not_installed")?;
         prepare(&data,actor,kind,&entries).await.map_err(|_|"unavailable")?;
         let request=json!({"op":"search","home":home,"boundary":actor.to_string(),"project":kind,"query":query,"entries":entries});
-        let result=tokio::time::timeout(Duration::from_secs(3),exchange(&data,request)).await.map_err(|_|"unavailable")?.map_err(|_|"unavailable")?;
+        let result=tokio::time::timeout(Duration::from_secs(3),exchange(&data, SOCKET, request, Duration::from_secs(3))).await.map_err(|_|"unavailable")?.map_err(|_|"unavailable")?;
         if !result["scores"].is_array(){return Err("unavailable");}
         Ok(result)
     }.await.unwrap_or_else(|reason|json!({"mode":"text","reason":reason,"scores":[]}));

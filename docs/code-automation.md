@@ -244,7 +244,8 @@ A wake-up with `on: external` needs an address and a key; the person sets them u
 
 A routine or wake-up that starts by the clock (`interval`, `schedule`; `at`, `every`) may carry `routines.check_command`
 (migration 472): the field “Look first” in the editor (folded, optional), `check_command` of `lumen_routine_prepare`, `lumen_routine_edit`
-and `lumen_wake`. When the start is due, the server runs exactly this command on Lumen's computer (`rust/src/look.rs`),
+and `lumen_wake`. With `check_claim` the same command is a check instead (next section); this section is about a command
+without it. When the start is due, the server runs exactly this command on Lumen's computer (`rust/src/look.rs`),
 without a model or AI budget. With “Only when there is something new”, the clock skips even this command
 if there are no new events, except before the first automatic run of the day or after a failed or interrupted run.
 With exit 0, empty output means no run. Any nonblank output counts as a finding, even the same warning
@@ -273,6 +274,47 @@ look printed (at most 12,000 bytes) it keeps as the input of the run it starts; 
   minutes counts as such a failure; a wake-up whose permission cannot be confirmed stops at once and says so.
 * **The command is part of the text.** It stands where the text stands, and a change of it marks the routine as a change
   of the text does (`after_foreign`).
+
+### With a sentence of what should be true (`check_claim`, 2026-12-30)
+
+`check_claim` is one sentence in the person's language that should hold when the command prints nothing. Sentence and
+command are then stored together in `routines.check_rule` (migration 520) and `check_command` stays empty; the database
+refuses both at once. Tools and the page keep the two input fields.
+
+* **A read, not an ordinary command.** No network, no model, nothing kept: a short-lived folder instead of
+  `~/.lumen-keep`. It may call Lumen's reading tools with `lumen-tool`: nothing that writes, no connected service,
+  nothing that asks a system outside or a model. Every right is checked at each call and again before anything is
+  published. The ordinary job queue serves it (`lumen.look`, `rust/src/look/check.rs`), one per routine, with the places
+  and the share per person of runs. Nobody is asked to allow it, as there is no network to allow; dropping the sentence
+  asks as for any command.
+* **Outcomes.** Exit 0 and nothing but blank lines: nothing is missing. Output: that is missing, and a run starts with
+  sentence and output as foreign content. Anything else: it could not look. A `lumen-tool` call that was refused, failed
+  or did not finish counts as unanswered: without output it could not look, with output the result says that not
+  everything could be read. Of a long output only the end is kept; the run starts and is told so. A list the tools page
+  has to be read to its last page by the command.
+* **Once after the work** the same command runs again. It only records: no start, no notice. The result of the run shows
+  the sentence as the goal, what was missing before and what is missing now, in the person's time zone. What is still
+  missing shows under "What Lumen is waiting for".
+* **The same gap does not cost twice.** If the command prints byte for byte what the last completed run left open (and,
+  of a cut output, after as many bytes), no run starts. Running by hand starts whenever something is missing; while a
+  check is under way it says that Lumen is looking.
+* **A lost right** (device, its areas, a project or chat that others now read, Lumen's computer) is a failed check like
+  any other: told once, counted, and a one-time wake-up starts and is told why. Only a changed, paused or ended routine
+  ends a check without a word.
+
+**Way back** to a version before migration 520: it does not know `check_rule`. There such a routine starts at every due
+time like one without a command, with a model run each time: it never reports a false all-clear and never gets the
+command. Count them first (`SELECT count(*) FROM routines WHERE check_rule IS NOT NULL`) and pause them if those runs
+matter. A check still under way has to be cleared before the switch, or the old clock runs an empty command for it,
+records "nothing" and ends a one-time wake-up. Pause these routines, stop the worker of the newer version, then run:
+
+```sql
+UPDATE routines SET check_pending=NULL, next_run=CASE WHEN once AND ended IS NULL AND next_run IS NULL
+    AND trigger IN ('interval','schedule') THEN (check_pending->>'due')::timestamptz ELSE next_run END
+  WHERE check_rule IS NOT NULL AND check_pending IS NOT NULL;
+```
+
+A `lumen.look` job left in the queue needs no care: the older version marks it failed without doing anything.
 
 **Run once now.** Every routine of the person runs once by hand, from its page or with `lumen_routine_edit` `run: true`:
 an ordinary run with the same rights and history; the next planned start stays, also for a paused one. A click on the

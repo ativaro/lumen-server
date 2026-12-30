@@ -475,7 +475,17 @@ async fn meeting_card(
     }
     let when = match starts {
         Some(at) => day_and_time(tx, at, english).await?,
-        None => say("Sofort, und es klingelt bei allen im Chat."),
+        None => {
+            let group: bool = sqlx::query_scalar("SELECT kind='group' FROM chats WHERE id=$1")
+                .bind(chat)
+                .fetch_one(tx.connection())
+                .await?;
+            say(if group {
+                "Sofort, und es klingelt bei allen im Chat."
+            } else {
+                "Sofort, und es klingelt."
+            })
+        }
     };
     lines.push(json!({"label": say("Beginn"), "text": when}));
     if let Some(rule) = rule {

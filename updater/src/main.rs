@@ -9,11 +9,15 @@ mod object_format;
 mod remote;
 mod renewal;
 mod runtime;
+#[path = "../../rust/src/s3_origin.rs"]
+mod s3_origin;
 #[path = "../../rust/src/server_key.rs"]
 mod server_key;
 mod snapshot;
 #[path = "../../rust/src/update_window.rs"]
 mod update_window;
+#[path = "../../rust/src/worker_memory.rs"]
+mod worker_memory;
 
 use anyhow::{Context, Result, bail, ensure};
 use chrono::Utc;
@@ -72,6 +76,7 @@ enum Request {
     Policy {
         mode: Mode,
         hour: u8,
+        zone: Option<String>,
     },
 }
 
@@ -100,9 +105,7 @@ async fn perform(
             runtime.schedule(&offer, start)?;
             // Persistence is the acknowledgement. The tick retries draining
             // children before entering the window, independent of cleanup.
-            if start.is_none_or(|at| at <= Utc::now().timestamp())
-                && runtime.stop_backups().await.is_err()
-            {
+            if start.is_none() && runtime.stop_backups().await.is_err() {
                 eprintln!("Serversicherung konnte noch nicht angehalten werden.");
             }
             Ok(())
@@ -112,7 +115,7 @@ async fn perform(
         Request::Install { sequence } => runtime.install(sequence).await,
         Request::Download => runtime.download().await,
         Request::Rollback { sequence } => runtime.rollback(sequence).await,
-        Request::Policy { mode, hour } => {
+        Request::Policy { mode, hour, zone } => {
             ensure!(hour < 24, "Ungültiges Wartungsfenster.");
             runtime.change(|s| {
                 // Nobody chose the hour of a daily installation: without that mode its miss says nothing. An hour
@@ -127,6 +130,7 @@ async fn perform(
                 }
                 s.mode = mode;
                 s.hour = hour;
+                s.zone = zone;
             })
         }
         Request::Remote { .. }
@@ -144,7 +148,10 @@ async fn failure(runtime: &Runtime, error: anyhow::Error) {
         return;
     }
     // A sentence written here is one for the page. Anything put together at runtime stays on this computer.
-    let own = error.downcast_ref::<&'static str>().copied();
+    let own = error
+        .downcast_ref::<&'static str>()
+        .copied()
+        .or_else(|| error.downcast_ref::<runtime::NoRoom>().map(|room| &*room.0));
     let open = runtime.state.lock().unwrap().switch_pending();
     if let Some(own) = own {
         // During a switch it explains the way back; what the new version itself said comes first.
@@ -375,8 +382,18 @@ fn retry_waits(failed: Option<tokio::time::Instant>, now: tokio::time::Instant) 
 
 async fn execute_booking(runtime: &Runtime, plan: &update_window::Window, observed: bool) {
     let now = Utc::now().timestamp();
-    if plan.open(now) && runtime.stop_backups().await.is_err() {
-        return;
+    if plan.open(now) {
+        let timed = {
+            let s = runtime.state.lock().unwrap();
+            s.automatic_plan || s.timed_plan
+        };
+        // Do not interrupt an unobserved backup. Expiry is still checked on the next tick.
+        if timed && !matches!(runtime.wait_for_backup().await, Ok(false)) {
+            return;
+        }
+        if runtime.stop_backups().await.is_err() {
+            return;
+        }
     }
     // Expiry needs only the clock. The data contract needs a complete view of this installation.
     if plan.open(now) && runtime.cluster.is_some() && !observed {
@@ -426,7 +443,21 @@ async fn scheduled(runtime: Arc<Runtime>) {
             execute_booking(&runtime, plan, seen.is_some()).await;
             continue;
         }
-        if runtime.backup_tick(now.timestamp()).await.is_err() {
+        // After a missed hour give a ready update the next turn. Keep the normal channel
+        // check and booking below. A failed check lets the backup go first on the next tick.
+        let update_first = if state.automatic_plan
+            && state.outcome == "missed"
+            && check_failed.is_none()
+            && let Ok(release) = runtime.candidate()
+        {
+            runtime
+                .daily_start(&state, release.sequence, now)
+                .await
+                .is_ok_and(|start| start.is_some())
+        } else {
+            false
+        };
+        if !update_first && runtime.backup_tick(now.timestamp()).await.is_err() {
             eprintln!("Serversicherung konnte nicht gestartet werden.");
         }
         if state.plan.is_some() {
@@ -481,7 +512,7 @@ async fn scheduled(runtime: Arc<Runtime>) {
             }
         }
         // The channel check or the download may have taken hours.
-        match runtime.daily(release.sequence, Utc::now()) {
+        match runtime.daily(release.sequence, Utc::now()).await {
             Ok(Some(plan)) => execute_booking(&runtime, &plan, seen.is_some()).await,
             Ok(None) => (),
             Err(e) => failure(&runtime, e).await,
@@ -869,12 +900,89 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_docker_booking_keeps_a_live_backup_and_blocks_another_start() {
+        let rt = data_folder("docker-timed", 1);
+        let now = Utc::now().timestamp();
+        let plan = update_window::Window::new(
+            "later".into(),
+            "signed".into(),
+            Some(now),
+            now - 60,
+            now + 7200,
+        )
+        .unwrap();
+        rt.change(|s| {
+            s.plan = Some(plan.clone());
+            s.timed_plan = true;
+        })
+        .unwrap();
+        let (done, wait) = tokio::sync::oneshot::channel::<()>();
+        rt.backups.lock().await.insert(
+            rt.home.join("first"),
+            tokio::spawn(async move {
+                let _ = wait.await;
+            }),
+        );
+        execute_booking(&rt, &plan, true).await;
+        assert!(!done.is_closed());
+        assert_eq!(rt.status()["phase"], "waiting");
+        assert_eq!(
+            rt.status()["reason"]["en"],
+            "Server backup is still running."
+        );
+        let request = json!({"action":"run","id":"a".repeat(64),"revision":0});
+        let answer = rt.browser_backup(request).await;
+        assert_eq!(answer["ok"], false);
+        assert_eq!(
+            answer["error"],
+            "Es läuft noch etwas. Versuch es danach noch einmal."
+        );
+        done.send(()).unwrap();
+        fs::remove_dir_all(&rt.root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_update_clock_keeps_its_zone_and_old_settings_keep_utc() {
+        let rt = data_folder("update-zone", 1);
+        for zone in [Some("Asia/Kathmandu"), None] {
+            let mut policy = json!({"action":"policy","mode":"automatic","hour":3});
+            if let Some(zone) = zone {
+                policy["zone"] = json!(zone);
+            }
+            let request = serde_json::from_value(policy).unwrap();
+            assert_eq!(answer(&rt, request).await["ok"], true);
+            let status = Runtime::open(rt.root.clone()).unwrap().status();
+            assert_eq!(status["hour"], 3);
+            assert_eq!(status["zone"], json!(zone));
+        }
+        fs::remove_dir_all(&rt.root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_clock_that_does_not_answer_is_no_failed_update() {
+        let mut rt = data_folder("update-clock-down", 1);
+        // The clock is a program in the API; with Lumen stopped there is nobody to ask.
+        let nowhere = rt.root.display().to_string();
+        Arc::get_mut(&mut rt).unwrap().programs = nowhere;
+        rt.change(|s| {
+            s.mode = Mode::Automatic;
+            s.zone = Some("Europe/Zurich".into());
+            s.downloaded = Some(5);
+        })
+        .unwrap();
+        // An error here would be shown as a failed update although nothing was tried.
+        assert!(matches!(rt.daily(5, Utc::now()).await, Ok(None)));
+        fs::remove_dir_all(&rt.root).unwrap();
+    }
+
+    #[tokio::test]
     async fn a_policy_change_only_succeeds_after_the_write() {
         let runtime = data_folder("policy-write", 1);
         fs::create_dir(runtime.home.join("state.new")).unwrap();
         let policy = || Request::Policy {
             mode: Mode::Download,
             hour: 4,
+            zone: None,
         };
         assert_eq!(answer(&runtime, policy()).await["ok"], false);
         fs::remove_dir(runtime.home.join("state.new")).unwrap();
@@ -904,7 +1012,11 @@ mod tests {
             runtime.finish_plan("missed").unwrap();
         };
         let choose = async |mode| {
-            let request = Request::Policy { mode, hour: 4 };
+            let request = Request::Policy {
+                mode,
+                hour: 4,
+                zone: None,
+            };
             assert_eq!(answer(&runtime, request).await["ok"], true);
             let status = runtime.status();
             (
@@ -1086,6 +1198,7 @@ mod tests {
             Request::Policy {
                 mode: Mode::Automatic,
                 hour: 3,
+                zone: None,
             },
         ] {
             assert!(perform(&runtime, request, None).await.is_err());

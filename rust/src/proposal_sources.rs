@@ -383,8 +383,9 @@ fn resource_query(kind: &str) -> Result<&'static str, ApiError> {
         "file" => {
             "SELECT id,data_owner::text AS owner,purpose FROM files WHERE id=ANY($1) AND NOT trashed"
         }
+        // Not only the newest version: a file that only changed ends no conversation. The bin takes every version of it.
         "drive_file" => {
-            "SELECT id,data_owner::text AS owner,purpose FROM files WHERE id=ANY($1) AND purpose='user' AND current AND NOT trashed"
+            "SELECT id,data_owner::text AS owner,purpose FROM files WHERE id=ANY($1) AND purpose='user' AND NOT trashed"
         }
         "task" | "media_result" => {
             "SELECT id,data_owner::text AS owner,'' AS purpose FROM tasks WHERE id=ANY($1) AND NOT dismissed"

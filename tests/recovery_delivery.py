@@ -155,6 +155,8 @@ def seed(install):
         SEED.split("INSERT INTO mail_drafts")[0]
         + """
 UPDATE mail_accounts SET auth_provider='google';
+-- As the version before left it: the follow-up dates have not had their first pass yet.
+DELETE FROM service_health WHERE name='followup-since';
 INSERT INTO notification_preferences(user_id,delivery)
 SELECT id,'{"quiet_from":0,"quiet_until":0,"modes":{"reminder":"immediate"}}' FROM users
 ON CONFLICT(user_id) DO UPDATE SET delivery=excluded.delivery;
@@ -180,7 +182,7 @@ COMMIT;
 
 def trigger(install):
     install.sql("UPDATE inbox_preferences SET processed_at=NULL")
-    for step in ("inbox", "routines"):
+    for step in ("dates", "inbox", "routines"):
         install.compose("exec", "-T", "worker", "/usr/local/bin/lumen-backend", "worker", "--once", step)
 
 

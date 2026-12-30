@@ -5,7 +5,9 @@ use serde_json::Value;
 use sqlx::{PgConnection, Postgres, Row, Transaction, types::Json};
 use uuid::Uuid;
 
-use super::{Database, Device, Error, RequestTransaction, Session, digest, single_header};
+use super::{
+    Database, Device, Error, RequestTransaction, Session, device_seen, digest, single_header,
+};
 use crate::api::ApiError;
 
 const ENDED: ApiError = ApiError(StatusCode::CONFLICT, "Sicherungszugriff beendet.");
@@ -517,10 +519,7 @@ impl Database {
         let device = sqlx::query("SELECT id,capabilities FROM devices WHERE user_id=$1 AND NOT revoked AND token_hash=$2 FOR UPDATE")
             .bind(id).bind(&hash).fetch_optional(&mut *tx).await?.ok_or(Error::RevokedDeviceToken)?;
         let device_id: Uuid = device.try_get("id")?;
-        sqlx::query("UPDATE devices SET last_seen=now() WHERE id=$1")
-            .bind(device_id)
-            .execute(&mut *tx)
-            .await?;
+        device_seen(&mut tx, device_id).await?;
         sqlx::query("SET LOCAL ROLE lumen_app")
             .execute(&mut *tx)
             .await?;
@@ -574,10 +573,7 @@ impl Database {
                     ));
                 }
                 let id: Uuid = row.try_get("id")?;
-                sqlx::query("UPDATE devices SET last_seen=now() WHERE id=$1")
-                    .bind(id)
-                    .execute(&mut *tx)
-                    .await?;
+                device_seen(&mut tx, id).await?;
                 tx.commit().await?;
                 return Ok(Principal {
                     user,

@@ -592,6 +592,10 @@ fn answer_call(
                     world["free"]
                 )),
                 _ => match command[2].as_str() {
+                    "server-backup" => {
+                        world["clock"] = serde_json::from_slice(input).unwrap();
+                        ok(json!({"next":world["hour_start"]}).to_string())
+                    }
                     "protocol" => ok("1\n".into()),
                     "active" => ok(format!("{}\n", world["active"])),
                     _ => ok(String::new()),
@@ -1635,6 +1639,129 @@ async fn an_error_is_shown_also_when_the_cluster_does_not_answer() {
 }
 
 #[tokio::test]
+async fn the_daily_window_uses_the_backup_clock_even_for_quarter_hour_offsets() {
+    let (dir, runtime) = booked("daily-zone", NEW, |_| ()).await;
+    runtime.finish_plan("cancelled").unwrap();
+    let now = Utc::now();
+    let start = (now.timestamp() - 900).div_euclid(3600) * 3600 + 900;
+    change_world(&dir, |w| w["hour_start"] = json!(start));
+    runtime
+        .change(|s| {
+            s.mode = Mode::Automatic;
+            s.zone = Some("Asia/Kathmandu".into());
+            s.hour = 3;
+        })
+        .unwrap();
+    let plan = runtime.daily(2, now).await.unwrap().unwrap();
+    assert_eq!((plan.start, plan.end), (start, start + 3600));
+    let clock = read_world(&dir)["clock"].clone();
+    assert_eq!(clock["zone"], "Asia/Kathmandu");
+    assert_eq!(clock["hour"], 3);
+    assert_eq!(clock["now"], now.timestamp() - 3600);
+    assert!(runtime.approved(&plan, start + 3599).unwrap().is_some());
+    runtime.cancel(&plan.id).unwrap();
+    assert!(runtime.daily(2, now).await.unwrap().is_none());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn a_timed_booking_waits_for_a_backup_and_keeps_its_deadline() {
+    for daily in [false, true] {
+        let (dir, runtime) = booked("wait-night", NEW, |_| ()).await;
+        runtime.finish_plan("cancelled").unwrap();
+        let now = Utc::now();
+        if daily {
+            runtime
+                .change(|s| {
+                    s.mode = Mode::Automatic;
+                    s.hour = chrono::Timelike::hour(&now) as u8;
+                })
+                .unwrap();
+            runtime.daily(2, now).await.unwrap().unwrap();
+        } else {
+            let pin = runtime.status()["offer"].as_str().unwrap().to_owned();
+            runtime.schedule(&pin, Some(now.timestamp() + 60)).unwrap();
+            // The clock has reached the booking, also after a restart.
+            runtime
+                .change(|s| {
+                    let p = s.plan.as_mut().unwrap();
+                    p.start -= 60;
+                    p.end -= 60;
+                })
+                .unwrap();
+        }
+        let runtime = service(&dir);
+        let plan = runtime.state.lock().unwrap().plan.clone().unwrap();
+        let (done, wait) = tokio::sync::oneshot::channel::<()>();
+        runtime.backups.lock().await.insert(
+            dir.join("night"),
+            tokio::spawn(async move {
+                wait.await.unwrap();
+            }),
+        );
+        crate::execute_booking(&runtime, &plan, true).await;
+        assert!(!done.is_closed(), "a timed update cancelled the backup");
+        assert_eq!(runtime.status()["phase"], "waiting");
+        assert!(
+            runtime.status()["reason"]["de"]
+                .as_str()
+                .unwrap()
+                .contains("Serversicherung")
+        );
+        assert_eq!(runtime.status()["plan"]["end"], plan.end);
+        if daily {
+            runtime.run_plan(&plan, plan.end).await.unwrap();
+            assert_eq!(runtime.status()["outcome"], "missed");
+            assert!(runtime.status()["plan"].is_null());
+            assert!(!done.is_closed());
+        }
+        done.send(()).unwrap();
+        tokio::task::yield_now().await;
+        if !daily {
+            crate::execute_booking(&runtime, &plan, true).await;
+            assert_eq!(runtime.status()["current"]["sequence"], 2);
+            assert!(runtime.status()["reason"].is_null());
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[tokio::test]
+async fn priority_after_a_missed_hour_still_checks_the_release_channel() {
+    let (dir, mut rt) = booked("check-first", NEW, |w| w["active"] = json!(1)).await;
+    rt.finish_plan("missed").unwrap();
+    rt.config.channel = "invalid-url".into();
+    rt.change(|s| {
+        s.checked_at = None;
+        s.mode = Mode::Automatic;
+        s.automatic_plan = true;
+        s.hour = chrono::Timelike::hour(&Utc::now()) as u8;
+    })
+    .unwrap();
+    let rt = Arc::new(rt);
+    let timer = tokio::spawn(crate::scheduled(rt.clone()));
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let state = rt.state.lock().unwrap().clone();
+            if state.plan.is_some() || state.phase == "failed" {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    timer.abort();
+    let _ = timer.await;
+    assert!(
+        rt.state.lock().unwrap().plan.is_none(),
+        "booked before the due channel check"
+    );
+    assert_eq!(rt.status()["phase"], "failed");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
 async fn the_automatic_hour_books_also_while_someone_else_works() {
     let (dir, runtime) = booked("automatic-busy", NEW, |w| {
         w["objects"][APP]["metadata"]["annotations"] = json!({})
@@ -2611,12 +2738,12 @@ async fn cancelling_a_deferred_daily_booking_consumes_the_day_and_confirmation()
             .unwrap();
     };
     set_hour(&earlier);
-    assert!(runtime.daily(2, earlier).unwrap().is_none());
+    assert!(runtime.daily(2, earlier).await.unwrap().is_none());
     assert!(runtime.status()["plan"].is_null());
     assert!(runtime.state.lock().unwrap().attempted_day.is_empty());
     set_hour(&now);
     let before = runtime.written.lock().unwrap().len();
-    let plan = runtime.daily(2, now).unwrap().unwrap();
+    let plan = runtime.daily(2, now).await.unwrap().unwrap();
     assert_eq!(runtime.written.lock().unwrap().len() - before, 1);
     assert_eq!(plan.offer, booked.offer);
     assert_eq!(plan.end, (now.timestamp().div_euclid(3600) + 1) * 3600);

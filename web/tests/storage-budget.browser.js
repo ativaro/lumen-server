@@ -1,5 +1,5 @@
 // The server's own disk has no budget until somebody sets one: used and free instead of a bar, and an empty field.
-async page => {
+async (page, capture) => {
   const origin = new URL(page.url()).origin;
   if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(origin)) throw Error('Private loopback only');
   page.setDefaultTimeout(6000);
@@ -10,10 +10,12 @@ async page => {
   const target = (id, name, kind, budget, capacity) => ({id, name, kind, budget_bytes:budget, reserve_bytes:10*GiB,
     reserve_percent:10, encryption_enabled:false, files:3, devices:0, checked_at:null, held:false,
     capacity:{budget, dedicated:false, state:'ok', ...capacity}});
+  const folder = target('archive', 'Fotoarchiv', 'filesystem', NO_BUDGET, {state:'unavailable'});
   const state = {targets:[
+      folder,
       target('local-data', 'Eigene Platte', 'local', NO_BUDGET, {used:5*GiB, free:70*GiB, total:100*GiB, reserve:10*GiB}),
       target('cloud', 'Wolke', 's3', 100*GiB, {used:2*GiB, free:null, total:null, reserve:null})],
-    classes:{data:'local-data', photos:'cloud'}, roots:[{id:'nas', name:'NAS'}], origins:['https://s3.example.test'], external_only:false};
+    classes:{data:'local-data', photos:'cloud'}, roots:[{id:'nas', name:'NAS'}], external_only:false};
   await page.route('**/api/**', route => {
     const request = route.request(), path = new URL(request.url()).pathname, method = request.method();
     let data = [];
@@ -37,6 +39,13 @@ async page => {
   const card = name => page.locator('.storage-card').filter({hasText:name});
   const own = card('Eigene Platte');
   await own.waitFor();
+  const folders = page.locator('.storage-folders');
+  await folders.getByText('Fotoarchiv', {exact:true}).waitFor();
+  folder.capacity.state = 'ok';
+  await card('Fotoarchiv').getByRole('button', {name:'Verbindung prüfen'}).click();
+  await card('Fotoarchiv').getByText('Speicher bereit').waitFor();
+  assert(!await folders.count(), 'the notice disappears after remounting the folder');
+  saved.length = 0;
   const said = await own.locator('.storage-card-usage').innerText();
   assert(said.includes('Belegt') && said.includes('5.0 GiB') && said.includes('Frei') && said.includes('70.0 GiB'), 'used and free: '+said);
   assert(!said.includes('Budget') && await own.locator('meter').count() === 0, 'no bar against a budget nobody set: '+said);
@@ -82,7 +91,21 @@ async page => {
   await wizard.getByRole('button', {name:/Cloud \/ S3/}).click();
   await wizard.getByRole('button', {name:'Weiter'}).click();
   await wizard.locator('[name=name]').fill('Archiv');
-  await wizard.getByRole('combobox').first().selectOption('https://s3.example.test');
+  const address = wizard.locator('input[name=endpoint]');
+  await address.fill('http://nas:9000');
+  const warning = wizard.getByText(/HTTP-Verbindung zum Speicher ist ungeschützt/);
+  await warning.waitFor();
+  assert(!await wizard.getByText('Manuell vorbereiten').count(), 'folder setup is unrelated to S3');
+  for (const theme of ['graphite', 'atelier']) for (const width of [1440, 375]) {
+    await page.setViewportSize({width, height:920});
+    await page.evaluate(t => { document.documentElement.dataset.theme = t; }, theme);
+    await warning.scrollIntoViewIfNeeded();
+    assert(await wizard.evaluate(d => d.scrollWidth <= d.clientWidth && d.getBoundingClientRect().right <= innerWidth),
+      'clipped address form at '+width);
+    if (capture) await capture('s3-address-'+theme+'-'+width);
+  }
+  await address.fill('https://s3.example.test');
+  await warning.waitFor({state:'hidden'});
   await wizard.locator('[name=bucket]').fill('archiv');
   await wizard.locator('[name=access_key]').fill('fixture-access');
   await wizard.locator('[name=secret_key]').fill('fixture-secret');
@@ -90,6 +113,11 @@ async page => {
   const proposed = await wizard.innerText();
   assert(await wizard.locator('input[type=number]').inputValue() === '100' && proposed.includes(unbounded)
     && !proposed.includes('freie Platz'), 'S3 proposes a budget and says what leaving it empty means: '+proposed);
+  await wizard.getByRole('button', {name:'Weiter'}).click();
+  await wizard.getByRole('button', {name:'Prüfen und hinzufügen'}).click();
+  await wizard.getByText('Der Speicher wurde geprüft und hinzugefügt.').waitFor();
+  assert(saved.some(([path,body]) => path === '/api/storage/targets' && body.endpoint === 'https://s3.example.test'),
+    'the typed endpoint reaches the storage API');
   assert(!errors.length, 'no browser errors: '+errors.join('; '));
   return {passed:true};
 }

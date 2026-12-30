@@ -45,7 +45,7 @@ async page => {
   assert(peopleReads===firstPeopleReads,'Idle status polling does not reset paged people');
 
   await page.evaluate(value=>window.photoAnalysisFixture.settings(value),library);
-  const automatic=page.getByRole('checkbox',{name:'Personen und Motive automatisch lokal erkennen',exact:true});
+  const automatic=page.getByRole('checkbox',{name:'Personen und Motive automatisch erkennen und Text im Bild lesen',exact:true});
   await automatic.waitFor();assert(!(await automatic.isChecked()),'Persisted opt-out shown');
   assert(await page.getByRole('button',{name:'Speichern',exact:true}).isDisabled(),'Opt-out not silently dirty');
   await automatic.focus();await page.keyboard.press('Space');

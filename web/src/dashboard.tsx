@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { mobileSessionStatus } from "./mobile-device-details";
 import { api } from "./api";
+import { PhoneSetup } from "./web-push";
 import { AppIcon } from "./app-icon";
 import about from "../../server/lumen_about.json";
 import { LumenHalo } from "./lumen-halo";
@@ -93,6 +94,51 @@ function Heading({
   );
 }
 
+const firstSteps = {
+  "server-backup": ["Serversicherung einrichten", "Mit einer verschlüsselten Kopie außerhalb des Servers kannst du Lumen auf einem neuen Rechner zurückholen."],
+  updates: ["Updates von selbst installieren lassen", "Lumen sieht täglich zur gewählten Uhrzeit nach und installiert neue Versionen selbst."],
+  security: ["Wiederherstellungscode erstellen", "Damit legst du ein neues Passwort fest, wenn du deins vergisst."],
+} as const;
+type Step = keyof typeof firstSteps;
+
+/** What is still missing after the setup, on the start page until it is done or put off. Each row is read from the real
+ * state and leads to the settings page that exists for it; nothing waits for any of them. */
+export function FirstSteps({ user, admin, open }: { user: string; admin: boolean; open: (section: Step) => void }) {
+  // "later" is kept by this browser, as the question about push messages is; on another one it asks once more.
+  const later = "lumen-first-steps-later:" + user;
+  const [steps, setSteps] = useState<Step[]>([]);
+  useEffect(() => {
+    if (localStorage.getItem(later)) return;
+    let active = true;
+    // What cannot be read is not offered.
+    const missing = <T,>(step: Step, path: string, is: (state: T) => boolean) =>
+      api<T>(path).then(state => is(state) ? step : null, () => null);
+    void Promise.all([
+      admin ? missing<{ available?: boolean; targets?: unknown[] }>("server-backup", "/server-backup", s => !!s.available && s.targets?.length === 0) : null,
+      // A cluster ("helm") takes its updates from its release computer. Only the default is asked about: who chose has decided.
+      admin ? missing<{ available?: boolean; manager?: string; mode?: string }>("updates", "/server-updates", s => !!s.available && s.manager !== "helm" && s.mode === "notify") : null,
+      missing<{ codes?: number }>("security", "/security", s => s.codes === 0),
+    ]).then(found => { if (active) setSteps(found.filter(step => step !== null)); });
+    return () => { active = false; };
+  }, [later, admin]);
+  if (!steps.length) return null;
+  return (
+    <section className="today-steps" aria-labelledby="first-steps">
+      <div className="section-title">
+        <h2 id="first-steps">{tr("Erste Schritte")}</h2>
+        <button className="text-button" onClick={() => { localStorage.setItem(later, "1"); setSteps([]); }}>{tr("Später")}</button>
+      </div>
+      <p>{tr("Nichts davon hält dich auf. Du findest alles auch in den Einstellungen.")}</p>
+      <ul>
+        {steps.map(step => <li key={step}><button type="button" onClick={() => open(step)}>
+          <span><strong>{tr(firstSteps[step][0])}</strong><small>{tr(firstSteps[step][1])}</small></span>
+          <ChevronRight size={18} />
+        </button></li>)}
+      </ul>
+    </section>
+  );
+}
+
 export function Dashboard({
   attention,
   act,
@@ -100,8 +146,14 @@ export function Dashboard({
   connected,
   workerReady,
   go,
+  steps,
+  waiting,
   children,
 }: {
+  /** „Erste Schritte“; a browser only, the apps have their own. */
+  steps?: ReactNode;
+  /** „Worauf Lumen wartet“; a browser only as well. */
+  waiting?: ReactNode;
   attention: ReactNode;
   /** The held step a notice points at: it opens „Lumen bleibt dran“ there. */
   act?: { id: string };
@@ -206,8 +258,12 @@ export function Dashboard({
       <div className="today-presence"><LumenHalo/><div><strong>{tr("Mitteilungen")}</strong>
         <p>{tr("Ergebnisse aus deinen Routinen und Aufträgen. Erlaubte Arbeit läuft auch weiter, wenn du Lumen schließt.")}</p>
         <small>{!connected?tr("Verbindung unterbrochen. Angezeigte Ergebnisse können veraltet sein."):workerReady?tr("Mit deinem Server verbunden"):tr("Der Auftragsdienst ist gerade nicht bereit.")}</small></div></div>
+      <PhoneSetup/>
+      {steps}
       {attention}
       <section className="today-conversations"><Heading title={tr("Mit Lumen weiterdenken")} link={tr("Gespräche öffnen")} action={()=>go("conversations")}/>{children}</section>
+      {/* Below the field she types in: it arrives late, and its „Beenden“ must not land where „Senden“ just stood. */}
+      {waiting}
       <details className="dashboard-overview" open={overviewOpen} onToggle={e=>setOverviewOpen(e.currentTarget.open)}>
       <summary>{tr("Apps, Geräte & Serverstatus")}</summary>
       <div className="dashboard-grid">

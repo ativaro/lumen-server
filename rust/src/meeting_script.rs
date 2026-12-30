@@ -319,7 +319,6 @@ impl Sentence {
             // stamp a sentence past the end of a short one.
             let bounds = || Recognition {
                 seconds: 90,
-                timeout: 60,
                 timestamps: false,
             };
             let hearing = self.hearing();

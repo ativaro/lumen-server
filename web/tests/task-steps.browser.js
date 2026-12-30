@@ -177,8 +177,8 @@ async (page, screenshot) => {
   for (let i = 0; i < 50 && !answered; i++) await page.waitForTimeout(100);
   assert(answered === '{"allow":true,"renewed":"r2"}', 'Message answered: ' + answered);
   asked = [];
-  // Two steps of one card, the first with a long text, and one tap allows both: at most one scroll field, the list, never
-  // one inside it, and the card says how many there are.
+  // Two steps of one card, the first with a long text, and one tap allows both: in a wide window at most one scroll field,
+  // the list, never one inside it; on a phone none, the page is the one. The card says how many there are.
   Object.assign(task, {state:'completed'});
   const long = Array.from({length:40}, (_, i) => 'Zeile ' + i).join('\n');
   const note = (n, title, body) => ({...step(n, title), label:'Notiz anlegen', step:{kind:'tool', tool:'lumen_notes_create', arguments:{title, body}, back:'note'}});
@@ -194,7 +194,7 @@ async (page, screenshot) => {
   await page.evaluate(() => document.documentElement.removeAttribute('data-theme'));
   const scrollers = await page.locator('.approval-card').evaluate(card => [card, ...card.querySelectorAll('*')]
     .filter(el => /auto|scroll/.test(getComputedStyle(el).overflowY) && el.scrollHeight > el.clientHeight + 1).map(el => el.tagName + '.' + el.className));
-  assert(scrollers.join() === 'UL.approval-steps', 'Scroll fields of the card at ' + width + ': ' + scrollers.join());
+  assert(scrollers.join() === (width > 760 ? 'UL.approval-steps' : ''), 'Scroll fields of the card at ' + width + ': ' + scrollers.join());
   // With the button in view, the number stands there too: on a phone the top of the card is not.
   await yes.scrollIntoViewIfNeeded();
   const seen = await page.locator('.approval-card').getByText('Änderungen: 2', {exact:true}).evaluate(el => {

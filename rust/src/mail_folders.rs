@@ -18,13 +18,14 @@ use uuid::Uuid;
 // changes have their own bound.
 pub(crate) static PROVIDER_IO: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
 tokio::task_local! {
-    /// Set for the run of one tool (`tool::execute_with`). Most tools end after 20 s (`tool_dispatch::mode`): a read
-    /// in one waits half of that for a busy mailbox, so that the run hears that it is busy.
-    pub(crate) static IN_TOOL_RUN: ();
+    /// Set for the run of one tool: the seconds a read in it waits for a busy mailbox. Most tools end after 20 s
+    /// (`tool_dispatch::mode`) and wait half of that (`tool::execute_with`), so that the run hears that it is busy; a
+    /// draft has its own process and time (`inbox_draft_tool::run`).
+    pub(crate) static IN_TOOL_RUN: u64;
 }
 
 /// Lumen's own limits, not the provider's: the mailbox is being read, or every place is taken. Nothing was asked.
-const RUNNING: ApiError = ApiError(
+pub(crate) const RUNNING: ApiError = ApiError(
     StatusCode::TOO_MANY_REQUESTS,
     "Eine Postfachanfrage läuft bereits.",
 );
@@ -289,13 +290,7 @@ pub(crate) async fn turn(
     let sync = matches!(principal, Principal::Sync(_));
     let seconds = match principal {
         Principal::Held(_) => 5,
-        _ if channel == "mail" && !sync => {
-            if IN_TOOL_RUN.try_with(|_| ()).is_ok() {
-                10
-            } else {
-                30
-            }
-        }
+        _ if channel == "mail" && !sync => IN_TOOL_RUN.try_with(|s| *s).unwrap_or(30),
         _ if channel == "mail-check" => 10,
         _ => 0,
     };
@@ -467,9 +462,37 @@ pub(crate) async fn request_in(
     operation: Read,
     turn: &Turn,
 ) -> Result<(RequestTransaction, Value, Value), ApiError> {
+    use crate::{account_read, mail_oauth::Store};
+    let page = match &operation {
+        Read::Scan(scan) => Some(&scan.page),
+        Read::Headers(page) => Some(page),
+        _ => None,
+    };
+    let first =
+        page.is_some_and(|v| v.before.is_none() && v.search.is_empty() && v.folder == "INBOX");
+    let list = page.is_some() || matches!(operation, Read::Recent(_));
+    // Only what concerns the whole mailbox says how it stands: one folder that is gone does not.
+    let report = first || matches!(operation, Read::Recent(_) | Read::Folders);
+    let previous = &turn.row["read_check"];
     match read_in(db, principal, id, operation, turn).await {
-        Ok(read) => Ok(read),
-        Err(error) => Err(refused(db, id, turn, error).await),
+        Ok((mut tx, row, value)) => {
+            if list {
+                let summary = if first {
+                    account_read::headers(&value).ok()
+                } else {
+                    None
+                };
+                account_read::recovered(&mut tx, Store::Mail, id, previous, summary).await?;
+            }
+            Ok((tx, row, value))
+        }
+        Err(error) => {
+            let error = refused(db, id, turn, error).await;
+            if report {
+                account_read::failed(db, turn.actor, Store::Mail, id, previous, &error).await;
+            }
+            Err(error)
+        }
     }
 }
 

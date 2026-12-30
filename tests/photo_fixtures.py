@@ -149,10 +149,14 @@ def analysis_runtime(monkeypatch, root, result=None):
     import json
     runtime = Path(root) / ('analysis-' + uuid4().hex)
     # The codec starts it behind `isolate` as `<program> analysis <dir> <models>` and keeps its output.
-    payload = json.dumps(result or {"faces": [], "categories": []})
+    unit = {"vector": [1] + [0]*767}
+    payload = json.dumps({**unit, **(result or {"faces": [], "categories": []})})
     runtime.write_text(f"""#!/bin/sh
 if [ "$1" = stream ]; then
-    while read -r receipt; do echo "$receipt" '{payload}'; done
+    while read -r receipt mode; do
+        if [ "$mode" = vector ]; then echo "$receipt" '{json.dumps(unit)}'
+        else echo "$receipt" '{payload}'; fi
+    done
 else
     printf '%s' '{payload}'
 fi

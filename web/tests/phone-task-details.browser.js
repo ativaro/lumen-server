@@ -23,6 +23,7 @@ async page => {
   const row = t => Object.fromEntries(['id', 'title', 'state', 'kind', 'revision', 'conversation_id', 'waits_for_part',
     'waits_for_service', 'can_write', 'can_control'].map(key => [key, t[key]]));
   const decided = new Set(), posted = [], read = [];
+  let held = [];
   await page.unrouteAll({behavior: 'wait'});
   await page.addInitScript(() => localStorage.setItem('lumen-language', 'de'));
   await page.route('**/api/**', route => {
@@ -34,6 +35,7 @@ async page => {
       decided.add(id);
       return route.fulfill({json: {state: 'queued'}});
     }
+    if (path === '/api/acts') return route.fulfill({json: held});
     if (path === '/api/me') return route.fulfill({json: {user: {id: user, name: 'Lumen QA', email: 'fixture@example.test', csrf: 'synthetic', capabilities: areas, device_id: uid(900), device_kind: 'mobile'}, can_create: true}});
     // The stream ends after its first frame, so the app falls back to reading every few seconds: with list rows.
     if (path === '/api/mobile/events/stream') return route.fulfill({contentType: 'text/event-stream', body: 'event: ready\ndata: ' + JSON.stringify({areas}) + '\n\n'});
@@ -127,5 +129,32 @@ async page => {
   await detail.getByRole('button', {name: 'Zum Gespräch'}).click();
   await conversation.getByRole('button', {name: 'Erlauben', exact: true}).waitFor();
   await shot('breit-gespraech-wartend');
+
+  // A finished run whose card is still open (30.12.2026): in view in the phone's app too, and the input she taps stays
+  // where it is when the keyboard takes the height.
+  held = ['Schreinerei', 'Gärtnerei', 'Elektro'].map((who, i) => ({id: uid(700 + i), task_id: uid(1), state: 'proposed', can_decide: true,
+    title: 'Änderung von Lumen', label: 'Erinnerung anlegen', why: [], error: '', names: {},
+    step: {kind: 'tool', tool: 'lumen_notification_remind', arguments: {title: who + ' Beispiel bezahlen', due: '2027-01-13T08:00:00Z'}, back: 'reminder'}}));
+  await page.setViewportSize({width: 390, height: 844});
+  await page.goto(origin + '/?presentation=mobile&app=tasks');
+  await tap('Erledigter Auftrag');
+  await detail.getByRole('button', {name: 'Zum Gespräch'}).click();
+  const heading = conversation.getByRole('heading', {name: 'Soll ich das tun?'});
+  await heading.waitFor();
+  await page.waitForTimeout(500);
+  assert((await box(heading)).top >= 0 && (await box(heading)).bottom <= 844, 'The open card of a finished run is not in view');
+  await shot('gespraech-fertig-mit-karte');
+  const input = conversation.locator('.conversation-composer textarea');
+  await input.scrollIntoViewIfNeeded();
+  await input.tap();
+  await page.setViewportSize({width: 390, height: 450});
+  await page.waitForTimeout(800);
+  const field = await box(input);
+  assert(field.top >= 0 && field.bottom <= 450, 'The keyboard moved her input out of view: ' + JSON.stringify(field));
+  // Nor does an answer that still grows pull her from the input back to the card.
+  const kept = (await box(heading)).top;
+  await conversation.locator('.conversation-message--assistant').last().evaluate(el => el.style.minHeight = '600px');
+  await page.waitForTimeout(800);
+  assert(Math.abs((await box(heading)).top - kept) < 2, 'Growing content pulled her from her input back to the card: ' + kept + ' -> ' + (await box(heading)).top);
   return {passed: true, mocked: true, widths: [390, 1440]};
 }

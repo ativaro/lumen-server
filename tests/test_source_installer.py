@@ -46,7 +46,8 @@ elif args[:1]==['info']:
     fmt=args[args.index('--format')+1] if '--format' in args else ''
     cores=(fixture/'cores').read_text() if (fixture/'cores').exists() else '8'
     kernel=(fixture/'kernel').read_text() if (fixture/'kernel').exists() else '7.0.0-1-test'
-    print('amd64' if 'Architecture' in fmt else '/tmp' if 'DockerRootDir' in fmt else cores if 'NCPU' in fmt else kernel if 'KernelVersion' in fmt else '[]')
+    memory=(fixture/'memory').read_text() if (fixture/'memory').exists() else str(8<<30)
+    print('amd64' if 'Architecture' in fmt else '/tmp' if 'DockerRootDir' in fmt else cores if 'NCPU' in fmt else kernel if 'KernelVersion' in fmt else memory if 'MemTotal' in fmt else '[]')
 elif args[:2]==['buildx','version']:
     if (fixture/'no-buildx').exists():
         sys.exit(1)
@@ -89,6 +90,7 @@ elif args[:1]==['run']:
             env={'LUMEN_TEST_INSTALL_OWNERS':'keep', **dict(a.split('=',1) for i,a in enumerate(args) if args[i-1]=='--env')}
             sys.exit(subprocess.run([BINARY,'container-install',*command,'--directory',directory],env=env).returncode)
 elif 'compose' in args:
+    (fixture/'limit').write_text(os.environ.get('LUMEN_WORKER_DEFAULT',''))
     if 'ps' in args and 'web' in args: print('fixture-web')
     if 'readlink' in args:
         # The network each service sees; a service that is not listed is not running.
@@ -189,16 +191,36 @@ class SourceInstallerTests(unittest.TestCase):
                              for c in self.calls()))
         self.assertFalse(self.data.exists())
 
-    def test_one_processor_core_stops_before_anything_with_a_sentence(self):
+    def test_one_core_can_install_and_start(self):
         (self.root / "cores").write_text("1")
-        self.assert_stopped_before_anything(
-            self.run_installer("install", "--build"), "nur einen Prozessorkern", "zweiten Kern")
-        self.assert_stopped_before_anything(self.run_installer("start"), "nur einen Prozessorkern")
+        for args in [("install", "--build"), ("start",)]:
+            result = self.run_installer(*args)
+            self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(any("{{.NCPU}}" in c for c in self.calls()))
 
-    def test_two_processor_cores_are_enough(self):
-        (self.root / "cores").write_text("2")
-        result = self.run_installer("install", "--build")
-        self.assertEqual(result.returncode, 0, result.stderr)
+    def test_install_and_start_pass_the_same_memory_default_outside_the_operators_file(self):
+        for args in [("install", "--build"), ("start",), ("start",)]:
+            result = self.run_installer(*args)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            limit = (self.root / "limit").read_text()
+            self.assertRegex(limit, r"^[1-9][0-9]*g$")
+            settings = self.data / ".env"
+            if args[0] == "install":
+                initial = limit
+                self.assertNotIn("LUMEN_WORKER", settings.read_text())
+                own = settings.read_bytes() + b"LUMEN_WORKER_MEMORY=7g\n"
+                settings.write_bytes(own)
+            else:
+                self.assertEqual(limit, initial)
+                self.assertEqual(settings.read_bytes(), own)
+
+    def test_the_memory_default_follows_what_docker_reports(self):
+        # Inside an LXC a container's /proc/meminfo shows the whole host; only Docker sees the machine.
+        for args, gib, limit in [(("install", "--build"), 200, "100g"), (("start",), 8, "4g")]:
+            (self.root / "memory").write_text(str(gib << 30))
+            result = self.run_installer(*args)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual((self.root / "limit").read_text(), limit)
 
     def test_processor_without_sse42_stops_before_the_long_build(self):
         (self.root / "no-sse42").touch()

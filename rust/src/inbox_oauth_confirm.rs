@@ -96,7 +96,11 @@ pub(crate) async fn confirm(
         let cfg=if flow["config_cipher"].as_str().is_some_and(|v|!v.is_empty()) {crate::service_config::decrypt(flow["config_cipher"].as_str().ok_or_else(invalid)?)?} else {Value::Null};
         if cfg["purpose"]=="calendar" {
             let result=calendar(&mut tx,id,&flow,cfg,&title).await?;
-            tx.commit().await?;return Ok(Json(result));
+            if flow["state"]=="complete" {tx.commit().await?;} else {
+                let account=crate::drive_edit::id(&result,"id")?.ok_or_else(invalid)?;
+                crate::account_read::start(&db,tx,&[(Store::Calendar,account)]).await?;
+            }
+            return Ok(Json(result));
         }
         if flow["state"]=="complete" {
             let account_id=flow["account_id"].as_str().and_then(|v|v.parse().ok()).ok_or_else(invalid)?;
@@ -138,7 +142,7 @@ pub(crate) async fn confirm(
         sqlx::query("INSERT INTO inbox_oauth_tokens(account_id,user_id,config_cipher) VALUES($1,lumen_uid(),$2) ON CONFLICT(account_id) DO UPDATE SET config_cipher=excluded.config_cipher").bind(account_id).bind(crate::service_config::encrypt(&token_cfg)?).execute(tx.connection()).await?;
         sqlx::query("UPDATE inbox_oauth_flows SET state='complete',config_cipher='',account_id=$2 WHERE id=$1").bind(id).bind(account_id).execute(tx.connection()).await?;
         account_sign_in::clear(&mut tx,Store::Mail,account_id).await?;
-        tx.commit().await?;Ok(Json(crate::inbox_accounts::public(row.0)))
+        crate::account_read::start(&db,tx,&[(Store::Mail,account_id)]).await?;Ok(Json(crate::inbox_accounts::public(row.0)))
     }).await
 }
 

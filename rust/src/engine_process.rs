@@ -692,7 +692,7 @@ fn config(cfg: &Value, root: &Path, runtime: Option<&Runtime>) -> Result<Value, 
 /// the machine), and a number only looked up and let go is handed out again meanwhile: of two engines with one number
 /// the second ends at once, and its run with it. So the socket stays bound, without listening. Then the system gives the
 /// number to no other socket that asks for any port, and the engine, which reuses addresses as servers do, still opens it.
-fn hold_port() -> std::io::Result<TcpSocket> {
+pub(crate) fn hold_port() -> std::io::Result<TcpSocket> {
     let socket = TcpSocket::new_v4()?;
     socket.set_reuseaddr(true)?;
     socket.bind((std::net::Ipv4Addr::LOCALHOST, 0).into())?;

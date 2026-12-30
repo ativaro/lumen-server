@@ -178,10 +178,7 @@ async fn outpost(
 ) -> Result<RequestTransaction, ApiError> {
     db.infrastructure_outpost(id, bearer(headers)?)
         .await
-        .map_err(|error| match error {
-            crate::access::Error::Database => ApiError::from(error),
-            _ => KEY,
-        })
+        .map_err(|error| error.or_denied(KEY))
 }
 
 /// A public SSH key as `ssh-keygen` writes it: `ssh-ed25519`, the key, an optional comment.

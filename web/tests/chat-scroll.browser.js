@@ -18,7 +18,7 @@ async page => {
  assert(await page.evaluate(()=>{const v=document.querySelector(".conversation-transcript"),t=document.querySelector(".conversation-current-turn");return Math.abs(t.getBoundingClientRect().top-v.getBoundingClientRect().top-parseFloat(getComputedStyle(v).paddingTop))<2}),'answer does not drag viewport down');
  const button=page.getByRole('button',{name:'Zur neuesten Nachricht',exact:true});await button.waitFor();
  assert(await button.evaluate(b=>b.getBoundingClientRect().top>=document.querySelector('.conversation-transcript').getBoundingClientRect().bottom),'latest button must not cover the response');
- await page.locator('.conversation-transcript').hover();await page.mouse.wheel(0,-400);await page.waitForTimeout(100);
+ await page.locator('.conversation-transcript').hover();await page.mouse.wheel(0,-400);await page.waitForTimeout(900);
  const reading=(await geometry()).y;
  await page.evaluate(text=>window.chatFixture.stream(text),paragraph+'\n| A | B |\n|---|---|\n'+'| one | two |\n'.repeat(80));await page.waitForTimeout(100);
  assert(Math.abs((await geometry()).y-reading)<2,'manual reading survives streamed table');

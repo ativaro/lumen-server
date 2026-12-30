@@ -3,11 +3,13 @@ import { accountFetch } from "./account-request.ts";
 // loaded only when somebody opens a meeting. A guest and a member see the same, minus what needs an account.
 import { useEffect, useReducer, useRef, useState, type FormEvent } from "react";
 import { createPortal } from "react-dom";
-import { DisconnectReason, Room, RoomEvent, Track, type Participant } from "livekit-client";
-import { Captions, CaptionsOff, ChevronLeft, CircleDot, Hand, Link2, MessageSquare, Mic, MicOff, MonitorUp, PhoneOff, PictureInPicture2, Pin, Signal, SmilePlus, Square, Users, Video, VideoOff, X } from "lucide-react";
+import { DefaultReconnectPolicy, DisconnectReason, Room, RoomEvent, Track, type Participant } from "livekit-client";
+import { Captions, CaptionsOff, ChevronLeft, CircleDot, Hand, Link2, MessageSquare, Mic, MicOff, MonitorUp, PhoneOff, PictureInPicture2, Pin, Settings2, Signal, SmilePlus, Square, Users, Video, VideoOff, X } from "lucide-react";
 import { api } from "./api";
 import { tr } from "./i18n";
 import { LumenHalo } from "./lumen-halo";
+import { Modal } from "./chat-make";
+import { media, stop, useDevices } from "./meeting-devices";
 import { Menu, type MenuTarget } from "./menu";
 import { floatingWindow, openSmall } from "./meeting-float";
 import { record, recordingKind } from "./meeting-record";
@@ -15,7 +17,7 @@ import { seats } from "./meeting-seats";
 import { listen } from "./meeting-speech";
 import { dropMeetingStep, holdClose, holdMeeting, holdScreen, mediaKeys } from "./meeting-keys";
 import { deliver, keeper, type Post } from "./meeting-upload";
-import { heardWhileMuted, holdToTalk } from "./meeting-voice";
+import { hintTime, holdToTalk, watchLevel } from "./meeting-voice";
 import { MISSING, signs } from "./chat-script";
 import { inTurn } from "./refresh-queue";
 import "./meeting.css";
@@ -43,6 +45,16 @@ type Props = {
   /** Whether that link is for every time of a repeating meeting. */
   repeats?: boolean;
   changed?: () => void;
+  /** „Anrufen“ and „Annehmen“ lead into the room without the entrance: the microphone on, the camera off. */
+  now?: boolean;
+  /** An unscheduled one-to-one call, including when rejoining through the entrance. */
+  pair?: boolean;
+  /** This entrance is her own call: leaving while nobody else came ends it for the one who is rung. */
+  calling?: boolean;
+  /** Of her own call to one person, until somebody is with her: how it stands. */
+  call?: { name: string | null; answered: boolean | null; until: number };
+  /** Ends her call that nobody took. */
+  hungUp?: (meeting: string) => void;
 };
 
 // What was said and is not written yet outlives the meeting view, in the memory of this page: sentences on their way
@@ -64,14 +76,34 @@ const initial = (name: string) => [...name.trim()][0]?.toLocaleUpperCase() ?? "?
 const tint = (id: string) => 1 + [...id].reduce((sum, char) => sum + char.charCodeAt(0), 0) % 4;
 /** The room's own word, set by the server alone. */
 const running = (metadata: string) => { try { return JSON.parse(metadata).script === true; } catch { return false; } };
+// Leave room for a 30 s network change plus LiveKit's two connection timeouts (WebSocket and peer).
+const handover = 30_000, giveUp = handover + 15_000 + 15_000;
 const weak = (person: Participant) => ["poor", "lost"].includes(person.connectionQuality);
 const isGuest = (person: Participant) => person.identity.startsWith("guest:");
 const mmss = (seconds: number) => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
-const media = (wanted: MediaStreamConstraints) => navigator.mediaDevices?.getUserMedia(wanted) ?? Promise.reject(new Error("no media devices"));
-const stop = (stream?: MediaStream) => stream?.getTracks().forEach(track => track.stop());
 // Clicked with the mouse or a finger, a button keeps no focus, so the space bar talks again. By keyboard it stays.
 const letGo = (event: React.MouseEvent) => { if (event.detail) (event.target as Element).closest("button")?.blur(); };
-const kinds = [["audioinput", "Mikrofon"], ["videoinput", "Kamera"], ["audiooutput", "Lautsprecher"]] as const;
+
+/** Why sound and picture do not come through, and what to do: `answered` says whether the service answered at all,
+ *  and then it is the way of its two ports. */
+function unreachable(answered: boolean, ports?: [number, number] | null) {
+  const [tcp, udp] = ports ?? [];
+  return !answered ? tr("Die Verbindung zur Besprechung klappt nicht. Bitte versuche es noch einmal.")
+    : tcp ? say("Ton und Bild kommen nicht durch: Wer Lumen betreibt, muss im Router oder in der Firewall den Anschluss (Port) {0} für „TCP“ und {1} für „UDP“ freigeben.", String(tcp)).replace("{1}", String(udp))
+    : tr("Ton und Bild kommen nicht durch: Wer Lumen betreibt, muss im Router oder in der Firewall die Anschlüsse (Ports) des Besprechungsdienstes freigeben.");
+}
+
+/** „Ton und Bild prüfen“: into a room of its own and out again, without microphone or camera. The library says it is in
+ *  only once the way for sound and picture stands (`waitForPCInitialConnection`). Empty: they come through. */
+export async function reach(access: { url: string; token: string; ports?: [number, number] | null }) {
+  const room = new Room();
+  let answered = false;
+  room.on(RoomEvent.SignalConnected, () => { answered = true; });
+  try { await room.connect(access.url, access.token); return ""; }
+  // „Try again“ helps nobody here: whoever presses this runs Lumen.
+  catch { return answered ? unreachable(true, access.ports) : tr("Der Besprechungsdienst antwortet nicht: Wer Lumen betreibt, muss prüfen, ob er läuft und ob ein vorgeschalteter Proxy „WebSocket“-Verbindungen durchlässt."); }
+  finally { void room.disconnect(); }
+}
 
 function Face({ person, name, small }: { person: string; name: string; small?: boolean }) {
   return <span className={`mt-face p${tint(person)}${small ? " small" : ""}`} aria-hidden="true">{initial(name)}</span>;
@@ -115,9 +147,17 @@ function Toggle({ on, label, click, children, pressed }: { on?: boolean; label: 
   return <button type="button" className={"mt-round" + (on === false ? " off" : "")} aria-label={label} title={label} aria-pressed={pressed} onClick={click}>{children}</button>;
 }
 
-export function MeetingRoom({ title, invite, enter, back, talk, setTalk, link, repeats, changed, scripted, hears, recorded, look, missed }: Props) {
+export function MeetingRoom({ title, invite, enter, back, talk, setTalk, link, repeats, changed, scripted, hears, recorded, look, missed, now, pair, calling, call, hungUp }: Props) {
   const room = useRef<Room | null>(null);
   const alive = useRef(true);
+  // Her call, while nobody else came into it: leaving ends it, so it rings no longer.
+  const ringing = useRef<string>(undefined);
+  const hangUp = () => {
+    const meeting = ringing.current;
+    ringing.current = undefined;
+    if (meeting) hungUp?.(meeting);
+    return !!meeting;
+  };
   const entry = useRef<{ id?: string; host?: boolean; meeting?: string; ticket?: string }>({});
   const [script, setScript] = useState(false);
   // Chosen at the entrance: the transcript is switched on once she is inside.
@@ -137,14 +177,14 @@ export function MeetingRoom({ title, invite, enter, back, talk, setTalk, link, r
   const since = useRef(0);
   const ended = useRef(false);
   const preview = useRef<HTMLVideoElement>(null);
-  const [phase, setPhase] = useState<"before" | "joining" | "in" | "after">("before");
+  const [phase, setPhase] = useState<"before" | "joining" | "in" | "after">(now ? "joining" : "before");
   const [reason, setReason] = useState<DisconnectReason>();
   /** „Für alle beenden“ closed only the room: the time of a repeating meeting is still to come. */
   const [stays, setStays] = useState(false);
-  const [mic, setMic] = useState(true), [cam, setCam] = useState(true);
+  const [mic, setMic] = useState(true), [cam, setCam] = useState(!now);
   const [blocked, setBlocked] = useState(false);
-  const [devices, setDevices] = useState<MediaDeviceInfo[]>([]);
-  const [chosen, setChosen] = useState<Partial<Record<MediaDeviceKind, string>>>({});
+  const [choosing, setChoosing] = useState(false);
+  const { fields, status: deviceStatus, resume, error: deviceError, failed, list, device, switching, micId, camId } = useDevices(room, phase === "in");
   const [name, setName] = useState(invite?.name ?? "");
   const [people, setPeople] = useState(false);
   // Whether everyone was asked for where not everyone fits, and who has a picture meanwhile.
@@ -152,6 +192,16 @@ export function MeetingRoom({ title, invite, enter, back, talk, setTalk, link, r
   // The meeting in a small window over everything else, and the video that stands for it where only a video can float.
   const [mini, setMini] = useState<Window>(), floating = useRef<HTMLDivElement>(null), floated = useRef<Track>(undefined);
   const [reconnecting, setReconnecting] = useState(false);
+  const [missing, setMissing] = useState<string>();
+  const timedOut = useRef(false);
+  const connected = phase === "in" ? room.current : null;
+  const interrupted = reconnecting || connected?.localParticipant.connectionQuality === "lost";
+  const others = connected ? [...connected.remoteParticipants.values()] : [];
+  const away = others.filter(person => person.connectionQuality === "lost").map(person => person.name || tr("Gast")).join(", ")
+    || (pair && !others.length ? missing : undefined);
+  // The clock runs only for the other person of a call of two: her own outage the SDK retries and gives up itself,
+  // and a participant going away never closes a group meeting or a room in which someone else is still present.
+  const waiting = !interrupted && !!(pair && away && others.every(person => person.connectionQuality === "lost"));
   // Asked for on a weak line: the pictures of the others are off.
   const [soundOnly, setSoundOnly] = useState(false);
   // Who is held large, and whether one's own picture is put away: only on this page.
@@ -167,9 +217,11 @@ export function MeetingRoom({ title, invite, enter, back, talk, setTalk, link, r
 
   useEffect(() => {
     alive.current = true;
-    return () => { alive.current = false; left.current = true; void room.current?.disconnect(); room.current = null; };
+    return () => { alive.current = false; left.current = true; hangUp(); void room.current?.disconnect(); room.current = null; };
   }, []);
-  const list = () => void navigator.mediaDevices?.enumerateDevices().then(setDevices, () => undefined);
+  // Once, also where React mounts twice.
+  const started = useRef(false);
+  useEffect(() => { if (now && !started.current) { started.current = true; void join(); } }, []);
   // The entrance asks for the microphone once, to say in time that the browser blocks it.
   useEffect(() => {
     if (before) void media({ audio: true }).then(stream => { stop(stream); setBlocked(false); list(); }, () => setBlocked(true));
@@ -177,19 +229,25 @@ export function MeetingRoom({ title, invite, enter, back, talk, setTalk, link, r
   useEffect(() => {
     if (!before || !cam) return;
     let stream: MediaStream | undefined, gone = false;
-    void media({ video: chosen.videoinput ? { deviceId: chosen.videoinput } : true }).then(found => {
+    void media({ video: device("videoinput") ?? true }).then(found => {
       if (gone) return stop(found);
       stream = found;
       if (preview.current) preview.current.srcObject = found;
       list();
     }, () => { if (!gone) setCam(false); });
     return () => { gone = true; stop(stream); };
-  }, [before, cam, chosen.videoinput]);
+  }, [before, cam, camId]);
   useEffect(() => {
-    if (phase !== "in") return;
-    const timer = setInterval(redraw, 1000);
+    if (!connected) return;
+    const until = Date.now() + giveUp;
+    const timer = setInterval(() => {
+      if (!waiting || Date.now() < until || room.current !== connected) return redraw();
+      clearInterval(timer);
+      timedOut.current = true;
+      void connected.disconnect();
+    }, 1000);
     return () => clearInterval(timer);
-  }, [phase]);
+  }, [connected, waiting]);
   useEffect(() => {
     if (!before || !look) return;
     const timer = setInterval(() => { if (!document.hidden) look(); }, 5000);
@@ -197,10 +255,10 @@ export function MeetingRoom({ title, invite, enter, back, talk, setTalk, link, r
   }, [before]);
 
   // While the transcript runs, what she says goes to her server sentence by sentence; muted, nothing does.
-  const own = phase === "in" && script ? room.current?.localParticipant : undefined;
+  const own = connected?.localParticipant;
   const heard = own?.isMicrophoneEnabled ? own.getTrackPublication(Track.Source.Microphone)?.track?.mediaStreamTrack : undefined;
   useEffect(() => {
-    if (!heard) return;
+    if (!script || !heard) return;
     return hush = listen(heard, (wav, age) => {
       const { meeting, ticket } = entry.current, began = Math.round(Date.now() - age);
       let away = 0;
@@ -215,15 +273,13 @@ export function MeetingRoom({ title, invite, enter, back, talk, setTalk, link, r
       unsent.add(post);
       void sending(() => deliver(post).then(receipt => { if (receipt) kept.keep(post, receipt); }).finally(() => unsent.delete(post)));
     });
-  }, [heard]);
+  }, [script, heard]);
   // The server takes nothing of one who has gone: what was just said is answered before she leaves.
   const saidAll = () => { hush?.(); return Promise.race([sending(), new Promise(done => setTimeout(done, 8000))]); };
 
   const unavailable = () => setError(tr("Mikrofon oder Kamera sind nicht verfügbar. Bitte im Browser erlauben."));
-  const device = (kind: MediaDeviceKind) => chosen[kind] ? { deviceId: chosen[kind] } : undefined;
   // One switch after the other: a tap of the space bar ends muted.
-  const [switching] = useState(inTurn);
-  const microphone = (on: boolean) => { setError(""); void switching(async () => { await room.current?.localParticipant.setMicrophoneEnabled(on, device("audioinput")).then(redraw, unavailable); }); };
+  const microphone = (on: boolean) => { resume.current.delete("audioinput"); setError(""); void switching(async () => { await room.current?.localParticipant.setMicrophoneEnabled(on, device("audioinput")).then(redraw, unavailable); }); };
   // Whether the microphone as chosen at the entrance is there: while it is being published she is not muted yet.
   const [opened, setOpened] = useState(false);
   useEffect(() => {
@@ -250,7 +306,12 @@ export function MeetingRoom({ title, invite, enter, back, talk, setTalk, link, r
 
   // Muted and speaking: said for as long as it goes on. A copy of the muted microphone is listened to; joined muted,
   // there is none yet, and the page opens one of its own.
-  const [hushed, setHushed] = useState(false);
+  const [hushed, setHushed] = useState(false), [flat, setFlat] = useState(false);
+  useEffect(() => {
+    if (!heard) return;
+    const stop = watchLevel(heard, { silent: setFlat });
+    return () => { stop(); setFlat(false); };
+  }, [heard]);
   const silent = phase === "in" && opened && !!room.current && !room.current.localParticipant.isMicrophoneEnabled;
   const quiet = silent ? room.current!.localParticipant.getTrackPublication(Track.Source.Microphone)?.track?.mediaStreamTrack : undefined;
   // What the browser shows beside those keys.
@@ -258,24 +319,34 @@ export function MeetingRoom({ title, invite, enter, back, talk, setTalk, link, r
   useEffect(() => {
     if (!silent || blocked) return;
     let gone = false, mine: MediaStream | undefined, unhear: (() => void) | undefined, passed: ReturnType<typeof setTimeout>;
-    const speaks = () => { setHushed(true); clearTimeout(passed); passed = setTimeout(() => setHushed(false), 4000); };
-    if (quiet) unhear = heardWhileMuted(quiet, speaks);
+    const speaks = () => { setHushed(true); clearTimeout(passed); passed = setTimeout(() => setHushed(false), hintTime); };
+    if (quiet) unhear = watchLevel(quiet, { heard: speaks });
     else void media({ audio: device("audioinput") ?? true }).then(found => {
       if (gone) return stop(found);
-      mine = found; unhear = heardWhileMuted(found.getAudioTracks()[0], speaks);
+      mine = found; unhear = watchLevel(found.getAudioTracks()[0], { heard: speaks });
     }, () => undefined);
     return () => { gone = true; unhear?.(); stop(mine); clearTimeout(passed); setHushed(false); };
-  }, [silent, quiet]);
+  }, [silent, quiet, micId]);
 
-  async function join(event: FormEvent) {
-    event.preventDefault();
+  async function join(event?: FormEvent) {
+    event?.preventDefault();
     if (invite && !name.trim()) return setError(tr("Bitte gib deinen Namen ein."));
-    setPhase("joining"); setError(""); setSaid(""); setTaping(""); setFiled(""); setAll(false); setSoundOnly(false); setPinned(undefined); setNoSelf(false); setOpened(false);
+    setPhase("joining"); setChoosing(false); setError(""); setSaid(""); setTaping(""); setFiled(""); setAll(false); setSoundOnly(false); setPinned(undefined); setNoSelf(false); setOpened(false);
     let access: Awaited<ReturnType<Props["enter"]>>;
     try { access = await enter(name); }
     catch (e) { setError((e as Error).message); setPhase("before"); return; }
-    if (!alive.current) return;
-    const next = new Room({ adaptiveStream: true, dynacast: true });
+    // Only the way in that began the call may end it: on a way back the other may be in.
+    if (calling && !since.current) ringing.current = access.id;
+    if (!alive.current) return void hangUp();
+    // Keep the SDK's backoff. With jitter and immediately failed attempts it can otherwise run out before Wi-Fi returns.
+    const retries = new DefaultReconnectPolicy();
+    const next = new Room({ adaptiveStream: true, dynacast: true, reconnectPolicy: {
+      nextRetryDelayInMs(context) {
+        return retries.nextRetryDelayInMs(context) ?? (context.elapsedMs < handover ? handover - context.elapsedMs : null);
+      },
+    } });
+    timedOut.current = false;
+    setMissing(undefined);
     for (const change of [RoomEvent.ParticipantConnected, RoomEvent.ParticipantDisconnected, RoomEvent.TrackSubscribed, RoomEvent.TrackUnsubscribed, RoomEvent.TrackMuted,
       RoomEvent.TrackUnmuted, RoomEvent.LocalTrackPublished, RoomEvent.LocalTrackUnpublished, RoomEvent.AudioPlaybackStatusChanged, RoomEvent.ParticipantAttributesChanged, RoomEvent.ConnectionQualityChanged] as const) next.on(change, redraw);
     next.on(RoomEvent.ActiveSpeakersChanged, speaking => {
@@ -300,16 +371,34 @@ export function MeetingRoom({ title, invite, enter, back, talk, setTalk, link, r
     });
     // Who arrives later is told of a hand that is up, as soon as they can receive.
     next.on(RoomEvent.ParticipantActive, person => { if (hands.current.has(next.localParticipant.identity)) void signal(next, true, [person.identity]).catch(() => undefined); });
-    next.on(RoomEvent.ParticipantDisconnected, person => { hands.current.delete(person.identity); setPinned(now => now === person.identity ? undefined : now); redraw(); });
+    next.on(RoomEvent.ParticipantConnected, () => { ringing.current = undefined; setMissing(undefined); });
+    next.on(RoomEvent.ParticipantDisconnected, (person, why) => {
+      hands.current.delete(person.identity); setPinned(now => now === person.identity ? undefined : now);
+      // A full reconnect removes the remote participants too: without a reason, or, seen from the other side, with the
+      // goodbye of a hang-up. So a leave while one of the two is cut off is not taken for one.
+      const cut = [person, next.localParticipant].some(one => one.connectionQuality === "lost");
+      if (why !== DisconnectReason.PARTICIPANT_REMOVED && (cut || why !== DisconnectReason.CLIENT_INITIATED))
+        setMissing(person.name || tr("Gast"));
+      redraw();
+    });
     next.on(RoomEvent.Reconnecting, () => setReconnecting(true)).on(RoomEvent.SignalReconnecting, () => setReconnecting(true)).on(RoomEvent.Reconnected, () => {
       setReconnecting(false);
+      if (next.remoteParticipants.size) setMissing(undefined);
       if (hands.current.has(next.localParticipant.identity)) void signal(next, true).catch(() => undefined);
     });
     left.current = false;
     next.on(RoomEvent.Disconnected, why => {
       if (room.current !== next) return;
+      if (timedOut.current) why = DisconnectReason.CONNECTION_TIMEOUT;
       room.current = null;
       dropMeetingStep();
+      // Taken over on another device, or gone after she was in: the call is no longer this page's to end. (A first way
+      // in that fails says this too, before `connect` throws: there the call ends below.)
+      // A takeover during the first connection also makes every later attempt here a rejoin.
+      if (why === DisconnectReason.DUPLICATE_IDENTITY) since.current ||= Date.now();
+      if (since.current && why !== DisconnectReason.CLIENT_INITIATED) ringing.current = undefined;
+      // Hung up before anybody came: the call is over, and she is back at the chat.
+      if (why === DisconnectReason.CLIENT_INITIATED && hangUp()) return back?.();
       left.current = why === DisconnectReason.CLIENT_INITIATED || why === DisconnectReason.PARTICIPANT_REMOVED || why === DisconnectReason.ROOM_DELETED;
       setReason(why); setReconnecting(false); setPeople(false); setError(""); setTalk?.(false); setPhase("after");
     });
@@ -320,13 +409,12 @@ export function MeetingRoom({ title, invite, enter, back, talk, setTalk, link, r
     try { await next.connect(access.url, access.token); }
     catch {
       room.current = null; void next.disconnect();
-      const [tcp, udp] = access.ports ?? [];
-      setError(!answered ? tr("Die Verbindung zur Besprechung klappt nicht. Bitte versuche es noch einmal.")
-        : tcp ? say("Ton und Bild kommen nicht durch: Wer Lumen betreibt, muss im Router oder in der Firewall den Anschluss (Port) {0} für „TCP“ und {1} für „UDP“ freigeben.", String(tcp)).replace("{1}", String(udp))
-        : tr("Ton und Bild kommen nicht durch: Wer Lumen betreibt, muss im Router oder in der Firewall die Anschlüsse (Ports) des Besprechungsdienstes freigeben."));
+      hangUp();
+      setError(unreachable(answered, access.ports));
       setPhase("before");
       return;
     }
+    if (next.remoteParticipants.size) ringing.current = undefined;
     since.current = Date.now(); setPhase("in");
     // For this once: coming back never switches it on again. Before the devices: it clears what was said as an error.
     if (toWrite && !access.script) void transcribe(true);
@@ -334,7 +422,9 @@ export function MeetingRoom({ title, invite, enter, back, talk, setTalk, link, r
     if (mic && !blocked) await next.localParticipant.setMicrophoneEnabled(true, device("audioinput")).catch(unavailable);
     setOpened(true);
     if (cam) await next.localParticipant.setCameraEnabled(true, device("videoinput")).catch(unavailable);
-    if (chosen.audiooutput) await next.switchActiveDevice("audiooutput", chosen.audiooutput).catch(() => undefined);
+    const output = device("audiooutput");
+    if (output && !await next.switchActiveDevice("audiooutput", output.deviceId).catch(() => false)) failed();
+    list();
     redraw();
   }
   const manage = (what: "mute" | "remove" | "link", body: object) => {
@@ -442,12 +532,7 @@ export function MeetingRoom({ title, invite, enter, back, talk, setTalk, link, r
         {invite && <p className="mt-hint">{invite.detail}</p>}
         {invite && !invite.name && <label>{tr("Dein Name")}<input maxLength={60} required autoComplete="name" value={name} onChange={event => setName(event.target.value)} /></label>}
         {blocked && <p className="mt-error" role="alert">{tr("Dein Browser sperrt das Mikrofon. Erlaube es neben der Adresse und lade neu, oder tritt nur zum Zuhören bei.")}</p>}
-        {kinds.map(([kind, label]) => {
-          const found = devices.filter(row => row.kind === kind && row.deviceId);
-          return found.length > 0 && <label key={kind}>{tr(label)}<select value={chosen[kind] ?? found[0].deviceId} onChange={event => setChosen({ ...chosen, [kind]: event.target.value })}>
-            {found.map(row => <option key={row.deviceId} value={row.deviceId}>{row.label || tr(label)}</option>)}
-          </select></label>;
-        })}
+        {fields}
         {invite && <p className="mt-hint">{tr("Du brauchst kein Konto. Du siehst und hörst nur diese Besprechung.")}</p>}
         {recorded && <p className="mt-live rec" role="status">{tr("Aufnahme läuft – alle sehen das")}</p>}
         {scripted && <p className="mt-live" role="status">{tr("Mitschrift läuft – alle sehen das")}</p>}
@@ -487,7 +572,6 @@ export function MeetingRoom({ title, invite, enter, back, talk, setTalk, link, r
 
   const me = live.localParticipant;
   const up = (person: Participant) => hands.current.has(person.identity);
-  const others = [...live.remoteParticipants.values()];
   const everyone: Participant[] = [...others, me];
   const sharing = everyone.filter(person => person.isScreenShareEnabled);
   // Who has a tile: whoever is alone sees themselves all the same.
@@ -520,6 +604,7 @@ export function MeetingRoom({ title, invite, enter, back, talk, setTalk, link, r
   // The newest sign, said once to whoever does not see the tiles; and the signs of those without a place.
   const newest = everyone.filter(signOf).sort((a, b) => given.current.get(b.identity)!.until - given.current.get(a.identity)!.until)[0];
   const leave = () => void saidAll().then(() => live.disconnect());
+  const pickDevice = () => { list(); setChoosing(true); };
   const hint = hushed && !me.isMicrophoneEnabled && <p>
     <span>{tr("Du bist stumm.")}<small>{tr("Halte die Leertaste, um zu sprechen.")}</small></span>
     <button type="button" className="mt-primary" onClick={() => microphone(true)}>{tr("Mikrofon einschalten")}</button>
@@ -528,6 +613,9 @@ export function MeetingRoom({ title, invite, enter, back, talk, setTalk, link, r
   const taped = everyone.filter(person => person === me ? taping === "on" : !!person.attributes.recording);
   const recording = taped.length > 0 && <span className="mt-live rec" role="status">{taped.length === 1 && taped[0] === me ? tr("Du nimmst auf")
     : say("Aufnahme läuft: {0}", taped.map(person => person === me ? tr("Du") : person.name || tr("Gast")).join(", "))}</span>;
+  // The list can lag a departure. Only while waiting for the first arrival can a call still ring or go unanswered.
+  const calls = ringing.current && !interrupted && !away && !others.length && call?.name && call.answered !== true
+    ? say(call.answered === false ? "{0} hat abgelehnt" : Date.now() < call.until ? "Es klingelt bei {0}" : "{0} nimmt nicht ab", call.name) : "";
   const writing = <span className={"mt-live" + (script ? "" : " off")} role="status">{tr(script ? "Mitschrift läuft – alle sehen das" : "Mitschrift aus")}</span>;
   return <div className="mt" data-people={people || undefined} onClick={letGo}>
     <header className="mt-head">
@@ -541,13 +629,21 @@ export function MeetingRoom({ title, invite, enter, back, talk, setTalk, link, r
       {!invite && !script && <p className="mt-unwritten"><span className="mt-hint">{unwritten}</span>
         {hears !== false && <button type="button" onClick={() => void transcribe(true)}>{tr("Einschalten")}</button>}</p>}
     </header>
-    {reconnecting && <p className="mt-banner" role="status">{tr("Verbindung unterbrochen. Verbinde neu …")}</p>}
+    {calls && <div className="mt-banner mt-line">
+      <span role="status">{calls}</span>
+      {setTalk && !talk && <button type="button" onClick={() => { setPeople(false); setTalk(true); }}>{tr("Nachricht schreiben")}</button>}
+    </div>}
+    {(interrupted || away) && <p className="mt-banner" role="status">{interrupted
+      ? tr("Deine Verbindung ist unterbrochen. Lumen verbindet dich wieder …")
+      : say("Die Verbindung zu {0} ist unterbrochen. Lumen wartet …", away!)}</p>}
     {script && caption && caption.late >= 30 && <p className="mt-banner" role="status">{say("Die Mitschrift hinkt {0} Sekunden nach.", String(caption.late))}</p>}
-    {(soundOnly || weak(me)) && <div className="mt-banner mt-line" role="status">
+    {(soundOnly || !interrupted && weak(me)) && <div className="mt-banner mt-line" role="status">
       <span>{tr(soundOnly ? "Nur Ton: Die Bilder der anderen sind aus." : "Deine Verbindung ist schwach.")}</span>
       <button type="button" onClick={() => setSoundOnly(!soundOnly)}>{tr(soundOnly ? "Bilder wieder zeigen" : "Nur Ton")}</button>
     </div>}
     {error && <p className="mt-banner mt-error" role="alert">{error}</p>}
+    {deviceStatus && !choosing && <div className="mt-banner mt-line"><span role="status">{deviceStatus}</span></div>}
+    {deviceError && !choosing && <p className="mt-banner mt-error" role="alert">{deviceError}</p>}
     {unsaved && <p className="mt-banner" role="status">{unsaved}</p>}
     {!live.canPlaybackAudio && <button type="button" className="mt-primary mt-banner" onClick={() => void live.startAudio().then(redraw)}>{tr("Ton einschalten")}</button>}
     <div className="mt-body">
@@ -593,10 +689,15 @@ export function MeetingRoom({ title, invite, enter, back, talk, setTalk, link, r
     }))}
     {script && caption ? <p className="mt-caption"><b>{caption.from}:</b> {caption.words === MISSING ? tr(MISSING) : caption.words}</p>
       : said && !people && <p className="mt-caption" role="status">{said}</p>}
-    <div className="mt-hush" role="status">{hint}</div>
+    <div className="mt-hush" role="status">{hint}
+      {flat && heard && !choosing && <p><span>{tr("Dein Mikrofon liefert keinen Ton.")}</span>
+        <button type="button" className="mt-primary" onClick={pickDevice}>{tr("Mikrofon wählen")}</button></p>}
+    </div>
     <div className="mt-controls" role="toolbar" aria-label={tr("Besprechung steuern")}>
       {mictoggle(me.isMicrophoneEnabled, () => microphone(!me.isMicrophoneEnabled))}
-      {camtoggle(me.isCameraEnabled, () => { setError(""); void me.setCameraEnabled(!me.isCameraEnabled, device("videoinput")).then(redraw, unavailable); })}
+      {camtoggle(me.isCameraEnabled, () => { resume.current.delete("videoinput"); setError(""); void me.setCameraEnabled(!me.isCameraEnabled, device("videoinput")).then(redraw, unavailable); })}
+      <button type="button" className="mt-round" aria-label={tr("Geräte wählen")} title={tr("Geräte wählen")} aria-haspopup="dialog"
+        onClick={pickDevice}><Settings2 size={20} aria-hidden="true" /></button>
       {showable && <Toggle label={tr(me.isScreenShareEnabled ? "Bildschirm nicht mehr teilen" : "Bildschirm teilen")} pressed={me.isScreenShareEnabled}
         click={() => { setError(""); void me.setScreenShareEnabled(!me.isScreenShareEnabled, { audio: true }).then(redraw, e => {
           // Closing the browser's own choice is not an error.
@@ -618,6 +719,7 @@ export function MeetingRoom({ title, invite, enter, back, talk, setTalk, link, r
       {missed && script && <button type="button" className="mt-missed" onClick={() => { setPeople(false); missed(); }}><LumenHalo size={20} /><span>{tr("Was hab ich verpasst?")}</span></button>}
       <button type="button" className="mt-leave" aria-label={tr("Besprechung verlassen")} onClick={leave}><PhoneOff size={20} aria-hidden="true" /><span>{tr("Verlassen")}</span></button>
     </div>
+    {choosing && <Modal title={tr("Geräte wählen")} done={tr("Schließen")} close={() => setChoosing(false)}>{fields}</Modal>}
     {picking && <Menu target={picking} label={tr("Reagieren")} close={() => setPicking(undefined)}>
       <div className="mt-signs">{signs.map(sign => <button key={sign} type="button" role="menuitem" onClick={event => {
         react(live, sign);

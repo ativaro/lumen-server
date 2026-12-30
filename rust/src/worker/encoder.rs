@@ -28,7 +28,7 @@ use tokio::{
     sync::{Mutex, Notify, Semaphore, watch},
 };
 
-const MAX_INPUT: usize = 16 * 1024 * 1024;
+use crate::memory_model::{MAX_INPUT, SOCKET, data, now};
 /// Concurrent connections; inference itself is one fragment at a time.
 const CONNECTIONS: usize = 4;
 
@@ -58,17 +58,6 @@ fn batch() -> usize {
         .and_then(|v| v.parse().ok())
         .unwrap_or(32usize)
         .clamp(1, 256)
-}
-
-fn data() -> PathBuf {
-    std::env::var_os("LUMEN_DATA")
-        .unwrap_or_else(|| ".runtime/data".into())
-        .into()
-}
-
-fn now() -> f64 {
-    let now = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
-    now.tv_sec as f64 + now.tv_nsec as f64 / 1e9
 }
 
 fn failed<E: std::fmt::Display>(error: E) -> String {
@@ -444,14 +433,8 @@ impl Service {
             return;
         }
         let result = tokio::time::timeout_at(deadline, async {
-            let size = client.read_u32().await.map_err(failed)? as usize;
-            if size == 0 || size > MAX_INPUT {
-                return Err("Search frame exceeds budget".to_owned());
-            }
-            let mut raw = vec![0; size];
-            client.read_exact(&mut raw).await.map_err(failed)?;
-            let request: Value = serde_json::from_slice(&raw).map_err(failed)?;
-            if request["expires"].as_f64().is_none_or(|e| e < now()) {
+            let (request, wait) = read_request(&mut client).await?;
+            if wait.is_zero() {
                 return Err("Expired search request".into());
             }
             match request["op"].as_str() {
@@ -467,25 +450,39 @@ impl Service {
         .await
         .unwrap_or_else(|_| Err("Search IPC deadline".into()))
         .unwrap_or_else(|_| json!({"mode":"text","reason":"unavailable","scores":[]}));
-        let Ok(payload) = serde_json::to_vec(&result) else {
-            return;
-        };
-        if payload.len() <= MAX_INPUT {
-            let _ = tokio::time::timeout_at(deadline, async {
-                client
-                    .write_all(&(payload.len() as u32).to_be_bytes())
-                    .await?;
-                client.write_all(&payload).await
-            })
-            .await;
-        }
+        let _ = tokio::time::timeout_at(deadline, respond(&mut client, &result)).await;
     }
 }
 
+pub(super) async fn read_request(client: &mut UnixStream) -> Result<(Value, Duration), String> {
+    let size = client.read_u32().await.map_err(failed)? as usize;
+    if size == 0 || size > MAX_INPUT {
+        return Err("Search frame exceeds budget".to_owned());
+    }
+    let mut raw = vec![0; size];
+    client.read_exact(&mut raw).await.map_err(failed)?;
+    let request: Value = serde_json::from_slice(&raw).map_err(failed)?;
+    let expires = request["expires"]
+        .as_f64()
+        .ok_or("Missing search deadline")?;
+    let wait = Duration::try_from_secs_f64((expires - now()).max(0.0))
+        .map_err(|_| "Invalid search deadline")?;
+    Ok((request, wait))
+}
+
+pub(super) async fn respond(client: &mut UnixStream, result: &Value) -> std::io::Result<()> {
+    let payload = serde_json::to_vec(result)?;
+    if payload.len() <= MAX_INPUT {
+        client.write_u32(payload.len() as u32).await?;
+        client.write_all(&payload).await?;
+    }
+    Ok(())
+}
+
 /// The private IPC directory: created 0700; setgid inherited from a data volume grants nothing.
-fn directory(data: &Path) -> Result<PathBuf, String> {
+fn directory(data: &Path, folder: &str) -> Result<PathBuf, String> {
     use std::os::unix::fs::DirBuilderExt;
-    let path = data.join("memory-search");
+    let path = data.join(folder);
     match std::fs::DirBuilder::new().mode(0o700).create(&path) {
         Err(error) if error.kind() != std::io::ErrorKind::AlreadyExists => {
             return Err(failed(error));
@@ -502,11 +499,31 @@ fn directory(data: &Path) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-/// Hold the installation's model lock, load the model and serve until stopped. A lock held by
-/// another worker replica returns before the model is loaded.
-async fn serve(home: PathBuf, data: PathBuf, stopped: watch::Receiver<bool>) -> Result<(), String> {
+/// Only one worker replica may own a given search socket and its resident model.
+pub(super) struct Socket {
+    pub listener: tokio::net::UnixListener,
+    _lock: std::os::fd::OwnedFd,
+    path: PathBuf,
+    inode: u64,
+}
+
+impl Drop for Socket {
+    fn drop(&mut self) {
+        if std::fs::metadata(&self.path).is_ok_and(|m| m.ino() == self.inode) {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
+struct Reservation {
+    path: PathBuf,
+    descriptor: std::os::fd::OwnedFd,
+    lock: std::os::fd::OwnedFd,
+}
+
+fn reserve(data: &Path, (folder, socket): (&str, &str)) -> Result<Option<Reservation>, String> {
     use rustix::fs::{FlockOperation, Mode, OFlags, flock, open, openat};
-    let root = directory(&data)?;
+    let root = directory(data, folder)?;
     let descriptor = open(
         &root,
         OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
@@ -521,9 +538,9 @@ async fn serve(home: PathBuf, data: PathBuf, stopped: watch::Receiver<bool>) -> 
     )
     .map_err(failed)?;
     if flock(&lock, FlockOperation::NonBlockingLockExclusive).is_err() {
-        return Ok(());
+        return Ok(None);
     }
-    let path = root.join("model.sock");
+    let path = root.join(socket);
     if let Ok(info) = std::fs::symlink_metadata(&path) {
         use std::os::unix::fs::FileTypeExt;
         if !info.file_type().is_socket() || info.uid() != rustix::process::getuid().as_raw() {
@@ -531,18 +548,54 @@ async fn serve(home: PathBuf, data: PathBuf, stopped: watch::Receiver<bool>) -> 
         }
         std::fs::remove_file(&path).map_err(failed)?;
     }
+    Ok(Some(Reservation {
+        path,
+        descriptor,
+        lock,
+    }))
+}
+
+impl Reservation {
+    fn bind(self) -> Result<Socket, String> {
+        let Self {
+            path,
+            descriptor,
+            lock,
+        } = self;
+        let socket = path.file_name().unwrap().to_string_lossy();
+        // Resolve the private directory by fd, including long configured data paths.
+        let listener = tokio::net::UnixListener::bind(format!(
+            "/proc/self/fd/{}/{socket}",
+            descriptor.as_raw_fd()
+        ))
+        .map_err(failed)?;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).map_err(failed)?;
+        let inode = std::fs::metadata(&path).map_err(failed)?.ino();
+        Ok(Socket {
+            listener,
+            _lock: lock,
+            path,
+            inode,
+        })
+    }
+}
+
+pub(super) fn bind(data: &Path, names: (&str, &str)) -> Result<Option<Socket>, String> {
+    reserve(data, names)?.map(Reservation::bind).transpose()
+}
+
+/// Hold the installation's model lock, load the model and serve until stopped. A lock held by
+/// another worker replica returns before the model is loaded.
+async fn serve(home: PathBuf, data: PathBuf, stopped: watch::Receiver<bool>) -> Result<(), String> {
+    let Some(reservation) = reserve(&data, SOCKET)? else {
+        return Ok(());
+    };
     let (source, threads) = (home.clone(), crate::memory_encoder::threads());
     let model = tokio::task::spawn_blocking(move || crate::memory_encoder::load(&source, threads))
         .await
         .map_err(failed)??;
-    // Resolve the private directory by fd, including long configured data paths.
-    let listener = tokio::net::UnixListener::bind(format!(
-        "/proc/self/fd/{}/model.sock",
-        descriptor.as_raw_fd()
-    ))
-    .map_err(failed)?;
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).map_err(failed)?;
-    let inode = std::fs::metadata(&path).map_err(failed)?.ino();
+    // Until loading finishes, readers must immediately fall back to literal search.
+    let socket = reservation.bind()?;
     let service = Arc::new(Service::new(home, data, Box::new(model), batch()));
     let background = tokio::spawn(service.clone().background(stopped.clone()));
     let permits = Arc::new(Semaphore::new(CONNECTIONS));
@@ -552,7 +605,7 @@ async fn serve(home: PathBuf, data: PathBuf, stopped: watch::Receiver<bool>) -> 
             break;
         };
         tokio::select! {
-            accepted = listener.accept() => {
+            accepted = socket.listener.accept() => {
                 let Ok((client, _)) = accepted else { continue };
                 let service = service.clone();
                 tokio::spawn(async move {
@@ -563,14 +616,7 @@ async fn serve(home: PathBuf, data: PathBuf, stopped: watch::Receiver<bool>) -> 
             _ = halted(&mut halt) => break,
         }
     }
-    drop(listener);
     let _ = background.await;
-    if std::fs::metadata(&path).is_ok_and(|m| m.ino() == inode) {
-        let _ = std::fs::remove_file(&path);
-    }
-    // The lock is released only after the model and its library state are dropped.
-    drop(service);
-    drop(lock);
     Ok(())
 }
 
@@ -784,12 +830,12 @@ mod tests {
     fn only_a_private_owned_ipc_directory_is_used() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("memory-search");
-        assert!(directory(root.path()).is_ok());
+        assert!(directory(root.path(), SOCKET.0).is_ok());
         assert_eq!(std::fs::metadata(&path).unwrap().mode() & 0o7777, 0o700);
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o750)).unwrap();
-        assert!(directory(root.path()).is_err());
+        assert!(directory(root.path(), SOCKET.0).is_err());
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o2700)).unwrap();
-        assert!(directory(root.path()).is_ok());
+        assert!(directory(root.path(), SOCKET.0).is_ok());
     }
 
     /// The search with the real model over the shared crate's invented retrieval set, through this

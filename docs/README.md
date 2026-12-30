@@ -23,7 +23,7 @@ time; it does not promise that a server running today has the same version.
 
 ## Install with one command
 
-Use a 64-bit computer with an Intel or AMD processor (x86_64), at least two cores, SSE4.2 and Linux kernel 6.12 or newer
+Use a 64-bit computer with an Intel or AMD processor (x86_64), SSE4.2 and Linux kernel 6.12 or newer
 for isolation (Landlock ABI 6). Ubuntu 26.04 LTS and Debian 13 have a recent enough kernel.
 Without AVX2 (older and many low-power processors) reading aloud and speech recognition are slower, speech recognition
 several times: dictation, voice messages, meeting transcripts, long recordings and reading long texts aloud can hit
@@ -41,7 +41,8 @@ On Debian 12 the old `docker-compose` is not enough. Lumen needs `docker compose
 On Debian 12 install `docker-compose-plugin` from the official Docker repository for Debian.
 Check that `docker compose version` works.
 
-If your computer falls below the memory requirement, you will see this warning.
+The Docker package [sizes the worker for your computer](storage.md#docker-resources).
+On a machine with less than 4 GB of RAM, the installer warns you.
 
 > This computer has less than 4 GB of RAM. Installation will continue, but tasks may run out of memory.
 
@@ -70,7 +71,8 @@ wget -nv -O- https://raw.githubusercontent.com/ativaro/lumen-server/main/install
 
 The command checks the downloaded package and the computer before installing Docker Engine and Docker Compose
 on Ubuntu 26.04 or Debian 13 if needed. Other Linux systems need a working system Docker service with Docker Compose
-(`docker` and `docker-compose` on Arch Linux and CachyOS). Open the private setup link printed at the end.
+(`docker` and `docker-compose` on Arch Linux and CachyOS). Open the private setup link printed at the end; on a
+computer with its own screen it opens in your browser by itself.
 Without `sudo`, use the root account for administration. Sign in as administrator (root), then run `/srv/lumen/lumen status`.
 See [the installation guide](../deploy/container/README.md) for certificates and further steps.
 

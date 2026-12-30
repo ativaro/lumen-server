@@ -1,6 +1,9 @@
 //! Global selection stays behind the access boundary; writers receive a rechecked manager actor.
 use super::{Database, Device, Error, RequestTransaction, Session};
-use crate::{photo_catalog::mimes, photo_producer::Photos};
+use crate::{
+    photo_catalog::mimes,
+    photo_producer::{Part, Photos},
+};
 use sqlx::{Postgres, Transaction};
 use std::time::Duration;
 use uuid::Uuid;
@@ -12,12 +15,12 @@ pub(crate) struct PhotoSchedule {
     pub(crate) busy: Vec<Uuid>,
     /// How many of those jobs are not paused: only they take a place or hold up the pass over old photos.
     pub(crate) working: usize,
-    /// Only a running job may share its lane, and only for the same kind of work.
-    pub(crate) running: Vec<(Uuid, bool)>,
+    /// Only running jobs may share a lane. Fresh photos can also join an ongoing backfill.
+    pub(crate) running: Vec<(Uuid, Part)>,
 }
 
 impl PhotoSchedule {
-    /// What is open in all libraries, oldest first per person: previews and, for whoever has none open, analyses.
+    /// Per person, choose the first missing part, in the order of its index.
     pub(crate) async fn look(
         &mut self,
         analysis_ready: bool,
@@ -28,24 +31,29 @@ impl PhotoSchedule {
             .execute(&mut *self.guard)
             .await?;
         let mut people: Vec<(Uuid, Photos)> = Vec::new();
-        for analysis in [false, true] {
-            if analysis && !analysis_ready {
-                break;
+        for part in [Part::Preview, Part::Analysis, Part::Vector, Part::Words] {
+            if match part {
+                Part::Preview => false,
+                Part::Analysis | Part::Vector => !analysis_ready,
+                Part::Words => !crate::photo_catalog::ocr_ready(),
+            } {
+                continue;
             }
             let known: Vec<Uuid> = people.iter().map(|(actor, _)| *actor).collect();
-            // Planned with the values each time: only so does Postgres know which of the two kinds is meant.
-            let rows: Vec<(Uuid, Uuid)> =
-                sqlx::query_as(sqlx::AssertSqlSafe(crate::photo_producer::candidates_sql()))
-                    .persistent(false)
-                    .bind(mimes())
-                    .bind(known)
-                    .bind(analysis)
-                    .fetch_all(&mut *self.guard)
-                    .await?;
+            // Plan for this part so that PostgreSQL can choose the corresponding partial index.
+            let rows: Vec<(Uuid, Uuid)> = sqlx::query_as(sqlx::AssertSqlSafe(
+                crate::photo_producer::candidates_sql(part),
+            ))
+            .persistent(false)
+            .bind(mimes())
+            .bind(known)
+            .bind(part.key())
+            .fetch_all(&mut *self.guard)
+            .await?;
             for (actor, file) in rows {
                 match people.iter_mut().find(|(known, _)| *known == actor) {
-                    Some((_, photos)) => photos.push_back((file, analysis)),
-                    None => people.push((actor, [(file, analysis)].into())),
+                    Some((_, photos)) => photos.push_back((file, part)),
+                    None => people.push((actor, [(file, part)].into())),
                 }
             }
         }
@@ -64,7 +72,8 @@ impl Database {
     /// Whether a file was added in this time: two seconds more, for one whose upload ended while the last look ran.
     pub(crate) async fn file_added(&self, within: Duration) -> Result<bool, Error> {
         let mut tx = self.transaction().await?;
-        let added = sqlx::query_scalar("SELECT EXISTS(SELECT FROM files WHERE current AND purpose='user' AND created>now()-make_interval(secs=>$1))")
+        // A generic plan cannot estimate the time window. Read one entry from files_user_feed even on an idle server.
+        let added = sqlx::query_scalar("SELECT coalesce((SELECT created FROM files WHERE current AND purpose='user' ORDER BY created DESC,id DESC LIMIT 1)>now()-make_interval(secs=>$1),false)")
             .bind(within.as_secs_f64() + 2.0).fetch_one(&mut *tx).await?;
         tx.commit().await?;
         Ok(added)
@@ -82,14 +91,27 @@ impl Database {
         sqlx::query("SET LOCAL idle_in_transaction_session_timeout=0")
             .execute(&mut *tx)
             .await?;
-        let jobs: Vec<(Uuid,bool,bool,bool)> = sqlx::query_as("SELECT actor_id,kind='photo_analyze',state='running',state<>'paused' FROM tasks WHERE photo_background AND state NOT IN ('completed','failed','cancelled','interrupted')")
+        let jobs: Vec<(Uuid,bool,bool,bool,Option<bool>)> = sqlx::query_as(
+            "SELECT t.actor_id,t.kind='photo_analyze',t.state='running',t.state<>'paused',
+             (SELECT a.vector IS NULL FROM photo_analysis a WHERE a.file_id=t.media_file)
+             FROM tasks t WHERE t.photo_background AND t.state NOT IN ('completed','failed','cancelled','interrupted')")
             .fetch_all(&mut *tx).await?;
         let busy = jobs.iter().map(|j| j.0).collect();
         let working = jobs.iter().filter(|j| j.3).count();
         let running = jobs
             .iter()
             .filter(|j| j.2 && !jobs.iter().any(|other| other.0 == j.0 && !other.2))
-            .map(|j| (j.0, j.1))
+            .map(|j| {
+                (
+                    j.0,
+                    match (j.1, j.4) {
+                        (false, _) => Part::Preview,
+                        (true, None) => Part::Analysis,
+                        (true, Some(true)) => Part::Vector,
+                        (true, Some(false)) => Part::Words,
+                    },
+                )
+            })
             .collect();
         Ok(Some(PhotoSchedule {
             guard: tx,
@@ -99,27 +121,62 @@ impl Database {
         }))
     }
 
+    /// A retry or a newly enabled library can have an older image waiting.
+    /// Share one look across all lanes at the clock's busy pace. New uploads
+    /// already interrupt the walk between any two images (see `added` below).
+    async fn preview_due(&self) -> Result<bool, Error> {
+        let mut last = self.previews.lock().await;
+        let (pace, pending) = &mut *last;
+        if pace.due(self).await.map_err(|_| Error::Database)? {
+            let began = std::time::Instant::now();
+            let mut tx = self.transaction().await?;
+            let sql = format!(
+                "SELECT EXISTS({})",
+                crate::photo_producer::candidates_sql(Part::Preview)
+            );
+            let found = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+                .persistent(false)
+                .bind(mimes())
+                .bind(Vec::<Uuid>::new())
+                .bind(Part::Preview.key())
+                .fetch_one(&mut *tx)
+                .await;
+            *pace = crate::worker::clock::Pace::after(began, true);
+            // A failed look also lets the clock take the next turn.
+            *pending = found.as_ref().copied().unwrap_or(true);
+            found?;
+            tx.commit().await?;
+        }
+        Ok(*pending)
+    }
+
     /// With other work in progress, a photo started by hand included, only the oldest running photo job walks on. No
     /// lane less would help such a photo: it waits in the other queue.
     pub(crate) async fn photo_lanes(
         &self,
-        walking: Option<Uuid>,
+        walking: Option<(Uuid, bool)>,
         began: std::time::Instant,
     ) -> Result<usize, Error> {
         let mut tx = self.transaction().await?;
-        let (busy, first): (bool, bool) = sqlx::query_as(
+        let analysis = walking.is_some_and(|(_, analysis)| analysis);
+        let (busy, first, added): (bool, bool,bool) = sqlx::query_as(
             "SELECT
               EXISTS(SELECT FROM tasks WHERE NOT photo_background AND
                 (state IN ('running','pause_requested') OR (state='queued' AND (asked OR manual_run
                   OR kind IN ('photo_process','photo_analyze','photo_edit','photo_ocr','photo_import'))))),
               $1::uuid IS NULL OR $1 IS NOT DISTINCT FROM
-                (SELECT id FROM tasks WHERE photo_background AND state='running' ORDER BY created,id LIMIT 1)",
+                (SELECT id FROM tasks WHERE photo_background AND state='running' ORDER BY created,id LIMIT 1),
+              $2 AND EXISTS(SELECT FROM files WHERE current AND purpose='user'
+                AND created>(SELECT created FROM tasks WHERE id=$1))",
         )
-        .bind(walking)
+        .bind(walking.map(|(id,_)|id))
+        .bind(analysis)
         .fetch_one(&mut *tx)
         .await?;
         tx.commit().await?;
-        Ok(if busy || began.elapsed() >= crate::photo_producer::SLOW {
+        Ok(if added || analysis && self.preview_due().await? {
+            0
+        } else if busy || began.elapsed() >= crate::photo_producer::SLOW {
             usize::from(first)
         } else {
             crate::worker::jobs::photo_places()

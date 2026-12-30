@@ -61,7 +61,7 @@ pub(super) struct Runs {
     /// Known snapshots that the listing all of this was read from leaves out.
     pub unlisted: BTreeSet<String>,
 }
-impl S3<'_> {
+impl ResticRepo<'_> {
     /// Every snapshot this service has made or seen listed at this target, one ID per line. A storage may leave one
     /// out of a listing; only `prune` takes an ID off, once the storage surely has the snapshot no more.
     fn known_file(&self) -> PathBuf {
@@ -340,7 +340,7 @@ mod tests {
         service.minute = Duration::from_millis(100);
         let file = rt.root.join("kubectl");
         fs::rename(rt.root.join("docker"), &file).unwrap();
-        let repo = S3::new(&rt, &sheet).unwrap();
+        let repo = ResticRepo::new(&rt, &sheet).unwrap();
         fs::write(&file,"#!/bin/sh\nif [ ! -f missed ]; then touch missed; exit 1; fi\ntouch recovered; df -Pk .\n").unwrap();
         // The second read itself is waited for: under load two small programs take longer than any fixed pause.
         let recovered = rt.root.join("recovered");
@@ -444,7 +444,7 @@ mod tests {
             "#!/bin/sh\necho header; echo '/dev/example 100000000 99999999 1 99% /install/db'\n",
         )
         .unwrap();
-        let repo = S3::new(&rt, &sheet).unwrap();
+        let repo = ResticRepo::new(&rt, &sheet).unwrap();
         assert!(
             repo.monitored(async {
                 tokio::time::sleep(Duration::from_millis(500)).await;

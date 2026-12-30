@@ -34,7 +34,7 @@ async page => {
     }
     if (route.request().method() !== 'GET') return route.fulfill({status:500, json:{detail:'No other writes'}});
     let json = {items:[], sources:[], changes:[]};
-    if (['/api/documents', '/api/files', '/api/services', '/api/vault/assistant/requests', '/api/vault/assistant/catalogue', '/api/translate/pdf'].includes(pathname)
+    if (['/api/documents', '/api/files', '/api/services', '/api/services/mcp', '/api/vault/assistant/requests', '/api/vault/assistant/catalogue', '/api/translate/pdf'].includes(pathname)
         || ['/tools', '/proposals', '/tool-approvals'].some(s => pathname.endsWith(s))) json = [];
     if (pathname === '/api/acts') json = [!allowed ? step : declined ? {...step, state:'declined', can_decide:false, can_undo:false} : taken ? {...step, state:'undone', can_decide:false, can_undo:false} : {...step, state:'done', can_decide:false, can_undo:true}];
     if (pathname === '/api/notifications') json = {items:[], next:null, unread:0};

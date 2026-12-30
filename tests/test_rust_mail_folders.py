@@ -153,6 +153,8 @@ def imap_server(request, monkeypatch, tmp_path):
                             payload=b'* 1 FETCH (UID '+str(actual).encode()+b' FLAGS ('+flags+b')'
                             if b'HEADER.FIELDS' in command:
                                 raw=messages[uid]['header']
+                                if b'AUTO-SUBMITTED' not in command:  # a server sends only the fields asked for
+                                    raw=re.sub(rb'(?im)^auto-submitted:[^\r\n]*\r\n',b'',raw)
                                 payload+=b' BODY['+fields+b'] {'+str(len(raw)).encode()+b'}\r\n'+raw
                             if b'BODYSTRUCTURE' in command:
                                 payload+=b' BODYSTRUCTURE '+messages[uid]['structure']

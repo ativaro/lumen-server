@@ -124,6 +124,8 @@ async page => {
     await up(100);
     await page.waitForTimeout(100);
     const row = await reads(), from = await stands(row), tall = await page.evaluate(() => document.querySelector('.ch-stream').scrollHeight);
+    // It loads lazily, and Firefox would not fetch one this far above the view: what is checked is that its room moves nobody.
+    await page.locator('.ch-stream .answer img').evaluate(img => { img.loading = 'eager'; });
     ready();
     await page.waitForFunction(tall => document.querySelector('.ch-stream').scrollHeight > tall, tall, { timeout: 5000 }).catch(() => assert(false, 'The picture above took no room'));
     await page.waitForTimeout(400);

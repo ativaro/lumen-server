@@ -340,7 +340,7 @@ pub async fn append(
         .and_then(|v| v.parse::<i64>().ok())
         .filter(|v| *v >= 0)
         .ok_or_else(crate::api::invalid)?;
-    let arriving = database.arriving_part().await?;
+    let arriving = database.arriving_upload().await?;
     let data = part(request.into_body(), Duration::from_secs(60)).await?;
     let slot = database.part_slot().await?;
     crate::telemetry::owned_request(async move {

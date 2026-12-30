@@ -1608,6 +1608,8 @@ struct Character {
     letter: String,
     angle: f64,
     area: Rect,
+    /// The height of the line the glyph is written on.
+    base: f64,
 }
 
 /// One text-showing operation: its text, its box in the page turned upright by `angle` (top-left origin at the
@@ -2077,6 +2079,7 @@ impl<'d> Page<'d> {
                     letter: glyph.text,
                     angle,
                     area,
+                    base: upright.map(0.0, 0.0).1,
                 });
             }
             *matrix = Matrix::new(&[1.0, 0.0, 0.0, 1.0, advance, 0.0]).then(*matrix);
@@ -2418,6 +2421,7 @@ impl<'d> Page<'d> {
                                     letter: actual,
                                     angle: span[0].angle,
                                     area,
+                                    base: span[0].base,
                                 });
                             }
                         }
@@ -2441,11 +2445,13 @@ impl<'d> Page<'d> {
     fn build(&self) -> Outcome<Vec<Word>> {
         struct Draft {
             rect: Rect,
+            base: f64,
             text: String,
             angle: f64,
         }
         let mut drafts: Vec<Draft> = Vec::new();
         let (mut text, mut rect): (String, Option<Rect>) = (String::new(), None);
+        let mut base = 0.0;
         let (mut previous, mut last_angle): (Option<Rect>, f64) = (None, 0.0);
         let normal = Matrix::new(&[1.0, 0.0, 0.0, -1.0, -self.area.x, self.area.bottom()]);
         let to_display = self.transform.inverted().then(normal).inverted();
@@ -2456,21 +2462,27 @@ impl<'d> Page<'d> {
                 );
             }
             let bounds = character.area;
-            // Many writers position words without drawing a space; a tenth of the line height separates them, kerning stays below it.
+            // Many writers position words without drawing a space; a tenth of the line height separates them, kerning
+            // stays below it. The pen may also jump back, so the space counts on either side of the glyph before.
             let gap = previous.is_some_and(|previous| {
+                let apart = (bounds.x - previous.right()).max(previous.x - bounds.right());
                 character.angle != last_angle
                     || (bounds.y - previous.y).abs() > f64::max(2.0, bounds.h * 0.4)
-                    || bounds.x - previous.right() > f64::max(1.0, bounds.h * 0.1)
+                    || apart > f64::max(1.0, bounds.h * 0.1)
             });
             let space = all_blank(&character.letter);
             if (space || gap) && !text.is_empty() {
                 drafts.push(Draft {
                     rect: rect.take().unwrap_or(bounds),
+                    base,
                     text: std::mem::take(&mut text),
                     angle: last_angle,
                 });
             }
             if !space {
+                if text.is_empty() {
+                    base = character.base;
+                }
                 text.push_str(&character.letter);
                 rect = Some(rect.map_or(bounds, |rect| rect.united(bounds)));
             }
@@ -2485,6 +2497,7 @@ impl<'d> Page<'d> {
                     w: 0.0,
                     h: 0.0,
                 }),
+                base,
                 text,
                 angle: last_angle,
             });
@@ -2499,13 +2512,21 @@ impl<'d> Page<'d> {
         let mut words = Vec::with_capacity(drafts.len());
         let mut lines: Vec<Vec<Draft>> = Vec::new();
         let mut last: Option<(f64, f64)> = None;
+        // The base line of the smallest word of the line and that word's height: words of one line share it,
+        // whatever their size. A large first letter does not move it to a line further down.
+        let mut base = (0.0, 0.0);
         for draft in drafts {
             let fresh = last.is_none_or(|(y, angle)| {
-                draft.angle != angle || (draft.rect.y - y).abs() > f64::max(2.0, draft.rect.h * 0.4)
+                draft.angle != angle
+                    || ((draft.rect.y - y).abs() > f64::max(2.0, draft.rect.h * 0.4)
+                        && (draft.base - base.0).abs() > f64::max(1.0, draft.rect.h * 0.1))
             });
             if fresh {
                 last = Some((draft.rect.y, draft.angle));
                 lines.push(Vec::new());
+            }
+            if fresh || draft.rect.h < base.1 {
+                base = (draft.base, draft.rect.h);
             }
             if let Some(line) = lines.last_mut() {
                 line.push(draft);
@@ -2643,6 +2664,71 @@ mod tests {
         .unwrap();
         let (_, _, words) = Page::words(&document, 0).unwrap();
         assert_eq!(text(&words), "ﬀ ß ﬀ\nﬀ ﬀ");
+    }
+
+    /// The words of a 600 by 800 page drawn with a font whose glyphs need no font file: A reads "ff" and B "ß".
+    fn read(content: &str) -> String {
+        let stream =
+            |data: &str| format!("<< /Length {} >>\nstream\n{data}\nendstream", data.len());
+        let document = Document::new(crate::pdf::assemble(&[
+            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            "<< /Type /Pages /Count 1 /Kids [3 0 R] >>".to_string(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>".to_string(),
+            "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 500 500] /FontMatrix [0.001 0 0 0.001 0 0] \
+             /CharProcs << /ff 6 0 R /germandbls 6 0 R >> /Encoding << /Differences [65 /ff /germandbls] >> \
+             /FirstChar 65 /LastChar 66 /Widths [500 500] >>".to_string(),
+            stream(content),
+            stream("500 0 d0 0 0 500 500 re f"),
+        ]))
+        .unwrap();
+        text(&Page::words(&document, 0).unwrap().2)
+    }
+
+    #[test]
+    fn a_jump_to_the_left_starts_a_new_word_and_overprinting_does_not() {
+        // A sum on the right, then a note on the left of the same line; below, glyphs kerned back onto each other.
+        let content = "BT /F1 10 Tf 100 60 Td (A) Tj -80 0 Td (B) Tj ET \
+                       BT /F1 10 Tf 20 30 Td [(A) 300 (B) 500 (A)] TJ ET";
+        assert_eq!(read(content), "\u{df} \u{fb00}\n\u{fb00}\u{df}\u{fb00}");
+    }
+
+    /// One word per position, written in this order: `ff` left of x = 190, `ß` from there on.
+    fn placed(words: &[(u32, u32)]) -> String {
+        let shown: String = words
+            .iter()
+            .map(|&(x, y)| {
+                let glyph = if x < 190 { "A" } else { "B" };
+                format!("BT /F1 10 Tf {x} {y} Td ({glyph}) Tj ET ")
+            })
+            .collect();
+        read(&shown)
+    }
+
+    #[test]
+    fn words_are_read_row_by_row_whatever_order_they_were_written_in() {
+        // Two columns of three words a line, close together, written one column after the other as some tables
+        // are, and last a value added into the first line.
+        let side = |x: u32| {
+            (0..3).flat_map(move |line| (0..3).map(move |word| (x + 60 * word, 300 - 6 * line)))
+        };
+        let mut page: Vec<(u32, u32)> = side(40).chain(side(190)).collect();
+        page.push((370, 300));
+        let row = "\u{fb00} \u{fb00} \u{fb00} \u{df} \u{df} \u{df}";
+        assert_eq!(placed(&page), format!("{row} \u{df}\n{row}\n{row}"));
+    }
+
+    #[test]
+    fn large_and_small_words_on_one_base_line_are_one_line() {
+        let content = "BT /F1 6 Tf 20 100 Td (A) Tj /F1 28 Tf 20 0 Td (B) Tj /F1 6 Tf 30 0 Td (A) Tj ET \
+                       BT /F1 10 Tf 20 70 Td (A) Tj 20 3 Td (B) Tj ET";
+        assert_eq!(read(content), "\u{fb00} \u{df} \u{fb00}\n\u{fb00} \u{df}");
+        // A large first letter stands on the base line of the second line and stays on the first.
+        for lower in ["94", "93.8"] {
+            let content = format!(
+                "BT /F1 22 Tf 10 {lower} Td (B) Tj ET BT /F1 10 Tf 30 100 Td (A) Tj 0 -6 Td (A) Tj ET"
+            );
+            assert_eq!(read(&content), "\u{df} \u{fb00}\n\u{fb00}", "{lower}");
+        }
     }
 
     #[test]

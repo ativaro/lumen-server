@@ -214,6 +214,15 @@ def test_without_a_time_the_card_says_it_begins_at_once_and_rings(livekit, peopl
     assert waiting(anna, again) == []
 
 
+def test_between_two_the_card_says_that_it_rings(livekit, people):
+    anna, ben, _ = people
+    no_quiet(ben.account)
+    chat = ok(anna.client.post("/api/chats", json=dict(person=ben.id)))["id"]
+    task = running_task(anna.account, tools_enabled=True)
+    set_meeting(task, chat)
+    assert lines(card(anna, task))["Beginn"] == "Sofort, und es klingelt."
+
+
 def test_a_meeting_that_cannot_be_asks_nothing(livekit, people):
     anna, ben, cleo = people
     chat = group(anna, ben)

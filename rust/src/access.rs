@@ -49,6 +49,7 @@ pub(crate) use tool::{
 pub(crate) use worker::StepLock;
 mod transfer;
 mod upload;
+pub use upload::{Arriving, Room};
 // vault: privileged Vault storage metadata
 pub(crate) mod vault;
 mod worker; // worker
@@ -70,6 +71,7 @@ pub enum Error {
     RevokedDeviceToken,
     DeviceCapability,
     Database,
+    DatabaseFull,
 }
 
 impl Error {
@@ -108,6 +110,11 @@ impl Error {
                 StatusCode::FORBIDDEN,
                 "Diese Gerätefähigkeit ist nicht freigegeben.",
             ),
+            // 503 like any database trouble: installed apps ask again only after it.
+            Self::DatabaseFull => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Auf dem Server ist kein Speicherplatz mehr frei. Die Serververwaltung muss Platz schaffen, dann bitte erneut versuchen.",
+            ),
             Self::Database => (
                 StatusCode::SERVICE_UNAVAILABLE,
                 "Der Dienst ist vorübergehend nicht verfügbar.",
@@ -120,7 +127,16 @@ impl From<sqlx::Error> for Error {
     fn from(error: sqlx::Error) -> Self {
         crate::telemetry::database_failure(&error);
         // SQL errors can contain credentials, statements and personal values.
-        Self::Database
+        match error.as_database_error() {
+            // PostgreSQL says 53100 too where /dev/shm is too small for a parallel query: no disk is full then.
+            Some(e)
+                if e.code().as_deref() == Some("53100")
+                    && !e.message().contains("shared memory segment") =>
+            {
+                Self::DatabaseFull
+            }
+            _ => Self::Database,
+        }
     }
 }
 
@@ -460,6 +476,32 @@ impl RequestTransaction {
         &mut self.transaction
     }
 
+    /// Only for incidental writes after authorization. Where the database has no room, roll back the entire mark
+    /// (including role changes and notifications) and go on without it. Every other failure, and every read and
+    /// authority check, still fails closed.
+    pub(crate) async fn record_if_possible<T>(
+        &mut self,
+        record: impl AsyncFnOnce(&mut Self) -> Result<T, crate::api::ApiError>,
+    ) -> Result<Option<T>, crate::api::ApiError> {
+        sqlx::query("SAVEPOINT read_mark")
+            .execute(self.connection())
+            .await?;
+        let result = match record(self).await {
+            Ok(value) => Some(value),
+            Err(error) if error.1 == Error::DatabaseFull.response().1 => {
+                sqlx::query("ROLLBACK TO SAVEPOINT read_mark")
+                    .execute(self.connection())
+                    .await?;
+                None
+            }
+            Err(error) => return Err(error),
+        };
+        sqlx::query("RELEASE SAVEPOINT read_mark")
+            .execute(self.connection())
+            .await?;
+        Ok(result)
+    }
+
     pub async fn commit(self) -> Result<(), Error> {
         let Self {
             session,
@@ -491,10 +533,11 @@ pub struct Database {
     origin: String,
     storage_url: String,
     steps: std::sync::Arc<tokio::sync::Mutex<worker::Steps>>,
+    previews: std::sync::Arc<tokio::sync::Mutex<(crate::worker::clock::Pace, bool)>>,
     upload_slots: std::sync::Arc<tokio::sync::Semaphore>,
     finish_slots: std::sync::Arc<tokio::sync::Semaphore>,
     part_slots: std::sync::Arc<tokio::sync::Semaphore>,
-    arriving_parts: std::sync::Arc<tokio::sync::Semaphore>,
+    arriving_uploads: std::sync::Arc<tokio::sync::Semaphore>,
     live: std::sync::Arc<std::sync::OnceLock<crate::events::Live>>,
     reads: std::sync::Arc<tokio::sync::Mutex<Reads>>,
 }
@@ -646,6 +689,23 @@ impl Drop for ReadGuard {
             }
         });
     }
+}
+
+async fn device_seen(tx: &mut Transaction<'_, Postgres>, device_id: Uuid) -> Result<(), Error> {
+    // The device and its grants are already locked. Only this timestamp is optional.
+    let mut seen = sqlx::Acquire::begin(tx).await?;
+    match sqlx::query("UPDATE devices SET last_seen=now() WHERE id=$1")
+        .bind(device_id)
+        .execute(&mut *seen)
+        .await
+    {
+        Ok(_) => seen.commit().await?,
+        Err(error) => {
+            crate::telemetry::database_failure(&error);
+            seen.rollback().await?;
+        }
+    }
+    Ok(())
 }
 
 impl Database {
@@ -928,10 +988,7 @@ impl Database {
                 return Err(Error::DeviceCapability);
             }
         }
-        sqlx::query("UPDATE devices SET last_seen=now() WHERE id=$1")
-            .bind(device_id)
-            .execute(&mut *tx)
-            .await?;
+        device_seen(&mut tx, device_id).await?;
         let session = Session {
             id,
             name: user.try_get("name")?,
@@ -1160,10 +1217,11 @@ impl Database {
             origin: origin.to_owned(),
             storage_url: url.to_owned(),
             steps: worker::Steps::new(url),
+            previews: Default::default(),
             upload_slots: std::sync::Arc::new(tokio::sync::Semaphore::new(2)),
             finish_slots: std::sync::Arc::new(tokio::sync::Semaphore::new(4)),
             part_slots: std::sync::Arc::new(tokio::sync::Semaphore::new(2)),
-            arriving_parts: std::sync::Arc::new(tokio::sync::Semaphore::new(48)),
+            arriving_uploads: std::sync::Arc::new(tokio::sync::Semaphore::new(48)),
             live: Default::default(),
             reads: Default::default(),
         };

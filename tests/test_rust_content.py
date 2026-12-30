@@ -50,7 +50,6 @@ def destination(request, monkeypatch, tmp_path, isolated_database):
             url = f'http://{host}:{port}'
         assert urlsplit(url).hostname == '127.0.0.1', 'Synthetic storage tests require loopback'
         config = dict(endpoint=url, region='us-east-1', bucket='rust-download-'+uuid4().hex, access_key='synthetic-access', secret_key='synthetic-secret', prefix='fixture')
-        monkeypatch.setenv('LUMEN_STORAGE_S3_ORIGINS', url)
         with closing(boto3.client('s3', endpoint_url=url, region_name=config['region'], aws_access_key_id=config['access_key'], aws_secret_access_key=config['secret_key'])) as client:
             client.create_bucket(Bucket=config['bucket'])
     if kind != 'local':
@@ -250,8 +249,8 @@ def test_disconnect_releases_reader_connections(destination, request):
     compare(rust, owner, row, {'Range': 'bytes=0-100'})
 
 
-@pytest.mark.parametrize('mode', ['valid', 'redirect', 'unallowed', 'range_ignored', 'etag_changed', 'short_body', 'revoke_during_open'])
-def test_s3_network_boundaries(destination, request, monkeypatch, mode):
+@pytest.mark.parametrize('mode', ['valid', 'redirect', 'invalid_origin', 'range_ignored', 'etag_changed', 'short_body', 'revoke_during_open'])
+def test_s3_network_boundaries(destination, request, mode):
     from concurrent.futures import ThreadPoolExecutor
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
     from threading import Event, Thread
@@ -309,7 +308,9 @@ def test_s3_network_boundaries(destination, request, monkeypatch, mode):
     thread.start()
     url = f'http://127.0.0.1:{server.server_port}'
     config = dict(endpoint=url, region='us-east-1', bucket='synthetic', access_key='fixture-key', secret_key='fixture-secret')
-    monkeypatch.setenv('LUMEN_STORAGE_S3_ORIGINS', 'http://127.0.0.1:1' if mode == 'unallowed' else url)
+    # Existing encrypted destinations must work after an upgrade without any server configuration.
+    if mode == 'invalid_origin':
+        config['endpoint'] += '/not-an-origin'
     with connection() as db:
         db.execute("UPDATE storage_targets SET kind='s3',config_cipher=%s WHERE id=%s", (cipher().encrypt(json.dumps(config).encode()).decode(), location['id']))
     try:
@@ -333,7 +334,7 @@ def test_s3_network_boundaries(destination, request, monkeypatch, mode):
         else:
             assert 'fixture-secret' not in response.text and url not in response.text
         assert not any('/redirected' in call[1] for call in calls)
-        if mode == 'unallowed':
+        if mode == 'invalid_origin':
             assert calls == []
     finally:
         release.set()

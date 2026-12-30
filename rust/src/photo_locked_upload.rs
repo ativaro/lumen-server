@@ -65,7 +65,6 @@ pub(crate) async fn upload(
     let lock: Uuid = vault.try_get("id")?;
     let deposit: bool = vault.try_get("deposit")?;
     tx.commit().await?;
-    let _slot = db.upload_slot().await?;
     tokio::time::timeout(
         Duration::from_secs(180),
         receive(&db, request, headers, id, lock, deposit),
@@ -88,7 +87,11 @@ async fn receive(
     lock: Uuid,
     deposit: bool,
 ) -> Result<Value, ApiError> {
+    let arriving = db.arriving_upload().await?;
     let mut file = tokio::fs::File::from_std(tempfile::tempfile().map_err(|_| TRANSFER)?);
+    let room = arriving
+        .room(&file, file_upload::announced(&headers))
+        .await?;
     let mut body = request.into_body().into_data_stream();
     let mut prefix = Vec::with_capacity(24);
     let mut expected = None;
@@ -143,7 +146,7 @@ async fn receive(
         if expected.is_some_and(|v| size > v) {
             return Err(DAMAGED);
         }
-        file.write_all(&chunk).await.map_err(|_| TRANSFER)?;
+        file_upload::stage(&mut file, &chunk, &room).await?;
         hash.update(&chunk);
     }
     if expected != Some(size) {
@@ -151,6 +154,7 @@ async fn receive(
     }
     file.flush().await.map_err(|_| TRANSFER)?;
     file.rewind().await.map_err(|_| TRANSFER)?;
+    let _slot = db.upload_slot().await?;
     let checksum = hash
         .finalize()
         .iter()

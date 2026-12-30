@@ -1,18 +1,167 @@
 //! Privileged storage metadata stays behind the actor transaction boundary.
 use axum::http::StatusCode;
 use sqlx::Row;
+use std::{
+    os::fd::AsFd,
+    sync::{
+        Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::{Duration, Instant},
+};
 use uuid::Uuid;
 
 use super::{Database, RequestTransaction};
 use crate::{api::ApiError, file_upload::Owner};
 
 /// How many transfers may wait for one of the two that run (`waiting::WAIT` for a place or a lock).
-// fixed, sized for 70 people on one server. A sender holds its place while it sends.
+// fixed, sized for 70 people on one server.
 static UPLOAD_LINE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(100);
 const UPLOADS_BUSY: ApiError = ApiError(
     StatusCode::SERVICE_UNAVAILABLE,
     "Übertragungen sind ausgelastet. Bitte kurz warten und erneut versuchen.",
 );
+
+/// What arrivals have announced for a volume and not yet written there; `keep` is what their writer leaves free.
+struct Share {
+    id: u64,
+    volume: u64,
+    left: u64,
+    keep: u64,
+}
+// one list for all volumes: the arrivals and the files still being saved, a few dozen at most. A slow
+// sender keeps what it announced; only who does not fit beside it is told "busy".
+static SHARES: Mutex<Vec<Share>> = Mutex::new(Vec::new());
+
+fn shares() -> MutexGuard<'static, Vec<Share>> {
+    SHARES.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The volume `file` lies on, its size and what is free there.
+fn volume(file: &impl AsFd) -> Result<(u64, u64, u64), ApiError> {
+    let (total, free) = crate::file_copy::sizes(file)?;
+    let id = rustix::fs::fstat(file)
+        .map_err(|_| crate::file_copy::STORAGE)?
+        .st_dev;
+    Ok((id, total, free))
+}
+
+/// The share of one arrival, given back when dropped: keep it as long as its file.
+pub struct Room {
+    id: u64,
+    full: &'static str,
+}
+
+impl Drop for Room {
+    fn drop(&mut self) {
+        shares().retain(|share| share.id != self.id);
+    }
+}
+
+impl Room {
+    async fn take(
+        file: &impl AsFd,
+        size: u64,
+        keep: Option<u64>,
+        full: &'static str,
+        wait: Duration,
+    ) -> Result<Self, ApiError> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let until = Instant::now() + wait;
+        loop {
+            let (volume, total, free) = volume(file)?;
+            let keep = keep.unwrap_or_else(|| crate::file_copy::kept_free(total));
+            if size > total.saturating_sub(keep) {
+                return Err(ApiError(StatusCode::INSUFFICIENT_STORAGE, full));
+            }
+            {
+                let mut shares = shares();
+                let (others, promised, kept) = shares
+                    .iter()
+                    .filter(|share| share.volume == volume)
+                    .fold((false, 0u64, keep), |(_, sum, kept), share| {
+                        (true, sum.saturating_add(share.left), kept.max(share.keep))
+                    });
+                // Alone, anyone starts: the check at each block says whether the volume is full.
+                if !others
+                    || size == 0
+                    || promised.saturating_add(size) <= free.saturating_sub(kept)
+                {
+                    let id = NEXT.fetch_add(1, Ordering::Relaxed);
+                    shares.push(Share {
+                        id,
+                        volume,
+                        left: size,
+                        keep,
+                    });
+                    return Ok(Self { id, full });
+                }
+            }
+            if Instant::now() >= until {
+                return Err(UPLOADS_BUSY);
+            }
+            // Room comes back with a closed file, not with a permit: look again. No line, a small one passes.
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    /// Before a block: the volume keeps its reserve, and what goes beyond the announced share takes nothing the
+    /// others still have to write. Short of room beside others is "busy", alone "full".
+    pub fn check(&self, file: &impl AsFd, bytes: u64) -> Result<(), ApiError> {
+        let (volume, _, free) = volume(file)?;
+        let shares = shares();
+        let (mut own, mut keep, mut promised, mut others) = (0, 0, 0u64, false);
+        for share in shares.iter().filter(|share| share.volume == volume) {
+            promised = promised.saturating_add(share.left);
+            if share.id == self.id {
+                (own, keep) = (share.left, share.keep);
+            } else {
+                others = true;
+            }
+        }
+        let spare = free.saturating_sub(keep);
+        if bytes <= spare && (bytes <= own || bytes - own <= spare.saturating_sub(promised)) {
+            Ok(())
+        } else if others {
+            Err(UPLOADS_BUSY)
+        } else {
+            Err(ApiError(StatusCode::INSUFFICIENT_STORAGE, self.full))
+        }
+    }
+
+    /// After a block is written it shows in what is free, and is no longer to come.
+    pub fn wrote(&self, bytes: u64) {
+        if let Some(share) = shares().iter_mut().find(|share| share.id == self.id) {
+            share.left = share.left.saturating_sub(bytes);
+        }
+    }
+}
+
+/// A place among the arrivals, and what its wait in line has left of the one wait for room.
+pub struct Arriving {
+    _place: tokio::sync::OwnedSemaphorePermit,
+    wait: Duration,
+}
+
+impl Arriving {
+    /// Room beside `file` for the `size` bytes its sender announced (0: it did not say). Several arrivals share a
+    /// small `/tmp`: one that does not fit beside what the others still have to write waits for them.
+    pub async fn room(&self, file: &(impl AsFd + Sync), size: u64) -> Result<Room, ApiError> {
+        let full = "Der Verarbeitungs- oder Zielspeicher ist voll.";
+        Room::take(file, size, None, full, self.wait).await
+    }
+
+    /// The same for a writer with a reserve and a sentence of its own.
+    pub async fn room_keeping(
+        &self,
+        file: &(impl AsFd + Sync),
+        size: u64,
+        keep: u64,
+        full: &'static str,
+    ) -> Result<Room, ApiError> {
+        Room::take(file, size, Some(keep), full, self.wait).await
+    }
+}
 
 impl Database {
     pub(crate) async fn write_inbox_task(
@@ -61,15 +210,19 @@ impl Database {
             .await
             .ok_or(UPLOADS_BUSY)
     }
-    /// A part on its way in takes as long as the sender's line does. It holds memory and no connection, so somebody
-    /// far away holds up nobody else.
-    // 48 parts of 4 MiB, 192 MiB; count them per person if a few people ever fill it.
-    pub(crate) async fn arriving_part(
-        &self,
-    ) -> Result<tokio::sync::OwnedSemaphorePermit, ApiError> {
-        crate::waiting::turn(&self.arriving_parts, &UPLOAD_LINE, crate::waiting::WAIT)
-            .await
-            .ok_or(UPLOADS_BUSY)
+    /// Network reads have their own places. Hold one until a writer takes over, so even the
+    /// requests in line are bounded. Parts use at most 4 MiB each, larger bodies stream to
+    /// temporary files with a free-space reserve on their actual volume.
+    pub async fn arriving_upload(&self) -> Result<Arriving, ApiError> {
+        let since = Instant::now();
+        let place =
+            crate::waiting::turn(&self.arriving_uploads, &UPLOAD_LINE, crate::waiting::WAIT)
+                .await
+                .ok_or(UPLOADS_BUSY)?;
+        Ok(Arriving {
+            _place: place,
+            wait: crate::waiting::WAIT.saturating_sub(since.elapsed()),
+        })
     }
     /// For a caller inside a transaction, which is refused at once instead of waiting with it.
     pub(crate) fn upload_slot_now(&self) -> Result<tokio::sync::OwnedSemaphorePermit, ApiError> {
@@ -159,35 +312,6 @@ impl RequestTransaction {
             .execute(self.connection())
             .await?;
         Ok(retired)
-    }
-
-    /// An FK cascade would also erase private reader marks invisible to the file owner.
-    /// Only called for authorized versions already locked FOR UPDATE.
-    pub(crate) async fn has_reader_marks(&mut self, versions: &[Uuid]) -> Result<bool, ApiError> {
-        sqlx::query("RESET ROLE").execute(self.connection()).await?;
-        let marked =
-            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM reader_marks WHERE file_id=ANY($1))")
-                .bind(versions)
-                .fetch_one(self.connection())
-                .await?;
-        sqlx::query("SET LOCAL ROLE lumen_app")
-            .execute(self.connection())
-            .await?;
-        Ok(marked)
-    }
-
-    /// A video that was read only for its date has a photo row without previews. Nothing else hangs on that row, and
-    /// the role of the app may not delete it. Only called for authorized versions already locked FOR UPDATE.
-    pub(crate) async fn forget_captures(&mut self, versions: &[Uuid]) -> Result<(), ApiError> {
-        sqlx::query("RESET ROLE").execute(self.connection()).await?;
-        sqlx::query("DELETE FROM photos WHERE file_id=ANY($1) AND thumbnail_id IS NULL")
-            .bind(versions)
-            .execute(self.connection())
-            .await?;
-        sqlx::query("SET LOCAL ROLE lumen_app")
-            .execute(self.connection())
-            .await?;
-        Ok(())
     }
 
     /// Private ancestry validation after the caller has locked an authorized owner's mutation.

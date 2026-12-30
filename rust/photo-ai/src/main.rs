@@ -1,7 +1,10 @@
 //! `lumen-photo-ai analysis <dir> <models>`: faces and categories of `<dir>/analysis-source.png`
 //! (the raster step's upright sRGB picture) as one JSON line on standard output:
-//! `{"faces": [{"box": [x, y, w, h], "embedding": [128 numbers]}], "categories": [{"category", "confidence"}]}`.
+//! `{"faces": [{"box": [x, y, w, h], "embedding": [128 numbers]}], "categories": [{"category", "confidence"}], "vector": [768 numbers]}`.
 //! `lumen-photo-ai stream <dir> <models>`: one fresh raster per input line, one task per process.
+//! A receipt followed by " vector" asks for just the image vector, without face detection.
+//! `lumen-photo-ai text <dir> <models>`: ready, then one receipt and JSON string per input line.
+//! `lumen-photo-ai shrink <source> <models>`: build the compact text model and table.
 //! `lumen-photo-ai edit <dir> <models>`: the editing models on `<dir>/edit-source.png` (`edit.rs`).
 //! `lumen-photo-ai check <models>`: the numeric self-check of the models in that folder, run by the
 //! image build.
@@ -15,7 +18,10 @@ mod edit;
 mod faces;
 mod model;
 mod pillow;
+mod shrink;
 mod siglip;
+mod table;
+mod text;
 
 use model::verified;
 use pillow::Picture;
@@ -68,24 +74,19 @@ fn picture(path: &Path) -> Result<Picture, String> {
     })
 }
 
-fn load(models: &Path) -> Result<siglip::Classifier, String> {
+fn verify_faces(models: &Path) -> Result<(), String> {
     verified(models, LANDMARKS)?;
     verified(models, FACE_MODEL)?;
-    siglip::Classifier::load(models)
+    Ok(())
 }
 
 fn analysis(
-    directory: &Path,
+    image: &Picture,
     models: &Path,
     classifier: &mut siglip::Classifier,
 ) -> Result<Value, String> {
-    let image = pillow::thumbnail(picture(&directory.join("analysis-source.png"))?, 1600);
     let (width, height) = (image.width as i64, image.height as i64);
-    let found = faces::detect(
-        &image,
-        &models.join(LANDMARKS.0),
-        &models.join(FACE_MODEL.0),
-    )?;
+    let found = faces::detect(image, &models.join(LANDMARKS.0), &models.join(FACE_MODEL.0))?;
     let faces: Vec<Value> = found
         .iter()
         .filter_map(|face| {
@@ -102,18 +103,35 @@ fn analysis(
             })
         })
         .collect();
-    let categories = classifier.predict(&image)?;
-    Ok(json!({"faces": faces, "categories": categories}))
+    let (categories, vector) = classifier.predict(image)?;
+    Ok(json!({"faces": faces, "categories": categories, "vector":vector}))
+}
+
+fn raster(directory: &Path) -> Result<Picture, String> {
+    Ok(pillow::thumbnail(
+        picture(&directory.join("analysis-source.png"))?,
+        1600,
+    ))
 }
 
 /// A receipt ties every reply to exactly the raster the worker just put in place.
 /// EOF, a broken picture or a model error ends this task's process.
 fn stream(directory: &Path, models: &Path) -> Result<(), String> {
     use std::io::{self, Write};
-    let mut classifier = load(models)?;
+    let mut classifier = siglip::Classifier::load(models)?;
+    let mut faces_verified = false;
     for request in io::stdin().lines() {
         let receipt = request.map_err(|e| e.to_string())?;
-        let result = analysis(directory, models, &mut classifier)?;
+        let image = raster(directory)?;
+        let (receipt, result) = if let Some(id) = receipt.strip_suffix(" vector") {
+            (id, json!({"vector": classifier.vector(&image)?}))
+        } else {
+            if !faces_verified {
+                verify_faces(models)?;
+                faces_verified = true;
+            }
+            (receipt.as_str(), analysis(&image, models, &mut classifier)?)
+        };
         println!("{receipt} {result}");
         io::stdout().flush().map_err(|e| e.to_string())?;
     }
@@ -125,6 +143,9 @@ fn check(models: &Path) -> Result<Value, String> {
     if models.join("edit.json").exists() {
         return edit::check(models);
     }
+    if models.join(text::MODEL.0).exists() {
+        return text::check(models);
+    }
     siglip::check(models)
 }
 
@@ -132,11 +153,19 @@ fn main() {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
     let result = match arguments[..] {
+        ["shrink", source, models] => shrink::run(Path::new(source), Path::new(models))
+            .map(|()| json!({"model": text::MODEL.0})),
+        ["text", _, models] => match text::stream(Path::new(models)) {
+            Ok(()) => return,
+            Err(error) => Err(error),
+        },
         ["prepare", models] => siglip::prepare(Path::new(models)),
         ["analysis", directory, models] => {
             let models = Path::new(models);
-            load(models)
-                .and_then(|mut classifier| analysis(Path::new(directory), models, &mut classifier))
+            verify_faces(models).and_then(|()| {
+                let mut classifier = siglip::Classifier::load(models)?;
+                analysis(&raster(Path::new(directory))?, models, &mut classifier)
+            })
         }
         ["stream", directory, models] => match stream(Path::new(directory), Path::new(models)) {
             Ok(()) => return,
@@ -145,7 +174,8 @@ fn main() {
         ["edit", directory, models] => edit::run(Path::new(directory), Path::new(models)),
         ["check", models] => check(Path::new(models)),
         _ => Err(
-            "Usage: lumen-photo-ai analysis|stream|edit DIR MODELS | check MODELS | prepare MODELS"
+            "Usage: lumen-photo-ai analysis|stream|text|edit DIR MODELS | check MODELS | \
+             prepare MODELS | shrink SOURCE MODELS"
                 .into(),
         ),
     };

@@ -8,8 +8,12 @@ cluster. The Docker service prepares new installations automatically by default.
 For this it checks the channel every six hours and downloads signed images.
 Existing settings are kept. Under **Automatic updates → Change** there is
 still the pure notification and the daily automatic installation at
-a fixed hour (stored in UTC, shown in the browser's time). The service checks the time again
-after downloading and just before maintenance. A daily booking ends on the hour.
+a fixed hour. New daily schedules start at 03:00 in the browser's time zone by default,
+like server backups. The displayed zone stays with the schedule. Existing schedules without
+a zone still use UTC. A skipped hour moves past the gap and a repeated hour counts only once.
+The service checks the time again after downloading and just before maintenance.
+Each daily window lasts one hour from the scheduled start. A version without time zones for updates
+reads the saved hour as UTC: after going back to one, save the daily time again.
 Cancelling it uses up that day's attempt. A new manual booking requires a fresh confirmation.
 
 ### Managed Proton services
@@ -60,7 +64,13 @@ a service that is not ready does not hold it up.
    browser). Each confirmation applies once to this version. If daily installation is on,
    the update service switches to automatic download when it saves the booking. Both
    changes succeed or fail together. Cancelling the booking leaves automatic download on.
-4. Lumen waits up to one hour from the chosen start for running tasks, active Drive
+4. On Docker and Kubernetes with the update service, daily and later installations wait for a
+   running server backup. **Install now** interrupts it. No new backup starts during installation.
+   If the hour expires, the backup continues. A one-time booking expires. A ready daily update
+   gets the next day's turn before a new backup can start at the same time. A backup that starts
+   before the update's hour and runs past its end every day keeps a daily update from installing:
+   give the backup a later time or use **Install now**.
+   Lumen waits up to one hour from the chosen start for running tasks, active Drive
    uploads, meeting recordings and calls with at least two people connected, including
    guests. Audio Studio in the browser uses Drive uploads even for short recordings.
    An empty meeting or a person waiting alone does not hold up an update.
@@ -182,7 +192,7 @@ the previous version and does not bring the backup back again. After a successfu
 no backup is automatically written over new user data. A later
 way back to the previous version is permitted only with an identical data contract number and identical
 PostgreSQL image; otherwise an explicitly planned restore
-is required. After an abort during opening, the service creates only web and worker
+is required. Versions that still have `LUMEN_STORAGE_S3_ORIGINS` need every S3 address in that setting again. After an abort during opening, the service creates only web and worker
 anew (a web service that runs is left running) and starts the services; the data already accepted
 remains.
 Backups are not deleted automatically.
@@ -296,7 +306,7 @@ The service reads the packaged signed release, public key and channel on startup
 the signature and matches the five application image digests before reporting the installed version.
 No initial `offer` is needed. Use **Settings → Administration → Server updates** for updates.
 
-For [Server backup](server-recovery.md), add an S3 destination in Administration, keep the
+For [Server backup](server-recovery.md), add an SFTP, SMB or S3 destination in Administration, keep the
 recovery sheet and enable the nightly schedule. Restore a cluster backup only on a fresh
 Docker host. The cluster service handles scheduling, restore tests and retention.
 It is separate from the database copy made during an update. Only the save runs in a temporary pod.
@@ -305,7 +315,7 @@ elsewhere, but a server backup needs both on the same node to mount their ReadWr
 The temporary pod uses the API container's user and group and mounts its claims at and below
 `/data` and `/service-keys`, including subpaths. Unsupported volumes stop the backup and the
 page names the mount. For network policies select `app.kubernetes.io/component: night` together
-with the release instance. Allow access to the Kubernetes API, DNS and the backup destination.
+with the release instance. Allow both the update service and its backup pod to reach the Kubernetes API, DNS and the backup destination (typically TCP 22 for SFTP or 445 for SMB).
 Allow one extra pod on this node. It requests 250m CPU and 512 MiB and is limited to one CPU
 and 2 GiB. Override individual requests or limits in `updater.backupResources`.
 Allow local temporary space for storage files. `updater.backupWorkBytes` defaults to 5 GiB per

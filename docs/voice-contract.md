@@ -16,9 +16,8 @@ playback is started by the user, download and desktop handover are kept.
   native llama.cpp b11433 (MIT) from a pinned source archive. Original notices and
   inventory are in the repository. No Qwen Python/Transformers dependencies.
 - At least 8 GiB host RAM; the executing worker needs a memory limit of at least
-  6 GiB or no smaller hard limit. The current Compose default is 4 GiB for the
-  worker and 1 GiB for the API; for speech synthesis, `LUMEN_WORKER_MEMORY` has to
-  be adjusted explicitly. Other tasks keep running in the meantime and need their
+  6 GiB or no smaller hard limit. The Docker package [sizes the worker for the host](storage.md#docker-resources).
+  If the default is below 6 GiB, set `LUMEN_WORKER_MEMORY` only if the host has enough RAM. Other tasks keep running in the meantime and need their
   memory in addition
   ([tasks at the same time](storage.md)). A limit reserves no working memory.
   Without suitable equipment the speech synthesis is rejected; other apps stay

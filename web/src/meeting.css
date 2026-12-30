@@ -36,8 +36,9 @@
 
 .mt-before { display: grid; flex: 1; grid-template-columns: minmax(0, 640px) minmax(0, 320px); align-content: safe center; justify-content: center; gap: 32px; min-height: 0; padding: 32px 24px; overflow: auto; }
 .mt-before form { display: flex; flex-direction: column; align-self: center; gap: 12px; margin: 0; }
-.mt-before label { display: grid; gap: 4px; margin: 0; color: var(--muted); font-size: 12px; }
-.mt-before :is(input, select) { width: 100%; min-width: 0; min-height: 44px; margin: 0; padding: 8px 12px; border: 1px solid var(--line); border-radius: calc(var(--radius) * .7); background: var(--surface); color: var(--text); font: inherit; font-size: 14px; }
+.mt-devices { display: grid; gap: 12px; min-width: 0; }
+.mt-before label, .mt-devices label { min-width: 0; display: grid; gap: 4px; margin: 0; color: var(--muted); font-size: 12px; }
+.mt-before input, .mt-devices select { width: 100%; min-width: 0; min-height: 44px; margin: 0; padding: 8px 12px; border: 1px solid var(--line); border-radius: calc(var(--radius) * .7); background: var(--surface); color: var(--text); font: inherit; font-size: 14px; }
 .mt-toggles { display: flex; justify-content: center; gap: 8px; margin-top: 12px; }
 .mt-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .mt .mt-error { padding: 8px 12px; border: 1px solid var(--danger); border-radius: calc(var(--radius) * .7); color: var(--danger); }

@@ -5,7 +5,7 @@ async page => {
  const id='40000000-0000-4000-8000-000000000001',first='40000000-0000-4000-8000-000000000002',second='40000000-0000-4000-8000-000000000003';
  const project={id,title:'Gartenplanung',notes:'Angebote und nächste Schritte',revision:1,archived:false,role:'manager',updated:'2026-10-20T14:00:00Z'};
  const base={id:first,conversation_id:first,title:'Welche Quellen stehen zur Verfügung?',prompt:'Welche Quellen stehen zur Verfügung?',result:'Verfügbare Projektquelle: Gartenangebot.pdf',kind:'assistant',state:'completed',created:'2026-10-20T14:01:00Z',updated:'2026-10-20T14:01:00Z',revision:1,generation:1,can_write:true,attachments:[],project_context:{id,title:project.title,revision:2}};
- let latest=base,status=409,release,started,linked=false,change=null;const startedRequest=new Promise(resolve=>started=resolve),writes=[],reads=[],errors=[];
+ let latest=base,status=409,release,started,linked=false,change=null,held=[];const startedRequest=new Promise(resolve=>started=resolve),writes=[],reads=[],errors=[];
  page.on('pageerror',error=>errors.push(error.message));
  await page.route('**/api/**',async route=>{
   const req=route.request(),path=new URL(req.url()).pathname;let data=[];
@@ -13,6 +13,7 @@ async page => {
   // A change a run proposed: listed for its conversation and allowed once.
   if(path==='/api/tasks/'+latest.id+'/proposals')data=change?[{id:'change',task_id:latest.id,document_id:'note',operation:'remember',title:'Einkauf',body:'- Milch\n- Erde',before:{kind:'note',title:'Einkauf',body:'- Milch',revision:1},created:base.created,state:change,expired:false,applied_automatically:false}]:[];
   if(path==='/api/proposals/change/approve'){change='applied';data={};}
+  if(path==='/api/acts')data=held;
   if(path==='/api/events/stream')return route.fulfill({contentType:'text/event-stream',body:': fixture\n\n'});
   if(path==='/api/me')data={user:{id:'fixture',name:'Alex',email:'project-chat@test.invalid',csrf:'fixture',admin:true},can_create:true};
   if(path==='/api/health')data={worker:true};
@@ -108,6 +109,19 @@ async page => {
   await yes.click();await page.getByText('Übernommen',{exact:true}).waitFor();
   assert(await yes.count()===0&&await page.getByRole('button',{name:'Änderung zurücknehmen',exact:true}).count()===1,'Not what came of it with its way back');
  }
+ // The card of a finished run in the project's chat: on a phone nothing of it is cut off and there is one field to scroll.
+ change=null;latest={...latest,actor_id:'fixture'};
+ held=[1,2,3].map(n=>({id:'50000000-0000-4000-8000-00000000000'+n,task_id:latest.id,state:'proposed',can_decide:true,title:'Notiz '+n,why:[],error:'',names:{},step:{kind:'note',title:'Notiz '+n,body:'Eine Zeile der Notiz\n'.repeat(8)}}));
+ await page.setViewportSize({width:390,height:844});await open();
+ const card=page.locator('.approval-card');await card.waitFor();await page.waitForTimeout(500);
+ const fields=await card.locator('li').nth(2).evaluate(el=>{const found=[];for(let at=el;at;at=at.parentElement){const flow=getComputedStyle(at).overflowY;if(flow!=='visible'&&at.scrollHeight>at.clientHeight+1&&at!==document.documentElement&&at!==document.body)found.push(flow+':'+(at.className||at.tagName));}return found;});
+ assert(fields.length<=1&&!fields.some(field=>/^(hidden|clip):/.test(field)),'The card of the project chat stands in one scroll field, uncut: '+fields.join(' | '));
+ for(const name of ['Erlauben','Nicht jetzt']){
+  const button=card.getByRole('button',{name,exact:true});await button.scrollIntoViewIfNeeded();
+  assert(await button.evaluate(el=>{const r=el.getBoundingClientRect();return el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));}),name+' is not reached in the project chat');
+ }
+ if(process.env.BILDER)await page.screenshot({path:`${process.env.BILDER}/karte-projekt-fertig-390.png`});
+ held=[];
  change='pending';latest={...latest,actor_id:'someone-else'};await open();reads.length=0;await page.waitForTimeout(1500);
  assert(await yes.count()===0&&!reads.some(path=>path.endsWith('/proposals')),'Another of the project is asked to decide');
  assert(writes.filter(w=>w.path.endsWith('/questions')).length===3,'Duplicate project submission');assert(!errors.length,errors.join('\n'));

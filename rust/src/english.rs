@@ -31,6 +31,17 @@ pub fn say(english: bool, german: &str) -> String {
     }
 }
 
+/// Only a meeting notice identifies the short pattern as our words. Keep names and personal text intact.
+pub(crate) fn meeting_title(title: &str) -> String {
+    let translated = tr(title);
+    if translated == title
+        && let Some(name) = title.strip_suffix(" ruft an")
+    {
+        return tr("{0} ruft an").replace("{0}", name);
+    }
+    translated
+}
+
 /// A text with changing parts: „Ordner „{0}“ fehlt.“ matches any name.
 struct Pattern {
     fixed: Vec<&'static str>,
@@ -281,6 +292,9 @@ fn translate(value: &mut Value, keys: &[&str]) {
         Value::Object(fields) => {
             // The body of the notice that a meeting has begun, or that somebody is not coming to it, is its title, the
             // person's own words (`chat_meetings.rs`).
+            let meeting = fields
+                .get("origin")
+                .is_some_and(|origin| origin["meeting"].is_string());
             let own = fields
                 .get("origin")
                 .is_some_and(|origin| origin["begun"] == true || origin["declined"].is_string());
@@ -289,7 +303,11 @@ fn translate(value: &mut Value, keys: &[&str]) {
                     Value::String(text)
                         if keys.contains(&name.as_str()) && !(own && name == "body") =>
                     {
-                        *text = tr(text)
+                        *text = if meeting && name == "title" {
+                            meeting_title(text)
+                        } else {
+                            tr(text)
+                        }
                     }
                     _ => translate(value, keys),
                 }
@@ -353,6 +371,10 @@ mod tests {
     #[test]
     fn a_due_date_in_a_notice_is_written_as_english_writes_it() {
         assert_eq!(tr("Fällig am 05.09.2026"), "Due on 5 Sept 2026");
+        assert_eq!(
+            tr("Angebot · Im Verlauf ist inzwischen neue Post."),
+            "Angebot · New mail has arrived in this conversation since."
+        );
     }
 
     #[test]

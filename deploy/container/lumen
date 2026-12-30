@@ -32,8 +32,6 @@ text() { # key [value ...]
   en.linux_only) fmt='Lumen runs on Linux only. It does not run on Windows or macOS. Run the command on the Linux server.';;
   de.need_x86_64) fmt='Lumen braucht einen 64-Bit-Rechner mit Intel- oder AMD-Prozessor (x86_64). ARM geht noch nicht.';;
   en.need_x86_64) fmt='Lumen needs a 64-bit computer with an Intel or AMD processor (x86_64). ARM is not supported yet.';;
-  de.need_processors) fmt='Dieser Rechner hat nur einen Prozessorkern, Lumen braucht mindestens zwei. Bei der virtuellen Maschine oder beim Anbieter einen zweiten Kern zuteilen, dann denselben Befehl noch einmal.';;
-  en.need_processors) fmt='This computer has only one processor core, and Lumen needs at least two. Give the virtual machine a second core (or ask your provider for one), then run the same command again.';;
   de.need_sse42) fmt='Dem Prozessor fehlt SSE4.2, das Lumen braucht. In einer virtuellen Maschine den Prozessortyp auf „host“ stellen, sonst einen neueren Rechner verwenden. Danach denselben Befehl noch einmal.';;
   en.need_sse42) fmt='The processor lacks SSE4.2, which Lumen needs. In a virtual machine, set the processor type to "host"; otherwise use a newer computer. Then run the same command again.';;
   de.need_kernel) fmt='Der Linux-Kern dieses Rechners (%s) ist zu alt für Lumens Abschirmung (Landlock ABI 6, ab Linux 6.12). %s.';;
@@ -52,6 +50,8 @@ text() { # key [value ...]
   en.wsl) fmt='Under WSL2, other devices cannot reach this server at its internal IP address. Install Lumen directly on a Linux computer for access from your home network.';;
   de.no_avx2) fmt='Dem Prozessor fehlt AVX2. Lumen läuft, die Spracherkennung dauert aber ein Vielfaches länger und wird nicht immer rechtzeitig fertig. In einer virtuellen Maschine den Prozessortyp auf „host“ stellen.';;
   en.no_avx2) fmt='The processor lacks AVX2. Lumen runs, but speech recognition takes several times longer and does not always finish in time. In a virtual machine, set the processor type to "host".';;
+  de.no_room) fmt='Auf diesem Rechner fehlen noch etwa %s GB freier Speicherplatz (Festplatte mit %s). Platz schaffen, dann denselben Befehl noch einmal.';;
+  en.no_room) fmt='This computer needs about %s GB more free space (the disk with %s). Free up space, then run the same command again.';;
   de.low_memory) fmt='Dieser Rechner hat weniger als %s GB Arbeitsspeicher. Die Installation läuft weiter, aber für Aufgaben kann der Speicher knapp werden.';;
   en.low_memory) fmt='This computer has less than %s GB of RAM. Installation will continue, but tasks may run out of memory.';;
   de.reserve_ip) fmt='Die IP-Adresse %s muss gleich bleiben, sonst findest du Lumen nach einem Neustart nicht mehr. Zu Hause vergibst du sie im Router fest.';;
@@ -259,8 +259,6 @@ done
 # The rules for the machine. `check` applies them to this computer before Docker is installed, `install` and `start` to what
 # Docker reports. Same rules as landlock_abi6 and preflight in rust/src/container_install.rs.
 need_x86_64() { case $1 in x86_64|amd64) ;; *) fail need_x86_64;; esac; }
-# Compose asks for two processors (cpus: 2), and Docker's own refusal says neither that nor what to do.
-need_processors() { [ "$1" -ge 2 ] || fail need_processors; }
 need_sse42() { grep -qw sse4_2 /proc/cpuinfo || fail need_sse42; }
 # Only the host knows its distribution. Read the two fields as data, even when running as root.
 os_release() {
@@ -294,8 +292,46 @@ check_system() {
   say low_memory "$minimum_ram_gb"
  fi
 }
+# The name, size and free space (KiB) of the disk a folder lies on, or will lie on once it is made.
+disk() {
+ path=$1
+ until listed=$(df -Pk "$path" 2>/dev/null); do
+  case $path in /?*) path=${path%/*}; path=${path:-/};; *) return 1;; esac
+ done
+ printf '%s\n' "$listed" | sed -n '2s/^\([^ ]*\)  *\([0-9][0-9]*\)  *[0-9][0-9]*  *\([0-9][0-9]*\) .*/\1 \2 \3/p'
+}
+enough() { # needed KiB, free KiB, folder
+ [ "$1" -gt "$2" ] || return 0
+ fail no_room "$(( (($1 - $2) * 1024 + 999999999) / 1000000000 ))" "$3"
+}
+# Is there room for what is about to be loaded? A release package says how much each of its images takes on a disk, and
+# how large OpenCode is, which lands in the data folder (download-sizes, written when the package is made). Where that
+# file or the free space cannot be read, nothing is said. $1: the folder of Docker's images. $2: all, or missing.
+# $3: kept, where containerd's store keeps the packed layers too; else plain.
+room() {
+ [ -n "$1" ] && [ -f "$package/download-sizes" ] || return 0
+ images=0
+ program=0
+ while read -r what bytes kept; do
+  [ "$3" != kept ] || bytes=$kept
+  case $bytes in ''|*[!0-9]*) continue;; esac
+  if [ "$what" = engine ]; then program=$((bytes / 1024))
+  elif [ "$2" = all ] || ! engine image inspect "$what" >/dev/null 2>&1 </dev/null; then images=$((images + bytes / 1024))
+  fi
+ done < "$package/download-sizes"
+ # Where every image is here, nothing large is loaded any more.
+ [ "$images" -gt 0 ] || return 0
+ at_images=$(disk "$1") && at_data=$(disk "$directory") || return 0
+ [ -n "$at_images" ] && [ -n "$at_data" ] || return 0
+ # One disk for both has to hold both.
+ if [ "${at_images% *}" = "${at_data% *}" ]; then images=$((images + program)); program=0; fi
+ enough "$images" "${at_images##* }" "$1"
+ enough "$program" "${at_data##* }" "$directory"
+}
 if [ "$action" = check ]; then
- need_x86_64 "$(uname -m)"; need_processors "$(nproc)"; need_sse42; check_system "$(uname -r)"
+ need_x86_64 "$(uname -m)"; need_sse42; check_system "$(uname -r)"
+ # Before Docker is there, nothing of Lumen is here: all of it has to fit. With Docker, `install` looks at what is missing.
+ command -v docker >/dev/null || room /var/lib/docker all plain
  exit 0
 fi
 docker_help() {
@@ -314,14 +350,26 @@ endpoint=$(docker context inspect --format '{{.Endpoints.docker.Host}}')
 case ${DOCKER_HOST:-$endpoint} in unix://*) ;; *) fail docker_remote;; esac
 case $(docker info --format '{{json .SecurityOptions}}') in *rootless*) fail docker_rootless;; esac
 engine() {
- env -i PATH="$PATH" HOME="$HOME" DOCKER_CONFIG="${DOCKER_CONFIG:-$HOME/.docker}" DOCKER_HOST="${DOCKER_HOST:-$endpoint}" docker "$@"
+ env -i PATH="$PATH" HOME="$HOME" LUMEN_WORKER_DEFAULT="${worker_default:-}" DOCKER_CONFIG="${DOCKER_CONFIG:-$HOME/.docker}" DOCKER_HOST="${DOCKER_HOST:-$endpoint}" docker "$@"
+}
+# Where Docker keeps images, and which of the two sizes counts there.
+image_store() {
+ size_kind=plain images_at=
+ case $(engine info --format '{{json .DriverStatus}}' 2>/dev/null) in
+  *io.containerd.snapshotter*)
+   size_kind=kept
+   images_at=$(sed -nE "s/^root[[:space:]]*=[[:space:]]*['\"]([^'\"]+)['\"].*/\1/p" /etc/containerd/config.toml 2>/dev/null) || :
+   images_at=${images_at:-/var/lib/containerd}
+   [ -d "$images_at" ] || images_at=;;
+ esac
+ [ -n "$images_at" ] || images_at=$(engine info --format '{{.DockerRootDir}}') || images_at=
 }
 # Docker gives up on a download when one connection drops, but keeps what it already has: up to three attempts.
 again() { "$@" || { say download_again; sleep 3; "$@"; } || { say download_again; sleep 10; "$@"; }; }
 need_x86_64 "$(engine info --format '{{.Architecture}}')"
 # Checked before anything is built or downloaded.
 if [ "$kubernetes" = false ]; then
- case "$action" in install|start) need_processors "$(engine info --format '{{.NCPU}}')"; need_sse42;; esac
+ case "$action" in install|start) need_sse42;; esac
  [ "$action" != install ] || check_system "$(engine info --format '{{.KernelVersion}}')"
 fi
 temporary=
@@ -462,7 +510,7 @@ helper() {
  case "$1" in info|link) mount_mode=,readonly;; esac
  engine run --rm -i --network=none --read-only --user 0:0 --cap-drop=ALL --cap-add=CHOWN --cap-add=DAC_OVERRIDE --cap-add=FOWNER \
   --security-opt=no-new-privileges --mount "type=bind,src=$directory,dst=/install$mount_mode" \
-  --env "LUMEN_USED_NETWORKS=${LUMEN_USED_NETWORKS:-}" --env "LUMEN_HOST_ROUTES=${LUMEN_HOST_ROUTES:-}" --env "LUMEN_LANG=$lang" --entrypoint /usr/local/bin/lumen-backend "$LUMEN_API_IMAGE" container-install "$@"
+  --env "LUMEN_USED_NETWORKS=${LUMEN_USED_NETWORKS:-}" --env "LUMEN_HOST_ROUTES=${LUMEN_HOST_ROUTES:-}" --env "LUMEN_DOCKER_MEMORY=${docker_memory:-}" --env "LUMEN_LANG=$lang" --entrypoint /usr/local/bin/lumen-backend "$LUMEN_API_IMAGE" container-install "$@"
 }
 compose() {
  if [ -e "$directory/compose.override.yaml" ]; then
@@ -481,7 +529,15 @@ probe() {
 }
 case "$action" in
  install)
+  # Before the first and largest downloads of a new installation. After a download that broke off, part of it is here
+  # already and cannot be counted: then it goes on without asking.
+  if [ -f "$package/download-sizes" ] && [ ! -e "$directory/.env" ] && [ ! -e "$package/.download-started" ]; then
+   image_store
+   room "$images_at" missing "$size_kind"
+   touch "$package/.download-started" 2>/dev/null || :
+  fi
   engine image inspect "$LUMEN_API_IMAGE" >/dev/null 2>&1 || again engine pull "$LUMEN_API_IMAGE"
+  rm -f -- "$package/.download-started"
   engine run --rm --network=none --read-only --cap-drop=ALL --security-opt=no-new-privileges --env "LUMEN_LANG=$lang" --entrypoint /usr/local/bin/lumen-backend "$LUMEN_API_IMAGE" container-install preflight
   if [ -e "$directory/.env" ]; then
    saved=$(helper info --field origin)
@@ -501,7 +557,8 @@ case "$action" in
   fi
   ;;
 esac
-helper check --host-dir "$directory"
+docker_memory=$(engine info --format '{{.MemTotal}}')
+worker_default=$(helper check --host-dir "$directory")
 name=$(helper info --field name)
 origin=$(helper info --field origin)
 # operation.lock prevents a new night while the launcher changes the package.

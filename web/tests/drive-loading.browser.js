@@ -26,7 +26,7 @@ async page => {
    if(path==='/api/drive/browse'){
     await pause(180);
     if(mode==='offline')return route.abort('failed');
-    return route.fulfill({json:{items:[file],folders:[],next_offset:null,matches:[]}});
+    return route.fulfill({json:{items:[file],folders:[0,1,2].map(count=>({id:'folder-'+count,name:'Ordner '+count,count,revision:1,parent_id:null,can_write:true})),next_offset:null,matches:[]}});
    }
    if(path==='/api/files-storage'){await pause(120);return route.fulfill({json:{used:80,limit:10000,files:80,application:0}});}
    if(path==='/api/photos/settings'){await pause(30);return route.fulfill({json:{supported_mimes:['image/jpeg','image/png','image/webp','image/heic','image/heif'],libraries:[],can_create:true}});}
@@ -44,6 +44,9 @@ async page => {
   }else{
    await drive.getByRole('button',{name:/^Workshopnotiz.md/}).waitFor();
    await p.waitForFunction(()=>typeof window.__drivePainted==='number');
+   const labels=await drive.locator('.lf-folders small').allTextContents();
+   if(!['0 Dateien','1 Datei','2 Dateien'].every(label=>labels.includes(label)))throw Error('File counts: '+labels);
+   if(await drive.locator('.lf-sectiontitle small').innerText()!=='1 Element')throw Error('Item count');
    const paint_ms=await p.evaluate(()=>window.__drivePainted);
    check(await p.evaluate(async()=>{await Promise.all([400,500,600].map(w=>document.fonts.load(w+' 14px "DM Sans"')));return [400,500,600].every(w=>document.fonts.check(w+' 14px "DM Sans"'));}),mode+' loads the actual product fonts');
    const inventory=reads.find(r=>r.path==='/api/drive/browse');

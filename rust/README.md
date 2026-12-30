@@ -94,8 +94,8 @@ query errors and credentials are not returned or logged by this layer.
 `file_content` and `file_storage` read the existing plaintext and authenticated
 LUMOBJ01/AES-256-GCM objects, including the existing Fernet-encrypted storage
 configuration. They do not migrate or rewrite data. The process needs the same
-`LUMEN_SECRET_KEY`, `LUMEN_DATA`, deployment-allowlisted `LUMEN_STORAGE_ROOTS` and
-`LUMEN_STORAGE_S3_ORIGINS`; bound PDFs also require `LUMEN_COMPOSE_SCRATCH` on a
+`LUMEN_SECRET_KEY`, `LUMEN_DATA` and `LUMEN_STORAGE_ROOTS` for mounted folders.
+S3 addresses come from the encrypted target configuration. Bound PDFs also require `LUMEN_COMPOSE_SCRATCH` on a
 separate volume with at least 256 MiB free. There is no local storage fallback.
 
 Filesystem opens use directory descriptors, regular-file checks and NOFOLLOW;
@@ -425,11 +425,10 @@ and library read-only, 6 GiB address space, 150 processor seconds. dlib's two
 model files are pinned by checksum in the program. `siglip2-vision.onnx` is the pinned upstream image encoder.
 The fixed prompt vectors are in `deploy/photo-models/siglip2.json`.
 To regenerate them when updating the model, run
-`python deploy/fetch_photo_models.py --prepare MODELS`, then
+`python deploy/fetch_photo_models.py MODELS`, then
 `lumen-photo-ai prepare MODELS > MODELS/siglip2.json` with the pinned ONNX Runtime
 and telemetry setting above. Compare the references with `lumen-photo-ai check`
-and update the fixed file and checksum pins together. Only the image encoder and the ten text
-vectors are needed at runtime. Bilinear resize to 224 by 224 and normalization to
+and update the fixed file and checksum pins together. Classification uses the image encoder and the ten frozen vectors. Bilinear resize to 224 by 224 and normalization to
 [-1, 1] follow the model's processor. The top category needs a cosine score of at
 least 0.058. The second and third each need at least 0.08.
 `lumen-photo-ai check MODELS` checks ten reference scores from an
@@ -438,6 +437,19 @@ keys and remain searchable without reanalysis. dlib is C++: the crate's only uns
 into the shim `src/dlib.cpp`. Building the crate needs a C++ compiler and
 `LUMEN_DLIB_SOURCE`, the folder of the unpacked `dlib-20.0.1.tar.gz`
 (`licenses/photos/dlib-provenance.json`); nothing is downloaded during the build.
+
+Analysis returns the normalized 768-component image vector with its categories.
+In `stream` mode, a line of the form `RECEIPT vector` requests only that vector.
+The worker accepts `warm` and `embed` at `photo-search/query.sock`. It starts
+one isolated `lumen-photo-ai text DIR MODELS` on demand and closes it after ten
+idle minutes. The child prints `ready`, then accepts one receipt and JSON string
+per line. It lowercases Unicode and retains 64 tokens including the end marker.
+
+When building from source, the build fetches the full 1,129,469,657-byte text
+model and its 34,363,039-byte tokenizer. `lumen-photo-ai shrink SOURCE MODELS`
+writes the pinned compact encoder, word table and tokenizer to a separate
+`/opt/photo-search-models` directory. `check` compares a German sentence against
+the full encoder. Published builds use the verified `photo-models` build context.
 
 `lumen-photo-ai edit DIR MODELS` runs the editing models on the raster
 `edit-source.png` (8-bit RGB or RGBA, nothing else is accepted) for the recipe in

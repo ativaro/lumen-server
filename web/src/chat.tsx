@@ -117,7 +117,7 @@ function nameChat(chat: string) {
   if (url.searchParams.get("app") !== "chat") return;
   // While the address names this chat already, what else it says (a message, a meeting) stays.
   if ((url.searchParams.get("chat") ?? "") !== chat) {
-    for (const key of ["chat", "message", "meeting"]) url.searchParams.delete(key);
+    for (const key of ["chat", "message", "meeting", "accept"]) url.searchParams.delete(key);
     if (chat) url.searchParams.set("chat", chat);
   }
   const message = url.searchParams.get("message");
@@ -637,7 +637,7 @@ const Bubble = memo(function Bubble({ message, me, open, group, names, events, s
   </article>;
 });
 
-export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: string; task?: string; meeting?: string }; watch?: (chat: string) => void; opened?: (chat: string) => void }) {
+export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: string; task?: string; meeting?: string; accept?: true }; watch?: (chat: string) => void; opened?: (chat: string) => void }) {
   const language = useLanguage();
   const kept = seenBy(me);
   const [chats, setChats] = useState<Row[] | null>(kept.chats);
@@ -1350,7 +1350,7 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
       if (panel) setSide("lumen");
     };
     // In a meeting the chat beside it changes only once she has said she leaves it.
-    if (jump.meeting) meet.arrive(jump.id, jump.meeting, goTo); else goTo();
+    if (jump.meeting) meet.arrive(jump.id, jump.meeting, goTo, jump.accept); else goTo();
     if (forLumen.chat === jump.id && forLumen.words) {
       setToAsk({ chat: jump.id, words: forLumen.words, meeting: "" });
       forLumen.chat = forLumen.words = undefined;
@@ -1656,7 +1656,10 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
       case "pictured": return mine ? say("Du hast das Gruppenbild geändert") : say("{0} hat das Gruppenbild geändert", actor);
       case "admin": return about === me ? say("Du verwaltest die Gruppe jetzt mit") : say("{0} verwaltet die Gruppe jetzt mit", other);
       // The note of an ended meeting names it only where a transcript ran.
-      case "meeting": return tr(message.text ? "Besprechung beendet" : "Besprechung beendet. Die Mitschrift war aus, darum gibt es kein Protokoll.");
+      // With `about` it was a call that person did not take.
+      case "meeting":
+        if (message.about) return message.about === me ? say("Anruf von {0} nicht angenommen", actor) : say("{0} hat den Anruf nicht angenommen", other);
+        return tr(message.text ? "Besprechung beendet" : "Besprechung beendet. Die Mitschrift war aus, darum gibt es kein Protokoll.");
       case "guest": return mine ? say("Du hast {0} als Gast dazugeholt", message.text) : say("{0} hat {1} als Gast dazugeholt", actor, message.text);
       case "guest_left": return mine ? say("Du hast den Zugang von {0} beendet", message.text) : say("{0} hat den Zugang von {1} beendet", actor, message.text);
       default: return "";
@@ -1681,7 +1684,7 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
   const meet = useMeetings(open, head ? titleOf(head) : "", me, nameOf, () => setSide(""), (chat, began) => {
     if (chat !== current.current) choose(chat);
     setToAsk({ chat, words: tr("Was hab ich in dieser Besprechung verpasst?"), meeting: began });
-  }, side === "lumen", meeting => readScript(meeting));
+  }, side === "lumen", meeting => readScript(meeting), id => (id === open ? head : chats?.find(row => row.id === id))?.kind === "direct");
   const members = view?.members ?? [];
   const messages = view?.messages ?? [];
   const inside = view?.thread, joined = members.find(member => member.id === me)?.since ?? 0;
@@ -2012,7 +2015,7 @@ export function Chat({ me, jump, watch, opened }: { me: string; jump?: { id: str
         <span><b>{titleOf(chat)}</b>{last && <small>{stamp(last.created)}</small>}</span>
         <span>
           <small className="ch-preview">
-            {outgoing.some(entry => entry.chat === chat.id && entry.error) ? <span className="ch-unsent">{tr("Nicht gesendet")}</span> : questions.some(entry => entry.chat === chat.id && entry.error !== undefined) ? <span className="ch-unsent">{tr("Nicht gefragt")}</span> : leaves ? (leaves.held ? tr("Noch ohne Verbindung") : leaves.progress ? say("Lädt hoch · {0}", leaves.progress) : tr("Wird gesendet")) : meet.running(chat.id) ? <span className="ch-live">{tr("Besprechung läuft")}</span> : draft ? <><b>{tr("Entwurf:")}</b> {draft}</> : !last ? tr("Noch keine Nachricht") : last.note ? sentence(last, chat.name) : <>
+            {outgoing.some(entry => entry.chat === chat.id && entry.error) ? <span className="ch-unsent">{tr("Nicht gesendet")}</span> : questions.some(entry => entry.chat === chat.id && entry.error !== undefined) ? <span className="ch-unsent">{tr("Nicht gefragt")}</span> : leaves ? (leaves.held ? tr("Noch ohne Verbindung") : leaves.progress ? say("Lädt hoch · {0}", leaves.progress) : tr("Wird gesendet")) : meet.running(chat.id) ? <span className="ch-live">{tr(chat.kind === "direct" && !meet.running(chat.id)!.starts ? "Anruf läuft" : "Besprechung läuft")}</span> : draft ? <><b>{tr("Entwurf:")}</b> {draft}</> : !last ? tr("Noch keine Nachricht") : last.note ? sentence(last, chat.name) : <>
               {last.lumen && !last.withdrawn ? "Lumen: " : last.sender === me ? !last.withdrawn && <Ticks state={arrival(last, chat.members, names, me)} /> : chat.kind === "group" ? nameOf(last.sender) + ": " : ""}
               {" "}{snippet(last, last.link)}</>}
           </small>

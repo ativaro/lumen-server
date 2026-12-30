@@ -232,7 +232,7 @@ impl Runtime {
                 return self.open_restore(&job).await;
             }
         }
-        let repo = S3::open(self, sheet).await?;
+        let repo = ResticRepo::open(self, sheet).await?;
         repo.restore_server(id).await
     }
 
@@ -424,7 +424,7 @@ impl Runtime {
     }
 }
 
-impl S3<'_> {
+impl ResticRepo<'_> {
     // Account for each destination filesystem exactly once, including a separate
     // PostgreSQL disk. Stream the tree: a server can have millions of objects.
     // Refuses where the stand does not fit. `false` where only the files of external storage do not: they can stay

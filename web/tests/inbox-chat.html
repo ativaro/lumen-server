@@ -151,7 +151,8 @@ window.fetch=async(url,options={})=>{
   if(path.endsWith('/rerun')){const old=tasks.find(t=>path.includes(t.id));const next={...old,id:crypto.randomUUID(),rerun_of:old.id,state:'running',revision:1,result:null,error:null};tasks.push(next);reads=0;return response(next);}
   const task=tasks.find(t=>path.includes(t.id));if(task){if(++reads>=2){if(params.has('fails')&&!task.rerun_of){task.state='failed';task.error='Der Auftrag ist gescheitert.';}else{if(task.state==='running'&&params.has('chat-edits'))window.changeDraft();task.state='completed';task.result='Lea braucht bis Freitag Deine Rückmeldung zur Offerte. Prüfe Variante A; für Rückfragen bietet sie morgen 14 Uhr an.';}task.revision=2;}return response(task);}
  }
- if(path==='/api/acts')return response([]);
+ // `?steps`: the run holds three steps that wait for her yes.
+ if(path==='/api/acts'){const task=new URL(url,location.origin).searchParams.get('tasks')?.split(',')[0];return response(params.has('steps')?[1,2,3].map(n=>({id:'step'+n,task_id:task,area:'notes',label:'Erinnerung anlegen',title:'Änderung von Lumen',state:'proposed',asked:true,can_decide:true,can_undo:false,error:'',created:'2026-10-29T09:01:00Z',why:[],step:{kind:'tool',tool:'lumen_notification_remind',arguments:{title:'Frist '+n+': Offerte bis Freitag prüfen, Variante A ansehen und den Termin bestätigen',due:'2026-10-30T08:00:00Z'},back:'reminder'},names:{}})):[]);}
  if(path==='/api/proposals/change/approve'){changed='applied';return response({});}
  if(path.match(/^\/api\/inbox\/chat\/[^/]+\/save$/))return response({id,url:body.target==='note'?'?app=note&note='+id:'?app=projects&project='+id,project_id:body.project_id,revision:1});
  if(path.match(/^\/api\/inbox\/chat\/[^/]+\/undo$/))return response({ok:true});

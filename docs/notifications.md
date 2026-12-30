@@ -216,7 +216,7 @@ unread notifications for the app's icon (the same count as `/api/notifications/c
 equal for all devices of a person, 0 clears the icon), the notification ID and the public
 server origin, no private title and no content. Only for a notification about a
 chat message or a meeting does a name appear instead of the sentence: the name of the chat (group) or of the other person (one-to-one conversation), for
-a meeting the person who started or scheduled it (also in a group), and once its
+a meeting the person who started or scheduled it (“… is calling” for a one-to-one call), and once its
 set time has come the group or the other person again (“… has started”), never the meeting's title; the
 chat name is the one the chat has now. Message text, preview and file names never go to Apple,
 names in the hint text are cut to at most 60 characters. In the digest and after a chat that the person
@@ -230,11 +230,11 @@ Vault push keeps its additional Vault capability and its own approvals.
 The fields of the three types of push:
 
 - **Hint about a notification:** `aps.alert`, `aps.sound`, `aps.badge`, `lumen_notification_id`, `lumen_origin`.
-  If the meeting is still ringing, `aps.category` = `lumen_ring` (“Accept”, “Later”). If the hint names a
+  If the call is still ringing, `aps.category` = `lumen_ring` (“Accept”, “Later”). If the hint names a
   chat message with a name and the phone has the right to the chat, `aps.category` = `lumen_chat` (“Reply”) and
   `lumen_chat` is the identifier of the chat.
 - **Call** (PushKit, instead of the hint, without `aps`): `meeting` and `chat` (identifiers), `caller` (name of the
-  calling person), `title` (name of the group, `null` in a one-to-one conversation), `seconds` (remaining ringing time),
+  calling person), `title` (group name or `null` for a one-to-one call), `seconds` (remaining ringing time),
   `lumen_notification_id`, `lumen_origin`. If the call does not go through, the hint follows immediately.
 - **Vault:** `aps.alert` (fixed sentence), `aps.sound` and the identifier of the request as `lumen_vault_unlock_request`
   or `lumen_vault_use_request`.
@@ -273,9 +273,15 @@ once through the strip in Chat & Meet). Loading the page never asks for permissi
   nothing appears; for a call, any such window is enough, Lumen rings there itself. Safari always displays.
   The sign-in form and a tab that does not respond do not count. A click takes a signed-in open window
   to the target without reloading, otherwise it opens one. Where the browser shows
-  buttons, a call has “Accept” (like the click) and “Later”: the latter ends the ringing and opens nothing.
+  buttons, “Accept” goes straight into the room of a one-to-one call while it is ringing, and to the entrance in
+  a group. In a group, “Later” stops the ringing without opening a window. In a one-to-one chat, “Decline” also
+  tells the caller that you declined. While a call rings, the worker listens for account events until
+  the server's remaining ringing time expires. Answering or declining on another device closes the ringing
+  notification. One that rang out unread is replaced, silently and without buttons, by “Missed call from …”
+  for a one-to-one call, or by its own words without buttons otherwise, and stays unread in Lumen.
 - **Open tab** (`web-push.tsx`, `notifications.tsx`): it removes what has been read, done and archived from the
-  screen and puts the number of unread ones in front of the tab title, also in the background.
+  screen, replaces an expired ring in the same way if the worker was suspended, and puts the number of unread ones
+  in front of the tab title, also in the background.
 - A fully closed browser on a computer only reports at its next start.
 - **iPhone and iPad** (iOS 16.4) have Web Push only for Lumen on the Home Screen; in a Safari tab the block says
   so. A subscription made on an iPhone (its `User-Agent`, noted in the sealed subscription) is left out of a

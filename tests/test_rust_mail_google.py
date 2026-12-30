@@ -47,6 +47,8 @@ class Gmail:
         # The whole service is away; a call that is held until the test lets it go; Google says "too much".
         self.down, self.reached, self.go = False, threading.Event(), threading.Event()
         self.limited, self.words = False, dict(error="synthetic")
+        # How often it was asked what it speaks; two calls that only answer once both are there.
+        self.discoveries, self.together = 0, None
 
     def add(self, identity, thread, day, labels=("INBOX",), **extra):
         self.messages[identity] = dict(
@@ -56,9 +58,14 @@ class Gmail:
 
     def __call__(self, handler, value):
         method = value.get("method")
+        self.discoveries += method == "server/discover"
         if self.down:
             handler.reply(503, dict(error="synthetic"))
             return True
+        if method == "tools/call" and value["params"]["name"] == "search_threads":
+            args = value["params"]["arguments"]
+            assert set(args) <= {"query", "view", "pageSize", "pageToken", "includeTrash"}
+            assert 0 < args["pageSize"] <= 50 and args["view"] == "THREAD_VIEW_MINIMAL"
         if self.limited and method == "tools/call":
             handler.reply(429 if self.limited is True else self.limited, self.words)
             return True
@@ -164,6 +171,8 @@ class Gmail:
         return answer
 
     def get_thread(self, arguments):
+        if self.together:
+            self.together.wait(20)
         all_of = self.threads(arguments["threadId"])
         hidden = dict(omittedContent=dict(omittedReasonCounts=self.omitted)) if self.omitted else {}
         return hidden | dict(id=arguments["threadId"], messageCount=len(all_of),
@@ -264,6 +273,7 @@ def box(peer, gmail, rust_server):
     owner, user = account()
     connected = Box(rust_server, owner, user, service(owner, peer))
     assert connected.created.status_code == 200, connected.created.text
+    read_check(connected, "ok")
     gmail.calls.clear()
     return connected
 
@@ -302,7 +312,8 @@ def test_a_connection_becomes_a_mailbox_if_it_has_what_is_needed(peer, gmail, ru
     foreign = Box(rust_server, other, stranger, connected)
     assert foreign.created.status_code == 424, foreign.created.text
     assert foreign.get("/api/inbox/accounts").json() == []
-    assert [name for name in gmail.names()] == []
+    read_check(box, "ok")
+    assert gmail.names() == ["search_threads"]
 
 
 @modern
@@ -320,8 +331,8 @@ def test_the_list_pages_and_keeps_one_record_per_mail(box, gmail):
     assert row["sender"] == "Anna <anna@example.test>" and row["unread"] and row["favorite"]
     assert row["sent"] == "2026-03-02T09:00:00Z" and row["to"] == "me@example.test"
     assert "message_id" not in row and row["uid"] < first["messages"][0]["uid"]
-    # Nothing but the search and the labels: no read-ahead.
-    assert gmail.names() == ["list_labels", "search_threads"]
+    # Nothing but the search and the labels, asked at the same time: the list waits for no mail's text.
+    assert sorted(gmail.names()) == ["list_labels", "search_threads"]
     gmail.omitted = []
     second = box.list(before=first["before"])
     assert subjects(second) == ["Subject a"] and second["before"] is None
@@ -350,10 +361,79 @@ def test_empty_pages_long_conversations_and_spam(box, gmail):
     # Google's two empty pages are read through; the newest of the conversation that lies here is listed, although
     # the search names only the first five.
     assert subjects(listing) == ["Subject m6"]
-    assert gmail.names() == ["list_labels", "search_threads", "search_threads", "search_threads", "get_thread"]
+    assert sorted(gmail.names()) == ["get_thread", "list_labels"] + ["search_threads"] * 3
     gmail.calls.clear()
     spam = box.created.json()["preferences"]["spam_folder"]
     assert box.list(folder=spam)["messages"] == [] and gmail.calls == []
+
+
+@modern
+def test_long_conversations_are_read_at_the_same_time(box, gmail):
+    for thread in "xy":
+        for day in range(1, 7):
+            gmail.add(f"{thread}{day}", thread, day)
+    # Each of the two only answers once the other is asked too.
+    gmail.together = threading.Barrier(2)
+    assert sorted(subjects(box.list())) == ["Subject x6", "Subject y6"]
+
+
+@modern
+def test_the_next_mails_are_read_ahead_and_stay_unread(box, gmail):
+    gmail.add("a", "t1", 1, ("INBOX", "UNREAD"), plaintextBody="First.")
+    gmail.add("b", "t2", 2, ("INBOX", "UNREAD"), plaintextBody="Second.")
+    second, first = box.list()["messages"]
+    ahead = lambda *rows: box.get("/api/inbox/messages/ahead", ids=",".join(row["reference_id"] for row in rows))
+    gmail.calls.clear()
+    read = ahead(second, first)
+    assert [m["body"] for m in read.json()["messages"]] == ["Second.", "First."], read.text
+    assert all(m["unread"] for m in read.json()["messages"]) and gmail.names() == ["get_message"] * 2
+    assert gmail.messages["a"]["labelIds"] == ["INBOX", "UNREAD"]
+    # One that is gone by now takes no other along, and a question of Google's about one she has not opened reaches
+    # nobody.
+    del gmail.messages["b"]
+    assert [m["body"] for m in ahead(second, first).json()["messages"]] == ["First."]
+    gmail.asks = {"get_message"}
+    assert ahead(first).json()["messages"] == [] and gmail.asked
+    with connection() as db:
+        assert db.execute("SELECT count(*) n FROM service_questions").fetchone()["n"] == 0
+
+
+@modern
+def test_a_mail_read_ahead_is_filed_from_the_list_as_it_was_drawn(box, gmail):
+    gmail.add("a", "t1", 1, ("INBOX", "UNREAD"), plaintextBody="First.", ccRecipients=["team@example.org"])
+    gmail.add("b", "t2", 2, ("INBOX", "UNREAD"), plaintextBody="Second.")
+    drawn = box.list()["messages"]
+    ahead = box.get("/api/inbox/messages/ahead", ids=",".join(row["reference_id"] for row in drawn)).json()["messages"]
+    # The whole mail tells more than its line (copies, attachments), and it is still the same mail.
+    assert [m["reference_revision"] for m in ahead] == [m["reference_revision"] for m in drawn]
+    archive = dict(destination=box.created.json()["preferences"]["archive_folder"])
+    done = box.change(drawn, "move", **archive)
+    assert done.status_code == 200, done.text
+    assert all("INBOX" not in gmail.messages[key]["labelIds"] for key in "ab")
+    # Opened meanwhile somewhere else, it is no longer as drawn.
+    gmail.add("c", "t3", 3, ("INBOX", "UNREAD"), plaintextBody="Third.")
+    old = box.list()["messages"]
+    gmail.messages["c"]["labelIds"].remove("UNREAD")
+    assert box.list()["messages"][0]["reference_revision"] == old[0]["reference_revision"] + 1
+    assert box.change(old, "move", **archive).status_code == 409
+
+
+@modern
+def test_a_read_asks_once_what_the_service_speaks(box, gmail):
+    gmail.add("a", "t1", 1, ("INBOX", "UNREAD"), plaintextBody="Plain text.")
+    row = box.list()["messages"][0]
+    before = gmail.discoveries
+    assert box.read(row)["body"] == "Plain text." and box.list()["messages"]
+    assert gmail.discoveries == before
+    # After a failed call it is asked again.
+    gmail.limited = 503
+    assert box.get("/api/inbox/messages/" + row["reference_id"]).status_code >= 400
+    gmail.limited = False
+    row = box.read(row)
+    assert row["body"] == "Plain text." and gmail.discoveries == before + 1
+    # A change still finds out first whether anybody is there: nothing was sent, and that is what it says.
+    gmail.down = True
+    assert box.change([row], "read").json()["state"] == "rejected"
 
 
 @modern
@@ -389,9 +469,6 @@ def test_a_mail_opens_with_its_text(box, gmail):
     assert message["attachments"] == [dict(id=0, name="plan.pdf")]
     assert message["view_url"] == "https://mail.google.com/mail/u/0/#inbox/a"
     assert gmail.calls == [("get_message", dict(messageId="a", messageFormat="FULL_CONTENT"))]
-    # No read-ahead, however it is asked for.
-    ahead = box.get("/api/inbox/messages/ahead", ids=row["reference_id"])
-    assert ahead.status_code == 200 and ahead.json()["messages"] == [], ahead.text
     # Google hands out ready text, never the original: nothing to check, and nothing asked.
     sender = box.get(f"/api/inbox/messages/{row['reference_id']}/sender")
     assert sender.json() == {"sender": None, "provider": True}, sender.text
@@ -569,6 +646,7 @@ def test_signing_a_mailbox_connection_in_anew_names_its_account(peer, gmail, rus
     connected, store = signed_in(owner, peer, user)
     box = Box(rust_server, owner, user, connected)
     assert box.created.status_code == 200, box.created.text
+    read_check(box, "ok")
     # The sign-in has ended: only her consent in the browser brings it back.
     store.write(store.read() | dict(expires_at=time.time() - 1))
     peer["oauth"], peer["reject_refresh"] = True, True
@@ -684,6 +762,7 @@ def test_an_ended_sign_in_is_told_once_and_an_outage_is_not(peer, gmail, rust_se
     connected, store = signed_in(owner, peer, user)
     box = Box(rust_server, owner, user, connected)
     assert box.created.status_code == 200, box.created.text
+    read_check(box, "ok")
     gmail.add("a", "t1", 1)
 
     def expire(endpoint="/token"):
@@ -720,6 +799,7 @@ def test_what_google_refuses_it_says_in_its_own_words(peer, gmail, rust_server):
     connected, _ = signed_in(owner, peer, user)
     box = Box(rust_server, owner, user, connected)
     assert box.created.status_code == 200, box.created.text
+    read_check(box, "ok")
 
     def refused(status, words):
         gmail.limited, gmail.words = status, words
@@ -1137,3 +1217,147 @@ def test_a_stopping_worker_hands_over_no_further_mail(box, peer, gmail, rust_ser
             process.wait()
     assert stored(box, hanging)["state"] == "accepted"
     assert sent(gmail) == ["A1"]
+
+
+def read_check(box, state):
+    until = time.monotonic() + 5
+    while True:
+        row = next(a for a in box.get("/api/inbox/accounts").json() if a["id"] == box.id)
+        check = row.get("read_check") or {}
+        if check.get("state") == state:
+            return check
+        assert time.monotonic() < until, check
+        time.sleep(.05)
+
+
+@modern
+def test_public_tools_do_not_prove_a_mailbox_can_be_read(peer, gmail, rust_server):
+    owner, user = account()
+    gmail.limited = 400
+    gmail.words = dict(error=dict(message="Invalid page size."))
+    connected, _ = signed_in(owner, peer, user)
+    box = Box(rust_server, owner, user, connected)
+    assert box.created.status_code == 200, box.created.text
+    assert peer["refreshes"] == 1
+    check = read_check(box, "failed")
+    assert "Invalid page size." in check["reason"] and check["since"]
+
+
+@modern
+def test_connection_returns_while_headers_are_out_and_only_reports_count_and_date(peer, gmail, rust_server, tmp_path):
+    owner, user = account()
+    gmail.add("a", "t1", 1)
+    gmail.add("b", "t2", 2)
+    gmail.fail["search_threads"] = "hold"
+    try:
+        box = Box(rust_server, owner, user, service(owner, peer))
+        assert gmail.reached.wait(5)
+        read_check(box, "checking")
+    finally:
+        gmail.go.set()
+    check = read_check(box, "ok")
+    assert check["count"] == 2 and check["latest"] == "2026-03-02T09:00:00Z"
+    assert "Subject" not in str(check) and "anna" not in str(check)
+    log = (tmp_path / "rust.log").read_text()
+    assert not any(word in log for word in ("Subject a", "Subject b", "anna@example.test"))
+    with connection(user["id"]) as db:
+        assert not db.execute("SELECT 1 FROM mail_gmail_messages WHERE account_id=%s", (box.id,)).fetchall()
+    assert gmail.names() == ["search_threads"]
+
+
+@modern
+def test_later_read_keeps_the_first_failure_until_the_next_success(peer, gmail, rust_server):
+    owner, user = account()
+    box = Box(rust_server, owner, user, service(owner, peer))
+    assert read_check(box, "ok")["count"] == 0
+    gmail.limited = 400
+    gmail.words = dict(error=dict(message="Permission missing. " + "x" * 1000))
+    path = f"/api/inbox/accounts/{box.id}/messages"
+    assert box.get(path, folder="INBOX").status_code == 400
+    broken = read_check(box, "failed")
+    assert "Permission missing." in broken["reason"] and len(broken["reason"]) == 600
+    retry = f"/api/inbox/read-checks/mail/{box.id}"
+    stranger, _ = account()
+    assert rust_server.get(retry, headers=auth(stranger)).status_code == 404
+    assert rust_server.post(retry, headers=auth(stranger), json={}).status_code == 404
+    gmail.words = dict(error=dict(message="Bad token synthetic-mcp-secret"))
+    assert box.post(retry).status_code == 200
+    again = read_check(box, "failed")
+    assert again["since"] == broken["since"] and "synthetic-mcp-secret" not in str(again)
+    gmail.limited = False
+    gmail.add("one", "first", 5)
+    assert box.post(retry).status_code == 200
+    result = read_check(box, "ok")
+    assert result["count"] == 1 and "since" not in result and "reason" not in result
+
+
+def stuck(box):
+    """What a server that stopped in the middle of a check leaves behind."""
+    with connection() as db:
+        db.execute("""UPDATE mail_accounts SET read_check='{"state":"checking","started":"2026-01-01T00:00:00Z"}' WHERE id=%s""",
+                   (box.id,))
+
+
+def stands(box):
+    return next(a for a in box.get("/api/inbox/accounts").json() if a["id"] == box.id)["read_check"]
+
+
+@modern
+def test_a_check_left_running_is_ended_by_the_next_read(box, gmail):
+    stuck(box)
+    box.list()
+    assert stands(box)["state"] == "ok"
+    stuck(box)
+    gmail.limited = 403
+    assert box.get(f"/api/inbox/accounts/{box.id}/messages", folder="INBOX").status_code == 502
+    assert stands(box)["state"] == "failed"
+
+
+@modern
+def test_only_the_inbox_and_the_person_say_how_the_mailbox_stands(box, gmail):
+    label = folder(box.get(f"/api/inbox/accounts/{box.id}/folders").json(), "Work/Projects")
+    before = stands(box)
+    gmail.limited, gmail.words = 403, dict(error=dict(message="This label is gone."))
+    assert box.get(f"/api/inbox/accounts/{box.id}/messages", folder=label).status_code == 502
+    assert stands(box) == before
+    assert box.get(f"/api/inbox/accounts/{box.id}/messages", folder="INBOX").status_code == 502
+    failed = stands(box)
+    assert failed["reason"] == "Der Dienst hat abgelehnt: This label is gone." and failed["later"] is False, failed
+    # A run hears no reason of the service, and what it hears does not replace hers.
+    with pytest.raises(HTTPException):
+        invoke(running(box.owner, box.user), "lumen_inbox_folders", dict(account_id=box.id))
+    assert stands(box) == failed
+
+
+@modern
+def test_an_outage_reads_as_one(box, gmail):
+    for gmail.limited in (500, True):
+        assert box.get(f"/api/inbox/accounts/{box.id}/messages", folder="INBOX").status_code >= 429
+        check = stands(box)
+        assert check["reason"] == "Der Dienst antwortet gerade nicht." and check["later"] is True, check
+
+
+@modern
+def test_a_full_page_says_that_there_is_more(box, gmail):
+    gmail.add("a", "t1", 1)
+    gmail.add("b", "t2", 2)
+    gmail.page = 1
+    box.list()
+    assert stands(box)["count"] == 1 and stands(box)["more"] is True
+    gmail.page = 50
+    box.list()
+    assert stands(box)["count"] == 2 and stands(box)["more"] is False
+
+
+@modern
+def test_a_second_try_waits_for_the_first_instead_of_reporting_it(box, gmail):
+    path = f"/api/inbox/read-checks/mail/{box.id}"
+    gmail.fail = {"search_threads": "hold"}
+    assert box.post(path).status_code == 200
+    assert gmail.reached.wait(5)
+    assert box.post(path).status_code == 200
+    time.sleep(31)  # longer than a read waits for its turn
+    assert stands(box)["state"] == "checking", stands(box)
+    gmail.fail = {}
+    gmail.go.set()
+    read_check(box, "ok")

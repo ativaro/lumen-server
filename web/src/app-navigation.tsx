@@ -36,12 +36,12 @@ export function AppNavigation({ items, active, select, catalog, counts, children
       const current = buttons.findIndex(button => button.hasAttribute("aria-current"));
       let remaining = nav.clientWidth;
       const keep = new Set<number>();
-      // Keep the current app visible before filling the remaining space in navigation order.
+      // The current app, or without one the first, always stays; the rest fills the space in navigation order.
       for (const index of [current, ...buttons.map((_, index) => index)]) {
         if (index < 0 || keep.has(index)) continue;
         const width = Math.ceil(buttons[index].getBoundingClientRect().width) + (keep.size ? gap : 0);
-        if (width <= remaining) { keep.add(index); remaining -= width; }
-        else if (index !== current) break;
+        if (keep.size && width > remaining) break;
+        keep.add(index); remaining -= width;
       }
       buttons.forEach((button, index) => {
         if (!keep.has(index) && document.activeElement === button) menu.current?.focus();
@@ -55,6 +55,8 @@ export function AppNavigation({ items, active, select, catalog, counts, children
       frame = requestAnimationFrame(fit);
     });
     observer.observe(nav);
+    // Text can grow without the navigation getting wider.
+    for (const label of nav.querySelectorAll("button > span:last-child")) observer.observe(label);
     let mounted = true;
     void document.fonts.ready.then(() => { if (mounted) fit(); });
     return () => { mounted = false; observer.disconnect(); cancelAnimationFrame(frame); };

@@ -2,7 +2,7 @@
 // only while the server names it, a server that does not answer meanwhile is not shown as an error, the page loads
 // itself anew once another version runs, one version has one button, what did not work is said only as far as the
 // state carries it, and the server's notice leads here.
-async page => {
+async (page, capture) => {
  const origin=new URL(page.url()).origin;
  await page.goto('about:blank');await page.unrouteAll({behavior:'wait'});
  await page.addInitScript(()=>localStorage.setItem('lumen-language','de'));
@@ -32,6 +32,21 @@ async page => {
   const old=seen.match(/Wechsel|wechsel|beauftrag|Release-Verwaltung|Lieferung|Serverstand|Stand\b|\bplanen\b/);
   check(!old,title+' still says „'+old?.[0]+'“: '+seen);
  };
+ // A daily choice from before the two clocks shared a zone still means UTC, including midnight.
+ await mount({available:true,manager:'docker',planning:true,renews:true,mode:'automatic',zone:null,hour:0,active:0,
+  offer:'pin',current:{sequence:1,version:'one'},candidate:{sequence:2,version:'two'},downloaded:2});
+ await box.getByText('00:00 (UTC)',{exact:false}).waitFor();
+ await box.getByRole('button',{name:'Ändern',exact:true}).click();
+ const oldClock=box.getByRole('dialog');
+ check(await oldClock.locator('select').nth(1).inputValue()==='0','A saved midnight changed');
+ if(await oldClock.locator('select').count()===3){
+  check(await oldClock.locator('select').last().inputValue()==='UTC','A saved time changed its zone');
+ }
+ await page.keyboard.press('Escape');
+ await box.getByRole('button',{name:'Später',exact:true}).click();
+ check(!(await oldClock.innerText()).includes('Gerade läuft nichts'),'Task count cannot rule out a running backup');
+ await page.keyboard.press('Escape');
+ await page.goto(origin+'/tests/server-updates.html');
  // Something else runs than was reported: no "up to date", and the commit stays in the technical details.
  await mount({available:true,renews:true,manager:'helm',planning:true,phase:'changed',current:{sequence:0,version:'303582418',revision:'303582418'+'0'.repeat(31),schema:0,notes:''},previous:null,candidate:null,busy:false});
  await says('Auf dem Server läuft eine andere Version','Sie wurde nicht über diese Seite installiert. Du musst nichts tun.');
@@ -157,6 +172,10 @@ async page => {
  check(/Letzter Termin[\s\S]*Nicht installiert/.test(await facts()),'The details call it a time that passed');
  const busy={de:'Auf dem Server war noch nicht alles bereit.',en:'Not everything on the server was ready yet.',wait:true};
  // Installed daily, Lumen tries again by itself: a missed night is no problem. Why it was missed stays said.
+ const saving={de:'Die Serversicherung läuft noch.',en:'Server backup is still running.'};
+ for(const manager of ['docker','kubernetes']){
+  await failed(manager,{...window_(now-60),phase:'waiting',reason:saving},'Das Update wartet noch',saving.de,'Bleibt danach noch Zeit, beginnt das Update von selbst.');
+ }
  const night={phase:'missed',outcome:'missed',mode:'automatic',hour:3,offer:'pin',last_plan:{id:'w',start:1798100000,end:1798103600}};
  for(const why of [undefined,busy]){
   await failed('docker',{...night,reason:why},'Neue Version da',...(why?[why.de]:[]));
@@ -243,13 +262,14 @@ async page => {
   await page.goto(origin+'/tests/server-updates.html');
   await page.waitForFunction(()=>!!window.__mount);
   await page.evaluate(manager=>{
-   window.server={manager,available:true,planning:true,renews:true,active:1,mode:'download',
+   window.server={manager,available:true,planning:true,renews:true,active:1,mode:'download',zone:null,hour:0,
     offer:'pin',current:{sequence:1,version:'one'},candidate:{sequence:2,version:'two',notes:'Lumen-Desktop-Minimum: 1.2.0-270\nLumen-Desktop-Impact: Abgleich pausiert.'},
     downloaded:2,devices:[{name:'Demo',version:'1.2.0-269'}]};
    window.server.current.bridges={proton_mail:{version:"3.1"},proton_dav:{version:"1.0"}};
    window.server.candidate.bridges={proton_mail:{version:"3.2"},proton_dav:{version:"1.1"}};
    window.actions=[];
    window.fetch=async(url,options)=>{
+    if(options.method==='PUT'){window.policy=JSON.parse(options.body);return Response.json({accepted:true});}
     if(options.method==='POST'){
      const body=JSON.parse(options.body);window.actions.push(body);
      if(body.action==='schedule'){const start=body.start??Math.floor(Date.now()/1000);window.server.plan={id:'test',start,end:start+3600};window.server.phase='scheduled';}
@@ -275,16 +295,25 @@ async page => {
    if(manager==='kubernetes') check((await dialog.innerText()).includes('Dateien werden nicht mitgesichert.'),'Cluster policy promises a file backup');
    check(await dialog.locator('option[value=automatic]').count()===1,'No automatic choice beside Proton services');
    check((await dialog.innerText()).includes('Vorher sichert Lumen, was es für den Weg zurück braucht.'),'Backup scope in update settings');
-   await page.keyboard.press('Escape');
+   await dialog.locator('select').first().selectOption('automatic');
+   const zone=await page.evaluate(()=>Intl.DateTimeFormat().resolvedOptions().timeZone);
+   check(await dialog.locator('select').last().inputValue()==='3','The two clocks should start at 03:00');
+   await dialog.getByText(zone,{exact:true}).waitFor();
+   await confirm('Einstellung speichern').click();
+   await dialog.waitFor({state:'hidden'});
+   const policy=await page.evaluate(()=>window.policy);
+   check(policy.hour===3&&policy.zone===zone,'Wrong daily clock');
   }
   await button('Jetzt installieren').click();
   await dialog.getByText(backup).waitFor();
+  if(manager!=='helm')await dialog.getByText('Eine laufende Serversicherung wird unterbrochen.').waitFor();
   if(manager==='kubernetes') check((await dialog.innerText()).includes('Dateien werden nicht mitgesichert.'),'Missing database-only warning');
   await dialog.getByText('Es läuft noch etwas.',{exact:false}).waitFor();
   check(!/E-Mail/.test(await dialog.innerText()),'The mail check that no longer happens is still promised');
   await confirm('Jetzt installieren').click();
   await button('Update abbrechen').click();
   await button('Später').click();
+  if(manager!=='helm')await dialog.getByText('Das Update wartet, solange die Serversicherung läuft.').waitFor();
   await dialog.locator('input[type=time]').fill('00:00');
   await dialog.getByText('Bitte wähle eine spätere Uhrzeit für heute.').waitFor();
   check(await confirm('Dann installieren').isDisabled(),'A time in the past was accepted');
@@ -314,7 +343,7 @@ async page => {
  // The real settings page keeps the card while no answer comes at all: that says nothing about her role.
  // After reconnection, reload the new bundle once without booking again.
  let role='admin', documents=0, bookings=0;
- const pending={available:true,manager:'docker',planning:true,renews:true,mode:'download',offer:'fixture',
+ const pending={available:true,manager:'docker',planning:true,renews:true,mode:'download',zone:null,hour:0,offer:'fixture',
   current:{version:'one',sequence:1},candidate:{version:'two',sequence:2},downloaded:2,phase:'downloaded'};
  let status=pending;
  const url=origin+'/?app=settings&section=updates';
@@ -341,6 +370,18 @@ async page => {
  page.on('request',count);
  const focus=()=>page.evaluate(()=>window.dispatchEvent(new Event('focus')));
  await page.goto(url);
+ await box.getByRole('button',{name:'Ändern',exact:true}).click();
+ const policy=box.getByRole('dialog'), initial=page.viewportSize();
+ await policy.locator('select').first().selectOption('automatic');
+ for(const [theme,width] of [['graphite',1440],['atelier',375],['atelier',1440],['graphite',375]]){
+  await page.setViewportSize({width,height:920});
+  await page.evaluate(t=>document.documentElement.dataset.theme=t,theme);
+  await policy.getByText('Das Update wartet, solange die Serversicherung läuft.').waitFor();
+  check(await policy.evaluate(el=>el.scrollWidth<=el.clientWidth+1),'Policy overflows at '+width);
+  if(capture)await capture('policy-'+theme+'-'+width);
+ }
+ await page.keyboard.press('Escape');
+ if(initial)await page.setViewportSize(initial);
  await box.getByRole('button',{name:'Jetzt installieren',exact:true}).click();
  await box.getByRole('dialog').getByRole('button',{name:'Jetzt installieren',exact:true}).click();
  await box.getByRole('button',{name:'Update abbrechen'}).waitFor();

@@ -145,14 +145,33 @@ fn calls_folder(logs: &Path, job: &str) -> PathBuf {
     logs.join(format!("{job}.calls"))
 }
 
+/// Whether a call of a command's folder is still open.
+fn left_open(folder: &Path) -> bool {
+    std::fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|file| file.path().extension().is_some_and(|kind| kind == "open"))
+}
+
 /// `lumen-tool NAME [ARGUMENTS]`: this program under that name, inside a command of a conversation. It leaves
 /// the call in the command's folder and waits for the run to make it: prints the whole result as JSON, exit code
 /// 1 where that is an error. Without ARGUMENTS they come on standard input; none there means none.
 pub fn tool_call(arguments: impl Iterator<Item = OsString>) -> i32 {
+    // Open until it succeeded: a check counts a call that was refused, failed or killed as unanswered (`look`).
+    let open = std::env::var_os("LUMEN_CALLS")
+        .map(|folder| PathBuf::from(folder).join(format!("{}.open", Uuid::new_v4().simple())));
+    if let Some(open) = &open {
+        let _ = std::fs::write(open, "");
+    }
     match send(arguments.collect()) {
         Ok(result) => {
+            let failed = result.get("error").is_some() || result["isError"] == true;
+            if let Some(open) = open.filter(|_| !failed) {
+                let _ = std::fs::remove_file(open);
+            }
             println!("{result}");
-            i32::from(result.get("error").is_some() || result["isError"] == true)
+            i32::from(failed)
         }
         Err(why) => {
             eprintln!("lumen-tool: {why}");
@@ -634,7 +653,24 @@ async fn supervise(command: Option<String>) -> Result<i32, Box<dyn std::error::E
         root.join(COMPUTERS)
     };
     // Before the HOME: this also opens a code root that was shut.
-    let kept = keep_folder(&computers, owner)?;
+    // A stateless command gets only its own short-lived folder next to the tool channel.
+    // Its ordinary profile and the person's keep folder are never mounted.
+    let transient = conversation && !network && std::env::var_os("LUMEN_CODE_TRANSIENT").is_some();
+    let (working, home, kept) = if transient {
+        let folder = receipt
+            .with_extension("")
+            .with_extension("calls")
+            .join("home");
+        let keep = folder.join("keep");
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&keep)?;
+        (folder.clone(), folder.to_string_lossy().into_owned(), keep)
+    } else {
+        (working, home.clone(), keep_folder(&computers, owner)?)
+    };
+
     std::fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
@@ -1057,6 +1093,7 @@ impl Computer {
         (of, by, own): ([Uuid; 2], (Uuid, Uuid), Uuid),
         command: &str,
         network: bool,
+        transient: bool,
         name: Option<&str>,
     ) -> Outcome<(String, u16)> {
         // Held across the start: a cancel either comes first or finds the run.
@@ -1111,7 +1148,8 @@ impl Computer {
             if let Some(shown) = held.current(of[0]).filter(|shown| shown.released) {
                 ports["BROWSER_PORT"] = json!(shown.port);
             }
-            desk.jobs.policy(json!({"ports":ports,"connect":[]}));
+            desk.jobs
+                .policy(json!({"ports":ports,"connect":[],"transient":transient}));
         }
         let identity = desk
             .jobs
@@ -1144,8 +1182,12 @@ impl Computer {
                     let receipt = desk.logs.join(format!("{identity}.receipt.json"));
                     keep_exit_code(&self.root, &receipt, code as i32);
                 }
-                // All of it ended: nothing calls any more.
-                let _ = std::fs::remove_dir_all(calls_folder(&desk.logs, identity));
+                // All of it ended: nothing calls any more. That a call stayed open outlives its folder.
+                let calls = calls_folder(&desk.logs, identity);
+                if left_open(&calls) {
+                    let _ = std::fs::File::create(desk.logs.join(format!("{identity}.unanswered")));
+                }
+                let _ = std::fs::remove_dir_all(calls);
                 return;
             }
             std::thread::sleep(Duration::from_millis(50));
@@ -1542,8 +1584,14 @@ impl Computer {
                     desk.jobs.prune(crate::coderun::projects::cutoff());
                 }
                 let network = body["network"] == true;
-                let (job, port) =
-                    self.start(&desk, started_by, command, network, name.as_deref())?;
+                let (job, port) = self.start(
+                    &desk,
+                    started_by,
+                    command,
+                    network,
+                    body["transient"] == true,
+                    name.as_deref(),
+                )?;
                 let calls = desk
                     .project
                     .is_none()
@@ -1631,6 +1679,13 @@ impl Computer {
                     break answer;
                 };
                 answer["online"] = json!(online == Some(true));
+                if body["unanswered"] == true {
+                    // The folder first: `watch` notes it before it takes the folder away.
+                    answer["unanswered"] = json!(
+                        left_open(&calls_folder(&desk.logs, job))
+                            || desk.logs.join(format!("{job}.unanswered")).exists()
+                    );
+                }
                 Ok(answer)
             }
             "stop" => {

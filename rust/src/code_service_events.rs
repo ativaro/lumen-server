@@ -1,6 +1,6 @@
 //! Revision-bound incoming events for one explicitly selected own service.
 use crate::{
-    access::{Database, Error, RequestTransaction},
+    access::{Database, RequestTransaction},
     api::{ApiError, invalid},
     code_library::{Route, begin, identity, principal},
 };
@@ -241,10 +241,10 @@ pub(crate) async fn receive(
         .strip_prefix("Bearer ")
         .filter(|_| (32..=200).contains(&authorization.chars().count()))
         .ok_or(KEY)?;
-    let (mut tx, hash) = db.service_event(id, token).await.map_err(|e| match e {
-        Error::Database => ApiError::from(e),
-        _ => KEY,
-    })?;
+    let (mut tx, hash) = db
+        .service_event(id, token)
+        .await
+        .map_err(|error| error.or_denied(KEY))?;
     let (service, _) = crate::service_access::owned(&mut tx, id).await?;
     lock(&mut tx, id).await?;
     let (revision, current) = binding(&mut tx, &service).await?;

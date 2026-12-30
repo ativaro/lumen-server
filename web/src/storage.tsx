@@ -1,7 +1,8 @@
+import { missingFolder, StorageFolders } from "./storage-folders";
 import { useEffect, useState } from "react";
 import { HardDrive, Database, ShieldCheck, Plus, Cloud, Network, Pencil } from "lucide-react";
 import { api } from "./api";
-import { decimal, tr, storageName } from "./i18n";
+import { counted, decimal, tr, storageName } from "./i18n";
 import { StorageWizard } from "./storage-wizard";
 import "./storage.css";
 import { StorageEditor } from "./storage-editor";
@@ -35,7 +36,6 @@ export type Storage = {
   targets: Target[];
   classes: Record<string, string>;
   roots: { id: string; name: string }[];
-  origins: string[];
   external_only?: boolean;
 };
 
@@ -89,7 +89,8 @@ export function StorageSettings({
       {notice && <p role="status">{notice}</p>}
       {!state ? <p>{tr("Speicherziele werden geladen …")}</p> : <>
         {!setupOnly && <>
-          {state.targets.some(t => t.capacity.state === "unavailable") && <p className="storage-offline" role="status">{tr("Ein Speicher ist nicht erreichbar. Seine Daten bleiben dort zugeordnet; Lumen verwendet keinen lokalen Ersatz.")}</p>}
+          <StorageFolders targets={state.targets}/>
+          {state.targets.some(t => t.capacity.state === "unavailable" && !missingFolder(t)) && <p className="storage-offline" role="status">{tr("Ein Speicher ist nicht erreichbar. Seine Daten bleiben dort zugeordnet; Lumen verwendet keinen lokalen Ersatz.")}</p>}
           {state.targets.some(t => held(t) && ["local", "rest"].includes(t.kind) && !Object.values(state.classes).includes(t.id)) && <button className="text-button" onClick={() => setShowLegacy(!showLegacy)} aria-expanded={showLegacy}>{tr(showLegacy ? "Frühere Speicherorte ausblenden" : "Frühere Speicherorte anzeigen")}</button>}
           <div className="storage-card-grid">
               {state.targets.filter(t => held(t) && (showLegacy || !["local", "rest"].includes(t.kind) || Object.values(state.classes).includes(t.id))).map((t) => (
@@ -533,7 +534,7 @@ export function StorageMigration({
       {error && <p role="alert">{error}</p>}
       {busy && (
         <p role="status">
-          {done} {tr("Dateien geprüft und übertragen")}
+          {counted(done, "1 Datei geprüft und übertragen", "Dateien geprüft und übertragen")}
         </p>
       )}
       <button

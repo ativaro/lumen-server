@@ -4,6 +4,12 @@ The ordinary Lumen task can use the existing OpenCode MCP tools of a
 deliberately connected service. Tool names, descriptions and
 schemas come from the service. There is no Home Assistant special path.
 
+After sign-in the connection screen asks the service for its tool list.
+Some services publish this list to everyone. Lumen leaves data access marked
+as unverified because calling an arbitrary tool could change something.
+The apps that know how to read a particular kind of data check it when you
+connect the account in the app.
+
 Under Settings → Service access → Remote MCP connections the
 user sets up the endpoint and optional authentication headers. The connection
 is personal. With the checkbox “I give Lumen ongoing permission to use all service tools
@@ -112,7 +118,7 @@ was checked with Brave 1.100.59 without a window; the question in the visible br
 ## Known services
 
 “Add connection” first shows the known services with a search field, and below it “Enter another address” (the
-form above). A service you already have a finished connection for reads “Connected” there. Whoever chooses a
+form above). A saved, signed-in service shows “Connection saved”. Whoever chooses a
 service is guided step by step:
 
 1. A service that runs under your own address asks for it first. `https://` is assumed, and the full endpoint as copied
@@ -125,10 +131,16 @@ service is guided step by step:
 3. If the service requires its own identifier, its steps appear one by one, with a link and a copy field, at the end the
    two fields. If an identifier is already stored for the same sign-in point, one click is enough.
 
+For a Google client, copy the suggested name and redirect URI from the guide and
+choose the application type the step names. The guide lists the APIs and permission
+scopes for the selected service. The last step shows which credentials are
+still missing. After entering them, sign in and allow access. For mail,
+calendars and contacts, check the read result in Inbox.
+
 A service that takes a key instead of a sign-in asks for it in step 2, with the same note about all tools. The key
 goes into one header of the connection, where header values live anyway. Lumen saves it **without** the checkbox,
 asks the service for its tools (`POST /api/services/mcp/{id}/check`) and switches the checkbox on only if it answered;
-a wrong key or address reaches no task and can be corrected over the same connection. An address with `http://` is
+a service with a public tool list can still reject the key when you use a tool. An address with `http://` is
 possible only here, with the administration's permission for an unencrypted target and your own checkbox; a sign-in
 needs `https://`. A certificate the server does not trust (self-signed, for example) is refused like everywhere, and a
 `.local` name may not resolve from the server.

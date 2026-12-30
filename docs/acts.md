@@ -447,7 +447,7 @@ back never runs without asking.
 A stored step of a kind that no longer exists (`note`, `reminder`, `task`, `mail_sort`, `mail_change`,
 `project_link`, `project_task`, `project_update`, `file`, `household`: they come from the earlier collective tool for steps)
 is no longer executed and breaks nothing. It only waits for its expiry (seven days); the list shows it with its
-stored details, “Deny” works, “Allow” answers with 409 (“Lumen can no longer carry out this proposal.
+stored details, “Decline” works, “Allow” answers with 409 (“Lumen can no longer carry out this proposal.
 Nothing was changed.”, `acts::GONE`), and another step remains unaffected. The constraint of the column `kind`
 (`acts_kind_check`) stays as it is.
 
@@ -547,7 +547,7 @@ has a level like every area (read only, change with permission); there is no “
 A tool without a way back always waits for the person's permission (`acts::hold`, even with a stored level “without asking”):
 the step (`kind: tool`) is stored exactly as Lumen called it, the card says “This cannot be taken back.”,
 and only after “Allow” does Lumen call this one tool with these arguments (`acts_house::call`, through
-`acts_tool::run`). “Deny” calls nothing; a tool that its service marks as destructive is refused by the call; an
+`acts_tool::run`). “Decline” calls nothing; a tool that its service marks as destructive is refused by the call; an
 error after sending counts as unclear and is never repeated. The permission applies to the house chosen at execution (the
 step carries no connection and no revision). House calls run in the API process that holds the Vault releases. A removed,
 switched-off or tool-less connection, and one that carries a mailbox or a calendar of the person, is not a house: Lumen then offers neither tool; the stored

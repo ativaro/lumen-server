@@ -232,10 +232,32 @@ impl Client {
         }
         Ok(value["result"].clone())
     }
+    /// Whether it speaks the newest protocol, which needs no handshake.
+    pub fn modern(&self) -> bool {
+        self.modern
+    }
     pub async fn initialize(&mut self) -> Result<(), ApiError> {
-        // Over the relay as the engine of the run speaks: the handshake, without discovery.
+        // Over the relay the handshake first. Only a service that fails it is asked whether it speaks the newer protocol
+        // alone, so that one of the older kind hears nothing new; one that stayed silent is not waited for twice.
         if matches!(self.way, Way::Relay(_)) {
-            return self.handshake(HANDSHAKE[3]).await;
+            let Err(refused) = self.handshake(HANDSHAKE[3]).await else {
+                return Ok(());
+            };
+            if refused.0 == StatusCode::GATEWAY_TIMEOUT {
+                return Err(refused);
+            }
+            (self.modern, self.protocol) = (true, MODERN.into());
+            self.headers.clear();
+            let modern = self
+                .send("server/discover", json!({}), false)
+                .await
+                .is_ok_and(|value| {
+                    value["capabilities"].is_object()
+                        && value["supportedVersions"]
+                            .as_array()
+                            .is_some_and(|versions| versions.contains(&json!(MODERN)))
+                });
+            return if modern { Ok(()) } else { Err(refused) };
         }
         let discovered = self.send("server/discover", json!({}), false).await;
         let handshake = match discovered {

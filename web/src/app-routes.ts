@@ -3,7 +3,7 @@ import about from "../../server/lumen_about.json" with { type: "json" };
 
 // Every page is an app or place of the shared description of Lumen (`lumen_about`).
 const pages = new Set(about.apps.map(app => app.id));
-export type AppRoute = { page: string; jump: { id: string; kind: string; task?:string;meeting?:string;revision?:number;occurrence?:string;page?:number;offset?:number } | null };
+export type AppRoute = { page: string; jump: { id: string; kind: string; task?:string;meeting?:string;accept?:true;revision?:number;occurrence?:string;page?:number;offset?:number } | null };
 const referenceApps: Record<string, string> = { notes: "note", projects: "projects", code: "code", audio: "media", inbox:"inbox", photos:"photos", chat:"chat" };
 // A chat message is named by its UUID, or by its running number in the chat (a notice's `origin.item_ref`, a hit of the
 // search, a source of Lumen). A line said in a meeting has such a number too; the chat opens the transcript there.
@@ -79,7 +79,7 @@ export function readAppRoute(url = new URL(location.href)): AppRoute {
     const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
     // `meeting` opens the entrance of a meeting of that chat.
     if (chat && uuid.test(chat))
-      return {page, jump:{kind:"chat", id:chat, ...(message && (message === "lumen" || message === "new" || chatMessage.test(message)) ? {task:message} : {}), ...(meeting && uuid.test(meeting) ? {meeting} : {})}};
+      return {page, jump:{kind:"chat", id:chat, ...(message && (message === "lumen" || message === "new" || chatMessage.test(message)) ? {task:message} : {}), ...(meeting && uuid.test(meeting) ? {meeting, ...query.get("accept") === "1" && {accept: true as const}} : {})}};
   }
   const id = query.get("file");
   const position: {page?:number;offset?:number}={};
@@ -155,7 +155,8 @@ export function useAppHistory(route: AppRoute, enabled: boolean, restore: (route
     }
     if (url.hash.startsWith("#settings/") ||
         (url.hash === "#tokenverbrauch" && route.jump?.id !== "provider") ||
-        (url.hash === "#service-requests" && route.jump?.id !== "connections")) url.hash = "";
+        (url.hash === "#service-requests" && route.jump?.id !== "connections") ||
+        (url.hash === "#recovery-code" && route.jump?.id !== "security")) url.hash = "";
     if(route.page!=="settings")url.searchParams.delete("connection");
     url.searchParams.delete("file");
     url.searchParams.delete("folder");
@@ -183,7 +184,7 @@ export function useAppHistory(route: AppRoute, enabled: boolean, restore: (route
     if(route.page==="inbox"&&route.jump?.kind==="inbox_contact")url.searchParams.set("contact",route.jump.id);
     if(route.page==="inbox"&&route.jump?.kind==="inbox_message")url.searchParams.set("mail",route.jump.id);
     if(route.page==="inbox"&&["calendar","calendar_event"].includes(route.jump?.kind||"")&&route.jump){url.searchParams.set("calendar",route.jump.id);if(route.jump.task)url.searchParams.set("event",route.jump.task);if(route.jump.occurrence)url.searchParams.set("occurrence",route.jump.occurrence);}
-    if (route.page !== "chat") { url.searchParams.delete("chat"); url.searchParams.delete("message"); url.searchParams.delete("meeting"); }
+    if (route.page !== "chat") { url.searchParams.delete("chat"); url.searchParams.delete("message"); url.searchParams.delete("meeting"); url.searchParams.delete("accept"); }
     url.searchParams.delete("project");
     url.searchParams.delete('project_task');
     if (route.page === "projects" && route.jump?.kind === "project") url.searchParams.set("project", route.jump.id);

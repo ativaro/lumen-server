@@ -66,6 +66,8 @@ def one_run(queue="inbox-sync"):
 
 
 def queue_schema():
+    """The queue is there, and what connecting has read by itself no longer holds a place."""
+    native_worker.first_reads()
     with connection() as db:
         native_worker.apply_schema(db)
 
@@ -100,10 +102,11 @@ def test_one_run_reads_every_due_folder_with_two_sign_ins(imap_server, monkeypat
     messages(imap_server, 250)  # two portions for every folder
     owner, user, cfg, _ = mailbox(imap_server, monkeypatch, tmp_path)
     queue_schema()
+    before = imap_server["logins"], imap_server["lists"]
     assert one_run() == 1
     assert read(cfg["id"]) == 4
     # One for the folder list, which also proves the password; one session for all the folder reads.
-    assert imap_server["logins"] == 2 and imap_server["lists"] == 1
+    assert (imap_server["logins"] - before[0], imap_server["lists"] - before[1]) == (2, 1)
     assert value("SELECT count(*) FROM inbox_message_states WHERE account_id=%s", cfg["id"]) == 1000
     assert value("SELECT next_due>now()+interval '4 minutes' FROM inbox_sync_state WHERE account_id=%s", cfg["id"])
 
@@ -277,6 +280,7 @@ def test_one_run_checks_every_due_calendar_and_a_silent_one_holds_nobody_up(cale
 def test_a_calendar_request_waits_its_turn_behind_the_background_read(calendar_account, rust_server):
     owner, user, account, peer = calendar_account
     queue_schema()
+    run("UPDATE calendar_accounts SET checked_at=now()-interval '1 day' WHERE id=%s", account["id"])
     peer["data"]["blocked_discovery"] = True
     native_worker.housekeeping()
     with ThreadPoolExecutor(max_workers=2) as pool:
@@ -540,6 +544,7 @@ def test_a_given_up_read_and_a_lost_lock_connection_leave_the_mailbox_readable(i
     owner.post("/api/inbox/accounts", json={**cfg, "id": identity, "imap_target": target}).raise_for_status()
     path = "/api/inbox/accounts/" + identity + "/folders"
     with listener:
+        native_worker.first_reads()
         with pytest.raises(httpx.ReadTimeout):  # the app stops waiting; the server still says nothing
             rust_server.get(path, headers=auth(owner), timeout=2)
         point_target(target, imap_server["host"], imap_server["port"], imap_server["tls"])

@@ -18,3 +18,29 @@
   .mobile-app .photos-layout { display: block; }
   .mobile-app .photos-sidebar { position: static; width: auto; }
 }
+
+/* Browser and embedded pages use the same tap targets. Dialogs can be portals outside the shell.
+   An appointment in the time grid is as tall as it lasts. */
+@media (max-width: 760px) {
+  :is(.shell.panorama, dialog) :is(button, summary, [role=button], a.primary, a.secondary):not(:where(.mt *, .li-time-event)) {
+    min-inline-size: 44px;
+    min-block-size: 44px;
+  }
+  .panorama :is(.primary, .secondary):not(:where(.mt *)) { white-space: normal; overflow-wrap: anywhere; }
+  .panorama :is(.section-title, .inline-actions, .page-actions) { flex-wrap: wrap; }
+  .panorama :is(.section-title, .page-title, .composer, .inline-actions, .app-navigation-popover), dialog {
+    overflow-wrap: anywhere;
+  }
+  .panorama :is(.page-title, .section-title, .composer) > * { max-width: 100%; }
+  .panorama .app-navigation-popover nav {
+    grid-template-columns: repeat(auto-fit, minmax(min(7em, 100%), 1fr));
+  }
+  /* No button is wider than the header: with very large type the name of the one that stays is cut short. */
+  .panorama .header-navigation .panorama-apps button { height: auto; min-width: 44px; max-width: 100%; }
+  .panorama .header-navigation .panorama-apps button > span:not(.lumen-app-icon) { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .panorama :is(.composer, .ch-input) { scroll-margin-block: 8px; }
+  .panorama .composer .send { height: auto; }
+  .panorama .composer textarea { font-size: 16px; }
+  .shell.panorama:is(.conversations-active, [data-page=chat]) { min-height: 0; height: var(--visible-height, 100dvh); }
+  dialog { max-inline-size: calc(100% - 24px); max-block-size: calc(100dvh - 24px); }
+}

@@ -76,9 +76,12 @@ class Google:
         return True
 
     def list_calendars(self, pageSize, pageToken=None):
+        assert 0 < pageSize <= 250
         return dict(calendars=[dict(id=ALEX, summary="Alex"), dict(id=TEAM, summary="Team")])
 
     def list_events(self, calendarId, pageToken=None, **arguments):
+        assert set(arguments) <= {"pageSize", "startTime", "endTime", "timeZone", "eventType", "eventTypeFilter", "fullText", "orderBy"}
+        assert 0 < arguments["pageSize"] <= 250
         at, rows = int(pageToken or 0), self.events[calendarId]
         page = dict(accessRole=self.roles[calendarId], events=rows[at:at + 1])
         if at + 1 < len(rows):
@@ -128,13 +131,23 @@ def link(rust_server, owner, service, identity=None):
     return rust_server.post("/api/calendar/accounts/connection", headers=auth(owner), json=body)
 
 
+def first_list(rust_server, owner, identity):
+    until = time.monotonic() + 5
+    while True:
+        accounts = rust_server.get("/api/calendar/accounts", headers=auth(owner)).json()
+        check = next(a for a in accounts if a["id"] == identity).get("read_check") or {}
+        if check.get("state") == "ok":
+            return check
+        assert time.monotonic() < until, check
+        time.sleep(.05)
+
+
 def synced(rust_server, owner, service):
     """A connected account whose calendars are read, and its calendars by name."""
     saved = link(rust_server, owner, service)
     assert saved.status_code == 200, saved.text
     identity = saved.json()["id"]
-    done = rust_server.post("/api/calendar/accounts/" + identity + "/sync", headers=auth(owner))
-    assert done.status_code == 200, done.text
+    first_list(rust_server, owner, identity)
     overview = rust_server.get("/api/calendar/overview", headers=auth(owner)).json()
     return identity, {row["title"]: row["id"] for row in overview if row.get("account_id") == identity}
 
@@ -160,7 +173,9 @@ def test_a_connection_becomes_a_calendar_only_with_the_tools_it_needs(peer, rust
     saved = link(rust_server, owner, service, identity)
     assert saved.status_code == 200, saved.text
     assert saved.json()["provider"] == "google" and saved.json()["service_id"] == service["id"]
-    assert link(rust_server, owner, service, identity).json() == saved.json()
+    first_list(rust_server, owner, identity)
+    again = link(rust_server, owner, service, identity).json()
+    assert again["checked_at"] and again == saved.json() | {"checked_at": again["checked_at"]}
     twice = link(rust_server, owner, service)
     assert twice.status_code == 409 and "bereits" in twice.json()["detail"], twice.text
     assert rows("SELECT 1 FROM calendar_oauth_tokens") == []
@@ -169,9 +184,12 @@ def test_a_connection_becomes_a_calendar_only_with_the_tools_it_needs(peer, rust
     owner.post("/api/services/mcp", json=dict(id=second, title="Zweites", url=peer["origin"] + "/mcp/second",
                                               headers=dict(Authorization="Bearer synthetic-mcp-secret"),
                                               allow_tools=True)).raise_for_status()
-    assert link(rust_server, owner, dict(id=second)).status_code == 200
+    linked = link(rust_server, owner, dict(id=second))
+    assert linked.status_code == 200
+    first_list(rust_server, owner, linked.json()["id"])
     assert len(owner.get("/api/calendar/accounts").json()) == 2
-    assert google.named("list_events") == []
+    assert len(google.named("list_calendars")) == 2 and not google.periods()
+    assert all(call["pageSize"] == 1 for call in google.named("list_events"))
 
 
 @MODERN
@@ -224,6 +242,27 @@ def test_events_are_read_shown_and_searched_over_the_connection(peer, rust_serve
 
 
 @MODERN
+def test_partial_calendar_keeps_the_warning_but_never_proves_an_event_absent(peer, rust_server):
+    google = Google(peer)
+    owner, _, service = connected(peer)
+    account, calendars = synced(rust_server, owner, service)
+    google.events[ALEX][1:1] = [dict(id="broken", start=dict(date="bad")), dict(summary="No id")]
+    for cached in (False, True):
+        shown = view(rust_server, owner, calendars["Alex"])
+        assert shown.status_code == 200, shown.text
+        assert [row["title"] for row in shown.json()["items"]] == ["Zahnarzt", "Ferien"]
+        assert shown.json()["skipped"] == 2 and shown.json()["cached"] is cached
+    search = rust_server.post("/api/calendar/search", headers=auth(owner),
+                              json=WEEK | dict(calendars=[calendars["Alex"]], query="zahn"))
+    assert search.status_code == 502
+    # The account read used to check for duplicates still needs every event.
+    strict = rust_server.get("/api/calendar/accounts/" + account + "/events", headers=auth(owner),
+                             params=dict(calendar=ALEX, start=WEEK["start"], end=WEEK["end"]))
+    assert strict.status_code == 502
+    assert not google.named("create_event")
+
+
+@MODERN
 def test_nothing_is_asked_that_nobody_looks_at(peer, rust_server):
     google = Google(peer)
     owner, _, service = connected(peer)
@@ -266,10 +305,25 @@ def test_an_ended_sign_in_is_told_once_and_an_outage_is_waited_out(peer, rust_se
     due()
     assert native_worker.calendar_sync(identity) is True
     assert listed()["connection_error"] and "sign_in_ended" not in listed() and notices() == []
+    check = listed()["read_check"]
+    assert check["state"] == "failed" and check["since"] and check["reason"]
     google.fail = None
     assert native_worker.calendar_sync(identity) is False, "an outage is waited out"
 
+    # Neither an outage of the sign-in service nor one refusal that is not about her sign-in ends it: both heal by themselves.
     store.write(valid | dict(expires_at=time.time() - 1))
+    sync = lambda: rust_server.post("/api/calendar/accounts/" + identity + "/sync", headers=auth(owner))
+    for answer, later in ((500, {}), True), ((400, dict(error="invalid_client")), False):
+        peer["refresh_answer"] = answer
+        assert sync().status_code >= 400
+        check = listed()["read_check"]
+        assert check["state"] == "failed" and check["later"] is later, check
+        assert "sign_in_ended" not in listed() and notices() == []
+        del peer["refresh_answer"]
+        sync().raise_for_status()
+        assert listed()["read_check"]["state"] == "ok"
+        store.write(valid | dict(expires_at=time.time() - 1))
+
     peer["reject_refresh"] = True
     run("UPDATE calendar_accounts SET checked_at=now()-interval '2 days',connection_error=''")
     run("DELETE FROM account_sign_ins")
@@ -289,7 +343,8 @@ def test_an_ended_sign_in_is_told_once_and_an_outage_is_waited_out(peer, rust_se
     rust_server.post(path, headers=auth(owner)).raise_for_status()
     ends(rust_server, owner, service["id"], "ready")
     assert "sign_in_ended" not in listed() and notices()[0]["resolved"] is True
-    assert native_worker.calendar_sync(identity) is True
+    assert first_list(rust_server, owner, identity)["count"] == 2
+    assert native_worker.calendar_sync(identity) is False, "the sign-in already refreshed the list"
     assert listed()["connection_error"] == ""
 
 
@@ -467,3 +522,37 @@ def test_a_change_over_lumens_tool_sends_only_what_it_names(peer, rust_server, d
     assert written["state"] == "accepted", written
     assert google.named("update_event") == [dict(
         calendarId=ALEX, eventId="dentist", notificationLevel="NONE", summary="Nachkontrolle")]
+
+
+@MODERN
+def test_calendar_connection_reads_the_list_without_waiting_for_the_app(peer, rust_server):
+    google = Google(peer)
+    owner, _, service = connected(peer)
+    saved = link(rust_server, owner, service)
+    assert saved.status_code == 200
+    check = first_list(rust_server, owner, saved.json()["id"])
+    assert check["count"] == 2 and "Alex" not in str(check)
+    assert len(google.named("list_calendars")) == 1 and not google.periods()
+
+
+@MODERN
+def test_a_later_refusal_or_outage_of_google_shows_in_the_account(peer, rust_server):
+    google = Google(peer)
+    owner, _, service = connected(peer)
+    identity, _ = synced(rust_server, owner, service)
+    path = "/api/calendar/accounts/" + identity
+
+    def listed():
+        rows = rust_server.get("/api/calendar/accounts", headers=auth(owner)).json()
+        return next(a for a in rows if a["id"] == identity)["read_check"]
+
+    # The app reads 401 and 403 as something about itself, so the provider's answer is never passed on as one.
+    for google.fail, status, later in ((401, 502, False), (403, 502, False), (500, 500, True), (429, 429, True)):
+        refused = rust_server.post(path + "/sync", headers=auth(owner))
+        assert refused.status_code == status, refused.text
+        check = listed()
+        assert check["state"] == "failed" and check["later"] is later, check
+        assert (check["reason"] == "Der Dienst antwortet gerade nicht.") is later, check
+        google.fail = None
+        rust_server.post(path + "/sync", headers=auth(owner)).raise_for_status()
+        assert listed()["state"] == "ok", listed()

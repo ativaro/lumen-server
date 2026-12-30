@@ -343,21 +343,34 @@ pub async fn receipt(
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
     let mut tx = Principal::Inbox(&headers).begin(&db).await?;
-    let row: SqlJson<Value> =
-        sqlx::query_scalar("SELECT to_jsonb(o) FROM inbox_mail_operations o WHERE id=$1")
+    let (SqlJson(mut value), overdue): (SqlJson<Value>, bool) = sqlx::query_as(
+        "SELECT to_jsonb(o),state='sending' AND updated<now()-interval '2 minutes'
+         FROM inbox_mail_operations o WHERE id=$1",
+    )
+    .bind(id)
+    .fetch_optional(tx.connection())
+    .await?
+    .ok_or(ApiError(
+        StatusCode::NOT_FOUND,
+        "Nachrichtenaktion nicht gefunden.",
+    ))?;
+    if overdue {
+        const DETAIL: &str = "Ausführung unklar. Bitte das Postfach neu laden.";
+        value["state"] = json!("uncertain");
+        value["detail"] = json!(DETAIL);
+        tx.record_if_possible(async |tx| {
+            sqlx::query(
+                "UPDATE inbox_mail_operations SET state='uncertain',detail=$2,updated=now()
+                 WHERE id=$1 AND state='sending' AND updated<now()-interval '2 minutes'",
+            )
             .bind(id)
-            .fetch_optional(tx.connection())
-            .await?
-            .ok_or(ApiError(
-                StatusCode::NOT_FOUND,
-                "Nachrichtenaktion nicht gefunden.",
-            ))?;
-    let value = if row.0["state"] == "sending" {
-        let updated:Option<SqlJson<Value>>=sqlx::query_scalar("UPDATE inbox_mail_operations SET state='uncertain',detail='Ausführung unklar. Bitte das Postfach neu laden.',updated=now() WHERE id=$1 AND updated<now()-interval '2 minutes' RETURNING to_jsonb(inbox_mail_operations)").bind(id).fetch_optional(tx.connection()).await?;
-        updated.unwrap_or(row).0
-    } else {
-        row.0
-    };
+            .bind(DETAIL)
+            .execute(tx.connection())
+            .await?;
+            Ok(())
+        })
+        .await?;
+    }
     tx.commit().await?;
     Ok(Json(public(value)))
 }

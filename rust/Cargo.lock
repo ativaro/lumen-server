@@ -2200,6 +2200,7 @@ dependencies = [
  "lumen-outpost",
  "lumen-persona",
  "lumen-sentence-encoder",
+ "lumen-ssh-host-key",
  "mail-parser",
  "md-5",
  "moxcms",
@@ -2316,6 +2317,14 @@ version = "0.1.0"
 dependencies = [
  "ort",
  "tokenizers",
+]
+
+[[package]]
+name = "lumen-ssh-host-key"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "ring",
 ]
 
 [[package]]

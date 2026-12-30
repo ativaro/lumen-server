@@ -142,7 +142,8 @@ def test_without_livekit_there_are_no_meetings(people):
     anna, ben, _ = people
     chat = group(anna, ben)
     assert ok(anna.client.get(MEETINGS)) == dict(on=False, meetings=[])
-    for response in (start(anna, chat), invited("x.y"), enter("x.y"), report(str(uuid.uuid4()))):
+    check = anna.client.post(f"{MEETINGS}/check")
+    for response in (start(anna, chat), invited("x.y"), enter("x.y"), report(str(uuid.uuid4())), check):
         assert response.status_code == 404 and "nicht eingerichtet" in response.json()["detail"], response.text
     with connection() as db:
         assert db.execute("SELECT count(*) AS n FROM chat_meetings WHERE chat_id=%s", (chat,)).fetchone()["n"] == 0
@@ -215,7 +216,7 @@ def test_who_invited_or_manages_the_group_hosts(livekit, people):
     pair = ok(anna.client.post(CHATS, json=dict(person=ben.id)))["id"]
     livekit.status = 200
     theirs = ok(start(ben, pair))["id"]
-    assert notices(anna, theirs)[0]["title"] == "Ben hat eine Besprechung gestartet"
+    assert notices(anna, theirs)[0]["title"] == "Ben ruft an"
     assert meetings(anna)[theirs]["host"] is False
     assert act(anna, theirs, "end").status_code == 403
     assert ok(act(ben, theirs, "end")) == dict(id=theirs, closed=True)
@@ -351,13 +352,14 @@ def test_the_page_brings_livekit_only_with_a_meeting_and_has_english_texts():
     root = Path(__file__).resolve().parents[1]
     english = json.loads((root / "web/src/en.json").read_text())
     sources = {path.name: path.read_text() for path in (root / "web/src").glob("*.ts*")}
-    page = "".join(sources[name] for name in ("chat-meetings.tsx", "meeting.tsx", "meeting-guest.tsx", "meeting-record.ts"))
+    page = "".join(sources[name] for name in ("chat-meetings.tsx", "meeting.tsx", "meeting-guest.tsx", "meeting-devices.tsx", "meeting-record.ts"))
     used = {m[1] for m in re.finditer(r'(?:\btr|\bsay)\(\s*"((?:[^"\\]|\\.)*)"', page)}
     assert used and not sorted(used - set(english))
     details = set(re.findall(r'ApiError\(\s*StatusCode::\w+,\s*"([^"]+)"', (root / "rust/src/chat_meetings.rs").read_text()))
     assert details and not sorted(details - set(english))
-    # Only the meeting itself (and its recording) knows LiveKit's library, and nobody loads it before a meeting is opened.
-    assert sorted(name for name, text in sources.items() if 'from "livekit-client"' in text) == ["meeting-record.ts", "meeting.tsx"]
+    # Only the meeting itself (including devices and recording) knows LiveKit's library, and nobody loads it before a meeting is opened.
+    assert sorted(name for name, text in sources.items() if 'from "livekit-client"' in text) == ["meeting-devices.tsx", "meeting-record.ts", "meeting.tsx"]
+    assert [name for name, text in sources.items() if '"./meeting-devices"' in text] == ["meeting.tsx"]
     assert [name for name, text in sources.items() if '"./meeting-record"' in text] == ["meeting.tsx"]
     assert not [name for name, text in sources.items() if re.search(r'^import [^\n]*"\./meeting"', text, re.M)]
 
@@ -379,16 +381,30 @@ def mitteilung(who, meeting):
                           (who.id, f"meeting:{meeting}")).fetchone()
 
 
-def test_a_meeting_that_begins_at_once_rings_until_she_answers(livekit, people):
+def pair(one, other):
+    """The chat of the two."""
+    return ok(one.client.post(CHATS, json=dict(person=other.id)))["id"]
+
+
+@pytest.mark.parametrize("direct", [False, True])
+def test_a_meeting_that_begins_at_once_rings_until_she_answers(livekit, direct, people):
     anna, ben, cleo = people
     for who in (ben, cleo):
         delivery(who)
-    chat = group(anna, ben, cleo)
+    chat = pair(anna, ben) if direct else group(anna, ben, cleo)
     after = cursor(ben)
     before = int(time.time())
     meeting = ok(start(anna, chat))["id"]
     ring = ringing(ben, meeting)
-    assert (ring["from"], ring["group"]) == ("Anna", "Gartenhaus") and 40 <= ring["seconds"] <= 45
+    assert ring["from"] == "Anna" and 40 <= ring["seconds"] <= 45
+    if direct:
+        assert set(ring) == {"from", "quiet", "seconds"} and ring["quiet"] is False
+    else:
+        assert ring["group"] == "Gartenhaus"
+        assert notices(ben, meeting)[0]["title"] == "Besprechung in „Gartenhaus“ gestartet"
+    # „Annehmen“ opens the chat on its way into the room: reading it leaves the call ringing, which it looks for.
+    ok(ben.client.post(f"{CHATS}/{chat}/read", json=dict(seq=10**12)))
+    assert ringing(ben, meeting)
     assert ringing(anna, meeting) is None, "nobody rings themselves"
     notice = mitteilung(ben, meeting)
 
@@ -404,10 +420,14 @@ def test_a_meeting_that_begins_at_once_rings_until_she_answers(livekit, people):
     assert notice["origin"] == dict(kind="chat", id=chat, meeting=meeting)
     assert notice["push_mode"] == "immediate", "a call goes to the phone at once"
 
-    # "Später": her ringing ends and her pages hear it; the Mitteilung stays open and the others still ring.
+    # "Später": her ringing ends and her pages hear it; the Mitteilung stays open and others still ring.
+    other, second = chat, meeting
+    if direct:
+        other = pair(anna, cleo)
+        second = ok(start(anna, other))["id"]
     after = cursor(ben)
     ok(act(ben, meeting, "later"))
-    assert ringing(ben, meeting) is None and ringing(cleo, meeting)
+    assert ringing(ben, meeting) is None and ringing(cleo, second)
     assert (mitteilung(ben, meeting)["read"], mitteilung(ben, meeting)["resolved"]) == (True, False)
     assert chat in changed(ben, after)
     ok(act(ben, meeting, "later"))
@@ -416,8 +436,8 @@ def test_a_meeting_that_begins_at_once_rings_until_she_answers(livekit, people):
 
     # Joining answers too.
     after = cursor(cleo)
-    ok(act(cleo, meeting, "join"))
-    assert ringing(cleo, meeting) is None and chat in changed(cleo, after)
+    ok(act(cleo, second, "join"))
+    assert ringing(cleo, second) is None and other in changed(cleo, after)
 
 
 def test_a_call_nobody_took_stays_as_a_missed_one(livekit, people):
@@ -428,29 +448,50 @@ def test_a_call_nobody_took_stays_as_a_missed_one(livekit, people):
     meeting = ok(start(anna, chat))["id"]
     ok(act(ben, meeting, "later"))
     ok(act(anna, meeting, "end"))
-    # "Später" was an answer: settled as before. Cleo gave none: hers stays unread and rings no more.
+    # "Später" was an answer: settled as before. Cleo gave none: hers stays unread.
     assert (mitteilung(ben, meeting)["read"], mitteilung(ben, meeting)["resolved"]) == (True, True)
     row = next(row for row in ok(cleo.client.get("/api/notifications"))["items"] if row["origin"].get("meeting") == meeting)
-    assert (row["title"], row["read"], row["resolved"], row["origin"]["ring_left"]) == (
-        "Besprechung in „Gartenhaus“ verpasst", False, False, 0)
+    assert (row["title"], row["read"], row["resolved"]) == ("Besprechung in „Gartenhaus“ verpasst", False, False)
+    assert row["origin"]["ring_left"] == 0
     assert datetime.fromisoformat(row["origin"]["ring"].replace("Z", "+00:00")) <= datetime.now(timezone.utc)
-    # Between two people it names who called.
-    pair = ok(anna.client.post(CHATS, json=dict(person=ben.id)))["id"]
-    meeting = ok(start(anna, pair))["id"]
-    ok(act(anna, meeting, "end"))
-    assert [n["title"] for n in notices(ben, meeting)] == ["Verpasste Besprechung von Anna"]
 
 
-def test_what_does_not_ring(livekit, people):
-    anna, ben, cleo = people
+def test_the_phone_names_the_caller_before_and_after_a_missed_call(livekit, people):
+    anna, ben, _ = people
     delivery(ben)
-    chat = group(anna, ben, cleo)
-    ok(cleo.client.post(f"{CHATS}/{chat}/mute", json=dict(muted=True)))
-    # Muted: no Mitteilung at all.
+    meeting = ok(start(anna, pair(anna, ben)))["id"]
+
+    def title():
+        headers = {"User-Agent": "Lumen CFNetwork", "Accept-Language": "en"}
+        return next(row["title"] for row in ok(ben.client.get("/api/notifications", headers=headers))["items"]
+                    if row["origin"].get("meeting") == meeting)
+
+    assert title() == "Anna is calling"
+    ok(act(anna, meeting, "end"))
+    assert title() == "Missed call from Anna"
+    assert [n["title"] for n in notices(ben, meeting)] == ["Verpasster Anruf von Anna"]
+    row = next(row for row in ok(ben.client.get("/api/notifications"))["items"] if row["origin"].get("meeting") == meeting)
+    assert row["origin"]["ring_left"] == 0
+    assert datetime.fromisoformat(row["origin"]["ring"].replace("Z", "+00:00")) <= datetime.now(timezone.utc)
+
+
+@pytest.mark.parametrize("direct", [False, True])
+def test_what_does_not_ring(livekit, direct, people):
+    anna, ben, cleo = people
+    from test_chat import mute
+    delivery(ben)
+    chat = pair(anna, ben) if direct else group(anna, ben, cleo)
+    muted = ben if direct else cleo
+    ok(mute(muted, chat))
     meeting = ok(start(anna, chat))["id"]
-    assert ringing(cleo, meeting) is None and mitteilung(cleo, meeting) is None
+    assert ringing(muted, meeting) is None and mitteilung(muted, meeting) is None
+    if not direct:
+        assert ringing(ben, meeting)
+    ok(act(anna, meeting, "end"))
+    ok(mute(muted, chat, False))
 
     # Older than the ringing time.
+    meeting = ok(start(anna, chat))["id"]
     assert ringing(ben, meeting)
     with connection() as db:
         db.execute("UPDATE notifications SET origin=jsonb_set(origin,'{ring}',to_jsonb(now()-interval '1 second')) "
@@ -470,38 +511,152 @@ def test_what_does_not_ring(livekit, people):
     assert ringing(ben, meeting) is None
     ok(act(anna, meeting, "end"))
 
-    # Her quiet time: told, not rung.
+    # Her quiet time: nothing rings her (no end of a ringing is written, which phone, desktop and browser ring from).
+    # Her open page shows the call without a sound, as long as it would have rung.
     hour = datetime.now(timezone.utc).hour
     delivery(ben, quiet=(hour, (hour + 2) % 24))
     meeting = ok(start(anna, chat))["id"]
-    assert ringing(ben, meeting) is None and "ring" not in mitteilung(ben, meeting)["origin"]
+    ring = ringing(ben, meeting)
+    if direct:
+        assert ring["quiet"] is True and 40 <= ring["seconds"] <= 45
+    else:
+        assert ring is None
+    assert "ring" not in mitteilung(ben, meeting)["origin"]
+    with connection() as db:
+        db.execute("UPDATE chat_meetings SET created=now()-interval '1 minute' WHERE id=%s", (meeting,))
+    assert ringing(ben, meeting) is None
     ok(act(anna, meeting, "end"))
 
-    # A set meeting is an invitation, not a call; a chat of two has no group name.
+    # A set meeting is an invitation, not a call.
     delivery(ben)
     later = (datetime.now(timezone.utc) + timedelta(days=1)).isoformat()
     planned = ok(start(anna, chat, starts=later))["id"]
     assert ringing(ben, planned) is None and "ring" not in mitteilung(ben, planned)["origin"]
-    pair = ok(anna.client.post(CHATS, json=dict(person=ben.id)))["id"]
-    theirs = ok(start(anna, pair))["id"]
-    assert ringing(ben, theirs)["group"] is None
-    # "Später" only for a member.
-    assert act(cleo, theirs, "later").status_code == 404
+
+    if direct:
+        # "Später" only for a member.
+        assert act(cleo, ok(start(anna, chat))["id"], "later").status_code == 404
 
 
-def test_a_quiet_time_she_allowed_stops_the_ringing_except_for_chats_let_through(livekit):
+def calling(who, meeting):
+    return meetings(who)[meeting]["call"]
+
+
+def note(chat):
+    """Whom the note of the chat's last ended meeting says it was about."""
+    with connection() as db:
+        return db.execute("SELECT about::text AS about FROM chat_messages WHERE chat_id=%s AND note='meeting' "
+                          "ORDER BY seq DESC LIMIT 1", (chat,)).fetchone()["about"]
+
+
+def test_who_calls_reads_whether_it_rings_and_what_the_other_said(livekit, people):
+    anna, ben, cleo = people
+    delivery(ben)
+    chat = pair(anna, ben)
+    meeting = ok(start(anna, chat))["id"]
+    call = calling(anna, meeting)
+    assert set(call) == {"name", "seconds", "answered"} and (call["name"], call["answered"]) == ("Ben", None)
+    assert 40 <= call["seconds"] <= 45
+    assert calling(ben, meeting) is None, "only for who called"
+    # Stopping the ringing alone (the way into the room, "Später", the iPhone's two buttons) declines nothing.
+    ok(act(ben, meeting, "later"))
+    assert calling(anna, meeting)["answered"] is None
+    before = cursor(anna)
+    ok(act(ben, meeting, "later", declined=True))
+    assert calling(anna, meeting)["answered"] is False and chat in changed(anna, before)
+    assert ringing(ben, meeting) is None
+    # She takes it after all; a late "no" of another page takes that not back.
+    before = cursor(anna)
+    ok(act(ben, meeting, "join"))
+    assert calling(anna, meeting)["answered"] is True and chat in changed(anna, before)
+    ok(act(ben, meeting, "later", declined=True))
+    assert calling(anna, meeting)["answered"] is True
+    ok(act(anna, meeting, "end"))
+
+    # Her quiet time is hers: who calls reads the same as ever, and then that nobody took it.
+    hour = datetime.now(timezone.utc).hour
+    delivery(ben, quiet=(hour, (hour + 2) % 24))
+    meeting = ok(start(anna, chat))["id"]
+    assert ringing(ben, meeting)["quiet"] and 40 <= calling(anna, meeting)["seconds"] <= 45
+    with connection() as db:
+        db.execute("UPDATE chat_meetings SET created=now()-interval '1 minute' WHERE id=%s", (meeting,))
+    assert calling(anna, meeting)["seconds"] <= 0
+
+    # A group has no caller status, and a "no" says nothing there.
+    room = group(anna, ben, cleo)
+    meeting = ok(start(anna, room))["id"]
+    ok(act(ben, meeting, "later", declined=True))
+    assert calling(anna, meeting) is None
+    with connection() as db:
+        assert db.execute("SELECT count(*) AS n FROM meeting_answers WHERE meeting_id=%s", (meeting,)).fetchone()["n"] == 0
+
+
+def test_a_call_that_was_not_taken_stands_in_the_chat(livekit, people):
+    anna, ben, cleo = people
+    delivery(ben)
+    chat = pair(anna, ben)
+    # Hung up before anybody answered, and declined: the note is about who did not take it.
+    for answer in ((), (("later", dict(declined=True)),)):
+        meeting = ok(start(anna, chat))["id"]
+        for what, body in answer:
+            ok(act(ben, meeting, what, **body))
+        ok(act(anna, meeting, "end"))
+        assert note(chat) == ben.id, answer
+    # LiveKit's report of an empty room ends it on the server's own connection, and says the same.
+    meeting = ok(start(anna, chat))["id"]
+    assert report(meeting).status_code == 200
+    assert note(chat) == ben.id
+    meeting = ok(start(anna, chat))["id"]
+    ok(act(ben, meeting, "join"))
+    assert report(meeting).status_code == 200
+    assert note(chat) is None, "taken: the note of a meeting that ended"
+    # A group and a meeting set for a time keep that note.
+    room = group(anna, ben, cleo)
+    ok(act(anna, ok(start(anna, room))["id"], "end"))
+    assert note(room) is None
+    planned = ok(start(anna, chat, starts=(datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()))["id"]
+    begun(planned, 5)
+    ok(act(anna, planned, "end"))
+    assert note(chat) is None
+
+
+def test_only_the_administration_tries_sound_and_picture(livekit, people):
+    anna, ben, _ = people
+    assert anna.client.post(f"{MEETINGS}/check").status_code == 403
+    with connection() as db:
+        db.execute("UPDATE users SET admin=true WHERE id=%s", (anna.id,))
+    entry = ok(anna.client.post(f"{MEETINGS}/check"))
+    token = claims(entry["token"])
+    assert entry["url"] == PUBLIC and token["sub"] == anna.id and token["video"]["roomJoin"]
+    room = token["video"]["room"]
+    assert room.startswith("lumen-") and claims(ok(anna.client.post(f"{MEETINGS}/check"))["token"])["video"]["room"] != room
+    # It is no meeting: nothing is written, and the report of its end finds none.
+    meeting = str(uuid.UUID(room.removeprefix("lumen-")))
+    with connection() as db:
+        assert db.execute("SELECT count(*) AS n FROM chat_meetings WHERE id=%s", (meeting,)).fetchone()["n"] == 0
+    assert report(meeting).status_code == 200
+
+
+@pytest.mark.parametrize("direct", [False, True])
+def test_a_quiet_time_she_allowed_stops_the_ringing_except_for_chats_let_through(livekit, direct):
     from test_chat_lumen import person as with_account  # her account, for the run that asks for the quiet time
     from test_quiet import quiet  # here: test_quiet imports, over the devices tests, from this file
-    anna, ben = with_account("Anna"), with_account("Ben")
+    anna, ben, cleo = with_account("Anna"), with_account("Ben"), with_account("Cleo")
     delivery(ben)
-    through, held = group(anna, ben, name="Umzug"), group(anna, ben, name="Kantine")
+    if direct:
+        through, held = pair(anna, ben), pair(cleo, ben)
+    else:
+        through, held = group(anna, ben, name="Umzug"), group(anna, ben, name="Kantine")
     task = running_task(ben.account, tools_enabled=True)
     quiet(task, ruhe_durch=[through])
     step, = steps(ben, task)
     decide(ben, step)
-    for chat, rings in ((held, False), (through, True)):
-        meeting = ok(start(anna, chat))["id"]
-        assert bool(ringing(ben, meeting)) is rings
+    for who, chat, rings in ((cleo if direct else anna, held, False), (anna, through, True)):
+        meeting = ok(start(who, chat))["id"]
+        if direct:
+            assert ringing(ben, meeting)["quiet"] is not rings
+        else:
+            assert bool(ringing(ben, meeting)) is rings
         assert ("ring" in mitteilung(ben, meeting)["origin"]) is rings
 
 

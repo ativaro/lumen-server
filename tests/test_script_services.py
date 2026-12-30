@@ -17,6 +17,7 @@ from test_desktop_programs import computer as desktop, connect, desk
 from test_own_computer import computer as computer
 from test_rust_api import rust_server as rust_server  # noqa: F401
 from test_rust_mcp_questions import MESSAGE, ORDER, asking
+from test_rust_mcp_watch import LIMIT, limited, refusal_receipt
 from test_rust_mcp_watch import peer as peer  # noqa: F401
 from test_rust_subtask import only_part
 from test_rust_task_rerun import header_connection
@@ -97,6 +98,61 @@ def hooked(peer, answer):
         return True
 
     peer["question"] = hook
+
+
+@pytest.mark.parametrize("http_status", [400, 403])
+def test_a_script_can_correct_a_call_after_reading_the_service_refusal(service, http_status):
+    from test_content_origin import run_foreign
+    foreign = []
+
+    def before_reply():
+        foreign.append(run_foreign(dict(id=identity)))
+
+    seen = limited(service.peer, http_status, before_reply)
+    service.state.moves = [service.script("""
+print(call(R, limit=200)["error"])
+print(call(R, limit=50)["content"][0]["text"])
+""")]
+    identity = submit(service.client, "Lies", tools=True)
+    work()
+    completed(identity)
+    assert output(service.state).splitlines()[:2] == [LIMIT, "Accepted"], output(service.state)
+    protocol = "2026-07-28" if service.peer["mode"] == "modern" else "2025-11-25"
+    assert seen == [(200, protocol), (50, protocol)]
+    # The first refusal already counts before the successful answer can count.
+    assert foreign == [False, True]
+    refusal_receipt(row(identity))
+    assert [r["state"] for r in service.calls(identity, "read_state")] == ["failed", "completed"]
+
+
+@handshake
+@pytest.mark.parametrize("refusal", [404, -32602], ids=["http", "rpc"])
+def test_a_script_asks_a_service_that_takes_the_handshake_nothing_new_first(service, refusal):
+    """A service of the older protocol may answer the newer discovery with anything."""
+    asked = []
+
+    def hook(handler, value):
+        if value.get("method") != "server/discover":
+            return False
+        # The engine asks this itself; only the client that scripts call through is meant here.
+        if value["params"]["_meta"]["io.modelcontextprotocol/clientInfo"]["name"] == "Lumen":
+            asked.append(value)
+        if refusal < 0:
+            handler.reply(200, {"jsonrpc": "2.0", "id": value["id"], "error": {"code": refusal, "message": "no"}})
+        else:
+            handler.reply(refusal, {})
+        return True
+
+    service.peer["question"] = hook
+    service.state.moves = [service.script("""
+for attempt in (1, 2):
+    print(call(R, limit=2))
+""")]
+    identity = submit(service.client, "Alt", tools=True)
+    work()
+    completed(identity)
+    assert output(service.state).count("Read synthetic state") == 2, output(service.state)
+    assert not asked, asked
 
 
 @handshake

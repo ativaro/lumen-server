@@ -21,6 +21,7 @@ pub(crate) fn hide_sources(row: &mut Value) {
             .get_mut("engine_trace")
             .and_then(Value::as_object_mut)
         {
+            trace.remove("check");
             trace.remove("source_start");
             trace.remove("code_wait");
             trace.remove("delivery");
@@ -354,7 +355,7 @@ pub(crate) async fn selected_rows(
     };
     let waits = waits_for_part!("t");
     let query = format!(
-        "SELECT t.id,{fields}||{provider}||jsonb_build_object('routine_name',r.name,'routine_enabled',r.enabled AND r.ended IS NULL,'routine_ended',r.ended IS NOT NULL,'current_routine_revision',r.revision,'lumens_text',lumen_wrote_text(t),'waits_for_part',{waits},'waits_for_service',t.state='waiting_approval' AND EXISTS(SELECT 1 FROM service_calls sc JOIN service_access sa ON sa.id=sc.service_id AND NOT sa.revoked WHERE sc.task_id=t.id AND sc.state='pending' AND sc.expires>clock_timestamp() AND sc.user_id=lumen_uid()),'can_delete',t.kind='assistant' AND NOT lumen_awaited(t) AND t.actor_id=lumen_uid() AND (t.data_owner).user_id=lumen_uid() AND (t.data_owner).project_id IS NULL AND NOT EXISTS(SELECT 1 FROM tasks other WHERE other.conversation_id=t.conversation_id AND (other.actor_id<>lumen_uid() OR other.data_owner<>t.data_owner)),'can_write',lumen_data_role(t.data_owner) IN ('manager','editor'),'can_control',NOT s.bound AND lumen_data_role(t.data_owner) IN ('manager','editor') AND NOT (t.kind IN ('radio_script','meeting_summary') AND t.state IN ('paused','completed','failed','cancelled','interrupted')),'conversation_title',root.title,'project_context',CASE WHEN pc.task_id IS NULL THEN NULL ELSE jsonb_build_object('id',pc.project_id,'revision',pc.project_revision,'title',pc.metadata->>'title','purpose',coalesce(pc.metadata->>'purpose','conversation')) || CASE WHEN pc.metadata->>'format' IS NULL THEN '{{}}'::jsonb ELSE jsonb_build_object('format',pc.metadata->'format','length',pc.metadata->'length') END END{parts}) FROM unnest($1::uuid[],$2::boolean[]) AS s(id,bound) JOIN tasks t ON t.id=s.id LEFT JOIN tasks root ON root.id=t.conversation_id AND root.data_owner=t.data_owner LEFT JOIN routines r ON r.id=t.routine_id LEFT JOIN project_chat_contexts pc ON pc.task_id=t.id WHERE NOT t.conversation_deleted"
+        "SELECT t.id,{fields}||{provider}||CASE WHEN t.actor_id=lumen_uid() AND t.engine_trace ? 'check' THEN jsonb_build_object('check',t.engine_trace->'check') ELSE '{{}}'::jsonb END||jsonb_build_object('routine_name',r.name,'routine_enabled',r.enabled AND r.ended IS NULL,'routine_ended',r.ended IS NOT NULL,'current_routine_revision',r.revision,'lumens_text',lumen_wrote_text(t),'waits_for_part',{waits},'waits_for_service',t.state='waiting_approval' AND EXISTS(SELECT 1 FROM service_calls sc JOIN service_access sa ON sa.id=sc.service_id AND NOT sa.revoked WHERE sc.task_id=t.id AND sc.state='pending' AND sc.expires>clock_timestamp() AND sc.user_id=lumen_uid()),'can_delete',t.kind='assistant' AND NOT lumen_awaited(t) AND t.actor_id=lumen_uid() AND (t.data_owner).user_id=lumen_uid() AND (t.data_owner).project_id IS NULL AND NOT EXISTS(SELECT 1 FROM tasks other WHERE other.conversation_id=t.conversation_id AND (other.actor_id<>lumen_uid() OR other.data_owner<>t.data_owner)),'can_write',lumen_data_role(t.data_owner) IN ('manager','editor'),'can_control',NOT s.bound AND lumen_data_role(t.data_owner) IN ('manager','editor') AND NOT (t.kind IN ('radio_script','meeting_summary') AND t.state IN ('paused','completed','failed','cancelled','interrupted')),'conversation_title',root.title,'project_context',CASE WHEN pc.task_id IS NULL THEN NULL ELSE jsonb_build_object('id',pc.project_id,'revision',pc.project_revision,'title',pc.metadata->>'title','purpose',coalesce(pc.metadata->>'purpose','conversation')) || CASE WHEN pc.metadata->>'format' IS NULL THEN '{{}}'::jsonb ELSE jsonb_build_object('format',pc.metadata->'format','length',pc.metadata->'length') END END{parts}) FROM unnest($1::uuid[],$2::boolean[]) AS s(id,bound) JOIN tasks t ON t.id=s.id LEFT JOIN tasks root ON root.id=t.conversation_id AND root.data_owner=t.data_owner LEFT JOIN routines r ON r.id=t.routine_id LEFT JOIN project_chat_contexts pc ON pc.task_id=t.id WHERE NOT t.conversation_deleted"
     );
     let mut rows = sqlx::query_as::<_, (Uuid, Json<Value>)>(sqlx::AssertSqlSafe(query))
         .bind(ids)
@@ -376,10 +377,18 @@ pub(crate) async fn selected_rows(
             .collect();
         crate::code_runtime::history::present_turns(tx, snapshots).await?;
     }
+    let (en, zone) = if rows.iter().any(|(_, row)| row.0["check"].is_object()) {
+        crate::look::reader(tx).await?
+    } else {
+        (false, jiff::tz::TimeZone::UTC)
+    };
     Ok(rows
         .into_iter()
         .map(|(id, row)| {
             let mut value = crate::file_read::public(row.0);
+            if value["check"].is_object() {
+                crate::look::show(tx, &mut value, en, &zone);
+            }
             if let Some(fields) = value.as_object_mut() {
                 fields.remove("photo_background");
             }

@@ -1000,6 +1000,10 @@ pub fn router(database: Database) -> Router {
             axum::routing::post(crate::chat_meetings::start),
         )
         .route(
+            "/api/meetings/check",
+            axum::routing::post(crate::chat_meetings::check),
+        )
+        .route(
             "/api/meetings/{meeting}/join",
             axum::routing::post(crate::chat_meetings::join),
         )
@@ -1768,6 +1772,12 @@ pub fn router(database: Database) -> Router {
         .route(
             "/api/inbox/task-automations",
             axum::routing::post(crate::inbox_rules::task_plan),
+        )
+        .route(
+            "/api/inbox/read-checks/{store}/{id}",
+            get(crate::account_read::status)
+                .post(crate::account_read::status)
+                .head(not_allowed),
         )
         .route(
             "/api/inbox/preferences",

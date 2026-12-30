@@ -525,7 +525,7 @@ async fn inventory(input: impl AsyncBufRead + Unpin) -> Result<Inventory> {
     );
     dump.finish().context("Zuordnung")
 }
-impl S3<'_> {
+impl ResticRepo<'_> {
     pub(super) async fn inventory(&self, id: &str) -> Result<Inventory> {
         let mut dump = self
             .command(&["dump", id, "/database.dump"])
@@ -953,7 +953,7 @@ disk	f
                 .unwrap();
         }
         std::fs::write(rt.root.join("dump.copy"), COPY).unwrap();
-        let repo = S3::new(&rt, &sheet).unwrap();
+        let repo = ResticRepo::new(&rt, &sheet).unwrap();
         let mut proven = BTreeMap::new();
         // The second night sees the same file, the third one a changed file.
         for changed in [1, 1, 2] {
@@ -1014,7 +1014,7 @@ disk	f
         })
         .concat();
         std::fs::write(rt.root.join("listing"), listing).unwrap();
-        let repo = S3::new(&rt, &sheet).unwrap();
+        let repo = ResticRepo::new(&rt, &sheet).unwrap();
         let (missing, _) = repo
             .compare(
                 repo.inventory("db").await.unwrap(),

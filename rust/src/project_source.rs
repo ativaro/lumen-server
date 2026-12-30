@@ -64,7 +64,7 @@ pub(crate) async fn hold(
     }
     project_sources::require(tx, &source.kind, source.id).await?;
     let query = match source.kind.as_str() {
-        "file" => "SELECT to_jsonb(f) FROM files f WHERE id=$1 AND NOT trashed",
+        "file" => "SELECT to_jsonb(f)-'taken' FROM files f WHERE id=$1 AND NOT trashed",
         "note" => {
             "SELECT jsonb_build_object('id',id,'title',title,'revision',revision,'ai_allowed',ai_allowed) FROM documents WHERE id=$1 AND kind='note' AND NOT deleted"
         }

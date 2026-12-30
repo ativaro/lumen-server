@@ -144,10 +144,10 @@ pub async fn receive(
         .filter(|v| (32..=200).contains(&v.len()))
         .ok_or(KEY)?;
     let id: Uuid = id.parse().map_err(|_| KEY)?;
-    let mut tx = db.routine_event(id, token).await.map_err(|e| match e {
-        crate::access::Error::Database => ApiError::from(e),
-        _ => KEY,
-    })?;
+    let mut tx = db
+        .routine_event(id, token)
+        .await
+        .map_err(|error| error.or_denied(KEY))?;
     let parsed = match parse(&body) {
         Ok(parsed) => parsed,
         Err(error) => {

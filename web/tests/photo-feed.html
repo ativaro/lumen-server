@@ -2,6 +2,7 @@
 import React,{useRef,useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import {textsReady} from '../src/i18n.tsx';
+import { PhotoPicker } from "../src/photo-material.tsx";
 import Photos from '../src/photos.tsx';
 import '../src/style.css';import '../src/appearance.css';import '../src/panorama.css';
 await textsReady;
@@ -15,12 +16,13 @@ const pause=(key,response)=>new Promise(resolve=>{held[key]=status=>resolve(stat
 window.__feed={get pending(){return Object.keys(held);},release(key,status){const done=held[key];delete held[key];done?.(status);},deny(status){denied=status;},lose(status){lost=status;}};
 // More than one page per month, and months that can go away: what a month jump leaves behind.
 const jumpFiles=[['2025-07',5],['2025-06',1],['2025-05',2],['2025-04',140],['2019-08',70]].flatMap(([month,count])=>Array(count).fill(month)).map((month,i)=>({...photo(String(i)),display_time:month+'-14T10:00:00'}));
-window.__feed.reads=[];window.__feed.remove=month=>{for(let i=jumpFiles.length-1;i>=0;i--)if(jumpFiles[i].display_time.startsWith(month))jumpFiles.splice(i,1);};
+window.__feed.search={warmed:false,retries:[]};window.__feed.reads=[];window.__feed.remove=month=>{for(let i=jumpFiles.length-1;i>=0;i--)if(jumpFiles[i].display_time.startsWith(month))jumpFiles.splice(i,1);};
 window.fetch=async(input,options={})=>{
  if(options.signal?.aborted)throw new DOMException('Aborted','AbortError');
  const u=new URL(input,location.origin),p=u.pathname;
  if(/\/(thumbnail|preview)$/.test(p))return nativeFetch(input,options);
  if(mode==='months' && p.endsWith('/variants'))return Response.json([]);
+ if(p==='/api/photos/timeline')return Response.json({today:'2026-10-24',years:[{year:2025,count:1,cover_id:'2'}],memory:{count:1,cover_id:'2'},undated:0,next_cursor:null});
  if(p==='/api/photos/settings')return Response.json({enabled:true,available:true,supported_mimes:['image/jpeg','image/png','image/webp','image/heic','image/heif'],libraries:[]});
  if(denied)return Response.json({detail:'Access revoked'},{status:denied});
  if(lost===404&&['/api/photos/1','/api/photos'].includes(p)&&mode==='feed')return Response.json({detail:'Photo is gone'},{status:404});
@@ -50,6 +52,24 @@ window.fetch=async(input,options={})=>{
   if(p!=='/api/photos')return Response.json(rows[Number(p.split('/').pop())]);
   return Response.json({months,items:u.searchParams.has('before')?rows.slice(0,18):rows.slice(index*9),previous_cursor:index?String(index*9):null,next_cursor:null,processor_ready:true});
  }
+ if(mode==='search'||mode==='picker'){
+  const state=window.__feed.search, first={...photo('1'),version:7,ready:false,match:'words'};
+  const video={...photo('2'),mime:'video/mp4',ready:false,match:'words'};
+  const sense={searched:2,of:3,read:1,state:'partial'};
+  if(p!=='/api/photos')return Response.json(p.endsWith('/1')?first:video);
+  if(u.searchParams.has('warm')){state.warmed=true;return Response.json({});}
+  if(!u.searchParams.get('q'))return Response.json({items:[],next_cursor:null,processor_ready:true});
+  window.__feed.reads.push(u.search);
+  if(u.searchParams.get('q')==='fertig')return Response.json({items:[{...photo('4'),ready:false,match:'sense'}],next_cursor:null,processor_ready:true,sense:{searched:3,of:3,read:3,state:'ready'}});
+  if(mode==='picker'){
+   const more=u.searchParams.has('after');
+   return Response.json({items:(more?['3']:['1','2']).map(id=>({...photo(id),ready:false})),next_cursor:more?null:'2',processor_ready:true});
+  }
+  if(!u.searchParams.has('after'))return Response.json({items:[first,video],next_cursor:'2',processor_ready:true});
+  state.retries.push(performance.now());
+  if(state.retries.length===1)return Response.json({items:[],next_cursor:'2',processor_ready:true,sense:{...sense,state:'starting'}});
+  return Response.json({items:[{...first,match:'part'},{...photo('3'),ready:false,match:'sense'}],next_cursor:null,processor_ready:true,sense});
+ }
  if(p==='/api/photos'){
   if(u.searchParams.get('favorites')==='true')return Response.json({items:[photo('favorite')],next_cursor:null,processor_ready:true});
   const data={items:(u.searchParams.has('after')?['3','4']:['1','2']).map(photo),next_cursor:u.searchParams.has('after')?null:'2',processor_ready:true};
@@ -62,7 +82,7 @@ function Harness(){
  const [version,setVersion]=useState(0),[arrived,setArrived]=useState(0);
  window.__feed.arrive=()=>setArrived(n=>n+1);
  const navigation=useRef({scope:mode.startsWith('covers')?'collections':mode.startsWith('places')?'places':'library',album:null,place:null,discovery:null,q:'',query:'',detailMode:false,loaded:4,scrollY:0});
- return h(React.Fragment,null,mode!=='months'&&h('button',{onClick:()=>{revision++;setVersion(revision);}},'Fixture: reload'),h(Photos,{user:'synthetic',canCreate:true,navigation,serverRevision:version+arrived,accessRevision:version,openDrive:()=>{},openTask:()=>{},openProject:()=>{}}));
+ return h(React.Fragment,null,mode!=='months'&&h('button',{onClick:()=>{revision++;setVersion(revision);}},'Fixture: reload'),h(Photos,{user:'synthetic',canCreate:true,navigation,serverRevision:version+arrived,accessRevision:version,discuss:(...args)=>{window.__feed.ask=args;},openDrive:()=>{},openTask:()=>{},openProject:()=>{}}));
 }
-createRoot(document.getElementById('root')).render(h(Harness));
+createRoot(document.getElementById('root')).render(mode==='picker'?h(PhotoPicker,{disabled:false,add:value=>{window.__feed.added=value;}}):h(Harness));
 </script></body></html>

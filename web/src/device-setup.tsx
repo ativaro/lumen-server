@@ -3,6 +3,7 @@
 // there is nothing at that address: neither the link nor the page appears.
 import { desktopRequirements } from "./desktop-requirements";
 import { useEffect, useState } from "react";
+import { serverConfigured } from "./api";
 import { Download } from "lucide-react";
 import { LanguageSwitch, tr, useLanguage } from "./i18n";
 import { Loading } from "./loading";
@@ -88,6 +89,10 @@ export function DeviceSetup() {
   const pem = useOwnCertificate();
   const [fingerprint, setFingerprint] = useState("");
   const [own] = useState(ownSystem);
+  const [first, setFirst] = useState(false);
+  useEffect(() => {
+    void serverConfigured().then(configured => setFirst(!configured), () => setFirst(false));
+  }, []);
   useEffect(() => {
     if (pem === "") location.replace("/"); // nothing to set up here
     else if (pem) void fingerprintOf(pem).then(setFingerprint);
@@ -109,8 +114,10 @@ export function DeviceSetup() {
       </details>)}
       <h2>{tr("3. Browser neu starten")}</h2>
       <p>{tr("Schließe den Browser ganz und öffne Lumen wieder. Auf jedem weiteren Gerät machst du dasselbe.")}</p>
-      <p>{tr("Willst du eine Sicherung zurückholen, dann lege kein Konto an, sondern hebe den Einrichtungslink aus der Installation auf.")}</p>
-      <p>{tr("Willst du nichts zurückholen und hast noch kein Konto? Dann lege es zuerst an, im Tab davor. Sonst brauchst du nach dem Neustart wieder den Einrichtungslink aus der Installation.")}</p>
+      {first && <>
+        <p>{tr("Willst du eine Sicherung zurückholen, dann lege kein Konto an, sondern hebe den Einrichtungslink aus der Installation auf.")}</p>
+        <p>{tr("Willst du nichts zurückholen und hast noch kein Konto? Dann lege es zuerst an, im Tab davor. Sonst brauchst du nach dem Neustart wieder den Einrichtungslink aus der Installation.")}</p>
+      </>}
     </div>
   </main>;
 }

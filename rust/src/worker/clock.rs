@@ -179,6 +179,48 @@ pub(super) fn job_of(
 /// Above any number of jobs one person can have waiting: what she is waiting for always goes first.
 const AWAITED: i32 = 1_000_000;
 
+async fn person(tx: &mut Tx, actor: Uuid, awaited: bool) -> Result<(String, i32), sqlx::Error> {
+    let hers = format!("person:{actor}:");
+    let lowest: Option<i32> = sqlx::query_scalar(
+            "SELECT min(priority) FROM procrastinate_jobs WHERE status IN ('todo','doing') AND lock LIKE $1||'%' AND (priority>0)=$2",
+        )
+        .bind(&hers)
+        .bind(awaited)
+        .fetch_one(&mut **tx)
+        .await?;
+    Ok((
+        hers,
+        lowest.map_or(i32::from(awaited) * AWAITED, |lowest| lowest - 1),
+    ))
+}
+
+/// The same queue and per-person locks as runs. The pending id is the durable work item.
+/// A worker that died before recording its result can safely ask after the same command.
+async fn checks(tx: &mut Tx) -> Result<(), sqlx::Error> {
+    let rows:Vec<(Uuid,Uuid,String,bool)>=sqlx::query_as("SELECT r.id,r.user_id,r.check_pending->>'id',r.check_pending ? 'hand'
+        FROM routines r JOIN users u ON u.id=r.user_id
+        WHERE r.check_rule IS NOT NULL AND r.check_pending IS NOT NULL AND u.active
+        AND coalesce((r.check_pending->>'after')::timestamptz,now())<=now()
+        AND NOT EXISTS (SELECT 1 FROM procrastinate_jobs j WHERE j.queueing_lock='look:'||(r.check_pending->>'id') AND j.status IN ('todo','doing'))
+        ORDER BY r.check_pending->>'since',r.id")
+        .fetch_all(&mut **tx).await?;
+    for (id, actor, key, manual) in rows {
+        let (hers, priority) = person(tx, actor, manual).await?;
+        let lock = format!("look:{key}");
+        defer(
+            tx,
+            "default",
+            "lumen.look",
+            Some(format!("{hers}look:{id}")),
+            &lock,
+            json!({"id":id,"user_id":actor,"pending":{"id":key}}),
+            priority,
+        )
+        .await?;
+    }
+    Ok(())
+}
+
 async fn enqueue(tx: &mut Tx, task: Uuid, generation: i32) -> Result<(), sqlx::Error> {
     let Some(row) = sqlx::query("SELECT kind,actor_id,photo_background,photo_recipe->>'operation' AS operation,(SELECT metadata->>'format' FROM project_chat_contexts WHERE task_id=tasks.id) AS format,(SELECT r.asked OR r.manual_run FROM tasks r WHERE r.id=lumen_root(tasks.id)) AS awaited_by_person FROM tasks WHERE id=$1 AND generation=$2 AND state='queued'")
         .bind(task).bind(generation).fetch_optional(&mut **tx).await? else {
@@ -208,15 +250,8 @@ async fn enqueue(tx: &mut Tx, task: Uuid, generation: i32) -> Result<(), sqlx::E
         // before, so that everybody's first comes before anybody's second. The lock names whose it is; the claimer
         // lets no person have more than her share in work (`queue::Queue::per_person`, `jobs::share`).
         let actor: Uuid = row.try_get("actor_id")?;
-        let hers = format!("person:{actor}:");
-        let lowest: Option<i32> = sqlx::query_scalar(
-            "SELECT min(priority) FROM procrastinate_jobs WHERE status IN ('todo','doing') AND lock LIKE $1||'%' AND (priority>0)=$2",
-        )
-        .bind(&hers)
-        .bind(awaited)
-        .fetch_one(&mut **tx)
-        .await?;
-        priority = lowest.map_or(priority, |lowest| lowest - 1);
+        let (hers, place) = person(tx, actor, awaited).await?;
+        priority = place;
         // One lock for each generation: a run that goes on never waits behind the job it was before.
         lock = Some(format!("{hers}{task}:{generation}"));
     }
@@ -266,6 +301,7 @@ pub(crate) async fn dispatch_outbox(db: &Database) -> Result<usize, ApiError> {
             .execute(&mut *tx)
             .await?;
     }
+    checks(&mut tx).await?;
     tx.commit().await?;
     Ok(count)
 }
@@ -950,13 +986,19 @@ async fn routines() {
     }
 }
 
+#[derive(Default)]
+struct CatchUp {
+    rereading: bool,
+    collecting: Option<tokio::task::JoinHandle<bool>>,
+}
+
 async fn tick(
     shared: &Arc<Shared>,
     count: u64,
     runtime: &mut Option<tokio::task::JoinHandle<()>>,
     routine: &mut Option<tokio::task::JoinHandle<()>>,
     forgotten: &mut i64,
-    rereading: &mut bool,
+    backlog: &mut CatchUp,
     documents: &mut Pace,
 ) {
     pending(shared, documents).await;
@@ -987,18 +1029,31 @@ async fn tick(
             }));
         }
     }
-    // Languages changed or newly readable fields found: at the start and once a minute, and at the
+    // Languages changed or an old reading of a format: at the start and once a minute, and at the
     // next tick again while there was a whole portion of them.
-    if (*rereading || count % 30 == 1) && flag("LUMEN_DOCUMENT_PREPARATION") {
+    if (backlog.rereading || count % 30 == 1) && flag("LUMEN_DOCUMENT_PREPARATION") {
         let reread = shared.db.document_reread().await;
-        *rereading = report("housekeeping", reread.map_err(ApiError::from)) == Some(true);
+        backlog.rereading = report("housekeeping", reread.map_err(ApiError::from)) == Some(true);
+    }
+    // Beside the clock too: a slow storage place must not hold up the rest. After a whole portion the next at once.
+    if (backlog.collecting.as_ref()).is_none_or(|run| run.is_finished()) {
+        let whole = match backlog.collecting.take() {
+            Some(run) => run.await.unwrap_or_default(),
+            None => false,
+        };
+        if whole || count.is_multiple_of(30) {
+            let shared = shared.clone();
+            backlog.collecting = Some(tokio::spawn(async move {
+                report("storage", super::storage::collect(&shared.db).await)
+                    == Some(super::storage::BATCH)
+            }));
+        }
     }
     if count.is_multiple_of(30) {
         report(
             "dates",
             crate::taskexec_inbox::dates(&shared.db, jiff::Timestamp::now()).await,
         );
-        report("storage", super::storage::collect(&shared.db).await);
         report("engines", crate::engine_process::sweep(&shared.db).await);
         report(
             "updates",
@@ -1023,7 +1078,7 @@ pub(crate) async fn run(shared: Arc<Shared>, mut stopped: watch::Receiver<bool>)
     let mut runtime = None;
     let mut routine = None;
     let mut forgotten = 0;
-    let mut rereading = false;
+    let mut backlog = CatchUp::default();
     let mut documents = Pace::default();
     let mut lock: Option<PgConnection> = None;
     // The watches of the mailboxes go with the clock: one worker holds them, and they end when it stops.
@@ -1048,7 +1103,7 @@ pub(crate) async fn run(shared: Arc<Shared>, mut stopped: watch::Receiver<bool>)
                 &mut runtime,
                 &mut routine,
                 &mut forgotten,
-                &mut rereading,
+                &mut backlog,
                 &mut documents,
             );
             saying_it_lives(connection, work).await;
@@ -1063,6 +1118,9 @@ pub(crate) async fn run(shared: Arc<Shared>, mut stopped: watch::Receiver<bool>)
     }
     drop(watches);
     for running in [runtime, routine].into_iter().flatten() {
+        let _ = running.await;
+    }
+    if let Some(running) = backlog.collecting {
         let _ = running.await;
     }
     if let Some(connection) = lock {

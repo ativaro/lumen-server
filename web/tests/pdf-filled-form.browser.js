@@ -8,6 +8,16 @@ async page => {
   const errors = [];
   page.on('pageerror', e => errors.push(e.message));
   page.setDefaultTimeout(15000);
+  // As in a browser of some months ago, which lacks what the newest one brings: in the page and in the worker that reads the PDF.
+  const older = 'delete Map.prototype.getOrInsertComputed; delete WeakMap.prototype.getOrInsertComputed;\n';
+  let rewritten = 0;
+  await page.addInitScript(older);
+  // Only the worker itself: what hands the page its address (?url) runs in the page, after the page has brought its own.
+  await page.route(url => /pdf\.worker.*\.m?js$/.test(url.pathname) && url.search !== '?url', async route => {
+    const got = await route.fetch();
+    rewritten++;
+    await route.fulfill({ response: got, body: older + await got.text() });
+  });
   const me = { id: '40000000-0000-4000-8000-000000000001', name: 'Anna', email: 'anna@test.invalid', csrf: 'synthetic', admin: false };
   const job = { id: 'c432b55d-1de9-4bd0-bd0a-fa2bc06b0739', title: 'Antrag', kind: 'compose_pdf', state: 'completed', result: null, error: null, created: '2026-01-01T00:00:00Z', revision: 1, generation: 1, original_url: '/api/translate/pdf/c432b55d-1de9-4bd0-bd0a-fa2bc06b0739/original', result_url: '' };
   const stream = (head, body) => `<<${head}/Length ${body.length}>>stream\n${body}\nendstream`;
@@ -57,5 +67,6 @@ async page => {
   assert(Math.max(...field) < 60, 'The value of the filled field is missing: ' + field);
   assert(mark[0] > 200 && mark[1] < 80 && mark[2] < 80, 'What someone marked in the PDF is missing: ' + mark);
   assert(Math.min(...empty) > 240, 'Something stands where nothing is: ' + empty);
+  assert(rewritten, 'The worker was not made older');
   assert(!errors.length, errors.join('\n'));
 }

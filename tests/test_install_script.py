@@ -6,15 +6,18 @@ script starts is a stand-in in a folder of its own that is the whole PATH.
 
 import base64
 import hashlib
+import importlib.util
 import io
 import json
 import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import subprocess
 import tarfile
 import tempfile
+import time
 import unittest
 
 
@@ -137,7 +140,43 @@ def package(files=None):
 
 def with_machine_files(script, root):
     """Redirect only fixed system file names in the disposable copy, never the real machine."""
-    return script.read_text().replace("/etc/os-release", str(root / "os-release")).replace("/proc/meminfo", str(root / "meminfo"))
+    return (script.read_text().replace("/etc/os-release", str(root / "os-release")).replace("/proc/meminfo", str(root / "meminfo"))
+            .replace("/etc/containerd/config.toml", str(root / "containerd.toml")))
+
+
+def release_tool():
+    spec = importlib.util.spec_from_file_location("container_release", ROOT / "deploy/container_release.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+# What the images of a package take in these tests, in bytes: together 8 GB in containerd's store, which keeps the packed
+# layers beside the unpacked ones, and 6 GB in Docker's own; OpenCode about 0.4 GB.
+IMAGE_BYTES = {"api": 3_900_000_000, "web": 200_000_000, "code_runtime": 2_000_000_000, "db": 600_000_000, "rest": 100_000_000,
+               "updater": 1_200_000_000}
+GIB = 1024 * 1024  # in KiB, as df counts
+
+
+def download_sizes():
+    """The file as the release tool writes it for a package of these images."""
+    images = {role: f"registry.test/{role}@sha256:{'a' * 64}" for role in IMAGE_BYTES}
+    def measure(ref):
+        kept = IMAGE_BYTES[ref.split("/")[1].split("@")[0]]
+        return kept * 3 // 4, kept
+    return release_tool().download_sizes(images, measure=measure)
+
+
+# `df -Pk FOLDER`: the folder of Docker lies on one disk, everything else (the data folder) on another, unless FIXTURE_ONE_DISK.
+DF = r"""#!/bin/sh
+[ -z "$FIXTURE_NO_DF" ] || exit 1
+echo "Filesystem 1024-blocks Used Available Capacity Mounted on"
+case "$2" in
+ /var/lib/*|*/docker-store*|*/containerd-store*) echo "/dev/system 100000000 1 ${FIXTURE_FREE:-90000000} 1% /";;
+ *) if [ -n "$FIXTURE_ONE_DISK" ]; then echo "/dev/system 100000000 1 ${FIXTURE_FREE:-90000000} 1% /"
+    else echo "/dev/data 200000000 1 ${FIXTURE_DATA_FREE:-90000000} 1% /srv"; fi;;
+esac
+"""
 
 
 class InstallScriptTests(unittest.TestCase):
@@ -193,6 +232,9 @@ class InstallScriptTests(unittest.TestCase):
             name = os.ttyname(slave)
             # The first terminal a new session opens becomes its own (/dev/tty).
             def open_terminal():
+                # A person's own shell leads her terminal and outlives the script. Here the script leads it, and the hangup
+                # at its end would stop the browser it has just started.
+                signal.signal(signal.SIGHUP, signal.SIG_IGN)
                 os.close(os.open(name, os.O_RDWR))
         return subprocess.run(command, input=data, stdin=None if data else subprocess.DEVNULL, env=env, capture_output=True, text=False,
                               timeout=60, start_new_session=True, preexec_fn=open_terminal)
@@ -333,6 +375,94 @@ class InstallScriptTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, self.text(result))
         self.assertIn("1. Öffne diese Adresse im Browser:\n   " + LINK, self.text(result))
         self.assertIn("SENTINEL-AFTER-THE-SCRIPT", self.text(result))
+
+    def open_browser(self, *arguments, screen=None, person=True, language=GERMAN, **fixtures):
+        """Runs the command in a session with a screen and a stand-in browser; returns the result and what was opened."""
+        opened = self.root / "opened"
+        opened.unlink(missing_ok=True)
+        self.stub("sudo", SUDO)
+        self.stub("xdg-open", f'printf "%s\\n" "$@" >> "{opened}"')
+        extra = {"DISPLAY": ":0"} if screen is None else screen
+        if person:
+            extra = {**extra, "FIXTURE_UID": "1000"}
+        result = self.run_script(*arguments, extra={**extra, **fixtures}, language=language)
+        # The browser is started in the background: give it its moment before saying that nothing was opened.
+        end = time.monotonic() + 1
+        while not (opened.exists() and opened.read_text()) and time.monotonic() < end:
+            time.sleep(0.01)
+        self.assertEqual(list(self.root.glob("lumen-link.*")), [], "the hand-over folder is gone again")
+        return result, opened.read_text().splitlines() if opened.exists() else []
+
+    def test_on_a_computer_with_a_screen_the_setup_link_opens_in_the_browser_of_the_person(self):
+        for screen in ({"DISPLAY": ":0"}, {"WAYLAND_DISPLAY": "wayland-0"}):
+            with self.subTest(screen=screen):
+                result, opened = self.open_browser(screen=screen)
+                output = self.text(result)
+                self.assertEqual(result.returncode, 0, output)
+                self.assertEqual(opened, [LINK])
+                # The link stays as text, and the last sentence says what happens now and, as the browser is about to
+                # cover the window, how to get past its warning, in the words of the step that says it.
+                self.assertIn("   " + LINK, output)
+                last = result.stdout.decode().strip().splitlines()[-1]
+                for word in ("„Erweitert“", "„Weiter“"):
+                    self.assertIn(word, merged("install.sh")["de"]["step_warning"])
+                    self.assertIn(word, last)
+
+    def test_with_an_own_domain_the_browser_opens_without_a_word_about_a_warning(self):
+        result, opened = self.open_browser("--origin", "https://lumen.example.org", "--email", "me@example.org")
+        self.assertEqual(opened, ["https://lumen.example.org/#setup=0123abcd"], self.text(result))
+        self.assertEqual(result.stdout.decode().strip().splitlines()[-1], merged("install.sh")["de"]["opening"])
+        self.assertNotIn("Erweitert", self.text(result))
+
+    def test_the_link_opens_for_the_sign_in_too_and_when_only_the_update_service_failed(self):
+        self.assertEqual(self.open_browser()[1], [LINK])
+        # A second call: without an account yet the link sets one up, with one it shows the sign-in.
+        self.assertEqual(self.open_browser()[1], [LINK])
+        shutil.rmtree(self.directory)
+        result, opened = self.open_browser(FIXTURE_UPDATES_FAIL="1")
+        self.assertEqual((result.returncode, opened), (1, [LINK]), self.text(result))
+
+    def test_no_browser_without_a_screen_of_ones_own(self):
+        cases = {
+            "server without a screen": dict(screen={}),
+            "over SSH with a forwarded screen": dict(screen={"DISPLAY": "localhost:10.0", "SSH_CONNECTION": "10.9.8.2 5 10.9.8.7 22"}),
+            "signed in as root, where a browser does not start": dict(person=False),
+        }
+        for name, case in cases.items():
+            with self.subTest(name):
+                shutil.rmtree(self.directory, ignore_errors=True)
+                result, opened = self.open_browser(**case)
+                output = self.text(result)
+                self.assertEqual((result.returncode, opened), (0, []), output)
+                self.assertIn(LINK, output)
+                self.assertNotIn("Lumen öffnet die Adresse", output)
+
+    def test_a_failed_setup_opens_nothing_and_stays_a_failure(self):
+        result, opened = self.open_browser(FIXTURE_INSTALL_FAIL="1")
+        self.assertEqual(opened, [])
+        self.assertEqual(result.returncode, 1, self.text(result))
+
+    def test_the_browser_also_opens_where_su_takes_the_place_of_sudo(self):
+        self.stub("su", SU)
+        opened = self.root / "opened"
+        self.stub("xdg-open", f'printf "%s\\n" "$@" >> "{opened}"')
+        result = self.run_script(extra={"DISPLAY": ":0", "FIXTURE_UID": "1000"}, terminal=True)
+        end = time.monotonic() + 1
+        while not (opened.exists() and opened.read_text()) and time.monotonic() < end:
+            time.sleep(0.01)
+        self.assertEqual(result.returncode, 0, (result.stdout + result.stderr).decode())
+        self.assertEqual(opened.read_text().splitlines(), [LINK])
+
+    def test_the_link_of_the_administrator_part_can_be_read_by_the_person_and_nobody_else(self):
+        # root writes the file, the person reads it. The stand-ins stay one user, so the modes have to say it: a file
+        # that others may read, in a folder that only the person enters.
+        modes = self.root / "modes"
+        self.stub("sudo", '[ "$1" = -n ] && exit 0; FIXTURE_UID=0 "$@"; rc=$?\n'
+                          f'{shutil.which("stat")} -c %a "$TMPDIR"/lumen-link.* "$TMPDIR"/lumen-link.*/link > "{modes}"; exit $rc')
+        self.stub("xdg-open", "")
+        result = self.run_script(extra={"DISPLAY": ":0", "FIXTURE_UID": "1000"})
+        self.assertEqual(result.returncode, 0, self.text(result))
+        self.assertEqual(modes.read_text().split(), ["700", "644"])
 
     def test_without_a_way_to_administrator_rights_nothing_happens(self):
         for terminal in (False, True):
@@ -728,6 +858,54 @@ class MachineCheckTests(unittest.TestCase):
         result = subprocess.run(["sh", str(self.package / "lumen"), "check"], env=env, capture_output=True, text=True)
         return result.returncode, result.stdout + result.stderr
 
+    def space(self, *, docker=False, sizes=True, **fixtures):
+        """`./lumen check` of a package that names its download sizes, with a stand-in `df`."""
+        (self.bin / "df").write_text(DF)
+        (self.bin / "df").chmod(0o755)
+        if docker:
+            (self.bin / "docker").write_text("#!/bin/sh\nexit 0\n")
+            (self.bin / "docker").chmod(0o755)
+        if sizes:
+            (self.package / "download-sizes").write_bytes(download_sizes())
+        env = {"PATH": str(self.bin), "HOME": str(self.root), "LANG": GERMAN, "FIXTURE_ARCH": "x86_64", "FIXTURE_CORES": "2",
+               "FIXTURE_KERNEL": "6.12.0", "FIXTURE_SYSTEM": "Linux", "FIXTURE_NO_SSE42": "", "FIXTURE_NO_AVX2": "",
+               **{name: str(value) for name, value in fixtures.items()}}
+        result = subprocess.run(["sh", str(self.package / "lumen"), "check"], env=env, capture_output=True, text=True)
+        return result.returncode, result.stdout + result.stderr
+
+    def test_the_package_says_what_it_loads_and_opencode_with_it(self):
+        lines = download_sizes().decode().splitlines()
+        self.assertEqual(len(lines), len(IMAGE_BYTES) + 1)
+        self.assertEqual(lines[0], f"registry.test/api@sha256:{'a' * 64} {IMAGE_BYTES['api'] * 3 // 4} {IMAGE_BYTES['api']}")
+        pinned = json.loads((ROOT / "deploy/engine/upstream.json").read_text())["release"]
+        program = pinned['archive_bytes'] + pinned['binary_bytes']
+        self.assertEqual(lines[-1], f"engine {program} {program}")
+        # Where no image of it is on the machine that makes the package, there is no file rather than a wrong one.
+        images = {role: f"registry.test/{role}@sha256:{'a' * 64}" for role in IMAGE_BYTES}
+        self.assertEqual(release_tool().download_sizes(images, measure=lambda ref: None), b"")
+
+    def test_too_little_space_is_said_before_docker_is_installed_with_what_is_missing_and_where(self):
+        # Before Docker is there, its kind of store is open: the smaller size counts. 6 GB of images, 3 GiB free.
+        code, output = self.space(FIXTURE_FREE=3 * GIB)
+        self.assertEqual(code, 1, output)
+        self.assertEqual(output.strip(), "Lumen: " + render(table(LAUNCHER)["de"]["no_room"], "3", "/var/lib/docker"))
+        # OpenCode goes into the data folder: on a disk of its own that one is looked at too.
+        code, output = self.space(FIXTURE_DATA_FREE=100_000)
+        self.assertEqual(code, 1, output)
+        self.assertIn(str(self.package / "instance"), output)
+        # On one disk both have to fit together.
+        self.assertEqual(self.space(FIXTURE_FREE=6_000_000)[0], 0)
+        self.assertEqual(self.space(FIXTURE_FREE=6_000_000, FIXTURE_ONE_DISK="1")[0], 1)
+
+    def test_enough_space_or_none_to_be_found_out_says_nothing(self):
+        for case in (dict(), dict(FIXTURE_NO_DF="1"), dict(FIXTURE_FREE=1, sizes=False),
+                     # With Docker here, `install` looks: it knows which images are here already.
+                     dict(FIXTURE_FREE=1, docker=True)):
+            with self.subTest(case=case):
+                (self.package / "download-sizes").unlink(missing_ok=True)
+                self.assertEqual(self.space(**case), (0, ""))
+                (self.bin / "docker").unlink(missing_ok=True)
+
     def test_a_machine_that_meets_every_rule_passes_in_silence(self):
         for kernel in ("6.12.0", "6.17.0-1-generic", "7.0.1", "10.1"):
             self.assertEqual(self.check(kernel=kernel), (0, ""), kernel)
@@ -778,7 +956,6 @@ class MachineCheckTests(unittest.TestCase):
 
     def test_each_failing_rule_explains_what_to_do(self):
         for arguments, sentence in (
-            ({"cores": "1"}, "beim Anbieter einen zweiten Kern zuteilen, dann denselben Befehl noch einmal."),
             ({"sse42": False}, "sonst einen neueren Rechner verwenden. Danach denselben Befehl noch einmal."),
             ({"kernel": "6.8.0-45-generic"}, "Linux-Kern dieses Rechners (6.8.0-45-generic) ist zu alt"),
             ({"kernel": "5.15.0"}, "Ubuntu Server 26.04 LTS"),
@@ -791,7 +968,7 @@ class MachineCheckTests(unittest.TestCase):
                 self.assertTrue(text.startswith("Lumen: ") and text.count("\n") == 1, text)
 
     def test_the_first_failing_rule_is_the_one_reported(self):
-        self.assertIn("Prozessorkern", self.check(cores="1", sse42=False, kernel="5.4.0")[1])
+        self.assertIn("SSE4.2", self.check(cores="1", sse42=False, kernel="5.4.0")[1])
         self.assertIn("SSE4.2", self.check(sse42=False, kernel="5.4.0")[1])
 
     def test_non_linux_hosts_need_a_linux_server(self):
@@ -832,7 +1009,6 @@ class MachineCheckTests(unittest.TestCase):
 
     def test_the_same_sentences_in_english_for_a_system_that_is_not_german(self):
         for arguments, sentence in (
-            ({"cores": "1"}, "only one processor core, and Lumen needs at least two"),
             ({"sse42": False}, "The processor lacks SSE4.2"),
             ({"kernel": "6.8.0-45-generic"}, "The Linux kernel of this computer (6.8.0-45-generic) is too old"),
             ({"kernel": "5.15.0"}, "Ubuntu Server 26.04 LTS"),
@@ -846,8 +1022,10 @@ class MachineCheckTests(unittest.TestCase):
                     self.assertTrue(text.startswith("Lumen: ") and text.count("\n") == 1, text)
                     self.assertEqual(foreign("lumen", text, "en"), [], text)
                     self.assertNotIn(" – ", text)
-        code, text = self.check(cores="1")
-        self.assertEqual(foreign("lumen", text, "de"), [], text)
+
+    def test_any_processor_count_passes(self):
+        for cores in ("1", "2", "4", "32"):
+            self.assertEqual(self.check(cores=cores), (0, ""), cores)
 
 
 class PackageHintTests(unittest.TestCase):
@@ -935,6 +1113,59 @@ esac
         self.assertEqual(shown, [])
         self.assertIn("sudo /srv/lumen/lumen updates configure", (ROOT / "updater/src/runtime.rs").read_text())
         self.assertIn("sudo /srv/lumen/lumen updates start", (ROOT / "web/src/update-setup.tsx").read_text())
+
+    def install_with_little_space(self, *, free=GIB, present=(), driver="", **env):
+        """A first `./lumen install` of a package that names its download sizes; the images in `present` are here already."""
+        docker = self.bin / "docker"
+        if not (self.state / "calls").exists():
+            (self.bin / "df").write_text(DF)
+            (self.bin / "df").chmod(0o755)
+            (self.bin / "touch").symlink_to(shutil.which("touch"))
+            body = docker.read_text().replace("#!/bin/sh\n", "#!/bin/sh\n" + rf"""printf '%s\n' "$*" >> {self.state}/calls
+case "$*" in
+ "info --format {{{{.DockerRootDir}}}}") echo {self.root}/docker-store; exit;;
+ "info --format {{{{json .DriverStatus}}}}") cat {self.state}/driver 2>/dev/null; exit;;
+ "image inspect "*) grep -qxF "$3" {self.state}/present 2>/dev/null; exit;;
+esac
+""", 1)
+            docker.write_text(body)
+        (self.state / "calls").write_text("")
+        (self.state / "present").write_text("".join(f"registry.test/{role}@sha256:{'a' * 64}\n" for role in present))
+        (self.state / "driver").write_text(driver)
+        (self.package / "download-sizes").write_bytes(download_sizes())
+        code, output = self.run_launcher(self.package / "lumen", "install", FIXTURE_FREE=str(free), **env)
+        return code, output, (self.state / "calls").read_text().splitlines()
+
+    def test_install_says_too_little_space_before_it_loads_anything(self):
+        code, output, calls = self.install_with_little_space()
+        self.assertEqual(code, 1, output)
+        self.assertEqual(output.strip(), "Lumen: " + render(table(LAUNCHER)["en"]["no_room"], "5", f"{self.root}/docker-store"))
+        self.assertFalse([c for c in calls if c.startswith("pull") or " pull" in c or " up " in c], calls)
+        # What is here already needs no room: 4 GiB do not hold 6 GB, but what is left beside the API image.
+        self.assertEqual(self.install_with_little_space(free=4 * GIB)[0], 1)
+        self.assertEqual(self.install_with_little_space(free=4 * GIB, present=("api",))[0], 0)
+
+    def test_install_never_holds_back_what_loads_nothing_or_cannot_be_counted(self):
+        everything = tuple(IMAGE_BYTES)
+        self.assertEqual(self.install_with_little_space(free=1, present=everything)[:1], (0,))
+        shutil.rmtree(self.instance)
+        # A download that broke off left parts that cannot be counted.
+        (self.package / ".download-started").touch()
+        self.assertEqual(self.install_with_little_space(free=1)[:1], (0,))
+        self.assertFalse((self.package / ".download-started").exists())
+        # An installation that exists is updated or repaired: its images and partial layers are not for this check.
+        self.assertEqual(self.install_with_little_space(free=1)[:1], (0,))
+
+    def test_with_containerds_store_the_images_are_looked_for_where_containerd_keeps_them(self):
+        store = self.root / "containerd-store"
+        store.mkdir()
+        (self.root / "containerd.toml").write_text(f"#root = '/var/lib/containerd'\nroot = '{store}'\n")
+        # 7 GiB hold the 6 GB of Docker's own store, not the 8 GB containerd's takes.
+        self.assertEqual(self.install_with_little_space(free=7 * GIB)[0], 0)
+        shutil.rmtree(self.instance)
+        code, output, _ = self.install_with_little_space(free=7 * GIB, driver='[["driver-type","io.containerd.snapshotter.v1"]]')
+        self.assertEqual(code, 1, output)
+        self.assertIn(str(store), output)
 
     def test_an_unknown_command_names_the_help_of_the_package(self):
         self.hint("unknown_command", "nope")

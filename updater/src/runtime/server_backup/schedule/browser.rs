@@ -5,6 +5,9 @@ use super::*;
 const UNTIDY_PAUSED: &str = "Die Sicherung ist fertig. Lumen konnte alte Stände noch nicht aufräumen und holt das bei der nächsten Sicherung nach.";
 const UNAVAILABLE: &str =
     "Prüfe die Adresse, den Bucket und die Zugriffsrechte beim Speicheranbieter.";
+// A device of one's own has neither a bucket nor a provider.
+const DEVICE_UNAVAILABLE: &str =
+    "Das Gerät ließ sich nicht prüfen. Prüfe Adresse, Anmeldung und Ordner.";
 pub(super) const CHANGED: &str = "Das Ziel hat sich geändert. Bitte lade die Seite neu.";
 const INTERRUPTED: &str = "Das Zurückholen wurde unterbrochen. Prüfe das Rettungsblatt und versuche es erneut. Bleibt es dabei, wähle einen anderen Stand.";
 const DAMAGED_STAND: &str = "Dieser Stand ist beschädigt. Wähle einen anderen.";
@@ -35,6 +38,11 @@ enum Browser {
         id: String,
     },
     Status,
+    HostKey {
+        address: Option<String>,
+        port: Option<u16>,
+        id: Option<String>,
+    },
     Check {
         target: Target,
     },
@@ -64,6 +72,7 @@ enum Browser {
         revision: u64,
         access: String,
         secret: String,
+        host_key: Option<String>,
     },
     Confirm {
         id: String,
@@ -105,6 +114,12 @@ impl Runtime {
     }
     fn target_file(&self, id: &str) -> Result<PathBuf> {
         validate_id(id)?;
+        for extension in DEVICES {
+            let path = self.backup_dir().join(format!("{id}.{extension}"));
+            if path.try_exists()? {
+                return Ok(path);
+            }
+        }
         Ok(self.backup_dir().join(format!("{id}.json")))
     }
     async fn backup_status(&self) -> Result<Value> {
@@ -124,7 +139,11 @@ impl Runtime {
             } else {
                 &state.error
             };
-            let current: Value = fs::read(self.root.join(format!("updater-api/backup-{id}.json")))
+            let kind = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or_default();
+            let current: Value = fs::read(self.root.join(status_name(id, kind)))
                 .ok()
                 .and_then(|bytes| serde_json::from_slice(&bytes).ok())
                 .unwrap_or_default();
@@ -138,17 +157,25 @@ impl Runtime {
             targets.push(json!({"id":id,"name":state.name,"revision":state.revision,"policy":state.policy,
                 "confirmed":state.confirmed,"last":state.last,"last_probe":state.last_probe,"next":state.next,
                 "failed":failed,"error":error,"probe_failed":state.probe_failed,"damaged":state.damaged,"missing":state.missing,"gaps":state.gaps,"left":state.left,
-                "locations":state.locations,
+                "locations":state.locations,"kind":path.extension().and_then(|e|e.to_str()).filter(|e|DEVICES.contains(e)).unwrap_or("s3"),"retry":state.retry,
                 "warn_at":state.warn_at,"enabled":state.policy.enabled,"untidy":state.failed&&state.error==UNTIDY,"late":state.warn_at<=now,"running":jobs.get(&path).is_some_and(|t|!t.is_finished()),
                 "retrying":state.policy.enabled || state.manual.is_some(),"phase":phase,"bytes":current["bytes"],"files":current["files"]}));
         }
         // `storage_locations`: whether there are any is for the application to say, which has them. Named here so that
         // the page shows the switch only where this service knows it.
         Ok(
-            json!({"available":true,"cluster":self.cluster.is_some(),"targets":targets,"storage_locations":null}),
+            json!({"available":true,"cluster":self.cluster.is_some(),"targets":targets,"devices":DEVICES,"storage_locations":null}),
         )
     }
-    async fn check_target(&self, target: &mut Target, policy: &Policy) -> Result<()> {
+    async fn check_target(&self, target: &mut Target, policy: &Policy) -> Result<Option<u64>> {
+        let target = match target {
+            Target::Device(d) => {
+                return tokio::time::timeout(self.minute, d.check(self))
+                    .await
+                    .context(device::OFFLINE)?;
+            }
+            Target::S3(target) => target,
+        };
         target.endpoint = origin(&target.endpoint)?;
         target.prefix = target.prefix.trim_matches('/').to_owned();
         // Validate the actual repository path including a placeholder for
@@ -171,7 +198,7 @@ impl Runtime {
                 _ => UNAVAILABLE,
             }
         );
-        Ok(())
+        Ok(None)
     }
     async fn stored_sheet(&self, id: &str) -> Result<Sheet> {
         let state = TargetState::read(&self.target_file(id)?)?;
@@ -191,7 +218,7 @@ impl Runtime {
     }
     async fn history(&self, sheet: &Sheet) -> Result<History> {
         self.check_sheet(sheet)?;
-        let repo = S3::open(self, sheet).await?;
+        let repo = ResticRepo::open(self, sheet).await?;
         let (rows, _) = repo.known_rows().await?;
         let mut times = Vec::new();
         let mut damaged = 0;
@@ -288,13 +315,23 @@ impl Runtime {
                 state.locations = locations.unwrap_or(state.locations);
             }
             Browser::Credentials {
-                id, access, secret, ..
+                id,
+                access,
+                secret,
+                host_key,
+                ..
             } => {
                 let mut sheet = self.stored_sheet(&id).await?;
-                sheet.target.access = access;
-                sheet.target.secret = secret;
+                if let Some(key) = host_key {
+                    let Target::Device(d) = &mut sheet.target else {
+                        bail!(BAD)
+                    };
+                    d.fingerprint = lumen_ssh_host_key::fingerprint(&key);
+                    d.host_key = key;
+                }
+                sheet.target.credentials(access, secret);
                 self.check_target(&mut sheet.target, &state.policy).await?;
-                S3::open(self, &sheet).await?;
+                ResticRepo::open(self, &sheet).await?;
                 let sealed = self
                     .backup_access(&state.policy, now, json!({"sheet":sheet}))
                     .await?;
@@ -309,8 +346,12 @@ impl Runtime {
                 state.retry = 0;
             }
             Browser::Remove { .. } => {
-                // Remove only the local booking and status. Never contact S3.
-                let status = self.root.join(format!("updater-api/backup-{id}.json"));
+                // Remove only the local booking and status. Never contact the repository.
+                let kind = path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .unwrap_or_default();
+                let status = self.root.join(status_name(id, kind));
                 if status.try_exists()? {
                     fs::remove_file(&status)?;
                     sync_parent(&status)?;
@@ -337,25 +378,58 @@ impl Runtime {
             Browser::Inspect { sheet } => return Ok(json!(self.history(&sheet).await?)),
             Browser::Status => return self.backup_status().await,
             Browser::Sheet { id } => {
-                return Ok(serde_json::to_value(self.stored_sheet(&id).await?)?);
+                return self.stored_sheet(&id).await?.export();
             }
             Browser::List { sheet } => {
                 self.ensure_empty().await?;
-                let repo = S3::open(self, &sheet).await?;
+                let repo = ResticRepo::open(self, &sheet).await?;
                 return repo.stands().await;
             }
             Browser::Details { sheet, id } => {
                 self.ensure_empty().await?;
-                let repo = S3::open(self, &sheet).await?;
+                let repo = ResticRepo::open(self, &sheet).await?;
                 parts(&repo.rows().await?, &sheet.host, &id)?;
                 let config = repo.of_stand(|| repo.configuration(&id)).await?;
                 self.release_matches(&config.release)?;
                 self.secret_files(&config.secret)?;
                 return Ok(json!(config.missing));
             }
+            Browser::HostKey {
+                address: Some(address),
+                port: Some(port),
+                id: None,
+            } => return ssh::offered(self, &address, port).await,
+            Browser::HostKey {
+                address: None,
+                port: None,
+                id: Some(id),
+            } => {
+                let Target::Device(d) = self.stored_sheet(&id).await?.target else {
+                    bail!(BAD)
+                };
+                ensure!(!d.host_key.is_empty(), BAD);
+                let mut offered = ssh::offered(self, &d.address, d.port).await?;
+                offered["previous"] = json!(d.fingerprint);
+                offered["address"] = json!(d.address);
+                offered["port"] = json!(d.port);
+                return Ok(offered);
+            }
+            Browser::HostKey { .. } => bail!(BAD),
             Browser::Check { mut target } => {
                 self.proof()?;
-                self.check_target(&mut target, &Policy::default()).await?;
+                match self.check_target(&mut target, &Policy::default()).await {
+                    Ok(Some(free)) => return Ok(json!({"checked":true,"free":free})),
+                    Ok(None) => {}
+                    Err(e) => {
+                        if let Some(detail) = e.downcast_ref::<device::Diagnostic>() {
+                            return Ok(
+                                json!({"checked":false,"error":device::FAILED,"detail":detail.0}),
+                            );
+                        } else {
+                            return Err(e);
+                        }
+                    }
+                }
                 return Ok(json!({"checked":true}));
             }
             _ => {}
@@ -458,19 +532,39 @@ impl Runtime {
         if body["action"] == "reconnect" && !body["policy"]["retain_days"].is_u64() {
             return json!({"ok":false,"error":BAD});
         }
+        let named = body["id"].as_str().and_then(|id| self.target_file(id).ok());
+        let reserve = if body["target"]["kind"].is_string()
+            || body["sheet"]["target"]["kind"].is_string()
+            || named.is_some_and(|path| path.extension().is_some_and(|e| e != "json"))
+        {
+            DEVICE_UNAVAILABLE
+        } else {
+            UNAVAILABLE
+        };
         let Ok(request) = serde_json::from_value(body) else {
             return json!({"ok":false,"error":BAD});
         };
         match tokio::time::timeout(Duration::from_secs(115), self.dispatch_backup(request)).await {
             Ok(Ok(data)) => json!({"ok":true,"data":data}),
-            Ok(Err(err)) => json!({"ok":false,"error":public_error(&err,UNAVAILABLE)}),
-            Err(_) => json!({"ok":false,"error":UNAVAILABLE}),
+            Ok(Err(err)) => json!({"ok":false,"error":public_error(&err,reserve)}),
+            Err(_) => json!({"ok":false,"error":reserve}),
         }
     }
 }
 
 /// The sentences of the service that a person may read.
 const SENTENCES: &[&str] = &[
+    device::NAME,
+    device::OFFLINE,
+    device::LOGIN,
+    device::MISSING,
+    device::FULL,
+    device::KEY,
+    device::HANDSHAKE,
+    device::WEAK,
+    device::RIGHTS,
+    device::OLD,
+    device::FAILED,
     LOCKED,
     UNSUITABLE,
     night::START,
@@ -503,6 +597,9 @@ fn public_error(error: &anyhow::Error, fallback: &'static str) -> String {
     if let Some(path) = error.downcast_ref::<restore::Immovable>() {
         return path.to_string();
     }
+    if error.is::<device::Diagnostic>() {
+        return device::FAILED.into();
+    }
     error
         .downcast_ref::<&'static str>()
         .copied()
@@ -511,7 +608,7 @@ fn public_error(error: &anyhow::Error, fallback: &'static str) -> String {
         .to_owned()
 }
 
-impl S3<'_> {
+impl ResticRepo<'_> {
     /// A read of one chosen stand. It is the stand that is damaged where the read fails without a sentence of its
     /// own twice, and the store still opens after each try: a listing can come back empty or short once, and the
     /// store can return just after restic gave up. A store that says nothing for a minute is named as that.
@@ -611,7 +708,7 @@ async fn names_missing_gigabytes_without_leaking_the_internal_path() {
         "fs size used available\nroot 5000000 5000000 0",
     )
     .unwrap();
-    let repo = S3::new(&rt, &sheet).unwrap();
+    let repo = ResticRepo::new(&rt, &sheet).unwrap();
     let error = repo
         .reserve(BTreeMap::from([("app", 0)]))
         .await

@@ -67,8 +67,6 @@
 .panorama .browser-view button { min-height: 36px; min-width: 36px; padding: 8px 11px; font-size: 14px; line-height: 1.3; }
 .panorama .browser-view button.secondary { background: var(--button); }
 @media (pointer: coarse) { .panorama .browser-view :is(button, input) { min-height: 44px; min-width: 44px; } }
-/* Safari on a phone zooms into a field below 16 px, and the computer name or the buttons leave the screen. */
-@media (pointer: coarse) { .panorama .browser-view input { font-size: 16px; } }
 .browser-view-screen { position: relative; flex: 1; min-height: 160px; background: var(--window); }
 .browser-view-screen > p { padding: 16px; color: var(--muted); }
 .browser-view-said { position: absolute; z-index: 1; top: 8px; inset-inline: 8px; display: flex; flex-direction: column; gap: 8px; pointer-events: none; }
@@ -196,13 +194,23 @@
 @media (max-width: 1200px) {
 }
 @media (max-width: 760px) {
-  .conversation-page-host:has(.awaiting-decision) .page-title h1 {
-    display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden;
-  }
+  /* A phone has the one field she reads in: neither the steps of a card nor its texts scroll for themselves, so all of it
+     passes before „Erlauben“. A command keeps its box, so that the buttons stay in view. */
+  .approval-card :is(ul.approval-steps, pre.words, div.words) { max-height: none; }
+
   /* On a narrow screen the buttons are their icons (the names stay for screen readers), so that the text keeps its width. */
   .conversation-composer .composer-send-label { display: none; }
 
-  .conversations-active .content { padding: 12px; }
+  .shell.panorama.conversations-active .content { padding: 12px; overflow-y: auto; }
+  .panorama.conversations-active .conversation-page-host:not([hidden]) { flex: 1 0 auto; }
+  .conversations-active .conversation-layout, .conversations-active .conversation-scroll { flex: 1 0 auto; }
+  .conversations-active .conversation-transcript { flex: 1 0 6em; contain: size; }
+  /* With a card of a run drawn, the conversation stands at its full height and the page scrolls: no strip of its own. */
+  .conversation-main .conversation-transcript[data-card] { flex: none; contain: none; overflow: visible; }
+  .conversation-transcript[data-card] .conversation-current-turn { min-height: 0; }
+  .lpj-chat .conversation-layout:has([data-card]) { height: auto; min-height: 0; }
+  .conversation-latest { white-space: normal; }
+  .conversation-composer .persona-picker label { flex-wrap: wrap; }
   .conversations-active .page-title { flex-direction: row; gap: 8px; margin-bottom: 12px; }
   .conversations-active .page-title .eyebrow { display: none; }
   .conversations-active .page-title h1 { font-size: 22px; }

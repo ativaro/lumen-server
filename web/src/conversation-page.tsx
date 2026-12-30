@@ -76,14 +76,30 @@ export function ConversationPage({ selected, select, diagnose, writable, canCrea
     anchorTurn.current = true;
     const view = transcript.current;
     if (!view || !content.current) return;
+    delete view.dataset.card;
     const position = () => {
+      const asks = turn.current?.querySelector(".conversation-asks:has(.approval-card, .decision-status)");
+      // On a phone the page is then the one field to scroll (conversations.css). It stays so for this turn, so that her
+      // decision, which takes the card away, does not move her.
+      if (view.dataset.card === undefined && asks?.querySelector(".approval-card")) {
+        // What she looks at stays where it is: the input while she is in it, else the conversation.
+        const kept = document.activeElement?.closest(".conversation-composer") ?? content.current!;
+        const was = kept.getBoundingClientRect().top;
+        view.dataset.card = "";
+        if (!anchorTurn.current) {
+          let field = view.parentElement;
+          while (field && !(/auto|scroll/.test(getComputedStyle(field).overflowY) && field.scrollHeight > field.clientHeight)) field = field.parentElement;
+          (field ?? document.scrollingElement!).scrollTop += kept.getBoundingClientRect().top - was;
+        }
+      }
       const style = getComputedStyle(view);
       const top = parseFloat(style.paddingTop), bottom = parseFloat(style.paddingBottom);
       view.style.setProperty("--turn-height", Math.max(0, view.clientHeight - top - bottom) + "px");
       if (anchorTurn.current && turn.current) {
         view.scrollTop += turn.current.getBoundingClientRect().top - view.getBoundingClientRect().top - top;
-        // What waits for her yes is in view at once, also below a long question; on a phone the page scrolls there.
-        if (needsDecision) turn.current.querySelector(".conversation-asks")?.scrollIntoView({ block: "nearest" });
+        // What waits for her yes is in view at once, also below a long question, whatever state the run is in: the card
+        // that is drawn says so. On a phone the page scrolls there.
+        asks?.scrollIntoView({ block: "nearest" });
       }
       measure();
     };
@@ -92,7 +108,7 @@ export function ConversationPage({ selected, select, diagnose, writable, canCrea
     observer.observe(content.current);
     observer.observe(view);
     return () => observer.disconnect();
-  }, [selected?.id, needsDecision]);
+  }, [selected?.id]);
   const active = !!selected && !["completed", "failed", "cancelled", "interrupted"].includes(selected.state);
   async function stop() {
     if (!selected || !active || stopping || !writable) return;
@@ -171,10 +187,10 @@ export function ConversationPage({ selected, select, diagnose, writable, canCrea
     </PageTitle>}
     {resultView&&<div className="lpo-controls"><button aria-expanded={steps} aria-controls="conversation-steps" onClick={()=>setSteps(s=>!s)}><ListTree size={17}/>{tr("Arbeitsschritte")}</button></div>}
     <div className={"conversation-layout" + (steps ? "" : " steps-hidden")+(resultView?" lpo-result-layout":"")}>
-      <section className="conversation-main" aria-label={tr("Gespräch")}>
+      <section className="conversation-main" aria-label={tr("Gespräch")} onTouchStart={reading}>
         <div className={needsDecision ? "conversation-scroll awaiting-decision" : "conversation-scroll"}>
         <div className="conversation-transcript" ref={transcript} tabIndex={0} aria-label={tr("Gesprächsverlauf")}
-          onScroll={measure} onWheel={reading} onTouchStart={reading}
+          onScroll={measure} onWheel={reading}
           onPointerDown={reading} onKeyDown={e => {
             if (["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "].includes(e.key)) reading();
           }}>

@@ -206,8 +206,11 @@ pub async fn create(
         .await?;
     request_reader(&mut tx, db.origin()).await?;
     tx.commit().await?;
-    let _slot = db.upload_slot().await?;
+    let arriving = db.arriving_upload().await?;
     let file = crate::file_content::scratch_file()?;
+    let room = arriving
+        .room(&file, crate::file_upload::announced(&headers).min(INPUT))
+        .await?;
     crate::file_copy::reserve(&file, INPUT)?;
     let mut file = tokio::fs::File::from_std(file);
     let mut digest = Sha256::new();
@@ -226,7 +229,7 @@ pub async fn create(
             }
             header.extend(chunk.iter().take(5 - header.len()));
             digest.update(&chunk);
-            file.write_all(&chunk).await.map_err(|_| STORAGE)?;
+            crate::file_upload::stage(&mut file, &chunk, &room).await?;
         }
         Ok::<_, ApiError>(())
     })
@@ -237,6 +240,7 @@ pub async fn create(
     }
     file.flush().await.map_err(|_| STORAGE)?;
     file.rewind().await.map_err(|_| STORAGE)?;
+    let _slot = db.upload_slot().await?;
     let sha: String = digest
         .finalize()
         .iter()

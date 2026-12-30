@@ -4,9 +4,9 @@ import { api, needsAI, stateLabel, type Task } from "./api";
 import { Answer } from "./answer";
 import { AgainButton, ConnectAI, Shortened, useRerun } from "./conversations";
 import { usedText } from "./automation-budget";
-import { tr, locale } from "./i18n";
-import { routineTime } from "./routine-words";
-import { eventOutcomes, isEvent, lookText, onNews, startLabel, type Action, type Routine } from "./routines";
+import { tr } from "./i18n";
+import { plannedTime, routineTime } from "./routine-words";
+import { CheckCommand, eventOutcomes, isEvent, lookText, onNews, startLabel, type Action, type Routine } from "./routines";
 
 type Event = { id: number; at: string; event: string; outcome: string; data: unknown; task_state: string | null; task_waits_for_part?: boolean | null; task_error: string | null };
 type Run = { id: string; retry_revision?: number; arrivals?: string[]; state: string; waits_for_part?: boolean; error: string | null; created: string; artifact_id: string | null; result: string; result_cut: boolean; engine_trace?: Task["engine_trace"] };
@@ -73,7 +73,7 @@ export function RoutineDetail({ routine, action, reload, onBack, onEdit }: {
           <p role="status"><span className="routine-status" data-on={routine.enabled && !waiting}>
             {tr(waiting ? "Nicht verbunden: ohne Schlüssel kommt kein Ereignis an" : !routine.enabled ? (event ? "Pausiert · Ereignisse werden abgelehnt" : "Pausiert")
               : event ? "Aktiv · wartet auf das nächste Ereignis" : "Aktiv")}</span>
-            {!event && !onNews(routine) && routine.enabled && routine.next_run ? " · " + tr("Nächster Lauf: ") + routineTime(routine.next_run, routine.timezone) : ""}</p>
+            {!event && !onNews(routine) && routine.enabled && routine.next_run ? " · " + plannedTime(routine.next_run, "Nächster Lauf:", routine.timezone) : ""}</p>
           {routine.project_error && <p role="status">{tr(routine.project_error)}</p>}
           {lookText(routine) && <p role="status">{lookText(routine)}</p>}
         </div>
@@ -104,7 +104,7 @@ export function RoutineDetail({ routine, action, reload, onBack, onEdit }: {
                 {shown.map(row => (
                   <article key={row.id}>
                     <div>
-                      <time dateTime={row.at}>{new Date(row.at).toLocaleString(locale())}</time>
+                      <time dateTime={row.at}>{routineTime(row.at)}</time>
                       <span>
                         <strong>{tr(eventOutcomes[row.outcome] || row.outcome)}{row.task_state ? " · " + tr(stateLabel({ state: row.task_state, waits_for_part: !!row.task_waits_for_part })) : ""}</strong>
                         {row.task_error && <small>{tr(row.task_error)}</small>}
@@ -127,7 +127,7 @@ export function RoutineDetail({ routine, action, reload, onBack, onEdit }: {
             <div className="routine-events">
               {runs.map(run => (
                 <article key={run.id}><div>
-                  <time dateTime={run.created}>{new Date(run.created).toLocaleString(locale())}</time>
+                  <time dateTime={run.created}>{routineTime(run.created)}</time>
                   <span><strong>{tr(stateLabel(run))}</strong>{run.error && <small>{tr(run.error)}</small>}
                     {run.arrivals?.map(line => <small key={line}>{tr(line)}</small>)}</span>
                   {needsAI(run) && <ConnectAI />}
@@ -153,8 +153,10 @@ export function RoutineDetail({ routine, action, reload, onBack, onEdit }: {
           {routine.check_command && (
             <section aria-labelledby="routine-check-title">
               <h2 id="routine-check-title" className="eyebrow">{tr("VORHER NACHSEHEN")}</h2>
-              <pre>{routine.check_command}</pre>
-              <p className="muted">{tr("Vor jedem Start läuft dieser Befehl auf Lumens Rechner, ohne KI. Nur wenn er etwas ausgibt, startet ein Lauf.")}</p>
+              {routine.check_claim ? <CheckCommand routine={routine} /> : <>
+                <pre>{routine.check_command}</pre>
+                <p className="muted">{tr("Vor jedem Start läuft dieser Befehl auf Lumens Rechner, ohne KI. Nur wenn er etwas ausgibt, startet ein Lauf.")}</p>
+              </>}
             </section>
           )}
 

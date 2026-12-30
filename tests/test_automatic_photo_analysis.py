@@ -179,7 +179,7 @@ while read -r photo; do
     test ! -e "$2/original"
     if cat /etc/passwd >/dev/null 2>&1; then exit 1; fi
     i=$((i+1))
-    echo "$photo" '{"faces":[],"categories":[{"category":"pet","confidence":0.'"$i"'}]}'
+    echo "$photo" '{"vector":""" + str([1] + [0]*767) + ""","faces":[],"categories":[{"category":"pet","confidence":0.'"$i"'}]}'
 done
 """)
     # The worker must not fetch the original bytes for the analysis.
@@ -211,7 +211,11 @@ def test_a_preview_stored_as_jpeg_is_analyzed_too():
         db.execute("UPDATE photos SET preview_id=%s WHERE file_id=%s", (identity, photo["id"]))
     assert [task["kind"] for task in step()] == ["photo_analyze"]
     with connection() as db:
-        assert db.execute("SELECT 1 FROM photo_analysis WHERE file_id=%s", (photo["id"],)).fetchone(), tasks()[-1]["error"]
+        assert db.execute("SELECT 1 FROM photo_analysis WHERE file_id=%s AND octet_length(vector)=772", (photo["id"],)).fetchone(), tasks()[-1]["error"]
+        db.execute("UPDATE photo_analysis SET vector=NULL,vector_model=NULL")
+    assert step() and step()
+    with connection() as db:
+        assert db.execute("SELECT 1 FROM photo_analysis WHERE file_id=%s AND vector IS NOT NULL AND words=''", (photo["id"],)).fetchone()
 
 
 def test_one_photo_lane_keeps_walking_while_another_person_is_working():

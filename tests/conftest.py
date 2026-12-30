@@ -164,7 +164,7 @@ def code_runtime(monkeypatch):
 # code-runtime end
 
 # vault2: environment the native storage administration and setup assistant read.
-STORAGE_ENV = ("LUMEN_STORAGE_ROOTS", "LUMEN_STORAGE_S3_ORIGINS", "LUMEN_EXTERNAL_CONTENT_ONLY", "LUMEN_REST_URL")
+STORAGE_ENV = ("LUMEN_STORAGE_ROOTS", "LUMEN_EXTERNAL_CONTENT_ONLY", "LUMEN_REST_URL")
 
 
 

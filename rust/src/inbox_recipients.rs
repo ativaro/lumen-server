@@ -83,7 +83,7 @@ pub(crate) const SIGN_IN: ApiError = ApiError(
 );
 
 /// An error of the connection as this request's: the app reads 401, 403, 404 and 409 as something about itself.
-fn trouble(error: ApiError) -> ApiError {
+pub(crate) fn trouble(error: ApiError) -> ApiError {
     match error.0 {
         StatusCode::NOT_FOUND | StatusCode::CONFLICT => {
             ApiError(StatusCode::FAILED_DEPENDENCY, error.1)
@@ -120,6 +120,7 @@ pub(crate) struct Chosen {
     service: Uuid,
     cipher: String,
     ended: bool,
+    read_check: Value,
     own: HashSet<String>,
 }
 
@@ -131,10 +132,14 @@ pub(crate) async fn chosen(
     if query.trim().chars().count() < FROM {
         return Ok(None);
     }
-    let row: Option<(Uuid, String, bool)> = sqlx::query_as("SELECT s.id,s.config_cipher,lumen_sign_in_ended(s.id,'contacts') FROM inbox_preferences p JOIN service_access s ON s.id=p.contact_service_id WHERE p.owner_id=lumen_uid() AND s.user_id=lumen_uid() AND NOT s.revoked")
+    selected(tx).await
+}
+
+async fn selected(tx: &mut RequestTransaction) -> Result<Option<Chosen>, ApiError> {
+    let row: Option<(Uuid, String, bool, Value)> = sqlx::query_as("SELECT s.id,s.config_cipher,lumen_sign_in_ended(s.id,'contacts'),coalesce(p.read_check,'null'::jsonb) FROM inbox_preferences p JOIN service_access s ON s.id=p.contact_service_id WHERE p.owner_id=lumen_uid() AND s.user_id=lumen_uid() AND NOT s.revoked")
         .fetch_optional(tx.connection())
         .await?;
-    let Some((service, cipher, ended)) = row else {
+    let Some((service, cipher, ended, read_check)) = row else {
         return Ok(None);
     };
     let own = own_addresses(tx).await?;
@@ -142,8 +147,23 @@ pub(crate) async fn chosen(
         service,
         cipher,
         ended,
+        read_check,
         own,
     }))
+}
+
+/// The first page of the same address search, without a filter or a local copy.
+pub(crate) async fn page(db: &Database, user: Uuid, id: Uuid) -> Result<(), ApiError> {
+    let mut tx = db.mcp_actor(user).await?;
+    let chosen = selected(&mut tx)
+        .await?
+        .filter(|v| v.service == id)
+        .ok_or(SIGN_IN)?;
+    tx.commit().await?;
+    match ask(db, user, chosen, "").await? {
+        Connected::Found(_) => Ok(()),
+        Connected::SignIn(_) => Err(SIGN_IN),
+    }
 }
 
 pub(crate) enum Connected {
@@ -160,11 +180,59 @@ pub(crate) async fn ask(
     chosen: Chosen,
     query: &str,
 ) -> Result<Connected, ApiError> {
+    let service = chosen.service;
+    let result = search(db, user, &chosen, query).await;
+    match &result {
+        Err(error) => {
+            crate::account_read::failed(
+                db,
+                user,
+                Store::Contacts,
+                service,
+                &chosen.read_check,
+                error,
+            )
+            .await
+        }
+        Ok(Connected::SignIn(_)) => {
+            crate::account_read::failed(
+                db,
+                user,
+                Store::Contacts,
+                service,
+                &chosen.read_check,
+                &SIGN_IN,
+            )
+            .await
+        }
+        Ok(Connected::Found(_)) if chosen.read_check["state"] != "ok" => {
+            let mut tx = db.mcp_actor(user).await?;
+            crate::account_read::recovered(
+                &mut tx,
+                Store::Contacts,
+                service,
+                &chosen.read_check,
+                Some(json!({"state":"ok"})),
+            )
+            .await?;
+            tx.commit().await?;
+        }
+        _ => {}
+    }
+    result
+}
+
+async fn search(
+    db: &Database,
+    user: Uuid,
+    chosen: &Chosen,
+    query: &str,
+) -> Result<Connected, ApiError> {
     if chosen.ended {
         return Ok(Connected::SignIn(chosen.service));
     }
     let answer = async {
-        let mut connection = service_client::connect(db, user, chosen.service).await?;
+        let mut connection = service_client::reader(db, user, chosen.service).await?;
         let answer = connection
             .ask(TOOL, json!({"query":query.trim(),"maxResults":10}))
             .await?;
@@ -250,7 +318,11 @@ pub async fn connected(
 pub(crate) async fn signed_in(db: &Database, user: Uuid, service: Uuid) -> Result<(), ApiError> {
     let mut tx = db.mcp_actor(user).await?;
     account_sign_in::clear(&mut tx, Store::Contacts, service).await?;
-    Ok(tx.commit().await?)
+    if crate::inbox_preferences::contact_service(&mut tx).await? == Some(service) {
+        crate::account_read::start(db, tx, &[(Store::Contacts, service)]).await
+    } else {
+        Ok(tx.commit().await?)
+    }
 }
 
 struct Candidate {

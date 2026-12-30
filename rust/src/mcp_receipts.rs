@@ -287,14 +287,15 @@ impl Record {
             body: Some(Value::Object(body.clone())),
         })
     }
+    /// True only when this call closed its own receipt and committed the supplied outcome.
     pub async fn finish(
         &self,
         mut tx: RequestTransaction,
         outcome: Outcome,
-    ) -> Result<(), ApiError> {
+    ) -> Result<bool, ApiError> {
         // A rejected duplicate must never finalize the original in-flight call's receipt.
         if !self.reserved.load(Ordering::Acquire) {
-            return Ok(());
+            return Ok(false);
         }
         if tx.session.id != self.actor {
             return Err(invalid());
@@ -323,7 +324,7 @@ impl Record {
             self.event(&mut tx).await?;
         }
         tx.commit().await?;
-        Ok(())
+        Ok(updated == 1)
     }
 }
 

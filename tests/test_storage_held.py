@@ -50,7 +50,7 @@ def test_a_destination_a_restore_brought_back_is_served_from_this_server(monkeyp
             with connection() as db:
                 db.execute("UPDATE storage_targets SET config_cipher='held:'||config_cipher WHERE id=%s", (target,))
         else:
-            # An S3 destination whose address this server does not allow: without the mark it cannot be reached.
+            # An offline S3 destination: without the mark it cannot be reached.
             settings = dict(endpoint="http://gone.invalid", bucket="gone", region="x", access_key="a",
                             secret_key="b", prefix="")
             with connection() as db:

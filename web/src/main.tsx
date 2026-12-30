@@ -30,7 +30,7 @@ import { NativeSystem } from "./native-apps";
 import { Translate } from "./translate";
 import type { ResourceKind } from "./project-collections";
 import { ContextPicker, type Attachment } from "./context-picker";
-import { Dashboard, AppCatalog } from "./dashboard";
+import { Dashboard, AppCatalog, FirstSteps } from "./dashboard";
 import { Empty, ErrorBoundary, later, PageTitle } from "./ui";
 import type { PhotoNavigation } from "./photos";
 
@@ -56,9 +56,8 @@ import {
   Square,
 } from "lucide-react";
 import { changeAccount } from "./account-request";
-import { api, csrf, setCsrf, Profile, Task } from "./api";
+import { api, csrf, serverConfigured, setCsrf, Profile, Task } from "./api";
 import { keepApp } from "./app-offline";
-import "./install-app";
 import type { Shared } from "./chat-outbox";
 import { forgetBrowser, renewBrowser } from "./web-push";
 import { endSignedOut, forgetSignIn, noAnswer, remember, remembered, SessionAdmin, signingOut, unconfirmed } from "./signed-in";
@@ -107,6 +106,8 @@ const Bookmarks = app(() => import("./bookmarks").then(module => ({default: modu
 const Chat = app(() => import("./chat").then(async module => { await module.fromApp(); return {default: module.Chat}; }));
 const Guest = app(() => import("./meeting-guest").then(module => ({default: module.Guest})));
 const ShareIn = later(() => import("./share-in").then(module => ({default: module.ShareIn})));
+// Loaded after the start page stands: it brings the words of the routines with it.
+const Waiting = later(() => import("./today-waiting").then(module => ({default: module.Waiting})));
 // Work that no first screen waits for runs once the browser has nothing else to do; the returned function cancels it.
 function idle(run: () => void, within = 3000) {
   if (window.requestIdleCallback) { const id = window.requestIdleCallback(run, { timeout: within }); return () => window.cancelIdleCallback(id); }
@@ -125,8 +126,8 @@ function Auth({ done, token = "", setup = "", recovery = "", note }: { done: () 
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false);
   useEffect(() => {
-    api("/status")
-      .then((s) => setReady(s.ready || Boolean(s.configured)))
+    serverConfigured()
+      .then(setReady)
       .catch((e) => setError(e.message));
   }, []);
   const registering = ready === false || invite;
@@ -171,6 +172,7 @@ function Auth({ done, token = "", setup = "", recovery = "", note }: { done: () 
               : tr("Melde dich an, um mit Lumen weiterzumachen.")}
         </p>
         {note}
+        {restore.notice}
         <DeviceSetupLink />
         <form
           onSubmit={async (e) => {
@@ -257,7 +259,7 @@ function Auth({ done, token = "", setup = "", recovery = "", note }: { done: () 
                 placeholder={
                   recover
                     ? tr("Dein gespeicherter Wiederherstellungscode")
-                    : tr("6-stelliger Code oder Wiederherstellungscode")
+                    : tr("Code oder Wiederherstellungscode")
                 }
               />
             </label>
@@ -320,7 +322,59 @@ function Auth({ done, token = "", setup = "", recovery = "", note }: { done: () 
     </main>
   );
 }
+
+// A phone keyboard may resize only the visual viewport. Keep the focused field in the
+// visible part of a scrolling panel even then. Leave pinch zoom and manual scrolling alone.
+function usePhoneKeyboard() {
+  useEffect(() => {
+    const viewport = window.visualViewport;
+    if (!viewport) return;
+    const narrow = matchMedia("(max-width: 760px)");
+    const root = document.documentElement;
+    let frame = 0;
+    let height = innerHeight;
+    const phone = () => narrow.matches && viewport.scale === 1;
+    const visible = () => viewport.offsetTop + viewport.height;
+    const show = (page = innerHeight) => {
+      cancelAnimationFrame(frame);
+      const field = document.activeElement;
+      // Rich text (a note, a letter) stays where she reads: the browser follows the caret there.
+      if (!phone() || !(field instanceof HTMLElement) || !field.matches("textarea, input")) return;
+      frame = requestAnimationFrame(() => {
+        if (field !== document.activeElement) return;
+        const target = field.closest(".composer, .ch-input") ?? field;
+        const rect = target.getBoundingClientRect();
+        // A field taller than what is visible stays put as well, and one she scrolled away from stays away.
+        if (rect.height > viewport.height || rect.bottom <= 0 || rect.top >= page) return;
+        // "nearest" only considers the layout viewport. A keyboard can cover part of it.
+        const covered = rect.bottom > visible() || rect.top < viewport.offsetTop;
+        target.scrollIntoView({ block: covered ? "start" : "nearest" });
+      });
+    };
+    // Only the viewport sets the height: focus moves between press and release of a tap, and the page must not.
+    const resize = () => {
+      if (phone() && visible() < innerHeight) root.style.setProperty("--visible-height", visible() + "px");
+      else root.style.removeProperty("--visible-height");
+      // A keyboard may take its room from the page itself: what lay in the page before it came is still wanted.
+      const before = height;
+      height = innerHeight;
+      show(Math.max(before, height));
+    };
+    // Without a keyboard on screen a tap leaves the page where it is.
+    const focus = () => { if (visible() < innerHeight) show(); };
+    viewport.addEventListener("resize", resize);
+    document.addEventListener("focusin", focus);
+    return () => {
+      viewport.removeEventListener("resize", resize);
+      document.removeEventListener("focusin", focus);
+      cancelAnimationFrame(frame);
+      root.style.removeProperty("--visible-height");
+    };
+  }, []);
+}
+
 function App() {
+  usePhoneKeyboard();
   const [desktop] = useState(isDesktopPresentation);
   const [mobile] = useState(isMobilePresentation);
   // Unread chat messages, as the last read of the chat list said (`chat.tsx`).
@@ -1092,6 +1146,7 @@ function App() {
     setProfile(null);
   };
   const photoNavigation = React.useMemo<{ current: PhotoNavigation | null }>(() => ({ current: null }), [profile?.user.id]);
+  const discuss = (sourceAttachments: Attachment[], instruction: string) => { shareWithLumen(instruction, sourceAttachments); };
   const discussNotification = async (draft:NoticeDraft,carriedDraft=false) => {
             if((prompt.trim()||attachments.length)&&!confirm(tr('Vorhandenen Gesprächsentwurf durch diese Mitteilung ersetzen?')))return false;
             const parent=draft.parent_id?await api<Task>('/tasks/'+draft.parent_id):null;
@@ -1165,7 +1220,7 @@ function App() {
         toChat={id => { if (!go("chat")) return false; setJump({ id, kind: "chat" }); return true; }}
         toLumen={canCreate && !desktop ? shareWithLumen : undefined} kept={!desktop}/></React.Suspense>}
       <ServiceQuestions key={"questions:" + profile.user.id} />
-      {conversationToDelete && <ConversationDelete key={profile.user.id} task={conversationToDelete} cancel={() => setConversationToDelete(null)} deleted={deletedConversation}/>}
+      {conversationToDelete && <ConversationDelete key={"delete:" + profile.user.id} task={conversationToDelete} cancel={() => setConversationToDelete(null)} deleted={deletedConversation}/>}
       <a href="#main-content" className="skip-link">
         {tr("Zum Inhalt")}
       </a>
@@ -1286,6 +1341,13 @@ function App() {
               connected={connected}
               workerReady={workerReady}
               go={go}
+              steps={!desktop && !mobile && <FirstSteps key={profile.user.id} user={profile.user.id} admin={profile.user.admin}
+                open={id => { if (!go("settings")) return; setJump({kind: "settings", id});
+                  // The code stands below the password: the mark in the address brings that page to it.
+                  if (id === "security") history.replaceState(history.state, "", "#recovery-code"); }} />}
+              waiting={!desktop && !mobile && <React.Suspense fallback={null}><Waiting key={profile.user.id} me={profile.user.id} action={action}
+                openConversation={async id => openConversation(await api<Task>("/conversations/" + id))}
+                openMail={id => { if (go("inbox")) setJump({id, kind: "inbox_message"}); }}/></React.Suspense>}
             >
               {canCreate && <Composer
 
@@ -1463,12 +1525,7 @@ function App() {
               initialId={jump?.kind === "file" ? jump.id : undefined}
               initialFolder={jump?.kind === "folder" ? jump.id : undefined}
               openPhotos={(id) => { setJump({ id, kind: "photo" }); setPage("photos"); }}
-              discuss={(sourceAttachments, instruction) => {
-                if (!go("conversations")) return;
-                setSelected(null);
-                setAttachments(sourceAttachments);
-                setPrompt(instruction);
-              }}
+              discuss={discuss}
               openReader={(id) => {
                 setReaderReturn(null);
                 setJump({ id, kind: "reader" });
@@ -1476,7 +1533,7 @@ function App() {
               }}
             />
           </div>}
-          {page === "photos" && <Photos key={profile.user.id} profile={profile} ready={!!desktop || !!mobile || photoReadyUser === profile.user.id} canCreate={canCreate} user={profile.user.id} navigation={photoNavigation} serverRevision={photoRevision + photoContentRevision} accessRevision={photoRevision}
+          {page === "photos" && <Photos discuss={desktop ? undefined : discuss} key={profile.user.id} profile={profile} ready={!!desktop || !!mobile || photoReadyUser === profile.user.id} canCreate={canCreate} user={profile.user.id} navigation={photoNavigation} serverRevision={photoRevision + photoContentRevision} accessRevision={photoRevision}
             initialId={jump?.kind === "photo" ? jump.id : new URLSearchParams(location.search).get("photo") ?? undefined}
             openProject={id => { if (desktop) { const link = document.createElement("a"); link.href = `/?app=projects&project=${encodeURIComponent(id)}`; link.click(); return; } setJump({id, kind: "project"}); setPage("projects"); }}
             openDrive={(id, family) => { if (desktop) { const link = document.createElement("a"); link.href = `/?app=files${family ? "&family=" + encodeURIComponent(family) : ""}`; link.click(); return; } setJump(id ? { id, kind: "file" } : null); setPage("files"); }}
@@ -1675,8 +1732,14 @@ function Composer({
     if (!field) return;
     // Pages of text fill the whole height anyway, and measuring them lays them out twice at every key.
     if (prompt.length > 5000) { field.style.height = "160px"; return; }
-    field.style.height = "auto";
-    field.style.height = Math.min(field.scrollHeight, 160) + "px";
+    // The same text can need fewer lines when the window becomes wider.
+    const fit = () => {
+      field.style.height = "auto";
+      field.style.height = Math.min(field.scrollHeight, 160) + "px";
+    };
+    fit();
+    window.addEventListener("resize", fit);
+    return () => window.removeEventListener("resize", fit);
   }, [prompt, placeholder]);
   useEffect(() => {
     setPersonaChoice(initialPersona);
@@ -1771,6 +1834,8 @@ function Composer({
           {label && !say && <span className="composer-send-label">{label}</span>}
         </button>}
       </form>
+      {!projectContext && !parent && attachments.length === 1 && attachments[0].kind === "file" && attachments[0].mode === "reference" &&
+        <p className="muted composer-note">{tr("Verknüpfung")} · {attachments[0].title} · v{attachments[0].revision}</p>}
       {active && say && attachments.length > 0 && <p className="muted composer-note">{tr("Anhänge gehen erst mit deiner nächsten Nachricht mit.")}</p>}
       <PersonaChoice
         value={personaChoice}

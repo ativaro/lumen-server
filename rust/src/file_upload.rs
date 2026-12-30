@@ -1,6 +1,6 @@
 //! Immutable upload publication using the same version, quota and receipt contract as Files.
 use crate::{
-    access::{Database, Device, RequestTransaction, Scope},
+    access::{Database, Device, RequestTransaction, Room, Scope},
     api::{ApiError, invalid},
 };
 use axum::{
@@ -75,6 +75,23 @@ fn io(error: std::io::Error) -> ApiError {
         UNAVAILABLE
     }
 }
+/// A block of a body on its way in, within its share of the volume (`Room`). An IO error still covers a writer
+/// without a share taking the last space.
+pub async fn stage(file: &mut tokio::fs::File, bytes: &[u8], room: &Room) -> Result<(), ApiError> {
+    room.check(file, bytes.len() as u64)?;
+    file.write_all(bytes).await.map_err(io)?;
+    room.wrote(bytes.len() as u64);
+    Ok(())
+}
+
+/// The bytes a request says it will send; 0 where it does not say.
+pub fn announced(headers: &HeaderMap) -> u64 {
+    headers
+        .get("content-length")
+        .and_then(|value| value.to_str().ok()?.parse().ok())
+        .unwrap_or(0)
+}
+
 pub(crate) const NO_QUOTA: u64 = u64::MAX;
 pub fn quota() -> Result<u64, ApiError> {
     match std::env::var("LUMEN_USER_QUOTA_BYTES") {
@@ -168,7 +185,8 @@ pub async fn upload(
     let bridge = request.uri().path() == "/bridge/drive/upload";
     let initial = actor(&database, &headers, bridge).await?;
     initial.commit().await?;
-    let slot = database.upload_slot().await?;
+    let arriving = database.arriving_upload().await?;
+    let announced = announced(&headers);
     let mut multipart = Multipart::from_request(request.map(apart), &database)
         .await
         .map_err(|_| invalid())?;
@@ -195,6 +213,7 @@ pub async fn upload(
                 return Err(invalid());
             }
             let mut source = tokio::fs::File::from_std(tempfile::tempfile().map_err(io)?);
+            let room = arriving.room(&source, announced).await?;
             let mut size = 0_u64;
             let mut hash = Sha256::new();
             while let Some(chunk) = tokio::time::timeout(Duration::from_secs(60), field.chunk())
@@ -207,7 +226,7 @@ pub async fn upload(
                     return Err(QUOTA);
                 }
                 hash.update(&chunk);
-                source.write_all(&chunk).await.map_err(io)?;
+                stage(&mut source, &chunk, &room).await?;
             }
             source.sync_all().await.map_err(io)?;
             source.rewind().await.map_err(io)?;
@@ -216,7 +235,7 @@ pub async fn upload(
                 .iter()
                 .map(|b| format!("{b:02x}"))
                 .collect::<String>();
-            file = Some((name, mime, size, sha, source));
+            file = Some((name, mime, size, sha, source, room));
         } else {
             if fields.len() >= 32 || fields.contains_key(&key) {
                 return Err(invalid());
@@ -235,7 +254,7 @@ pub async fn upload(
             fields.insert(key, String::from_utf8(text).map_err(|_| invalid())?);
         }
     }
-    let (name, mime, size, sha, source) = file.ok_or_else(invalid)?;
+    let (name, mime, size, sha, source, room) = file.ok_or_else(invalid)?;
     if fields
         .get("sha256")
         .is_some_and(|v| !v.is_empty() && *v != sha)
@@ -281,9 +300,10 @@ pub async fn upload(
     {
         return Err(invalid());
     }
+    let slot = database.upload_slot().await?;
     // The task owns its descriptor and transaction even if the HTTP client disconnects.
     crate::telemetry::owned_request(async move {
-        let _slot = slot;
+        let (_slot, _room) = (slot, room);
         tokio::time::timeout(
             Duration::from_secs(240),
             publish(database, headers, body, bridge),

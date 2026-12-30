@@ -609,33 +609,52 @@ def test_the_report_about_what_she_allowed_reaches_the_browser_that_asked(push_s
         assert [alert for _, alert in sender(user)] == ["Lumen: Neue Mitteilungen warten auf dich."]
 
 
-@pytest.mark.parametrize("language,titles", [("de", ["Annehmen", "Später"]), ("en", ["Accept", "Later"])])
-def test_a_ringing_call_offers_two_buttons_and_every_message_names_its_notice(server, language, titles):
+@pytest.mark.parametrize("language,accept,decline,later", [
+    ("de", "Annehmen", "Ablehnen", "Später"), ("en", "Accept", "Decline", "Later"),
+])
+def test_a_ringing_call_offers_two_buttons_and_every_message_names_its_notice(server, language, accept, decline, later):
     api, service = server
     owner, user = account()
+    caller, other = account()
+    direct = chat_with(api, caller, user)
+    group = api.post("/api/chats", headers=auth(caller),
+                     json=dict(name="Gartenhaus", icon="house", people=[str(user["id"])])).json()["id"]
     browser = Browser()
     owner.put("/api/sync-preferences", json={"revision": 0, "enabled": False,
                                              "profile": {"language": language}}).raise_for_status()
     assert switch_on(api, auth(owner), browser).status_code == 200
 
-    def told(ring):
-        # A notice of a meeting that rings or does not, and the message the browser gets for it.
+    def told(chat, ring, title="Private subject"):
         before = len(service.of(browser))
+        meeting = uuid4()
         with connection() as db:
+            db.execute("INSERT INTO chat_meetings(id,chat_id,created_by) VALUES(%s,%s,%s)", (meeting, chat, other["id"]))
             identity = db.execute(
-                "INSERT INTO notifications(user_id,data_owner,title,body,kind,origin,push_pending,push_after,push_mode) "
-                "VALUES(%s,%s,'Private subject','Private message','message',"
-                "jsonb_build_object('kind','chat','id',gen_random_uuid(),'meeting',gen_random_uuid())"
+                "INSERT INTO notifications(user_id,data_owner,title,body,kind,source_key,origin,push_pending,push_after,push_mode) "
+                "VALUES(%s,%s,%s,'Private message','message',%s,"
+                "jsonb_build_object('kind','chat','id',%s::text,'meeting',%s::text)"
                 "||CASE WHEN %s THEN jsonb_build_object('ring',to_char((now()+interval '2 minutes') AT TIME ZONE 'UTC',"
                 "'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')) ELSE '{}'::jsonb END,true,now(),'immediate') RETURNING id",
-                (user["id"], user["data_owner"], ring)).fetchone()["id"]
+                (user["id"], user["data_owner"], title, f"meeting:{meeting}", chat, str(meeting), ring)).fetchone()["id"]
             db.execute("SELECT pg_notify('lumen_push','')")
-        message = browser.read(service.wait(browser, before + 1)[before])
+        request = service.wait(browser, before + 1)[before]
+        message = browser.read(request)
         assert message["id"] == identity and message["ring"] is ring
+        if ring:
+            # The push service drops it when the ringing is over: no „ruft an“ arrives after the call.
+            assert 100 < int(request[1]["ttl"]) <= 120, request[1]["ttl"]
         return message
 
-    assert told(True)["actions"] == [{"action": "accept", "title": titles[0]}, {"action": "later", "title": titles[1]}]
-    assert "actions" not in told(False)
+    yes = {"action": "accept", "title": accept}
+    assert told(group, True)["actions"] == [yes, {"action": "later", "title": later}]
+    call = told(direct, True)
+    assert call["actions"] == [yes, {"action": "decline", "title": decline}]
+    assert call["title"] == ("Lumen: Test ruft an" if language == "de" else "Lumen: Test is calling")
+    assert "actions" not in told(group, False)
+    # What the browser leaves once such a call rang out (`public/sw.js`), worded as the kept entry is.
+    assert told(direct, True, "Test ruft an")["missed"] == (
+        "Lumen: Verpasster Anruf von Test" if language == "de" else "Lumen: Missed call from Test")
+    assert "missed" not in told(group, True, "Besprechung in „Gartenhaus“ gestartet")
 
 
 def plain(browser, request):

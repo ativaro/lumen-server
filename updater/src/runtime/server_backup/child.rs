@@ -10,6 +10,9 @@ pub(crate) struct Process<'a> {
     child: Option<Child>,
     rt: &'a Runtime,
     writer: bool,
+    /// `restore`: restic's first error row ends it. Elsewhere such a row may be a notice (`check --json` wraps
+    /// every line of rclone and every retry in one), and only the exit code decides.
+    pub(super) ends_at_error: bool,
 }
 
 pub(crate) fn launch<'a>(rt: &'a Runtime, cmd: &mut Command) -> Result<Process<'a>> {
@@ -17,6 +20,7 @@ pub(crate) fn launch<'a>(rt: &'a Runtime, cmd: &mut Command) -> Result<Process<'
         child: Some(cmd.kill_on_drop(true).spawn()?),
         rt,
         writer: cmd.as_std().get_program() == "restic",
+        ends_at_error: false,
     })
 }
 impl std::ops::Deref for Process<'_> {
@@ -65,9 +69,12 @@ impl Process<'_> {
         const FAILED: &str = "Die Serversicherung konnte nicht abgeschlossen werden.";
         let mut data = vec![];
         let mut stdout = self.stdout.take().context(DIFFERENT)?;
-        // Only a restore pipes stderr. restic fails anyway once it gave up on a file, but first
-        // retries every other one for minutes: the first such line ends it.
+        // restic repeats what a lost line interrupted: what rclone says on the way ends nothing, it names the cause
+        // where restic gives up. A restore fails anyway once it gave up on a file, but first retries every other one
+        // for minutes: its first error row ends it.
         let stderr = self.stderr.take();
+        let ends_at_error = self.ends_at_error;
+        let mut cause = None;
         let output = async {
             stdout.read_to_end(&mut data).await?;
             Ok::<_, anyhow::Error>(())
@@ -76,9 +83,11 @@ impl Process<'_> {
             if let Some(stderr) = stderr {
                 let mut lines = BufReader::new(stderr).split(b'\n');
                 while let Some(line) = lines.next_segment().await? {
-                    let error = serde_json::from_slice::<Value>(&line)
-                        .is_ok_and(|row| row["message_type"] == "error");
-                    ensure!(!error, FAILED);
+                    cause = device::error(&String::from_utf8_lossy(&line)).or(cause);
+                    let error = ends_at_error
+                        && serde_json::from_slice::<Value>(&line)
+                            .is_ok_and(|row| row["message_type"] == "error");
+                    ensure!(!error, cause.unwrap_or(FAILED));
                 }
             }
             Ok(())
@@ -86,7 +95,7 @@ impl Process<'_> {
         tokio::try_join!(output, given_up)?;
         let status = self.wait().await?;
         ensure!(!self.writer || status.code() != Some(11), LOCKED);
-        ensure!(status.success(), FAILED);
+        ensure!(status.success(), cause.unwrap_or(FAILED));
         Ok(data)
     }
 }

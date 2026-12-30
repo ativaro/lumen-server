@@ -184,3 +184,10 @@ def test_source_inventory_binds_the_release_and_all_non_dev_lock_entries():
     graph = {d["ref"]: d["dependsOn"] for d in bom["dependencies"]}
     assert "tslib@2.9.1" in graph["rxjs@7.8.2"]
     assert "tslib@2.8.1" in graph["livekit-client@2.26.2"]
+
+
+def test_every_tool_of_the_update_service_is_in_the_inventory():
+    inventory = {c["bom-ref"] for c in json.loads((ROOT / "sbom/source.cdx.json").read_bytes())["components"]}
+    for info in (ROOT / "deploy/updater-tools").glob("*/build-info.txt"):
+        wanted = {f"pkg:golang/{p[1]}@{p[2]}" for p in map(str.split, info.read_text().splitlines()) if len(p) >= 3 and p[0] == "dep"}
+        assert wanted <= inventory, (info.parent.name, "run scripts/sbom.py", sorted(wanted - inventory)[:5])

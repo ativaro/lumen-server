@@ -72,6 +72,7 @@ pub async fn endpoint(
             data["action"].as_str(),
             Some(
                 "check"
+                    | "host_key"
                     | "add"
                     | "sheet"
                     | "run"

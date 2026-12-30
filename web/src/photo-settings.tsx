@@ -102,8 +102,8 @@ export default function PhotoSettings({ library, changed, onDirty, onLibraryDirt
             } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
           }}>{tr("Ordner „Fotos“ erstellen")}</button>)}
         <div>
-          <label><input type="checkbox" checked={autoAnalysis} aria-describedby={`photo-analysis-${key}`} onChange={e => setAutoAnalysis(e.target.checked)}/>{tr("Personen und Motive automatisch lokal erkennen")}</label>
-          <p id={`photo-analysis-${key}`} className="muted">{tr("Lumen analysiert vorhandene und neue Fotos dieser Bibliothek im Hintergrund auf deinem Server. Gesperrte Fotos bleiben ausgeschlossen. Ausschalten entfernt keine bisherigen Zuordnungen.")}</p>
+          <label><input type="checkbox" checked={autoAnalysis} aria-describedby={`photo-analysis-${key}`} onChange={e => setAutoAnalysis(e.target.checked)}/>{tr("Personen und Motive automatisch erkennen und Text im Bild lesen")}</label>
+          <p id={`photo-analysis-${key}`} className="muted">{tr("Lumen erkennt Personen und Motive und liest Text in vorhandenen und neuen Fotos auf deinem Server. Gesperrte Fotos bleiben ausgeschlossen. Ausschalten entfernt keine bisherigen Ergebnisse.")}</p>
         </div>
         <p>{tr("Ein Wechsel verschiebt oder löscht keine Dateien. Alben und Bearbeitungen bleiben erhalten. Der gesperrte Ordner bleibt separat verschlüsselt.")}</p>
         {saved.enabled && !saved.available && <p role="alert">{tr("Das bisherige Photos-Verzeichnis ist nicht verfügbar. Bitte einen gültigen Ordner auswählen.")}</p>}

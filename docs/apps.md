@@ -561,7 +561,7 @@ unchanged, without its cloud and without its agents; Lumen writes the access tok
 verifies LiveKit's reports. The addresses accept browsers and paired devices with the right “Chat & Meet”.
 
 A meeting belongs to a chat (migration 293, `chat_meetings.rs`): “Start meeting” opens the lobby,
-it arises only on joining, one per chat at a time; “Schedule” creates one for a time, cancelling means ending.
+it arises only on joining, one per chat at a time (in a chat of two the button is “Call”, without a lobby, see below); “Schedule” creates one for a time, cancelling means ending.
 While a meeting of the chat is on, starting leads into it and rings nobody again (`chat_meetings::running`): one begun at
 once and not ended, or a scheduled one whose time has come and lasts (30 minutes), or longer while LiveKit names
 somebody in its room. The page then offers only “Join”; before that time and afterwards “Start meeting” begins its own.
@@ -675,16 +675,56 @@ limit and the reserve apply as for an upload. MP4 where the browser can record i
 hour. If a browser cannot record, the button is missing. Whoever puts the meeting into the background in a phone's
 browser may record nothing during that time.
 
-**Ringing.** A meeting started at once rings for 45 seconds with the others (“Accept”, “Later”), not during
-their quiet hours, not during a permitted “Quiet until” (unless the chat gets through in it, `lumen_quiet_until`) and
-not with the chat muted. If it ends without anyone having accepted, tapped “Later” or read the notice, their notification stays as missed (unread, “… missed”, the ringing expired); the others count as done. The notice to the iPhone then carries the category `lumen_ring`. No path of its own: the notification carries the end in `origin.ring` (when read, additionally in `ring_left` the remaining seconds by the server's clock),
-`GET /api/meetings` names the remaining seconds, and reading the notification or `POST /api/meetings/{m}/later` ends
-it everywhere. Raising a hand goes through LiveKit's data channel (`hand`) and is stored nowhere.
+**Calls and ringing.** Starting a meeting now rings the other members of the chat for 45 seconds.
+In a group, the card names the caller and the group. “Accept” leads to the entrance, where you choose
+microphone and camera and see whether a transcript is running. “Later” stops the ringing.
+“Later, Lumen lets me know” also asks Lumen in that chat to let you know if someone mentions you or
+makes a decision that concerns you. The question and its answer appear in your own Lumen panel.
+
+In a one-to-one chat, “Call” opens the room immediately with the microphone on and the camera off.
+The other person can accept or decline. The caller sees “Ringing …”, then “… declined” or “… is not answering”
+with a way to write a message. Hanging up before anyone joins ends the call. If the other person never joined,
+the chat records that they did not answer (`chat_messages.about`). “Ringing …” describes the time left to answer.
+It does not confirm delivery or audible ringing. The caller cannot see anyone else's quiet hours or connected
+devices. After the other person joins, a delayed status update cannot make the call appear unanswered again.
+
+Muted chats send no notification. During quiet hours or “Quiet until” (unless the chat is allowed through by
+`lumen_quiet_until`), the group gets a notification without ringing. A one-to-one call still appears silently
+in an open browser. Outside quiet time, the browser notification also offers “Accept” and either “Later”
+for a group or “Decline” for a one-to-one call.
+
+The notification carries the end of the ringing in `origin.ring` and reports the seconds left in `ring_left`.
+Reading it or posting to `/api/meetings/{m}/later` stops the ringing on all of that person's devices.
+`GET /api/meetings` returns `ring.seconds` with the group name in `ring.group` or, for a one-to-one call,
+the silent flag in `ring.quiet`. Only a one-to-one caller gets `call`, with the time left regardless of quiet
+hours and the answer from `meeting_answers` (joined or declined with `{"declined": true}` on `later`).
+When the meeting ends, each unanswered notification stays unread and is marked as missed. Joining, choosing
+“Later”, declining or reading the notification counts as answering. Raising a hand uses LiveKit's data channel
+(`hand`) and is stored nowhere.
+
+**Devices and connections.** “Choose devices” in the room offers the same microphone, camera and speaker
+choices as the entrance. This browser remembers each selection. If it cannot switch speakers, use system
+settings. A field appears once the browser lists a device for it. Unplugging a device shows the replacement or
+the missing device. If none is left, the microphone or camera stays off until you switch it on again, also when a
+device appears later. A fallback does not replace the saved preference. Picking a camera does not turn it on.
+If the enabled microphone keeps reporting zero, a private hint opens the device picker. The level check runs
+locally, even without a transcript.
+
+LiveKit reconnects automatically. The room distinguishes an interruption here from a lost connection to
+a named participant. An interruption here ends only when LiveKit gives up. A one-to-one call waits for the other
+person through a network change; if they do not return, the page leaves the room. Losing another participant
+never closes a group meeting.
+
+**Testing sound and picture.** Settings → “Server administration” → “Test sound and picture” enters a room of its own
+(`POST /api/meetings/check`, administration only) without microphone or camera and says whether the way from this
+browser works, and otherwise what to open.
 
 **Transcript** (`meeting_script.rs`, migration 350). Off when joining. A member switches it on or off
 (`POST …/script`); everyone sees it, guests too. Every device sends only its own microphone, sentence by sentence
 (`POST …/speech`, WAV 16 kHz, at most 30 seconds, with the token from joining). Recognition happens on this server
-with the speech recognition of dictation (without it nothing can be switched on); the audio is not kept. The lines
+with the speech recognition of dictation (without it nothing can be switched on); the audio is not kept. The only time limit guards
+against a recognizer that hangs: for each window of 30 s five minutes, or four times what this server has needed before,
+whichever is longer. The lines
 belong to the chat: `GET …/lines` and `lumen_chat_read` read them, with the same rights as messages.
 **Reading back** (web, `chat-script-view.tsx`): the side view “Transcript” reads `GET …/lines` for members of the chat from
 when they joined, running or ended (no expiry, no size limit, no paging); guests never read it. It opens

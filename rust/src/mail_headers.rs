@@ -4,7 +4,7 @@ use axum::http::StatusCode;
 use mail_parser::{HeaderForm, MessageParser};
 use serde_json::{Value, json};
 
-const FIELDS: [(&str, &str); 9] = [
+const FIELDS: [(&str, &str); 10] = [
     ("subject", "Subject"),
     ("sender", "From"),
     ("sent", "Date"),
@@ -14,6 +14,8 @@ const FIELDS: [(&str, &str); 9] = [
     ("message_id", "Message-ID"),
     ("in_reply_to", "In-Reply-To"),
     ("references", "References"),
+    // Says that no person sent it (`taskexec_inbox::answered`); not stored.
+    ("auto_submitted", "Auto-Submitted"),
 ];
 
 pub(crate) fn parse(raw: &[u8]) -> Result<Value, ApiError> {
@@ -139,10 +141,11 @@ mod tests {
     use super::*;
     #[test]
     fn encoded_headers_keep_first_field_and_bounded_unicode() {
-        let value=parse(b"Subject: =?utf-8?q?Gr=C3=BCsse?=\r\nSubject: ignored\r\nFrom: =?utf-8?q?J=C3=B6rg?= <sender@example.test>\r\nReferences: <one>\r\n <two>\r\n\r\n").unwrap_or_else(|_|panic!("headers"));
+        let value=parse(b"Subject: =?utf-8?q?Gr=C3=BCsse?=\r\nSubject: ignored\r\nFrom: =?utf-8?q?J=C3=B6rg?= <sender@example.test>\r\nReferences: <one>\r\n <two>\r\nAuto-submitted: auto-replied\r\n\r\n").unwrap_or_else(|_|panic!("headers"));
         assert_eq!(value["subject"], "Grüsse");
         assert_eq!(value["sender"], "Jörg <sender@example.test>");
         assert_eq!(value["references"], "<one> <two>");
+        assert_eq!(value["auto_submitted"], "auto-replied");
         assert!(parse(&vec![b'x'; 12001]).is_err());
         assert_eq!(
             display("Date", "Mon, 6 Nov 2026 09:30:00 GMT"),

@@ -64,8 +64,9 @@ class Updater:
 
 
 @pytest.fixture
-def control(monkeypatch, tmp_path):
-    folder = tmp_path / "updater-api"
+def control(monkeypatch, tmp_path_factory):
+    # Leave room for the Unix socket even when the test volume has a long path.
+    folder = tmp_path_factory.mktemp("updates") / "updater-api"
     folder.mkdir()
     monkeypatch.setenv("LUMEN_UPDATER_SOCKET", str(folder / "control.sock"))
     return folder
@@ -124,6 +125,19 @@ def test_the_socket_contract_is_fixed_and_unbound_operations_are_refused(control
         assert client.get("/api/server-updates").status_code == 200
         assert updater.seen == [{"action": "status"}, {"action": "install", "sequence": 42},
                                 {"action": "policy", "mode": "automatic", "hour": 3}, {"action": "status"}]
+    finally:
+        updater.close()
+
+
+def test_daily_updates_keep_the_chosen_timezone(control, isolated_database):
+    updater = Updater(control, lambda request: {"ok": True, "data": {"accepted": True}})
+    try:
+        client, _ = admin()
+        policy = {"mode": "automatic", "hour": 3, "zone": "Asia/Kathmandu"}
+        url = "/api/server-updates/policy"
+        assert client.put(url, json={**policy, "zone": "Bad/Zone"}).status_code == 422
+        assert client.put(url, json=policy).status_code == 200
+        assert updater.seen == [{"action": "policy", **policy}]
     finally:
         updater.close()
 
@@ -745,3 +759,87 @@ def test_a_call_holds_an_update_only_while_people_are_connected(control, isolate
     assert quiet() == 0
     members.clear()
     assert quiet() == 0
+
+
+@pytest.mark.parametrize("hold", ["plan", "busy", "restore"])
+@pytest.mark.parametrize("phase", ["clock", "queue", "chain"])
+def test_photo_work_yields_to_the_updater(control, tmp_path, monkeypatch, isolated_database, hold, phase):
+    from native_worker import photo_tick, dispatch, execute
+    from photo_fixtures import private_owner
+    from test_automatic_photo_analysis import tasks
+    from test_photos import upload, start
+
+    monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
+    client, user = account()
+    with connection() as db:
+        apply_schema(db)
+    for i in range(3):
+        upload(client, private_owner(user), f"Photo-{i}.png")
+    status = {"available": True, "busy": False, "plan": None}
+    updater = Updater(control, lambda request: {"ok": True, "data": status})
+    marker = control / "setup-restore"
+    try:
+        if phase != "clock":
+            assert photo_tick()
+            job, = tasks()
+            if phase == "queue":
+                dispatch()
+        if hold == "restore":
+            marker.write_text("running")
+        else:
+            status[hold] = {"id": "booked", "start": 0} if hold == "plan" else True
+
+        if phase == "clock":
+            assert not photo_tick() and not tasks()
+        elif phase == "queue":
+            assert step("drain:photo-previews")["processed"] == 0
+            assert tasks()[0]["state"] == "queued"
+        else:
+            # Already claimed when the service asked: finish this image.
+            execute(str(job["id"]))
+            assert tasks()[0]["state"] == "completed"
+            with connection() as db:
+                assert db.execute("SELECT count(*) AS n FROM photos").fetchone()["n"] == 1
+            assert not photo_tick()
+
+        assert quiet() == 0
+        marker.unlink(missing_ok=True)
+        status.update(plan=None, busy=False)
+        if phase == "queue":
+            assert step("drain:photo-previews")["processed"] == 1
+        else:
+            assert photo_tick()
+        manual = upload(client, private_owner(user), "By hand.png")
+        started = start(client, manual)
+        started.raise_for_status()
+        with connection() as db:
+            db.execute("UPDATE tasks SET state='running',lease_until=now()+interval '1 minute' WHERE id=%s",
+                       (started.json()["id"],))
+        assert quiet() == 1
+    finally:
+        updater.close()
+
+
+@pytest.mark.parametrize("phase", ["scheduled", "downloading", "checking"])
+def test_photo_work_goes_on_before_the_window_and_while_only_loading(control, tmp_path, monkeypatch,
+                                                                     isolated_database, phase):
+    from native_worker import photo_tick, dispatch
+    from photo_fixtures import private_owner
+    from test_photos import upload
+
+    monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
+    client, user = account()
+    with connection() as db:
+        apply_schema(db)
+    upload(client, private_owner(user), "New.png")
+    # A window booked for later, and the service holding its operation only to look or load: nothing switches yet.
+    later = {"id": "booked", "start": int(time.time()) + 5 * 3600}
+    status = {"available": True, "phase": phase, "busy": phase != "scheduled",
+              "plan": later if phase == "scheduled" else None}
+    updater = Updater(control, lambda request: {"ok": True, "data": status})
+    try:
+        assert photo_tick()
+        dispatch()
+        assert step("drain:photo-previews")["processed"] == 1
+    finally:
+        updater.close()

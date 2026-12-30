@@ -87,3 +87,15 @@
 .lf-purge footer{flex-wrap:wrap}
 .lf-purge footer .primary{color:var(--surface);background:var(--danger)}
 @media(max-width:540px){.lf-purge{padding:18px}.lf-purge footer button{flex:1 1 100%}}
+
+@media (max-width: 760px) {
+  .lf-nav > nav:not(.lf-foldertree), .lf-folders { grid-template-columns: repeat(auto-fit, minmax(min(10em, 100%), 1fr)); }
+  .lf-nav button, .lf-folders button, .lf-sectiontitle { overflow-wrap: anywhere; }
+  .lf-sectiontitle { flex-wrap: wrap; }
+  .lf-folders .lf-newfolder strong { white-space: normal; }
+  .lf-files:not(.lf-grid) .lf-row, .lf-tablehead { grid-template-columns: 16px minmax(0, 1fr) 44px; }
+  .lf-tablehead > span:nth-child(3) { display: none; }
+  .lf-files:not(.lf-grid) .lf-date { grid-column: 2; }
+  .lf-files:not(.lf-grid) .lf-more { grid-column: 3; grid-row: 1; }
+  .lf-files:not(.lf-grid) .lf-filebutton strong { overflow-wrap: anywhere; white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+}

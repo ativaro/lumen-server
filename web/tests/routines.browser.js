@@ -7,6 +7,7 @@ async page => {
   // The route handler notes a request a moment after the click returns: wait for it before reading what was noted.
   const noted=async seen=>{for(let waited=0;!seen()&&waited<10000;waited+=50)await page.waitForTimeout(50)};
   const wake=(id,fields)=>({id,name:'Wecken',prompt:'',kind:'assistant',trigger:'interval',interval_minutes:1440,cron:'0 9 * * *',timezone:'Europe/Zurich',source_ids:[],service_refs:[],enabled:true,revision:1,next_run:null,project_error:'',can_write:true,event_key:false,event_last:null,last_run:null,code_entry_id:null,origin:'lumen',wake_conversation:'70000000-0000-4000-8000-000000000001',once:false,until:null,idle_runs:0,...fields});
+  await page.clock.setFixedTime(new Date('2026-12-01T12:00:00Z'));
   const once=wake('60000000-0000-4000-8000-000000000001',{name:'Pakete prüfen',prompt:'Prüfe um 7 Uhr, ob alle Pakete angekommen sind.\nMelde nur, was fehlt.',once:true,next_run:'2026-12-02T06:00:00+00:00',after_foreign:true});
   const stopped=wake('60000000-0000-4000-8000-000000000002',{name:'Wocheninfo',prompt:'Fasse jeden Montag die offenen Aufgaben zusammen.',enabled:false,trigger:'schedule',project_error:'Zwölfmal hintereinander nichts gemeldet und nichts geändert. Lumen hat dieses Wecken angehalten; du kannst es weiterlaufen lassen.'});
   const changes=wake('60000000-0000-4000-8000-000000000003',{name:'Notizen',prompt:'Sieh nach, was sich in den Notizen geändert hat.',trigger:'document.changed',until:'2026-12-31T22:00:00+00:00',next_run:'2026-12-01T10:00:15+00:00',edited:'2026-12-01T09:30:00+00:00'});
@@ -72,6 +73,7 @@ async page => {
   const wakes=main.getByRole('region',{name:'Von Lumen gesetzt'});
   await wakes.getByRole('heading',{name:'Von Lumen gesetzt'}).waitFor();
   const wording=await wakes.innerText();
+  assert(!/\d+:\d{2}:\d{2}/.test(wording),'Seconds in the wake list: '+wording);
   for(const part of ['Prüfe um 7 Uhr, ob alle Pakete angekommen sind.\nMelde nur, was fehlt.','Lumen meldet sich wieder am','Fasse jeden Montag die offenen Aufgaben zusammen.','Angehalten','Lumen hat dieses Wecken angehalten','Lumen meldet sich wieder bei einer geänderten Notiz','Bis ','Nach gelesenem fremdem Inhalt gesetzt','Auftrag zuletzt geändert am','von Lumen'])assert(wording.includes(part),'The list shows: '+part+' in '+wording);
   assert(await wakes.getByRole('listitem').count()===3&&await wakes.getByRole('button',{name:'Beenden'}).count()===3,'Three wakes, each with its end button');
   for(const width of [1440,390]){
@@ -359,6 +361,7 @@ async page => {
   const clock=async(locale,timezoneId,zone,at,expected)=>{
     const context=await page.context().browser().newContext({locale,timezoneId});
     const p=await context.newPage();
+    await p.clock.setFixedTime(new Date('2026-12-01T12:00:00Z'));
     const original=rows;
     try{
       rows=[wake('60000000-0000-4000-8000-000000000004',{origin:'user',name:'Morning',trigger:'schedule',cron:'0 8 * * *',timezone:zone,next_run:at}),

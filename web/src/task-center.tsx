@@ -14,7 +14,7 @@ import {
 } from "lucide-react";
 import { tr, locale, order } from "./i18n";
 import { api, isWoken, states, stateLabel, waitsForPart, waitsForProvider, type Task, mayRerun } from "./api";
-import { PageTitle, Empty } from "./ui";
+import { ItemTitle, PageTitle, Empty } from "./ui";
 import { Answer, ConversationHistory, ProviderNote, Unread, WakeStatus } from "./conversations";
 import { TaskHandoff } from "./handoffs";
 import { RunSteps } from "./run-cards";
@@ -362,7 +362,7 @@ export function TaskCenter({
                 <X size={18} />
               </button>
             </div>
-            <h2>{selected.title}</h2>
+            <ItemTitle as="h2" title={selected.title}/>
             <p className="task-live-status" role="status">
               {["running", "device_running"].includes(selected.state) && (
                 <LoaderCircle className="spin" size={17} />

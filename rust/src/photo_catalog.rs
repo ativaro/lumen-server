@@ -187,6 +187,11 @@ pub async fn library(
             .transpose()
     };
     let limit = number("limit", 100)?.unwrap_or(60);
+    if boolean(params.get("warm"))? {
+        tx.commit().await?;
+        tokio::spawn(crate::photo_vector::warm());
+        return Ok(Json(json!({})));
+    }
     let term = params.get("q").map_or("", String::as_str);
     if term.chars().count() > 200 {
         return Err(invalid());
@@ -248,7 +253,17 @@ pub async fn library(
     {
         return Err(ApiError(StatusCode::NOT_FOUND, "Album nicht gefunden."));
     }
-    if let Some(id) = after.or(before).or(at)
+    let trash = boolean(params.get("trash"))?;
+    // Existing clients use this list for bulk selection. Only an explicit search
+    // may add other matches and continue beyond the last page in capture order.
+    let searching = boolean(params.get("sense"))?
+        && !term.trim().is_empty()
+        && !trash
+        && month.is_none()
+        && before.is_none()
+        && at.is_none();
+    if !searching
+        && let Some(id) = after.or(before).or(at)
         && !sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT FROM files WHERE id=$1)")
             .bind(id)
             .fetch_one(tx.connection())
@@ -259,7 +274,6 @@ pub async fn library(
             "Die Fotoauswahl ist nicht mehr verfügbar. Bitte neu laden.",
         ));
     }
-    let trash = boolean(params.get("trash"))?;
     let year = number("year", 9999)?;
     let anniversary = params.get("anniversary");
     if let Some(v) = anniversary {
@@ -276,50 +290,81 @@ pub async fn library(
     let undated = boolean(params.get("undated"))?;
     let favorites = boolean(params.get("favorites"))?;
     let person = uuid("person")?;
-    // One entry per library the caller sees: the personal one and each project's.
-    let spaces: Vec<(Uuid, Option<Uuid>)> =
-        sqlx::query_as("SELECT owner_user_id,owner_project_id FROM photo_libraries WHERE enabled")
-            .fetch_all(tx.connection())
-            .await?;
-    // Both queries use exactly the same selection. Only the page has a cursor.
-    // Each library can stop its index walk after one page, in either direction.
-    let build = |counting: bool| {
-        let order = if before.is_some() {
-            " ASC,id ASC"
+    let mut embedding = None;
+    loop {
+        let albums = !tx.session.device.phone_like();
+        // We only wait for an embedding after an empty literal page. On page
+        // one that rules out *all* exact hits. A cursor can have earlier ones.
+        // Re-read permissions, filters and full name mentions in either case.
+        let check_words = embedding.is_none() || after.is_some();
+        let terms = if searching {
+            crate::photo_search::Terms::load(
+                tx.connection(),
+                term.trim(),
+                None,
+                albums,
+                check_words,
+            )
+            .await?
         } else {
-            " DESC,id DESC"
+            Default::default()
         };
-        let mut sql = QueryBuilder::<Postgres>::new(
-            "WITH library AS MATERIALIZED (SELECT ARRAY(SELECT lumen_photo_folders()) AS folders), ",
-        );
-        if counting {
-            sql.push("matches AS (");
-        } else {
-            sql.push("page AS MATERIALIZED (SELECT * FROM (");
-        }
-        for (index, (owner, project)) in spaces.iter().enumerate() {
-            if index > 0 {
-                sql.push(" UNION ALL ");
-            }
-            sql.push("(");
-            if counting {
-                sql.push("SELECT date_trunc('month',")
-                    .push(DISPLAY)
-                    .push(") AS month FROM files f");
-                if params.contains_key("series") || params.contains_key("place") {
-                    sql.push(" LEFT JOIN photos p ON p.file_id=f.id");
-                }
+        // One entry per library the caller sees: the personal one and each project's.
+        let spaces: Vec<(Uuid, Option<Uuid>)> = sqlx::query_as(
+            "SELECT owner_user_id,owner_project_id FROM photo_libraries WHERE enabled",
+        )
+        .fetch_all(tx.connection())
+        .await?;
+        // Both queries use exactly the same selection. Only the page has a cursor.
+        // Each library can stop its index walk after one page, in either direction.
+        let build = |counting: bool, ranking: bool| {
+            let order = if before.is_some() {
+                " ASC,id ASC"
             } else {
-                sql.push(PROJECTION);
-            }
-            sql.push(" WHERE f.owner_user_id=").push_bind(*owner);
-            match project {
-                Some(id) => sql.push(" AND f.owner_project_id=").push_bind(*id),
-                None => sql.push(" AND f.owner_project_id IS NULL"),
+                " DESC,id DESC"
             };
-            // The CASE keeps the folder set a filter on the walk. As a plain comparison Postgres may gather the
-            // folders' files by their index instead and sort the whole library for every page.
-            sql.push(" AND f.current AND f.purpose='user' AND CASE WHEN f.folder_id=ANY((SELECT folders FROM library)::uuid[]) THEN true ELSE false END AND f.mime=ANY(")
+            let mut sql = QueryBuilder::<Postgres>::new(
+                "WITH library AS MATERIALIZED (SELECT ARRAY(SELECT lumen_photo_folders()) AS folders), ",
+            );
+            if ranking {
+                sql.push("candidates AS (");
+            } else if counting {
+                sql.push("matches AS (");
+            } else {
+                sql.push("page AS MATERIALIZED (SELECT * FROM (");
+            }
+            if ranking && spaces.is_empty() {
+                terms.candidates(&mut sql, check_words);
+                sql.push(" WHERE false");
+            }
+            for (index, (owner, project)) in spaces.iter().enumerate() {
+                if index > 0 {
+                    sql.push(" UNION ALL ");
+                }
+                sql.push("(");
+                if ranking {
+                    terms.candidates(&mut sql, check_words);
+                    if params.contains_key("series") || params.contains_key("place") {
+                        sql.push(" LEFT JOIN photos p ON p.file_id=f.id");
+                    }
+                } else if counting {
+                    sql.push("SELECT date_trunc('month',")
+                        .push(DISPLAY)
+                        .push(") AS month FROM files f");
+                    if params.contains_key("series") || params.contains_key("place") {
+                        sql.push(" LEFT JOIN photos p ON p.file_id=f.id");
+                    }
+                } else {
+                    sql.push(PROJECTION);
+                }
+                sql.push(" WHERE f.owner_user_id=").push_bind(*owner);
+                match project {
+                    Some(id) => sql.push(" AND f.owner_project_id=").push_bind(*id),
+                    None => sql.push(" AND f.owner_project_id IS NULL"),
+                };
+                // The CASE keeps the folder set a filter on the walk. As a plain comparison Postgres may gather the
+                // folders' files by their index instead and sort the whole library for every page.
+                sql.push(" AND f.current AND f.purpose='user' AND CASE WHEN f.folder_id=ANY((SELECT folders FROM library)::uuid[]) THEN true ELSE false END AND f.mime=ANY(")
             .push_bind(
                 FORMATS
                     .iter()
@@ -329,140 +374,225 @@ pub async fn library(
             )
             .push(") AND f.trashed=")
             .push_bind(trash);
-            sql.push(" AND ").push(TILE);
-            if !term.is_empty() {
-                sql.push(" AND (f.name || ' ' || coalesce((SELECT l.caption FROM photo_labels l WHERE l.family=f.family),'')) ILIKE ").push_bind(format!("%{term}%"));
-            }
-            if !counting {
-                if let Some(id) = after.or(before).or(at) {
-                    sql.push(" AND (").push(DISPLAY).push(",f.id)")
+                // A still that is still live must not hide a trashed movie from its owner.
+                if !trash {
+                    sql.push(" AND ").push(TILE);
+                }
+                if !term.is_empty() && !ranking {
+                    if searching {
+                        sql.push(" AND ");
+                        terms.literal(&mut sql);
+                    } else {
+                        sql.push(" AND (f.name || ' ' || coalesce((SELECT l.caption FROM photo_labels l WHERE l.family=f.family),'')) ILIKE ").push_bind(format!("%{term}%"));
+                    }
+                }
+                if !counting && !ranking {
+                    if let Some(id) = after.or(before).or(at) {
+                        sql.push(" AND (").push(DISPLAY).push(",f.id)")
                     .push(if before.is_some() {">"} else if at.is_some() {"<="} else {"<"})
                     .push("(SELECT coalesce(taken,created AT TIME ZONE 'UTC'),id FROM files WHERE id=")
                     .push_bind(id).push(")");
-                } else if let Some(m) = month {
-                    sql.push(" AND ")
-                        .push(DISPLAY)
-                        .push("<(")
-                        .push_bind(format!("{m}-01"))
-                        .push("::date+interval '1 month')");
+                    } else if let Some(m) = month {
+                        sql.push(" AND ")
+                            .push(DISPLAY)
+                            .push("<(")
+                            .push_bind(format!("{m}-01"))
+                            .push("::date+interval '1 month')");
+                    }
+                }
+                if let Some(year) = year {
+                    sql.push(" AND extract(year FROM (")
+                        .push(CAPTURE_DAY)
+                        .push("))=")
+                        .push_bind(year);
+                }
+                if let Some(v) = anniversary {
+                    sql.push(" AND to_char((")
+                        .push(CAPTURE_DAY)
+                        .push("),'MM-DD')=to_char(")
+                        .push_bind(v.clone())
+                        .push("::date,'MM-DD') AND extract(year FROM (")
+                        .push(CAPTURE_DAY)
+                        .push("))<extract(year FROM ")
+                        .push_bind(v.clone())
+                        .push("::date)");
+                }
+                if undated {
+                    sql.push(" AND (").push(CAPTURE_DAY).push(") IS NULL");
+                }
+                if let Some(v) = params.get("digest") {
+                    sql.push(" AND f.sha256=").push_bind(v.clone());
+                }
+                if let Some(v) = params.get("series") {
+                    sql.push(" AND (")
+                        .push(SERIES)
+                        .push(")=")
+                        .push_bind(v.clone());
+                }
+                if favorites {
+                    sql.push(" AND EXISTS(SELECT FROM file_favorites v WHERE v.family=f.family)");
+                }
+                if let Some(id) = album {
+                    sql.push(" AND EXISTS(SELECT FROM photo_album_items a WHERE a.family=f.family AND a.data_owner=f.data_owner AND a.album_id=").push_bind(id).push(")");
+                }
+                if let Some(id) = person {
+                    sql.push(" AND ").push(FACE).push_bind(vec![id]).push("))");
+                }
+                if let Some(v) = params.get("category") {
+                    sql.push(" AND EXISTS(SELECT FROM photo_analysis a CROSS JOIN LATERAL jsonb_array_elements(a.categories)c WHERE a.file_id=f.id AND c->>'category'=").push_bind(v.clone()).push(")");
+                }
+                if let Some(v) = params.get("place") {
+                    sql.push(" AND p.cell=").push_bind(v.clone());
+                }
+                if !counting && !ranking {
+                    sql.push(if before.is_some() {
+                        " ORDER BY f.owner_project_id DESC,display_time"
+                    } else {
+                        " ORDER BY f.owner_project_id,display_time"
+                    })
+                    .push(order)
+                    .push(" LIMIT ")
+                    .push_bind(limit + 1);
+                }
+                sql.push(")");
+            }
+            if ranking {
+                sql.push(") SELECT * FROM candidates ORDER BY moment DESC NULLS LAST,id DESC");
+            } else if counting {
+                sql.push(") SELECT jsonb_build_object('month',to_char(month,'YYYY-MM'),'count',count(*)) FROM matches GROUP BY month ORDER BY month DESC");
+            } else {
+                sql.push(") spaces ORDER BY display_time")
+                    .push(order)
+                    .push(" LIMIT ")
+                    .push_bind(limit + 1)
+                    .push(include_str!("photo_page_details.sql"));
+            }
+            sql
+        };
+        if let Some(reply) = embedding.take() {
+            let ranked =
+                crate::photo_search::rank(tx.connection(), &mut build(false, true), reply).await?;
+            let start = after
+                .and_then(|id| ranked.hits.iter().position(|(found, _)| *found == id))
+                .map_or(0, |i| i + 1);
+            let slice = &ranked.hits[start..ranked.hits.len().min(start + limit as usize)];
+            let ids: Vec<_> = slice.iter().map(|(id, _)| *id).collect();
+            let mut items = Vec::new();
+            if !ids.is_empty() {
+                let mut details = QueryBuilder::<Postgres>::new("WITH page AS MATERIALIZED (");
+                details
+                    .push(PROJECTION)
+                    .push(" WHERE f.id=ANY(")
+                    .push_bind(ids)
+                    .push(")")
+                    .push(include_str!("photo_page_details.sql"));
+                let rows: Vec<SqlJson<Value>> = details
+                    .build_query_scalar()
+                    .fetch_all(tx.connection())
+                    .await?;
+                let mut by_id: HashMap<_, _> = rows
+                    .into_iter()
+                    .map(public_row)
+                    .map(|v| (v["id"].as_str().unwrap_or_default().to_owned(), v))
+                    .collect();
+                for (id, group) in slice {
+                    if let Some(mut row) = by_id.remove(&id.to_string()) {
+                        row["match"] = json!(group);
+                        items.push(row);
+                    }
                 }
             }
-            if let Some(year) = year {
-                sql.push(" AND extract(year FROM (")
-                    .push(CAPTURE_DAY)
-                    .push("))=")
-                    .push_bind(year);
-            }
-            if let Some(v) = anniversary {
-                sql.push(" AND to_char((")
-                    .push(CAPTURE_DAY)
-                    .push("),'MM-DD')=to_char(")
-                    .push_bind(v.clone())
-                    .push("::date,'MM-DD') AND extract(year FROM (")
-                    .push(CAPTURE_DAY)
-                    .push("))<extract(year FROM ")
-                    .push_bind(v.clone())
-                    .push("::date)");
-            }
-            if undated {
-                sql.push(" AND (").push(CAPTURE_DAY).push(") IS NULL");
-            }
-            if let Some(v) = params.get("digest") {
-                sql.push(" AND f.sha256=").push_bind(v.clone());
-            }
-            if let Some(v) = params.get("series") {
-                sql.push(" AND (")
-                    .push(SERIES)
-                    .push(")=")
-                    .push_bind(v.clone());
-            }
-            if favorites {
-                sql.push(" AND EXISTS(SELECT FROM file_favorites v WHERE v.family=f.family)");
-            }
-            if let Some(id) = album {
-                sql.push(" AND EXISTS(SELECT FROM photo_album_items a WHERE a.family=f.family AND a.data_owner=f.data_owner AND a.album_id=").push_bind(id).push(")");
-            }
-            if let Some(id) = person {
-                sql.push(" AND ").push(FACE).push_bind(vec![id]).push("))");
-            }
-            if let Some(v) = params.get("category") {
-                sql.push(" AND EXISTS(SELECT FROM photo_analysis a CROSS JOIN LATERAL jsonb_array_elements(a.categories)c WHERE a.file_id=f.id AND c->>'category'=").push_bind(v.clone()).push(")");
-            }
-            if let Some(v) = params.get("place") {
-                sql.push(" AND ")
-                    .push(crate::photo_places::CELL)
-                    .push("=")
-                    .push_bind(v.clone());
-            }
-            if !counting {
-                sql.push(if before.is_some() {
-                    " ORDER BY f.owner_project_id DESC,display_time"
-                } else {
-                    " ORDER BY f.owner_project_id,display_time"
-                })
-                .push(order)
-                .push(" LIMIT ")
-                .push_bind(limit + 1);
-            }
-            sql.push(")");
+            tx.commit().await?;
+            let next = if ranked.starting() {
+                after
+            } else if start + slice.len() < ranked.hits.len() {
+                slice.last().map(|h| h.0)
+            } else {
+                None
+            };
+            return Ok(Json(
+                json!({"items":items,"next_cursor":next,"previous_cursor":null,
+            "processor_ready":processor_ready(),"sense":ranked.sense}),
+            ));
         }
-        if counting {
-            sql.push(") SELECT jsonb_build_object('month',to_char(month,'YYYY-MM'),'count',count(*)) FROM matches GROUP BY month ORDER BY month DESC");
+        // Only a literal cursor may resume the capture-time walk.
+        let literal_page = if searching && let Some(id) = after {
+            let mut check =
+                QueryBuilder::<Postgres>::new("SELECT EXISTS(SELECT 1 FROM files f WHERE f.id=");
+            check.push_bind(id).push(" AND f.current AND f.purpose='user' AND f.folder_id=ANY(ARRAY(SELECT lumen_photo_folders())) AND ");
+            terms.literal(&mut check);
+            check.push(")");
+            check
+                .build_query_scalar::<bool>()
+                .persistent(false)
+                .fetch_one(tx.connection())
+                .await?
         } else {
-            sql.push(") spaces ORDER BY display_time")
-                .push(order)
-                .push(" LIMIT ")
-                .push_bind(limit + 1)
-                .push(include_str!("photo_page_details.sql"));
+            true
+        };
+        let months: Vec<SqlJson<Value>> = if counts && !spaces.is_empty() {
+            build(true, false)
+                .build_query_scalar()
+                .persistent(false)
+                .fetch_all(tx.connection())
+                .await?
+        } else {
+            Vec::new()
+        };
+        let rows: Vec<SqlJson<Value>> = if !literal_page || spaces.is_empty() {
+            Vec::new()
+        } else {
+            build(false, false)
+                .build_query_scalar()
+                .persistent(false)
+                .fetch_all(tx.connection())
+                .await?
+        };
+        tx.commit().await?;
+        if searching && rows.is_empty() {
+            embedding = Some(
+                crate::photo_vector::embed(term.trim(), std::time::Duration::from_secs(10)).await,
+            );
+            // Permissions and library selection may have changed during the wait.
+            tx = db
+                .begin(&headers, &Method::GET, Scope::Area("photos"))
+                .await?;
+            continue;
         }
-        sql
-    };
-    let months: Vec<SqlJson<Value>> = if counts && !spaces.is_empty() {
-        build(true)
-            .build_query_scalar()
-            .persistent(false)
-            .fetch_all(tx.connection())
-            .await?
-    } else {
-        Vec::new()
-    };
-    let rows: Vec<SqlJson<Value>> = if spaces.is_empty() {
-        Vec::new()
-    } else {
-        build(false)
-            .build_query_scalar()
-            .persistent(false)
-            .fetch_all(tx.connection())
-            .await?
-    };
-    tx.commit().await?;
-    let more = rows.len() > limit as usize;
-    // Details are always returned newest first, including a backwards walk.
-    let items: Vec<_> = rows
-        .into_iter()
-        .skip(usize::from(before.is_some() && more))
-        .take(limit as usize)
-        .map(public_row)
-        .collect();
-    let newer = if before.is_some() {
-        more
-    } else {
-        after.is_some()
-            || at.is_some()
-            || month.is_some_and(|m| {
-                !counts
-                    || months
-                        .first()
-                        .and_then(|v| v["month"].as_str())
-                        .is_some_and(|latest| latest > m.as_str())
+        let more = rows.len() > limit as usize;
+        // Details are always returned newest first, including a backwards walk.
+        let items: Vec<_> = rows
+            .into_iter()
+            .skip(usize::from(before.is_some() && more))
+            .take(limit as usize)
+            .map(public_row)
+            .map(|mut row| {
+                if searching {
+                    row["match"] = json!("words");
+                }
+                row
             })
-    };
-    let mut result = json!({"items":items,"next_cursor":if before.is_some() || more {items.last().map(|v|&v["id"])}else{None},
+            .collect();
+        let newer = if before.is_some() {
+            more
+        } else {
+            after.is_some()
+                || at.is_some()
+                || month.is_some_and(|m| {
+                    !counts
+                        || months
+                            .first()
+                            .and_then(|v| v["month"].as_str())
+                            .is_some_and(|latest| latest > m.as_str())
+                })
+        };
+        let mut result = json!({"items":items,"next_cursor":if before.is_some() || more || searching {items.last().map(|v|&v["id"])}else{None},
         "previous_cursor":if newer {items.first().map(|v|&v["id"])}else{None}, "processor_ready":processor_ready()});
-    if counts {
-        result["months"] = json!(months);
+        if counts {
+            result["months"] = json!(months);
+        }
+        return Ok(Json(result));
     }
-    Ok(Json(result))
 }
 
 pub async fn original(

@@ -1,19 +1,21 @@
-//! Model files and ONNX Runtime sessions. Every model is read once, checked against its checksum
-//! and loaded from exactly those bytes.
+//! Model files and ONNX Runtime sessions. All model files are pinned, including the
+//! read-only word table which stays on disk after the checksum pass.
 use ort::session::{Session, builder::GraphOptimizationLevel};
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
 pub fn verified(models: &Path, (name, expected): (&str, &str)) -> Result<Vec<u8>, String> {
     let bytes = std::fs::read(models.join(name)).map_err(|_| format!("Missing model {name}"))?;
-    let digest: String = Sha256::digest(&bytes)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
+    check_digest((name, expected), &Sha256::digest(&bytes))?;
+    Ok(bytes)
+}
+
+pub fn check_digest((name, expected): (&str, &str), digest: &[u8]) -> Result<(), String> {
+    let digest: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
     if digest != expected {
         return Err(format!("Model checksum mismatch: {name}"));
     }
-    Ok(bytes)
+    Ok(())
 }
 
 /// A session with two threads on the library `LUMEN_ONNX_RUNTIME` names.

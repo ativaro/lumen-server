@@ -36,21 +36,26 @@ async (page, screenshot) => {
 
   const english = await page.evaluate(() => localStorage.getItem("lumen-language") === "en");
   const words = english
-    ? {stays: "stays with the old address", change: "Change access", head: "Change service access", as: "As before (header “Authorization”)", token: "Token / secret", save: "Check and save", anyway: "Save anyway", cancel: "Cancel", name: "Name"}
-    : {stays: "bleibt bei der alten Adresse", change: "Zugang ändern", head: "Dienstzugang ändern", as: "Wie bisher (Kopfzeile „Authorization“)", token: "Token / Secret", save: "Prüfen und speichern", anyway: "Trotzdem speichern", cancel: "Abbrechen", name: "Name"};
+    ? {stays: "stays with the old address", change: "Change access", revoke: "Revoke access", head: "Change service access", as: "As before (header “Authorization”)", token: "Token / secret", save: "Check and save", anyway: "Save anyway", cancel: "Cancel", name: "Name"}
+    : {stays: "bleibt bei der alten Adresse", change: "Zugang ändern", revoke: "Zugriff widerrufen", head: "Dienstzugang ändern", as: "Wie bisher (Kopfzeile „Authorization“)", token: "Token / Secret", save: "Prüfen und speichern", anyway: "Trotzdem speichern", cancel: "Abbrechen", name: "Name"};
 
   await page.setViewportSize({width: 1440, height: 900});
   await page.goto(origin + "/?app=settings&section=connections");
   await page.evaluate(() => { document.documentElement.dataset.theme = "atelier"; });
   const first = page.locator("details.service-card, details").filter({hasText: "Lesekonto Speicher"}).first();
   await first.locator("summary").click();
+  // The two actions of an access stand apart.
+  const [change, revoke] = [await first.getByRole("button", {name: words.change}).boundingBox(), await first.getByRole("button", {name: words.revoke}).boundingBox()];
+  assert(revoke.x - (change.x + change.width) >= 8 || revoke.y - (change.y + change.height) >= 8, "The two actions run into each other: " + JSON.stringify([change, revoke]));
   await first.getByRole("button", {name: words.change}).click();
   await form.getByRole("heading", {name: words.head + ": Lesekonto Speicher"}).waitFor();
   assert(await field(words.name).inputValue() === "Lesekonto Speicher", "The name is filled in");
   assert(await field(words.token).inputValue() === "" && await page.evaluate(() => document.activeElement?.getAttribute("name") === "token_secret"),
     "The token field is empty and has the focus");
   assert((await form.locator("select[name=origin]").inputValue()) === "https://dienst.example", "The address is chosen");
-  assert((await form.innerText()).includes(words.as), "The way it is sent stays by default: " + await form.innerText());
+  // The words of the chosen entry: `innerText` of the form holds them in one browser and not in the others.
+  const chosen = await form.locator("select").nth(1).evaluate(list => list.selectedOptions[0].textContent);
+  assert(chosen === words.as, "The way it is sent stays by default: " + chosen);
   await field(words.token).fill("synthetic-expired-token");
   await shot("zugang-aendern");
   await form.getByRole("button", {name: words.save}).click();

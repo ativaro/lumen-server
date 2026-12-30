@@ -34,17 +34,23 @@ pub(crate) const BUSY: ApiError = ApiError(
 
 /// What a volume of `total` bytes keeps free: a hundredth, at least 256 MiB, but never more than a quarter of it. The
 /// deployments give `/tmp` just 256 MiB, where the bare minimum refused every file.
-fn kept_free(total: u64) -> u64 {
+pub(crate) fn kept_free(total: u64) -> u64 {
     (total / 100).max(256 * 1024 * 1024).min(total / 4)
 }
 
 /// How many bytes can still be written beside `file` while the volume keeps what it keeps free.
-pub(crate) fn room(file: &std::fs::File) -> Result<u64, ApiError> {
+pub(crate) fn room(file: &impl std::os::fd::AsFd) -> Result<u64, ApiError> {
+    let (total, free) = sizes(file)?;
+    Ok(free.saturating_sub(kept_free(total)))
+}
+
+/// The size of the volume `file` lies on, and what is free there.
+pub(crate) fn sizes(file: &impl std::os::fd::AsFd) -> Result<(u64, u64), ApiError> {
     let stat = rustix::fs::fstatvfs(file).map_err(|_| STORAGE)?;
-    Ok(stat
-        .f_bavail
-        .saturating_mul(stat.f_frsize)
-        .saturating_sub(kept_free(stat.f_blocks.saturating_mul(stat.f_frsize))))
+    Ok((
+        stat.f_blocks.saturating_mul(stat.f_frsize),
+        stat.f_bavail.saturating_mul(stat.f_frsize),
+    ))
 }
 
 pub(crate) fn reserve(file: &std::fs::File, size: u64) -> Result<(), ApiError> {
