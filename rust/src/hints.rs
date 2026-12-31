@@ -38,7 +38,7 @@ pub async fn run(db: Database, mut stopped: oneshot::Receiver<()>) {
             sent = pass(&db, &mut pool) => if !sent {
                 eprintln!("lumen.hints.reconnecting");
                 if let Some(old) = pool.take() {
-                    old.close().await;
+                    crate::access::hang_up(old).await;
                 }
                 tokio::select! { _ = &mut stopped => break, _ = tokio::time::sleep(Duration::from_secs(2)) => {} }
             },

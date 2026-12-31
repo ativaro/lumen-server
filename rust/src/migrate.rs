@@ -19,7 +19,8 @@ const OWNERSHIP_CUT: &str = "159_remove_workspace_entities.sql";
 /// Applies every missing migration in one transaction; replicas serialise on the advisory lock.
 /// A new installation then gets its service key.
 pub async fn run(url: &str) -> Result<usize, Box<dyn Error>> {
-    let mut connection = sqlx::PgConnection::connect(url).await?;
+    let options = crate::access::connect_options(url)?;
+    let mut connection = sqlx::PgConnection::connect_with(&options).await?;
     let mut tx = connection.begin().await?;
     sqlx::query("SELECT pg_advisory_xact_lock(86249001)")
         .execute(&mut *tx)

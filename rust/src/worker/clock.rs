@@ -1062,8 +1062,9 @@ async fn tick(
     }
 }
 
-async fn leader(url: &str) -> Option<PgConnection> {
-    let mut connection = PgConnection::connect(url).await.ok()?;
+pub(super) async fn leader(url: &str) -> Option<PgConnection> {
+    let options = crate::access::connect_options(url).ok()?;
+    let mut connection = PgConnection::connect_with(&options).await.ok()?;
     let acquired: bool = sqlx::query_scalar("SELECT pg_try_advisory_lock(hashtextextended($1,0))")
         .bind(CLOCK_LOCK)
         .fetch_one(&mut connection)
@@ -1084,16 +1085,26 @@ pub(crate) async fn run(shared: Arc<Shared>, mut stopped: watch::Receiver<bool>)
     // The watches of the mailboxes go with the clock: one worker holds them, and they end when it stops.
     let mut watches = mail_watch::Watches::default();
     while !*stopped.borrow() {
+        // Given up well before the database gives up a silent session (`access::connect_options`, about a minute):
+        // cut off between two steps, this clock stops before the next one can lead.
         if let Some(connection) = lock.as_mut()
-            && sqlx::query("SELECT 1")
-                .execute(&mut *connection)
-                .await
-                .is_err()
+            && !matches!(
+                tokio::time::timeout(
+                    Duration::from_secs(20),
+                    sqlx::query("SELECT 1").execute(&mut *connection)
+                )
+                .await,
+                Ok(Ok(_))
+            )
         {
             lock = None;
         }
         if lock.is_none() {
-            lock = leader(&shared.url).await;
+            // Bounded too: where packets are dropped a connect hangs for minutes, and the mail watches would go on.
+            lock = tokio::time::timeout(Duration::from_secs(10), leader(&shared.url))
+                .await
+                .ok()
+                .flatten();
         }
         if let Some(connection) = lock.as_mut() {
             count += 1;

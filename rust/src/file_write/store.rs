@@ -1,4 +1,4 @@
-use std::{os::unix::fs::MetadataExt, str::FromStr, time::Duration};
+use std::{os::unix::fs::MetadataExt, time::Duration};
 
 use axum::http::{Request, StatusCode};
 use object_store::{
@@ -111,7 +111,7 @@ pub async fn put(
     if !valid_key(key) {
         return Err(CHANGED);
     }
-    let options = sqlx::postgres::PgConnectOptions::from_str(url)
+    let options = crate::access::connect_options(url)
         .map_err(|_| UNAVAILABLE)?
         .disable_statement_logging()
         .application_name("lumen-rust-storage-writer");

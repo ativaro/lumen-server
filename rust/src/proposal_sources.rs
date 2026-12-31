@@ -583,10 +583,10 @@ struct ReadScope {
     readers: crate::project_chat::Readers,
 }
 
-/// What the conversation relies on of the notes and files a receipt names: not a note that a step of this conversation made and
-/// she took back herself (`acts`, „Zurücknehmen“), and nothing this conversation put into a bin itself (`lumen_trash`), while it
-/// still lies there. Either removed it as she asked; it is no source that went missing. A note or file she deleted or changed by
-/// hand, or took back and then put back, stays one.
+/// What the conversation relies on of the notes and files a receipt names: not a note that a step of this conversation
+/// made and she took back herself (`acts`, „Zurücknehmen“) while it lies as that left it, and nothing this conversation
+/// put into a bin itself (`lumen_trash`), while it still lies there. Either removed it as she asked; it is no source
+/// that went missing. A note or file she deleted or changed by hand, or took back and then put back, stays one.
 async fn relied_on(
     tx: &mut RequestTransaction,
     task: Uuid,
@@ -595,7 +595,7 @@ async fn relied_on(
     if ids.is_empty() {
         return Ok(ids);
     }
-    let taken: Vec<Uuid> = sqlx::query_scalar("SELECT d.id FROM documents d WHERE d.id=ANY($2) AND d.deleted AND EXISTS(SELECT 1 FROM acts a JOIN tasks t ON t.id=a.task_id WHERE a.user_id=lumen_uid() AND a.state='undone' AND a.undo->>'note'=d.id::text AND t.conversation_id=(SELECT conversation_id FROM tasks WHERE id=$1))
+    let taken: Vec<Uuid> = sqlx::query_scalar("SELECT d.id FROM documents d WHERE d.id=ANY($2) AND d.deleted AND EXISTS(SELECT 1 FROM acts a JOIN tasks t ON t.id=a.task_id WHERE a.user_id=lumen_uid() AND a.state='undone' AND a.undo->>'note'=d.id::text AND a.undo->'revision'=to_jsonb(d.revision-1) AND t.conversation_id=(SELECT conversation_id FROM tasks WHERE id=$1))
          UNION SELECT x.id FROM (SELECT id,revision FROM documents WHERE id=ANY($2) AND deleted UNION ALL SELECT id,revision FROM files WHERE id=ANY($2) AND trashed) x WHERE EXISTS(SELECT 1 FROM tasks t WHERE t.conversation_id=(SELECT conversation_id FROM tasks WHERE id=lumen_root($1)) AND t.engine_trace->'binned'->x.id::text=to_jsonb(x.revision))")
         .bind(task)
         .bind(&ids)
@@ -665,6 +665,27 @@ async fn named<'a>(
         .collect::<BTreeSet<_>>();
     prefetch_documents(tx, asked, &relied, run).await?;
     Ok(relied)
+}
+
+/// Whether the turn `found` of another conversation lost a note or memory it was given or read. `missing` names those
+/// that are not there for Lumen as they are; as in the first check, one a conversation removed itself is none
+/// (`relied_on`, for the found one and for that of `turn`, which holds the receipt: put into a bin, or made there and
+/// taken back), and neither is a memory this run forgot (`find_documents`).
+async fn lost(
+    tx: &mut RequestTransaction,
+    found: Uuid,
+    turn: Uuid,
+    missing: &Value,
+    run: Uuid,
+) -> Result<bool, ApiError> {
+    let missing: Option<Vec<Uuid>> =
+        serde_json::from_value(missing.clone()).map_err(|_| denied())?;
+    let missing = relied_on(tx, found, missing.unwrap_or_default()).await?;
+    let missing = relied_on(tx, turn, missing).await?;
+    if missing.is_empty() {
+        return Ok(false);
+    }
+    Ok(find_documents(tx, &missing, Some(run)).await?.len() != missing.len())
 }
 
 /// A receipt's own sources, without those the conversation does not rely on (`named`).
@@ -896,13 +917,16 @@ async fn reads(
                     // found (`conversation_read`): never in a conversation others read, and only of an owner whom
                     // all readers of the destination belong to. The other conversation's turn was judged whole
                     // when it was read (`elsewhere`); from then on it has to stand: there, unchanged, and nothing
-                    // it was given or read deleted or locked (`gone`). Judging it whole at every later check
+                    // it was given or read deleted or locked (`lost`). Judging it whole at every later check
                     // would follow what it had read itself, and so on through the history, until runs failed
                     // waiting for their own checks.
-                    let source:Option<Json<Value>>=sqlx::query_scalar(concat!("SELECT jsonb_build_object('id',t.id,'data_owner',to_jsonb(t.data_owner),'actor_id',t.actor_id,'kind',t.kind,'conversation_id',t.conversation_id,'generation',t.generation,'context_revision',t.context_revision,'elsewhere',t.conversation_id<>origin.conversation_id,'gone',t.conversation_id<>origin.conversation_id AND EXISTS(SELECT 1 FROM (SELECT v->>'id' AS id FROM jsonb_array_elements(t.context_sources) v UNION SELECT v FROM jsonb_array_elements_text(t.context_ids) v UNION SELECT v->>'id' FROM jsonb_array_elements(t.attachments) v WHERE v->>'kind'='note' UNION SELECT v FROM assistant_tool_calls c CROSS JOIN LATERAL jsonb_array_elements_text(c.sources) v WHERE c.task_id=t.id UNION SELECT v FROM assistant_tool_calls c CROSS JOIN LATERAL jsonb_array_elements_text(c.sources) v WHERE c.task_id IN (", handed_to!("t.id"), ")) used WHERE NOT EXISTS(SELECT 1 FROM documents d WHERE d.id=used.id::uuid AND NOT d.deleted AND (d.kind<>'note' OR d.ai_allowed)))) FROM tasks t JOIN tasks origin ON origin.id=$2 WHERE t.id=$1 AND t.kind='assistant' AND NOT t.dismissed AND (t.conversation_id<>origin.conversation_id OR t.data_owner=origin.data_owner AND (t.created,t.id)<=(origin.created,origin.id))")).bind(id(&reference["id"])?).bind(task_id).fetch_optional(tx.connection()).await?;
+                    let source:Option<Json<Value>>=sqlx::query_scalar(concat!("SELECT jsonb_build_object('id',t.id,'data_owner',to_jsonb(t.data_owner),'actor_id',t.actor_id,'kind',t.kind,'conversation_id',t.conversation_id,'generation',t.generation,'context_revision',t.context_revision,'elsewhere',t.conversation_id<>origin.conversation_id,'missing',CASE WHEN t.conversation_id<>origin.conversation_id THEN (SELECT jsonb_agg(used.id) FROM (SELECT v->>'id' AS id FROM jsonb_array_elements(t.context_sources) v UNION SELECT v FROM jsonb_array_elements_text(t.context_ids) v UNION SELECT v->>'id' FROM jsonb_array_elements(t.attachments) v WHERE v->>'kind'='note' UNION SELECT v FROM assistant_tool_calls c CROSS JOIN LATERAL jsonb_array_elements_text(c.sources) v WHERE c.task_id=t.id UNION SELECT v FROM assistant_tool_calls c CROSS JOIN LATERAL jsonb_array_elements_text(c.sources) v WHERE c.task_id IN (", handed_to!("t.id"), ")) used WHERE NOT EXISTS(SELECT 1 FROM documents d WHERE d.id=used.id::uuid AND NOT d.deleted AND (d.kind<>'note' OR d.ai_allowed))) END) FROM tasks t JOIN tasks origin ON origin.id=$2 WHERE t.id=$1 AND t.kind='assistant' AND NOT t.dismissed AND (t.conversation_id<>origin.conversation_id OR t.data_owner=origin.data_owner AND (t.created,t.id)<=(origin.created,origin.id))")).bind(id(&reference["id"])?).bind(task_id).fetch_optional(tx.connection()).await?;
                     let source = source.ok_or_else(denied)?.0;
                     if source["elsewhere"] == true {
-                        if scope.readers.others() || source["gone"] == true {
+                        if scope.readers.others()
+                            || lost(tx, id(&source["id"])?, task_id, &source["missing"], run)
+                                .await?
+                        {
                             return Err(denied());
                         }
                         let owner = crate::photo_publish::owner(&source)?;

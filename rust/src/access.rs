@@ -39,6 +39,8 @@ mod photo_producer;
 mod photo_publish;
 mod project;
 mod push;
+pub use push::hang_up;
+pub(crate) use push::heard;
 mod routine_jobs;
 pub mod server_addresses;
 mod share;
@@ -708,6 +710,21 @@ async fn device_seen(tx: &mut Transaction<'_, Postgres>, device_id: Uuid) -> Res
     Ok(())
 }
 
+/// How the sessions of the API, the worker and their helpers ask PostgreSQL to watch for a peer that went silent. A
+/// machine that dies hard closes nothing: its sessions stay, and with them their advisory locks (the worker clock's
+/// above all), by default for over two hours. So asked, the database ends such a session after about a minute. The
+/// peer's kernel answers the probes, so a process that is only slow or stopped keeps its session. `tcp_user_timeout`
+/// also bounds what was sent and never confirmed; on Linux it decides in place of the number of probes, so both come to
+/// the same minute.
+pub(crate) fn connect_options(url: &str) -> Result<sqlx::postgres::PgConnectOptions, sqlx::Error> {
+    Ok(sqlx::postgres::PgConnectOptions::from_str(url)?.options([
+        ("tcp_keepalives_idle", "30"),
+        ("tcp_keepalives_interval", "10"),
+        ("tcp_keepalives_count", "3"),
+        ("tcp_user_timeout", "60000"),
+    ]))
+}
+
 impl Database {
     /// Settle only an already reserved action, including after its receiving device was revoked.
     ///
@@ -1186,7 +1203,7 @@ impl Database {
         limit: u32,
         patience: Duration,
     ) -> Result<Self, Error> {
-        let options = sqlx::postgres::PgConnectOptions::from_str(url)?;
+        let options = connect_options(url)?;
         // Debug builds report each statement to the round-trip counter; release builds stay silent.
         #[cfg(not(debug_assertions))]
         let options = sqlx::ConnectOptions::disable_statement_logging(options);

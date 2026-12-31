@@ -62,7 +62,8 @@ pub(crate) fn log_step(event: &str, detail: &str, step: &'static str) {
 
 async fn prepare(url: &str) -> Result<(), Box<dyn Error>> {
     use sqlx::Connection;
-    let mut connection = sqlx::PgConnection::connect(url).await?;
+    let options = crate::access::connect_options(url)?;
+    let mut connection = sqlx::PgConnection::connect_with(&options).await?;
     let mut tx = connection.begin().await?;
     // Concurrent first starts serialize here; the loser sees the committed schema.
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('lumen-worker-schema',0))")

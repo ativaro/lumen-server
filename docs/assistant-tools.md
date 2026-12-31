@@ -165,7 +165,9 @@ shared area sees nothing of the person's own. Each turn of another conversation 
 the same checks on its own when it is read; one that was removed, or whose source was
 locked, deleted or changed since, stays away. Later checks of the run only ask that
 such a turn still stands (not removed, unchanged, nothing it was given or read deleted
-or locked) and do not follow what it had found itself: judged through the whole
+or locked; what the found conversation or this one put into a bin itself with
+`lumen_trash`, a note a step there created and the person took back (while it lies as that left it), and a memory this
+run forgot, do not count as deleted) and do not follow what it had found itself: judged through the whole
 history, a run that read earlier searches waited for its own checks until it failed.
 The shared source checker
 revalidates source versions, project membership, selected context boundaries,

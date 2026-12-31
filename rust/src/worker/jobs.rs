@@ -473,7 +473,7 @@ pub(crate) async fn drain(
 /// The worker's one listener: queued jobs wake the consumers, new work in the outbox its dispatch.
 async fn listen(shared: Arc<Shared>, wake: Arc<Notify>, mut stopped: watch::Receiver<bool>) {
     while !*stopped.borrow() {
-        if let Ok(mut listener) = sqlx::postgres::PgListener::connect(&shared.url).await
+        if let Ok((_pool, mut listener)) = shared.db.push_listener().await
             && listener
                 .listen_all(["procrastinate_any_queue_v1", "lumen_outbox"])
                 .await
@@ -481,10 +481,10 @@ async fn listen(shared: Arc<Shared>, wake: Arc<Notify>, mut stopped: watch::Rece
         {
             loop {
                 tokio::select! {
-                    notice = listener.recv() => match notice {
-                        Ok(notice) if notice.channel() == "lumen_outbox" => shared.outbox.notify_one(),
-                        Ok(_) => wake.notify_waiters(),
-                        Err(_) => break,
+                    notice = crate::access::heard(&mut listener) => match notice {
+                        Ok(Some(notice)) if notice.channel() == "lumen_outbox" => shared.outbox.notify_one(),
+                        Ok(Some(_)) => wake.notify_waiters(),
+                        _ => break,
                     },
                     _ = stopped.wait_for(|stop| *stop) => return,
                 }

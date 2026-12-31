@@ -99,3 +99,32 @@ fn the_places_follow_the_memory_and_one_account_leaves_some_for_the_others() {
     assert_eq!(jobs::carried(64 * GIB), jobs::MOST);
     assert_eq!([1, 2, 3, 4, 8, 32].map(jobs::share), [1, 2, 3, 3, 6, 24]);
 }
+
+/// A machine that dies hard sends no goodbye: its clock session stays in PostgreSQL and keeps the clock lock, and the
+/// next worker never leads. PostgreSQL gives the session up after about a minute only if the session asks it to.
+#[tokio::test]
+async fn the_clock_session_has_postgresql_look_for_a_silent_peer() {
+    let Ok(url) = std::env::var("LUMEN_TEST_DATABASE_URL") else {
+        eprintln!("LUMEN_TEST_DATABASE_URL is not set: skipped");
+        return;
+    };
+    let mut lock = super::clock::leader(&url)
+        .await
+        .expect("no other clock in this database");
+    let set: Vec<(String, String)> = sqlx::query_as(
+        "SELECT name, setting FROM pg_settings WHERE name LIKE 'tcp\\_%' ORDER BY name",
+    )
+    .fetch_all(&mut lock)
+    .await
+    .unwrap();
+    let set: Vec<(&str, &str)> = set.iter().map(|(n, v)| (n.as_str(), v.as_str())).collect();
+    assert_eq!(
+        set,
+        [
+            ("tcp_keepalives_count", "3"),
+            ("tcp_keepalives_idle", "30"),
+            ("tcp_keepalives_interval", "10"),
+            ("tcp_user_timeout", "60000"),
+        ]
+    );
+}

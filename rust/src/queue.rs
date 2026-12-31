@@ -1,5 +1,5 @@
 //! Procrastinate 3.10.0 transport. Domain authorization and replay policy belong to handlers.
-use std::{str::FromStr, time::Duration};
+use std::time::Duration;
 
 use serde_json::Value;
 use sqlx::{
@@ -102,7 +102,7 @@ impl Queue {
         {
             return Err(Error::UnsupportedTask);
         }
-        let options = sqlx::postgres::PgConnectOptions::from_str(url)?
+        let options = crate::access::connect_options(url)?
             .disable_statement_logging()
             .application_name("lumen-rust-queue");
         let pool = PgPoolOptions::new()

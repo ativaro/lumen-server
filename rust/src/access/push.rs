@@ -9,17 +9,44 @@ use ring::{
 use serde_json::Value;
 use sqlx::{
     ConnectOptions, PgPool,
-    postgres::{PgListener, PgPoolOptions},
+    postgres::{PgListener, PgNotification, PgPoolOptions},
     types::Json,
 };
-use std::{str::FromStr, time::Duration};
+use std::time::Duration;
 use uuid::Uuid;
+
+/// How long a listener may hear nothing before its session is asked, and how long the answer may take.
+const QUIET: Duration = Duration::from_millis(if cfg!(test) { 500 } else { 30_000 });
+const ANSWER: Duration = Duration::from_millis(if cfg!(test) { 2_000 } else { 5_000 });
+
+/// The next notification, or `None` once the listener's connection no longer serves. A listener only reads: the
+/// database gives up a session that went silent (`connect_options`), its goodbye is lost in the same silence, and this
+/// side would wait for ever. So a quiet one is asked. What arrives while it is asked is kept for the next call.
+pub(crate) async fn heard(
+    listener: &mut PgListener,
+) -> Result<Option<PgNotification>, sqlx::Error> {
+    loop {
+        if let Ok(heard) = tokio::time::timeout(QUIET, listener.try_recv()).await {
+            return heard;
+        }
+        let asked = sqlx::query("SELECT 1").execute(&mut *listener);
+        if !matches!(tokio::time::timeout(ANSWER, asked).await, Ok(Ok(_))) {
+            return Ok(None);
+        }
+    }
+}
+
+/// Closes a side pool whose connection may have gone silent. What still holds that connection (a listener's goodbye,
+/// the pool's own check of it) ends only once TCP gives up, and `close` would wait for it. The pool counts as closed
+/// from the call on.
+pub async fn hang_up(pool: PgPool) {
+    let _ = tokio::time::timeout(Duration::from_secs(2), pool.close()).await;
+}
 
 impl Database {
     /// A connection of its own, outside the request pool: for the listeners and the sender of the commit hints.
     pub async fn side_pool(&self) -> Result<PgPool, Error> {
-        let options = sqlx::postgres::PgConnectOptions::from_str(&self.storage_url)?
-            .disable_statement_logging();
+        let options = super::connect_options(&self.storage_url)?.disable_statement_logging();
         Ok(PgPoolOptions::new()
             .max_connections(1)
             .acquire_timeout(Duration::from_secs(2))
@@ -30,7 +57,9 @@ impl Database {
     /// A connection of its own to listen on, outside the request pool: for push work and for open event streams.
     pub(crate) async fn push_listener(&self) -> Result<(PgPool, PgListener), Error> {
         let pool = self.side_pool().await?;
-        let listener = PgListener::connect_with(&pool).await?;
+        let mut listener = PgListener::connect_with(&pool).await?;
+        // A lost connection ends the listening; whoever listens starts anew and looks up what went unheard.
+        listener.eager_reconnect(false);
         Ok((pool, listener))
     }
 

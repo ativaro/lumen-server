@@ -1,5 +1,6 @@
 """Native metadata needed by the project picker, without fetching mail or credentials."""
 from database import connection
+import native_worker
 from test_auth import account
 from test_inbox import setup, SECRET
 from test_rust_api import rust_server as rust_server, auth
@@ -12,6 +13,7 @@ def draft(**changes):
 
 def test_account_list_matches_public_contract_and_hides_foreign_accounts(rust_server, monkeypatch, tmp_path):
     owner, user, selected = setup(monkeypatch, tmp_path)
+    native_worker.first_reads(selected['id'])  # its end changes `read_check` between the two answers below
     with connection(user['id']) as db:
         db.execute("UPDATE mail_accounts SET checked_at='2026-10-24 10:11:12.120+00' WHERE id=%s", (selected['id'],))
     expected = owner.get('/api/inbox/accounts')

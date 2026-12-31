@@ -5,7 +5,7 @@
 //! The notification is not sent by the writer's own commit but by the hint sender a few milliseconds after it
 //! (migration 307, `hints.rs`): a commit that notifies holds PostgreSQL's one notification lock until its log flush.
 use crate::{
-    access::{Database, Device, RequestTransaction, Scope},
+    access::{Database, Device, RequestTransaction, Scope, hang_up, heard},
     api::{ApiError, invalid},
 };
 use axum::{
@@ -117,11 +117,10 @@ impl Live {
             let tell = |low, whom: &str| room.lock().expect("event room").tell(low, whom);
             loop {
                 if let Ok((pool, mut listener)) = db.push_listener().await {
-                    listener.eager_reconnect(false);
                     if listener.listen("lumen_events").await.is_ok() {
                         listening.store(true, Ordering::Relaxed);
                         tell(i64::MIN, "");
-                        while let Ok(Some(hint)) = listener.try_recv().await {
+                        while let Ok(Some(hint)) = heard(&mut listener).await {
                             let said = hint.payload();
                             let (low, whom) = said.split_once(' ').unwrap_or((said, ""));
                             tell(low.parse().unwrap_or(i64::MAX), whom);
@@ -130,7 +129,7 @@ impl Live {
                         tell(i64::MIN, "");
                     }
                     drop(listener);
-                    pool.close().await;
+                    hang_up(pool).await;
                 }
                 eprintln!("lumen.events.listener.reconnecting");
                 tokio::time::sleep(Duration::from_secs(2)).await;
@@ -459,6 +458,11 @@ pub async fn stream(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::AtomicUsize;
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::tcp::{OwnedReadHalf, OwnedWriteHalf},
+    };
 
     #[test]
     fn what_was_examined_is_not_read_again_and_a_late_commit_still_is() {
@@ -518,5 +522,108 @@ mod tests {
         follows[1].look(10);
         follows[1].settled();
         assert_eq!(follows[1].look(10).0, 30); // not woken, yet it knows how far its look went
+    }
+
+    /// Carries one direction between a client and PostgreSQL. Once `cut` has moved, what was open stays open and
+    /// nothing more comes through, as where a network was cut and the database forgot the session meanwhile.
+    async fn carry(
+        mut from: OwnedReadHalf,
+        mut to: OwnedWriteHalf,
+        cut: Arc<AtomicUsize>,
+        born: usize,
+    ) {
+        let mut piece = [0; 8192];
+        while let Ok(length @ 1..) = from.read(&mut piece).await {
+            if cut.load(Ordering::SeqCst) != born {
+                std::future::pending::<()>().await; // neither end is closed
+            }
+            if to.write_all(&piece[..length]).await.is_err() {
+                break;
+            }
+        }
+    }
+
+    async fn until(what: &str, met: impl Fn() -> bool) {
+        tokio::time::timeout(Duration::from_secs(20), async {
+            while !met() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect(what);
+    }
+
+    /// A listener only reads. Cut off long enough, it would wait for ever on a session the database gave up.
+    #[tokio::test]
+    async fn a_listener_that_no_longer_hears_is_noticed_and_listens_anew() {
+        let Ok(url) = std::env::var("LUMEN_TEST_DATABASE_URL") else {
+            eprintln!("LUMEN_TEST_DATABASE_URL is not set: skipped");
+            return;
+        };
+        let server = url
+            .rsplit_once('@')
+            .unwrap()
+            .1
+            .split('/')
+            .next()
+            .unwrap()
+            .to_owned();
+        let direct = sqlx::PgPool::connect(&url).await.unwrap();
+        // The role a database handle insists on, made as the first migration makes it.
+        sqlx::raw_sql("DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname='lumen_app') THEN CREATE ROLE lumen_app NOLOGIN NOSUPERUSER NOBYPASSRLS; END IF; END $$")
+            .execute(&direct)
+            .await
+            .unwrap();
+        let cut = Arc::new(AtomicUsize::new(0));
+        let proxy = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let through = url.replacen(&server, &proxy.local_addr().unwrap().to_string(), 1);
+        let cuts = cut.clone();
+        tokio::spawn(async move {
+            loop {
+                let client = proxy.accept().await.unwrap().0.into_split();
+                let server = tokio::net::TcpStream::connect(&server)
+                    .await
+                    .unwrap()
+                    .into_split();
+                let born = cuts.load(Ordering::SeqCst);
+                tokio::spawn(carry(client.0, server.1, cuts.clone(), born));
+                tokio::spawn(carry(server.0, client.1, cuts.clone(), born));
+            }
+        });
+        let live = Live::start(
+            Database::connect(&through, "http://testserver")
+                .await
+                .unwrap(),
+        );
+        let listening = || live.listening.load(Ordering::Relaxed);
+        until("it listens", listening).await;
+        let follow = Follow::new(&live);
+        cut.fetch_add(1, Ordering::SeqCst);
+        until("the silence is noticed", || {
+            !listening() && follow.ear.heard.lock().unwrap().again
+        })
+        .await;
+        // The stream looks and takes what it was told. Then something is announced that nobody hears.
+        *follow.ear.heard.lock().unwrap() = Heard::default();
+        let announce = async |id: &str| {
+            sqlx::query("SELECT pg_notify('lumen_events',$1)")
+                .bind(id)
+                .execute(&direct)
+                .await
+                .unwrap();
+        };
+        announce("5").await;
+        until("it listens anew", listening).await;
+        // Nothing is lost: the stream is told to read again from where it started.
+        until("the stream reads again", || {
+            follow.ear.heard.lock().unwrap().low == i64::MIN
+        })
+        .await;
+        assert_eq!(follow.ear.heard.lock().unwrap().high, 0);
+        announce("7").await;
+        until("it hears again", || {
+            follow.ear.heard.lock().unwrap().high == 7
+        })
+        .await;
     }
 }

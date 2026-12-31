@@ -4,6 +4,7 @@ import json
 from uuid import uuid4
 
 from fastapi import HTTPException
+from psycopg.types.json import Jsonb
 import pytest
 
 import tool_dispatch
@@ -22,6 +23,7 @@ from test_project_sync import paired
 from test_drive_sharing import create as stored_file, grant
 from test_held_changes import decide, ended, others_words_read, steps
 from test_inbox_tasks import create as inbox_task, draft, inbox_target  # noqa: F401
+from test_memory_guides import switched_on
 from test_removed_tool_receipts import answered
 from test_rust_audio import native_data  # noqa: F401
 from test_tool_rights import autonomous, levels
@@ -123,6 +125,126 @@ def test_a_note_she_deleted_herself_still_ends_the_conversation_that_read_it(peo
         tool_dispatch.invoke(task, "lumen_drive_folders", dict())
     ok(anna.client.delete(f"/api/documents/{paper['id']}", params=dict(revision=paper["revision"])))
     assert refused(task, "lumen_drive_folders", dict())[0] >= 400
+
+
+def tidied(who, *papers, binned):
+    """Another conversation of hers: a run read these notes, put `binned` away itself and answered."""
+    task = running_task(who.account, tools_enabled=True, prompt="Raeume die Marmeladenliste auf")
+    tool_dispatch.invoke(task, "lumen_notes_read", dict(id=str(binned["id"])))
+    [gone] = tool_dispatch.invoke(task, "lumen_trash", dict(action="trash", items=[item("note", binned)]))["done"]
+    # Read after the bin: after somebody else's note the trash would ask first.
+    for paper in papers:
+        tool_dispatch.invoke(task, "lumen_notes_read", dict(id=str(paper["id"])))
+    ended(task)
+    return task, gone
+
+
+def looks_back(who, old):
+    """A new conversation that finds the old one, and goes one step further after that."""
+    task = running_task(who.account, tools_enabled=True)
+    [found] = tool_dispatch.invoke(task, "lumen_conversation_read", dict(view="search", query="Marmeladenliste"))["items"]
+    assert found["conversation"] == str(old["conversation_id"]), found
+    return task
+
+
+def step(task):
+    return tool_dispatch.invoke(task, "lumen_drive_folders", dict())
+
+
+@pytest.mark.parametrize("how", ["read", "handed along"])
+def test_a_run_goes_on_after_it_found_a_conversation_that_put_away_what_it_read(people, how):
+    anna = people[0]
+    paper, kept = note(anna, "Einkauf"), note(anna, "Vorrat")
+    old, _ = tidied(anna, kept, binned=paper)
+    if how == "handed along":
+        with connection() as db:
+            db.execute("UPDATE tasks SET context_sources=%s WHERE id=%s",
+                       (Jsonb([dict(id=paper["id"], revision=paper["revision"])]), old["id"]))
+    task = looks_back(anna, old)
+    step(task)
+    ended(task)
+    step(later(anna, task))
+
+
+def test_a_run_goes_on_after_it_put_away_what_the_found_conversation_had_read(people):
+    anna = people[0]
+    paper, kept = note(anna, "Einkauf"), note(anna, "Vorrat")
+    old, _ = tidied(anna, kept, binned=paper)
+    task = looks_back(anna, old)
+    [done] = tool_dispatch.invoke(task, "lumen_trash", dict(action="trash", items=[item("note", kept)]))["done"]
+    step(task)
+    ended(task)
+    step(later(anna, task))
+
+
+def test_a_run_goes_on_after_it_forgot_a_memory_the_found_conversation_had_read(people):
+    anna = people[0]
+    paper = note(anna, "Einkauf")
+    switched_on(anna.client)
+    memory = ok(anna.client.post("/api/documents", json=dict(kind="memory", title="Marmelade", body="Mag Quitte.", confirmed=True)))
+    old = running_task(anna.account, tools_enabled=True, prompt="Raeume die Marmeladenliste auf")
+    tool_dispatch.invoke(old, "lumen_memory_read", dict(id=memory["id"]))
+    ended(old)
+    task = looks_back(anna, old)
+    assert tool_dispatch.invoke(task, "lumen_memory_forget", dict(id=memory["id"], revision=1))["status"] == "vergessen"
+    step(task)
+
+
+@pytest.mark.parametrize("what", ["she deletes it", "she locks it", "she takes it out and deletes it", "access ends"])
+def test_a_found_conversation_still_ends_the_run_when_its_source_is_taken_from_lumen(people, what):
+    anna, ben, _ = people
+    paper, kept = note(anna, "Einkauf"), note(ben if what == "access ends" else anna, "Vorrat")
+    if what == "access ends":
+        shared = share(ben.account, anna.account)
+        with connection() as db:
+            db.execute("UPDATE documents SET data_owner=%s WHERE id=%s", (shared, kept["id"]))
+    old, gone = tidied(anna, kept, binned=paper)
+    task = looks_back(anna, old)
+    step(task)
+    # After the search, so that the refusal below is the recheck of what was found, not the search leaving it out.
+    if what == "she deletes it":
+        ok(anna.client.delete(f"/api/documents/{kept['id']}", params=dict(revision=kept["revision"])))
+    elif what == "she locks it":
+        ok(anna.client.patch(f"/api/documents/{kept['id']}",
+                             json=dict(revision=kept["revision"], title="Vorrat", body=kept["body"], ai_allowed=False)))
+    elif what == "she takes it out and deletes it":
+        ok(anna.client.post(f"/api/notes/{paper['id']}/restore", json=dict(revision=gone["revision"])))
+        again = ok(anna.client.get(f"/api/documents/{paper['id']}"))
+        ok(anna.client.delete(f"/api/documents/{paper['id']}", params=dict(revision=again["revision"])))
+    else:
+        with connection() as db:
+            db.execute("DELETE FROM project_collection_members WHERE project_id=%s AND user_id=%s",
+                       (shared.project_id, anna.account["id"]))
+    # The step before went through, so what ends the run now is what was taken (403 of the source check, told as ended).
+    assert refused(task, "lumen_drive_folders", dict()) == (503, "Die Werkzeugverbindung ist beendet.")
+
+
+@pytest.mark.parametrize("then", ["she leaves it there", "she takes it out and deletes it"])
+def test_a_found_conversation_whose_note_she_took_back(people, then):
+    anna = people[0]
+    levels(anna.client, notes="unasked")
+    autonomous(anna.client, True)
+    # Only a run nobody watches leaves a step she can take back.
+    old = running_task(anna.account, tools_enabled=True, watched=False, prompt="Raeume die Marmeladenliste auf")
+    made = tool_dispatch.invoke(old, "lumen_notes_create", dict(title="Vorrat", body="Quitte"))
+    paper = lies("acts", "undo->>'note'", made["act"])
+    tool_dispatch.invoke(old, "lumen_notes_read", dict(id=paper))
+    ok(anna.client.post(f"/api/acts/{made['act']}/undo", json={}))
+    ended(old)
+    if then == "she takes it out and deletes it":
+        ok(anna.client.post(f"/api/notes/{paper}/restore", json=dict(revision=lies("documents", "revision", paper))))
+        old = later(anna, old)
+        tool_dispatch.invoke(old, "lumen_notes_read", dict(id=paper))
+        ended(old)
+    task = looks_back(anna, old)
+    step(task)
+    if then == "she leaves it there":
+        ended(task)
+        step(later(anna, task))
+    else:
+        ok(anna.client.delete(f"/api/documents/{paper}", params=dict(revision=lies("documents", "revision", paper))))
+        # Out of the bin she holds it as her own: deleting it now is hers, whatever she took back before.
+        assert refused(task, "lumen_drive_folders", dict()) == (503, "Die Werkzeugverbindung ist beendet.")
 
 
 def test_what_does_not_work_is_said_per_thing_and_the_rest_is_done(people):

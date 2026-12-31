@@ -460,6 +460,7 @@ def test_device_and_destination_are_rechecked_before_publishing(looks, change):
     from test_mobile_scopes import paired_mobile
 
     owner, user, _, phone = paired_mobile()
+    no_quiet(owner)
     grants(owner, phone, ["tasks", "drive"])
     _, reader = person()
     project = collection(owner)["id"]

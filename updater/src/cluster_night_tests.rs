@@ -707,7 +707,8 @@ async fn a_missed_daily_update_gets_the_next_hour_before_a_fresh_backup() {
         "the next night went first again"
     );
     assert!(read_world(&dir)["night"].is_null());
-    fs::remove_dir_all(dir).unwrap();
+    // The service may still be writing its last state here; what stays behind is a temporary folder.
+    let _ = fs::remove_dir_all(dir);
 }
 
 #[tokio::test]

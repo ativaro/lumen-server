@@ -1,10 +1,9 @@
 //! worker: trusted clock/dispatcher transactions. They run as the database owner like the
 //! retired Python dispatcher and never execute user content.
 use super::{Database, Device, Error, RequestTransaction, Session, SourcePlaces};
-use sqlx::{ConnectOptions, Postgres, Transaction, postgres::PgConnectOptions};
+use sqlx::{ConnectOptions, Postgres, Transaction};
 use std::{
     collections::HashSet,
-    str::FromStr,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -65,7 +64,7 @@ impl Steps {
             let mut locks = match self.locks.take() {
                 Some(locks) => locks,
                 None => {
-                    let connection = PgConnectOptions::from_str(&self.url)?
+                    let connection = super::connect_options(&self.url)?
                         .application_name("lumen-step")
                         .options([("idle_session_timeout", "0")])
                         .disable_statement_logging()

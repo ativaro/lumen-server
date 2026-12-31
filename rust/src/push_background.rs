@@ -984,19 +984,16 @@ async fn lead(
         tokio::time::sleep(Duration::from_secs(2)).await;
         return Ok(());
     }
-    listener.eager_reconnect(false);
     listener
         .listen_all(["lumen_vault_use", "lumen_vault_unlock", "lumen_push"])
         .await?;
     // Coalesce arbitrary database hints into one permit; a lost listener cancels the sender.
     let hints = Notify::new();
     let listen = async {
-        loop {
-            match listener.try_recv().await? {
-                Some(_) => hints.notify_one(),
-                None => return Ok::<(), ApiError>(()),
-            }
+        while crate::access::heard(listener).await?.is_some() {
+            hints.notify_one();
         }
+        Ok::<(), ApiError>(())
     };
     let send = async {
         // A hint may be of a push that waits a few seconds (`notification_delivery::publish_run`): look again then.
@@ -1047,7 +1044,7 @@ pub async fn run(db: Database, mut stopped: oneshot::Receiver<()>) {
             )
             .await;
             drop(listener);
-            pool.close().await;
+            crate::access::hang_up(pool).await;
             if stopping {
                 return;
             }
