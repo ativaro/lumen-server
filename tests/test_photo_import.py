@@ -336,3 +336,60 @@ def test_native_import_database_failure_keeps_only_gc_markers(source):
         "duplicate": 1,
         "skipped": 2,
     }
+
+
+def test_a_folder_import_gives_way_file_by_file_and_a_new_start_tries_the_failed_again(isolated_database, source):
+    import native_worker
+    from test_photo_arrivals import arrival, receive
+    from test_photo_parts import archive
+    from test_photo_upload import library
+    from test_photos import upload
+
+    client, user, folder, _ = source
+    owner = private_owner(user)
+    (folder / "copy.png").unlink()
+    (folder / "c.png").write_bytes(png(11, 8))
+    (folder / "d.png").write_bytes(png(12, 8))
+    root = configure(client, owner)
+    # Two names are taken in Photos: these two fail in the first run.
+    blockers = [upload(client, owner, name, png(13, 8 + n)) for n, name in enumerate(("c.png", "d.png"))]
+    manifest = scan(source)
+    execute(start(client, manifest)["id"])
+
+    def states():
+        return {i["path"]: i["state"] for i in report(client, manifest)["items"] if i["path"][0] in "abcd"}
+
+    assert states() == {"a.png": "imported", "b.png": "imported", "c.png": "failed", "d.png": "failed"}
+    for file in blockers:
+        client.patch(
+            "/api/files/" + file["id"],
+            json=dict(name=file["name"], folder_id=root, revision=file["revision"], trashed=True),
+        ).raise_for_status()
+    other, person = account()
+    short = arrival(other, library(other, person), 1)
+    receive(other, short, "one.zip", archive(("w.png", png(9, 21))))
+    ahead, behind = start(client, manifest), start(other, short)
+    with connection() as db:
+        native_worker.apply_schema(db)
+
+    def state(task):
+        with connection() as db:
+            return db.execute("SELECT state FROM tasks WHERE id=%s", (task["id"],)).fetchone()["state"]
+
+    native_worker.dispatch()
+    native_worker.step("drain:photo-previews")
+    assert (state(behind), state(ahead)) == ("completed", "queued")
+    # One file, then the place went to who waited.
+    assert (states()["c.png"], states()["d.png"]) == ("imported", "pending")
+    for _ in range(20):
+        if state(ahead) != "queued":
+            break
+        native_worker.dispatch()
+        native_worker.step("drain:photo-previews")
+    assert state(ahead) == "completed"
+    assert states() == dict.fromkeys(("a.png", "b.png", "c.png", "d.png"), "imported")
+    with connection() as db:
+        names = db.execute(
+            "SELECT name FROM files WHERE author_id=%s AND purpose='user' AND NOT trashed ORDER BY name", (user["id"],)
+        ).fetchall()
+    assert [row["name"] for row in names] == ["a.png", "b.png", "c.png", "d.png"]

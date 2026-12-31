@@ -686,6 +686,88 @@ mod tests {
         }
     }
 
+    /// V2 tells on its event stream when an execution ended: the reply is read then, not at the next regular poll,
+    /// which is 200 ms away. The least of five exchanges, so that a busy machine does not count.
+    #[tokio::test]
+    async fn a_reply_of_a_v2_engine_is_read_when_it_says_it_is_done() {
+        #[derive(Default)]
+        struct Engine {
+            polls: AtomicUsize,
+            done: Mutex<Option<tokio::time::Instant>>,
+            read: Mutex<Option<Duration>>,
+            events: Mutex<Option<tokio::sync::mpsc::Sender<Result<Bytes, std::io::Error>>>>,
+        }
+        async fn answer(State(state): State<Arc<Engine>>, uri: Uri, body: Bytes) -> Response {
+            let sent: Value = serde_json::from_slice(&body).unwrap_or_default();
+            let data = match uri.path() {
+                "/api/event" => {
+                    let (send, receive) = tokio::sync::mpsc::channel(4);
+                    *state.events.lock().unwrap() = Some(send);
+                    return Response::builder()
+                        .header("content-type", "text/event-stream")
+                        .body(Body::from_stream(
+                            tokio_stream::wrappers::ReceiverStream::new(receive),
+                        ))
+                        .unwrap();
+                }
+                "/api/session/s" => json!({"model":{"providerID":"p","id":"m"},"agent":"a"}),
+                "/api/session/s/prompt" => json!({"id":sent["id"],"sessionID":"s"}),
+                "/api/session/active" => json!({}),
+                "/api/session/s/message" => {
+                    let mut rows =
+                        vec![json!({"type":"user","id":"msg_1","text":"ask","time":{"created":1}})];
+                    let done = *state.done.lock().unwrap();
+                    if let Some(at) = done {
+                        state.read.lock().unwrap().get_or_insert(at.elapsed());
+                        rows.push(json!({"type":"assistant","id":"a","finish":"stop","time":{"created":2},
+                            "model":{"providerID":"p","id":"m"},"content":[{"type":"text","text":"answer"}]}));
+                        rows.push(json!({"type":"idle","id":"e","outcome":"succeeded","time":{"created":3}}));
+                    } else if state.polls.fetch_add(1, Ordering::SeqCst) == 1 {
+                        // After the second poll the engine finishes and says so.
+                        let state = state.clone();
+                        tokio::spawn(async move {
+                            tokio::time::sleep(Duration::from_millis(5)).await;
+                            *state.done.lock().unwrap() = Some(tokio::time::Instant::now());
+                            let send = state.events.lock().unwrap().clone();
+                            if let Some(send) = send {
+                                let said = "data: {\"type\":\"session.execution.succeeded\"}\n\n";
+                                let _ = send.send(Ok(said.into())).await;
+                            }
+                        });
+                    }
+                    rows.reverse();
+                    json!(rows)
+                }
+                _ => json!({}),
+            };
+            reply(json!({"data":data}))
+        }
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let mut least = Duration::MAX;
+        for _ in 0..5 {
+            let state = Arc::new(Engine::default());
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            let router = Router::new()
+                .fallback(axum::routing::any(answer))
+                .with_state(state.clone());
+            let server = tokio::spawn(async move { axum::serve(listener, router).await });
+            let engine = lumen_engine::Client::attached(&url, "test-only")
+                .unwrap()
+                .into_v2();
+            let payload = json!({"messageID":"msg_1","model":{"providerID":"p","modelID":"m"},"agent":"a",
+                "system":"s","parts":[{"type":"text","text":"ask"}]});
+            let answered = response(&engine, "s", payload, None, false, &Worker::default()).await;
+            let Ok(answered) = answered else {
+                panic!("the reply counts")
+            };
+            assert_eq!(answered["parts"][0]["text"], "answer");
+            least = least.min(state.read.lock().unwrap().unwrap());
+            server.abort();
+        }
+        assert!(least < Duration::from_millis(100), "{least:?}");
+    }
+
     #[tokio::test]
     async fn an_error_the_engine_got_over_does_not_cut_the_time_its_reply_has() {
         let (engine, _, server) = peer(Peer {

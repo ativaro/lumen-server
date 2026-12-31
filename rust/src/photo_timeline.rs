@@ -2,7 +2,7 @@
 use crate::{
     access::{Database, Error, Scope},
     api::{ApiError, invalid},
-    photo_catalog::{CAPTURE_DAY, LISTED, mimes},
+    photo_catalog::{CAPTURE_DAY, LISTED, SEEN, TILE, mimes},
 };
 use axum::{
     Json,
@@ -50,7 +50,7 @@ pub(crate) async fn timeline(
     }
     // Grouping fragments are compiled constants; timezone and cursor are parameters.
     let sql = format!(
-        "WITH dated AS MATERIALIZED (SELECT f.id,f.taken,{CAPTURE_DAY} AS day,p.thumbnail_id IS NOT NULL AS shown FROM files f LEFT JOIN photos p ON p.file_id=f.id WHERE {LISTED}), clock AS MATERIALIZED (SELECT (clock_timestamp() AT TIME ZONE $2::text)::date AS today), years AS MATERIALIZED (SELECT extract(year FROM day)::int AS year,count(*) AS count,(array_agg(id ORDER BY shown DESC,taken DESC,id DESC))[1] AS cover_id FROM dated WHERE day IS NOT NULL AND extract(year FROM day)<$3 GROUP BY year ORDER BY year DESC LIMIT 41), memory AS (SELECT count(*) AS count,(array_agg(id ORDER BY shown DESC,taken DESC,id DESC))[1] AS cover_id FROM dated CROSS JOIN clock WHERE to_char(day,'MM-DD')=to_char(today,'MM-DD') AND extract(year FROM day)<extract(year FROM today)) SELECT jsonb_build_object('today',c.today,'timezone',$2::text,'years',coalesce((SELECT jsonb_agg(to_jsonb(y) ORDER BY year DESC) FROM (SELECT * FROM years ORDER BY year DESC LIMIT 40)y),'[]'),'next_cursor',CASE WHEN (SELECT count(*) FROM years)>40 THEN (SELECT year FROM years ORDER BY year DESC OFFSET 39 LIMIT 1) END,'undated',(SELECT count(*) FROM dated WHERE day IS NULL),'memory',(SELECT to_jsonb(m) FROM memory m)) FROM clock c"
+        "WITH dated AS MATERIALIZED (SELECT f.id,f.taken,{CAPTURE_DAY} AS day,f.id IN (SELECT file_id FROM lumen_photo_data WHERE thumbnail_id IS NOT NULL) AS shown FROM lumen_visible_photos f WHERE {SEEN} AND NOT f.trashed AND f.mime=ANY($1) AND {TILE}), clock AS MATERIALIZED (SELECT (clock_timestamp() AT TIME ZONE $2::text)::date AS today), years AS MATERIALIZED (SELECT extract(year FROM day)::int AS year,count(*) AS count,(array_agg(id ORDER BY shown DESC,taken DESC,id DESC))[1] AS cover_id FROM dated WHERE day IS NOT NULL AND extract(year FROM day)<$3 GROUP BY year ORDER BY year DESC LIMIT 41), memory AS (SELECT count(*) AS count,(array_agg(id ORDER BY shown DESC,taken DESC,id DESC))[1] AS cover_id FROM dated CROSS JOIN clock WHERE to_char(day,'MM-DD')=to_char(today,'MM-DD') AND extract(year FROM day)<extract(year FROM today)) SELECT jsonb_build_object('today',c.today,'timezone',$2::text,'years',coalesce((SELECT jsonb_agg(to_jsonb(y) ORDER BY year DESC) FROM (SELECT * FROM years ORDER BY year DESC LIMIT 40)y),'[]'),'next_cursor',CASE WHEN (SELECT count(*) FROM years)>40 THEN (SELECT year FROM years ORDER BY year DESC OFFSET 39 LIMIT 1) END,'undated',(SELECT count(*) FROM dated WHERE day IS NULL),'memory',(SELECT to_jsonb(m) FROM memory m)) FROM clock c"
     );
     let value: SqlJson<Value> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
         .bind(mimes())

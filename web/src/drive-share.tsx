@@ -7,7 +7,7 @@ export type ShareTarget = {kind:"file"|"folder";id:string;name:string};
 type Person = {id:string;name:string;email?:string};
 type Role="reader"|"editor";
 type Member = {id:string;role:Role;recipient:Person;folder?:{id:string;name:string}};
-type Access = {owner:Person;can_manage:boolean;revision:number;members:Member[];inherited:Member[]};
+type Access = {photos?:boolean;owner:Person;can_manage:boolean;revision:number;members:Member[];inherited:Member[]};
 
 export function DriveShare({target,close}:{target:ShareTarget;close:()=>void}) {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -39,6 +39,7 @@ export function DriveShare({target,close}:{target:ShareTarget;close:()=>void}) {
       {access.can_manage && <form onSubmit={e=>{e.preventDefault();void change(()=>api(endpoint,{email:email.trim(),revision:access.revision,role}));}}>
         <label>{tr("Person hinzufügen")}<input type="email" autoComplete="off" required maxLength={254} placeholder={tr("E-Mail eines Lumen-Kontos")} value={email} disabled={busy} onChange={e=>setEmail(e.target.value)}/></label>
         <label className="lf-share-right">{tr("Zugriffsrecht")}<select disabled={busy} value={role} onChange={e=>setRole(e.target.value as Role)}><option value="reader">{tr("Ansehen")}</option><option value="editor">{tr("Bearbeiten")}</option></select></label>
+        {target.kind==="folder" && access.photos && <p className="lf-small">{tr("Auch künftige Fotos und Aufnahmeorte sind in Photos sichtbar.")}</p>}
         <button className="primary" disabled={busy || !email.trim()}><Plus size={16}/>{tr("Freigeben")}</button>
         <p className="lf-small">{tr("Nur bestehende Konten auf diesem Server.")}{role === "editor" && <> {tr("Bearbeiten erlaubt Änderungen, neue Versionen und bei Ordnern auch Uploads.")}</>}</p>
       </form>}

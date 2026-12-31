@@ -199,7 +199,9 @@ export function BrowserHandover({ path, label, busy, done, decline }: { path: st
   return <>
     <button type="button" className="primary" disabled={off} onClick={start}>{label}</button>
     <button type="button" className="secondary" disabled={off} onClick={() => void end(false)}>{tr("Nicht jetzt")}</button>
-    {open && createPortal(<dialog ref={dialog} className="browser-view" aria-labelledby={id + "host"} aria-describedby={id + "note"} onClose={() => setOpen(false)}>
+    {open && createPortal(<dialog ref={dialog} className="browser-view" aria-labelledby={id + "host"} aria-describedby={id + "note"} onClose={() => setOpen(false)}
+      // A window of its own: React would hand its keys on to what holds the button, and there Escape ends a conversation.
+      onKeyDown={event => event.stopPropagation()}>
       <header>
         <div>
           {/* The computer name as the browser says it, never as the model did; in full, or the end could hide. */}

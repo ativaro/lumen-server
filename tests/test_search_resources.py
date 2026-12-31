@@ -321,3 +321,30 @@ def test_task_search_checks_bound_audio_sources_even_in_a_mixed_page(drive_tools
         db.execute("UPDATE documents SET ai_allowed=false WHERE id=%s", (note["id"],))
     assert owner.get("/api/tasks/" + runs[1]).status_code == 403
     assert ids(agent_search(searcher, "Sprechprobe")) == {runs[0]}
+
+
+def test_agent_search_ends_in_time_among_thousands_of_tasks_it_may_not_all_read(monkeypatch, drive_tools):
+    # The gate proves every row of a page once more alone; the time of the page itself is what counts here.
+    monkeypatch.delenv("LUMEN_TEST_TASK_PAGE", raising=False)
+    owner, user = account()
+    who = SimpleNamespace(client=owner, id=str(user["id"]))
+    wanted, closed = make(who, "task", "Massenprobe Kranich"), make(who, "task", "Massenprobe Kranich")
+    searcher = running(owner, user)
+    with connection() as db:
+        db.execute("UPDATE tasks SET kind='compose_pdf' WHERE id=%s", (closed["id"],))
+        # Every read of tasks weighs the rights of all her projects anew, so many projects make each extra round dear.
+        db.execute("INSERT INTO project_collections(id,owner_id,title) SELECT gen_random_uuid(),%s,'Projekt '||n FROM generate_series(1,225) n", (who.id,))
+        # Every twelfth one is a PDF job of Compose. No run may read those, and each once cost a round of its own.
+        columns = ",".join(row["name"] for row in db.execute("""SELECT quote_ident(attname) AS name FROM pg_attribute
+            WHERE attrelid='tasks'::regclass AND attnum>0 AND NOT attisdropped AND attgenerated='' ORDER BY attnum"""))
+        db.execute(f"""INSERT INTO tasks({columns}) SELECT {columns} FROM (SELECT (jsonb_populate_record(t,jsonb_build_object(
+                           'id',n.id,'conversation_id',n.id,'idempotency_key',n.id,'title','Anderes '||n.n,
+                           'kind',CASE WHEN n.n%%12=0 THEN 'compose_pdf' ELSE 'analysis' END,'updated',t.updated-n.n*interval '1 minute'))).*
+                       FROM tasks t,(SELECT n,gen_random_uuid() id FROM generate_series(1,4000) n) n WHERE t.id=%s) copies""", (wanted["id"],))
+        db.execute("ANALYZE")
+    start = time.perf_counter()
+    found = agent_search(searcher, "Massenprobe Kranich")
+    took = time.perf_counter() - start
+    assert isinstance(found, list), f"{took:.1f} s: {found}"
+    assert wanted["id"] in ids(found) and closed["id"] not in ids(found)
+    assert took < 10, f"{took:.1f} s: a tool call ends after 20 s"

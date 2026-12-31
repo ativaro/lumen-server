@@ -312,22 +312,23 @@ fn provider_message(info: &Value) -> Value {
     json!({"info":{"role":"assistant","error":error},"parts":[]})
 }
 
-// V2 has no completion stream. Insert one early read without shifting the
-// regular two-tick cadence for slower replies or polling faster while waiting.
-#[derive(Default)]
-struct V2Poll {
-    started: bool,
-    regular: Option<Instant>,
+/// Whether a piece of the V2 event stream says that an execution ended. It only says when to look, the poll decides:
+/// words cut apart between two pieces are found by the regular poll.
+fn ended(piece: &[u8]) -> bool {
+    [
+        &b"session.execution.succeeded"[..],
+        b"session.execution.failed",
+        b"session.execution.interrupted",
+    ]
+    .iter()
+    .any(|said| piece.windows(said.len()).any(|at| at == *said))
 }
 
-impl V2Poll {
-    fn next(&mut self, now: Instant, waiting: bool) -> Instant {
-        let regular = now + Duration::from_millis(200);
-        if !std::mem::replace(&mut self.started, true) && !waiting {
-            self.regular = Some(regular);
-            return now + Duration::from_millis(10);
-        }
-        self.regular.take().unwrap_or(regular)
+/// The engine's event stream. V2's only brings a poll forward, so an engine that gives none is polled as before.
+async fn listen(engine: &Client) -> Result<Option<reqwest::Response>, Error> {
+    match engine.events().await {
+        Err(_) if engine.is_v2() => Ok(None),
+        answer => answer,
     }
 }
 
@@ -341,8 +342,9 @@ impl V2Poll {
 ///
 /// With a `deadline` the reply ends there; without one (`None`) the observer ends it, which sees
 /// every message poll, or the engine by giving up (`Observer::abandoned`). The polls decide
-/// completion, so a failed one ends the reply. With `streaming`, the engine's idle event brings the
-/// next poll forward, so a finished reply does not wait out the poll interval.
+/// completion, so a failed one ends the reply. The engine's event that it is done (V1 with `streaming`: the session is
+/// idle; V2 always: the execution ended) brings the next poll forward, so a finished reply does not wait out the poll
+/// interval.
 pub async fn response<O: Observer>(
     engine: &Client,
     session: &str,
@@ -353,10 +355,11 @@ pub async fn response<O: Observer>(
 ) -> Result<Value, O::Error> {
     let deadline = deadline.into();
     let parent = payload["messageID"].as_str().map(str::to_owned);
-    // V2 reports completion through idle records, not the V1 SSE stream.
-    let streaming = streaming && !engine.is_v2();
-    let mut stream = if streaming {
-        guarded(observer, deadline, engine.events()).await?
+    // V2 writes a reply's words and its completion into records that only a poll reads.
+    let v2 = engine.is_v2();
+    let streaming = streaming && !v2;
+    let mut stream = if streaming || v2 {
+        guarded(observer, deadline, listen(engine)).await?
     } else {
         None
     };
@@ -368,7 +371,6 @@ pub async fn response<O: Observer>(
     let mut previous = String::new();
     let mut last_text = Instant::now() - Duration::from_millis(75);
     let mut next_poll = Instant::now();
-    let mut v2_poll = V2Poll::default();
     let mut idle_since = None;
     let mut reconnect = Instant::now() + Duration::from_secs(1);
     guarded(observer, deadline, async {
@@ -488,20 +490,22 @@ pub async fn response<O: Observer>(
                 }
             }
             let now = Instant::now();
-            next_poll = if engine.is_v2() {
-                v2_poll.next(now, waiting)
-            } else {
-                now + Duration::from_secs(1)
-            };
+            // V2 has no words to stream: it is read more often, and at once when it says it is done.
+            next_poll = now + Duration::from_millis(if v2 { 200 } else { 1000 });
         }
-        if streaming && stream.is_none() && Instant::now() >= reconnect {
-            stream = guarded(observer, deadline, engine.events()).await?;
+        if (streaming || v2) && stream.is_none() && Instant::now() >= reconnect {
+            stream = guarded(observer, deadline, listen(engine)).await?;
             parser = crate::frames::Events::default();
             reconnect = Instant::now() + Duration::from_secs(1);
         }
         tokio::select! {
-            chunk=async {match &mut stream {Some(s)=>s.chunk().await.map_err(|_|FAILED),None=>std::future::pending().await}}=>{
+            chunk=async {match &mut stream {
+                // V2 sends every delta: only the end of an execution is worth a turn of the loop.
+                Some(s)=>loop {match s.chunk().await {Ok(Some(bytes)) if v2 && !ended(&bytes)=>{},other=>break other.map_err(|_|FAILED)}},
+                None=>std::future::pending().await,
+            }}=>{
                 match chunk {
+                    Ok(Some(_)) if v2=>next_poll=Instant::now(),
                     Ok(Some(bytes))=>{
                         for frame in parser.push(&bytes,false).map_err(|_|FAILED)? {
                             if let Some(value)=crate::frames::event(frame,&[],|s|Ok::<_,Error>(s.to_owned())).map_err(|_|FAILED)?.1 {state.event(&value,session)?;}
@@ -519,20 +523,6 @@ pub async fn response<O: Observer>(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn fast_probe_is_once_per_prompt_and_keeps_the_regular_deadline() {
-        let mut poll = V2Poll::default();
-        let start = Instant::now();
-        let at = |ms| start + Duration::from_millis(ms);
-        assert_eq!(poll.next(start, false), at(10));
-        assert_eq!(poll.next(at(16), false), at(200));
-        assert_eq!(poll.next(at(202), false), at(402));
-
-        let mut waiting = V2Poll::default();
-        assert_eq!(waiting.next(start, true), at(200));
-        assert_eq!(waiting.next(at(205), false), at(405));
-    }
 
     #[test]
     fn safe_reply_keeps_only_the_normalized_categories() {

@@ -3,7 +3,7 @@ use crate::{
     access::{Database, Error, RequestTransaction, Scope, ToolCall},
     api::{ApiError, invalid},
     file_read,
-    photo_catalog::mimes,
+    photo_catalog::{SEEN, TILE, mimes},
 };
 use axum::{
     Json,
@@ -90,15 +90,19 @@ pub async fn collections(
         return Err(Error::Scope.into());
     }
     let browser = matches!(tx.session.device, crate::access::Device::Browser);
-    let counts:SqlJson<Value>=sqlx::query_scalar(concat!(
+    let sql = format!(
         "SELECT jsonb_build_object(
             'library',count(*) FILTER(WHERE NOT f.trashed),
             'trash',count(*) FILTER(WHERE f.trashed),
             'can_empty',$2::boolean AND count(*) FILTER(WHERE f.trashed AND f.owner_user_id=lumen_uid() AND f.owner_project_id IS NULL)>0,
             'favorites',count(*) FILTER(WHERE NOT f.trashed AND EXISTS(SELECT 1 FROM file_favorites v WHERE v.family=f.family)))
-         FROM files f WHERE f.purpose='user' AND f.current AND f.mime=ANY($1)
-            AND f.folder_id=ANY(ARRAY(SELECT lumen_photo_folders())) AND (f.trashed OR ",include_str!("photo_tile.sql"),")"))
-        .bind(mimes()).bind(browser).fetch_one(tx.connection()).await?;
+         FROM lumen_visible_photos f WHERE {SEEN} AND f.mime=ANY($1) AND (f.trashed OR {TILE})",
+    );
+    let counts: SqlJson<Value> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+        .bind(mimes())
+        .bind(browser)
+        .fetch_one(tx.connection())
+        .await?;
     Ok(Json(counts.0))
 }
 

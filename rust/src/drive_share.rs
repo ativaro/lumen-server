@@ -256,7 +256,16 @@ pub async fn handle(
                 .expect("database grant")
                 .remove("recipient_id");
         }
-        json!({"owner":owner,"can_manage":can_manage&&changes(&tx.session),"revision":value["revision"],"members":direct.into_iter().map(public_row).collect::<Vec<_>>(),"inherited":inherited.into_iter().map(public_row).collect::<Vec<_>>()})
+        let photos = folder
+            && can_manage
+            // Inside a library, or with one of her libraries below it.
+            && sqlx::query_scalar::<_, bool>(
+                "WITH RECURSIVE above AS (SELECT f.id,f.parent_id,1 AS depth FROM photo_libraries l JOIN file_folders f ON f.id=l.folder_id WHERE l.enabled AND NOT f.trashed UNION ALL SELECT f.id,f.parent_id,a.depth+1 FROM above a JOIN file_folders f ON f.id=a.parent_id WHERE NOT f.trashed AND a.depth<32) SELECT lumen_photo_contains(data_owner,id) OR EXISTS(SELECT FROM above WHERE above.id=$1) FROM file_folders WHERE id=$1",
+            )
+            .bind(identity)
+            .fetch_one(tx.connection())
+            .await?;
+        json!({"photos":photos,"owner":owner,"can_manage":can_manage&&changes(&tx.session),"revision":value["revision"],"members":direct.into_iter().map(public_row).collect::<Vec<_>>(),"inherited":inherited.into_iter().map(public_row).collect::<Vec<_>>()})
     } else {
         if !can_manage {
             return Err(NOT_OWNER);

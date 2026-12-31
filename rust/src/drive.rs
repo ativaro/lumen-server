@@ -14,7 +14,7 @@ use uuid::Uuid;
 use crate::{
     access::{Database, Device, RequestTransaction, Scope, ToolCall},
     api::{ApiError, carried, invalid},
-    photo_catalog::{CAPTURE_DAY, FACE, LISTED, TILE, mimes},
+    photo_catalog::{CAPTURE_DAY, FACE, TILE, mimes},
 };
 
 pub async fn browse(
@@ -649,7 +649,8 @@ pub(crate) async fn search_files(
     let hidden = request.session.device.phone_like()
         && !request.session.capabilities.iter().any(|v| v == "photos");
     let only = page.only;
-    let library = "f.folder_id=ANY(ARRAY(SELECT lumen_photo_folders()))";
+    // What Photos shows her, hers and shared: the rows asked about here are current and not thrown away.
+    let library = crate::photo_catalog::SEEN;
     let albums = !request.session.device.phone_like();
     let terms = if only.photos && !query.trim().is_empty() {
         Some(
@@ -674,7 +675,8 @@ pub(crate) async fn search_files(
                 .push("::text[])::lumen_data_owner))");
         }
         if hidden {
-            sql.push(" AND (").push(library).push(") IS NOT TRUE");
+            // Her own library alone: a shared folder she browses without Photos, so she may find in it too.
+            sql.push(" AND (f.folder_id=ANY(ARRAY(SELECT lumen_photo_folders()))) IS NOT TRUE");
         }
         if let Some(folder) = folder {
             sql.push(" AND f.folder_id=").push_bind(folder);
@@ -693,6 +695,11 @@ pub(crate) async fn search_files(
             sql.push(" AND (f.mime LIKE 'image/%')=").push_bind(images);
         }
         if only.photos {
+            if only.tool && only.images == Some(true) {
+                sql.push(" AND ((f.folder_id=ANY(ARRAY(SELECT folder_id FROM lumen_photo_shares() WHERE NOT visible))) IS NOT TRUE OR ")
+                    .push(library)
+                    .push(")");
+            }
             sql.push(" AND ((")
                 .push(library)
                 .push(") IS NOT TRUE OR ")
@@ -1079,10 +1086,13 @@ async fn facts(
     let id = |row: &Value| row["id"].as_str()?.parse::<Uuid>().ok();
     let ids: Vec<Uuid> = rows.iter().filter_map(id).collect();
     let sql = format!(
-        "SELECT f.id,({CAPTURE_DAY})::text AS taken,p.cell,
+        "SELECT f.id,({CAPTURE_DAY})::text AS taken,p.cell,s.shared_by,
+        CASE WHEN s.shared_by IS NOT NULL THEN jsonb_build_array(p.metadata->'latitude',p.metadata->'longitude') END AS coordinates,
         ARRAY(SELECT DISTINCT n.name FROM photo_faces x JOIN photo_people n ON n.id=x.person_id AND n.data_owner=x.data_owner WHERE x.file_id=f.id AND x.data_owner=f.data_owner AND NOT x.hidden AND n.name<>'' ORDER BY 1) AS people,
         (SELECT nullif(left(l.caption,300),'') FROM photo_labels l WHERE l.family=f.family) AS caption
-        FROM files f LEFT JOIN photos p ON p.file_id=f.id WHERE {LISTED} AND f.id=ANY($2)"
+        FROM lumen_visible_photos f LEFT JOIN lumen_photo_data p ON p.file_id=f.id AND p.file_id=ANY($2)
+        LEFT JOIN (SELECT DISTINCT ON (folder_id) folder_id,shared_by FROM lumen_photo_shares() WHERE visible) s ON s.folder_id=f.folder_id
+        WHERE NOT f.trashed AND f.mime=ANY($1) AND {TILE} AND f.id=ANY($2)"
     );
     let photos = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(mimes())
@@ -1121,6 +1131,15 @@ async fn facts(
             continue;
         };
         row["taken"] = json!(photo.try_get::<Option<String>, _>("taken")?);
+        if let Some(name) = photo.try_get::<Option<String>, _>("shared_by")? {
+            row["shared_by"] = json!(name);
+            if let Some(point) = photo.try_get::<Option<SqlJson<Value>>, _>("coordinates")?
+                && point.0[0].is_number()
+                && point.0[1].is_number()
+            {
+                row["coordinates"] = point.0;
+            }
+        }
         if let Some(town) = cell(photo)?.and_then(|cell| towns.get(&cell)) {
             row["place"] = json!(town);
         }
@@ -1153,7 +1172,7 @@ pub(crate) async fn pictures(
     };
     let ids: Vec<Uuid> = rows.iter().filter_map(id).collect();
     let images = sqlx::query(r#"SELECT f.id,f.name,p.file_id IS NOT NULL AS photo FROM files f
-        LEFT JOIN photos p ON p.file_id=f.id AND f.folder_id=ANY(ARRAY(SELECT lumen_photo_folders()))
+        LEFT JOIN lumen_photo_data p ON p.file_id=f.id AND p.file_id=ANY($1) AND p.preview_id IS NOT NULL
         WHERE f.id=ANY($1) AND f.current AND NOT f.trashed AND f.purpose='user' AND f.mime LIKE 'image/%'
         AND (p.file_id IS NOT NULL OR f.mime IN ('image/png','image/jpeg','image/webp','image/gif'))"#)
         .bind(ids)

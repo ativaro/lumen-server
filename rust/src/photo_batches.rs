@@ -155,9 +155,7 @@ pub(crate) async fn batch(
         )
     })?;
     let initial = photo_media::snapshot(&mut tx, &ids, "thumbnail", db.origin()).await?;
-    let mut locations = tx
-        .photo_locations(&initial.values().map(|v| v.id).collect::<Vec<_>>())
-        .await?;
+    let mut locations = tx.photo_locations(&ids, "thumbnail").await?;
     tx.commit().await?;
     let mut work = Vec::new();
     for id in ids {

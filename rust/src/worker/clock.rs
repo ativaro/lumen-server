@@ -227,7 +227,7 @@ async fn enqueue(tx: &mut Tx, task: Uuid, generation: i32) -> Result<(), sqlx::E
         return Ok(());
     };
     let kind: String = row.try_get("kind")?;
-    let queue = if row.try_get::<bool, _>("photo_background")? {
+    let queue = if kind == "photo_import" || row.try_get::<bool, _>("photo_background")? {
         "photo-previews"
     } else {
         "default"

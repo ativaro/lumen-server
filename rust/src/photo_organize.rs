@@ -5,7 +5,7 @@ use crate::{
     drive_edit,
     file_upload::Owner,
     photo_albums,
-    photo_catalog::{CATALOG, mimes},
+    photo_catalog::mimes,
 };
 use axum::{
     Json,
@@ -86,6 +86,18 @@ pub(crate) async fn organize(
     let scopes=sqlx::query("SELECT DISTINCT (data_owner).user_id AS owner,(data_owner).project_id AS project FROM files WHERE id=ANY($1) ORDER BY owner,project").bind(&ids).fetch_all(tx.connection()).await?;
     for row in scopes {
         let owner = Owner::row(&row)?;
+        if action == "trash" && owner.1.is_none() && owner.0 != tx.session.id {
+            sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+                .bind(owner.key())
+                .execute(tx.connection())
+                .await?;
+            let allowed:bool=sqlx::query_scalar("SELECT coalesce(bool_and(lumen_drive_file_write(data_owner,family)),false) FROM lumen_visible_photos WHERE id=ANY($1) AND owner_user_id=$2 AND owner_project_id IS NULL")
+                .bind(&ids).bind(owner.0).fetch_one(tx.connection()).await?;
+            if !allowed {
+                return Err(Error::Scope.into());
+            }
+            continue;
+        }
         let allowed:bool=sqlx::query_scalar("SELECT coalesce(lumen_data_role($1::text::lumen_data_owner) IS NOT NULL AND (NOT $2 OR lumen_data_role($1::text::lumen_data_owner) IN ('manager','editor')),false)")
             .bind(owner.sql()).bind(album.is_none()).fetch_one(tx.connection()).await?;
         if !allowed {
@@ -118,7 +130,7 @@ pub(crate) async fn organize(
         photo_albums::locked_revision(&mut tx, id).await?;
     }
     let sql = format!(
-        "SELECT f.id,(f.data_owner).user_id AS owner,(f.data_owner).project_id AS project,f.family,f.revision,f.trashed,f.folder_id FROM files f WHERE f.id=ANY($1) AND {CATALOG} ORDER BY f.id{}",
+        "SELECT f.id,(f.data_owner).user_id AS owner,(f.data_owner).project_id AS project,f.family,f.revision,f.trashed,f.folder_id FROM files f WHERE f.id=ANY($1) AND f.mime=ANY($2) AND EXISTS(SELECT FROM lumen_visible_photos v WHERE v.id=f.id) ORDER BY f.id{}",
         if album.is_none() { " FOR UPDATE" } else { "" }
     );
     let rows = sqlx::query(sqlx::AssertSqlSafe(sql))

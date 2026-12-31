@@ -219,7 +219,7 @@ def test_final_schema_has_37_concrete_owners_and_no_old_entity(isolated_database
         assert db.execute("""SELECT count(*) FROM pg_proc WHERE pronamespace='public'::regnamespace AND
             pg_get_functiondef(oid) ~ '\\m(workspace_id|workspaces|memberships|lumen_role|legacy_receipt_owner|legacy_create_owner|legacy_create_data_owner|legacy_recording_data_owner)\\M'""").fetchone()[0]==0
         assert db.execute("SELECT count(*) FROM information_schema.columns WHERE table_schema='public' AND column_name LIKE 'legacy%'").fetchone()[0]==0
-        owners=db.execute("SELECT table_name,is_nullable FROM information_schema.columns WHERE table_schema='public' AND column_name='data_owner'").fetchall()
+        owners=db.execute("SELECT table_name,is_nullable FROM information_schema.columns JOIN information_schema.tables USING(table_schema,table_name) WHERE table_schema='public' AND table_type='BASE TABLE' AND column_name='data_owner'").fetchall()
         assert len(owners)==37  # 38 before migration 267 dropped routine_findings
         for table,nullable in owners:
             assert nullable==('YES' if table=='events' else 'NO')
@@ -256,7 +256,7 @@ def test_final_schema_has_37_concrete_owners_and_no_old_entity(isolated_database
         candidates = db.execute("""SELECT tablename,cmd,permissive,roles::text FROM pg_policies
             WHERE schemaname='public' AND policyname='event_candidates'""").fetchall()
         assert candidates == [('events', 'SELECT', 'RESTRICTIVE', '{lumen_app}')]
-        assert db.execute("SELECT count(*) FROM pg_policies WHERE schemaname='public'").fetchone()[0] == 235 - 5 + 2 + 13 + 1 + 1 + 3 + 4 + 1 + 1 - 1 + 1 + 1 + 1 + 1 + 1 + 3 + 1 + 3  # 360: chat guests; 370: marks and the unlink rule; 410: taking back what a step made; 433: systems judged completely; 434: schedules are routines; 435: the sender lets a reference be read; 436: her own browser subscriptions; 441: her ended sign-ins; 449: the open questions of her services; 447: the Gmail records; 469: the three of the switch to be woken; 476: her own saved Git accesses; 490: the answers to a meeting
+        assert db.execute("SELECT count(*) FROM pg_policies WHERE schemaname='public'").fetchone()[0] == 235 - 5 + 2 + 13 + 1 + 1 + 3 + 4 + 1 + 1 - 1 + 1 + 1 + 1 + 1 + 1 + 3 + 1 + 3 + 5 + 1  # 360: chat guests; 370: marks and the unlink rule; 410: taking back what a step made; 433: systems judged completely; 434: schedules are routines; 435: the sender lets a reference be read; 436: her own browser subscriptions; 441: her ended sign-ins; 449: the open questions of her services; 447: the Gmail records; 469: the three of the switch to be woken; 476: her own saved Git accesses; 490: the answers to a meeting; 530, 531, 532, 560: the six of photo moves and shared photo folders
 
 
 @pytest.mark.parametrize('corruption',['private_member','duplicate_private','shared_role','unmapped_shared'])

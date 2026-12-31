@@ -39,9 +39,9 @@ export function RunSteps({ task, writable }: { task: Task; writable: boolean }) 
   const from = before.some(run => run.id === task.parent_id) ? undefined : task.parent_id ?? undefined;
   return <>
     <AskedBefore runs={before} writable={writable} since={task.state}/>
-    <TaskSteps key={"acts-" + task.id} task={task.id} from={from} begun={task.created} woken={isWoken(task)}
+    <TaskSteps key={"acts-" + task.id} task={task.id} from={from} begun={task.created} woken={isWoken(task)} since={String(task.revision)}
       state={task.waits_for_part ? "running" : waitsForProvider(task) ? "waiting_provider" : task.state}>
-      {(task.state === "waiting_approval" && !waitsForPart(task) || endedBadly(task.state)) && <ToolApprovals key={task.id} task={task.id} writable={writable} plans={task.infrastructure_plans} service={task.waits_for_service} ended={endedBadly(task.state)}/>}
+      {(task.state === "waiting_approval" && !waitsForPart(task) || endedBadly(task.state)) && <ToolApprovals key={task.id} task={task.id} since={task.revision} writable={writable} plans={task.infrastructure_plans} service={task.waits_for_service} ended={endedBadly(task.state)}/>}
     </TaskSteps>
   </>;
 }

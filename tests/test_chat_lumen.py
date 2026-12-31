@@ -294,6 +294,7 @@ def test_the_run_waits_for_her_yes_and_hears_how_it_went(people, monkeypatch, tm
     execute(identity)
     run, = show(anna, chat)["runs"]
     assert (run["state"], run["sent"], run["waits_for_part"]) == ("waiting_approval", False, False)
+    assert run["asked"]  # another revision for each time it asks: the page reads its card anew
     with connection() as db:
         notice = db.execute("SELECT title,body FROM notifications WHERE task_id=%s", (identity,)).fetchone()
     assert notice["title"] == "Eine Nachricht wartet auf deine Erlaubnis"

@@ -6,7 +6,8 @@ import "./photo-settings.css";
 
 export type PhotoLibrary = { id: string | null; can_manage: boolean; enabled: boolean; auto_analysis: boolean; folder_id: string | null; revision: number; available: boolean;
   can_write?: boolean; personal?: boolean; folder_name?: string };
-export type PhotoLibraries = { libraries: PhotoLibrary[]; supported_mimes: string[]; can_create: boolean; enabled: boolean; available: boolean };
+type SharedFolder = {id:string; name:string; shared_by:string; visible:boolean};
+export type PhotoLibraries = { shared?:SharedFolder[]; libraries: PhotoLibrary[]; supported_mimes: string[]; can_create: boolean; enabled: boolean; available: boolean };
 export type PhotoFolder = { id: string; name: string; parent_id: string | null; trashed?: boolean; can_write?: boolean };
 export function inPhotoLibrary(folder: string | null, folders: PhotoFolder[], library: PhotoLibrary | null): boolean {
   if (!library?.enabled || !library.available) return false;
@@ -27,10 +28,29 @@ export function photoFolderPath(folder: PhotoFolder, folders: PhotoFolder[]): st
   return parts.join(" / ");
 }
 
+export function ShowPhotoFolder({id, photo, visible, changed}:{id:string; photo?:string; visible:boolean; changed:()=>void}) {
+  const [busy,setBusy]=useState(false), [error,setError]=useState("");
+  async function toggle() {
+    setBusy(true); setError("");
+    try {
+      await api("/photos/settings/shared/"+id,{visible:!visible, photo},"PUT");
+      changed();
+    } catch(e) { setError((e as Error).message); }
+    finally { setBusy(false); }
+  }
+  return <><label><input type="checkbox" disabled={busy} checked={visible} onChange={()=>void toggle()}/> {tr("In meinen Fotos zeigen")}</label>
+    {error && <p role="alert">{error}</p>}</>;
+}
+
 export function AccountPhotoSettings({ profile, onDirty, changed }: { profile?: Profile; onDirty?: (dirty: boolean) => void; changed?: () => void }) {
   const [data, setData] = useState<PhotoLibraries | null>(null);
   const [error, setError] = useState("");
   const [retry, setRetry] = useState(0);
+  useEffect(() => {
+    const refresh=()=>setRetry(n=>n+1);
+    window.addEventListener("lumen-photo-settings",refresh);
+    return ()=>window.removeEventListener("lumen-photo-settings",refresh);
+  },[]);
   const [drafts, setDrafts] = useState<Record<string, boolean>>({});
   const dirty = useCallback((id: string, value: boolean) => {
     setDrafts(old => old[id] === value ? old : { ...old, [id]: value });
@@ -49,7 +69,11 @@ export function AccountPhotoSettings({ profile, onDirty, changed }: { profile?: 
   const targets = [...data.libraries];
   if (data.can_create) targets.push({id:null,enabled:false,auto_analysis:true,folder_id:null,revision:0,available:false,can_manage:true});
   return <>{targets.map(row => <PhotoSettings key={row.id ?? "new"} admin={profile?.user.admin} library={row} onLibraryDirty={dirty} changed={changed}/>)}
-    {!targets.length && <p>{tr("Keine Fotobibliothek verfügbar.")}</p>}</>;
+    {data.shared?.map(s=><section className="panel form-panel photo-settings" key={s.id}>
+      <h3>{s.name} · {tr("Von {0}").replace("{0}",()=>s.shared_by)}</h3>
+      <ShowPhotoFolder id={s.id} visible={s.visible} changed={()=>{setRetry(n=>n+1);changed?.();}}/>
+    </section>)}
+    {!targets.length && !data.shared?.length && <p>{tr("Keine Fotobibliothek verfügbar.")}</p>}</>;
 }
 
 export default function PhotoSettings({ library, changed, onDirty, onLibraryDirty, admin }: { admin?: boolean; library: PhotoLibrary; changed?: () => void; onDirty?: (dirty: boolean) => void; onLibraryDirty?: (id: string, dirty: boolean) => void }) {

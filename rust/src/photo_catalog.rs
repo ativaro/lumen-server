@@ -85,8 +85,11 @@ pub const LISTED: &str = concat!(
 /// A visible face of one of the people bound right after it, followed by `))`; on a query whose files are `f`.
 pub(crate) const FACE: &str = "EXISTS(SELECT 1 FROM photo_faces x WHERE x.file_id=f.id AND x.data_owner=f.data_owner AND NOT x.hidden AND x.person_id=ANY(";
 
-pub const PROJECTION: &str = "SELECT f.id,lumen_data_role(f.data_owner) IN ('manager','editor') AS can_write,f.name,f.mime,f.size,f.created,f.owner_project_id IS NOT NULL AS in_project,f.taken,coalesce(f.taken,f.created AT TIME ZONE 'UTC') AS display_time,f.version,f.family,f.revision,f.folder_id,f.trashed,EXISTS(SELECT FROM file_favorites v WHERE v.family=f.family) AS favorite,p.width,p.height,p.metadata,p.processed_at,p.thumbnail_id IS NOT NULL AS ready FROM files f LEFT JOIN photos p ON p.file_id=f.id";
+pub const PROJECTION: &str = "SELECT f.id,coalesce(lumen_data_role(f.data_owner) IN ('manager','editor'),CASE WHEN f.folder_id IN (SELECT id FROM lumen_drive_shared_folders(true)) THEN true WHEN EXISTS(SELECT FROM drive_shares WHERE recipient_id=lumen_uid() AND role='editor') THEN f.family IN (SELECT family FROM lumen_drive_shared_families(true)) ELSE false END) AS can_write,f.name,f.mime,f.size,f.created,f.owner_project_id IS NOT NULL AS in_project,f.taken,coalesce(f.taken,f.created AT TIME ZONE 'UTC') AS display_time,f.version,f.family,f.revision,f.folder_id,f.trashed,EXISTS(SELECT FROM file_favorites v WHERE v.family=f.family) AS favorite,p.width,p.height,p.metadata,p.processed_at,p.thumbnail_id IS NOT NULL AS ready FROM lumen_visible_photos f LEFT JOIN photos p ON p.file_id=f.id";
 
+/// The folders whose photos she sees, hers and the shared ones she shows, as one indexable set. The view's own rule
+/// (`lumen_visible_photos`) cannot use an index: a read without this looks at every file of the server.
+pub const SEEN: &str = "f.folder_id=ANY(ARRAY(SELECT lumen_photo_folders() UNION ALL SELECT folder_id FROM lumen_photo_shares() WHERE visible))";
 pub const CAPTURE_DAY: &str = "f.taken::date";
 // A day without a time is no burst: an old reader's text may name no more than the day.
 pub const SERIES: &str = "CASE WHEN f.taken<>f.taken::date AND p.metadata->>'captured_source' IS DISTINCT FROM 'name' THEN md5(jsonb_build_array(f.storage_target,f.folder_id,f.taken,p.width,p.height,coalesce(p.metadata->>'make',''),coalesce(p.metadata->>'model',''))::text) END";
@@ -309,12 +312,31 @@ pub async fn library(
         } else {
             Default::default()
         };
-        // One entry per library the caller sees: the personal one and each project's.
-        let spaces: Vec<(Uuid, Option<Uuid>)> = sqlx::query_as(
-            "SELECT owner_user_id,owner_project_id FROM photo_libraries WHERE enabled",
+        // One entry per library the caller sees: the personal one and each project's. A last one without an owner
+        // stands for the folders shared with them, where this selection includes those.
+        let unfiltered = !trash
+            && term.is_empty()
+            && album.is_none()
+            && person.is_none()
+            && ["category", "place", "series", "digest"]
+                .iter()
+                .all(|k| !params.contains_key(*k));
+        let found: Vec<(Option<Uuid>, Option<Uuid>)> = sqlx::query_as(
+            "SELECT owner_user_id,owner_project_id FROM photo_libraries WHERE enabled UNION ALL SELECT NULL,NULL WHERE $1 AND EXISTS(SELECT FROM drive_shares WHERE recipient_id=lumen_uid() AND resource_kind='folder')",
         )
+        .bind(unfiltered)
         .fetch_all(tx.connection())
         .await?;
+        let incoming = found.iter().any(|(owner, _)| owner.is_none());
+        let spaces: Vec<(Uuid, Option<Uuid>)> = found
+            .into_iter()
+            .filter_map(|(owner, project)| Some((owner?, project)))
+            .collect();
+        let version = if incoming {
+            Some(share_version(tx.connection()).await?)
+        } else {
+            None
+        };
         // Both queries use exactly the same selection. Only the page has a cursor.
         // Each library can stop its index walk after one page, in either direction.
         let build = |counting: bool, ranking: bool| {
@@ -323,9 +345,7 @@ pub async fn library(
             } else {
                 " DESC,id DESC"
             };
-            let mut sql = QueryBuilder::<Postgres>::new(
-                "WITH library AS MATERIALIZED (SELECT ARRAY(SELECT lumen_photo_folders()) AS folders), ",
-            );
+            let mut sql = QueryBuilder::<Postgres>::new("WITH ");
             if ranking {
                 sql.push("candidates AS (");
             } else if counting {
@@ -337,7 +357,13 @@ pub async fn library(
                 terms.candidates(&mut sql, check_words);
                 sql.push(" WHERE false");
             }
-            for (index, (owner, project)) in spaces.iter().enumerate() {
+            for (index, space) in spaces
+                .iter()
+                .map(Some)
+                .chain(incoming.then_some(None))
+                .enumerate()
+            {
+                let shared = space.is_none();
                 if index > 0 {
                     sql.push(" UNION ALL ");
                 }
@@ -350,30 +376,38 @@ pub async fn library(
                 } else if counting {
                     sql.push("SELECT date_trunc('month',")
                         .push(DISPLAY)
-                        .push(") AS month FROM files f");
+                        .push(") AS month FROM lumen_visible_photos f");
                     if params.contains_key("series") || params.contains_key("place") {
                         sql.push(" LEFT JOIN photos p ON p.file_id=f.id");
                     }
-                } else {
+                } else if !shared {
                     sql.push(PROJECTION);
                 }
-                sql.push(" WHERE f.owner_user_id=").push_bind(*owner);
-                match project {
-                    Some(id) => sql.push(" AND f.owner_project_id=").push_bind(*id),
-                    None => sql.push(" AND f.owner_project_id IS NULL"),
-                };
-                // The CASE keeps the folder set a filter on the walk. As a plain comparison Postgres may gather the
-                // folders' files by their index instead and sort the whole library for every page.
-                sql.push(" AND f.current AND f.purpose='user' AND CASE WHEN f.folder_id=ANY((SELECT folders FROM library)::uuid[]) THEN true ELSE false END AND f.mime=ANY(")
-            .push_bind(
-                FORMATS
-                    .iter()
-                    .map(|v| v.1)
-                    .chain(ALIASES.iter().map(|v| v.0))
-                    .collect::<Vec<_>>(),
-            )
-            .push(") AND f.trashed=")
-            .push_bind(trash);
+                if let Some((owner, project)) = space {
+                    sql.push(" WHERE f.owner_user_id=").push_bind(*owner);
+                    match project {
+                        Some(id) => sql.push(" AND f.owner_project_id=").push_bind(*id),
+                        None => sql.push(" AND f.owner_project_id IS NULL"),
+                    };
+                    if ranking {
+                        sql.push(" AND f.current AND f.purpose='user' AND f.folder_id IN (SELECT lumen_photo_folders())");
+                    }
+                } else if counting {
+                    sql.push(" WHERE f.folder_id IN (SELECT folder_id FROM lumen_photo_shares() WHERE visible)");
+                } else {
+                    // Gather only IDs and clocks until one page remains across all shared folders.
+                    sql.push("SELECT picked.* FROM (SELECT part.id FROM (SELECT DISTINCT folder_id FROM lumen_photo_shares() WHERE visible) s CROSS JOIN LATERAL (SELECT f.id,f.display_time FROM lumen_visible_photos f WHERE f.folder_id=s.folder_id");
+                }
+                sql.push(" AND f.mime=ANY(")
+                    .push_bind(
+                        FORMATS
+                            .iter()
+                            .map(|v| v.1)
+                            .chain(ALIASES.iter().map(|v| v.0))
+                            .collect::<Vec<_>>(),
+                    )
+                    .push(") AND f.trashed=")
+                    .push_bind(trash);
                 // A still that is still live must not hide a trashed movie from its owner.
                 if !trash {
                     sql.push(" AND ").push(TILE);
@@ -445,14 +479,28 @@ pub async fn library(
                     sql.push(" AND p.cell=").push_bind(v.clone());
                 }
                 if !counting && !ranking {
-                    sql.push(if before.is_some() {
-                        " ORDER BY f.owner_project_id DESC,display_time"
+                    if shared {
+                        sql.push(" ORDER BY display_time")
+                            .push(order)
+                            .push(" LIMIT ")
+                            .push_bind(limit + 1)
+                            .push(") part ORDER BY display_time")
+                            .push(order)
+                            .push(" LIMIT ")
+                            .push_bind(limit + 1)
+                            .push(") chosen CROSS JOIN LATERAL (")
+                            .push(PROJECTION)
+                            .push(" WHERE f.id=chosen.id LIMIT 1) picked");
                     } else {
-                        " ORDER BY f.owner_project_id,display_time"
-                    })
-                    .push(order)
-                    .push(" LIMIT ")
-                    .push_bind(limit + 1);
+                        sql.push(if before.is_some() {
+                            " ORDER BY f.owner_project_id DESC,display_time"
+                        } else {
+                            " ORDER BY f.owner_project_id,display_time"
+                        })
+                        .push(order)
+                        .push(" LIMIT ")
+                        .push_bind(limit + 1);
+                    }
                 }
                 sql.push(")");
             }
@@ -530,7 +578,7 @@ pub async fn library(
         } else {
             true
         };
-        let months: Vec<SqlJson<Value>> = if counts && !spaces.is_empty() {
+        let months: Vec<SqlJson<Value>> = if counts && (incoming || !spaces.is_empty()) {
             build(true, false)
                 .build_query_scalar()
                 .persistent(false)
@@ -539,7 +587,7 @@ pub async fn library(
         } else {
             Vec::new()
         };
-        let rows: Vec<SqlJson<Value>> = if !literal_page || spaces.is_empty() {
+        let rows: Vec<SqlJson<Value>> = if !literal_page || (!incoming && spaces.is_empty()) {
             Vec::new()
         } else {
             build(false, false)
@@ -548,6 +596,15 @@ pub async fn library(
                 .fetch_all(tx.connection())
                 .await?
         };
+        if let Some(version) = version {
+            let now = share_version(tx.connection()).await?;
+            if version.iter().any(|folder| !now.contains(folder)) {
+                return Err(ApiError(
+                    StatusCode::CONFLICT,
+                    "Die Fotoauswahl ist nicht mehr verfügbar. Bitte neu laden.",
+                ));
+            }
+        }
         tx.commit().await?;
         if searching && rows.is_empty() {
             embedding = Some(
@@ -595,6 +652,16 @@ pub async fn library(
     }
 }
 
+// A folder that went away between counting and delivery invalidates both results, even for an empty page. One that
+// came takes nothing from her: the next read shows it.
+async fn share_version(db: &mut sqlx::PgConnection) -> Result<Vec<Uuid>, ApiError> {
+    Ok(sqlx::query_scalar(
+        "SELECT folder_id FROM lumen_photo_shares() WHERE visible ORDER BY folder_id,root_id",
+    )
+    .fetch_all(db)
+    .await?)
+}
+
 pub async fn original(
     tx: &mut crate::access::RequestTransaction,
     identity: Uuid,
@@ -638,10 +705,10 @@ pub async fn detail(
         .strip_prefix("/api/photos/")
         .and_then(|s| Uuid::parse_str(s).ok())
         .ok_or_else(invalid)?;
-    original(&mut tx, identity).await?;
+    crate::file_read::same_binding(&mut tx, identity, None).await?;
     // SQL fragments are compiled constants; IDs and MIME values stay bind parameters.
     let sql = format!(
-        "WITH page AS MATERIALIZED ({PROJECTION} WHERE f.id=$1 AND f.current AND f.purpose='user' AND NOT f.trashed AND f.mime=ANY($2) AND lumen_photo_contains(f.data_owner,f.folder_id){}",
+        "WITH page AS MATERIALIZED ({PROJECTION} WHERE f.id=$1 AND f.current AND f.purpose='user' AND NOT f.trashed AND f.mime=ANY($2){}",
         include_str!("photo_page_details.sql")
     );
     let row = sqlx::query_scalar::<_, SqlJson<Value>>(sqlx::AssertSqlSafe(sql))

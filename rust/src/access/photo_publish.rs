@@ -150,7 +150,7 @@ impl RequestTransaction {
         key: Uuid,
         file: Uuid,
     ) -> Result<(), ApiError> {
-        let visible:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM files WHERE id=$3 AND storage_target=$1 AND coalesce(storage_key,id::text)=$2)").bind(target).bind(key.to_string()).bind(file).fetch_one(self.connection()).await?;
+        let visible:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM files WHERE id=$3 AND storage_target=$1 AND coalesce(storage_key,id::text)=$2) OR EXISTS(SELECT FROM photo_import_items i JOIN photo_imports p ON p.id=i.import_id WHERE p.id=$3 AND p.storage_target=$1 AND i.staged=$2::text::uuid)").bind(target).bind(key.to_string()).bind(file).fetch_one(self.connection()).await?;
         if !visible {
             return Err(Error::Scope.into());
         }

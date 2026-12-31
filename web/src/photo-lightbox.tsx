@@ -138,7 +138,7 @@ export default function PhotoLightbox({ photo, list, source, select, close, deta
   }, [photo.id]);
 
   return <dialog className="photo-lightbox" ref={dialog} aria-label={label} onCancel={e => { e.preventDefault(); close(); }}>
-    <header className="photo-lightbox-header"><button autoFocus onClick={close} aria-label={closeLabel}><X size={21}/></button><strong>{photo.name}</strong>
+    <header className="photo-lightbox-header"><button autoFocus onClick={close} aria-label={closeLabel}><X size={21}/></button><strong>{photo.name}{photo.shared_by && " · "+tr("Von {0}").replace("{0}",()=>photo.shared_by!)}</strong>
       <span>{listed && index >= 0 ? `${index + 1} / ${list.length}${hasMore ? "+" : ""}` : ""}</span>{details !== undefined && <button aria-pressed={info} onClick={() => setInfo(v => !v)}><Info size={18}/>{tr("Bilddetails")}</button>}</header>
     <div className={"photo-lightbox-body" + (info ? " with-info" : "")}>
       <div className="photo-lightbox-stage" ref={stageRef}>

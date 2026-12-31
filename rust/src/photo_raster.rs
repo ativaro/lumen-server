@@ -31,6 +31,11 @@ fn text(path: &Path) -> Result<&str, Failure> {
 /// One program of the image, restricted to the job folder like this process; returns its output.
 /// Absolute paths only: a searched name would make std fork, and the sandbox denies that path's socket pair.
 fn tool(root: &Path, argv: &[&str]) -> Result<Vec<u8>, Failure> {
+    Ok(heard(root, argv)?.stdout)
+}
+
+/// Like `tool`, with what the program warned about.
+fn heard(root: &Path, argv: &[&str]) -> Result<std::process::Output, Failure> {
     let dir = text(root)?;
     let request = lumen_isolate::arguments(&serde_json::json!({
         "root": dir,
@@ -44,20 +49,20 @@ fn tool(root: &Path, argv: &[&str]) -> Result<Vec<u8>, Failure> {
     let output = std::process::Command::new(std::env::current_exe()?)
         .args(request)
         .stdin(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .output()?;
     if !output.status.success() {
         return Err(format!("{} failed", argv[0]).into());
     }
-    Ok(output.stdout)
+    Ok(output)
 }
 
-fn convert(root: &Path, arguments: &[&str]) -> Result<Vec<u8>, Failure> {
+fn convert(root: &Path, arguments: &[&str]) -> Result<std::process::Output, Failure> {
     let limits = [
         CONVERT, "-limit", "memory", "512MiB", "-limit", "map", "0", "-limit", "disk", "0",
         "-limit", "thread", "2",
     ];
-    tool(root, &[&limits, arguments].concat())
+    heard(root, &[&limits, arguments].concat())
 }
 
 /// Pillow's `thumbnail`: the size of a `width`×`height` picture inside `x`×`y`; `None` keeps it.
@@ -556,7 +561,9 @@ fn display(root: &Path, mime: &str) -> Result<(), Failure> {
         ]
         .concat(),
     )?;
-    let (w, h) = std::str::from_utf8(&dimensions)?
+    // libjpeg still delivers a picture from a file that ends early, and only says so here.
+    let cut = String::from_utf8_lossy(&dimensions.stderr).contains("Premature end of JPEG file");
+    let (w, h) = std::str::from_utf8(&dimensions.stdout)?
         .trim()
         .split_once(' ')
         .ok_or("Missing dimensions")?;
@@ -567,11 +574,12 @@ fn display(root: &Path, mime: &str) -> Result<(), Failure> {
         return Err("Use the full renderer for this orientation".into());
     }
     let sample = std::fs::read(root.join("sample.rgb"))?;
-    println!(
-        "{}",
-        serde_json::json!({"width":width,"height":height,"format":format,
-             "comparison_version":1, "comparison_hash":comparison(&sample)?})
-    );
+    let mut found = serde_json::json!({"width":width,"height":height,"format":format,
+         "comparison_version":1, "comparison_hash":comparison(&sample)?});
+    if cut {
+        found["truncated"] = true.into();
+    }
+    println!("{found}");
     Ok(())
 }
 

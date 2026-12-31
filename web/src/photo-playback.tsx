@@ -15,7 +15,8 @@ export default function PhotoPlayback({photo, source}: {photo: Photo; source:(ph
     setBusy(true); setError("");
     void (async () => {
       let video = await api<Photo>(`/photos/${photo.live_video_id}`, undefined, undefined, signal);
-      if (!video.metadata?.playback_id) {
+      // A shared movie exposes its playback route, never the owner's internal variant ID.
+      if (!video.shared_folder && !video.metadata?.playback_id) {
         if (!video.can_write) throw Error(tr("Die Wiedergabe muss zuerst von einer berechtigten Person vorbereitet werden."));
         let task = await api<Task>(`/photos/${video.id}/process`, {request_id:crypto.randomUUID()}, undefined, signal);
         for (let attempt=0; attempt<120 && ["queued","running"].includes(task.state); attempt++) {

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, useRef } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { api, type Task } from "./api";
@@ -112,24 +112,27 @@ export function ApprovalCard({ ask, writable, busy, answer, task }: { ask: Ask; 
 
 /** `ended`: the run failed or was interrupted; what still waits of it is a message her yes itself sends. Everything else
  *  it asked is over, so its requests are read anew. */
-export function ToolApprovals({ task, writable, service, plans, ended }: { task: string; writable: boolean; service?: boolean; plans?: string[]; ended?: boolean }) {
+/** `since`: the revision of the run where the page knows it. A run that asks again before it was looked at shows the
+ *  same state: only this says that there is something new to read. */
+export function ToolApprovals({ task, writable, service, plans, ended, since }: { task: string; writable: boolean; service?: boolean; plans?: string[]; ended?: boolean; since?: number | null }) {
   const [rows, setRows] = useState<Ask[] | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [refresh, setRefresh] = useState(0);
   const [found, setFound] = useState<string[]>();
+  const first = useRef(since);
   useEffect(() => {
     let active = true;
     // A page without the run's row (a chat, an earlier run) learns here which plans the run waits for: once, as her
     // answer to a question changes none, and not in a window of the desktop, which decides none.
-    const waits = plans || ended || refresh || isDesktopPresentation() ? undefined
+    const waits = plans || ended || refresh && since === first.current || isDesktopPresentation() ? undefined
       : api<Task>("/tasks/" + task).then(run => run.infrastructure_plans, () => undefined);
     Promise.all([api<Ask[]>("/tasks/" + task + "/tool-approvals?repeat=true"), waits])
       .then(([data, ids]) => { if (active) { setRows(data); if (waits) setFound(ids); } })
       .catch(e => { if (active) setError(e.message); });
     return () => { active = false; };
-  }, [task, refresh, ended]);
+  }, [task, refresh, ended, since]);
 
   async function answer(id: string, allow: boolean, repeat?: string, renewed?: string, values?: Values) {
     setBusy(true); setError(""); setMessage("");

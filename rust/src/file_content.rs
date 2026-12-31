@@ -243,7 +243,13 @@ impl Reader {
             .remove(&self.identity)
             .ok_or(crate::photo_media::MISSING)?;
             let location = if storage {
-                Some(request.file_storage(v.id).await?)
+                Some(
+                    request
+                        .photo_locations(&[self.identity], kind)
+                        .await?
+                        .remove(&v.id)
+                        .ok_or(crate::photo_media::MISSING)?,
+                )
             } else {
                 None
             };

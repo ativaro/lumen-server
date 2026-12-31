@@ -5,7 +5,9 @@ import type { Attachment } from "./context-picker";
 import { useEffect, useRef, useState } from "react";
 import { Mic, Square, X, LoaderCircle } from "lucide-react";
 import { LumenHalo } from "./lumen-halo";
-import { api, csrf, type Task } from "./api";
+import { api, csrf, isWoken, turnBody, waitsForPart, type Task } from "./api";
+import { RunCards } from "./run-cards";
+import { stepsOf } from "./task-steps";
 import { gone } from "./read-requests";
 import { recordAudio, pcmWav } from "./audio";
 import { uiLanguage, tr } from "./i18n";
@@ -17,6 +19,7 @@ export function Dictation({
   onText,
   onBusy,
   textOnly = false,
+  persona,
 }: {
   attachments: Attachment[];
   parent?: string;
@@ -25,6 +28,8 @@ export function Dictation({
   onBusy: (busy: boolean) => void;
   /** Only dictation into the draft: no spoken conversation, which sends turns of its own. */
   textOnly?: boolean;
+  /** The persona chosen for this conversation, sent as with a typed turn. */
+  persona?: string;
 }) {
   const [open, setOpen] = useState(false),
     [phase, setPhase] = useState("idle"),
@@ -33,6 +38,8 @@ export function Dictation({
     [language, setLanguage] = useState<string>(uiLanguage),
     [said, setSaid] = useState(""),
     [answer, setAnswer] = useState(""),
+    // The run whose card waits for her click.
+    [asking, setAsking] = useState<Task | null>(null),
     [playNeeded, setPlayNeeded] = useState(false),
     [ready, setReady] = useState(false),
     [error, setError] = useState(""),
@@ -45,15 +52,16 @@ export function Dictation({
     button = useRef<HTMLButtonElement>(null),
     player = useRef<HTMLAudioElement>(null),
     answerView = useRef<HTMLDivElement>(null),
-    job = useRef<string | null>(null),
+    jobs = useRef(new Set<string>()),
     playing = useRef<(() => void) | null>(null),
     spokenUrl = useRef(""),
     conversationParent = useRef(parent),
     alive = useRef(false);
-  async function cancelJob() {
-    const id = job.current;
-    job.current = null;
-    if (id)
+  /** Takes back this task, or every one under way: the question and, while its permission is said, the voice. */
+  async function cancelJob(only?: string) {
+    const ids = only ? [only] : [...jobs.current];
+    for (const id of ids) jobs.current.delete(id);
+    for (const id of ids)
       try {
         await api(
           "/tasks/" + id + "/cancel",
@@ -96,16 +104,37 @@ export function Dictation({
       onBusy(false);
     };
   }, [onBusy]);
-  // A hidden page stops listening and speech that plays. A task under way goes on, as a typed one does.
+  // A hidden page stops listening and speech that plays. A task under way goes on, as a typed one does, and so does
+  // one that waits for her: she may be away to decide it.
+  const awaitsHer = phase === "waiting" || asking?.state === "waiting_approval";
   useEffect(() => {
     const hidden = () => {
-      if (document.hidden && phase !== "thinking" && phase !== "synthesizing") stop();
+      if (document.hidden && !awaitsHer && phase !== "thinking" && phase !== "synthesizing") stop();
     };
     document.addEventListener("visibilitychange", hidden);
     return () => document.removeEventListener("visibilitychange", hidden);
-  }, [phase]);
+  }, [phase, awaitsHer]);
+  // The card comes into view inside the panel, once it is drawn: her buttons are not left below the fold.
+  const cards = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const box = cards.current;
+    if (!box) return;
+    const observer = new MutationObserver(show);
+    function show() {
+      const card = box!.querySelector(".approval-card");
+      if (!card) return;
+      observer.disconnect();
+      // The panel alone is scrolled: `scrollIntoView` would move what is around the input as well.
+      const panel = box!.closest(".dictation-panel")!, at = card.getBoundingClientRect(), view = panel.getBoundingClientRect();
+      panel.scrollTop += Math.max(0, Math.min(at.bottom - view.bottom, at.top - view.top));
+    }
+    observer.observe(box, { childList: true, subtree: true });
+    show();
+    return () => observer.disconnect();
+  }, [asking?.id, asking?.revision]);
   function close() {
     stop();
+    setAsking(null);
     setOpen(false);
     button.current?.focus();
   }
@@ -142,26 +171,47 @@ export function Dictation({
         );
       throw error;
     }
-    job.current = value.id;
+    return follow(path, value);
+  }
+  async function follow(path: string, value: Task): Promise<Task> {
+    jobs.current.add(value.id);
+    // The wait that was said: a run that asks again is at another revision.
+    let told = 0;
     while (true) {
       if (cancelled.current || !mounted.current) {
         // The voice has no use without its page; an answer does.
-        if (cancelled.current || path !== "/tasks") await cancelJob();
+        if (cancelled.current) await cancelJob();
+        else if (path !== "/tasks") await cancelJob(value.id);
         throw new DOMException("Stopped", "AbortError");
       }
       if (path === "/tasks" && value.result) setAnswer(value.result);
       if (value.state === "completed") {
-        job.current = null;
+        jobs.current.delete(value.id);
         return value;
       }
-      if (!["queued", "running"].includes(value.state)) {
-        job.current = null;
+      // A run of hers may wait for her permission, or for work it started itself: neither ends the conversation.
+      const held = path === "/tasks" && value.state === "waiting_approval";
+      if (!held && !["queued", "running"].includes(value.state)) {
+        jobs.current.delete(value.id);
+        if (path === "/tasks") setAsking(null);
         throw Error(
           tr(
             value.error ||
               "Dieser Auftrag braucht deine Aufmerksamkeit. Bitte unter Aufträge öffnen.",
           ),
         );
+      }
+      if (path === "/tasks") {
+        const needsHer = held && !waitsForPart(value);
+        setAsking(needsHer ? value : null);
+        setPhase(needsHer ? "waiting" : "thinking");
+        if (needsHer && told !== value.revision) {
+          told = value.revision;
+          const id = value.id;
+          await announce(async () => (await api<Task>("/tasks/" + id)).state === "waiting_approval");
+          continue;
+        }
+        if (!needsHer) told = 0;
       }
       await new Promise((resolve) => setTimeout(resolve, 700));
       if (cancelled.current || !mounted.current) continue;
@@ -178,7 +228,8 @@ export function Dictation({
         // A question that fails says nothing about the task: it is asked again. Only a task that is gone, or no
         // longer hers, ends the wait.
         if (gone(error)) {
-          job.current = null;
+          jobs.current.delete(value.id);
+          if (path === "/tasks") setAsking(null);
           throw error;
         }
       }
@@ -198,8 +249,87 @@ export function Dictation({
       audio.onended = () => finish();
       audio.onerror = () =>
         finish(Error(tr("Die Antwort konnte nicht abgespielt werden.")));
-      void audio.play().catch(() => setPlayNeeded(true));
+      // Interrupted before it began, the sound is not asked for again.
+      void audio.play().catch(() => playing.current && setPlayNeeded(true));
     });
+  }
+  /** Reads `text` aloud in Lumen's voice; `still` is asked once the voice is made. */
+  async function speak(text: string, spoken: string, still?: () => Promise<boolean>) {
+    setPhase("synthesizing");
+    const audioTask = await task("/media/speak", { text, language: spoken });
+    const download = new AbortController();
+    controller.current = download;
+    const audioResponse = await accountFetch(
+      "/api/files/" + audioTask.artifact_id + "/content",
+      { signal: download.signal },
+    );
+    if (!audioResponse.ok)
+      throw Error(tr("Die Antwort konnte nicht geladen werden."));
+    const audioBlob = await audioResponse.blob();
+    if (still && !(await still())) return;
+    if (cancelled.current || !mounted.current) return;
+    if (spokenUrl.current) URL.revokeObjectURL(spokenUrl.current);
+    spokenUrl.current = URL.createObjectURL(
+      new Blob([audioBlob], { type: "audio/wav" }),
+    );
+    player.current!.src = spokenUrl.current;
+    setPhase("speaking");
+    await play();
+  }
+  /** Says that Lumen waits for her. The card is there either way: a voice that fails ends nothing. */
+  async function announce(still: () => Promise<boolean>) {
+    try {
+      await speak(tr("Lumen wartet auf deine Entscheidung."), uiLanguage(), still);
+    } catch {
+      // Nothing to do: the card says it.
+    }
+    if (mounted.current && !cancelled.current) setPhase("waiting");
+  }
+  /** Whether a step of this run still waits for her click, or with `made` is being made after it (`acts`). */
+  const undecided = async (id: string, made = false) =>
+    (await stepsOf<{ task_id: string; state: string; can_decide?: boolean }>([id])).some(
+      (step) => step.task_id === id && (step.can_decide || (made && step.state === "executing")),
+    );
+  const pause = () => new Promise((resolve) => setTimeout(resolve, 700));
+  /** One spoken turn, and after her permission to a step the turn that tells what became of it (`wake::allowed`). */
+  async function converse(prompt: string) {
+    let turn = await task("/tasks", turnBody(prompt, attachments, conversationParent.current, persona));
+    while (!cancelled.current && mounted.current) {
+      conversationParent.current = turn.id;
+      setAnswer(turn.result || "");
+      const waits = await undecided(turn.id).catch(() => false);
+      setAsking(waits ? turn : null);
+      setPhase("synthesizing");
+      await new Promise(requestAnimationFrame);
+      if (cancelled.current || !mounted.current) return;
+      const spokenText =
+        answerView.current?.innerText.trim() || turn.result || "";
+      if (spokenText.length > 18000)
+        throw Error(
+          tr(
+            "Diese Antwort ist zu lang zum Vorlesen. Du findest sie unter Aufträge.",
+          ),
+        );
+      // A run may end without words, a held step among them: there is nothing to read.
+      if (spokenText) await speak(spokenText, language);
+      if (!waits) return;
+      const id = turn.id;
+      await announce(() => undecided(id));
+      while (!cancelled.current && mounted.current && (await undecided(id, true).catch(() => true)))
+        await pause();
+      if (cancelled.current || !mounted.current) return;
+      setPhase("thinking");
+      // The wake is stored after the step, in its own transaction: it is looked for a few times. Where it comes later
+      // (quiet time, budget), Lumen listens again.
+      let next: Task | null = null;
+      for (let tries = 0; !next && tries < 5 && !cancelled.current && mounted.current; tries++) {
+        await pause();
+        const latest = await api<Task>("/conversations/" + turn.conversation_id).catch(() => null);
+        if (latest && isWoken(latest) && latest.parent_id === id) next = latest;
+      }
+      if (!next) return;
+      turn = await follow("/tasks", next);
+    }
   }
   async function start() {
     if (alive.current || disabled || !ready || (conversation && !voiceReady))
@@ -207,6 +337,7 @@ export function Dictation({
     alive.current = true;
     cancelled.current = false;
     onBusy(true);
+    setAsking(null);
     setError("");
     setLevel(0);
     setSeconds(0);
@@ -238,6 +369,9 @@ export function Dictation({
           true,
           threshold,
           90,
+          false,
+          // In the conversation a sentence is over after about a second; a dictated draft keeps its three.
+          conversation ? 1.2 : undefined,
         );
         if (!mounted.current || cancelled.current) return;
         if (recording.interrupted)
@@ -275,54 +409,9 @@ export function Dictation({
         }
         setSaid(data.text.trim());
         setAnswer("");
+        setAsking(null);
         setPhase("thinking");
-        const responseTask = await task("/tasks", {
-          prompt: data.text.trim(),
-          kind: "assistant",
-          attachments: attachments.map(({ id, kind, revision, mode }) => ({
-            id,
-            kind,
-            revision,
-            mode,
-          })),
-          ...(conversationParent.current
-            ? { parent_id: conversationParent.current }
-            : {}),
-        });
-        conversationParent.current = responseTask.id;
-        setAnswer(responseTask.result || "");
-        setPhase("synthesizing");
-        await new Promise(requestAnimationFrame);
-        if (cancelled.current || !mounted.current) break;
-        const spokenText =
-          answerView.current?.innerText.trim() || responseTask.result || "";
-        if (!spokenText || spokenText.length > 18000)
-          throw Error(
-            tr(
-              "Diese Antwort ist zu lang zum Vorlesen. Du findest sie unter Aufträge.",
-            ),
-          );
-        const audioTask = await task("/media/speak", {
-          text: spokenText,
-          language,
-        });
-        const download = new AbortController();
-        controller.current = download;
-        const audioResponse = await accountFetch(
-          "/api/files/" + audioTask.artifact_id + "/content",
-          { signal: download.signal },
-        );
-        if (!audioResponse.ok)
-          throw Error(tr("Die Antwort konnte nicht geladen werden."));
-        const audioBlob = await audioResponse.blob();
-        if (cancelled.current || !mounted.current) break;
-        if (spokenUrl.current) URL.revokeObjectURL(spokenUrl.current);
-        spokenUrl.current = URL.createObjectURL(
-          new Blob([audioBlob], { type: "audio/wav" }),
-        );
-        player.current!.src = spokenUrl.current;
-        setPhase("speaking");
-        await play();
+        await converse(data.text.trim());
       } while (!cancelled.current && mounted.current && !document.hidden);
     } catch (e) {
       if (
@@ -439,6 +528,8 @@ export function Dictation({
               <div ref={answerView}>{answer && <Answer text={answer} />}</div>
             </div>
           )}
+          {/* Only her click decides here: while the card waits, nothing listens. */}
+          {conversation && asking && <div ref={cards}><RunCards key={asking.id} task={asking} writable navigation={false} /></div>}
           {phase === "idle" ? (
             <>
               {!ready && (
@@ -520,6 +611,7 @@ export function Dictation({
                             thinking: "Lumen denkt …",
                             synthesizing: "Lumen bereitet die Stimme vor …",
                             speaking: "Lumen spricht …",
+                            waiting: "Lumen wartet auf deine Entscheidung.",
                           } as Record<string, string>
                         )[phase],
                       )}{" "}
@@ -544,7 +636,7 @@ export function Dictation({
                   </button>
                 </>
               ) : (
-                phase === "thinking" ? <LumenHalo active size={32}/> : <LoaderCircle className="spin" aria-hidden="true" />
+                phase === "thinking" ? <LumenHalo active size={32}/> : phase !== "waiting" && <LoaderCircle className="spin" aria-hidden="true" />
               )}
               {phase === "speaking" && !playNeeded && (
                 <span className="voice-orb" aria-hidden="true" />
@@ -552,12 +644,14 @@ export function Dictation({
               {phase === "speaking" && (
                 <button
                   type="button"
+                  className="primary"
                   onClick={() => {
                     player.current?.pause();
                     playing.current?.();
                   }}
                 >
-                  {tr("Antwort unterbrechen")}
+                  {!asking && <Mic size={17} />}
+                  {tr(asking ? "Antwort unterbrechen" : "Unterbrechen und sprechen")}
                 </button>
               )}
               {playNeeded && (

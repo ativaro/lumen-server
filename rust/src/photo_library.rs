@@ -67,8 +67,10 @@ pub(crate) async fn settings(
                 .map(|v| file_read::public(v.0))
         })
         .collect::<Result<Vec<_>, _>>()?;
+    let shared:Vec<SqlJson<Value>>=sqlx::query_scalar("SELECT DISTINCT jsonb_build_object('id',root_id,'name',name,'shared_by',shared_by,'visible',visible) FROM lumen_photo_shares() ORDER BY 1")
+        .fetch_all(tx.connection()).await?;
     Ok(Json(
-        json!({"enabled":values.iter().any(|v|v["enabled"]==true),
+        json!({"shared":shared,"enabled":values.iter().any(|v|v["enabled"]==true),
         "available":values.iter().any(|v|v["enabled"]==true && v["available"]==true),
         "folder_id":null,"revision":0,"can_create":can_create,
         "unavailable_count":values.iter().filter(|v|v["enabled"]==true && v["available"]==false).count(),
@@ -230,4 +232,49 @@ pub(crate) async fn save(
     drive_edit::event(&mut tx, &owner, "photos.settings", json!({})).await?;
     tx.commit().await?;
     Ok(Json(file_read::public(result.0)))
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Visibility {
+    visible: bool,
+    /// Hidden from one of its pictures: every grant that shows that picture closes with this one.
+    photo: Option<Uuid>,
+}
+
+pub(crate) async fn shared(
+    State(db): State<Database>,
+    headers: HeaderMap,
+    axum::extract::Path(folder): axum::extract::Path<Uuid>,
+    Json(body): Json<Visibility>,
+) -> Result<Json<Value>, ApiError> {
+    let mut tx = db
+        .begin(&headers, &Method::PUT, Scope::Area("photos"))
+        .await?;
+    if tx.session.device.phone_like() {
+        return Err(Error::Scope.into());
+    }
+    if !sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT FROM lumen_photo_shares() WHERE root_id=$1)",
+    )
+    .bind(folder)
+    .fetch_one(tx.connection())
+    .await?
+    {
+        return Err(ApiError(StatusCode::NOT_FOUND, "Ordner nicht gefunden."));
+    }
+    let update = if body.visible {
+        sqlx::query("DELETE FROM photo_hidden_folders WHERE user_id=lumen_uid() AND folder_id=$1")
+            .bind(folder)
+    } else {
+        sqlx::query("INSERT INTO photo_hidden_folders SELECT DISTINCT lumen_uid(),root_id FROM lumen_photo_shares() WHERE root_id=$1 OR folder_id=(SELECT folder_id FROM files WHERE id=$2) ON CONFLICT DO NOTHING")
+            .bind(folder)
+            .bind(body.photo)
+    };
+    if update.execute(tx.connection()).await?.rows_affected() > 0 {
+        let owner = crate::file_upload::Owner(tx.session.id, None);
+        crate::drive_edit::event(&mut tx, &owner, "photos.settings", json!({})).await?;
+    }
+    tx.commit().await?;
+    Ok(Json(json!({})))
 }

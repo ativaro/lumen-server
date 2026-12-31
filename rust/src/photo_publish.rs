@@ -570,7 +570,8 @@ async fn publish_with(db: &Database, input: Input) -> Result<Value, ApiError> {
             input.playback,
         )
         .await?;
-        sqlx::query("UPDATE photo_import_items SET error='' WHERE import_id=$1 AND file_id=$2")
+        // The preview's own complaint only: what a note of this photo still says stays.
+        sqlx::query("UPDATE photo_import_items SET error='' WHERE import_id=$1 AND file_id=$2 AND role IS DISTINCT FROM 'note'")
             .bind(import)
             .bind(source)
             .execute(tx.connection())

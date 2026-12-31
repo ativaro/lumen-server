@@ -2501,6 +2501,10 @@ pub fn router(database: Database) -> Router {
                 .head(not_allowed),
         )
         .route(
+            "/api/photos/settings/shared/{folder}",
+            axum::routing::put(crate::photo_library::shared),
+        )
+        .route(
             "/api/photos/formats",
             get(crate::photo_library::formats).head(not_allowed),
         )
@@ -2648,12 +2652,18 @@ pub fn router(database: Database) -> Router {
                 .post(crate::photo_import::scan),
         )
         .route(
+            "/api/photos/imports/{identity}/files",
+            axum::routing::post(crate::photo_import::chosen),
+        )
+        .route(
             "/api/photos/imports/{identity}/start",
             axum::routing::post(crate::photo_submit::import_start),
         )
         .route(
             "/api/photos/imports/{identity}",
-            get(crate::photo_history::imports).head(not_allowed),
+            get(crate::photo_history::imports)
+                .head(not_allowed)
+                .delete(crate::photo_import::abandon),
         )
         .route(
             "/api/photos/{identity}/variants",

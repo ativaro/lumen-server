@@ -25,5 +25,11 @@
     WHERE p.mime IN ('image/jpeg','image/heic','image/heif') ORDER BY p.id,v.created DESC,v.id DESC
 )
 SELECT to_jsonb(p) || jsonb_build_object('task',s.task,'live_video_id',pairs.video)
+ || CASE WHEN r.folder_id IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('shared_by',r.shared_by,
+   'shared_folder',r.root_id,'metadata',d.metadata,'width',d.width,'height',d.height,
+   'processed_at',d.processed_at,'ready',d.thumbnail_id IS NOT NULL,'task',NULL) END
 FROM page p LEFT JOIN status s ON s.file_id=p.id LEFT JOIN pairs ON pairs.id=p.id
+LEFT JOIN (SELECT DISTINCT ON(folder_id) folder_id,shared_by,root_id FROM lumen_photo_shares()
+           WHERE visible ORDER BY folder_id,(root_id=folder_id) DESC,root_id) r ON r.folder_id=p.folder_id
+LEFT JOIN LATERAL (SELECT * FROM lumen_photo_data WHERE file_id=p.id AND r.folder_id IS NOT NULL LIMIT 1) d ON true
 ORDER BY p.display_time DESC,p.id DESC

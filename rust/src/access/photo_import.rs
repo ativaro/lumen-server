@@ -57,3 +57,39 @@ impl super::RequestTransaction {
         Ok(())
     }
 }
+
+impl super::RequestTransaction {
+    /// The imports this person has a half-sent part for: until its last byte only the transfer's own row knows of it,
+    /// and the application role does not read those.
+    pub(crate) async fn imports_receiving(&mut self) -> Result<Vec<(String, String)>, ApiError> {
+        sqlx::query("RESET ROLE").execute(self.connection()).await?;
+        let found = sqlx::query_as("SELECT DISTINCT metadata->>'import_id',coalesce(metadata->>'import_path',metadata->>'name','') FROM drive_uploads u WHERE user_id=lumen_uid() AND NOT completed AND metadata->>'import_id' IS NOT NULL
+            AND NOT EXISTS(SELECT FROM photo_import_parts p WHERE p.import_id::text=u.metadata->>'import_id' AND (p.error='' OR p.replaced) AND p.size=(u.metadata->>'size')::bigint AND p.sha256=u.metadata->>'sha256'
+                AND lumen_import_path(p.name)=lumen_import_path(coalesce(u.metadata->>'import_path',u.metadata->>'name')))")
+            .fetch_all(self.connection())
+            .await?;
+        sqlx::query("SET LOCAL ROLE lumen_app")
+            .execute(self.connection())
+            .await?;
+        Ok(found)
+    }
+    pub(crate) async fn abandon_import(
+        &mut self,
+        import: Uuid,
+        target: &str,
+    ) -> Result<(), ApiError> {
+        sqlx::query("RESET ROLE").execute(self.connection()).await?;
+        sqlx::query("INSERT INTO storage_gc(target_id,key) SELECT $2,staged::text FROM photo_import_items WHERE import_id=$1 AND staged IS NOT NULL ON CONFLICT DO NOTHING")
+            .bind(import).bind(target).execute(self.connection()).await?;
+        sqlx::query(
+            "DELETE FROM drive_uploads WHERE user_id=lumen_uid() AND metadata->>'import_id'=$1",
+        )
+        .bind(import.to_string())
+        .execute(self.connection())
+        .await?;
+        sqlx::query("SET LOCAL ROLE lumen_app")
+            .execute(self.connection())
+            .await?;
+        Ok(())
+    }
+}

@@ -34,6 +34,8 @@ export type Run = {
   /** Set where this run failed or was stopped and may be repeated from here („Erneut versuchen“); `retried`: it was,
       and the new one stands in its place. */
   revision?: number | null; retried?: boolean;
+  /** While it waits: its revision, another one for each time it asks. */
+  asked?: number | null;
   /** Set by the page, not the server: files of her question are still on their way into the Drive. */
   upload?: { progress?: string; stop?: () => void };
   /** The cards of this run that wait for her yes (their question) or that her yes carried out (a message sent, messages marked,
@@ -96,7 +98,7 @@ export function LumenRun({ chat, run, newest, turn, again, answer, take, unmark,
   const words = text && <Answer text={text} headings={3} />;
   if (!newest && text && active(run)) readOn.add(run.task);
   const unfinished = words && !works(run) && !asks && run.state !== "completed";
-  const approvals = (asks || ended && asksStill(run)) && <ToolApprovals task={run.task} writable ended={ended} />;
+  const approvals = (asks || ended && asksStill(run)) && <ToolApprovals task={run.task} since={run.asked} writable ended={ended} />;
   const engine = useEngine(run.state === "queued");
   const rerun = useRerun();
   const question = run.question?.replace(where, "");
@@ -173,7 +175,7 @@ export function LumenRun({ chat, run, newest, turn, again, answer, take, unmark,
     {run.cards?.map(card => card.effect?.notice && <p role="status" key={card.id}>{card.effect.notice}</p>)}
     <Shortened task={run}/>
     {run.marked && unmark && <p className="ch-marked">{tr("Markiert.")} <button type="button" className="secondary" onClick={() => unmark(run.marked!)}>{tr("Zurücknehmen")}</button></p>}
-    {run.steps ? <TaskSteps task={run.task} state={run.waits_for_part ? "running" : waitsForProvider(run) ? "waiting_provider" : run.state} waiting={run.waiting}>{approvals}</TaskSteps>
+    {run.steps ? <TaskSteps task={run.task} state={run.waits_for_part ? "running" : waitsForProvider(run) ? "waiting_provider" : run.state} waiting={run.waiting} since={String(run.asked)}>{approvals}</TaskSteps>
       : approvals}
     {!!run.proposals && <TaskChanges taskId={run.task} writable navigation={false} at={`${run.state} ${run.proposals} ${run.waiting}`} waiting={!run.steps && !!run.waiting} />}
     {/* A device with the right "chat" alone cannot read the steps: it learns only that some wait for her yes. */}

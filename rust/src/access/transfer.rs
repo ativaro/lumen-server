@@ -141,7 +141,7 @@ impl RequestTransaction {
         let size: i64 = sqlx::query_scalar("SELECT coalesce(sum(size),0)::bigint FROM drive_uploads WHERE data_owner=$1::text::lumen_data_owner AND NOT completed")
             .bind(row.owner.sql()).fetch_one(self.connection()).await?;
         let count: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM drive_uploads WHERE device_id=$1 AND NOT completed",
+            "SELECT count(*) FROM drive_uploads d WHERE device_id=$1 AND NOT completed AND NOT EXISTS(SELECT FROM photo_import_parts p WHERE p.id=d.id)",
         )
         .bind(device)
         .fetch_one(self.connection())

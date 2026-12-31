@@ -123,6 +123,10 @@
 .photos-grid .photos-card { border: 0; border-radius: 6px; display: block; }
 .photos-grid [data-grid-index] .photos-card > strong { display: block; padding: 6px 8px; line-height: 20px; font-size: 12px; font-weight: 400; text-align: left; }
 .photos-grid .photos-card[aria-pressed=true] { outline: 3px solid var(--accent); outline-offset: -3px; }
+.photos-source { position: absolute; top: 8px; left: 8px; max-width: calc(100% - 16px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #fff; background: #081f27d9; border-radius: 4px; padding: 4px 7px; font-size: 12px; }
+.photos-source:has(+ .photos-favorite) { max-width: calc(100% - 46px); }
+.photos-organize label { display: inline-flex; flex-direction: row; align-items: center; gap: 8px; min-height: 36px; font-size: inherit; }
+.photos-organize input[type="checkbox"] { width: auto; accent-color: var(--accent); }
 .photos-favorite { position: absolute; top: 8px; right: 8px; color: #fff; background: #081f27b8; border-radius: 50%; padding: 5px; display: grid; place-items: center; }
 .photos-detail { border-radius: 10px; padding: 18px; }
 .photos-detail header h2 { font-size: 17px; }
@@ -265,3 +269,20 @@
 .photos-upload-choose button { min-height: 44px; }
 /* The grid holds its place itself (photo-grid.tsx); the browser would move it a second time. */
 .photos-grid-pane { overflow-anchor: none; }
+
+.photo-import { display: grid; min-width: 0; gap: 1rem; padding-inline: 0; overflow-wrap: anywhere; }
+.photo-import > *, .photo-import select, .photo-import label { min-width: 0; max-width: 100%; }
+.photo-import .photo-import-target { grid-template-columns: repeat(auto-fit,minmax(min(16rem,100%),1fr)); padding-block: .5rem; }
+.photo-import .photo-import-target label { margin: 0 0 .5rem; }
+.photo-delivery, .photo-receipt { display: grid; gap: .8rem; min-width: 0; }
+.photo-delivery .inline-actions, .photo-receipt .inline-actions { display: flex; flex-wrap: wrap; gap: .6rem; }
+.photo-answer { margin: 0; font-size: 1.15rem; font-weight: 600; }
+.photo-delivery details ul { max-height: 14rem; overflow: auto; }
+.photo-receipt { border-top: 1px solid var(--line); padding-top: 1rem; }
+.photo-receipt h3, .photo-receipt p, .photo-receipt dl { margin: 0; }
+.photo-receipt aside { padding: .4rem 0 .4rem 1rem; border-inline-start: 3px solid var(--accent); line-height: 1.55; }
+.photo-receipt aside p+p { margin-top: .45rem; }
+.photo-receipt .photo-import-summary { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(10rem,100%),1fr)); gap: 1rem; }
+.photo-receipt .photo-import-summary dd { font-size: 1.25rem; font-variant-numeric: tabular-nums; }
+.photo-receipt label.photo-import-check { display: flex; flex-flow: row wrap; justify-content: start; }
+.photo-receipt .photo-import-check input { width: auto; margin: 0; }

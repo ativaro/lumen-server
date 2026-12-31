@@ -782,6 +782,17 @@ async fn publish_into(
     let author = tx.session.id;
     let SqlJson(row)=sqlx::query_scalar::<_,SqlJson<Value>>("INSERT INTO files(id,data_owner,author_id,name,mime,size,sha256,family,version,folder_id,storage_target,upload_fingerprint) VALUES($1,$2::text::lumen_data_owner,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING to_jsonb(files)")
         .bind(id).bind(owner.sql()).bind(author).bind(&body.name).bind(&body.mime).bind(body.size as i64).bind(&body.sha).bind(family).bind(version).bind(body.folder).bind(&target).bind(fingerprint).fetch_one(tx.connection()).await?;
+    // Delivered again by hand, a photo that was once deleted for good is wanted again: an import may bring it too.
+    if body.photos && owner.1.is_none() {
+        sqlx::query(
+            "DELETE FROM photo_import_exclusions WHERE owner_user_id=$1 AND sha256=$2 AND size=$3",
+        )
+        .bind(owner.0)
+        .bind(&body.sha)
+        .bind(body.size as i64)
+        .execute(tx.connection())
+        .await?;
+    }
     sqlx::query("INSERT INTO events(data_owner,kind,payload) VALUES($1::text::lumen_data_owner,'file.created',$2)")
         .bind(owner.sql()).bind(SqlJson(json!({"id":id,"family":family}))).execute(tx.connection()).await?;
     if body.recording {

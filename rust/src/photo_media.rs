@@ -44,12 +44,11 @@ pub async fn snapshot(
     kind: &str,
     origin: &str,
 ) -> Result<HashMap<Uuid, Variant>, ApiError> {
-    let rows=sqlx::query("SELECT p.file_id, v.id, current_role='lumen_app' AND lumen_uid()=$3 AS actor,
-       to_jsonb(f) AS original,to_jsonb(v) AS variant,lumen_photo_contains(f.data_owner,f.folder_id) AS allowed,
+    let rows=sqlx::query("SELECT f.id AS file_id, v.id, current_role='lumen_app' AND lumen_uid()=$3 AS actor,
+       to_jsonb(f) AS original,to_jsonb(v) AS variant,
        ARRAY(SELECT id FROM lumen_file_task_bindings(f.id)) AS ft,ARRAY(SELECT id FROM lumen_file_task_bindings(v.id)) AS vt
-       FROM photos p JOIN LATERAL(SELECT * FROM files WHERE id=p.file_id LIMIT 1) f ON true
-       JOIN LATERAL(SELECT * FROM files WHERE id=CASE $2::text WHEN 'thumbnail' THEN p.thumbnail_id WHEN 'preview' THEN p.preview_id WHEN 'playback' THEN CASE WHEN pg_input_is_valid(p.metadata->>'playback_id','uuid') THEN (p.metadata->>'playback_id')::uuid END END LIMIT 1)v ON true
-       WHERE p.file_id=ANY($1)").bind(ids).bind(kind).bind(tx.session.id).fetch_all(tx.connection()).await?;
+       FROM lumen_photo_media($1,$2) v JOIN files f ON f.id=v.saved_from")
+       .bind(ids).bind(kind).bind(tx.session.id).fetch_all(tx.connection()).await?;
     if rows.len() != ids.len() {
         return Err(MISSING);
     }
@@ -79,8 +78,7 @@ pub async fn snapshot(
             (v, bound) = file_read::file(tx, id, binding, origin).await?;
         }
         let mime = a["mime"].as_str().unwrap_or("");
-        if !r.try_get::<bool, _>("allowed")?
-            || a["purpose"] != "user"
+        if a["purpose"] != "user"
             || a["current"] != true
             || a["trashed"] != false
             || !(FORMATS.iter().any(|pair| pair.1 == mime)

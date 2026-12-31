@@ -253,3 +253,10 @@
 .project-file-updates>div{margin-top:8px}
 .project-file-updates button{min-height:36px}
 .project-file-updates details ul{max-height:8rem;overflow:auto;margin:4px 0}
+
+/* The panel of the microphone rises above the conversation and ends below the head of the app, so that its own head
+   and way to close stay in reach; what is longer scrolls inside it. */
+.conversation-layout:has(.dictation-panel), .conversation-main:has(.dictation-panel) { overflow: visible; }
+.conversation-composer .dictation-panel { max-height: min(720px, max(280px, calc(100dvh - 310px))); }
+/* The head stays while the panel scrolls down to a card. */
+.conversation-composer .dictation-panel .panel-heading { position: sticky; top: -20px; z-index: 1; margin: -20px -20px 0; padding: 20px 20px 8px; background: var(--surface); }

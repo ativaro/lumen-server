@@ -360,15 +360,16 @@ impl RequestTransaction {
             header: row.try_get("header")?,
         })
     }
-    /// Resolve backend headers for the RLS-visible variant IDs, not client-provided paths.
+    /// Resolve only variants still published for these visible originals.
     pub async fn photo_locations(
         &mut self,
         ids: &[Uuid],
+        kind: &str,
     ) -> Result<std::collections::HashMap<Uuid, crate::file_storage::Location>, Error> {
         if ids.len() > 32 {
             return Err(Error::Scope);
         }
-        let locators=sqlx::query("SELECT id,storage_target,coalesce(storage_key,id::text) AS key FROM files WHERE id=ANY($1) AND purpose='photo_preview'").bind(ids).fetch_all(self.connection()).await?;
+        let locators=sqlx::query("SELECT id,storage_target,coalesce(storage_key,id::text) AS key FROM lumen_photo_media($1,$2)").bind(ids).bind(kind).fetch_all(self.connection()).await?;
         let mut files = Vec::<Uuid>::new();
         let mut targets = Vec::<String>::new();
         let mut keys = Vec::<String>::new();

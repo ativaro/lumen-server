@@ -3,7 +3,7 @@ import { accountSignal, checkAccount, person } from "./account-request";
 import { api, csrf, refusal } from "./api";
 import { tr } from "./i18n";
 
-type State = {id: string; offset: number; size: number};
+type State = {id: string; offset: number; size: number; space_checked?:boolean};
 const chunkSize = 4 * 1024 ** 2;
 
 /** The server forgets the session. While the part that was stopped is still being written it answers 409 (busy):
@@ -57,7 +57,7 @@ const asking = new Map<string, Promise<void>>();
  *  `unlessThere` (Photos): where the photo library holds these bytes already, nothing goes over and `null` comes back. */
 export async function uploadDrive<T>(file: File, account: string, folder: string | null,
   previous: {id: string; revision: number} | undefined, progress: (done: number, total: number) => void,
-  signal?: AbortSignal, numbered?: true, unlessThere?: true): Promise<T> {
+  signal?: AbortSignal, numbered?: true, unlessThere?: true, delivery?: {id:string; ready:()=>void}): Promise<T> {
   const lifetime = accountSignal(null, account);
   signal = accountSignal(signal, account);
   signal.throwIfAborted();
@@ -70,11 +70,12 @@ export async function uploadDrive<T>(file: File, account: string, folder: string
   const sha256 = hash.digest("hex");
   // Stable per intended destination/version: reselecting the same file resumes it.
   const keyHash = await createSHA256();
-  keyHash.init(); keyHash.update(JSON.stringify([account, folder, file.name, file.size, sha256, previous?.id, previous?.revision, file.type, ...numbered ? ["numbered"] : []]));
+  keyHash.init(); keyHash.update(JSON.stringify([account, folder, file.name, file.size, sha256, previous?.id, previous?.revision, file.type, ...numbered ? ["numbered"] : [], ...delivery ? [delivery.id,file.webkitRelativePath] : []]));
   const hex = keyHash.digest("hex").slice(0, 32);
   signal.throwIfAborted();
   const pendingKey = "lumen-drive-upload:" + hex;
-  let requestId = localStorage.getItem(pendingKey);
+  // A reselected part, even after its temporary ZIP is gone, belongs to the same receipt.
+  let requestId = delivery ? [hex.slice(0,8),hex.slice(8,12),hex.slice(12,16),hex.slice(16,20),hex.slice(20)].join("-") : localStorage.getItem(pendingKey);
   if (!requestId) { requestId = crypto.randomUUID(); localStorage.setItem(pendingKey, requestId); }
 
   let free = () => {};
@@ -88,9 +89,14 @@ export async function uploadDrive<T>(file: File, account: string, folder: string
       state = await api<State>("/drive/uploads/" + requestId, {
         folder, name: file.name, size: file.size, sha256,
         mime: /^[\w.+-]+\/[\w.+-]+$/.test(file.type) ? file.type : "application/octet-stream",
-        replaces: previous?.id ?? null, revision: previous?.revision ?? null, numbered, unless_there: unlessThere,
+        replaces: previous?.id ?? null, revision: previous?.revision ?? null, numbered, unless_there: unlessThere, import_id: delivery?.id,
+        import_path: delivery && file.webkitRelativePath || undefined,
       }, undefined, signal);
       if ("existing" in state) { localStorage.removeItem(pendingKey); return null as T; }
+      if (delivery) {
+        if (!state.space_checked) throw new Error(tr("Ungültiger Übertragungsstand."));
+        delivery.ready();
+      }
       session = state.id;
       // All of it only once the server has said so: until then it can still be called off.
       const told = (bytes: number) => progress(Math.min(bytes, Math.floor(file.size * .99)), file.size);
@@ -106,7 +112,7 @@ export async function uploadDrive<T>(file: File, account: string, folder: string
     } catch (error) {
       // Called off: the part that is there is of no use to anyone. Without an answer from the server it stays, and the
       // same file goes on from it.
-      if (signal.aborted && !lifetime.aborted && session && await letGo(session, lifetime)) localStorage.removeItem(pendingKey);
+      if (!delivery && signal.aborted && !lifetime.aborted && session && await letGo(session, lifetime)) localStorage.removeItem(pendingKey);
       throw error;
     }
     progress(file.size, file.size);

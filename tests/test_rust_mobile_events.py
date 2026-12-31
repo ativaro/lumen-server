@@ -134,6 +134,15 @@ def test_mobile_events_current_objects_never_emit_payloads(rust_server):
     native_frames(rust_server, mobile, start, ["tasks"], [cursor(last)])
 
 
+def test_mobile_events_a_change_of_shared_photos_names_no_picture(rust_server):
+    # What `lumen_photo_refresh` writes for a person whom a folder is shared with.
+    owner, user, mobile, device = paired_mobile()
+    start = event(user, "irrelevant", {})
+    changed = event(user, "photos.changed", {})
+    native_frames(rust_server, mobile, start, AREAS, [
+        dict(event="invalidate", data=dict(id=changed, kind="photos.changed", area="photos"))])
+
+
 def test_mobile_events_file_areas_and_current_task_sources(rust_server):
     from file_fixtures import immutable_file
 

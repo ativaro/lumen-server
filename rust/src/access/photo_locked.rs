@@ -169,7 +169,15 @@ impl RequestTransaction {
                 .execute(self.connection())
                 .await?;
         }
+        // Every folder of her library, one in the trash included: what lay elsewhere in Drive was never a photo here.
+        let library = crate::drive_edit::trash::protected_folders(self, owner).await?;
         for versions in versions.chunks(FILE_BATCH) {
+            // Locking is no deletion: the hash of what is sealed is written nowhere.
+            if owner.1.is_none() && !sealing {
+                sqlx::query("INSERT INTO photo_import_exclusions(owner_user_id,sha256,size) SELECT owner_user_id,sha256,size FROM files WHERE id=ANY($1) AND purpose='user' AND mime=ANY($2) AND sha256 IS NOT NULL AND folder_id=ANY($3) ON CONFLICT DO NOTHING")
+                    .bind(versions).bind(crate::photo_catalog::mimes()).bind(&library).execute(self.connection()).await?;
+            }
+            sqlx::query("UPDATE photo_import_items SET file_id=NULL,role=NULL,mime=CASE WHEN role='media' THEN mime ELSE '' END,path='—',sha256=NULL,stamp='{}',facts=NULL,offered=NULL,notice='',state='skipped',error=$2 WHERE part IS NOT NULL AND file_id=ANY($1)").bind(versions).bind(if sealing { "In den gesperrten Ordner gelegt." } else { "Foto gelöscht" }).execute(self.connection()).await?;
             for sql in [
                 "DELETE FROM photos WHERE file_id=ANY($1)",
                 "DELETE FROM photo_analysis WHERE file_id=ANY($1)",

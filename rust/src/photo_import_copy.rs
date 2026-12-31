@@ -54,9 +54,17 @@ pub(crate) async fn manifest(
         .map(str::parse::<Uuid>)
         .transpose()
         .map_err(|_| invalid())?;
+    let album = if row.0["parts"].is_null() {
+        album
+    } else {
+        photo_import::existing_album(tx, album).await?
+    };
     let owner = photo_import::destination(tx, &mut folder, album).await?;
     if owner != crate::photo_publish::owner(task)? {
         return Err(crate::access::Error::Scope.into());
+    }
+    if !row.0["parts"].is_null() {
+        return Ok((row.0, None));
     }
     let source = photo_import::source(tx, id(&row.0, "source_id")?).await?;
     photo_import::audience(tx, &source.owner, &owner).await?;
@@ -74,7 +82,7 @@ fn root(source: &Source, row: &Value) -> Result<(), ApiError> {
     }
     Ok(())
 }
-fn matches(mime: &str, h: &[u8]) -> bool {
+pub(super) fn matches(mime: &str, h: &[u8]) -> bool {
     let mime = crate::photo_catalog::ALIASES
         .iter()
         .find(|v| v.0 == mime)
@@ -226,6 +234,19 @@ pub(crate) async fn copy(
     let old = if let Some(v) = old {
         v.0
     } else {
+        // Deleted for good and in no folder now: it stays gone.
+        if excluded(
+            &mut tx,
+            &owner,
+            &digest,
+            item["size"].as_i64().ok_or(CHANGED)?,
+        )
+        .await?
+        {
+            sqlx::query("UPDATE photo_import_items SET state='skipped',error=$3 WHERE import_id=$1 AND position=$2").bind(identity).bind(position).bind("Dieses Foto wurde endgültig gelöscht.").execute(tx.connection()).await?;
+            tx.commit().await?;
+            return Ok(());
+        }
         let name = item["path"]
             .as_str()
             .and_then(|p| p.rsplit('/').next())
@@ -275,4 +296,17 @@ pub(crate) async fn copy(
     }
     tx.commit().await?;
     Ok(())
+}
+
+pub(super) async fn excluded(
+    tx: &mut RequestTransaction,
+    owner: &crate::file_upload::Owner,
+    sha: &str,
+    size: i64,
+) -> Result<bool, ApiError> {
+    if owner.1.is_some() {
+        return Ok(false);
+    }
+    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT FROM photo_import_exclusions WHERE owner_user_id=$1 AND sha256=$2 AND size=$3)")
+      .bind(owner.0).bind(sha).bind(size).fetch_one(tx.connection()).await?)
 }

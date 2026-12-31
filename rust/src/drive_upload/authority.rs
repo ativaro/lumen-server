@@ -98,6 +98,19 @@ pub(super) async fn lock_area(tx: &mut RequestTransaction, photo: bool) -> Resul
     Ok(())
 }
 
+// A previous binary must never publish a private delivery as an ordinary Drive upload.
+pub(super) fn transfer_id(
+    session: &Session,
+    owner: &crate::file_upload::Owner,
+    request: Uuid,
+    meta: &Value,
+) -> Result<Uuid, ApiError> {
+    let mut key = format!("{}:{request}", owner.key());
+    if let Some(import) = optional_uuid(meta, "import_id")? {
+        key.push_str(&format!(":import:{import}"));
+    }
+    Ok(Uuid::new_v5(&principal(session), key.as_bytes()))
+}
 pub(crate) async fn check(
     tx: &mut RequestTransaction,
     transfer: &Transfer,
@@ -120,10 +133,7 @@ pub(crate) async fn check(
     {
         return Err(DENIED);
     }
-    let expected = Uuid::new_v5(
-        &principal(&tx.session),
-        format!("{}:{request}", transfer.owner.key()).as_bytes(),
-    );
+    let expected = transfer_id(&tx.session, &transfer.owner, request, meta)?;
     // Transfers keyed to an owner from before the ownership cutover are not resumed.
     if transfer.id != expected {
         return Err(RETIRED);
@@ -153,6 +163,17 @@ pub(crate) async fn check(
     // Share mutations use this same owner lock; retain it through chunk fsync/publication.
     tx.transfer_turn(&transfer.owner.key()).await?;
     crate::file_upload::lock_project_owner(tx, &transfer.owner).await?;
+    if let Some(import) = optional_uuid(meta, "import_id")? {
+        if tx.session.device != Device::Browser || folder.is_none() || replaces.is_some() {
+            return Err(DENIED);
+        }
+        let allowed:bool=sqlx::query_scalar("SELECT EXISTS(SELECT FROM photo_imports WHERE id=$1 AND uploader=lumen_uid() AND NOT abandoned AND folder_id=$2 AND data_owner=$3::text::lumen_data_owner AND lumen_data_role(data_owner) IN ('manager','editor') AND lumen_drive_folder_write(data_owner,folder_id))")
+            .bind(import).bind(folder).bind(transfer.owner.sql()).fetch_one(tx.connection()).await?;
+        if !allowed || !is_photo(tx, &transfer.owner, folder).await? {
+            return Err(DENIED);
+        }
+        return Ok(None);
+    }
     let saved: Option<Json<Value>> =
         sqlx::query_scalar("SELECT to_jsonb(f) FROM files f WHERE id=$1 FOR SHARE")
             .bind(transfer.id)

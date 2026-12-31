@@ -46,7 +46,11 @@ pub(crate) struct Transfer {
 }
 impl Transfer {
     pub(crate) fn result(&self) -> Value {
-        json!({"id":self.id,"offset":self.received,"size":self.size,"completed":self.completed,"chunk_size":CHUNK})
+        let mut value = json!({"id":self.id,"offset":self.received,"size":self.size,"completed":self.completed,"chunk_size":CHUNK});
+        if self.metadata.get("import_id").is_some() {
+            value["space_checked"] = json!(true);
+        }
+        value
     }
 }
 pub(crate) fn principal(session: &Session) -> Uuid {
@@ -95,10 +99,25 @@ fn metadata(value: Value, request: Uuid) -> Result<Value, ApiError> {
     let mut value = value.as_object().ok_or_else(invalid)?.clone();
     if value.keys().any(|k| {
         ![
-            "name", "size", "sha256", "mime", "folder", "replaces", "revision", "numbered",
+            "name",
+            "size",
+            "sha256",
+            "mime",
+            "folder",
+            "replaces",
+            "revision",
+            "numbered",
+            "import_id",
+            "import_path",
         ]
         .contains(&k.as_str())
     }) {
+        return Err(invalid());
+    }
+    if let Some(id) = value.get("import_id")
+        && (id.as_str().and_then(|v| Uuid::parse_str(v).ok()).is_none()
+            || value.get("replaces").is_some_and(|v| !v.is_null()))
+    {
         return Err(invalid());
     }
     let name = value
@@ -110,6 +129,17 @@ fn metadata(value: Value, request: Uuid) -> Result<Value, ApiError> {
         || matches!(name.trim(), "" | "." | "..")
     {
         return Err(invalid());
+    }
+    if let Some(path) = value.get("import_path") {
+        let path = path.as_str().ok_or_else(invalid)?;
+        if !value.contains_key("import_id")
+            || path.contains('\\')
+            || path.chars().any(char::is_control)
+            || path.rsplit('/').next() != Some(name)
+            || path.split('/').any(|s| matches!(s, "" | "." | ".."))
+        {
+            return Err(invalid());
+        }
     }
     if value.get("numbered") == Some(&Value::Bool(true)) {
         let name = crate::file_upload::filename(name)?;
@@ -213,7 +243,7 @@ pub async fn begin(
         let mut folder=original_folder;
         let replaces=authority::optional_uuid(&meta,"replaces")?;
         let owner=crate::file_upload::destination(&mut tx,&mut folder,replaces).await?;
-        let id=Uuid::new_v5(&principal(&tx.session),format!("{}:{intent}",owner.key()).as_bytes());
+        let id=authority::transfer_id(&tx.session,&owner,intent,&meta)?;
         if let Some(folder)=folder && !tx.upload_folder_exists(&owner,folder,false).await? { return Err(ApiError(StatusCode::NOT_FOUND,"Ordner nicht gefunden.")); }
         if let Some(replaces)=replaces {
             use sqlx::Row;
@@ -230,7 +260,7 @@ pub async fn begin(
         authority::check(&mut tx,&row).await?;
         // Asked after the same checks as the transfer itself, and answered before room is claimed: leaving here takes
         // the row just written with it.
-        if unless_there && let Some(found) = in_library(&mut tx, &row).await? { return Ok(Json(json!({"existing":found}))); }
+        if unless_there && row.metadata.get("import_id").is_none() && let Some(found) = in_library(&mut tx, &row).await? { return Ok(Json(json!({"existing":found}))); }
         tx.transfer_quota(&row,crate::file_upload::quota()?).await?;
         let directory=tokio::task::spawn_blocking(directory).await.map_err(|_|STAGE)??;
         // Looked at before the server-wide turn of the transfers, so a share that hangs is not waited for under it.
@@ -403,6 +433,21 @@ pub async fn finish(
                 "Übertragung noch unvollständig.",
             ));
         }
+        if let Some(import)=authority::optional_uuid(&row.metadata,"import_id")? {
+            if !row.completed {
+                let source=tokio::task::spawn_blocking(move || open_source(id,row.size)).await.map_err(|_| STAGE)??;
+                let stamp=crate::photo_import_copy::stamp(&source)?;
+                let mut file=tokio::fs::File::from_std(source);
+                let (size,sha)=crate::file_write::digest(&mut file).await?;
+                if size!=row.size as u64 || row.metadata["sha256"]!=sha {return Err(ApiError(StatusCode::CONFLICT,"Die Prüfsumme stimmt nicht."));}
+                // The first choice does not close a delivery: a forgotten or repeated part is taken at any time.
+                sqlx::query("SELECT 1 FROM photo_imports WHERE id=$1 FOR UPDATE").bind(import).execute(tx.connection()).await?;
+                sqlx::query("INSERT INTO photo_import_parts(id,import_id,name,size,sha256,stamp) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING")
+                    .bind(id).bind(import).bind(row.metadata["import_path"].as_str().or_else(||row.metadata["name"].as_str())).bind(row.size).bind(sha).bind(sqlx::types::Json(stamp)).execute(tx.connection()).await?;
+            }
+            tx.commit().await?;
+            return Ok(Json(json!({"id":id,"import_id":import})));
+        }
         let result = if let Some(saved) = saved {
             tx.complete_transfer(id).await?;
             tx.commit().await?;
@@ -421,7 +466,7 @@ pub async fn finish(
     .await
 }
 
-fn open_source(id: Uuid, size: i64) -> Result<std::fs::File, ApiError> {
+pub(crate) fn open_source(id: Uuid, size: i64) -> Result<std::fs::File, ApiError> {
     let directory = directory()?;
     let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
     let fd = openat(
@@ -492,8 +537,9 @@ async fn destination_of(
     folder: Option<Uuid>,
 ) -> Result<Option<(u64, u64, u64)>, ApiError> {
     let text = |key| row.metadata[key].as_str().unwrap_or_default();
-    let photos = crate::file_upload::photo_mime(text("name"), text("mime")).is_some()
-        && crate::file_upload::is_photo(tx, &row.owner, folder).await?;
+    let photos = row.metadata.get("import_id").is_some()
+        || crate::file_upload::photo_mime(text("name"), text("mime")).is_some()
+            && crate::file_upload::is_photo(tx, &row.owner, folder).await?;
     tx.destination_disk(photos).await
 }
 

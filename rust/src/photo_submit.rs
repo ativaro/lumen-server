@@ -602,6 +602,7 @@ pub async fn import_start(
         ));
     }
     task_read::check_reader(&mut tx, db.origin()).await?;
+    let partial = drive_edit::boolean(&body, "finish_partial", Some(false))?;
     let owner = import_source(&mut tx, id).await?;
     let task = submit(
         &mut tx,
@@ -618,6 +619,15 @@ pub async fn import_start(
         },
     )
     .await?;
+    if partial {
+        sqlx::query(
+            "UPDATE photo_imports SET partial_task=$2 WHERE id=$1 AND uploader=lumen_uid()",
+        )
+        .bind(id)
+        .bind(task)
+        .execute(tx.connection())
+        .await?;
+    }
     let result = public(&mut tx, task, db.origin()).await?;
     tx.commit().await?;
     Ok(Json(result))
@@ -652,9 +662,10 @@ pub(crate) async fn import_source(
             .execute(tx.connection())
             .await?;
     }
-    let row=sqlx::query("SELECT source_id,source_path,source_device,source_inode,folder_id,album_id FROM photo_imports WHERE id=$1 AND data_owner=$2::text::lumen_data_owner FOR UPDATE").bind(id).bind(owner.sql()).fetch_optional(tx.connection()).await?.ok_or(ApiError(StatusCode::NOT_FOUND,"Import nicht gefunden."))?;
+    let row=sqlx::query("SELECT source_id,source_path,source_device,source_inode,folder_id,album_id,parts FROM photo_imports WHERE id=$1 AND NOT abandoned AND data_owner=$2::text::lumen_data_owner FOR UPDATE").bind(id).bind(owner.sql()).fetch_optional(tx.connection()).await?.ok_or(ApiError(StatusCode::NOT_FOUND,"Import nicht gefunden."))?;
     let copying:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM photo_import_items WHERE import_id=$1 AND state IN ('pending','failed'))").bind(id).fetch_one(tx.connection()).await?;
-    if copying {
+    let delivery = row.try_get::<Option<i64>, _>("parts")?.is_some();
+    if copying || delivery {
         let mut folder: Option<Uuid> = row.try_get("folder_id")?;
         if folder.is_none() {
             return Err(ApiError(
@@ -662,10 +673,16 @@ pub(crate) async fn import_source(
                 "Dieser Import hat noch kein Photos-Verzeichnis. Bitte eine neue Importvorschau erstellen.",
             ));
         }
-        if crate::photo_import::destination(tx, &mut folder, row.try_get("album_id")?).await?
-            != owner
-        {
+        let mut album = row.try_get("album_id")?;
+        if delivery {
+            album = crate::photo_import::existing_album(tx, album).await?;
+        }
+        if crate::photo_import::destination(tx, &mut folder, album).await? != owner {
             return Err(WRITE);
+        }
+        if delivery {
+            tx.photo_import_storage_name(id).await?;
+            return Ok(owner);
         }
         let origin = crate::photo_import::source(tx, row.try_get("source_id")?).await?;
         let path: String = row.try_get("source_path")?;

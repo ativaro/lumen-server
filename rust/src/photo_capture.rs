@@ -116,10 +116,9 @@ pub(crate) async fn publish(
             .as_str()
             .and_then(|s| DateTime::strptime(WALL, s).ok())
     } else {
-        let zone = zone
-            .and_then(|s| TimeZone::get(&s).ok())
-            .unwrap_or(TimeZone::UTC);
-        resolve(data, &name, kept.as_deref(), zone, Timestamp::now())
+        let zone = zone_of(zone);
+        let clock = resolve(data, &name, kept.as_deref(), zone.clone(), Timestamp::now());
+        imported(tx, id, data, clock, zone).await?
     };
     sqlx::query("UPDATE files SET taken=$2::text::timestamp WHERE id=$1 AND taken IS DISTINCT FROM $2::text::timestamp")
         .bind(id).bind(time.map(|dt|dt.to_string())).execute(tx.connection()).await?;
@@ -194,4 +193,123 @@ pub(crate) async fn refresh(
         .bind(file).bind(sqlx::types::Json(data)).execute(tx.connection()).await?;
     tx.commit().await?;
     Ok(())
+}
+
+async fn imported(
+    tx: &mut RequestTransaction,
+    file: Uuid,
+    data: &mut Value,
+    clock: Option<DateTime>,
+    zone: TimeZone,
+) -> Result<Option<DateTime>, ApiError> {
+    // What the earlier delivery said fills first; a later one only what is still empty.
+    let rows: Vec<sqlx::types::Json<Value>> = sqlx::query_scalar("SELECT i.facts FROM photo_import_items i JOIN photo_imports p ON p.id=i.import_id WHERE i.file_id=$1 AND i.state IN ('imported','duplicate') AND i.role='media' AND i.facts IS NOT NULL ORDER BY p.created,i.position").bind(file).fetch_all(tx.connection()).await?;
+    let mut time = clock;
+    for facts in rows {
+        time = apply(tx, file, &facts, data, time, zone.clone()).await?;
+    }
+    Ok(time)
+}
+
+/// A note that arrives for a photo Lumen has already. Where the photo is still to be made, its preview fills time and
+/// place; else no preview runs again and they are filled here. What the photo has stays. `true` when it adds something.
+pub(crate) async fn supplement(
+    tx: &mut RequestTransaction,
+    file: Uuid,
+    facts: &Value,
+) -> Result<bool, ApiError> {
+    type Made = (sqlx::types::Json<Value>, Option<String>, Option<String>);
+    let made: Option<Made> = sqlx::query_as(
+        "SELECT p.metadata,to_char(f.taken,'YYYY:MM:DD HH24:MI:SS'),(SELECT delivery->>'timezone' FROM notification_preferences WHERE user_id=lumen_uid())
+         FROM files f JOIN photos p ON p.file_id=f.id WHERE f.id=$1",
+    )
+    .bind(file)
+    .fetch_optional(tx.connection())
+    .await?;
+    let Some((sqlx::types::Json(mut data), taken, zone)) = made else {
+        return Ok(located(facts).is_some() || !facts["photoTakenTime"]["timestamp"].is_null());
+    };
+    let clock = taken.and_then(|s| DateTime::strptime(WALL, &s).ok());
+    // A time without a named source is the camera's.
+    if clock.is_some() && data["captured_source"].is_null() {
+        data["captured_source"] = json!("file");
+    }
+    let before = data.clone();
+    let time = apply(tx, file, facts, &mut data, clock, zone_of(zone)).await?;
+    if data == before && time == clock {
+        return Ok(false);
+    }
+    sqlx::query("UPDATE photos SET metadata=$2 WHERE file_id=$1")
+        .bind(file)
+        .bind(sqlx::types::Json(data))
+        .execute(tx.connection())
+        .await?;
+    sqlx::query("UPDATE files SET taken=$2::text::timestamp WHERE id=$1 AND taken IS DISTINCT FROM $2::text::timestamp")
+        .bind(file)
+        .bind(time.map(|dt| dt.to_string()))
+        .execute(tx.connection())
+        .await?;
+    Ok(true)
+}
+
+fn zone_of(saved: Option<String>) -> TimeZone {
+    saved
+        .and_then(|s| TimeZone::get(&s).ok())
+        .unwrap_or(TimeZone::UTC)
+}
+
+fn located(facts: &Value) -> Option<(f64, f64)> {
+    ["geoData", "geoDataExif"].iter().find_map(|key| {
+        let (lat, lon) = (
+            facts[key]["latitude"].as_f64()?,
+            facts[key]["longitude"].as_f64()?,
+        );
+        (lat.abs() <= 90.0 && lon.abs() <= 180.0 && (lat != 0.0 || lon != 0.0))
+            .then_some((lat, lon))
+    })
+}
+
+/// What one note fills of time and place.
+async fn apply(
+    tx: &mut RequestTransaction,
+    file: Uuid,
+    facts: &Value,
+    data: &mut Value,
+    clock: Option<DateTime>,
+    zone: TimeZone,
+) -> Result<Option<DateTime>, ApiError> {
+    if data["latitude"].is_null()
+        && data["longitude"].is_null()
+        && let Some((lat, lon)) = located(facts)
+    {
+        data["latitude"] = json!(lat);
+        data["longitude"] = json!(lon);
+    }
+    let stamp = &facts["photoTakenTime"]["timestamp"];
+    let Some(time) = stamp
+        .as_i64()
+        .or_else(|| stamp.as_str()?.parse().ok())
+        .and_then(|s| Timestamp::new(s, 0).ok())
+        .map(|s| s.to_zoned_datetime(zone.clone()).datetime())
+        .filter(|date| valid(*date, Timestamp::now().to_zoned_datetime(zone).date()))
+    else {
+        return Ok(clock);
+    };
+    // The camera's time and one an earlier note gave stay; a time read from the name alone is none.
+    let kept = match data["captured_source"].as_str() {
+        Some("file") => "Kamerazeit beibehalten.",
+        Some("import") => "Vorhandene Aufnahmezeit behalten.",
+        _ => {
+            data["captured_local"] = json!(time.strftime(WALL).to_string());
+            data["captured_source"] = json!("import");
+            return Ok(Some(time));
+        }
+    };
+    if let Some(camera) = clock
+        && camera != time
+    {
+        sqlx::query("UPDATE photo_import_items SET notice=concat_ws(' ',nullif(notice,''),$4),stamp=CASE WHEN $4='Kamerazeit beibehalten.' THEN jsonb_build_object('camera',$2::text,'export',$3::text) ELSE stamp END WHERE file_id=$1 AND role='media' AND state IN ('imported','duplicate') AND strpos(notice,$4)=0")
+            .bind(file).bind(camera.to_string()).bind(time.to_string()).bind(kept).execute(tx.connection()).await?;
+    }
+    Ok(clock)
 }

@@ -236,6 +236,14 @@ export type Task = {
   error: string | null;
   created: string;
 };
+/** What a turn of hers asks, typed or spoken (`POST /tasks`, without its idempotency key). */
+export const turnBody = (prompt: string, attachments: { id: string; kind: string; revision: number; mode: string }[], parent_id?: string, persona_choice?: string, kind = "assistant") => ({
+  prompt,
+  kind,
+  attachments: attachments.map(({ id, kind, revision, mode }) => ({ id, kind, revision, mode })),
+  ...(parent_id ? { parent_id } : {}),
+  ...(persona_choice !== undefined ? { persona_choice } : {}),
+});
 /** A turn Lumen started itself: its text is Lumen's, never shown as the person's words. */
 export const isWoken = (task: Pick<Task, "woken" | "engine_trace">) => !!(task.woken || task.engine_trace?.woken);
 export const states: Record<string, string> = {

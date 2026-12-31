@@ -388,7 +388,7 @@ impl Client {
     pub async fn events(&self) -> Result<Option<reqwest::Response>, Error> {
         let response = self
             .client
-            .get(self.address("/event"))
+            .get(self.address(if self.v2 { "/api/event" } else { "/event" }))
             .basic_auth("opencode", Some(&self.password))
             .timeout(Duration::from_secs(190))
             .send()

@@ -82,7 +82,7 @@ function Harness(){
  const [version,setVersion]=useState(0),[arrived,setArrived]=useState(0);
  window.__feed.arrive=()=>setArrived(n=>n+1);
  const navigation=useRef({scope:mode.startsWith('covers')?'collections':mode.startsWith('places')?'places':'library',album:null,place:null,discovery:null,q:'',query:'',detailMode:false,loaded:4,scrollY:0});
- return h(React.Fragment,null,mode!=='months'&&h('button',{onClick:()=>{revision++;setVersion(revision);}},'Fixture: reload'),h(Photos,{user:'synthetic',canCreate:true,navigation,serverRevision:version+arrived,accessRevision:version,discuss:(...args)=>{window.__feed.ask=args;},openDrive:()=>{},openTask:()=>{},openProject:()=>{}}));
+ return h(React.Fragment,null,mode!=='months'&&h('button',{onClick:()=>{revision++;setVersion(revision);}},'Fixture: reload'),h(Photos,{profile:{user:{admin:false}},user:'synthetic',canCreate:true,navigation,serverRevision:version+arrived,accessRevision:version,discuss:(...args)=>{window.__feed.ask=args;},openDrive:()=>{},openTask:()=>{},openProject:()=>{}}));
 }
 createRoot(document.getElementById('root')).render(mode==='picker'?h(PhotoPicker,{disabled:false,add:value=>{window.__feed.added=value;}}):h(Harness));
 </script></body></html>

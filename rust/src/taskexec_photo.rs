@@ -604,10 +604,20 @@ impl<G: Guard> Photo<'_, G> {
                     .map_err(other)?;
                 self.guard.check().await?;
                 let summary = result.as_object().filter(|fields| fields.len() == 1);
-                if !summary
-                    .is_some_and(|fields| fields.get("summary").is_some_and(Value::is_string))
-                {
-                    return Err(shown("Ungültiges Ergebnis des Fotoimports."));
+                match summary.and_then(|fields| fields.get("summary")) {
+                    Some(Value::String(_)) => {}
+                    // It gave its photo place to who waits for one and takes its turn again.
+                    Some(Value::Null) => {
+                        let generation = task["generation"].as_i64().ok_or(Failure::Other)?;
+                        // Leftovers carry this run's keys: they go before the task counts on.
+                        let _ = cleanup(self.db, identity).await;
+                        crate::taskexec_audio::queue_again(
+                            self.db, self.actor, self.owner, identity, generation,
+                        )
+                        .await?;
+                        return Ok(None);
+                    }
+                    _ => return Err(shown("Ungültiges Ergebnis des Fotoimports.")),
                 }
             }
             Some("photo_analyze") => {
@@ -777,7 +787,7 @@ pub(crate) async fn cleanup(db: &Database, task: Uuid) -> Result<(), crate::api:
     }
     if kind == "photo_import" {
         let items: Vec<(i32, Option<Uuid>)> =
-            sqlx::query_as("SELECT position,file_id FROM photo_import_items WHERE import_id=$1")
+            sqlx::query_as("SELECT position,file_id FROM photo_import_items WHERE import_id=$1 AND (part IS NULL OR file_id IS NOT NULL)")
                 .bind(import)
                 .fetch_all(&mut *tx)
                 .await?;

@@ -363,14 +363,17 @@ def test_native_stream_brings_what_a_drive_change_makes_visible(rust_server, how
             change("file-folders", own, parent_id=shared["id"])
         else:
             change("files", file, folder_id=own["id"], trashed=False)
+        # Sharing the folder told the reader's Photos after the upload, so the stream began behind it (migration 560):
+        # the restore itself is what reaches them.
+        expected = "file.restored" if how == "restored" else "file.created"
         # Without the wake the next frame is a later event or, after a quiet while, only a sign of life.
         for _ in range(5):
             frame = read_frame(lines)
             assert "data: " in frame, "the earlier upload never came"
             row = json.loads(frame.split("data: ", 1)[1])
-            if row["kind"] == "file.created":
+            if row["kind"] == expected:
                 break
-        assert row["kind"] == "file.created" and row["payload"]["id"] == file["id"]
+        assert row["kind"] == expected and row["payload"]["id"] == file["id"]
 
 
 @pytest.mark.parametrize("last", ["-1", "1.0", "bogus", str(2**63)])

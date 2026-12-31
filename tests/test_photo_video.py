@@ -124,6 +124,13 @@ def test_video_catalog_playback_ranges_live_pair_and_revocation(monkeypatch, tmp
     assert response.headers['content-range'].startswith('bytes 0-31/')
     assert response.content[4:8] == b'ftyp'
     assert stranger.get(route).status_code == 404
+    from test_drive_sharing import endpoint, grant
+    reader, who = account()
+    access = grant(client, {"id": folder, "revision": 1}, who, "folder")
+    assert reader.get('/api/photos/' + image['id']).json()['live_video_id'] == video['id']
+    assert reader.get(route, headers={'Range':'bytes=0-31'}).content == response.content
+    client.delete(endpoint("folder", folder) + "/" + access["id"], params={"revision": 1}).raise_for_status()
+    assert reader.get(route, headers={'Range':'bytes=0-31'}).status_code == 404
     assert client.get('/api/files/' + video['id'] + '/content').content == movie.read_bytes()
     # A trashed video leaves the pair and its playback.
     with connection() as db:

@@ -298,6 +298,11 @@ async fn matching_page(
         if *kind == "task" && page.task_origin.is_some() {
             sql.push(" AND NOT photo_background AND kind<>'memory_learning' AND ")
                 .push(crate::task_read::not_trashed!("tasks"));
+            // No run may read a PDF job of Compose. Offered to the reader's fences, each one would split its page
+            // until it stands alone: hundreds of them took longer than a tool call lasts.
+            if matches!(tx.session.device, crate::access::Device::Worker) {
+                sql.push(" AND kind<>'compose_pdf'");
+            }
         }
         if mobile_files {
             sql.push(if *kind == "file" {

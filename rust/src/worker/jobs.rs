@@ -339,7 +339,7 @@ fn panicked(job: Result<(), JoinError>) -> Option<Box<dyn std::any::Any + Send>>
         .map(JoinError::into_panic)
 }
 
-// A manual photo uses the default queue. Only automatic photos wait here,
+// Imports and automatic previews share the photo slots and wait here,
 // including jobs the clock dispatched before the update's window opened.
 async fn claim(queue: &Queue, name: &str) -> Result<Option<Claim>, Error> {
     if name == "photo-previews" && crate::server_updates::hold_photos().await {

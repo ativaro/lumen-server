@@ -224,7 +224,8 @@ def test_foreign_file_events_never_walk_the_files_or_the_shared_set_per_event(is
         if analyzed:
             db.execute("ANALYZE files, file_folders, events, drive_shares")
 
-    for user, expected in ((r, 60), (s, 0)):
+    # 61: the share itself tells the recipient's Photos once (migration 560).
+    for user, expected in ((r, 61), (s, 0)):
         with connection(user) as db:
             assert len(db.execute(PAGE).fetchall()) == expected
             plan = db.execute("EXPLAIN (ANALYZE, FORMAT JSON) " + PAGE).fetchone()["QUERY PLAN"][0]["Plan"]

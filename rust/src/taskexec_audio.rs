@@ -544,6 +544,17 @@ async fn gave_way(
     if !waits {
         return Ok(false);
     }
+    queue_again(db, actor, owner, task, generation).await
+}
+
+/// A run gives its place back: the task is queued again and takes its turn anew. `false` when it was stopped meanwhile.
+pub(crate) async fn queue_again(
+    db: &Database,
+    actor: Uuid,
+    owner: &Owner,
+    task: Uuid,
+    generation: i64,
+) -> Result<bool, Failure> {
     let mut tx = db.mcp_actor(actor).await.map_err(other)?;
     // Stopped or paused in this moment: the next check of the run sees it.
     let queued = sqlx::query("UPDATE tasks SET state='queued',generation=generation+1,revision=revision+1,lease_until=NULL,updated=now() WHERE id=$1 AND generation=$2 AND state='running'")

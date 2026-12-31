@@ -204,6 +204,18 @@ fn walk(
     }
     Ok(())
 }
+/// A delivery may outlive the album chosen for it: one that is gone counts as none.
+pub(crate) async fn existing_album(
+    tx: &mut RequestTransaction,
+    album: Option<Uuid>,
+) -> Result<Option<Uuid>, ApiError> {
+    Ok(
+        sqlx::query_scalar("SELECT id FROM photo_albums WHERE id=$1")
+            .bind(album)
+            .fetch_optional(tx.connection())
+            .await?,
+    )
+}
 pub(crate) async fn destination(
     tx: &mut RequestTransaction,
     folder: &mut Option<Uuid>,
@@ -248,13 +260,13 @@ pub async fn scan(State(db): State<Database>, request: Request) -> Result<Json<V
         o.keys().any(|k| {
             !matches!(
                 k.as_str(),
-                "source_id" | "path" | "recursive" | "folder_id" | "album_id"
+                "source_id" | "path" | "recursive" | "folder_id" | "album_id" | "parts"
             )
         })
     }) {
         return Err(invalid());
     }
-    let id = drive_edit::id(&body, "source_id")?.ok_or_else(invalid)?;
+
     let album = drive_edit::id(&body, "album_id")?;
     let mut folder = drive_edit::id(&body, "folder_id")?;
     let path = body
@@ -268,6 +280,30 @@ pub async fn scan(State(db): State<Database>, request: Request) -> Result<Json<V
         .begin(&headers, &Method::POST, Scope::Area("photos"))
         .await?;
     let owner = destination(&mut tx, &mut folder, album).await?;
+    if let Some(parts) = body.get("parts") {
+        let count = parts.as_i64().filter(|n| *n > 0).ok_or_else(invalid)?;
+        if tx.session.device != crate::access::Device::Browser
+            || ["source_id", "path", "recursive"]
+                .iter()
+                .any(|k| body.get(*k).is_some())
+        {
+            return Err(invalid());
+        }
+        let target = tx.upload_target(true).await?;
+        let identity = Uuid::new_v4();
+        sqlx::query("INSERT INTO photo_imports(id,data_owner,source_id,source_path,source_device,source_inode,storage_target,folder_id,album_id,parts,uploader) VALUES($1,$2::text::lumen_data_owner,$1,'',0,0,$3,$4,$5,$6,lumen_uid())")
+            .bind(identity).bind(owner.sql()).bind(target).bind(folder).bind(album).bind(count).execute(tx.connection()).await?;
+        tx.commit().await?;
+        return crate::photo_history::imports(
+            State(db),
+            format!("/api/photos/imports/{identity}")
+                .parse()
+                .map_err(|_| invalid())?,
+            headers,
+        )
+        .await;
+    }
+    let id = drive_edit::id(&body, "source_id")?.ok_or_else(invalid)?;
     let origin = source(&mut tx, id).await?;
     audience(&mut tx, &origin.owner, &owner).await?;
     let target = tx.upload_target(true).await?;
@@ -333,4 +369,70 @@ pub(crate) async fn audience(
         ));
     }
     Ok(())
+}
+
+/// The files of one selection, by path and size, before they are sent: what does not arrive is then named. The
+/// browser sends a large selection in several requests.
+pub async fn chosen(
+    State(db): State<Database>,
+    axum::extract::Path(import): axum::extract::Path<Uuid>,
+    headers: axum::http::HeaderMap,
+    Json(files): Json<Vec<(String, i64)>>,
+) -> Result<Json<Value>, ApiError> {
+    let mut tx = db
+        .begin(&headers, &Method::POST, Scope::Area("photos"))
+        .await?;
+    if tx.session.device != crate::access::Device::Browser
+        || files
+            .iter()
+            .any(|(path, size)| path.is_empty() || path.chars().count() > 2048 || *size < 0)
+    {
+        return Err(invalid());
+    }
+    let (paths, sizes): (Vec<String>, Vec<i64>) = files.into_iter().unzip();
+    sqlx::query("SELECT 1 FROM photo_imports WHERE id=$1 AND uploader=lumen_uid() AND NOT abandoned FOR UPDATE")
+        .bind(import)
+        .fetch_optional(tx.connection())
+        .await?
+        .ok_or(SOURCE)?;
+    sqlx::query("INSERT INTO photo_import_chosen SELECT $1,x.path,x.size FROM unnest($2::text[],$3::bigint[]) x(path,size) ON CONFLICT DO NOTHING")
+        .bind(import).bind(paths).bind(sizes).execute(tx.connection()).await?;
+    tx.commit().await?;
+    Ok(Json(json!({"id":import})))
+}
+
+/// Give up private reservations. Previously published files and their receipt survive.
+pub async fn abandon(
+    State(db): State<Database>,
+    axum::extract::Path(import): axum::extract::Path<Uuid>,
+    headers: axum::http::HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    let mut tx = db
+        .begin(&headers, &Method::DELETE, Scope::Area("photos"))
+        .await?;
+    if tx.session.device != crate::access::Device::Browser {
+        return Err(Error::Scope.into());
+    }
+    let owner = crate::photo_submit::manifest(&mut tx, import).await?;
+    tx.transfer_turn(&owner.key()).await?;
+    let target: String = sqlx::query_scalar(
+        "SELECT storage_target FROM photo_imports WHERE id=$1 AND uploader=lumen_uid() FOR UPDATE",
+    )
+    .bind(import)
+    .fetch_optional(tx.connection())
+    .await?
+    .ok_or(SOURCE)?;
+    if sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM tasks WHERE photo_import_id=$1 AND state IN ('queued','running'))").bind(import).fetch_one(tx.connection()).await?{
+        return Err(ApiError(StatusCode::CONFLICT,"Bitte zuerst den Import stoppen."));
+    }
+    tx.abandon_import(import, &target).await?;
+    sqlx::query("UPDATE photo_imports SET abandoned=true WHERE id=$1")
+        .bind(import)
+        .execute(tx.connection())
+        .await?;
+    // What a note says stays with no photo: discarded before it found one, it is dropped with the delivery.
+    sqlx::query("UPDATE photo_import_items SET staged=NULL,state='skipped',error='Import abgebrochen.',facts=CASE WHEN file_id IS NOT NULL THEN facts END WHERE import_id=$1 AND state='pending'").bind(import).execute(tx.connection()).await?;
+    tx.commit().await?;
+    db.reconcile_transfers().await?;
+    Ok(Json(json!({"id":import})))
 }

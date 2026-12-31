@@ -354,7 +354,8 @@ async fn resource(tx: &mut RequestTransaction, row: &Value) -> Result<Option<Val
             }
         }
         ("collection.renamed" | "knowledge.permission_changed", _) => Some("notes"),
-        ("photos.settings", _) => Some("photos"),
+        // Without a picture: what a person a folder is shared with is told (`lumen_photo_refresh`).
+        ("photos.changed", None) | ("photos.settings", _) => Some("photos"),
         _ => None,
     };
     let Some(area) = area.filter(|a| has(tx, a)) else {

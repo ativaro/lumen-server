@@ -3,17 +3,17 @@
   "source": {
     "repository": "lumen-desktop",
     "path": "native/engine",
-    "revision": "e7aa9420b4277a3960d4bdb8d933f675120b4913"
+    "revision": "a05754ef4933f58ff34e6f0eb05b8077bb37b2a8"
   },
   "files": {
     "Cargo.toml": "eb8fade5bb50faccdc88e9025e91dfc7c6e06a3cf5119fafc63d136f6690768d",
     "README.md": "02bfc6323aca3b5c41bb824331a0e2b2e5b5c13d6bb1e542d8998c2f982c427b",
     "src/frames.rs": "f53b7e95fdae4938785e4a025b85c957fa91ac138003818645e755bde18a60a5",
-    "src/lib.rs": "ac296d21d5018888a35c3cff3668d578b7dbfe5d912b27b2b7e43c1dee78d97a",
+    "src/lib.rs": "0d78b8668964368c4cd56ef2fb6def624d7d8902cb40d327968b6dc395758ad6",
     "src/lumen-continuity-v2.mjs": "342967a347ef62a78ebd1ee78d08953fe43b103defde5afbfae2785edd945bfc",
     "src/lumen-continuity.mjs": "ca1358f170f1e21b44da34115fd595d3e1dc71c65124fef69d774a89dd3895b1",
     "src/python.rs": "1878094e6d14ded092ad67636a99c2b9dd9c2b6f472c3e71a17d590ac269b0ce",
-    "src/response.rs": "48a7cf3350e374f16b4b175efa85cda330c9d94e7cfd4fc437f84cd7c3d00e02",
+    "src/response.rs": "263d59474f7476b55e2e6be29dbc3575782a9450e463a2aac81bd9cf10fb1e52",
     "src/v2.rs": "4f05d705c72ab85bc6670d49f9b7f7a94e897af09c5dd35e1a3514ae24e205ab",
     "src/v2/transfer.rs": "a6a9c8bbbad42ac73bd69bf59f4eed545ed0e57b50f0f2d5a8e6dee96fb2c1f6"
   }

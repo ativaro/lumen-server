@@ -345,7 +345,21 @@ impl RequestTransaction {
         {
             return Err(super::Error::Scope.into());
         }
-        let completed = self.transfer(id).await?.completed;
+        let row = self.transfer(id).await?;
+        if row.metadata.get("import_id").is_some()
+            && sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(SELECT FROM photo_import_parts WHERE id=$1)",
+            )
+            .bind(id)
+            .fetch_one(self.connection())
+            .await?
+        {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "Der Teil gehört bereits zum Import.",
+            ));
+        }
+        let completed = row.completed;
         let user = self.session.id;
         let principal = crate::drive_upload::principal(&self.session);
         sqlx::query("SET LOCAL idle_in_transaction_session_timeout=0")
@@ -406,7 +420,7 @@ impl RequestTransaction {
             return Ok(());
         }
         sqlx::query("RESET ROLE").execute(self.connection()).await?;
-        let stored: i64 = sqlx::query_scalar("SELECT coalesce(sum(size),0)::bigint FROM files WHERE data_owner=$1::text::lumen_data_owner")
+        let stored: i64 = sqlx::query_scalar("SELECT (coalesce(sum(size),0)+(SELECT coalesce(sum(size),0) FROM photo_import_items WHERE data_owner=$1::text::lumen_data_owner AND staged IS NOT NULL))::bigint FROM files WHERE data_owner=$1::text::lumen_data_owner")
             .bind(owner.sql()).fetch_one(self.connection()).await?;
         sqlx::query("SET LOCAL ROLE lumen_app")
             .execute(self.connection())

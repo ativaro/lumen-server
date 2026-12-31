@@ -66,6 +66,7 @@ export async function recordAudio(
   threshold: number,
   maxSeconds = 900,
   small = false,
+  silenceSeconds?: number,
 ): Promise<{ blob: Blob; interrupted: boolean; small?: Blob }> {
   if (!navigator.mediaDevices?.getUserMedia)
     throw Error(
@@ -118,7 +119,7 @@ export async function recordAudio(
     const node = new AudioWorkletNode(context, "lumen-capture", {
       channelCount: 1,
       channelCountMode: "explicit",
-      processorOptions: { autoStop, threshold, maxSeconds },
+      processorOptions: { autoStop, threshold, maxSeconds, silenceSeconds },
     });
     const chunks: Int16Array[] = [];
     await new Promise<void>((resolve) => {

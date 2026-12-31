@@ -56,7 +56,7 @@ import {
   Square,
 } from "lucide-react";
 import { changeAccount } from "./account-request";
-import { api, csrf, serverConfigured, setCsrf, Profile, Task } from "./api";
+import { turnBody, api, csrf, serverConfigured, setCsrf, Profile, Task } from "./api";
 import { keepApp } from "./app-offline";
 import type { Shared } from "./chat-outbox";
 import { forgetBrowser, renewBrowser } from "./web-push";
@@ -912,7 +912,7 @@ function App() {
         photoTimer = setTimeout(() => {
           photoSince = 0;
           if (!active) return;
-          if (photoAccessChanged) setPhotoRevision(n => n + 1);
+          if (photoAccessChanged) { setPhotoRevision(n => n + 1); window.dispatchEvent(new Event("lumen-photo-settings")); }
           else setPhotoContentRevision(n => n + 1);
           photoAccessChanged = false;
         }, Math.min(250, Math.max(0, photoSince + 4000 - Date.now())));
@@ -1094,16 +1094,7 @@ function App() {
     setError("");
     try {
       const t = await api<Task>("/tasks", {
-        prompt: prompt.trim() || tr("Meine Notizen im Überblick"),
-        kind,
-        attachments: attachments.map(({ id, kind, revision, mode }) => ({
-          id,
-          kind,
-          revision,
-          mode,
-        })),
-        ...(parent_id ? { parent_id } : {}),
-        ...(persona_choice !== undefined ? { persona_choice } : {}),
+        ...turnBody(prompt.trim() || tr("Meine Notizen im Überblick"), attachments, parent_id, persona_choice, kind),
         idempotency_key: crypto.randomUUID(),
       });
       if (version === conversationVersionRef.current) {
@@ -1796,6 +1787,7 @@ function Composer({
           />
         </span>}
         <Dictation
+          persona={personaChoice}
           attachments={projectContext?[]:attachments}
           parent={parent}
           disabled={busy || active}
